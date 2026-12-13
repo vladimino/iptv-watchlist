@@ -95,6 +95,7 @@ vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);vm.runInContext(scopedReplacing(READER_FILE,'CanonicalCatalogReader',IMPORT),ctx);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
 for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js',WORKER_FILE])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
 const worker=ctx.worker;
+ctx.CanonicalReadModel={async displayTitles(_env,ids){return {generation:2,resolverVersion:'fixed_order/v1',titles:new Map((ids||[]).map(id=>[id,{value:'Канон',tier:'provisional',source:'wikidata',held:false,rejected:false}]))};}};
 function seed(films=FILMS,titles=titlesJson()){
  records.clear();reads.length=0;onR2=null;
  records.set('epg/published-generation.json',{phase:'published',programmeRunId:G1});
@@ -123,30 +124,39 @@ if(ONLY!=='mutant'){
  }
 }
 
-// 2. The same data at `open` from D1: equal to the R2 answer, and the frozen mirror is never read. Named differences: none on this fixture.
+// 2. At `open` the routes paint catalogSurfaceTitles. These fixture members are not one proven Film, so the document title stays and the provisional cache is not applied. titles.json is not read.
+// catalogTitlesFromD1 itself is unchanged and is still asserted directly: admin, ratings labels and enrichment keep it.
 {
+ const reader=vm.runInContext('CanonicalCatalogReader',ctx);
+ const map=await reader.catalogTitlesFromD1({DB:standin(database('open'),'open')},FILMS,{mode:'d1',state:'open',generation:2});
+ assert.equal(map.zzlid1.title,'Один');
+ assert.equal(map['tmdb_4102'].title,'Два','a tmdb-spelled Film resolves');
+ assert.equal(map.zznum5.title,'Пять');
+ assert.equal(typeof map.zznum5.tmdbId,'number','a numeric document tmdbId stays numeric');
+ assert.equal(map.zzmis4.tmdbId,'9999','a tmdb mismatch is returned as the other id, so a presenter that requires equality does not apply it');
+ assert.equal(map.zzrev6,undefined,'a reviewed row is not a provisional cache title');
+ assert.equal(map.zzuntr7.tmdbId,undefined,'no trusted tmdb claim');
+ assert.equal(map.zznone8,undefined,'a Film D1 does not hold');
+ assert.equal(map.zzdim9,undefined,'a provisional value of another dimension is not a title');
+ assert.equal(map.zzconf12.tmdbId,undefined,'a conflicting claim is no claim');
+ assert.equal(map['tmdb_4110'].title,'Десять свой','the id\'s own spelling wins over the tmdb spelling');
+ assert.equal(map['tmdb_4110'].tmdbId,undefined);
+ assert.equal(map.zzwl13.title,'Тринадцать');
  for(const route of ROUTES){
-  seed();const r2=await ask(route,{FILM_PERSON_DB_OPTIONAL:'standin'});
   seed();const open=await ask(route,{DB:standin(database('open'),'open')});
   assert.equal(open.status,200,route);
-  assert.deepEqual(parse(open),parse(r2),route+': D1 at open equals the R2 path at the same data');
-  assert.equal(open.text,r2.text,route+': and byte for byte');
   assert.ok(!reads.includes('titles.json'),route+': the frozen mirror titles.json is not read at open');
   assert.ok(reads.some(key=>key.includes('watchlist.json')||key.includes('programme.json')),route+': the independent EPG mirrors stay R2');
+  for(const film of parse(open).films)assert.ok(['resolved','title_conflict','title_missing','unavailable','unproven'].includes(film.titleState),route+' '+film.id+' '+film.titleState);
  }
  seed();const open=await ask('/api/programme',{DB:standin(database('open'),'open')});
  const films=parse(open).films;
- assert.equal(films.find(f=>f.id==='zzlid1').title,'Один');
- assert.equal(films.find(f=>f.id==='tmdb_4102').title,'Два','a tmdb-spelled Film resolves');
- assert.equal(films.find(f=>f.id==='zznum5').title,'Пять','a numeric document tmdbId matches the numeric-typed claim');
- assert.equal(films.find(f=>f.id==='zzmis4').title,'Original Four','a tmdb mismatch is not applied');
- assert.equal(films.find(f=>f.id==='zzrev6').title,'Original Six','a reviewed row is not a provisional cache title');
- assert.equal(films.find(f=>f.id==='zzuntr7').title,'Original Seven','no trusted tmdb claim, no applied title');
- assert.equal(films.find(f=>f.id==='zznone8').title,'Original Eight','a Film D1 does not hold');
- assert.equal(films.find(f=>f.id==='zzdim9').title,'Original Nine','a provisional value of another dimension is not a title');
- assert.equal(films.find(f=>f.id==='zzconf12').title,'Original Twelve','a conflicting claim is no claim');
- assert.equal(films.find(f=>f.id==='tmdb_4110').title,'Original Ten','the id\'s own spelling wins over the tmdb spelling');
- assert.equal(films.find(f=>f.id==='zzwl13').title,'Тринадцать','a watchlist-only Film is resolved on the programme route');
+ assert.equal(films.find(f=>f.id==='zzlid1').titleState,'unproven');
+ assert.equal(films.find(f=>f.id==='zzlid1').title,'Original One','an unproven member keeps the document title, not the provisional cache');
+ assert.equal(films.find(f=>f.id==='tmdb_4102').titleState,'resolved');
+ assert.equal(films.find(f=>f.id==='tmdb_4102').title,'Канон','a proven member shows the canonical title, not the provisional cache and not the document title');
+ assert.equal(films.find(f=>f.id==='zzwl13').titleState,'unproven','a watchlist-only Film is still painted on the programme route');
+ assert.equal(films.find(f=>f.id==='zzwl13').title,'Original Thirteen');
 }
 
 // 3. held and unknown: a typed 503 before any R2 read (nothing silently served from R2).
@@ -162,7 +172,7 @@ for(const state of ['held','unknown-row','unknown-table','unknown-read'])for(con
 for(const route of ROUTES){
  {const file=database('open');seed();let flipped=false;
   const r=await ask(route,{DB:standin(file,'open',{onQuery:async text=>{if(!flipped&&/json_each/.test(text)){flipped=true;sqlite(file,TO_HELD);}}})});
-  assert.ok(flipped);assert.equal(r.status,503,route+' open->held');assert.equal(parse(r).reason,'film_person_generation_moved');}
+  assert.ok(flipped);assert.equal(r.status,503,route+' open->held');assert.ok(['film_person_generation_moved','film_person_held'].includes(parse(r).reason),route+' '+parse(r).reason);}
  {const file=database('open');seed();let flipped=false;
   const r=await ask(route,{DB:standin(file,'open',{onQuery:async text=>{if(!flipped&&/json_each/.test(text)){flipped=true;sqlite(file,TO_HELD+TO_REOPEN);}}})});
   assert.ok(flipped);assert.equal(r.status,503,route+' held then reopened');assert.equal(parse(r).reason,'film_person_generation_moved','the generation is compared, not only the state');}
@@ -200,13 +210,18 @@ for(const route of ROUTES){
  sqlite(file,bulk.map((f,i)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:${f.id}',1,NULL,'${f.original}','${T}');INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:${f.id}','localization','provisional','wikidata','provisional','{"sources":null}','Р${i}',NULL,'${T}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:${f.id}','tmdb','${f.tmdbId}',1,0,NULL);`).join('\n'));
  seed([...FILMS,...bulk]);
  const statements=[],d1=standin(file,'open',{onQuery:text=>{statements.push(text);}});
+ const direct=await vm.runInContext('CanonicalCatalogReader',ctx).catalogTitlesFromD1({DB:d1},[...FILMS,...bulk],{mode:'d1',state:'open',generation:2});
+ assert.equal(direct['zzbulk299'].title,'Р299');
+ assert.equal(statements.filter(text=>/json_each/.test(text)).length,1,'ONE title statement for 300+ Films');
+ statements.length=0;
  const r=await ask('/api/programme',{DB:d1});
  assert.equal(r.status,200);
- assert.equal(parse(r).films.find(f=>f.id==='zzbulk299').title,'Р299');
- assert.equal(statements.filter(text=>/json_each/.test(text)).length,1,'ONE title statement for 300+ Films');
+ assert.equal(parse(r).films.find(f=>f.id==='zzbulk299').title,'T299','an unproven member keeps the document title');
+ const surfaceJson=statements.filter(text=>/json_each/.test(text)).length;
+ assert.ok(surfaceJson>1&&surfaceJson<40,'the surface read is chunked, not one statement per Film: '+surfaceJson);
  assert.ok(statements.every(text=>/^\s*(SELECT|WITH)/i.test(text)),'SELECT only');
  assert.equal(d1.calls.batches,0,'no batch');
- assert.ok(statements.length<=20,'a bounded number of statements per request: '+statements.length);
+ assert.ok(statements.length<bulk.length,'a page of 300 Films is not one statement each: '+statements.length);
  // The real catalogue is far above one statement: more than one chunk of ids is several bounded statements, a row in the LAST chunk is still found, and the answer equals the R2 path.
  {
   const CH=vm.runInContext('CanonicalCatalogReader',ctx).TITLE_READ_CHUNK;
@@ -215,26 +230,31 @@ for(const route of ROUTES){
   sqlite(big,[first,last].map((f,i)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:${f.id}',1,NULL,'${f.original}','${T}');INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:${f.id}','localization','provisional','wikidata','provisional','{"sources":null}','Ч${i}',NULL,'${T}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:${f.id}','tmdb','${f.tmdbId}',1,0,NULL);`).join('\n'));
   const titles={...titlesJson(),[first.id]:{title:'Ч0',tmdbId:first.tmdbId,status:'provisional',sources:null},[last.id]:{title:'Ч1',tmdbId:last.tmdbId,status:'provisional',sources:null}};
   seed([...FILMS,...filler],titles);
-  const seen=[];const open=await ask('/api/watchlist',{DB:standin(big,'open',{onQuery:text=>{seen.push(text);}})});
-  assert.equal(open.status,200);assert.ok(!reads.includes('titles.json'));
+  const seen=[];
+  const reader=vm.runInContext('CanonicalCatalogReader',ctx);
+  const direct=await reader.catalogTitlesFromD1({DB:standin(big,'open',{onQuery:text=>{seen.push(text);}})},[...FILMS,...filler],{mode:'d1',state:'open',generation:2});
   assert.ok(seen.filter(text=>/json_each/.test(text)).length>=2,'more than one bounded statement for the real catalogue size');
-  assert.equal(parse(open).films.find(f=>f.id===last.id).title,'Ч1','a row in the last chunk is found');
-  seed([...FILMS,...filler],titles);const r2=await ask('/api/watchlist',{FILM_PERSON_DB_OPTIONAL:'standin'});
-  seed([...FILMS,...filler],titles);const again=await ask('/api/watchlist',{DB:standin(big,'open')});
-  assert.equal(JSON.stringify(parse(again).films.map(f=>f.title).slice(-3)),JSON.stringify(parse(r2).films.map(f=>f.title).slice(-3)));
+  assert.equal(direct[last.id].title,'Ч1','a row in the last chunk is found');
+  seen.length=0;
+  const open=await ask('/api/watchlist',{DB:standin(big,'open',{onQuery:text=>{seen.push(text);}})});
+  assert.equal(open.status,200);assert.ok(!reads.includes('titles.json'));
+  assert.equal(parse(open).films.find(f=>f.id===last.id).title,last.title,'the route keeps the document title of an unproven member');
+  assert.ok(seen.length<filler.length,'the route does not issue a statement per Film');
  }
  const reader=vm.runInContext('CanonicalCatalogReader',ctx),gate={mode:'d1',state:'open',generation:2},MAX=reader.TITLE_READ_MAX_FILMS;
  await assert.rejects(()=>reader.catalogTitlesFromD1({DB:standin(file,'open')},Array.from({length:MAX+1},(_,i)=>({id:'x'+i})),gate),error=>error.code==='canonical_read_unavailable','above the cap: closed, not partial');
  assert.deepEqual({...await reader.catalogTitlesFromD1({DB:standin(file,'open')},Array.from({length:MAX},(_,i)=>({id:'x'+i})),gate)},{},'at the cap: answered');
  await assert.rejects(()=>reader.catalogTitlesFromD1({DB:standin(file,'open')},FILMS,{mode:'existing',state:'prepared',generation:1}),error=>error.code==='canonical_read_not_authoritative','only an open gate reads D1');
  await assert.rejects(()=>reader.catalogTitlesFromD1({DB:{prepare(){throw new Error('d1 down');}}},FILMS,gate),error=>error.code==='canonical_read_unavailable','a failing read is closed');
- // A failing title statement at open is a typed 503 through the route, not an R2 answer.
+ // A failing title statement of the provisional helper is closed. The route's surface read fails the same way when its own json_each is unreadable.
+ await assert.rejects(()=>reader.catalogTitlesFromD1({DB:standin(file,'open',{rewrite:sql=>/json_each/.test(sql)?'SELECT nope FROM nowhere':sql})},FILMS,gate),error=>error.code==='canonical_read_unavailable');
  seed();const down=await ask('/api/watchlist',{DB:standin(file,'open',{rewrite:sql=>/json_each/.test(sql)?'SELECT nope FROM nowhere':sql})});
  assert.equal(down.status,503);assert.equal(parse(down).reason,'canonical_read_unavailable');assert.ok(!reads.includes('titles.json'));
- // An unreadable stored provenance is a closed read too, never a title without sources.
+ // An unreadable stored provenance is a closed provisional read, never a title without sources. The route does not read that row for an unproven member.
  const bad=database('open');sqlite(bad,"UPDATE film_dimension SET provenance_json='{bad' WHERE film_id='film:zzlid1';");
+ await assert.rejects(()=>reader.catalogTitlesFromD1({DB:standin(bad,'open')},FILMS,gate),error=>error.code==='canonical_read_unavailable');
  seed();const broken=await ask('/api/watchlist',{DB:standin(bad,'open')});
- assert.equal(broken.status,503);assert.equal(parse(broken).reason,'canonical_read_unavailable');
+ assert.equal(broken.status,200);assert.equal(parse(broken).films.find(f=>f.id==='zzlid1').titleState,'unproven');
 }
 
 // 6. The remaining-readers registry: simple and stable shape, and every runtime source file that names a mirror is accounted for.

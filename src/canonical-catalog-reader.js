@@ -3,9 +3,10 @@
 // reader, performs SELECTs only, never touches R2 and never writes. the fenced writers and the localization sources stay unbundled.
 // - catalogReaderGate: legacy (the explicit local stand-in only; readAuthority refuses r2 and prepared, ADR 0162) -> mode 'existing' (today's runtime answers, byte-identical); open -> mode 'd1'; held, an unreadable or malformed
 //   marker -> throws film_person_held / film_person_unavailable. It never answers "go back to R2" for held or unknown.
-// - catalogTitlesFromD1 (slice 2, P4b): the provisional localized titles behind GET /api/programme and GET /api/watchlist, bounded SELECTs (chunks of one JSON id list), in the shape of
+// - catalogTitlesFromD1 (slice 2, P4b): the provisional localized titles still used by admin dictionaries, ratings labels and enrichment, bounded SELECTs (chunks of one JSON id list), in the shape of
 //   a titles.json row; catalogReaderStill re-checks the marker after any read, so a move between the gate and the answer (to open or held) is refused.
-// - catalogSurfaceTitles (AIR-937): the dark current-title read for programme, Watchlist and Finds. It is not called by a route; those surfaces keep catalogTitlesFromD1 and the catalog record title until a separate cutover.
+//   GET /api/programme and GET /api/watchlist no longer take their film title from it when the marker is open (AIR-937).
+// - catalogSurfaceTitles / applySurfaceTitles (AIR-937): the current title of a programme member, a Watchlist slot and a Finds entry. At an open marker those routes paint it onto the film objects they already return.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 import {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource} from './film-person-authority.js';
@@ -266,8 +267,8 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
  await catalogReaderStill(env,{state:gate.state,generation:gate.generation});
  return out;
 }
-// AIR-937 (ADR 0243 §2, §9, §10). Dark current-title read for programme, Watchlist and Finds slots. No route calls it: GET /api/programme and
-// GET /api/watchlist keep localizedTitleStore, and Finds keeps the catalog record's title, until a separate cutover. An item is {key?, id, tmdbId?}.
+// AIR-937 (ADR 0243 §2, §9, §10). Current-title read for programme, Watchlist and Finds slots. At an open marker the three routes paint the result
+// through applySurfaceTitles. An item is {key?, id, tmdbId?}.
 // A title, a year or a slug is not an identity. The Film is the one provenClaimFilms accepts. Titles come from the injected titleReader (displayTitles),
 // asked in chunks of EVENT_FILM_CHUNK and grouped by that film.id, so one Film is read once. The display state is the detail route's: resolved;
 // title_conflict with its candidates and no lower tier; title_missing with no invented value (a labelled original title is the caller's choice, not this
@@ -350,6 +351,34 @@ function copyDisplay(display){
  if(display.reason)out.reason=display.reason;
  if(display.conflict)out.conflict={candidates:display.conflict.candidates.map(item=>({value:item.value}))};
  return out;
+}
+// AIR-937 cutover. Paints catalogSurfaceTitles onto the film objects a route already returns. resolved copies the canonical value.
+// title_conflict keeps the candidates and chooses none. title_missing leaves original on the film and does not copy it into title
+// (the page labels it). unavailable clears the title. unproven leaves the stored document title. Shows, people, plot and every other field stay.
+export async function applySurfaceTitles(env,films,titleReader){
+ const list=(Array.isArray(films)?films:[]).filter(film=>film&&typeof film==='object');
+ if(!list.length)return list;
+ const titles=await catalogSurfaceTitles(env,list.map((film,index)=>({key:String(index),id:film.id,tmdbId:film.tmdbId})),titleReader);
+ list.forEach((film,index)=>{const slot=titles.get(String(index));if(slot)paintSurfaceTitle(film,slot.display||{});});
+ return list;
+}
+function paintSurfaceTitle(film,display){
+ const state=display.state;
+ if(state==='unproven'){film.titleState='unproven';return;}
+ const clear=()=>{film.title=null;film.titleRu=null;delete film.titleAuthority;delete film.titleStatus;delete film.titleSource;delete film.titleConflict;delete film.titleLabel;delete film.titleReason;};
+ if(state==='resolved'&&display.title&&typeof display.title.value==='string'&&display.title.value.trim()){
+  const value=display.title.value.trim();
+  film.title=value;film.titleRu=value;film.titleStatus=display.title.tier||null;film.titleSource=display.title.source??null;
+  if(display.title.tier==='owner')film.titleAuthority='owner';else delete film.titleAuthority;
+  delete film.titleConflict;delete film.titleLabel;delete film.titleReason;
+  film.titleState='resolved';
+  return;
+ }
+ clear();
+ if(state==='title_conflict'){film.titleState='title_conflict';film.titleConflict=display.conflict&&Array.isArray(display.conflict.candidates)?{candidates:display.conflict.candidates.map(item=>({value:item&&item.value}))}:{candidates:[]};return;}
+ if(state==='title_missing'){film.titleState='title_missing';film.titleLabel='original';return;}
+ film.titleState='unavailable';
+ film.titleReason=typeof display.reason==='string'&&display.reason?display.reason:'title_unavailable';
 }
 
 // AIR-833 (ADR 0245 decision 5). The same identity predicates as catalogFilmIdentityBridge plus the retirement ledger and the canonical_identity check of catalogStartedFilm, for a set of Film ids in a

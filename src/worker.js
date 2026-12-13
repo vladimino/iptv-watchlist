@@ -992,12 +992,24 @@ async function catalogAvailableRoute(env){
   // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
   try{answer=catalogAvailable({...inputs,index:seeded,freshness});}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
   try{await predictionScope.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
+  {const titled=await presentAvailableTitles(env,answer);if(titled)return titled;}
   return json(answer);
  }
  const legacyAnswer=catalogAvailable({...inputs,index:seeded,freshness});
  // A selected legacy route is observed again at the end: a route that moved during the request refuses, it never answers a mixed authority.
  if(routeObservation.legacy){try{await routeObservation.legacy.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
+ {const titled=await presentAvailableTitles(env,legacyAnswer);if(titled)return titled;}
  return json(legacyAnswer);
+}
+// AIR-937. Finds keeps the catalog record title unless the Film/Person marker is open. Eligibility, findsTitleKey and suppression have already run.
+// A marker that is not servable leaves the record title (the page stays). A move during the open read is the same typed 503 as the other title routes.
+async function presentAvailableTitles(env,answer){
+ if(!answer||!Array.isArray(answer.films)||!answer.films.length)return null;
+ let gate;
+ try{gate=await titleReadGate(env);}catch(error){if(TITLE_READ_REFUSALS.includes(error?.code))return null;throw error;}
+ if(!gate||gate.mode!=='d1')return null;
+ try{await presentSurfaceTitles(env,answer.films);}catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+ return null;
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the completed
 // programme (`completedShowsByTmdb`), otherwise from the record's own `shows`. Every other film is only looked at by the identity bridge
@@ -1354,6 +1366,19 @@ function eventFilmRefs(events){
  }
  return refs;
 }
+function canonicalDisplayTitles(env,ids){return CanonicalReadModel.displayTitles(env,ids);}
+// AIR-937. Person names stay on the reviewed dictionary and the owner-review overlay. Film titles are not taken from either: at an open marker they come from applySurfaceTitles.
+function overlaySurfacePeople(data,reviews){
+ if(!data||typeof applyReviewedPerson!=='function')return data;
+ for(const film of data.films||[])for(const key of ['actors','directors'])for(const person of film[key]||[])applyReviewedPerson(person,'on');
+ for(const key of ['actors','directors']){for(const person of data.people?.[key]||[])applyReviewedPerson(person,'on');data.people?.[key]?.sort((a,b)=>(a.name||'').localeCompare(b.name||'','ru'));}
+ if(typeof overlayOwnerPersonNames==='function')overlayOwnerPersonNames(data,reviews);
+ return data;
+}
+async function presentSurfaceTitles(env,films){
+ if(!Array.isArray(films)||!films.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.applySurfaceTitles!=='function')return;
+ await CanonicalCatalogReader.applySurfaceTitles(env,films,ids=>canonicalDisplayTitles(env,ids));
+}
 async function presentEventFilmTitles(env,events){
  try{
   if(!env?.DB||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEventFilmTitles!=='function'||typeof CanonicalReadModel==='undefined')return;
@@ -1367,7 +1392,7 @@ async function presentEventFilmTitles(env,events){
   }
   if(!refs.length)return;
   const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
-  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>CanonicalReadModel.displayTitles(env,ids));
+  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>canonicalDisplayTitles(env,ids));
   for(const ref of refs){const title=titles.get(ref.key);if(typeof title==='string'&&title)ref.film.title=title;}
  }catch{}
 }
@@ -3291,16 +3316,20 @@ async function routeRequest(request,env,execution){
     const data=await loadJSON(pinned,'programme.json');
     if(!data)return json({error:'Первое обновление ещё выполняется'},503);
     const wbox={},watchlist=await composeWatchlistRead(env,await loadJSON(pinned,'watchlist.json'),data,wbox);
-    const titles=await localizedTitleStore(env,pinned,gate,[...(data?.films||[]),...(watchlist?.films||[])]);
-    const reviews=await publishedOwnerReviews(pinned);
-    if(!reviews.ok){if(reviews.temporary){const degraded=await degradedProgrammeResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
     const merged=programmeWithWatchlist(data,watchlist);
     let catalog=null;
     if(Array.isArray(merged.catalogFilms)&&merged.catalogFilms.length){
      try{const publication=await epgPublication(env);catalog=await catalogGenerationCopy(env,publication,data.runId||null,'discovered-films.json',programmeCatalogProjection(merged.catalogFilms));}
      catch{catalog=null;}
     }
-    const presented=presentLocalized(presentCatalogFilms(merged,catalog),titles,reviews.body);
+    const presented=presentCatalogFilms(merged,catalog);
+    // AIR-937: an open marker paints the canonical title onto the films the page already returns. The local stand-in keeps the provisional overlay.
+    if(gate.mode==='d1')await presentSurfaceTitles(env,[...(presented.films||[]),...(presented.catalogFilms||[])]);
+    const titles=gate.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,[...(data?.films||[]),...(watchlist?.films||[])]);
+    const reviews=await publishedOwnerReviews(pinned);
+    if(!reviews.ok){if(reviews.temporary){const degraded=await degradedProgrammeResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
+    if(gate.mode==='d1')overlaySurfacePeople(presented,reviews.body);
+    else presentLocalized(presented,titles,reviews.body);
     const sync=await loadJSON(env,'sync.json');
     const publishedAt=typeof epgUxPublishedAt==='function'?epgUxPublishedAt(sync,data):null;
     if(publishedAt)presented.publishedAt=publishedAt;else delete presented.publishedAt;
@@ -3318,11 +3347,13 @@ async function routeRequest(request,env,execution){
     if(pinned.epgPin?.authority!=='d1'&&report?.films?.length===report.watchlistCount&&data?.updatedAt!==report.updatedAt)data={updatedAt:report.updatedAt,films:report.films};
     const wbox={};data=await composeWatchlistRead(env,data,report,wbox);
     if(!data)return await titleReadFinish(env,gate,json({films:[]}));
-    const titles=await localizedTitleStore(env,pinned,gate,data?.films||[]);
+    if(gate.mode==='d1')await presentSurfaceTitles(env,data.films||[]);
+    const titles=gate.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,data?.films||[]);
     const reviews=await publishedOwnerReviews(pinned);
     if(!reviews.ok){if(reviews.temporary){const degraded=await degradedWatchlistResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
     degradedRecovered('watchlist');
     await watchlistStill(env,wbox);
+    if(gate.mode==='d1'){overlaySurfacePeople(data,reviews.body);return await titleReadFinish(env,gate,json(data));}
     return await titleReadFinish(env,gate,json(presentLocalized(data,titles,reviews.body)));
    }catch(error){if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);{const faulted=watchlistRouteFault(error);if(faulted)return faulted;}if(isTemporaryReadFault(error)){const degraded=await degradedWatchlistResponse(env,error);if(degraded)return degraded;if(error?.watchlistAuthority)return json({error:'storage_unavailable',reason:error.code},503);}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
   }
