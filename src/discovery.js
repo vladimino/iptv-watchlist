@@ -976,13 +976,9 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    }
   }
  };
- // ADR 0232 (AIR-697): the lawful owner of this generation records a pending receipt for every captured Watchlist change that has none. Best effort and bounded; capture off or a schema below 59 does nothing, and a refusal never fails the chunk.
+ // ADR 0232 (AIR-743): the lawful owner of this generation records a pending receipt for every captured Watchlist change that has none. Best effort and bounded; capture off or absent acknowledgement objects do nothing, and a refusal never fails the chunk. Settlement itself runs after the replay slice, so this recording does not spend that slice.
  if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoveryAck!=='undefined'&&typeof WatchlistDiscoveryAck.recordPendingReceipts==='function'){
   try{await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId});}catch{}
-  // ADR 0232 decisions 4 to 7: due receipts are settled, at most five per chunk, ready first. Identity and metadata come from stored state; showings settle only from a coverage a later slice proves (`candidatesFor`), so here every added receipt stays pending (`coverage_pending`). The slot assignment is bound to the Film the candidate was selected for. Never fails the chunk.
-  if(typeof WatchlistDiscoverySettle!=='undefined'){
-   try{await WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId},{lease})});}catch{}
-  }
  }
  const selectAfter=typeof last?.selectAfter==='string'?last.selectAfter:'';
  const touchAfter=typeof last?.touchAfter==='string'?last.touchAfter:'';
@@ -1024,6 +1020,14 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  // The binder's cursor and lap clock live with the run: a chunk that skips the binder (the lap rests) or whose guarded call was refused carries the stored values forward unchanged (they reset on a new run by `sameRun`, and are
  // absent while the setting is off), so the next chunk neither starts a lap early nor loses its place.
  const bindState=env?.AVAILABILITY_SOURCE_REFS==='on'&&source.programmeRunId?(bindRun?{after:bindRun.after||'',lapAt:nextBindLapAt}:(bindAfter||bindLapAt?{after:bindAfter,lapAt:bindLapAt}:null)):null;
+ // ADR 0232 decisions 4 to 7: due receipts are settled after the replay slice, at most five, ready first. The lookup and the guarded assignment stop on the chunk's persist deadline and renew the lease between units. A stop leaves the receipt pending and does not move the replay cursor. Nothing is inferred from an empty lookup. Never fails the chunk.
+ if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoverySettle!=='undefined'){
+  const settleStop=()=>Date.now()+cappedWriteMs()>=persistLimit();
+  const normalize=text=>epgTitleParts(text).normalizedTitle;
+  const binding=typeof AvailabilityBinding!=='undefined'?AvailabilityBinding:null;
+  const candidatesFor=typeof WatchlistDiscoveryCoverage!=='undefined'?filmId=>WatchlistDiscoveryCoverage.lookupCoverage(env,{filmId,programmeGeneration:source.programmeRunId,normalize,shouldStop:settleStop,binding}):null;
+  try{await inPhase('watchlist_settlement',()=>WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,candidatesFor,shouldStop:settleStop,beforeUnit:heartbeat,timedCommit:timedWrite,binding,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId,shouldStop:settleStop,beforeBatch:heartbeat,timedCommit:timedWrite},{lease})}));}catch{}
+ }
  const nextReplayLapAt=!replayRun.skipped&&source.programmeRunId&&replayRun.complete===true&&!replayRun.stale&&!replayRun.refused?new Date().toISOString():replayLapAt;
  timings.replayMs=Date.now()-replayStarted;
  // AIR-535: measured, per generation, carried in the status; nothing here is an estimate. The clock is the generation-matched completion receipt of `sync.json` (the contract of

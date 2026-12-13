@@ -349,4 +349,79 @@ assert.throws(()=>Harness.consistencyChecks({
  film_search_sort_orphans:0,redirect_sources_still_films:0,
 }),e=>e.code==='consistency_sort_coverage');
 
+// Load pacing: fixed gap + pre-send soft duration trigger; waits never resend; STOP/wall checked around sleeps.
+{
+ let clock=0;const sleeps=[];
+ const pacer=Harness.createLoadPacer({minGapMs:0,windowMs:10000,maxProviderMsPerWindow:2500},{now:()=>clock,sleep:async ms=>{sleeps.push(ms);clock+=ms;}});
+ await pacer.beforeBatch();
+ pacer.afterBatch(1500);clock+=100;
+ await pacer.beforeBatch();
+ assert.deepEqual(sleeps,[],'below soft trigger: no wait');
+ pacer.afterBatch(1500);clock+=100;
+ await pacer.beforeBatch();
+ assert.deepEqual(sleeps,[9800],'soft trigger reached: wait until oldest entry leaves the window');
+ assert.equal(pacer.stats.windowWaits,1);
+ assert.equal(pacer.stats.maxWindowProviderMs,3000,'one batch may overshoot the soft trigger');
+}
+{
+ // Cheap/zero-duration batches are still spaced by the fixed gap after each completed batch.
+ let clock=0;const sleeps=[];
+ const pacer=Harness.createLoadPacer(Harness.R2_LOAD_PACE,{now:()=>clock,sleep:async ms=>{sleeps.push(ms);clock+=ms;}});
+ for(let i=0;i<4;i+=1){await pacer.beforeBatch(Harness.createBudget());pacer.afterBatch(0);clock+=20;}
+ assert.deepEqual(sleeps,[280,280,280],'zero-duration batches wait minGapMs minus elapsed since completion');
+ assert.equal(pacer.stats.gapWaits,3);
+ assert.equal(pacer.stats.windowWaits,0);
+}
+for(const bad of [{minGapMs:300,windowMs:0,maxProviderMsPerWindow:1},{minGapMs:NaN,windowMs:10000,maxProviderMsPerWindow:2500},{minGapMs:300,windowMs:10000,maxProviderMsPerWindow:Infinity},{minGapMs:-1,windowMs:10000,maxProviderMsPerWindow:2500}]){
+ assert.throws(()=>Harness.createLoadPacer(bad),e=>e.code==='configuration');
+}
+{
+ // A wait that would outlast the remaining wall budget latches STOP before sleeping; no next send.
+ const budget=Harness.createBudget();
+ budget.startedAt=Date.now()-(budget.caps.msWallTotal-100);
+ let clock=0;let slept=0;
+ const pacer=Harness.createLoadPacer({minGapMs:300,windowMs:10000,maxProviderMsPerWindow:2500},{now:()=>clock,sleep:async ms=>{slept+=ms;clock+=ms;}});
+ pacer.afterBatch(3000);
+ await assert.rejects(()=>pacer.beforeBatch(budget),e=>e.code==='cap_wall_pace');
+ assert.equal(slept,0);
+ assert.equal(budget.stop?.code,'cap_wall_pace');
+ await assert.rejects(()=>pacer.beforeBatch(budget),e=>e.code==='cap_wall_pace','sticky STOP refuses before any wait');
+}
+{
+ // STOP latched during a sleep is observed after waking (no send).
+ const budget=Harness.createBudget();
+ let clock=0;
+ const pacer=Harness.createLoadPacer(Harness.R2_LOAD_PACE,{now:()=>clock,sleep:async ms=>{clock+=ms;Harness.latchStop(budget,new Error('external stop'));}});
+ pacer.afterBatch(0);
+ await assert.rejects(()=>pacer.beforeBatch(budget),e=>e.code==='stop');
+}
+{
+ const table={id:'film_alias'};
+ const rows=Array.from({length:5},(_,i)=>({film_id:'f'+i,kind:'alt',value:'v'+i}));
+ const budget=Harness.createBudget({...Harness.R2_CAPS,loadBatchStatements:2});
+ let sends=0;const requests=[];
+ const meta={rows_read:0,rows_written:1,duration:400};
+ const adapter={readOnly:false,requests,db:{
+  prepare:sql=>({bind:(...params)=>({sql,params})}),
+  async batch(prepared){
+   sends+=1;
+   if(sends===2)throw Object.assign(new Error('D1 DB is overloaded.'),{code:'provider_write_refused',details:{status:429}});
+   requests.push({metas:prepared.map(()=>meta)});
+   return prepared.map(()=>({success:true,results:[],meta}));
+  },
+ }};
+ let clock=0;
+ const pacer=Harness.createLoadPacer(Harness.R2_LOAD_PACE,{now:()=>clock,sleep:async ms=>{clock+=ms;}});
+ await assert.rejects(()=>Harness.loadTable(adapter,table,rows,budget,{pacer}),e=>{
+  assert.equal(e.code,'load_refused');
+  assert.deepEqual({table:e.details.table,batchIndex:e.details.batchIndex,attempted:e.details.attemptedStatements,acceptedBatches:e.details.acceptedBatches,acceptedStatements:e.details.acceptedStatements,tableStatements:e.details.tableStatements,status:e.details.providerStatus,reason:e.details.reason},
+   {table:'film_alias',batchIndex:1,attempted:2,acceptedBatches:1,acceptedStatements:2,tableStatements:5,status:429,reason:'provider_429_resource_window'});
+  assert.equal('providerMessage' in e.details,false,'raw provider message stays out of diagnostics');
+  return true;
+ });
+ assert.equal(sends,2,'refused batch is not retried');
+ assert.equal(budget.stop?.code,'load_refused','refusal latches sticky STOP');
+ assert.throws(()=>Harness.holdpointBeforeRequest(budget,{kind:'load'}),e=>e.code==='load_refused');
+}
+
 console.log('ok film-search-r2-harness');
