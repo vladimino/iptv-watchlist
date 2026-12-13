@@ -426,7 +426,7 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  assert.equal(personal,0,'the personal-facts link is not read');
  assert.equal(JSON.stringify(bucket.value(key)),before,'the stored event is not rewritten');
  assert.equal(db.calls.batches,0);
- assert.equal(db.calls.queries,64,'this five-film page, measured, not a cap: identity, the proven Film metadata, display titles, and the AIR-721 overlay');
+ assert.equal(db.calls.queries,65,'this five-film page, measured, not a cap: identity, the proven Film metadata, display titles, and the AIR-721 overlay');
  const page=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
  vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),page);
  page.details=body.events.find(event=>event.id==='mix').details;

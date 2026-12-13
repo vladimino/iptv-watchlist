@@ -1346,15 +1346,21 @@ async function presentRatingsEvents(env,events){
 // is shown with the Film's CURRENT localized title when its identity is proven (one trusted owner of its TMDB or Letterboxd claim, bulk identity proof, no retirement or conflict, same claim as the reference). Anything else keeps
 // the stored text. Nothing is written and the stored event, its id, key, cursor and order are untouched; a later localization changes only the next read. One batched read per page, no per-film statement, no external call.
 function eventFilmRefs(events){
- const refs=[],take=(film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey]});};
+ const refs=[],take=(event,film,idKey)=>{if(film&&typeof film==='object'&&!Array.isArray(film))refs.push({film,id:film[idKey],eventType:event.type});};
  for(const event of events||[]){
   if(!event||typeof event!=='object')continue;
-  if(event.type==='started'||event.type==='unstarted')take(event.film,'id');
-  else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(film,'id');}
-  else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(film,'id');}
-  else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(film,'filmId');}
+  if(event.type==='started'||event.type==='unstarted')take(event,event.film,'id');
+  else if(event.type==='watchlist'){for(const group of ['added','removed'])if(Array.isArray(event[group]))for(const film of event[group])take(event,film,'id');}
+  else if(event.type==='ratings'&&event.details&&typeof event.details==='object'){for(const group of ['added','updated','rated','resolved'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'id');}
+  else if(event.type==='enrichment'&&event.details&&typeof event.details==='object'){for(const group of ['success','failure'])if(Array.isArray(event.details[group]))for(const film of event.details[group])take(event,film,'filmId');}
  }
  return refs;
+}
+// The one call of the bundled canonical display-title responsibility. Events presentation and a new Started mark both use it; neither keeps a private title tier.
+function canonicalDisplayTitles(env,ids){
+ const model=typeof CanonicalReadModel==='undefined'?null:CanonicalReadModel;
+ if(!model||typeof model.displayTitles!=='function'){const error=new Error('canonical_read_not_authoritative');error.code='canonical_read_not_authoritative';throw error;}
+ return CanonicalReadModel.displayTitles(env,ids);
 }
 async function presentEventFilmTitles(env,events){
  try{
@@ -1369,8 +1375,19 @@ async function presentEventFilmTitles(env,events){
   }
   if(!refs.length)return;
   const seen=new Set();for(let i=queries.length-1;i>=0;i--){const q=queries[i],key=CanonicalCatalogReader.eventFilmKey(q.scheme,q.value,q.tmdb);if(seen.has(key))queries.splice(i,1);else seen.add(key);}
-  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>CanonicalReadModel.displayTitles(env,ids));
-  for(const ref of refs){const title=titles.get(ref.key);if(typeof title==='string'&&title)ref.film.title=title;}
+  const titles=await CanonicalCatalogReader.catalogEventFilmTitles(env,queries,ids=>canonicalDisplayTitles(env,ids));
+  for(const ref of refs){
+   const title=titles.get(ref.key);
+   if(typeof title==='string'&&title)ref.film.title=title;
+   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&!(typeof ref.film.title==='string'&&ref.film.title.trim())&&titles.states instanceof Map){
+    const state=titles.states.get(ref.key);
+    if(state==='title_conflict')ref.film.titleState='title_conflict';
+    else if(state==='title_missing'&&titles.fallbacks instanceof Map){
+     const fallback=titles.fallbacks.get(ref.key);
+     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
+    }
+   }
+  }
  }catch{}
 }
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
@@ -1477,23 +1494,34 @@ async function setStarted(env,body){
  let lookup;
  try{
   if(typeof CanonicalCatalogReader==='undefined'){const error=new Error('canonical_read_not_authoritative');error.code='canonical_read_not_authoritative';throw error;}
+  // Identity and the Film/Person marker only. The title reader is not called here: a same-state replay must deliver the stored event without a title lookup, and a title-only fault must not block that delivery.
   lookup=await CanonicalCatalogReader.catalogStartedFilm(env,body.id);
  }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  for(let attempt=0;;attempt++){
   const wasStarted=!!previous&&previous.started!==false;
-  // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the identity is not judged.
+  // Same state: the stored last event is delivered again under its own key; the mark is not rewritten and the title is not read again.
   if(wasStarted===body.started){const repeated=await repeatStartedEvent(env,previous);if(!repeated.ok)return startedEventsRefusal(repeated);return json({id:body.id,started:body.started});}
   // Only a new mark needs a resolvable identity. Removing an existing mark (`unstarted`) never creates or switches an identity.
   if(body.started&&lookup.state==='conflict')return json({error:'Conflicting film identity'},409);
   if(body.started&&lookup.state==='retired')return json({error:'Film retired'},410);
   if(body.started&&lookup.state!=='found')return json({error:'Unknown film'},404);
-  const found=lookup.state==='found'?lookup.film:null,last=previous?.lastEvent?.film;
+  let found=lookup.state==='found'?lookup.film:null;const last=previous?.lastEvent?.film;
   // `unstarted` keeps the film of the mark's own last event when the identity no longer resolves, or now resolves to another verified TMDB movie than the one the mark was made for
-  // (an identity reassigned since): cancelling a mark never records it for a different movie. Nothing is matched by title or year. A new `started` takes only D1 values; a missing title or
-  // year is the neutral placeholder or null, never a value of an earlier R2 event.
+  // (an identity reassigned since): cancelling a mark never records it for a different movie. Nothing is matched by title or year. A new `started` takes only the current canonical title and the
+  // stored year; a missing title is the original-title fallback or the neutral placeholder, a conflict or an unreadable title stores no label, and none of them is taken from an earlier event.
   const reassigned=!body.started&&found&&last&&last.id===body.id&&last.tmdb!=null&&String(last.tmdb)!==String(found.tmdb);
-  const named=found&&!reassigned?{id:body.id,title:found.title||'Фильм',year:found.year,...(found.tmdb?{tmdb:found.tmdb}:{})}:null;
-  const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null},...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
+  // One identity admission decides the Film. The title read names that filmId only and does not look the claim up again, so a reassignment between the two reads cannot change the film, the TMDB claim or the witness. A same-state replay and a reassigned cancellation never reach it.
+  if(found&&!reassigned){
+   try{
+    found=await CanonicalCatalogReader.catalogStartedTitle(env,{filmId:found.filmId,tmdb:found.tmdb,year:found.year,originalTitle:found.originalTitle??null,generation:lookup.generation},ids=>canonicalDisplayTitles(env,ids));
+   }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+  }
+  // A resolved title is stored as that string. A missing title with an original is not stored as an ordinary title: the list shows that original, labelled, from the current read. With no original the stored title is the neutral placeholder.
+  // An owner conflict and a title read that could not answer store no label. The mark decision does not depend on the title.
+  const label=found&&!reassigned?(found.titleState==='title_conflict'||found.titleState==='unavailable'||(found.titleState==='title_missing'&&found.titleFallback)?null:(found.title||'Фильм')):null;
+  const named=found&&!reassigned?{id:body.id,title:label,year:found.year,...(found.tmdb?{tmdb:found.tmdb}:{})}:null;
+  const described=named?eventFilm(named):last||{id:body.id,title:'Фильм',year:null};
+  const at=new Date().toISOString(),event={id:crypto.randomUUID(),type:body.started?'started':'unstarted',at,film:named&&label===null?{...described,title:null}:described,...(d1&&typeof publicationAdmits==='function'&&publicationAdmits(env)?{pub:2}:{})};
   if(!d1){
    // An R2 object write has no compare-and-swap: the marker is read once more right before it, so a request admitted before an import hold or the activation answers 503 instead of writing.
    const again=await startedAuthority(env);
@@ -1598,6 +1626,19 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
  const doc=WatchlistComposition.composeWatchlist({snapshot:out.snapshot,generation:{watchlist:legacy,programme},identityByLid:identity,enrichmentByLid:enrichment}).doc;
  await watchlistStill(env,{gate});
  return doc;
+}
+// ADR 0232 decision 6 (AIR-743): the serving readout of the acknowledgement receipts, attached to the members it names. Read-only; absent acknowledgement objects leave the
+// response unchanged, and an unreadable readout is a typed `unknown`, never absence or success. A legacy response without a composed snapshot is left unchanged: no
+// receipt can be bound to its membership.
+async function watchlistDiscoveryReadout(env,data,pinned){
+ if(!data||!Array.isArray(data.films)||!data.snapshot)return data;
+ let out;
+ try{out=await WatchlistDiscoveryServing.readServingReadout(env,{memberLids:data.films.map(film=>String(film.id)),snapshot:data.snapshot??null,programmeGeneration:pinned?.epgPin?.programmeRunId??null});}
+ catch{out={ok:false,reason:'unavailable'};}
+ if(out.ok&&!out.present)return data;
+ if(!out.ok)return {...data,discovery:{contract:'adr-0232-d6',state:'unknown',reason:out.reason,complete:false,success:false}};
+ const {films,ok,present,...summary}=out;
+ return {...data,films:data.films.map(film=>films[film.id]?{...film,discovery:films[film.id]}:film),discovery:{contract:'adr-0232-d6',state:'present',...summary}};
 }
 // ADR 0186: the prediction queue's membership (priority and hot/cold classification) is the CURRENT Watchlist snapshot when the marker is `d1`; programme and show facts stay with the pinned generation.
 // null = the marker is not `d1`: the caller keeps the generation's membership. The same refusals as every reader (held, closed, absent, malformed); read-only, it starts no Discovery or EPG writer.
@@ -3324,6 +3365,7 @@ async function routeRequest(request,env,execution){
     const reviews=await publishedOwnerReviews(pinned);
     if(!reviews.ok){if(reviews.temporary){const degraded=await degradedWatchlistResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
     degradedRecovered('watchlist');
+    data=await watchlistDiscoveryReadout(env,data,pinned);
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presentLocalized(data,titles,reviews.body)));
    }catch(error){if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);{const faulted=watchlistRouteFault(error);if(faulted)return faulted;}if(isTemporaryReadFault(error)){const degraded=await degradedWatchlistResponse(env,error);if(degraded)return degraded;if(error?.watchlistAuthority)return json({error:'storage_unavailable',reason:error.code},503);}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
