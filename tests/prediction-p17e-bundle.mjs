@@ -297,4 +297,26 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const moved=await run(L.loadBundle('seam',{seam:{...seam,route:(()=>{let n=0;return async()=>({route:'film_id',token:++n>=reads?'t2':'t1'});})()}}));
  assert.ok((moved.out.degraded||[]).includes('index'),JSON.stringify(moved.out.degraded)+JSON.stringify(moved.out.coverage));assert.equal(moved.out.coverage.currentPredictionsTotal,null);
 }
+// Admin health under `film_id`, successful: per-Film dimensions keyed by the proven public key, population as the named canonical sets, the route token as the version; no legacy read.
+{
+ const HX=label=>crypto.createHash('sha256').update('p17e:'+label).digest('hex');
+ const RECOVERY={coverage:'canonical',ready:true,revision:'r1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'})};
+ const PROVIDERS={admission:{sql:'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'}};
+ const seam={route:async()=>({route:'film_id',token:'t1'}),recovery:async()=>RECOVERY,
+  planner:(env,db)=>S.createSelectionPlanner(db,{providers:PROVIDERS,verdictOf:async facts=>new Map(facts.map(fact=>[fact.filmId,{verdict:'compatible',migration:false}]))}),
+  context:async()=>({now:Date.now(),profileHash:HX('profile'),profileVersion:1,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,programmeRunId:'run-2'})};
+ const soon=Date.now()+3600e3,pf=(id,tmdb)=>({id,tmdbId:tmdb,title:'F'+tmdb,original:'F',year:2020,runtime:100,genres:[],directors:[],actors:[],shows:[{startMs:soon,endMs:soon+3600e3,channelId:'c1',channel:'C'}]});
+ const base=await L.baseWorld();L.film(base,'film:tmdb:6',[['tmdb','6']]);await L.relational(base,'film:tmdb:6',{rating:5,content:'c6'});L.film(base,'film:tmdb:7',[['tmdb','7']]);
+ const file=await L.publishWorld(base,{films:[pf('l5','5'),pf('tmdb_6','6'),pf('tmdb_7','7')]}),objects=L.activeProfile(file);
+ const run=async bundle=>{const e=L.envOf(file,{objects});const r=await bundle.adminHealthRoute(new Request('https://x/api/admin/health'),e.env,new URL('https://x/api/admin/health'));return {status:r.status,body:await r.json(),legacy:legacyOf(e.texts),legacyR2:e.gets.filter(key=>LEGACY_R2.test(key)),relational:relationalOf(e.texts)};};
+ const now=await run(L.loadBundle('seam',{seam})),old=await run(L.loadBundle('dormant'));
+ assert.equal(now.status,200);assert.equal(old.status,200);
+ assert.deepEqual(now.body.sources.viewIndex.population,{pointers:2,conflicts:0,designated:2,generationFilms:2});assert.equal(now.body.sources.viewIndex.version,'film_id:t1');
+ assert.equal(now.body.health.subsystems.prediction.evidence,'observed');
+ assert.equal(now.body.health.subsystems.prediction.issues,1,'only tmdb_7 lacks a prediction');assert.equal(old.body.health.subsystems.prediction.issues,3,'legacy: the stale l5 row and two missing');
+ assert.deepEqual(now.legacy,[]);assert.deepEqual(now.legacyR2,[]);assert.ok(now.relational.length>0);
+ let reads=0;await run(L.loadBundle('seam',{seam:{...seam,route:async()=>{reads++;return {route:'film_id',token:'t1'};}}}));
+ const moved=await run(L.loadBundle('seam',{seam:{...seam,route:(()=>{let n=0;return async()=>({route:'film_id',token:++n>=reads?'t2':'t1'});})()}}));
+ assert.equal(moved.status,503,'a re-token before the dimensions are derived refuses the health answer');
+}
 console.log('prediction P17e bundle: dormant = unwired, film_id reaches the 0064 tables only, unknown / unreadable / moved / re-tokened routes fail closed, identity scenarios typed');

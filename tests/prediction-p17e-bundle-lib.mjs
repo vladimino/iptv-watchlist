@@ -19,7 +19,7 @@ import {BASIS_VERSION} from '../src/prediction-model-input.js';
 
 export const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 export const SEAM_LINE='const PredictionWiring=FilmPredictionWiring.createPredictionWiring(globalThis.__P17E_SEAM__);';
-const EXPOSE=['filmHistoryAggregateRoute','readFilmState','readFilmStateCurrent','queueStatus','footerStatus','enrichmentStatus','enrichmentView','catalogAvailableRoute','derivedViewIndex','loadJSON','predictionReadOf','FilmAggregateRoute','FilmPredictionWiring','loadPredictionDiagnosticSnapshot','predictionPendingPage','adminHealthRoute','adminLimboRoute','Monitor','pipelineQueueRead','queueCount','moodDiagnosticsRead','moodDiagnostics','enrichmentView'];
+const EXPOSE=['filmHistoryAggregateRoute','readFilmState','readFilmStateCurrent','queueStatus','footerStatus','enrichmentStatus','enrichmentView','catalogAvailableRoute','derivedViewIndex','loadJSON','predictionReadOf','FilmAggregateRoute','FilmPredictionWiring','loadPredictionDiagnosticSnapshot','predictionPendingPage','adminHealthRoute','adminLimboRoute','Monitor','pipelineQueueRead','queueCount','moodDiagnosticsRead','moodDiagnostics','enrichmentView','adminHealthRoute'];
 
 let built=false;
 export function buildOnce(){
