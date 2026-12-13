@@ -190,9 +190,9 @@ async function scopedParity({db,o2,closure,replay,resolveKey,now}){
  const persons=[],unserved=[];
  for(const id of closure.holders){const out=await replay(env,id);if(out.unserved)unserved.push(out.unserved);else persons.push(out.snapshot);}
  if(unserved.length)throw stop('o3_reader_unserved',{count:unserved.length,sample:unserved.slice(0,20)});
- const probes=[];
- for(const token of closure.keys){const key=tokenKey(token);if(validKey(key.scheme,key.value))probes.push(await resolveKey(env,key));}
- const report=await compareParity({input:snap.input,membership:snap.membership,storedClaims:snap.storedClaims,legacyInput,facts:{before:o2.factsBefore,after:factsAfter},redirects,reader:{persons,keys:probes},
+ const probes=[],expectedKeys=[];
+ for(const token of closure.keys){const key=tokenKey(token);if(validKey(key.scheme,key.value)){expectedKeys.push(token);probes.push(await resolveKey(env,key));}}
+ const report=await compareParity({input:snap.input,membership:snap.membership,storedClaims:snap.storedClaims,legacyInput,facts:{before:o2.factsBefore,after:factsAfter},redirects,reader:{persons,keys:probes,expectedKeys},
   snapshot:{digest:await snapshotDigest(snap.input),membershipDigest:await membershipDigest(snap.input,snap.membership)},baseline:o2.baselinePlan,revisions:snap.revisions});
  const scope=new Set(closure.holders);
  const excused=finding=>finding.kind==='reader_coverage_missing'&&!scope.has(finding.personId);

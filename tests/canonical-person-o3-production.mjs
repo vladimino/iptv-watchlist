@@ -13,6 +13,7 @@ import * as O2 from '../scripts/canonical-person-o2-production.mjs';
 import * as V1 from '../scripts/canonical-person-v1-parity.mjs';
 import * as Retained from '../scripts/canonical-person-v1-retained.mjs';
 import * as O3 from '../scripts/canonical-person-o3-production.mjs';
+import {resolvePersonByKey} from '../src/canonical-person-reader.js';
 import * as Store from '../src/canonical-person-store.js';
 import {mutateFilm, mutatePerson} from '../src/canonical-mutations.js';
 import {readPersons} from '../src/canonical-read-model.js';
@@ -254,6 +255,19 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
   const out = await plan(copy);
   assert.ok(out.plan.delta.keys.includes('imdb_nm:nm0000555'));
   assert.ok(out.plan.delta.holders.includes(holderOf(copy, TA(600))) && out.plan.delta.holders.includes(holderOf(copy, TA(601))));
+  // the key answers are one-to-one and state-exact: only the competing token is answered wrongly, every other answer is the real reader's
+  const COMPETING = 'imdb_nm:nm0000555';
+  const isCompeting = key => `${key.scheme}:${key.value}` === COMPETING;
+  const only = fake => async (env, key) => isCompeting(key) ? fake(key) : resolvePersonByKey(env, key);
+  const blocking = async (resolveKey, kind) => {
+    const stopped = await reason(plan(copy, {resolveKey}), 'o3_parity_failed');
+    assert.ok(stopped.details.blocking.some(item => item.kind === kind && item.key === COMPETING), JSON.stringify(stopped.details.blocking));
+  };
+  await blocking(only(key => ({state: 'unknown', personId: null, native: false, key})), 'key_resolution_mismatch');
+  await blocking(only(key => ({state: 'resolved', personId: holderOf(copy, TA(600)), key})), 'key_resolution_mismatch');
+  await blocking(only(key => ({state: 'gone', key})), 'key_probe_malformed');
+  await blocking(only(key => ({state: 'ambiguous', key: {scheme: key.scheme, value: 'nm0000556'}})), 'key_probe_missing');
+  await blocking(only(() => null), 'key_probe_missing');
 }
 {
   // a wrong or incomplete reader answer refuses on the S8 comparison, even when the live and local readers would agree
