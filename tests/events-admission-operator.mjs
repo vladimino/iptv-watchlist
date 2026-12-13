@@ -15,24 +15,31 @@ const T1='2026-12-13T10:00:00.000Z',T2='2026-12-13T10:05:00.000Z',T3='2026-12-13
 const install=w=>{const r=sqliteSync(['-bail',w.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(r.status,0,r.stderr);};
 const admission=w=>w.sql('SELECT closed,changed_at,reason FROM event_write_admission WHERE id=1')[0];
 const marker=w=>w.sql('SELECT mode,generation FROM event_authority WHERE id=1')[0];
-const args=(action,extra=[])=>['--admission-'+action,'--target','iptv','--confirm','admission-'+action,'--operator-sha256',SHA,'--go',GO,'--reason','c2-window',...extra];
-const run=(w,action,at,db=w.env)=>runEventsAuthoritySwitchProduction({argv:args(action),binding:db,now:()=>at,out:()=>{}});
+// every command carries the PRECEDING revision of the admission row (changed_at and reason, `none` for a null reason) the caller was approved against; by default it is the row's current revision
+const revision=w=>{const row=admission(w);return ['--expect-changed-at',row.changed_at,'--expect-reason',row.reason===null?'none':row.reason];};
+const args=(action,expected,extra=[])=>['--admission-'+action,'--target','iptv','--confirm','admission-'+action,'--operator-sha256',SHA,'--go',GO,'--reason','c2-window',...expected,...extra];
+const run=(w,action,at,{db=w.env,expected=revision(w)}={})=>runEventsAuthoritySwitchProduction({argv:args(action,expected),binding:db,now:()=>at,out:()=>{}});
+const EXP0={expectChangedAt:'1970-01-01T00:00:00.000Z',expectReason:'initial'};
+const REV0=['--expect-changed-at','1970-01-01T00:00:00.000Z','--expect-reason','initial'];
 const refuses=async(promise,code)=>{await assert.rejects(()=>promise,error=>{assert.equal(error.reason??error.code,code);return true;});};
 const reason=argv=>{try{parseArgs(argv);return null;}catch(error){return error.reason;}};
 
 // ---- argument gates: the same pin, confirm, GO and target gates as every write; a reason is required; a read takes none of them ----
-assert.equal(reason(['--admission-close','--target','iptv','--confirm','admission-close','--operator-sha256',SHA,'--go',GO]),'reason_required');
-assert.equal(reason(['--admission-close','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO,'--reason','x']),'confirm_required');
-assert.equal(reason(['--admission-close','--target','iptv','--confirm','admission-close','--operator-sha256','0'.repeat(64),'--go',GO,'--reason','x']),'operator_sha256_mismatch');
-assert.equal(reason(['--admission-close','--target','iptv','--confirm','admission-close','--operator-sha256',SHA,'--go','http://x/y','--reason','x']),'go_required');
+assert.equal(reason(['--admission-close','--target','iptv','--confirm','admission-close','--operator-sha256',SHA,'--go',GO,...REV0]),'reason_required');
+assert.equal(reason(['--admission-close','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO,'--reason','x',...REV0]),'confirm_required');
+assert.equal(reason(['--admission-close','--target','iptv','--confirm','admission-close','--operator-sha256','0'.repeat(64),'--go',GO,'--reason','x',...REV0]),'operator_sha256_mismatch');
+assert.equal(reason(['--admission-close','--target','iptv','--confirm','admission-close','--operator-sha256',SHA,'--go','http://x/y','--reason','x',...REV0]),'go_required');
 assert.equal(reason(['--status','--reason','x']),'usage','a reason belongs to the admission commands only');
-assert.equal(reason(args('close')),null);
+assert.equal(reason(args('close',REV0)),null);
+assert.equal(reason(args('close',[])),'expected_admission_revision_required','the preceding revision is required');
+assert.equal(reason(args('close',['--expect-changed-at','x','--expect-reason','initial'])),'expected_admission_revision_required');
+assert.equal(reason(['--status',...REV0]),'usage','the expected revision belongs to the admission commands only');
 assert.ok(PINNED_FILES.every(file=>fs.existsSync(new URL('../'+file,import.meta.url))),'every pinned file exists on this checkout, so --pins stays executable');
 
 // ---- no carrier: refused, nothing written ----
 {
  const w=world();
- await refuses(run(w,'close',T1),'event_admission_not_installed');
+ await refuses(run(w,'close',T1,{expected:REV0}),'event_admission_not_installed');
 }
 
 // ---- close -> read-back (state, changed_at, reason, unresolved count) ; a second close is a stale state, never silently accepted ----
@@ -64,7 +71,7 @@ assert.ok(PINNED_FILES.every(file=>fs.existsSync(new URL('../'+file,import.meta.
  const resumed=await run(w,'resume-open',T3);
  assert.deepEqual({closed:resumed.closed,changedAt:resumed.changedAt,applied:resumed.applied},{closed:false,changedAt:T3,applied:true});
  assert.deepEqual(marker(w),{mode:'d1',generation:1});
- await refuses(run(w,'resume-open',T3),'event_admission_state_mismatch');
+ await refuses(run(w,'resume-open','2026-12-13T10:15:00.000Z'),'event_admission_state_mismatch');
 }
 
 // ---- the atomic fence: the marker moves between the pre-read and the batch (a switch lands first) -> the batch refuses and writes nothing ----
@@ -74,7 +81,7 @@ assert.ok(PINNED_FILES.every(file=>fs.existsSync(new URL('../'+file,import.meta.
   if(key==='batch')return async list=>{switchEventsToD1(w.file);return target.batch(list);};
   const value=target[key];return typeof value==='function'?value.bind(target):value;
  }});
- await refuses(Import.setWriteAdmission({DB:db},{action:'close',reason:'c2-window',changedAt:T1}),'event_admission_refused');
+ await refuses(Import.setWriteAdmission({DB:db},{action:'close',reason:'c2-window',changedAt:T1,...EXP0}),'event_admission_refused');
  assert.equal(admission(w).closed,0,'a refused batch writes nothing');
 }
 
@@ -85,7 +92,7 @@ assert.ok(PINNED_FILES.every(file=>fs.existsSync(new URL('../'+file,import.meta.
   if(key==='batch')return async list=>{await target.batch(list);throw new TypeError('network down');};
   const value=target[key];return typeof value==='function'?value.bind(target):value;
  }});
- const lost=await Import.setWriteAdmission({DB:lose},{action:'close',reason:'c2-window',changedAt:T1});
+ const lost=await Import.setWriteAdmission({DB:lose},{action:'close',reason:'c2-window',changedAt:T1,...EXP0});
  assert.deepEqual({applied:lost.applied,lostReply:lost.lostReply,closed:lost.closed,changedAt:lost.changedAt},{applied:true,lostReply:true,closed:true,changedAt:T1});
  // the batch did not commit and the reply is lost as well: unavailable, state unchanged
  const w2=world();install(w2);
@@ -93,16 +100,106 @@ assert.ok(PINNED_FILES.every(file=>fs.existsSync(new URL('../'+file,import.meta.
   if(key==='batch')return async()=>{throw new TypeError('network down');};
   const value=target[key];return typeof value==='function'?value.bind(target):value;
  }});
- await refuses(Import.setWriteAdmission({DB:down},{action:'close',reason:'c2-window',changedAt:T1}),'event_admission_unavailable');
+ await refuses(Import.setWriteAdmission({DB:down},{action:'close',reason:'c2-window',changedAt:T1,...EXP0}),'event_admission_unavailable');
  assert.equal(admission(w2).closed,0);
 }
 
 // ---- input validation of the library ----
 {
  const w=world();install(w);
- await refuses(Import.setWriteAdmission(w.env,{action:'toggle',reason:'x',changedAt:T1}),'event_admission_invalid_action');
- await refuses(Import.setWriteAdmission(w.env,{action:'close',reason:'',changedAt:T1}),'event_admission_invalid_reason');
- await refuses(Import.setWriteAdmission(w.env,{action:'close',reason:'x'.repeat(65),changedAt:T1}),'event_admission_invalid_reason');
- await refuses(Import.setWriteAdmission(w.env,{action:'close',reason:'ok',changedAt:'2026-12-13'}),'event_admission_invalid_time');
+ await refuses(Import.setWriteAdmission(w.env,{action:'toggle',reason:'x',changedAt:T1,...EXP0}),'event_admission_invalid_action');
+ await refuses(Import.setWriteAdmission(w.env,{action:'close',reason:'',changedAt:T1,...EXP0}),'event_admission_invalid_reason');
+ await refuses(Import.setWriteAdmission(w.env,{action:'close',reason:'x'.repeat(65),changedAt:T1,...EXP0}),'event_admission_invalid_reason');
+ await refuses(Import.setWriteAdmission(w.env,{action:'close',reason:'ok',changedAt:'2026-12-13',...EXP0}),'event_admission_invalid_time');
+}
+
+// ---- P1.2: the operation is fenced to the exact PRECEDING revision, not only the boolean ----
+{
+ const w=world();install(w);
+ await run(w,'close',T1);                    // window A closes
+ const revA=revision(w);                     // the revision window A's approval named (closed, T1, c2-window)
+ await run(w,'abort-open',T2);               // window A aborts
+ await run(w,'close',T3);                    // another window closes with a LATER revision; same boolean as revA
+ assert.equal(admission(w).changed_at,T3);
+ // a delayed abort carrying window A's revision must not release the later closure
+ await refuses(run(w,'abort-open','2026-12-13T10:20:00.000Z',{expected:revA}),'event_admission_state_mismatch');
+ assert.deepEqual(admission(w),{closed:1,changed_at:T3,reason:'c2-window'},'a stale caller writes nothing');
+ // ABA between the pre-read and the batch: the other window cycles open -> close with the same mode, generation and boolean
+ const cycle=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{
+   w.sql("UPDATE event_write_admission SET closed=0,changed_at='2026-12-13T10:21:00.000Z',reason='other-window' WHERE id=1");
+   w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-13T10:22:00.000Z',reason='other-window' WHERE id=1");
+   return target.batch(list);
+  };
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ await refuses(run(w,'abort-open','2026-12-13T10:30:00.000Z',{db:{DB:cycle}}),'event_admission_refused');
+ assert.deepEqual(admission(w),{closed:1,changed_at:'2026-12-13T10:22:00.000Z',reason:'other-window'},'the ABA cycle is not released by the stale operation');
+ // a legitimate abort/resume with the current revision succeeds
+ const ok=await run(w,'abort-open','2026-12-13T10:40:00.000Z');
+ assert.deepEqual({closed:ok.closed,changedAt:ok.changedAt,applied:ok.applied},{closed:false,changedAt:'2026-12-13T10:40:00.000Z',applied:true});
+ // the new timestamp must advance past the preceding one
+ await refuses(run(w,'close','2026-12-13T10:40:00.000Z'),'event_admission_invalid_time');
+ await refuses(run(w,'close','2026-12-13T09:00:00.000Z'),'event_admission_invalid_time');
+ // a null preceding reason is addressed as `none`, a wrong expectation is stale
+ w.sql("UPDATE event_write_admission SET reason=NULL WHERE id=1");
+ await refuses(run(w,'close','2026-12-13T10:50:00.000Z',{expected:['--expect-changed-at','2026-12-13T10:40:00.000Z','--expect-reason','c2-window']}),'event_admission_state_mismatch');
+ const nulled=await run(w,'close','2026-12-13T10:50:00.000Z',{expected:['--expect-changed-at','2026-12-13T10:40:00.000Z','--expect-reason','none']});
+ assert.equal(nulled.closed,true);
+ // `none` is the null token and cannot be a real reason
+ await refuses(Import.setWriteAdmission(w.env,{action:'abort-open',reason:'none',changedAt:'2026-12-13T11:00:00.000Z',expectChangedAt:'2026-12-13T10:50:00.000Z',expectReason:'c2-window'}),'event_admission_invalid_reason');
+}
+
+// ---- P1.1: recovery and status prove the admission state from ONE strict snapshot ----
+{
+ const status=async(w,db=w.env)=>{let out=null;await runEventsAuthoritySwitchProduction({argv:['--status'],binding:db,now:()=>T1,out:text=>{out=text;}});return out;};
+ // absent carrier: status keeps the legitimate not-installed answer
+ const bare=world();
+ const absent=await runEventsAuthoritySwitchProduction({argv:['--status'],binding:bare.env,now:()=>T1,out:()=>{}}).catch(error=>error);
+ assert.ok(absent);
+ const w=world();install(w);
+ const lines=[];
+ await runEventsAuthoritySwitchProduction({argv:['--status'],binding:w.env,now:()=>T1,out:text=>lines.push(text)});
+ const shown=JSON.stringify(lines);
+ assert.match(shown,/admissionState/);assert.match(shown,/1970-01-01T00:00:00.000Z/);assert.match(shown,/initial/);
+ const snap=await Import.readAdmissionState(w.env);
+ assert.deepEqual(snap,{mode:'r2',generation:0,closed:false,changedAt:'1970-01-01T00:00:00.000Z',reason:'initial',unresolved:0,drained:false});
+ // the snapshot is ONE statement: marker, row and count are read together
+ const seen=[];
+ const spy=new Proxy(w.env.DB,{get(target,key){
+  if(key==='prepare')return sql=>{seen.push(sql);return target.prepare(sql);};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ await Import.readAdmissionState({DB:spy});
+ assert.equal(seen.length,1,'one SELECT, no mixed observations');
+ // malformed / missing values are typed refusals, never open or zero
+ w.sql("UPDATE event_write_admission SET changed_at='not-a-time' WHERE id=1");
+ await refuses(Import.readAdmissionState(w.env),'event_admission_readback_invalid');
+ w.sql("UPDATE event_write_admission SET changed_at='1970-01-01T00:00:00.000Z' WHERE id=1");
+ w.sql("DROP TRIGGER event_write_admission_keep");w.sql("DELETE FROM event_write_admission");
+ await refuses(Import.readAdmissionState(w.env),'event_admission_readback_invalid');
+}
+
+// ---- lost reply + unavailable readback is typed unconfirmed and reconciled later; a moved marker is not "applied" ----
+{
+ const w=world();install(w);
+ let broken=false;
+ const blind=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{await target.batch(list);broken=true;throw new TypeError('network down');};
+  if(key==='prepare')return sql=>{if(broken&&/event_write_inflight/.test(sql))throw new TypeError('readback down');return target.prepare(sql);};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ await refuses(run(w,'close',T1,{db:{DB:blind}}),'event_admission_unavailable');
+ assert.equal(admission(w).closed,1,'the write committed; the caller is told it is unconfirmed, nothing is replayed');
+ broken=false;
+ const later=await Import.readAdmissionState(w.env);
+ assert.deepEqual({closed:later.closed,changedAt:later.changedAt,reason:later.reason},{closed:true,changedAt:T1,reason:'c2-window'},'a later status reconciles the unconfirmed outcome');
+ // the marker moved after the write: the transition evidence no longer matches, so it is not reported as applied
+ const w2=world();install(w2);
+ const moved=new Proxy(w2.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{await target.batch(list);switchEventsToD1(w2.file);throw new TypeError('network down');};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ await refuses(run(w2,'close',T1,{db:{DB:moved}}),'event_admission_unavailable');
 }
 console.log('events admission operator ok');

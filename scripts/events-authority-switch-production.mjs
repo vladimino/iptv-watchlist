@@ -8,7 +8,7 @@
 //   --pins     no credential, no network: the composite operator digest and every pinned file digest a GO must name.
 //   --status   strictly read-only: target identity, the authority marker (mode, generation, switched_at) and the write admission state. Never writes.
 //   --seed-seq --seq-target N --target iptv --confirm seed-seq --operator-sha256 <digest> --go <https link>   the optional monotonic counter seed (only upward, only before the switch), run from the H-0 `--status` seq report.
-//   --admission-close | --admission-abort-open | --admission-resume-open --reason R --target iptv --confirm <the same flag name without --> --operator-sha256 <digest> --go <https link>   the temporary write admission of the window (H-2a close; abort-open only before the switch; resume-open only after it).
+//   --admission-close | --admission-abort-open | --admission-resume-open --reason R --expect-changed-at <the row's changed_at from --status> --expect-reason <the row's reason from --status, or none> --target iptv --confirm <the same flag name without --> --operator-sha256 <digest> --go <https link>   the temporary write admission of the window (H-2a close; abort-open only before the switch; resume-open only after it).
 //   --switch --readiness-file F --target iptv --confirm switch --operator-sha256 <digest> --go <https link>   the one switch.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -17,7 +17,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {normalize,OperatorStop,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
 import {checkoutCommit,openProductionBinding} from './events-history-import-production.mjs';
 import {readEventAuthority,eventRoute} from '../src/event-authority.js';
-import {seedSeqCounter,seqContinuity,setWriteAdmission,switchAuthority} from '../src/event-history-import.js';
+import {readAdmissionState,seedSeqCounter,seqContinuity,setWriteAdmission,switchAuthority} from '../src/event-history-import.js';
 
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
@@ -28,7 +28,7 @@ export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+ite
 export const pinReport=()=>({operatorSha256:operatorSha256(),files:fileDigests(),checkout:checkoutCommit(),target:{database:PRODUCTION_DATABASE_NAME,id:PRODUCTION_DATABASE_ID}});
 const ADMISSION_COMMANDS=Object.freeze({'--admission-close':'close','--admission-abort-open':'abort-open','--admission-resume-open':'resume-open'});
 const COMMAND_FLAGS=Object.freeze({'--pins':'pins','--status':'status','--switch':'switch','--seed-seq':'seed-seq',...Object.fromEntries(Object.entries(ADMISSION_COMMANDS).map(([flag,action])=>[flag,'admission-'+action]))});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--readiness-file':'readinessFile','--seq-target':'seqTarget','--reason':'reason'});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--readiness-file':'readinessFile','--seq-target':'seqTarget','--reason':'reason','--expect-changed-at':'expectChangedAt','--expect-reason':'expectReason'});
 const usage=()=>new OperatorStop('usage',2);
 const httpsLink=value=>typeof value==='string'&&/^https:\/\/\S+$/.test(value);
 export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=operatorSha256()}={}){
@@ -56,8 +56,9 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
  }
  if(isAdmission){
   if(!seen.reason)throw new OperatorStop('reason_required',2);
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(seen.expectChangedAt??'')||!seen.expectReason)throw new OperatorStop('expected_admission_revision_required',2);
   if(seen.readinessFile!==undefined||seen.seqTarget!==undefined)throw usage();
- }else if(seen.reason!==undefined)throw usage();
+ }else if(seen.reason!==undefined||seen.expectChangedAt!==undefined||seen.expectReason!==undefined)throw usage();
  if(command==='switch'){
   if(!seen.readinessFile)throw new OperatorStop('readiness_file_required',2);
   if(seen.seqTarget!==undefined)throw usage();
@@ -81,14 +82,16 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
    const authority=await readEventAuthority(env);
    // H-0: the legacy served high-water and the D1 record counter are reported BEFORE the window, so a seed need is found there, not at H-4.
    const seq=await seqContinuity(env);
-   return {summary:{command:'status',route:eventRoute(authority),mode:authority.mode,generation:authority.generation,switchedAt:authority.switchedAt??null,admission:authority.admission??null,seq}};
+   // When the carrier is installed, the SAME read-only evidence a lost or unavailable admission reply is reconciled against (one strict snapshot: marker, closed, changed_at, reason, unresolved registrations, drained); an absent carrier stays a legitimate `installed:false`.
+   const admissionState=authority.admission?.installed?await readAdmissionState(env):null;
+   return {summary:{command:'status',route:eventRoute(authority),mode:authority.mode,generation:authority.generation,switchedAt:authority.switchedAt??null,admission:authority.admission??null,admissionState,seq}};
   }
   case 'seed-seq':{
    const done=await seedSeqCounter(env,{target:Number(args.seqTarget)});
    return {summary:{command:'seed-seq',...done}};
   }
   case 'admission-close':case 'admission-abort-open':case 'admission-resume-open':{
-   const done=await setWriteAdmission(env,{action:args.command.slice('admission-'.length),reason:args.reason,changedAt:now()});
+   const done=await setWriteAdmission(env,{action:args.command.slice('admission-'.length),reason:args.reason,changedAt:now(),expectChangedAt:args.expectChangedAt,expectReason:args.expectReason==='none'?null:args.expectReason});
    return {summary:{command:args.command,...done}};
   }
   case 'switch':{
