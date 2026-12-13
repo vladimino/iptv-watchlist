@@ -3,6 +3,7 @@
 // POST /api/started (AIR-516): the Film of a mark is the canonical D1 Film (verified identity bridge, title, year, trusted TMDB claim), read through the real
 // CanonicalCatalogReader over a sqlite D1 stand-in with the real migration chain. The R2 stand-in records every read and write: the frozen metadata.json and programme.json
 // are never read for identity, and every refusal leaves zero R2 writes. The started marks and the events stay R2 objects (keys, customMetadata and write order unchanged).
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {webcrypto} from 'node:crypto';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import vm from 'node:vm';import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
 
@@ -47,7 +48,7 @@ const bucket={
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
-vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n'),ctx);
+vm.runInContext(catalogReaderScope(ctx),ctx);
 vm.runInContext(fs.readFileSync('src/sources.js','utf8'),ctx);vm.runInContext(scoped('src/started-d1.js','StartedD1'),ctx);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
 import {spawnSync} from 'node:child_process';

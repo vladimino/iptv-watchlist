@@ -149,7 +149,7 @@ const bind=id=>{
  const params=[id,OWNER_ANCESTORS_MAX+1,OWNER_ANCESTOR_DEPTH,OWNER_ANCESTORS_MAX+2,id,id,OWNER_ENTRIES_MAX+1,id,11,id,id,61,id,61];let i=0;
  // The credits column reads the 0058 Person tables (AIR-764, by canonical_person_authority mode), absent from this 0043 chain; it is replaced by a constant that keeps its
  // four parameters, so the ancestry step is planned exactly as before.
- const display=DISPLAY_SQL.replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_rows\)\)[\s\S]*?\) AS credits/,"(SELECT json_array(?,?,?,?)) AS credits");
+ const display=DISPLAY_SQL.replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT json_array(?,?,?,?)) AS credits");
  assert.notEqual(display,DISPLAY_SQL,'the credits column was replaced');
  const text=display.replace(/\?/g,()=>{const v=params[i++];return typeof v==='number'?String(v):q(v);});
  assert.equal(i,params.length,'every parameter is bound');return text;

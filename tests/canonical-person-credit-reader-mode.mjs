@@ -1,64 +1,104 @@
-// AIR-764 (ADR 0236 decisions 9 and 11.6): the shared credit selection follows canonical_person_authority in the same statement. Legacy mode serves the legacy credit
-// rows exactly as before; canonical mode serves the record-keyed credits under each record's current holder (one row per Person and role, the surviving id, its name);
-// a rollback of the mode serves the legacy rows again, including credits written after the flip. Offline: scratch sqlite only.
+// AIR-764 (ADR 0236 decisions 1, 4, 6, 9 and 11.6): the shared credit selection follows canonical_person_authority in the same statement, and its real consumer, the
+// canonical Film page, serves it. Legacy mode: the legacy rows and names exactly as before. Canonical mode: one effective credit per holder and role in the decision 1
+// order, named by the shared Person name policy over ALL member records; a probe that hit its bound is partial even when grouping left fewer Persons. A rollback of the
+// mode serves the legacy rows again. Offline: scratch sqlite only. The FilmAggregate consumer is covered in tests/film-aggregate.mjs.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {mutateFilm, mutatePerson} from '../src/canonical-mutations.js';
-import {CREDIT_SELECTION_SQL} from '../src/film-person-authority.js';
+import {CREDIT_RAW_FACTOR, CREDIT_SELECTION_SQL, PERSON_NAME_FACTS_SQL} from '../src/film-person-authority.js';
+import {catalogCanonicalFilmFromD1} from '../src/canonical-catalog-reader.js';
 
 const AT = '2026-12-05T10:00:00.000Z';
-const TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190', TB = 'person:tmdb_actor/191', FILM = 'film:tmdb:1';
+const FILM = 'film:tmdb:400';
+const H = 'person:tmdb_actor/190', M = 'person:actor/clint-eastwood', B = 'person:tmdb_actor/191', S = 'person:tmdb_actor/192';
+const q = value => value == null ? 'NULL' : "'" + String(value).replace(/'/g, "''") + "'";
 const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
-const one = (file, text) => Object.values(sql(file, text)[0] || {})[0];
-const rev = (file, kind, id) => Number(one(file, `SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='${kind}' AND id='${id}'),0)`));
-const nativeKey = id => ({scheme: 'tmdb_person', value: id.split('/')[1], trusted: true});
-const writePerson = (file, id, name) => mutatePerson({DB: d1Standin(file)}, {id, expectedRevision: rev(file, 'person', id), at: AT, person: {contractVersion: 1, roleId: id.slice(7), externalIds: [nativeKey(id)], aliases: [{kind: 'name', value: name}]}});
-const writeCredits = (file, credits) => mutateFilm({DB: d1Standin(file)}, {id: FILM, expectedRevision: rev(file, 'film', FILM), at: AT, film: {contractVersion: 1, canonicalIdentity: 'tmdb:1', originalTitle: 'F', externalIds: [], aliases: []}, credits});
-const select = (file, limit = 10) => sql(file, CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',${limit},'${FILM}',${limit}`));
+const aiProof = (value, scope) => JSON.stringify({validated: true, kind: 'ru_translation', model: '@cf/test/model', promptVersion: '2026-12-05', inputDigest: 'in:1', acceptedValue: value, confidence: 'high', quality: 'shape_only', scope});
+const select = (file, limit) => sql(file, CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',${limit},'${FILM}',${limit}`));
 const mode = (file, value) => exec(file, `UPDATE canonical_person_authority SET mode='${value}',generation=generation+1 WHERE id=1;`);
-const view = rows => rows.map(row => [row.role, row.person_id, row.name]);
+const page = async file => (await catalogCanonicalFilmFromD1({DB: d1Standin(file)}, '400')).film;
 
-const file = migrated();
-exec(file, `UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
-  UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
-  UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;`);
-await writePerson(file, TA, 'Clint Eastwood');
-await writePerson(file, TD, 'Clint Eastwood');
-await writePerson(file, TB, 'Gene Hackman');
-assert.equal(one(file, `SELECT person_id FROM person_record WHERE record_id='${TD}'`), TA, 'the director record of one TMDB id is held by the actor record holder');
-await writeCredits(file, {upsert: [{personId: TD, role: 'director', ordinal: 0}, {personId: TA, role: 'actor', ordinal: 0}, {personId: TB, role: 'actor', ordinal: 1}]});
+function world() {
+  const file = migrated();
+  const person = id => `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES (${q(id)},${q(id.slice(7))},1,'${AT}');`;
+  const record = (id, holder, source) => `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES (${q(id)},${q(holder)},'${source}','${AT}','${AT}');`;
+  const original = (id, holder, value) => `INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES (${q(id)},${q(holder)},'name',${q(value)},'legacy',NULL,'original','${AT}',NULL);INSERT INTO person_alias VALUES (${q(id)},'name',${q(value)},NULL);`;
+  const shadow = (id, holder, source, ordinal) => `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${FILM}',${q(id)},${q(holder)},'actor','${source}',${ordinal},NULL,NULL,'${AT}');`;
+  exec(file, `UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+    UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+    INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${FILM}',1,'tmdb:400','Cast','${AT}');
+    INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${FILM}','tmdb','400',1,0,NULL);
+    ${[H, M, B, S].map(person).join('')}
+    ${record(H, H, 'tmdb')}${record(M, H, 'letterboxd')}${record(B, B, 'tmdb')}${record(S, S, 'tmdb')}
+    ${original(H, H, 'Clint Eastwood')}${original(B, B, 'Gene Hackman')}${original(S, S, 'Morgan Freeman')}
+    INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('${H}','localization','provisional','ai','Клинт (сырой ИИ)',NULL,'${AT}'),('${M}','localization','reviewed','owner','Клинт Иствуд!','owner','${AT}');
+    INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${B}','ai','Джин Хэкмен','m@p',${q(aiProof('Джин Хэкмен', [B, S]))},'r1','${AT}','${AT}');
+    INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('${FILM}','${H}','actor',0),('${FILM}','${M}','actor',1),('${FILM}','${B}','actor',2);
+    ${shadow(H, H, 'legacy', 0)}${shadow(M, H, 'legacy', 1)}${shadow(B, B, 'legacy', 2)}${shadow(S, S, 'tmdb', 0)}${shadow(H, H, 'tmdb', 5)}`);
+  return file;
+}
 
-// legacy: the legacy rows and ids, unchanged in shape
-assert.equal(one(file, 'SELECT mode FROM canonical_person_authority WHERE id=1'), 'legacy');
-const legacy = select(file);
-assert.deepEqual(view(legacy), [['director', TD, 'Clint Eastwood'], ['actor', TA, 'Clint Eastwood'], ['actor', TB, 'Gene Hackman']]);
-assert.deepEqual(legacy.map(row => row.role_id), ['tmdb_director/190', 'tmdb_actor/190', 'tmdb_actor/191']);
-assert.ok(legacy.every(row => Number(row.probe_rows) >= 1));
+// ---- 1. legacy: the legacy rows and the legacy names, unchanged ----
+{
+  const file = world();
+  assert.equal(Object.values(sql(file, 'SELECT mode FROM canonical_person_authority WHERE id=1')[0])[0], 'legacy');
+  const film = await page(file);
+  assert.deepEqual(film.actors, [{id: 'tmdb_actor/190', name: 'Клинт (сырой ИИ)'}, {id: 'actor/clint-eastwood', name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', name: 'Gene Hackman'}]);
+  assert.equal(film.creditsPartial, undefined);
+  assert.ok(select(file, 10).every(row => row.name_facts === null && row.original === null && Number(row.probe_full) === 0), 'a legacy row carries no canonical name facts');
 
-// canonical: the director credit is served under the holder of its record, one Person per role
-mode(file, 'canonical');
-const canonical = select(file);
-assert.deepEqual(view(canonical), [['director', TA, 'Clint Eastwood'], ['actor', TA, 'Clint Eastwood'], ['actor', TB, 'Gene Hackman']]);
-assert.deepEqual(canonical.map(row => row.role_id), ['tmdb_actor/190', 'tmdb_actor/190', 'tmdb_actor/191']);
+  // ---- 2. canonical: one effective credit per holder, decision 1 order, the shared name policy over all member records ----
+  mode(file, 'canonical');
+  const canonical = await page(file);
+  assert.deepEqual(canonical.actors.map(item => item.id), ['tmdb_actor/190', 'tmdb_actor/191', 'tmdb_actor/192'],
+    'the two legacy records of one holder are one credit; the tmdb-source row of ordinal 0 ranks after every legacy contribution');
+  assert.equal(canonical.actors[0].name, 'Клинт Иствуд!', 'a member record\'s owner name outranks the holder\'s raw provisional value and its English alias');
+  assert.equal(canonical.actors[1].name, 'Gene Hackman', 'a validated AI name whose scope spans another Person is no name: missing displays the original-alphabet name');
+  assert.equal(canonical.actors[2].name, 'Morgan Freeman');
+  assert.equal(canonical.creditsPartial, undefined, 'a complete cast is not partial');
+  // a split: the member record becomes its own Person; each side is one credit, in its first contribution's place, named by its OWN member facts
+  exec(file, `UPDATE person_record SET person_id='${M}' WHERE record_id='${M}';`);
+  assert.deepEqual((await page(file)).actors, [{id: 'tmdb_actor/190', name: 'Clint Eastwood'}, {id: 'actor/clint-eastwood', name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', name: 'Gene Hackman'}, {id: 'tmdb_actor/192', name: 'Morgan Freeman'}],
+    'after the split the holder keeps no name of the departed record (its raw AI value is no name: the original displays)');
+  exec(file, `UPDATE person_record SET person_id='${H}' WHERE record_id='${M}';`);
+  // the same AI value scoped to the holder alone is a provisional name: the scope check, not the value, refused it above
+  exec(file, `UPDATE person_localization_source SET provenance_json=${q(aiProof('Джин Хэкмен', [B]))} WHERE person_id='${B}';`);
+  assert.equal((await page(file)).actors[1].name, 'Джин Хэкмен');
+  // a malformed fact list is an unusable read, never a guessed name
+  const facts = PERSON_NAME_FACTS_SQL('g.holder') + ' AS name_facts';
+  assert.ok(CREDIT_SELECTION_SQL.includes(facts));
+  const broken = {DB: d1Standin(file, {rewrite: text => text.split(facts).join("'{bad' AS name_facts")})};
+  await assert.rejects(() => catalogCanonicalFilmFromD1(broken, '400'), error => error.code === 'canonical_read_unavailable');
 
-// a probe cut by the budget is reported through probe_rows, even when grouping leaves fewer Persons than the budget
-const cut = select(file, 1);
-assert.deepEqual(cut.filter(row => row.role === 'actor').map(row => Number(row.probe_rows)), [1]);
-assert.equal(select(file, 2).filter(row => row.role === 'actor').length, 2);
+  // ---- 3. bounded: a probe at its bound is partial though grouping leaves fewer Persons; a full legacy probe hides later-rank rows ----
+  const tiny = select(file, 1).filter(row => row.role === 'actor');
+  assert.deepEqual(tiny.map(row => [row.person_id, Number(row.probe_full)]), [[H, 0], [B, 0], [S, 0]], `${CREDIT_RAW_FACTOR} raw rows per rank are not reached by 3 legacy and 2 tmdb rows`);
+  exec(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${FILM}','${S}','${S}','actor','legacy',3,NULL,NULL,'${AT}');`);
+  const full = select(file, 1).filter(row => row.role === 'actor');
+  assert.deepEqual(full.map(row => [row.person_id, Number(row.probe_full)]), [[H, 1], [B, 1], [S, 1]], 'the legacy probe is full: only legacy contributions are served, every row is marked full');
+  assert.deepEqual(full.map(row => Number(row.ordinal)), [0, 1, 2]);
+  const cap = 200, extra = cap * CREDIT_RAW_FACTOR + CREDIT_RAW_FACTOR;
+  exec(file, Array.from({length: extra}, (_, i) => `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${FILM}','${H}','${H}','actor','tmdb',${100 + i},NULL,NULL,'${AT}');`).join(''));
+  const big = await page(file);
+  assert.deepEqual(big.actors.map(item => item.id), ['tmdb_actor/190', 'tmdb_actor/191', 'tmdb_actor/192'], 'hundreds of contributions of one holder are still one credit');
+  assert.equal(big.creditsPartial, true, 'a raw probe past its bound is partial even with three Persons');
 
-// a credit written after the flip is present in both shapes; a rollback serves the legacy rows again
-const TC = 'person:tmdb_actor/192';
-await writePerson(file, TC, 'Morgan Freeman');
-await writeCredits(file, {upsert: [{personId: TC, role: 'actor', ordinal: 2}]});
-assert.deepEqual(view(select(file)).at(-1), ['actor', TC, 'Morgan Freeman'], 'canonical serves the post-flip credit');
-mode(file, 'legacy');
-assert.deepEqual(view(select(file)), [['director', TD, 'Clint Eastwood'], ['actor', TA, 'Clint Eastwood'], ['actor', TB, 'Gene Hackman'], ['actor', TC, 'Morgan Freeman']], 'the rollback serves the legacy rows, the post-flip credit included');
+  // ---- 4. rollback: the legacy rows and names again ----
+  mode(file, 'legacy');
+  assert.deepEqual((await page(file)).actors, film.actors, 'the rollback serves exactly the legacy page');
+  fs.rmSync(file, {force: true});
+}
 
-// one statement: the mode and the rows are read together (no separate mode read a flip could interleave with)
-assert.equal((CREDIT_SELECTION_SQL.match(/\?/g) || []).length, 4, 'the parameters are unchanged');
-assert.ok(/^\s*SELECT/i.test(CREDIT_SELECTION_SQL));
-fs.rmSync(file, {force: true});
-console.log('canonical person credit reader mode: legacy rows in legacy mode, holders in canonical mode, rollback restores legacy reads: ok');
+// ---- 5. the statement: unchanged parameters, a SELECT, both representations behind indexed per-rank probes ----
+{
+  assert.equal((CREDIT_SELECTION_SQL.match(/\?/g) || []).length, 4, 'the parameters are unchanged');
+  assert.ok(/^\s*SELECT/i.test(CREDIT_SELECTION_SQL));
+  const file = world();
+  const plan = sqliteSync([file], {input: 'EXPLAIN QUERY PLAN ' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',10,'${FILM}',10`) + ';', encoding: 'utf8'}).stdout.split('\n').map(line => line.replace(/^[\s|`-]+/, '').trim());
+  assert.equal(plan.filter(line => /^SEARCH film_person_credit_record USING INDEX film_person_credit_record_by_film \(film_id=\? AND role=\?\)/.test(line)).length, 4, 'two ranks x two roles, each an indexed range probe\n' + plan.join('\n'));
+  assert.ok(!plan.some(line => /^SCAN (film_person_credit_record|film_person_credit|person_record|person)\b/.test(line)), 'no base table is scanned\n' + plan.join('\n'));
+  fs.rmSync(file, {force: true});
+}
+console.log('canonical person credit reader mode: legacy unchanged, canonical effective credits named by the shared policy, bounded partial, rollback: ok');
