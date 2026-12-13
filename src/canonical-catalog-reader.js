@@ -267,12 +267,13 @@ export async function catalogEventFilmTitles(env,refs,titleReader){
  return out;
 }
 // AIR-937 (ADR 0243 §2, §9, §10). Dark current-title read for programme, Watchlist and Finds slots. No route calls it: GET /api/programme and
-// GET /api/watchlist keep localizedTitleStore, and Finds keeps the catalog record's title, until a separate cutover. An item is {key?, id, tmdbId?}:
-// the document id the surface already shows (tmdb_<n> or a Letterboxd id). A title, a year or a slug is not an identity. The Film is the one provenClaimFilms
-// accepts. Titles come from the injected titleReader (displayTitles), asked in chunks of EVENT_FILM_CHUNK and grouped by that film.id, so one Film is read once.
-// The display state is the detail route's: resolved; title_conflict with its candidates and no lower tier; title_missing with no invented value (a labelled
-// original title is the caller's choice, not this reader's); unavailable when the reader fails (no guessed title); unproven when the identity is not one Film.
-// A generation move is refused. Nothing is written, no permalink is emitted, and the input items are not mutated.
+// GET /api/watchlist keep localizedTitleStore, and Finds keeps the catalog record's title, until a separate cutover. An item is {key?, id, tmdbId?}.
+// A title, a year or a slug is not an identity. The Film is the one provenClaimFilms accepts. Titles come from the injected titleReader (displayTitles),
+// asked in chunks of EVENT_FILM_CHUNK and grouped by that film.id, so one Film is read once. The display state is the detail route's: resolved;
+// title_conflict with its candidates and no lower tier; title_missing with no invented value (a labelled original title is the caller's choice, not this
+// reader's); unavailable when the reader fails (no guessed title); unproven when the identity is not one Film. A supplied id or tmdbId that is not a typed
+// identity is unproven too: it is not dropped, and it is not replaced by the other field. A generation move is refused. Nothing is written, no permalink is
+// emitted, and the input items are not mutated.
 export async function catalogSurfaceTitles(env,items,titleReader){
  if(typeof titleReader!=='function')throw failed('canonical_read_invalid');
  const slots=[],wanted=new Map(),seen=new Set();
@@ -316,11 +317,27 @@ export async function catalogSurfaceTitles(env,items,titleReader){
  return out;
 }
 function unprovenSlot(){return {filmId:null,display:{state:'unproven',title:null}};}
+// '' is absence (null, omitted or ''), a movie id is a usable hint, and null means a value was supplied and is not a movie id. Absence is not trimmed or coerced out of a bad value.
+function statedMovie(value){
+ if(value==null||value==='')return '';
+ const text=typeof value==='number'?Number.isSafeInteger(value)?String(value):null:typeof value==='string'?value:null;
+ return text!=null&&MOVIE_ID.test(text)?text:null;
+}
+// Programme and Watchlist members are Letterboxd ids; tmdbId on them is null, omitted or '' when the member has no movie id, and a number or a decimal string when it does.
+// A Finds entry from catalogAvailable carries id (the catalog record id, normally tmdb_<n>) and tmdbId as that movie's decimal string. A tmdb_ prefix that is not exactly
+// tmdb_<movie id> is a malformed typed document id and lends nothing, including the tmdbId beside it. No document id at all, with a valid tmdbId, is the one standalone TMDB claim.
 function surfaceClaim(item){
- const id=item.id==null?'':String(item.id),tmdbField=item.tmdbId==null?'':String(item.tmdbId),movie=/^[1-9]\d{0,11}$/,fromId=/^tmdb_([1-9]\d{0,11})$/.exec(id);
- if(fromId){if(movie.test(tmdbField)&&tmdbField!==fromId[1])return null;return {scheme:'tmdb',value:fromId[1],hint:''};}
- if(LID.test(id)&&!id.startsWith('tmdb_'))return {scheme:'letterboxd',value:id,hint:movie.test(tmdbField)?tmdbField:''};
- if(movie.test(tmdbField))return {scheme:'tmdb',value:tmdbField,hint:''};
+ const movie=statedMovie(item.tmdbId);
+ if(movie===null)return null;
+ const id=item.id;
+ if(id==null||id==='')return movie?{scheme:'tmdb',value:movie,hint:''}:null;
+ if(typeof id!=='string')return null;
+ if(id.startsWith('tmdb_')){
+  const from=/^tmdb_([1-9]\d{0,11})$/.exec(id);
+  if(!from||(movie&&movie!==from[1]))return null;
+  return {scheme:'tmdb',value:from[1],hint:''};
+ }
+ if(LID.test(id))return {scheme:'letterboxd',value:id,hint:movie};
  return null;
 }
 function surfaceDisplay(resolved){

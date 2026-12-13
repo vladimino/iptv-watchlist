@@ -64,6 +64,20 @@ const surfaces=()=>[
  {key:'foreign',id:'tmdb_6950',tmdbId:'999',title:'Foreign'},
  {key:'disagree',id:'21io',tmdbId:'998',title:'Other film'},
  {key:'unknown',id:'no-such-lid',title:'Unknown'},
+ {key:'programme-number',id:'21io',tmdbId:6950,title:'Programme number',original:'Outbreak'},
+ {key:'programme-null',id:'21io',tmdbId:null,title:'Programme without a movie id'},
+ {key:'watchlist-member',id:'21io',title:'Watchlist member',year:1995},
+ {key:'watchlist-empty',id:'21io',tmdbId:'',title:'Watchlist empty movie id'},
+ {key:'finds-record',id:'tmdb_6950',tmdbId:'6950',canonicalIdentity:'tmdb:6950',title:'Finds record',original:'Outbreak',year:1995},
+ {key:'bare-tmdb',tmdbId:'6950',title:'No document id'},
+ {key:'bad-hint',id:'21io',tmdbId:'bad',title:'Malformed hint'},
+ {key:'bad-on-tmdb',id:'tmdb_6950',tmdbId:'bad',title:'Malformed hint on a typed id'},
+ {key:'bad-document',id:'tmdb_bad',tmdbId:'6950',title:'Malformed typed id'},
+ {key:'tv-document',id:'tmdb_tv:6950',tmdbId:'6950',title:'Other typed id'},
+ {key:'padded',id:'tmdb_06950',tmdbId:'6950',title:'Leading zero'},
+ {key:'spaced-hint',id:'21io',tmdbId:' 6950',title:'Untrimmed hint'},
+ {key:'zero-hint',id:'21io',tmdbId:0,title:'Zero is not a movie id'},
+ {key:'junk-id',id:'not a lid',tmdbId:'6950',title:'Supplied id is not a document id'},
 ];
 
 const file=database();
@@ -82,9 +96,9 @@ assert.deepEqual(asked,[['film:tmdb:6950','film:tmdb:100','film:tmdb:108','film:
 assert.equal(seen.some(sql=>/^\s*(INSERT|UPDATE|DELETE|REPLACE)/i.test(sql)),false,'a title read writes nothing');
 
 const detail=async segment=>(await filmDetailVerdict(env,segment)).display;
-for(const key of ['programme','watchlist','finds']){
+for(const key of ['programme','watchlist','finds','programme-number','programme-null','watchlist-member','watchlist-empty','finds-record','bare-tmdb']){
  assert.equal(out.get(key).filmId,'film:tmdb:6950',key);
- assert.deepEqual(out.get(key).display,await detail(key==='programme'?'21io':'tmdb_6950'),key+' matches the canonical detail title');
+ assert.deepEqual(out.get(key).display,await detail(key==='programme'||key.startsWith('programme-')||key.startsWith('watchlist-')?'21io':'tmdb_6950'),key+' matches the canonical detail title');
 }
 assert.equal(out.get('programme').display.title.value,'Эпидемия');
 assert.deepEqual(out.get('reviewed').display,await detail('tmdb_100'));
@@ -99,9 +113,28 @@ assert.deepEqual(out.get('conflict').display.conflict.candidates.map(item=>item.
 assert.deepEqual(out.get('missing').display,await detail('tmdb_104'));
 assert.equal(out.get('missing').display.state,'title_missing');
 assert.equal(out.get('missing').display.title,null,'a missing title is not replaced by the original or the document title');
-for(const key of ['retired','claim','redirect','foreign','disagree','unknown']){
+for(const key of ['retired','claim','redirect','foreign','disagree','unknown','bad-hint','bad-on-tmdb','bad-document','tv-document','padded','spaced-hint','zero-hint','junk-id']){
  assert.equal(out.get(key).filmId,null,key);
  assert.deepEqual(out.get(key).display,{state:'unproven',title:null},key+' lends no title');
+}
+{
+ const malformed=[
+  {key:'bad-hint',id:'21io',tmdbId:'bad'},
+  {key:'bad-on-tmdb',id:'tmdb_6950',tmdbId:'nope'},
+  {key:'bad-document',id:'tmdb_bad',tmdbId:'6950'},
+  {key:'tv-document',id:'tmdb_tv:6950',tmdbId:'6950'},
+  {key:'padded',id:'tmdb_06950',tmdbId:'6950'},
+  {key:'spaced-hint',id:'21io',tmdbId:' 6950'},
+  {key:'zero-hint',id:'21io',tmdbId:0},
+  {key:'junk-id',id:'not a lid',tmdbId:'6950'},
+  {key:'numeric-id',id:6950,tmdbId:'6950'},
+ ];
+ const askedAlone=[],queries=[];
+ const aloneDb=env.DB,countingAlone={...aloneDb,prepare(sql){queries.push(sql);return aloneDb.prepare(sql);}};
+ const alone=await Reader.catalogSurfaceTitles({DB:countingAlone,R2:noR2},malformed,async ids=>{askedAlone.push(ids);return ReadModel.displayTitles({DB:countingAlone,R2:noR2},ids);});
+ assert.deepEqual(askedAlone,[],'a malformed stated identity is not looked up by dropping the bad field');
+ assert.equal(queries.length,0,'a page of only malformed identities reads nothing');
+ for(const item of malformed)assert.deepEqual(alone.get(item.key),{filmId:null,display:{state:'unproven',title:null}},item.key);
 }
 assert.notEqual((await filmDetailVerdict(env,'tmdb_102')).verdict,'found');
 assert.notEqual((await filmDetailVerdict(env,'tmdb_103')).verdict,'found');

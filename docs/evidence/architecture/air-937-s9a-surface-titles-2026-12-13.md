@@ -22,7 +22,13 @@ come from the real `displayTitles`. The detail verdict is the real `filmDetailVe
 - **Conflict and missing.** Two owner values are `title_conflict` with those candidates and no title; the provisional row is not
   a fallback. A Film with only `original_title` is `title_missing` and the original is not copied.
 - **Unproven.** A retirement, a contested claim, a redirect source, a stated movie id that disagrees with the owner, and an
-  unknown id are `unproven` with no title. The slots are not mutated. No statement is an insert, update or delete.
+  unknown id are `unproven` with no title. A present `tmdbId` that is not a movie id (`bad`, `0`, a space, a non-string) is
+  unproven on both a Letterboxd id and `tmdb_<n>`, and the other field is not used after it is dropped. A `tmdb_` id that is
+  not exactly `tmdb_<n>` (`tmdb_bad`, `tmdb_06950`, `tmdb_tv:6950`) is unproven even beside a valid `tmdbId`. A supplied id
+  that is neither a Letterboxd id nor `tmdb_<n>` is unproven beside a valid `tmdbId`. Absence (`null`, omitted, `''`) on a
+  Letterboxd member still resolves that member; no document id plus a valid `tmdbId` is the one standalone TMDB claim.
+  A page of only those malformed slots calls the title reader zero times and runs no statement. The slots are not mutated.
+  No statement is an insert, update or delete.
 - **Faults.** A throwing title read is `unavailable` with no value and the proven `film.id` kept. `film_person_generation_moved`
   rejects the call. A marker that is not open rejects it. A missing title reader is `canonical_read_invalid`.
 - **Reads.** On this stand-in, 1 Film and 80 Films each take 30 statements and one title-reader call. 81 Films take 48 statements
