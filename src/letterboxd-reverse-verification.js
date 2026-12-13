@@ -3,9 +3,9 @@
 // pins, and composes the dormant transport (src/letterboxd-reverse-transport.js) with the dormant adapter's classifier. It is DEPLOYED INACTIVE: `REVERSE_VERIFICATION_GRANT` is `null`, so every
 // execution request is refused BEFORE its first effect (no pin read, no fetch, no coordinator, no write) and a deploy authorizes nothing.
 //
-// PHASE 1 ONLY, READ/CLASSIFY ONLY. The transport is composed with `allowImport:false` and no zero-result recognizer: `resolveOrImport` refuses without fetching and `not_imported` is unreachable. No `acquire`,
+// PHASE 1 ONLY, READ/CLASSIFY ONLY. The transport is composed with `allowImport:false`: `resolveOrImport` refuses without fetching (a zero-result recognizer and `not_imported` no longer exist: owner decision 2026-12-13, AIR-825). No `acquire`,
 // no route member, no Film, claim, evidence, refusal, receipt or Discovery write is ever made here. The only writes this composition can cause are the existing shared-cooldown rows the coordinator writes for a SENT
-// 429/403/challenge (single recording: the transport records each response once through the coordinator, and nothing here records again). Phase 2 (an import), the recognizer slice, S7 and every other route are outside it.
+// 429/403/challenge (single recording: the transport records each response once through the coordinator, and nothing here records again). Phase 2 (an import), S7 and every other route are outside it.
 //
 // BINDING OF THE GO. The grant is a reviewed code constant, not a flag, an environment value or a new store: activating Phase 1 is a separate reviewed delivery that fills it with
 // `{phase:'phase1', ids:[...exactly REVERSE_PHASE1_IDS], pinDigest, expiresAt}` for the then-live Phase 0 pins. The serving head SHA is recorded by the operator out of band (it cannot be inside the digest of the code that
@@ -14,7 +14,7 @@
 // NO DURABLE INTENT FOR PHASE 1 (owner decision 2026-12-09, variant A, https://trello.com/c/K4S88IeS#comment-6b19835e52673ca60847f394). Phase 1 is an operator-authorized bounded read/classify verification WITHOUT a new
 // persistent intent/receipt store, migration or R2 operational authority. It therefore does NOT promise crash-safe exactly-once across repeated submissions and makes no durable one-shot or global budget claim: the bound is
 // per invocation (the grant's exact scope and expiry, fresh strict pins, the shared cooldown, Watchlist priority, the physical send boundary and deadline, honest per-invocation accounting). It structurally cannot import
-// (`allowImport:false`, no recognizer), so a repeated or lost-response submission can only read again. Phase 2 (an import) remains forbidden and requires a durable pre-send claim, read-first lost-reply reconciliation and a separate GO.
+// (`allowImport:false`), so a repeated or lost-response submission can only read again. Phase 2 (an import) remains forbidden and requires a durable pre-send claim, read-first lost-reply reconciliation and a separate GO.
 //
 // WHAT IS COMPOSED PER ID (sequential, at least REVERSE_SPACING_MS between ids, composition-enforced; neither the adapter nor the transport sleeps): the injected `preflight` (TMDB movie-detail check and the indexed settled-pair read,
 // for the two positive ids), then `transport.readState` and the adapter's `classifyReverseAnswer`. A stop (challenge, 403, 429, priority, cooldown, budget, deadline) or an unverified positive halts the rest as `not_attempted`.
@@ -169,7 +169,7 @@ export function evaluateDiagnosticAuthorization({grant=REVERSE_SEARCH_DIAGNOSTIC
 }
 
 // Sanitized structural observation of one readState answer: classes, counts and typed capture facts only, never response text. It uses the SAME structural predicates as the transport's `readState` (the exact search URL for this
-// id, complete markup, the candidate paths, the next-page marker): a page that does not satisfy them is an incomplete capture and never proof of absence. The recognizer stays separate and disabled.
+// id, complete markup, the candidate paths, the next-page marker): a page that does not satisfy them is an incomplete capture and never proof of absence.
 const NEXT_PAGE=/<a\b[^>]*class="[^"]*\bnext\b[^"]*"/i; // identical to the transport's own marker
 const COMPLETE_MARKUP=/<\/html\s*>\s*$/i;                // identical to the transport's completeness check
 function observe(answer,tmdb){
@@ -333,7 +333,7 @@ export async function runPhase1(deps={}){
   // the transport's own operation deadline is capped by what is left of the outer one
   const left=endsAt-Date.now();
   if(!(left>0)){latch.expired=true;halt(tmdb,'composition_deadline_exceeded',{outcome:'not_attempted'});continue;}
-  // read/classify only: allowImport is false and no recognizer is given, so no /tmdb/ request and no not_imported answer are reachable from this composition.
+  // read/classify only: allowImport is false, so no /tmdb/ request is reachable from this composition.
   const transport=createReverseTransport({authorized:true,allowImport:false,fetchImpl:physicalTransport,coordinator,env,knownLanding:deps.knownLanding,yieldToWatchlist,operationMs:Math.min(REVERSE_TRANSPORT_OPERATION_MS,left)});
   let answer;
   try{answer=await within(()=>transport.readState({tmdb}));}catch{answer={kind:'failure',cause:'network'};}
@@ -352,14 +352,14 @@ export async function runPhase1(deps={}){
   if(verdict.state==='verified')entry.evidence={lid:verdict.lid,slug:verdict.slug,path:verdict.path,title:verdict.title,year:verdict.year,proofDigest:verdict.proofDigest,observedAt:verdict.observedAt};
   outcomes.push(entry);
   if(isControl)control={tmdb,zeroResult:classified?zeroResultOf(observation,verdict):'not_observed',capture:observation.capture,why:classified?observation.why:'classification_failed',state:verdict.state,reason:verdict.reason??null,observation};
-  // stop conditions of the runbook: a transport stop, or an unverified positive (the control id is expected to be unresolved: it only captures the zero-result shape read-only)
+  // stop conditions of the runbook: a transport stop, or an unverified positive (the control id is expected to be unresolved: a read-only capture, never proof of absence)
   if(verdict.stop===true||(!isControl&&verdict.state!=='verified'))stopped={tmdb,reason:verdict.reason??verdict.state};
  }
  return {ok:true,outcomes,stopped,control:control||{tmdb:REVERSE_PHASE1_CONTROL,zeroResult:'unavailable',capture:'unavailable',why:'control_not_attempted',state:null,reason:'control_not_attempted',observation:null},requests:snapshot()};
 }
 
 // Composition of ONE search diagnostic (AIR-825). Every dependency is injected; an incomplete composition refuses before the first effect. It performs at most ONE physical send, counted at the physical boundary and refused
-// there a second time regardless of what a caller does: no preflight (so no TMDB request), no known-landing lookup, no recognizer, no `/tmdb/` request, no redirect follow, no retry and no second id. The pins are verified
+// there a second time regardless of what a caller does: no preflight (so no TMDB request), no known-landing lookup, no `/tmdb/` request, no redirect follow, no retry and no second id. The pins are verified
 // again at the effect boundary and the whole composition is bounded by ONE deadline. A stop (challenge, 403, 429, priority, cooldown, deadline) is typed and final.
 // -> {ok:false, reason} | {ok:true, outcome:'captured'|'stopped'|'failed', tmdb, observation, stopped:null|{reason}, failure:null|{cause, reason}, requests:{preflight:{total:0}, transport:{...}}}
 // `captured`: a response was received and observed (`observation.capture` says `complete` or `incomplete`; a legitimate 3xx is a capture and is never followed). `stopped`: a typed stop (priority, cooldown, signal, challenge, deadline, changed pins).
@@ -395,7 +395,7 @@ export async function runSearchDiagnostic(deps={}){
  if(!plain(pinCheck)||pinCheck.ok!==true)return stop('pins_changed:'+(plain(pinCheck)&&typeof pinCheck.reason==='string'?pinCheck.reason:'unknown'));
  const left=endsAt-Date.now();
  if(!(left>0)){latch.expired=true;return stop('composition_deadline_exceeded');}
- // no `knownLanding`, no recognizer and `allowImport:false`: the transport can only capture the exact search page, once
+ // no `knownLanding` and `allowImport:false`: the transport can only capture the exact search page, once
  const transport=createReverseTransport({authorized:true,allowImport:false,fetchImpl:physical,coordinator,env,yieldToWatchlist,operationMs:Math.min(REVERSE_TRANSPORT_OPERATION_MS,left)});
  let answer;
  try{answer=await within(()=>transport.captureSearch({tmdb}));}catch{answer={kind:'failure',cause:'network'};}

@@ -349,4 +349,124 @@ assert.throws(()=>Harness.consistencyChecks({
  film_search_sort_orphans:0,redirect_sources_still_films:0,
 }),e=>e.code==='consistency_sort_coverage');
 
+// Load pacing: fixed gap + pre-send soft duration trigger; waits never resend; STOP/wall checked around sleeps.
+{
+ let clock=0;const sleeps=[];
+ const pacer=Harness.createLoadPacer({minGapMs:0,windowMs:10000,maxProviderMsPerWindow:2500},{now:()=>clock,sleep:async ms=>{sleeps.push(ms);clock+=ms;}});
+ await pacer.beforeBatch();
+ pacer.afterBatch(1500);clock+=100;
+ await pacer.beforeBatch();
+ assert.deepEqual(sleeps,[],'below soft trigger: no wait');
+ pacer.afterBatch(1500);clock+=100;
+ await pacer.beforeBatch();
+ assert.deepEqual(sleeps,[9800],'soft trigger reached: wait until oldest entry leaves the window');
+ assert.equal(pacer.stats.windowWaits,1);
+ assert.equal(pacer.stats.maxWindowProviderMs,3000,'one batch may overshoot the soft trigger');
+}
+{
+ // Cheap/zero-duration batches are still spaced by the fixed gap after each completed batch.
+ let clock=0;const sleeps=[];
+ const pacer=Harness.createLoadPacer(Harness.R2_LOAD_PACE,{now:()=>clock,sleep:async ms=>{sleeps.push(ms);clock+=ms;}});
+ for(let i=0;i<4;i+=1){await pacer.beforeBatch(Harness.createBudget());pacer.afterBatch(0);clock+=20;}
+ assert.deepEqual(sleeps,[280,280,280],'zero-duration batches wait minGapMs minus elapsed since completion');
+ assert.equal(pacer.stats.gapWaits,3);
+ assert.equal(pacer.stats.windowWaits,0);
+}
+for(const bad of [{minGapMs:300,windowMs:0,maxProviderMsPerWindow:1},{minGapMs:NaN,windowMs:10000,maxProviderMsPerWindow:2500},{minGapMs:300,windowMs:10000,maxProviderMsPerWindow:Infinity},{minGapMs:-1,windowMs:10000,maxProviderMsPerWindow:2500}]){
+ assert.throws(()=>Harness.createLoadPacer(bad),e=>e.code==='configuration');
+}
+{
+ // A wait that would outlast the remaining wall budget latches STOP before sleeping; no next send.
+ const budget=Harness.createBudget();
+ budget.startedAt=Date.now()-(budget.caps.msWallTotal-100);
+ let clock=0;let slept=0;
+ const pacer=Harness.createLoadPacer({minGapMs:300,windowMs:10000,maxProviderMsPerWindow:2500},{now:()=>clock,sleep:async ms=>{slept+=ms;clock+=ms;}});
+ pacer.afterBatch(3000);
+ await assert.rejects(()=>pacer.beforeBatch(budget),e=>e.code==='cap_wall_pace');
+ assert.equal(slept,0);
+ assert.equal(budget.stop?.code,'cap_wall_pace');
+ await assert.rejects(()=>pacer.beforeBatch(budget),e=>e.code==='cap_wall_pace','sticky STOP refuses before any wait');
+}
+{
+ // STOP latched during a sleep is observed after waking (no send).
+ const budget=Harness.createBudget();
+ let clock=0;
+ const pacer=Harness.createLoadPacer(Harness.R2_LOAD_PACE,{now:()=>clock,sleep:async ms=>{clock+=ms;Harness.latchStop(budget,new Error('external stop'));}});
+ pacer.afterBatch(0);
+ await assert.rejects(()=>pacer.beforeBatch(budget),e=>e.code==='stop');
+}
+{
+ const table={id:'film_alias'};
+ const rows=Array.from({length:5},(_,i)=>({film_id:'f'+i,kind:'alt',value:'v'+i}));
+ const budget=Harness.createBudget({...Harness.R2_CAPS,loadBatchStatements:2});
+ let sends=0;const requests=[];
+ const meta={rows_read:0,rows_written:1,duration:400};
+ const adapter={readOnly:false,requests,db:{
+  prepare:sql=>({bind:(...params)=>({sql,params})}),
+  async batch(prepared){
+   sends+=1;
+   if(sends===2)throw Object.assign(new Error('D1 DB is overloaded.'),{code:'provider_write_refused',details:{status:429}});
+   requests.push({metas:prepared.map(()=>meta)});
+   return prepared.map(()=>({success:true,results:[],meta}));
+  },
+ }};
+ let clock=0;
+ const pacer=Harness.createLoadPacer(Harness.R2_LOAD_PACE,{now:()=>clock,sleep:async ms=>{clock+=ms;}});
+ await assert.rejects(()=>Harness.loadTable(adapter,table,rows,budget,{pacer}),e=>{
+  assert.equal(e.code,'load_refused');
+  assert.deepEqual({table:e.details.table,batchIndex:e.details.batchIndex,attempted:e.details.attemptedStatements,acceptedBatches:e.details.acceptedBatches,acceptedStatements:e.details.acceptedStatements,tableStatements:e.details.tableStatements,status:e.details.providerStatus,reason:e.details.reason},
+   {table:'film_alias',batchIndex:1,attempted:2,acceptedBatches:1,acceptedStatements:2,tableStatements:5,status:429,reason:'provider_429_resource_window'});
+  assert.equal('providerMessage' in e.details,false,'raw provider message stays out of diagnostics');
+  return true;
+ });
+ assert.equal(sends,2,'refused batch is not retried');
+ assert.equal(budget.stop?.code,'load_refused','refusal latches sticky STOP');
+ assert.throws(()=>Harness.holdpointBeforeRequest(budget,{kind:'load'}),e=>e.code==='load_refused');
+}
+
+// Owner marker: equality with the exported row, no generation threshold (R2 second attempt: production d1/1/open).
+assert.deepEqual(Harness.assertOwnerMarker({mode:'d1',generation:1,writes:'open'},{id:1,mode:'d1',generation:1,mirror_generation:1,mirror_etag:null,writes:'open'}),{mode:'d1',generation:1,writes:'open'});
+for(const [got,want] of [
+ [{mode:'r2',generation:0,writes:'open'},{mode:'d1',generation:1,writes:'open'}],
+ [{mode:'d1',generation:1,writes:'open'},{mode:'d1',generation:2,writes:'open'}],
+ [{mode:'d1',generation:1,writes:'held'},{mode:'d1',generation:1,writes:'open'}],
+ [{mode:'r2',generation:0,writes:'open'},{mode:'r2',generation:0,writes:'open'}],
+ [null,{mode:'d1',generation:1,writes:'open'}],
+ [{mode:'d1',generation:1,writes:'open'},undefined],
+]){
+ assert.throws(()=>Harness.assertOwnerMarker(got,want),e=>e.code==='owner_marker');
+}
+
+// Catalog title resolution uses the read model's chunk (80): complete ids, identical titles, bounded calls.
+{
+ const ids=Array.from({length:170},(_,i)=>'f'+String(i).padStart(3,'0'));
+ const sizes=[];
+ const model={CANONICAL_READ_CHUNK:80,CANONICAL_READ_MAX_IDS:200,async displayTitles(env,chunk){sizes.push(chunk.length);return {titles:new Map(chunk.map(id=>[id,{value:'t-'+id}]))};}};
+ const budget=Harness.createBudget();
+ const titles=await Harness.resolveCatalogTitles(model,{},ids,budget);
+ assert.deepEqual(sizes,[80,80,10],'3 calls instead of 9 at the former 20-id chunk');
+ assert.deepEqual([...titles.keys()],ids);
+ assert.ok(ids.every(id=>titles.get(id)==='t-'+id));
+ assert.deepEqual(budget.titleResolution,{total:170,chunks:3,ids:170,chunkSize:80});
+ await assert.rejects(()=>Harness.resolveCatalogTitles({...model,CANONICAL_READ_CHUNK:500},{},ids),e=>e.code==='configuration');
+ const stopped=Harness.createBudget();Harness.latchStop(stopped,new Error('x'));
+ await assert.rejects(()=>Harness.resolveCatalogTitles(model,{},ids,stopped),e=>e.code==='stop');
+ // Real read model on the offline v73 lifecycle: the 80-id chunk yields the same catalog, parity and index image
+ // as the former 20-id chunk, with fewer title calls.
+ const Model=await import('../src/canonical-read-model.js');
+ assert.equal(Model.CANONICAL_READ_CHUNK,80);
+ const runWith=async chunk=>{
+  const calls=[];
+  const ReadModel={...Model,CANONICAL_READ_CHUNK:chunk,async displayTitles(env,list){calls.push(list.length);return Model.displayTitles(env,list);}};
+  const sourceFile=migrated();
+  Harness.seedR2LifecycleSource(text=>exec(sourceFile,text));
+  const result=await Harness.runOfflineLifecycle({sourceDb:d1Standin(sourceFile),shadowDb:d1Standin(migrated()),pageRows:2,ReadModel});
+  const strip=r=>JSON.stringify({classes:r.classes.map(({provider,work,...rest})=>rest),indexImage:r.indexImage,tableCounts:r.tableCounts});
+  return {calls,key:strip(result.lifecycle??result)};
+ };
+ const at20=await runWith(20),at80=await runWith(80);
+ assert.equal(at80.key,at20.key,'same parity/index image/counts at 80 and 20');
+ assert.ok(at80.calls.every(n=>n<=80)&&at80.calls.length<at20.calls.length,'fewer, bounded title calls');
+}
+
 console.log('ok film-search-r2-harness');

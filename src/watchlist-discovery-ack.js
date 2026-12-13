@@ -15,6 +15,23 @@ const OBJECTS=['watchlist_discovery_ack','watchlist_discovery_ack_forward','watc
 // (add v1, remove v2, re-add v3: v1 is superseded and cannot settle on v3's membership). The identity is live only while the trusted Letterboxd claim still resolves to the stored Film.
 const OCCURRENCE_LIVE=" AND NOT EXISTS (SELECT 1 FROM watchlist_discovery_ack n WHERE n.lid=watchlist_discovery_ack.lid AND n.watchlist_version>watchlist_discovery_ack.watchlist_version) AND NOT EXISTS (SELECT 1 FROM watchlist_change c2 JOIN watchlist_snapshot s2 ON s2.snapshot_id=c2.snapshot_id WHERE c2.lid=watchlist_discovery_ack.lid AND s2.version>watchlist_discovery_ack.watchlist_version) AND EXISTS (SELECT 1 FROM watchlist_current cur JOIN watchlist_snapshot s3 ON s3.version=cur.version JOIN watchlist_member m ON m.snapshot_id=s3.snapshot_id WHERE cur.id=1 AND m.lid=watchlist_discovery_ack.lid)";
 const IDENTITY_LIVE=" AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=watchlist_discovery_ack.lid AND e.trusted=1 AND e.conflicting=0 AND COALESCE((SELECT r.to_film_id FROM film_redirect r WHERE r.from_id=e.film_id), e.film_id)=? AND NOT EXISTS (SELECT 1 FROM film_external_id x WHERE x.scheme='letterboxd' AND x.value=e.value AND (x.conflicting=1 OR (x.trusted=1 AND x.film_id<>e.film_id))))";
+// A settled `ready` receipt is bound to the same proof the settlement read. The typed showing clause is the binder's captured plan: the show's references are a tuple of that plan and every capture still matches (`validitySql` is `singlePlanValiditySql`, the existing guard, not a second resolver). Without that plan the clause matches nothing. The legacy clause is the storage-key seek, and a retired TMDB alias is not a current claim. The readiness clause re-reads the exact core rows and metadata values that `usableCoreReadiness` judged.
+const legacyShow=count=>{const n=Math.max(1,count|0);return " AND EXISTS (SELECT 1 FROM published_epg_show h WHERE h.programme_run_id=? AND h.film_id IN ("+Array.from({length:n},()=>'?').join(',')+"))";};
+const CANONICAL_SHOW=" AND EXISTS (SELECT 1 FROM published_epg_show h WHERE h.programme_run_id=? AND h.canonical_film_id=? AND h.canonical_film_id IS NOT NULL AND (h.source_lid IS NOT NULL OR h.source_tmdb IS NOT NULL) AND EXISTS (SELECT 1 FROM json_each(json_extract(?, '$.t')) t WHERE h.source_lid IS json_extract(t.value,'$[0]') AND h.source_tmdb IS json_extract(t.value,'$[1]') AND json_extract(t.value,'$[2]')=?))";
+const LEGACY_CLAIM=" AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.trusted=1 AND e.conflicting=0 AND ((e.scheme='tmdb' AND ('tmdb_'||e.value)=?) OR (e.scheme='letterboxd' AND e.value=?)) AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)))";
+const READINESS_PIN=" AND EXISTS (SELECT 1 FROM film_metadata m WHERE m.film_id=? AND m.year IS ? AND m.runtime IS ? AND m.synopsis IS ? AND m.poster IS ? AND m.url IS ? AND m.genres_json IS ?) AND (SELECT COUNT(*) FROM catalog_enrichment_state s WHERE s.film_id=? AND s.part='core' AND s.status<>'not_applicable')=? AND NOT EXISTS (SELECT 1 FROM catalog_enrichment_state s WHERE s.film_id=? AND s.part='core' AND s.status<>'not_applicable' AND NOT EXISTS (SELECT 1 FROM json_each(?) j WHERE s.source=json_extract(j.value,'$.source') AND s.slot=json_extract(j.value,'$.slot') AND s.status=json_extract(j.value,'$.status') AND s.updated_at=json_extract(j.value,'$.updatedAt'))) AND EXISTS (SELECT 1 FROM film_external_id e WHERE e.film_id=? AND e.trusted=1 AND e.conflicting=0 AND e.scheme IN ('tmdb','letterboxd'))";
+export function servingClauses(guard){
+ if(!guard||(guard.mode!=='canonical'&&guard.mode!=='legacy')||typeof guard.filmId!=='string'||!guard.filmId||!guard.pin)return {sql:' AND 0',binds:[]};
+ const pin=guard.pin;
+ const ids=[guard.filmId,...(Array.isArray(guard.storageIds)?guard.storageIds.filter(id=>typeof id==='string'&&id&&id!==guard.filmId):[])];
+ const canonical=guard.mode==='canonical'&&typeof guard.plan==='string'&&guard.plan&&typeof guard.validitySql==='string'&&guard.validitySql;
+ const show=canonical?CANONICAL_SHOW:guard.mode==='canonical'?' AND 0':legacyShow(ids.length);
+ const showBinds=canonical?[guard.programmeGeneration,guard.filmId,guard.plan,guard.filmId]:guard.mode==='canonical'?[]:[guard.programmeGeneration,...ids];
+ const claimSql=canonical||guard.mode==='canonical'?'':ids.slice(1).map(()=>LEGACY_CLAIM).join('');
+ const claimBinds=canonical||guard.mode==='canonical'?[]:ids.slice(1).flatMap(id=>[guard.filmId,id,id]);
+ const proof=canonical?["UPDATE discovery_cas SET ok=CASE WHEN "+guard.validitySql+" THEN 1 ELSE 0 END WHERE id=1",[guard.plan]]:null;
+ return {sql:show+claimSql+READINESS_PIN,binds:[...showBinds,...claimBinds,guard.filmId,pin.year??null,pin.runtime??null,pin.synopsis??null,pin.poster??null,pin.url??null,pin.genresJson??null,guard.filmId,pin.coreCount,guard.filmId,pin.coreJson,guard.filmId],proof};
+}
 const HAS_ACK='EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version)';
 
 const database=source=>source&&typeof source.prepare==='function'?source:(source?.DB&&typeof source.DB.prepare==='function'?source.DB:null);
@@ -104,7 +121,7 @@ export async function installWatermark(source,ctx={}){
 }
 
 // One exact change becomes a durable receipt. Pending is a receipt. Settlement and a due re-pin both require the identity and programme pin the row already stores.
-export async function acknowledgeChange(source,{snapshotId,kind,lid,version,state,dueAt=null,programmeGeneration,identity=null,expectedIdentity=null,expectedProgramme=null,expectedRevision=null,reason=null,breach=null,metadataState=null,servingState=null,occurrenceLive=false,identityLive=false},ctx={}){
+export async function acknowledgeChange(source,{snapshotId,kind,lid,version,state,dueAt=null,programmeGeneration,identity=null,expectedIdentity=null,expectedProgramme=null,expectedRevision=null,reason=null,breach=null,metadataState=null,servingState=null,occurrenceLive=false,identityLive=false,servingGuard=null},ctx={}){
  const db=database(source);
  const schema=await readAckSchema(source);
  if(!schema.ok)return schema;
@@ -117,6 +134,8 @@ export async function acknowledgeChange(source,{snapshotId,kind,lid,version,stat
  if(state==='settled'&&(identity===null||metadataState!=='ready'||(servingState!=='ready'&&servingState!=='absent')))return {ok:false,reason:'shape'};
  if(typeof ctx.leaseId!=='string'||!ctx.leaseId)return {ok:false,reason:'shape'};
  const now=ctx.now??Date.now();
+ const stop=typeof ctx.shouldStop==='function'?ctx.shouldStop:()=>false;
+ const timed=typeof ctx.timedCommit==='function'?ctx.timedCommit:write=>write();
  const discovery=await one(db,"SELECT generation, programme_run_id, published_programme_run_id FROM discovery_authority WHERE id=1 AND mode='d1' AND cutover='open'");
  const lease=await one(db,'SELECT lease_id, expires_at, programme_run_id FROM discovery_lease WHERE id=1');
  const published=await one(db,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
@@ -128,10 +147,14 @@ export async function acknowledgeChange(source,{snapshotId,kind,lid,version,stat
  const fence=[DISCOVERY_FENCE,[Number(discovery.generation),programmeGeneration,programmeGeneration,ctx.leaseId,programmeGeneration,programmeGeneration]];
  const proved=[FENCE_SQL,[]];
  const settledOk="(?<>'settled' OR (? IS NOT NULL AND ?='ready' AND ? IN ('ready','absent') AND COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key)) IS NOT NULL AND COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), CASE WHEN closed_at IS NOT NULL THEN slot_status END)='finished'))";
+ const serving=servingGuard?servingClauses({...servingGuard,programmeGeneration}):{sql:'',binds:[]};
  const mutation=existing
-  ?["UPDATE watchlist_discovery_ack SET identity=?, programme_generation=?, state=?, due_at=?, reason=?, breach=COALESCE(?, breach), metadata_state=?, serving_state=?, revision=revision+1, updated_at=?, closed_at=COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL)), slot_status=CASE WHEN closed_at IS NULL THEN COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), slot_status) ELSE slot_status END WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=? AND state='pending' AND programme_generation=? AND identity IS ? AND revision=? AND "+settledOk+(occurrenceLive?OCCURRENCE_LIVE:'')+(identityLive?IDENTITY_LIVE:''),[identity,programmeGeneration,state,dueAt,reason,breach,metadataState,servingState,stamp,snapshotId,kind,lid,version,expectedProgramme,expectedIdentity,expectedRevision,state,identity,metadataState,servingState,...(identityLive?[identity]:[])]]
+  ?["UPDATE watchlist_discovery_ack SET identity=?, programme_generation=?, state=?, due_at=?, reason=?, breach=COALESCE(?, breach), metadata_state=?, serving_state=?, revision=revision+1, updated_at=?, closed_at=COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL)), slot_status=CASE WHEN closed_at IS NULL THEN COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), slot_status) ELSE slot_status END WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=? AND state='pending' AND programme_generation=? AND identity IS ? AND revision=? AND "+settledOk+(occurrenceLive?OCCURRENCE_LIVE:'')+(identityLive?IDENTITY_LIVE:'')+serving.sql,[identity,programmeGeneration,state,dueAt,reason,breach,metadataState,servingState,stamp,snapshotId,kind,lid,version,expectedProgramme,expectedIdentity,expectedRevision,state,identity,metadataState,servingState,...(identityLive?[identity]:[]),...serving.binds]]
   :["INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, closed_at, slot_status, identity, programme_generation, state, due_at, reason, breach, metadata_state, serving_state, revision, updated_at) SELECT c.snapshot_id, c.kind, c.lid, s.version, s.slot_key, s.committed_at, slot.closed_at, COALESCE(slot.status,'unclosed'), ?, ?, 'pending', ?, ?, ?, ?, ?, 1, ? FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id AND s.version=? AND s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) JOIN watchlist_effect e ON e.snapshot_id=c.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' LEFT JOIN letterboxd_slot slot ON slot.slot_key=s.slot_key WHERE c.snapshot_id=? AND c.kind=? AND c.lid=?",[identity,programmeGeneration,dueAt,reason,breach,metadataState,servingState,stamp,version,snapshotId,kind,lid]];
- const outcome=await fenced(db,[fence,proved,mutation,[FENCE_SQL,[]]]);
+ if(stop())return {ok:false,reason:'stopped'};
+ if(typeof ctx.beforeBatch==='function')await ctx.beforeBatch();
+ if(stop())return {ok:false,reason:'stopped'};
+ const outcome=await timed(()=>fenced(db,[fence,proved,...(serving.proof?[serving.proof]:[]),mutation,[FENCE_SQL,[]]]));
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
  return {ok:true};
 }

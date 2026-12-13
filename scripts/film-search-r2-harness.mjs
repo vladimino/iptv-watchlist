@@ -532,9 +532,102 @@ function tableNameOf(table){
  return table.id;
 }
 
+// Load pacing: D1 refused the shadow with HTTP 429 "too many resources consumed within a 10 second window"
+// (R2 actual run); the exhausted resource dimension is unknown. Two conservative operator settings, not measured
+// D1 limits: a fixed minimum gap after each completed batch, and a pre-send soft trigger that waits while
+// provider-reported duration in the trailing window is at or above maxProviderMsPerWindow (one batch may still
+// overshoot it; it is not a strict rolling ceiling). Waits send nothing, never retry, check sticky STOP before
+// and after sleeping, and refuse a wait that would outlast the remaining lifecycle wall budget.
+export const R2_LOAD_PACE=Object.freeze({minGapMs:300,windowMs:10000,maxProviderMsPerWindow:2500});
+
+const positiveFinite=value=>typeof value==='number'&&Number.isFinite(value)&&value>0;
+
+export function createLoadPacer({minGapMs,windowMs,maxProviderMsPerWindow}=R2_LOAD_PACE,{now=()=>Date.now(),sleep=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ if(!positiveFinite(windowMs)||!positiveFinite(maxProviderMsPerWindow)||!(minGapMs===0||positiveFinite(minGapMs))){
+  throw new R2HarnessError('configuration','load pace needs finite positive windowMs/maxProviderMsPerWindow and finite non-negative minGapMs');
+ }
+ const spent=[];
+ let lastDoneAt=null;
+ const stats={batches:0,waits:0,waitedMs:0,gapWaits:0,windowWaits:0,maxWindowProviderMs:0};
+ const inWindow=t=>{while(spent.length&&spent[0].at<=t-windowMs)spent.shift();return spent.reduce((s,e)=>s+e.ms,0);};
+ async function wait(ms,budget,kind){
+  assertNotStopped(budget);
+  if(budget){
+   const remaining=budget.caps.msWallTotal-(Date.now()-budget.startedAt);
+   if(ms>=remaining){
+    throw latchStop(budget,new R2HarnessError('cap_wall_pace','load pacing wait would exceed the remaining wall budget',{waitMs:ms,remainingMs:Math.max(0,remaining)}));
+   }
+  }
+  stats.waits+=1;stats.waitedMs+=ms;
+  if(kind==='gap')stats.gapWaits+=1;else stats.windowWaits+=1;
+  await sleep(ms);
+  assertNotStopped(budget);
+ }
+ return {
+  stats,
+  async beforeBatch(budget=null){
+   assertNotStopped(budget);
+   if(lastDoneAt!==null&&minGapMs>0){
+    const gap=lastDoneAt+minGapMs-now();
+    if(gap>0)await wait(gap,budget,'gap');
+   }
+   for(;;){
+    const t=now();
+    if(inWindow(t)<maxProviderMsPerWindow||!spent.length)return;
+    await wait(Math.max(1,spent[0].at+windowMs-t),budget,'window');
+   }
+  },
+  afterBatch(providerMs){
+   const t=now();
+   spent.push({at:t,ms:Number.isFinite(providerMs)&&providerMs>0?providerMs:0});
+   lastDoneAt=t;
+   stats.batches+=1;
+   stats.maxWindowProviderMs=Math.max(stats.maxWindowProviderMs,inWindow(t));
+  },
+ };
+}
+
+function loadRefusalReason(error){
+ const status=error?.details?.status??null;
+ if(status===429&&/overloaded|too many resources/i.test(String(error?.message||'')))return 'provider_429_resource_window';
+ if(status===429)return 'provider_429';
+ return error?.code||'provider_error';
+}
+
+// Pre-class catalog title resolution through the canonical read model, in its own supported chunk size
+// (CANONICAL_READ_CHUNK, within CANONICAL_READ_MAX_IDS). Progress lives on the budget so it survives a STOP.
+export async function resolveCatalogTitles(model,env,ids,budget=null){
+ const size=Number(model.CANONICAL_READ_CHUNK)||80;
+ const max=Number(model.CANONICAL_READ_MAX_IDS)||200;
+ if(!(size>0&&size<=max))throw new R2HarnessError('configuration','title chunk must be within the read model maximum',{size,max});
+ const progress={total:ids.length,chunks:0,ids:0,chunkSize:size};
+ if(budget)budget.titleResolution=progress;
+ const out=new Map();
+ for(let at=0;at<ids.length;at+=size){
+  assertNotStopped(budget);
+  const chunk=ids.slice(at,at+size);
+  const more=await model.displayTitles(env,chunk);
+  if(!(more?.titles instanceof Map))throw new R2HarnessError('display_titles','canonical displayTitles did not return titles Map');
+  for(const id of chunk)out.set(id,more.titles.get(id)?.value??null);
+  progress.chunks+=1;progress.ids+=chunk.length;
+ }
+ return out;
+}
+
+// The shadow owner marker must equal the exported production marker (load:'update' copies it) and be in D1
+// mode; the migration seed is r2/0. No generation threshold: production's own generation is whatever it is.
+export function assertOwnerMarker(ownerAuth,exportedRow){
+ const pick=row=>row?{mode:row.mode,generation:Number(row.generation),writes:row.writes}:null;
+ const got=pick(ownerAuth),want=pick(exportedRow);
+ if(!got||!want||got.mode!=='d1'||got.mode!==want.mode||got.generation!==want.generation||got.writes!==want.writes){
+  throw new R2HarnessError('owner_marker','shadow owner_review_authority must equal the exported d1 marker',{ownerAuth:got,exported:want});
+ }
+ return got;
+}
+
 // Load one exported table into the shadow. Singletons are verified or UPDATEd (migration chain already seeded them).
 // Batches respect loadBatchStatements / loadBatchBytes and share the run budget; meta is required.
-export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null}={}){
+export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null,pacer=null}={}){
  if(!Array.isArray(rows))throw new R2HarnessError('load_rows','rows must be an array');
  const name=tableNameOf(table);
  if(table.load==='verify'){
@@ -625,6 +718,7 @@ export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null
   statements.push({sql,params,rendered,bytes});
  }
  let loaded=0;
+ const accepted={batches:0};
  for(let at=0;at<statements.length;){
   const batch=[];
   let bytes=0;
@@ -636,14 +730,26 @@ export async function loadTable(shadowAdapter,table,rows,budget,{accounting=null
    bytes+=next.bytes;
    batch.push(next);
   }
+  if(pacer)await pacer.beforeBatch(budget);
   holdpointBeforeRequest(budget,{kind:'load',statementsHint:batch.length,bytesHint:bytes,rowsHint:batch.length});
   const before=shadowAdapter.requests.length;
   const prepared=batch.map(item=>shadowAdapter.db.prepare(item.sql).bind(...item.params));
-  await shadowAdapter.db.batch(prepared);
+  try{
+   await shadowAdapter.db.batch(prepared);
+  }catch(error){
+   throw latchStop(budget,new R2HarnessError('load_refused','shadow load batch refused for '+table.id+'; not retried',{
+    table:table.id,batchIndex:accepted.batches,attemptedStatements:batch.length,attemptedBytes:bytes,
+    acceptedBatches:accepted.batches,acceptedStatements:loaded,tableStatements:statements.length,
+    providerCode:error?.code??null,providerStatus:error?.details?.status??null,
+    reason:loadRefusalReason(error),pace:pacer?{...pacer.stats}:null,
+   }));
+  }
   const entry=shadowAdapter.requests[before];
   const metas=entry?.metas||[];
   if(metas.length!==batch.length)throw new R2HarnessError('load_meta_bind','load batch meta count mismatch',{expected:batch.length,got:metas.length});
   for(const meta of metas)recordProviderMeta(budget,meta,{kind:'load',allowWrites:true,label:'insert:'+table.id});
+  if(pacer)pacer.afterBatch(metas.reduce((s,m)=>s+(Number(m?.duration)||0),0));
+  accepted.batches+=1;
   budget.loadStatements+=batch.length;
   budget.loadBytes+=bytes;
   accounting?.push?.({id:table.id,mode:'insert',statements:batch.length,bytes,metas});
@@ -662,6 +768,7 @@ export async function loadExports(shadowAdapter,exported,budget,{
  accounting=null,
  expectedShadow=null,
  productionUuid=PRODUCTION_TARGET.uuid,
+ pacer=null,
 }={}){
  if(!expectedShadow?.uuid||!expectedShadow?.name){
   throw new R2HarnessError('configuration','loadExports requires expectedShadow {uuid,name} and re-verifies before any write');
@@ -672,7 +779,7 @@ export async function loadExports(shadowAdapter,exported,budget,{
   await assertShadowWritable(shadowAdapter,{expectedUuid:expectedShadow.uuid,expectedName:expectedShadow.name,productionUuid});
   const pack=exported[table.id];
   if(!pack)throw new R2HarnessError('load_missing','exported pack missing for '+table.id);
-  results.push(await loadTable(shadowAdapter,table,pack.rows,budget,{accounting}));
+  results.push(await loadTable(shadowAdapter,table,pack.rows,budget,{accounting,pacer}));
  }
  assertWithinCaps(budget,{label:'loadExports'});
  return results;
@@ -1204,6 +1311,8 @@ export async function runShadowLifecycle({
  schemaPin=SCHEMA_PIN,
  ReadModel=null,
  requireMultiPage=false,
+ loadPace=R2_LOAD_PACE,
+ pacerClock=undefined,
 }={}){
  if(!prodAdapter?.readOnly)throw new R2HarnessError('configuration','prodAdapter must be readOnly');
  if(!shadowAdapter||shadowAdapter.readOnly)throw new R2HarnessError('configuration','shadowAdapter must be writable');
@@ -1221,7 +1330,11 @@ export async function runShadowLifecycle({
  const phaseExport=budgetSnapshot(runBudget,{requests:prodAdapter.requests?.length??null});
 
  const loadAccounting=[];
+ const pacer=loadPace?createLoadPacer(loadPace,pacerClock):null;
+ // Live reference so pacing stats survive a STOP path (the result object is only built on success).
+ runBudget.loadPace=pacer?pacer.stats:null;
  await loadExports(shadowAdapter,exported,runBudget,{
+  pacer,
   accounting:loadAccounting,
   expectedShadow,
   productionUuid:production.uuid,
@@ -1287,19 +1400,11 @@ export async function runShadowLifecycle({
  const termRows=termPack.rows;
  const sortRows=sortPack.rows;
  const ownerAuth=await qOne('SELECT mode, generation, writes FROM owner_review_authority WHERE id=1');
- if(!ownerAuth||ownerAuth.mode!=='d1'||Number(ownerAuth.generation)<2){
-  throw new R2HarnessError('owner_marker','shadow owner_review_authority must carry the non-default exported marker',{ownerAuth});
- }
+ assertOwnerMarker(ownerAuth,exported.owner_review_authority?.rows?.[0]);
  const phaseCatalog=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
 
  const model=ReadModel||await import('../src/canonical-read-model.js');
- const displayTitles=new Map();
- for(let at=0;at<films.length;at+=20){
-  const chunk=films.slice(at,at+20).map(r=>r.id);
-  const more=await model.displayTitles(env,chunk);
-  if(!(more.titles instanceof Map))throw new R2HarnessError('display_titles','canonical displayTitles did not return titles Map');
-  for(const id of chunk)displayTitles.set(id,more.titles.get(id)?.value??null);
- }
+ const displayTitles=await resolveCatalogTitles(model,env,films.map(r=>r.id),runBudget);
 
  const catalog=catalogFromRows({films,aliases,metadata,watchlist,displayTitles});
  const image=indexImageConsistency(catalog,termRows,sortRows);
@@ -1347,6 +1452,7 @@ export async function runShadowLifecycle({
   tableCounts,
   catalogReadPages,
   loadAccounting:loadAccounting.length,
+  loadPace:pacer?{...loadPace,...pacer.stats}:null,
   consistency:counts,
   indexImage:image,
   ownerMarker:{mode:ownerAuth.mode,generation:ownerAuth.generation,writes:ownerAuth.writes},

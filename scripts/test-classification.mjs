@@ -158,6 +158,9 @@ export const FILES={
  "canonical-catalog-titles.mjs": {
   "suite": "core"
  },
+ "catalog-surface-titles.mjs": {
+  "suite": "core"
+ },
  "canonical-catalog-metadata.mjs": {
   "suite": "core"
  },
@@ -361,6 +364,9 @@ export const FILES={
   "suite": "core"
  },
  "historical-inferred-claim-runner-bounds.mjs": {
+  "suite": "core"
+ },
+ "historical-inferred-claim-recovery.mjs": {
   "suite": "core"
  },
  "historical-inferred-claim-support.mjs": {
@@ -616,6 +622,9 @@ export const FILES={
  "canonical-person-v1-retention.mjs": {
   "suite": "core"
  },
+ "canonical-person-o3-production.mjs": {
+  "suite": "core"
+ },
  "migration-0059-event-record.mjs": {
   "suite": "core"
  },
@@ -635,6 +644,9 @@ export const FILES={
   "suite": "core"
  },
  "events-authority-switch-operator.mjs": {
+  "suite": "core"
+ },
+ "events-admission-operator.mjs": {
   "suite": "core"
  },
  "events-history-import-bound-transport.mjs": {
@@ -813,6 +825,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-credits-namespace.mjs": {
+  "suite": "core"
+ },
+ "person-key-claim-plan.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-universal-apply-candidate.mjs": {
@@ -1427,6 +1442,9 @@ export const FILES={
  "watchlist-discovery-ack.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-coverage.mjs": {
+  "suite": "core"
+ },
  "watchlist-discovery-handoff.mjs": {
   "suite": "core"
  },
@@ -1887,6 +1905,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-population-moods.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-computed-diagnostics.mjs": {
   "suite": "core"
  },
  "film-prediction-consumer-composition.mjs": {

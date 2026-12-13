@@ -1779,16 +1779,24 @@ export async function assignObservationSlots(env,spec,context={}){
   if(!slotStatementFits(statement,refs)){outcomes.statement_deferred++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'statement_deferred'});continue;}
   built.push(statement);writable.push(slot);
  }
+ const budgetStop=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
+ const timed=typeof spec.timedCommit==='function'?spec.timedCommit:write=>write();
+ const sent=[];
  for(let index=0;index<built.length;index+=SLOT_BATCH){
-  await commit(db,[
+  if(budgetStop()){result.reason='stopped';return result;}
+  if(typeof spec.beforeBatch==='function')await spec.beforeBatch();
+  if(budgetStop()){result.reason='stopped';return result;}
+  await timed(()=>commit(db,[
    fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
    [FENCE_SQL,[]],
    ...built.slice(index,index+SLOT_BATCH),
-  ]);
+  ]));
   gate={...gate,generation:gate.generation+1};
+  sent.push(...writable.slice(index,index+SLOT_BATCH));
  }
- const after=await heldSlotRows(db,run,key,writable);
- for(const slot of writable){
+ if(!sent.length)return result;
+ const after=await heldSlotRows(db,run,key,sent);
+ for(const slot of sent){
   if(after.get(slot.channelId+':'+slot.startMs)===storage){outcomes.assigned++;result.assigned.push({channelId:slot.channelId,startMs:slot.startMs});continue;}
   const holder=await one(db,'SELECT film_id FROM published_epg_show WHERE programme_run_id=? AND channel_id=? AND start_ms=?',[run,slot.channelId,slot.startMs]);
   if(holder){outcomes.slot_taken++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'slot_taken'});continue;}

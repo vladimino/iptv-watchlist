@@ -321,7 +321,15 @@ export async function compareParity({input = {}, membership = null, storedClaims
   const readerComplete = Boolean(reader)
     && cohortPersons.every(personId => servedPersons.has(personId))
     && readerPersons.every(item => item?.personId && !item.partial?.records && !item.partial?.formerIds && !item.partial?.aliases && !item.partial?.externalIds && Array.isArray(item.aliases) && Array.isArray(item.filmography) && item.filmographyComplete === true);
+  // With `reader.expectedKeys` (token list) the key answers are strict: exactly one well-formed answer per expected key, with the derived state (claimed => resolved to the
+  // claim holder, competing => ambiguous, neither => unknown); a missing, duplicate, extra, malformed or wrong-state answer is a regression.
+  const expectedKeys = Array.isArray(reader?.expectedKeys) ? new Set(reader.expectedKeys) : null;
+  const answered = new Set();
   for (const probe of records(reader?.keys)) {
+    if (expectedKeys && (!probe || typeof (probe.scheme ?? probe.key?.scheme) !== 'string' || typeof (probe.value ?? probe.key?.value) !== 'string' || !['resolved', 'ambiguous', 'unknown'].includes(probe.state))) {
+      add('key_probe_malformed', 'regression', {key: probe ? tokenOf(probe.scheme ?? probe.key?.scheme, probe.value ?? probe.key?.value) : null, readerState: probe?.state ?? null});
+      continue;
+    }
     if (!probe) continue;
     // The S7 answer nests the key (`key: {scheme, value}`); a flat {scheme, value} probe is accepted too.
     const probeScheme = probe.scheme ?? probe.key?.scheme;
@@ -330,6 +338,13 @@ export async function compareParity({input = {}, membership = null, storedClaims
     const key = tokenOf(probeScheme, probeValue);
     const claimed = derived.claims[key] ?? null;
     const competing = derived.competing.find(item => item.key === key);
+    if (expectedKeys) {
+      if (!expectedKeys.has(key)) { add('key_probe_unexpected', 'regression', {key}); continue; }
+      if (answered.has(key)) { add('key_probe_duplicate', 'regression', {key}); continue; }
+      answered.add(key);
+      const expectedState = claimed ? 'resolved' : competing ? 'ambiguous' : 'unknown';
+      if (probe.state !== expectedState) { add('key_resolution_mismatch', 'regression', {key, readerState: probe.state, expectedState, readerPersonId: probe.personId ?? null, derivedPersonId: claimed}); continue; }
+    }
     if (probe.state === 'resolved') {
       if (claimed !== probe.personId) add('key_resolution_mismatch', 'regression', {key, readerPersonId: probe.personId ?? null, derivedPersonId: claimed});
     } else if (probe.state === 'ambiguous') {
@@ -342,6 +357,7 @@ export async function compareParity({input = {}, membership = null, storedClaims
       add('key_resolution_unknown_state', 'unknown', {key, readerState: probe.state});
     }
   }
+  if (expectedKeys) for (const key of expectedKeys) if (!answered.has(key)) add('key_probe_missing', 'regression', {key});
 
   // ---- the snapshot identity: the supplied digests must be the digests of the supplied inputs, and the S3 baseline
   // manifest reports per-Person revision movement (a write to a low-revision Person is visible by name; a catalog MAX
