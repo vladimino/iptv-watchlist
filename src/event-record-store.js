@@ -448,7 +448,7 @@ export async function classifyAgainstVisible(state,event){
 // only (an identical row is a read-only replay, a different row or an extra ordinal aborts the chunk, a chunk on a missing, sealed or claimed set is
 // refused); (4) ONE atomic finalization batch verifies the set is open and complete, inserts the parent (whose insertion seals the set) and acknowledges
 // the witness; the publisher then READS BACK the parent. An unsealed set is invisible and is not a published Event. No cap and no truncation: the number of
-// chunks grows with the Event. Requires the staging schema (migrations/staged/event-generation-staging.sql, numbered 0074 at admission); without it the
+// chunks grows with the Event. Requires the staging schema (migrations/0074_event_generation_staging.sql, prepared and not applied); without it the
 // Event is refused whole with the typed `event_inline_bound_exceeded` and the producer's pending mark keeps it owed.
 // STAGE_BATCH_STATEMENTS is a PROVISIONAL chunk size (7 references per statement): D1's real batch limits are measured at delivery (docs/reference/domain/events.md).
 export const STAGE_BATCH_STATEMENTS=50;
