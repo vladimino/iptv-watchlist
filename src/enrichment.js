@@ -4587,16 +4587,54 @@ async function watchlistPredictionAliases(env,index){
  return {index:next,box};
 }
 async function enrichmentView(env){
+ const scope=typeof PredictionViewRead!=='undefined'?await PredictionViewRead.select(env):null;
+ if(scope&&!scope.legacy)return canonicalEnrichmentView(env,scope);
  const pinned=await pinEpg(env);
  const [profile,stored]=await Promise.all([loadJSON(pinned,profileKey),readViewIndex(pinned)]);
  const alias=await watchlistPredictionAliases(pinned,stored),index=alias.index,freshness=await predictionFreshness(pinned,profile);
- const films=freshness.needsGenres?await (async()=>{const [report,catalog]=await Promise.all([loadJSON(pinned,'programme.json'),loadGenreCatalog(pinned)]);return new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f]));})():null;
+ const films=await viewGenreFilms(pinned,freshness);
  const holders=new Map();
  for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
- const body={moodVocabulary:{version:MOOD_MAPPING_VERSION,labels:MOOD_LABELS,groups:MOOD_GROUPS},profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,compatibility:{profileMode:freshness.mode,fingerprintMode:freshness.fingerprintMode,...fingerprintTarget()},films:Object.fromEntries(Object.entries(index||{}).map(([id,item])=>{const p=item.prediction,f=item.fingerprint,facet=canonicalMoodFacet(f,p);return [id,{moodIds:facet.moodIds,moodGroups:moodPresentationGroups(facet.mapping),fingerprint:f&&f.fingerprintHash===item.fingerprintHash?{plotMechanics:f.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(f.execution)}:null,prediction:p?{predictedRating:p.predictedRating,probability4Plus:p.probability4Plus,confidence:p.confidence,matchSignals:p.matchSignals,mainRisk:p.mainRisk,moodIds:facet.moodIds,...(Object.hasOwn(p,'confidenceAssessment')?{confidenceAssessment:p.confidenceAssessment,fingerprintHash:p.fingerprintHash??null}:{}),stale:!freshness.indexed(item,filmContext(films,holders,id))}:null,actualRating:item.actualRating??null,watched:item.watched===true?true:item.watched===false?false:null}];}))};
+ const body=enrichmentViewBody(index,profile,freshness,films,holders);
  if(alias.box)await watchlistStill(pinned,alias.box);
+ if(scope?.legacy)await scope.still();
  return body;
 }
+async function viewGenreFilms(pinned,freshness){
+ if(!freshness.needsGenres)return null;
+ const [report,catalog]=await Promise.all([loadJSON(pinned,'programme.json'),loadGenreCatalog(pinned)]);
+ return new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f]));
+}
+function enrichmentViewBody(index,profile,freshness,films,holders){
+return {moodVocabulary:{version:MOOD_MAPPING_VERSION,labels:MOOD_LABELS,groups:MOOD_GROUPS},profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,compatibility:{profileMode:freshness.mode,fingerprintMode:freshness.fingerprintMode,...fingerprintTarget()},films:Object.fromEntries(Object.entries(index||{}).map(([id,item])=>{const p=item.prediction,f=item.fingerprint,facet=canonicalMoodFacet(f,p);return [id,{moodIds:facet.moodIds,moodGroups:moodPresentationGroups(facet.mapping),fingerprint:f&&f.fingerprintHash===item.fingerprintHash?{plotMechanics:f.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(f.execution)}:null,prediction:p?{predictedRating:p.predictedRating,probability4Plus:p.probability4Plus,confidence:p.confidence,matchSignals:p.matchSignals,mainRisk:p.mainRisk,moodIds:facet.moodIds,...(Object.hasOwn(p,'confidenceAssessment')?{confidenceAssessment:p.confidenceAssessment,fingerprintHash:p.fingerprintHash??null}:{}),stale:!freshness.indexed(item,filmContext(films,holders,id))}:null,actualRating:item.actualRating??null,watched:item.watched===true?true:item.watched===false?false:null}];}))};
+}
+// AIR-921 (ADR 0245 P17e): `/api/enrichment/view` at the `film_id` route. Ownership is canonical: the Personal facts (watched, actual rating, watchlist) come from the Ratings domain and the prediction facts from the 0064
+// tables by canonical `film.id`; neither needs the other. The public key set is the Personal keys plus the Film's own trusted TMDB / Letterboxd candidates of every Film in the canonical traversal (`readViewPage`), and a
+// key is projected only after the shared identity contract proves it resolves to THAT Film (`scope.read`). A Personal-only key keeps its facts without a prediction pointer; a Film whose candidates prove no public key
+// contributes no phantom entry. Currency is the pure rule over the canonical recovery provider. `scope.still()` closes identity, recovery and LAST the route: any movement refuses the whole response.
+async function canonicalEnrichmentView(env,scope){
+ const pinned=await pinEpg(env);
+ const [profile,personal]=await Promise.all([loadJSON(pinned,profileKey),personalViewIndex(env)]);
+ const keys=new Set(Object.keys(personal));
+ const repository=PredictionWiring.repositoryFor(env);
+ for(let after=null;;){
+  const page=await repository.readViewPage(after);
+  for(const item of page.items)for(const key of [...item.candidateKeys.tmdb,...item.candidateKeys.lid])keys.add(key);
+  if(page.next==null)break;
+  after=page.next;
+ }
+ const answer=await scope.read([...keys],canonicalMoodFacet);
+ const index={};
+ for(const key of [...keys].sort()){
+  const entry=answer.byKey[key]?.entry??null,own=personal[key];
+  if(entry||own)index[key]={...(entry||{}),...(own||{})};
+ }
+ const freshness=await predictionFreshnessWith(await scope.recovery(),profile);
+ const body=enrichmentViewBody(index,profile,freshness,await viewGenreFilms(pinned,freshness),new Map());
+ await scope.still();
+ return body;
+}
+async function personalViewIndex(env){return overlayRatingsSeed(await derivedViewIndex(env,{ratingsOnly:true}));}
 const predictionBenchmarkKey=id=>ENRICHMENT_KEY+'benchmarks/'+encodeURIComponent(id)+'.json';
 async function predictionBenchmarkStart(env){
  const [profile,index,report,catalog]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,'programme.json'),loadJSON(env,'epg/discovered-films.json')]);if(!profile)return json({error:'No profile'},409);
@@ -5026,6 +5064,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
    if(['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative','discovery_bounded'].includes(error?.code)){
     return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
    }
+   if(/^prediction_(view_|route_|legacy_route_)/.test(String(error?.code||'')))return json({error:'storage_unavailable',reason:error.code},503);
    throw error;
   }
  }

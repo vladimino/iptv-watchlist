@@ -19,7 +19,7 @@ import {BASIS_VERSION} from '../src/prediction-model-input.js';
 
 export const plain=value=>value===undefined?undefined:JSON.parse(JSON.stringify(value));
 export const SEAM_LINE='const PredictionWiring=FilmPredictionWiring.createPredictionWiring(globalThis.__P17E_SEAM__);';
-const EXPOSE=['filmHistoryAggregateRoute','readFilmState','readFilmStateCurrent','queueStatus','footerStatus','enrichmentStatus','enrichmentView','catalogAvailableRoute','derivedViewIndex','loadJSON','predictionReadOf','FilmAggregateRoute','FilmPredictionWiring','loadPredictionDiagnosticSnapshot','predictionPendingPage','adminHealthRoute','adminLimboRoute','Monitor','pipelineQueueRead','queueCount','moodDiagnosticsRead','moodDiagnostics'];
+const EXPOSE=['filmHistoryAggregateRoute','readFilmState','readFilmStateCurrent','queueStatus','footerStatus','enrichmentStatus','enrichmentView','catalogAvailableRoute','derivedViewIndex','loadJSON','predictionReadOf','FilmAggregateRoute','FilmPredictionWiring','loadPredictionDiagnosticSnapshot','predictionPendingPage','adminHealthRoute','adminLimboRoute','Monitor','pipelineQueueRead','queueCount','moodDiagnosticsRead','moodDiagnostics','enrichmentView'];
 
 let built=false;
 export function buildOnce(){
@@ -130,3 +130,14 @@ export function envOf(file){
  const BUCKET=recordingR2();
  return {env:{DB,BUCKET,R2:BUCKET},texts,gets:BUCKET.gets};
 }
+
+// The published EPG and Discovery of a page-level read (`/api/enrichment/view` pins the EPG and reads the genre catalog): one real generation published through PublishedEpg, Discovery served from D1.
+export async function publishWorld(file,{films=[]}={}){
+ const {MemoryBucket}=await import('./memory-bucket.mjs');
+ const PublishedEpg=await import('../src/published-epg.js');
+ sqlite(file,"UPDATE discovery_authority SET mode='d1',cutover='open' WHERE id=1;UPDATE discovery_transfer SET state='idle' WHERE id=1;");
+ const result=await PublishedEpg.publishGeneration({DB:d1Standin(file),BUCKET:new MemoryBucket()},{programmeRunId:'run-2',phase:'published',expectedProgrammeRunId:RUN,programme:{runId:'run-2',updatedAt:AT,watchlistCount:0,films,stats:{}},watchlist:{updatedAt:AT,films:[]}},{now:Date.parse(AT)});
+ if(!result.pointed)throw new Error('publish refused: '+JSON.stringify(result));
+ return file;
+}
+

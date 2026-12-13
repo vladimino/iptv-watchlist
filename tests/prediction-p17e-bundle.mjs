@@ -240,4 +240,35 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  const old=await call(legacy,file,(b,env)=>b.moodDiagnosticsRead(env));
  assert.equal(old.error,null);assert.deepEqual(old.relational,[]);
 }
+// `/api/enrichment/view` under `film_id`, successful: canonical prediction facts by film.id projected under proven public keys, Personal facts from the Ratings domain, no phantom holder.
+{
+ const RECOVERY={coverage:'canonical',ready:true,revision:'r1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false,observe:async()=>({coverage:'canonical',ready:true,revision:'r1'})};
+ const seamOf=(extra={})=>L.loadBundle('seam',{seam:{route:async()=>({route:'film_id',token:'t1'}),recovery:async()=>RECOVERY,...extra}});
+ const file=await L.publishWorld(await L.baseWorld());
+ // Personal-only: ratings facts under l9, a Film without any prediction row.
+ L.film(file,'film:tmdb:9',[['tmdb','9'],['letterboxd','l9']]);L.putLinks(file,{'tmdb:5':'tmdb-5','letterboxd:l5':'tmdb-5','tmdb:9':'tmdb-9','letterboxd:l9':'tmdb-9'});L.putRecord(file,'tmdb-9',{letterboxd:'l9',tmdb:'9'});
+ L.view(file,'l9','tmdb-9',{watched:1,rating:5,known:1});
+ // Prediction-only: a relational Film with a TMDB id and no Personal row. No-holder: a relational Film without any external id. Conflict: a conflicted relational Film.
+ L.film(file,'film:tmdb:6',[['tmdb','6']]);await L.relational(file,'film:tmdb:6',{rating:3,content:'c6'});
+ L.film(file,'film:orphan:1');await L.relational(file,'film:orphan:1',{rating:2,content:'co'});
+ L.film(file,'film:tmdb:8',[['tmdb','8']]);await L.relational(file,'film:tmdb:8',{content:'c8',conflict:true});
+ const v=await call(seamOf(),file,(b,env)=>b.enrichmentView(env));
+ assert.equal(v.error,null,String(v.error));
+ const films=v.out.films;
+ assert.equal(films.tmdb_5.prediction.predictedRating,4,'dual holder: the relational answer, never the legacy 1');assert.equal(films.l5.prediction.predictedRating,4,'the Letterboxd alias of the same Film');
+ assert.equal(films.tmdb_5.actualRating,4);assert.equal(films.tmdb_5.watched,true);
+ assert.equal(films.l9.prediction,null,'Personal-only: no prediction');assert.equal(films.l9.actualRating,5,'Personal-only keeps its rating');assert.equal(films.l9.watched,true);
+ assert.equal(films.tmdb_6.prediction.predictedRating,3,'prediction-only Film under its proven TMDB key');assert.equal(films.tmdb_6.actualRating,null);
+ assert.equal(Object.keys(films).some(key=>/orphan/.test(key)),false,'no phantom key for a Film with no public id');
+ assert.equal(films.tmdb_8,undefined,'a conflicted prediction with no Personal facts lists nothing');
+ assert.deepEqual(v.legacy,[]);assert.deepEqual(v.legacyR2,[]);assert.ok(v.relational.length>0);
+ // The same world on the legacy route lists the legacy holders only: the visible difference is the authority of the prediction facts, not the Personal facts.
+ const old=await call(L.loadBundle('dormant'),file,(b,env)=>b.enrichmentView(env));
+ assert.equal(old.error,null,String(old.error));assert.equal(old.out.films.tmdb_5.prediction,null,'legacy: no holder row under tmdb_5');assert.ok(old.out.films.l5.prediction,'legacy: the l5 holder');assert.equal(old.out.films.tmdb_6,undefined,'legacy cannot see the relational-only Film');
+ assert.equal(films.l5.prediction.stale,old.out.films.l5.prediction.stale,'without an active profile both routes call the prediction stale');assert.equal(old.out.films.l9.actualRating,5);assert.deepEqual(old.relational,[]);
+ // Fences: a re-token during the response, a missing recovery provider and an unreadable route refuse; nothing falls back.
+ const retoken=seamOf({route:(()=>{let n=0;return async()=>({route:'film_id',token:n++?'t2':'t1'});})()});
+ assert.equal((await call(retoken,file,(b,env)=>b.enrichmentView(env))).error,'prediction_view_route_moved');
+ assert.equal((await call(L.loadBundle('seam',{seam:routeOf('film_id')}),file,(b,env)=>b.enrichmentView(env))).error,'prediction_view_recovery_unproven');
+}
 console.log('prediction P17e bundle: dormant = unwired, film_id reaches the 0064 tables only, unknown / unreadable / moved / re-tokened routes fail closed, identity scenarios typed');
