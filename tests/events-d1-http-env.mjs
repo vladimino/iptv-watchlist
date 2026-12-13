@@ -16,6 +16,8 @@ const world=()=>{const file=migratedD1();assert.equal(sqliteSync(['-bail',file],
 const connect=(file,budget={})=>{const fake=fakeEndpoint(file);return {...createHttpD1Env({endpoint:'https://api.example.test/client/v4',accountId:'a'.repeat(32),apiToken:'token',databaseId:'b'.repeat(36),fetchImpl:fake.fetchImpl,budget}),fake};};
 const AT='2026-12-05T10:00:00.000Z';
 const refs=(n,tag)=>Array.from({length:n},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`${tag}-${i}`,title:`Фильм ${i}`,year:2000+(i%25),tmdb:String(100000+i)}));
+const META={uuid:'d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),name:'iptv-scratch-events'};
+const SCHEMA=Number(sqliteSync(['-json',migratedD1(),'SELECT version FROM schema_contract WHERE id=1'],{encoding:'utf8'}).stdout.match(/"version":\s*(\d+)/)[1]);
 const code=async p=>{try{await p;return null;}catch(error){return error.code||error.name||error.message;}};
 
 // the hard budget is enforced BEFORE a request: nothing is sent past it
@@ -77,9 +79,9 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
 {
  const {main}=await import('../scripts/events-staging-measure.mjs');
  const file=world();
- const fake=fakeEndpoint(file);
+ const fake=fakeEndpoint(file,{metadata:META});
  const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:'d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),EVENTS_STAGING_SCRATCH_DATABASE_NAME:'iptv-scratch-events'};
- const flags=['--provider','--confirm-scratch','iptv-scratch-events','--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5'];
+ const flags=['--provider','--confirm-scratch','iptv-scratch-events','--approved-account','c'.repeat(32),'--approved-database-id','d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),'--expect-schema',String(SCHEMA),'--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5'];
  const out=await main(flags,scratch,{fetchImpl:fake.fetchImpl});
  assert.equal(out.mode,'provider');assert.ok(out.report.every(item=>typeof item.complete==='boolean'));assert.ok(out.report.some(item=>/reaper/.test(item.case)),'provider mode runs the reaper case');
  // a second run against the same database is refused: the namespace is not fresh
@@ -187,12 +189,37 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  }
  // the provider PREFLIGHT: a hard budget of one request is incomplete (exit category 2), never a schema refusal, and nothing was written
  {
-  const file=world();const fake=fakeEndpoint(file);
+  const file=world();const fake=fakeEndpoint(file,{metadata:META});
   const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:'d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),EVENTS_STAGING_SCRATCH_DATABASE_NAME:'iptv-scratch-events'};
-  const flags=['--provider','--confirm-scratch','iptv-scratch-events','--max-requests','1','--max-statements','50','--max-bound-values','500','--max-request-bytes','100000','--max-seconds','60','--refs','1001','--fills','5'];
+  const flags=['--provider','--confirm-scratch','iptv-scratch-events','--approved-account','c'.repeat(32),'--approved-database-id','d'.repeat(8)+'-dddd-dddd-dddd-'+'d'.repeat(12),'--expect-schema',String(SCHEMA),'--max-requests','1','--max-statements','50','--max-bound-values','500','--max-request-bytes','100000','--max-seconds','60','--refs','1001','--fills','5'];
   const out=await main(flags,scratch,{fetchImpl:fake.fetchImpl});
   assert.equal(out.status,'incomplete');assert.equal(out.stoppedAt,'preflight');assert.equal(out.stats.requests,1);
   assert.ok(fake.log.bodies.every(body=>/^\s*select\b/i.test(body.sql??body.batch?.[0]?.sql??'')),'the preflight wrote nothing');
  }
+}
+// the scratch preflight pins: identity repeated on the command line, provider metadata, schema version; each refusal happens before any measured request
+{
+ const {main}=await import('../scripts/events-staging-measure.mjs');
+ const file=world();
+ const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:META.uuid,EVENTS_STAGING_SCRATCH_DATABASE_NAME:META.name};
+ const base=['--provider','--confirm-scratch',META.name,'--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5'];
+ const good=['--approved-account','c'.repeat(32),'--approved-database-id',META.uuid,'--expect-schema',String(SCHEMA)];
+ const refuse=async(flags,environment,metadata,pattern,label,reads=0)=>{
+  const fake=fakeEndpoint(file,{metadata});
+  const out=await main([...base,...flags],environment,{fetchImpl:fake.fetchImpl}).catch(error=>({status:'threw',reason:error.message}));
+  assert.ok(out.status==='refused'||out.status==='threw',label+': refused');assert.match(String(out.reason),pattern,label);
+  assert.equal(fake.log.requests,reads,label+': only the pinned read was sent');assert.ok(fake.log.bodies.every(body=>/^\s*select\b/i.test(body.sql??'')),label+': nothing was written');
+ };
+ await refuse([],scratch,META,/approved/,'no pins');
+ await refuse(['--approved-account','e'.repeat(32),...good.slice(2)],scratch,META,/approved/,'other approved account');
+ await refuse(good.slice(0,2).concat(['--approved-database-id','f'.repeat(8)+'-ffff-ffff-ffff-'+'f'.repeat(12)],good.slice(4)),scratch,META,/approved/,'other approved database');
+ await refuse(good.slice(0,4),scratch,META,/expect-schema/,'no schema pin');
+ await refuse(good,scratch,{...META,name:'iptv-scratch-other'},/different database/,'provider reports another name');
+ await refuse(good,scratch,{...META,uuid:'f'.repeat(8)+'-ffff-ffff-ffff-'+'f'.repeat(12)},/different database/,'provider reports another uuid');
+ await refuse(good,scratch,null,/metadata/,'provider metadata unreadable');
+ await refuse(good.slice(0,4).concat(['--expect-schema',String(SCHEMA+1)]),scratch,META,/schema_contract version/,'wrong schema pin',1);
+ const fake=fakeEndpoint(file,{metadata:META});
+ const ok=await main([...base,...good],scratch,{fetchImpl:fake.fetchImpl});
+ assert.equal(ok.mode,'provider');assert.equal(fake.log.metadataReads,1,'exactly one metadata read');
 }
 console.log('events-d1-http-env: ok');
