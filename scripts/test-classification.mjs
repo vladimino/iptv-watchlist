@@ -685,6 +685,9 @@ export const FILES={
  "event-authority-lib.mjs": {
   "suite": "core"
  },
+ "events-0074-fixture.mjs": {
+  "suite": "core"
+ },
  "migration-0062-event-authority.mjs": {
   "suite": "core"
  },
