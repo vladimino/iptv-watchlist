@@ -48,11 +48,12 @@ TMDB 27205 is a widely known film, so a genuine zero-result is implausible, but 
 
 ### Exact missing fact
 
-For the 87,609-byte page: how many `data-component-class="LazyPoster"` tags it holds, whether any `/film/<slug>/` link appears and under which attribute, whether a result container is present, and whether an explicit no-results marker is present.
+For the page whose decoded text was 87,609 UTF-16 code units long (not a measured byte count): how many `data-component-class="LazyPoster"` tags it holds, whether any `/film/<slug>/` link appears and under which attribute, whether a result container is present, and whether an explicit no-results marker is present.
 
 ### Proposal (not implemented; needs a decision, no code in this change)
 
 1. Offline, testable: extend the Phase 1 `observation` with bounded structural counters that carry no page text (`lazyPosterTags`, `filmHrefCount`, `dataItemLinkCount`, `resultItemCount`, `noResultsMarker` boolean), so any future search answer discloses which explanation holds without retaining the body. This closes the observability gap and changes no request.
+The counters are diagnostics, not a recognizer: an unknown markup shape or a client-rendered response may remain unknown, and the absence of a detected challenge or of a recognized result is not proof of what the page means. Delivered inert by the [search diagnostic](../../runbooks/letterboxd-reverse-resolve.md#phase-1-search-diagnostic-inert-separate-grant-delivered-offline-never-executed-by-delivery) (grant `null`).
 2. Then, only with a separate exact envelope and owner GO: one read-only GET of the same search URL for TMDB 27205 (1 Letterboxd request, no import, shared cooldown), to read those counters. Until then no new upstream request is made.
 
 

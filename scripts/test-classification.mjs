@@ -285,6 +285,9 @@ export const FILES={
  "letterboxd-reverse-verification.mjs": {
   "suite": "core"
  },
+ "letterboxd-reverse-search-diagnostic.mjs": {
+  "suite": "core"
+ },
  "admin-reverse-verification-route.mjs": {
   "suite": "core"
  },
@@ -1705,6 +1708,10 @@ export const FILES={
  },
  "film-search-reader.mjs": {
   "suite": "core"
+ },
+ "film-search-r2-harness.mjs": {
+  "suite": "core",
+  "note": "The offline R2 operator package (scripts/film-search-r2-harness.mjs): pinned classes+hard digest, PK export closure + owner_review_authority, authority-transition load, index-image consistency, serialized W2 meta bind, terminal shared caps, catalog-fact oracle, code-point gram/token witnesses, prove runs offline v73 lifecycle. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
  },
  "film-search-w2-adapter.mjs": {
   "suite": "core",

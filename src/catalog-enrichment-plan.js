@@ -257,6 +257,14 @@ export function readYear(releaseDate){
  const match=typeof releaseDate==='string'?/^(\d{4})(-\d{2}-\d{2})?$/.exec(releaseDate):null;
  return match?field(Number(match[1]),'verified'):unreadable();
 }
+// original_title (AIR-933 G2): the identity-checked TMDB detail's own original_title string. A non-blank string is verified; an empty string is an explicit absence; a missing key or any other shape is unreadable.
+// Never movie.title, a localized translation title, EPG or LID. Outside CORE_FIELDS: it does not make the six-field core observation incomplete and is never a reason to clear a stored title.
+export function readOriginalTitle(value){
+ if(value===undefined)return unreadable();
+ if(typeof value!=='string')return value===null?field(null,'absent'):unreadable();
+ const trimmed=value.trim();
+ return trimmed===''?field(null,'absent'):field(trimmed,'verified');
+}
 // runtime: a positive integer is a value; null or 0 is TMDB's explicit "unknown"; a missing key, a fraction or a negative is unreadable.
 export function readRuntime(runtime){
  if(runtime===null||runtime===0)return field(null,'absent');
