@@ -8,6 +8,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {canonicalPersons} from '../src/domain/canonical-person.js';
 import {chooseSurvivor, planFactScopes, planMerge, planSplit, mintSplitPersonId} from '../src/domain/canonical-person-membership.js';
 import * as Store from '../src/canonical-person-store.js';
+import * as Keys from '../src/canonical-person-key.js';
 import * as Members from '../src/canonical-person-membership.js';
 
 const AT = '2026-12-05T10:00:00.000Z';
@@ -464,6 +465,72 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   await write(file, {personId: TA, expectedRevision: rev(file, TA), records: [{recordId: TD, source: 'tmdb', externalIds: [{scheme: 'tmdb_person', value: '190', trusted: true, source: 'tmdb', obtained: 'credit', observedAt: AT}]}]});
   assert.equal(count(file, 'person_key_claim', "scheme='tmdb_person'"), 1);
   assert.deepEqual(members(file, TA), [TA, TD].sort());
+}
+
+// 3.6b AIR-764: the SQL-derived keys of merge/split (keysOfPersonsSql) and of the shadow paths obey KEY_FORMS exactly like claimsOfList
+{
+  // validKeySql accepts exactly what validKey accepts
+  const corpus = [];
+  const values = ['1', '0', '01', '190', '999999999999', '1000000000000', '12a', ' 1', '1 ', '', 'nm0000142', 'nm000014', 'nm00001420000', 'NM0000142', 'nm12345678901', 'Q1', 'Q0', 'Q43203', 'Q1234567890123', 'q1', 'Q1x', 'clint-eastwood', 'Ana de Armas', 'a.b_c-d', '-a', '.a', 'a/b', 'ä', 'Ж', 'a'.repeat(100), 'a'.repeat(101), "o'neil", 'a%', 'a*', 'a[1]', 'a]', 'a^'];
+  for (const scheme of [...Store.SCHEMES, 'other']) for (const value of values) corpus.push([scheme, value]);
+  const file = copyOf(chain);
+  const got = sql(file, `SELECT k.scheme,k.value,${Keys.validKeySql('k')} AS ok FROM (SELECT json_extract(value,'$[0]') AS scheme,json_extract(value,'$[1]') AS value FROM json_each('${JSON.stringify(corpus).replace(/'/g, "''")}')) k`);
+  assert.equal(got.length, corpus.length);
+  for (const row of got) assert.equal(Boolean(row.ok), Keys.validKey(row.scheme, row.value), `validKeySql vs validKey: ${row.scheme} ${JSON.stringify(row.value)}`);
+  assert.equal(Number(sql(file, `SELECT ${Keys.validKeySql('k')} AS ok FROM (SELECT 'tmdb_person' AS scheme,190 AS value) k`)[0].ok), 0, 'a non-text value is never a valid key');
+  // an embedded NUL hides the suffix from SQLite length/GLOB: built with char(0) in SQL (JSON transport would not carry it), byte identity asserted with hex
+  for (const [scheme, prefix] of [['tmdb_person', '190'], ['imdb_nm', 'nm0000142'], ['wikidata', 'Q1'], ['letterboxd_person', 'abc']]) {
+    assert.equal(Keys.validKey(scheme, prefix + '\u0000bad'), false);
+    const row = sql(file, `SELECT hex(k.value) AS h,${Keys.validKeySql('k')} AS ok FROM (SELECT '${scheme}' AS scheme,'${prefix}'||char(0)||'bad' AS value) k`)[0];
+    assert.equal(row.h, Buffer.from(prefix + '\u0000bad').toString('hex').toUpperCase(), 'the value really carries the NUL and suffix');
+    assert.equal(Number(row.ok), 0, `validKeySql rejects an embedded NUL: ${scheme}`);
+  }
+
+  const SP = 'person:actor/Ana de Armas', SD = 'person:actor/Joe Russo';
+  const spacedWorld = async spaced => {
+    const f = world({enforce: true});
+    exec(f, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${spaced}','${spaced.slice(7)}',1,'${AT}');`);
+    await seed(f, [TA]);
+    await write(f, {personId: spaced, expectedRevision: 0, records: [{recordId: spaced, source: 'letterboxd', aliases: [{value: 'Clint Eastwood', source: 'letterboxd', type: 'credit', observedAt: AT}], credits: [{filmId: 'film:tmdb:1', role: spaced.includes('director') ? 'director' : 'actor', source: 'letterboxd', sourceOrdinal: 0, observedAt: AT}]}]});
+    return f;
+  };
+  const claims = f => sql(f, 'SELECT scheme,value,person_id,revision FROM person_key_claim ORDER BY scheme,value');
+  const f = await spacedWorld(SP);
+  assert.equal(count(f, 'person_key_claim', "value LIKE '% %'"), 0, 'admission never claims a spaced slug');
+  // an invalid bridge value stored outside the writers (legacy data) next to a valid one on the spaced record
+  exec(f, `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES ('${SP}','${SP}','imdb_nm','nm 123',1,0,'letterboxd','bridge','${AT}','{}'),('${SP}','${SP}','wikidata','Q43203',1,0,'letterboxd','bridge','${AT}','{}');`);
+  // merge of a valid native Person with the spaced record: valid keys go to the survivor native-first at its revision; the spaced native key and the invalid bridge value are never claimed
+  await merge(f, [TA, SP], {basis: 'co_credit'});
+  assert.deepEqual(members(f, TA), [SP, TA].sort());
+  assert.deepEqual(claims(f), [{scheme: 'tmdb_person', value: '190', person_id: TA, revision: rev(f, TA)}, {scheme: 'wikidata', value: 'Q43203', person_id: TA, revision: rev(f, TA)}]);
+  // a native record id with an embedded NUL emits no (truncated) key from keysOfPersonsSql, while valid native ids still do
+  {
+    const scratch = copyOf(chain).replace(/\.sqlite$/, '-nul.sqlite');
+    exec(scratch, `CREATE TABLE person_record (record_id TEXT, person_id TEXT); CREATE TABLE person_record_external_id (person_id TEXT, scheme TEXT, value TEXT);
+      INSERT INTO person_record VALUES ('person:actor/abc'||char(0)||'bad','p'),('person:tmdb_actor/190'||char(0)||'9','p'),('person:director/ok-slug','p'),('person:tmdb_director/191','p');`);
+    const keys = sql(scratch, `SELECT scheme,hex(value) h FROM (${Keys.keysOfPersonsSql(1).replace(/\?/g, "'p'")}) ORDER BY scheme,h`);
+    assert.deepEqual(keys, [{scheme: 'letterboxd_person', h: Buffer.from('ok-slug').toString('hex').toUpperCase()}, {scheme: 'tmdb_person', h: '313931'}]);
+  }
+  // split back out: the spaced record leaves with no native claim; the valid bridge claim follows its record
+  const split = await Members.splitPerson(envOf(f), {splitId: 's:spaced', personId: TA, expectedRevision: rev(f, TA), separate: [SP], at: AT});
+  const fresh = split.created[0].personId;
+  assert.deepEqual(members(f, fresh), [SP]);
+  assert.deepEqual(claims(f).map(row => [row.scheme, row.value, row.person_id]), [['tmdb_person', '190', TA], ['wikidata', 'Q43203', fresh]]);
+  assert.equal(claims(f)[1].revision, rev(f, fresh));
+  assert.equal(count(f, 'person_key_claim', "value LIKE '% %' OR value='nm 123'"), 0);
+  // a trusted bridge value with an embedded NUL (legacy-shaped data) is never claimed by the SQL-derived path, neither whole nor truncated
+  exec(f, `INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES ('${SP}','${fresh}','imdb_nm','nm0000999'||char(0)||'bad',1,0,'letterboxd','bridge','${AT}','{}');`);
+  for (const [text, params] of Keys.claimsOfKeys('SELECT scheme,value FROM person_record_external_id WHERE record_id=?', [SP], [])) exec(f, params.reduce((out, value) => out.replace('?', `'${value.replace(/'/g, "''")}'`), text) + ';');
+  assert.equal(count(f, 'person_key_claim', "instr(value,char(0))>0 OR value LIKE 'nm0000999%'"), 0);
+  assert.deepEqual(claims(f).map(row => [row.scheme, row.value, row.person_id]), [['tmdb_person', '190', TA], ['wikidata', 'Q43203', fresh]], 'valid claims unchanged');
+  // a stored invalid claim of a merged Person (pre-fix data) is cleared with that Person's other claims, as every participant claim is, and the re-derivation does not re-create it
+  const g = await spacedWorld(SD);
+  exec(g, `INSERT INTO person_key_claim (scheme,value,person_id,revision) VALUES ('letterboxd_person','Joe Russo','${SD}',1);`);
+  // a stale revision still refuses the batch whole (CAS unchanged)
+  assert.equal(await code(Members.mergePersons(envOf(g), {mergeId: 'm:stale-spaced', personIds: [TA, SD], expectedRevisions: {[TA]: 0, [SD]: 1}, basis: 'co_credit', at: AT})), 'film_person_revision_conflict');
+  await merge(g, [TA, SD], {basis: 'co_credit'});
+  assert.deepEqual(claims(g), [{scheme: 'tmdb_person', value: '190', person_id: TA, revision: rev(g, TA)}]);
+  assert.deepEqual(members(g, TA), [SD, TA].sort());
 }
 
 // 3.7 per-row rejection of a bridge assertion (ADR 0242): no whole-key quarantine, no correction generation; a native key is fixed
