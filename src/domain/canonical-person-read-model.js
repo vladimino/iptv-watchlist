@@ -62,7 +62,7 @@ export function preferredName(facts, original = null) {
 // The original-alphabet name: a `name` alias, preferring the type the source gave it (`original`, then `credit`), then the record id, then the value.
 const ORIGINAL_TYPES = Object.freeze(['original', 'credit', 'legacy']);
 // One persisted localization row (person_dimension or person_localization_source of a member record) -> the fact the name policy ranks. `language` proves the language
-// from the value-bound evidence (src/localization-sources.js declaredLanguage), injected so this module stays pure. The S7 reader and the canonical credit selection share it.
+// from the value-bound evidence (the declaredLanguage of the localization source module), injected so this module stays pure. The S7 reader and the canonical credit selection share it.
 const provenanceOf = text => { if (text == null) return null; try { const value = JSON.parse(text); return value && typeof value === 'object' && !Array.isArray(value) ? value : null; } catch { return null; } };
 export function nameFactOf(row, language) {
   const provenance = provenanceOf(row.provenance_json);
