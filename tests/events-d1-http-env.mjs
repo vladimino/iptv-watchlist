@@ -240,10 +240,10 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   assert.equal(out.status,'incomplete');assert.equal(out.stats.requests,2);assert.equal(fake.log.requests,1);assert.equal(fake.log.metadataReads,1);}
  // an exhausted or tiny deadline caps the metadata timeout; a hanging provider is aborted, counted as attempted, never retried
  {const file=world();const fake=fakeEndpoint(file,{metadata:META,hangMetadata:true});
-  const started=Date.now();const keep=setInterval(()=>{},100);
+  const timeouts=[];const realTimeout=AbortSignal.timeout.bind(AbortSignal);AbortSignal.timeout=ms=>{timeouts.push(ms);return realTimeout(ms);};const keep=setInterval(()=>{},100);
   const out=await main(args({'max-seconds':'1'},schema),scratch,{fetchImpl:fake.fetchImpl});
-  clearInterval(keep);
-  assert.ok(Date.now()-started<5000,'the timeout follows the remaining deadline, not 30 seconds');
+  clearInterval(keep);AbortSignal.timeout=realTimeout;
+  assert.ok(timeouts.length>=1&&timeouts.every(ms=>ms<=1000),'the metadata timeout is capped to the remaining 1 second deadline, not 30 or 60 seconds');
   assert.equal(out.status,'refused');assert.match(String(out.reason),/metadata/);assert.equal(out.stats.metadataRequests,1,'the failed attempt is accounted');assert.equal(fake.log.metadataReads,1,'no retry');assert.equal(fake.log.requests,0);}
  // a provider envelope without success===true is refused
  {const file=world();const fake=fakeEndpoint(file,{metadata:META,metadataSuccess:null});
