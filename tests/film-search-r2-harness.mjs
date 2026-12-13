@@ -591,6 +591,20 @@ for(const [got,want] of [
  }
 }
 
+// termSetDifference: same cardinality but different sets, both directions, overlapping Films, Film absent from the catalog.
+{
+ const k=(kind,term,film,name=0)=>[kind,term,film,String(name)].join('\u0001');
+ const expected=new Set([k('name','a','film:1'),k('gram','abc','film:1'),k('token','x','film:2'),k('gram','zzz','film:3')]);
+ const actual=new Set([k('name','a','film:1'),k('gram','abd','film:1'),k('token','y','film:2'),k('gram','qqq','film:9')]);
+ const catalog=new Map([['film:1',{}],['film:2',{}],['film:3',{}]]);
+ assert.equal(expected.size,actual.size);
+ const diff=Harness.termSetDifference(expected,actual,catalog);
+ assert.deepEqual(diff.expectedOnly,{byKind:{gram:2,token:1},rows:3,films:3,filmsNotInCatalog:0});
+ assert.deepEqual(diff.actualOnly,{byKind:{gram:2,token:1},rows:3,films:3,filmsNotInCatalog:1});
+ assert.equal(diff.filmsOnBothSides,2);
+ assert.equal(/film:|abd|qqq/.test(JSON.stringify(diff)),false);
+}
+
 // Index-image mismatch: phase label and sanitized term-set difference in the STOP hand-off.
 {
  const budget=Harness.createBudget();

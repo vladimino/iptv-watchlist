@@ -2,7 +2,7 @@
 
 - Card: [AIR-899](https://trello.com/c/dBmAI1Jw). Run evidence: [fourth attempt](air-899-s5b-r2d-measurement-2026-12-13.md).
 - Date: 13 Dec 2026. Offline only: no production read, shadow or other provider call was made for this RCA.
-- Outcome: **INCONCLUSIVE on the historical cause.** The inputs needed to tell the candidate causes apart were not retained. This change adds the missing observability, and a bounded read-only check is proposed. No fifth attempt, production repair or parity-gate relaxation follows from it.
+- Outcome: **INCONCLUSIVE on the historical cause.** The inputs needed to tell the candidate causes apart were not retained. This change adds the missing observability and sets out the options for reaching traversal. No fifth attempt, production repair or parity-gate relaxation follows from it.
 
 ## What the STOP means
 
@@ -14,7 +14,7 @@
 
 | Input | Retained? |
 | --- | --- |
-| Raw export rows (catalog tables, `film_search_term`, `film_search_sort`) for attempt 4 | **No.** The private operator kept only aggregates, the log and sanitized error details. |
+| Raw export rows (catalog tables, `film_search_term`, `film_search_sort`) for attempt 4 | **No.** They existed only transiently in the operator process memory during the run. The private directory kept only aggregates, the log and sanitized error details. |
 | Loaded shadow rows | **No.** The shadow was dropped per the GO. |
 | Per-request adapter records | **No.** Only adapter totals. |
 | Attempt-3 raw rows | **No.** Aggregates only. The same check passed then (15,403 Films). |
@@ -24,6 +24,8 @@ Because these inputs are missing, the following cannot be computed for the histo
 - the affected Film counts;
 - `src_mask` and sort separately;
 - export-versus-loaded rows and keyset completeness.
+
+**Correction to the attempt-4 evidence ([#1520](https://github.com/vladimino/iptv-watchlist/pull/1520)).** Its safety line says raw responses, SQL, titles and IDs "stayed in a private local directory". That was imprecise. The raw data stayed private: it was never published, and it lived only in the operator's process memory. The private directory retained only aggregates, the log and sanitized errors, so nothing raw is available afterwards. The same holds for attempt 3.
 
 ## Code-level checks (offline)
 
@@ -50,21 +52,44 @@ The candidate causes remain open:
 - `extractStopEvidence(budget).indexImage` carries these details. The runbook now requires the operator to record `extractStopEvidence` on **any** error. The attempt-4 operator recorded it only when `budget.stop` was set, and the index-image check does not set it.
 - Test: an injected stale gram row gives phase `index_image`, `actualOnly {gram: 1}`, one Film and no raw values.
 
-## Proposed next steps (each needs separate authorization)
+## Options for reaching traversal (decision brief; nothing authorized)
 
-1. **Bounded read-only live check: exact proposal, not run.**
-   - **Call.** IPTV MCP `film_search_backfill` with `{mode: 'parity'}`, then repeated with the returned `after`, `sortAfter` and `termAfter` cursors until every dimension completes. The handler rejects any other argument in this mode (`invalid_arguments_for_read_only_mode`). It answers `sideEffects: 'none'`.
-   - **What it does.** `diagnoseFilmSearchParity` walks every admitted Film and runs keyset orphan scans over `film_search_term` and `film_search_sort`. It compares stored index rows with the rows rebuilt from authority by the writer's own resolver.
-   - **Bounds.**
-     - The hard counting meter enforces the D1 query budget per invocation: `d1Queries` never exceeds `d1QueryLimit`.
-     - There is no write, no queue and no Task.
-     - Pins are re-read at the end of each call, and acceptance requires identical pins across the walk.
-   - **Output.** Aggregates and cursors only: stale, unavailable and orphan counts and `zeroDifferences`. No titles or IDs.
-   - **Expected cost.** About 15,435 Films over several resumable invocations, each bounded by its query budget.
-   - **Decision affected.**
-     - If `zeroDifferences` holds with stable pins, current production index drift is excluded. Attempt 4 then most likely saw a capture inconsistency, though this is still not proof of the past.
-     - If stale or orphan ranges are reported, real index drift exists and is a separate defect for the existing reconciler path (AIR-663 and AIR-877), under its own GO.
-   - Running it needs the owner's separate authorization. A later live state does not prove the historical cause.
-2. **Coherent capture for any future attempt.** Bracket the export: record per-table row counts and an aggregate digest of the catalog and index tables before and after the export, and treat a change as `capture_inconsistent`, distinct from `index_image_terms`. This is an offline harness change, to be proposed separately.
+### A. Live index-parity walk (`film_search_backfill {mode:'parity'}`): not recommended by default
 
-Until one of these is done, the attempt-4 STOP stays attributed to "capture inconsistency or index drift, unresolved".
+- **Cost is not bounded end to end.**
+  - Each invocation defaults to a 20,000 ms budget and 1,000 D1 executions.
+  - AIR-877 production evidence records 581 initial parity pages, and final calls of 20.4–22.1 s with 162–192 D1 queries per Film page.
+  - A full walk could take hours, not just a few invocations.
+- **Acceptance is not a single flag.**
+  - Resumed pages have `fromStart: false`, so `zeroDifferences` can never become true on a resumed call.
+  - Acceptance needs continuous aggregate coverage across calls, a clean range in every dimension, all three cursors exhausted and stable pins across calls.
+  - It also needs explicit total-cost, stop and no-progress rules.
+- **Its answer is weaker than it looks.**
+  - The pins are authority markers, not a catalog snapshot. Zero drift observed over a walk does not exclude drift somewhere else meanwhile, and it says nothing about the historical capture.
+  - The raw response includes bounded Film ID lists and cursors, so only the published evidence would be sanitized.
+
+### B. Bracketed export: not a coherent snapshot
+
+The idea: before and after the export, hash per-table row counts plus an aggregate digest over the key and content columns of the catalog and index tables, and fail closed as `capture_inconsistent` on any change. Its limits:
+
+- **Matching brackets prove little.** They do not show that the exported rows equal any single image. The captured content would have to be checked against the witness, which costs a second full read.
+- **It misses some writes.** A write that is undone between the two scans (ABA) can pass.
+- **It may block runs.** With normal production writes going on, it can reject attempt after attempt.
+- **Its cost** is at least two extra full scans of the bracketed tables.
+- It is a detector, not a snapshot.
+
+### C. A consistent capture supported by the provider
+
+The D1 export (SQL dump) API may give a single-point capture. This is **not verified here**. The documented behaviour and its impact on production requests during the dump must be checked first.
+
+### D. Smallest path to an informative traversal (recommended for owner decision)
+
+- **Make the reader proof and writer drift two separate findings.**
+  - Run traversal over a dataset that is coherent by construction: the captured catalog, plus an index rebuilt from that same capture with the production `buildFilmSearchRows` before traversal.
+  - Keep the real ordered-parity gate against the catalog-fact oracle unchanged.
+  - Report the production index-versus-catalog comparison separately as writer-drift evidence, using the sanitized difference added here. Treat it as a finding, not as a reason to skip the reader proof.
+- **It needs no permanent snapshot infrastructure and does not relax the reader gate.**
+- **What changes is material.** The fourth-attempt `index_image_terms` STOP would no longer block traversal; it would be reported. That is a material change to the R2 contract and needs explicit owner direction before any design or run.
+
+Without D, the next full run is likely to be uninformative again whenever production writes land during the export.
+
