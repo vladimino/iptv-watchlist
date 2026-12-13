@@ -959,6 +959,9 @@ export const FILES={
  "staged-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
+ "staged-watchlist-discovery-receipts.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },
@@ -1913,6 +1916,9 @@ export const FILES={
  "film-prediction-selection.mjs": {
   "suite": "core"
  },
+ "film-prediction-x1-admission-read.mjs": {
+  "suite": "core"
+ },
  "film-prediction-footer-facts.mjs": {
   "suite": "core"
  },
@@ -2864,6 +2870,9 @@ export const FILES={
   "note": "LARGE_ANSWER selects quote mode so large values stay correct. It is not a suite speed gate."
  },
  "started-d1.mjs": {
+  "suite": "core"
+ },
+ "started-display-title.mjs": {
   "suite": "core"
  },
  "started.mjs": {

@@ -196,7 +196,7 @@ the standing procedure it parameterizes:
 R1 proves plans and candidate counts; it does not prove traversal. R2 reuses the delivered dark reader
 unchanged — `searchFilms`/`filmSearchResponse` in `src/film-search-reader.js` with its real injected
 collaborators (`ReadModel.displayTitles`, the authority and identity reads) — via the offline operator
-package in `scripts/film-search-r2-harness.mjs` (CLI `classes` / `plan` / `run` / `prove` — `run` emits the W2 operator entry; `prove` rehearses sticky STOP + offline v73 `runShadowLifecycle` export→load→`displayTitles`→8-class traversal; reuses the reviewed
+package in `scripts/film-search-r2-harness.mjs` (CLI `classes` / `plan` / `run` / `prove` — `run` emits the W2 operator entry; `prove` rehearses sticky STOP + offline schema-pin (`SCHEMA_PIN`) `runShadowLifecycle` export→load→`displayTitles`→8-class traversal; reuses the reviewed
 W2 adapter for exports/load; read-only traversal binding with serial sticky STOP; catalog-fact oracle; shared budget holdpoints).
 The exact scoped GO parameters, export closure, binding comparison and **recommended throwaway-shadow
 binding** (production read-only cannot prove same-dataset ordered parity under live index maintenance)
@@ -211,6 +211,32 @@ sequence, in order and deduplicated, against the brute-force oracle over the sam
 catalog** name/sort/filter facts (`catalogFromRows`, not the search index alone). Equality of candidate
 counts in R1 is never presented as this proof. R2 needs no second reader and no new runtime surface;
 nothing here executes the harness against production or a shadow.
+
+**STOP evidence hand-off.** Every R2 operator must keep the `budget` it passes to `runShadowLifecycle`
+and, after any STOP (in its `catch`, before the guarded drop), record `extractStopEvidence(budget)`. The
+export is the only STOP evidence that goes into a dated evidence file. It holds:
+- the first STOP context only, which no later queued refusal overwrites. Its `kind` is one of
+  `pre_send_refusal`, `in_flight`, `response_validation`, `class_failure` or `phase_failure`
+  (`phase_failure` is a phase-only fallback with no SQL).
+- phase, class, page, `classElapsedMs` and the per-statement `elapsedMs`.
+- the 16-hex SQL-shape `fingerprint` and the `operation` label (verb plus tables, for example
+  `select:sqlite_master`), plus `requestKind`, statement count and bind count.
+- the controlled `errorCode` and typed `readerReason`. Each is a code matching `^[a-z][a-z0-9_]{0,63}$`;
+  anything else becomes `other`.
+- `current`: the class in progress with its page, `firstPageMs` and `classElapsedMs`, so a later-page STOP
+  keeps the first-page time.
+- `completedClasses`: each finished class as `sanitizeClassEvidence` output (parity, per-page reader work,
+  provider deltas, witness without IDs or text), plus `ms` and `firstPageMs`.
+- `load`: on `load_refused`, the GO-envelope load diagnostics: `table`, `batchIndex`,
+  `attemptedStatements`, `attemptedBytes`, `acceptedBatches`, `acceptedStatements`, `tableStatements`,
+  `providerCode`, `providerStatus`, the normalized `reason` and pacer stats.
+- totals, load pacing and title-resolution stats.
+
+Code values come only from `code`/`reason` fields that the adapter, harness and reader set. Message text
+never becomes a code; the format check is a second guard.
+
+Do not copy raw provider messages, SQL text, bound parameters, titles or IDs into evidence. Do not
+rewrite the operator's error object to replace the typed reason.
 
 ## Decisions this evidence feeds (no new gate)
 
