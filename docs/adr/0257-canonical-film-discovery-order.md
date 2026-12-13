@@ -1,11 +1,12 @@
 # ADR 0257: Canonical Film discovery order
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-13
-- Decision date: pending
-- Approval source: pending
+- Decision date: 2026-12-13
+- Selected option: one canonical Film discovery-order fact, five nullable columns on `film` and one expression index; SQLite BINARY ascending `film.id` for equal discovery timestamps, including the unknown class. No extra sort key and no second authority. Predictions adopts the same comparator in its provider, cursor and P5 parity scope, and does not switch runtime in this delivery.
+- Approval source: [Product Owner decision recorded by the Delivery Controller, 2026-12-13](https://github.com/vladimino/iptv-watchlist/pull/1518#issuecomment-7680116277)
 - Card: [AIR-942](https://trello.com/c/CjZqaKOa)
-- Related: [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [Film and Person lifecycle](../architecture/film-person-lifecycle.md), [D1 schema](../reference/data/d1-schema.md#canonical-discovery-order-adr-0257-proposed-not-applied)
+- Related: [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md), [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md), [Film and Person lifecycle](../architecture/film-person-lifecycle.md), [D1 schema](../reference/data/d1-schema.md#canonical-discovery-order-adr-0257-accepted-not-applied-not-numbered)
 
 ## Context
 
@@ -29,7 +30,7 @@ The order key counts only a coherent tuple. A discovery tuple has a positive ins
 
 The read is two seeks, each bounded by the page. The first page scans the index in order. A continuation inside one instant seeks that instant and `id` greater than the cursor, ordered by `id` alone. A continuation into an older instant seeks the expression strictly below the cursor, ordered by the expression and then `id`. The disjunction of those two predicates is not the read: it scans the equal group. Ordering the equal group by the expression adds a sort. The page size is at most 100.
 
-The tie-break is SQLite's BINARY order of `film.id`. The enrichment queue and the prediction stand-in compare ids with `localeCompare('en')`. Those two orders differ for mixed-case ids. This contract proposes BINARY, because that is the order an index can seek, and it does not add a second sort key. Parity with the enrichment comparator is not claimed. Predictions is not changed here. Accepting BINARY is an owner disposition on this ADR.
+The accepted tie-break is SQLite BINARY order of `film.id`, including the unknown class. The enrichment queue and the current prediction stand-in compare ids with `localeCompare('en')`. Those two orders differ for mixed-case ids. BINARY is the order the index seeks, and this decision adds no second sort key. Predictions adopts the same comparator in its provider, cursor and P5 parity scope. This delivery does not switch that runtime.
 
 A live write stores the fact when no coherent tuple is stored and the Film is not redirected. A bare timestamp is not a stored fact, so a verified proof fills it. The same statement requires the Film authority `d1` / `open` (a held or closed marker writes nothing), the discovery authority `d1` / `open` at the envelope's generation and programme, the lease row whose `lease_id` is the envelope's holder and whose `expires_at` is still ahead of the fence clock, and a discovery transfer that is not `loading`. The envelope's digest is the SHA-256 of the canonical content `{film id, tmdb id, media kind, instant, the ISO form of that instant, generation, programme, observation key}`. The statement matches that content to the current `discovery_admission` row (catalog key, canonical identity, programme, generation, observation key, payload `discoveredAt`) and to the Film's trusted, non-conflicting external id (`tmdb` for a movie, `tmdb_tv` for a tv id). A digest that is only well-formed hex is not proof. The stored instant is the envelope's instant. The fence clock is not stored. A second proof of the same Film is a replay when it is identical and a conflict when it differs; the stored fact stays.
 
