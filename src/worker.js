@@ -1300,26 +1300,41 @@ async function writeDiscoveryEventLegacy(env,event){
  const replaced=await env.BUCKET.put(key,JSON.stringify(event),{httpMetadata,onlyIf:{etagMatches:current.etag}});
  return replaced!==null?'written':'failed';
 }
-// AIR-489 / ADR 0166: read-side presentation only. A stored ratings event whose film has no title is shown with the label of the TMDB movie its Letterboxd id has
-// been bridged to since (a verified source check), from the facts link and the catalog / rated admission. The stored event is never rewritten; an unbridged id stays unlabelled.
+// AIR-489 / ADR 0166, AIR-939: read-side presentation only. A stored ratings film is named from the typed identity of
+// the reference it already carries (its Letterboxd id, and its stored movie id when it has one). A current title is
+// applied only when that proof is the same Film as the stored movie id. A personal-facts link is not that proof and
+// is not consulted. An owner conflict sets a response-only `titleState` so the screen can show it; the field is not
+// part of the stored event. A redirect is not given the survivor title, and a missing tier stays empty. An unresolved
+// id keeps a stored title, and a rated-admission receipt only when the receipt is for the movie id already stored.
+// Nothing is written.
 async function presentRatingsEvents(env,events){
  try{
-  if(typeof LetterboxdFacts==='undefined'||typeof LetterboxdFacts.tmdbForLids!=='function')return;
   const films=[];
-  for(const event of events||[]){if(event?.type!=='ratings'||!event.details)continue;for(const group of ['added','updated','rated'])for(const film of Array.isArray(event.details[group])?event.details[group]:[])if(film&&!film.title&&typeof film.id==='string'&&!film.id.startsWith('tmdb_'))films.push(film);}
-  const capped=films.slice(0,50);
-  if(!capped.length)return;
-  const tmdbs=await LetterboxdFacts.tmdbForLids(env,capped.map(film=>film.id));
-  if(!tmdbs.size)return;
-  const ids=[...new Set([...tmdbs.values()].map(tmdb=>'tmdb_'+tmdb))],labels=await ratingsFilmLabels(env,ids);
+  for(const event of events||[]){if(event?.type!=='ratings'||!event.details)continue;for(const group of ['added','updated','rated','resolved'])for(const film of Array.isArray(event.details[group])?event.details[group]:[])if(film&&typeof film.id==='string'&&!film.id.startsWith('tmdb_'))films.push(film);}
+  if(!films.length)return;
+  const ids=[...new Set(films.map(film=>film.id))],labels=await ratingsFilmLabels(env,ids);
+  const movie=value=>value!=null&&/^[1-9]\d{0,11}$/.test(String(value))?String(value):null;
+  const sameFilm=(film,label)=>{const stored=movie(film.tmdb),proven=movie(label?.tmdb);return !stored||!proven||stored===proven;};
   let admitted=new Map();
-  const needsReceipt=id=>{const label=labels.get(id);if(!label)return true;if(label.titleState==='title_conflict'||label.titleState==='title_missing'||label.titleState==='withheld')return false;return !label.title;};
-  if(ids.some(needsReceipt)&&typeof CanonicalCatalogReader!=='undefined')try{admitted=await CanonicalCatalogReader.readAdmissions(env,ids.map(id=>'film:tmdb:'+id.slice(5)));}catch{admitted=new Map();}
-  for(const film of capped){
-   const tmdb=tmdbs.get(film.id);if(!tmdb)continue;
-   const label=labels.get('tmdb_'+tmdb),receipt=admitted.get?.('film:tmdb:'+tmdb)?.ratedAdmission||null,title=typeof RatingsFilmLabels!=='undefined'&&typeof RatingsFilmLabels.ratingsPresentedTitle==='function'?RatingsFilmLabels.ratingsPresentedTitle(label,receipt&&receipt.title):(label&&label.title)||(receipt&&receipt.title)||null;
-   if(!film.tmdb)film.tmdb=tmdb;
-   if(title){film.title=title;if(!Number.isInteger(film.year))film.year=(label&&Number.isInteger(label.year)?label.year:null)??(receipt&&Number.isInteger(receipt.year)?receipt.year:null);}
+  const receiptIds=[...new Set(films.filter(film=>{const label=labels.get(film.id);return movie(film.tmdb)&&!(typeof film.title==='string'&&film.title.trim())&&(!label||label.titleState==='unresolved');}).map(film=>'tmdb_'+movie(film.tmdb)))];
+  if(receiptIds.length&&typeof CanonicalCatalogReader!=='undefined'&&typeof CanonicalCatalogReader.readAdmissions==='function')try{admitted=await CanonicalCatalogReader.readAdmissions(env,receiptIds.map(id=>'film:tmdb:'+id.slice(5)));}catch{admitted=new Map();}
+  for(const film of films){
+   const label=labels.get(film.id);
+   if(!label||!sameFilm(film,label))continue;
+   if(label.titleState==='withheld'||label.titleState==='title_missing')continue;
+   if(label.titleState==='title_conflict'){film.titleState='title_conflict';continue;}
+   const blank=!(typeof film.title==='string'&&film.title.trim());
+   if(label.titleState==='resolved'&&typeof label.title==='string'&&label.title&&blank){
+    film.title=label.title;
+    if(!Number.isInteger(film.year)&&Number.isInteger(label.year))film.year=label.year;
+    if(!movie(film.tmdb)&&movie(label.tmdb))film.tmdb=movie(label.tmdb);
+    continue;
+   }
+   if(blank&&label.titleState==='unresolved'){
+    const stored=movie(film.tmdb),receipt=stored?admitted.get?.('film:tmdb:'+stored)?.ratedAdmission:null;
+    const title=typeof RatingsFilmLabels!=='undefined'&&typeof RatingsFilmLabels.ratingsPresentedTitle==='function'?RatingsFilmLabels.ratingsPresentedTitle(label,receipt&&receipt.title):receipt&&typeof receipt.title==='string'?receipt.title:null;
+    if(title){film.title=title;if(!Number.isInteger(film.year))film.year=Number.isInteger(label.year)?label.year:receipt&&Number.isInteger(receipt.year)?receipt.year:null;}
+   }
   }
  }catch{}
 }

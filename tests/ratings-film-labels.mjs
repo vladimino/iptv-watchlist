@@ -11,7 +11,10 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {webcrypto} from 'node:crypto';
+import * as CanonicalCatalogReader from '../src/canonical-catalog-reader.js';
 import {displayTitles} from '../src/canonical-read-model.js';
+import * as CanonicalReadModel from '../src/canonical-read-model.js';
 import {ratingsFilmLabels,ratingsPresentedTitle} from '../src/ratings-film-labels.js';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,migrated,SEPARATE,g} from './ratings-harness.mjs';
 
@@ -228,7 +231,8 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  film(file,'film:move',[['letterboxd','between-lid']]);
  dimension(file,'film:move','Жара');
  let gates=0;
- await assert.rejects(()=>ratingsFilmLabels({DB:d1Standin(file,{onQuery:async text=>{if(!/AS marker_rows\b/.test(text))return;if(++gates===3)reopen(file);}}),R2:noR2},['between-lid']),error=>error.code==='film_person_generation_moved');
+ // Identity is the second marker read. Reopening before it returns lets that capture succeed on the later open generation; the outer compare refuses it.
+ await assert.rejects(()=>ratingsFilmLabels({DB:d1Standin(file,{onQuery:async text=>{if(!/AS marker_rows\b/.test(text))return;if(++gates===2)reopen(file);}}),R2:noR2},['between-lid']),error=>error.code==='film_person_generation_moved');
 }
 {
  const file=database();
@@ -297,7 +301,7 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  for(let i=0;i<50;i++){film(pageFile,'film:p'+i,[['letterboxd','page-'+i]]);dimension(pageFile,'film:p'+i,'Страница '+i);}
  const pageDb=d1Standin(pageFile);
  await R.labelledChanges({DB:pageDb,R2:noR2,BUCKET:bucket},{added:Array.from({length:50},(_,i)=>({id:'page-'+i,rating:4})),updated:[],rated:[],resolved:[]});
- assert.ok(pageDb.calls.queries>0&&pageDb.calls.queries<50*30,`a 50-id page took ${pageDb.calls.queries} D1 statements`);
+ assert.equal(pageDb.calls.queries,38,`a 50-id page took ${pageDb.calls.queries} D1 statements`);
  assert.equal(pageDb.calls.batches,0);
 }
 
@@ -330,11 +334,106 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  const body=worker.slice(start,worker.indexOf('\nasync function',start+1));
  assert.ok(!body.includes('titles.json')&&!body.includes('catalogTitlesFromD1')&&!body.includes('eventFilm('),'ratingsFilmLabels no longer reads a private title');
  assert.match(body,/RatingsFilmLabels\.ratingsFilmLabels\(env,ids\)/);
+ const present=worker.slice(worker.indexOf('async function presentRatingsEvents'),worker.indexOf('async function presentEventFilmTitles'));
+ assert.ok(!present.includes('tmdbForLids'),'a personal-facts movie id is not the proof of a stored ratings reference');
  const diary=fs.readFileSync('src/letterboxd-ratings.js','utf8');
  assert.match(diary,/ratingsFilmLabels\(env,\s*ids\)/);
  assert.match(diary,/known\.title/);
  const build=fs.readFileSync('build.mjs','utf8');
  assert.equal(build.split("scopedImports('src/ratings-film-labels.js','RatingsFilmLabels'").length,2,'the bridge is scoped once');
+}
+
+// A physical row that still spells the requested id is not the Film that now owns the claim.
+{
+ const file=database();
+ film(file,'film:old-lid',[['tmdb','9']]);
+ meta(file,'film:old-lid',1994);
+ dimension(file,'film:old-lid','Старая строка');
+ film(file,'film:current',[['letterboxd','old-lid'],['tmdb','8']]);
+ meta(file,'film:current',2010);
+ dimension(file,'film:current','Текущий');
+ const {map}=await ask(file,['old-lid']);
+ const label=map.get('old-lid');
+ shape(label);
+ assert.equal(label.title,'Текущий');
+ assert.equal(label.titleState,'resolved');
+ assert.equal(label.year,2010);
+ assert.equal(label.tmdb,'8');
+ assert.notEqual(label.year,1994);
+ assert.notEqual(label.tmdb,'9');
+}
+
+// GET /api/events: a stored movie id that is not the current claim is not given that claim's title, and a proven
+// owner conflict is visible to the renderer without a stored field. A personal-facts link to the other movie is installed and ignored.
+{
+ const file=database();
+ film(file,'film:old-lid',[]);
+ meta(file,'film:old-lid',1994);
+ film(file,'film:current',[['letterboxd','old-lid'],['tmdb','8']]);
+ meta(file,'film:current',2010);
+ dimension(file,'film:current','Текущий');
+ ownerMarker(file);
+ film(file,'film:clash',[['letterboxd','clash-lid'],['tmdb','3']]);
+ meta(file,'film:clash',1999);
+ ownerEntry(file,'k-a','film:clash','Название А');
+ ownerEntry(file,'k-b','film:clash','Название Б');
+ film(file,'film:bare',[['letterboxd','bare-lid'],['tmdb','4']]);
+ meta(file,'film:bare',1988);
+ film(file,'film:source',[['letterboxd','old-heat'],['tmdb','9']]);
+ film(file,'film:survivor',[['tmdb','6']]);
+ redirect(file,'film:source','film:survivor');
+ dimension(file,'film:survivor','Жара выжившего');
+ meta(file,'film:source',1994);
+ const at='2026-12-13T12:00:00.000Z';
+ const key='events/items/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-mix.json';
+ const stored={id:'mix',type:'ratings',at,details:{added:[
+  {id:'old-lid',title:null,year:1994,tmdb:'9',rating:3},
+  {id:'clash-lid',title:null,year:1999,tmdb:'3',rating:1},
+  {id:'bare-lid',title:null,year:1988,tmdb:'4',rating:2},
+  {id:'old-heat',title:null,year:1994,tmdb:'9',rating:5},
+  {id:'gone-lid',title:'Старое удаление',year:1980,rating:2},
+ ],updated:[],rated:[],resolved:[]}};
+ const bucket=makeBucket();
+ bucket.set(key,stored);
+ const before=JSON.stringify(bucket.value(key));
+ let personal=0;
+ const db=d1Standin(file);
+ const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,btoa,atob,reviewedTitle:()=>null,EPG_GENERATION_KEY:'epg/generation.json',CanonicalCatalogReader,CanonicalReadModel,RatingsFilmLabels:{ratingsFilmLabels,ratingsPresentedTitle},LetterboxdFacts:{async tmdbForLids(){personal+=1;return new Map([['old-lid','8']]);}}});
+ vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
+ const response=await ctx.worker.fetch(new Request('https://site.example/api/events'),{DB:db,BUCKET:bucket});
+ assert.equal(response.status,200);
+ const body=await response.json();
+ const added=body.events.find(event=>event.id==='mix').details.added;
+ const byId=id=>added.find(item=>item.id===id);
+ const moved=byId('old-lid');
+ assert.equal(moved.title,null);
+ assert.equal(moved.tmdb,'9');
+ assert.equal(moved.titleState,undefined);
+ assert.notEqual(moved.title,'Текущий');
+ const clash=byId('clash-lid');
+ assert.equal(clash.title,null);
+ assert.equal(clash.titleState,'title_conflict');
+ assert.equal(clash.tmdb,'3');
+ const bare=byId('bare-lid');
+ assert.equal(bare.title,null);
+ assert.equal(bare.titleState,undefined);
+ const redirected=byId('old-heat');
+ assert.equal(redirected.title,null);
+ assert.notEqual(redirected.title,'Жара выжившего');
+ assert.equal(redirected.tmdb,'9');
+ assert.equal(byId('gone-lid').title,'Старое удаление');
+ assert.equal(personal,0,'the personal-facts link is not read');
+ assert.equal(JSON.stringify(bucket.value(key)),before,'the stored event is not rewritten');
+ assert.equal(db.calls.batches,0);
+ assert.equal(db.calls.queries,64,'this five-film page, measured, not a cap: identity, the proven Film metadata, display titles, and the AIR-721 overlay');
+ const page=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
+ vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),page);
+ page.details=body.events.find(event=>event.id==='mix').details;
+ const html=vm.runInContext('ratingsDetailsHTML(details)',page);
+ assert.match(html,/Названия расходятся \(1999\)/);
+ assert.match(html,/Название недоступно/);
+ assert.ok(!html.includes('Текущий')&&!html.includes('Жара выжившего')&&!html.includes('Старая строка'));
+ assert.ok(html.includes('Старое удаление'));
 }
 
 console.log('ratings-film-labels: ok');
