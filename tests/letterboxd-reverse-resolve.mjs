@@ -285,7 +285,7 @@ const run=async(transport,over={})=>createReverseAcquire(baseOptions({transport,
   assert.deepEqual([first.importSent,first.priorImport.streak,first.priorImport.at],[true,1,AT]);
   const t=script([status(404)],[]);
   const out=await run(t,{priorImport:{sent:true,at:'2026-12-06T08:00:00.000Z',streak:2}});
-  assert.deepEqual([out.ok,out.reason,out.importSent,'priorImport' in out,out.calls,t.calls],[false,'import_unconfirmed',true,false,{read:1,import:0},['readState']]);
+  assert.deepEqual([out.ok,out.reason,out.importSent,out.priorImport,out.calls,t.calls],[false,'import_unconfirmed',true,{sent:true,at:'2026-12-06T08:00:00.000Z',streak:2},{read:1,import:0},['readState']],'the existing record is returned unchanged (no new stamp, no new streak)');
  }
 }
 
@@ -490,6 +490,28 @@ const admit=(env,transport,over={},extra={})=>admitUnified(env,{tmdb:'10750',now
  // and a landing that appeared meanwhile settles it with no import at all
  const found=await admit(f.env,script([ok()],[]),{priorImport:out.detail.priorImport});
  assert.equal(found.outcome,'admitted',JSON.stringify(found));
+ // sequential real S2 regression: each returned handoff is passed to the next invocation across a backoff read and an expired-backoff unresolved read: exactly ONE import in total, the record is never lost or re-stamped, a later landing settles
+ {
+  const h=fresh();
+  const first=script([status(404)],[{kind:'failure',cause:'timeout'}]);
+  const o1=await admit(h.env,first);
+  assert.deepEqual([o1.detail.importSent,first.calls],[true,['resolveOrImport','readState']],JSON.stringify(o1));
+  const record=o1.detail.priorImport;
+  const second=script([status(404)],[]);
+  const o2=await admit(h.env,second,{priorImport:record});
+  assert.deepEqual([o2.detail.reason,o2.detail.priorImport,second.calls],['import_backoff',record,['readState']],JSON.stringify(o2));
+  const later=()=>new Date(Date.parse(record.at)+24*3600*1000).toISOString();
+  const third=script([status(404)],[]);
+  const o3=await admit(h.env,third,{priorImport:o2.detail.priorImport,now:later});
+  assert.deepEqual([o3.detail.reason,o3.detail.priorImport,third.calls],['import_unconfirmed',record,['readState']],JSON.stringify(o3));
+  const fourth=script([status(404)],[]);
+  const o4=await admit(h.env,fourth,{priorImport:o3.detail.priorImport,now:later});
+  assert.deepEqual([o4.detail.reason,o4.detail.priorImport,fourth.calls],['import_unconfirmed',record,['readState']],JSON.stringify(o4));
+  const found=script([ok()],[]);
+  const o5=await admit(h.env,found,{priorImport:o4.detail.priorImport,now:later});
+  assert.equal(o5.outcome,'admitted',JSON.stringify(o5));
+  assert.equal([first,second,third,fourth,found].flatMap(t=>t.calls).filter(c=>c==='resolveOrImport').length,1,'exactly one import in total');
+ }
  // a malformed prior state through the real coordinator: no import, typed, nothing written
  const g=fresh(),bad=script([status(404)],[]);
  const refused=await admit(g.env,bad,{priorImport:{sent:true,at:'garbage',streak:1}});

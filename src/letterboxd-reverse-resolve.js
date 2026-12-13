@@ -153,7 +153,9 @@ export function createReverseAcquire(options={}){
   let importAt=null;
   const prior=options.priorImport;
   // The retry handoff of a SENT import: the caller keeps it in its own work state and passes it back as `priorImport` (nothing is stored here). It is part of EVERY answer after the send, including the failures of the answer's own handling.
-  const handoff=()=>calls.import>0?{importSent:true,priorImport:{sent:true,at:importAt,streak:(plain(prior)&&Number.isInteger(prior.streak)&&prior.streak>0?prior.streak:0)+1}}:{importSent:plain(prior)&&prior.sent===true};
+  // With no NEW send in this call a caller that supplied a well-formed record gets that SAME record back unchanged (no new stamp, no new streak): its work state must never lose the sent import across repeated unresolved or gated reads. A malformed record is never repaired or re-issued (it stays fail-closed and invents nothing).
+  const priorValid=plain(prior)&&prior.sent===true&&typeof prior.at==='string'&&Number.isFinite(Date.parse(prior.at))&&Number.isInteger(prior.streak)&&prior.streak>=1;
+  const handoff=()=>calls.import>0?{importSent:true,priorImport:{sent:true,at:importAt,streak:(plain(prior)&&Number.isInteger(prior.streak)&&prior.streak>0?prior.streak:0)+1}}:priorValid?{importSent:true,priorImport:{sent:true,at:prior.at,streak:prior.streak}}:{importSent:plain(prior)&&prior.sent===true};
   const stop=(reason,extra={})=>({ok:false,reason,calls,...handoff(),...extra});
   if(typeof tmdb!=='string'||!TMDB.test(tmdb))return stop('invalid_tmdb');
   if(!PAGE_CHECK_ROUTES.includes(options.route))return stop('route_not_allowed');
