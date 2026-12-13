@@ -959,6 +959,9 @@ export const FILES={
  "staged-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
+ "staged-watchlist-discovery-receipts.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },
