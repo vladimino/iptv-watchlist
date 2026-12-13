@@ -9,6 +9,8 @@ import {PREDICTION_WIRING_LINE} from '../scripts/bundle-scope.mjs';
 import {DORMANT_SEAM,DORMANT_TOKEN,REPOSITORY_READ_METHODS,readOnlyRepository} from '../src/film-prediction-wiring.js';
 
 export const BUNDLE_ENTRANCES=Object.freeze(['src/film-prediction-wiring.js','scripts/bundle-scope.mjs']);
+// Offline measurement tools that import a dormant module to seed or drive synthetic fixtures. They are never part of the Worker bundle: each must stay outside the closure of every Worker entry (below).
+export const OFFLINE_TOOLS=Object.freeze(['scripts/footer-memory-profile.mjs']);
 
 const walk=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(dir,e.name)]:[]);
 const closure=entry=>{const seen=new Set(),stack=[entry];while(stack.length){const file=stack.pop();if(seen.has(file)||!file||!fs.existsSync(file))continue;seen.add(file);for(const m of fs.readFileSync(file,'utf8').matchAll(/(?:from\s*|import\s*\(\s*|import\s+)['"](\.[^'"]+)['"]/g))stack.push(path.normalize(path.join(path.dirname(file),m[1])));}return seen;};
@@ -17,8 +19,8 @@ const closure=entry=>{const seen=new Set(),stack=[entry];while(stack.length){con
 export async function assertBundleReachability(module,{allowed=[]}={}){
  const base=path.basename(module,'.js');
  const namers=[...walk('src'),...walk('scripts'),'build.mjs'].filter(f=>f!==module&&!/test-classification/.test(f)&&fs.readFileSync(f,'utf8').includes(base));
- assert.deepEqual(namers.filter(f=>!allowed.includes(f)&&!BUNDLE_ENTRANCES.includes(f)),[],module+': named only by its pre-P17e readers and the P17e bundle entrances');
- for(const entry of ['src/worker.js','src/workflow-entry.js'].filter(f=>fs.existsSync(f)))assert.ok(!closure(entry).has(module),entry+' does not import '+module);
+ assert.deepEqual(namers.filter(f=>!allowed.includes(f)&&!BUNDLE_ENTRANCES.includes(f)&&!OFFLINE_TOOLS.includes(f)),[],module+': named only by its pre-P17e readers and the P17e bundle entrances');
+ for(const entry of ['src/worker.js','src/workflow-entry.js'].filter(f=>fs.existsSync(f))){const reached=closure(entry);assert.ok(!reached.has(module),entry+' does not import '+module);for(const tool of OFFLINE_TOOLS)assert.ok(!reached.has(tool),entry+' does not import the offline tool '+tool);}
  const scope=fs.readFileSync('scripts/bundle-scope.mjs','utf8');
  const readers=scope.slice(scope.indexOf('export function scopedPredictionReaders('));
  const body=readers.slice(0,readers.indexOf('\n}\n')+2);
