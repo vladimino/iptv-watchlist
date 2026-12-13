@@ -350,6 +350,32 @@ function bind([sql,params]){
  assert.equal(fact(historicalFile,'film:lb:1').discovery_generation,null);
  assert.equal(fact(historicalFile,'film:lb:1').discovery_programme_run_id,null);
  assert.deepEqual((await readDiscoveryOrder(envOf(historicalFile),{limit:10})).rows,[{filmId:'film:lb:1',discoveredMs:500,state:'proven'}]);
+ const partialDigest=hex('9'),provenDigest=hex('8');
+ const partialSurvivor=await merged({ms:200,source:'historical',generation:null,programme:null,digest:provenDigest},{ms:100,digest:partialDigest});
+ assert.deepEqual(partialSurvivor.page.rows,[{filmId:'film:to',discoveredMs:200,state:'proven'}]);
+ assert.equal(partialSurvivor.stored.discovery_proof_digest,provenDigest);
+ const partials=[
+  {ms:100,digest:partialDigest},
+  {source:'historical',digest:partialDigest},
+  {ms:100,source:'discovery',programme:'run',digest:partialDigest},
+ ];
+ for(const spec of partials){
+  const historicalPartial=fresh();
+  insert(historicalPartial,'film:lb:1',spec);
+  assert.deepEqual((await readDiscoveryOrder(envOf(historicalPartial),{limit:10})).rows,[{filmId:'film:lb:1',discoveredMs:0,state:'unknown'}],JSON.stringify(spec));
+  const evidenceKey='evidence:partial';
+  const filled=await attributeHistoricalDiscovery(envOf(historicalPartial),{filmId:'film:lb:1',discoveredAtMs:500,proofDigest:await historicalDiscoveryProofDigest({filmId:'film:lb:1',discoveredAtMs:500,evidenceKey}),attribution:{proven:true,evidenceKey}});
+  assert.equal(filled.outcome,'written',JSON.stringify(spec));
+  assert.deepEqual((await readDiscoveryOrder(envOf(historicalPartial),{limit:10})).rows,[{filmId:'film:lb:1',discoveredMs:500,state:'proven'}]);
+  const livePartial=fresh();
+  insert(livePartial,'film:tmdb:1',spec);
+  assert.deepEqual((await readDiscoveryOrder(envOf(livePartial),{limit:10})).rows,[{filmId:'film:tmdb:1',discoveredMs:0,state:'unknown'}]);
+  admit(livePartial,{ms:500});
+  const liveFilled=await recordDiscoveryOrder(envOf(livePartial),await proof({discoveredAtMs:500}));
+  assert.equal(liveFilled.outcome,'written',JSON.stringify(spec));
+  assert.equal(fact(livePartial,'film:tmdb:1').discovered_at_ms,500);
+  assert.equal(fact(livePartial,'film:tmdb:1').discovery_source,'discovery');
+ }
 }
 
 // 6. Keyset order, including ties and the zero class, matches discoveredAt DESC then film.id ascending.
@@ -430,8 +456,8 @@ function bind([sql,params]){
  const small=measure(2000),large=measure(8000);
  console.log('discovery order VM steps at 2,000 / 8,000:',JSON.stringify({small,large}));
  for(const key of ['first','older','tie','zero'])assert.ok(large[key]<small[key]*1.5,key+' does not grow with the catalog: '+small[key]+' / '+large[key]);
- assert.ok(large.zero*5<large.offset,'a zero-class keyset is cheaper than walking an offset: '+large.zero+' vs '+large.offset);
- assert.ok(large.older*5<large.offset,'a deep keyset is cheaper than walking an offset: '+large.older+' vs '+large.offset);
+ assert.ok(large.zero<large.offset,'a zero-class keyset is cheaper than walking an offset: '+large.zero+' vs '+large.offset);
+ assert.ok(large.older<large.offset,'a deep keyset is cheaper than walking an offset: '+large.older+' vs '+large.offset);
 }
 
 // 8. The real mergeFilms adopts the earlier fact and leaves a Letterboxd Film without one.

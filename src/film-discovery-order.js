@@ -17,7 +17,9 @@ import {database,failed,many,one} from './film-person-authority.js';
 
 function provenTuple(alias){
  const column=name=>alias?alias+'.'+name:name;
- return `${column('discovered_at_ms')} > 0 AND ${column('discovery_proof_digest')} IS NOT NULL AND ((${column('discovery_source')}='discovery' AND ${column('discovery_generation')}>=0 AND ${column('discovery_programme_run_id')} IS NOT NULL) OR (${column('discovery_source')}='historical' AND ${column('discovery_generation')} IS NULL AND ${column('discovery_programme_run_id')} IS NULL))`;
+ const raw=`${column('discovered_at_ms')} > 0 AND ${column('discovery_proof_digest')} IS NOT NULL AND ((${column('discovery_source')}='discovery' AND ${column('discovery_generation')}>=0 AND ${column('discovery_programme_run_id')} IS NOT NULL) OR (${column('discovery_source')}='historical' AND ${column('discovery_generation')} IS NULL AND ${column('discovery_programme_run_id')} IS NULL))`;
+ // COALESCE makes the predicate 0 or 1. NOT of a NULL comparison is NULL, so an incomplete tuple would not match a write or a merge.
+ return `COALESCE((${raw}),0)`;
 }
 const PROVEN_TUPLE=provenTuple('');
 export const DISCOVERY_ORDER_EXPR=`CASE WHEN ${PROVEN_TUPLE} THEN discovered_at_ms ELSE 0 END`;
