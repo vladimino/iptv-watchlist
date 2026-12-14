@@ -151,8 +151,31 @@ async function localizedTitleStore(env,pinned,gate,films){
 // The LAST async boundary: after every awaited read of the route (titles, owner reviews, sync.json, documents) and right before a successful answer, the marker is read again
 // and must still have the state AND generation the first read saw, on the open path and on the legacy (local stand-in) path alike. A 200 shape that carries no title (the empty
 // watchlist) is fenced the same way. Error answers are not fenced: they carry no stored facts.
-async function titleReadFinish(env,gate,response){
+function paintEmbeddedCast(films,cast){
+ for(const film of films||[]){
+  const next=cast.get(String(film.id));
+  if(!next)continue;
+  if(next.creditsUnavailable){film.creditsUnavailable=true;delete film.directors;delete film.actors;delete film.creditsPartial;delete film.creditsUnnamed;continue;}
+  delete film.creditsUnavailable;
+  film.directors=next.directors;film.actors=next.actors;
+  if(next.creditsPartial)film.creditsPartial=true;else delete film.creditsPartial;
+  if(next.creditsUnnamed)film.creditsUnnamed=next.creditsUnnamed;else delete film.creditsUnnamed;
+ }
+}
+async function applyEmbeddedCast(env,data){
+ if(!data||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.catalogEmbeddedCast!=='function')return null;
+ const served=[...(data.films||[]),...(data.catalogFilms||[])];
+ const proof=await CanonicalCatalogReader.catalogEmbeddedCast(env,served);
+ if(proof?.cast){
+  paintEmbeddedCast(data.films,proof.cast);
+  paintEmbeddedCast(data.catalogFilms,proof.cast);
+  if(data.people&&typeof peopleCatalog==='function')data.people=peopleCatalog(data.films||[]);
+ }
+ return proof;
+}
+async function titleReadFinish(env,gate,response,castProof){
  if(gate)await CanonicalCatalogReader.catalogReaderStill(env,gate);
+ if(castProof&&typeof CanonicalCatalogReader.catalogCastStill==='function')await CanonicalCatalogReader.catalogCastStill(env,castProof);
  return response;
 }
 const titleReadRefusal=error=>TITLE_READ_REFUSALS.includes(error?.code)?json({error:'storage_unavailable',reason:error.code},503):null;
@@ -3377,9 +3400,10 @@ async function routeRequest(request,env,execution){
     const sync=await loadJSON(env,'sync.json');
     const publishedAt=typeof epgUxPublishedAt==='function'?epgUxPublishedAt(sync,data):null;
     if(publishedAt)presented.publishedAt=publishedAt;else delete presented.publishedAt;
+    const castProof=await applyEmbeddedCast(env,presented);
     degradedRecovered('programme');
     await watchlistStill(env,wbox);
-    return await titleReadFinish(env,gate,json(presented));
+    return await titleReadFinish(env,gate,json(presented),castProof);
    }catch(error){if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);{const faulted=watchlistRouteFault(error);if(faulted)return faulted;}if(isTemporaryReadFault(error)){const degraded=await degradedProgrammeResponse(env,error);if(degraded)return degraded;if(error?.watchlistAuthority)return json({error:'storage_unavailable',reason:error.code},503);}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
   }
   if(url.pathname==='/api/watchlist'&&request.method==='GET'){
@@ -3390,16 +3414,17 @@ async function routeRequest(request,env,execution){
     const report=await loadJSON(pinned,'programme.json');
     if(pinned.epgPin?.authority!=='d1'&&report?.films?.length===report.watchlistCount&&data?.updatedAt!==report.updatedAt)data={updatedAt:report.updatedAt,films:report.films};
     const wbox={};data=await composeWatchlistRead(env,data,report,wbox);
-    if(!data)return await titleReadFinish(env,gate,json({films:[]}));
+    if(!data){const castProof=await applyEmbeddedCast(env,{films:[]});return await titleReadFinish(env,gate,json({films:[]}),castProof);}
     if(gate?.mode==='d1')await presentSurfaceTitles(env,data.films||[]);
     const titles=gate?.mode==='d1'?null:await localizedTitleStore(env,pinned,gate,data?.films||[]);
     const reviews=await publishedOwnerReviews(pinned);
     if(!reviews.ok){if(reviews.temporary){const degraded=await degradedWatchlistResponse(env,{code:'owner_review_unavailable',temporary:true});if(degraded)return degraded;}return json({error:'storage_unavailable',reason:'owner_review_unavailable'},503);}
-    degradedRecovered('watchlist');
     data=await watchlistDiscoveryReadout(env,data,pinned);
+    const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,titles,reviews.body);
+    const castProof=await applyEmbeddedCast(env,presented);
+    degradedRecovered('watchlist');
     await watchlistStill(env,wbox);
-    if(gate?.mode==='d1'){overlaySurfacePeople(data,reviews.body);return await titleReadFinish(env,gate,json(data));}
-    return await titleReadFinish(env,gate,json(presentLocalized(data,titles,reviews.body)));
+    return await titleReadFinish(env,gate,json(presented),castProof);
    }catch(error){if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);{const faulted=watchlistRouteFault(error);if(faulted)return faulted;}if(isTemporaryReadFault(error)){const degraded=await degradedWatchlistResponse(env,error);if(degraded)return degraded;if(error?.watchlistAuthority)return json({error:'storage_unavailable',reason:error.code},503);}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
   }
   if(url.pathname==='/api/catalog/available'&&request.method==='GET')return await catalogAvailableRoute(env);

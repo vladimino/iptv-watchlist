@@ -30,7 +30,7 @@ export class W2AdapterError extends Error{
 }
 const num=value=>typeof value==='number'&&Number.isFinite(value)?value:null;
 
-export function createW2Adapter({target,databaseId,fetchImpl=fetch,timeoutMs=120000,readOnly=false}={}){
+export function createW2Adapter({target,databaseId,fetchImpl=fetch,timeoutMs=120000,readOnly=false,requests:sharedRequests}={}){
  const accountId=String(target?.accountId||'').trim();
  const apiToken=String(target?.apiToken||'').trim();
  const endpoint=String(target?.endpoint||'https://api.cloudflare.com/client/v4').trim().replace(/\/$/,'');
@@ -41,7 +41,7 @@ export function createW2Adapter({target,databaseId,fetchImpl=fetch,timeoutMs=120
  if(!/^[0-9a-f-]{36}$/.test(String(databaseId||'')))throw new W2AdapterError('configuration','databaseId must be a database uuid');
  const base=endpoint+'/accounts/'+accountId+'/d1/database/'+databaseId;
  const headers={Authorization:'Bearer '+apiToken,'Content-Type':'application/json'};
- const requests=[];
+ const requests=sharedRequests||[];
  async function send(kind,body,{write=false}={}){
   const started=performance.now();
   let response,payload=null;
@@ -151,5 +151,13 @@ export function createW2Adapter({target,databaseId,fetchImpl=fetch,timeoutMs=120
   if(meta.rows_written!==0)throw new W2AdapterError('export_wrote_rows','export response wrote rows: '+meta.rows_written);
   return {rows:item.results||[],meta};
  }
- return Object.freeze({db,requests,describe,exportRead,rawBatch,readOnly:!!readOnly,databaseId});
+ // A second pool on the same database and the same request log. decorate(init) must return the fetch init.
+ function bindFetch(decorate){
+  if(typeof decorate!=='function')throw new W2AdapterError('configuration','bindFetch requires a request decorator');
+  return createW2Adapter({
+   target,databaseId,timeoutMs,readOnly,requests,
+   fetchImpl:(url,init)=>fetchImpl(url,decorate({...init})),
+  });
+ }
+ return Object.freeze({db,requests,describe,exportRead,rawBatch,readOnly:!!readOnly,databaseId,bindFetch});
 }
