@@ -177,20 +177,25 @@ async function personReadFence(db){
 }
 const personProofs=new WeakMap();
 function emptyReference(){return {state:'unknown',crossSource:null,humanId:null,canonicalPersonId:null,formerIds:[],memberIds:[],links:[],reviews:[],externalIds:[],preferred:null,original:null,nameStatus:null,reversal:{destructive:false,stored:false,formerIds:[],splits:[]}};}
-async function filmRevisionSig(env,filmIds){
+async function identityReadSet(env,filmIds){
  const ids=[...new Set(filmIds)].filter(id=>typeof id==='string'&&id.startsWith('film:')).sort();
  if(!ids.length)return '';
- const rows=await d1Rows(env.DB,"SELECT id,revision FROM canonical_revision WHERE kind='film' AND id IN (SELECT value FROM json_each(?))",[JSON.stringify(ids)]);
- const revision=new Map(rows.map(row=>[row.id,Number(row.revision)]));
- return ids.map(id=>id+'='+(revision.has(id)?revision.get(id):0)).join('\n');
+ const bind=JSON.stringify(ids);
+ const claims=await d1Rows(env.DB,"SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id,scheme,value",[bind]);
+ const values=[...new Set(claims.map(row=>row.scheme+'\u0000'+String(row.value)))];
+ const others=values.length?await d1Rows(env.DB,"SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND scheme||char(0)||value IN (SELECT value FROM json_each(?)) ORDER BY film_id,scheme,value",[JSON.stringify(values)]):[];
+ const revisions=await d1Rows(env.DB,"SELECT id,revision FROM canonical_revision WHERE kind='film' AND id IN (SELECT value FROM json_each(?)) ORDER BY id",[bind]);
+ const movies=[...new Set(claims.filter(row=>row.scheme==='tmdb').map(row=>String(row.value)))];
+ let retired=[];
+ if(movies.length){try{retired=await d1Rows(env.DB,"SELECT movie_id,kind,seq,COALESCE(supersedes_seq,-1) AS supersedes_seq FROM tmdb_retirement_decision WHERE movie_id IN (SELECT value FROM json_each(?)) ORDER BY movie_id,seq",[JSON.stringify(movies)]);}catch(error){if(!/no such table/i.test(String(error?.message||error)))throw error;}}
+ const redirects=await d1Rows(env.DB,"SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?)) ORDER BY from_id",[bind]);
+ const line=rows=>rows.map(row=>JSON.stringify(row)).join('|');
+ return [line(claims),line(others),line(revisions),line(retired),line(redirects)].join('\n');
 }
-async function typedFindsKeys(env,filmIds){
- const ids=[...new Set((filmIds||[]).filter(id=>typeof id==='string'&&id.startsWith('film:')))];
- if(!ids.length)return {keys:[],ids:[]};
- const proofs=await CanonicalCatalogReader.catalogFilmIdentityProofs(env,ids,{lids:'many'});
+function typedFromProofs(proofs,filmIds){
  const keys=[];
- for(const id of ids){const proof=proofs.get(id);if(proof?.state==='ok'&&/^[1-9]\d{0,11}$/.test(String(proof.tmdb||'')))keys.push('tmdb:'+proof.tmdb);}
- return {keys:[...new Set(keys)],ids};
+ for(const id of filmIds){const proof=proofs.get(id);if(proof?.state==='ok'&&/^[1-9]\d{0,11}$/.test(String(proof.tmdb||'')))keys.push('tmdb:'+proof.tmdb);}
+ return [...new Set(keys)];
 }
 async function d1CanonicalPersonIdentity(env,db,id,authoritative,request,proof){
  const read=await CanonicalCatalogReader.canonicalPersonRead(env,id,proof);
@@ -198,7 +203,7 @@ async function d1CanonicalPersonIdentity(env,db,id,authoritative,request,proof){
  if(!read.found)return null;
  const limitations=['owner_decisions_not_stored','role_links_not_stored',...(read.limitations||[])];
  const withheld=read.memberCut||read.filmCut||read.keysCut||read.formerCut;
- const bounded=withheld||(read.retired||[]).length>0;
+ const bounded=!!withheld;
  if(withheld)limitations.push('neighborhood_bounded');
  const reference=emptyReference();
  reference.canonicalPersonId=read.id;
@@ -218,13 +223,14 @@ async function d1CanonicalPersonIdentity(env,db,id,authoritative,request,proof){
   const watched=new Set(ids.length?(await d1Rows(db,`select film_id id from watchlist_film where film_id in (select value from json_each(?))`,[JSON.stringify(ids)])).map(row=>row.id):[]);
   for(const role of ['actor','director'])for(const filmId of read.films[role])surfaces[role][watched.has(filmId)?'watchlist':'catalog'].push(filmId);
  }
- const films={},proved=[];
- for(const role of ['actor','director']){
-  const typed=reference.state==='trusted'?await typedFindsKeys(env,surfaces[role].catalog):{keys:[],ids:[]};
-  proved.push(...typed.ids);
-  films[role]={state:reference.state,crossSource:null,humanId:reference.humanId,canonicalPersonId:read.id,watchlist:surfaces[role].watchlist,catalog:typed.keys};
- }
- if(request){const stored=personProofs.get(request);if(stored)stored.filmSig=await filmRevisionSig(env,proved);}
+ const proved=[...new Set([...surfaces.actor.catalog,...surfaces.director.catalog])];
+ const before=reference.state==='trusted'?await identityReadSet(env,proved):'';
+ const proofs=reference.state==='trusted'&&proved.length?await CanonicalCatalogReader.catalogFilmIdentityProofs(env,proved,{lids:'many'}):new Map();
+ const after=reference.state==='trusted'?await identityReadSet(env,proved):'';
+ if(before!==after){const error=new Error('canonical_read_unavailable');error.code='canonical_read_unavailable';throw error;}
+ const films={};
+ for(const role of ['actor','director'])films[role]={state:reference.state,crossSource:null,humanId:reference.humanId,canonicalPersonId:read.id,watchlist:surfaces[role].watchlist,catalog:reference.state==='trusted'?typedFromProofs(proofs,surfaces[role].catalog):[]};
+ if(request){const stored=personProofs.get(request);if(stored){stored.filmIds=proved;stored.filmSig=after;}}
  return {source:'d1',authoritative,recordId:id,mode:'canonical',generation:proof.generation,redirected:read.redirected,canonicalPersonId:read.id,reference,films,limitations,bounded};
 }
 async function d1PersonIdentity(db,id,authoritative=false,env=null,legacy=false,request=null){
@@ -272,8 +278,8 @@ async function catalogD1Dispatch(request,env,url,authoritative=false,gate=null){
  if(!env.DB)return json({error:'D1 is not bound to this Worker'},503);
  const path=url.pathname.slice('/api/d1/'.length);
  if(path==='status')return json(await d1Status(env.DB,authoritative,gate));
- let match=path.match(/^persons\/((?:person:)?(?:tmdb_)?(?:actor|director)\/[^/]{1,200}|[^/]{1,200})\/identity$/);
- if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}if(key.startsWith('person:'))key=key.slice(7);if(!key||key.startsWith('person:'))return json({error:'Person not found'},404);let body;try{body=await d1PersonIdentity(env.DB,'person:'+key,authoritative,env,false,request);}catch(error){const code=error?.code||'';if(code==='canonical_read_unavailable'||code==='canonical_read_not_authoritative'||code==='film_person_unavailable'||code==='film_person_generation_moved'||code==='person_read_invalid'||code==='person_redirect_unresolvable')return json({error:'storage_unavailable',reason:code||'canonical_read_unavailable'},503);throw error;}return body?json(body):json({error:'Person not found'},404);}
+ let match=path.match(/^persons\/((?:person:)?(?:(?:tmdb_)?(?:actor|director)\/[^/]{1,200}|h\/[0-9a-f]{24})|[^/]{1,200})\/identity$/);
+ if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}if(key.startsWith('person:'))key=key.slice(7);if(!key||key.startsWith('person:'))return json({error:'Person not found'},404);if(/^h\/[0-9a-f]{24}$/.test(key)){const fence=await personReadFence(env.DB);if(!fence||fence.mode!=='canonical')return fence?.missing?json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503):json({error:'Person not found'},404);}let body;try{body=await d1PersonIdentity(env.DB,'person:'+key,authoritative,env,false,request);}catch(error){const code=error?.code||'';if(code==='canonical_read_unavailable'||code==='canonical_read_not_authoritative'||code==='film_person_unavailable'||code==='film_person_generation_moved'||code==='person_read_invalid'||code==='person_redirect_unresolvable')return json({error:'storage_unavailable',reason:code||'canonical_read_unavailable'},503);throw error;}return body?json(body):json({error:'Person not found'},404);}
  return json({error:'Not found'},404);
 }
 // AIR-374 P4: the marker gate of the /api/d1/* views (and of the owner-review overlay, which is reachable only through this route). legacy (the explicit local stand-in only; r2 and prepared markers are refused, ADR 0162) answers exactly as
@@ -301,10 +307,7 @@ async function catalogD1Route(request,env,url){
    const again=await env.DB.prepare(`SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=?) AS revision,(SELECT group_concat(record_id,char(1)) FROM (SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id)) AS sig`).bind(holder,holder).first();
    if(!again||again.mode!==proof.mode||again.generation!==proof.generation)return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
    if(proof.holder&&(Number(again.revision??0)!==proof.revision||(again.sig??'')!==proof.sig))return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
-   if(proof.filmSig){
-    const ids=proof.filmSig.split('\n').map(line=>line.split('=')[0]);
-    if(await filmRevisionSig(env,ids)!==proof.filmSig)return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
-   }
+   if(proof.filmIds&&await identityReadSet(env,proof.filmIds)!==proof.filmSig)return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
   }catch{return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);}
  }
  if(first){

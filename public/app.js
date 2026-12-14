@@ -1645,7 +1645,7 @@ function findsPersonRoute(field,id){
  if(reader?.mode==='canonical'&&Number.isInteger(reader.generation)){
   const key=id.startsWith('person:')?id.slice(7):id;
   if(!key||key.startsWith('person:')||key.length>200)return null;
-  if(!/^(?:(?:tmdb_)?(?:actor|director)\/[^/]+|[^/]+)$/.test(key))return null;
+  if(!/^(?:(?:tmdb_)?(?:actor|director)\/[^/]+|h\/[0-9a-f]{24}|[^/]+)$/.test(key))return null;
   return {field,role,id,path:'/api/d1/persons/'+key.split('/').map(encodeURIComponent).join('/')+'/identity'};
  }
  const match=/^(tmdb_)?(actor|director)\/([^/]+)$/.exec(id);

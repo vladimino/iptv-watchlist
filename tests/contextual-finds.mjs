@@ -561,5 +561,8 @@ await flush();
 assert.deepEqual(showFinds(),['tmdb_3'],'the generation that is current when the answer arrives is the one that is shown');
 set(`findsSource.personReader={mode:'other',generation:1}`);
 assert.deepEqual(showFinds(),[],'an unknown person mode matches nothing');
+reset();arm();set(`findsSource.personReader={mode:'canonical',generation:4};report.people.directors.push({id:'person:h/0123456789abcdef01234567',name:'Новый'});state.directors='person:h/0123456789abcdef01234567'`);
+identityCalls.length=0;showFinds();
+assert.equal(identityCalls.at(-1).url,'/api/d1/persons/h/0123456789abcdef01234567/identity','a split-minted holder id is requested as h/<hex>');
 
 console.log('contextual finds: filters, ranking, exclusions, genre identity, person identity and render passed');
