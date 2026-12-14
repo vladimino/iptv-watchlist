@@ -8,7 +8,7 @@ offline wiring. Merging it is the live switch. No production read or write was r
 
 At an open Film/Person marker, `GET /api/programme`, `GET /api/watchlist` and `GET /api/catalog/available` call `applySurfaceTitles`.
 It paints `titleState` onto the film objects those routes already return. The local stand-in still uses `localizedTitleStore`. Finds
-keeps the catalog record title only on the explicit legacy stand-in (and when the reader is not loaded). A held or unreadable marker is the typed 503, not the catalog title. The prediction, metadata and Watchlist fences close again after the title read.
+keeps the catalog record title only on the explicit legacy stand-in (and when the reader is not loaded). A held or unreadable marker is the typed 503, not the catalog title. The prediction, metadata and Watchlist fences close again after the title read. The last title-marker observation is mapped to the typed 503; it does not escape as an untyped 502.
 `findsTitleKey` still sees the record title, before the paint. Person names still come from the reviewed dictionary and the owner-review
 overlay. Shows, plot and eligibility are not painted. No `/film/` permalink is added. Events keep their stored text when there is no
 resolved canonical string. `catalogTitlesFromD1` remains the provisional source for admin dictionaries, ratings labels and enrichment.

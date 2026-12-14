@@ -1008,7 +1008,8 @@ async function finishAvailableAnswer(env,answer,predictionClose,finishCompositio
  if(predictionClose){try{await predictionClose();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
  const refused=await finishComposition();
  if(refused)return refused;
- return await titleReadFinish(env,titled.gate,json(answer));
+ try{return await titleReadFinish(env,titled.gate,json(answer));}
+ catch(error){const refusal=titleReadRefusal(error);if(refusal)return refusal;throw error;}
 }
 // AIR-937. Finds keeps the catalog record title on the explicit legacy stand-in. Eligibility, findsTitleKey and suppression have already run.
 // held, unavailable and a generation move are the typed 503. They do not fall back to the unlabeled catalog title.

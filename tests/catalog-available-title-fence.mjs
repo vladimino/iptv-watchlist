@@ -41,10 +41,10 @@ assert.equal(bare.body.films[0].title,'Document title','a worker without the tit
 assert.deepEqual(bare.puts,[]);
 
 const refuse=(code)=>{const error=new Error(code);error.code=code;return error;};
-let mode='existing',failGate=null,move=null,armed=null,paints=0,closes=0;
+let mode='existing',failGate=null,move=null,armed=null,paints=0,closes=0,markerCloses=0;
 context.CanonicalCatalogReader={
  async catalogReaderGate(){if(failGate)throw refuse(failGate);return {mode,generation:2,state:mode==='d1'?'open':'legacy'};},
- async catalogReaderStill(){closes++;if(armed==='marker')throw refuse('film_person_generation_moved');},
+ async catalogReaderStill(){closes++;if(armed!=='marker'&&armed!=='unreadable')return;markerCloses++;if(markerCloses<2)return;throw refuse(armed==='unreadable'?'film_person_unavailable':'film_person_generation_moved');},
  async catalogMetadataFromD1(){return {};},
  async applySurfaceTitles(_env,films){paints++;armed=move;if(move)return;films[0].title='Канон';films[0].titleState='resolved';}
 };
@@ -85,12 +85,13 @@ for(const next of ['legacy','scoped']){
  assert.ok(paints>0,next+' reads titles');
  assert.ok(closes>0,next+' closes after the title read');
  assert.deepEqual(open.puts,[]);
- for(const kind of ['prediction','identity','marker']){
-  move=kind;armed=null;paints=0;const before=puts.length;
+ for(const kind of ['prediction','identity','marker','unreadable']){
+  move=kind;armed=null;paints=0;markerCloses=0;const before=puts.length;
   const moved=await get(env);
   move=null;armed=null;
   assert.ok(paints>0,next+' '+kind+' moved during the title read');
-  const reason=kind==='marker'?'film_person_generation_moved':kind==='identity'?'prediction_view_identity_moved':'prediction_view_route_moved';
+  assert.ok(kind==='prediction'||kind==='identity'||markerCloses>=2,next+' '+kind+' lets the metadata close succeed and refuses on the last title observation');
+  const reason=kind==='marker'?'film_person_generation_moved':kind==='unreadable'?'film_person_unavailable':kind==='identity'?'prediction_view_identity_moved':'prediction_view_route_moved';
   assert.equal(moved.status,503,next+' '+kind);
   assert.equal(moved.body.reason,reason,next+' '+kind);
   assert.equal(moved.body.films,undefined,next+' '+kind+' does not return the composed page');
