@@ -38,6 +38,6 @@ export async function fakeOfflineWorld({budget={}}={}){
  assert.equal(sqliteSync(['-bail',file],{input:CARRIER,encoding:'utf8'}).status,0);
  switchEventsToD1(file);
  const fake=fakeEndpoint(file);
- const {env,stats}=createHttpD1Env({endpoint:'https://offline.invalid/client/v4',accountId:'a'.repeat(32),apiToken:'offline',databaseId:'b'.repeat(36),fetchImpl:fake.fetchImpl,budget});
- return {env,stats,file};
+ const {env,stats,diagnostics}=createHttpD1Env({endpoint:'https://offline.invalid/client/v4',accountId:'a'.repeat(32),apiToken:'offline',databaseId:'b'.repeat(36),fetchImpl:fake.fetchImpl,budget});
+ return {env,stats,diagnostics,file};
 }

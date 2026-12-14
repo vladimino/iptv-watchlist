@@ -698,6 +698,13 @@ const CATALOG_DISCOVERY_FAULTS=['discovery_fence','discovery_incomplete','discov
 // answer sets a non-200 status: when the generation, a member read, the owner map or the catalog cannot answer, nothing is proven absent and the shell is 200 (the page decides).
 // A catalog answer is a definite absence only when the published side was read completely. No published generation at all (no D1 binding or no pointer) has no members.
 async function filmDocumentStatus(env,id){
+ // AIR-934: a segment the canonical grammar accepts takes the identity verdict's HTML status (ADR 0243 decision 5).
+ // Membership and memberTmdbOwners are not the HTTP decision. A bundle that has not scoped FilmDetailRoute keeps the previous order.
+ if(typeof FilmDetailRoute!=='undefined'){
+  if(!FilmDetailRoute.parseFilmDetailSegment(id))return 404;
+  const verdict=await FilmDetailRoute.filmDetailVerdict(env,id);
+  return verdict.htmlStatus;
+ }
  const tmdb=/^tmdb_(.+)$/.exec(id);
  if(tmdb&&!CATALOG_FILM_TMDB.test(tmdb[1]))return 404;
  let live=null,unknown=false;
@@ -3467,6 +3474,12 @@ async function routeRequest(request,env,execution){
    }catch(error){if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);{const faulted=watchlistRouteFault(error);if(faulted)return faulted;}if(isTemporaryReadFault(error)){const degraded=await degradedWatchlistResponse(env,error);if(degraded)return degraded;if(error?.watchlistAuthority)return json({error:'storage_unavailable',reason:error.code},503);}const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
   }
   if(url.pathname==='/api/catalog/available'&&request.method==='GET')return await catalogAvailableRoute(env);
+  if(url.pathname==='/api/catalog/search'&&(request.method==='GET'||request.method==='HEAD')){
+   const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
+   if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
+   return json(answered.body,answered.http);
+  }
+  {const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed&&(request.method==='GET'||request.method==='HEAD')){if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'film-detail/1',verdict:'unavailable',reason:'route_unloaded'},503);const verdict=await FilmDetailRoute.filmDetailVerdict(env,typed[1]);if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});return json(verdict,verdict.apiStatus);}}
   {const permanent=/^\/api\/catalog\/film\/([^/]+)$/.exec(url.pathname);if(permanent&&request.method==='GET'){let id;try{id=decodeURIComponent(permanent[1]);}catch{id='';}return await catalogFilmRoute(env,id);}}
   if(url.pathname==='/api/catalog/watched')return await catalogWatchedRoute(request,env,url);
   if(url.pathname==='/api/status'&&request.method==='GET')return json(await syncStatus(env));
@@ -3487,7 +3500,7 @@ async function routeRequest(request,env,execution){
   return json({error:'Not found'},404);
  }
  if((request.method==='GET'||request.method==='HEAD')&&url.pathname==='/admin/limbo'){const target=new URL(request.url);target.pathname='/admin/limb';return new Response(null,{status:302,headers:{Location:target.pathname+target.search,'Cache-Control':'no-store'}});}
- const filmDocument=/^\/film\/([A-Za-z0-9_-]{1,80})$/.exec(url.pathname);
+ const filmDocument=/^\/film\/([^/]{1,1024})$/.exec(url.pathname);
  const page=url.pathname==='/events'?'/':filmDocument?'/':url.pathname,asset=ASSETS[page];
  if(asset&&(request.method==='GET'||request.method==='HEAD')){
   // AIR-531: the HTTP status of a film permalink document follows what the page will say (404 absent, 410 retired, 409 conflict, 503/500 unavailable); the shell is the same.

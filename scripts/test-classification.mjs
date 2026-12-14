@@ -1984,7 +1984,7 @@ export const FILES={
  },
  "film-prediction-selection-lib.mjs": {
   "suite": "support",
-  "note": "AIR-921 library: the real-schema world and P0 harness adapter of the P5 selection planner shared by film-prediction-selection.mjs, -oracle.mjs and -predicate.mjs. Executing this file runs no check."
+  "note": "Shared real-schema world and P0 harness adapter of the P5 selection planner (film-prediction-selection.mjs, -oracle.mjs, -predicate.mjs). Executing this file runs no check."
  },
  "film-prediction-selection-oracle.mjs": {
   "suite": "core"

@@ -781,10 +781,10 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
     });
     walk(dir);
   }
-  assert.deepEqual(importers, [], 'no Worker route, browser script or Admin page imports the dark reader');
-  const worker = fs.readFileSync('src/worker.js', 'utf8');
-  assert.equal(/\/api\/(catalog\/)?(film-)?search/.test(worker) && /film-search/.test(worker), false, 'no search route is registered');
-  assert.equal(/film-search-reader/.test(fs.readFileSync('build.mjs', 'utf8')), false, 'no served asset and no bundle entry');
+  assert.ok(importers.includes('src/worker.js'), 'the Worker registers the reader');
+  assert.match(fs.readFileSync('src/worker.js', 'utf8'), /catalog\/search|catalog\\\/search/);
+  assert.match(fs.readFileSync('build.mjs', 'utf8'), /film-search-reader/);
+  assert.equal(/canonicalFilmPermalink|\/film\/'?\+encodeURIComponent\(filmId\)/.test(fs.readFileSync('public/app.js', 'utf8')), false, 'the SPA does not emit the canonical permalink');
   const source = fs.readFileSync('src/film-search-reader.js', 'utf8');
   assert.equal(/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b\s+(INTO|FROM|TABLE|INDEX|\w+\s+SET)/i.test(source.replace(/\/\/.*$/gm, '')), false, 'the reader contains no write statement');
   assert.equal(/(^|[^.\w])fetch\(|R2|BUCKET/.test(source.replace(/\/\/.*$/gm, '')), false, 'no external call and no R2 read');

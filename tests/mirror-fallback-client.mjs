@@ -26,6 +26,20 @@ const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,d
  sessionStorage:{getItem:()=>null,setItem(){}},localStorage:{getItem:()=>null,setItem(){}},
  fetch(url,options){
   const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
+  if(text.includes('/api/catalog/film-id/')&&!plan.has(text)){
+   const movie=/^tmdb_([1-9]\d{0,11})$/.exec(decodeURIComponent(text.split('/film-id/')[1]||''));
+   const catalog=movie?plan.get('/api/catalog/film/'+movie[1]):null;
+   if(catalog&&!(catalog instanceof Error)){
+    const body=catalog.body||{};
+    const claim=movie[1];
+    const typed=catalog.status===404||body.status==='absent'
+     ?{contract:'film-detail/1',verdict:'absent',requested:{scheme:'tmdb_movie',value:claim}}
+     :catalog.status===503||body.status==='unavailable'
+      ?{contract:'film-detail/1',verdict:'unavailable',requested:{scheme:'tmdb_movie',value:claim}}
+      :{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+claim,display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:claim}]};
+    return Promise.resolve({ok:true,status:typed.verdict==='unavailable'?503:typed.verdict==='absent'?404:200,json:async()=>typed,headers:{get(){return null;}}});
+   }
+  }
   const answer=plan.get(text);
   if(answer instanceof Error)return Promise.reject(answer);
   const {status=500,body={}}=answer||{};
@@ -44,10 +58,10 @@ const realNow=Date.now,now=Date.now(),hour=3600000;
 const setFilms=list=>{live.listFilms=list;run('films=listFilms');};
 const reset=({programmeReady=true}={})=>{
  plan.clear();fetches.length=0;stack.length=0;index=-1;window.location.href='https://iptv.example/';
- run(`films=[];report={runId:'G1',people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${now-72*hour},to:${now+24*hour}}};enrichment={profile:null,films:{}};urlReady=true;catalogFilmReads.clear();findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false,watchedMarkEnabled:false};programmeReady=${programmeReady};programmeRefreshError=false;filmScreen=null;filmHistory={filmId:null,status:'idle',events:[],data:null,error:null,truncated:false,token:0};similarMarkup=''`);
+ run(`films=[];report={runId:'G1',people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${now-72*hour},to:${now+24*hour}}};enrichment={profile:null,films:{}};urlReady=true;catalogFilmReads.clear();typedFilmReads.clear();findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false,watchedMarkEnabled:false};programmeReady=${programmeReady};programmeRefreshError=false;filmScreen=null;filmHistory={filmId:null,status:'idle',events:[],data:null,error:null,truncated:false,token:0};similarMarkup=''`);
 };
 const entry=(n,extra={})=>({id:'tmdb_'+n,tmdbId:String(n),canonicalIdentity:'tmdb:'+n,title:'Каталожный '+n,original:'Catalog '+n,year:2020,runtime:101,genres:['Триллер'],poster:null,url:'https://www.themoviedb.org/movie/'+n,directors:[],actors:[],shows:[],...extra});
-const open=async id=>{run(`filmScreen=null;applyFilmScreen("${id}")`);await tick();await tick();};
+const open=async id=>{run(`filmScreen=null;applyFilmScreen("${id}")`);for(let i=0;i<6;i++)await tick();};
 const plain=value=>JSON.parse(JSON.stringify(value));
 const meta={source:'mirror',readOnly:true,runId:'R1',asOf:'2026-11-19T10:00:00.000Z',reason:'published_epg_unavailable',joined:'best_effort'};
 const film={id:'w1',title:'Фильм',original:'Film',year:2001,runtime:100,genres:['Драма'],directors:[],actors:[],shows:[],tmdbId:'42',tmdbLink:{status:'resolved',link:{type:'movie',id:'42'}}};
@@ -152,7 +166,8 @@ assert.deepEqual(fetches.filter(item=>item.method!=='GET'),[]);
  const before=plain(run('periodShows(films[0],"all")')).length;
  assert.ok(run('filmLifecycle(films[0])').avail,'the authoritative programme has a lifecycle');
  // Open a film that is NOT in the programme and whose catalog read alone fell back to a saved copy.
- plan.set('/api/catalog/film/99',{status:200,body:{status:'found',programmeRunId:'R1',film:entry(99,{shows}),...meta}});await open('tmdb_99');
+ plan.set('/api/catalog/film-id/tmdb_99',{status:200,body:{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:99',display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:'99'}]}});
+ plan.set('/api/catalog/film/99',{status:200,body:{status:'found',programmeRunId:'R1',film:entry(99,{shows}),...meta}});await open('tmdb_99');await tick();await tick();
  assert.equal(run('degradedSources.get("film:99").kind'),'mirror');assert.equal(run('mirrorSnapshotShown()'),false,'the programme is not a saved copy');
  const mirrored=run('resolveFilm("tmdb_99").film');
  assert.equal(run('savedCopyFilm(input)',mirrored),true);assert.equal(run('filmLifecycle(input).avail',mirrored),null,'the mirror-backed film makes no present-tense claim');
@@ -188,8 +203,9 @@ assert.equal(query('#film-screen-title').textContent,'Сведения пока 
 assert.match(query('#film-screen-status').textContent,/не значит, что фильма нет/);assert.equal(query('#film-screen-retry').hidden,false,'a retry is offered');
 assert.notEqual(query('#film-screen-title').textContent,'Фильм не найден');assert.equal(query('#film-compare').hidden,true);
 // The retry asks again and a later answer replaces the shell.
-fetches.length=0;plan.set('/api/catalog/film/51',{status:200,body:{status:'found',programmeRunId:'R1',film:entry(51)}});
-run('ensureCatalogFilm("51",{refresh:true})');await tick();await tick();
+fetches.length=0;plan.set('/api/catalog/film-id/tmdb_51',{status:200,body:{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:51',display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:'51'}]}});
+plan.set('/api/catalog/film/51',{status:200,body:{status:'found',programmeRunId:'R1',film:entry(51)}});
+run('ensureTypedFilm("tmdb_51",{refresh:true})');for(let i=0;i<6;i++)await tick();
 assert.equal(fetches.filter(item=>item.url==='/api/catalog/film/51').length,1);assert.equal(query('#film-screen-title').textContent,'Каталожный 51');assert.equal(query('#film-screen-retry').hidden,true);
 // A confirmed absence is still an absence (only the authoritative route says it).
 reset();plan.set('/api/catalog/film/52',{status:404,body:{status:'absent'}});await open('tmdb_52');

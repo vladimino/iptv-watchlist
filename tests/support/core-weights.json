@@ -1,7 +1,5 @@
 {
  "film-prediction-selection.mjs": 63,
- "film-prediction-selection-oracle.mjs": 15,
- "film-prediction-selection-predicate.mjs": 111,
  "film-admission-unified.mjs": 167,
  "availability-source-refs.mjs": 140,
  "d1-migration-window-v58.mjs": 133,
@@ -486,5 +484,7 @@
  "discovery-title-source-events.mjs": 2,
  "film-lid-admission-migration.mjs": 2,
  "local-dev-smoke.mjs": 32,
- "sqlite-session-semantics.mjs": 38
+ "sqlite-session-semantics.mjs": 38,
+ "film-prediction-selection-oracle.mjs": 15,
+ "film-prediction-selection-predicate.mjs": 111
 }
