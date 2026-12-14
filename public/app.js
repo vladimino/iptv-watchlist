@@ -2947,7 +2947,8 @@ function updateProgrammeStatus(){
 }
 function updateSourceInfo(){updateProgrammeStatus();}
 // AIR-393: the films a Ratings run changed, as expandable groups like the watchlist event. Only groups that have films are drawn. A film is a local
-// link only when the event carries a TMDB id; a film without a stored title reads «Название недоступно», never its technical id.
+// link only when the event carries a TMDB id. A current owner conflict (response-only titleState, not a stored field)
+// reads «Названия расходятся». A film without a stored title and without that conflict reads «Название недоступно», never its technical id.
 const RATINGS_DETAIL_GROUPS=[
  ['added','Новые просмотры и оценки'],
  ['updated','Обновлённые оценки'],
@@ -2957,7 +2958,7 @@ const RATINGS_DETAIL_GROUPS=[
 function ratingsDetailsHTML(details){
  if(!details||typeof details!=='object')return '';
  const star=value=>typeof value==='number'&&Number.isFinite(value)&&value>=.5&&value<=5&&value*2%1===0?value.toFixed(1):null;
- const label=f=>{const text=typeof f.title==='string'&&f.title.trim()?`${escapeHTML(f.title)}${Number.isInteger(f.year)?` (${f.year})`:''}`:'Название недоступно',tmdb=/^[1-9]\d{0,11}$/.test(String(f.tmdb??''))?String(f.tmdb):null;return tmdb?`<a href="${escapeHTML(filmHref('tmdb_'+tmdb))}">${text}</a>`:text;};
+ const label=f=>{const conflict=f?.titleState==='title_conflict',named=typeof f.title==='string'&&f.title.trim()?escapeHTML(f.title):'',text=conflict?`Названия расходятся${Number.isInteger(f.year)?` (${f.year})`:''}`:named?`${named}${Number.isInteger(f.year)?` (${f.year})`:''}`:'Название недоступно',tmdb=/^[1-9]\d{0,11}$/.test(String(f.tmdb??''))?String(f.tmdb):null;return tmdb?`<a href="${escapeHTML(filmHref('tmdb_'+tmdb))}">${text}</a>`:text;};
  const line={
   added:f=>{const r=star(f.rating);return `${label(f)}${r?` · ${r} ★`:' · просмотр без оценки'}`;},
   updated:f=>{const to=star(f.rating),from=star(f.from);return `${label(f)}${to?(from?` · ${from} → ${to} ★`:` · оценка добавлена: ${to} ★`):''}`;},
