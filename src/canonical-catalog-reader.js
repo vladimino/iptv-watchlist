@@ -429,7 +429,8 @@ function paintSurfaceTitle(film,display){
 // statement); a generation that moved during the reads is refused. tests/prediction-model-input.mjs proves these answers equal the bridge and catalogStartedFilm on every fixture state.
 export const IDENTITY_PROOF_CHUNK=80;
 const OWN_CLAIMS_SQL="SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))";
-const OTHER_CLAIMS_SQL="SELECT e.film_id AS owner,o.film_id AS other FROM film_external_id e INNER JOIN film_external_id o ON o.scheme=e.scheme AND o.value=e.value AND (o.film_id<>e.film_id OR o.trusted<>1 OR o.conflicting<>0) WHERE e.scheme IN ('tmdb','letterboxd') AND e.trusted=1 AND e.conflicting=0 AND e.film_id IN (SELECT value FROM json_each(?))";
+// CROSS JOIN keeps the asked film ids on the left. An ordinary JOIN let the planner start at every (scheme) entry of film_external_id_by_scheme_value and probe the film list, which is the full-index walk. The predicates are the previous join condition.
+const OTHER_CLAIMS_SQL="SELECT e.film_id AS owner,o.film_id AS other FROM json_each(?) CROSS JOIN film_external_id e ON e.film_id=json_each.value AND e.scheme IN ('tmdb','letterboxd') AND e.trusted=1 AND e.conflicting=0 CROSS JOIN film_external_id o ON o.scheme=e.scheme AND o.value=e.value WHERE o.film_id<>e.film_id OR o.trusted<>1 OR o.conflicting<>0";
 const REDIRECT_SOURCES_SQL="SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))";
 // derived from RETIREMENT_SQL, the one retirement predicate (a retire of the movie id that no restore supersedes), so the bulk form can never drift from the single-id form
 const RETIRED_MOVIES_SQL=RETIREMENT_SQL.replace('SELECT 1 AS hit','SELECT r.movie_id').replace('r.movie_id=?','r.movie_id IN (SELECT value FROM json_each(?))').replace(' LIMIT 1','');

@@ -553,6 +553,7 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
   const allowed=name==='identity retired'?/^SCAN (json_each|\(subquery|s$)/i:/^SCAN (json_each|\(subquery|owner_review_authority|\d)/i;
   assert.deepEqual(plan.filter(line=>/^SCAN /.test(line)&&!allowed.test(line)),[],name+' scans no real table: '+plan.join(' | '));
   assert.ok(name==='ownerMarker'||plan.some(line=>/SEARCH /.test(line)),name+' is an indexed search: '+plan.join(' | '));
+  if(name==='identity other')assert.ok(plan.some(line=>/SEARCH o USING INDEX film_external_id_by_scheme_value \(scheme=\? AND value=\?\)/.test(line)),'the conflict seek is the asked key, not every scheme entry: '+plan.join(' | '));
  }
  assert.deepEqual([...await M.readModelInputs(w.e,[])].length,0);
 }
