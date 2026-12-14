@@ -239,7 +239,7 @@ const OWNER_MARKER_SQL='SELECT mode,generation,writes FROM owner_review_authorit
 const FIRST_CREDITS_SQL='SELECT film_id,role,ordinal,person_id FROM (SELECT film_id,role,ordinal,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY role,ordinal) AS rn FROM film_person_credit WHERE film_id IN (SELECT value FROM json_each(?))) WHERE rn<=? ORDER BY film_id,role,ordinal';
 const NEXT_CREDITS_SQL='SELECT role,ordinal,person_id FROM film_person_credit WHERE film_id=? AND (role>? OR (role=? AND ordinal>?)) ORDER BY role,ordinal LIMIT ?';
 // Canonical credits are the raw record rows, paged in (role, source ordinal, record, source). The effective credit is computed afterwards: source rank, then that order, one holder per role.
-const NEXT_RECORD_CREDITS_SQL='SELECT c.role AS role,c.source AS source,c.source_ordinal AS source_ordinal,c.record_id AS record_id,r.person_id AS holder FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.film_id=? AND c.role=? AND (c.source_ordinal>? OR (c.source_ordinal=? AND (c.record_id>? OR (c.record_id=? AND c.source>?)))) ORDER BY c.source_ordinal,c.record_id,c.source LIMIT ?';
+const NEXT_RECORD_CREDITS_SQL='SELECT c.role AS role,c.source AS source,c.source_ordinal AS source_ordinal,c.record_id AS record_id,r.person_id AS holder FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.film_id=? AND c.role=? AND (c.source_ordinal,c.record_id,c.source)>(?,?,?) ORDER BY c.source_ordinal,c.record_id,c.source LIMIT ?';
 const PERSON_REDIRECT_SQL='SELECT from_id,to_person_id FROM person_redirect WHERE from_id IN (SELECT value FROM json_each(?))';
 const PERSON_MODE_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=1';
 export const CREDIT_PAGE=200;
@@ -303,7 +303,7 @@ async function creditsOf(db,id,first,page){
 async function personMode(db){
  let row;
  try{row=(await many(db,PERSON_MODE_SQL,[]))[0];}
- catch(error){if(noTable(error))throw failed('person_reader_unavailable');throw error;}
+ catch{throw failed('person_reader_unavailable');}
  if(!row||(row.mode!=='legacy'&&row.mode!=='canonical')||!Number.isInteger(Number(row.generation)))throw failed('person_reader_unavailable');
  return {mode:row.mode,generation:Number(row.generation)};
 }
@@ -316,7 +316,7 @@ async function rawRecordCredits(db,id,page){
  for(const role of ['actor','director']){
   let last=null;
   for(;;){
-   const more=await many(db,NEXT_RECORD_CREDITS_SQL,[id,role,last?last.sourceOrdinal:-1,last?last.sourceOrdinal:-1,last?last.recordId:'',last?last.recordId:'',last?last.source:'',page]);
+   const more=await many(db,NEXT_RECORD_CREDITS_SQL,[id,role,last?last.sourceOrdinal:-1,last?last.recordId:'',last?last.source:'',page]);
    for(const row of more)rows.push(take(row));
    if(more.length<page)break;
    last=take(more.at(-1));
@@ -363,7 +363,7 @@ async function currentHolders(db,ids){
  return current;
 }
 // One effective credit per holder and role. The same holder may keep a credit in both roles. Order is role, then decision 1.
-function effectiveCredits(raw,holders){
+export function projectEffectiveCredits(raw,holders){
  const ordered=raw.slice().sort(compareRaw);
  const seen=new Set();
  const ordinal={};
@@ -455,7 +455,7 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
  for(const id of ready){
   try{
    const raw=canonical?await rawRecordCredits(db,id,creditPage):null;
-   const credits=canonical?effectiveCredits(raw,await currentHolders(db,raw.map(row=>row.holder))):await creditsOf(db,id,firstCredits.get(id)||[],creditPage);
+   const credits=canonical?projectEffectiveCredits(raw,await currentHolders(db,raw.map(row=>row.holder))):await creditsOf(db,id,firstCredits.get(id)||[],creditPage);
    const people=uniq(credits.map(c=>c.personId));
    // the Persons' revisions are read BEFORE their names: a name written after this read leaves the old revision against the new name and the closing comparison catches it
    const witnessed=await personRevisions(db,people);
@@ -485,12 +485,9 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
   let genres=[];try{genres=JSON.parse(row?.genres_json||'[]');}catch{}
   const title=titles.get(id);
   if(canonical){
-   const lateRevisions=await personRevisionsLater(db,item);
    const modeAfter=await personMode(db);
    if(!samePersonMode(pinned,modeAfter))throw failed('person_reader_moved');
-   const record=unknownRecord(id,'canonical_signature_unresolved');
-   if(lateRevisions&&ownerBefore===ownerAfter)record.effectiveCredits=item.credits.map(credit=>{const name=item.names.get(credit.personId);return {personId:credit.personId,role:credit.role,ordinal:credit.ordinal,name:name?.value??null};});
-   out.set(id,record);
+   out.set(id,unknownRecord(id,'canonical_signature_unresolved'));
    continue;
   }
   const record=buildModelInput({

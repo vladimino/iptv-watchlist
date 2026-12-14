@@ -546,7 +546,7 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  }
  // query plans of the addressed statements and of the identity seam: every real table by index or key, never a scan
  const json=q('["film:tmdb:61"]');
- const binds={film:[json],titleSource:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200],nextRecordCredits:['film:tmdb:61','actor',-1,-1,'','','',200],personRedirect:[json],personMode:[]};
+ const binds={film:[json],titleSource:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200],nextRecordCredits:['film:tmdb:61','actor',-1,'','',200],personRedirect:[json],personMode:[]};
  const plans=[...Object.entries(M.READ_STATEMENTS).map(([name,text])=>[name,text,binds[name]]),...Object.entries(IDENTITY_PROOF_STATEMENTS).map(([name,text])=>['identity '+name,text,name==='retired'?[q('["61"]')]:[json]])];
  for(const [name,text,params] of plans){
   let at=0;const plan=w.explain(text.replace(/\?/g,()=>q(params[at++])));
@@ -750,22 +750,67 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  assert.throws(()=>M.assertCommittable(canonical.get(id)),code('prediction_model_input_not_committable'));
  assert.throws(()=>M.assertBatchInput(canonical.get(id)),code('prediction_model_input_not_coherent'));
  assert.equal(M.compareBasis(legacy.get(id).basis,canonical.get(id)).status,'unknown');
- assert.deepEqual(canonical.get(id).effectiveCredits.map(credit=>credit.role+':'+credit.personId),['actor:person:director/80-0','actor:person:actor/80-1','director:person:director/80-0']);
+ assert.equal('effectiveCredits' in canonical.get(id),false,'an unproved holder list is not returned as a coherent diagnostic');
  assert.equal(w.calls.some(text=>/FROM film_person_credit WHERE/.test(text)),false,'canonical does not read the legacy credit rows');
+ const project=rows=>{
+  const raw=rows.map(row=>({role:row.role,source:row.source,sourceOrdinal:Number(row.source_ordinal),recordId:row.record_id,holder:row.holder}));
+  return M.projectEffectiveCredits(raw,new Map(raw.map(row=>[row.holder,row.holder]))).map(credit=>credit.role+':'+credit.personId);
+ };
+ const readPages=(film,page)=>{
+  const out=[];
+  for(const role of ['actor','director']){
+   let ordinal=-1,record='',source='',guard=0;
+   for(;;){
+    const values=[film,role,ordinal,record,source,page];
+    let at=0;
+    const text=M.READ_STATEMENTS.nextRecordCredits.replace(/\?/g,()=>q(values[at++]));
+    const more=w.rows(text);
+    out.push(...more);
+    if(more.length<page)break;
+    const last=more.at(-1);
+    ordinal=Number(last.source_ordinal);record=last.record_id;source=last.source;
+    assert.ok(++guard<20,'the keyset advances');
+   }
+  }
+  return out;
+ };
+ const paged=readPages(id,1),whole=readPages(id,1000);
+ assert.deepEqual(paged,whole,'page size 1 matches one full page, including both sources of one record');
+ assert.deepEqual(project(paged),['actor:person:director/80-0','actor:person:actor/80-1','director:person:director/80-0']);
+ {
+  const values=['film:tmdb:80','actor',5000,'person:actor/z','legacy',200];
+  let at=0;
+  const latePlan=w.explain(M.READ_STATEMENTS.nextRecordCredits.replace(/\?/g,()=>q(values[at++])));
+  assert.ok(latePlan.some(line=>/film_person_credit_record_by_film/.test(line)&&/source_ordinal/.test(line)),latePlan.join(' | '));
+ }
+ const bulk='person:actor/bulk-80';
+ await w.person(bulk,'Много');
+ w.sql(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<599) INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT ${q(id)},${q(bulk)},${q(bulk)},'actor','legacy',i,NULL,NULL,${q(AT)} FROM n`);
+ w.sql(`INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES (${q(id)},${q(bulk)},${q(bulk)},'actor','bridge',500,NULL,NULL,${q(AT)})`);
+ const late=readPages(id,200),oracle=readPages(id,10000);
+ assert.deepEqual(late,oracle,'a late page matches one full read, including a second source at ordinal 500');
+ assert.equal(late.filter(row=>row.record_id===bulk).length,601);
  const actors=people.filter(row=>row.role==='actor').map(row=>row.person_id);
  const holder='person:actor/holder-80';
  await w.person(holder,'Один человек');
  w.sql(`UPDATE person_record SET person_id=${q(holder)}, updated_at=${q(AT)} WHERE record_id IN (${actors.map(q).join(',')})`);
  const merged=await M.readModelInputs(w.e,[id]);
  assert.equal(merged.get(id).state,'unknown');
- assert.deepEqual(merged.get(id).effectiveCredits.map(credit=>credit.personId),[holder,people.find(row=>row.role==='director').person_id]);
+ assert.equal('effectiveCredits' in merged.get(id),false);
+ const moved=readPages(id,200);
+ assert.deepEqual(project(moved),[`actor:${holder}`,`actor:${bulk}`,`director:${people.find(row=>row.role==='director').person_id}`]);
  const other=await w.film(81);
  const together=await M.readModelInputs(w.e,[id,other]);
  const alone=await M.readModelInputs(w.e,[id]);
- assert.deepEqual(together.get(id).effectiveCredits,alone.get(id).effectiveCredits);
+ assert.equal(together.get(id).reason,alone.get(id).reason);
  let seen=0;
  w.state.hook=async text=>{if(text.includes('FROM canonical_person_authority')){seen++;if(seen===2)w.sql(`UPDATE canonical_person_authority SET mode='legacy', generation=2, updated_at=${q(AT)} WHERE id=1`);}};
  await assert.rejects(M.readModelInputs(w.e,[id]),code('person_reader_moved'));
+}
+{
+ const w=newWorld(),id=await w.film(82);
+ w.state.hook=async text=>{if(text.includes('FROM canonical_person_authority'))throw Object.assign(new Error('down'),{code:'d1_down'});};
+ await assert.rejects(M.readModelInputs(w.e,[id]),code('person_reader_unavailable'));
 }
 fs.rmSync(root,{recursive:true,force:true});
 console.log('prediction model input tests passed');
