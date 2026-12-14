@@ -26,13 +26,19 @@ async function sealAt(env,{now,requireStopped,observedGen}){
   if(out?.sealed)await deliverOwed(env,Date.parse(now));
  }catch{/* retried by the next idle recheck or reconcile */}
 }
-// The idle verdict: the generation is read FIRST, then the proven-idle check, and the seal is bound to that generation, so a successor that takes and releases a lease in between is never folded in.
-async function sealAtProvenIdle(env,{now,requireRetired}){
+// One fresh runnable check for BOTH scheduling and a possible seal. Observe the generation FIRST,
+// so a successor that takes and releases a lease during the check is never folded into the verdict.
+async function recheckRunnable(env,{clock,requireRetired}){
  const observedGen=await readAttemptGen(env);
- if(observedGen===null)return;
- if(await idleProof(env,{now})!=='idle')return;
- if(requireRetired){const {record}=await readRunRecord(env);if(!(record.phase==='retired'&&!record.successor))return;}
- await sealAt(env,{now,requireStopped:false,observedGen});
+ const now=nowIso(clock);
+ if(observedGen===null)return hasRunnable(env,{now});
+ const verdict=await idleProof(env,{now,scheduling:true});
+ if(verdict!=='idle')return verdict==='runnable';
+ try{
+  if(requireRetired){const {record}=await readRunRecord(env);if(record.phase!=='retired'||record.successor)return false;}
+  await sealAt(env,{now,requireStopped:false,observedGen});
+ }catch{/* an unconfirmed retirement never seals */}
+ return false;
 }
 
 export const RUN_PROJECTION='catalog_enrichment_run';
@@ -138,11 +144,7 @@ export async function reconcile(env,{clock}={}){
  // ADR 0247: an interrupted invocation never seals itself. The safety net seals at a CONFIRMED stopped control (paused or inactive), before the not-active return; the seal asserts the control itself.
  if(control.state!=='active'){await sealAt(env,{now,requireStopped:true});}
  if(control.state!=='active')return {reconciled:false,reason:'not_active'};
- if(!await hasRunnable(env,{now})){
-  // nothing runnable: seal only on a PROVEN idle verdict (capability known, nothing runnable, nothing deferred to a future retry) AND a retired instance; never a parked, running, held or unknown state
-  try{await sealAtProvenIdle(env,{now,requireRetired:true});}catch{/* retried by the next reconcile */}
-  return {reconciled:true,created:false,reason:'nothing_runnable'};
- }
+ if(!await recheckRunnable(env,{clock,requireRetired:true}))return {reconciled:true,created:false,reason:'nothing_runnable'};
  return {reconciled:true,...await kick(env,{clock})};
 }
 
@@ -221,10 +223,7 @@ export async function run(rawEnv,payload,step,deps={}){
   if(result.stop==='idle'){
    await settle(env,id,'retired');
    // the terminal empty-queue exit uses the same protocol: intent durable, then the re-check. The generation is captured BEFORE the re-check and bound to the seal.
-   const observedGen=await readAttemptGen(env);
-   if(await hasRunnable(env,{now:nowIso(clock)})){await settle(env,id,'running');continue;}
-   // the actual idle verdict: intent durable, runnable re-check empty, and a PROVEN idle (nothing deferred, capability known); otherwise nothing is sealed
-   if(observedGen!==null&&await idleProof(env,{now:nowIso(clock)})==='idle')await sealAt(env,{now:nowIso(clock),requireStopped:false,observedGen});
+   if(await recheckRunnable(env,{clock,requireRetired:false})){await settle(env,id,'running');continue;}
    return {stop:'idle',rounds:round+1};
   }
   // YIELD (the narrow EPG hold) and ERROR BACKOFF are deliberate holds, not an absence of work: the instance parks until the holder's lease expiry, or by the ADR 0098 tiers (1, 5, 15 minutes, then hourly) after repeated

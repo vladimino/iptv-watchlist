@@ -562,6 +562,21 @@ function upstream({onFilm=null}={}){
 const drain=(w,fetchImpl,over={})=>D.drain(w.env,{runId:'run-'+(tick++)+'-'+Math.random().toString(16).slice(2,8),clock,tools:{},fetchImpl,...over});
 const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updated_at,film_id').map(row=>row.film_id);
 {
+ // The proof belongs to one pick, not to each inbox row or to the lifetime of the binding.
+ const w=world(),probes=[];
+ sql(w.file,tmdbFilm(181)+tmdbFilm(182)+"DELETE FROM enrichment_signal WHERE kind<>'present';");
+ w.env.DB=d1Standin(w.file,{onQuery:text=>{if(text.includes('pragma_table_info')&&text.includes('universal_enabled'))probes.push(text);}});
+ const first=await drain(w,upstream(),{maxFilms:0});
+ assert.equal(first.counts.signals,2);
+ assert.equal(probes.length,1,'signal consumption and moot cleanup share the pick proof');
+ const plan=sql(w.file,'EXPLAIN QUERY PLAN '+probes[0]+';').stdout;
+ assert.equal((plan.match(/SCAN sqlite_master/g)||[]).length,1,plan);
+ sql(w.file,tmdbFilm(183)+'DROP TRIGGER catalog_enrichment_film_present;');
+ const next=await drain(w,upstream(),{maxFilms:0});
+ assert.deepEqual([next.stop,next.counts.lastError,next.counts.signals],['error_backoff','universal_malformed',0]);
+ assert.equal(probes.length,2);
+}
+{
  // deferred-only occurrences never spin the drain: every known unsettled Film is backed off, so nothing is addressed, nothing is fetched, and the run parks or idles within a bounded number of steps
  const w=world();
  const FUTURE='2026-12-31T00:00:00.000Z';
