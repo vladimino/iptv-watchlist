@@ -6,6 +6,7 @@
 //  2. canonicalCoverageSummary equals the clone-based version it replaced, with and without the completed-only rule;
 //  3. the footer's projected blocks equal the same functions run on the whole documents, and the footer writes nothing;
 //  4. (non-functional) the production-sized reproduction answers within a bounded heap and CPU, several requests at once (scripts/footer-memory-profile.mjs).
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -53,10 +54,10 @@ sqlite(file,seed);seed=null;
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('the footer makes no request');}});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
-vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader',IMPORT),ctx);
+vm.runInContext(catalogReaderScope(ctx),ctx);
 // The pre-AIR-519 metadata read: the same source with the two replacements undone (every claim scans all external rows; `missing` scans the key list).
 const reader=fs.readFileSync('src/canonical-catalog-reader.js','utf8');
-const legacySource=reader.replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,IMPORT)
+const legacySource=reader.replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,(first=>()=>{const out=first?IMPORT:'';first=false;return out;})(true))
  .replace('const asked=new Set(unique),missing=[...new Set(extra.map(row=>row.film_id).filter(id=>!asked.has(id)))];','const missing=[...new Set(extra.map(row=>row.film_id).filter(id=>!unique.includes(id)))];')
  .replace(/claimOf\(/g,'identityClaim(externals,');
 assert.notEqual(legacySource,reader,'the legacy oracle differs from the current reader');
@@ -235,7 +236,7 @@ assert.equal(counted.body.lastRun.added,2);assert.equal(counted.body.lastRun.fai
  assert.equal((await PublishedEpgModule.publishGeneration({DB:d1Standin(file2),BUCKET:bucket2},{programmeRunId:G1,phase:'published',expectedProgrammeRunId:null,programme,watchlist},{now})).pointed,true);
  const world=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('the footer makes no request');}});
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
- vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader',IMPORT),world);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
+ vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);vm.runInContext(catalogReaderScope(world),world);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
  vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);vm.runInContext(scopedEpgPriority(),world);loadDiscoveryAuthority(script=>vm.runInContext(script,world));
  vm.runInContext(scoped('src/sha256-sync.js','Sha256Sync')+scopedImports('src/prediction-migration-control.js','PredictionMigrationControl','const {sha256Hex}=Sha256Sync;')+scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),world);vm.runInContext(scoped('src/ratings-d1.js','RatingsD1'),world);
  for(const source of ['src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js','src/worker.js'])vm.runInContext(fs.readFileSync(source,'utf8').replace('export default','globalThis.worker='),world);
