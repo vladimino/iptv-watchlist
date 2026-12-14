@@ -88,6 +88,36 @@ export async function readPersonSchema(env){
 export const nativeIdsSql=k=>"(CASE "+k+".scheme WHEN 'tmdb_person' THEN 'person:tmdb_actor/'||"+k+".value WHEN 'letterboxd_person' THEN 'person:actor/'||"+k+".value END,CASE "+k+".scheme WHEN 'tmdb_person' THEN 'person:tmdb_director/'||"+k+".value WHEN 'letterboxd_person' THEN 'person:director/'||"+k+".value END)";
 // The holder of the key whose columns scheme and value are those of alias `k`; NULL when there is none or it is ambiguous.
 export const holderSql=k=>"(CASE WHEN EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN "+nativeIdsSql(k)+") THEN (SELECT CASE WHEN COUNT(DISTINCT r.person_id)=1 THEN MIN(r.person_id) END FROM person_record r WHERE r.record_id IN "+nativeIdsSql(k)+") ELSE (SELECT CASE WHEN COUNT(DISTINCT e.person_id)=1 THEN MIN(e.person_id) END FROM person_record_external_id e WHERE e.scheme="+k+".scheme AND e.value="+k+".value AND e.trusted=1 AND e.conflicting=0) END)";
+// The effective keys of one Person. Native keys come from member record ids (nativeKeyOf). A raw assertion stays under `assertions` and never decides the holder.
+// `holder` is self, other, ambiguous or none, from holderSql. `effective` is true only for self. One statement per forty keys.
+const KEY_BATCH=45;
+export async function externalIdProjection(db,person,recordIds,assertionRows){
+ const entries=new Map();
+ const entry=(scheme,value)=>{const key=scheme+'\u0000'+value;if(!entries.has(key))entries.set(key,{scheme,value,native:false,holder:'none',holderPersonId:null,effective:false,records:[],assertions:[]});return entries.get(key);};
+ for(const recordId of recordIds){
+  const native=nativeKeyOf(recordId);
+  if(!native)continue;
+  const item=entry(native.scheme,native.value);
+  item.native=true;item.records.push(recordId);
+ }
+ for(const row of assertionRows){
+  const item=entry(row.scheme,row.value);
+  item.assertions.push({recordId:row.record_id,source:row.source,obtained:row.obtained,trusted:Number(row.trusted)===1&&Number(row.conflicting)===0,conflicting:Number(row.conflicting)===1,observedAt:row.observed_at});
+ }
+ const list=[...entries.values()];
+ for(let at=0;at<list.length;at+=KEY_BATCH){
+  const chunk=list.slice(at,at+KEY_BATCH);
+  const keys="SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value FROM json_each(?) j";
+  const rows=await many(db,'SELECT k.scheme AS scheme,k.value AS value,'+holderSql('k')+' AS holder,EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN '+nativeIdsSql('k')+') AS native_held,(SELECT COUNT(DISTINCT e.person_id) FROM person_record_external_id e WHERE e.scheme=k.scheme AND e.value=k.value AND e.trusted=1 AND e.conflicting=0) AS trusted_holders FROM ('+keys+') k',[JSON.stringify(chunk.map(item=>[item.scheme,item.value]))]);
+  for(const row of rows){
+   const item=entries.get(row.scheme+'\u0000'+row.value);
+   if(row.holder){item.holder=row.holder===person?'self':'other';item.holderPersonId=row.holder;}
+   else item.holder=Number(row.native_held)===1||Number(row.trusted_holders)>1?'ambiguous':'none';
+   item.effective=item.holder==='self';
+  }
+ }
+ return list.sort((a,b)=>(a.scheme<b.scheme?-1:a.scheme>b.scheme?1:a.value<b.value?-1:a.value>b.value?1:0));
+}
 // The revision a claim stores is the revision its HOLDER has after this batch: the current one, plus one when this batch bumps that Person. Never another Person's revision.
 export const claimRevisionSql=(pid,bumped)=>"MAX(1,COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id="+pid+"),0)+CASE WHEN "+pid+" IN ("+(bumped.length?bumped.map(()=>'?').join(','):"''")+") THEN 1 ELSE 0 END)";
 // The keys a set of Persons touches: their evidence keys and the native keys of their records. `ids` is a list of bound Person ids.

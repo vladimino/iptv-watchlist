@@ -80,7 +80,7 @@ export function canonicalCreditName(row, language) {
   if (!Array.isArray(facts) || (first !== null && !Array.isArray(first))) throw new TypeError('canonical_credit_name_malformed');
   const original = first ? originalName([{kind: 'name', value: first[0], type: first[1], recordId: first[2]}]) : null;
   const preferred = preferredName(facts.map(item => nameFactOf(Object.fromEntries(NAME_FACT_COLUMNS.map((key, index) => [key, item[index]])), language)), original);
-  return {name: preferred.value ?? original, status: preferred.status};
+  return {name: preferred.value ?? original, status: preferred.status, accepted: preferred.status==='missing'?null:preferred.value ?? null, original, conflicts: preferred.conflicts||[]};
 }
 
 export function originalName(aliases) {

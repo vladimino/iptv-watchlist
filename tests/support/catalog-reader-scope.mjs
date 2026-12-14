@@ -3,10 +3,11 @@
 import {scoped, scopedImports, scopedReplacing} from '../../scripts/bundle-scope.mjs';
 import {declaredLanguage} from '../../src/localization-sources.js';
 
-export const CATALOG_READER_PREAMBLE = 'const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\n';
+export const CATALOG_READER_PREAMBLE = 'const {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\nconst {externalIdProjection,resolvePersonId}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\n';
 export function catalogReaderScope(ctx, file = 'src/canonical-catalog-reader.js') {
   if (!ctx.LocalizationSources) ctx.LocalizationSources = {declaredLanguage};
-  return 'var LocalizationSources=globalThis.LocalizationSources;\n' + scoped('src/domain/person-name-policy.js', 'PersonNamePolicy') + '\n'
+  return 'var LocalizationSources=globalThis.LocalizationSources;\n' + scopedImports('src/canonical-person-key.js', 'PersonKeys', 'const {database,failed,many,one,peekSchemaFact,rememberSchemaFact}=FilmPersonAuthority;') + '\n'
+    + scoped('src/domain/person-name-policy.js', 'PersonNamePolicy') + '\n'
     + scopedImports('src/domain/canonical-person-read-model.js', 'CanonicalPersonReadModel', 'const {candidateOfFact,compareCandidates,displayable,evidenceOf,rankOf,tierOf}=PersonNamePolicy;') + '\n'
     + scopedReplacing(file, 'CanonicalCatalogReader', CATALOG_READER_PREAMBLE);
 }
