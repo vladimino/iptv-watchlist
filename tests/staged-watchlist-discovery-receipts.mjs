@@ -37,9 +37,9 @@ for (const [text, from, to] of [
 assert.ok(CARRIER.includes(block(held('0058'), 'CREATE TABLE watchlist_effect_v58', ') STRICT;').replace('watchlist_effect_v58', 'watchlist_effect_staged')), 'the rebuilt effect table is the held one');
 
 // The current head, with Watchlist effect rows that the rebuild must carry over.
-const head = migrated();
-const headVersion = Math.max(...fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).map(name => Number(name.slice(0, 4))));
-assert.equal(version(head), headVersion);
+// The numbered 0076 file is the admission of this carrier. The carrier itself is still proven on the predecessor (version 75): it does not raise the version.
+const head = migrated(75);
+assert.equal(version(head), 75);
 const snapshot = (id, v) => `INSERT INTO watchlist_staging (snapshot_id, attempt_id, expected_count, expected_sha256, started_at) VALUES ('${id}','a-${id}',0,'${SHA}','${T}');`
  + `INSERT INTO watchlist_snapshot (snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version) VALUES ('${id}',${v},'scan','${T}','${T}',0,'${SHA}',${v - 1});`;
 exec(head, 'PRAGMA foreign_keys=ON;' + snapshot('s1', 1) + snapshot('s2', 2)
@@ -49,7 +49,7 @@ const before = names(head), seen = effects(head);
 
 const full = copyOf(head);
 exec(full, 'PRAGMA foreign_keys=ON;' + CARRIER);
-assert.equal(version(full), headVersion, 'the version is unchanged: the number and raise are added at admission');
+assert.equal(version(full), 75, 'the staged carrier does not raise the version; the numbered file does');
 assert.deepEqual(names(full).filter(n => !before.includes(n)), [
  'watchlist_change_lid', 'watchlist_discovery_ack', 'watchlist_discovery_ack_due', 'watchlist_discovery_ack_forward', 'watchlist_discovery_ack_lid', 'watchlist_discovery_ack_no_delete',
  'watchlist_discovery_wake', 'watchlist_discovery_wake_forward', 'watchlist_discovery_wake_no_delete', 'watchlist_discovery_watermark', 'watchlist_discovery_watermark_forward',

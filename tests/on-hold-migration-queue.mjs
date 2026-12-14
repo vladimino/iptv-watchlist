@@ -51,11 +51,15 @@ assert.ok(Op.V56_MANIFEST.every(item=>!item.file.includes('on-hold')));
 assert.deepEqual(Op.V56_MANIFEST.map(item=>item.version),[57]);
 assert.equal(Op.V56_END,57);assert.deepEqual(Op.V56_TARGETS,[57]);
 
-// the active chain has none of their objects
-const head=migrated();
-assert.deepEqual(sql(head,"SELECT name FROM sqlite_master WHERE name LIKE 'watchlist_discovery_%'"),[]);
-assert.equal(sql(head,"SELECT COUNT(*) n FROM pragma_table_info('canonical_producer_unit_result') WHERE name IN ('resolved_target','repair_outcome_id')")[0].n,0);
-assert.equal(sql(head,"SELECT COUNT(*) n FROM pragma_table_info('canonical_producer_outcome') WHERE name='n_recovered_sources'")[0].n,0);
+// The held files are still outside the chain. Their Watchlist objects are absent on the predecessor (v75) and present only because the
+// owner-assigned 0076 admission rebuilt them; a higher version on a database that does not have the objects is still the inert state.
+const predecessor=migrated(75);
+assert.deepEqual(sql(predecessor,"SELECT name FROM sqlite_master WHERE name LIKE 'watchlist_discovery_%'"),[]);
+const admitted=migrated();
+assert.equal(Number(sql(admitted,'SELECT version FROM schema_contract WHERE id=1')[0].version),76);
+assert.equal(sql(admitted,"SELECT mode FROM watchlist_discovery_wake WHERE id=1")[0].mode,'off');
+assert.equal(sql(admitted,"SELECT COUNT(*) n FROM pragma_table_info('canonical_producer_unit_result') WHERE name IN ('resolved_target','repair_outcome_id')")[0].n,0);
+assert.equal(sql(admitted,"SELECT COUNT(*) n FROM pragma_table_info('canonical_producer_outcome') WHERE name='n_recovered_sources'")[0].n,0);
 
 // The Watchlist promotion proves the wake capability by its objects. A higher schema_contract.version proves nothing; a partial install fails closed.
 const T='2026-12-04T10:00:00.000Z',NOW=Date.parse(T);
@@ -66,13 +70,13 @@ const publishOn=async(file,n)=>{
  return Watchlist.publishSnapshot(d1Standin(file),films(n),{scanId:'scan-'+n,observedAt:T,runId:'run-'+n,slotKey:'20261204-1000'},{now:NOW});
 };
 {
- const file=migrated();
+ const file=migrated(75);
  const out=await publishOn(file,3);
  assert.equal(out.ok,true,JSON.stringify(out));
  assert.equal(sql(file,"SELECT COUNT(*) n FROM watchlist_effect WHERE effect='discovery_handoff'")[0].n,0);
 }
 {
- const file=migrated();
+ const file=migrated(75);
  sql(file,'UPDATE schema_contract SET version=99 WHERE id=1');
  const out=await publishOn(file,2);
  assert.equal(out.ok,true,'a higher version without the wake objects is the proven inert state: '+JSON.stringify(out));
@@ -87,7 +91,7 @@ for(const statements of [
  // Right kinds, wrong attached table.
  ['CREATE TABLE watchlist_discovery_wake (id INTEGER PRIMARY KEY, mode TEXT, generation INTEGER)',"INSERT INTO watchlist_discovery_wake VALUES (1,'capture',1)",'CREATE TABLE other_t (id INTEGER)','CREATE TRIGGER watchlist_discovery_wake_forward BEFORE UPDATE ON other_t BEGIN SELECT 1; END','CREATE TRIGGER watchlist_discovery_wake_no_delete BEFORE DELETE ON other_t BEGIN SELECT 1; END'],
 ]){
- const file=migrated();
+ const file=migrated(75);
  sql(file,'UPDATE schema_contract SET version=99 WHERE id=1');
  for(const statement of statements)sql(file,statement);
  const before=sql(file,'SELECT version FROM watchlist_current')[0].version;
@@ -97,14 +101,14 @@ for(const statements of [
 }
 {
  // A complete, correctly shaped wake is read as present.
- const file=migrated();
+ const file=migrated(75);
  sql(file,'UPDATE schema_contract SET version=99 WHERE id=1');
  for(const statement of ['CREATE TABLE watchlist_discovery_wake (id INTEGER PRIMARY KEY, mode TEXT, generation INTEGER)',"INSERT INTO watchlist_discovery_wake VALUES (1,'off',0)",'CREATE TRIGGER watchlist_discovery_wake_forward BEFORE UPDATE ON watchlist_discovery_wake BEGIN SELECT 1; END','CREATE TRIGGER watchlist_discovery_wake_no_delete BEFORE DELETE ON watchlist_discovery_wake BEGIN SELECT 1; END'])sql(file,statement);
  assert.equal(Watchlist.wakeObjectsExact(sql(file,"SELECT type,name,tbl_name FROM sqlite_master WHERE name LIKE 'watchlist_discovery_wake%'")),true);
 }
 {
  // Wake catalogue answered without a results array: publish fails closed, nothing promoted.
- const file=migrated();
+ const file=migrated(75);
  sql(file,"UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1");
  sql(file,POST_G1_CAPTURE_SQL); // production after G1: the batch also inserts the capture row
  const real=d1Standin(file);
@@ -121,7 +125,7 @@ for(const answer of [{},{results:null},undefined]){
 }
 // The acknowledgement capability is object-based too: a higher version with every object absent is inert (no refusal), the held writers do nothing and add nothing.
 {
- const file=migrated();
+ const file=migrated(75);
  sql(file,'UPDATE schema_contract SET version=99 WHERE id=1');
  assert.deepEqual(await Ack.readAckSchema(d1Standin(file)),{ok:true,present:false},'v99 with no acknowledgement object is the proven inert state');
  const out=await Ack.acknowledgeChange(d1Standin(file),{snapshotId:'s',kind:'added',lid:'l',version:1,state:'pending',dueAt:T,programmeGeneration:'g'},{});
@@ -133,7 +137,7 @@ for(const answer of [{},{results:null},undefined]){
   ['CREATE TABLE watchlist_discovery_ack (id INTEGER PRIMARY KEY)','CREATE TABLE watchlist_discovery_watermark (id INTEGER PRIMARY KEY)'],
   ['CREATE VIEW watchlist_discovery_ack AS SELECT 1 AS x'],
  ]){
-  const partial=migrated();
+  const partial=migrated(75);
   sql(partial,'UPDATE schema_contract SET version=99 WHERE id=1');
   for(const statement of statements)sql(partial,statement);
   assert.deepEqual(await Ack.readAckSchema(d1Standin(partial)),{ok:false,reason:'malformed'});
