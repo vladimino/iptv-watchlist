@@ -52,6 +52,147 @@ export const LISTING_KINDS=Object.freeze(['baseline','verification','final']);
 // Per-invocation bounds (a measurement-scale control, not a product cap: resumable sweeps continue past them). Defaults are the plan's; the hard caps refuse larger asks.
 export const DEFAULT_MAX_ROWS=250,HARD_MAX_ROWS=1000,DEFAULT_PAGE_SIZE=200,HARD_PAGE_SIZE=500;
 const R2_TIMEOUT_MS=30000,D1_TIMEOUT_MS=30000;
+
+// ---- the PARITY-ONLY read guard (AIR-720) -------------------------------------------------------------------------------------------------------------
+// `--parity` re-reads every retained manifest object from R2 and the matching D1 facts: thousands of sequential read requests with, before this guard, zero retries and a generic `network`
+// stop that named neither the transport nor the request class. For `--parity` ONLY the production wiring wraps the fetch under BOTH existing adapters (which keep their zero retries) with this
+// guard, the single owner of retry: (1) every request is PROVEN read-only before dispatch (an R2 GET, a D1 describe, or one exactly-shaped single SELECT), so no retry can repeat a write;
+// (2) one attempt counter per LOGICAL request covers the headers, the retryable status and the body consumption (the body is read inside the attempt, with the identical request), so
+// nothing nests; (3) a global retry budget and a deadline are enforced exactly; (4) a D1 read whose accounting is missing, ambiguous or states a written row is terminal, never retried and
+// never turned into rows; (5) authorization, a changed or missing object and every other status pass through untouched. No other command, no default and no write path changes.
+export const PARITY_POLICY=Object.freeze({retries:3,backoffUnitMs:8,maxRetries:60,deadlineMs:90*60*1000,attemptTimeoutMs:30000});
+const PARITY_RETRYABLE_STATUS=new Set([429,500,502,503,504]);
+const sleepMs=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// FAIL-CLOSED read-only proof: one SELECT whose only lexical forms outside single-quoted literals are plain tokens. A literal is parsed with `''` as its only escape. Comments (`--`, `/* */`),
+// double-quoted, backtick and bracket identifiers, NUL, and a `;` anywhere but the very end are refused, so no hidden separator can survive the scan. Values rendered by the adapter are literals.
+export function isSingleSelect(sql){
+ if(typeof sql!=='string'||!/^\s*select\b/i.test(sql)||sql.includes('\0'))return false;
+ let i=0;
+ while(i<sql.length){
+  const ch=sql[i];
+  if(ch==="'"){
+   i++;
+   for(;;){
+    if(i>=sql.length)return false;
+    if(sql[i]==="'"){if(sql[i+1]==="'"){i+=2;continue;}i++;break;}
+    i++;
+   }
+   continue;
+  }
+  if(ch==='"'||ch==='`'||ch==='['||(ch==='-'&&sql[i+1]==='-')||(ch==='/'&&sql[i+1]==='*'))return false;
+  if(ch===';')return sql.slice(i+1).trim()==='';
+  i++;
+ }
+ return true;
+}
+const D1_BASE=`/accounts/${PRODUCTION_ACCOUNT_ID}/d1/database/${PRODUCTION_DATABASE_ID}`;
+export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleepMs}={}){
+ const started=now();
+ const blank=()=>({logical:0,attempts:0,retries:0,completed:0,failed:0,statusOutcomes:{}});
+ const classes={r2_get:blank(),d1_read:blank(),d1_describe:blank()};
+ const failureKinds={};
+ let retriesUsed=0,terminal=null,last=null;
+ const transportOf=cls=>cls.startsWith('r2')?'r2':'d1';
+ // `writeUnknown` marks a terminal whose accounting is not proven zero: the stop is serialized with a conservative `unknown` write state and requires reconciliation, never `none`/`false`.
+ const stopWith=(reason,exit,by,scope,{writeUnknown=false,observed=null}={})=>{terminal={reason,exit,by,scope,writeUnknown,observed};return new OperatorStop(reason,exit);};
+ const classify=(url,init)=>{
+  const target=new URL(String(url));
+  const method=String(init?.method||'GET').toUpperCase();
+  if(target.hostname.endsWith('.r2.cloudflarestorage.com')){
+   if(method!=='GET')throw stopWith('parity_not_read_only',3,'read_only_violation','terminal');
+   return 'r2_get';
+  }
+  if(target.pathname.endsWith(D1_BASE)){
+   if(method!=='GET')throw stopWith('parity_not_read_only',3,'read_only_violation','terminal');
+   return 'd1_describe';
+  }
+  if(target.pathname.endsWith(D1_BASE+'/query')){
+   let body=null;try{body=JSON.parse(init?.body);}catch{body=null;}
+   // The two shapes the existing read adapters emit, and nothing else: exactly {sql} (one SELECT) or exactly {batch} (a non-empty list of exactly {sql} SELECTs). A body carrying both is ambiguous and refused.
+   const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body):[];
+   const single=keys.length===1&&keys[0]==='sql'&&isSingleSelect(body.sql);
+   const batch=keys.length===1&&keys[0]==='batch'&&Array.isArray(body.batch)&&body.batch.length>0&&body.batch.every(item=>item&&typeof item==='object'&&!Array.isArray(item)&&Object.keys(item).length===1&&isSingleSelect(item.sql));
+   if(method!=='POST'||!(single||batch))throw stopWith('parity_not_read_only',3,'read_only_violation','terminal');
+   return 'd1_read';
+  }
+  throw stopWith('parity_request_not_allowed',3,'request_not_allowed','terminal');
+ };
+ const overDeadline=()=>now()-started>policy.deadlineMs;
+ const deadlineStop=()=>stopWith('network',1,'deadline','global');
+ // The accounting proof of one D1 read answer. Any statement of written rows is checked FIRST, even inside a response that also states `success:false`, so a contradictory answer cannot hide it;
+ // every terminal outcome here leaves the write state UNKNOWN (the request was dispatched read-only, but the observed accounting does not prove zero writes) and is never retried.
+ const accounting=(text,status)=>{
+  const ambiguous=()=>stopWith('read_accounting',3,'invalid_accounting','terminal',{writeUnknown:true,observed:'missing_or_invalid'});
+  let payload;try{payload=JSON.parse(text);}catch{if(status>=200&&status<300)throw ambiguous();return;}
+  const results=Array.isArray(payload?.result)?payload.result:null;
+  for(const item of results??[])if(item?.meta&&item.meta.rows_written!==undefined&&item.meta.rows_written!==0)throw stopWith('unexpected_write',3,'unexpected_rows_written','terminal',{writeUnknown:true,observed:'nonzero'});
+  if(!(status>=200&&status<300)||payload?.success===false)return;
+  if(!results)throw ambiguous();
+  for(const item of results)if(item?.success!==true||!Number.isInteger(item?.meta?.rows_written))throw ambiguous();
+ };
+ const wrapFetch=fetchImpl=>async(url,init)=>{
+  const cls=classify(url,init);
+  const counters=classes[cls];
+  counters.logical++;
+  for(let attempt=0;;attempt++){
+   if(terminal)throw new OperatorStop(terminal.reason,terminal.exit);
+   if(overDeadline())throw deadlineStop();
+   counters.attempts++;
+   let kind=null,phase='headers',response=null,bytes=null;
+   // The adapters create ONE AbortSignal.timeout per call, which a retry would reuse after it fired: every admitted attempt gets its own fresh bounded signal instead.
+   const attemptInit={...init,signal:AbortSignal.timeout(policy.attemptTimeoutMs)};
+   try{
+    response=await fetchImpl(url,attemptInit);
+    if(!response||typeof response.arrayBuffer!=='function')throw stopWith('guard_untyped_error',3,'untyped_error','terminal');
+    const retryable=PARITY_RETRYABLE_STATUS.has(response.status),success=response.status>=200&&response.status<300;
+    if(retryable&&cls!=='d1_read'){
+     kind='http_'+response.status;phase='status';
+     try{await response.body?.cancel();}catch{}
+    }else if(success||cls==='d1_read'){
+     // A D1 read body is inspected for stated written rows BEFORE its status decides anything (precedence: observed accounting over a retryable status, the deadline or a permanent status).
+     phase='body';
+     try{bytes=new Uint8Array(await response.arrayBuffer());}
+     catch(error){
+      if(error instanceof OperatorStop)throw error;
+      // A retryable status with an unreadable diagnostic body is an ordinary transient failure; a conclusive permanent status is never made retryable by an unavailable body: stop, keep the status and the uncertainty.
+      if(retryable){kind='http_'+response.status;phase='status';bytes=null;}
+      else if(!success){last={transport:transportOf(cls),class:cls,kind:'permanent_status_unreadable_body',phase:'body',status:response.status};throw stopWith('read_accounting',3,'unreadable_permanent_body','terminal',{writeUnknown:true,observed:'unreadable'});}
+      else throw error;
+     }
+     if(bytes&&retryable){accounting(new TextDecoder().decode(bytes),response.status);kind='http_'+response.status;phase='status';}
+    }
+   }catch(error){
+    if(error instanceof OperatorStop)throw error;
+    // Only a transport fault (fetch failure, timeout/abort, stream termination, a system error code) is retried; any other error is a defect, never repeated.
+    if(!(error&&(error.name==='TypeError'||error.name==='TimeoutError'||error.name==='AbortError'||typeof error.code==='string')))throw stopWith('guard_untyped_error',3,'untyped_error','terminal');
+    kind=error?.name==='TimeoutError'||error?.name==='AbortError'?'timeout':phase==='body'?'body_stream':'network';
+   }
+   if(!kind){
+    if(cls==='d1_read')accounting(new TextDecoder().decode(bytes),response.status);
+    if(overDeadline())throw deadlineStop();
+    if(response.status>=200&&response.status<300){
+     counters.completed++;
+     return new Response([204,205].includes(response.status)?null:bytes,{status:response.status,statusText:response.statusText,headers:response.headers});
+    }
+    counters.statusOutcomes[response.status]=(counters.statusOutcomes[response.status]||0)+1;
+    if(response.status===401||response.status===403)last={transport:transportOf(cls),class:cls,kind:'authorization',phase:'status',status:response.status};
+    return bytes?new Response([204,205,304].includes(response.status)?null:bytes,{status:response.status,statusText:response.statusText,headers:response.headers}):response;
+   }
+   counters.failed++;failureKinds[kind]=(failureKinds[kind]||0)+1;
+   last={transport:transportOf(cls),class:cls,kind,phase,status:response?.status??null};
+   if(attempt>=policy.retries)throw stopWith('network',1,'request_attempts','request');
+   if(retriesUsed>=policy.maxRetries)throw stopWith('network',1,'retry_budget','global');
+   retriesUsed++;counters.retries++;
+   await sleep(100*2**attempt*policy.backoffUnitMs);
+  }
+ };
+ // The result of the command is accepted only if the promised deadline was kept (a request in flight when it expired is not accepted either).
+ const assertWithinDeadline=()=>{if(overDeadline())throw deadlineStop();};
+ const stopFor=error=>terminal?new OperatorStop(terminal.reason,terminal.exit):null;
+ const writeUnknown=()=>Boolean(terminal?.writeUnknown);
+ const report=(stopPhase=null)=>({transport:classes,failureKinds,retryBudget:{used:retriesUsed,max:policy.maxRetries,perRequest:policy.retries},objectsFullyRead:classes.r2_get.completed,elapsedMs:now()-started,deadlineMs:policy.deadlineMs,phase:classes.r2_get.attempts===0?'before_first_object_read':'corpus_read',stopPhase,stoppedBy:terminal?{by:terminal.by,scope:terminal.scope}:null,dispatchIntent:'read_only',observedAccounting:terminal?.observed??'zero_rows_written_on_every_completed_read',lastFailure:last});
+ return {wrapFetch,assertWithinDeadline,stopFor,writeUnknown,report};
+}
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
 export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+item.sha256).join('\n'));
@@ -286,17 +427,34 @@ function openProductionSource(env,fetchImpl){
  if(credentials.bucket!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('bucket_identity',3);
  return r2Source(createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS}));
 }
-export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,source=null,out=text=>process.stdout.write(text+'\n')}={}){
+export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs}={}){
  const args=parseArgs(argv);
  const needsBinding=['status','decisions','listing','read','apply','record-conflict','record-exception','exceptions-apply','parity','legacy-link','readiness'].includes(args.command);
  const needsSource=['measure','listing','read','apply','parity'].includes(args.command);
  const ctx={writeState:'none'};
+ // `--parity` only: bounded read retry, a read-only proof for every request, a retry budget and a deadline, and sanitized diagnostics. Every other command keeps zero retries.
+ const guard=args.command==='parity'?createParityGuard({policy:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
+ const wireFetch=guard?guard.wrapFetch(fetchImpl):fetchImpl;
+ // A stop raised INSIDE the guarded transport (budget, deadline, accounting, read-only proof) is masked by the adapters as `network`: the guard's own terminal stop wins.
+ const stopOf=(error,phase)=>{
+  const stop=(guard&&guard.stopFor(error))||stopFor(error);
+  // A read whose accounting is not proven zero is never reported as a zero-write run: conservative `unknown` write state, authoritative reconciliation required, no retry.
+  if(guard&&guard.writeUnknown()){ctx.writeState='unknown';stop.details={...stop.details,writeState:'unknown',writes:null,reconciliationRequired:true};}
+  if(guard)stop.details={...stop.details,diagnostics:guard.report(phase)};
+  return stop;
+ };
  let resolvedBinding=binding,resolvedSource=source;
- if(needsBinding&&!resolvedBinding){
-  const opened=openProductionBinding(env,fetchImpl,ctx);
-  resolvedBinding={DB:await opened.binding()};
+ try{
+  if(needsBinding&&!resolvedBinding){
+   const opened=openProductionBinding(env,wireFetch,ctx);
+   resolvedBinding={DB:await opened.binding()};
+  }
+  if(needsSource&&!resolvedSource){
+   resolvedSource=openProductionSource(env,wireFetch);
+  }
+ }catch(error){
+  throw stopOf(error,'binding_open');
  }
- if(needsSource&&!resolvedSource)resolvedSource=openProductionSource(env,fetchImpl);
  const carry=args.carryFile?unwrapResultFile(args.carryFile):null;
  const queue=args.command==='legacy-link'?readJsonFile(args.queueFile):null;
  const legacyLink=args.command==='readiness'?unwrapResultFile(args.legacyLinkFile):null;
@@ -305,25 +463,28 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  try{
   outcome=await executeImportCommand({args,env:resolvedBinding?{DB:resolvedBinding.DB??resolvedBinding}:null,source:resolvedSource,queue,carry,legacyLink,parity});
  }catch(error){
-  const stop=stopFor(error);
+  const stop=stopOf(error,'command');
   if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
   throw stop;
  }
+ // The promised deadline is enforced before any evidence is accepted or written.
+ if(guard){try{guard.assertWithinDeadline();}catch(error){throw stopOf(error,'result_acceptance');}}
  const {summary,detail}=outcome;
  if(args.outFile){
   // A local evidence-file failure after a committed operation is not "no write": preserve the actual writeState on the stop.
   try{fs.writeFileSync(args.outFile,JSON.stringify({command:args.command,summary,detail},null,1)+'\n');}
   catch(error){
-   const stop=stopFor(error);
+   const stop=stopOf(error,'local_output');
    if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
    throw stop;
   }
  }
- out(JSON.stringify(summary,null,1));
+ // The parity DIAGNOSTICS accompany the printed summary only: the --out-file detail that `--readiness` consumes is unchanged.
+ out(JSON.stringify(guard?{...summary,diagnostics:guard.report()}:summary,null,1));
  return summary;
 }
 // The CLI stop report: `writes` is three-valued (true committed, null unknown, false no write) and an explicit null is never rounded to false.
-export const stopReport=stop=>({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details&&Object.prototype.hasOwnProperty.call(stop.details,'writes')?stop.details.writes:false});
+export const stopReport=stop=>({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details&&Object.prototype.hasOwnProperty.call(stop.details,'writes')?stop.details.writes:false,...(stop.details?.reconciliationRequired?{reconciliationRequired:true}:{}),...(stop.details?.diagnostics?{diagnostics:stop.details.diagnostics}:{})});
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  runEventsHistoryImportProduction().catch(error=>{
   const stop=stopFor(error);
