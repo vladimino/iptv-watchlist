@@ -68,7 +68,18 @@ let n=0;const ok=name=>console.log('ok',++n,name);
  assert.notEqual(S.scoped.digest,S.exact.digest);assert.equal(S.scoped.executable,B);assert.equal(S.exact.executable,A);assert.equal(S.scoped.rebasedFrom,S.exact.digest);assert.equal(S.scoped.scopedFrom,S.exact.digest);
  assert.equal(JSON.stringify(S.scoped.items),JSON.stringify(S.exact.items));assert.equal(S.scoped.rule,S.exact.rule);assert.equal(S.scoped.freezeDigest,S.exact.freezeDigest);assert.equal(S.scoped.frozenAt,S.exact.frozenAt);
  assert.equal(S.scoped.authority.schemaVersion,S.exact.authority.schemaVersion);
- assert.equal((await R.scopeManifest(S.scoped,S.scope,{executable:'f'.repeat(40)})).refused,'already_scoped');
+ {
+  // re-scope: only a strict extension of the approved footprint is accepted
+  const F='f'.repeat(40),idx=['index','zz_added_index','journal_ext_probe','CREATE INDEX zz_added_index ON journal_ext_probe(a)'];
+  const tbl=S.scope.tables[0];const added={tables:S.scope.tables,objects:[...S.scope.objects,[idx[0],idx[1],tbl,idx[3]]]};
+  const ext=await R.scopeManifest(S.scoped,added,{executable:F});
+  assert.ok(ext.manifest&&ext.manifest.authority.schemaScope.objects.length===S.scope.objects.length+1&&ext.manifest.scopedFrom===S.scoped.digest&&ext.manifest.rebasedFrom===S.scoped.digest&&ext.manifest.executable===F);
+  assert.equal(JSON.stringify(ext.manifest.items),JSON.stringify(S.scoped.items));assert.equal(ext.manifest.attempt,S.scoped.attempt);
+  assert.equal((await R.scopeManifest(S.scoped,{tables:S.scope.tables,objects:S.scope.objects.slice(1)},{executable:F})).refused,'scope_not_extension','a removed object is refused');
+  assert.equal((await R.scopeManifest(S.scoped,{tables:S.scope.tables,objects:S.scope.objects.map((o,i)=>i===0?[o[0],o[1],o[2],(o[3]||'x')+' '] :o)},{executable:F})).refused,'scope_not_extension','an altered object is refused');
+  assert.ok(['scope_invalid','scope_not_extension'].includes((await R.scopeManifest(S.scoped,{tables:S.scope.tables.slice(1),objects:S.scope.objects},{executable:F})).refused),'a different table set is refused');
+  assert.equal((await R.scopeManifest(S.scoped,S.scope,{executable:S.scoped.executable})).refused,'executable_unchanged');
+ }
  assert.equal((await R.scopeManifest(S.exact,S.scope,{executable:A})).refused,'executable_unchanged');
  assert.equal((await R.scopeManifest(S.exact,{...S.scope,tables:[]},{executable:B})).refused,'scope_invalid');
  // the actual migration chain: the footprint at 0073 equals the one at 0074 (an unrelated migration adds nothing relevant)
