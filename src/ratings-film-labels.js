@@ -5,7 +5,9 @@
 // A Film with no tier, and an id that is absent, unverified, conflicting or retired, gets no title. A redirect is not
 // labelled with the survivor's title: the year and the TMDB claim are the requested id's, so pairing them with the
 // survivor would name two Films, and the title is withheld. A found verdict's year is the proven Film's own metadata
-// row, addressed by film.id, and its movie id is that verdict's one non-retired authorized movie claim. A spelling-keyed
+// row, addressed by film.id. Its movie id is emitted only when that verdict's one authorized movie is also the facts
+// row's one current trusted movie. An empty, retired or ambiguous current set withholds the title and does not emit the
+// earlier movie. A Film with no movie claim on either read still takes its title. A spelling-keyed
 // metadata map is not that proof: it can overwrite one requested id with another Film. Nothing here admits a Film,
 // writes a claim or emits a permalink. The metadata row's own title is not used. One gate covers identity, the exact
 // film facts and every title chunk. Reads only.
@@ -103,10 +105,14 @@ export async function ratingsFilmLabels(env,ids){
   const proven=filmOf.get(id);
   if(!proven){out.set(id,{...blank,titleState:'unresolved',year:null,tmdb:null});continue;}
   const row=sameRow(facts,proven.filmId);
-  // The exact row has to be that Film. A missing row, or a movie the identity verdict did not authorize, is withheld
-  // rather than paired with another Film's year or claim.
-  if(!row||(proven.tmdb&&row.tmdb.length&&!row.tmdb.includes(proven.tmdb))){out.set(id,{...blank,titleState:'withheld',year:null,tmdb:null});continue;}
-  out.set(id,{...titleOf(titles.get(proven.filmId)),year:row.year,tmdb:proven.tmdb});
+  // The movie id leaves this function only when both reads name that one movie. An empty, retired or ambiguous current
+  // set is not equality, so the earlier movie and the new title are withheld. A Film with no movie on either read is
+  // still named.
+  const current=row?oneMovie(row.tmdb):null;
+  const agreed=proven.tmdb!=null&&current===proven.tmdb;
+  const lidOnly=proven.tmdb==null&&!!row&&row.tmdb.length===0;
+  if(!row||!(agreed||lidOnly)){out.set(id,{...blank,titleState:'withheld',year:row?row.year:null,tmdb:null});continue;}
+  out.set(id,{...titleOf(titles.get(proven.filmId)),year:row.year,tmdb:agreed?current:null});
  }
  return out;
 }

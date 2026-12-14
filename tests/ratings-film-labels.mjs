@@ -241,6 +241,68 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  await assert.rejects(()=>ratingsFilmLabels({DB:d1Standin(file,{onQuery:async text=>{if(!/AS marker_rows\b/.test(text))return;if(++gates===6)reopen(file);}}),R2:noR2},Array.from({length:201},(_,i)=>'chunk-'+i)),error=>error.code==='film_person_generation_moved');
 }
 
+// Between the identity capture and the exact-film movie read, the marker stays open at the same generation. A removed,
+// retired or newly ambiguous movie is not the one authorized movie any more, so the canonical title and that movie id
+// are withheld. A Film that had no movie on either read still takes its title.
+{
+ const file=database();
+ film(file,'film:gap',[['letterboxd','gap-lid'],['tmdb','81']]);
+ meta(file,'film:gap',2001);
+ dimension(file,'film:gap','Дыра');
+ film(file,'film:pair',[['letterboxd','pair-lid'],['tmdb','82']]);
+ meta(file,'film:pair',2002);
+ dimension(file,'film:pair','Пара');
+ film(file,'film:retired',[['letterboxd','retired-lid'],['tmdb','84']]);
+ meta(file,'film:retired',2004);
+ dimension(file,'film:retired','Снято');
+ film(file,'film:still',[['letterboxd','still-lid']]);
+ meta(file,'film:still',1977);
+ dimension(file,'film:still','Только лист');
+ let fired=0;
+ const db=d1Standin(file,{onQuery:async text=>{
+  if(fired||!/NOT EXISTS \(SELECT 1 FROM film_external_id o WHERE o\.scheme='tmdb'/.test(text))return;
+  fired=1;
+  sqlite(file,"DELETE FROM film_external_id WHERE film_id='film:gap' AND scheme='tmdb' AND value='81'");
+  sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:pair','tmdb','83',1,0)");
+  sqlite(file,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r-retired','film:retired','retire','retiredlid','84','5','{}','{"by":"owner","at":"${AT}","source":"t"}','owner_request','{}','${AT}')`);
+ }});
+ const {clock,FakeDate,crypto}=makeClock(Date.parse('2026-11-09T15:37:00.000Z')),net=makeNetwork(),bucket=makeBucket();
+ const ctx=loadContext({net,clock,FakeDate,crypto,extra:{RatingsFilmLabels:{ratingsFilmLabels,ratingsPresentedTitle}}});
+ const R=g(ctx,'LetterboxdRatings');
+ const labelled=await R.labelledChanges({DB:db,R2:noR2,BUCKET:bucket,LETTERBOXD_USERNAME:'demo-user',...SEPARATE},{added:[
+  {id:'gap-lid',title:'Старое имя',year:1900,tmdb:'81',rating:4},
+  {id:'pair-lid',title:'Старое имя',year:1900,tmdb:'82',rating:4},
+  {id:'retired-lid',title:'Старое имя',year:1900,tmdb:'84',rating:4},
+  {id:'still-lid',title:'Черновик',rating:4},
+ ],updated:[],rated:[],resolved:[]});
+ assert.equal(fired,1,'the current movie set changed before the exact-film read');
+ assert.equal(db.calls.batches,0);
+ const marker=sqliteSync(['-bail',file],{input:"SELECT generation||' '||cutover FROM film_person_authority WHERE id=1;",encoding:'utf8'});
+ assert.equal(marker.status,0);
+ assert.match(marker.stdout,/^2 open\b/,'the authority generation stays the generation the read opened');
+ const stored=id=>labelled.added.find(item=>item.id===id);
+ for(const id of ['gap-lid','pair-lid','retired-lid']){
+  const item=stored(id);
+  assert.equal(item.title,null,id);
+  assert.equal(item.tmdb,null,id);
+  assert.equal(item.titleLocked,true,id);
+  assert.notEqual(item.title,'Дыра');
+  assert.notEqual(item.title,'Пара');
+  assert.notEqual(item.title,'Снято');
+ }
+ assert.equal(stored('gap-lid').year,2001);
+ assert.equal(stored('pair-lid').year,2002);
+ assert.equal(stored('retired-lid').year,2004);
+ assert.equal(stored('still-lid').title,'Только лист');
+ assert.equal(stored('still-lid').tmdb,null);
+ assert.equal(stored('still-lid').titleLocked,true);
+ const filled=R.withIdentityLabels(labelled,new Map([['gap-lid',{title:'Из проверки',tmdb:'81'}],['pair-lid',{title:'Из проверки',tmdb:'82'}],['retired-lid',{title:'Из проверки',tmdb:'84'}]]));
+ for(const id of ['gap-lid','pair-lid','retired-lid']){
+  assert.equal(filled.added.find(item=>item.id===id).title,null,id);
+  assert.equal(filled.added.find(item=>item.id===id).tmdb,null,id);
+ }
+}
+
 // labelledChanges and withIdentityLabels keep the typed outcome. The published event drops the plan lock.
 {
  const file=database();
