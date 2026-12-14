@@ -981,6 +981,9 @@ export const FILES={
  "staged-watchlist-discovery-receipts.mjs": {
   "suite": "core"
  },
+ "watchlist-discovery-activation.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },
