@@ -23,7 +23,7 @@ const T='2026-12-12T00:00:00.000Z';
 
 assert.equal(Harness.classesDigest(),Harness.CLASSES_DIGEST,'hard-pinned digest matches classesDigest()');
 assert.equal(Harness.QUERY_CLASSES.length,8);
-assert.equal(Harness.SCHEMA_PIN,74);
+assert.equal(Harness.SCHEMA_PIN,75);
 assert.equal(Harness.DEFAULT_OPTIONS.workBound,Reader.FILM_SEARCH_WORK_BOUND);
 assert.equal(Harness.DEFAULT_OPTIONS.setMax,Reader.FILM_SEARCH_SET_MAX);
 assert.ok(Harness.EXPORT_TABLES.some(t=>t.id==='owner_review_authority'));
@@ -88,7 +88,7 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.equal(plan.status,0,plan.stderr);
  const planned=JSON.parse(plan.stdout);
  assert.equal(planned.notAGo,true);
- assert.equal(planned.schemaPin,74);
+ assert.equal(planned.schemaPin,75);
  assert.ok(planned.lifecycle.includes('index-image-consistency'));
  assert.ok(planned.lifecycle.includes('canonical-displayTitles'));
  assert.ok(planned.lifecycle.some(step=>/assertShadowWritable/.test(step)));
@@ -112,7 +112,7 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.equal(proved.classesDigest,Harness.CLASSES_DIGEST);
  assert.equal(proved.stickyStop?.sends,1);
  assert.equal(proved.lifecycle?.ok,true);
- assert.equal(proved.lifecycle.schemaPin,74);
+ assert.equal(proved.lifecycle.schemaPin,75);
  assert.ok(Object.values(proved.lifecycle.exportPages).some(n=>n>1),'lifecycle export spanned >1 page');
  assert.equal(proved.lifecycle.ownerMarker.generation,7);
  assert.equal(proved.lifecycle.ownerMarker.writes,'held');
@@ -728,6 +728,15 @@ assert.equal(Harness.classifyIndexFollowUp({affectedFilms:0}).classification,'no
   },
  }),error=>error.code==='shadow_identity');
  assert.equal(rebuildInserts,0);
+}
+{
+ const dry=Harness.schemaDryRun();
+ assert.equal(dry.ok,true);
+ assert.equal(dry.version,75);
+ assert.equal(dry.files,75);
+ for(const name of ['0016_tmdb_retirement_decision.sql','0019_canonical_write_receipt.sql','0039_receipt_operation_key.sql','0058_canonical_person.sql']){
+  assert.equal(dry.questionMarkFiles.includes(name),true,name);
+ }
 }
 
 console.log('ok film-search-r2-harness');

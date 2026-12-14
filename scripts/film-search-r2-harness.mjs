@@ -9,14 +9,19 @@
 //   node scripts/film-search-r2-harness.mjs plan     — exact proposed operation (notAGo)
 //   node scripts/film-search-r2-harness.mjs run      — executable operator entry (still notAGo)
 //   node scripts/film-search-r2-harness.mjs prove    — offline mocked lifecycle proof (no network)
+//   node scripts/film-search-r2-harness.mjs schema-dry-run — local sqlite chain to SCHEMA_PIN (no network)
 //
 import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import fs from 'node:fs';
 import {mkdir,writeFile} from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {FILM_SEARCH_WORK_BOUND,FILM_SEARCH_SET_MAX,searchFilms,compareFilmSearchText} from '../src/film-search-reader.js';
 import * as Search from '../src/domain/film-search.js';
 import * as Index from '../src/domain/film-search-index.js';
+import {renderSql} from './d1-adapter.mjs';
 import {assertReadOnly} from './schema-preflight.mjs';
 import {createW2Adapter,W2AdapterError} from './film-search-w2-adapter.mjs';
 
@@ -50,7 +55,153 @@ export const PRODUCTION_TARGET=Object.freeze({
  uuid:'3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb',
 });
 export const SHADOW_NAME='iptv-s5b-r2-shadow';
-export const SCHEMA_PIN=74;
+export const SCHEMA_PIN=75;
+
+const MIGRATIONS_DIR=path.join(path.dirname(fileURLToPath(import.meta.url)),'..','migrations');
+
+export function numberedMigrationFiles(dir,upTo){
+ return fs.readdirSync(dir).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=upTo).sort();
+}
+
+// git-blob lines, the same shape as the earlier envelopes. Recomputed for the pin, not frozen at 74.
+export function migrationChainDigest(dir,upTo){
+ const lines=numberedMigrationFiles(dir,upTo).map(name=>{
+  const bytes=fs.readFileSync(path.join(dir,name));
+  const header=`blob ${bytes.length}\0`;
+  const blob=createHash('sha1').update(header).update(bytes).digest('hex');
+  return `${name} ${blob}`;
+ });
+ return createHash('sha256').update(lines.join('\n')+'\n').digest('hex');
+}
+
+// Same statement boundaries as migrationStatements, but comments stay in the text. Dropping them
+// changes the DDL sqlite stores for a CREATE that contains a comment.
+export function migrationScriptStatements(text){
+ const source=String(text);
+ const statements=[];
+ let current='',depth=0,index=0;
+ const flushWord=word=>{
+  const upper=word.toUpperCase();
+  if(upper==='BEGIN'||upper==='CASE')depth++;
+  else if(upper==='END'&&depth>0)depth--;
+ };
+ while(index<source.length){
+  const character=source[index],next=source[index+1];
+  if(character==="'"||character==='"'){
+   let end=index+1;
+   while(end<source.length){
+    if(source[end]===character){if(source[end+1]===character){end+=2;continue;}break;}
+    end++;
+   }
+   current+=source.slice(index,Math.min(end+1,source.length));
+   index=end+1;
+   continue;
+  }
+  if(character==='-'&&next==='-'){
+   let end=index;
+   while(end<source.length&&source[end]!=='\n')end++;
+   current+=source.slice(index,end);
+   index=end;
+   continue;
+  }
+  if(character==='/'&&next==='*'){
+   const end=source.indexOf('*/',index+2);
+   const stop=end<0?source.length:end+2;
+   current+=source.slice(index,stop);
+   index=stop;
+   continue;
+  }
+  if(/[A-Za-z_]/.test(character)){
+   let end=index+1;
+   while(end<source.length&&/[A-Za-z0-9_]/.test(source[end]))end++;
+   const word=source.slice(index,end);
+   flushWord(word);
+   current+=word;
+   index=end;
+   continue;
+  }
+  if(character===';'&&depth===0){
+   const sql=current.trim();
+   if(sql)statements.push(sql);
+   current='';
+   index++;
+   continue;
+  }
+  current+=character;
+  index++;
+ }
+ const tail=current.trim();
+ if(tail)statements.push(tail);
+ return statements;
+}
+
+// True when prepare/bind would refuse the statement because a literal '?' was read as a placeholder.
+export function bindingRewritesQuestionMark(statement){
+ try{renderSql(statement,[]);return false;}
+ catch(error){return error?.message==='Missing SQL parameter';}
+}
+
+function sqliteDump(file){
+ const result=spawnSync('sqlite3',['-bail',file],{input:"SELECT version FROM schema_contract WHERE id=1;\nSELECT type, name, replace(sql, char(10), ' ') FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name;\n",encoding:'utf8'});
+ if(result.status!==0)throw new Error(result.stderr||'sqlite dump failed');
+ const [versionLine,...ddl]=result.stdout.trim().split('\n');
+ return {version:Number(versionLine),ddl:ddl.join('\n')};
+}
+
+// Applies the numbered chain two ways on local sqlite and compares schema_contract plus DDL.
+// No Cloudflare call. The reference is the files as sqlite reads them; the candidate is migrationStatements.
+export function schemaDryRun({dir=MIGRATIONS_DIR,upTo=SCHEMA_PIN}={}){
+ const files=numberedMigrationFiles(dir,upTo);
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'air899-schema-'));
+ const referenceFile=path.join(root,'reference.sqlite');
+ const splitFile=path.join(root,'split.sqlite');
+ const concatenated=files.map(name=>fs.readFileSync(path.join(dir,name),'utf8')).join('\n');
+ const reference=spawnSync('sqlite3',['-bail',referenceFile],{input:'PRAGMA foreign_keys=ON;\n'+concatenated,encoding:'utf8'});
+ if(reference.status!==0)throw new Error(reference.stderr||'reference chain failed');
+ const statements=[];
+ const questionMarkFiles=[];
+ for(const name of files){
+  const piece=migrationScriptStatements(fs.readFileSync(path.join(dir,name),'utf8'));
+  if(piece.some(bindingRewritesQuestionMark))questionMarkFiles.push(name);
+  statements.push(...piece);
+ }
+ const split=spawnSync('sqlite3',['-bail',splitFile],{input:'PRAGMA foreign_keys=ON;\n'+statements.join(';\n')+';\n',encoding:'utf8'});
+ if(split.status!==0)throw new Error(split.stderr||'split chain failed');
+ const left=sqliteDump(referenceFile);
+ const right=sqliteDump(splitFile);
+ return {
+  ok:left.version===upTo&&right.version===upTo&&left.ddl===right.ddl,
+  version:right.version,
+  files:files.length,
+  statements:statements.length,
+  questionMarkFiles,
+  digest:migrationChainDigest(dir,upTo),
+ };
+}
+
+export async function applyMigrationChain(adapter,{dir=MIGRATIONS_DIR,upTo=SCHEMA_PIN,maxStatements=R2_CAPS.loadBatchStatements,maxBytes=R2_CAPS.loadBatchBytes}={}){
+ if(!adapter?.rawBatch)throw new R2HarnessError('configuration','shadow adapter must expose rawBatch');
+ const files=numberedMigrationFiles(dir,upTo);
+ let batch=[];
+ let bytes=0;
+ const flush=async()=>{
+  if(!batch.length)return;
+  await adapter.rawBatch(batch);
+  batch=[];bytes=0;
+ };
+ for(const name of files){
+  for(const sql of migrationScriptStatements(fs.readFileSync(path.join(dir,name),'utf8'))){
+   const size=Buffer.byteLength(sql,'utf8');
+   if(batch.length&&(batch.length>=maxStatements||bytes+size>maxBytes))await flush();
+   batch.push(sql);
+   bytes+=size;
+  }
+ }
+ await flush();
+ const version=(await adapter.db.prepare('SELECT version FROM schema_contract WHERE id=1').bind().first())?.version;
+ if(version!==upTo)throw new R2HarnessError('schema_pin','applied chain did not land the pin',{actual:version,schemaPin:upTo});
+ return {files:files.length,version,digest:migrationChainDigest(dir,upTo)};
+}
 
 // Required page.work fields — missing/non-numeric fails closed (never defaulted to zero).
 export const REQUIRED_WORK_FIELDS=Object.freeze([
@@ -1500,7 +1651,7 @@ export function emitOperatorRun(){
   commands:[
    '1. createW2Adapter({readOnly:true, databaseId:PRODUCTION_TARGET.uuid, timeoutMs:120000, target:{...,maxBatchStatements:R2_CAPS.loadBatchStatements,maxBatchBytes:R2_CAPS.loadBatchBytes}, ...creds}) → prodAdapter; verifyIdentity(prod, PRODUCTION_TARGET)',
    '2. Cloudflare D1 create database name=iptv-s5b-r2-shadow (STOP if name exists); record returned uuid; createW2Adapter writable with the same timeoutMs + maxBatch* pins → shadowAdapter; verifyIdentity + assertShadowWritable',
-   '3. Apply migrations/*.sql in order until schema_contract.version === '+SCHEMA_PIN+' on shadow (file-by-file; bind the immutable create uuid as expectedShadow for the whole run; STOP on mismatch; no retries). Use the existing W2 manual create/migration/drop procedure under the exact GO — no separate automatic lifecycle CLI',
+   '3. applyMigrationChain(shadowAdapter,{upTo:'+SCHEMA_PIN+'}) sends migrationScriptStatements through rawBatch. Comments stay in the statement text. A literal question mark is not a bound parameter, and prepare().bind() is not used for migration text. STOP if schema_contract.version is not '+SCHEMA_PIN+'. No retries.',
    '4. runShadowLifecycle({prodAdapter, shadowAdapter, expectedShadow:{uuid,name:SHADOW_NAME}, schemaPin:'+SCHEMA_PIN+', options:DEFAULT_OPTIONS, pageRows:R2_CAPS.exportPageRows}) — ONE adapter-injected orchestrator; identity re-check per EXPORT_TABLE (not every insert batch); keyset-paged post-load reads; sanitized per-class parity/work/provider deltas retained in the result',
    '5. On success or failure: dropShadowGuard then drop shadow; describe-gone. Never drop production uuid. Ambiguous create/drop → STOP and reconcile',
   ],
@@ -2055,6 +2206,11 @@ function main(argv){
  if(command==='classes'){console.log(JSON.stringify(emitClasses(),null,1));return 0;}
  if(command==='plan'){console.log(JSON.stringify(emitPlan(),null,1));return 0;}
  if(command==='run'){console.log(JSON.stringify(emitOperatorRun(),null,1));return 0;}
+ if(command==='schema-dry-run'){
+  const result=schemaDryRun();
+  console.log(JSON.stringify(result,null,1));
+  return result.ok?0:1;
+ }
  if(command==='prove'){
   return proveWithLifecycle().then(result=>{console.log(JSON.stringify(result,null,1));return 0;},error=>{
    console.error(error);
