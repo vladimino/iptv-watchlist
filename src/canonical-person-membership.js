@@ -114,24 +114,16 @@ async function childTables(db) {
   return row ? [...CHILD_TABLES, 'person_portrait_source'] : CHILD_TABLES;
 }
 
-async function personFacts(db, ids) {
-  const out = [];
-  for (const id of ids) {
-    if (!(await one(db, 'SELECT id FROM person WHERE id=?', [id]))) throw failed('film_person_precondition');
-    if (await one(db, 'SELECT 1 AS present FROM person_redirect WHERE from_id=?', [id])) throw failed('film_person_precondition');
-    const records = await many(db, 'SELECT record_id,source FROM person_record WHERE person_id=? ORDER BY record_id', [id]);
-    const keys = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE person_id=? AND trusted=1 AND conflicting=0 ORDER BY scheme,value', [id]);
-    out.push({id, recordIds: records.map(row => row.record_id), keys});
-  }
-  return out;
-}
-
 // ---- the stored identity evidence and its in-batch fence ----
 
 // The records of the Persons, their key rows (all of them: trust, conflict and origin), names and, for a co_credit decision, credits with the verified state of each Film.
 async function readIdentity(db, ids, {withCredits = false} = {}) {
+  const live = await one(db, 'SELECT COUNT(*) AS n FROM person WHERE id IN (' + marks(ids) + ') AND NOT EXISTS (SELECT 1 FROM person_redirect WHERE from_id=person.id)', ids);
+  if (live.n !== ids.length) throw failed('film_person_precondition');
   const records = await many(db, 'SELECT record_id,person_id,source FROM person_record WHERE person_id IN (' + marks(ids) + ') ORDER BY record_id', ids);
-  const keyRows = await many(db, 'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE person_id IN (' + marks(ids) + ') ORDER BY record_id,scheme,value', ids);
+  const keyRows = await many(db, 'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN (' + marks(ids) + ')) ORDER BY record_id,scheme,value', ids);
+  const holders = new Map(records.map(row => [row.record_id, row.person_id]));
+  if (keyRows.some(row => holders.get(row.record_id) !== row.person_id)) throw failed('film_person_precondition');
   if (JSON.stringify(keyRows).length > NEIGHBOR_PARAM_BYTES_CAP) throw failed('film_person_bounded');
   const aliases = await many(db, "SELECT record_id,value FROM person_record_alias WHERE person_id IN (" + marks(ids) + ") AND kind='name' ORDER BY record_id,value", ids);
   const aliasCount = Number((await one(db, 'SELECT COUNT(*) AS n FROM person_record_alias WHERE person_id IN (' + marks(ids) + ')', ids)).n);
@@ -166,7 +158,7 @@ async function readIdentity(db, ids, {withCredits = false} = {}) {
 // between the read and the commit (a new trusted row, a rejection, a distrust) makes the whole batch fail.
 function identityFence(ids, identity) {
   const out = [];
-  out.push(assertion('(SELECT COUNT(*) FROM person_record_external_id WHERE person_id IN (' + marks(ids) + '))=? AND (SELECT COUNT(*) FROM person_record_alias WHERE person_id IN (' + marks(ids) + '))=? AND (SELECT COUNT(*) FROM film_person_credit_record WHERE person_id IN (' + marks(ids) + '))=?',
+  out.push(assertion('(SELECT COUNT(*) FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN (' + marks(ids) + ')))=? AND (SELECT COUNT(*) FROM person_record_alias WHERE person_id IN (' + marks(ids) + '))=? AND (SELECT COUNT(*) FROM film_person_credit_record WHERE person_id IN (' + marks(ids) + '))=?',
     [...ids, identity.keyRows.length, ...ids, identity.aliasCount, ...ids, identity.creditCount]));
   // Every key row, exactly, in ONE statement over a bound JSON list (no chunking by bound parameters): the rows of the Persons that match a listed tuple, by value, trust, conflict and origin, number the list.
   if (identity.keyRows.length) out.push(assertion("(SELECT COUNT(*) FROM json_each(?) x WHERE EXISTS (SELECT 1 FROM person_record_external_id e WHERE e.person_id IN (" + marks(ids) + ") AND e.record_id=json_extract(x.value,'$[0]') AND e.scheme=json_extract(x.value,'$[1]') AND e.value=json_extract(x.value,'$[2]') AND e.trusted=json_extract(x.value,'$[3]') AND e.conflicting=json_extract(x.value,'$[4]') AND e.obtained=json_extract(x.value,'$[5]')))=?",
@@ -212,13 +204,16 @@ const nativeOf = alias => {
 };
 
 // scope: {column: 'person_id' | 'record_id', values: [...]} selects the decided records; outsideSql excludes them from the neighbours (it names the column `person_id` unqualified).
-async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots}) {
+async function neighborEvidence(db, scope, outsideSql, outsideParams, {withSlots, identity}) {
   // The decided records are one bound JSON list (a split separates any number of records; one bind per record would hit D1's 100-parameter limit at 101 records).
   const decided = scope.column + ' IN (SELECT value FROM json_each(?))';
   const decidedList = boundedJson(scope.values);
-  const explicit = await many(db, 'SELECT DISTINCT scheme,value FROM person_record_external_id WHERE ' + decided + ' ORDER BY scheme,value', [decidedList]);
+  // Start with the same complete evidence that identityFence pins, not a second read of the set.
+  const selected = new Set(scope.values);
+  const inScope = row => selected.has(row[scope.column]);
+  const explicit = identity.keyRows.filter(inScope);
   // ADR 0242: the native key of every decided STORED record is evidence whether or not an explicit row exists, so it joins the candidate keys, and the records whose own id carries a candidate native key are holders too (indexed primary-key lookups).
-  const decidedRecords = await many(db, 'SELECT record_id FROM person_record WHERE ' + decided + ' ORDER BY record_id', [decidedList]);
+  const decidedRecords = identity.records.filter(inScope);
   const keySet = new Map(explicit.map(row => [row.scheme + '\n' + row.value, {scheme: row.scheme, value: row.value}]));
   for (const row of decidedRecords) {
     const key = nativeKeyOf(row.record_id);
@@ -329,13 +324,19 @@ export async function mergePersons(env, input) {
     return {mergeId, survivor: stored.survivor_person_id, already: true};
   }
   const entities = expectedOf(input, ids);
-  const facts = await personFacts(db, ids);
+  if (ids.length < 2) throw failed('film_person_invalid');
+  if (ids.length > MERGE_PERSON_CAP) throw failed('film_person_bounded');
+  const identity = await readIdentity(db, ids, {withCredits: basis === 'co_credit'});
+  const facts = ids.map(id => ({
+    id,
+    recordIds: identity.records.filter(row => row.person_id === id).map(row => row.record_id),
+    keys: identity.keyRows.filter(row => row.person_id === id && row.trusted === 1 && row.conflicting === 0),
+  }));
   const plan = planMerge({persons: facts});
   if (!plan.ok) throw failed(plan.reason === 'bounded' ? 'film_person_bounded' : 'film_person_invalid');
   const survivor = plan.survivor;
   // THE IDENTITY DECISION: the single resolver over the stored evidence of exactly these Persons (the native key of each stored record is always evidence) together with the other holders of every key they hold and every
   // candidate credit they share (the neighbourhood is derived from the candidate evidence, not from accepted links); the set must come out as exactly one human.
-  const identity = await readIdentity(db, ids, {withCredits: basis === 'co_credit'});
   const recordIds = facts.flatMap(item => item.recordIds);
   const setRecords = new Set(recordIds);
   // The owner `same` decisions: the stored links of the owner-review rows of the decided records and of their neighbours (read below, after the neighbourhood is known). Other bases judge no owner decision.
@@ -348,7 +349,7 @@ export async function mergePersons(env, input) {
     return humans.size === 1 && !humans.has(null) ? model.humans.find(item => item.id === [...humans][0]) : null;
   };
   const outsideSql = 'person_id NOT IN (' + marks(ids) + ')';
-  const nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit'});
+  const nb = await neighborEvidence(db, {column: 'person_id', values: ids}, outsideSql, ids, {withSlots: basis === 'co_credit', identity});
   if (basis === OWNER_MERGE_BASIS) {
     // The stored owner `same` links of the decided records (one bounded, generation-pinned read of the existing owner rows). A relevant link that leaves the decided set (an owner link to another record, stored or not)
     // is evidence the proposed set does not contain: the command is refused with nothing written, never completed by dropping the link or by picking a winner (the owner corrects it explicitly).
@@ -381,13 +382,16 @@ export async function mergePersons(env, input) {
   const na = nativeOf('a'), nb2 = nativeOf('b');
   statements.push(assertion('NOT EXISTS (SELECT 1 FROM person_record a JOIN person_record b ON (' + na.scheme + ')=(' + nb2.scheme + ') AND (' + na.value + ')<>(' + nb2.value + ') WHERE a.person_id IN (' + marks(ids) + ') AND b.person_id IN (' + marks(ids) + '))', [...ids, ...ids]));
   statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id IN (' + marks(ids) + '))=?', [...ids, recordIds.length]));
-  statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE (record_id||char(10)||person_id) IN (SELECT value FROM json_each(?)))=?', [boundedJson(moving.map(item => item.recordId + '\n' + item.from)), moving.length]));
+  const moves = boundedJson(moving.map(item => [item.recordId, item.from]));
+  // The ledger drives the child updates below: every planned tuple must still exist and
+  // the retiring holders must have no other records, even after a same-size membership race.
+  statements.push(assertion("(SELECT COUNT(*) FROM person_record WHERE (record_id,person_id) IN (SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?)))=? AND (SELECT COUNT(*) FROM person_record WHERE person_id IN (" + marks(losers) + '))=?', [moves, moving.length, ...losers, moving.length]));
   statements.push(['INSERT INTO person_merge (merge_id,parent_merge_id,kind,survivor_person_id,basis,evidence_digest,at) VALUES (?,?,?,?,?,?,?)', [mergeId, parent, 'merge', survivor, basis, digest, at]]);
-  statements.push(['INSERT INTO person_merge_member (merge_id,record_id,from_person_id,to_person_id) SELECT ?,json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\'),? FROM json_each(?)', [mergeId, survivor, boundedJson(moving.map(item => [item.recordId, item.from]))]]);
-  // The claims of every key the set evidences go first: a claim may not stay with a Person the evidence row is leaving (the schema trigger refuses it).
-  statements.push(['DELETE FROM person_key_claim WHERE person_id IN (' + marks(ids) + ') OR EXISTS (SELECT 1 FROM person_record_external_id e WHERE e.scheme=person_key_claim.scheme AND e.value=person_key_claim.value AND e.person_id IN (' + marks(ids) + '))', [...ids, ...ids]]);
+  statements.push(['INSERT INTO person_merge_member (merge_id,record_id,from_person_id,to_person_id) SELECT ?,json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\'),? FROM json_each(?)', [mergeId, survivor, moves]]);
+  // Keep the owner sweep (including orphan claims), but build the evidenced keys once, not a probe per unrelated claim.
+  statements.push(['DELETE FROM person_key_claim WHERE person_id IN (' + marks(ids) + ') OR (scheme,value) IN (SELECT scheme,value FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN (' + marks(ids) + ')))', [...ids, ...ids]]);
   statements.push(['UPDATE person_record SET person_id=?,updated_at=? WHERE person_id IN (' + marks(losers) + ')', [survivor, at, ...losers]]);
-  for (const table of await childTables(db)) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE person_id IN (' + marks(losers) + ')', [survivor, ...losers]]);
+  for (const table of await childTables(db)) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE record_id IN (SELECT record_id FROM person_merge_member WHERE merge_id=?)', [survivor, mergeId]]);
   // A redirect that already points at a retired Person is repointed, so a chain of merges stays one hop.
   statements.push(['UPDATE person_redirect SET to_person_id=? WHERE to_person_id IN (' + marks(losers) + ')', [survivor, ...losers]]);
   statements.push(['INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ' + losers.map(() => '(?,?,?)').join(','), losers.flatMap(id => [id, survivor, at])]);
@@ -432,12 +436,12 @@ export async function splitPerson(env, input) {
     return {splitId, personId: person, already: true};
   }
   const expectedRevision = owner ? owner.decision.revision : fenced.revisionOf(input.expectedRevision);
-  const [facts] = await personFacts(db, [person]);
   const identity = await readIdentity(db, [person], {withCredits: true});
-  const base = {personId: person, recordIds: facts.recordIds, separate, persons: identity.persons, externalIds: identity.externalIds, credits: identity.credits, films: identity.films};
+  const recordIds = identity.records.map(row => row.record_id);
+  const base = {personId: person, recordIds, separate, persons: identity.persons, externalIds: identity.externalIds, credits: identity.credits, films: identity.films};
   // The neighbourhood of the SEPARATED records (all their keys and candidate credits), then one resolver pass over their complete evidence.
   const outsideSql = 'person_id <> ?';
-  const nb = await neighborEvidence(db, {column: 'record_id', values: separate}, outsideSql, [person], {withSlots: true});
+  const nb = await neighborEvidence(db, {column: 'record_id', values: separate}, outsideSql, [person], {withSlots: true, identity});
   const plan = planSplit({...base, neighborPersons: nb.persons, neighborExternalIds: nb.externalIds, neighborCredits: nb.credits});
   if (!plan.ok) throw failed(plan.reason === 'native_key_not_closed' ? 'person_split_native_key' : plan.reason === 'neighbor_joined' ? 'person_split_unproven' : 'film_person_invalid');
   if (plan.groups.length > SPLIT_GROUP_CAP) throw failed('film_person_bounded');
@@ -456,7 +460,7 @@ export async function splitPerson(env, input) {
   if (owner) statements.push(...owner.pins(assertion));
   statements.push(parentGuard([person], parent), ...guards, ...identityFence([person], identity), ...outsideFence(outsideSql, [person], nb), ...filmFence(identity.films));
   if (reverts !== null) statements.push(assertion("EXISTS (SELECT 1 FROM person_merge WHERE merge_id=? AND kind='merge' AND reverted_by IS NULL AND survivor_person_id=?)", [reverts, person]));
-  statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id=?)=?', [person, facts.recordIds.length]));
+  statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id=?)=?', [person, recordIds.length]));
   statements.push(assertion('(SELECT COUNT(*) FROM person_record WHERE person_id=? AND record_id IN (SELECT value FROM json_each(?)))=?', [person, boundedJson(moving.map(item => item.recordId)), moving.length]));
   for (const group of groups) statements.push(['INSERT INTO person (id,role_id,contract_version,updated_at) VALUES (?,?,1,?) ON CONFLICT(id) DO NOTHING', [group.personId, group.personId, at]]);
   statements.push(assertion('(SELECT COUNT(*) FROM person WHERE id IN (' + marks(created) + ') AND role_id=id)=?', [...created, created.length]));
