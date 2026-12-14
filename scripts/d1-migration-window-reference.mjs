@@ -412,6 +412,38 @@ export function buildV75Reference(root=ROOT){
   return data;
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 }
+// AIR-946: the reference of the single-file window v76 -> v77 (0077, the deferred-repair partial index), from the real chain 0001..0077 on scratch SQLite.
+export function buildV76Reference(root=ROOT){
+ const directory=fs.mkdtempSync(path.join(os.tmpdir(),'air946-reference-'));
+ try{
+  const file=path.join(directory,'chain.sqlite');
+  const names=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=77).sort();
+  const hashes=alternateHashes(root);
+  let previous=null;
+  const data={format:1,window:'v76',baseVersion:76,endVersion:77,base:null,transient:[],acceptedAlternates:{[V58_ALTERNATE_TABLE]:{type:'table',derivedHash:hashes.derivedHash,fromVersion:76,toVersion:77,
+   reason:'the AIR-873 prepared and owner-accepted (decision A, 6 Dec 2026) derived fingerprint of canonical_producer_chain after 0067, carried unchanged through 0077, which only adds one partial index; no other object or hash is accepted'}},steps:{}};
+  for(const name of names){
+   const version=Number(name.slice(0,4));
+   sqlite(file,'PRAGMA foreign_keys=ON;\n'+migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8')).map(sql=>sql+';').join('\n')+'\n');
+   if(version<76)continue;
+   const now=snapshot(file);
+   if(version>76)for(const sql of migrationStatements(fs.readFileSync(path.join(root,'migrations',name),'utf8'))){
+    const match=/^CREATE (?:TABLE|INDEX|TRIGGER)(?: IF NOT EXISTS)? "?([A-Za-z0-9_]+)"?/i.exec(sql);
+    if(match&&!now.has(match[1])&&!(previous&&previous.has(match[1])))data.transient.push(match[1]);
+   }
+   if(version===76)data.base=Object.fromEntries([...now].sort(([a],[b])=>a<b?-1:1));
+   else{
+    const set={},del=[];
+    for(const [objectName,value] of now)if(!previous.has(objectName)||JSON.stringify(previous.get(objectName))!==JSON.stringify(value))set[objectName]=value;
+    for(const objectName of previous.keys())if(!now.has(objectName))del.push(objectName);
+    data.steps[String(version)]={set:Object.fromEntries(Object.entries(set).sort(([a],[b])=>a<b?-1:1)),del:del.sort()};
+   }
+   previous=now;
+  }
+  data.transient=[...new Set(data.transient)].sort();
+  return data;
+ }finally{fs.rmSync(directory,{recursive:true,force:true});}
+}
 // AIR-900: the reference of the Personal G1 window v72 -> v73. The numbered file does NOT exist in the tree (no number is reserved): the candidate is GENERATED from the three staged carriers by
 // scripts/personal-g1-candidate.mjs for the TENTATIVE number 73 and applied on top of the real chain 0001..0072 of `root`. At admission the owner-assigned number replaces 73 and this reference is regenerated.
 export const G1_TENTATIVE_NUMBER=73;
@@ -457,8 +489,8 @@ export function buildV72Reference(root=ROOT,{number=G1_TENTATIVE_NUMBER}={}){
 }
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
 if(invoked){
- const v56=process.argv.includes('--v56'),v58=process.argv.includes('--v58'),v67=process.argv.includes('--v67'),v68=process.argv.includes('--v68'),v69=process.argv.includes('--v69'),v70=process.argv.includes('--v70'),v71=process.argv.includes('--v71'),v72=process.argv.includes('--v72'),v73=process.argv.includes('--v73'),v74=process.argv.includes('--v74'),v75=process.argv.includes('--v75');
- const text=serialize(v75?buildV75Reference():v74?buildV74Reference():v73?buildV73Reference():v72?buildV72Reference():v71?buildV71Reference():v70?buildV70Reference():v69?buildV69Reference():v68?buildV68Reference():v67?buildV67Reference():v58?buildV58Reference():v56?buildV56Reference():buildReference());
- if(process.argv.includes('--write'))fs.writeFileSync(path.join(ROOT,v75?'scripts/d1-migration-window-v75-reference.json':v74?'scripts/d1-migration-window-v74-reference.json':v73?'scripts/d1-migration-window-v73-reference.json':v72?'scripts/d1-migration-window-v72-reference.json':v71?'scripts/d1-migration-window-v71-reference.json':v70?'scripts/d1-migration-window-v70-reference.json':v69?'scripts/d1-migration-window-v69-reference.json':v68?'scripts/d1-migration-window-v68-reference.json':v67?'scripts/d1-migration-window-v67-reference.json':v58?'scripts/d1-migration-window-v58-reference.json':v56?'scripts/d1-migration-window-v56-reference.json':'scripts/d1-migration-window-reference.json'),text);
+ const v56=process.argv.includes('--v56'),v58=process.argv.includes('--v58'),v67=process.argv.includes('--v67'),v68=process.argv.includes('--v68'),v69=process.argv.includes('--v69'),v70=process.argv.includes('--v70'),v71=process.argv.includes('--v71'),v72=process.argv.includes('--v72'),v73=process.argv.includes('--v73'),v74=process.argv.includes('--v74'),v75=process.argv.includes('--v75'),v76=process.argv.includes('--v76');
+ const text=serialize(v76?buildV76Reference():v75?buildV75Reference():v74?buildV74Reference():v73?buildV73Reference():v72?buildV72Reference():v71?buildV71Reference():v70?buildV70Reference():v69?buildV69Reference():v68?buildV68Reference():v67?buildV67Reference():v58?buildV58Reference():v56?buildV56Reference():buildReference());
+ if(process.argv.includes('--write'))fs.writeFileSync(path.join(ROOT,v76?'scripts/d1-migration-window-v76-reference.json':v75?'scripts/d1-migration-window-v75-reference.json':v74?'scripts/d1-migration-window-v74-reference.json':v73?'scripts/d1-migration-window-v73-reference.json':v72?'scripts/d1-migration-window-v72-reference.json':v71?'scripts/d1-migration-window-v71-reference.json':v70?'scripts/d1-migration-window-v70-reference.json':v69?'scripts/d1-migration-window-v69-reference.json':v68?'scripts/d1-migration-window-v68-reference.json':v67?'scripts/d1-migration-window-v67-reference.json':v58?'scripts/d1-migration-window-v58-reference.json':v56?'scripts/d1-migration-window-v56-reference.json':'scripts/d1-migration-window-reference.json'),text);
  else process.stdout.write(text);
 }

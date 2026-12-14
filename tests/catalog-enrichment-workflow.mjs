@@ -423,11 +423,16 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
   sqlite(w2.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w2.file,1);retired(w2.file);
   {const r=sqlite(w2.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:900',2,NULL,'K','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:900','tmdb','900',1,0,NULL);INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:900','rated','${T}','k900');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,failures,due_since,updated_at) VALUES ('film:tmdb:900','film','*',0,'active','verified',0,'${T}','${T}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,failure_class,failures,code_version,retry_at,due_since,updated_at) VALUES ('film:tmdb:900','core','tmdb',0,'deferred_repair','repairable',7,'${CODE_VERSION}','2099-01-01T00:00:00.000Z','${T}','${T}');`);assert.equal(r.status,0,r.stderr);assert.equal(sqlite(w2.file,'DELETE FROM enrichment_signal').status,0);}
   assert.equal(await W.hasRunnable(w2.env,{now:E_NOW()}),false,'the fixture is held, not runnable');
+  const checks=[];
+  w2.env.DB=d1Standin(w2.file,{onQuery:text=>{if(/^SELECT .*catalog_enrichment_state.*code_version/s.test(text))checks.push(text);}});
   const out=await W.reconcile(w2.env,{clock:E_NOW});
+  assert.equal(checks.length,1,'scheduling and the generation-bound idle proof share one version check');
+  assert.match(checks[0],/LIMIT 1/,'only the existence of an older retry matters');
   assert.deepEqual(closed(w2.file),[[1,null,null]],'work deferred to a future retry is not quiescence: nothing is sealed ('+JSON.stringify(out)+')');
   // the retry is removed: the proven idle verdict seals
   sqlite(w2.file,"DELETE FROM catalog_enrichment_state;DELETE FROM catalog_enrichment_member;DELETE FROM film_external_id;DELETE FROM film;");
   await W.reconcile(w2.env,{clock:E_NOW});
+  assert.equal(checks.length,2,'a new reconcile checks again');
   assert.deepEqual(closed(w2.file),[[1,1,'quiescence'],[2,null,null]],'proven idle: sealed as quiescence with a successor');
  }
  // an unknown universal capability is not idle

@@ -272,8 +272,7 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
 // A new code version is a repair event: deferred repairable items of an OLDER version are pending a wake even while their retry is in the future. The reconcile counts this as runnable work, so a deploy alone starts the
 // drainer that performs the wake; an item attempted by the running version records that version and is no longer pending.
 export async function repairPending(env){
- const row=await one(database(env),"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND COALESCE(code_version,'')<>?",[CODE_VERSION]);
- return Number(row?.n??0)>0;
+ return !!await one(database(env),"SELECT 1 FROM catalog_enrichment_state WHERE status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND COALESCE(code_version,'')<>? LIMIT 1",[CODE_VERSION]);
 }
 // The narrow EPG yield (ADR 0219 decision 6, P4 = B). The evidence that an EPG publication or seal phase is ACTIVE AND PROGRESSING comes from the publication's OWN durable claim, read at the write boundary:
 //   - a stage of the published EPG (`published_epg_stage`) that is `loading` or `validated` and whose publisher claim is still live (`claim_expires_at` ahead; the publisher renews it with every chunk, so a publisher that stopped
@@ -353,20 +352,26 @@ export async function hasRunnableWork(env,{now,reader=undefined,state=null,aiOn=
   const catchup=await readCatchup(env);
   if(catchup.state==='open'&&(!catchup.nextAt||catchup.nextAt<=now))return true;
  }
- if(await repairPending(env))return true;
  if(await hasPersonRunnable(env,{now,aiOn}))return true; // scope off or a pre-0065 schema reads false inside the store; any other failure makes the proof unknown, as for the Film side
  const occurrences=universal?await readAllOccurrences(reader===undefined?registeredReader:reader,{limit:BUDGET.window,source:env}):null;
  const due=await dueFilms(env,{now,universal,occurrences});
- return due.live.length+due.background.length+due.addressed.length>0||due.incomplete;
+ // The leased drain always performs the version wake. Only probe it here if it could change the decision.
+ return due.live.length+due.background.length+due.addressed.length>0||due.incomplete||repairPending(env);
 }
 
 // The PROVEN idle verdict of ADR 0247 decision 4: 'idle' only when the capability is known, nothing is runnable (the drain's own eligibility) AND nothing is deferred to a future retry (`earliestWake`).
 // 'runnable' | 'held' (a retry, backoff or catch-up pass is due later) | 'unknown' (an unreadable or partial capability, or a failed read) are never idle, so an episode is never sealed over work still owed.
-export async function idleProof(env,{now,reader=undefined}){
+export async function idleProof(env,{now,reader=undefined,scheduling=false}){
+ const state=await readUniversal(env);
+ if(state.schema==='malformed'||state.schema==='unavailable')return 'unknown';
  try{
-  const state=await readUniversal(env);
-  if(state.schema==='malformed'||state.schema==='unavailable')return 'unknown';
   if(await hasRunnableWork(env,{now,reader,state}))return 'runnable';
+ }catch(error){
+  // Scheduling used to do its own runnable check: keep its failure observable to the caller.
+  if(scheduling)throw error;
+  return 'unknown';
+ }
+ try{
   // STRICT: a failed future-retry read is unknown, never "nothing deferred" (the scheduling callers keep their best-effort reads)
   if(await earliestWake(env,{now,universal:state.enabled,strict:true}))return 'held';
   return 'idle';
@@ -454,13 +459,13 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
    for(const signal of await runnableSignals(env,{now:clock(),limit:50,universal})){
     // the inbox is budgeted like every other statement: what the budget cannot cover stays pending for the successor (it is durable and re-armed by nothing)
     if(counter.statements+budget.reserve>=budget.statements||counter.statements>=budget.handoverAt)break;
-    const outcome=await consumeSignal(env,{signal,generation,leaseId,now:clock(),universal:capability.enabled===true});
+    const outcome=await consumeSignal(env,{signal,generation,leaseId,now:clock(),pick:capability});
     if(outcome.consumed){consumed++;counts.signals++;}
    }
    if(universal&&counter.statements+budget.reserve<budget.statements&&counter.statements<budget.handoverAt){
     // the moot rule closes a `present` signal of a merged-away Film; the catch-up (when its row is open) first seeds the live tail AHEAD of the pass, then advances ONE page. Both are guarded batches that write only the
     // producer's own state; neither fetches upstream.
-    try{counts.moot+=(await mootPresent(env,{generation,leaseId,now:clock()})).closed;}catch{/* a moot pass never blocks the run */}
+    try{counts.moot+=(await mootPresent(env,{generation,leaseId,now:clock(),pick:capability})).closed;}catch{/* a moot pass never blocks the run */}
     try{
      const cu=await readCatchup(env);
      if(cu.state==='open'){

@@ -342,6 +342,40 @@ function file0(w){return w.file;}
  for(let i=0;i<6;i++){sqlite(cr.file,"UPDATE catalog_enrichment_state SET retry_at=NULL WHERE part='credits' AND source='tmdb'");await step(cr,upstream({tm:movie({credits:undefined})}),at(20+i));}
  assert.deepEqual(rows(cr.file,"SELECT status,failures FROM catalog_enrichment_state WHERE part='credits' AND source='tmdb'"),[{status:'deferred_repair',failures:6}]);
 }
+// AIR-946: one guarded wake per fetch round, with an independent oldest-first allowance per valid pair.
+{
+ const w=await world({lid:null});
+ await step(w,upstream({}));
+ const now=at(11),cutoff=at(11-900),future=at(3600);
+ const wake=[];
+ w.env.DB=d1Standin(w.file,{onQuery:text=>{if(text.startsWith('UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at='))wake.push(text);}});
+ const seed=sqlite(w.file,`
+  WITH RECURSIVE ids(i) AS (VALUES(900) UNION ALL SELECT i+1 FROM ids WHERE i<925)
+  INSERT INTO film (id,contract_version,original_title,updated_at) SELECT 'film:tmdb:'||i,2,'Other','${T}' FROM ids;
+  WITH pairs(p,s) AS (VALUES ('core','tmdb'),('localization','tmdb'),('localization','wikidata'))
+  INSERT INTO catalog_enrichment_state (film_id,part,source,status,failure_class,held,refresh_epoch,retry_at,due_since,updated_at)
+  SELECT id,p,s,CASE WHEN id='film:tmdb:900' THEN 'due' ELSE 'deferred_repair' END,
+   CASE WHEN id='film:tmdb:901' THEN 'transport' ELSE 'repairable' END,id='film:tmdb:904',7,
+   CASE WHEN id='film:tmdb:902' THEN '${now}' ELSE '${future}' END,'${T}',
+   CASE WHEN id='film:tmdb:903' THEN '${at(12-900)}' WHEN id='film:tmdb:925' THEN '${at(-1000)}' ELSE '${cutoff}' END
+  FROM film,pairs WHERE id<>'${FILM}' ORDER BY id;`);
+ assert.equal(seed.status,0,seed.stderr);
+ await step(w,upstream({}),now);
+ assert.equal(wake.length,1);
+ const woken=()=>rows(w.file,`SELECT part,source,COUNT(*) AS n,SUM(held) AS held,MIN(refresh_epoch) AS epoch FROM catalog_enrichment_state WHERE film_id<>'${FILM}' AND retry_at IS NULL GROUP BY part,source ORDER BY part,source`);
+ const expected=n=>[['core','tmdb'],['localization','tmdb'],['localization','wikidata']].map(([part,source])=>({part,source,n,held:1,epoch:7}));
+ assert.deepEqual(woken(),expected(20));
+ assert.deepEqual(rows(w.file,`SELECT DISTINCT film_id FROM catalog_enrichment_state WHERE film_id<>'${FILM}' AND retry_at IS NOT NULL ORDER BY film_id`).map(r=>r.film_id),
+  [900,901,902,903,923,924].map(id=>'film:tmdb:'+id),'filter before ranking; oldest first, rowid breaks ties');
+ // Replay the actual statement: later successes reach the tail, but a lost lease before commit wakes nothing.
+ for(const race of ["UPDATE projection_run SET lease_id='lost-lease' WHERE projection='catalog_enrichment'",
+  `UPDATE catalog_enrichment_state SET plan_epoch=plan_epoch+1 WHERE film_id='${FILM}' AND part='film'`]){
+  assert.deepEqual(rows(w.file,`BEGIN; ${race}; ${wake[0]}; SELECT changes() AS n; ROLLBACK`),[{n:0}]);
+ }
+ assert.equal(sqlite(w.file,`UPDATE catalog_enrichment_state SET status='deferred_repair',failure_class='repairable',retry_at='${future}',updated_at='${cutoff}' WHERE film_id='${FILM}' AND part='core' AND source='tmdb'; ${wake[0]};`).status,0);
+ assert.deepEqual(woken(),expected(22));
+ assert.equal(rows(w.file,`SELECT retry_at FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='tmdb'`)[0].retry_at,future);
+}
 // ---- the persisted credits plan has an explicit completeness invariant ----
 {
  const cast=n=>Array.from({length:n},(_,i)=>({id:5000+i,name:'N'+i,order:i}));

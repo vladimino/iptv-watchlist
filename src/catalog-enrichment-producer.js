@@ -265,6 +265,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
  }));
  // outcomes onto every row of the source
+ const recovered=[];
  for(const [source,answer] of Object.entries(answers)){
   const rows=[...byKey.values()].filter(row=>row.source===source&&row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&['due','deferred_repair'].includes(row.status));
   const outcome=answer.status==='ok'?{type:'success'}:answer.status==='transport'?{type:'transport',cooldownUntil:answer.cooldownUntil}:answer.status==='disagreement'?{type:'owner_required'}:{type:'repairable',signature:answer.reason,responseDigest:await sha({source,reason:answer.reason,status:answer.httpStatus??null})};
@@ -272,9 +273,19 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   if(answer.status==='failed')report.failed.push({source,reason:answer.reason});
   // Success is classified PER APPLICABLE PART: a 200 whose translations or credits section is unreadable is not a recovery of that part, so its counter is preserved here and incremented by the section-specific outcome below
   // (repeated identical malformed responses therefore reach quarantine instead of sitting at one failure).
-  const sectionOk=row=>answer.status!=='ok'||(row.part==='localization'?!(answer.title&&answer.title.status==='unreadable'):row.part==='credits'?answer.credits?.status!=='unreadable':row.part==='core'?Plan.unresolvedFields(answer.observation).length===0:true);
+  const ok=answer.status==='ok';
+  const readable={
+   core:ok&&Plan.unresolvedFields(answer.observation).length===0,
+   localization:answer.title?.status!=='unreadable',
+   credits:answer.credits?.status!=='unreadable',
+  };
+  if(ok){
+   if(readable.core)recovered.push(['core',source]);
+   if(readable.localization)recovered.push(['localization',source]);
+   if(answer.credits?.status==='ok')recovered.push(['credits',source]);
+  }
   for(const row of rows){
-   if(!sectionOk(row))continue;
+   if(ok&&!readable[row.part])continue;
    const next=Plan.afterOutcome(row,outcome,now);
    if(answer.status==='disagreement')next.status='due'; // the Film row carries the disagreement; the part rows stay due until the owner retries
    if(JSON.stringify(next)!==JSON.stringify(row)){await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);}
@@ -282,10 +293,18 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  }
  // SOURCE RECOVERY (ADR 0219 decision 7), classified per part and BOUNDED: a valid section of a source wakes only the deferred repairable items of THAT part and source in other Films, at most REPAIR_WAKE_LIMIT per success, and
  // only items whose last attempt is older than REPAIR_WAKE_MIN_AGE_MS, so repeated unrelated successes cannot create a hot loop; settled parts are untouched.
- for(const [source,answer] of Object.entries(answers))if(answer.status==='ok'){
-  const valid={core:Plan.unresolvedFields(answer.observation).length===0,localization:!(answer.title&&answer.title.status==='unreadable'),credits:answer.credits?.status==='ok'};
+ // One search for the whole fetch round, not one per section. Rank AFTER exclusion and age checks;
+ // each (part,source) keeps its own allowance, including held rows (a wake does not unhold them).
+ if(recovered.length){
   const guard=guardSql(ctx),cutoff=new Date(Date.parse(now)-REPAIR_WAKE_MIN_AGE_MS).toISOString();
-  for(const part of Object.keys(valid))if(valid[part])await db(env).prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE rowid IN (SELECT rowid FROM catalog_enrichment_state WHERE part=? AND source=? AND status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND retry_at>? AND film_id<>? AND updated_at<=? ORDER BY updated_at LIMIT ?) AND ${guard.sql}`).bind(now,part,source,now,filmId,cutoff,REPAIR_WAKE_LIMIT,...guard.params).run().catch(()=>{});
+  const pairs=recovered.map(()=>'(?,?)').join(',');
+  await db(env).prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE rowid IN (
+   SELECT id FROM (
+    SELECT rowid AS id,ROW_NUMBER() OVER (PARTITION BY part,source ORDER BY updated_at,rowid) AS position
+    FROM catalog_enrichment_state WHERE status='deferred_repair' AND failure_class='repairable'
+     AND retry_at IS NOT NULL AND retry_at>? AND film_id<>? AND updated_at<=? AND (part,source) IN (VALUES ${pairs})
+   ) WHERE position<=?
+  ) AND ${guard.sql}`).bind(now,now,filmId,cutoff,...recovered.flat(),REPAIR_WAKE_LIMIT,...guard.params).run().catch(()=>{});
  }
  // a page disagreement stops every source for this Film (decision 2): nothing is written
  const disagreement=Object.values(answers).find(answer=>answer.status==='disagreement');
