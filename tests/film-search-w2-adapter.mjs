@@ -123,4 +123,12 @@ const one=(results,meta={rows_read:1,rows_written:0,duration:3})=>resp({success:
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('film-search-w2-adapter'),'Worker entry does not name it');
  assert.ok(!text.includes('d1-migration-window-production'),'does not route through the production-pinned operator');
 }
+{
+ const sql="SELECT '?' AS q";
+ const {fetchImpl,calls}=mockFetch(()=>one([{q:'?'}]));
+ const w2=createW2Adapter({target,databaseId:UUID,fetchImpl});
+ await w2.rawBatch([sql]);
+ assert.equal(calls[0].body.batch[0].sql,sql);
+ await assert.rejects(()=>createW2Adapter({target,databaseId:UUID,fetchImpl,readOnly:true}).rawBatch([sql]),e=>e.code==='read_only_instance');
+}
 console.log('ok film-search-w2-adapter');

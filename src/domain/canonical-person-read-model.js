@@ -61,6 +61,28 @@ export function preferredName(facts, original = null) {
 
 // The original-alphabet name: a `name` alias, preferring the type the source gave it (`original`, then `credit`), then the record id, then the value.
 const ORIGINAL_TYPES = Object.freeze(['original', 'credit', 'legacy']);
+// One persisted localization row (person_dimension or person_localization_source of a member record) -> the fact the name policy ranks. `language` proves the language
+// from the value-bound evidence (the declaredLanguage of the localization source module), injected so this module stays pure. The S7 reader and the canonical credit selection share it.
+const provenanceOf = text => { if (text == null) return null; try { const value = JSON.parse(text); return value && typeof value === 'object' && !Array.isArray(value) ? value : null; } catch { return null; } };
+export function nameFactOf(row, language) {
+  const provenance = provenanceOf(row.provenance_json);
+  const lang = language({value: row.value, provenance});
+  if (row.origin === 'dimension') return {origin: 'dimension', recordId: row.record_id, status: row.status, source: row.source, authority: row.authority, value: row.value, language: lang, provenance, sourceVersion: null, observedAt: row.observed_at};
+  return {origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: lang, provenance, sourceVersion: row.source_version, observedAt: row.observed_at, scopeSpans: Number(row.scope_spans) === 1};
+}
+const NAME_FACT_COLUMNS = ['origin', 'record_id', 'status', 'source', 'authority', 'value', 'provenance_json', 'source_version', 'observed_at', 'scope_spans'];
+// The display name of one canonical credit row of CREDIT_SELECTION_SQL (src/film-person-authority.js): the decision 6 preferred name of the holder over the facts of ALL its
+// member records; a missing name keeps status `missing` and displays the original-alphabet name, as a legacy credit displays its alias. A legacy row (name_facts NULL)
+// keeps the name the legacy selection resolved. Malformed facts are an unusable read, never a guessed name.
+export function canonicalCreditName(row, language) {
+  if (row.name_facts == null) return {name: row.name ?? null, status: null};
+  const facts = JSON.parse(row.name_facts), first = row.original == null ? null : JSON.parse(row.original);
+  if (!Array.isArray(facts) || (first !== null && !Array.isArray(first))) throw new TypeError('canonical_credit_name_malformed');
+  const original = first ? originalName([{kind: 'name', value: first[0], type: first[1], recordId: first[2]}]) : null;
+  const preferred = preferredName(facts.map(item => nameFactOf(Object.fromEntries(NAME_FACT_COLUMNS.map((key, index) => [key, item[index]])), language)), original);
+  return {name: preferred.value ?? original, status: preferred.status, accepted: preferred.status==='missing'?null:preferred.value ?? null, original, conflicts: preferred.conflicts||[]};
+}
+
 export function originalName(aliases) {
   const names = (Array.isArray(aliases) ? aliases : []).filter(item => item && item.kind === 'name' && typeof item.value === 'string' && item.value);
   const rank = item => { const index = ORIGINAL_TYPES.indexOf(item.type); return index === -1 ? ORIGINAL_TYPES.length : index; };
