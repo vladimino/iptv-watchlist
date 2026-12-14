@@ -1961,6 +1961,16 @@ export const FILES={
  "film-prediction-selection.mjs": {
   "suite": "core"
  },
+ "film-prediction-selection-lib.mjs": {
+  "suite": "support",
+  "note": "Shared real-schema world and P0 harness adapter of the P5 selection planner (film-prediction-selection.mjs, -oracle.mjs, -predicate.mjs). Executing this file runs no check."
+ },
+ "film-prediction-selection-oracle.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-selection-predicate.mjs": {
+  "suite": "core"
+ },
  "film-prediction-x1-admission-read.mjs": {
   "suite": "core"
  },
