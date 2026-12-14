@@ -3,28 +3,28 @@
 - Card: [AIR-899](https://trello.com/c/dBmAI1Jw). Handoff: [comment](https://trello.com/c/dBmAI1Jw#comment-6b1fdafbdf88ef7787be2d26).
 - Local HTTP only. No Cloudflare, no shadow, no production read.
 
-## What the fixture saw
+## What the fixture checks
 
-`tests/film-search-w2-connection.mjs` points `createW2Adapter` at a loopback server and sends the same statement the reader uses first: `SELECT name FROM sqlite_master WHERE name IN (?,?,?,?)` bound to `film_search_term`, `film_search_term_by_film`, `film_search_sort`, `film_search_sort_order`. The server records the client port of each accepted socket.
+`tests/film-search-w2-connection.mjs` points `createW2Adapter` at a loopback server. The statement is the one the reader sends first: `SELECT name FROM sqlite_master WHERE name IN (?,?,?,?)` bound to `film_search_term`, `film_search_term_by_film`, `film_search_sort`, `film_search_sort_order`.
 
-| Step | Sockets |
+The client pool is an `undici` `Agent` with `connections: 1`. The server assigns an id to each accepted socket and records its `close` event. Global `fetch` and a second adapter object are not treated as a separate pool.
+
+| Step | Observed |
 | --- | --- |
-| Second request on the same adapter, no pause | new port |
-| Second adapter object, same process, global `fetch` | new port |
-| Request after the server's idle timeout (50 ms keep-alive, 200 ms pause) | new port, completed inside the 1 s adapter timeout |
+| Second request on that pool | same socket id, `close` has not fired |
+| Request on a second `Agent` while the first socket is open | different socket id, the first socket still open |
+| Same statement from a child process | different socket id, the parent's socket still open |
+| Server ends the warm socket, the test waits for `close`, then the first pool sends again | new socket id |
+| Server accepts the connection and never responds | one accepted socket, `provider_network`, no second request |
 
-An accepted connection that never answers fails once as `provider_network` inside the adapter timeout (300 ms in the fixture, under 1 s observed). It is not retried.
+The last case is bounded by the adapter timeout of 400 ms. The proof is the single accepted socket and the error code. A 10 s race only stops the test if the timeout never fires.
 
-A different adapter object is not a different pool here: both use global `fetch`, and this runtime still opened a new socket. The fixture does not show a reused socket going stale. It therefore does not reproduce the 120 s production timeout, and it does not explain that timeout.
+## What this does not establish
 
-The post-fix derivation at 15,500 synthetic films was 303 ms ([the derivation note](air-899-s5b-r2-derive-gap-2026-12-14.md)). The fixture does not insert a multi-minute pause. The old per-gram scan is not used as the pause.
+The fixture does not reproduce the 120 s production timeout and does not name its cause. A new port after a short sleep is not evidence that a socket closed.
 
-## Live check, not authorized
+## Next step
 
-If a later GO asks for a provider check, it is three read-only executions of that one statement against production `iptv`, and nothing else.
+No production probe. Three reads from an idle client would not recreate the load-to-traversal boundary, and a fast answer would not change the next decision.
 
-1. One statement, read the response time and `rows_written`. Stop if `rows_written` is not 0, the status is not success, or the call exceeds 5 s.
-2. Wait 2 s. Repeat the same statement on the same process. Same stop.
-3. A new process sends the statement once. Same stop.
-
-Three calls at most. No export, no shadow, no second statement, no retry of a timed-out call. A hang is reported and the run stops. A fast answer does not prove the cause of the earlier 120 s timeout, and it does not authorize a seventh full traversal. A difference between the calls does not, by itself, name the provider defect.
+A later run, only with a separate GO, is one scoped R2 traversal: the merged one-pass derivation, the measured wall time from the end of the index rebuild to the first traversal request, that request sent from a fresh process, the existing phase and request telemetry, and the same reader, schema, caps and fail-stop. A timed-out call is not retried. This note does not authorize that run.
