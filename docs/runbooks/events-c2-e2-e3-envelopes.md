@@ -116,6 +116,28 @@ All out-files live in one private directory outside the repository, are never co
 
 **Stop conditions, abort and recovery.** Pins, target, schema or authority mismatch; verdict `stop`; absent keys, an open exception or conflict without an exact-etag decision; a `--legacy-link` match; a parity mismatch; or `writeState: unknown`, which is reconciled with `--status` and never blind-retried. The import is invisible and additive before any switch: committed listing pages and dispositions persist, the driver deletes nothing, no retired key is reimported, and a stopped run resumes from the manifest facts.
 
+### E3.6/E3.7 continuation under the bounded parity guard (proposed read-only envelope, not a GO)
+
+**Purpose.** E3.6 (`--parity`) and E3.7 (`--readiness`) have not completed: two read-only attempts stopped `network` with no result ([evidence](../evidence/events/air-720-e3-delta-import-2026-12-13.md)), and both operation-specific grants are exhausted. The cause was not established; the transport had no diagnostics. `--parity` now runs under the bounded read guard ([import runbook](events-history-import.md)): one retry owner, at most 4 dispatches per logical request, a total budget of 60 retries, a 30 s bound per attempt and a 90-minute deadline, a fail-closed read-only proof of every request, and sanitized diagnostics on success and on every STOP. This section is the proposed envelope for the next read-only run. It grants nothing: it needs its own owner GO that names the checkout and composite below (or recomputed ones) and the exact sequence.
+
+**Pins (computed offline, no provider call; recompute at the checkout the GO names).** Checkout `6e635feb16fc783ac631d557e1592bc77ede6d09` (merged `main` after #1529). `node scripts/events-history-import-production.mjs --pins` there prints the composite `2f5f826a4a980b952a312153b96f4098b6bba4cd4872bf59548a41bc02ebf5ff` and the per-file digests of the pinned files; a later `main` that leaves the pinned files unchanged keeps the composite, and the GO names the commit it runs from either way. The clean tree runs from a dedicated worktree; no other executor shares it.
+
+**Preconditions, read live under the GO and never quoted from this page.** `--status` proves: exact target identity (production D1 `iptv`, UUID as above); the live schema version (recorded, at least the import schema; the 74 of the earlier run is not a claim about the current schema); authority proven `explicit_r2` at generation 0; the latest verification pass complete and attempted, no open pass and `event_stage` empty; `openExceptions` 0; and the manifest counts unchanged from the last accepted close (`event_record` 2,250, `event_legacy_key` 2,250, `event_import_manifest` 2,253, last observed 14 Dec 2026), because only the import operator writes them while the authority is r2. Any difference is a STOP for a report, never a repair.
+
+| Step | Operation | Readback | Stop |
+| --- | --- | --- | --- |
+| P0 | `--pins` on the clean checkout | composite and files equal the pins the GO names; `git status` clean | any difference |
+| P1 | `--status` | the preconditions above | any mismatch |
+| P2 | one fresh read-only copy of `enrichment/removal-rating-lookups.json`, then `--legacy-link --queue-file <priv>/removal-queue.json --out-file <priv>/legacy-link.json` | `settled` true, no `match` | any `match` or unsettled result |
+| P3 | exactly one `--parity --out-file <priv>/parity.json` | `ok` with every manifest object accounted, its pass equal to the latest complete verification pass; diagnostics with `stoppedBy` null; `objectsFullyRead` equal to the objects read; retries used reported | any mismatch, any STOP, any diagnostics showing a stop |
+| P4 | exactly one `--readiness --legacy-link-file ... --parity-file ... --out-file <priv>/readiness.json` | `ready: true`; `accepted: false` is expected (it needs the E4.3 final pass) | `ready: false` |
+| P5 | `--status` again | the counts of P1 unchanged (nothing was written) | any difference |
+| P6 | record | dated aggregate evidence (the printed summary and diagnostics counters, the GO link; never keys, etags or bodies) and the Controller's acceptance | evidence not accepted |
+
+**Limits.** At most 2 `--pins`, 2 `--status`, 1 `--legacy-link`, 1 `--parity` and 1 `--readiness` invocation in total; the guard's own bounds apply inside `--parity` and are not raised for the run. The actor never kills an in-flight request to manufacture a deadline and never reruns a command that returned a STOP or exhausted a bound: any STOP, including `network` after the guard's bounds, `deadline`, `retry_budget`, `request_attempts` or a mismatch, ends the run with a report of the printed diagnostics, and a further attempt needs a new GO. `read_accounting`, `unexpected_write` and any `writeState: unknown` are reconciled with a read-only `--status` and never blind-retried. Every operation is a read: no write, flag, Task, schedule, migration, import or Access change is part of this envelope.
+
+**Out-files and evidence.** The private directory is outside the repository, holds keys and etags for resumption only, is never committed and is removed after the evidence is recorded.
+
 **Boundary with C2.** E3 does not replace the E4.3 final fenced pass, which runs after admission is closed and the legacy writers are drained and must also come back `new = changed = absent = 0`; entries created after E3 are expected and are the reason it exists. No other importer, disposition, exception or cleanup operator runs between E4.3 and E4.5.
 
 ## What the owner decides
