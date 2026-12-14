@@ -1848,6 +1848,9 @@ export const FILES={
  "film-discovery-order.mjs": {
   "suite": "core"
  },
+ "film-discovery-order-candidate.mjs": {
+  "suite": "core"
+ },
  "film-history.mjs": {
   "suite": "core"
  },
