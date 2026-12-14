@@ -649,6 +649,12 @@ export const FILES={
  "d1-migration-window-v74.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v75.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-receipts-0076.mjs": {
+  "suite": "core"
+ },
  "events-d1-http-env.mjs": {
   "suite": "core"
  },
