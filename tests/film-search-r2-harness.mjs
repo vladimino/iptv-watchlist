@@ -730,13 +730,33 @@ assert.equal(Harness.classifyIndexFollowUp({affectedFilms:0}).classification,'no
  assert.equal(rebuildInserts,0);
 }
 {
- const dry=Harness.schemaDryRun();
+ const dry=await Harness.schemaDryRun();
  assert.equal(dry.ok,true);
  assert.equal(dry.version,75);
  assert.equal(dry.files,75);
+ assert.ok(dry.batches>1);
  for(const name of ['0016_tmdb_retirement_decision.sql','0019_canonical_write_receipt.sql','0039_receipt_operation_key.sql','0058_canonical_person.sql']){
   assert.equal(dry.questionMarkFiles.includes(name),true,name);
  }
+}
+{
+ const digest=Harness.migrationChainDigest('migrations',Harness.SCHEMA_PIN);
+ const shadow={uuid:'11111111-2222-4333-8444-555555555555',name:Harness.SHADOW_NAME};
+ const silent=()=>({readOnly:false,async describe(){return {uuid:shadow.uuid,name:shadow.name};},async rawBatch(){throw new Error('sent');},db:{prepare(){return {bind(){return {async first(){return {version:75};}};}};}}});
+ await assert.rejects(()=>Harness.applyMigrationChain(silent(),{expectedDigest:'0'.repeat(64),expectedShadow:shadow}),error=>error.code==='chain_digest');
+ const wrong={...shadow,uuid:'22222222-3333-4444-8555-666666666666'};
+ let sends=0;
+ const mismatch=()=>({readOnly:false,async describe(){return {uuid:wrong.uuid,name:shadow.name};},async rawBatch(){sends+=1;},db:{}});
+ await assert.rejects(()=>Harness.applyMigrationChain(mismatch(),{expectedDigest:digest,expectedShadow:shadow}),error=>error.code==='shadow_identity');
+ const wrongName=()=>({readOnly:false,async describe(){return {uuid:shadow.uuid,name:'other-shadow'};},async rawBatch(){sends+=1;},db:{}});
+ await assert.rejects(()=>Harness.applyMigrationChain(wrongName(),{expectedDigest:digest,expectedShadow:shadow}),error=>error.code==='shadow_identity');
+ const production=()=>({readOnly:false,async describe(){return {uuid:Harness.PRODUCTION_TARGET.uuid,name:Harness.PRODUCTION_TARGET.name};},async rawBatch(){sends+=1;},db:{}});
+ await assert.rejects(()=>Harness.applyMigrationChain(production(),{expectedDigest:digest,expectedShadow:{uuid:Harness.PRODUCTION_TARGET.uuid,name:Harness.PRODUCTION_TARGET.name}}),error=>error.code==='shadow_production');
+ assert.equal(sends,0);
+ let batches=0;
+ const refusing={readOnly:false,async describe(){return shadow;},async rawBatch(){batches+=1;if(batches===2)throw Object.assign(new Error('refused'),{code:'batch_refused'});},db:{}};
+ await assert.rejects(()=>Harness.applyMigrationChain(refusing,{expectedDigest:digest,expectedShadow:shadow,maxStatements:1}),error=>error.code==='batch_refused'||error.message==='refused');
+ assert.equal(batches,2);
 }
 
 console.log('ok film-search-r2-harness');
