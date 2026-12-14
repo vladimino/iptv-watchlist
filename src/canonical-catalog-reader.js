@@ -6,6 +6,7 @@
 // - catalogTitlesFromD1 (slice 2, P4b): the provisional localized titles behind GET /api/programme and GET /api/watchlist, bounded SELECTs (chunks of one JSON id list), in the shape of
 //   a titles.json row; catalogReaderStill re-checks the marker after any read, so a move between the gate and the answer (to open or held) is refused.
 // - catalogSurfaceTitles (AIR-937): the dark current-title read for programme, Watchlist and Finds. It is not called by a route; those surfaces keep catalogTitlesFromD1 and the catalog record title until a separate cutover.
+// - catalogFilmFactsById (AIR-939): year and trusted movie claims addressed only by film.id, with no spelling lookup and no copy onto another id. The caller fences the marker.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 import {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource} from './film-person-authority.js';
@@ -433,6 +434,40 @@ export async function catalogFilmIdentityProofs(env,filmIds){
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  return out;
 }
+// Exact film.id facts. No spelling lookup and no copy onto a Letterboxd id or a movie id: a record is kept only under
+// the row's own film id, and a caller must ignore a record whose filmId is not the id it asked for. `tmdb` is that
+// Film's trusted, non-conflicting, uncontested, non-retired movie claims. It is not a proof that a requested spelling
+// owns them; the identity verdict's authorized claims are that proof. The caller fences the marker.
+const FILM_YEAR_SQL="SELECT f.id AS film_id,m.year AS year FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?))";
+const FILM_TMDB_SQL="SELECT e.film_id AS film_id,e.value AS value FROM film_external_id e WHERE e.scheme='tmdb' AND e.trusted=1 AND e.conflicting=0 AND e.film_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme='tmdb' AND o.value=e.value AND NOT (o.film_id=e.film_id AND o.trusted=1 AND o.conflicting=0))";
+export async function catalogFilmFactsById(env,filmIds,gate){
+ if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const wanted=[...new Set((filmIds||[]).filter(id=>typeof id==='string'&&id.startsWith('film:')))];
+ const out=new Map();
+ if(!wanted.length)return out;
+ try{
+  const years=[],claims=[];
+  for(let at=0;at<wanted.length;at+=TITLE_READ_CHUNK){
+   const bind=JSON.stringify(wanted.slice(at,at+TITLE_READ_CHUNK));
+   years.push(...await many(db,FILM_YEAR_SQL,[bind]));
+   claims.push(...await many(db,FILM_TMDB_SQL,[bind]));
+  }
+  const asked=new Set(wanted);
+  for(const row of years)if(asked.has(row.film_id))out.set(row.film_id,{filmId:row.film_id,year:Number.isInteger(row.year)?row.year:null,tmdb:[]});
+  const movies=[...new Set(claims.map(row=>String(row.value)).filter(value=>/^[1-9]\d{0,11}$/.test(value)))];
+  const retired=new Set();
+  for(let at=0;at<movies.length;at+=TITLE_READ_CHUNK)for(const row of await many(db,RETIRED_MOVIES_SQL,[JSON.stringify(movies.slice(at,at+TITLE_READ_CHUNK))]))retired.add(String(row.movie_id));
+  for(const row of claims){
+   const record=out.get(row.film_id),value=String(row.value);
+   if(!record||record.filmId!==row.film_id||retired.has(value)||!/^[1-9]\d{0,11}$/.test(value)||record.tmdb.includes(value))continue;
+   record.tmdb.push(value);
+  }
+  for(const record of out.values())record.tmdb.sort();
+ }catch(error){if(error?.code)throw error;throw failed('canonical_read_unavailable',error);}
+ return out;
+}
 
 // AIR-516, title from the shared canonical display-title responsibility (ADR 0243 decisions 2 and 9). The canonical Film behind the id of POST /api/started
 // (a Letterboxd lid or tmdb_<n>, the spelling the mark is stored under): {state:'found',film:{filmId,title,titleState,year,tmdb,...}} | {state:'absent'|'conflict'|'retired'}.
@@ -777,7 +812,7 @@ export const CANONICAL_READER_REGISTRY=[
  {name:'POST /api/started film identity (was metadata.json and programme.json)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'catalog available route metadata.json',file:'src/worker.js',class:'freeze',moved:true},
  {name:'GET /api/events film titles (AIR-721, presentation only)',file:'src/worker.js',class:'freeze',moved:true},
- {name:'ratingsFilmLabels metadata.json and titles.json',file:'src/worker.js',class:'freeze',moved:true},
+ {name:'ratingsFilmLabels canonical display title',file:'src/ratings-film-labels.js',class:'freeze',moved:true},
  {name:'metadataSync titles.json, people.json and metadata.json working set (writer)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'epgSync title and people localization (writer of titles.json, people.json)',file:'src/worker.js',class:'freeze',moved:true},
  {name:'admin read titles.json and people.json',file:'src/admin/read.js',class:'freeze',moved:true},
