@@ -669,19 +669,33 @@ export async function catalogPeopleFromD1(env,ids,gate){
   const keys=[...new Set(wanted.map(id=>id.startsWith('person:')?id:'person:'+id))];
   const rows=[];
   const personMode=await one(db,`SELECT mode,generation FROM canonical_person_authority WHERE id=1`);
+  const chunks=[];
   for(let at=0;at<keys.length;at+=TITLE_READ_CHUNK){
    const chunk=keys.slice(at,at+TITLE_READ_CHUNK);
    try{
     rows.push(...await many(db,PEOPLE_SQL,[JSON.stringify(chunk),chunk.length]));
     const canonicalRows=await many(db,PEOPLE_CANONICAL_SQL,[JSON.stringify(chunk)]);
     rows.push(...canonicalRows);
-    if(personMode?.mode==='canonical'){
+    chunks.push({chunk,canonicalRows});
+   }
+   catch(error){throw failed('canonical_read_unavailable',error);}
+  }
+  if(personMode?.mode==='canonical'){
+   const holderProof=new Map();
+   const same=(row,next)=>next&&next.holder===row.holder&&Number(next.revision??0)===Number(row.revision??0)&&(next.sig??'')===(row.sig??'')&&(next.name_facts??null)===(row.name_facts??null);
+   try{
+    for(const {chunk,canonicalRows} of chunks){
      const fence=await many(db,PEOPLE_FENCE_SQL,[JSON.stringify(chunk)]);
+     const initial=new Map(canonicalRows.map(row=>[row.person_id,row]));
      const again=new Map(fence.map(row=>[row.person_id,row]));
-     for(const row of canonicalRows){
-      const next=again.get(row.person_id);
-      if(!next||next.holder!==row.holder||Number(next.revision??0)!==Number(row.revision??0)||(next.sig??'')!==(row.sig??'')||(next.name_facts??null)!==(row.name_facts??null))throw failed('canonical_read_unavailable');
+     if(initial.size!==again.size)throw failed('canonical_read_unavailable');
+     for(const [id,row] of initial){
+      if(!same(row,again.get(id)))throw failed('canonical_read_unavailable');
+      const prior=holderProof.get(row.holder);
+      if(prior&&!same(prior,row))throw failed('canonical_read_unavailable');
+      holderProof.set(row.holder,row);
      }
+     for(const id of again.keys())if(!initial.has(id))throw failed('canonical_read_unavailable');
     }
    }
    catch(error){throw failed('canonical_read_unavailable',error);}
@@ -716,10 +730,11 @@ const IDENTITY_FILM_CAP=200;
 const sqlQuote=value=>"'"+String(value).replace(/'/g,"''")+"'";
 // The same distinct-Film seek as FILM_IDS_SQL. One index seek per Film, not a GROUP BY over every source ordinal.
 export const PERSON_FILM_SEEK=`WITH RECURSIVE f(id) AS (SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>?) UNION ALL SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>f.id) FROM f WHERE f.id IS NOT NULL LIMIT ?) SELECT id FROM f WHERE id IS NOT NULL`;
+const PERSON_PROOF_SQL=`SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=?) AS revision,(SELECT group_concat(record_id,char(1)) FROM (SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id)) AS sig`;
 async function personStamp(db,holder){
- const rev=await one(db,`SELECT revision FROM canonical_revision WHERE kind='person' AND id=?`,[holder]);
- const sig=await one(db,`SELECT group_concat(record_id,char(1)) AS sig FROM (SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id)`,[holder]);
- return {revision:Number(rev?.revision??0),sig:sig?.sig??''};
+ const row=await one(db,PERSON_PROOF_SQL,[holder,holder]);
+ if(!row||row.mode==null)throw failed('canonical_read_unavailable');
+ return {mode:row.mode==='canonical'?'canonical':'legacy',generation:row.generation??0,revision:Number(row.revision??0),sig:row.sig??''};
 }
 export async function canonicalHolder(env,id){
  const resolved=await resolvePersonId(env,id);
@@ -735,11 +750,11 @@ export async function canonicalPersonRead(env,id,proof){
  const before=proof;
  const holder=await canonicalHolder(env,id);
  const stamp=await personStamp(db,holder.id);
+ if(stamp.mode!==before.mode||stamp.generation!==before.generation)throw failed('canonical_read_unavailable');
  const memberRows=await many(db,'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id LIMIT ?',[holder.id,IDENTITY_MEMBER_CAP+1]);
  if(!memberRows.length){
-  const after=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
   const again=await personStamp(db,holder.id);
-  if(!after||after.mode!==before.mode||after.generation!==before.generation||again.revision!==stamp.revision||again.sig!==stamp.sig)throw failed('canonical_read_unavailable');
+  if(again.mode!==stamp.mode||again.generation!==stamp.generation||again.revision!==stamp.revision||again.sig!==stamp.sig)throw failed('canonical_read_unavailable');
   return {mode:'canonical',generation:before.generation,found:false,requestedId:id,id:holder.id,redirected:holder.redirected,stamp};
  }
  const memberCut=memberRows.length>IDENTITY_MEMBER_CAP;
@@ -770,9 +785,8 @@ export async function canonicalPersonRead(env,id,proof){
  const keysCut=!memberCut&&assertions.length>400;
  const keys=keysCut?[]:await externalIdProjection(db,holder.id,members,assertions);
  const former=await many(db,`SELECT from_id FROM person_redirect WHERE to_person_id=? ORDER BY from_id LIMIT ?`,[holder.id,201]);
- const after=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
  const again=await personStamp(db,holder.id);
- if(!after||after.mode!==before.mode||after.generation!==before.generation||again.revision!==stamp.revision||again.sig!==stamp.sig)throw failed('canonical_read_unavailable');
+ if(again.mode!==stamp.mode||again.generation!==stamp.generation||again.revision!==stamp.revision||again.sig!==stamp.sig)throw failed('canonical_read_unavailable');
  return {mode:'canonical',generation:before.generation,found:true,requestedId:id,id:holder.id,redirected:holder.redirected||holder.id!==id,members,memberCut,films,filmCut,retired:retired.map(row=>({from:row.from_id,to:row.to_film_id})),limitations,name:named,keys,keysCut,formerIds:former.length>200?[]:former.map(row=>row.from_id),formerCut:former.length>200,stamp};
 }
 

@@ -277,13 +277,10 @@ async function catalogD1Route(request,env,url){
  const proof=personProofs.get(request);
  if(proof){
   try{
-   const again=await env.DB.prepare(`SELECT mode,generation FROM canonical_person_authority WHERE id=1`).bind().first();
+   const holder=proof.holder||'';
+   const again=await env.DB.prepare(`SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=?) AS revision,(SELECT group_concat(record_id,char(1)) FROM (SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id)) AS sig`).bind(holder,holder).first();
    if(!again||again.mode!==proof.mode||again.generation!==proof.generation)return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
-   if(proof.holder){
-    const rev=await env.DB.prepare(`SELECT revision FROM canonical_revision WHERE kind='person' AND id=?`).bind(proof.holder).first();
-    const sig=await env.DB.prepare(`SELECT group_concat(record_id,char(1)) AS sig FROM (SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id)`).bind(proof.holder).first();
-    if(Number(rev?.revision??0)!==proof.revision||(sig?.sig??'')!==proof.sig)return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
-   }
+   if(proof.holder&&(Number(again.revision??0)!==proof.revision||(again.sig??'')!==proof.sig))return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
   }catch{return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);}
  }
  if(first){
