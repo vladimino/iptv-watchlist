@@ -1,8 +1,8 @@
-// AIR-944 (ADR 0257): the unnumbered apply candidate of the Film discovery-order columns.
+// AIR-944 (ADR 0257): the unnumbered apply text of the Film discovery-order columns.
 //
-// It writes no file and reserves no migration number. 0077 belongs to AIR-946. The caller passes the actual predecessor version
-// (the accepted chain head at admission). The generated text is the same shape as a numbered file: one refusing guard, the staged
-// carrier byte for byte, and one monotonic bump to predecessor+1. Until the owner assigns that next number, the text stays in memory.
+// It writes no file and reserves no migration number. The caller passes the accepted chain head. The text is one refusing
+// guard, the staged carrier byte for byte, and one monotonic bump to predecessor+1. Numbered admission, the shared --window
+// operator and the production apply stay separate and are not authorized here.
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,11 +17,32 @@ export const CARRIER_FILE = 'migrations/staged/film-discovery-order.sql';
 export const COLUMNS = ['discovered_at_ms', 'discovery_source', 'discovery_generation', 'discovery_programme_run_id', 'discovery_proof_digest'];
 export const INDEX_NAME = 'film_discovery_order';
 
+export function chainHead(root = ROOT) {
+  const names = fs.readdirSync(path.join(root, 'migrations')).filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
+  const file = names.at(-1);
+  const version = Number(file.slice(0, 4));
+  if (!Number.isInteger(version) || version < 1) throw new Error('chain head');
+  return {version, file};
+}
+
+export function numberedCarrier(root = ROOT) {
+  const hits = fs.readdirSync(path.join(root, 'migrations')).filter(name => /^\d{4}_.*\.sql$/.test(name) && fs.readFileSync(path.join(root, 'migrations', name), 'utf8').includes(INDEX_NAME));
+  if (hits.length > 1) throw new Error('more than one numbered discovery-order file');
+  if (!hits.length) return null;
+  const file = hits[0];
+  const bytes = fs.readFileSync(path.join(root, 'migrations', file));
+  return {file, version: Number(file.slice(0, 4)), text: bytes.toString('utf8'), sha256: sha256(bytes), blob: gitBlob(bytes)};
+}
+
 export function carrierBody(root = ROOT) {
   const text = fs.readFileSync(path.join(root, CARRIER_FILE), 'utf8');
   const body = text.split('\n').filter(line => !line.startsWith('--')).join('\n').trim();
   if (body !== FILM_DISCOVERY_ORDER_DDL) throw new Error('carrier drift: staged SQL is not FILM_DISCOVERY_ORDER_DDL');
   return body;
+}
+
+export function statementsOf(text) {
+  return text.split('\n').filter(line => !line.startsWith('--')).join('\n').split(';').map(part => part.trim()).filter(Boolean);
 }
 
 export function buildCandidate({predecessor, root = ROOT} = {}) {
@@ -31,7 +52,7 @@ export function buildCandidate({predecessor, root = ROOT} = {}) {
   const names = COLUMNS.map(name => "'" + name + "'").join(', ');
   const header = `-- UNNUMBERED CANDIDATE (AIR-944). Not a migration file. Predecessor version ${predecessor} is an argument, not a reserved number.
 -- Refuses anything but a complete version ${predecessor} before it changes film. The five columns and ${INDEX_NAME} must be absent.
--- Then the staged carrier, byte for byte, and one bump to ${next}. No row is rewritten. A deploy does not apply this text.
+-- Then the staged carrier, byte for byte, and one bump to ${next}. No film row is rewritten. A deploy does not apply this text.
 `;
   const guard = `
 INSERT INTO schema_contract (id, version, note)
@@ -48,34 +69,36 @@ WHERE NOT (
   const bump = `
 UPDATE schema_contract
 SET version = ${next},
-    note = 'Schema v${next}: nullable film discovery-order columns and ${INDEX_NAME}. No row rewritten. Follows a complete version ${predecessor}.'
+    note = 'Schema v${next}: nullable film discovery-order columns and ${INDEX_NAME}. No film row rewritten. Follows a complete version ${predecessor}.'
 WHERE id = 1 AND version = ${predecessor};
 `;
   const text = header + guard + '\n' + body + '\n' + bump;
-  if (/\?/.test(text)) throw new Error('the candidate uses no bound parameters');
+  if (/\?/.test(body) || /\?/.test(guard) || /\?/.test(bump)) throw new Error('the candidate uses no bound parameters');
   const bytes = Buffer.from(text, 'utf8');
   return {predecessor, next, text, sha256: sha256(bytes), blob: gitBlob(bytes), statements: statementsOf(text)};
 }
 
-export function statementsOf(text) {
-  return text.split('\n').filter(line => !line.startsWith('--')).join('\n').split(';').map(part => part.trim()).filter(Boolean);
-}
+const norm = text => String(text || '').replace(/\s+/g, ' ').trim();
 
-export function filmDigest(rows) {
-  return sha256(JSON.stringify(rows));
-}
-
-// before/after are {version, columns, index, digest}. A null after is an unreadable readback.
-export function decideOutcome({transport, before, after}) {
-  if (transport !== 'ok' && transport !== 'rejected' && transport !== 'lost_response') throw new Error('transport');
-  if (!after) return {landing: 'unknown', stop: 'readback_unreadable'};
-  const sameRows = before.digest === after.digest;
-  const ready = after.columns === COLUMNS.length && after.index === true;
-  const untouched = after.version === before.version && after.columns === 0 && after.index === false && sameRows;
-  if (before.version + 1 === after.version && before.columns === 0 && !before.index && ready && sameRows) {
-    if (transport === 'rejected') return {landing: 'unknown', stop: 'rejected_but_landed'};
-    return {landing: 'landed', stop: null};
+// Exact readback against the carrier text. A missing digest is a gap, not a match. This is the offline check; it is not an apply operator.
+export function acceptanceGaps(readback, {predecessor, body}) {
+  if (!readback) return ['readback_unreadable'];
+  const gaps = [];
+  if (typeof readback.rowDigest !== 'string' || !/^[0-9a-f]{64}$/.test(readback.rowDigest)) gaps.push('row_digest_missing');
+  if (typeof readback.beforeDigest !== 'string' || !/^[0-9a-f]{64}$/.test(readback.beforeDigest)) gaps.push('before_digest_missing');
+  if (readback.version !== predecessor + 1) gaps.push('version');
+  const alters = statementsOf(body).filter(part => part.startsWith('ALTER TABLE film ADD COLUMN '));
+  const index = statementsOf(body).find(part => part.startsWith('CREATE INDEX'));
+  for (const alter of alters) {
+    const column = alter.slice('ALTER TABLE film ADD COLUMN '.length);
+    const name = column.split(' ')[0];
+    if (!norm(readback.filmSql).includes(norm(column))) gaps.push('column_sql:' + name);
+    const info = (readback.columns || []).find(row => row.name === name);
+    if (!info || info.notnull !== 0 || info.pk !== 0 || info.dflt_value != null) gaps.push('column_nullable:' + name);
   }
-  if (untouched) return {landing: 'not_landed', stop: transport === 'rejected' ? 'statement_failed' : 'lost_response_not_landed'};
-  return {landing: 'unknown', stop: sameRows ? 'partial_or_mismatch' : 'rows_changed'};
+  if (norm(readback.indexSql) !== norm(index)) gaps.push('index_sql');
+  if (readback.otherDigest !== readback.beforeOtherDigest) gaps.push('other_objects');
+  if (readback.preserved !== true) gaps.push('existing_rows');
+  if (readback.newValuesNull !== true) gaps.push('new_values');
+  return gaps;
 }
