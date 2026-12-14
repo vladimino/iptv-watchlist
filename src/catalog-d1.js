@@ -171,7 +171,35 @@ async function d1SameKeyProjection(db,personIds){
 // Namesakes are loaded with no extra films. Owner decisions and role links are not stored in D1.
 // The film, witness and namesake probes each stop at cap+1 rows. Past a cap the answer is the same-key records
 // only, so a partial witness or namesake list cannot add a film.
-async function d1PersonIdentity(db,id,authoritative=false){
+async function personReadMode(db){
+ try{const row=await d1First(db,`SELECT mode FROM canonical_person_authority WHERE id=1`);return row?.mode==='canonical'?'canonical':'legacy';}
+ catch(error){if(/no such table/i.test(String(error?.message||error)))return 'legacy';throw error;}
+}
+function dictionaryStatus(status){return status==='owner'||status==='external'?'reviewed':'provisional';}
+async function d1CanonicalPersonIdentity(env,db,id,authoritative){
+ const read=await CanonicalCatalogReader.canonicalPersonRead(env,id);
+ if(read.mode!=='canonical')return d1PersonIdentity(db,id,authoritative,env,true);
+ if(!read.found)return null;
+ const limitations=['owner_decisions_not_stored','role_links_not_stored'];
+ const bounded=read.memberCut||read.creditCut;
+ if(bounded)limitations.push('neighborhood_bounded');
+ const memberIds=bounded&&read.members.includes(id)?[id]:read.members;
+ const persons=await d1IdentityPersons(db,memberIds);
+ const anchor=persons[0];
+ if(anchor)anchor.roleLinks=persons.slice(1).map(person=>({id:person.id,at:null,reason:'canonical_membership'}));
+ for(const person of persons){
+  if(!read.name?.name)continue;
+  person.localization={status:dictionaryStatus(read.name.status),value:read.name.name,source:null,provenance:null};
+  if(read.name.status==='owner')person.localization.authority='owner';
+ }
+ const credits=read.credits.filter(credit=>memberIds.includes(credit.personId));
+ const filmIds=[...new Set(credits.map(credit=>credit.filmId))];
+ const films=filmIds.length?await d1IdentityFilms(db,filmIds):[];
+ const projection=PersonIdentity.projectPersonIdentity({persons,credits,films,decisions:[]});
+ return d1IdentityBody(id,projection,limitations,bounded,authoritative);
+}
+async function d1PersonIdentity(db,id,authoritative=false,env=null,legacy=false){
+ if(!legacy&&env&&await personReadMode(db)==='canonical')return d1CanonicalPersonIdentity(env,db,id,authoritative);
  if(!await d1First(db,`select id from person where id=?`,[id]))return null;
  const seed=new Set(await d1HumanIds(db,[id]));
  seed.add(id);
@@ -213,7 +241,7 @@ async function catalogD1Dispatch(request,env,url,authoritative=false,gate=null){
  const path=url.pathname.slice('/api/d1/'.length);
  if(path==='status')return json(await d1Status(env.DB,authoritative,gate));
  let match=path.match(/^persons\/((?:tmdb_)?(?:actor|director)\/[^/]{1,200})\/identity$/);
- if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}const body=await d1PersonIdentity(env.DB,'person:'+key,authoritative);return body?json(body):json({error:'Person not found'},404);}
+ if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}let body;try{body=await d1PersonIdentity(env.DB,'person:'+key,authoritative,env);}catch(error){const code=error?.code||'';if(code==='canonical_read_unavailable'||code==='film_person_unavailable'||code==='person_read_invalid')return json({error:'storage_unavailable',reason:code||'canonical_read_unavailable'},503);throw error;}return body?json(body):json({error:'Person not found'},404);}
  return json({error:'Not found'},404);
 }
 // AIR-374 P4: the marker gate of the /api/d1/* views (and of the owner-review overlay, which is reachable only through this route). legacy (the explicit local stand-in only; r2 and prepared markers are refused, ADR 0162) answers exactly as
