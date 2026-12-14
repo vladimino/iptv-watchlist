@@ -1,6 +1,6 @@
 # AIR-720 E3: Events delta import, 13 and 14 December 2026 (two parity STOPs, then parity and readiness PASS)
 
-Aggregates only: no keys, etags, bodies or credentials. Executed under the recorded owner GO of the [AIR-720 card](https://trello.com/c/yO6f8omz#comment-6b1f0849056eb8d141c836a3) for the bounded E3 boundary of [events-c2-e2-e3-envelopes.md](../../runbooks/events-c2-e2-e3-envelopes.md). **Historical: this page grants no repeat operation.** The Controller's acceptances are recorded on the card: E3.0 to E3.5 and both read-only STOPs accepted on the sanitized reports; parity and readiness remain incomplete.
+Aggregates only: no keys, etags, bodies or credentials. Executed under the recorded owner GO of the [AIR-720 card](https://trello.com/c/yO6f8omz#comment-6b1f0849056eb8d141c836a3) for the bounded E3 boundary of [events-c2-e2-e3-envelopes.md](../../runbooks/events-c2-e2-e3-envelopes.md). **Historical: this page grants no repeat operation.** The Controller's acceptances are recorded on the card: E3.0 to E3.5 and the two earlier read-only STOPs were accepted on the sanitized reports at the time (parity and readiness were then incomplete); the later guarded continuations recorded below ended with parity and readiness passing for the retained manifest of pass 5, each under its own recorded owner GO, which is consumed. E2 and E4 stay independently gated and the final fenced pass (E4.3) remains mandatory.
 
 ## Boundary
 
@@ -44,7 +44,7 @@ Executed under a separate, read-only owner GO on the [AIR-720 card](https://trel
 
 The cause is **not established**: the operator normalizes failures of both the R2 and the D1 transport to `network` and the read-only parity path makes no retries, so the output does not say which transport or which request ended the run. Both owner GOs for parity are exhausted. The Controller accepted the sanitized report, not parity; the dated counts are not a claim about the current live corpus. A parity-only remediation (diagnostics and bounded retry of proven read-only requests) is a separate reviewed change with its own execution envelope and GO; it is not part of this evidence page.
 
-## Third attempt: P2 STOP and the passed continuation (14 December 2026, Madrid)
+## Two guarded continuations: a P2 stop and the passed run (14 December 2026, Madrid)
 
 Both runs used the delivered bounded parity guard ([#1529](https://github.com/vladimino/iptv-watchlist/pull/1529)) and the proposed read-only envelope ([#1539](https://github.com/vladimino/iptv-watchlist/pull/1539)), P0 to P6 of the [envelope](../../runbooks/events-c2-e2-e3-envelopes.md), from a dedicated clean worktree at `6e635feb16fc783ac631d557e1592bc77ede6d09` with composite `2f5f826a4a980b952a312153b96f4098b6bba4cd4872bf59548a41bc02ebf5ff`, against production D1 `iptv` (`3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`) and the R2 bucket `iptv`. The two STOPs above are unchanged history.
 
@@ -61,6 +61,6 @@ Both runs used the delivered bounded parity guard ([#1529](https://github.com/vl
 | P4 `--readiness` | `ready` true, `accepted` false, latest complete pass 5, kind verification, every blocker 0 or false; every acceptance flag false except `finalPassMissing` |
 | P5 (after) | `--status` byte-identical to P1; aggregate identical to P1; `rows_written` 0 |
 
-Invocations: pins 1 of 2, `--status` 2 of 3, aggregate 2 of 2, queue read 1, `--legacy-link` 1, `--parity` 1, `--readiness` 1. Request counts are dispatch counts from the diagnostics, not billed rows read: billed `rows_read` was not recorded in the responses and is not claimed. No write, relist, import, schema apply, E2, C2, switch, flag, Task or lease reset occurred in either run.
+Invocations: pins 1 of 2, `--status` 2 of 3, aggregate 2 of 2, queue read 1, `--legacy-link` 1, `--parity` 1, `--readiness` 1. Request counts are dispatch counts from the diagnostics, not billed rows read: billed `rows_read` was not captured in the retained accounting and evidence, so it is not claimed. No write, relist, import, schema apply, E2, C2, switch, flag, Task or lease reset occurred in either run.
 
 **Scope.** The PASS covers the retained manifest of pass 5 only. R2-only arrivals after pass 5 are outside it by design, and no live snapshot parity of the whole current R2 is claimed; the final fenced pass of the C2 window (E4.3) remains required, and `ready` with `finalPassMissing` true is not acceptance of the import. The Controller accepted the sanitized report on the card ([acceptance](https://trello.com/c/yO6f8omz#comment-6b200859b3f7c2f37d2eb55c)) without repeating the live reads. Private receipts stay outside the repository until this evidence is reviewed.
