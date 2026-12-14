@@ -381,7 +381,7 @@ plan.set('/api/catalog/film-id/old-lid',{status:200,body:{contract:'film-detail/
 window.history.replaceState(null,'','https://iptv.example/film/old-lid');
 run('filmScreen=null;applyFilmScreen("old-lid")');
 await tick();await tick();
-assert.equal(new URL(window.location.href).pathname,'/film/old-lid','the URL stays until the survivor claim proves the movie');
+assert.equal(new URL(window.location.href).pathname,'/film/tmdb_9','the address follows the survivor movie claim, not the programme link');
 assert.equal(query('#film-screen-title').textContent,'Фильм A');
 assert.notEqual(run('resolveFilm("old-lid").source'),'programme');
 // A typed found verdict stays ready when the legacy catalog read is absent.
@@ -425,6 +425,24 @@ run('filmScreen=null;applyFilmScreen("heat-1995")');
 await tick();await tick();
 assert.equal(query('#film-screen-title').textContent,'Канон без фильма');
 assert.doesNotMatch(query('#film-screen-availability').innerHTML,/Старый канал/);
+
+// A cached Letterboxd verdict must not move the address while its refresh is in flight. The fresh claim is the only later move.
+reset();
+setFilms([lid('old-lid','9',movie(9),{title:'Фильм A',shows:[{channel:'Канал A',start:Date.now(),end:Date.now()+3600000}]})]);
+run("report={runId:'G1'}");
+run(`typedFilmReads.set('old-lid',{state:'found',run:'G1',token:null,refreshing:false,body:{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:9',display:{state:'resolved',title:{value:'Канон A'}},claims:[{scheme:'letterboxd',value:'old-lid'},{scheme:'tmdb',value:'9'}]}})`);
+const lidReleases=[];
+plan.set('/api/catalog/film-id/old-lid',{status:200,body:()=>new Promise(resolve=>{lidReleases.push(resolve);})});
+run("report.runId='G2'");
+window.history.replaceState(null,'','https://iptv.example/film/old-lid');
+run('filmScreen=null;applyFilmScreen("old-lid")');
+await tick();
+assert.equal(new URL(window.location.href).pathname,'/film/old-lid','a stale movie claim does not change the address');
+assert.equal(run('filmScreen'),'old-lid');
+lidReleases[0]({contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:8',display:{state:'resolved',title:{value:'Канон B'}},claims:[{scheme:'letterboxd',value:'old-lid'},{scheme:'tmdb',value:'8'}]});
+await tick();await tick();
+assert.equal(new URL(window.location.href).pathname,'/film/tmdb_8','the address follows only the fresh movie claim');
+assert.equal(query('#film-screen-title').textContent,'Канон B');
 
 // The permanent read never writes and never asks a provider.
 assert.ok(fetches.every(f=>f.method==='GET'));

@@ -459,20 +459,20 @@ function resolveFilm(routeId){
 }
 function currentFilm(){return filmScreen?resolveFilm(filmScreen).film:null;}
 // A film opened by its Letterboxd id whose record proves a TMDB movie is moved to the permalink in place: same entry, same `return`, no new history.
-function canonicalizeFilmUrl(film){
- if(!film||film.catalogRoute||!filmScreen)return;
- const body=typedCurrent(String(filmScreen))?.body;
- const movies=[...verifiedClaimValues(body,'tmdb')];
+function canonicalizeFilmUrl(){
+ const from=String(filmScreen||'');
+ if(!from)return;
+ const carried=typedFilmReads.get(from);
+ const completed=carried&&(carried.state==='found'||carried.state==='redirected')&&!carried.refreshing&&!carried.token&&typedGeneration(carried);
+ if(!completed)return;
+ const movies=[...verifiedClaimValues(carried.body,'tmdb')];
  if(movies.length!==1)return;
  const permalink='tmdb_'+movies[0];
- if(permalink===String(filmScreen)||filmIdFromLocation()!==String(filmScreen))return;
- const from=String(filmScreen);
+ if(permalink===from||filmIdFromLocation()!==from)return;
+ const target=typedFilmReads.get(permalink);
+ if(target?.state==='loading'||target?.refreshing)return;
  try{window.history.replaceState(window.history.state,'',ReturnHome.keep(filmHref(permalink),new URL(window.location.href).search));filmScreen=permalink;}catch{return;}
- const carried=typedFilmReads.get(from);
- const target=typedFilmReads.get(String(filmScreen));
- const completed=carried&&(carried.state==='found'||carried.state==='redirected')&&!carried.refreshing&&!carried.token&&typedGeneration(carried);
- if(completed&&verifiedClaimValues(carried.body,'tmdb').has(movies[0])&&!(target?.state==='loading'||target?.refreshing))typedFilmReads.set(String(filmScreen),carried);
- else if(!(target?.state==='loading'||target?.refreshing))ensureTypedFilm(String(filmScreen));
+ typedFilmReads.set(permalink,carried);
 }
 function filmOpener(id){
  if(!id||typeof document.querySelector!=='function')return null;
@@ -510,7 +510,7 @@ const FILM_STATUS_TEXT={
 function renderFilmShell(){
  const id=filmScreen,screen=$('#film-screen');
  const resolved=id?resolveFilm(id):{film:null,source:null,status:'missing'},film=resolved.film;
- if(film&&resolved.source==='programme')canonicalizeFilmUrl(film);
+ if(film)canonicalizeFilmUrl();
  if(screen)screen.dataset.filmId=filmScreen||'';
  const title=$('#film-screen-title'),identity=$('#film-screen-identity'),status=$('#film-screen-status');
  const text=FILM_STATUS_TEXT[resolved.status]||FILM_STATUS_TEXT.missing;
