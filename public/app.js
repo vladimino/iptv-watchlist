@@ -430,7 +430,7 @@ function resolveFilm(routeId){
  const tmdb=routeTmdb(id);
  const settled=programmeReady||programmeRefreshError||(films||[]).length>0;
  if(!id)return {film:null,source:null,status:settled?'missing':'loading'};
- if(!acceptsTypedDetail(id))return {film:null,source:null,status:'missing'};
+ if(!acceptsTypedDetail(id)){const local=(films||[]).find(item=>String(item.id)===id);return local?{film:local,source:'programme',status:'ready'}:{film:null,source:null,status:'missing'};}
  const view=typedFilmView(id);
  if(view.status!=='ready')return !settled&&view.status==='missing'?{film:null,source:null,status:'loading'}:view;
  const body=typedCurrent(id)?.body;
@@ -447,7 +447,10 @@ function resolveFilm(routeId){
  if(tmdb&&movies.has(tmdb)){
   const cached=catalogFilmReads.get(tmdb);
   if(!cached||cached.state==='loading')ensureCatalogFilm(tmdb);
-  else if(cached.state==='found'&&cached.film&&String(cached.film.tmdbId)===tmdb)return overlay(catalogPageFilm(cached.film),'catalog');
+  else if(cached.state==='found'&&cached.film&&String(cached.film.tmdbId)===tmdb){
+   if(cached.mirror&&!cached.refreshing&&settled&&Date.now()-(cached.at||0)>15000)ensureCatalogFilm(tmdb,{refresh:true});
+   return overlay(catalogPageFilm(cached.film),'catalog');
+  }
  }
  return view;
 }
