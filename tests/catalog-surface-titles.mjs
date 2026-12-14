@@ -180,8 +180,9 @@ assert.equal(applied.get('missing').display.title.value,'Владелец 104','
   assert.equal([...answer.values()].every(item=>item.display.state==='resolved'&&item.display.title.value.startsWith('Фильм ')),true);
   return {queries:standin.calls.queries,chunks};
  };
- const one=await cost(1),page=await cost(80),over=await cost(81);
- console.log('surface title queries for 1 / 80 / 81 Films:',one.queries,page.queries,over.queries,'chunks',one.chunks,page.chunks,over.chunks);
+ const one=await cost(1),grid=await cost(24),page=await cost(80),over=await cost(81);
+ console.log('surface title queries for 1 / 24 / 80 / 81 Films:',one.queries,grid.queries,page.queries,over.queries,'chunks',one.chunks,grid.chunks,page.chunks,over.chunks);
+ assert.equal(grid.queries,one.queries,'a programme-sized page of 24 Films costs the same statements as one Film');
  assert.deepEqual(one.chunks,[1]);
  assert.deepEqual(page.chunks,[80]);
  assert.deepEqual(over.chunks,[80,1]);
@@ -189,15 +190,36 @@ assert.equal(applied.get('missing').display.title.value,'Владелец 104','
  assert.ok(over.queries-page.queries<=one.queries,'the 81st Film adds one chunk, not another page: '+(over.queries-page.queries));
 }
 
-{// the live routes are unchanged: this reader is dark until a separate cutover
+{// the three surfaces are painted from the same read: typed state, no guessed title, eligibility fields left alone
+ const page=[
+  {id:'21io',tmdbId:'6950',title:'Programme snapshot',original:'Outbreak',shows:[{channel:'One'}],directors:[{name:'kept'}],synopsis:'plot',prediction:{predictedRating:4}},
+  {id:'tmdb_109',tmdbId:'109',title:'Must not win',original:'Conflict original',shows:[{channel:'Two'}],actors:[{name:'kept'}]},
+  {id:'tmdb_108',tmdbId:'108',title:'Stale label',original:'Stale original',shows:[]},
+  {id:'no-such-lid',title:'Unknown snapshot',original:'Unknown original',shows:[{channel:'Three'}]},
+ ];
+ const shows=page.map(film=>film.shows),people=[page[0].directors,page[1].actors];
+ const painted=await Reader.applySurfaceTitles(env,page,titlesOf(env));
+ assert.equal(painted[0].title,'Эпидемия');assert.equal(painted[0].titleState,'resolved');assert.equal(painted[0].original,'Outbreak');assert.equal(painted[0].synopsis,'plot');assert.equal(painted[0].prediction.predictedRating,4);assert.equal(painted[0].shows,shows[0]);assert.equal(painted[0].directors,people[0]);
+ assert.equal(painted[1].title,null);assert.equal(painted[1].titleState,'title_conflict');assert.deepEqual(painted[1].titleConflict.candidates.map(item=>item.value).sort(),['Владелец А','Владелец Б']);assert.equal(painted[1].original,'Conflict original');assert.equal(painted[1].actors,people[1]);
+ assert.equal(painted[2].title,null);assert.equal(painted[2].titleState,'title_missing');assert.equal(painted[2].titleLabel,'original');assert.notEqual(painted[2].title,'Устаревшая проекция');assert.equal(painted[2].original,'Stale original');assert.equal(painted[2].shows,shows[2]);
+ const down=await Reader.applySurfaceTitles(env,[{id:'tmdb_6950',tmdbId:'6950',title:'Programme snapshot',original:'Outbreak',shows:[{channel:'kept'}]}],async()=>{const error=new Error('boom');error.code='canonical_read_unavailable';throw error;});
+ assert.equal(down[0].title,null);assert.equal(down[0].titleState,'unavailable');assert.equal(down[0].titleReason,'canonical_read_unavailable');assert.equal(down[0].original,'Outbreak');assert.equal(down[0].shows[0].channel,'kept');
+ assert.equal(painted[3].title,'Unknown snapshot');assert.equal(painted[3].titleState,'unproven');assert.equal(painted[3].shows,shows[3]);
+}
+{// the routes paint at an open marker; the stand-in still has the provisional store; suppression still sees the record title
  const worker=fs.readFileSync('src/worker.js','utf8');
  const reader=fs.readFileSync('src/canonical-catalog-reader.js','utf8');
- assert.equal(worker.includes('catalogSurfaceTitles'),false,'no route names the dark reader');
- assert.equal((worker.match(/await localizedTitleStore\(env,pinned,gate,/g)||[]).length,2,'programme and Watchlist still read the provisional title store');
- assert.equal((worker.match(/title:film\.title\|\|null/g)||[]).length,2,'Finds and the catalog film page still copy the record title');
+ const app=fs.readFileSync('public/app.js','utf8');
+ assert.equal((worker.match(/await presentSurfaceTitles\(env,/g)||[]).length,3,'programme, Watchlist and Finds each paint once');
+ assert.equal((worker.match(/await localizedTitleStore\(env,pinned,gate,/g)||[]).length,2,'the local stand-in still reads the provisional title store');
+ assert.equal((worker.match(/title:film\.title\|\|null/g)||[]).length,2,'the Finds entry and the catalog film page still start from the record title');
  assert.match(worker,/const findsTitleKey=/);
  assert.match(worker,/findsTitleKey\(film\.original\),findsTitleKey\(film\.title\)/);
  assert.equal(reader.includes("'/film/'"),false,'the reader emits no canonical permalink');
  assert.equal(/canonical-read-model/.test(reader),false,'the shared resolver stays injected');
+ assert.match(app,/function filmTitleView\(film\)/);
+ assert.match(app,/filmSortName\(a\)\.localeCompare\(filmSortName\(b\)/);
+ assert.match(app,/Название не согласовано/);
+ assert.match(app,/оригинальное название/);
 }
 console.log('catalog-surface-titles ok');
