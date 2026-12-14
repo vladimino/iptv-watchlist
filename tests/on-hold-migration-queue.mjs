@@ -56,7 +56,7 @@ assert.equal(Op.V56_END,57);assert.deepEqual(Op.V56_TARGETS,[57]);
 const predecessor=migrated(75);
 assert.deepEqual(sql(predecessor,"SELECT name FROM sqlite_master WHERE name LIKE 'watchlist_discovery_%'"),[]);
 const admitted=migrated();
-assert.equal(Number(sql(admitted,'SELECT version FROM schema_contract WHERE id=1')[0].version),76);
+assert.equal(Number(sql(admitted,'SELECT version FROM schema_contract WHERE id=1')[0].version),77);
 assert.equal(sql(admitted,"SELECT mode FROM watchlist_discovery_wake WHERE id=1")[0].mode,'off');
 assert.equal(sql(admitted,"SELECT COUNT(*) n FROM pragma_table_info('canonical_producer_unit_result') WHERE name IN ('resolved_target','repair_outcome_id')")[0].n,0);
 assert.equal(sql(admitted,"SELECT COUNT(*) n FROM pragma_table_info('canonical_producer_outcome') WHERE name='n_recovered_sources'")[0].n,0);
