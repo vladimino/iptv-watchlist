@@ -12,6 +12,7 @@ import * as PublishedEpg from '../src/published-epg.js';
 import * as Watchlist from '../src/watchlist-d1.js';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {catalogEmbeddedCast} from '../src/canonical-catalog-reader.js';
+import {mergeFilms} from '../src/canonical-mutations.js';
 
 const bundle=await loadBundle(),scenario=await buildScenario('d1');
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
@@ -779,9 +780,9 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
 {
  const AT='2026-12-01T00:00:00.000Z';
  w1.directors=[{id:'actor/old',name:'Legacy'}];
- const seed=async sql=>{const made=await arrange({typed:true});made.db.sql(sql);return made;};
+ const seed=async (sql,{merge=false}={})=>{const made=await arrange({typed:true});made.db.sql(sql);if(merge){const rev=id=>Number(made.db.sql("SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='"+id+"'),0) AS r")[0].r);await mergeFilms({DB:d1Standin(made.file)},{from:'film:w1',to:'film:live',expected:{from:rev('film:w1'),to:rev('film:live')},at:AT});}return made;};
  const people=`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:keep','keep',1,'${AT}'),('person:tmdb_actor/1','actor/1',1,'${AT}'),('person:tmdb_director/1','director/1',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/1','person:keep','tmdb','${AT}','${AT}'),('person:tmdb_director/1','person:keep','tmdb','${AT}','${AT}');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:tmdb_actor/1','person:keep','name','Анна','tmdb','original','${AT}');`;
- const films=`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:w1',1,'${AT}'),('film:live',1,'${AT}');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:w1','film:live','${AT}');`;
+ const films=`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:w1',1,'${AT}'),('film:live',1,'${AT}');`;
  const credits=`INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:live','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}'),('film:live','person:tmdb_director/1','person:keep','director','legacy',1,'${AT}');`;
  const canonical=`UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;`;
  const legacy=await call('/api/programme',await seed(people+films+credits));
@@ -794,7 +795,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.equal(shadow,0,'legacy mode does not read the shadow cast');
  }
  const seen=[];
- const made=await seed(people+films+credits+canonical);
+ const made=await seed(people+films+credits+canonical,{merge:true});
  const db=d1Standin(made.file,{onBatch:async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))seen.push(statements.filter(item=>/holder_revision/.test(item.text)).length);},onQuery:async text=>{if(/holder_revision/.test(text))seen.push('query');}});
  const env={BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'};
  const log=console.log;console.log=()=>{};
@@ -813,7 +814,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.deepEqual(rolled.body.films.find(film=>film.id==='w1').directors,[{id:'actor/old',name:'Legacy'}],'rollback restores the stored cast');
  let partial='';
  for(let i=0;i<201;i++)partial+=`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${100+i}','actor/${100+i}',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/${100+i}','person:tmdb_actor/${100+i}','tmdb','${AT}','${AT}');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:tmdb_actor/${100+i}','person:tmdb_actor/${100+i}','name','Имя ${i}','tmdb','original','${AT}');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:live','person:tmdb_actor/${100+i}','person:tmdb_actor/${100+i}','actor','legacy',${i},'${AT}');`;
- const wide=await seed(people+films+credits+partial+canonical);
+ const wide=await seed(people+films+credits+partial+canonical,{merge:true});
  const wideBody=await (await bundle.worker.fetch(new Request(SITE+'/api/programme'),{BUCKET:wide.bucket,DB:d1Standin(wide.file),TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}})).json();
  assert.equal(wideBody.films.find(film=>film.id==='w1').creditsPartial,true,'a role past the cap stays partial');
  assert.equal(wideBody.films.find(film=>film.id==='w1').actors.length,200);
@@ -845,11 +846,17 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const deep=await seed(people+films+credits+canonical+chain);
  const deepCast=await catalogEmbeddedCast({DB:d1Standin(deep.file)},[{id:'deep0'}]);
  assert.equal(deepCast.cast.get('deep0').creditsUnavailable,true,'a redirect chain past the loaded depth is not a terminal film');
- const moved=d1Standin(ident.file);const movedBatch=moved.batch.bind(moved);moved.batch=async statements=>{if(statements.some(item=>/film_person_credit_record/.test(item.text)))moved.sql("INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:live','film:other','"+AT+"')");return movedBatch(statements);};
+ const moved=d1Standin(ident.file);const movedBatch=moved.batch.bind(moved);moved.batch=async statements=>{if(statements.some(item=>/film_person_credit_record/.test(item.text)))moved.sql("INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:w1','film:other','"+AT+"')");return movedBatch(statements);};
  await assert.rejects(catalogEmbeddedCast({DB:moved},[{id:'w1'}]),/canonical_read_unavailable/,'a film merge between identity and credits refuses');
  const exactRetired=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:exactlid',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:exactlid','tmdb','42424242',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:exactlid','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('cast-exact','film:exactlid','retire','exactlid','42424242','5','{}','{\"by\":\"owner\",\"at\":\"x\",\"source\":\"y\"}','owner_request','{}','${AT}');`);
  const exactCast=await catalogEmbeddedCast({DB:d1Standin(exactRetired.file)},[{id:'exactlid'}]);
  assert.equal(exactCast.cast.get('exactlid').creditsUnavailable,true,'an exact lid whose attached movie is retired is withheld');
+ const alias=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:lid-a',1,'${AT}'),('film:lid-b',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:lid-a','letterboxd','lid-a',1,0,NULL),('film:lid-b','letterboxd','lid-b',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:lid-b','person:tmdb_actor/1','person:keep','director','legacy',3,'${AT}');`);
+ const rev=id=>Number(alias.db.sql("SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='"+id+"'),0) AS r")[0].r);
+ await mergeFilms({DB:d1Standin(alias.file)},{from:'film:lid-a',to:'film:lid-b',expected:{from:rev('film:lid-a'),to:rev('film:lid-b')},at:AT,evidence:{verified:true}});
+ const aliasCast=await catalogEmbeddedCast({DB:d1Standin(alias.file)},[{id:'lid-a'},{id:'lid-b'}]);
+ assert.deepEqual(aliasCast.cast.get('lid-a').directors,[{id:'keep',name:'Анна',original:'Анна'}],'the retired address follows the merge redirect');
+ assert.deepEqual(aliasCast.cast.get('lid-b').directors,aliasCast.cast.get('lid-a').directors,'both verified lids serve the survivor cast');
  const contested=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:clean',1,'${AT}'),('film:rival',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:clean','letterboxd','cleanlid',1,0,NULL),('film:clean','tmdb','42424244',1,0,NULL),('film:rival','tmdb','42424244',0,1,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:clean','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`);
  const contestedCast=await catalogEmbeddedCast({DB:d1Standin(contested.file)},[{id:'cleanlid'}]);
  assert.equal(contestedCast.cast.get('cleanlid').creditsUnavailable,true,'a clean requested lid does not serve a contested survivor claim');
@@ -890,7 +897,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(legacyRefused.status,503);
  assert.equal(legacyBody.reason,'canonical_read_unavailable','legacy to canonical at the final proof is not the stored cast');
  const named=`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:director/alex-brewer','director/alex-brewer',1,'${AT}'),('person:outsider','outsider',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:director/alex-brewer','person:director/alex-brewer','tmdb','${AT}','${AT}'),('person:outsider','person:outsider','tmdb','${AT}','${AT}');INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('person:director/alex-brewer','localization','reviewed','owner','v1','{}','Каноническое','owner','${AT}');INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('person:director/alex-brewer','tmdb','Чужое','v1','{"scope":["person:outsider"]}','cast-scope','${AT}','${AT}');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:live','person:director/alex-brewer','person:director/alex-brewer','actor','legacy',9,'${AT}');`;
- const dict=await seed(people+films+credits+canonical+named);
+ const dict=await seed(people+films+credits+canonical+named,{merge:true});
  const dictBody=await (await bundle.worker.fetch(new Request(SITE+'/api/programme'),{BUCKET:dict.bucket,DB:d1Standin(dict.file),TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}})).json();
  const dictActor=dictBody.films.find(film=>film.id==='w1').actors.find(person=>person.id==='director/alex-brewer');
  assert.equal(dictActor.name,'Каноническое','the shared name policy wins over the compiled dictionary');

@@ -436,7 +436,7 @@ const RETIRED_MOVIES_SQL=RETIREMENT_SQL.replace('SELECT 1 AS hit','SELECT r.movi
 if(RETIRED_MOVIES_SQL===RETIREMENT_SQL||!RETIRED_MOVIES_SQL.includes('json_each(?)')||RETIRED_MOVIES_SQL.includes('LIMIT')||!RETIRED_MOVIES_SQL.startsWith('SELECT r.movie_id'))throw new Error('RETIREMENT_SQL changed shape: update the bulk retirement read');
 const IDENTITY_ROWS_SQL="SELECT id,canonical_identity FROM film WHERE id IN (SELECT value FROM json_each(?))";
 export const IDENTITY_PROOF_STATEMENTS=Object.freeze({own:OWN_CLAIMS_SQL,other:OTHER_CLAIMS_SQL,redirects:REDIRECT_SOURCES_SQL,retired:RETIRED_MOVIES_SQL,film:IDENTITY_ROWS_SQL});
-export async function catalogFilmIdentityProofs(env,filmIds){
+export async function catalogFilmIdentityProofs(env,filmIds,options){
  const gate=await readAuthority(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
  if(!Array.isArray(filmIds))throw failed('canonical_read_invalid');
@@ -457,7 +457,7 @@ export async function catalogFilmIdentityProofs(env,filmIds){
     if(redirected.has(id)){out.set(id,{state:'redirected',reason:'redirect_source'});continue;}
     const claims=byFilm.get(id)||[],trusted=name=>claims.filter(item=>item.scheme===name&&isOwn(item)).map(item=>String(item.value));
     const tmdb=trusted('tmdb'),lids=trusted('letterboxd');
-    if(claims.some(item=>!isOwn(item))||tmdb.length>1||lids.length>1){out.set(id,{state:'conflict',reason:'claim_conflict'});continue;}
+    if(claims.some(item=>!isOwn(item))||tmdb.length>1||(options?.lids!=='many'&&lids.length>1)){out.set(id,{state:'conflict',reason:'claim_conflict'});continue;}
     if(contested.has(id)){out.set(id,{state:'conflict',reason:'claimed_elsewhere'});continue;}
     if(tmdb.length&&retired.has(tmdb[0])){out.set(id,{state:'retired',reason:'tmdb_retirement'});continue;}
     const identity=row.get(id).canonical_identity;
@@ -721,7 +721,7 @@ function projectCastRows(rows){
 // AIR-764. One person-mode proof for the cast embedded in GET /api/programme (members and catalogFilms) and GET /api/watchlist.
 // No database, or the explicit absence of canonical_person_authority, is the stand-in: the stored cast stays, and catalogCastStill checks that the stand-in still holds.
 // A missing marker row or any mode other than legacy or canonical refuses. Legacy keeps the stored cast and reads no credit row. Canonical replaces the response only.
-// Film identity is the exact id, then a redirect walk to a Film row, otherwise the sole trusted non-conflicting letterboxd or tmdb_<n> claim (identityClaim). A numeric tmdbId and a physical film:tmdb:<n> row are not proof of an external key. The landed Film then uses catalogFilmIdentityProofs (retirement, contest, canonical_identity). Unproven, conflicting and broken redirects are withheld, not shown as an empty cast. Every served Film is read; there is no smaller response cap.
+// Film identity is the exact id, then a redirect even when the source Film row is gone (a merge deletes the row and keeps the redirect), otherwise the sole trusted non-conflicting letterboxd or tmdb_<n> claim (identityClaim). A numeric tmdbId and a physical film:tmdb:<n> row are not proof of an external key. The landed Film uses catalogFilmIdentityProofs with several trusted Letterboxd ids allowed; retirement, a contested claim and canonical_identity still withhold. The prediction proof stays strict for its own callers. Unproven, conflicting and broken redirects are withheld, not shown as an empty cast. Only the landed Film must still be a row. Every served Film is read; there is no smaller response cap.
 export async function catalogEmbeddedCast(env,films){
  const list=(Array.isArray(films)?films:[]).filter(film=>film&&film.id!=null);
  const db=database(env);
@@ -737,8 +737,12 @@ export async function catalogEmbeddedCast(env,films){
  let present;
  try{present=new Set(ownIds.length?(await chunked(db,ownIds,chunk=>many(db,'SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]))).map(row=>row.id):[]);}
  catch(error){throw failed('canonical_read_unavailable',error);}
+ const missingOwn=ownIds.filter(id=>!present.has(id));
+ let redirectOnly=new Set();
+ try{redirectOnly=new Set(missingOwn.length?(await chunked(db,missingOwn,chunk=>many(db,'SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]))).map(row=>row.from_id):[]);}
+ catch(error){throw failed('canonical_read_unavailable',error);}
  const unresolved=[];
- for(const film of list){const key=String(film.id);if(!/^tmdb_\d+$/.test(key)&&present.has(castOwn(key)))continue;unresolved.push(key);}
+ for(const film of list){const key=String(film.id),own=castOwn(key);if(!/^tmdb_\d+$/.test(key)&&(present.has(own)||redirectOnly.has(own)))continue;unresolved.push(key);}
  const values=[...new Set(unresolved.flatMap(id=>{const tmdb=/^tmdb_(\d+)$/.exec(id);return tmdb?[tmdb[1]]:[id];}))];
  let claims=[];
  try{if(values.length)claims=await chunked(db,values,chunk=>many(db,EXT_VALUE_SQL,[JSON.stringify(chunk)]));}
@@ -754,7 +758,7 @@ export async function catalogEmbeddedCast(env,films){
  catch(error){throw failed('canonical_read_unavailable',error);}
  for(const film of list){
   const key=String(film.id),own=castOwn(film.id);
-  if(!/^tmdb_\d+$/.test(key)&&present.has(own)){chosen.set(key,{id:own});seeds.push(own);continue;}
+  if(!/^tmdb_\d+$/.test(key)&&(present.has(own)||redirectOnly.has(own))){chosen.set(key,{id:own});seeds.push(own);continue;}
   const tmdb=/^tmdb_(\d+)$/.exec(key);
   const claim=tmdb?claimOf('tmdb',tmdb[1]):claimOf('letterboxd',key);
   if(claim.conflict||!claim.filmId||(tmdb&&retiredMovies.has(tmdb[1])))chosen.set(key,{unavailable:true});
@@ -790,10 +794,10 @@ export async function catalogEmbeddedCast(env,films){
  let known;
  try{known=new Set(targetList.length?(await chunked(db,targetList,chunk=>many(db,'SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]))).map(row=>row.id):[]);}
  catch(error){throw failed('canonical_read_unavailable',error);}
- for(const item of chosen.values())if(item.id&&item.chain.some(step=>!known.has(step))){item.unavailable=true;item.id=null;}
+ for(const item of chosen.values())if(item.id&&!known.has(item.id)){item.unavailable=true;item.id=null;}
  const landed=[...new Set([...chosen.values()].map(item=>item.id).filter(Boolean))];
  let proofs=new Map();
- try{if(landed.length)proofs=await catalogFilmIdentityProofs(env,landed);}
+ try{if(landed.length)proofs=await catalogFilmIdentityProofs(env,landed,{lids:'many'});}
  catch(error){if(error?.code)throw error;throw failed('canonical_read_unavailable',error);}
  for(const item of chosen.values())if(item.id&&proofs.get(item.id)?.state!=='ok'){item.unavailable=true;item.id=null;}
  const readable=[...new Set([...chosen.values()].map(item=>item.id).filter(Boolean))];
@@ -854,7 +858,7 @@ export async function catalogEmbeddedCast(env,films){
  try{
   revisionAfter=await filmRevision(identityIds);
   creditsAfter=await creditCount(readable);
-  proofsAfter=readable.length?await catalogFilmIdentityProofs(env,readable):new Map();
+  proofsAfter=readable.length?await catalogFilmIdentityProofs(env,readable,{lids:'many'}):new Map();
  }
  catch(error){if(error?.code)throw error;throw failed('canonical_read_unavailable',error);}
  if(!sameMap(revisionBefore,revisionAfter)||!sameMap(creditsBefore,creditsAfter))throw failed('canonical_read_unavailable');
