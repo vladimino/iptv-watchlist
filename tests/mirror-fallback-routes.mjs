@@ -116,15 +116,17 @@ for(const route of ['/api/programme','/api/watchlist']){
  assert.notEqual(r.body?.source,'mirror');
 }
 
-// ---- Film/Person title SELECT fails AFTER the marker and the published documents were read: temporary, so the mirrors answer; the same code from a structural cause does not ----
+// ---- AIR-937: the canonical title read fails AFTER the marker and the published documents were read. The page stays the D1 answer with a typed unavailable title; it does not fall back to a mirror and it does not guess the document title. A structural cause of the same read does not reach a mirror either. ----
 {
- const titleSelect=sql=>/SELECT d\.film_id AS film_id,d\.value AS value/.test(sql);
- const temporary=await call('/api/programme',{mirrors:seed(),fail:titleSelect});
- assert.equal(temporary.status,200);assert.equal(temporary.body.source,'mirror');assert.equal(temporary.body.reason,'canonical_read_unavailable');assert.deepEqual(temporary.bucket.writes,[]);
- const watchlist=await call('/api/watchlist',{mirrors:seed(),fail:titleSelect});
- assert.equal(watchlist.status,200);assert.equal(watchlist.body.source,'mirror');
- const structural=await call('/api/programme',{mirrors:seed(),fail:titleSelect,message:'D1_ERROR: no such column: provenance_json at offset 7: SQLITE_ERROR'});
- assert.equal(structural.status,503);assert.equal(structural.body.reason,'canonical_read_unavailable');assert.equal(structural.body.source,undefined);assert.ok(![...structural.bucket.gets].some(MIRROR_KEYS),'a structural cause never reads a mirror');
+ const titleSelect=sql=>/FROM film_dimension WHERE dimension='localization'/.test(sql);
+ const prove=db=>db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:42',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:42','tmdb','42',1,0,NULL),('film:tmdb:42','letterboxd','w1',1,0,NULL)");
+ const member=body=>body.films.find(film=>film.id==='w1');
+ const temporary=await call('/api/programme',{mirrors:seed(),prepare:prove,fail:titleSelect});
+ assert.equal(temporary.status,200);assert.equal(temporary.body.source,undefined);assert.equal(member(temporary.body).title,null);assert.equal(member(temporary.body).titleState,'unavailable');assert.deepEqual(temporary.bucket.gets.filter(MIRROR_KEYS),[]);assert.deepEqual(temporary.bucket.writes,[]);assert.deepEqual(temporary.writes,[]);
+ const watchlist=await call('/api/watchlist',{mirrors:seed(),prepare:prove,fail:titleSelect});
+ assert.equal(watchlist.status,200);assert.equal(watchlist.body.source,undefined);assert.equal(member(watchlist.body).titleState,'unavailable');assert.deepEqual(watchlist.bucket.gets.filter(MIRROR_KEYS),[]);
+ const structural=await call('/api/programme',{mirrors:seed(),prepare:prove,fail:titleSelect,message:'D1_ERROR: no such column: provenance_json at offset 7: SQLITE_ERROR'});
+ assert.equal(structural.status,200);assert.equal(member(structural.body).titleState,'unavailable');assert.equal(structural.body.source,undefined);assert.ok(![...structural.bucket.gets].some(MIRROR_KEYS),'a structural cause never reads a mirror');
 }
 
 // ---- the film page (C1) ----

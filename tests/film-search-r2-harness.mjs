@@ -759,4 +759,38 @@ assert.equal(Harness.classifyIndexFollowUp({affectedFilms:0}).classification,'no
  assert.equal(batches,2);
 }
 
+{
+ const films=[];
+ const titles=new Map();
+ const aliases=[];
+ const samples=['Название фильма','Короткий й','A','B C','Зима в городе','冬の物語','Film alpha beta'];
+ for(let i=0;i<40;i+=1){
+  const id='film:'+i;
+  films.push({id,original_title:samples[i%samples.length]+' '+i});
+  titles.set(id,i%2?'Другое имя '+i:'Название '+i+' фильма');
+  if(i%3===0)aliases.push({film_id:id,kind:'alt',value:'й й extra '+i});
+ }
+ const catalog=Harness.catalogFromRows({films,aliases,metadata:[],watchlist:[],displayTitles:titles});
+ const derived=Harness.deriveClassQueries(catalog);
+ function tiers(q){
+  const parsed=Search.parseFilmSearchQuery(q);
+  const by={1:new Set(),2:new Set(),3:new Set()};
+  for(const film of catalog.values()){
+   const best=Search.filmSearchBestMatch(film.names.map(n=>n.text),parsed);
+   if(best)by[best.tier].add(film.id);
+  }
+  return by;
+ }
+ for(const key of ['substring_rare','substring_dense']){
+  const by=tiers(derived[key].q);
+  assert.equal(by[1].size,0);
+  assert.equal(by[2].size,0);
+  assert.equal(by[3].size,derived[key].witness.films);
+  assert.equal(derived[key].witness.bestTier,3);
+ }
+ const short=tiers(derived.short_tokens.q);
+ assert.equal(short[1].size,0);
+ assert.equal(derived.short_tokens.witness.driver,'token');
+ assert.ok(derived.exact_name.q.length>0);
+}
 console.log('ok film-search-r2-harness');

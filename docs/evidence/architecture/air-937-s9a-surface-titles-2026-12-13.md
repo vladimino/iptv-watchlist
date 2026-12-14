@@ -2,10 +2,10 @@
 
 Scope: [ADR 0243](../../adr/0243-canonical-film-search-and-read-contract.md) sections 2, 9 and 10, slice S9a
 ([AIR-937](https://trello.com/c/s2M2l1FG)). The deliverable is the dark reader `catalogSurfaceTitles` in
-`src/canonical-catalog-reader.js`, specified in [catalog API](../../reference/api/catalog.md#programme-watchlist-and-finds-titles-air-937-dark).
+`src/canonical-catalog-reader.js`, specified in [catalog API](../../reference/api/catalog.md#programme-watchlist-and-finds-titles-air-937).
 No route calls it. `GET /api/programme` and `GET /api/watchlist` still overlay provisional localization through `localizedTitleStore`.
 `GET /api/catalog/available` still copies the catalog record's `title`. `findsTitleKey` is unchanged. No permalink is emitted.
-Wiring the reader into those responses is a separate cutover. No production read or write.
+Wiring the reader into those responses is a separate cutover, recorded in the [cutover note](air-937-s9a-surface-cutover-2026-12-13.md). No production read or write.
 
 ## Fixture
 

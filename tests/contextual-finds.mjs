@@ -497,4 +497,21 @@ const escaped=nodes['#finds-cards'].innerHTML;
 assert.match(escaped,/Совпадает с фильтрами: &lt;b&gt;Харди&lt;\/b&gt;/);
 assert.doesNotMatch(escaped,/<b>Харди<\/b>/);
 
+// AIR-937. A displaced document title stays searchable through aliases. The status phrase is not a title.
+{
+ const displaced=film('tmdb_9',{title:'Канон',original:'Original Name'});
+ displaced.aliases=['Старое имя'];
+ ui.displaced=displaced;
+ const rank=query=>vm.runInContext(`state.query=${JSON.stringify(query)};findsSearchRank(displaced,findsContext())`,ui);
+ assert.notEqual(rank('старое имя'),null,'the document title the paint displaced still matches');
+ assert.notEqual(rank('канон'),null,'the canonical display title matches');
+ assert.notEqual(rank('original name'),null,'the original title matches');
+ const statusOnly=film('tmdb_8',{title:null,original:null});
+ statusOnly.titleState='title_conflict';
+ statusOnly.aliases=[];
+ ui.statusOnly=statusOnly;
+ assert.equal(vm.runInContext(`state.query='не согласовано';findsSearchRank(statusOnly,findsContext())`,ui),null,'a status-only title does not match the status phrase');
+ assert.equal(vm.runInContext(`state.query='старое имя';findsSearchRank(statusOnly,findsContext())`,ui),null,'a status-only title has no displaced name to match');
+}
+
 console.log('contextual finds: filters, ranking, exclusions, genre identity, person identity and render passed');
