@@ -346,6 +346,32 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   assert.throws(() => exec(file3, `UPDATE person_record_external_id SET conflicting=1,trusted=0 WHERE record_id='${TA}' AND scheme='tmdb_person';`), /person_native_key_fixed/);
 }
 
+// AIR-946: a holder sweep must also clear an orphan claim that no member key can enumerate.
+// It must not probe evidence for every unrelated claim or walk an entire evidence scheme.
+{
+  const file = world();
+  await seed(file, [TA, LA]);
+  const unrelated = 'person:tmdb_actor/191';
+  await write(file, {personId: unrelated, expectedRevision: 0, records: [{recordId: unrelated, source: 'tmdb'}]});
+  await addBridge(file, LA);
+  exec(file, `DELETE FROM person_record_external_id WHERE record_id='${LA}' AND scheme='imdb_nm';`);
+  assert.equal(count(file, 'person_key_claim', `value='${IMDB}'`), 1);
+  const trace = [];
+  const env = {DB: d1Standin(file, {onQuery: text => trace.push(text), onBatch: list => trace.push(...list.map(s => s.text))})};
+  await Members.mergePersons(env, {mergeId: 'indexed', personIds: [TA, LA], expectedRevisions: revisions(file, [TA, LA]), basis: 'co_credit', at: AT});
+  assert.equal(count(file, 'person_key_claim', `value='${IMDB}'`), 0);
+  await Members.splitPerson(env, {splitId: 'undo', personId: TA, expectedRevision: rev(file, TA), separate: [LA], reverts: 'indexed', at: AT});
+  assert.equal(count(file, 'person_key_claim', "value='191' AND person_id='person:tmdb_actor/191' AND revision=1"), 1);
+  const statements = trace.filter(text => /\b(person_record_external_id|person_record|person_key_claim)\b/.test(text));
+  const plans = sqliteSync(['-bail', file], {input: statements.map(text => 'EXPLAIN QUERY PLAN ' + text + ';').join('\n'), encoding: 'utf8'});
+  assert.equal(plans.status, 0, plans.stderr);
+  assert.doesNotMatch(plans.stdout, /SCAN (person_record_external_id|person_record|e|r)\b/);
+  assert.doesNotMatch(plans.stdout, /person_record_external_id_by_key \(scheme=\?(?:\)| AND value>)/);
+  const sweep = statements.find(text => text.startsWith('DELETE FROM person_key_claim WHERE person_id IN'));
+  assert.ok(sweep);
+  assert.doesNotMatch(sqliteSync(['-bail', file], {input: 'EXPLAIN QUERY PLAN ' + sweep + ';', encoding: 'utf8'}).stdout, /CORRELATED/);
+}
+
 // 3.3 late imports land on the right side of a later split, and a split restores every record with all of its rows
 {
   const file = world();
@@ -506,7 +532,7 @@ await assert.rejects(() => Members.mergePersons({DB: d1Standin(copyOf(chain))}, 
   // a native record id with an embedded NUL emits no (truncated) key from keysOfPersonsSql, while valid native ids still do
   {
     const scratch = copyOf(chain).replace(/\.sqlite$/, '-nul.sqlite');
-    exec(scratch, `CREATE TABLE person_record (record_id TEXT, person_id TEXT); CREATE TABLE person_record_external_id (person_id TEXT, scheme TEXT, value TEXT);
+    exec(scratch, `CREATE TABLE person_record (record_id TEXT, person_id TEXT); CREATE TABLE person_record_external_id (record_id TEXT, person_id TEXT, scheme TEXT, value TEXT);
       INSERT INTO person_record VALUES ('person:actor/abc'||char(0)||'bad','p'),('person:tmdb_actor/190'||char(0)||'9','p'),('person:director/ok-slug','p'),('person:tmdb_director/191','p');`);
     const keys = sql(scratch, `SELECT scheme,hex(value) h FROM (${Keys.keysOfPersonsSql(1).replace(/\?/g, "'p'")}) ORDER BY scheme,h`);
     assert.deepEqual(keys, [{scheme: 'letterboxd_person', h: Buffer.from('ok-slug').toString('hex').toUpperCase()}, {scheme: 'tmdb_person', h: '313931'}]);
