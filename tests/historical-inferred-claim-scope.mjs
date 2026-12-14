@@ -69,16 +69,18 @@ let n=0;const ok=name=>console.log('ok',++n,name);
  assert.equal(JSON.stringify(S.scoped.items),JSON.stringify(S.exact.items));assert.equal(S.scoped.rule,S.exact.rule);assert.equal(S.scoped.freezeDigest,S.exact.freezeDigest);assert.equal(S.scoped.frozenAt,S.exact.frozenAt);
  assert.equal(S.scoped.authority.schemaVersion,S.exact.authority.schemaVersion);
  {
-  // re-scope: only a strict extension of the approved footprint is accepted
-  const F='f'.repeat(40),idx=['index','zz_added_index','journal_ext_probe','CREATE INDEX zz_added_index ON journal_ext_probe(a)'];
-  const tbl=S.scope.tables[0];const added={tables:S.scope.tables,objects:[...S.scope.objects,[idx[0],idx[1],tbl,idx[3]]]};
-  const ext=await R.scopeManifest(S.scoped,added,{executable:F});
-  assert.ok(ext.manifest&&ext.manifest.authority.schemaScope.objects.length===S.scope.objects.length+1&&ext.manifest.scopedFrom===S.scoped.digest&&ext.manifest.rebasedFrom===S.scoped.digest&&ext.manifest.executable===F);
-  assert.equal(JSON.stringify(ext.manifest.items),JSON.stringify(S.scoped.items));assert.equal(ext.manifest.attempt,S.scoped.attempt);
-  assert.equal((await R.scopeManifest(S.scoped,{tables:S.scope.tables,objects:S.scope.objects.slice(1)},{executable:F})).refused,'scope_not_extension','a removed object is refused');
-  assert.equal((await R.scopeManifest(S.scoped,{tables:S.scope.tables,objects:S.scope.objects.map((o,i)=>i===0?[o[0],o[1],o[2],(o[3]||'x')+' '] :o)},{executable:F})).refused,'scope_not_extension','an altered object is refused');
-  assert.ok(['scope_invalid','scope_not_extension'].includes((await R.scopeManifest(S.scoped,{tables:S.scope.tables.slice(1),objects:S.scope.objects},{executable:F})).refused),'a different table set is refused');
-  assert.equal((await R.scopeManifest(S.scoped,S.scope,{executable:S.scoped.executable})).refused,'executable_unchanged');
+  // re-scope unit contract on a REAL added object (created in the store, read by readSchemaScope): only a strict extension is accepted
+  const F='f'.repeat(40),T2=await stage();
+  sql(T2.file,"CREATE INDEX zz_ext_idx ON film_external_id(film_id);");
+  const grown=(await readSchemaScope(envOf(T2.file))).scope;assert.ok(grown&&grown.objects.length===S.scope.objects.length+1);
+  const ext2=await R.scopeManifest(S.scoped,grown,{executable:F});
+  assert.ok(ext2.manifest&&ext2.manifest.authority.schemaScope.objects.length===S.scope.objects.length+1&&ext2.manifest.scopedFrom===S.scoped.digest&&ext2.manifest.rebasedFrom===S.scoped.digest&&ext2.manifest.executable===F);
+  assert.equal(JSON.stringify(ext2.manifest.items),JSON.stringify(S.scoped.items));assert.equal(ext2.manifest.attempt,S.scoped.attempt);
+  assert.equal((await R.scopeManifest(S.scoped,S.scope,{executable:F})).refused,'scope_unchanged','an identical footprint on a changed executable is not a re-scope');
+  assert.equal((await R.scopeManifest(S.scoped,{tables:grown.tables,objects:grown.objects.slice(1)},{executable:F})).refused,'scope_not_extension','a removed object is refused');
+  assert.equal((await R.scopeManifest(S.scoped,{tables:grown.tables,objects:grown.objects.map((o,i)=>i===0?[o[0],o[1],o[2],(o[3]||'x')+' ']:o)},{executable:F})).refused,'scope_not_extension','an altered object is refused');
+  assert.ok(['scope_invalid','scope_not_extension'].includes((await R.scopeManifest(S.scoped,{tables:grown.tables.slice(1),objects:grown.objects},{executable:F})).refused),'a different table set is refused');
+  assert.equal((await R.scopeManifest(S.scoped,grown,{executable:S.scoped.executable})).refused,'executable_unchanged');
  }
  assert.equal((await R.scopeManifest(S.exact,S.scope,{executable:A})).refused,'executable_unchanged');
  assert.equal((await R.scopeManifest(S.exact,{...S.scope,tables:[]},{executable:B})).refused,'scope_invalid');
@@ -251,5 +253,44 @@ for(const [name,body] of [
   const k=await S.run(S.exact,die);assert.equal(k.state,'stopped');
   await S.prog.save({...(await S.prog.load()),done:2,inFlight:S.exact.items[2].key});
   const c=await cont(S);assert.equal(c.state,'refused');assert.equal(c.reason,'receipt_exists');ok('a pending reservation without effect is not an absence of attempt');void first;}
+}
+
+// 10. AIR-930 regression of the failure being repaired: migration 0077 adds an index on a scoped table while a scoped run is stopped. Real chain fixture at exact v76, the REAL 0077 file applied, re-scope through scopeContinuation on a new executable.
+{
+ const probe=world(1);
+ const trg=String(rows(probe,"SELECT sql FROM sqlite_master WHERE type='trigger' AND name='schema_contract_no_downgrade'")[0].sql);
+ const v76="DROP INDEX catalog_enrichment_state_repair;DROP TRIGGER schema_contract_no_downgrade;UPDATE schema_contract SET version=76 WHERE id=1;"+trg+";";
+ const C='c'.repeat(40),M77=fs.readFileSync('migrations/0077_catalog_enrichment_repair_index.sql','utf8');
+ const S=await stage(v76);
+ assert.equal(authorityOf(S.file).schemaVersion,76);assert.ok(!S.scope.objects.some(o=>o[1]==='catalog_enrichment_state_repair'),'the v76 fixture has no 0077 index');
+ // a confirmed prefix of two items on the scoped manifest, then the stopped third item with no effect and no receipt
+ const adv=await S.run(S.scoped,undefined,{limit:2});assert.equal(adv.done,2);assert.equal(applied(S.file),2);
+ const lineage={from:'a'.repeat(64),doneAtRecovery:0,settled:[]};
+ await S.prog.save({...(await S.prog.load()),inFlight:S.scoped.items[2].key,lineage});
+ const oldProgress=JSON.stringify(await S.prog.load());
+ // the actual 0077 migration lands
+ sql(S.file,M77);assert.equal(authorityOf(S.file).schemaVersion,77);
+ assert.equal((await schemaScopeHolds(envOf(S.file),S.scope)).holds,false,'the old exact footprint no longer holds');
+ const fresh=(await readSchemaScope(envOf(S.file))).scope;
+ const was=new Set(S.scope.objects.map(o=>JSON.stringify(o))),now=new Set(fresh.objects.map(o=>JSON.stringify(o)));
+ assert.deepEqual([...now].filter(k=>!was.has(k)).map(k=>JSON.parse(k)[1]),['catalog_enrichment_state_repair']);assert.deepEqual([...was].filter(k=>!now.has(k)),[]);
+ assert.equal(JSON.stringify(fresh.tables),JSON.stringify(S.scope.tables));
+ // the old scoped manifest is refused by the store (its footprint moved) without a write
+ const refusedOld=await S.run(S.scoped,undefined,{limit:12});assert.equal(refusedOld.state,'refused');assert.equal(applied(S.file),2);
+ // re-scope through the existing read-only continuation path on a different executable: no store write, old progress untouched
+ const hash=()=>fs.readFileSync(S.file).toString('base64').length+':'+rows(S.file,"SELECT (SELECT COUNT(*) FROM canonical_write_receipt) AS r,(SELECT COUNT(*) FROM film_identity_evidence) AS e,(SELECT COUNT(*) FROM film_external_id) AS x").map(r=>r.r+'/'+r.e+'/'+r.x)[0];
+ const before=hash(),np=memProgress();
+ const c=await R.scopeContinuation(envOf(S.file),{oldManifest:S.scoped,oldProgress:S.prog,newProgress:np,freeze:S.fp.freeze,pin:S.fp.pin,executable:C,actualExecutable:C,witnesses:WIT});
+ assert.equal(c.state,'scoped',JSON.stringify(c));assert.equal(c.writes,0);assert.equal(c.done,2);assert.equal(hash(),before,'the re-scope step writes nothing to the store');
+ assert.equal(JSON.stringify(await S.prog.load()),oldProgress,'the old progress is never modified');assert.equal(await np.load(),null,'the proof itself writes no progress');
+ assert.equal(c.aggregate.scopeObjects,S.scope.objects.length+1);
+ assert.equal(JSON.stringify(c.manifest.items),JSON.stringify(S.scoped.items));assert.equal(c.manifest.attempt,S.scoped.attempt);assert.equal(c.manifest.rule,S.scoped.rule);assert.equal(c.manifest.freezeDigest,S.scoped.freezeDigest);
+ assert.equal(c.manifest.scopedFrom,S.scoped.digest);assert.equal(c.manifest.rebasedFrom,S.scoped.digest);assert.equal(c.manifest.executable,C);assert.notEqual(c.manifest.digest,S.scoped.digest);
+ await c.write();const rec=await np.load();
+ assert.equal(rec.done,2);assert.equal(rec.inFlight,null);assert.equal(rec.manifestDigest,c.manifest.digest);assert.equal(rec.executable,C);assert.deepEqual(rec.lineage,lineage);
+ // the remaining cohort finishes on the new manifest without replaying the confirmed prefix
+ const run=await S.run(c.manifest,undefined,{progress:np,limit:12});
+ assert.equal(run.state,'complete');assert.equal(run.done,N);assert.equal(applied(S.file),N);assert.equal(nonApplied(S.file),0);
+ ok('re-scope after the real 0077 index: old footprint fails, exactly the index is added, continuation preserves items/pins/attempt/lineage/done, cohort completes without replay');
 }
 console.log('historical-inferred-claim-scope: all ok ('+n+')');
