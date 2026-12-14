@@ -538,17 +538,27 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const staged=fs.readFileSync('migrations/staged/watchlist-discovery-receipts.sql','utf8');
  const Serving=await import('../src/watchlist-discovery-serving.js');
  const made=await arrange();
- const before=await call('/api/watchlist',made);
- assert.equal(before.status,200);
- assert.equal(before.body.discovery,undefined,'absent acknowledgement objects: the response is unchanged');
- assert.ok(before.body.films.every(film=>film.discovery===undefined));
  const db=made.db;
+ const installed=db.sql("SELECT 1 AS n FROM sqlite_master WHERE name='watchlist_discovery_ack'").length===1;
+ if(installed){
+  const bare=path.join(root,'bare-'+(counter++)+'.sqlite');fs.copyFileSync(made.file,bare);
+  d1Standin(bare).sql("DROP INDEX IF EXISTS watchlist_effect_handoff; DROP INDEX IF EXISTS watchlist_discovery_ack_lid; DROP INDEX IF EXISTS watchlist_change_lid; DROP TABLE IF EXISTS watchlist_discovery_ack; DROP TABLE IF EXISTS watchlist_discovery_watermark; DROP TABLE IF EXISTS watchlist_discovery_wake;");
+  const absent=await call('/api/watchlist',{...made,file:bare});
+  assert.equal(absent.status,200);
+  assert.equal(absent.body.discovery,undefined,'acknowledgement objects dropped: the response is unchanged');
+ }else{
+  const before=await call('/api/watchlist',made);
+  assert.equal(before.status,200);
+  assert.equal(before.body.discovery,undefined,'absent acknowledgement objects: the response is unchanged');
+  assert.ok(before.body.films.every(film=>film.discovery===undefined));
+  db.sql(staged);
+ }
  // v1 [w1,new1] (arrange), v2 [w1] removes new1, v3 [w1,new1] adds it again: new1's v1 occurrence is superseded by retained changes.
  for(const [i,films] of [[2,[member('w1','Hot Film')]],[3,[member('w1','Hot Film'),member('new1','New Film')]]]){
   const out=await Watchlist.publishSnapshot(db,films,{scanId:'s'+i,observedAt:PAST,completedAt:PAST},{now:NOW});
   assert.equal(out.ok,true,JSON.stringify(out));
  }
- db.sql(staged);
+ if(!installed)db.sql(staged);
  const version=v=>db.sql("SELECT snapshot_id AS id FROM watchlist_snapshot WHERE version="+v)[0].id;
  const S1=version(1),S3=version(3);
  assert.equal(db.sql("SELECT version FROM watchlist_current WHERE id=1")[0].version,3);
