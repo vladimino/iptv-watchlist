@@ -41,6 +41,7 @@ import {hasLidAdmissionTable,placeIndex} from './film-admission.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape} from './identity-evidence.js';
 import {claimLedgerEligibleProofGuard,claimLedgerGuardStatement,readClaimLedgerDecision} from './claim-ledger-veto.js';
+import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
 
 export const UNIFIED_ADMISSION_ORIGIN=RATED_ADMISSION_ORIGIN;
 export const UNIFIED_ADMISSION_SOURCE='unified_admission';
@@ -175,9 +176,8 @@ export function proofFromDiscoveryRow(row){
  try{entry=JSON.parse(row.payload_json);}catch{return refuse('payload');}
  if(!plainValue(entry))return refuse('payload');
  if(String(entry.tmdbId??'')!==tmdb||entry.canonicalIdentity!=='tmdb:'+tmdb||entry.mediaType==='tv'||entry.kind==='tv')return refuse('not_eligible');
- const excluded=globalThis.policyExcludedPresentedFilm;
- if(typeof excluded!=='function')throw failed('film_person_unavailable');
- if(excluded(entry)===true)return refuse('policy_excluded');
+ if(typeof presentedFilmPolicy!=='function')throw failed('film_person_unavailable');
+ if(presentedFilmPolicy(entry)===true)return refuse('policy_excluded');
  const generation=Number(row.generation);
  if(!Number.isSafeInteger(generation)||generation<0)return refuse('generation');
  const observationKey=row.observation_key==null?null:String(row.observation_key);
