@@ -1640,12 +1640,19 @@ let findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error
 let findsPeople={generation:undefined,reader:undefined,cache:new Map(),inflight:new Set()};
 function findsPersonRoute(field,id){
  const role=field==='directors'?'director':'actor';
- if(typeof id!=='string'||id.length>200||/[\s#&?]/.test(id))return null;
+ if(typeof id!=='string'||!id||id.length>200||/[\s#&?]/.test(id))return null;
+ const reader=findsSource.personReader;
+ if(reader?.mode==='canonical'&&Number.isInteger(reader.generation)){
+  const key=id.startsWith('person:')?id.slice(7):id;
+  if(!key||key.startsWith('person:')||key.length>200)return null;
+  if(!/^(?:(?:tmdb_)?(?:actor|director)\/[^/]+|[^/]+)$/.test(key))return null;
+  return {field,role,id,path:'/api/d1/persons/'+key.split('/').map(encodeURIComponent).join('/')+'/identity'};
+ }
  const match=/^(tmdb_)?(actor|director)\/([^/]+)$/.exec(id);
- if(match){if(match[2]!==role)return null;return {field,role,id,path:'/api/d1/persons/'+(match[1]||'')+match[2]+'/'+encodeURIComponent(match[3])+'/identity'};}
- if(findsSource.personReader?.mode!=='canonical'||id.includes('/'))return null;
- return {field,role,id,path:'/api/d1/persons/'+encodeURIComponent(id)+'/identity'};
+ if(!match||match[2]!==role)return null;
+ return {field,role,id,path:'/api/d1/persons/'+(match[1]||'')+match[2]+'/'+encodeURIComponent(match[3])+'/identity'};
 }
+function findsRecordId(id){return id.startsWith('person:')?id:'person:'+id;}
 function findsPersonLabel(field,id){
  const people=report?.people?.[field];
  const found=Array.isArray(people)?people.find(person=>person&&person.id===id):null;
@@ -1653,40 +1660,52 @@ function findsPersonLabel(field,id){
  return name||(field==='directors'?'режиссёр':'актёр');
 }
 // Canonical mode uses the holder filmography as typed tmdb keys. It does not require co_credit. A body from the other mode matches nothing.
-function findsCanonicalAccepted(body,route){
- if(!body||body.source!=='d1'||body.mode!=='canonical'||!Number.isInteger(body.generation)||body.bounded!==false||body.recordId!=='person:'+route.id)return null;
- const limitations=body.limitations;
- if(!Array.isArray(limitations)||['neighborhood_bounded','films_withheld','membership_truncated','namesakes_truncated'].some(name=>limitations.includes(name)))return null;
- const surface=body.films?.[route.role];
+function findsTypedRole(surface){
  if(!surface||surface.state!=='trusted'||!Array.isArray(surface.catalog))return null;
  const ids=[];
  for(const id of surface.catalog){if(typeof id!=='string'||!/^tmdb:[1-9]\d{0,11}$/.test(id))return null;ids.push(id);}
  return ids;
 }
+function findsCanonicalAccepted(body,route){
+ if(!body||body.source!=='d1'||body.mode!=='canonical'||!Number.isInteger(body.generation)||body.bounded!==false||body.recordId!==findsRecordId(route.id))return null;
+ const limitations=body.limitations;
+ if(!Array.isArray(limitations)||['neighborhood_bounded','films_withheld','membership_truncated','namesakes_truncated'].some(name=>limitations.includes(name)))return null;
+ const actor=findsTypedRole(body.films?.actor),director=findsTypedRole(body.films?.director);
+ if(!actor||!director)return null;
+ return {actor,director};
+}
 // A confirmed cross-source answer is unbounded, trusted and verified, and carries co_credit for this role.
 // Owner decisions and role links are not in D1; a body that does not say so is not applied. Anything else matches no catalog film.
-function findsPersonAccepted(body,route){
- const reader=findsSource.personReader;
- if(reader?.state==='unavailable')return null;
- if(reader?.mode==='canonical'||body?.mode==='canonical'){
-  if(reader?.mode!=='canonical'||body?.mode!=='canonical'||body.generation!==reader.generation)return null;
-  return findsCanonicalAccepted(body,route);
- }
- if(!body||typeof body!=='object'||Array.isArray(body))return null;
- if(body.source!=='d1'||body.authoritative!==false||body.bounded!==false)return null;
- if(body.recordId!=='person:'+route.id)return null;
- const limitations=body.limitations;
- if(!Array.isArray(limitations)||limitations.includes('neighborhood_bounded')||limitations.includes('namesakes_truncated'))return null;
- if(!limitations.includes('owner_decisions_not_stored')||!limitations.includes('role_links_not_stored'))return null;
+function findsLegacyRole(body,role){
  const reference=body.reference;
  if(!reference||reference.state!=='trusted'||reference.crossSource!=='verified'||!Array.isArray(reference.links))return null;
- const evidence=reference.links.filter(link=>link&&link.basis==='co_credit'&&Array.isArray(link.roles)&&link.roles.includes(route.role));
+ const evidence=reference.links.filter(link=>link&&link.basis==='co_credit'&&Array.isArray(link.roles)&&link.roles.includes(role));
  if(!evidence.length)return null;
- const surface=body.films?.[route.role];
+ const surface=body.films?.[role];
  if(!surface||surface.state!=='trusted'||surface.crossSource!=='verified'||!Array.isArray(surface.catalog))return null;
  const ids=[];
  for(const id of surface.catalog)if(typeof id==='string'&&/^film:tmdb:\d+$/.test(id))ids.push(id);
  return ids;
+}
+function findsPersonAccepted(body,route){
+ const reader=findsSource.personReader;
+ if(reader?.state==='unavailable')return null;
+ if(reader&&(reader.mode!=='legacy'&&reader.mode!=='canonical'||!Number.isInteger(reader.generation)))return null;
+ if(reader?.mode==='canonical'||body?.mode==='canonical'){
+  if(reader?.mode!=='canonical'||body?.mode!=='canonical'||body.generation!==reader.generation)return null;
+  return findsCanonicalAccepted(body,route);
+ }
+ if(reader?.mode==='legacy'&&(body?.mode!=='legacy'||body?.generation!==reader.generation))return null;
+ if(body?.mode==='legacy'&&!reader)return null;
+ if(!body||typeof body!=='object'||Array.isArray(body))return null;
+ if(body.source!=='d1'||body.authoritative!==false||body.bounded!==false)return null;
+ if(body.recordId!==findsRecordId(route.id))return null;
+ const limitations=body.limitations;
+ if(!Array.isArray(limitations)||limitations.includes('neighborhood_bounded')||limitations.includes('namesakes_truncated'))return null;
+ if(!limitations.includes('owner_decisions_not_stored')||!limitations.includes('role_links_not_stored'))return null;
+ const actor=findsLegacyRole(body,'actor'),director=findsLegacyRole(body,'director');
+ if(route.role==='actor'&&!actor||route.role==='director'&&!director)return null;
+ return {actor:actor||[],director:director||[]};
 }
 function findsTypedMovie(film){
  const id=typeof film?.id==='string'?film.id:'';
@@ -1717,11 +1736,11 @@ function findsPersonView(){
  const people=[];
  for(const item of selected){
   if(!item.route){refused=true;continue;}
-  const cached=findsPeople.cache.get(generation+'\n'+item.route.path);
+  const cached=findsPeople.cache.get(findsReaderKey()+'\n'+generation+'\n'+item.route.path);
   if(!cached||cached.status==='loading'){pending=true;continue;}
   if(cached.status==='error'){failed=true;continue;}
-  if(cached.status!=='ready'){refused=true;continue;}
-  people.push({label:findsPersonLabel(item.field,item.id),catalogIds:findsBindPerson(cached.ids,findsSource.films)});
+  if(cached.status!=='ready'||!cached.roles||!Array.isArray(cached.roles[item.route.role])){refused=true;continue;}
+  people.push({label:findsPersonLabel(item.field,item.id),catalogIds:findsBindPerson(cached.roles[item.route.role],findsSource.films)});
  }
  if(failed)return {active:true,ready:false,pending:false,closed:true,reason:'error',people:[],ids:new Set()};
  if(refused)return {active:true,ready:false,pending:false,closed:true,reason:'refused',people:[],ids:new Set()};
@@ -1733,8 +1752,8 @@ function findsPersonView(){
 function findsReaderKey(){
  const mark=findsSource.personReader;
  if(!mark)return 'standin';
- if(mark.state==='unavailable')return 'unavailable';
- return (mark.mode||'')+'/'+mark.generation;
+ if(mark.state==='unavailable'||(mark.mode!=='legacy'&&mark.mode!=='canonical')||!Number.isInteger(mark.generation))return 'unavailable';
+ return mark.mode+'/'+mark.generation;
 }
 function syncFindsPeople(){
  const generation=report?.runId??null;
@@ -1743,7 +1762,7 @@ function syncFindsPeople(){
  const routes=[];
  for(const field of ['directors','actors']){const route=state[field]?findsPersonRoute(field,state[field]):null;if(route)routes.push(route);}
  for(const route of routes){
-  const cacheKey=generation+'\n'+route.path;
+  const cacheKey=readerKey+'\n'+generation+'\n'+route.path;
   if(findsPeople.cache.has(cacheKey)||findsPeople.inflight.has(cacheKey))continue;
   while(findsPeople.cache.size>=FINDS_PERSON_CACHE)findsPeople.cache.delete(findsPeople.cache.keys().next().value);
   findsPeople.cache.set(cacheKey,{status:'loading'});
@@ -1756,8 +1775,8 @@ async function loadFindsPerson(route,cacheKey,generation,readerKey){
  try{
   const response=await fetch(route.path);
   if(response.ok){
-   const ids=findsPersonAccepted(await response.json(),route);
-   entry=ids?{status:'ready',ids}:{status:'refused'};
+   const roles=findsPersonAccepted(await response.json(),route);
+   entry=roles?{status:'ready',roles}:{status:'refused'};
   }
  }catch{entry={status:'error'};}
  findsPeople.inflight.delete(cacheKey);

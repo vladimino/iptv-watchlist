@@ -1038,8 +1038,6 @@ async function personReaderMark(env){
 }
 function samePersonReader(left,right){return left?.kind===right?.kind&&left?.mode===right?.mode&&left?.generation===right?.generation;}
 async function finishAvailableAnswer(env,answer,predictionClose,finishComposition){
- let personBefore;
- try{personBefore=await personReaderMark(env);}catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
  const titled=await presentAvailableTitles(env,answer);
  if(titled.refusal)return titled.refusal;
  if(titled.gate){
@@ -1047,14 +1045,16 @@ async function finishAvailableAnswer(env,answer,predictionClose,finishCompositio
   const refused=await finishComposition();
   if(refused)return refused;
  }
- try{
-  if(!samePersonReader(personBefore,await personReaderMark(env))){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';throw moved;}
- }catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
+ let personBefore;
+ try{personBefore=await personReaderMark(env);}catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
  if(personBefore.kind==='fenced')answer.personReader={mode:personBefore.mode,generation:personBefore.generation};
  else if(personBefore.kind==='missing')answer.personReader={state:'unavailable'};
- if(!titled.gate)return json(answer);
- try{return await titleReadFinish(env,titled.gate,json(answer));}
+ let response;
+ try{response=titled.gate?await titleReadFinish(env,titled.gate,json(answer)):json(answer);}
  catch(error){const refusal=titleReadRefusal(error);if(refusal)return refusal;throw error;}
+ try{if(!samePersonReader(personBefore,await personReaderMark(env))){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';throw moved;}}
+ catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
+ return response;
 }
 // AIR-937. Finds keeps the catalog record title on the explicit legacy stand-in. Eligibility, findsTitleKey and suppression have already run.
 // held, unavailable and a generation move are the typed 503. They do not fall back to the unlabeled catalog title.

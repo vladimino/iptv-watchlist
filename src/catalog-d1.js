@@ -172,22 +172,29 @@ async function d1SameKeyProjection(db,personIds){
 // The film, witness and namesake probes each stop at cap+1 rows. Past a cap the answer is the same-key records
 // only, so a partial witness or namesake list cannot add a film.
 async function personReadFence(db){
- try{const row=await d1First(db,`SELECT mode,generation FROM canonical_person_authority WHERE id=1`);if(!row||row.mode==null)return {missing:true};return {mode:row.mode==='canonical'?'canonical':'legacy',generation:row.generation??0};}
+ try{const row=await d1First(db,`SELECT mode,generation FROM canonical_person_authority WHERE id=1`);if(!row||(row.mode!=='legacy'&&row.mode!=='canonical')||!Number.isInteger(Number(row.generation)))return {missing:true};return {mode:row.mode,generation:Number(row.generation)};}
  catch(error){if(/no such table/i.test(String(error?.message||error)))return null;throw error;}
 }
 const personProofs=new WeakMap();
 function emptyReference(){return {state:'unknown',crossSource:null,humanId:null,canonicalPersonId:null,formerIds:[],memberIds:[],links:[],reviews:[],externalIds:[],preferred:null,original:null,nameStatus:null,reversal:{destructive:false,stored:false,formerIds:[],splits:[]}};}
+async function filmRevisionSig(env,filmIds){
+ const ids=[...new Set(filmIds)].filter(id=>typeof id==='string'&&id.startsWith('film:')).sort();
+ if(!ids.length)return '';
+ const rows=await d1Rows(env.DB,"SELECT id,revision FROM canonical_revision WHERE kind='film' AND id IN (SELECT value FROM json_each(?))",[JSON.stringify(ids)]);
+ const revision=new Map(rows.map(row=>[row.id,Number(row.revision)]));
+ return ids.map(id=>id+'='+(revision.has(id)?revision.get(id):0)).join('\n');
+}
 async function typedFindsKeys(env,filmIds){
  const ids=[...new Set((filmIds||[]).filter(id=>typeof id==='string'&&id.startsWith('film:')))];
- if(!ids.length)return [];
+ if(!ids.length)return {keys:[],ids:[]};
  const proofs=await CanonicalCatalogReader.catalogFilmIdentityProofs(env,ids,{lids:'many'});
  const keys=[];
- for(const id of ids){const proof=proofs.get(id);if(proof?.state==='ok'&&proof.tmdb)keys.push('tmdb:'+proof.tmdb);}
- return [...new Set(keys)];
+ for(const id of ids){const proof=proofs.get(id);if(proof?.state==='ok'&&/^[1-9]\d{0,11}$/.test(String(proof.tmdb||'')))keys.push('tmdb:'+proof.tmdb);}
+ return {keys:[...new Set(keys)],ids};
 }
 async function d1CanonicalPersonIdentity(env,db,id,authoritative,request,proof){
  const read=await CanonicalCatalogReader.canonicalPersonRead(env,id,proof);
- if(request)personProofs.set(request,{mode:proof.mode,generation:proof.generation,holder:read.id,revision:read.stamp?.revision??0,sig:read.stamp?.sig??''});
+ if(request)personProofs.set(request,{mode:proof.mode,generation:proof.generation,holder:read.id,revision:read.stamp?.revision??0,sig:read.stamp?.sig??'',filmSig:''});
  if(!read.found)return null;
  const limitations=['owner_decisions_not_stored','role_links_not_stored',...(read.limitations||[])];
  const withheld=read.memberCut||read.filmCut||read.keysCut||read.formerCut;
@@ -211,11 +218,13 @@ async function d1CanonicalPersonIdentity(env,db,id,authoritative,request,proof){
   const watched=new Set(ids.length?(await d1Rows(db,`select film_id id from watchlist_film where film_id in (select value from json_each(?))`,[JSON.stringify(ids)])).map(row=>row.id):[]);
   for(const role of ['actor','director'])for(const filmId of read.films[role])surfaces[role][watched.has(filmId)?'watchlist':'catalog'].push(filmId);
  }
- const films={};
+ const films={},proved=[];
  for(const role of ['actor','director']){
-  const catalog=reference.state==='trusted'?await typedFindsKeys(env,surfaces[role].catalog):[];
-  films[role]={state:reference.state,crossSource:null,humanId:reference.humanId,canonicalPersonId:read.id,watchlist:surfaces[role].watchlist,catalog};
+  const typed=reference.state==='trusted'?await typedFindsKeys(env,surfaces[role].catalog):{keys:[],ids:[]};
+  proved.push(...typed.ids);
+  films[role]={state:reference.state,crossSource:null,humanId:reference.humanId,canonicalPersonId:read.id,watchlist:surfaces[role].watchlist,catalog:typed.keys};
  }
+ if(request){const stored=personProofs.get(request);if(stored)stored.filmSig=await filmRevisionSig(env,proved);}
  return {source:'d1',authoritative,recordId:id,mode:'canonical',generation:proof.generation,redirected:read.redirected,canonicalPersonId:read.id,reference,films,limitations,bounded};
 }
 async function d1PersonIdentity(db,id,authoritative=false,env=null,legacy=false,request=null){
@@ -245,14 +254,14 @@ async function d1PersonIdentity(db,id,authoritative=false,env=null,legacy=false,
   const projection=PersonIdentity.projectPersonIdentity({persons,credits,films,decisions:[]});
   const members=PersonIdentity.resolvePersonReference(projection,{recordId:id}).memberIds;
   const missing=members.filter(personId=>!core.has(personId));
-  if(!missing.length)return d1IdentityBody(id,projection,limitations,false,authoritative);
+  if(!missing.length){const body=d1IdentityBody(id,projection,limitations,false,authoritative);if(fence?.mode==='legacy'){body.mode='legacy';body.generation=fence.generation;}return body;}
   const grown=await d1HumanIds(db,missing);
   if(core.size+grown.length>IDENTITY_PERSON_CAP)break;
   for(const personId of grown)core.add(personId);
  }
  if(namesakeCut)limitations.push('namesakes_truncated');
  limitations.push('neighborhood_bounded');
- return d1IdentityBody(id,await d1SameKeyProjection(db,[...seed].sort()),limitations,true,authoritative);
+ const boundedBody=d1IdentityBody(id,await d1SameKeyProjection(db,[...seed].sort()),limitations,true,authoritative);if(fence?.mode==='legacy'){boundedBody.mode='legacy';boundedBody.generation=fence.generation;}return boundedBody;
 }
 // AIR-689 (ADR 0223): four operator views are retired with a typed 410. The exact path shapes are matched on the raw pathname, without decoding, so a malformed percent escape is still a 410.
 // `persons/<role>/<key>/identity` and `status` are retained and never match here; an unknown path is not retired (it keeps 404/503).
@@ -263,8 +272,8 @@ async function catalogD1Dispatch(request,env,url,authoritative=false,gate=null){
  if(!env.DB)return json({error:'D1 is not bound to this Worker'},503);
  const path=url.pathname.slice('/api/d1/'.length);
  if(path==='status')return json(await d1Status(env.DB,authoritative,gate));
- let match=path.match(/^persons\/((?:tmdb_)?(?:actor|director)\/[^/]{1,200})\/identity$/)||path.match(/^persons\/([^/]{1,200})\/identity$/);
- if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}let body;try{body=await d1PersonIdentity(env.DB,'person:'+key,authoritative,env,false,request);}catch(error){const code=error?.code||'';if(code==='canonical_read_unavailable'||code==='canonical_read_not_authoritative'||code==='film_person_unavailable'||code==='film_person_generation_moved'||code==='person_read_invalid'||code==='person_redirect_unresolvable')return json({error:'storage_unavailable',reason:code||'canonical_read_unavailable'},503);throw error;}return body?json(body):json({error:'Person not found'},404);}
+ let match=path.match(/^persons\/((?:person:)?(?:tmdb_)?(?:actor|director)\/[^/]{1,200}|[^/]{1,200})\/identity$/);
+ if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}if(key.startsWith('person:'))key=key.slice(7);if(!key||key.startsWith('person:'))return json({error:'Person not found'},404);let body;try{body=await d1PersonIdentity(env.DB,'person:'+key,authoritative,env,false,request);}catch(error){const code=error?.code||'';if(code==='canonical_read_unavailable'||code==='canonical_read_not_authoritative'||code==='film_person_unavailable'||code==='film_person_generation_moved'||code==='person_read_invalid'||code==='person_redirect_unresolvable')return json({error:'storage_unavailable',reason:code||'canonical_read_unavailable'},503);throw error;}return body?json(body):json({error:'Person not found'},404);}
  return json({error:'Not found'},404);
 }
 // AIR-374 P4: the marker gate of the /api/d1/* views (and of the owner-review overlay, which is reachable only through this route). legacy (the explicit local stand-in only; r2 and prepared markers are refused, ADR 0162) answers exactly as
@@ -292,6 +301,10 @@ async function catalogD1Route(request,env,url){
    const again=await env.DB.prepare(`SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=?) AS revision,(SELECT group_concat(record_id,char(1)) FROM (SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id)) AS sig`).bind(holder,holder).first();
    if(!again||again.mode!==proof.mode||again.generation!==proof.generation)return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
    if(proof.holder&&(Number(again.revision??0)!==proof.revision||(again.sig??'')!==proof.sig))return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
+   if(proof.filmSig){
+    const ids=proof.filmSig.split('\n').map(line=>line.split('=')[0]);
+    if(await filmRevisionSig(env,ids)!==proof.filmSig)return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
+   }
   }catch{return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);}
  }
  if(first){

@@ -83,6 +83,16 @@ const tmdb=annBody.reference.externalIds.find(row=>row.scheme==='tmdb_person'&&r
 assert.equal(tmdb.effective,true,'a native key with no assertion row is the holder key');
 assert.equal(tmdb.native,true);
 assert.equal(annBody.reference.humanId,'person:actor/ann');
+assert.equal(annBody.mode,'canonical');
+assert.equal(annBody.generation,1);
+sqlite(`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:live','tmdb','1',1,0,NULL);`);
+const typed=await (await ctx.route(new Request('https://iptv.test/api/d1/persons/person:actor/ann/identity'),{DB:env.DB,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/person:actor/ann/identity'))).json();
+assert.deepEqual(typed.films.actor.catalog,['tmdb:1'],'a proved movie claim is a typed key, including when the path repeats the person prefix');
+assert.equal(typed.films.actor.catalog.includes('film:live'),false);
+let filmReads=0;
+const movingFilm=d1Standin(file,{onQuery:async text=>{if(text.includes("kind='film'")&&++filmReads===2)sqlite(`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:live',1,'${T}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`);}});
+const movedFilm=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/ann/identity'),{DB:movingFilm,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/ann/identity'));
+assert.equal(movedFilm.status,503,'a Film revision bump after the identity proof refuses the typed catalog');
 const zoe=await (await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/zoe/identity'),{DB:env.DB,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/zoe/identity'))).json();
 const borrowed=zoe.reference.externalIds.find(row=>row.scheme==='tmdb_person');
 assert.equal(borrowed.effective,false);
@@ -96,6 +106,8 @@ const legacyRoute=await ctx.route(new Request('https://iptv.test/api/d1/persons/
 assert.equal(legacyRoute.status,200);
 const legacyBody=await legacyRoute.json();
 assert.deepEqual(legacyBody.reference.memberIds,['person:actor/bob']);
+assert.equal(legacyBody.mode,'legacy');
+assert.equal(legacyBody.generation,2);
 let opened=false;
 const opening=d1Standin(file,{onQuery:async text=>{if(!opened&&/from person where id/i.test(text)){opened=true;sqlite(`UPDATE canonical_person_authority SET mode='canonical',generation=3 WHERE id=1`);}}});
 const openedRoute=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/bob/identity'),{DB:opening,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/bob/identity'));
