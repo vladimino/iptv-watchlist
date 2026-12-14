@@ -105,7 +105,7 @@ function admit(file,{filmId='film:tmdb:1',tmdbId=1,mediaKind='movie',ms=1_700_00
  sqlite(file,`INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES (${q(catalog)},${q(String(tmdbId))},${q(mediaKind)},${q(canon)},${observationKey==null?'NULL':q(observationKey)},${q(programme)},${generation},'current',${q(JSON.stringify({discoveredAt:iso}))})`);
 }
 
-assert.equal(fs.readdirSync('migrations').filter(name=>name.endsWith('.sql')).some(name=>fs.readFileSync('migrations/'+name,'utf8').includes('film_discovery_order')),false,'the DDL is not a numbered migration');
+assert.deepEqual(fs.readdirSync('migrations').filter(name=>name.endsWith('.sql')&&fs.readFileSync('migrations/'+name,'utf8').includes('film_discovery_order')),['0078_film_discovery_order.sql']);
 for(const file of ['src/discovery.js','src/discovery-authority.js','src/worker.js'])assert.equal(fs.readFileSync(file,'utf8').includes('film-discovery-order'),false,file+' does not call the writer');
 const source=fs.readFileSync('src/film-discovery-order.js','utf8');
 assert.equal((source.match(/Date\.now\(/g)||[]).length,1,'lease expiry uses the discovery fence clock once');
@@ -463,18 +463,18 @@ function bind([sql,params]){
 // 8. The real mergeFilms adopts the earlier fact and leaves a Letterboxd Film without one.
 {
  const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
- const template=path.join(root,'template.sqlite');
- sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ const load=names=>{const file=path.join(root,'chain-'+names.length+'.sqlite');sqlite(file,names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));return file;};
+ const before=load(files.filter(name=>Number(name.slice(0,4))<78));
+ const template=load(files);
  const {mergeFilms,mutateFilm}=await import('../src/canonical-mutations.js');
  const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE owner_review_authority SET mode='d1',generation=1,writes='open' WHERE id=1;";
  const copy=label=>{const file=path.join(root,label+'.sqlite');fs.copyFileSync(template,file);sqlite(file,OPEN);return file;};
  const at='2026-12-13T18:00:00.000Z';
- const bare=copy('bare');
+ const bare=(()=>{const file=path.join(root,'bare.sqlite');fs.copyFileSync(before,file);sqlite(file,OPEN);return file;})();
  await mutateFilm(envOf(bare),{id:'film:from',expectedRevision:0,at,film:{contractVersion:1,originalTitle:'From',externalIds:[]}});
  await mutateFilm(envOf(bare),{id:'film:to',expectedRevision:0,at,film:{contractVersion:1,originalTitle:'To',externalIds:[]}});
  assert.equal((await mergeFilms(envOf(bare),{from:'film:from',to:'film:to',expected:{from:1,to:1},at,evidence:{verified:true}})).merged,true,'a merge without the columns is unchanged');
  const live=copy('live');
- sqlite(live,FILM_DISCOVERY_ORDER_DDL);
  await mutateFilm(envOf(live),{id:'film:from',expectedRevision:0,at,film:{contractVersion:1,originalTitle:'From',externalIds:[{scheme:'tmdb',value:'1',trusted:true}]}});
  await mutateFilm(envOf(live),{id:'film:to',expectedRevision:0,at,film:{contractVersion:1,originalTitle:'To',externalIds:[{scheme:'tmdb',value:'2',trusted:true}]}});
  await mutateFilm(envOf(live),{id:'film:lb:only',expectedRevision:0,at,film:{contractVersion:1,originalTitle:'Letterboxd',externalIds:[{scheme:'letterboxd',value:'only',trusted:true}]}});

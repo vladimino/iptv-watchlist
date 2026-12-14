@@ -1,4 +1,4 @@
-// AIR-944: the unnumbered discovery-order candidate on the accepted chain head. Offline sqlite only.
+// AIR-944: the numbered 0078 file on predecessor version 77. Later migrations may exist. Offline sqlite only.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -23,19 +23,19 @@ const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies
 const headInfo = chainHead();
 const admitted = numberedCarrier();
 const body = carrierBody();
-if (admitted) {
-  assert.ok(admitted.text.includes(body), 'the numbered file carries the module DDL');
-  assert.match(admitted.text, new RegExp('version = ' + (admitted.version - 1)));
-  assert.equal(admitted.version, headInfo.version);
-  assert.equal(/\?/.test(statementsOf(admitted.text).join('\n')), false);
-} else {
-  assert.equal(admitted, null);
-  assert.equal(headInfo.version >= 77, true, 'the accepted chain includes 0077');
-}
+assert.ok(admitted, '0078 is the numbered carrier');
+assert.equal(admitted.file, '0078_film_discovery_order.sql');
+assert.equal(admitted.version, 78);
+assert.equal(headInfo.version >= 78, true);
+assert.ok(admitted.text.includes(body), 'the numbered file carries the module DDL');
+assert.match(admitted.text, /version = 77/);
+assert.match(admitted.text, /version = 78/);
+assert.equal(/\?/.test(statementsOf(admitted.text).join('\n')), false);
+const numberedStatements = statementsOf(admitted.text);
 
-const head = migrated(headInfo.version);
-assert.equal(version(head), headInfo.version);
-const predecessor = version(head);
+const head = migrated(77);
+assert.equal(version(head), 77);
+const predecessor = 77;
 const T = '2026-12-14T18:00:00.000Z';
 const oldColumns = sql(head, "SELECT name FROM pragma_table_info('film') ORDER BY cid").map(row => row.name);
 assert.equal(oldColumns.some(name => COLUMNS.includes(name)), false);
@@ -62,7 +62,7 @@ async function applyBatch(file, statements) {
   await db.batch(statements.map(text => db.prepare(text).bind()));
 }
 const applied = copyOf(head);
-await applyBatch(applied, candidate.statements);
+await applyBatch(applied, numberedStatements);
 const readback = file => ({
   version: version(file),
   filmSql: filmSql(file),
@@ -101,23 +101,23 @@ const rewritten = copyOf(applied);
 run(rewritten, "UPDATE film SET original_title = 'Changed' WHERE id = 'film:tmdb:1'");
 assert.equal(readback(rewritten).preserved, false);
 
-await assert.rejects(applyBatch(copyOf(applied), candidate.statements));
+await assert.rejects(applyBatch(copyOf(applied), numberedStatements));
 const wrong = copyOf(head);
 run(wrong, "DROP TRIGGER schema_contract_no_downgrade; UPDATE schema_contract SET version = " + (predecessor - 1) + " WHERE id = 1;");
 run(wrong, "CREATE TRIGGER schema_contract_no_downgrade BEFORE UPDATE OF version ON schema_contract FOR EACH ROW WHEN NEW.version < OLD.version BEGIN SELECT RAISE(ABORT, 'schema_contract_downgrade'); END;");
-await assert.rejects(applyBatch(copyOf(wrong), buildCandidate({predecessor}).statements));
+await assert.rejects(applyBatch(copyOf(wrong), numberedStatements));
 assert.equal(version(wrong), predecessor - 1);
 const partial = copyOf(head);
 run(partial, 'ALTER TABLE film ADD COLUMN discovered_at_ms INTEGER;');
-await assert.rejects(applyBatch(copyOf(partial), candidate.statements));
+await assert.rejects(applyBatch(copyOf(partial), numberedStatements));
 assert.equal(version(partial), predecessor);
 const early = copyOf(head);
 run(early, 'CREATE INDEX film_discovery_order ON film (id);');
-await assert.rejects(applyBatch(copyOf(early), candidate.statements));
+await assert.rejects(applyBatch(copyOf(early), numberedStatements));
 assert.equal(version(early), predecessor);
 const atomic = copyOf(head);
 const db = d1Standin(atomic);
-await assert.rejects(db.batch([...candidate.statements.map(text => db.prepare(text).bind()), db.prepare("INSERT INTO schema_contract (id, version, note) VALUES (0, 0, 'x')").bind()]));
+await assert.rejects(db.batch([...numberedStatements.map(text => db.prepare(text).bind()), db.prepare("INSERT INTO schema_contract (id, version, note) VALUES (0, 0, 'x')").bind()]));
 assert.equal(version(atomic), predecessor);
 assert.equal(columnInfo(atomic).some(row => COLUMNS.includes(row.name)), false);
 assert.equal(indexSql(atomic), null);
@@ -136,7 +136,7 @@ assert.equal(sql(applied, "SELECT discovered_at_ms FROM film WHERE id='film:lb:o
 function seekFixture(size) {
   const file = copyOf(head);
   const db = d1Standin(file);
-  return db.batch(candidate.statements.map(text => db.prepare(text).bind())).then(() => {
+  return db.batch(numberedStatements.map(text => db.prepare(text).bind())).then(() => {
     run(file, `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<${size})
      INSERT INTO film (id, contract_version, updated_at, discovered_at_ms, discovery_source, discovery_generation, discovery_programme_run_id, discovery_proof_digest)
      SELECT 'film:'||printf('%05d', i), 1, '${T}',

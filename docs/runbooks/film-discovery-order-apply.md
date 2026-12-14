@@ -1,34 +1,22 @@
-# Canonical Film discovery order: unnumbered schema candidate (AIR-944)
+# Canonical Film discovery order, migration 0078: not applied
 
-ADR 0257 is Accepted. This page is the offline package only. It assigns no migration number and authorizes no production read or write.
+**Status:** numbered and not applied. The owner assigned **0078** to AIR-944 on 14 Dec 2026. Production schema is v77. **This page is not an apply GO.** A deploy applies nothing. Code rollback does not drop the columns.
 
-## What is prepared
+[`migrations/0078_film_discovery_order.sql`](../../migrations/0078_film_discovery_order.sql) guards a complete version 77, applies `FILM_DISCOVERY_ORDER_DDL` from `src/film-discovery-order.js` (the executable body of [`migrations/staged/film-discovery-order.sql`](../../migrations/staged/film-discovery-order.sql)), and raises the version to 78. Five nullable columns on `film` and the expression index `film_discovery_order`. No film row is rewritten. No backfill. No Discovery, TMDB, prediction, flag or Task change.
 
-- Carrier: `migrations/staged/film-discovery-order.sql`. Its executable statements are `FILM_DISCOVERY_ORDER_DDL` in `src/film-discovery-order.js`, byte for byte: five nullable columns on `film` and the expression index `film_discovery_order`.
-- Candidate: `scripts/film-discovery-order-candidate.mjs` `buildCandidate({predecessor})`. The caller passes the accepted chain head. The text is a refusing guard (exact version, `schema_contract_no_downgrade`, table `film`, none of the five columns, no index of that name), the carrier, and one monotonic bump to `predecessor + 1`. It uses no bound parameters. It is not written under `migrations/`.
-- Proof: `tests/film-discovery-order-candidate.mjs` on the accepted chain head (version 77 after migration 0077). The apply is one `d1Standin` batch, the same transaction shape D1 uses, with no bound parameters. Readback compares every pre-existing `film` column on the rows that existed before the batch, all five new values (NULL), the column text and nullability inside `film`'s definition, and the index SQL against the carrier. Other `sqlite_master` definitions stay. A missing row digest, an unreadable readback, a different CHECK, a NOT NULL column, a different index expression and a changed pre-existing column are gaps. A film inserted after the batch is a concurrent insert: the earlier rows still match and it is not treated as an apply rewrite. A wrong version, a partial column, a same-named index and a second apply abort. A statement that fails inside the batch leaves the predecessor untouched. While no numbered file contains the index, the test builds the candidate from the chain head. When a numbered file is admitted, the same test checks that file for the carrier bytes, the predecessor guard and the absence of bound parameters.
+Pins: SHA-256 `6983c376765651ba7ec5484cd2dfe2e8a2792687a73de368163537f5b2e48ad2`, git blob `c9e14d844c6662dc836259256fafe14c5233297a`. Manifest SHA-256 `635dab9e900d4e052972ad7fd64e1a1be13ef4c2c2f5e9f75d54b593b5af7924`. Reference SHA-256 `20709d0fca02e23967cb992e95688deee14fd0bb867537cbf34948834f175066` (`scripts/d1-migration-window-v77-reference.json`).
 
-## Number
+The operator is the existing shared script, one window:
 
-Migration 0077 is applied (AIR-946, the Catalog Enrichment repair index). This package does not reserve the next number. Numbered admission happens when the owner assigns that number. The candidate is then regenerated with the chain head at that time, pinned, and wired as one `--window` of `scripts/d1-migration-window-production.mjs`. If the chain head moves before that assignment, the guard, the bump and this page are re-pinned before review.
+```bash
+node scripts/d1-migration-window-production.mjs --status --target iptv --window v77
+node scripts/d1-migration-window-production.mjs --apply --target iptv --window v77 --through 78 --start 77 --confirm apply --manifest-sha256 635dab9e900d4e052972ad7fd64e1a1be13ef4c2c2f5e9f75d54b593b5af7924 --operator-sha256 <operator digest printed by status>
+```
 
-## Apply envelope (not authorized)
+Do not run `--apply` from this page. `--status` is the read that an authorized session may take before a separate apply GO.
 
-Class: compatible additive. The batch adds nullable columns and one expression index. It updates no film row, no marker, no flag and no Task. Code before and after the apply stays compatible: absent columns are `film_discovery_schema`, a partial set fails closed, and a ready schema serves the indexed keyset. A code rollback does not drop the columns or the index.
+**Readback.** Landed only when the version is 78, the contract is one row, `chain.verified` is true (the stored `film` definition and `film_discovery_order` SQL match the v77 reference, including CHECK text), every pre-existing film column on rows with `rowid` at or below the pre-batch `MAX(rowid)` has the same digest, and every discovery column is still NULL. A film inserted during the batch has a higher rowid and is outside that cohort. A change to a pre-existing column is `existing_rows` and stops as `landed_invariant_failed`. A version that stayed at 77 while a column or the index exists is `write_uncertain`, not `not_landed`. A rejected batch that leaves version 77, the columns absent and the index absent is `statement_failed`. There is no destructive rollback: the version never goes down.
 
-Measured offline on the version-77 chain, SQLite VM steps of each carrier statement, films inserted before the DDL:
+**Cost already measured** on a v77 chain (SQLite VM steps): each of the five `ALTER`s is 3,586 at 200 and at 800 films. `CREATE INDEX` is 9,976 at 200 and 39,376 at 800. Planning aggregate about 14,779 films, so the index is on the order of 7×10^5 steps. Seek steps at 2,000 and 4,000 films stayed flat (first 4411, older 4513, tie 4335, zero 4713).
 
-| Statement | 200 films | 800 films |
-| --- | ---: | ---: |
-| each `ALTER TABLE ... ADD COLUMN` (five, including four CHECKs) | 3,586 | 3,586 |
-| `CREATE INDEX film_discovery_order` | 9,976 | 39,376 |
-
-The five `ALTER`s did not grow with the row count in this range, so the CHECK validation did not add a per-row term to the VM-step counter here. The index grew by about 49 steps per row. The last published film aggregate used for planning is 14,779 films (Catalog Enrichment evidence, 6 Dec 2026). At that slope the index is on the order of 7×10^5 VM steps and the five alters stay in the low tens of thousands if they remain flat. One D1 batch, no bound parameters. No new census. Re-measure on the admitted predecessor if the film count used at apply is materially larger.
-
-The shared operator is not extended with a window for this unnumbered candidate. At admission the numbered file uses that operator's batch, fresh read, atomic guard and stop-on-unknown-readback. Until then there is no apply command.
-
-Serving code does not read a schema version as a floor for these columns. Discovery, TMDB, predictions, flags, Tasks and Access stay unchanged.
-
-## Stop
-
-Stop if the predecessor is not the accepted chain head, the guard would refuse, the readback is missing, or a pre-existing film column or the column/index definition does not match. A new film row by itself is not that failure. Do not retry. Remediation of a partial schema is a separate owner decision. There is no destructive rollback.
+Offline proof: `tests/d1-migration-window-v77.mjs` and `tests/film-discovery-order-candidate.mjs`. The candidate helper is not a second production verifier.

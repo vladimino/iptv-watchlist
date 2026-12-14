@@ -1,6 +1,6 @@
 -- STAGED, UNNUMBERED, NOT APPLIED (AIR-944, ADR 0257 Accepted). Five nullable columns on film and the expression index film_discovery_order.
 -- The statements below are FILM_DISCOVERY_ORDER_DDL in src/film-discovery-order.js, byte for byte. This file reserves no migration number and writes no schema_contract row.
--- Number 0077 is assigned to AIR-946. The next number for this carrier is assigned only after that apply is accepted. A deploy does not apply this file.
+-- The numbered admission is migrations/0078_film_discovery_order.sql. A deploy does not apply either file.
 -- Existing film rows stay as they are: the new columns are NULL, there is no backfill, and no Discovery, TMDB, flag, Task or Predictions path changes.
 
 ALTER TABLE film ADD COLUMN discovered_at_ms INTEGER CHECK (discovered_at_ms IS NULL OR discovered_at_ms > 0);
