@@ -4,7 +4,8 @@ import fs from 'node:fs';
 // Worker names. An ES module gives its exports; a plain script names what it hands over. Neither may import anything.
 // A module that imports one already-scoped binding. The replacement runs in the Worker scope, where that binding exists.
 export function scopedReplacing(file,name,replacement){
- let source=fs.readFileSync(file,'utf8').replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,replacement);
+ let first=true;
+ let source=fs.readFileSync(file,'utf8').replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,()=>{const out=first?replacement:'';first=false;return out;});
  if(/^\s*import\s/m.test(source)||/^export\s*\{/m.test(source))throw new Error(file+' cannot be bundled: it imports or re-exports');
  const exported=[...source.matchAll(/^export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z0-9_]+)/gm)].map(match=>match[1]);
  if(!exported.length)throw new Error(file+' hands over nothing');
@@ -123,7 +124,7 @@ export function scopedFilmAggregate(){
   +scopedImports(resolver,'FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:exportedClasses(resolver)})+'\n'
   // AIR-848: the availability binder (publish attachment plans, Discovery late attachment) reads the resolver's guard and batch; PublishedEpg and DiscoveryAuthority, scoped earlier, late-bind it by name.
   +scopedImports('src/availability-binding.js','AvailabilityBinding','const {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql}=FilmAggregateResolver;\nconst {database,many,one}=FilmPersonAuthority;')+'\n'
-  +scopedImports(aggregate,'FilmAggregate','const {sha256Hex}=Sha256Sync;\nconst {CREDIT_SELECTION_SQL,database}=FilmPersonAuthority;\nconst {localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization}=LocalizationSources;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT}=FilmAggregateResolver;\nconst {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility}=PredictionLidOnly;',{extra:exportedClasses(aggregate)})+'\n'
+  +scopedImports(aggregate,'FilmAggregate','const {sha256Hex}=Sha256Sync;\nconst {CREDIT_SELECTION_SQL,database}=FilmPersonAuthority;\nconst {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT}=FilmAggregateResolver;\nconst {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility}=PredictionLidOnly;',{extra:exportedClasses(aggregate)})+'\n'
   +scoped('src/film-readiness.js','FilmReadiness')+'\n'
   +scopedImports('src/domain/film-dimension-parity.js','FilmDimensionParity','const {isOwnerProjection,resolveLocalization}=LocalizationSources;')+'\n'
   +scopedImports('src/film-readiness-reader.js','FilmReadinessReader','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {countedDatabase,fenceOf,row,digestOf,aliases,pointerRow}=FilmAggregate;\nconst {predictionEvidence}=FilmReadiness;\nconst {predictionFacts}=FilmDimensionParity;')+'\n'

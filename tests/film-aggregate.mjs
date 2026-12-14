@@ -2,6 +2,7 @@
 // discovery and coverage of decision 6b (G1). Synthetic fixtures only, on the sqlite3-CLI D1 stand-in over the full migration chain. ADR 0216 synthetic
 // tests 1-4, 9-25 (15b included), 17 (GET read audit of the dormant route) and the EXPLAIN QUERY PLAN of every new statement. Nothing here touches the
 // Worker bundle, R2, the network or production.
+import {CREDIT_RAW_FACTOR} from '../src/film-person-authority.js';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -320,6 +321,40 @@ function world({lids=['l5'],links=null,records=true}={}){
   const moved=await readFilmAggregate(fenced,'tmdb_5');
   assert.deepEqual([moved.body.display.status,moved.body.display.reason],['unavailable','generation_moved'],'a changed consumed name is caught by the after-read fence');
  }
+ // AIR-764: canonical_person_authority 'canonical' — the same section from the record-keyed credits: one effective credit per holder, the decision 1 order, the shared name
+ // policy over ALL member records (a member's owner name outranks the holder's raw provisional value), an honest partial when the raw probe hit its bound with few Persons,
+ // the after-read fence over the consumed member facts, and the legacy section again after a rollback.
+ {
+  const can=world();
+  const H='person:tmdb_actor/190',M='person:actor/clint-eastwood',B='person:tmdb_actor/191';
+  const person=id=>`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${id}','${id.slice(7)}',1,'${AT}');`;
+  const record=(id,holder)=>`INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('${id}','${holder}','tmdb','${AT}','${AT}');`;
+  const shadow=(id,holder,source,ordinal)=>`INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('film:tmdb:5','${id}','${holder}','actor','${source}',${ordinal},NULL,NULL,'${AT}');`;
+  sqlite(can,person(H)+person(M)+person(B)+record(H,H)+record(M,H)+record(B,B)
+   +`INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES ('${H}','${H}','name','Clint Eastwood','legacy',NULL,'original','${AT}',NULL),('${B}','${B}','name','Gene Hackman','legacy',NULL,'original','${AT}',NULL);`
+   +`INSERT INTO person_alias VALUES ('${H}','name','Clint Eastwood',NULL),('${B}','name','Gene Hackman',NULL);`
+   +`INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('${H}','localization','provisional','ai','Клинт (сырой ИИ)',NULL,'${AT}'),('${M}','localization','reviewed','owner','Клинт Иствуд!','owner','${AT}');`
+   +`INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:tmdb:5','${H}','actor',0),('film:tmdb:5','${M}','actor',1),('film:tmdb:5','${B}','actor',2);`
+   +shadow(H,H,'legacy',0)+shadow(M,H,'legacy',1)+shadow(B,B,'legacy',2)+shadow(B,B,'tmdb',0));
+  const names=out=>out.body.display.credits.items.map(item=>[item.personId,item.ordinal,item.name]);
+  const legacy=await read(can,'tmdb_5');
+  assert.deepEqual(names(legacy),[[H,0,'Клинт (сырой ИИ)'],[M,1,'Клинт Иствуд!'],[B,2,'Gene Hackman']],'legacy mode: the legacy section, unchanged');
+  sqlite(can,"UPDATE canonical_person_authority SET mode='canonical',generation=generation+1 WHERE id=1;");
+  const canonical=await read(can,'tmdb_5');
+  assert.deepEqual(names(canonical),[[H,0,'Клинт Иствуд!'],[B,1,'Gene Hackman']],'canonical mode: one credit per holder, the member owner name, missing displays the original');
+  assert.equal(canonical.body.display.credits.status,'present');
+  // the after-read fence covers the member facts the canonical name consumed
+  const fenced=env(can,{onQuery:text=>{if(text.includes('FROM ratings_document WHERE part=0'))sqlite(can,`UPDATE person_dimension SET value='Другое' WHERE person_id='${M}'`);}});
+  const moved=await readFilmAggregate(fenced,'tmdb_5');
+  assert.deepEqual([moved.body.display.status,moved.body.display.reason],['unavailable','generation_moved'],'a changed member fact is caught by the after-read fence');
+  sqlite(can,`UPDATE person_dimension SET value='Клинт Иствуд!' WHERE person_id='${M}'`);
+  // hundreds of contributions of ONE holder: two Persons, yet the raw probe hit its bound, so the section is partial, never a falsely complete list
+  sqlite(can,Array.from({length:(CREDITS_MAX+1)*CREDIT_RAW_FACTOR},(_,i)=>shadow(H,H,'tmdb',100+i)).join(''));
+  const full=await read(can,'tmdb_5');
+  assert.deepEqual([full.body.display.credits.status,full.body.display.credits.items.length],['partial',2]);
+  sqlite(can,"UPDATE canonical_person_authority SET mode='legacy',generation=generation+1 WHERE id=1;");
+  assert.deepEqual(names(await read(can,'tmdb_5')),names(legacy),'a rollback serves the legacy section again');
+ }
 }
 
 // Test 13: a stale membership projection (drained effects with an owed per-Film write): lag true, source.member from the source authority.
@@ -603,7 +638,7 @@ function world({lids=['l5'],links=null,records=true}={}){
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(build.includes('scopedFilmAggregate()'),'the bundle scopes the aggregate through the one scoped helper');
  for(const name of ['film-readiness','film-readiness-composition'])assert.ok(!build.includes("src/"+name+".js"),name+' stays out of the bundle');
- for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='worker.js'&&f!=='film-aggregate.js'&&f!=='prediction-view-reader.js'&&f!=='film-aggregate-resolver.js'&&f!=='availability-binding.js'&&f!=='availability-reader.js'&&f!=='film-history-aggregate.js'&&f!=='film-history-sources.js'&&f!=='film-readiness-composition.js'&&f!=='film-readiness-reader.js'&&f!=='film-aggregate-route.js'&&f!=='prediction-identity-reader.js'&&f!=='catalog-film-aggregate.js'&&f!=='prediction-coverage-reader.js'&&f!=='prediction-commit-fence.js'&&f!=='film-detail-route.js'&&f!=='film-search-reader.js'))
+ for(const name of fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='worker.js'&&f!=='film-aggregate.js'&&f!=='prediction-view-reader.js'&&f!=='film-aggregate-resolver.js'&&f!=='availability-binding.js'&&f!=='availability-reader.js'&&f!=='film-history-aggregate.js'&&f!=='film-history-sources.js'&&f!=='film-readiness-composition.js'&&f!=='film-readiness-reader.js'&&f!=='film-aggregate-route.js'&&f!=='prediction-identity-reader.js'&&f!=='catalog-film-aggregate.js'&&f!=='prediction-coverage-reader.js'&&f!=='prediction-commit-fence.js'&&f!=='film-detail-route.js'&&f!=='film-search-reader.js'&&f!=='ratings-film-labels.js'))
   assert.ok(!/film-aggregate/.test(fs.readFileSync('src/'+name,'utf8')),name+' must not import the aggregate');
  const consumer=fs.readFileSync('src/catalog-film-aggregate.js','utf8');
  assert.ok(!/from\s+['"]\.\/film-aggregate/.test(consumer),'the film-page consumer names the contract and does not import the aggregate module');
@@ -902,18 +937,18 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
  assert.equal(out.body.sectionsUnavailable,undefined,'no section_read_failed: the resolver\'s generic fallback is not reached');
  assert.ok(e.calls.queries<=REQUEST_STATEMENT_BUDGET);
  // A display processing failure (a malformed result column): display unavailable, the rest intact.
- const display=env(file,{rewrite:sql=>sql.replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
+ const display=env(file,{rewrite:sql=>sql.replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
  const d=await readFilmAggregate(display,'tmdb_5');
  assert.deepEqual([d.http,d.body.display.status,d.body.display.reason],[200,'unavailable','display_unavailable']);
  assert.deepEqual([d.body.personal.status,d.body.predictions.status,d.body.watchlist.status,d.body.availability.status],['present','present','present','present']);
  // Both at once, plus an identity movement during the failure: the whole answer is 503 with no section.
  let moved=false;
- const both=env(file,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits"),onQuery:text=>{if(!moved&&text.includes('FROM published_epg_show')){moved=true;claim(file,'film:tmdb:5','letterboxd','late9');}}});
+ const both=env(file,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits"),onQuery:text=>{if(!moved&&text.includes('FROM published_epg_show')){moved=true;claim(file,'film:tmdb:5','letterboxd','late9');}}});
  const b=await readFilmAggregate(both,'tmdb_5');
  assert.deepEqual([b.http,b.body.identity.reason,Object.keys(b.body).sort()],[503,'identity_moved',['contract','identity']]);
  // With both failing and nothing moved the identity fence still runs and the budget holds.
  const calm=world();
- const bothCalm=env(calm,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
+ const bothCalm=env(calm,{rewrite:sql=>rewrite(sql).replace(/\(SELECT json_group_array\(json_array\(person_id,role,ordinal,name,probe_full,name_facts,original\)\)[\s\S]*?\) AS credits/,"(SELECT '{bad' FROM film WHERE id=? AND ?>0 AND id=? AND ?>0) AS credits")});
  const c=await readFilmAggregate(bothCalm,'tmdb_5');
  assert.deepEqual([c.http,c.body.personal.reason,c.body.display.reason,c.body.availability.status],[200,'ratings_unavailable','display_unavailable','present']);
  assert.ok(bothCalm.calls.queries<=REQUEST_STATEMENT_BUDGET);

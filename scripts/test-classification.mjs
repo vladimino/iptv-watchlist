@@ -420,6 +420,9 @@ export const FILES={
  "canonical-person-writers-shadow.mjs": {
   "suite": "core"
  },
+ "canonical-person-credit-reader-mode.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reader.mjs": {
   "suite": "core"
  },
@@ -2742,6 +2745,9 @@ export const FILES={
   "suite": "core"
  },
  "ratings-event.mjs": {
+  "suite": "core"
+ },
+ "ratings-film-labels.mjs": {
   "suite": "core"
  },
  "ratings-harness.mjs": {

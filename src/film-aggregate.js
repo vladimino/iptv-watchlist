@@ -22,7 +22,8 @@
 // malformed row or a refused marker makes the section `unavailable`, never a negative.
 import {sha256Hex} from './sha256-sync.js';
 import {CREDIT_SELECTION_SQL,database} from './film-person-authority.js';
-import {localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
+import {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
+import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT} from './film-aggregate-resolver.js';
 import {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility} from './prediction-lid-only-exclusion.js';
 
@@ -567,7 +568,7 @@ export const DISPLAY_SQL="WITH RECURSIVE anc(id,parent,depth) AS (SELECT ?,NULL,
  +"(SELECT json_object('mode',mode,'writes',writes,'generation',generation) FROM owner_review_authority WHERE id=1) AS ownerMarker,"
  +'(SELECT json_group_array(json_array(source,value,source_version,provenance_json,observed_at)) FROM (SELECT source,value,source_version,provenance_json,observed_at FROM film_localization_source WHERE film_id=? ORDER BY source LIMIT ?)) AS sources,'
  +"(SELECT json_group_array(json_array(status,source,source_version,provenance_json,value,authority,updated_at)) FROM film_dimension WHERE film_id=? AND dimension='localization') AS dimension,"
- +'(SELECT json_group_array(json_array(person_id,role,ordinal,name)) FROM ('+CREDIT_SELECTION_SQL+')) AS credits';
+ +'(SELECT json_group_array(json_array(person_id,role,ordinal,name,probe_full,name_facts,original)) FROM ('+CREDIT_SELECTION_SQL+')) AS credits';
 // AIR-648 pre-activation gate (owner review of PR #1008, 25 Nov 2026). The owner entries this section consumes are the authority of the owner title only when the owner-review marker
 // says so IN THE SAME SNAPSHOT: mode d1 (the rows are the authority, not an R2 mirror), writes open or held (a held marker still serves its rows), and the generation of EVERY consumed
 // owner row equal to the marker generation (a whole-document commit stamps all rows with the new generation, so a different one is a torn or moved read), every consumed payload valid JSON, and the ancestry and entries inside their bounds. Only then does the caller pass
@@ -627,8 +628,8 @@ async function displaySection(db,fence,resolution){
    else fields.title=resolved.value?{status:'present',value:resolved.value,provenance:resolved.tier,source:resolved.source??null}:{status:'unknown'};
   }
  }
- const truncated=s.credits.length>CREDITS_MAX;
- const credits={status:truncated?'partial':s.credits.length?'present':'unknown',items:s.credits.slice(0,CREDITS_MAX).map(c=>({personId:String(c[0]),role:String(c[1]),ordinal:Number(c[2]),name:typeof c[3]==='string'&&c[3]?c[3]:null}))};
+ const truncated=s.credits.length>CREDITS_MAX||s.credits.some(c=>Number(c[4])===1);
+ const credits={status:truncated?'partial':s.credits.length?'present':'unknown',items:s.credits.slice(0,CREDITS_MAX).map(c=>({personId:String(c[0]),role:String(c[1]),ordinal:Number(c[2]),name:(n=>typeof n==='string'&&n?n:null)(canonicalCreditName({name:c[3],name_facts:c[5],original:c[6]},declaredLanguage).name)}))};
  const statuses=[...Object.values(fields).map(f=>f.status),credits.status];
  const status=statuses.includes('conflict')?'conflict':statuses.every(x=>x==='present')?'present':'partial';
  const section={status,source:'d1:film_metadata',token,fields,credits,ancestry,ownerEvidence:proof.proven?{status:'proven',generation:proof.generation,writes:proof.writes}:{status:'unproven',reason:proof.reason}};
