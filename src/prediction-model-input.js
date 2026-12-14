@@ -236,8 +236,13 @@ const OWNER_MARKER_SQL='SELECT mode,generation,writes FROM owner_review_authorit
 // Credits are paged by (role, ordinal): the first page of every Film of the chunk in one statement, then keyset pages per Film while a page is full. No Film's cast is read in one statement and none is truncated.
 const FIRST_CREDITS_SQL='SELECT film_id,role,ordinal,person_id FROM (SELECT film_id,role,ordinal,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY role,ordinal) AS rn FROM film_person_credit WHERE film_id IN (SELECT value FROM json_each(?))) WHERE rn<=? ORDER BY film_id,role,ordinal';
 const NEXT_CREDITS_SQL='SELECT role,ordinal,person_id FROM film_person_credit WHERE film_id=? AND (role>? OR (role=? AND ordinal>?)) ORDER BY role,ordinal LIMIT ?';
+// Canonical credits are the raw record rows, paged in (role, source ordinal, record, source). The effective credit is computed afterwards: source rank, then that order, one holder per role.
+const FIRST_RECORD_CREDITS_SQL='SELECT film_id,role,source,source_ordinal,record_id,holder FROM (SELECT c.film_id AS film_id,c.role AS role,c.source AS source,c.source_ordinal AS source_ordinal,c.record_id AS record_id,r.person_id AS holder,ROW_NUMBER() OVER (PARTITION BY c.film_id ORDER BY c.role,c.source_ordinal,c.record_id,c.source) AS rn FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.film_id IN (SELECT value FROM json_each(?))) WHERE rn<=? ORDER BY film_id,role,source_ordinal,record_id,source';
+const NEXT_RECORD_CREDITS_SQL='SELECT c.role AS role,c.source AS source,c.source_ordinal AS source_ordinal,c.record_id AS record_id,r.person_id AS holder FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.film_id=? AND c.role=? AND (c.source_ordinal>? OR (c.source_ordinal=? AND c.record_id>?)) ORDER BY c.source_ordinal,c.record_id,c.source LIMIT ?';
+const PERSON_REDIRECT_SQL='SELECT from_id,to_person_id FROM person_redirect WHERE from_id IN (SELECT value FROM json_each(?))';
+const PERSON_MODE_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=1';
 export const CREDIT_PAGE=200;
-export const READ_STATEMENTS=Object.freeze({film:FILM_SQL,titleSource:TITLE_SOURCE_SQL,metadata:META_SQL,fieldRows:FIELD_SQL,revision:REVISION_SQL,personRevision:PERSON_REVISION_SQL,ownerMarker:OWNER_MARKER_SQL,firstCredits:FIRST_CREDITS_SQL,nextCredits:NEXT_CREDITS_SQL});
+export const READ_STATEMENTS=Object.freeze({film:FILM_SQL,titleSource:TITLE_SOURCE_SQL,metadata:META_SQL,fieldRows:FIELD_SQL,revision:REVISION_SQL,personRevision:PERSON_REVISION_SQL,ownerMarker:OWNER_MARKER_SQL,firstCredits:FIRST_CREDITS_SQL,nextCredits:NEXT_CREDITS_SQL,firstRecordCredits:FIRST_RECORD_CREDITS_SQL,nextRecordCredits:NEXT_RECORD_CREDITS_SQL,personRedirect:PERSON_REDIRECT_SQL,personMode:PERSON_MODE_SQL});
 function titleSourceOf(row){
  if(!row)return null;
  let provenance;
@@ -267,7 +272,7 @@ function classifyOriginalProof(storedTitle,titleSource,trustedTmdbId,originalSou
 }
 const noTable=error=>/no such table/i.test(String(error?.cause?.message||error?.message||error));
 // Failures of the shared authority (the marker, the owner-evidence table) fail the whole call closed; every other failure of a read is isolated to the Film it belongs to.
-const GATE_ERRORS=new Set(['film_person_generation_moved','canonical_read_not_authoritative','film_person_held','film_person_unavailable','canonical_read_invalid','canonical_read_bounded','canonical_read_owner_unavailable']);
+const GATE_ERRORS=new Set(['film_person_generation_moved','canonical_read_not_authoritative','film_person_held','film_person_unavailable','canonical_read_invalid','canonical_read_bounded','canonical_read_owner_unavailable','person_reader_unavailable','person_reader_moved']);
 const PERSON_ID=/^person:[a-z_]+\/.+/;
 
 const unknownRecord=(filmId,reason,error)=>({filmId,filmFound:true,state:'unknown',reason,stable:false,inputCoherent:false,modelMetadata:null,fields:{},coverage:null,basis:null,modelInputDigest:null,...(error?{error:error.code||String(error.message)}:{})});
@@ -293,6 +298,97 @@ async function creditsOf(db,id,first,page){
  }
  return rows;
 }
+// Missing or unreadable Person mode fails the call. No table is the explicit stand-in and keeps the legacy credit rows.
+async function personMode(db){
+ let row;
+ try{row=(await many(db,PERSON_MODE_SQL,[]))[0];}
+ catch(error){if(noTable(error))return {mode:'legacy',generation:null,standIn:true};throw error;}
+ if(!row||(row.mode!=='legacy'&&row.mode!=='canonical')||!Number.isInteger(Number(row.generation)))throw failed('person_reader_unavailable');
+ return {mode:row.mode,generation:Number(row.generation),standIn:false};
+}
+function samePersonMode(before,after){
+ return before.standIn===after.standIn&&before.mode===after.mode&&before.generation===after.generation;
+}
+async function rawRecordCredits(db,id,first,page){
+ const take=row=>({role:row.role,source:row.source,sourceOrdinal:Number(row.source_ordinal),recordId:row.record_id,holder:row.holder});
+ const rows=first.map(take);
+ for(const role of ['actor','director']){
+  const have=rows.filter(row=>row.role===role);
+  let last=have.at(-1)||null;
+  for(;;){
+   const more=await many(db,NEXT_RECORD_CREDITS_SQL,[id,role,last?last.sourceOrdinal:-1,last?last.sourceOrdinal:-1,last?last.recordId:'',page]);
+   for(const row of more)rows.push(take(row));
+   if(more.length<page)break;
+   last=take(more.at(-1));
+  }
+ }
+ return rows;
+}
+const sourceRank=row=>row.source==='legacy'?0:1;
+function compareRaw(a,b){
+ if(a.role!==b.role)return a.role<b.role?-1:1;
+ const rank=sourceRank(a)-sourceRank(b);
+ if(rank)return rank;
+ if(a.sourceOrdinal!==b.sourceOrdinal)return a.sourceOrdinal-b.sourceOrdinal;
+ if(a.recordId!==b.recordId)return a.recordId<b.recordId?-1:1;
+ if(a.source!==b.source)return a.source<b.source?-1:1;
+ return 0;
+}
+// Follow a retired holder. A cycle or a hop with two targets is unproved and refuses the Film.
+async function currentHolders(db,ids){
+ const redirect=new Map();
+ const wanted=[...ids];
+ for(let hop=0;hop<8&&wanted.length;hop++){
+  const rows=await many(db,PERSON_REDIRECT_SQL,[JSON.stringify(wanted)]);
+  const next=[];
+  const seen=new Map();
+  for(const row of rows){
+   if(seen.has(row.from_id)&&seen.get(row.from_id)!==row.to_person_id)throw failed('person_reader_ambiguous');
+   seen.set(row.from_id,row.to_person_id);
+  }
+  for(const id of wanted){
+   const to=seen.get(id);
+   if(!to||to===id)continue;
+   if(redirect.has(id))throw failed('person_reader_ambiguous');
+   redirect.set(id,to);
+   next.push(to);
+  }
+  wanted.splice(0,wanted.length,...next);
+ }
+ for(const id of ids){
+  const seen=new Set();
+  let at=id;
+  while(redirect.has(at)){
+   if(seen.has(at))throw failed('person_reader_ambiguous');
+   seen.add(at);at=redirect.get(at);
+  }
+ }
+ const out=new Map();
+ for(const id of ids){
+  const seen=new Set();
+  let at=id;
+  while(redirect.has(at)){if(seen.has(at))throw failed('person_reader_ambiguous');seen.add(at);at=redirect.get(at);}
+  out.set(id,at);
+ }
+ return out;
+}
+// One effective credit per holder and role. The same holder may keep a credit in both roles. Order is role, then decision 1.
+function effectiveCredits(raw,holders){
+ const ordered=raw.slice().sort(compareRaw);
+ const seen=new Set();
+ const ordinal={};
+ const out=[];
+ for(const row of ordered){
+  const holder=holders.get(row.holder);
+  if(!holder)throw failed('person_reader_ambiguous');
+  const key=row.role+'\0'+holder;
+  if(seen.has(key))continue;
+  seen.add(key);
+  out.push({personId:holder,role:row.role,ordinal:ordinal[row.role]??0});
+  ordinal[row.role]=(ordinal[row.role]??0)+1;
+ }
+ return out;
+}
 // Names of ONE Film's Persons, in bounded batches. No cache crosses Films: a name is only ever used with the revision witness taken for the same Film before it was read.
 async function namesOf(env,personIds){
  const out=new Map(),wanted=personIds.filter(id=>PERSON_ID.test(id));
@@ -315,6 +411,7 @@ async function titlesOf(env,ids){
 async function readChunk(env,db,chunk,{creditPage}){
  const gate=await readAuthority(env);
  if(readSource(gate)!=='d1')throw failed('canonical_read_not_authoritative');
+ const modeBefore=await personMode(db);
  const redirects=await resolveRedirects(env,chunk);
  const direct=chunk.filter(id=>redirects.get(id).state==='direct');
  // the opening witnesses come BEFORE the facts they fence: the revision token first (a writer that lands after it and before the Film row is read moves the closing token), then the typed identity read-set, then the owner-review marker
@@ -333,7 +430,8 @@ async function readChunk(env,db,chunk,{creditPage}){
   titleSourceReadFailed=true;return [];
  }):[];
  const fieldRows=ready.length?await many(db,FIELD_SQL,[readyBind]).catch(error=>{if(noTable(error)){provenanceSchema=false;return [];}throw error;}):[];
- const firstCredits=ready.length?group(await many(db,FIRST_CREDITS_SQL,[readyBind,creditPage])):new Map();
+ const canonical=modeBefore.mode==='canonical';
+ const firstCredits=ready.length?group(await many(db,canonical?FIRST_RECORD_CREDITS_SQL:FIRST_CREDITS_SQL,[readyBind,creditPage])):new Map();
  const titles=await titlesOf(env,ready);
  const metaBy=new Map(meta.map(row=>[row.film_id,row])),fieldBy=new Map(),titleSourceBy=new Map();
  if(titleSourceSchema&&!titleSourceReadFailed)for(const row of titleSourceRows)titleSourceBy.set(row.film_id,titleSourceOf(row));
@@ -342,10 +440,12 @@ async function readChunk(env,db,chunk,{creditPage}){
  const assembled=new Map(),failed1=new Map();
  for(const id of ready){
   try{
-   const credits=await creditsOf(db,id,firstCredits.get(id)||[],creditPage),people=uniq(credits.map(c=>c.personId));
+   const raw=canonical?await rawRecordCredits(db,id,firstCredits.get(id)||[],creditPage):null;
+   const credits=canonical?effectiveCredits(raw,await currentHolders(db,new Set(raw.map(row=>row.holder)))):await creditsOf(db,id,firstCredits.get(id)||[],creditPage);
+   const people=uniq(credits.map(c=>c.personId));
    // the Persons' revisions are read BEFORE their names: a name written after this read leaves the old revision against the new name and the closing comparison catches it
    const witnessed=await personRevisions(db,people);
-   assembled.set(id,{credits,people,names:await namesOf(env,people),personRevisions:witnessed});
+   assembled.set(id,{credits,people,names:await namesOf(env,people),personRevisions:witnessed,raw});
   }catch(error){if(GATE_ERRORS.has(error.code))throw error;failed1.set(id,error);}
  }
  // the closing witnesses
@@ -354,6 +454,8 @@ async function readChunk(env,db,chunk,{creditPage}){
  const ownerAfter=await ownerMarkerToken(db);
  const end=await readAuthority(env);
  if(end.state!=='open'||end.generation!==gate.generation)throw failed('film_person_generation_moved');
+ const modeAfter=await personMode(db);
+ if(!samePersonMode(modeBefore,modeAfter))throw failed('person_reader_moved');
  const out=new Map();
  for(const id of chunk){
   const redirect=redirects.get(id);
@@ -363,6 +465,13 @@ async function readChunk(env,db,chunk,{creditPage}){
   const proof=proofBefore.get(id);
   if(proof.state!=='ok'){out.set(id,refusedRecord(id,proof.state==='conflict'?'identity_conflict':proof.state,{detail:proof.reason}));continue;}
   if(failed1.has(id)){out.set(id,unknownRecord(id,'read_failed',failed1.get(id)));continue;}
+  if(canonical){
+   try{
+    const againFirst=group(await many(db,FIRST_RECORD_CREDITS_SQL,[JSON.stringify([id]),creditPage]));
+    const again=await rawRecordCredits(db,id,againFirst.get(id)||[],creditPage);
+    if(JSON.stringify(again)!==JSON.stringify(assembled.get(id).raw)){out.set(id,unknownRecord(id,'membership_moved'));continue;}
+   }catch(error){if(GATE_ERRORS.has(error.code))throw error;out.set(id,unknownRecord(id,'read_failed',error));continue;}
+  }
   // material coherence: the Film revision, the typed identity read-set and the marker did not move between the first and the last read
   const proofSame=JSON.stringify(proofBefore.get(id))===JSON.stringify(proofAfter.get(id));
   if((revisionBefore.get(id)??0)!==(revisionAfter.get(id)??0)){out.set(id,unknownRecord(id,'revision_moved'));continue;}

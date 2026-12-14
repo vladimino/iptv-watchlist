@@ -545,7 +545,7 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  }
  // query plans of the addressed statements and of the identity seam: every real table by index or key, never a scan
  const json=q('["film:tmdb:61"]');
- const binds={film:[json],titleSource:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200]};
+ const binds={film:[json],titleSource:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200],firstRecordCredits:[json,200],nextRecordCredits:['film:tmdb:61','actor',0,0,'person:actor/1',200],personRedirect:[json],personMode:[]};
  const plans=[...Object.entries(M.READ_STATEMENTS).map(([name,text])=>[name,text,binds[name]]),...Object.entries(IDENTITY_PROOF_STATEMENTS).map(([name,text])=>['identity '+name,text,name==='retired'?[q('["61"]')]:[json]])];
  for(const [name,text,params] of plans){
   let at=0;const plan=w.explain(text.replace(/\?/g,()=>q(params[at++])));
@@ -727,5 +727,36 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  const epgInInput=mutate('epg in input',{materialInput(film){const r=p3Adapter.materialInput(film);return {...r,basis:r.basis+JSON.stringify(film.availability)};}});
  for(const mutant of [displayInBasis,ignoresSynopsis,epgInInput]){const result=await P0.runCases(mutant,{only:rowCases});assert.ok(result.results.some(r=>r.status==='fail'),mutant.name+' must fail a P0 case');} }
 
+// Person mode. Legacy stays the film_person_credit signature and does not read the shadow credit table. Canonical signs the current holder, one per role, in decision 1 order.
+{
+ const w=newWorld(),id=await w.film(80);
+ w.calls.length=0;
+ const legacy=await M.readModelInputs(w.e,[id]);
+ assert.equal(legacy.get(id).state,'ready');
+ assert.equal(w.calls.some(text=>text.includes('film_person_credit_record')),false,'legacy reads no shadow credit row');
+ const sig=w.rows(`SELECT group_concat(role || ':' || person_id, '|') AS s FROM (SELECT role, person_id FROM film_person_credit WHERE film_id=${q(id)} ORDER BY role, ordinal)`)[0].s;
+ assert.equal(legacy.get(id).basis.credits_signature,sig);
+ const people=w.rows(`SELECT person_id,role,ordinal FROM film_person_credit WHERE film_id=${q(id)}`);
+ w.sql(`UPDATE canonical_person_authority SET mode='canonical', generation=1, updated_at=${q(AT)} WHERE id=1`);
+ w.calls.length=0;
+ const canonical=await M.readModelInputs(w.e,[id],{creditPage:1});
+ assert.equal(canonical.get(id).basis.credits_signature,'actor:person:director/80-0|actor:person:actor/80-1|director:person:director/80-0','the shadow sibling membership is the signature, and a full page size of 1 still returns every holder');
+ assert.equal(w.calls.some(text=>/FROM film_person_credit WHERE/.test(text)),false,'canonical does not read the legacy credit rows');
+ const actors=people.filter(row=>row.role==='actor').map(row=>row.person_id);
+ const holder='person:actor/holder-80';
+ await w.person(holder,'Один человек');
+ w.sql(`UPDATE person_record SET person_id=${q(holder)}, updated_at=${q(AT)} WHERE record_id IN (${actors.map(q).join(',')})`);
+ const merged=await M.readModelInputs(w.e,[id]);
+ assert.equal(merged.get(id).basis.credits_signature,`actor:${holder}|director:${people.find(row=>row.role==='director').person_id}`);
+ assert.equal(merged.get(id).modelMetadata.actors.length,1);
+ const other=await w.film(81);
+ const together=await M.readModelInputs(w.e,[id,other]);
+ const alone=await M.readModelInputs(w.e,[id]);
+ assert.equal(together.get(id).basis.credits_signature,alone.get(id).basis.credits_signature);
+ assert.equal(together.get(id).basis.credits_signature,merged.get(id).basis.credits_signature);
+ let seen=0;
+ w.state.hook=async text=>{if(text.includes('FROM canonical_person_authority')){seen++;if(seen===2)w.sql(`UPDATE canonical_person_authority SET mode='legacy', generation=2, updated_at=${q(AT)} WHERE id=1`);}};
+ await assert.rejects(M.readModelInputs(w.e,[id]),code('person_reader_moved'));
+}
 fs.rmSync(root,{recursive:true,force:true});
 console.log('prediction model input tests passed');
