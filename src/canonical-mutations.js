@@ -13,6 +13,7 @@ import {readControl,reconcileMetadata} from './film-metadata-provenance.js';
 // AIR-755 (ADR 0236 card S4): the identity-first shadow of the Person and credit writers, appended to the writer's own batch (see that module).
 import {assertNoCreditConflict,creditShadowStatements,mergeFilmShadowStatements,personShadowStatements,plannedHolderOf,readShadowPlan} from './canonical-person-shadow.js';
 import {mergeIndexRefusal,planFilmSearchIndexUnit,planFilmSearchMergeUnit} from './film-search-index-unit.js';
+import {discoveryOrderMergeStatement} from './film-discovery-order.js';
 
 export const MUTATION_STATEMENT_CAP=60;
 const FILM_ID=/^film:.+/;
@@ -136,7 +137,7 @@ async function commit(env,gate,statements,entities,tail=[],index=[],cap=MUTATION
 }
 
 // The pieces the other fenced writers of the canonical domain reuse (the localization source writer); not a second API.
-export const fenced={assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,index,cap)=>commit(env,gate,statements,entities,tail,index,cap),filmId,personId,revisionOf,text,json};
+export const fenced={scopeConditions,schemaScopeOf,assertSql,FENCE,REVISION,BUMP,WITNESS_BUMP,witnessBump,appliedTail,receiptTail,bindProducerFence,bindLetterboxdFence,bindApprovedPins,approvedPinsOf,letterboxdEpochMoved,head:(gate,entities)=>head(gate,entities),MUTATION_STATEMENT_CAP,commit:(env,gate,statements,entities,tail,index,cap)=>commit(env,gate,statements,entities,tail,index,cap),filmId,personId,revisionOf,text,json};
 
 // AIR-599 / ADR 0207 decision 4b: ONLY the Letterboxd producer fence (kind `letterboxd`, the Sync epoch) is bound by the writers that did not bind a producer fence before
 // (the rated admission and the receipt transitions). Any other fence kind on the env is left alone there, so no other producer's batches change.
@@ -168,12 +169,44 @@ function approvedPinsOf(pins){
    return Object.freeze({sql:guard.sql,params:Object.freeze([...guard.params])});
   }));
  }
- return Object.freeze({filmPersonGeneration:pins.filmPersonGeneration,schemaVersion:pins.schemaVersion,ownerReviewGeneration:pins.ownerReviewGeneration,ownerReviewWrites:pins.ownerReviewWrites,...(guards?{guards}:{})});
+ return Object.freeze({filmPersonGeneration:pins.filmPersonGeneration,schemaVersion:pins.schemaVersion,ownerReviewGeneration:pins.ownerReviewGeneration,ownerReviewWrites:pins.ownerReviewWrites,...(pins.schemaScope!==undefined?{schemaScope:schemaScopeOf(pins.schemaScope)}:{}),...(guards?{guards}:{})});
 }
 function bindApprovedPins(gate,pins){gate.approvedPins=approvedPinsOf(pins);return gate;}
+// AIR-930 (owner decision 13.12): an OPT-IN scoped schema compatibility contract for ONE operation, in place of the exact global schema version. A DDL elsewhere in the database must not stop an unrelated operation, but a change to anything this operation reads or
+// writes must. The scope is the full set of schema objects (tables, indexes, triggers, views) whose `tbl_name` is one of the scope tables, each with its exact SQL, where the scope tables are the operation's tables CLOSED over what their own triggers and foreign keys reach (a trigger fires only when ITS table is written, so the dependencies of a write are exactly the tables its triggers and cascades touch; the closure is computed by src/schema-scope.js). It is asserted in
+// the SAME batch as the reservation and as the domain write (both go through approvedPinStatements), so a relevant change between the preflight, the reservation and the commit fails the domain batch whole (no claim, no evidence; a reservation made BEFORE the change stays and is reconciled by the operator's STOP and readback protocol). `schemaVersion` then only acts as a floor (a prerequisite,
+// never the only check). Callers that pass no `schemaScope` keep the exact global equality unchanged.
+const SCOPE_NAME=/^[a-z][a-z0-9_]{0,63}$/,SCOPE_KINDS=['table','index','trigger','view'],SCOPE_MAX_TABLES=80,SCOPE_MAX_OBJECTS=500,SCOPE_MAX_BYTES=393216;
+function schemaScopeOf(scope){
+ const bad=()=>failed('film_person_invalid');
+ if(!scope||typeof scope!=='object'||Array.isArray(scope)||!Array.isArray(scope.tables)||!Array.isArray(scope.objects))throw bad();
+ if(scope.tables.length<1||scope.tables.length>SCOPE_MAX_TABLES||scope.tables.some(name=>typeof name!=='string'||!SCOPE_NAME.test(name))||new Set(scope.tables).size!==scope.tables.length||scope.tables.some((name,i)=>i&&scope.tables[i-1]>=name))throw bad();
+ if(scope.objects.length<1||scope.objects.length>SCOPE_MAX_OBJECTS)throw bad();
+ const seen=new Set();
+ for(const entry of scope.objects){
+  if(!Array.isArray(entry)||entry.length!==4||!SCOPE_KINDS.includes(entry[0])||typeof entry[1]!=='string'||!entry[1]||typeof entry[2]!=='string'||!scope.tables.includes(entry[2])||(entry[3]!==null&&typeof entry[3]!=='string'))throw bad();
+  const id=entry[0]+'\u0000'+entry[1];if(seen.has(id))throw bad();seen.add(id);
+ }
+ if(JSON.stringify(scope.objects).length>SCOPE_MAX_BYTES||scope.objects.some(entry=>Buffer.byteLength(JSON.stringify(entry),'utf8')>SCOPE_CHUNK_BYTES))throw bad();
+ return Object.freeze({tables:Object.freeze([...scope.tables]),objects:Object.freeze(scope.objects.map(entry=>Object.freeze([...entry])))});
+}
+// D1 refuses a statement over 100 KB (bound parameters included) and the footprint of the real chain is ~110 KB, so the exact-SQL assertion is CHUNKED: the table/object COUNT stays one small statement, and every pinned object is then matched
+// exactly (type, name, table, SQL) by one statement per slice of at most SCOPE_CHUNK_BYTES. The slices partition the object list, so the conjunction is the same exact-footprint assertion.
+const SCOPE_CHUNK_BYTES=40000;
+function scopeChunks(objects){
+ const out=[];let cur=[],size=2;
+ for(const object of objects){const n=Buffer.byteLength(JSON.stringify(object),'utf8')+1;if(cur.length&&size+n>SCOPE_CHUNK_BYTES){out.push(cur);cur=[];size=2;}cur.push(object);size+=n;}
+ if(cur.length)out.push(cur);
+ return out;
+}
+function scopeConditions(scope){return [
+ ['(SELECT COUNT(*) FROM sqlite_master WHERE tbl_name IN (SELECT value FROM json_each(?)))=?',[JSON.stringify(scope.tables),scope.objects.length]],
+ ...scopeChunks(scope.objects).map(chunk=>["(SELECT COUNT(*) FROM json_each(?) j JOIN sqlite_master m ON m.type=json_extract(j.value,'$[0]') AND m.name=json_extract(j.value,'$[1]') AND m.tbl_name=json_extract(j.value,'$[2]') AND m.sql IS json_extract(j.value,'$[3]'))=?",[JSON.stringify(chunk),chunk.length]]),
+];}
 const approvedPinStatements=pins=>[
  [assertSql("EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)"),[pins.filmPersonGeneration]],
- [assertSql('EXISTS (SELECT 1 FROM schema_contract WHERE id=1 AND version=?)'),[pins.schemaVersion]],
+ [assertSql(pins.schemaScope?'EXISTS (SELECT 1 FROM schema_contract WHERE id=1 AND version>=?)':'EXISTS (SELECT 1 FROM schema_contract WHERE id=1 AND version=?)'),[pins.schemaVersion]],
+ ...(pins.schemaScope?scopeConditions(pins.schemaScope).map(([sql,params])=>[assertSql(sql),params]):[]),
  [assertSql("EXISTS (SELECT 1 FROM owner_review_authority WHERE id=1 AND mode='d1' AND generation=? AND writes=?)"),[pins.ownerReviewGeneration,pins.ownerReviewWrites]],
  ...(pins.guards||[]).map(guard=>[assertSql(guard.sql),[...guard.params]]),
 ];
@@ -410,6 +443,9 @@ export async function mergeFilms(env,input){
   }else s.push([assertSql('NOT EXISTS (SELECT 1 FROM film_lid_admission WHERE film_id=?)'),[from]]);
  }
  const discarded=[];
+ // Discovery order is a column of the Film row, so the survivor must adopt the earlier proven fact before the retired row is deleted. No statement while the columns are absent; a partial set refuses the merge.
+ const discoveryOrder=await discoveryOrderMergeStatement(db,from,to);
+ if(discoveryOrder)s.push(discoveryOrder);
  // ADR 0214 (AIR-631): with the provenance control row at enforce or hold the metadata of the two Films is merged FIELD-WISE (six values plus their field rows, pins kept, history for every discarded value, release rows around it); the control row is asserted in the batch.
  const control=await readControl(db);
  const meta=control&&control.mode!=='off'?await reconcileMetadata(db,from,to,input?.resolve||{},at):null;
@@ -452,9 +488,9 @@ export async function mergeFilms(env,input){
   // While the index exists, ordinary aliases keep the original contract (the survivor row wins) and the generated merged-name aliases are appended losslessly; without the index the
   // original single copy above is the whole behavior (no unapproved change of the legacy path).
   s.splice(copyAt,1,[s[copyAt][0].replace('WHERE film_id=? ON CONFLICT',"WHERE film_id=? AND kind NOT IN ('merged_title','merged_owner_candidate') ON CONFLICT"),s[copyAt][1]],[MERGED_ALIAS_COPY,[to,from]]);
-  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length);}
+  try{await commit(env,gate,s,entities,[],{insert:[[proofAt,index.proof],[namesAt+1,index.names],[filmDeleteAt+1,index.removal],[unitAt+1,index.unit]]},MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));}
   catch(error){throw await mergeIndexRefusal(error,index);}
- }else await commit(env,gate,s,entities,[],[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length);
+ }else await commit(env,gate,s,entities,[],[],MUTATION_STATEMENT_CAP+shadow.proof.length+shadow.adopt.length+shadow.retire.length+(discoveryOrder?1:0));
  return {merged:true,from,to,revisions:{from:expectedFrom+1,to:expectedTo+1},discarded};
 }
 

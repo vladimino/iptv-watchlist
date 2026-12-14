@@ -369,6 +369,9 @@ export const FILES={
  "historical-inferred-claim-recovery.mjs": {
   "suite": "core"
  },
+ "historical-inferred-claim-scope.mjs": {
+  "suite": "core"
+ },
  "historical-inferred-claim-support.mjs": {
   "suite": "support",
   "note": "AIR-930 library: real migration chain on the sqlite D1 stand-in (exprDepth 100) and the synthetic fixtures shared by the historical-inferred-claim*.mjs tests. Executing this file runs no check."
@@ -641,6 +644,9 @@ export const FILES={
   "suite": "core"
  },
  "d1-migration-window-v73.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v74.mjs": {
   "suite": "core"
  },
  "events-d1-http-env.mjs": {
@@ -956,6 +962,9 @@ export const FILES={
  "staged-catalog-enrichment-episode.mjs": {
   "suite": "core"
  },
+ "staged-watchlist-discovery-receipts.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-events-ui.mjs": {
   "suite": "core"
  },
@@ -1192,6 +1201,10 @@ export const FILES={
  },
  "discovery-activity.mjs": {
   "suite": "core"
+ },
+ "discovery-admission-bundle.mjs": {
+  "suite": "core",
+  "note": "Loads the generated Worker module and admits through the live Discovery hook. No globalThis policy assignment."
  },
  "discovery-admission-packed.mjs": {
   "suite": "core",
@@ -1727,6 +1740,9 @@ export const FILES={
  "film-admission.mjs": {
   "suite": "core"
  },
+ "film-admission-tmdb-first.mjs": {
+  "suite": "core"
+ },
  "film-admission-unified.mjs": {
   "suite": "core"
  },
@@ -1804,6 +1820,9 @@ export const FILES={
   "suite": "core"
  },
  "film-compare.mjs": {
+  "suite": "core"
+ },
+ "film-discovery-order.mjs": {
   "suite": "core"
  },
  "film-history.mjs": {
@@ -2513,9 +2532,13 @@ export const FILES={
   "suite": "core",
   "note": "AIR-834 rework (ADR 0245 P18): the dormant consumer of the explicit journal and closure contracts, proven against a contract fixture; bounds are asserted as relations, no wall-clock or ceiling."
  },
+ "prediction-shadow-ack-candidate.mjs": {
+  "suite": "core",
+  "note": "AIR-924 (ADR 0245 P8/G2 numbered-package preparation): the generator of the numbered shadow acknowledgement candidate is deterministic, pinned and verbatim; the predecessor guard and monotonic bump mechanics are proven on the real v73 chain with a parameterized number (not the final v74 to v75 chain, which needs the actual 0074). No wall-clock or ceiling."
+ },
  "prediction-shadow-backfill.mjs": {
   "suite": "core",
-  "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; counts are asserted as relations, no wall-clock or ceiling."
+  "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; AIR-924 adds the staged unnumbered ack carrier (populated-predecessor preservation, bypass triggers, applied-vector cost measured as VM-step relations, three-stream resume). Counts are asserted as relations, no wall-clock or ceiling."
  },
  "prediction-legacy-holder-loader.mjs": {
   "suite": "core",

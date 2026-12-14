@@ -19,13 +19,17 @@
 //    of each claim just written (read as JSON), the exact evidence proposition, and each owned receipt (pending, this request, this attempt, inside its window).
 //    A failed assertion fails the whole batch; the coordinator re-reads and re-plans in a new reservation (a Film that now exists becomes an attach or present outcome).
 //    A single applied receipt is history, not completion: a key settles only when the CURRENT full-pair read is already complete (both claims, admission row, no veto); otherwise a new attempt attaches the missing facts.
+//    A TMDB-only admission (ADR 0256) is the one exception: one key `admission:tmdb:<n>`, the Film and the trusted tmdb claim, nothing about Letterboxd. That receipt never settles a later pair, and a pair receipt never settles a TMDB-only admission.
 // 3. ORDERED RESERVATION, NO HOLD-AND-WAIT. `admission:lid:<lid>` and `admission:tmdb:<n>` live under the ONE existing admission origin. Keys are acquired in ascending string order (`lid` before `tmdb`), nesting the higher key
 //    inside the run of the lower one; an attempt never waits on a lower key while holding a higher one. LID-first and TMDB-first are symmetric: the attempt holds the key of what it knows while the caller's bounded `acquire` learns the
 //    other identity and its evidence, then RELEASES the hold (a receipt's target is immutable and the pair's Film is known only now), keeps the acquired pair in the attempt (`pendingPair`/`pendingEvidence`, returned on every outcome
 //    that did not commit; nothing is queued) and reserves lid then tmdb. It is never acquired twice by one call, a replan reuses it, and a live reservation of the held key is `wait` (nonblocking: it never sleeps, steals or polls, and
 //    `acquire` is not called). A release that cannot be confirmed is `unknown`, never proceeded past. A moved admission marker is systemic (`film_person_generation_moved`): the attempt's pin is never refreshed.
-// WHAT IT DOES NOT DO: no Discovery, Watchlist, Diary, rated, inferred or Producer wiring; no identity reader change; no `proven_absent`, lid-only or absence rule; no reverse lookup (S4), typed evidence reader (S3) or source adoption
-// (S5 to S8); no inferred pair or raw source id is ever admitted (the proof must be a `page_check` with a digest).
+// WHAT IT DOES NOT DO: no Watchlist, Diary, rated, inferred or Producer wiring, and this module does not import the Discovery adapter or the Discovery producer.
+// The direct TMDB-movie entry (`admitUnified({tmdb, proof})`, ADR 0256) re-reads the current `discovery_admission` row, derives eligibility and the original title
+// from that stored payload, and commits only when the caller's digest is that derivation. The batch asserts those exact payload bytes. The dormant adapter calls
+// this entry. No `proven_absent`, lid-only or absence rule; no reverse lookup. A pair proof is still a `page_check`. A TMDB-movie proof is `discovery_admission`.
+// A bare-id hash, a caller-supplied title, or a proof whose row is excluded or not a movie is refused. The raw payload is never stored on the claim.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {RETRY_POLICY,digestOf} from './canonical-receipts.js';
@@ -37,6 +41,7 @@ import {hasLidAdmissionTable,placeIndex} from './film-admission.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
 import {PAGE_CHECK_ROUTES,evidenceInsertStatement,evidenceKeyOf,evidencePropositionCondition,evidencePropositionRecorded,identityEvidenceStatus,initialSliceShape} from './identity-evidence.js';
 import {claimLedgerEligibleProofGuard,claimLedgerGuardStatement,readClaimLedgerDecision} from './claim-ledger-veto.js';
+import {policyExcludedPresentedFilm as presentedFilmPolicy} from './presented-film-policy.js';
 
 export const UNIFIED_ADMISSION_ORIGIN=RATED_ADMISSION_ORIGIN;
 export const UNIFIED_ADMISSION_SOURCE='unified_admission';
@@ -65,7 +70,7 @@ const own=row=>Number(row.trusted)===1&&Number(row.conflicting)===0;
 const inSet=(set,value)=>set.has(value)?value:'other';
 const STAGES=Object.freeze({authority:'authority',initialPlan:'initial_plan',reserveFirst:'reserve_first',reserveSecond:'reserve_second',freshPlan:'fresh_plan',acquire:'acquire',commit:'commit',receipt:'receipt'});
 const OUTCOME_CODES=new Set(['admitted','attached','present','conflict','refused','wait','redirect','source_unavailable','deferred','unknown','failed','history_exhausted']);
-const REASON_CODES=new Set(['not_proved','in_flight','contended','release_uncertain','target_moved','revision_moved','mint_id_occupied','canonical_identity_mismatch','claim_held_untrusted_or_conflicting','code_on_other_film','evidence_ledger_absent','evidence_not_in_force','film_has_untrusted_claim','identity_collision','ledger_refuted','lid_only_present','other_code_on_film','redirect_survivor_missing','second_trusted_value','split_owners','tmdb_retired','not_verified','film_person_precondition','film_person_revision_conflict']);
+const REASON_CODES=new Set(['not_proved','in_flight','contended','release_uncertain','target_moved','revision_moved','mint_id_occupied','canonical_identity_mismatch','claim_held_untrusted_or_conflicting','code_on_other_film','evidence_ledger_absent','evidence_not_in_force','film_has_untrusted_claim','identity_collision','ledger_refuted','lid_only_present','other_code_on_film','redirect_survivor_missing','second_trusted_value','split_owners','tmdb_retired','not_verified','film_person_precondition','film_person_revision_conflict','proof_digest_mismatch','proof_not_authoritative','source_unavailable','policy_excluded','not_eligible','not_a_current_movie','source_moved','source_payload_missing','payload','canonical_identity','generation']);
 const ERROR_CODES=new Set(['film_person_unavailable','film_person_fence','film_person_precondition','film_person_revision_conflict','film_person_bounded','film_person_reference','film_person_held','film_person_not_open','film_person_generation_moved','film_person_redirect','identity_collision','credit_ordinal_conflict','person_role_collision','person_key_claim_conflict','letterboxd_epoch_fence','letterboxd_admission_closed','letterboxd_admission_unavailable','operation_key_history_exhausted','operation_key_history_oversized','operation_key_moved','operation_key_in_flight','receipt_schema_missing','receipt_baseline_missing','receipt_conflict','admission_not_verified','admission_released','superseded_by_retry']);
 const CAUSE_CLASSES=[['too_many_requests',/too many (api )?requests|too many subrequests/i],['cpu_time',/cpu time limit/i],['memory',/memory limit/i],['overloaded',/overloaded/i],['timeout',/time(d)? ?out|timeout/i],['connection',/network connection lost|connection (lost|reset|closed)/i],['reset',/db reset|was reset/i],['constraint_check',/CHECK constraint failed/i],['constraint_unique',/UNIQUE constraint failed/i],['constraint_foreign_key',/FOREIGN KEY constraint failed/i],['trigger_abort',/RAISE|trigger/i],['sql_error',/SQLITE_|D1_ERROR|syntax error|no such (table|column)/i]];
 const causeClassOf=value=>{const text=String(value??'');for(const [name,pattern] of CAUSE_CLASSES)if(pattern.test(text))return name;return 'other';};
@@ -99,6 +104,102 @@ export function verifiedPair(input){
  if(code!==input.lid)return refuse('source_code_mismatch');
  return {ok:true,proof:{tmdb,lid:input.lid,kind:input.kind,proofDigest:input.proofDigest,sourceCode:code,
   title:typeof input.title==='string'&&input.title.trim()?input.title.trim():null,year:Number.isInteger(input.year)?input.year:null}};
+}
+
+// The only TMDB-movie proof kind (ADR 0256 decision 4). It is not a page check and it is not added to PROOF_KINDS, so a pair cannot use it.
+export const TMDB_MOVIE_PROOF_KIND='discovery_admission';
+const OBSERVATION_KEY=/^[^\u0000-\u001f]{1,200}$/;
+
+// Pure (async for the digest). The source-bound digest of a verified Discovery movie: source, TMDB id, canonical identity, committed generation, observation key
+// where one was recorded, and the title the producer's unit already reads. Never a hash of the bare id. The caller passes these facts; this function hashes them.
+export function tmdbMovieProofDigest(facts){
+ const tmdb=typeof facts?.tmdb==='number'?String(facts.tmdb):facts?.tmdb;
+ if(typeof tmdb!=='string'||!TMDB.test(tmdb))throw invalidBecause('invalid_tmdb');
+ const observationKey=facts.observationKey??null;
+ if(observationKey!==null&&(typeof observationKey!=='string'||!OBSERVATION_KEY.test(observationKey)||observationKey.startsWith('film:')||observationKey.startsWith('person:')))throw invalidBecause('observation_key');
+ if(!Number.isSafeInteger(facts.generation)||facts.generation<0)throw invalidBecause('generation');
+ const title=facts.title==null?null:facts.title;
+ if(title!==null&&(typeof title!=='string'||!title.trim()))throw invalidBecause('title');
+ return digestOf({source:'discovery',tmdb,canonicalIdentity:'tmdb:'+tmdb,generation:facts.generation,observationKey,title:title===null?null:title.trim()});
+}
+
+// Pure. A verified eligible TMDB movie with no Letterboxd id. The digest is recomputed and must match; a supplied hash of anything else is `proof_digest_mismatch`.
+export async function verifiedTmdbMovie(input){
+ const refuse=reason=>({ok:false,reason});
+ if(!input||typeof input!=='object'||Array.isArray(input))return refuse('not_verified');
+ if(input.lid!==undefined&&input.lid!==null)return refuse('lid_not_allowed');
+ const tmdb=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
+ if(typeof tmdb!=='string'||!TMDB.test(tmdb))return refuse('invalid_tmdb');
+ if(input.kind!==TMDB_MOVIE_PROOF_KIND)return refuse('proof_kind_not_allowed');
+ if(input.source!=='discovery')return refuse('source_not_discovery');
+ if(input.canonicalIdentity!=='tmdb:'+tmdb)return refuse('canonical_identity');
+ if(!Number.isSafeInteger(input.generation)||input.generation<0)return refuse('generation');
+ const observationKey=input.observationKey===undefined?null:input.observationKey;
+ if(observationKey!==null&&(typeof observationKey!=='string'||!OBSERVATION_KEY.test(observationKey)||observationKey.startsWith('film:')||observationKey.startsWith('person:')))return refuse('observation_key');
+ const title=input.title==null?null:input.title;
+ if(title!==null&&(typeof title!=='string'||!title))return refuse('title');
+ const normalizedTitle=typeof title==='string'?title.trim():null;
+ if(typeof title==='string'&&!normalizedTitle)return refuse('title');
+ let digest;
+ try{digest=await tmdbMovieProofDigest({tmdb,generation:input.generation,observationKey,title:normalizedTitle});}
+ catch(error){return refuse(error.reason||'not_verified');}
+ if(typeof input.proofDigest!=='string'||input.proofDigest!==digest)return refuse('proof_digest_mismatch');
+ return {ok:true,proof:{tmdb,kind:input.kind,proofDigest:digest,source:'discovery',canonicalIdentity:'tmdb:'+tmdb,generation:input.generation,observationKey,title:normalizedTitle}};
+}
+
+// The current movie row the TMDB-only proof is derived from. The adapter does not import this module's caller, and this module does not import the adapter or the producer.
+const CURRENT_MOVIE_SQL="SELECT film_id,tmdb_id,media_kind,canonical_identity,observation_key,generation,state,payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'";
+const RUSSIAN_TEXT=/[а-яё]/i;
+const plainValue=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+
+// The original title `admissionInput` / `titleSourceOf` would admit from this entry. A proved Russian title contributes only its originalTitle, which may be absent;
+// anything else keeps the entry title. tests/film-admission-tmdb-first.mjs compares the two so the copy cannot drift.
+function discoveryOriginalTitle(entry){
+ const localized=typeof entry.title==='string'?entry.title:null;
+ const record=plainValue(entry)?entry.titleSource:null;
+ const value=typeof localized==='string'?localized.trim():'';
+ const proved=plainValue(record)&&record.source==='tmdb'&&record.language==='ru'&&record.languageBasis==='explicit'&&!!value&&record.languageValue===value&&RUSSIAN_TEXT.test(value)&&typeof record.observedAt==='string'&&!Number.isNaN(Date.parse(record.observedAt));
+ if(!proved)return localized;
+ const originalTitle=typeof record.originalTitle==='string'&&record.originalTitle.trim()?record.originalTitle.trim():null;
+ return originalTitle;
+}
+
+// The proof facts of one committed current movie row, derived from the stored payload. TV, a mismatched identity and an excluded presentation are refusals.
+// `payloadJson` is the exact stored text so the commit can assert those bytes; it is not written onto the claim and it is not a new fetch.
+export function proofFromDiscoveryRow(row){
+ const refuse=reason=>({ok:false,reason});
+ if(!row||typeof row!=='object'||row.state!=='current'||row.media_kind!=='movie')return refuse('not_a_current_movie');
+ const tmdb=String(row.tmdb_id??'');
+ if(!tmdb||!TMDB.test(tmdb)||row.canonical_identity!=='tmdb:'+tmdb)return refuse('canonical_identity');
+ if(typeof row.payload_json!=='string'||!row.payload_json)return refuse('payload');
+ let entry=null;
+ try{entry=JSON.parse(row.payload_json);}catch{return refuse('payload');}
+ if(!plainValue(entry))return refuse('payload');
+ if(String(entry.tmdbId??'')!==tmdb||entry.canonicalIdentity!=='tmdb:'+tmdb||entry.mediaType==='tv'||entry.kind==='tv')return refuse('not_eligible');
+ if(typeof presentedFilmPolicy!=='function')throw failed('film_person_unavailable');
+ if(presentedFilmPolicy(entry)===true)return refuse('policy_excluded');
+ const generation=Number(row.generation);
+ if(!Number.isSafeInteger(generation)||generation<0)return refuse('generation');
+ const observationKey=row.observation_key==null?null:String(row.observation_key);
+ return {ok:true,facts:{tmdb,generation,observationKey,title:discoveryOriginalTitle(entry)},payloadJson:row.payload_json};
+}
+
+// The authoritative proof of one movie: the current row, re-read here, with eligibility and the original title derived from its payload. A missing row, an excluded
+// presentation or a payload that is not an eligible movie is a refusal. The caller cannot supply a substitute payload.
+export async function authoritativeTmdbMovie(env,tmdb){
+ const id=typeof tmdb==='number'?String(tmdb):tmdb;
+ if(typeof id!=='string'||!TMDB.test(id))return {ok:false,reason:'invalid_tmdb'};
+ const row=await one(database(env),CURRENT_MOVIE_SQL,[id]);
+ if(!row)return {ok:false,reason:'source_unavailable'};
+ const built=proofFromDiscoveryRow(row);
+ if(!built.ok)return built;
+ const raw=built.facts.title;
+ const title=typeof raw==='string'?raw.trim():null;
+ if(typeof raw==='string'&&!title)return {ok:false,reason:'title'};
+ let proofDigest;
+ try{proofDigest=await tmdbMovieProofDigest({tmdb:id,generation:built.facts.generation,observationKey:built.facts.observationKey,title});}
+ catch(error){return {ok:false,reason:error.reason||'not_verified'};}
+ return {ok:true,proof:{tmdb:id,kind:TMDB_MOVIE_PROOF_KIND,proofDigest,source:'discovery',canonicalIdentity:'tmdb:'+id,generation:built.facts.generation,observationKey:built.facts.observationKey,title,payloadJson:built.payloadJson}};
 }
 
 const invalidBecause=reason=>{const error=failed('film_person_invalid');error.reason=reason;return error;};
@@ -247,6 +348,14 @@ function bindPlan(plan,proof){
  }
 }
 
+// One Film upsert and one claim insert, shared by the pair batch and the TMDB-only batch so each statement exists once.
+function filmUpsertStatement(id,identity,title,at){
+ return ["INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET canonical_identity=COALESCE(film.canonical_identity,excluded.canonical_identity),original_title=COALESCE(film.original_title,excluded.original_title),updated_at=excluded.updated_at",[id,identity,title,at]];
+}
+function claimInsertStatement(id,scheme,value,provenanceJson){
+ return ["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,1,0,?) ON CONFLICT(film_id,scheme,value) DO NOTHING",[id,scheme,value,provenanceJson]];
+}
+
 // Pure. The statements of ONE admission batch after the head. `plan` is a mint/attach plan with a full pair; `proof` is the verifiedPair().proof; `evidence` is the planIdentityEvidence plan of the pair's page check (REQUIRED); `digest` is the content
 // digest both reservations were made under; `marks` are EXACTLY the two owned receipts of the two verified identities: [{requestId,attempt,now,operationKey}] for `admission:lid:<lid>` and `admission:tmdb:<n>`.
 // Every assertion is a statement of the fenced batch: a false condition sets film_person_cas.ok to 0, the CHECK fails and the batch rolls back whole.
@@ -300,8 +409,8 @@ export function unifiedStatements({plan,proof,at,requestId,admissionCondition,ma
   statements.push([A("EXISTS (SELECT 1 FROM canonical_write_receipt WHERE request_id=? AND origin=? AND operation_key=? AND operation=? AND content_digest=? AND target_kind='film' AND target_id=? AND planned_revision=?)"),[mark.requestId,UNIFIED_ADMISSION_ORIGIN,mark.operationKey,FILM_ADMISSION_OPERATION,digest,id,plan.revision]]);
  }
  const provenance=scheme=>stable({source:UNIFIED_ADMISSION_SOURCE,adr:'0241',proofKind:proof.kind,proofDigest:proof.proofDigest,scheme,receiptKey:UNIFIED_RECEIPT_KEY});
- statements.push(["INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,1,?,?,?) ON CONFLICT(id) DO UPDATE SET canonical_identity=COALESCE(film.canonical_identity,excluded.canonical_identity),original_title=COALESCE(film.original_title,excluded.original_title),updated_at=excluded.updated_at",[id,'tmdb:'+t,proof.title,at]]);
- for(const scheme of plan.add)statements.push(["INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES (?,?,?,1,0,?) ON CONFLICT(film_id,scheme,value) DO NOTHING",[id,scheme,values[scheme],provenance(scheme)]]);
+ statements.push(filmUpsertStatement(id,'tmdb:'+t,proof.title,at));
+ for(const scheme of plan.add)statements.push(claimInsertStatement(id,scheme,values[scheme],provenance(scheme)));
  statements.push(["INSERT INTO film_alias (film_id,kind,value,provenance_json) VALUES (?,'letterboxd_short_code',?,?) ON CONFLICT(film_id,kind,value) DO NOTHING",[id,proof.sourceCode,stable({source:UNIFIED_ADMISSION_SOURCE,receiptKey:UNIFIED_RECEIPT_KEY})]]);
  statements.push(["INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id) DO NOTHING",[id,t,proof.sourceCode,proof.proofDigest,proof.title,proof.year,UNIFIED_RECEIPT_KEY,'tmdb_'+t,at,requestId,at]]);
  // post-conditions: both claims are the target's trusted rows; each claim written HERE carries this proof's exact provenance (read as JSON, not as a substring); the admission row names the pair
@@ -456,6 +565,182 @@ async function admitPair(env,input,state){
  return result('deferred',{reason:'contended'});
 }
 
+// Pure. A TMDB-only plan matches this proof: mint names the minting spelling and the one tmdb claim; a title fill attaches to the owner that already holds it and adds nothing.
+function bindTmdbPlan(plan,proof){
+ const bad=reason=>{throw invalidBecause(reason);};
+ if(!plan||(plan.outcome!=='mint'&&plan.outcome!=='attach')||plan.lid||!plan.holders||!Array.isArray(plan.chains)||!Array.isArray(plan.add)||!Number.isInteger(plan.revision))bad('plan_shape');
+ if(plan.tmdb!==proof.tmdb)bad('plan_proof_mismatch');
+ const held=!!plan.holders.tmdb;
+ const expected=held?[]:['tmdb'];
+ if(plan.add.length!==expected.length||!expected.every(scheme=>plan.add.includes(scheme)))bad('plan_add_mismatch');
+ if(plan.outcome==='mint'){
+  if(plan.id!==mintId(proof.tmdb)||held||plan.exists||plan.chains.length)bad('plan_mint_mismatch');
+ }else{
+  if(!plan.exists||!held||typeof plan.id!=='string')bad('plan_attach_mismatch');
+  const next=new Map(plan.chains.map(([from,to])=>[from,to]));
+  let current=plan.holders.tmdb;
+  for(let hop=0;current!==plan.id&&next.has(current)&&hop<=REDIRECT_HOPS;hop++)current=next.get(current);
+  if(current!==plan.id)bad('plan_holder_not_the_owner');
+ }
+}
+
+// The reservation digest of a TMDB-only admission. A pair digest never equals it (proof class, no lid), and a later pair attachment is not settled by it.
+export const tmdbAdmissionDigest=({plan,proof})=>digestOf({operation:FILM_ADMISSION_OPERATION,unified:true,proofClass:'tmdb_movie',content:{tmdb:proof.tmdb,kind:proof.kind,proof:proof.proofDigest,source:proof.source,canonicalIdentity:proof.canonicalIdentity,generation:proof.generation,observationKey:proof.observationKey,title:proof.title,target:plan.id}});
+
+const tmdbProvenance=proof=>stable({source:'discovery',verified:true,adr:'0256',proofKind:proof.kind,proofDigest:proof.proofDigest,scheme:'tmdb',generation:proof.generation,canonicalIdentity:proof.canonicalIdentity,observationKey:proof.observationKey});
+
+// Pure. The statements of ONE TMDB-only batch: the Film, the trusted tmdb claim, the proof digest, the single owned mark and the applied tail. Nothing about Letterboxd
+// (no claim, no alias, no admission row, no page-check evidence, no ledger veto). The committed Discovery admission row is re-asserted, including the exact payload the
+// proof was derived from, so a moved generation or a same-generation payload change writes nothing. The payload is a fence, not a stored document.
+export function tmdbOnlyStatements({plan,proof,at,requestId,admissionCondition,marks,digest}){
+ bindTmdbPlan(plan,proof);
+ if(typeof proof.payloadJson!=='string'||!proof.payloadJson)throw invalidBecause('source_payload_missing');
+ if(typeof digest!=='string'||!HEX64.test(digest))throw invalidBecause('digest_or_evidence_missing');
+ const key=keyOfScheme('tmdb',proof.tmdb);
+ if(!Array.isArray(marks)||marks.length!==1||marks[0]?.operationKey!==key)throw invalidBecause('marks_are_not_the_required_pair');
+ const mark=marks[0];
+ if(!mark||typeof mark.requestId!=='string'||!mark.requestId||!Number.isInteger(mark.attempt)||mark.attempt<1||typeof mark.now!=='string'||!mark.now||mark.requestId!==requestId)throw invalidBecause('mark_shape');
+ const A=fenced.assertSql;
+ const id=plan.id,t=plan.tmdb;
+ const target={kind:'film',id};
+ const statements=[];
+ statements.push(authorityAssertion(A,admissionCondition));
+ statements.push([A(plan.outcome==='mint'?'NOT EXISTS (SELECT 1 FROM film WHERE id=?)':'EXISTS (SELECT 1 FROM film WHERE id=?)'),[id]]);
+ statements.push([A('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id]]);
+ for(const [from,to] of plan.chains)statements.push([A('EXISTS (SELECT 1 FROM film_redirect WHERE from_id=? AND to_film_id=?)'),[from,to]]);
+ const holder=plan.holders.tmdb??null;
+ statements.push([A('NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme=? AND value=? AND NOT (film_id IS ? AND trusted=1 AND conflicting=0))'),['tmdb',t,holder]]);
+ statements.push([A('(SELECT COUNT(*) FROM film_external_id WHERE scheme=? AND value=?)=?'),['tmdb',t,holder?1:0]]);
+ statements.push([A('NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value<>? AND trusted=1 AND conflicting=0)'),[id,'tmdb',t]]);
+ statements.push([A('NOT EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND NOT (trusted=1 AND conflicting=0))'),[id,'tmdb']]);
+ statements.push([A('COALESCE((SELECT canonical_identity FROM film WHERE id=?),?)=?'),[id,'tmdb:'+t,'tmdb:'+t]]);
+ statements.push([A(RETIRED_GUARD),[t]]);
+ statements.push([A("EXISTS (SELECT 1 FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current' AND canonical_identity=? AND generation=? AND observation_key IS ? AND payload_json=?)"),[t,proof.canonicalIdentity,proof.generation,proof.observationKey,proof.payloadJson]]);
+ const owned=ownedAttemptCondition({origin:UNIFIED_ADMISSION_ORIGIN,operationKey:key,requestId:mark.requestId,attempt:mark.attempt});
+ statements.push([A(owned.sql),owned.params]);
+ statements.push([A("EXISTS (SELECT 1 FROM canonical_write_receipt WHERE request_id=? AND origin=? AND operation_key=? AND operation=? AND content_digest=? AND target_kind='film' AND target_id=? AND planned_revision=?)"),[mark.requestId,UNIFIED_ADMISSION_ORIGIN,key,FILM_ADMISSION_OPERATION,digest,id,plan.revision]]);
+ statements.push(filmUpsertStatement(id,'tmdb:'+t,proof.title,at));
+ if(plan.outcome==='attach'&&proof.title)statements.push(["UPDATE film SET original_title=? WHERE id=? AND (original_title IS NULL OR TRIM(original_title)='')",[proof.title,id]]);
+ if(plan.add.includes('tmdb'))statements.push(claimInsertStatement(id,'tmdb',t,tmdbProvenance(proof)));
+ statements.push([A('EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0)'),[id,'tmdb',t]]);
+ if(proof.title)statements.push([A('EXISTS (SELECT 1 FROM film WHERE id=? AND original_title=?)'),[id,proof.title]]);
+ if(plan.add.includes('tmdb'))statements.push([A("EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND json_extract(provenance_json,'$.source')=? AND json_extract(provenance_json,'$.proofDigest')=? AND json_extract(provenance_json,'$.scheme')=?)"),[id,'tmdb',t,'discovery',proof.proofDigest,'tmdb']]);
+ statements.push([fenced.BUMP,['film',id,at]]);
+ statements.push(...fenced.appliedTail({requestId:mark.requestId,attempt:mark.attempt,target,now:mark.now}));
+ return statements;
+}
+
+async function storedTitleBlank(env,id){
+ const row=await one(database(env),'SELECT original_title FROM film WHERE id=?',[id]);
+ return !(typeof row?.original_title==='string'&&row.original_title.trim());
+}
+
+// The fenced commit of one TMDB-only admission. Throws the typed errors of the fenced writer; a lost fence, revision, generation or assertion rolls the batch back whole.
+export async function commitTmdbAdmission(env,{plan,proof,at,requestId,marks,authority=null}={}){
+ const checked=await verifiedTmdbMovie(proof);
+ if(!checked.ok)throw invalidBecause(checked.reason);
+ if(typeof proof?.payloadJson!=='string'||!proof.payloadJson)throw invalidBecause('source_payload_missing');
+ const normalized={...checked.proof,payloadJson:proof.payloadJson};
+ const digest=await tmdbAdmissionDigest({plan,proof:normalized});
+ const gate=fenced.bindLetterboxdFence(env,assertWritable(await readAuthority(env)));
+ const admission=authority||await readAdmissionAuthority(env);
+ if(admissionRoute(admission)!=='d1')throw admissionClosedError(admission.mode);
+ const condition=d1BatchCondition(admission);
+ const entities=[{kind:'film',id:plan.id,expected:plan.revision}];
+ const statements=[...fenced.head(gate,entities),...tmdbOnlyStatements({plan,proof:normalized,at,requestId,admissionCondition:condition,marks,digest})];
+ const index=await planFilmSearchIndexUnit(env,{id:plan.id,assertSql:fenced.assertSql,pending:{originalTitle:normalized.title,aliases:[],keepOriginalTitle:true}});
+ await fenced.commit(env,gate,statements,entities,[],placeIndex(statements,index));
+ return {id:plan.id,revision:plan.revision+1,minted:plan.outcome==='mint',added:[...plan.add]};
+}
+
+// A present TMDB plan whose stored title is blank and whose proof carries a title is a title fill, not a completed admission (the producer's blank-title write).
+async function tmdbTitleFill(env,plan,proof){
+ return plan?.outcome==='present'&&!!proof.title&&await storedTitleBlank(env,plan.id);
+}
+
+// The direct TMDB-first entry (ADR 0256 decision 4): one reservation `admission:tmdb:<n>`, no hold and no acquire. The caller's proof is accepted only when it equals the
+// proof derived from the current stored row. A completed claim of that proof is `present` and writes nothing. A proof that does not match the row is refused, and a
+// stored claim is not rewritten. A single-key receipt does not settle a later pair: the pair witness still requires the lid, the admission row and the evidence.
+async function admitTmdbOnly(env,input,state){
+ const named=typeof input.tmdb==='number'?String(input.tmdb):input.tmdb;
+ const checked=await verifiedTmdbMovie(input.proof);
+ if(!checked.ok){const error=failed('admission_not_verified');error.reason=checked.reason;throw error;}
+ const stored=await authoritativeTmdbMovie(env,checked.proof.tmdb);
+ if(!stored.ok){const error=failed('admission_not_verified');error.reason=stored.reason;throw error;}
+ if(stored.proof.proofDigest!==checked.proof.proofDigest||stored.proof.title!==checked.proof.title||stored.proof.generation!==checked.proof.generation||stored.proof.observationKey!==checked.proof.observationKey||stored.proof.canonicalIdentity!==checked.proof.canonicalIdentity){
+  const error=failed('admission_not_verified');error.reason='proof_not_authoritative';throw error;
+ }
+ const proof=stored.proof;
+ if(named!==proof.tmdb){const error=failed('admission_not_verified');error.reason='acquired_proof_tmdb_mismatch';throw error;}
+ const clock=clockOf(input.now),policy=input.policy||RETRY_POLICY;
+ const key=keyOfScheme('tmdb',proof.tmdb);
+ Object.assign(state.trace,{stage:STAGES.initialPlan,role:null,scheme:null});
+ const plan=await planUnifiedAdmission(env,{tmdb:proof.tmdb});
+ if(NON_COMMIT.has(plan.outcome))return result(plan.outcome,{reason:plan.reason??null,id:plan.id??null,detail:plan.detail??null});
+ const fill=await tmdbTitleFill(env,plan,proof);
+ if(plan.outcome==='present'&&!fill)return result('present',{id:plan.id});
+ if(plan.outcome!=='mint'&&!fill)return result('deferred',{reason:'contended',id:plan.id??null});
+ const writing0=fill?{...plan,outcome:'attach',add:[],exists:true}:plan;
+ const digest=await tmdbAdmissionDigest({plan:writing0,proof});
+ const target={kind:'film',id:writing0.id};
+ let outcome=null;
+ Object.assign(state.trace,{stage:STAGES.reserveFirst,role:'first',scheme:'tmdb'});
+ const ran=await underKey(env,{operationKey:key,clock,policy,witness:async()=>{
+  const current=await planUnifiedAdmission(env,{tmdb:proof.tmdb});
+  if(current.outcome!=='present')return null;
+  if(await tmdbTitleFill(env,current,proof))return null;
+  return filmWitnessSpecs(env,current.id);
+ },build:async()=>({
+  target,expectedRevision:writing0.revision,digest,
+  run:async ctx=>{
+   Object.assign(state.trace,{stage:STAGES.freshPlan,role:null,scheme:null});
+   const fresh=await planUnifiedAdmission(env,{tmdb:proof.tmdb});
+   const filling=await tmdbTitleFill(env,fresh,proof);
+   if(fresh.id!==writing0.id||fresh.revision!==ctx.currentRevision){
+    outcome=result('deferred',{reason:fresh.id!==writing0.id?'target_moved':'revision_moved',id:fresh.id??null});
+    return RELEASE;
+   }
+   if(!filling&&(NON_COMMIT.has(fresh.outcome)||fresh.outcome==='present')){
+    outcome=NON_COMMIT.has(fresh.outcome)?result(fresh.outcome,{reason:fresh.reason??null,id:fresh.id??null}):result('present',{id:fresh.id});
+    return RELEASE;
+   }
+   if(filling&&fresh.outcome!=='present'){outcome=result('deferred',{reason:'revision_moved',id:fresh.id??null});return RELEASE;}
+   if(!filling&&fresh.outcome!=='mint'){outcome=result('deferred',{reason:'target_moved',id:fresh.id??null});return RELEASE;}
+   const writing=filling?{...fresh,outcome:'attach',add:[],exists:true}:fresh;
+   const live=await authoritativeTmdbMovie(env,proof.tmdb);
+   if(!live.ok||live.proof.proofDigest!==proof.proofDigest){
+    outcome=result('deferred',{reason:'source_moved',id:writing.id??null});
+    return RELEASE;
+   }
+   const now=clock();
+   const marks=[{requestId:ctx.requestId,attempt:ctx.attempt,now,operationKey:key}];
+   state.trace.stage=STAGES.commit;
+   let committed;
+   try{committed=await commitTmdbAdmission(env,{plan:writing,proof:live.proof,at:now,requestId:ctx.requestId,marks,authority:state.authority});}
+   catch(error){
+    stageLog('film_admission_commit_failed',{code:inSet(ERROR_CODES,error?.code),temporary:error?.temporary===true,causeClass:causeClassOf(error?.cause?.message??error?.message)});
+    throw error;
+   }
+   state.trace.stage=STAGES.receipt;
+   outcome=result(committed.minted?'admitted':'attached',{id:committed.id,added:committed.added,requestIds:[ctx.requestId]});
+   return {revision:committed.revision};
+  },
+ })});
+ if(outcome){
+  const gaveUp=outcome.outcome!=='admitted'&&outcome.outcome!=='attached';
+  if(gaveUp&&ran.status==='reserved'&&!releasedOk(ran.outcome))return result('unknown',{reason:'release_uncertain'});
+  return outcome;
+ }
+ if(ran.status==='wait')return result('wait',{reason:ran.reason??'in_flight',dueAt:ran.dueAt??null,key});
+ if(ran.status==='settled')return result('present',{id:ran.currentTarget?.id??plan.id});
+ if(ran.status==='reserved'){
+  const o=ran.outcome||{};
+  if(o.state==='unknown')return result('unknown',{requestId:ran.requestId,errorClass:o.errorClass??null});
+  if(o.state==='failed'||(o.state==='abandoned'&&!releasedOk(o)))return result('failed',{requestId:ran.requestId,errorClass:o.errorClass??o.receipt?.errorClass??null});
+ }
+ return result('deferred',{reason:'contended'});
+}
+
 // The hold of a first-known identity. LID-first (only the lid is known) and TMDB-first (only the movie id is known) are symmetric: the attempt reserves the key of what it knows, runs the caller's BOUNDED `acquire` to learn the other
 // identity and its evidence, keeps the acquired answer (`state.acquired`, BEFORE any release) and gives the hold up. ADR 0241 decision 7 keeps the held lower key when the same target and digest can be reused; here they cannot: a receipt's
 // target and content digest are immutable and the pair's Film and digest exist only after `acquire`, so the hold is RELEASED and the pair is reserved anew (lid then tmdb). That is a concrete exception with a gap in protection: between the
@@ -569,7 +854,8 @@ async function admitUnifiedRun(env,input,trace){
  for(let round=0;round<ROUNDS;round++){
   const work=state.acquired?{...input,pair:state.acquired.pair,evidence:state.acquired.evidence}:input;
   try{
-   last=work.pair?await admitPair(env,work,state):await admitHeldFirst(env,work,state);
+   const tmdbDirect=!work.pair&&work.proof&&work.acquire===undefined&&(work.lid===undefined||work.lid===null)&&(work.tmdb!==undefined&&work.tmdb!==null);
+   last=work.pair?await admitPair(env,work,state):tmdbDirect?await admitTmdbOnly(env,work,state):await admitHeldFirst(env,work,state);
   }catch(error){
    if(error?.code==='film_person_precondition'||error?.code==='film_person_revision_conflict'){
     // a moved admission marker or generation is systemic: the attempt's pin is never refreshed under it

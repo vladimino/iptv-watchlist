@@ -531,10 +531,9 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(await PublishedEpg.watchlistRootOwned({DB:flaky,BUCKET:made.bucket}),true,'a storage error fails closed');
 }
 // ===== ADR 0232 decision 6 (AIR-743): the serving readout of GET /api/watchlist =====
-// The acknowledgement objects are the frozen on-hold 0058/0059 SQL without their schema-version guard: the capability is proven by the objects (readAckSchema), not by the version.
+// The acknowledgement objects are the staged unnumbered carrier (no guard, no version raise): the capability is proven by the objects (readAckSchema), not by the version.
 {
- const held=name=>fs.readFileSync('migrations/on-hold/'+fs.readdirSync('migrations/on-hold').find(file=>file.startsWith(name)),'utf8')
-  .replace(/INSERT INTO schema_contract \(id, version, note\)[\s\S]*?\n\);\n/,'').replace(/UPDATE schema_contract[\s\S]*?;\n/,'');
+ const staged=fs.readFileSync('migrations/staged/watchlist-discovery-receipts.sql','utf8');
  const Serving=await import('../src/watchlist-discovery-serving.js');
  const made=await arrange();
  const before=await call('/api/watchlist',made);
@@ -547,7 +546,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   const out=await Watchlist.publishSnapshot(db,films,{scanId:'s'+i,observedAt:PAST,completedAt:PAST},{now:NOW});
   assert.equal(out.ok,true,JSON.stringify(out));
  }
- db.sql(held('0058')+'\n'+held('0059'));
+ db.sql(staged);
  const version=v=>db.sql("SELECT snapshot_id AS id FROM watchlist_snapshot WHERE version="+v)[0].id;
  const S1=version(1),S3=version(3);
  assert.equal(db.sql("SELECT version FROM watchlist_current WHERE id=1")[0].version,3);
@@ -701,7 +700,11 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  // Liveness rows are a one-to-one map of the expected (lid, version) keys with 0/1 flags; anything else is unknown, never supersession.
  {
   const isLive=sql=>sql.startsWith('WITH c(lid,version)');
-  for(const [label,results] of [['same-length empty rows',[{},{}]],['duplicate key',[{lid:'w1',version:1,later:0,member:1},{lid:'w1',version:1,later:0,member:1}]],['foreign key',[{lid:'w1',version:1,later:0,member:1},{lid:'zz',version:3,later:0,member:1}]],['invalid flag',[{lid:'w1',version:1,later:2,member:1},{lid:'new1',version:3,later:0,member:1}]],['missing row',[{lid:'w1',version:1,later:0,member:1}]]]){
+  const ok1={lid:'new1',version:1,later:1,member:1},okW={lid:'w1',version:1,later:0,member:1},ok3={lid:'new1',version:3,later:0,member:1};
+  // Each malformed answer except the missing row has exactly the three expected rows, so it reaches the key and flag checks, not the length check.
+  const cases=[['same-length empty rows',[{},{},{}]],['duplicate key',[ok1,okW,ok1]],['foreign key',[ok1,okW,{lid:'zz',version:3,later:0,member:1}]],['invalid later',[ok1,{...okW,later:2},ok3]],['invalid member',[ok1,okW,{...ok3,member:'1'}]],['string version',[ok1,okW,{...ok3,version:'3'}]],['missing row',[ok1,okW]]];
+  for(const [label,results] of cases)if(label!=='missing row')assert.equal(results.length,3,label);
+  for(const [label,results] of cases){
    const out=await read(rig(made.file,(sql,kind)=>kind==='all'&&isLive(sql)?{results}:undefined));
    assert.equal(out.ok,false,label);
    assert.equal(out.reason,'malformed_read',label);
@@ -712,17 +715,28 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.equal(valid.films.new1.occurrence.version,3);
   assert.equal(valid.superseded,1);
  }
- // The liveness plan: the receipt history is scanned once, the change history is reached through the snapshot version index and the change key, membership through its key;
- // nothing is a correlated probe per candidate.
+ // The liveness plan: every probe is addressed by the candidate's lid through the staged indexes; no history table is scanned.
  {
   const {spawnSync}=await import('node:child_process');
   const plan=spawnSync('sqlite3',[made.file],{input:'EXPLAIN QUERY PLAN '+(()=>{const values=["'[{\"lid\":\"w1\",\"version\":1},{\"lid\":\"new1\",\"version\":3}]'","'"+S3+"'",'3',"'"+S3+"'"];let i=0;return Serving.LIVENESS.replace(/\?/g,()=>values[i++]);})()+';',encoding:'utf8'}).stdout.split('\n').map(line=>line.replace(/^[|`\s-]+/,'').trim()).filter(Boolean);
-  assert.ok(!plan.some(line=>/CORRELATED/.test(line)),plan.join('\n'));
-  assert.equal(plan.filter(line=>/^SCAN a\b/.test(line)).length,1,'one pass over the receipt history: '+plan.join(' | '));
-  assert.ok(!plan.some(line=>/^SCAN (w|s|m)\b/.test(line)),'no scan of the change, snapshot or member tables: '+plan.join(' | '));
-  assert.ok(plan.some(line=>/^SEARCH s USING INDEX .*\(version>\?\)/.test(line)));
-  assert.ok(plan.some(line=>/^SEARCH w USING .*\(snapshot_id=\?\)/.test(line)));
-  assert.ok(plan.some(line=>/^SEARCH m USING .*\(snapshot_id=\? AND lid=\?\)/.test(line)));
+  assert.ok(!plan.some(line=>/^SCAN (a|w|s|m)\b/.test(line)),'no scan of the receipt, change, snapshot or member tables: '+plan.join(' | '));
+  assert.ok(plan.some(line=>/^SEARCH a USING COVERING INDEX watchlist_discovery_ack_lid \(lid=\? AND watchlist_version>\?\)/.test(line)),plan.join(' | '));
+  assert.ok(plan.some(line=>/^SEARCH w USING COVERING INDEX watchlist_change_lid \(lid=\?\)/.test(line)),plan.join(' | '));
+  assert.ok(plan.some(line=>/^SEARCH s USING INDEX .*\(snapshot_id=\?\)/.test(line)),plan.join(' | '));
+  assert.ok(plan.some(line=>/^SEARCH m USING .*\(snapshot_id=\? AND lid=\?\)/.test(line)),plan.join(' | '));
+ }
+ // Without either liveness index the readout is typed unknown and attaches nothing: it never falls back to a history scan.
+ for(const index of Object.keys(Serving.LIVENESS_INDEXES)){
+  const file=copy('noindex');
+  d1Standin(file).sql('DROP INDEX '+index);
+  const out=await read(d1Standin(file));
+  assert.equal(out.ok,false,index);
+  assert.equal(out.reason,'liveness_index_absent',index);
+  const route=await call('/api/watchlist',{...made,file});
+  assert.equal(route.status,200);
+  assert.equal(route.body.discovery.state,'unknown');
+  assert.equal(route.body.discovery.reason,'liveness_index_absent');
+  assert.ok(route.body.films.every(film=>film.discovery===undefined),index+': nothing is attached');
  }
  // A growing receipt history changes neither the answer nor the number of statements of the readout.
  {

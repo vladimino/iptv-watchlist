@@ -266,7 +266,8 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
   const full=path.join(root,entry.name);
   return entry.isDirectory()?filesUnder(full,ext):ext.some(suffix=>entry.name.endsWith(suffix))?[full]:[];
  });
- const excluded=new Set(['src/personal-consumer-exits.js','scripts/personal-consumer-inventory.mjs']);
+ // src/schema-scope.js (AIR-930) names the table only in the schema footprint of an operation; it reads no generation and pins nothing.
+ const excluded=new Set(['src/personal-consumer-exits.js','scripts/personal-consumer-inventory.mjs','src/schema-scope.js']);
  const scanned=new Set();
  for(const file of [...filesUnder('src',['.js']),...filesUnder('scripts',['.mjs','.js'])])
   if(/ratings_domain_authority/.test(fs.readFileSync(file,'utf8'))&&!excluded.has(file))scanned.add(file);

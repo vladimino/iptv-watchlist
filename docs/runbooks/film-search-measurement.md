@@ -196,7 +196,7 @@ the standing procedure it parameterizes:
 R1 proves plans and candidate counts; it does not prove traversal. R2 reuses the delivered dark reader
 unchanged — `searchFilms`/`filmSearchResponse` in `src/film-search-reader.js` with its real injected
 collaborators (`ReadModel.displayTitles`, the authority and identity reads) — via the offline operator
-package in `scripts/film-search-r2-harness.mjs` (CLI `classes` / `plan` / `run` / `prove` — `run` emits the W2 operator entry; `prove` rehearses sticky STOP + offline v73 `runShadowLifecycle` export→load→`displayTitles`→8-class traversal; reuses the reviewed
+package in `scripts/film-search-r2-harness.mjs` (CLI `classes` / `plan` / `run` / `prove` — `run` emits the W2 operator entry; `prove` rehearses sticky STOP + offline schema-pin (`SCHEMA_PIN`) `runShadowLifecycle` export→load→`displayTitles`→8-class traversal; reuses the reviewed
 W2 adapter for exports/load; read-only traversal binding with serial sticky STOP; catalog-fact oracle; shared budget holdpoints).
 The exact scoped GO parameters, export closure, binding comparison and **recommended throwaway-shadow
 binding** (production read-only cannot prove same-dataset ordered parity under live index maintenance)
@@ -212,8 +212,12 @@ catalog** name/sort/filter facts (`catalogFromRows`, not the search index alone)
 counts in R1 is never presented as this proof. R2 needs no second reader and no new runtime surface;
 nothing here executes the harness against production or a shadow.
 
+**Rebuild mode (opt-in).** The default `indexMode` stays `captured`: the loaded production index is compared with the catalog image and a mismatch stops the run. A separately authorized attempt may pass `indexMode: 'rebuild'`. That attempt still exports the production index, does not load it, reports `writerIntegrity` (a mismatch stays `inconclusive`, because a multi-table export is not a production snapshot), inserts the image rebuilt by `buildFilmSearchRows` (including `src_mask`) and fails closed if that image does not land. Ordered parity then runs against the rebuilt index. `workBound` and `setMax` stay 200 and 500. A reader, load, schema, fence or budget failure is still a STOP, not a pass. When at most 50 Films differ, the operator writes `budget.writerIntegrityPrivate` with `writePrivateWitness` to a mode-0600 file outside the repository before cleanup, and deletes that file when a follow-up GO is declined or finished, or after seven days. The object is not part of `extractStopEvidence`.
+
 **STOP evidence hand-off.** Every R2 operator must keep the `budget` it passes to `runShadowLifecycle`
-and, after any STOP (in its `catch`, before the guarded drop), record `extractStopEvidence(budget)`. The
+and, on **any** error (in its `catch`, before the guarded drop), record `extractStopEvidence(budget)`. Do
+not make the call conditional on `budget.stop`: checks such as the index-image comparison throw without
+latching it. The
 export is the only STOP evidence that goes into a dated evidence file. It holds:
 - the first STOP context only, which no later queued refusal overwrites. Its `kind` is one of
   `pre_send_refusal`, `in_flight`, `response_validation`, `class_failure` or `phase_failure`
@@ -230,6 +234,9 @@ export is the only STOP evidence that goes into a dated evidence file. It holds:
 - `load`: on `load_refused`, the GO-envelope load diagnostics: `table`, `batchIndex`,
   `attemptedStatements`, `attemptedBytes`, `acceptedBatches`, `acceptedStatements`, `tableStatements`,
   `providerCode`, `providerStatus`, the normalized `reason` and pacer stats.
+- `indexImage`: on an index-image STOP (phase `index_image`), the expected and actual term counts plus,
+  for each side, row counts by kind, affected Films and Films absent from the exported catalog. No term
+  text and no IDs.
 - totals, load pacing and title-resolution stats.
 
 Code values come only from `code`/`reason` fields that the adapter, harness and reader set. Message text
