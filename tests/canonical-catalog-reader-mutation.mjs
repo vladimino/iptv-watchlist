@@ -44,14 +44,14 @@ const CATALOG_D1=[
  ['a moved marker is a 503',"||code==='film_person_generation_moved')return json","||false)return json"],
  ['status carries the flag',"json(await d1Status(env.DB,authoritative,gate))","json(await d1Status(env.DB,false,gate))"],
  ['status carries the marker state and generation',"gate?{state:gate.state,generation:gate.generation}:null","null"],
- ['identity carries the flag',"d1PersonIdentity(env.DB,'person:'+key,authoritative)","d1PersonIdentity(env.DB,'person:'+key)"],
+ ['identity carries the flag',"d1PersonIdentity(env.DB,'person:'+key,authoritative,env,false,request)","d1PersonIdentity(env.DB,'person:'+key,false,env,false,request)"],
  ['bounded identity carries the flag',"limitations,true,authoritative)","limitations,true)"],
  ['unbounded identity carries the flag',"limitations,false,authoritative)","limitations,false)"],
  ['the gate runs before any read',"let response=await catalogD1Dispatch(request,env,url,authoritative,first);","let response=await catalogD1Dispatch(request,env,url,false,null);"],
  ['the marker is re-read after the reads',"if(first){\n  // The marker is read again","if(false){\n  // The marker is read again"],
  ['the re-read compares the generation',"||again.generation!==first.generation)","||false)"],
  ['a failed re-read refuses',"}catch(error){return refuse(error);}\n }\n return response;","}catch(error){}\n }\n return response;"],
- ['the re-read follows the overlay',"response=await OwnerReview.overlayCatalogResponse(env,response);\n if(first){","response=await OwnerReview.overlayCatalogResponse(env,response);\n if(first&&false){"],
+ ['the re-read follows the overlay',"}catch{return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);}\n }\n if(first){","}catch{return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);}\n }\n if(first&&false){"],
 ];
 const WORKER=[
  ['open reads D1, not R2',"if(gate.state==='open')return CanonicalCatalogReader.catalogCanonicalFilmFromD1(env,tmdbId);",''],
