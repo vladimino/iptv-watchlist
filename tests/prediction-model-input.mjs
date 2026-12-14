@@ -12,6 +12,7 @@ import {valueDigest} from '../src/film-metadata-provenance.js';
 import {mutateFilm,mutatePerson} from '../src/canonical-mutations.js';
 import {recordLocalizationSources} from '../src/localization-sources.js';
 import {catalogFilmIdentityBridge,catalogStartedFilm,catalogFilmIdentityProofs,IDENTITY_PROOF_STATEMENTS} from '../src/canonical-catalog-reader.js';
+import {originalName} from '../src/domain/canonical-person-read-model.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as P0 from './prediction-p0/index.mjs';
@@ -545,7 +546,7 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  }
  // query plans of the addressed statements and of the identity seam: every real table by index or key, never a scan
  const json=q('["film:tmdb:61"]');
- const binds={film:[json],titleSource:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200]};
+ const binds={film:[json],titleSource:[json],metadata:[json],fieldRows:[json],revision:[json],personRevision:[json],ownerMarker:[],firstCredits:[json,200],nextCredits:['film:tmdb:61','a','a',0,200],nextRecordCredits:['film:tmdb:61','actor',-1,'','',200],personRedirect:[json],personMode:[]};
  const plans=[...Object.entries(M.READ_STATEMENTS).map(([name,text])=>[name,text,binds[name]]),...Object.entries(IDENTITY_PROOF_STATEMENTS).map(([name,text])=>['identity '+name,text,name==='retired'?[q('["61"]')]:[json]])];
  for(const [name,text,params] of plans){
   let at=0;const plan=w.explain(text.replace(/\?/g,()=>q(params[at++])));
@@ -728,5 +729,89 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  const epgInInput=mutate('epg in input',{materialInput(film){const r=p3Adapter.materialInput(film);return {...r,basis:r.basis+JSON.stringify(film.availability)};}});
  for(const mutant of [displayInBasis,ignoresSynopsis,epgInInput]){const result=await P0.runCases(mutant,{only:rowCases});assert.ok(result.results.some(r=>r.status==='fail'),mutant.name+' must fail a P0 case');} }
 
+// Person mode. Legacy stays the film_person_credit signature and does not read the shadow credit table. Canonical signs the current holder, one per role, in decision 1 order.
+{
+ const w=newWorld(),id=await w.film(80);
+ w.calls.length=0;
+ const legacy=await M.readModelInputs(w.e,[id]);
+ assert.equal(legacy.get(id).state,'ready');
+ assert.equal(w.calls.some(text=>text.includes('film_person_credit_record')),false,'legacy reads no shadow credit row');
+ const sig=w.rows(`SELECT group_concat(role || ':' || person_id, '|') AS s FROM (SELECT role, person_id FROM film_person_credit WHERE film_id=${q(id)} ORDER BY role, ordinal)`)[0].s;
+ assert.equal(legacy.get(id).basis.credits_signature,sig);
+ assert.equal('effectiveCredits' in legacy.get(id),false,'legacy records do not grow a canonical diagnostic');
+ assert.equal(originalName([{kind:'name',value:'Старое',type:'legacy',recordId:'person:a/1'},{kind:'name',value:'Кредит',type:'credit',recordId:'person:a/2'}]),'Кредит');
+ assert.equal(originalName([{kind:'name',value:'Бета',type:'credit',recordId:'person:a/1'},{kind:'name',value:'Альфа',type:'credit',recordId:'person:a/1'}]),'Альфа');
+ const people=w.rows(`SELECT person_id,role,ordinal FROM film_person_credit WHERE film_id=${q(id)}`);
+ w.sql(`INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT film_id,record_id,person_id,role,'bridge',source_ordinal,NULL,NULL,observed_at FROM film_person_credit_record WHERE film_id=${q(id)} AND record_id='person:actor/80-0'`);
+ w.sql(`UPDATE canonical_person_authority SET mode='canonical', generation=1, updated_at=${q(AT)} WHERE id=1`);
+ w.calls.length=0;
+ const canonical=await M.readModelInputs(w.e,[id],{creditPage:1});
+ assert.equal(canonical.get(id).state,'unknown');
+ assert.equal(canonical.get(id).reason,'canonical_signature_unresolved');
+ assert.throws(()=>M.assertCommittable(canonical.get(id)),code('prediction_model_input_not_committable'));
+ assert.throws(()=>M.assertBatchInput(canonical.get(id)),code('prediction_model_input_not_coherent'));
+ assert.equal(M.compareBasis(legacy.get(id).basis,canonical.get(id)).status,'unknown');
+ assert.equal('effectiveCredits' in canonical.get(id),false,'an unproved holder list is not returned as a coherent diagnostic');
+ assert.equal(w.calls.some(text=>/FROM film_person_credit WHERE/.test(text)),false,'canonical does not read the legacy credit rows');
+ const project=rows=>{
+  const raw=rows.map(row=>({role:row.role,source:row.source,sourceOrdinal:Number(row.source_ordinal),recordId:row.record_id,holder:row.holder}));
+  return M.projectEffectiveCredits(raw,new Map(raw.map(row=>[row.holder,row.holder]))).map(credit=>credit.role+':'+credit.personId);
+ };
+ const readPages=(film,page)=>{
+  const out=[];
+  for(const role of ['actor','director']){
+   let ordinal=-1,record='',source='',guard=0;
+   for(;;){
+    const values=[film,role,ordinal,record,source,page];
+    let at=0;
+    const text=M.READ_STATEMENTS.nextRecordCredits.replace(/\?/g,()=>q(values[at++]));
+    const more=w.rows(text);
+    out.push(...more);
+    if(more.length<page)break;
+    const last=more.at(-1);
+    ordinal=Number(last.source_ordinal);record=last.record_id;source=last.source;
+    assert.ok(++guard<20,'the keyset advances');
+   }
+  }
+  return out;
+ };
+ const paged=readPages(id,1),whole=readPages(id,1000);
+ assert.deepEqual(paged,whole,'page size 1 matches one full page, including both sources of one record');
+ assert.deepEqual(project(paged),['actor:person:director/80-0','actor:person:actor/80-1','director:person:director/80-0']);
+ {
+  const values=['film:tmdb:80','actor',5000,'person:actor/z','legacy',200];
+  let at=0;
+  const latePlan=w.explain(M.READ_STATEMENTS.nextRecordCredits.replace(/\?/g,()=>q(values[at++])));
+  assert.ok(latePlan.some(line=>/film_person_credit_record_by_film/.test(line)&&/source_ordinal/.test(line)),latePlan.join(' | '));
+ }
+ const bulk='person:actor/bulk-80';
+ await w.person(bulk,'Много');
+ w.sql(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<599) INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT ${q(id)},${q(bulk)},${q(bulk)},'actor','legacy',i,NULL,NULL,${q(AT)} FROM n`);
+ w.sql(`INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES (${q(id)},${q(bulk)},${q(bulk)},'actor','bridge',500,NULL,NULL,${q(AT)})`);
+ const late=readPages(id,200),oracle=readPages(id,10000);
+ assert.deepEqual(late,oracle,'a late page matches one full read, including a second source at ordinal 500');
+ assert.equal(late.filter(row=>row.record_id===bulk).length,601);
+ const actors=people.filter(row=>row.role==='actor').map(row=>row.person_id);
+ const holder='person:actor/holder-80';
+ await w.person(holder,'Один человек');
+ w.sql(`UPDATE person_record SET person_id=${q(holder)}, updated_at=${q(AT)} WHERE record_id IN (${actors.map(q).join(',')})`);
+ const merged=await M.readModelInputs(w.e,[id]);
+ assert.equal(merged.get(id).state,'unknown');
+ assert.equal('effectiveCredits' in merged.get(id),false);
+ const moved=readPages(id,200);
+ assert.deepEqual(project(moved),[`actor:${holder}`,`actor:${bulk}`,`director:${people.find(row=>row.role==='director').person_id}`]);
+ const other=await w.film(81);
+ const together=await M.readModelInputs(w.e,[id,other]);
+ const alone=await M.readModelInputs(w.e,[id]);
+ assert.equal(together.get(id).reason,alone.get(id).reason);
+ let seen=0;
+ w.state.hook=async text=>{if(text.includes('FROM canonical_person_authority')){seen++;if(seen===2)w.sql(`UPDATE canonical_person_authority SET mode='legacy', generation=2, updated_at=${q(AT)} WHERE id=1`);}};
+ await assert.rejects(M.readModelInputs(w.e,[id]),code('person_reader_moved'));
+}
+{
+ const w=newWorld(),id=await w.film(82);
+ w.state.hook=async text=>{if(text.includes('FROM canonical_person_authority'))throw Object.assign(new Error('down'),{code:'d1_down'});};
+ await assert.rejects(M.readModelInputs(w.e,[id]),code('person_reader_unavailable'));
+}
 fs.rmSync(root,{recursive:true,force:true});
 console.log('prediction model input tests passed');

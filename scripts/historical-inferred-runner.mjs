@@ -242,8 +242,16 @@ const canonical=value=>JSON.stringify(value,Object.keys(value).sort());
 // never modified and the full ordered item set is proven equal.
 export async function scopeManifest(manifest,scope,{executable}={}){
  if(!await validManifest(manifest))return {refused:'manifest_invalid'};
- if(manifest.authority.schemaScope!==undefined)return {refused:'already_scoped'};
  let checked;try{checked=fenced.schemaScopeOf(scope);}catch{return {refused:'scope_invalid'};}
+ // AIR-930 re-scope: an already scoped manifest may be re-issued ONLY with a strict EXTENSION of its own approved footprint: the same tables, every approved object present and byte-identical, and at least one NEW object (a migration may add an object, never remove or alter one).
+ if(manifest.authority.schemaScope!==undefined){
+  const before=manifest.authority.schemaScope,keyOf=entry=>JSON.stringify(entry);
+  if(JSON.stringify([...before.tables].sort())!==JSON.stringify([...checked.tables].sort()))return {refused:'scope_not_extension'};
+  const now=new Set(checked.objects.map(keyOf));
+  if(!before.objects.every(entry=>now.has(keyOf(entry))))return {refused:'scope_not_extension'};
+  // at least ONE new object: an identical footprint needs no re-scope and is not a new approval
+  if(checked.objects.length<=before.objects.length)return {refused:'scope_unchanged'};
+ }
  const rebased=await rebaseManifest(manifest,{executable});
  if(rebased.refused)return {refused:rebased.refused};
  const next={...rebased.manifest,authority:{...manifest.authority,schemaScope:{tables:[...checked.tables],objects:checked.objects.map(entry=>[...entry])}}};
