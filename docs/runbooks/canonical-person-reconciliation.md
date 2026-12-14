@@ -126,7 +126,7 @@ Other stops:
 - `tree_mismatch`, `worktree_not_clean` or `operator_sha256_mismatch`;
 - any `retained_*` refusal;
 - `o3_o2_state_mismatch` or `o3_authority_not_legacy`;
-- `o3_validation_failed`. A legitimate writer retraction after O2 (for example a removed credit) is a lost fact against the pinned O2 facts, and it needs a causal owner disposition, never an edited facts file;
+- `o3_validation_failed`. A structural failure still stops O3: wrong or extra claims, a person spanning two humans, an open merge the plan still requires, or a validation-SQL violation. A lost or altered fact against the pinned O2 `facts.json`, a legacy credit or record the existing seed can still admit, and a canonical row with no legacy twin do not. That difference is reported and is not a reason to edit `facts.json` or to rerun O2. The seed that admits a legacy-only row is a separate write, not part of `--preflight`;
 - `o3_parity_failed`, `o3_reader_unserved` or `o3_grounding_failed`;
 - `o3_delta_not_converged`;
 - `o3_plan_*`.

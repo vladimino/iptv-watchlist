@@ -240,11 +240,37 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
   const closure = await O3.currentClosure(d1Standin(after), acc, {});
   assert.ok(closure.holders.includes(holder), 'the holder whose filmography changed without a Person revision is replayed and grounded');
   assert.ok(closure.keys.includes('imdb:nm0000999') || closure.keys.some(token => token.startsWith('tmdb_person:700')), JSON.stringify(closure.keys));
-  // the same removal through the real Film writer is refused before any closure by the O2 losslessness contract (a credit present in the pinned O2 facts is gone)
+  // the same removal through the real Film writer is reported against the pinned O2 facts and does not stop O3, and preflight does not write the credit back
   const copy = world();
+  const shadowBefore = sql(copy, "SELECT COUNT(*) n FROM film_person_credit_record")[0].n;
   await mutateFilm({DB: d1Standin(copy)}, {id: 'film:tmdb:2', expectedRevision: revision(copy, 'film', 'film:tmdb:2'), at: AT, film: {contractVersion: 1}, credits: {remove: [{personId: TA(700), role: 'actor'}]}});
-  const refused = await reason(plan(copy), 'o3_validation_failed');
-  assert.deepEqual(refused.details.failed, ['lossless_facts']);
+  const removed = await plan(copy);
+  assert.equal(removed.writes, false);
+  assert.equal(removed.plan.validation.factsComparison.informational, true);
+  assert.equal(removed.plan.validation.factsComparison.ok, false);
+  assert.equal(sql(copy, "SELECT COUNT(*) n FROM film_person_credit_record")[0].n, shadowBefore - 1, 'preflight does not recreate a removed credit');
+  // a legacy credit with no shadow row is admitted by the existing seed, once; a shadow-only row stays; a second seed does not duplicate
+  const gap = world();
+  exec(gap, `DELETE FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}' AND role='actor' AND source='legacy';
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  const beforeSeed = await plan(gap);
+  assert.equal(beforeSeed.writes, false);
+  assert.equal(sql(gap, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}'`)[0].n, 0);
+  await O2.execute('seed', {binding: d1Standin(gap), params: {operatorSha256: O2.operatorSha256(), at: AT, batchSize: 20}, now});
+  assert.equal(sql(gap, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}' AND source='legacy'`)[0].n, 1);
+  await O2.execute('seed', {binding: d1Standin(gap), params: {operatorSha256: O2.operatorSha256(), at: AT, batchSize: 20}, now});
+  assert.equal(sql(gap, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}' AND source='legacy'`)[0].n, 1);
+  const kept = world();
+  exec(kept, `DELETE FROM film_person_credit WHERE film_id='film:tmdb:2' AND person_id='${TA(700)}';
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  const shadowKept = sql(kept, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}'`)[0].n;
+  assert.ok(shadowKept >= 1);
+  await plan(kept);
+  await O2.execute('seed', {binding: d1Standin(kept), params: {operatorSha256: O2.operatorSha256(), at: AT, batchSize: 20}, now});
+  assert.equal(sql(kept, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}'`)[0].n, shadowKept);
+  exec(kept, `UPDATE film_person_credit SET ordinal=7 WHERE film_id='film:tmdb:1' AND person_id='${TA(600)}';
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  await plan(kept);
 }
 {
   // a key that becomes competing has no claim before (unknown to the retained copy) and none after: it is still probed and grounded

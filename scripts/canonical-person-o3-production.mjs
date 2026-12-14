@@ -196,11 +196,36 @@ async function scopedParity({db,o2,closure,replay,resolveKey,now}){
   snapshot:{digest:await snapshotDigest(snap.input),membershipDigest:await membershipDigest(snap.input,snap.membership)},baseline:o2.baselinePlan,revisions:snap.revisions});
  const scope=new Set(closure.holders);
  const excused=finding=>finding.kind==='reader_coverage_missing'&&!scope.has(finding.personId);
- const blocking=report.findings.filter(finding=>['loss','regression','incomplete'].includes(finding.class)&&!excused(finding));
- const passed=report.ok&&report.validation.failed.length===0&&report.complete===true&&report.legacy.supplied&&report.snapshot.match===true&&blocking.length===0;
- const summary={passed,readerHolders:persons.length,keyProbes:probes.length,findings:report.summary,failed:report.validation.failed,blocking:blocking.slice(0,20).map(({kind,class:c,personId,key,filmId})=>({kind,class:c,personId:personId??null,key:key??null,filmId:filmId??null})),blockingCount:blocking.length};
+ // Owner decision 2026-12-14: a missing or historically changed fact is a gap for the existing seed, not an O3 stop. A wrong reader answer, a structural mismatch and an incomplete reader stay blocking.
+ const completenessKind=new Set(['facts_not_lossless','credit_missing_in_shadow','alias_missing_in_shadow','credit_for_unmapped_record']);
+ const informationalValidation=finding=>{
+  if(finding.kind!=='validation_failed')return false;
+  const name=finding.check;
+  if(O3_INFORMATIONAL_CHECKS.has(name))return true;
+  if(name!=='claims_parity')return false;
+  const detail=finding.detail;
+  return !!detail&&!detail.wrong?.length&&!detail.extra?.length;
+ };
+ const completeness=report.findings.filter(finding=>completenessKind.has(finding.kind)||informationalValidation(finding));
+ const blocking=report.findings.filter(finding=>['loss','regression','incomplete'].includes(finding.class)&&!excused(finding)&&!completenessKind.has(finding.kind)&&!informationalValidation(finding));
+ const structuralFailed=report.validation.failed.filter(name=>!O3_INFORMATIONAL_CHECKS.has(name));
+ const passed=report.complete===true&&report.legacy.supplied&&report.snapshot.match===true&&structuralFailed.length===0&&blocking.length===0;
+ const summary={passed,readerHolders:persons.length,keyProbes:probes.length,findings:report.summary,failed:structuralFailed,completeness:completeness.slice(0,20).map(({kind,class:c,personId,filmId})=>({kind,class:c,personId:personId??null,filmId:filmId??null})),completenessCount:completeness.length,blocking:blocking.slice(0,20).map(({kind,class:c,personId,key,filmId})=>({kind,class:c,personId:personId??null,key:key??null,filmId:filmId??null})),blockingCount:blocking.length};
  if(!passed)throw stop('o3_parity_failed',summary);
  return summary;
+}
+
+// Historical completeness against the pinned O2 facts, and a legacy row the existing seed can still admit. Neither stops O3.
+// Claims that name the wrong owner, and every validation-SQL violation, still do.
+const O3_INFORMATIONAL_CHECKS=new Set(['lossless_facts','every_record_has_one_person']);
+function o3StructuralFailures(checked){
+ const failed=[];
+ for(const check of checked.checks){
+  if(check.ok||O3_INFORMATIONAL_CHECKS.has(check.name))continue;
+  if(check.name==='claims_parity'&&check.detail&&!check.detail.wrong?.length&&!check.detail.extra?.length)continue;
+  failed.push(check.name);
+ }
+ return failed;
 }
 
 // ---- preflight (read-only on production) ----
@@ -246,10 +271,13 @@ export async function preflight({live,retained,o2,workDir,statementBudget,consum
     fs.rmSync(beforeFile,{force:true});
     for(const id of refreshed.touched.persons)touched.persons.add(id);
     for(const id of refreshed.touched.films)touched.films.add(id);
-    // the whole working copy against the O2 contract (claims parity exact, validation SQL, lossless facts vs the pinned O2 facts)
+    // the whole working copy: structural O2 checks and validation SQL stop O3; historical losslessness is reported and does not
     const checked=await runValidation(working.db,{factsBefore:o2.factsBefore,now});
-    validation={ok:checked.ok,complete:checked.complete,failed:checked.checks.filter(check=>!check.ok).map(check=>check.name),violations:checked.violations,competingClaims:checked.competingClaims,factsComparison:checked.factsComparison};
-    if(!checked.ok)throw stop('o3_validation_failed',validation);
+    const failed=o3StructuralFailures(checked);
+    const violationsFail=Object.entries(checked.violations).filter(([,n])=>n!==0).map(([name])=>name);
+    const lossless=checked.checks.find(check=>check.name==='lossless_facts')??null;
+    validation={ok:failed.length===0&&violationsFail.length===0&&checked.complete,complete:checked.complete,failed:[...failed,...violationsFail],violations:checked.violations,competingClaims:checked.competingClaims,factsComparison:lossless?{informational:true,ok:lossless.ok,detail:lossless.detail}:checked.factsComparison};
+    if(!validation.ok)throw stop('o3_validation_failed',validation);
     closure=await currentClosure(working.db,acc,claimsBefore);
     parity=await scopedParity({db:working.db,o2,closure,replay,resolveKey,now});
     const counts=await holderCounts(working.db,closure.holders);
