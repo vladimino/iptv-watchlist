@@ -12,7 +12,7 @@
 // Stored: ids, keys and ordinals the legacy write already carries; no new payload, name or personal data.
 import {database,failed,many,one} from './film-person-authority.js';
 import {canonicalPersons} from './domain/canonical-person.js';
-import {OBTAINED,claimsOfKeys,claimsOfList,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey} from './canonical-person-key.js';
+import {OBTAINED,claimsOfKeys,isNativeRow,nativeKeyOf,normalizeShadowRecords,readPersonSchema,recordWriteStatements,typedLegacyKey,validKey} from './canonical-person-key.js';
 // `sql` is what the fenced writers hand in: {assertSql, BUMP} of src/canonical-mutations.js (this module never imports them, so the Worker scope has no cycle).
 
 // The shadow adds statements to the writer's own batch. They are not counted against MUTATION_STATEMENT_CAP, which bounds the legacy statements only, and credit, id and key lists travel as bound JSON lists, so there is no count ceiling of our own here (ADR 0249).
@@ -141,7 +141,8 @@ async function readNeighborhoodOnce(db,start){
   if(!holders.length)continue;
   pre=await readHolderRevisions(db,holders);
   records=await many(db,'SELECT record_id,person_id FROM person_record WHERE person_id IN '+IN_LIST,[jsonList(holders)]);
-  rows=await many(db,'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE person_id IN '+IN_LIST,[jsonList(holders)]);
+  // Membership is indexed by holder; evidence is indexed by record, not by its person_id copy.
+  rows=await many(db,'SELECT record_id,person_id,scheme,value,trusted,conflicting,obtained FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN '+IN_LIST+')',[jsonList(holders)]);
   for(const row of rows){const key=[row.scheme,row.value];if(!known.has(keyId(key)))known.set(keyId(key),key);}
  }
  // consistent snapshot: the holders' revisions read just before the evidence of the last round must still hold after it
@@ -306,11 +307,10 @@ export function creditShadowStatements(sql,plan,{filmId,upsert=[],remove=[],at})
   out.push(redirectStatement('r.record_id IN '+member,[list],at));
   out.push(mirrorStatement('l.film_id=?',' AND l.person_id IN '+member,[filmId,list],at));
  }
- if(touched.length){
-  out.push(bumpStatement('r.record_id IN (SELECT value FROM json_each(?))',[JSON.stringify(touched)],at));
-  // every typed key the credited records now carry: their native keys AND the bridge keys admitted with them (legacy facts), through the shared holder derivation.
-  out.push(...claimsOfList(nativeKeysOf(ids)));
-  out.push(...claimsOfKeys('SELECT scheme,value FROM person_record_external_id WHERE record_id IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)],[]));
+ if(touched.length)out.push(bumpStatement('r.record_id IN (SELECT value FROM json_each(?))',[JSON.stringify(touched)],at));
+ if(ids.length){
+  // One set per credit batch: multiple records can evidence the same key, including a native key.
+  out.push(...claimsOfKeys("SELECT json_extract(value,'$[0]') AS scheme,json_extract(value,'$[1]') AS value FROM json_each(?) UNION SELECT scheme,value FROM person_record_external_id WHERE record_id IN (SELECT value FROM json_each(?))",[jsonList(nativeKeysOf(ids)),jsonList(ids)],[]));
  }
  return out;
 }
@@ -336,10 +336,8 @@ export function mergeFilmShadowStatements(sql,plan,{from,to,at}){
   ['INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT ?,c.record_id,c.person_id,c.role,c.source,c.source_ordinal,c.character,c.source_value,c.observed_at FROM film_person_credit_record c WHERE c.film_id=? AND c.source<>? AND NOT EXISTS (SELECT 1 FROM film_person_credit_record s WHERE s.film_id=? AND s.record_id=c.record_id AND s.role=c.role AND s.source=c.source AND s.source_ordinal=c.source_ordinal)',[to,from,LEGACY_ORIGIN,to]],
   mirrorStatement('l.film_id=?','',[to],at),
   bumpStatement('r.record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?) OR r.record_id IN (SELECT record_id FROM film_person_credit_record WHERE film_id=?)',[to,from],at),
-  // the native keys of the records the survivor credits: a record admitted just now gives its key to its holder
-  ...claimsOfKeys("SELECT 'tmdb_person' AS scheme,substr(c.person_id,19) AS value FROM film_person_credit c WHERE c.film_id=? AND instr(c.person_id,char(0))=0 AND c.person_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(c.person_id,22) FROM film_person_credit c WHERE c.film_id=? AND instr(c.person_id,char(0))=0 AND c.person_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(c.person_id,14) FROM film_person_credit c WHERE c.film_id=? AND instr(c.person_id,char(0))=0 AND c.person_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(c.person_id,17) FROM film_person_credit c WHERE c.film_id=? AND instr(c.person_id,char(0))=0 AND c.person_id GLOB 'person:director/*'",[to,to,to,to],[]),
-  // and the bridge keys of those records (admitted with them from the legacy facts)
-  ...claimsOfKeys('SELECT scheme,value FROM person_record_external_id WHERE record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)',[to],[]),
+  // As in creditShadowStatements, combine the survivor's native and evidenced keys before deriving holders.
+  ...claimsOfKeys("SELECT 'tmdb_person' AS scheme,substr(c.person_id,19) AS value FROM film_person_credit c WHERE c.film_id=? AND instr(c.person_id,char(0))=0 AND c.person_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(c.person_id,22) FROM film_person_credit c WHERE c.film_id=? AND instr(c.person_id,char(0))=0 AND c.person_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(c.person_id,14) FROM film_person_credit c WHERE c.film_id=? AND instr(c.person_id,char(0))=0 AND c.person_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(c.person_id,17) FROM film_person_credit c WHERE c.film_id=? AND instr(c.person_id,char(0))=0 AND c.person_id GLOB 'person:director/*' UNION SELECT scheme,value FROM person_record_external_id WHERE record_id IN (SELECT person_id FROM film_person_credit WHERE film_id=?)",[to,to,to,to,to],[]),
  ];
  return {proof:shadowProof(sql,plan),adopt,retire:[['DELETE FROM film_person_credit_record WHERE film_id=?',[from]]]};
 }
