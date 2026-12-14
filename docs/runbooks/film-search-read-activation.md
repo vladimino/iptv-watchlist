@@ -1,0 +1,125 @@
+# Canonical Film search and detail: read-contract rollout (AIR-934, offline)
+
+Status: **prepared, not authorized.** This page is the exact offline rollout for
+[AIR-934](https://trello.com/c/NESBAkyX) (ADR 0243 decisions 5, 8 and 10, slices S5c and S6b).
+It registers nothing, flips nothing and measures nothing. Merging it does not activate a route:
+the Worker still does not import `src/film-search-reader.js` or `src/film-detail-route.js`.
+Main ([AIR-935](https://trello.com/c/QjnkoWUB)) and Admin ([AIR-936](https://trello.com/c/JbaMmIU0))
+stay dark until this card's serving acceptance, and they are not switched by any operation below.
+[AIR-937](https://trello.com/c/s2M2l1FG) (programme, Watchlist and Finds title surfaces) is a
+different consumer and is not a precondition or a side effect of this rollout.
+[AIR-946](https://trello.com/c/HMHo39uc) is out of scope: this rollout does not read enrichment
+state and does not wait on a repair wake.
+
+Prepared against `main` `3d013d675b96aa3e2f3fcb5322ed5427132539b4` (14 Dec 2026). The dated
+proposal is [AIR-934 read rollout](../evidence/architecture/air-934-read-rollout-2026-12-14.md).
+Live pins (schema version, authority generations, deployed Worker) are read on the day of a GO,
+not from this page.
+
+## What is already delivered
+
+| Gate | Where it stands |
+| --- | --- |
+| Writer inventory, including unified admission, owner apply/revoke/conflict, both merge writers and localization | Closed permanent test `tests/film-search-writer-inventory.mjs`. Maintenance follows schema state only (`filmSearchIndexSchemaState`); there is no flag. This rollout does not reopen the inventory or repeat writer measurement |
+| S4 zero parity and maintenance continuity | [AIR-877](https://trello.com/c/2VbBwzmE) Done. Freshness after that report is the inventory writers, not another parity pass. Repeat parity only if a later read shows real drift |
+| Dark search reader | `src/film-search-reader.js`, `film-search/1`, `tests/film-search-reader.mjs` on the 0060 schema. `workBound` 200 and `setMax` 500 stay. No route emits a permalink |
+| Dark detail contract | `src/film-detail-route.js`, `film-detail/1`, `tests/film-detail-route.mjs`. Legacy spellings, redirect, cycle, return query and the decision 5 status tables are proved offline. No consumer emits `/film/<film.id>` |
+| R1 / R2 functional readiness | [AIR-899](https://trello.com/c/dBmAI1Jw) Done. R2 attempt 7 proved ordered parity for eight classes. Per-class driver, probe, hydration, empty-continuation and latency counters from that run were not retained and are **operation B** below. Do not repeat the export, the rebuild or the exhaustive oracle replay to recover them |
+
+## Two operations, one rollout
+
+The mechanisms differ, so they are separate owner GOs. Neither is granted by this page.
+Main and Admin search stay on their current code. This plan does not authorize registration.
+
+### Operation A — compatible registration (code deploy)
+
+One reviewed commit after its own owner GO. It does **not** replace `catalogFilmRoute` with `filmDetailVerdict`. The numeric API the SPA already calls keeps its body and its optional context.
+
+**Two URLs, one identity read.** `parseTypedFilmId` treats an all-digit segment as a Letterboxd id. `GET /api/catalog/film/<digits>` matching `CATALOG_FILM_TMDB` stays `catalogFilmRoute`: JSON `status`, and on `found` `film.tmdbId` and `film.canonicalIdentity` of `tmdb:<digits>`, plus the optional programme, Watchlist, metadata and prediction context that route already returns. `ensureCatalogFilm` keeps requiring those three fields. A `film-detail/1` body on that URL is a failed deploy. An all-digit Letterboxd id is never requested there.
+
+The typed API is a new path, `GET /api/catalog/film-id/<segment>`. The segment is decoded once by `parseFilmDetailSegment` and passed to `filmDetailVerdict` (`resolveFilmIdentity`, not a second resolver). Accepted schemes are `tmdb_movie`, `tmdb_tv`, `film` and `letterboxd_lid`, including an all-digit lid. The body is `film-detail/1`: `verdict`, `reason`, `apiStatus`, and on `found` or `redirected` the survivor `filmId`, `redirectedFrom`, `permalink` and `display`. Sections beyond the title use the existing display, metadata and credits seams for that `filmId`. A seam that cannot answer is a typed `unavailable` section on the same identity. The page is not a title-only shell described as full detail, and it does not call the held aggregate.
+
+| Request | Handler |
+| --- | --- |
+| `GET /api/catalog/film/<digits>` | unchanged `catalogFilmRoute` |
+| `GET /api/catalog/film-id/<segment>` | `filmDetailVerdict` for every accepted spelling, lids included |
+| `GET /api/catalog/search` | `filmSearchResponse` |
+| `GET`/`HEAD /film/<segment>` | the current SPA shell. HTTP status is `FILM_DETAIL_HTML_STATUS` of `filmDetailVerdict` whenever the segment parses. `return` is not read and is not rewritten |
+
+**Document status.** ADR 0243 decision 5: the canonical identity verdict decides status, not membership of a published document. `filmDocumentStatus` stops using `isMember` and `memberTmdbOwners` as the HTTP decision for a segment `parseFilmDetailSegment` accepts. Two published programme rows for one TMDB id stay a data-health observation. They are not HTTP 409. A held or closed authority is HTML 200 (`unavailable`), because absence is not proven. The legacy numeric API keeps its own status vocabulary and its optional context. Programme rendering and `canonicalizeFilmUrl` / `return` stay for a route the programme already owns.
+
+The expected old-versus-new divergences are the six rows already named in the [AIR-879 fixture](../evidence/architecture/air-879-s6-detail-route-2026-12-08.md): `member-no-canonical` (old 200, new `absent` 404), `multiple-owners` (old 409, new `found` 200), `nonmember-lid` (old 404, new `found` 200), `canonical-film-spelling` (old 404, new `found` 200), `canonical-tv-spelling` (old 404, new `found` 200), `closed-nonmember-lid` (old 404, new `unavailable` 200). The registration fixture asserts that set and no other divergence. The document matcher widens past `^[A-Za-z0-9_-]{1,80}$` so a colon reaches the shell. The shell bytes stay the current asset.
+
+**SPA.** `resolveFilm` fetches `/api/catalog/film-id/` plus the encoded segment when the route is a typed id or a lid, including a numeric lid. It does not call `ensureCatalogFilm` for that branch. A numeric TMDB permalink (`tmdb_<n>` opened as the catalog page the SPA already knows) still uses `ensureCatalogFilm` against `/api/catalog/film/<digits>`. Grid search is unchanged.
+
+**Permalink field.** `canonicalFilmPermalink` may appear on a `found` verdict. Grid, Admin, Events, programme and Watchlist do not emit `/film/<film.id>` in this commit.
+
+**Bundle.** `scripts/bundle-scope.mjs` gains two leaves, `FilmSearchReader` and `FilmDetailRoute`, on the same `scopedImports` pattern as `FilmSearchIndex`. `build.mjs` concatenates them into `dist/server/index.js` where `src/worker.js` can call them. A test fails if the built worker lacks those leaves or if `public/app.js` requests a lid on `/api/catalog/film/<digits>`.
+
+**Fixtures in that commit.** Numeric TMDB `11` keeps the catalog JSON. Numeric lid `0000000a` (eight characters, not `CATALOG_FILM_TMDB`) is requested only on `/api/catalog/film-id/0000000a` and `/film/0000000a`. A lid-only Film and a redirect id assert one survivor and `FILM_DETAIL_HTML_STATUS`. `tests/get-write-audit.mjs` gains GET and HEAD samples for `/api/catalog/search`, `/api/catalog/film/11`, `/api/catalog/film-id/tmdb_11`, `/api/catalog/film-id/0000000a` and `/film/film%3A…`, with no write baseline. The dark "worker does not import" scans in `tests/film-search-reader.mjs` and `tests/film-detail-route.mjs` become assertions of this dispatcher. [catalog](../reference/api/catalog.md) and [read side effects](../reference/api/read-side-effects.md) update in the same commit. No flag. No Main or Admin cutover.
+
+**Smoke, after that deploy only.** Actor: the Controller named in the GO. At most 12 GET/HEAD requests, 60 seconds wall, no POST, no retry, stop before the next request on any miss:
+
+1. `GET /api/catalog/film/11`. Body has `status` and, when `found`, `film.tmdbId === "11"` and `film.canonicalIdentity === "tmdb:11"`. A `contract: film-detail/1` body stops the deploy.
+2. `GET /api/catalog/film-id/tmdb_11`. Body is `film-detail/1`. If `verdict` is `found` or `redirected`, keep `filmId`. Otherwise stop. Do not pick another id.
+3. `GET /api/catalog/search?limit=1` with no `q`. Contract `film-search/1`, at most one item. A held authority is HTTP 503, not an empty 200.
+4. `GET` and `HEAD /film/<filmId from step 2>`. Status is `FILM_DETAIL_HTML_STATUS`. The body is the SPA shell. `return` is not stripped.
+5. `GET /film/tmdb_11?return=%2F`. The query is still present. Status follows the verdict, not `memberTmdbOwners`.
+
+Offline fixtures prove the rest (numeric lid, lid-only, redirect, no D1 write, no outbound `fetch`). Live pins are read that day. They are not frozen here.
+
+Rollback of A is a revert of that commit and a redeploy. Index rows and markers stay. There is no flag to clear.
+
+### Operation B — bounded serving measurement (read)
+
+Mandatory before Main and Admin (ADR 0243 decision 10, 14 Dec 2026 amendment). It is not R2 again.
+
+**Path.** Production D1 `iptv`, uuid `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`, through `createW2Adapter({readOnly:true})` and `createReadOnlyTraversalDb`. The budget object is `createBudget` with the caps below, and every response passes `recordProviderMeta` before the next send. Do not call `runShadowLifecycle`, `exportAll`, `runClass`, `drainSearch`, `traversalDbFromW2Adapter` or the oracle. No shadow. One actor, one client, one statement in flight. `rows_written` must be 0. A missing meta stops before the next send.
+
+**Budgets.** These latch in `createBudget` / `recordProviderMeta`. They are not a product cap. Crossing one is reported as STOP after the response that crossed it. The provider does not enforce them.
+
+| Counter | Ceiling |
+| --- | --- |
+| `rowsReadProviderTotal` (`meta.rows_read`, not `results.length`) | 50 000. No automatic expansion |
+| sends, including input samples, plans, schema, authority and title reads | 400 |
+| wall | 120 seconds |
+| one provider call | 10 seconds |
+
+`results.length` is recorded and is not the billable counter. A `COUNT` that scans an index and returns one row still charges `meta.rows_read`. The harness defaults (5 000 pages per class, 50 million provider rows, 30 minutes) do not apply. If a class cannot finish inside the ceiling, the evidence says incomplete and stops. There is no retry and no second budget.
+
+**Inputs, all charged.** No global hottest or rarest aggregate. Three indexed range reads, each `LIMIT 8`, on `(kind, term)`: `name` for `term >= 'a' AND term < 'b'`, the same shape for `gram`, the same shape for `token`. For each returned term, `SELECT COUNT(*) FROM (SELECT 1 FROM film_search_term WHERE kind=? AND term=? LIMIT 501)`. That count stops at 501, so a dense term is "more than 500" without a full posting list. The eight classes of `QUERY_CLASSES` (digest `f1878a69bade108e9285e9c148bba24a4e0f63d96cecab268abb89c187b8589b`) map as follows. The first page must show the plan named here. If the sample has no term for a class, that class is incomplete. The range is not widened.
+
+| Class | Input | Plan the first page must show |
+| --- | --- | --- |
+| `exact_name` | one `name` term whose bounded count is 1..500 | relevance, exact phase |
+| `prefix_name` | the first two characters of that name | relevance, prefix phase |
+| `alphabetical_text` | the same two characters | `walk` or `set:` with the text constraint |
+| `substring_rare` | the `gram` with the smallest count in 1..500 | relevance, gram phase |
+| `substring_dense` | a `gram` whose bounded count is 501 | relevance, gram phase. No such gram in the eight: incomplete |
+| `short_tokens` | a `token` shorter than three characters from the token sample | relevance, token phase |
+| `browse` | no `q` | `walk` on `film_search_sort` |
+| `watchlist_filter` | no `q`, `watchlist=true` | `set:watchlist` or a walk. The set source may be `watchlist_film` |
+
+**Pages.** `limit` 25, `workBound` 200, `setMax` 500. At most three pages per class: the first, one `next`, and one further page only when the second was empty and carried `next`. Browse is three pages.
+
+**Accounting, once each.** The reader labels the walk and the set-source fetch as `probeStatements`, and `work.driverRows` counts rows visited, which can exceed the rows returned. The log therefore keeps both, and does not add them. Every statement falls in one bucket:
+
+- `control`: `sqlite_master` schema reads and the Film/Person authority reads
+- `selectivity`: the range samples, the `LIMIT 501` counts, and the reader's `selectivityStatements`
+- `driver-returned`: result rows of the walk or set-source `SELECT`, including a `watchlist_film` set source
+- `probe`: the reader's other `probeStatements` (name, sort, meta), not the driver fetch
+- `title-hydration`: `hydrationStatements` and the `displayTitles` reads
+
+Statement counts in those buckets, plus the input statements, equal the sends. `work.rowsRead` is the logical total of returned rows inside `searchFilms` and is reconciled to `driver-returned` plus `probe` plus `title-hydration` plus `control` and `selectivity` that ran inside the reader. Provider `meta.rows_read` is a separate column. An SQL text that matches no bucket stops the run. The shapes are listed in the evidence note from the reader source before any production send, and `EXPLAIN QUERY PLAN` for those shapes is an offline fixture, not a production call.
+
+W200 and setMax 500 stay. No ordered-parity replay.
+
+Rollback of B: stop sending. Nothing was written.
+
+## What this rollout refuses
+
+A new flag, queue, authority, result cap or second title resolver. Substituting the verdict envelope for the numeric catalog API. A Main or Admin search switch in the same deploy as A. A repeat of S4 parity, of R2 export or rebuild, or of an exhaustive browse. A shadow database. Production sync, migration, backfill, model calls, Tasks or Access changes.
+
+## Acceptance still outside this page
+
+The registration commit, its CI, the operation A smoke and the operation B evidence, then review of those results. Owner or delegated technical readback. Only then may AIR-935 and AIR-936 start their own consumer GOs. Consuming surfaces emit no `/film/<film.id>` link before that deployed route proof.
