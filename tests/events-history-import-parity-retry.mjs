@@ -157,7 +157,7 @@ async function importAll(w){
  }
 }
 function endpoints(w,{d1Fault=null,r2Fault=null}={}){
- const log={d1:[],r2:[],writes:0,r2Signals:[],d1Signals:[]};
+ const log={d1:[],r2:[],writes:0,r2Signals:[],d1Signals:[],r2Live:[],d1Live:[]};
  const hang=signal=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
  const hangBody=(signal,headers={})=>new Response(new ReadableStream({start(controller){signal.addEventListener('abort',()=>controller.error(signal.reason));}}),{status:200,headers});
  const json=(body,code=200)=>new Response(JSON.stringify(body),{status:code});
@@ -167,7 +167,7 @@ function endpoints(w,{d1Fault=null,r2Fault=null}={}){
  const fetchImpl=async(url,init={})=>{
   const target=new URL(String(url));
   if(target.hostname.endsWith('.r2.cloudflarestorage.com')){
-   log.r2.push(target.pathname);log.r2Signals.push(init.signal);
+   log.r2.push(target.pathname);log.r2Signals.push(init.signal);log.r2Live.push(!init.signal.aborted);
    const fault=r2Fault?r2Fault(log.r2.length,target.pathname):null;
    if(fault==='hang')return hang(init.signal);
    if(fault==='hangbody')return hangBody(init.signal);
@@ -184,7 +184,7 @@ function endpoints(w,{d1Fault=null,r2Fault=null}={}){
    return new Response(found.body,{status:200,headers});
   }
   log.d1.push(init.method+' '+(init.body?'body':'noBody'));
-  log.d1Signals.push(init.signal);
+  log.d1Signals.push(init.signal);log.d1Live.push(!init.signal.aborted);
   const fault=d1Fault?d1Fault(log.d1.length):null;
   if(fault==='hang')return hang(init.signal);
   if(fault==='hangbody')return hangBody(init.signal);
@@ -288,14 +288,14 @@ const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity']
    const r=await parity(w,{policy:fast,r2Fault:n=>n===2?fault:null});
    assert.equal(r.summary?.ok,true,label+': '+(r.error?.reason??JSON.stringify(r.summary)));
    const [first,second]=[r.net.log.r2Signals[1],r.net.log.r2Signals[2]];
-   assert.ok(first.aborted,label+': attempt 1 signal genuinely fired');assert.notEqual(first,second);assert.equal(second.aborted,false,label+': attempt 2 carries a live signal');
+   assert.ok(first.aborted,label+': attempt 1 signal genuinely fired');assert.notEqual(first,second);assert.equal(r.net.log.r2Live[2],true,label+': attempt 2 carried a live (not yet aborted) signal when it was used');
    assert.equal(diag(r).failureKinds.timeout,1,label);assert.equal(diag(r).transport.r2_get.completed,4,label);assert.equal(diag(r).retryBudget.used,1,label);
   }
   for(const [label,fault] of [['d1 header timeout','hang'],['d1 body timeout','hangbody']]){
    const r=await parity(w,{policy:fast,d1Fault:n=>n===3?fault:null});
    assert.equal(r.summary?.ok,true,label+': '+(r.error?.reason??JSON.stringify(r.summary)));
    const [first,second]=[r.net.log.d1Signals[2],r.net.log.d1Signals[3]];
-   assert.ok(first.aborted,label);assert.notEqual(first,second);assert.equal(second.aborted,false,label);assert.equal(diag(r).failureKinds.timeout,1,label);
+   assert.ok(first.aborted,label);assert.notEqual(first,second);assert.equal(r.net.log.d1Live[3],true,label+': attempt 2 carried a live signal when it was used');assert.equal(diag(r).failureKinds.timeout,1,label);
   }
   // the per-attempt bound is the policy's, and a permanently dead endpoint still stops after retries+1 attempts, each with its own signal
   const dead=await parity(w,{policy:fast,r2Fault:()=>'hang'});
