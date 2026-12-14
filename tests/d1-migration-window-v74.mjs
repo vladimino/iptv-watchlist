@@ -18,8 +18,10 @@ const sqliteRun=(file,input)=>{const r=spawnSync('sqlite3',['-bail',file],{input
 const version=file=>Number(sql(file,'SELECT version FROM schema_contract WHERE id=1')[0].version);
 const stop=async(promise,reason)=>{try{await promise;}catch(error){assert.equal(error.reason,reason,String(error.reason)+' '+JSON.stringify(error.details||{}).slice(0,500));return error;}assert.fail('expected '+reason);};
 const params=(over={})=>({window:'v74',through:75,start:74,manifestSha256:Op.v74ManifestSha256(),operatorSha256:Op.operatorSha256(),...over});
-const run=(binding,p=params(),{ctx={track(){}},clock=at(NOW)}={})=>Op.execute('apply',{binding,ctx,params:p,clock});
-const status=(file,clock=at(NOW))=>Op.execute('status',{binding:d1Standin(file),clock,params:{window:'v74'}});
+// The production window binding (strictBinding in the operator) refuses every bound parameter and offers only bind().all()/first(); the stand-in accepts parameters, so every call goes through this mirror of it.
+const strict=db=>({...db,prepare:sql=>({bind:(...bound)=>{if(bound.length)throw new Error('window_binds_no_parameters');const statement=db.prepare(sql).bind();return statement;}})});
+const run=(binding,p=params(),{ctx={track(){}},clock=at(NOW)}={})=>Op.execute('apply',{binding:strict(binding),ctx,params:p,clock});
+const status=(file,clock=at(NOW))=>Op.execute('status',{binding:strict(d1Standin(file)),clock,params:{window:'v74'}});
 const carrierObjects=file=>Number(sql(file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name LIKE 'prediction_shadow_ack%'")[0].n);
 // A populated v74 predecessor: the real chain 0001..0074 holding Films, the Prediction domain rows and the three authority singletons, with the P18 control row open and the journal inactive (the apply precondition).
 const populatedV74=async()=>(await flowWorld({films:4,schema:74})).file;
@@ -142,6 +144,16 @@ const snapshot=file=>JSON.stringify(['prediction_migration_control','prediction_
   const out=await run(around(w,{before:bump,after:bump}));
   assert.equal(out.writeState,'committed');assert.equal(out.landing,'landed');assert.equal(out.invariants,'hold');assert.equal(out.transport,'ok');
   assert.equal(sql(w.file,'SELECT revision r FROM prediction_recovery_revision WHERE id=1')[0].r,gen+2);assert.equal(version(w.file),75);}
+ // the guard carries no placeholder (the production binding binds nothing) and refuses a value that is not a plain literal before any statement exists
+ {const facts={control:{state:'open',journalActive:0,activatedSeq:0,gen0:[0,0,0],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null},markers:{domain:{mode:'d1',writes:'held'},aux:{mode:'d1',activatedAt:'2026-11-24T08:22:18.521Z'}},counters:{main:53401,aux:2,recovery:12,queue:4083,profile:0}};
+  const seen=[];const binding={prepare:text=>{seen.push(text);return {bind:(...p)=>{assert.equal(p.length,0);return {text};}};}};
+  Op.guardStatementV74(binding,facts);assert.ok(!seen[0].includes('?'),'no placeholder');assert.ok(seen[0].includes("writes = 'held'")&&seen[0].includes('queue_generation >= 4083')&&seen[0].includes("activated_at = '2026-11-24T08:22:18.521Z'"));
+  Op.guardStatementV74(binding,{...facts,markers:{...facts.markers,aux:{mode:'d1',activatedAt:null}}});assert.ok(seen[1].includes('activated_at IS NULL'));
+  const built=seen.length;
+  assert.throws(()=>Op.guardStatementV74(binding,{...facts,markers:{...facts.markers,domain:{mode:"d1' OR 1=1 --",writes:'held'}}}));
+  assert.throws(()=>Op.guardStatementV74(binding,{...facts,counters:{...facts.counters,queue:-1}}));
+  assert.throws(()=>Op.guardStatementV74(binding,{...facts,counters:{...facts.counters,main:1.5}}));
+  assert.equal(seen.length,built,'a malformed literal builds no statement at all');}
  // the comparison itself: an increase of a natural counter is ordinary, a decrease and any control or marker movement are not (the schema's own triggers forbid a real regression, so the rule is checked directly)
  {const f=(counters,over={})=>({windowFacts:{control:{state:'open',journalActive:0,activatedSeq:0,gen0:[1,2,3],fenceEpoch:0,newCommits:0,fencedDomainMode:null,fencedAuxMode:null},markers:{domain:{mode:'d1',writes:'open'},aux:{mode:'d1',activatedAt:'2026-12-01T00:00:00.000Z'}},counters,...over}});
   assert.deepEqual(Op.preservedProblemsV74(f({main:3,aux:4,recovery:5,queue:1,profile:1}),f({main:9,aux:4,recovery:6,queue:4,profile:2})),[],'natural increases (including queue/profile generation) are not a problem');
@@ -192,4 +204,72 @@ const snapshot=file=>JSON.stringify(['prediction_migration_control','prediction_
  const runbook=fs.readFileSync('docs/runbooks/prediction-shadow-ack-0075-apply.md','utf8');
  for(const value of [Op.v74ManifestSha256(),Op.v74ReferenceSha256(),Op.V74_MANIFEST[0].sha256,Op.V74_MANIFEST[0].blob])assert.ok(runbook.includes(value),'runbook names '+value);
 }
+
+// P1.1 (Controller review of #1525): the REAL production composition. `runD1MigrationWindowProduction` WITHOUT deps: the shipped strictBinding, createPublishedBinding and the real REST adapter, with synthetic
+// credentials and only `fetch` injected (describe, bookmark, strict reads and one {batch} transaction served by scratch sqlite). This is the boundary that escaped #1441 (a bound parameter the production binding refuses).
+{
+ const {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID}=await import('../scripts/published-epg-production.mjs');
+ const env={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'SECRET-TOKEN-VALUE',NODE_USE_ENV_PROXY:''};
+ const GUARD_HEAD="INSERT INTO schema_contract (id, version, note) SELECT 0, 0, 'refused' WHERE NOT (";
+ const world=async({held=true}={})=>{const file=await populatedV74();if(held)sqliteRun(file,"UPDATE prediction_domain_authority SET writes='held' WHERE id=1");return file;};
+ const makeFetch=(file,{beforeBatch=null,guardOverride=null}={})=>{
+  const calls=[];
+  const lite=(input,json)=>spawnSync('sqlite3',[...(json?['-json']:[]),'-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+input,encoding:'utf8',maxBuffer:1<<28});
+  const fetchImpl=async(url,init)=>{
+   calls.push({url:String(url),method:init.method,body:init.body});
+   const answer=(body,status=200)=>({ok:status>=200&&status<300,status,json:async()=>body});
+   if(String(url).endsWith('/time_travel/bookmark'))return answer({success:true,result:{bookmark:'bookmark-'+calls.length}});
+   if(init.method==='GET')return answer({success:true,result:{uuid:PRODUCTION_DATABASE_ID,name:'iptv'}});
+   const body=JSON.parse(init.body);
+   if(body.batch){
+    if(beforeBatch)beforeBatch(file);
+    const items=guardOverride?guardOverride(body.batch):body.batch;
+    const result=lite('BEGIN;\n'+items.map(item=>item.sql).join('\n')+'\nCOMMIT;');
+    if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+    return answer({success:true,result:body.batch.map(()=>({success:true,results:[],meta:{rows_written:1}}))});
+   }
+   const result=lite(String(body.sql),true);
+   if(result.status!==0)return answer({success:false,errors:[{message:String(result.stderr).trim()}]},400);
+   const out=String(result.stdout).trim();
+   return answer({success:true,result:[{success:true,results:out?JSON.parse(out):[],meta:{rows_written:0}}]});
+  };
+  return {calls,fetchImpl};
+ };
+ const argv=()=>A('--target','iptv','--apply','--window','v74','--through','75','--start','74','--confirm','apply','--manifest-sha256',Op.v74ManifestSha256(),'--operator-sha256',Op.operatorSha256());
+ const batches=calls=>calls.filter(call=>call.method==='POST'&&String(call.body).includes('"batch"'));
+ const fresh=file=>({control:sql(file,'SELECT * FROM prediction_migration_control'),dom:sql(file,'SELECT mode,writes FROM prediction_domain_authority'),aux:sql(file,'SELECT mode,activated_at FROM prediction_aux_authority')});
+
+ // exact status through the real path: no batch request at all
+ {const file=await world();const {calls,fetchImpl}=makeFetch(file);
+  const out=await Op.runD1MigrationWindowProduction({argv:A('--target','iptv','--window','v74'),env,fetchImpl,clock:at(NOW)});
+  assert.equal(out.exit,0,JSON.stringify(out.result).slice(0,400));assert.equal(out.result.schemaVersion,74);assert.equal(out.result.plan[75].decision,'apply');assert.equal(out.result.facts.markers.domain.writes,'held');
+  assert.equal(batches(calls).length,0,'status sends no batch');assert.equal(carrierObjects(file),0);}
+
+ // the exact apply through the real path on a populated v74 with d1/held: ONE batch, the guard first, then the pinned file statements, no params
+ {const file=await world();const before=fresh(file);const {calls,fetchImpl}=makeFetch(file);
+  const out=await Op.runD1MigrationWindowProduction({argv:argv(),env,fetchImpl,clock:at(NOW)});
+  assert.equal(out.exit,0,JSON.stringify(out.result).slice(0,600));assert.equal(out.result.writeState,'committed');assert.equal(out.result.landing,'landed');assert.equal(out.result.invariants,'hold');
+  const sent=batches(calls);assert.equal(sent.length,1,'exactly one batch request');
+  const batch=JSON.parse(sent[0].body).batch;
+  const item=Op.V74_MANIFEST[0],expected=Op.stepStatements(item,fs.readFileSync(item.file));
+  assert.equal(batch.length,1+expected.length);assert.ok(batch[0].sql.startsWith(GUARD_HEAD),'the guard is first');
+  assert.ok(batch.every(entry=>entry.params===undefined||entry.params.length===0),'no bound parameter in any statement');assert.ok(!batch[0].sql.includes('?'));
+  const bare=text=>String(text).replace(/;\s*$/,'').trim();assert.deepEqual(batch.slice(1).map(entry=>bare(entry.sql)),expected.map(bare),'the pinned file statements follow the guard');
+  assert.equal(version(file),75);assert.equal(carrierObjects(file),6);assert.equal(Number(sql(file,'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n),0);
+  assert.deepEqual(fresh(file),before,'the control row and the markers are unchanged (d1/held kept)');
+  assert.equal(JSON.stringify(out).includes('SECRET-TOKEN-VALUE'),false);}
+
+ // a REAL transport pre-batch change of the control row (activation) rejects the whole batch: v74, zero carrier objects, one send, no retry
+ {const file=await world();
+  const {calls,fetchImpl}=makeFetch(file,{beforeBatch:f=>{const g=sql(f,'SELECT generation g FROM prediction_domain_authority WHERE id=1')[0].g,a=sql(f,'SELECT generation g FROM prediction_aux_authority WHERE id=1')[0].g,r=sql(f,'SELECT revision g FROM prediction_recovery_revision WHERE id=1')[0].g;sqliteRun(f,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=${g},aux_gen0=${a},recovery_rev0=${r} WHERE id=1`);}});
+  const out=await Op.runD1MigrationWindowProduction({argv:argv(),env,fetchImpl,clock:at(NOW)});
+  assert.equal(out.exit,3);assert.equal(batches(calls).length,1,'one send, no retry');assert.equal(version(file),74);assert.equal(carrierObjects(file),0,'zero carrier objects');
+  assert.equal(sql(file,'SELECT journal_active j FROM prediction_migration_control WHERE id=1')[0].j,1,'the control change itself is untouched');}
+ // a REAL transport pre-batch writes flip (the observed value is pinned) rejects the whole batch the same way
+ {const file=await world();
+  const {calls,fetchImpl}=makeFetch(file,{beforeBatch:f=>sqliteRun(f,"UPDATE prediction_domain_authority SET writes='open' WHERE id=1")});
+  const out=await Op.runD1MigrationWindowProduction({argv:argv(),env,fetchImpl,clock:at(NOW)});
+  assert.equal(out.exit,3);assert.equal(batches(calls).length,1);assert.equal(version(file),74);assert.equal(carrierObjects(file),0);}
+}
+
 console.log('d1-migration-window-v74 ok');
