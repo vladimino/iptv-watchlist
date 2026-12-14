@@ -215,11 +215,14 @@ const revisionOf=file=>Number(sql(file,'SELECT revision FROM epg_checkpoint_run'
  const run=await completed(w);
  await V.publishRunRecordEvent(w.env,watchlistEvent());const seq=rows(w.file)[0].seq;
  const rated=watchlistEvent();rated.removed[0]={...rated.removed[0],rating:4.5,ratingObservedAt:COMPLETED};
- const enrich=async()=>({event:rated,probed:2,rated:1});
- const out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w),enrich});
+ // deterministic clock: the injected enrich advances a frozen clock by exactly 7 ms, so the adapter's measured elapsed is exact; the real clock is always restored
+ const realNow=Date.now;let clock=realNow.call(Date);const ELAPSED_MS=7;
+ const enrich=async()=>{clock+=ELAPSED_MS;return {event:rated,probed:2,rated:1};};
+ Date.now=()=>clock;let out;try{out=await V.flushWatchlistRunEventD1(w.env,run,{saveWith:saveWith(w),enrich});}finally{Date.now=realNow;}
+ assert.equal(Date.now,realNow,'the clock is restored');
  assert.equal(out.outcome,'acknowledged');
  assert.equal(sql(w.file,"SELECT count(*) AS n FROM event_ref WHERE event_id='run-1-watchlist' AND rating=4.5")[0].n,1);
- const after=await stored(w);assert.equal(after.events[1].removed[0].rating,4.5);assert.equal(after.removalPublication.probed,2);assert.equal(after.removalPublication.rated,1);assert.ok(Number.isFinite(after.removalPublication.ms)&&after.removalPublication.ms!==3,'the elapsed time is measured by the adapter as the Worker caller measures it; the pass returns none');
+ const after=await stored(w);assert.equal(after.events[1].removed[0].rating,4.5);assert.equal(after.removalPublication.probed,2);assert.equal(after.removalPublication.rated,1);assert.equal(after.removalPublication.ms,ELAPSED_MS,'the elapsed time is measured by the adapter as the Worker caller measures it; the pass returns none');
  assert.equal(rows(w.file).find(r=>r.id==='run-1-watchlist').seq>0,true);assert.equal(rows(w.file).filter(r=>r.id==='run-1-watchlist').length,1);
  // a different event is not a successor
  const bad=JSON.parse(JSON.stringify(watchlistEvent()));bad.total=99;
