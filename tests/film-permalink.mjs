@@ -218,8 +218,9 @@ assert.match(html('#film-screen-score'),/ожидает пересчёта/);ass
 // ---- 4. No flicker and no second source mixed in ----
 reset({programmeReady:false});
 run('filmScreen=null;applyFilmScreen("tmdb_60")');
-assert.equal(query('#film-screen-title').textContent,'Фильм');assert.equal(query('#film-screen-status').textContent,'Загружаем фильм…','while the programme loads, not "not found"');
-assert.equal(fetches.length,0,'no read until the programme could still resolve the alias');
+ assert.equal(query('#film-screen-title').textContent,'Фильм');assert.equal(query('#film-screen-status').textContent,'Загружаем фильм…','while the programme loads, not "not found"');
+assert.equal(fetches.length,1,'the typed read starts with the page and does not wait for the programme');
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/tmdb_60/);
 plan.set('/api/catalog/film/60',found(60));
 run('programmeReady=true;renderFilmShell()');for(let i=0;i<4;i++)await tick();
 assert.ok(fetches.length>=1);assert.equal(query('#film-screen-title').textContent,'Каталожный 60');

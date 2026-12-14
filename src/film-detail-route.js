@@ -35,7 +35,7 @@
 // dispatch, keeps every current consumer link unchanged until that deployed route passes the parity fixture of
 // `tests/film-detail-route.mjs`, and widens nothing else. The held aggregate activations this record does not revive stay held.
 import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS} from './film-aggregate-resolver.js';
-import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
+import {displayTitles as canonicalDisplayTitles, readFilms as canonicalReadFilms} from './canonical-read-model.js';
 
 export const FILM_DETAIL_ROUTE_CONTRACT='film-detail/1';
 // The raw segment bound: the longest accepted decoded grammar is the `film:` form (205 chars), whose fully percent-encoded
@@ -97,6 +97,16 @@ async function detailDisplay(env,filmId,deps){
  return {state:'title_missing',title:null};
 }
 
+// Optional metadata and credits for a found survivor. A later read that names another Film, a redirect, a cycle or an
+// unreadable row withholds both sections. The Worker does not call the read model for this: the route contract owns it.
+async function detailSections(env,filmId,readFilms=canonicalReadFilms){
+ const read=await readFilms(env,[filmId]);
+ const item=read?.items?.get?.(filmId);
+ if(!item||item.state==='cycle'||item.state==='too_deep'||item.redirect||item.id!==filmId)return {metadata:{state:'unavailable',reason:'survivor_moved'},credits:{state:'unavailable',reason:'survivor_moved'}};
+ const meta=item.metadata;
+ return {metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null}:{state:'unavailable',reason:'metadata_absent'},credits:Array.isArray(item.credits)?{state:'resolved',people:item.credits}:{state:'unavailable',reason:'credits_absent'}};
+}
+
 // The detail verdict of one raw segment. `deps.identity` is the typed identity read (default the existing resolver over `env`);
 // `deps.displayTitles` is the canonical title read (default the shared responsibility). The parse is pure and runs before any
 // read, so a malformed spelling is `invalid` even when no database answers. A verdict outside the ADR table (a broken injected
@@ -119,10 +129,9 @@ export async function filmDetailVerdict(env,segment,deps={}){
   return {...base,verdict,reason:result.reason??null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
  const display=await detailDisplay(env,result.filmId,deps);
  let sections=null;
- if(typeof deps.sections==='function'){
-  try{sections=await deps.sections(env,result.filmId);}
-  catch{sections={metadata:{state:'unavailable',reason:'metadata_unavailable'},credits:{state:'unavailable',reason:'credits_unavailable'}};}
- }
+ const readSections=typeof deps.sections==='function'?deps.sections:(env,filmId)=>detailSections(env,filmId,deps.readFilms);
+ try{sections=await readSections(env,result.filmId);}
+ catch{sections={metadata:{state:'unavailable',reason:'metadata_unavailable'},credits:{state:'unavailable',reason:'credits_unavailable'}};}
  if(result.fence){
   const fence=await fenceFilmIdentity(env,result,budget);
   if(!fence.ok)return {...base,verdict:'unavailable',reason:fence.reason||'identity_moved',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};

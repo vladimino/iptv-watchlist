@@ -389,17 +389,14 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  assert.equal(lidBody.sections.metadata.year,1999);
  assert.equal(lidBody.sections.metadata.originalTitle,'Numeric Letterboxd');
  assert.equal(await wired('%2574mdb_603'),404,'a double-encoded segment is the canonical invalid document, not the old membership page');
- const realRead=canonicalReads.readFilms;
- canonicalReads.readFilms=async()=>({items:new Map([['film:lid:12345678',{id:'film:tmdb:12345678',redirect:{to:'film:tmdb:12345678'}}]])});
- const moved=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/12345678'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
- const movedBody=await moved.json();
- assert.equal(movedBody.sections.metadata.reason,'survivor_moved');
- assert.equal(movedBody.sections.credits.reason,'survivor_moved');
- canonicalReads.readFilms=realRead;
+ const moved=await filmDetailVerdict({DB:worldDb,BUCKET:memBucket},'12345678',{readFilms:async()=>({items:new Map([['film:lid:12345678',{id:'film:tmdb:12345678',redirect:{to:'film:tmdb:12345678'}}]])})});
+ assert.equal(moved.sections.metadata.reason,'survivor_moved');
+ assert.equal(moved.sections.credits.reason,'survivor_moved');
  const doubled=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/%2574mdb_603'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
  const doubledBody=await doubled.json();
  assert.equal(doubledBody.verdict,'invalid','a double-encoded segment is not decoded twice into tmdb_603');
- assert.match(fs.readFileSync('src/worker.js','utf8'),/filmDetailVerdict\(env,typed\[1\],/);
+ assert.match(fs.readFileSync('src/worker.js','utf8'),/filmDetailVerdict\(env,typed\[1\]\)/);
+ assert.equal(/CanonicalReadModel\.readFilms/.test(fs.readFileSync('src/worker.js','utf8')),false,'section composition stays in the detail route');
 }
 
 // ---- registration: the Worker and the bundle name the contract; grids do not emit film: permalinks ----

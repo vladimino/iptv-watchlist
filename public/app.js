@@ -430,10 +430,9 @@ function resolveFilm(routeId){
  const tmdb=routeTmdb(id);
  const settled=programmeReady||programmeRefreshError||(films||[]).length>0;
  if(!id)return {film:null,source:null,status:settled?'missing':'loading'};
- if(!settled)return {film:null,source:null,status:'loading'};
  if(!acceptsTypedDetail(id))return {film:null,source:null,status:'missing'};
  const view=typedFilmView(id);
- if(view.status!=='ready')return view;
+ if(view.status!=='ready')return !settled&&view.status==='missing'?{film:null,source:null,status:'loading'}:view;
  const body=typedCurrent(id)?.body;
  const overlay=(row,source,alias=false)=>{
   const typed=view.film||{};
