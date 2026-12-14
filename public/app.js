@@ -369,15 +369,15 @@ function acceptsTypedDetail(id){
 }
 function typedGeneration(typed){const run=typedRun();return !typed?.run||!run||typed.run===run;}
 async function ensureTypedFilm(segment,{refresh=false}={}){
- if(refresh)typedFilmReads.delete(segment);
  const known=typedFilmReads.get(segment);
- if(known?.state==='loading')return;
+ if(known?.state==='loading'||known?.refreshing)return;
  const stale=known&&!typedGeneration(known);
- if(known&&!refresh&&!stale&&known.state!=='unavailable'&&known.state!=='error')return;
- if(known&&!stale&&(known.state==='unavailable'||known.state==='error')&&Date.now()-(known.at||0)<15000)return;
+ if(!refresh&&known&&!stale&&known.state!=='unavailable'&&known.state!=='error')return;
+ if(!refresh&&known&&!stale&&(known.state==='unavailable'||known.state==='error')&&Date.now()-(known.at||0)<15000)return;
  const token=Symbol('typed-film');
- if(known?.state==='found'&&stale)typedFilmReads.set(segment,{...known,token,refreshing:true});
- else typedFilmReads.set(segment,{state:'loading',token});
+ const askedRun=typedRun();
+ if(known&&known.state!=='loading')typedFilmReads.set(segment,{...known,token,refreshing:true,askedRun});
+ else typedFilmReads.set(segment,{state:'loading',token,askedRun});
  let next;
  try{
   const response=await fetch('/api/catalog/film-id/'+encodeURIComponent(segment),{headers:{Accept:'application/json'}});
@@ -390,22 +390,30 @@ async function ensureTypedFilm(segment,{refresh=false}={}){
   else next={state:'error',body};
  }catch{next={state:'error'};}
  if(typedFilmReads.get(segment)?.token!==token)return;
- typedFilmReads.set(segment,{...next,token:null,at:Date.now(),run:typedRun()});
+ if(askedRun!==typedRun()){
+  if(known&&known.state!=='loading')typedFilmReads.set(segment,{...known,token:null,refreshing:false});
+  else typedFilmReads.delete(segment);
+  return;
+ }
+ typedFilmReads.set(segment,{...next,token:null,at:Date.now(),run:askedRun,refreshing:false});
  if(filmScreen===segment)renderFilmShell();
 }
 function typedRun(){return typeof report!=='undefined'&&report?.runId?report.runId:null;}
 function typedCurrent(id){const typed=typedFilmReads.get(id);if(!typed||typed.state==='loading')return typed||null;if(!typedGeneration(typed)&&!typed.refreshing)return null;return typed;}
+function verifiedClaimValues(body,scheme){
+ return new Set((body?.claims||[]).filter(item=>item&&item.scheme===scheme&&item.value!=null).map(item=>String(item.value)));
+}
 function sameCanonicalFilm(film,body){
  if(!film||!body||(body.verdict!=='found'&&body.verdict!=='redirected')||typeof body.filmId!=='string')return false;
- if(film.id===body.filmId)return true;
- const req=body.requested;
- if(req?.scheme==='letterboxd_lid'&&film.id===req.value)return true;
- if(req?.scheme==='tmdb_movie'&&film.id==='tmdb_'+req.value)return true;
+ if(String(film.id)===body.filmId)return true;
+ const lids=verifiedClaimValues(body,'letterboxd');
+ const movies=verifiedClaimValues(body,'tmdb');
  const link=film.tmdbLink;
  const movie=link?.status==='resolved'&&link.link?.type==='movie'?String(link.link.id):null;
- if(movie&&(body.filmId==='film:tmdb:'+movie||(req?.scheme==='tmdb_movie'&&req.value===movie)))return true;
- if(req?.scheme==='tmdb_movie'&&film.canonicalIdentity==='tmdb:'+req.value&&String(film.tmdbId)===req.value)return true;
- return false;
+ if(movie&&movies.size&&!movies.has(movie))return false;
+ if(lids.has(String(film.id))&&(!movie||!movies.size||movies.has(movie)))return true;
+ if(movie&&movies.has(movie))return true;
+ return !!(film.canonicalIdentity&&film.tmdbId&&movies.has(String(film.tmdbId))&&film.canonicalIdentity==='tmdb:'+film.tmdbId);
 }
 function typedFilmView(id){
  ensureTypedFilm(id);
@@ -427,23 +435,20 @@ function resolveFilm(routeId){
  const view=typedFilmView(id);
  if(view.status!=='ready')return view;
  const body=typedCurrent(id)?.body;
+ const overlay=(row,source,alias=false)=>{
+  const typed=view.film||{};
+  return {film:{...row,title:typed.title||row.title,titleState:typed.titleState??null,original:typed.original||row.original},source,status:'ready',alias};
+ };
  const matches=(films||[]).filter(item=>sameCanonicalFilm(item,body));
  if(matches.length>1)return view;
- if(matches.length===1)return {film:matches[0],source:'programme',status:'ready',alias:String(matches[0].id)!==id};
+ if(matches.length===1)return overlay(matches[0],'programme',String(matches[0].id)!==id);
  const held=(findsSource.films||[]).find(item=>sameCanonicalFilm(item,body));
- if(held&&findsFresh())return {film:catalogPageFilm(held),source:'catalog',status:'ready'};
- if(tmdb){
+ if(held&&findsFresh())return overlay(catalogPageFilm(held),'catalog');
+ const movies=verifiedClaimValues(body,'tmdb');
+ if(tmdb&&movies.has(tmdb)){
   const cached=catalogFilmReads.get(tmdb);
-  if(cached?.state==='found'){
-   const run=report?.runId??null;
-   if(run&&cached.programmeRunId&&cached.programmeRunId!==run&&cached.askedRun!==run&&!cached.refreshing&&settled)ensureCatalogFilm(tmdb,{refresh:true});
-   if(cached.mirror&&!cached.refreshing&&settled&&Date.now()-(cached.at||0)>15000)ensureCatalogFilm(tmdb,{refresh:true});
-   if(cached.film&&String(cached.film.tmdbId)===tmdb)return {film:catalogPageFilm(cached.film),source:'catalog',status:'ready'};
-  }
-  if(cached?.transient){if(settled&&Date.now()-cached.at>15000)ensureCatalogFilm(tmdb);return {film:null,source:null,status:cached.state};}
-  if(cached&&cached.state!=='loading')return {film:null,source:null,status:cached.state};
-  ensureCatalogFilm(tmdb);
-  return {film:null,source:null,status:'loading'};
+  if(!cached||cached.state==='loading')ensureCatalogFilm(tmdb);
+  else if(cached.state==='found'&&cached.film&&String(cached.film.tmdbId)===tmdb)return overlay(catalogPageFilm(cached.film),'catalog');
  }
  return view;
 }
@@ -451,12 +456,15 @@ function currentFilm(){return filmScreen?resolveFilm(filmScreen).film:null;}
 // A film opened by its Letterboxd id whose record proves a TMDB movie is moved to the permalink in place: same entry, same `return`, no new history.
 function canonicalizeFilmUrl(film){
  if(!film||film.catalogRoute||!filmScreen)return;
- const permalink=filmPermalinkId(film);
- if(permalink===String(filmScreen)||!routeTmdb(permalink)||filmIdFromLocation()!==String(filmScreen))return;
+ const body=typedCurrent(String(filmScreen))?.body;
+ const movies=[...verifiedClaimValues(body,'tmdb')];
+ if(movies.length!==1)return;
+ const permalink='tmdb_'+movies[0];
+ if(permalink===String(filmScreen)||filmIdFromLocation()!==String(filmScreen))return;
  const from=String(filmScreen);
  try{window.history.replaceState(window.history.state,'',ReturnHome.keep(filmHref(permalink),new URL(window.location.href).search));filmScreen=permalink;}catch{return;}
  const carried=typedFilmReads.get(from);
- if(carried&&from!==String(filmScreen))typedFilmReads.set(String(filmScreen),carried);
+ if(carried&&verifiedClaimValues(carried.body,'tmdb').has(movies[0]))typedFilmReads.set(String(filmScreen),carried);
 }
 function filmOpener(id){
  if(!id||typeof document.querySelector!=='function')return null;

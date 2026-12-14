@@ -34,7 +34,7 @@
 // Exit: registration is the separately approved activation slice. It wires `filmDetailVerdict` behind the existing document/twin
 // dispatch, keeps every current consumer link unchanged until that deployed route passes the parity fixture of
 // `tests/film-detail-route.mjs`, and widens nothing else. The held aggregate activations this record does not revive stay held.
-import {parseTypedFilmId,resolveFilmIdentity} from './film-aggregate-resolver.js';
+import {parseTypedFilmId,resolveFilmIdentity,createStatementBudget,fenceFilmIdentity,IDENTITY_FENCE_STATEMENTS} from './film-aggregate-resolver.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 
 export const FILM_DETAIL_ROUTE_CONTRACT='film-detail/1';
@@ -105,7 +105,10 @@ export async function filmDetailVerdict(env,segment,deps={}){
  const parsed=parseFilmDetailSegment(segment);
  const base={contract:FILM_DETAIL_ROUTE_CONTRACT,requested:parsed?{scheme:parsed.scheme,value:parsed.value}:null};
  if(!parsed)return {...base,verdict:'invalid',reason:'not_a_typed_id',apiStatus:FILM_DETAIL_API_STATUS.invalid,htmlStatus:FILM_DETAIL_HTML_STATUS.invalid};
- const identity=deps.identity||(input=>resolveFilmIdentity(env,input));
+ const budget=deps.budget||createStatementBudget();
+ if(!deps.budget&&!budget.reserve(IDENTITY_FENCE_STATEMENTS))
+  return {...base,verdict:'unavailable',reason:'budget_exceeded',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
+ const identity=deps.identity||(input=>resolveFilmIdentity(env,input,{budget}));
  let result;
  try{result=await identity(parsed.input);}
  catch{result={verdict:'unavailable',reason:'canonical_read_unavailable'};}
@@ -114,7 +117,20 @@ export async function filmDetailVerdict(env,segment,deps={}){
   return {...base,verdict:'unavailable',reason:'canonical_read_unavailable',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
  if(verdict!=='found'&&verdict!=='redirected')
   return {...base,verdict,reason:result.reason??null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict]};
- return {...base,verdict,reason:null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict],
+ const display=await detailDisplay(env,result.filmId,deps);
+ let sections=null;
+ if(typeof deps.sections==='function'){
+  try{sections=await deps.sections(env,result.filmId);}
+  catch{sections={metadata:{state:'unavailable',reason:'metadata_unavailable'},credits:{state:'unavailable',reason:'credits_unavailable'}};}
+ }
+ if(result.fence){
+  const fence=await fenceFilmIdentity(env,result,budget);
+  if(!fence.ok)return {...base,verdict:'unavailable',reason:fence.reason||'identity_moved',apiStatus:FILM_DETAIL_API_STATUS.unavailable,htmlStatus:FILM_DETAIL_HTML_STATUS.unavailable};
+ }
+ const claims=(Array.isArray(result.claims)?result.claims:[]).filter(item=>item&&item.trusted&&!item.conflicting&&!item.retired&&typeof item.value==='string').map(item=>({scheme:item.scheme,value:item.value}));
+ const answer={...base,verdict,reason:null,apiStatus:FILM_DETAIL_API_STATUS[verdict],htmlStatus:FILM_DETAIL_HTML_STATUS[verdict],
   filmId:result.filmId,redirectedFrom:Array.isArray(result.redirectedFrom)?[...result.redirectedFrom]:[],
-  permalink:canonicalFilmPermalink(result.filmId),display:await detailDisplay(env,result.filmId,deps)};
+  permalink:canonicalFilmPermalink(result.filmId),display,claims};
+ if(sections)answer.sections=sections;
+ return answer;
 }

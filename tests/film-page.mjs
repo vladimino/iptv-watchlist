@@ -41,7 +41,7 @@ const live=vm.createContext({
    const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
    if(segment==='missing')return Promise.resolve({ok:false,status:404,json:async()=>({contract:'film-detail/1',verdict:'absent'}),headers:{get(){return null;}}});
    const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
-   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:'typed'}}}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:'typed'}}};
+   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
    return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
   }
   throw new Error('film page render must not fetch');
@@ -52,7 +52,7 @@ const run=code=>vm.runInContext(code,live);
 run(`viewClock=${clock};CUTOFF=${clock};WINDOW_START=${clock-72*hour};WINDOW_END=${clock+24*hour};report={window:{from:${clock-72*hour},to:${clock+24*hour}},updatedAt:'2026-10-24T12:00:00Z',people:{directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'}]}};urlReady=true`);
 const show=(offset,channel,duration=2)=>({channel,start:clock+offset*hour,end:clock+(offset+duration)*hour});
 const full={id:'heat-1995',title:'Жара',original:'Heat',year:1995,runtime:170.4,genres:['Драма','Криминал'],poster:'https://image.example/heat.jpg',url:'https://letterboxd.com/film/heat-1995/',synopsis:'Полный синопсис без сокращения.',directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'},{id:'a2',name:'Пакчино'}],shows:[show(-80,'Старый'),show(-72,'Граница'),show(-2,'Архив'),show(3,'Премьера'),show(5,'Вечер')],catalogOnly:false};
-const catalog={id:'tmdb_42',title:'Убежище',original:'Refuge',year:2023,runtime:90,genres:['Триллер'],directors:[],actors:[],shows:[show(-70,'Ночной')],catalogOnly:true,synopsis:''};
+const catalog={id:'tmdb_42',tmdbId:'42',canonicalIdentity:'tmdb:42',title:'Убежище',original:'Refuge',year:2023,runtime:90,genres:['Триллер'],directors:[],actors:[],shows:[show(-70,'Ночной')],catalogOnly:true,synopsis:''};
 const partial={id:'bare',title:'Без данных',original:'Без данных',genres:[],directors:[],actors:[],shows:[]};
 live.full=full;live.catalog=catalog;live.partial=partial;
 run(`films=[full,catalog,partial];enrichment={films:{'heat-1995':{actualRating:4.5,fingerprint:{plotMechanics:['heist','heist','nope'],moodIds:['tense','missing'],execution:{pace:'fast',plot_engine:'strong',opposition_competence:'not_applicable',stakes:'unknown',action_readability:'strong'}},prediction:{predictedRating:4.2,probability4Plus:0.66,confidence:'high',matchSignals:['Сильный сюжет','Расследование','<b>план</b>','Лишний фактор'],mainRisk:'Темп <может> просесть',stale:false}},'tmdb_42':{prediction:{predictedRating:3.5,probability4Plus:0.4,confidence:'low',stale:true}}}};startedIds=new Set(['heat-1995']);filmScreen='heat-1995'`);
@@ -247,7 +247,7 @@ live.fetch=(url,options)=>{
  if(text.includes('/api/catalog/film-id/')){
   const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
   const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
-  const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:'typed'}}}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:'typed'}}};
+  const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
   return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
  }
  return Promise.resolve({ok:false,status:500,json:async()=>({})});

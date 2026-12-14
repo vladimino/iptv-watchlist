@@ -368,6 +368,15 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  assert.equal(await wired('tmdb_888'),200,'two programme owners of one TMDB id are not an HTTP 409');
  assert.equal(await wired('directlid'),200,'a non-member lid of an admitted Film is 200');
  assert.equal(await wired('film%3Atmdb%3A603'),200,'the percent-encoded film: spelling reaches the shell');
+ assert.equal(await wired('tmdb_555'),404,'a member with no canonical Film is the typed absence');
+ assert.equal(await wired('tmdb_tv:88'),200,'the canonical TV spelling is the typed document');
+ const closedDoc=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/blablabla'),{DB:closedDb,BUCKET:closedBucket},{waitUntil(){}});
+ assert.equal(closedDoc.status,200,'a closed authority stays the unavailable shell');
+ const bumped=await filmDetailVerdict({DB:worldDb,BUCKET:memBucket},'directlid',{sections:async env=>{await env.DB.prepare("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:301','letterboxd','other-lid',1,0)").run();return {metadata:{state:'resolved',year:1},credits:{state:'resolved',people:[]}};}});
+ assert.equal(bumped.verdict,'unavailable','a marker move during the optional read closes the identity');
+ assert.equal(bumped.apiStatus,503);
+ assert.equal(bumped.htmlStatus,200);
+ assert.equal(bumped.filmId,undefined);
  const numeric=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/11'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
  const numericBody=await numeric.json();
  assert.notEqual(numericBody.contract,'film-detail/1','the numeric catalog API stays the legacy envelope');
@@ -390,7 +399,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  const doubled=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/%2574mdb_603'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
  const doubledBody=await doubled.json();
  assert.equal(doubledBody.verdict,'invalid','a double-encoded segment is not decoded twice into tmdb_603');
- assert.match(fs.readFileSync('src/worker.js','utf8'),/filmDetailVerdict\(env,typed\[1\]\)/);
+ assert.match(fs.readFileSync('src/worker.js','utf8'),/filmDetailVerdict\(env,typed\[1\],/);
 }
 
 // ---- registration: the Worker and the bundle name the contract; grids do not emit film: permalinks ----

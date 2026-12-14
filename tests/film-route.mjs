@@ -47,7 +47,7 @@ const live=vm.createContext({
   if(text.includes('/api/catalog/film-id/')){
    const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
    const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
-   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:'typed '+movie[1]}}}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:'typed '+segment}}};
+   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
    return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
   }
   return Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}});
@@ -56,7 +56,7 @@ const live=vm.createContext({
 vm.runInContext(source,live);
 const run=code=>vm.runInContext(code,live);
 const film={id:'heat-1995',title:'Жара',original:'Heat',year:1995,runtime:170,genres:['Драма'],directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'}],shows:[],synopsis:'секретный сюжет',catalogOnly:false};
-const catalog={id:'tmdb_42',title:'Жара',original:'Refuge',year:2023,runtime:90,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:'каталожный сюжет',catalogOnly:true};
+const catalog={id:'tmdb_42',tmdbId:'42',canonicalIdentity:'tmdb:42',title:'Жара',original:'Refuge',year:2023,runtime:90,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:'каталожный сюжет',catalogOnly:true};
 live.film=film;live.catalog=catalog;
 run(`films=[film,catalog];report={people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${Date.parse('2026-10-21T12:00:00Z')},to:${Date.parse('2026-10-25T12:00:00Z')}}};enrichment={films:{}};urlReady=true`);
 run(`state.period='archive';state.query='жара';state.sort='personal';state.sortExplicit=true;state.shortlistMode='soon';state.genres=new Set(['Драма']);state.channels=new Set(['Первый'])`);
