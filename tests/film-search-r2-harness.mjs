@@ -650,6 +650,11 @@ for(const [got,want] of [
  assert.equal(typeof result.phases.indexRebuild.loadStatements,'number');
  assert.equal(typeof result.phases.indexRebuild.msWall,'number');
  assert.equal(result.phases.titles!=null,true);
+ assert.equal(result.preTraversal.pool,'sqlite_stand_in');
+ assert.equal(typeof result.preTraversal.deriveMs,'number');
+ assert.equal(typeof result.preTraversal.deriveCpuUserUs,'number');
+ assert.equal(typeof result.preTraversal.firstRequestMs,'number');
+ assert.equal(typeof result.preTraversal.firstRequestOrdinal,'number');
  assert.equal(budget.writerIntegrityPrivate.films.length,1);
  assert.equal(/film:/.test(JSON.stringify(Harness.extractStopEvidence(budget))),false);
 }
@@ -792,5 +797,45 @@ assert.equal(Harness.classifyIndexFollowUp({affectedFilms:0}).classification,'no
  assert.equal(short[1].size,0);
  assert.equal(derived.short_tokens.witness.driver,'token');
  assert.ok(derived.exact_name.q.length>0);
+}
+{
+ const calls=[];
+ const fetchImpl=async()=>{calls.push(1);throw new Error('down');};
+ const w2=(await import('../scripts/film-search-w2-adapter.mjs')).createW2Adapter({
+  target:{accountId:'a'.repeat(32),apiToken:'local',endpoint:'https://example.test'},
+  databaseId:'11111111-2222-4333-8444-555555555555',fetchImpl,
+ });
+ const session=Harness.openTraversalSession(w2);
+ const budget=Harness.createBudget();
+ budget.phase='traversal';budget.currentClass='exact_name';
+ const db=Harness.traversalDbFromW2Adapter(session.adapter,budget);
+ budget.preTraversal={pool:session.pool,markedAt:Date.now(),firstRequestMs:null,firstRequestOrdinal:null,deriveMs:1,deriveCpuUserUs:1,deriveCpuSystemUs:0,msReadyToDeriveDone:1};
+ await assert.rejects(()=>db.prepare('SELECT name FROM sqlite_master').bind().all());
+ assert.equal(calls.length,1);
+ await assert.rejects(()=>db.prepare('SELECT 1').bind().all());
+ assert.equal(calls.length,1,'a timed-out traversal request is not retried');
+ const evidence=Harness.extractStopEvidence(budget);
+ assert.equal(evidence.context.kind,'in_flight');
+ assert.equal(evidence.context.phase,'traversal');
+ assert.equal(evidence.context.requestOrdinal,0);
+ assert.equal(evidence.context.errorCode,'provider_network');
+ await session.close();
+ await session.close();
+}
+{
+ const calls=[];
+ const fetchImpl=async()=>{calls.push(1);return {ok:true,status:200,json:async()=>({success:true,result:[{success:true,results:[],meta:{rows_read:0,rows_written:0,duration:1}}]})};};
+ const w2=(await import('../scripts/film-search-w2-adapter.mjs')).createW2Adapter({
+  target:{accountId:'a'.repeat(32),apiToken:'local',endpoint:'https://example.test'},
+  databaseId:'11111111-2222-4333-8444-555555555555',fetchImpl,
+ });
+ const session=Harness.openTraversalSession(w2);
+ const budget=Harness.createBudget();
+ budget.pagesTotal=budget.caps.pagesTotal;
+ budget.preTraversal={pool:session.pool,markedAt:Date.now(),firstRequestMs:null,firstRequestOrdinal:null};
+ const db=Harness.traversalDbFromW2Adapter(session.adapter,budget);
+ await assert.rejects(()=>db.prepare('SELECT 1').bind().all(),error=>error.code==='cap_pages_total');
+ assert.equal(calls.length,0,'a cap already spent by earlier phases refuses the next request before send');
+ await session.close();
 }
 console.log('ok film-search-r2-harness');

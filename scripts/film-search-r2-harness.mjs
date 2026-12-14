@@ -14,6 +14,7 @@
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
+import {Agent} from 'undici';
 import {mkdir,writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -545,6 +546,7 @@ export function captureStopContext(budget,ctx){
   errorCode:controlledCode(ctx.errorCode),
   providerStatus:Number.isInteger(ctx.providerStatus)?ctx.providerStatus:null,
   readerReason:controlledCode(ctx.readerReason),
+  requestOrdinal:Number.isInteger(ctx.requestOrdinal)?ctx.requestOrdinal:(Number.isInteger(budget.preTraversal?.firstRequestOrdinal)?budget.preTraversal.firstRequestOrdinal:null),
  };
  return budget.stopContext;
 }
@@ -576,6 +578,7 @@ export function extractStopEvidence(budget){
   indexImage:budget.indexImage?JSON.parse(JSON.stringify(budget.indexImage)):null,
   writerIntegrity:budget.writerIntegrity?JSON.parse(JSON.stringify(budget.writerIntegrity)):null,
   titleResolution:budget.titleResolution?{...budget.titleResolution}:null,
+  preTraversal:publicPreTraversal(budget.preTraversal),
   loadPace:budget.loadPace?{...budget.loadPace}:null,
   totals:{
    pagesTotal:budget.pagesTotal,rowsReadProvider:budget.rowsReadProvider,providerDuration:budget.providerDuration,
@@ -677,12 +680,51 @@ export function traversalDbFromW2Adapter(adapter,budget,accounting=null){
   accounting,
   async sendQuery(sql,params){
    const before=adapter.requests.length;
+   if(budget.preTraversal&&budget.preTraversal.firstRequestOrdinal==null){
+    budget.preTraversal.firstRequestMs=Date.now()-budget.preTraversal.markedAt;
+    budget.preTraversal.firstRequestOrdinal=before;
+   }
    const item=await adapter.db.prepare(sql).bind(...params).all();
    const entries=adapter.requests.slice(before);
    if(entries.length!==1)throw new R2HarnessError('adapter_meta_bind','expected exactly one serialized provider request for this query',{observed:entries.length});
    return {results:item.results||[],meta:entries[0]?.metas?.[0]};
   },
  });
+}
+
+// Traversal uses a new undici Agent. The loopback fixture showed that a second Agent does not reuse the
+// load pool's socket. A child process would need a second copy of the catalog and a second lifecycle.
+// The session shares the adapter request log and the caller's budget, so caps and ordinals carry over.
+// Sqlite stand-ins have no pool; they keep the same adapter.
+export function openTraversalSession(adapter){
+ if(typeof adapter?.bindFetch!=='function'){
+  return {adapter,pool:'sqlite_stand_in',async close(){}};
+ }
+ const agent=new Agent({connections:1,pipelining:1,keepAliveTimeout:60_000,keepAliveMaxTimeout:60_000});
+ let closed=false;
+ const session=adapter.bindFetch(init=>({...init,dispatcher:agent}));
+ return {
+  adapter:session,
+  pool:'undici_agent',
+  async close(){
+   if(closed)return;
+   closed=true;
+   await agent.destroy();
+  },
+ };
+}
+
+export function publicPreTraversal(gap){
+ if(!gap)return null;
+ return {
+  pool:gap.pool,
+  deriveMs:gap.deriveMs,
+  deriveCpuUserUs:gap.deriveCpuUserUs,
+  deriveCpuSystemUs:gap.deriveCpuSystemUs,
+  msReadyToDeriveDone:gap.msReadyToDeriveDone,
+  firstRequestMs:gap.firstRequestMs,
+  firstRequestOrdinal:gap.firstRequestOrdinal,
+ };
 }
 
 // Re-verify shadow identity before any write (production uuid / wrong or pre-existing name refuse).
@@ -1757,13 +1799,13 @@ export function emitOperatorRun(){
    '1. createW2Adapter({readOnly:true, databaseId:PRODUCTION_TARGET.uuid, timeoutMs:120000, target:{...,maxBatchStatements:R2_CAPS.loadBatchStatements,maxBatchBytes:R2_CAPS.loadBatchBytes}, ...creds}) → prodAdapter; verifyIdentity(prod, PRODUCTION_TARGET)',
    '2. Cloudflare D1 create database name=iptv-s5b-r2-shadow (STOP if name exists); record returned uuid; createW2Adapter writable with the same timeoutMs + maxBatch* pins → shadowAdapter; verifyIdentity + assertShadowWritable',
    '3. applyMigrationChain(shadowAdapter,{upTo:'+SCHEMA_PIN+',expectedDigest:<approved chain digest>,expectedShadow:{uuid,name:SHADOW_NAME}}) checks the digest and assertShadowWritable before the first rawBatch. Comments stay in the statement text. A literal question mark is not a bound parameter. The same expectedShadow is passed to runShadowLifecycle and to the guarded drop. STOP if the digest, identity or landed version does not match. No retries.',
-   '4. runShadowLifecycle({prodAdapter, shadowAdapter, expectedShadow:{uuid,name:SHADOW_NAME}, schemaPin:'+SCHEMA_PIN+', options:DEFAULT_OPTIONS, pageRows:R2_CAPS.exportPageRows}) — ONE adapter-injected orchestrator; identity re-check per EXPORT_TABLE (not every insert batch); keyset-paged post-load reads; sanitized per-class parity/work/provider deltas retained in the result',
+   '4. runShadowLifecycle({prodAdapter, shadowAdapter, expectedShadow:{uuid,name:SHADOW_NAME}, schemaPin:'+SCHEMA_PIN+', options:DEFAULT_OPTIONS, pageRows:R2_CAPS.exportPageRows}) — ONE adapter-injected orchestrator; identity re-check per EXPORT_TABLE (not every insert batch); keyset-paged post-load reads. After the index image, traversal opens one new undici Agent (openTraversalSession) and sends the reader through it. Catalog reads stay on the load adapter. The shared budget, caps and sticky STOP are unchanged. No retry. The parent destroys the Agent on success and on STOP.',
    '5. On success or failure: dropShadowGuard then drop shadow; describe-gone. Never drop production uuid. Ambiguous create/drop → STOP and reconcile',
   ],
   orchestrator:'runShadowLifecycle',
   identityFence:'assertShadowWritable before load phase and again before each EXPORT_TABLE; insert batches within a table share the GO-bound uuid without per-batch describe',
   stickyStop:'createReadOnlyTraversalDb serial critical section (holdpoint+send+record+terminal); budget.stop latches first fatal; queued/follow-up refuse before send',
-  measurementDelivery:'result.classes[] keeps sanitized parity + reader work (plan/driver/probe/hydration/latency) + per-class provider deltas; result.budget keeps exportRowsRead/exportMs/loadRowsWritten; result.phases export/load/catalog/traversal',
+  measurementDelivery:'result.classes[] keeps sanitized parity + reader work (plan/driver/probe/hydration/latency) + per-class provider deltas; result.budget keeps exportRowsRead/exportMs/loadRowsWritten; result.phases export/load/catalog/traversal; result.preTraversal is derive CPU/wall, the delay to the first traversal request, its ordinal and the pool name',
   offlineProof:'node scripts/film-search-r2-harness.mjs prove',
  };
 }
@@ -2027,16 +2069,33 @@ async function runShadowLifecycleBody({
    srcMaskRows:Number.isFinite(d.rows)?d.rows:null,srcMaskExpected:Number.isFinite(d.expected)?d.expected:null,srcMaskActual:Number.isFinite(d.actual)?d.actual:null};
   throw error;
  }
+ const readyAt=Date.now();
+ const deriveCpuAt=process.cpuUsage();
+ const deriveMark=process.hrtime.bigint();
  const derived=deriveClassQueries(catalog);
-
+ const deriveCpu=process.cpuUsage(deriveCpuAt);
+ const session=openTraversalSession(shadowAdapter);
+ runBudget.preTraversal={
+  pool:session.pool,
+  deriveMs:Math.round(Number(process.hrtime.bigint()-deriveMark)/1e4)/100,
+  deriveCpuUserUs:deriveCpu.user,
+  deriveCpuSystemUs:deriveCpu.system,
+  msReadyToDeriveDone:Date.now()-readyAt,
+  markedAt:Date.now(),
+  firstRequestMs:null,
+  firstRequestOrdinal:null,
+ };
+ const traversalDb=traversalDbFromW2Adapter(session.adapter,runBudget);
+ const traversalEnv={...env,DB:traversalDb};
  const deps={
-  authority:async()=>(await import('../src/film-person-authority.js')).readAuthority(env),
+  authority:async()=>(await import('../src/film-person-authority.js')).readAuthority(traversalEnv),
   identity:async()=>({verdict:'absent',reason:'no_such_id',http:404}),
-  displayTitles:(ids)=>model.displayTitles(env,ids),
+  displayTitles:(ids)=>model.displayTitles(traversalEnv,ids),
   now:()=>Date.now(),
  };
 
  const classResults=[];
+ try{
  for(const klass of QUERY_CLASSES){
   assertNotStopped(runBudget);
   const before=budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null});
@@ -2044,7 +2103,7 @@ async function runShadowLifecycleBody({
   runBudget.classStartedAt=Date.now();runBudget.firstPageMs=null;
   let raw;
   try{
-   raw=await runClass(env,klass,derived,{deps,options,budget:runBudget,catalog});
+   raw=await runClass(traversalEnv,klass,derived,{deps,options,budget:runBudget,catalog});
   }catch(error){
    const reason=controlledCode(readerReasonOf(error));
    if(runBudget.stopContext){
@@ -2104,6 +2163,7 @@ async function runShadowLifecycleBody({
    }:null,
    traversal:budgetDelta(phaseRebuild||phaseCatalog,phaseDone),
   },
+  preTraversal:publicPreTraversal(runBudget.preTraversal),
   budget:{
    pagesTotal:runBudget.pagesTotal,
    rowsReadProvider:runBudget.rowsReadProvider,
@@ -2117,6 +2177,9 @@ async function runShadowLifecycleBody({
    stop:runBudget.stop?runBudget.stop.code:null,
   },
  };
+ }finally{
+  await session.close();
+ }
 }
 
 export async function runShadowLifecycle(args={}){

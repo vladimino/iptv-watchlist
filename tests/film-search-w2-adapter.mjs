@@ -131,4 +131,20 @@ const one=(results,meta={rows_read:1,rows_written:0,duration:3})=>resp({success:
  assert.equal(calls[0].body.batch[0].sql,sql);
  await assert.rejects(()=>createW2Adapter({target,databaseId:UUID,fetchImpl,readOnly:true}).rawBatch([sql]),e=>e.code==='read_only_instance');
 }
+{
+ const seen=[];
+ const fetchImpl=async(url,opts)=>{
+  seen.push(opts.dispatcher??null);
+  return one([{ok:1}]);
+ };
+ const w2=createW2Adapter({target,databaseId:UUID,fetchImpl});
+ const marker={pool:'traversal'};
+ const session=w2.bindFetch(init=>({...init,dispatcher:marker}));
+ await w2.db.prepare('SELECT 1').bind().all();
+ await session.db.prepare('SELECT 1').bind().all();
+ assert.equal(seen[0],null);
+ assert.equal(seen[1],marker);
+ assert.equal(session.requests,w2.requests);
+ assert.equal(w2.requests.length,2);
+}
 console.log('ok film-search-w2-adapter');
