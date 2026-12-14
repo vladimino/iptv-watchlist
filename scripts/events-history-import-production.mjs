@@ -55,74 +55,129 @@ const R2_TIMEOUT_MS=30000,D1_TIMEOUT_MS=30000;
 
 // ---- the PARITY-ONLY read guard (AIR-720) -------------------------------------------------------------------------------------------------------------
 // `--parity` re-reads every retained manifest object from R2 and the matching D1 facts: thousands of sequential read requests with, before this guard, zero retries and a generic `network`
-// stop that named neither the transport nor the request class. For `--parity` ONLY the production wiring passes a bounded retry to the two EXISTING adapters (their retry loops only ever
-// repeat a read: the D1 adapter never repeats a write, the R2 client is read-only by construction) and wraps the fetch with this guard, which (1) PROVES every D1 request is a single SELECT
-// and every R2 request a GET, so no retry can ever repeat a write, (2) counts attempts and failures per transport for sanitized diagnostics, (3) enforces a total retry budget and a deadline,
-// and (4) never retries authorization, a changed or missing object, a mismatch or any invalid data. No other command, no default and no write path changes.
-export const PARITY_POLICY=Object.freeze({retries:3,backoffUnitMs:8,maxFailures:60,deadlineMs:90*60*1000});
+// stop that named neither the transport nor the request class. For `--parity` ONLY the production wiring wraps the fetch under BOTH existing adapters (which keep their zero retries) with this
+// guard, the single owner of retry: (1) every request is PROVEN read-only before dispatch (an R2 GET, a D1 describe, or one exactly-shaped single SELECT), so no retry can repeat a write;
+// (2) one attempt counter per LOGICAL request covers the headers, the retryable status and the body consumption (the body is read inside the attempt, with the identical request), so
+// nothing nests; (3) a global retry budget and a deadline are enforced exactly; (4) a D1 read whose accounting is missing, ambiguous or states a written row is terminal, never retried and
+// never turned into rows; (5) authorization, a changed or missing object and every other status pass through untouched. No other command, no default and no write path changes.
+export const PARITY_POLICY=Object.freeze({retries:3,backoffUnitMs:8,maxRetries:60,deadlineMs:90*60*1000});
+const PARITY_RETRYABLE_STATUS=new Set([429,500,502,503,504]);
 const sleepMs=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-// One SELECT statement, with a `;` only as the last character outside quoted text (rendered SQL embeds its values as single-quoted literals).
+// FAIL-CLOSED read-only proof: one SELECT whose only lexical forms outside single-quoted literals are plain tokens. A literal is parsed with `''` as its only escape. Comments (`--`, `/* */`),
+// double-quoted, backtick and bracket identifiers, NUL, and a `;` anywhere but the very end are refused, so no hidden separator can survive the scan. Values rendered by the adapter are literals.
 export function isSingleSelect(sql){
- if(typeof sql!=='string'||!/^\s*select\b/i.test(sql))return false;
- let quoted=false;
- for(let i=0;i<sql.length;i++){
+ if(typeof sql!=='string'||!/^\s*select\b/i.test(sql)||sql.includes('\0'))return false;
+ let i=0;
+ while(i<sql.length){
   const ch=sql[i];
-  if(ch==="'"){if(quoted&&sql[i+1]==="'"){i++;continue;}quoted=!quoted;continue;}
-  if(ch===';'&&!quoted&&sql.slice(i+1).trim()!=='')return false;
+  if(ch==="'"){
+   i++;
+   for(;;){
+    if(i>=sql.length)return false;
+    if(sql[i]==="'"){if(sql[i+1]==="'"){i+=2;continue;}i++;break;}
+    i++;
+   }
+   continue;
+  }
+  if(ch==='"'||ch==='`'||ch==='['||(ch==='-'&&sql[i+1]==='-')||(ch==='/'&&sql[i+1]==='*'))return false;
+  if(ch===';')return sql.slice(i+1).trim()==='';
+  i++;
  }
- return !quoted;
+ return true;
 }
-export function createParityGuard({policy=PARITY_POLICY,now=Date.now}={}){
+const D1_BASE=`/accounts/${PRODUCTION_ACCOUNT_ID}/d1/database/${PRODUCTION_DATABASE_ID}`;
+export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleepMs}={}){
  const started=now();
- const classes={r2_get:{attempted:0,ok:0,failed:0,permanent:0},d1_read:{attempted:0,ok:0,failed:0,permanent:0},d1_describe:{attempted:0,ok:0,failed:0,permanent:0}};
+ const blank=()=>({logical:0,attempts:0,retries:0,completed:0,failed:0,statusOutcomes:{}});
+ const classes={r2_get:blank(),d1_read:blank(),d1_describe:blank()};
  const failureKinds={};
- let failures=0,bodyFailures=0,stoppedBy=null,last=null;
- const note=(cls,kind,status=null)=>{failures++;classes[cls].failed++;failureKinds[kind]=(failureKinds[kind]||0)+1;last={transport:cls.startsWith('r2')?'r2':'d1',class:cls,kind,status};if(failures>policy.maxFailures&&!stoppedBy)stoppedBy='retry_budget';};
+ let retriesUsed=0,terminal=null,last=null;
+ const transportOf=cls=>cls.startsWith('r2')?'r2':'d1';
+ const stopWith=(reason,exit,by,scope)=>{terminal={reason,exit,by,scope};return new OperatorStop(reason,exit);};
  const classify=(url,init)=>{
   const target=new URL(String(url));
   const method=String(init?.method||'GET').toUpperCase();
   if(target.hostname.endsWith('.r2.cloudflarestorage.com')){
-   if(method!=='GET')throw new OperatorStop('parity_not_read_only',3);
+   if(method!=='GET')throw stopWith('parity_not_read_only',3,'read_only_violation','terminal');
    return 'r2_get';
   }
-  if(/\/d1\/database\/[0-9a-f-]{36}(\/query)?$/.test(target.pathname)){
-   if(method==='GET'&&!/\/query$/.test(target.pathname))return 'd1_describe';
-   let body=null;try{body=JSON.parse(init.body);}catch{body=null;}
-   const statements=body&&Array.isArray(body.batch)?body.batch.map(item=>item?.sql):body&&typeof body.sql==='string'?[body.sql]:null;
-   if(method!=='POST'||!statements||!statements.length||!statements.every(isSingleSelect))throw new OperatorStop('parity_not_read_only',3);
+  if(target.pathname.endsWith(D1_BASE)){
+   if(method!=='GET')throw stopWith('parity_not_read_only',3,'read_only_violation','terminal');
+   return 'd1_describe';
+  }
+  if(target.pathname.endsWith(D1_BASE+'/query')){
+   let body=null;try{body=JSON.parse(init?.body);}catch{body=null;}
+   // The two shapes the existing read adapters emit, and nothing else: exactly {sql} (one SELECT) or exactly {batch} (a non-empty list of exactly {sql} SELECTs). A body carrying both is ambiguous and refused.
+   const keys=body&&typeof body==='object'&&!Array.isArray(body)?Object.keys(body):[];
+   const single=keys.length===1&&keys[0]==='sql'&&isSingleSelect(body.sql);
+   const batch=keys.length===1&&keys[0]==='batch'&&Array.isArray(body.batch)&&body.batch.length>0&&body.batch.every(item=>item&&typeof item==='object'&&!Array.isArray(item)&&Object.keys(item).length===1&&isSingleSelect(item.sql));
+   if(method!=='POST'||!(single||batch))throw stopWith('parity_not_read_only',3,'read_only_violation','terminal');
    return 'd1_read';
   }
-  throw new OperatorStop('parity_request_not_allowed',3);
+  throw stopWith('parity_request_not_allowed',3,'request_not_allowed','terminal');
+ };
+ const overDeadline=()=>now()-started>policy.deadlineMs;
+ const deadlineStop=()=>stopWith('network',1,'deadline','global');
+ // The accounting proof of one D1 read answer: every statement result states success and an integer rows_written that is zero.
+ const accounting=text=>{
+  let payload;try{payload=JSON.parse(text);}catch{throw stopWith('read_accounting',3,'invalid_accounting','terminal');}
+  if(payload?.success===false)return;
+  const results=Array.isArray(payload?.result)?payload.result:null;
+  if(!results)throw stopWith('read_accounting',3,'invalid_accounting','terminal');
+  for(const item of results){
+   if(item?.success!==true||!Number.isInteger(item?.meta?.rows_written))throw stopWith('read_accounting',3,'invalid_accounting','terminal');
+   if(item.meta.rows_written!==0)throw stopWith('unexpected_write',3,'unexpected_rows_written','terminal');
+  }
  };
  const wrapFetch=fetchImpl=>async(url,init)=>{
   const cls=classify(url,init);
-  if(!stoppedBy&&now()-started>policy.deadlineMs)stoppedBy='deadline';
-  if(stoppedBy)throw new Error('parity guard stopped: '+stoppedBy);
-  classes[cls].attempted++;
-  let response;
-  try{response=await fetchImpl(url,init);}
-  catch(error){note(cls,error?.name==='TimeoutError'||error?.name==='AbortError'?'timeout':'network');throw error;}
-  if(response.status===429||response.status>=500)note(cls,response.status===429?'http_429':'http_5xx',response.status);
-  else if(response.status===401||response.status===403){classes[cls].permanent++;last={transport:cls.startsWith('r2')?'r2':'d1',class:cls,kind:'authorization',status:response.status};}
-  else classes[cls].ok++;
-  return response;
- };
- // The R2 client retries a failed request, but the body is read after it returns: a stream failure there surfaces as a raw error. Only such a raw failure (not a typed ExportError) is re-read,
- // with the same If-Match, inside the same budget; typed errors (authorization, protocol, a changed object) are never repeated.
- const wrapSource=(source,{sleep=sleepMs}={})=>({...source,async get(key,options){
+  const counters=classes[cls];
+  counters.logical++;
   for(let attempt=0;;attempt++){
-   try{return await source.get(key,options);}
-   catch(error){
-    const raw=!(error instanceof OperatorStop)&&error?.name!=='ExportError'&&error?.name!=='D1Error'&&typeof error?.kind!=='string';
-    if(!raw||stoppedBy)throw error;
-    bodyFailures++;note('r2_get','body_stream');
-    if(attempt>=policy.retries||stoppedBy)throw new OperatorStop('network',1);
-    await sleep(100*2**attempt*policy.backoffUnitMs);
+   if(terminal)throw new OperatorStop(terminal.reason,terminal.exit);
+   if(overDeadline())throw deadlineStop();
+   counters.attempts++;
+   let kind=null,phase='headers',response=null,bytes=null;
+   try{
+    response=await fetchImpl(url,init);
+    if(!response||typeof response.arrayBuffer!=='function')throw stopWith('guard_untyped_error',3,'untyped_error','terminal');
+    if(PARITY_RETRYABLE_STATUS.has(response.status)){
+     kind='http_'+response.status;phase='status';
+     try{await response.body?.cancel();}catch{}
+    }else if(response.status>=200&&response.status<300){
+     phase='body';
+     bytes=new Uint8Array(await response.arrayBuffer());
+    }
+   }catch(error){
+    if(error instanceof OperatorStop)throw error;
+    // Only a transport fault (fetch failure, timeout/abort, stream termination, a system error code) is retried; any other error is a defect, never repeated.
+    if(!(error&&(error.name==='TypeError'||error.name==='TimeoutError'||error.name==='AbortError'||typeof error.code==='string')))throw stopWith('guard_untyped_error',3,'untyped_error','terminal');
+    kind=error?.name==='TimeoutError'||error?.name==='AbortError'?'timeout':phase==='body'?'body_stream':'network';
    }
+   if(!kind){
+    if(overDeadline())throw deadlineStop();
+    if(response.status>=200&&response.status<300){
+     if(cls==='d1_read')accounting(new TextDecoder().decode(bytes));
+     counters.completed++;
+     return new Response([204,205].includes(response.status)?null:bytes,{status:response.status,statusText:response.statusText,headers:response.headers});
+    }
+    counters.statusOutcomes[response.status]=(counters.statusOutcomes[response.status]||0)+1;
+    if(response.status===401||response.status===403)last={transport:transportOf(cls),class:cls,kind:'authorization',phase:'status',status:response.status};
+    return response;
+   }
+   counters.failed++;failureKinds[kind]=(failureKinds[kind]||0)+1;
+   last={transport:transportOf(cls),class:cls,kind,phase,status:response?.status??null};
+   if(attempt>=policy.retries)throw stopWith('network',1,'request_attempts','request');
+   if(retriesUsed>=policy.maxRetries)throw stopWith('network',1,'retry_budget','global');
+   retriesUsed++;counters.retries++;
+   await sleep(100*2**attempt*policy.backoffUnitMs);
   }
- }});
- const report=()=>({transport:classes,failureKinds,retryBudget:{used:failures,max:policy.maxFailures},bodyFailures,objectsCompleted:classes.r2_get.ok,elapsedMs:now()-started,deadlineMs:policy.deadlineMs,phase:classes.r2_get.attempted===0?'before_first_object_read':'corpus_read',stoppedBy,lastFailure:last});
- return {wrapFetch,wrapSource,report,stopped:()=>stoppedBy};
+ };
+ // The result of the command is accepted only if the promised deadline was kept (a request in flight when it expired is not accepted either).
+ const assertWithinDeadline=()=>{if(overDeadline())throw deadlineStop();};
+ const stopFor=error=>terminal?new OperatorStop(terminal.reason,terminal.exit):null;
+ const report=(stopPhase=null)=>({transport:classes,failureKinds,retryBudget:{used:retriesUsed,max:policy.maxRetries,perRequest:policy.retries},objectsFullyRead:classes.r2_get.completed,elapsedMs:now()-started,deadlineMs:policy.deadlineMs,phase:classes.r2_get.attempts===0?'before_first_object_read':'corpus_read',stopPhase,stoppedBy:terminal?{by:terminal.by,scope:terminal.scope}:null,lastFailure:last});
+ return {wrapFetch,assertWithinDeadline,stopFor,report};
 }
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
@@ -343,20 +398,20 @@ export function latchWriteUncertain(adapter,state={uncertain:false}){
  };
  return {...adapter,run:guarded('run'),executeRendered:guarded('executeRendered'),...(typeof adapter.executeEntries==='function'?{executeEntries:guarded('executeEntries')}:{}),executeSql:guarded('executeSql'),transaction:guarded('transaction'),writeUncertainLatched:()=>state.uncertain};
 }
-export function openProductionBinding(env,fetchImpl,ctx,{retries=0,sleep}={}){
+export function openProductionBinding(env,fetchImpl,ctx){
  const target=productionTarget(env);
- const adapter=trackProductionWrites(latchWriteUncertain(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries,...(sleep?{sleep}:{}),timeoutMs:D1_TIMEOUT_MS})),ctx);
+ const adapter=trackProductionWrites(latchWriteUncertain(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0,timeoutMs:D1_TIMEOUT_MS})),ctx);
  return {adapter,target,async binding(){
   const described=await adapter.describe();
   if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
   return exactBinding(createPublishedBinding(adapter,{boundStatements:BOUND_STATEMENTS}),adapter);
  }};
 }
-function openProductionSource(env,fetchImpl,{retries=0,sleep}={}){
+function openProductionSource(env,fetchImpl){
  const credentials=readCredentials(env);
  if(credentials.accountId!==PRODUCTION_ACCOUNT_ID)throw new OperatorStop('account_mismatch',3);
  if(credentials.bucket!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('bucket_identity',3);
- return r2Source(createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries,...(sleep?{sleep}:{}),timeoutMs:R2_TIMEOUT_MS}));
+ return r2Source(createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS}));
 }
 export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs}={}){
  const args=parseArgs(argv);
@@ -364,22 +419,21 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  const needsSource=['measure','listing','read','apply','parity'].includes(args.command);
  const ctx={writeState:'none'};
  // `--parity` only: bounded read retry, a read-only proof for every request, a retry budget and a deadline, and sanitized diagnostics. Every other command keeps zero retries.
- const guard=args.command==='parity'?createParityGuard({policy:parityPolicy,now:parityNow}):null;
- const wire=guard?{fetchImpl:guard.wrapFetch(fetchImpl),retry:{retries:parityPolicy.retries,sleep:ms=>paritySleep(ms*parityPolicy.backoffUnitMs)}}:{fetchImpl,retry:{}};
+ const guard=args.command==='parity'?createParityGuard({policy:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
+ const wireFetch=guard?guard.wrapFetch(fetchImpl):fetchImpl;
+ // A stop raised INSIDE the guarded transport (budget, deadline, accounting, read-only proof) is masked by the adapters as `network`: the guard's own terminal stop wins.
+ const stopOf=(error,phase)=>{const stop=(guard&&guard.stopFor(error))||stopFor(error);if(guard)stop.details={...stop.details,diagnostics:guard.report(phase)};return stop;};
  let resolvedBinding=binding,resolvedSource=source;
  try{
   if(needsBinding&&!resolvedBinding){
-   const opened=openProductionBinding(env,wire.fetchImpl,ctx,wire.retry);
+   const opened=openProductionBinding(env,wireFetch,ctx);
    resolvedBinding={DB:await opened.binding()};
   }
   if(needsSource&&!resolvedSource){
-   resolvedSource=openProductionSource(env,wire.fetchImpl,wire.retry);
-   if(guard)resolvedSource=guard.wrapSource(resolvedSource,{sleep:ms=>paritySleep(ms)});
+   resolvedSource=openProductionSource(env,wireFetch);
   }
  }catch(error){
-  const stop=stopFor(error);
-  if(guard)stop.details={...stop.details,diagnostics:guard.report()};
-  throw stop;
+  throw stopOf(error,'binding_open');
  }
  const carry=args.carryFile?unwrapResultFile(args.carryFile):null;
  const queue=args.command==='legacy-link'?readJsonFile(args.queueFile):null;
@@ -389,17 +443,18 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  try{
   outcome=await executeImportCommand({args,env:resolvedBinding?{DB:resolvedBinding.DB??resolvedBinding}:null,source:resolvedSource,queue,carry,legacyLink,parity});
  }catch(error){
-  const stop=stopFor(error);
+  const stop=stopOf(error,'command');
   if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
-  if(guard)stop.details={...stop.details,diagnostics:guard.report()};
   throw stop;
  }
+ // The promised deadline is enforced before any evidence is accepted or written.
+ if(guard){try{guard.assertWithinDeadline();}catch(error){throw stopOf(error,'result_acceptance');}}
  const {summary,detail}=outcome;
  if(args.outFile){
   // A local evidence-file failure after a committed operation is not "no write": preserve the actual writeState on the stop.
   try{fs.writeFileSync(args.outFile,JSON.stringify({command:args.command,summary,detail},null,1)+'\n');}
   catch(error){
-   const stop=stopFor(error);
+   const stop=stopOf(error,'local_output');
    if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
    throw stop;
   }

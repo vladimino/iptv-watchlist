@@ -17,27 +17,119 @@ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'air720-parity-'));
 const ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'SECRET-TOKEN-VALUE',R2_SNAPSHOT_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,R2_SNAPSHOT_ACCESS_KEY_ID:'AKID',R2_SNAPSHOT_SECRET_ACCESS_KEY:'SECRET-R2-VALUE'};
 const NOSLEEP=async()=>{};
 
-// ---- the read-only proof of a request ----
+// ---- the read-only proof of a request: FAIL-CLOSED ----
 {
- assert.equal(isSingleSelect('SELECT 1'),true);
- assert.equal(isSingleSelect("SELECT 1 WHERE a='x;y';"),true,'a ; inside quoted text is data');
- assert.equal(isSingleSelect("SELECT 'it''s;' AS a"),true);
- assert.equal(isSingleSelect('SELECT 1; DELETE FROM t'),false);
- assert.equal(isSingleSelect('DELETE FROM t'),false);
- assert.equal(isSingleSelect("SELECT 'open"),false,'an unterminated literal is refused');
- assert.equal(isSingleSelect('INSERT INTO t SELECT 1'),false);
- const guard=createParityGuard();
- let dispatched=0;
- const fetchImpl=guard.wrapFetch(async()=>{dispatched++;return {ok:true,status:200,json:async()=>({})};});
- const d1=`https://api.cloudflare.com/client/v4/accounts/${PRODUCTION_ACCOUNT_ID}/d1/database/${PRODUCTION_DATABASE_ID}/query`;
- const post=body=>fetchImpl(d1,{method:'POST',body:JSON.stringify(body)});
- for(const bad of [{sql:'INSERT INTO t VALUES (1)'},{sql:'SELECT 1; DELETE FROM t'},{batch:[{sql:'SELECT 1'},{sql:'UPDATE t SET a=1'}]},{batch:[]},{notsql:1}])
+ for(const good of ['SELECT 1',"SELECT 1 WHERE a='x;y';","SELECT 'it''s;' AS a","SELECT 'a -- b','c /* d */' FROM t;","SELECT 'x' FROM t WHERE k=''"])assert.equal(isSingleSelect(good),true,good);
+ for(const bad of ['SELECT 1; DELETE FROM t','DELETE FROM t',"SELECT 'open",'INSERT INTO t SELECT 1',
+  "SELECT 1 -- '\n; DELETE FROM t -- '",'SELECT 1 -- x','SELECT 1 /* x */','SELECT 1 /* \' */; DELETE FROM t','SELECT "a" FROM t','SELECT `a` FROM t','SELECT [a] FROM t','SELECT 1;\n;','SELECT 1\0',' ;SELECT 1',"SELECT 1 /* ' */ ; DELETE FROM t /* ' */"])assert.equal(isSingleSelect(bad),false,JSON.stringify(bad));
+}
+const R2URL=`https://${PRODUCTION_ACCOUNT_ID}.r2.cloudflarestorage.com/iptv/events/items/x`;
+const D1URL=`https://api.cloudflare.com/client/v4/accounts/${PRODUCTION_ACCOUNT_ID}/d1/database/${PRODUCTION_DATABASE_ID}/query`;
+const D1DESCRIBE=`https://api.cloudflare.com/client/v4/accounts/${PRODUCTION_ACCOUNT_ID}/d1/database/${PRODUCTION_DATABASE_ID}`;
+const okR2=()=>new Response('x',{status:200});
+const okD1=()=>new Response(JSON.stringify({success:true,result:[{success:true,results:[],meta:{rows_written:0}}]}),{status:200});
+const streamFail=()=>new Response(new ReadableStream({start(controller){controller.error(new TypeError('terminated'));}}),{status:200});
+function scripted(script,{policy=PARITY_POLICY,now=()=>0}={}){
+ const sleeps=[];let dispatched=0;
+ const guard=createParityGuard({policy,now,sleep:async ms=>{sleeps.push(ms);}});
+ const fetchImpl=guard.wrapFetch(async(url,init)=>{const step=script[dispatched++];if(step===undefined)throw new Error('unscripted dispatch');if(typeof step==='function')return step();if(step instanceof Error)throw step;return step;});
+ return {guard,fetchImpl,sleeps,dispatches:()=>dispatched};
+}
+const netErr=()=>new TypeError('fetch failed');
+{
+ // refusals never reach the transport
+ const t=scripted([]);
+ const post=(body,url=D1URL)=>t.fetchImpl(url,{method:'POST',body:typeof body==='string'?body:JSON.stringify(body)});
+ for(const bad of [{sql:'INSERT INTO t VALUES (1)'},{sql:'SELECT 1; DELETE FROM t'},{sql:"SELECT 1 -- '\n; DELETE FROM t -- '"},{batch:[]},{batch:[{sql:'SELECT 1'},{sql:'DELETE FROM t'}]},{batch:[{sql:'SELECT 1',extra:1}]},{batch:[5]},{batch:'x'},{batch:[{sql:'SELECT 1'}],sql:'SELECT 1'},{notsql:1},{sql:'SELECT 1',batch:[{sql:'DELETE FROM t'}]},{sql:'SELECT 1',extra:1},{sql:5},'not json','[]'])
   await assert.rejects(()=>post(bad),error=>error instanceof OperatorStop&&error.reason==='parity_not_read_only',JSON.stringify(bad));
- await assert.rejects(()=>fetchImpl(`https://${PRODUCTION_ACCOUNT_ID}.r2.cloudflarestorage.com/iptv/events/items/x`,{method:'PUT'}),error=>error.reason==='parity_not_read_only');
- await assert.rejects(()=>fetchImpl('https://example.test/anything',{method:'GET'}),error=>error.reason==='parity_request_not_allowed');
- assert.equal(dispatched,0,'no refused request reached the transport');
- await post({sql:'SELECT 1;'});await post({batch:[{sql:'SELECT 1'},{sql:'SELECT 2'}]});
- assert.equal(dispatched,2);
+ await assert.rejects(()=>post({sql:'SELECT 1'},D1URL.replace(PRODUCTION_DATABASE_ID,'11111111-2222-3333-4444-555555555555')),error=>error.reason==='parity_request_not_allowed','another database is not the exact read target');
+ await assert.rejects(()=>post({sql:'SELECT 1'},D1URL.replace(PRODUCTION_ACCOUNT_ID,'0'.repeat(32))),error=>error.reason==='parity_request_not_allowed','another account is not the exact read target');
+ await assert.rejects(()=>t.fetchImpl(D1DESCRIBE,{method:'POST',body:'{"sql":"SELECT 1"}'}),error=>error.reason==='parity_not_read_only');
+ await assert.rejects(()=>t.fetchImpl(R2URL,{method:'PUT'}),error=>error.reason==='parity_not_read_only');
+ await assert.rejects(()=>t.fetchImpl('https://example.test/anything',{method:'GET'}),error=>error.reason==='parity_request_not_allowed');
+ assert.equal(t.dispatches(),0,'no refused request reached the transport');
+}
+{
+ // ONE attempt counter per logical request: header faults and a body fault share it (no 4 x 4 nesting), the identical request is repeated and the backoff is the documented one
+ const t=scripted([netErr(),netErr(),netErr(),streamFail,okR2,okR2]);
+ await assert.rejects(()=>t.fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='network');
+ // three header faults and then a body fault: the fourth attempt is the last
+ assert.equal(t.dispatches(),4,'one logical GET dispatches at most retries+1 requests');
+ const r=t.guard.report();
+ assert.equal(r.transport.r2_get.attempts,4);assert.equal(r.transport.r2_get.retries,3);assert.equal(r.transport.r2_get.completed,0);assert.equal(r.objectsFullyRead,0);
+ assert.deepEqual(r.stoppedBy,{by:'request_attempts',scope:'request'});assert.equal(r.failureKinds.network,3);assert.equal(r.failureKinds.body_stream,1);assert.equal(r.lastFailure.phase,'body');
+ assert.deepEqual(t.sleeps,[100*8,200*8,400*8],'bounded exponential backoff, scaled by the unit');
+}
+{
+ // a recovered body fault: two requests dispatched, ONE object fully read
+ const t=scripted([streamFail,okR2]);
+ const response=await t.fetchImpl(R2URL,{method:'GET',headers:{'If-Match':'"e"'}});
+ assert.equal(await response.text(),'x');
+ const r=t.guard.report();assert.equal(r.transport.r2_get.attempts,2);assert.equal(r.transport.r2_get.logical,1);assert.equal(r.transport.r2_get.completed,1);assert.equal(r.objectsFullyRead,1);assert.equal(r.retryBudget.used,1);assert.equal(r.failureKinds.body_stream,1);
+}
+{
+ // status outcomes: only 429/500/502/503/504 are retried; 404, 412, 401, 403, 501, 505 are final, counted as outcomes and never as completed objects
+ for(const status of [429,500,502,503,504]){const t=scripted([new Response('',{status}),okR2]);await t.fetchImpl(R2URL,{method:'GET'});assert.equal(t.dispatches(),2,String(status));assert.equal(t.guard.report().failureKinds['http_'+status],1);}
+ for(const status of [404,412,401,403,501,505,400]){
+  const t=scripted([new Response('',{status}),okR2]);
+  const response=await t.fetchImpl(R2URL,{method:'GET'});
+  assert.equal(response.status,status);assert.equal(t.dispatches(),1,status+' is final');
+  const r=t.guard.report();assert.equal(r.transport.r2_get.completed,0);assert.equal(r.objectsFullyRead,0);assert.equal(r.transport.r2_get.statusOutcomes[status],1);assert.equal(r.retryBudget.used,0);
+ }
+}
+{
+ // the retry budget is exact: with 2 retries allowed, the third needed retry stops with NO further dispatch
+ const t=scripted([new Response('',{status:503}),okR2,new Response('',{status:503}),okR2,new Response('',{status:503}),okR2],{policy:{...PARITY_POLICY,maxRetries:2}});
+ await t.fetchImpl(R2URL,{method:'GET'});await t.fetchImpl(R2URL,{method:'GET'});
+ assert.equal(t.guard.report().retryBudget.used,2);
+ await assert.rejects(()=>t.fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='network');
+ assert.equal(t.dispatches(),5,'the failing dispatch is the last one: 2 retries were allowed, the third is refused before dispatch');
+ const r=t.guard.report();assert.deepEqual(r.stoppedBy,{by:'retry_budget',scope:'global'});assert.equal(r.retryBudget.used,2);
+ await assert.rejects(()=>t.fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='network');assert.equal(t.dispatches(),5,'a stopped guard dispatches nothing');
+ // exactly the allowed number of retries still succeeds
+ const ok=scripted([new Response('',{status:503}),okR2,new Response('',{status:503}),okR2],{policy:{...PARITY_POLICY,maxRetries:2}});
+ await ok.fetchImpl(R2URL,{method:'GET'});await ok.fetchImpl(R2URL,{method:'GET'});assert.equal(ok.guard.report().stoppedBy,null);
+}
+{
+ // an attempt that returns after the deadline is not accepted, and a stopped guard dispatches nothing more; the final acceptance check enforces it too
+ let clock=0;const t=scripted([okR2,okR2],{policy:{...PARITY_POLICY,deadlineMs:1000},now:()=>clock});
+ await t.fetchImpl(R2URL,{method:'GET'});
+ clock=1001;
+ await assert.rejects(()=>t.fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='network');assert.equal(t.dispatches(),1,'no dispatch after the deadline');
+ assert.deepEqual(t.guard.report().stoppedBy,{by:'deadline',scope:'global'});
+ clock=0;const u=scripted([()=>{clock=1500;return okR2();}],{policy:{...PARITY_POLICY,deadlineMs:1000},now:()=>clock});
+ await assert.rejects(()=>u.fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='network','a request in flight when the deadline expired is not accepted');
+ clock=0;const v=scripted([okR2],{policy:{...PARITY_POLICY,deadlineMs:1000},now:()=>clock});
+ await v.fetchImpl(R2URL,{method:'GET'});v.guard.assertWithinDeadline();clock=2000;assert.throws(()=>v.guard.assertWithinDeadline(),error=>error.reason==='network');
+}
+{
+ // an untyped programming error is never retried as a transport fault
+ const t=scripted([new RangeError('bug'),okR2]);
+ await assert.rejects(()=>t.fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='guard_untyped_error');
+ assert.equal(t.dispatches(),1);assert.deepEqual(t.guard.report().stoppedBy,{by:'untyped_error',scope:'terminal'});
+ const u=scripted([{status:200,body:null,headers:new Headers()},okR2]);
+ await assert.rejects(()=>u.fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='guard_untyped_error','a response without a readable body is not a transport fault');
+}
+{
+ // D1 read accounting is terminal and never retried; a D1 body fault is retried within the same budget
+ const answer=result=>new Response(JSON.stringify({success:true,result}),{status:200});
+ for(const [label,res,reason,by] of [
+  ['no meta',answer([{success:true,results:[]}]),'read_accounting','invalid_accounting'],
+  ['no result array',new Response(JSON.stringify({success:true}),{status:200}),'read_accounting','invalid_accounting'],
+  ['junk payload',new Response('not json',{status:200}),'read_accounting','invalid_accounting'],
+  ['statement not successful',answer([{success:false,meta:{rows_written:0}}]),'read_accounting','invalid_accounting'],
+  ['fractional rows_written',answer([{success:true,results:[],meta:{rows_written:0.5}}]),'read_accounting','invalid_accounting'],
+  ['rows written',answer([{success:true,results:[],meta:{rows_written:2}}]),'unexpected_write','unexpected_rows_written'],
+  ['second statement wrote',answer([{success:true,results:[],meta:{rows_written:0}},{success:true,results:[],meta:{rows_written:1}}]),'unexpected_write','unexpected_rows_written'],
+ ]){
+  const t=scripted([res,okD1()]);
+  await assert.rejects(()=>t.fetchImpl(D1URL,{method:'POST',body:'{"sql":"SELECT 1"}'}),error=>error.reason===reason,label);
+  assert.equal(t.dispatches(),1,label+': not retried');const r=t.guard.report();assert.deepEqual(r.stoppedBy,{by,scope:'terminal'},label);assert.equal(r.retryBudget.used,0,label);assert.equal(r.transport.d1_read.completed,0,label);
+ }
+ const t=scripted([streamFail,okD1()]);
+ const response=await t.fetchImpl(D1URL,{method:'POST',body:'{"sql":"SELECT 1"}'});
+ assert.equal((await response.json()).success,true);assert.equal(t.guard.report().failureKinds.body_stream,1);assert.equal(t.guard.report().transport.d1_read.completed,1);
+ const d=scripted([okD1()]);await d.fetchImpl(D1DESCRIBE,{method:'GET'});assert.equal(d.guard.report().transport.d1_describe.completed,1);
 }
 
 // ---- the production wiring over a fake D1 REST endpoint and a fake R2 S3 endpoint with injectable faults ----
@@ -62,9 +154,10 @@ async function importAll(w){
 }
 function endpoints(w,{d1Fault=null,r2Fault=null}={}){
  const log={d1:[],r2:[],writes:0};
- const answer=(body,code=200)=>({ok:code>=200&&code<300,status:code,json:async()=>body});
- const lite=(input,json)=>sqliteSync([...(json?['-json']:[]),'-bail',w.file],{input:'PRAGMA foreign_keys=ON;\n'+input,encoding:'utf8',maxBuffer:1<<28});
+ const json=(body,code=200)=>new Response(JSON.stringify(body),{status:code});
+ const lite=(input,js)=>sqliteSync([...(js?['-json']:[]),'-bail',w.file],{input:'PRAGMA foreign_keys=ON;\n'+input,encoding:'utf8',maxBuffer:1<<28});
  const select=sql=>{const result=lite(sql,true);if(result.status!==0)return null;const out=String(result.stdout).trim();return {success:true,results:out?JSON.parse(out):[],meta:{rows_written:0}};};
+ const stream=()=>new Response(new ReadableStream({start(controller){controller.error(new TypeError('terminated'));}}),{status:200});
  const fetchImpl=async(url,init={})=>{
   const target=new URL(String(url));
   if(target.hostname.endsWith('.r2.cloudflarestorage.com')){
@@ -79,100 +172,134 @@ function endpoints(w,{d1Fault=null,r2Fault=null}={}){
    const ifMatch=init.headers?.['If-Match']??init.headers?.['if-match'];
    if(ifMatch&&String(ifMatch).replace(/"/g,'')!==found.etag)return new Response('',{status:412});
    const headers={etag:'"'+found.etag+'"','content-length':String(found.body.length)};
-   if(fault==='body'){return new Response(new ReadableStream({start(controller){controller.error(new TypeError('terminated'));}}),{status:200,headers});}
+   if(fault==='body')return new Response(new ReadableStream({start(controller){controller.error(new TypeError('terminated'));}}),{status:200,headers});
    return new Response(found.body,{status:200,headers});
   }
   log.d1.push(init.method+' '+(init.body?'body':'noBody'));
   const fault=d1Fault?d1Fault(log.d1.length):null;
   if(fault==='throw')throw new TypeError('network down');
-  if(typeof fault==='number')return answer({success:false,errors:[{message:'unavailable'}]},fault);
-  if(init.method==='GET')return answer({success:true,result:{uuid:PRODUCTION_DATABASE_ID,name:'iptv'}});
+  if(fault==='body')return stream();
+  if(typeof fault==='number')return json({success:false,errors:[{message:'unavailable'}]},fault);
+  if(init.method==='GET')return json({success:true,result:{uuid:PRODUCTION_DATABASE_ID,name:'iptv'}});
   const body=JSON.parse(init.body);
   if(body.batch){
    if(!body.batch.every(item=>/^\s*select\b/i.test(item.sql)))log.writes++;
    const results=body.batch.map(item=>select(item.sql));
-   if(results.some(r=>!r))return answer({success:false,errors:[{message:'bad sql'}]},400);
-   return answer({success:true,result:results});
+   if(results.some(r=>!r))return json({success:false,errors:[{message:'bad sql'}]},400);
+   if(fault==='no_accounting')delete results[0].meta;
+   if(fault==='written')results[results.length-1].meta.rows_written=3;
+   if(fault==='junk')return new Response('<html>',{status:200});
+   return json({success:true,result:results});
   }
   if(!/^\s*select\b/i.test(body.sql))log.writes++;
   const result=select(String(body.sql));
-  if(!result)return answer({success:false,errors:[{message:'bad sql'}]},400);
-  return answer({success:true,result:[result]});
+  if(!result)return json({success:false,errors:[{message:'bad sql'}]},400);
+  if(fault==='no_accounting')delete result.meta;
+  if(fault==='written')result.meta.rows_written=3;
+  if(fault==='junk')return new Response('<html>',{status:200});
+  return json({success:true,result:[result]});
  };
  return {fetchImpl,log};
 }
 const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity'],env=ENV}={})=>{
  const net=endpoints(w,{d1Fault,r2Fault});
  let printed='';
- const outcome=await runEventsHistoryImportProduction({argv,env,fetchImpl:net.fetchImpl,out:text=>{printed+=text;},parityPolicy:policy,parityNow:now,paritySleep:NOSLEEP}).then(summary=>({summary}),error=>({error}));
- return {...outcome,net,printed:printed?JSON.parse(printed):null};
+ const sleeps=[];
+ const outcome=await runEventsHistoryImportProduction({argv,env,fetchImpl:net.fetchImpl,out:text=>{printed+=text;},parityPolicy:policy,parityNow:now,paritySleep:async ms=>{sleeps.push(ms);}}).then(summary=>({summary}),error=>({error}));
+ return {...outcome,net,sleeps,printed:printed?JSON.parse(printed):null};
 };
 
 {
  const w=world4();
  await importAll(w);
  assert.equal(Number(w.sql('SELECT count(*) AS n FROM event_record')[0].n),4,'the corpus is imported');
+ const diag=r=>r.printed?.diagnostics??r.error?.details?.diagnostics;
 
- // clean run: ok, diagnostics accompany the printed summary only, never the --out-file detail that --readiness consumes
+ // clean run: ok, exact counters, diagnostics accompany the printed summary only, never the --out-file detail that --readiness consumes
  const outFile=path.join(tmp,'parity.json');
  const clean=await parity(w,{argv:['--parity','--out-file',outFile]});
  assert.equal(clean.summary.ok,true,JSON.stringify(clean.summary));assert.equal(clean.summary.checked,4);
- assert.equal(clean.printed.diagnostics.transport.r2_get.ok,4);assert.equal(clean.printed.diagnostics.retryBudget.used,0);assert.equal(clean.printed.diagnostics.stoppedBy,null);
- assert.equal(clean.printed.diagnostics.objectsCompleted,4);
+ const d=diag(clean);
+ assert.equal(d.transport.r2_get.logical,4);assert.equal(d.transport.r2_get.attempts,4);assert.equal(d.transport.r2_get.completed,4);assert.equal(d.transport.r2_get.retries,0);assert.equal(d.objectsFullyRead,4);
+ assert.equal(d.retryBudget.used,0);assert.equal(d.stoppedBy,null);assert.equal(d.transport.d1_read.completed,d.transport.d1_read.attempts);
  assert.ok(!('diagnostics' in JSON.parse(fs.readFileSync(outFile,'utf8')).detail)&&!('diagnostics' in JSON.parse(fs.readFileSync(outFile,'utf8')).summary),'the parity result file is unchanged');
  assert.equal(clean.net.log.writes,0,'no write was dispatched');
  assert.ok(!JSON.stringify(clean.printed).includes('SECRET'),'no secret in the output');
- assert.ok(!JSON.stringify(clean.printed.diagnostics).includes('events/items'),'no key in the diagnostics');
+ assert.ok(!JSON.stringify(d).includes('events/items'),'no key in the diagnostics');
 
- // R2: a transient throw, a timeout, an HTTP 503 and a body-stream failure each recover with the same request and give the same result
- for(const [label,fault,kind] of [['throw','throw','network'],['timeout','timeout','timeout'],['503',503,'http_5xx'],['body','body','body_stream'],['429',429,'http_429']]){
-  const hit=2;
-  const r=await parity(w,{r2Fault:(n)=>n===hit?fault:null});
+ // R2: each transient fault recovers with the same request; the counters are exact (a recovered body fault is two requests and ONE fully read object)
+ for(const [label,fault,kind] of [['throw','throw','network'],['timeout','timeout','timeout'],['503',503,'http_503'],['body','body','body_stream'],['429',429,'http_429']]){
+  const r=await parity(w,{r2Fault:n=>n===2?fault:null});
   assert.equal(r.summary?.ok,true,label+': '+(r.error?.reason??JSON.stringify(r.summary)));assert.equal(r.summary.checked,4,label);
-  assert.equal(r.printed.diagnostics.failureKinds[kind],1,label+': the failure is counted by kind');
-  assert.equal(r.printed.diagnostics.retryBudget.used,1,label);assert.equal(r.net.log.writes,0,label+': no write');
+  const x=diag(r);
+  assert.equal(x.failureKinds[kind],1,label);assert.equal(x.retryBudget.used,1,label);assert.equal(x.transport.r2_get.logical,4,label);assert.equal(x.transport.r2_get.attempts,5,label);assert.equal(x.transport.r2_get.retries,1,label);
+  assert.equal(x.transport.r2_get.completed,4,label+': four objects fully read, never five');assert.equal(x.objectsFullyRead,4,label);assert.equal(r.net.log.writes,0,label);
+  assert.deepEqual(r.sleeps,[100*8],label+': one bounded backoff');
  }
- // D1: a transient throw and a 503 on a read each recover
- for(const [label,fault] of [['d1 throw','throw'],['d1 503',503]]){
+ // D1: a transient throw, a 503 and a response-body failure on a read each recover
+ for(const [label,fault,kind] of [['d1 throw','throw','network'],['d1 503',503,'http_503'],['d1 body','body','body_stream']]){
   const r=await parity(w,{d1Fault:n=>n===3?fault:null});
   assert.equal(r.summary?.ok,true,label+': '+(r.error?.reason??JSON.stringify(r.summary)));assert.equal(r.summary.checked,4,label);
-  assert.equal(r.printed.diagnostics.retryBudget.used,1,label);assert.ok(r.printed.diagnostics.transport.d1_read.failed+r.printed.diagnostics.transport.d1_describe.failed===1,label);assert.equal(r.net.log.writes,0,label);
+  const x=diag(r);assert.equal(x.failureKinds[kind],1,label);assert.equal(x.retryBudget.used,1,label);assert.equal(x.transport.d1_read.failed+x.transport.d1_describe.failed,1,label);assert.equal(r.net.log.writes,0,label);
  }
- // exhaustion: the request is retried a finite number of times, the run stops typed with sanitized diagnostics and no result file
+ // D1 read accounting: missing, malformed or a written row is TERMINAL on the first request: typed reason, one attempt, no retry, no rows used
+ for(const [label,fault,reason,by] of [['no accounting','no_accounting','read_accounting','invalid_accounting'],['junk payload','junk','read_accounting','invalid_accounting'],['written row','written','unexpected_write','unexpected_rows_written']]){
+  const r=await parity(w,{d1Fault:n=>n===3?fault:null});
+  assert.equal(r.error?.reason,reason,label);const x=diag(r);
+  assert.deepEqual(x.stoppedBy,{by,scope:'terminal'},label);assert.equal(x.retryBudget.used,0,label);assert.equal(x.transport.d1_read.failed,0,label);assert.equal(r.net.log.d1.length,3,label+': nothing was dispatched after the terminal answer');assert.equal(x.stopPhase,'command',label);
+  assert.equal(r.error.details.writeState,undefined,label);assert.ok(!fs.existsSync(path.join(tmp,'nofile')),label);
+ }
+ // exhaustion: the logical request is dispatched exactly retries+1 times; per-request stop, sanitized diagnostics, no result file
  {
   const failOut=path.join(tmp,'exhaust.json');
   const r=await parity(w,{r2Fault:()=>'throw',argv:['--parity','--out-file',failOut]});
-  assert.equal(r.error.reason,'network');assert.equal(r.error.details.diagnostics.transport.r2_get.attempted,PARITY_POLICY.retries+1,'one request: the first attempt plus the bounded retries');
-  assert.equal(r.error.details.diagnostics.phase,'corpus_read');assert.equal(r.error.details.diagnostics.objectsCompleted,0);assert.ok(!fs.existsSync(failOut),'no result file');assert.equal(r.net.log.writes,0);
+  const x=diag(r);assert.equal(r.error.reason,'network');
+  assert.equal(x.transport.r2_get.attempts,PARITY_POLICY.retries+1);assert.equal(x.transport.r2_get.retries,PARITY_POLICY.retries);assert.equal(x.transport.r2_get.completed,0);assert.equal(x.objectsFullyRead,0);
+  assert.deepEqual(x.stoppedBy,{by:'request_attempts',scope:'request'});assert.equal(x.phase,'corpus_read');assert.equal(x.stopPhase,'command');assert.ok(!fs.existsSync(failOut),'no result file');assert.equal(r.net.log.writes,0);
+  assert.equal(r.net.log.r2.length,PARITY_POLICY.retries+1,'no dispatch after the stop');
   const e=await parity(w,{d1Fault:()=>'throw'});
-  assert.equal(e.error.reason,'network');assert.equal(e.error.details.diagnostics.phase,'before_first_object_read','a D1 failure before the first object read is named as such');
-  assert.equal(e.error.details.diagnostics.transport.d1_describe.attempted+e.error.details.diagnostics.transport.d1_read.attempted,PARITY_POLICY.retries+1);
+  const y=diag(e);assert.equal(e.error.reason,'network');assert.equal(y.phase,'before_first_object_read');assert.equal(y.stopPhase,'binding_open');
+  assert.equal(y.transport.d1_describe.attempts+y.transport.d1_read.attempts,PARITY_POLICY.retries+1);
  }
- // permanent errors are never retried and never masked: authorization is one attempt; a changed object is a reported mismatch, not a retry
+ // local output failure after a successful read is named and carries the diagnostics
+ {
+  const r=await parity(w,{argv:['--parity','--out-file',path.join(tmp,'missing-directory','parity.json')]});
+  assert.ok(r.error,'the evidence file could not be written');assert.equal(diag(r).stopPhase,'local_output');assert.equal(diag(r).objectsFullyRead,4);
+ }
+ // permanent statuses are never retried and never masked; a changed or missing object is a reported mismatch and NOT a fully read object
  {
   const r=await parity(w,{r2Fault:()=>403});
-  assert.equal(r.error.reason,'authorization');assert.equal(r.error.details.diagnostics.transport.r2_get.attempted,1);assert.equal(r.error.details.diagnostics.retryBudget.used,0);
-  const d=await parity(w,{d1Fault:()=>403});
-  assert.equal(d.error.reason,'authorization');assert.equal(d.error.details.diagnostics.retryBudget.used,0);
+  assert.equal(r.error.reason,'authorization');assert.equal(diag(r).transport.r2_get.attempts,1);assert.equal(diag(r).retryBudget.used,0);assert.equal(diag(r).transport.r2_get.statusOutcomes[403],1);
+  const dd=await parity(w,{d1Fault:()=>403});
+  assert.equal(dd.error.reason,'authorization');assert.equal(diag(dd).retryBudget.used,0);
   const key=w.source.objects.keys()[0];const original=w.source.objects.etagOf(key);
   w.source.objects.put(key,JSON.stringify(legacy('p0','epg',T(0),{films:99})));
   const changed=await parity(w);
-  assert.equal(changed.summary.ok,false);assert.equal(changed.summary.mismatchesByKind.changed_since_import,1,'the moved object is a mismatch');assert.equal(changed.printed.diagnostics.retryBudget.used,0,'a 412 is not a transport failure');
+  assert.equal(changed.summary.ok,false);assert.equal(changed.summary.mismatchesByKind.changed_since_import,1,'the moved object is a mismatch');
+  const c=diag(changed);assert.equal(c.retryBudget.used,0,'a 412 is not a transport failure');assert.equal(c.transport.r2_get.statusOutcomes[412],1);assert.equal(c.transport.r2_get.completed,3);assert.equal(c.objectsFullyRead,3);assert.equal(c.transport.r2_get.attempts,4);
   assert.notEqual(original,w.source.objects.etagOf(key));
   const gone=w.source.objects.keys()[1];w.source.objects.remove(gone);
   const missing=await parity(w);
   assert.equal(missing.summary.ok,false);assert.equal(missing.summary.mismatchesByKind.gone,1,'a missing object is a mismatch, never retried');
+  assert.equal(diag(missing).transport.r2_get.statusOutcomes[404],1);assert.equal(diag(missing).retryBudget.used,0);
  }
 }
 
-// ---- the retry budget and the deadline stop the run, typed, with the stop named ----
+// ---- the retry budget and the deadline stop the run through the real wiring, typed, with the stop named ----
 {
  const w=world4();await importAll(w);
- const budget=await parity(w,{policy:{...PARITY_POLICY,maxFailures:2},r2Fault:n=>n%2===1?'throw':null});
- assert.equal(budget.error.reason,'network');assert.equal(budget.error.details.diagnostics.stoppedBy,'retry_budget');assert.ok(budget.error.details.diagnostics.retryBudget.used>=2);
+ const diag=r=>r.printed?.diagnostics??r.error?.details?.diagnostics;
+ // every request fails once and then recovers: with 2 retries allowed the third failure stops the run (global scope), exactly
+ let seen=new Set();
+ const budget=await parity(w,{policy:{...PARITY_POLICY,maxRetries:2},r2Fault:(n,p)=>{if(seen.has(p))return null;seen.add(p);return 'throw';}});
+ assert.equal(budget.error.reason,'network');assert.deepEqual(diag(budget).stoppedBy,{by:'retry_budget',scope:'global'});assert.equal(diag(budget).retryBudget.used,2);
+ assert.equal(budget.net.log.r2.length,5,'three first attempts and two retries: no dispatch after the budget stop');
+ seen=new Set();
+ const exact=await parity(w,{policy:{...PARITY_POLICY,maxRetries:4},r2Fault:(n,p)=>{if(seen.has(p))return null;seen.add(p);return 'throw';}});
+ assert.equal(exact.summary?.ok,true,'exactly the allowed number of retries still passes');assert.equal(diag(exact).retryBudget.used,4);
  let clock=0;
  const late=await parity(w,{policy:{...PARITY_POLICY,deadlineMs:1000},now:()=>{clock+=600;return clock;}});
- assert.equal(late.error.reason,'network');assert.equal(late.error.details.diagnostics.stoppedBy,'deadline');
+ assert.equal(late.error.reason,'network');assert.deepEqual(diag(late).stoppedBy,{by:'deadline',scope:'global'});assert.equal(late.summary,undefined,'no result is accepted after the deadline');
 }
 
 // ---- every other command is unchanged: zero retries, no guard, no diagnostics ----
