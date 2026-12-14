@@ -35,7 +35,11 @@ const live=vm.createContext({
   querySelectorAll(){return [];},
   addEventListener(){},
  },
- fetch(url,options){fetches.push({url:String(url),method:options?.method||'GET'});throw new Error('film page render must not fetch');},
+ fetch(url,options){
+  const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
+  if(text.includes('/api/catalog/film-id/'))return Promise.resolve({ok:false,status:404,json:async()=>({contract:'film-detail/1',verdict:'absent'}),headers:{get(){return null;}}});
+  throw new Error('film page render must not fetch');
+ },
 });
 vm.runInContext(source,live);
 const run=code=>vm.runInContext(code,live);
@@ -155,6 +159,11 @@ assert.equal(query('#film-screen-original').textContent,'');
 assert.equal(fetches.length,0);
 
 run(`filmScreen='missing';renderFilmShell()`);
+await new Promise(resolve=>setImmediate(resolve));
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(fetches.length,1);
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/missing/);
+fetches.length=0;
 assert.equal(query('#film-screen-title').textContent,'Фильм не найден');
 assert.equal(query('#film-screen-score').innerHTML,'');
 assert.equal(query('#film-screen-availability').innerHTML,'');

@@ -358,9 +358,16 @@ function pageFromTyped(body){
  const title=body?.display?.state==='resolved'&&body.display.title?.value?body.display.title.value:(body?.verdict==='found'||body?.verdict==='redirected'?'':'');
  return {id:body?.filmId||body?.requested?.value||'',title,original:title,year:null,catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display:body?.display||null,sections:body?.sections||null,genres:[],directors:[],actors:[],shows:[]};
 }
+function acceptsTypedDetail(id){
+ if(id.startsWith('tmdb_')||id.startsWith('tmdb_tv:'))return false;
+ if(id.startsWith('film:'))return /^film:[\x21-\x7e]{1,200}$/.test(id);
+ return /^[A-Za-z0-9_-]{1,80}$/.test(id);
+}
 async function ensureTypedFilm(segment){
  const known=typedFilmReads.get(segment);
- if(known?.state==='loading'||known&&known.state!=='unavailable'&&known.state!=='error')return;
+ if(known?.state==='loading')return;
+ if(known&&known.state!=='unavailable'&&known.state!=='error')return;
+ if(known&&Date.now()-(known.at||0)<15000)return;
  const token=Symbol('typed-film');
  typedFilmReads.set(segment,{state:'loading',token});
  let next;
@@ -375,7 +382,7 @@ async function ensureTypedFilm(segment){
   else next={state:'error',body};
  }catch{next={state:'error'};}
  if(typedFilmReads.get(segment)?.token!==token)return;
- typedFilmReads.set(segment,{...next,token:null});
+ typedFilmReads.set(segment,{...next,token:null,at:Date.now()});
  if(filmScreen===segment)renderFilmShell();
 }
 function typedFilmView(id){
@@ -394,7 +401,12 @@ function resolveFilm(routeId){
  const tmdb=routeTmdb(id);
  if(own)return {film:own,source:'programme',status:'ready'};
  const settled=programmeReady||programmeRefreshError||(films||[]).length>0;
- if(!tmdb)return id?typedFilmView(id):{film:null,source:null,status:settled?'missing':'loading'};
+ if(!tmdb){
+  if(!id)return {film:null,source:null,status:settled?'missing':'loading'};
+  if(!settled)return {film:null,source:null,status:'loading'};
+  if(!acceptsTypedDetail(id))return {film:null,source:null,status:'missing'};
+  return typedFilmView(id);
+ }
  const owners=programmeTmdbOwners().get(tmdb);
  if(owners?.size>1)return typedFilmView(id);
  if(owners?.size===1){const film=films.find(item=>String(item.id)===[...owners][0]);if(film)return {film,source:'programme',status:'ready',alias:true};}
