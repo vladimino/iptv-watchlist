@@ -43,6 +43,7 @@ async function fenced(db,statements){
  if(typeof db.batch!=='function')return 'unavailable';
  try{await db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));return 'ok';}
  catch(error){
+  if(/write_uncertain|outcome is unknown/i.test(String(error?.message||error)))return 'uncertain';
   if(/CHECK constraint failed|UNIQUE constraint failed|FOREIGN KEY|watchlist_discovery_ack_regress|watchlist_discovery_watermark_leap|watchlist_discovery_wake_regress/i.test(String(error?.message||error)))return 'conflict';
   return 'unavailable';
  }
@@ -98,26 +99,42 @@ async function openWatchlist(db,ctx){
 
 const EPOCH="(SELECT COUNT(*) FROM letterboxd_sync_mode WHERE id=1 AND mode='cloudflare' AND epoch=?)=1";
 
-// Opens capture and installs the watermark at the current version in one batch. A promotion that already happened under capture is not baselined over.
+const whole=value=>Number.isInteger(value)&&value>=0;
+// The pins an approved activation binds into the batch. Absent for the historical callers, which keep the values `openWatchlist` just read.
+export function activationExpect(expect){
+ if(expect===undefined)return null;
+ if(!expect||typeof expect!=='object'||expect.wakeMode!=='off'||expect.watermarkRows!==0||expect.handoffRows!==0||expect.ackRows!==0)return false;
+ if(!whole(expect.schema)||!whole(expect.authorityGeneration)||!whole(expect.wakeGeneration)||!whole(expect.pointerVersion)||!whole(expect.epoch))return false;
+ return expect;
+}
+
+// Opens capture and installs the watermark at one version in one batch. With `ctx.expect` that version and every other pin are the approved values, re-checked inside the batch, not the values a later read happened to see. A watermark that already exists was committed by another call: `already_installed`, never this call's success.
 export async function installWatermark(source,ctx={}){
  const db=database(source);
+ const approved=activationExpect(ctx.expect);
+ if(approved===false)return {ok:false,reason:'pin_mismatch'};
  const schema=await readAckSchema(source);
  if(!schema.ok)return schema;
  if(!schema.present)return {ok:true,outcome:'absent'};
  const open=await openWatchlist(db,ctx);
  if(!open.ok)return open;
+ if(approved&&(open.generation!==approved.authorityGeneration||open.wakeGeneration!==approved.wakeGeneration||open.version!==approved.pointerVersion||open.epoch!==approved.epoch||open.mode!=='off'))return {ok:false,reason:'pin_mismatch'};
+ if(typeof ctx.beforeBatch==='function')await ctx.beforeBatch();
  const existing=await one(db,'SELECT version FROM watchlist_discovery_watermark WHERE id=1');
- if(existing)return {ok:true,outcome:'installed',version:Number(existing.version)};
+ if(existing)return {ok:true,outcome:'already_installed',version:Number(existing.version),committed:false};
  const captured=await one(db,"SELECT 1 AS n FROM watchlist_effect WHERE effect='discovery_handoff'");
- if(open.mode==='capture'||captured)return {ok:false,reason:'captured'};
+ if((open.mode==='capture'&&!approved)||captured)return {ok:false,reason:'captured'};
+ const pins=approved||{authorityGeneration:open.generation,wakeGeneration:open.wakeGeneration,pointerVersion:open.version,epoch:open.epoch};
  const stamp=iso(ctx.now??Date.now());
+ const guard="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1 AND (SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode='off' AND generation=?)=1 AND (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=?)=1 AND (SELECT COUNT(*) FROM watchlist_discovery_watermark)=0 AND (SELECT COUNT(*) FROM watchlist_effect WHERE effect='discovery_handoff')=0 AND (SELECT COUNT(*) FROM watchlist_discovery_ack)=0 AND "+EPOCH+(approved?" AND (SELECT version FROM schema_contract WHERE id=1)=? AND (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='watchlist_discovery_ack_lid' AND tbl_name='watchlist_discovery_ack')=1 AND (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='watchlist_change_lid' AND tbl_name='watchlist_change')=1":"");
  const outcome=await fenced(db,[
-  [GUARD("(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1 AND (SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode='off' AND generation=?)=1 AND (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=?)=1 AND (SELECT COUNT(*) FROM watchlist_discovery_watermark)=0 AND (SELECT COUNT(*) FROM watchlist_effect WHERE effect='discovery_handoff')=0 AND "+EPOCH),[open.generation,open.wakeGeneration,open.version,open.epoch]],
+  [GUARD(guard),[pins.authorityGeneration,pins.wakeGeneration,pins.pointerVersion,pins.epoch,...(approved?[approved.schema]:[])]],
   ["UPDATE watchlist_discovery_wake SET mode='capture', generation=generation+1, updated_at=? WHERE id=1 AND mode='off'",[stamp]],
-  ['INSERT INTO watchlist_discovery_watermark (id, version, updated_at) VALUES (1, ?, ?)',[open.version,stamp]],
+  ['INSERT INTO watchlist_discovery_watermark (id, version, updated_at) VALUES (1, ?, ?)',[pins.pointerVersion,stamp]],
  ]);
- if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
- return {ok:true,outcome:'installed',version:open.version};
+ if(outcome==='uncertain')return {ok:false,reason:'uncertain',committed:null};
+ if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable',committed:false};
+ return {ok:true,outcome:'installed',version:pins.pointerVersion,committed:true};
 }
 
 // One exact change becomes a durable receipt. Pending is a receipt. Settlement and a due re-pin both require the identity and programme pin the row already stores.

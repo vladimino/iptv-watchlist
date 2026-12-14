@@ -1,35 +1,60 @@
-// AIR-743. Local scratch only: this script has no production binding. Default is a read-only preflight.
-// --apply calls the one fenced activation and stops; it never retries. A production run is a separate owner GO.
+// AIR-743. The production activation operator. DORMANT: merging it authorizes nothing and this PR never runs it against production.
+// Default is a read-only status. --activate is the one write, and only with the pinned operator digest, the approved pins and an owner GO link.
+// It uses the existing D1 REST adapter (scripts/d1-adapter.mjs, scripts/published-epg-production.mjs). A lost response is classified once and never retried.
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
-import {pathToFileURL} from 'node:url';
-import {activateOnce, readActivationPins} from '../src/watchlist-discovery-activation.js';
-import {d1Standin} from '../tests/d1-standin.mjs';
+import path from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {activateOnce,readActivationPins} from '../src/watchlist-discovery-activation.js';
+import {createD1Adapter} from './d1-adapter.mjs';
+import {createPublishedBinding,PRODUCTION_DATABASE_NAME,productionTarget} from './published-epg-production.mjs';
 
+export const OPERATOR_PATH=fileURLToPath(import.meta.url);
+const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
+export const PINNED_FILES=Object.freeze(['scripts/watchlist-discovery-activation.mjs','src/watchlist-discovery-activation.js','src/watchlist-discovery-ack.js']);
+const sha256=value=>createHash('sha256').update(value).digest('hex');
+export const operatorSha256=()=>sha256(PINNED_FILES.map(file=>file+':'+sha256(fs.readFileSync(path.join(ROOT,file)))).join('\n'));
+const whole=value=>/^\d+$/.test(String(value))?Number(value):undefined;
 const flag=(argv,name)=>argv.includes(name);
 const value=(argv,name)=>{const i=argv.indexOf(name);return i>=0?argv[i+1]:undefined;};
-const integer=text=>/^-?\d+$/.test(String(text))?Number(text):undefined;
 
-export async function runWatchlistDiscoveryActivation({argv=process.argv,stdout=console.log,stderr=console.error}={}){
- const file=value(argv,'--file');
- if(!file||!fs.existsSync(file)){stderr('refused: --file must be a local sqlite scratch');return 2;}
- const source=d1Standin(file);
- const pins=await readActivationPins(source);
- if(!pins.ok){stderr('preflight unavailable: '+pins.reason);return 1;}
- const {ok,...shown}=pins;
- stdout(JSON.stringify({preflight:shown}));
- if(!flag(argv,'--apply'))return 0;
- const expect={
-  schema:integer(value(argv,'--expect-schema')),
+export function expectFromArgs(argv){
+ return {
+  schema:whole(value(argv,'--expect-schema')),
+  authorityGeneration:whole(value(argv,'--expect-authority-generation')),
   wakeMode:value(argv,'--expect-wake'),
-  wakeGeneration:integer(value(argv,'--expect-wake-generation')),
-  pointerVersion:integer(value(argv,'--expect-version')),
-  epoch:integer(value(argv,'--expect-epoch')),
-  watermarkRows:integer(value(argv,'--expect-watermark-rows')),
-  handoffRows:integer(value(argv,'--expect-handoff-rows')),
+  wakeGeneration:whole(value(argv,'--expect-wake-generation')),
+  pointerVersion:whole(value(argv,'--expect-version')),
+  epoch:whole(value(argv,'--expect-epoch')),
+  watermarkRows:whole(value(argv,'--expect-watermark-rows')),
+  handoffRows:whole(value(argv,'--expect-handoff-rows')),
+  ackRows:whole(value(argv,'--expect-ack-rows')),
  };
- const out=await activateOnce(source,{expect,confirmGo:flag(argv,'--confirm-go'),now:Date.parse(value(argv,'--now')||'')||Date.now()});
- stdout(JSON.stringify({activation:out}));
- return out.ok?0:1;
+}
+
+export async function execute(command,{binding,expect,confirm=false,go=null,operator=null,now=Date.now()}={}){
+ const pins=await readActivationPins(binding);
+ if(command==='status')return {operation:'status',writes:false,operatorSha256:operatorSha256(),pins};
+ if(command!=='activate')return {operation:command,ok:false,status:'rejected',reason:'usage',retry:false};
+ if(operator!==operatorSha256())return {operation:'activate',ok:false,status:'rejected',reason:'operator_digest',retry:false};
+ if(typeof go!=='string'||!go.startsWith('https://'))return {operation:'activate',ok:false,status:'rejected',reason:'go',retry:false};
+ const out=await activateOnce(binding,{expect,confirmGo:confirm===true,now});
+ return {operation:'activate',operatorSha256:operatorSha256(),go,writes:out.status==='landed',...out};
+}
+
+export async function runWatchlistDiscoveryActivation({argv=process.argv,env=process.env,stdout=console.log,stderr=console.error,binding=null}={}){
+ const command=flag(argv,'--activate')?'activate':'status';
+ const target=value(argv,'--target');
+ if(command==='activate'&&target!==PRODUCTION_DATABASE_NAME){stderr('refused: --activate requires --target iptv');return 2;}
+ let source=binding;
+ if(!source){
+  if(value(argv,'--file'))return 2; // a local file is a test binding, never a production target
+  const built=createPublishedBinding(createD1Adapter({target:productionTarget(env),databaseId:productionTarget(env).databaseId}));
+  source=built;
+ }
+ const out=await execute(command,{binding:source,expect:expectFromArgs(argv),confirm:value(argv,'--confirm')==='activate',go:value(argv,'--go')||null,operator:value(argv,'--operator-sha256')||null});
+ stdout(JSON.stringify(out));
+ return out.operation==='status'||out.ok?0:1;
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
