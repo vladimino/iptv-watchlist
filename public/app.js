@@ -182,7 +182,7 @@ function filterStateKey(snapshot=state){
 function eventsRequested(href=window.location.href){const url=new URL(href);if(url.searchParams.get('screen')==='events')return true;const path=url.pathname.replace(/\/+$/,'')||'/';return path==='/events';}
 const FILM_ID=/^[A-Za-z0-9_-]{1,80}$/;
 const FILM_CONTROL='a,button,summary,input,select,label,textarea';
-function filmIdFromLocation(href=window.location.href){const path=new URL(href,'https://iptv.local').pathname.replace(/\/+$/,'')||'/';const match=path.match(/^\/film\/([^/]+)$/);if(!match)return null;let id;try{id=decodeURIComponent(match[1]);}catch{return null;}return FILM_ID.test(id)?id:null;}
+function filmIdFromLocation(href=window.location.href){const path=new URL(href,'https://iptv.local').pathname.replace(/\/+$/,'')||'/';const match=path.match(/^\/film\/([^/]+)$/);if(!match)return null;let id;try{id=decodeURIComponent(match[1]);}catch{return null;}if(/^tmdb_[1-9]\d{0,11}$/.test(id)||/^tmdb_tv:[1-9]\d{0,11}$/.test(id)||/^film:[\x21-\x7e]{1,200}$/.test(id))return id;return FILM_ID.test(id)&&!id.startsWith('tmdb_')?id:null;}
 function filmSearchFrom(href){const url=new URL(href);url.searchParams.delete('screen');return url.search;}
 // AIR-380: the way back to the programme is the home target carried in the URL of the screen (`return`, see return-home.js), never remembered in
 // storage: a bookmark or a deep link goes to the canonical home, and a reload keeps the target.
@@ -355,15 +355,20 @@ async function ensureCatalogFilm(tmdb,{refresh=false}={}){
 }
 const typedFilmReads=new Map();
 function pageFromTyped(body){
- const title=body?.display?.state==='resolved'&&body.display.title?.value?body.display.title.value:(body?.verdict==='found'||body?.verdict==='redirected'?'':'');
- return {id:body?.filmId||body?.requested?.value||'',title,original:title,year:null,catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display:body?.display||null,sections:body?.sections||null,genres:[],directors:[],actors:[],shows:[]};
+ const display=body?.display||{},meta=body?.sections?.metadata,credits=body?.sections?.credits;
+ const resolved=display.state==='resolved'&&display.title?.value?display.title.value:'';
+ const people=credits?.state==='resolved'&&Array.isArray(credits.people)?credits.people:[];
+ const named=person=>({id:person.personId,name:typeof person.name==='string'?person.name:(person.name?.value||'')});
+ return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],directors:people.filter(person=>person.role==='director').map(named),actors:people.filter(person=>person.role!=='director').map(named),creditsState:credits?.state||'unavailable',shows:[],catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null};
 }
 function acceptsTypedDetail(id){
+ if(/^tmdb_[1-9]\d{0,11}$/.test(id)||/^tmdb_tv:[1-9]\d{0,11}$/.test(id))return true;
  if(id.startsWith('tmdb_')||id.startsWith('tmdb_tv:'))return false;
  if(id.startsWith('film:'))return /^film:[\x21-\x7e]{1,200}$/.test(id);
  return /^[A-Za-z0-9_-]{1,80}$/.test(id);
 }
-async function ensureTypedFilm(segment){
+async function ensureTypedFilm(segment,{refresh=false}={}){
+ if(refresh)typedFilmReads.delete(segment);
  const known=typedFilmReads.get(segment);
  if(known?.state==='loading')return;
  if(known&&known.state!=='unavailable'&&known.state!=='error')return;
@@ -399,7 +404,13 @@ function resolveFilm(routeId){
  const id=String(routeId??'');
  const own=(films||[]).find(item=>String(item.id)===id);
  const tmdb=routeTmdb(id);
- if(own)return {film:own,source:'programme',status:'ready'};
+ const typed=typedFilmReads.get(id);
+ if(typed&&(typed.state==='absent'||typed.state==='retired'||typed.state==='conflict'))return typedFilmView(id);
+ if(own){
+  if(typed?.state==='found'&&typed.body?.filmId&&typed.body.filmId!==own.id)return typedFilmView(id);
+  if(acceptsTypedDetail(id))ensureTypedFilm(id);
+  return {film:own,source:'programme',status:'ready'};
+ }
  const settled=programmeReady||programmeRefreshError||(films||[]).length>0;
  if(!tmdb){
   if(!id)return {film:null,source:null,status:settled?'missing':'loading'};
@@ -1270,7 +1281,7 @@ function filmItem(film){return film?.catalogRoute?{prediction:film.prediction||u
 function filmScore(film){const item=filmItem(film),actual=item.actualRating,prediction=item.prediction;const typedFilm=film?.catalogRoute&&film.rating&&typeof film.rating==='object'?typedPersonalOf({personal:{watched:film.watched,rating:film.rating,coverage:film.coverage}}):typedPersonalOf(item),ratingUnproved=typedFilm==='malformed'||!!typedFilm&&(typedFilm.rating.state==='unknown'||typedFilm.coverage.state!=='complete');const rated=actual!==null&&actual!==undefined&&Number.isFinite(Number(actual)),rating=rated?`<article class="film-score-card"><span>Оценка Letterboxd</span><strong>${Number(actual).toFixed(1)}</strong>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`:`<article class="film-score-card is-empty"><span>Оценка Letterboxd</span><p class="film-missing">${ratingUnproved||aggregateUnproved(film,'personal','rating')?'Оценка неизвестна — неполная запись не значит, что оценки нет':'Оценка Letterboxd не сохранена'}</p>${item.watched===true?'<p><span>Просмотрен</span></p>':''}</article>`;const forecast=prediction&&Number.isFinite(prediction.predictedRating)?(()=>{const chance=Number.isFinite(prediction.probability4Plus)?`${Math.round(prediction.probability4Plus*100)}%`:'',confidence=confidenceText(prediction.confidence),assessed=evidenceConfidenceHtml(prediction.confidenceAssessment,prediction.fingerprintHash),model=confidence?(assessed?`уверенность модели ${escapeHTML(confidence)}`:`уверенность ${escapeHTML(confidence)}`):'';return `<article class="film-score-card"><span>Прогноз</span><strong>${Number(prediction.predictedRating).toFixed(1)}</strong><p>${chance?`<span>шанс 4.0+ ${chance}</span>`:''}${model?`<span>${model}</span>`:''}${prediction.stale?'<span>ожидает пересчёта</span>':prediction.compatibility==='compatible'&&Number.isInteger(prediction.tasteProfileVersion)?`<span>по профилю v${prediction.tasteProfileVersion}</span>`:''}</p>${assessed}</article>`;})():'<article class="film-score-card is-empty"><span>Прогноз</span><p class="film-missing">'+(aggregateUnproved(film,'predictions')?'Прогноз неизвестен — неполная запись не значит, что прогноза нет':'Прогноз ещё не готов')+'</p></article>';return `<section class="film-score" aria-label="Оценка и прогноз"><div class="film-score-row">${forecast}${film.catalogRoute&&!rated&&item.watched!==true&&!typedFilm&&!aggregateUnproved(film,'personal','rating')&&film?.aggregate?.personal?.fields?.rating?.status!=='absent'?'':rating}</div>${filmWhy(prediction)}</section>`;}
 function filmSynopsis(film){const text=String(film.synopsis||'').trim();return `<section class="film-section"><h2>Синопсис</h2>${text?`<p class="film-page-synopsis">${escapeHTML(text)}</p>`:'<p class="film-missing">Синопсис не сохранён</p>'}</section>`;}
 function filmPeople(label,people,key){if(!people?.length)return '';return `<div class="film-people-row"><h3>${label}</h3><div class="film-people">${creditLinks(people,key)}</div></div>`;}
-function filmCredits(film){const directors=filmPeople(film.directors?.length>1?'Режиссёры':'Режиссёр',film.directors,'directors'),actors=filmPeople('В ролях',film.actors,'actors');return `<section class="film-section"><h2>Люди</h2>${directors||actors?directors+actors:'<p class="film-missing">Режиссёр и актёры не указаны</p>'}</section>`;}
+function filmCredits(film){if(film?.creditsState==='unavailable')return '<section class="film-section"><h2>Люди</h2><p class="film-missing">Сведения о людях недоступны</p></section>';const directors=filmPeople(film.directors?.length>1?'Режиссёры':'Режиссёр',film.directors,'directors'),actors=filmPeople('В ролях',film.actors,'actors');return `<section class="film-section"><h2>Люди</h2>${directors||actors?directors+actors:'<p class="film-missing">Режиссёр и актёры не указаны</p>'}</section>`;}
 function knownFacetIds(values,labels){const seen=new Set(),out=[];for(const value of values||[]){if(typeof value!=='string'||!Object.hasOwn(labels,value)||seen.has(value))continue;seen.add(value);out.push(value);}return out;}
 function filmFacetChip(kind,value,label,dimension){return `<button type="button" class="film-chip" data-facet-kind="${kind}" data-facet-value="${escapeHTML(value)}"${dimension?` data-facet-dimension="${escapeHTML(dimension)}"`:''}>${escapeHTML(label)}</button>`;}
 function filmFingerprint(film){const item=filmItem(film),fingerprint=item.fingerprint&&typeof item.fingerprint==='object'?item.fingerprint:null,mechanics=knownFacetIds(fingerprint?.plotMechanics,MECHANIC_LABELS),moods=knownFacetIds(fingerprint?.moodIds||item.moodIds,MOOD_LABELS),stored=fingerprint?.execution&&typeof fingerprint.execution==='object'?fingerprint.execution:{},execution=EXECUTION_FILTERS.flatMap(dimension=>{const value=stored[dimension.id];if(value==='unknown'||value==='not_applicable')return [];const label=EXECUTION_VALUES[dimension.id]?.[value];return label?[{id:dimension.id,name:dimension.label,value,label}]:[];});if(!mechanics.length&&!moods.length&&!execution.length)return `<section class="film-section film-fingerprint" aria-label="Характеристики"><h2>Характеристики</h2><p class="film-missing">Характеристики не сохранены</p></section>`;const row=(title,html)=>`<div class="film-facet-row"><h3>${title}</h3><div class="film-chips">${html}</div></div>`;return `<section class="film-section film-fingerprint" aria-label="Характеристики"><h2>Характеристики</h2>${mechanics.length?row('Механика',mechanics.map(id=>filmFacetChip('mechanics',id,MECHANIC_LABELS[id])).join('')):''}${moods.length?row('Настроение',moods.map(id=>filmFacetChip('moods',id,moodLabel(id))).join('')):''}${execution.length?`<div class="film-execution">${execution.map(item=>`<div class="film-execution-item"><h3>${escapeHTML(item.name)}</h3>${filmFacetChip('execution',item.value,item.label,item.id)}</div>`).join('')}</div>`:''}</section>`;}
@@ -2669,7 +2680,7 @@ function bindControls(){
  document.querySelectorAll('[data-min-actual-rating]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minActualRating=b.dataset.minActualRating==='any'?null:Number(b.dataset.minActualRating);render();}}));
  $('#progress-retry').addEventListener('click',()=>loadStarted());
  // AIR-541: the neutral film shell's retry asks for the same film again; it never turns "cannot read" into "absent".
- $('#film-screen-retry')?.addEventListener('click',()=>{const tmdb=filmScreen?routeTmdb(filmScreen):null;if(tmdb)ensureCatalogFilm(tmdb,{refresh:true});else loadProgramme({quiet:true});});
+ $('#film-screen-retry')?.addEventListener('click',()=>{const id=filmScreen||'';const tmdb=id?routeTmdb(id):null;if(id&&acceptsTypedDetail(id))ensureTypedFilm(id,{refresh:true});if(tmdb)ensureCatalogFilm(tmdb,{refresh:true});else if(!acceptsTypedDetail(id))loadProgramme({quiet:true});});
  // A film card is a real link: before a new-tab open or a copy it takes the programme's current state as its return target.
  const refreshFilmLink=event=>{const link=event.target.closest?.('a.film-open');if(!link||!onHomeScreen())return;const id=link.dataset?.filmId;if(id)link.setAttribute('href',ReturnHome.withReturn(filmHref(id),homeTarget()));};
  for(const type of ['pointerdown','focusin','contextmenu'])$('#movies').addEventListener(type,refreshFilmLink);

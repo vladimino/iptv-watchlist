@@ -66,7 +66,9 @@ function click(resolver){
  run(`onMovieClick({target:{closest(selector){return (${resolver})(selector);}},preventDefault(){},stopPropagation(){this.stopped=true;}})`);
 }
 click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
-assert.equal(fetches.length,0,'opening a film does not fetch');
+assert.equal(fetches.length,1,'opening a programme film asks the typed detail read');
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/heat-1995/);
+fetches.length=0;
 assert.equal(new URL(window.location.href).pathname,'/film/heat-1995');
 assert.equal(run('window.history.state.iptvFilm'),'heat-1995');
 assert.equal(query('#film-screen-title').textContent,'Жара');
@@ -128,7 +130,9 @@ assert.equal(query('#film-screen-identity').textContent,'tmdb_42');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
 assert.equal(query('#film-screen-title').textContent,'Жара');
 assert.doesNotMatch(query('#film-screen-identity').textContent,/heat-1995/);
-assert.equal(fetches.length,0);
+assert.equal(fetches.length,1);
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/tmdb_42/);
+fetches.length=0;
 run('render()');
 assert.equal(new URL(window.location.href).pathname,'/film/tmdb_42','a list refresh does not replace the film address');
 assert.equal(fetches.length,0);
@@ -140,14 +144,14 @@ assert.equal(query('#film-screen-status').textContent,'Только в ката�
 assert.notEqual(query('#film-screen').dataset.filmId,'heat-1995');
 
 window.location.href='https://iptv.example/film/tmdb_0';
+assert.equal(run('filmIdFromLocation()'),null,'a malformed tmdb segment is not a film route');
 run(`filmScreen=null;applyFilmScreen(filmIdFromLocation())`);
-assert.equal(new URL(window.location.href).pathname,'/film/tmdb_0');
-assert.equal(query('#film-screen-title').textContent,'Фильм не найден');
-assert.equal(query('#film-screen-identity').textContent,'tmdb_0');
-assert.match(query('#film-screen-status').textContent,/нет фильма/);
-assert.doesNotMatch(query('#film-screen-title').textContent,/Жара/);
+assert.equal(run('filmScreen'),null);
 assert.equal(fetches.length,0);
 
+assert.equal(run(`filmIdFromLocation('https://iptv.example/film/film%3Atmdb%3A603')`),'film:tmdb:603');
+assert.equal(run(`filmIdFromLocation('https://iptv.example/film/tmdb_tv%3A88')`),'tmdb_tv:88');
+assert.equal(run(`filmIdFromLocation('https://iptv.example/film/%2574mdb_603')`),null);
 assert.equal(run(`filmIdFromLocation('https://iptv.example/film/${encodeURIComponent('Жара')}')`),null);
 assert.equal(run(`filmIdFromLocation('https://iptv.example/film/tmdb_42/title')`),null);
 assert.equal(run(`filmIdFromLocation('https://iptv.example/?q=${encodeURIComponent('Жара')}')`),null);

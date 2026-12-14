@@ -753,6 +753,18 @@ async function catalogFilmIdentity(env,tmdbId){
  }
  return {found};
 }
+async function filmIdSections(env,verdict){
+ const display=verdict.display??{state:'unavailable',title:null,reason:'display_unread'};
+ const found=verdict.verdict==='found'||verdict.verdict==='redirected';
+ if(!found||typeof CanonicalReadModel==='undefined'||typeof CanonicalReadModel.readFilms!=='function')return {display,metadata:{state:'unavailable',reason:found?'metadata_unread':'metadata_not_applicable'},credits:{state:'unavailable',reason:found?'credits_unread':'credits_not_applicable'}};
+ try{
+  const read=await CanonicalReadModel.readFilms(env,[verdict.filmId]);
+  const item=read?.items?.get?.(verdict.filmId);
+  if(!item||item.state==='cycle'||item.state==='too_deep')return {display,metadata:{state:'unavailable',reason:'metadata_absent'},credits:{state:'unavailable',reason:'credits_absent'}};
+  const meta=item.metadata;
+  return {display,metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null}:{state:'unavailable',reason:'metadata_absent'},credits:Array.isArray(item.credits)?{state:'resolved',people:item.credits}:{state:'unavailable',reason:'credits_absent'}};
+ }catch{return {display,metadata:{state:'unavailable',reason:'metadata_unavailable'},credits:{state:'unavailable',reason:'credits_unavailable'}};}
+}
 async function catalogFilmRoute(env,tmdbId){
  if(!CATALOG_FILM_TMDB.test(tmdbId))return json({status:'invalid',error:'A TMDB movie id is a positive integer'},400);
  const now=Date.now();
@@ -3469,7 +3481,7 @@ async function routeRequest(request,env,execution){
    if(request.method==='HEAD')return new Response(null,{status:answered.http,headers:{'Cache-Control':'no-store'}});
    return json(answered.body,answered.http);
   }
-  {const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed&&(request.method==='GET'||request.method==='HEAD')){let segment='';try{segment=decodeURIComponent(typed[1]);}catch{segment='';}const verdict=await FilmDetailRoute.filmDetailVerdict(env,segment);const body={...verdict,sections:{display:verdict.display??{state:'unavailable',title:null,reason:'display_unread'},metadata:{state:'unavailable',reason:'metadata_not_composed'},credits:{state:'unavailable',reason:'credits_not_composed'}}};if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});return json(body,verdict.apiStatus);}}
+  {const typed=/^\/api\/catalog\/film-id\/([^/]+)$/.exec(url.pathname);if(typed&&(request.method==='GET'||request.method==='HEAD')){const verdict=await FilmDetailRoute.filmDetailVerdict(env,typed[1]);const body={...verdict,sections:await filmIdSections(env,verdict)};if(request.method==='HEAD')return new Response(null,{status:verdict.apiStatus,headers:{'Cache-Control':'no-store'}});return json(body,verdict.apiStatus);}}
   {const permanent=/^\/api\/catalog\/film\/([^/]+)$/.exec(url.pathname);if(permanent&&request.method==='GET'){let id;try{id=decodeURIComponent(permanent[1]);}catch{id='';}return await catalogFilmRoute(env,id);}}
   if(url.pathname==='/api/catalog/watched')return await catalogWatchedRoute(request,env,url);
   if(url.pathname==='/api/status'&&request.method==='GET')return json(await syncStatus(env));

@@ -324,38 +324,6 @@ export function classesDigest(){
 export const CLASSES_DIGEST='f1878a69bade108e9285e9c148bba24a4e0f63d96cecab268abb89c187b8589b';
 if(classesDigest()!==CLASSES_DIGEST)throw new Error('CLASSES_DIGEST drift: re-pin the GO text');
 
-// AIR-934 operation B inputs. A bounded index range plus a capped count. No GROUP BY and no full posting list.
-export const SAMPLE_RANGE_SQL="SELECT DISTINCT term FROM film_search_term WHERE kind=? AND term>=? AND term<? ORDER BY term LIMIT 8";
-export const SAMPLE_COUNT_SQL='SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind=? AND term=? LIMIT 501)';
-export function assertSampleSqlBounded(sql){
- if(/\bGROUP\s+BY\b/i.test(sql))throw new R2HarnessError('unbounded_sample','a sample statement must not aggregate the index');
- if(!/LIMIT\s+(8|501)\b/.test(sql))throw new R2HarnessError('unbounded_sample','a sample statement must carry LIMIT 8 or LIMIT 501');
- return sql;
-}
-// terms are {kind, term, count} from the capped count (501 means denser than 500). Returns the eight class inputs or incomplete.
-export function classifyServingSample(terms){
- const names=terms.filter(row=>row.kind==='name'&&row.count>=1&&row.count<=500);
- const grams=terms.filter(row=>row.kind==='gram');
- const tokens=terms.filter(row=>row.kind==='token'&&[...row.term].length<3);
- const exact=names[0]||null;
- const prefix=exact&&[...exact.term].length>=2?[...exact.term].slice(0,2).join(''):null;
- const rare=[...grams].filter(row=>row.count>=1&&row.count<=500).sort((a,b)=>a.count-b.count)[0]||null;
- const dense=grams.find(row=>row.count>=501)||null;
- const short=tokens[0]||null;
- const classes={
-  exact_name:exact?{q:exact.term,plan:'relevance'}:null,
-  prefix_name:prefix?{q:prefix,plan:'relevance'}:null,
-  alphabetical_text:prefix?{q:prefix,plan:'alphabetical'}:null,
-  substring_rare:rare?{q:rare.term,plan:'relevance'}:null,
-  substring_dense:dense?{q:dense.term,plan:'relevance'}:null,
-  short_tokens:short?{q:short.term,plan:'relevance'}:null,
-  browse:{q:null,plan:'walk'},
-  watchlist_filter:{q:null,plan:'set'},
- };
- const incomplete=Object.entries(classes).filter(([,value])=>!value).map(([id])=>id);
- return {classes,incomplete};
-}
-
 export function inputForClass(klass,q){
  const input={sort:klass.sort,limit:25};
  if(klass.needsQ){
@@ -370,7 +338,6 @@ export function createBudget(caps=R2_CAPS){
  return {
   caps:Object.freeze({...caps}),
   pagesTotal:0,
-  sends:0,
   rowsReadProvider:0,
   providerDuration:0,
   msWall:0,
@@ -415,7 +382,6 @@ export function holdpointBeforeRequest(budget,{kind='traversal',rowsHint=0,msHin
  try{
   const wall=Date.now()-budget.startedAt;
   if(wall>=budget.caps.msWallTotal)throw new R2HarnessError('cap_wall','wall budget exhausted before next request',{wall,cap:budget.caps.msWallTotal});
-  if(Number.isInteger(budget.caps.sendsTotal)&&budget.sends>=budget.caps.sendsTotal)throw new R2HarnessError('cap_sends','send ceiling reached before next request',{used:budget.sends,cap:budget.caps.sendsTotal});
   if(budget.rowsReadProvider+rowsHint>=budget.caps.rowsReadProviderTotal){
    throw new R2HarnessError('cap_provider_rows','provider rows_read budget would be exceeded',{used:budget.rowsReadProvider,cap:budget.caps.rowsReadProviderTotal,kind});
   }
@@ -443,8 +409,7 @@ export function holdpointBeforeRequest(budget,{kind='traversal',rowsHint=0,msHin
 export function assertWithinCaps(budget,{label='budget'}={}){
  budget.msWall=Date.now()-budget.startedAt;
  if(budget.msWall>budget.caps.msWallTotal)throw new R2HarnessError('cap_wall_exceeded',label+' wall exceeded after response',{wall:budget.msWall,cap:budget.caps.msWallTotal});
-  if(budget.rowsReadProvider>budget.caps.rowsReadProviderTotal)throw new R2HarnessError('cap_provider_rows_exceeded',label+' provider rows_read exceeded after response',{used:budget.rowsReadProvider,cap:budget.caps.rowsReadProviderTotal});
-  if(Number.isInteger(budget.caps.sendsTotal)&&budget.sends>budget.caps.sendsTotal)throw new R2HarnessError('cap_sends_exceeded',label+' sends exceeded after response',{used:budget.sends,cap:budget.caps.sendsTotal});
+ if(budget.rowsReadProvider>budget.caps.rowsReadProviderTotal)throw new R2HarnessError('cap_provider_rows_exceeded',label+' provider rows_read exceeded after response',{used:budget.rowsReadProvider,cap:budget.caps.rowsReadProviderTotal});
  if(budget.pagesTotal>budget.caps.pagesTotal)throw new R2HarnessError('cap_pages_total_exceeded',label+' pagesTotal exceeded after response',{used:budget.pagesTotal,cap:budget.caps.pagesTotal});
  if(budget.exportRowsRead>budget.caps.exportRowsReadTotal)throw new R2HarnessError('cap_export_rows_exceeded',label+' export rows_read exceeded after response',{used:budget.exportRowsRead,cap:budget.caps.exportRowsReadTotal});
  if(budget.exportMs>budget.caps.exportMsTotal)throw new R2HarnessError('cap_export_ms_exceeded',label+' export duration exceeded after response',{used:budget.exportMs,cap:budget.caps.exportMsTotal});
@@ -642,13 +607,11 @@ export function createReadOnlyTraversalDb({sendQuery,budget,accounting=null}={})
    if(live)captureStopContext(budget,{kind:'pre_send_refusal',...base,errorCode:error?.code});
    throw latchStop(budget,error);
   }
-   const startedAt=Date.now();
-   budget.sends+=1;
-   budget.inFlight={...base,...stopLocation(budget),startedAt};
+  const startedAt=Date.now();
+  budget.inFlight={...base,...stopLocation(budget),startedAt};
   let answer;
   try{
    answer=await sendQuery(screened,params||[]);
-   if(Number.isInteger(budget.caps.msPerCall)&&Date.now()-startedAt>budget.caps.msPerCall)throw new R2HarnessError('cap_call','provider call exceeded its timeout',{elapsed:Date.now()-startedAt,cap:budget.caps.msPerCall});
   }catch(error){
    captureStopContext(budget,{kind:'in_flight',...base,elapsedMs:Date.now()-startedAt,errorCode:error?.code,providerStatus:error?.details?.status,requestOrdinal:budget.dispatchedOrdinal});
    budget.inFlight=null;

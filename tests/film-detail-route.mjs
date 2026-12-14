@@ -63,7 +63,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
   ['film:'+'x'.repeat(200),{input:'film:'+'x'.repeat(200),scheme:'film',value:'film:'+'x'.repeat(200)}],
  ];
  for(const [segment,expected] of accepted)assert.deepEqual(parseFilmDetailSegment(segment),expected,segment);
- for(const bad of ['',null,undefined,12,{},'tmdb_0','tmdb_01','tmdb_','tmdb_x','tmdb:603','tmdb_tv_12','tmdb_tv:0','tmdb_tv:','tmdb_tv:12a','film:','film:a b','film:'+'x'.repeat(201),'a'.repeat(81),'a/b','film:a/b','Some Title','%zz','%','%2520','tmdb_603/extra','..','.'])
+ for(const bad of ['',null,undefined,12,{},'tmdb_0','tmdb_01','tmdb_','tmdb_x','tmdb:603','tmdb_tv_12','tmdb_tv:0','tmdb_tv:','tmdb_tv:12a','film:','film:a b','film:'+'x'.repeat(201),'a'.repeat(81),'a/b','film:a/b','Some Title','%zz','%','%2520','%2574mdb_603','tmdb_603/extra','..','.'])
   assert.equal(parseFilmDetailSegment(bad),null,String(bad));
  // A percent-encoded slash decodes once, inside the segment, to the film grammar's value; it is never a second path segment.
  assert.deepEqual(parseFilmDetailSegment('film%3Aa%2Fb'),{input:'film:a/b',scheme:'film',value:'film:a/b'});
@@ -369,6 +369,10 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  assert.equal(lidBody.contract,'film-detail/1');
  assert.equal(lidBody.sections.metadata.state,'unavailable');
  assert.equal(lidBody.sections.credits.state,'unavailable');
+ const doubled=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/%2574mdb_603'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
+ const doubledBody=await doubled.json();
+ assert.equal(doubledBody.verdict,'invalid','a double-encoded segment is not decoded twice into tmdb_603');
+ assert.match(fs.readFileSync('src/worker.js','utf8'),/filmDetailVerdict\(env,typed\[1\]\)/);
 }
 
 // ---- registration: the Worker and the bundle name the contract; grids do not emit film: permalinks ----

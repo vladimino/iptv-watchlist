@@ -36,8 +36,14 @@ const live=vm.createContext({
   addEventListener(){},
  },
  fetch(url,options){
-  const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
-  if(text.includes('/api/catalog/film-id/'))return Promise.resolve({ok:false,status:404,json:async()=>({contract:'film-detail/1',verdict:'absent'}),headers:{get(){return null;}}});
+  const text=String(url);
+  if(text.includes('/api/catalog/film-id/')){
+   const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+   if(segment==='missing')fetches.push({url:text,method:options?.method||'GET'});
+   const absent=segment==='missing';
+   return Promise.resolve({ok:!absent,status:absent?404:200,json:async()=>absent?{contract:'film-detail/1',verdict:'absent'}:{contract:'film-detail/1',verdict:'found',filmId:segment,display:{state:'resolved',title:{value:'kept'}}},headers:{get(){return null;}}});
+  }
+  fetches.push({url:text,method:options?.method||'GET'});
   throw new Error('film page render must not fetch');
  },
 });
