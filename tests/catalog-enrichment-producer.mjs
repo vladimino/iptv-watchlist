@@ -362,6 +362,7 @@ function file0(w){return w.file;}
  assert.equal(seed.status,0,seed.stderr);
  await step(w,upstream({}),now);
  assert.equal(wake.length,1);
+ assert.match(sqlite(w.file,'EXPLAIN QUERY PLAN '+wake[0]).stdout,/SEARCH catalog_enrichment_state USING INDEX catalog_enrichment_state_repair/);
  const woken=()=>rows(w.file,`SELECT part,source,COUNT(*) AS n,SUM(held) AS held,MIN(refresh_epoch) AS epoch FROM catalog_enrichment_state WHERE film_id<>'${FILM}' AND retry_at IS NULL GROUP BY part,source ORDER BY part,source`);
  const expected=n=>[['core','tmdb'],['localization','tmdb'],['localization','wikidata']].map(([part,source])=>({part,source,n,held:1,epoch:7}));
  assert.deepEqual(woken(),expected(20));
