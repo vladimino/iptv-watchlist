@@ -40,13 +40,14 @@ function database(stage='open'){
  if(['r2','prepared','open','held'].includes(stage))assert.equal(sqlite(file,VERIFY).status,0);
  if(['prepared','open','held'].includes(stage))assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  if(stage==='open'||stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
- if(stage==='open')assert.equal(sqlite(file,BASELINE).status,0);
+ if(stage==='open')assert.equal(sqlite(file,BASELINE+"UPDATE letterboxd_admission_authority SET mode='closed',generation=1 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-11-25T10:00:00.000Z' WHERE id=1;").status,0);
  if(stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").status,0);
  return file;
 }
 const envOf=(file,options)=>({DB:d1Standin(file,options)});
 const code=expected=>error=>error.code===expected;
 const T='2026-11-13T10:00:00.000Z';
+const SOON=()=>new Date(Date.now()+120000).toISOString();
 const LATER='2026-11-13T11:00:00.000Z';
 const U='2026-11-01T00:00:00.000Z';
 const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
@@ -70,7 +71,7 @@ const DIM="SELECT status,source,value FROM film_dimension WHERE dimension='local
 // The COMMITTED admission row the writer reads (what upsertAdmissions stores): the in-memory entry of the call site is never the evidence.
 const commit=(file,entryObj,generation=1,state='current',id='tmdb_710295')=>assert.equal(sqlite(file,"INSERT OR REPLACE INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES ("+q(id)+","+q(id.replace('tmdb_',''))+",'movie',"+q('tmdb:'+id.replace('tmdb_',''))+",NULL,NULL,"+generation+","+q(state)+","+q(JSON.stringify(entryObj))+")").status,0);
 const rowsOf=async(file,options={})=>(await M.pendingLocalizations(envOf(file),{limit:5,after:'',...options})).rows;
-const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(envOf(file),{films:{tmdb_710295:wolfEntry()},written,now:()=>T,sweepLimit:0,localizationLimit:0,...extra});
+const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(envOf(file),{films:{tmdb_710295:wolfEntry()},written,now:SOON,sweepLimit:0,localizationLimit:0,...extra});
 
 // 1. The acquisition records the language TMDB EXPLICITLY states, and nothing is inferred from letters, locale or a difference from the original.
 {
@@ -238,7 +239,7 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  };
  const run=async(label,sql,expectPublished)=>{
   const file=database('open');world(file);commit(file,wolfEntry(),7);
-  const out=await admitDiscoveryFilms(interleave(file,sql),{films:{tmdb_710295:wolfEntry()},written:['tmdb_710295'],now:()=>T,sweepLimit:0,localizationLimit:0});
+  const out=await admitDiscoveryFilms(interleave(file,sql),{films:{tmdb_710295:wolfEntry()},written:['tmdb_710295'],now:SOON,sweepLimit:0,localizationLimit:0});
   assert.equal(sources(file).length,expectPublished?1:0,label);
   assert.equal(rows(file,DIM+q(WOLF)).length,expectPublished?1:0,label+' (projection)');
   return {file,out};
@@ -261,9 +262,9 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  // after the refusal the obligation stays derivable: the next catch-up publishes the CURRENT observation of the new generation, once.
  const {file}=await run('re-admitted',"UPDATE discovery_admission SET generation=8 WHERE tmdb_id='710295'",false);
  // the OWN-ORIGIN RECONCILE (no catch-up, no sweep) is the replay path of the refused receipt: it replans against the CURRENT generation and the source fence is applied again on that write
- const replay=await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:()=>T,sweepLimit:0,localizationLimit:0});
+ const replay=await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:SOON,sweepLimit:0,localizationLimit:0});
  const afterReplay=sources(file).length;
- const next=await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:()=>T,sweepLimit:0,localizationLimit:5});
+ const next=await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:SOON,sweepLimit:0,localizationLimit:5});
  assert.equal(afterReplay+(next.localized||0),1,'the refused observation is published exactly once, by the replay or by the catch-up');assert.equal(sources(file).length,1);
  assert.ok(replay.reconciled>=0);
  // the same content in a LATER generation is another operation identity: it is not replayed as the earlier one.
@@ -336,7 +337,7 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  };
  // an env whose projection batches of the listed Films are refused (the refused, failing prefix); the object is stable, so an isolate-local position keyed by it persists, a NEW wrapper is a fresh isolate
  const isolate=(file,refused=[])=>{const base=envOf(file);return {...base,DB:{...base.DB,batch:async(...args)=>{const text=JSON.stringify(args);if(refused.some(id=>text.includes('film:tmdb:'+id+'"')||text.includes("'film:tmdb:"+id+"'")))throw Object.assign(new Error('refused'),{code:'discovery_unavailable'});return base.DB.batch(...args);}}};};
- const call=(env,extra={})=>admitDiscoveryFilms(env,{films:{},written:[],now:()=>T,sweepLimit:0,localizationLimit:5,...extra});
+ const call=(env,extra={})=>admitDiscoveryFilms(env,{films:{},written:[],now:SOON,sweepLimit:0,localizationLimit:5,...extra});
  const settled=file=>rows(file,"SELECT film_id FROM film_localization_source WHERE source='discovery' ORDER BY film_id").map(r=>r.film_id.replace('film:tmdb:',''));
  const HELD=IDS.slice(0,5);
  // 1. mixed-width TEXT keys with a held/failing prefix longer than the limit, one isolate: the sixth and seventh key ('1000005' < '9' lexically) are reached on the second call
@@ -392,13 +393,14 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
 {
  const file=database('open');
  const base=envOf(file);let armed=true;
- const lossy={...base,DB:{...base.DB,batch:async(...args)=>{const result=await base.DB.batch(...args);if(armed&&JSON.stringify(args).includes('film_mutation')){armed=false;throw Object.assign(new Error('lost reply'),{code:'discovery_unavailable'});}return result;}}};
+ const lossy={...base,DB:{...base.DB,batch:async(...args)=>{const result=await base.DB.batch(...args);if(armed&&JSON.stringify(args).includes('film_admission')){armed=false;throw Object.assign(new Error('lost reply'),{code:'discovery_unavailable'});}return result;}}};
+ admit(file,603,{title:'Матрица'});admit(file,604,{title:'Матрица 2'});admit(file,605,{title:'Матрица 3'});
  const films={tmdb_603:entry(603,{title:'Матрица'}),tmdb_604:entry(604,{title:'Матрица 2'}),tmdb_605:entry(605,{title:'Матрица 3'})};
  const keys=Object.keys(films);
- const first=await admitDiscoveryFilms(lossy,{films,written:keys,now:()=>T,sweepLimit:0,localizationLimit:0,admitLimit:1});
+ const first=await admitDiscoveryFilms(lossy,{films,written:keys,now:SOON,sweepLimit:0,localizationLimit:0,admitLimit:1});
  assert.equal(first.failed+first.refused+first.applied+first.noop+(first.unsettled||0),1,'one attempt');assert.equal(first.deferred,2);
  // the second call meets the receipt left by the first (not due yet): a non-terminal outcome that is neither applied nor noop nor an error, and it still counts as the one attempt
- const second=await admitDiscoveryFilms(envOf(file),{films,written:keys,now:()=>T,sweepLimit:0,localizationLimit:0,admitLimit:1});
+ const second=await admitDiscoveryFilms(envOf(file),{films,written:keys,now:SOON,sweepLimit:0,localizationLimit:0,admitLimit:1});
  const attempts=second.applied+second.noop+second.refused+second.failed+(second.unsettled||0);
  assert.equal(attempts,1,'the limit bounds attempts whatever the outcome: '+JSON.stringify(second));assert.equal(second.deferred,2);
  assert.deepEqual([second.applied,second.unsettled],[0,1],'a non-terminal film outcome is `unsettled`, never `applied`');
@@ -423,7 +425,7 @@ const admitWolf=(file,written=['tmdb_710295'],extra={})=>admitDiscoveryFilms(env
  const taken=await Authority.acquireLease(env,{programmeRunId:null,role:'epg'});env.discoveryLease=taken.lease;
  await Authority.ingestLedger(env,{programmeRunId:'run-title',handoff:true,lease:taken.lease,items:(async function*(){yield {key:'obs-w',title:'W',normalizedTitle:'w',year:2025,durations:[100],shows:[],seenInLatestSnapshot:true,lastAiring:Date.now()+3600000};})()});
  const previous=globalThis.CanonicalDiscoveryAdmission;
- globalThis.CanonicalDiscoveryAdmission={...M,admitDiscoveryFilms:(e,o)=>M.admitDiscoveryFilms(e,{...o,routeSkipMs:0,now:()=>T})};
+ globalThis.CanonicalDiscoveryAdmission={...M,admitDiscoveryFilms:(e,o)=>M.admitDiscoveryFilms(e,{...o,routeSkipMs:0,now:SOON})};
  try{
   const first=await Authority.upsertAdmissions(env,{tmdb_710295:wolfEntry()},{lease:taken.lease,canonicalDeadline:Date.now()+60000});
   assert.deepEqual(first.written,['tmdb_710295']);

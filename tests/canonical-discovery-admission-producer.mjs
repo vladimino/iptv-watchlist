@@ -33,6 +33,7 @@ else{
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
+const ADMISSION_D1="UPDATE letterboxd_admission_authority SET mode='closed',generation=1 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-11-25T10:00:00.000Z' WHERE id=1;";
 let n=0;
 function database(stage='open'){
  const file=path.join(root,'e-'+(n++)+'.sqlite');
@@ -40,13 +41,14 @@ function database(stage='open'){
  if(['r2','prepared','open','held'].includes(stage))assert.equal(sqlite(file,VERIFY).status,0);
  if(['prepared','open','held'].includes(stage))assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  if(stage==='open'||stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
- if(stage==='open')assert.equal(sqlite(file,BASELINE).status,0);
+ if(stage==='open')assert.equal(sqlite(file,BASELINE+ADMISSION_D1).status,0);
  if(stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").status,0);
  return file;
 }
 const envOf=(file,options)=>({DB:d1Standin(file,options)});
 const code=expected=>error=>error.code===expected;
 const T='2026-11-13T10:00:00.000Z';
+const SOON=()=>new Date(Date.now()+120000).toISOString();
 const LATER='2026-11-13T11:00:00.000Z';
 const U='2026-11-01T00:00:00.000Z';
 const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
@@ -112,9 +114,9 @@ for(const stage of ['legacy','r2','prepared']){
  const second=await admitDiscoveryFilms(env,{films:{tmdb_603:entry(603)},written:['tmdb_603']});
  assert.deepEqual(second,{state:'unavailable',code:'film_person_unavailable'});
  assert.ok(env.DB.calls.queries>reads,'a refusal is not cached');
- sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");sqlite(file,BASELINE);
+ sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");sqlite(file,BASELINE+ADMISSION_D1);
  admit(file,603);
- const open=await admitDiscoveryFilms(env,{films:{},written:[],now:()=>T});
+ const open=await admitDiscoveryFilms(env,{films:{},written:[],now:SOON});
  assert.equal(open.state,'done');assert.equal(open.swept,1);
  assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),1,'the sweep admitted the film once the marker was open');
  assert.ok(M.ROUTE_SKIP_MS>=1000);
@@ -189,9 +191,12 @@ for(const stage of ['legacy','r2','prepared']){
   await assert.rejects(applyDiscoveryAdmission(env,{event:EV,input:input(603),now:()=>T}),code(expected),name);
   assert.equal(dump(file),before,name+': nothing written, no receipt');
   assert.equal(env.DB.calls.batches,0,name);
-  // the call site counts it and never throws
-  const out=await admitDiscoveryFilms(envOf(file),{films:{tmdb_603:entry(603)},written:['tmdb_603'],now:()=>T,sweepLimit:0});
-  assert.equal(out.refused,1,name);assert.equal(out.failed,0,name);assert.equal(dump(file),before);
+  // the call site counts it and never throws; the stored row is what the unified commit reads
+  admit(file,603);
+  const out=await admitDiscoveryFilms(envOf(file),{films:{tmdb_603:entry(603)},written:['tmdb_603'],now:SOON,sweepLimit:0});
+  // A redirect source that already holds the trusted id resolves to its survivor: the unified plan is present and writes nothing. An unresolved redirect stays unsettled.
+  const counted=name==='redirect source'?out.noop:name==='redirected film:tmdb'?out.unsettled:out.refused;
+  assert.equal(counted,1,name+' '+JSON.stringify(out));assert.equal(out.failed,0,name);assert.equal(out.applied,0,name);assert.equal(dump(file),before);
  }
  // a Film holding a DIFFERENT trusted value of the scheme under the id film:tmdb:<n>
  const file=database();
@@ -243,15 +248,119 @@ for(const stage of ['legacy','r2','prepared']){
  // a pending receipt created by a failed attempt
  let fail=true;
  const env=envOf(file,{onBatch:async statements=>{if(fail&&statements.some(item=>/INSERT INTO film \(/.test(item.text)))throw new Error('D1 transport');}});
- await assert.rejects(applyDiscoveryAdmission(env,{event:EV,input:input(603),now:()=>T}));
+ const live=()=>new Date(Date.now()+60000).toISOString();
+ const later=()=>new Date(Date.now()+180000).toISOString();
+ await assert.rejects(applyDiscoveryAdmission(env,{event:EV,input:input(603),now:live}));
  assert.equal(ext(file,FID(603)).length,0);
  const pending=receipts(file);
  assert.equal(pending.length,1);assert.notEqual(pending[0].state,'applied');
  fail=false;
- const settled=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,()=>LATER),origin:DISCOVERY_ORIGIN,limit:5,now:()=>LATER});
+ const settled=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,later),origin:DISCOVERY_ORIGIN,limit:5,now:later});
  assert.ok(settled);
  assert.deepEqual(ext(file,FID(603)).map(row=>row.scheme+':'+row.value),['tmdb:603'],'the replay wrote the Film from the admission row');
- assert.equal(receipts(file)[0].state,'applied');
+ const stored=receipts(file);
+ const legacy=stored.find(row=>row.operation==='film_mutation');
+ const unified=stored.find(row=>row.operation==='film_admission');
+ assert.equal(legacy.state,'abandoned','the old receipt is settled, not marked applied');
+ assert.equal(legacy.error_class,'settled_by_film_admission');
+ assert.equal(unified.state,'applied');
+ assert.equal(unified.operation,'film_admission');
+}
+{
+ // An unresolved redirect of the mint id is non-terminal: the due legacy receipt stays retryable. After the redirect is gone, the same receipt admits one Film and is abandoned, never marked applied.
+ const file=database();
+ admit(file,603,{title:'Admitted Title'});
+ let fail=true;
+ const env=envOf(file,{onBatch:async statements=>{if(fail&&statements.some(item=>/INSERT INTO film \(/.test(item.text)))throw new Error('D1 transport');}});
+ const base=Date.now();
+ const at=ms=>()=>new Date(base+ms).toISOString();
+ await assert.rejects(applyDiscoveryAdmission(env,{event:EV,input:input(603),now:at(60000)}));
+ fail=false;
+ seedFilm(file,'film:lb:z',{});
+ assert.equal(sqlite(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FID(603)+"','film:lb:z','"+U+"')").status,0);
+ const held=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(180000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(180000)});
+ assert.ok(held);
+ const open=receipts(file).find(row=>row.operation==='film_mutation');
+ assert.equal(open.state,'failed');
+ assert.equal(open.error_class,'film_person_precondition');
+ assert.equal(receipts(file).some(row=>row.state==='applied'||row.state==='abandoned'),false);
+ assert.equal(film(file,FID(603)),undefined);
+ sqlite(file,"DELETE FROM film_redirect WHERE from_id='"+FID(603)+"'");
+ const settled=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(480000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(480000)});
+ assert.ok(settled);
+ const stored=receipts(file);
+ const legacy=stored.find(row=>row.operation==='film_mutation');
+ const unified=stored.find(row=>row.operation==='film_admission');
+ assert.equal(legacy.state,'abandoned');
+ assert.equal(legacy.error_class,'settled_by_film_admission');
+ assert.equal(unified.state,'applied');
+ assert.deepEqual(ext(file,FID(603)).map(row=>row.scheme+':'+row.value),['tmdb:603']);
+}
+{
+ // The same redirect after the target revision moved, which is what mergeFilms does together with the redirect. revalidate must let replay run; the receipt stays retryable, then settles once the redirect is gone, and is never marked applied.
+ const file=database();
+ admit(file,603,{title:'Admitted Title'});
+ let fail=true;
+ const env=envOf(file,{onBatch:async statements=>{if(fail&&statements.some(item=>/INSERT INTO film \(/.test(item.text)))throw new Error('D1 transport');}});
+ const base=Date.now();
+ const at=ms=>()=>new Date(base+ms).toISOString();
+ await assert.rejects(applyDiscoveryAdmission(env,{event:EV,input:input(603),now:at(60000)}));
+ fail=false;
+ seedFilm(file,'film:lb:z',{});
+ assert.equal(sqlite(file,"INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('"+FID(603)+"','film:lb:z','"+U+"')").status,0);
+ assert.equal(sqlite(file,"INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','"+FID(603)+"',1,'"+U+"')").status,0);
+ assert.equal(rows(file,"SELECT planned_revision FROM canonical_write_receipt")[0].planned_revision,0);
+ const held=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(180000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(180000)});
+ assert.ok(held);
+ const open=receipts(file).find(row=>row.operation==='film_mutation');
+ assert.equal(open.state,'failed');
+ assert.equal(open.error_class,'film_person_precondition');
+ assert.notEqual(open.error_class,'stale_revision_needs_repair');
+ assert.equal(receipts(file).some(row=>row.state==='applied'||row.state==='abandoned'),false);
+ assert.equal(film(file,FID(603)),undefined);
+ sqlite(file,"DELETE FROM film_redirect WHERE from_id='"+FID(603)+"'");
+ assert.equal(sqlite(file,"UPDATE canonical_revision SET revision=2, updated_at='"+U+"' WHERE kind='film' AND id='"+FID(603)+"'").status,0);
+ const settled=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(480000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(480000)});
+ assert.ok(settled);
+ const stored=receipts(file);
+ const legacy=stored.find(row=>row.operation==='film_mutation');
+ const unified=stored.find(row=>row.operation==='film_admission');
+ assert.equal(legacy.state,'abandoned');
+ assert.equal(legacy.error_class,'settled_by_film_admission');
+ assert.notEqual(legacy.state,'applied');
+ assert.equal(unified.state,'applied');
+ assert.deepEqual(ext(file,FID(603)).map(row=>row.scheme+':'+row.value),['tmdb:603']);
+}
+{
+ // A missing source after the revision moved stays due. Restoring the row then settles it. A digest mismatch is still abandoned before replay.
+ const file=database();
+ admit(file,603,{title:'Admitted Title'});
+ let fail=true;
+ const env=envOf(file,{onBatch:async statements=>{if(fail&&statements.some(item=>/INSERT INTO film \(/.test(item.text)))throw new Error('D1 transport');}});
+ const base=Date.now();
+ const at=ms=>()=>new Date(base+ms).toISOString();
+ await assert.rejects(applyDiscoveryAdmission(env,{event:EV,input:input(603),now:at(60000)}));
+ fail=false;
+ assert.equal(sqlite(file,"UPDATE discovery_admission SET state='superseded' WHERE tmdb_id='603'").status,0);
+ assert.equal(sqlite(file,"INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','"+FID(603)+"',1,'"+U+"')").status,0);
+ const held=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(180000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(180000)});
+ assert.ok(held);
+ const open=receipts(file).find(row=>row.operation==='film_mutation');
+ assert.equal(open.state,'unknown');
+ assert.equal(open.error_class,'producer_replan_unavailable');
+ assert.notEqual(open.state,'abandoned');
+ assert.notEqual(open.error_class,'stale_revision_needs_repair');
+ assert.equal(film(file,FID(603)),undefined);
+ assert.equal(sqlite(file,"UPDATE discovery_admission SET state='current' WHERE tmdb_id='603'").status,0);
+ assert.equal(sqlite(file,"UPDATE canonical_revision SET revision=2 WHERE kind='film' AND id='"+FID(603)+"'").status,0);
+ const settled=await reconcileReceipts(env,{operations:discoveryAdmissionRegistry(env,at(480000)),origin:DISCOVERY_ORIGIN,limit:5,now:at(480000)});
+ assert.ok(settled);
+ const stored=receipts(file);
+ const legacy=stored.find(row=>row.operation==='film_mutation');
+ assert.equal(legacy.state,'abandoned');
+ assert.equal(legacy.error_class,'settled_by_film_admission');
+ assert.equal(stored.find(row=>row.operation==='film_admission').state,'applied');
+ assert.deepEqual(ext(file,FID(603)).map(row=>row.scheme+':'+row.value),['tmdb:603']);
 }
 {
  // the admission moved on (another title): the digest differs, the receipt is abandoned, nothing is written
@@ -277,7 +386,7 @@ for(const stage of ['legacy','r2','prepared']){
  assert.notEqual(receipts(file)[0].state,'applied');
 }
 
-// 7b. The registry spec called directly (the hooks `reconcileReceipts` uses): readback abandons a moved source, replay refuses it, revalidate supersedes a no-op and proceeds while work remains, a refusal or a missing re-plan is `stale`, and a
+// 7b. The registry spec called directly (the hooks `reconcileReceipts` uses): readback abandons a moved source, replay refuses it, revalidate supersedes a no-op and proceeds while work remains, a missing re-plan stays `proceed`, an identity refusal is `stale`, and a
 // D1 read failure PROPAGATES (the receipt stays due instead of being abandoned as stale).
 {
  const file=database();
@@ -301,7 +410,7 @@ for(const stage of ['legacy','r2','prepared']){
  // revalidate
  assert.equal(await same.revalidate(env,receipt),'proceed','work remains');
  assert.equal(await moved.revalidate(env,receipt),'stale','a moved source');
- assert.equal(await none.revalidate(env,receipt),'stale','no re-plan');
+ assert.equal(await none.revalidate(env,receipt),'proceed','a missing source stays retryable');
  seedFilm(file,FID(603),{title:'Kept',ids:[['tmdb','603']]});
  assert.equal(await same.revalidate(env,receipt),'superseded','the Film already holds everything');
  assert.deepEqual(await same.readback(env,receipt.target,receipt),{digest,revision:0},'readback finds the applied content (a no-op plan)');
@@ -323,14 +432,14 @@ for(const stage of ['legacy','r2','prepared']){
  const file=database();
  admit(file,603);admit(file,604);admit(file,700,{state:'superseded'});admit(file,5,{kind:'tv',id:'tmdb_tv_5'});admit(file,800);
  const env=envOf(file);
- const out=await admitDiscoveryFilms(env,{films:{tmdb_603:entry(603),tmdb_tv_5:entry(5,{mediaType:'tv'})},written:['tmdb_603','tmdb_tv_5','tmdb_603'],now:()=>T});
+ const out=await admitDiscoveryFilms(env,{films:{tmdb_603:entry(603),tmdb_tv_5:entry(5,{mediaType:'tv'})},written:['tmdb_603','tmdb_tv_5','tmdb_603'],now:SOON});
  assert.equal(out.state,'done');
  assert.equal(out.applied>=1,true);
  const films=rows(file,"SELECT id FROM film ORDER BY id").map(row=>row.id);
  assert.deepEqual(films,[FID(603),FID(604),FID(800)],'written 603 plus the swept 604 and 800; neither the tv admission nor the superseded one');
  assert.equal(out.refused,0);assert.equal(out.failed,0);
  // idempotent: a second call finds nothing to do
- const second=await admitDiscoveryFilms(envOf(file),{films:{tmdb_603:entry(603)},written:['tmdb_603'],now:()=>T});
+ const second=await admitDiscoveryFilms(envOf(file),{films:{tmdb_603:entry(603)},written:['tmdb_603'],now:SOON});
  assert.equal(second.applied,0);assert.equal(second.swept,0);
 }
 {
@@ -338,12 +447,12 @@ for(const stage of ['legacy','r2','prepared']){
  const file=database();
  const films={},written=[];
  for(let k=1;k<=ADMIT_PER_CALL+3;k++){admit(file,1000+k);films['tmdb_'+(1000+k)]=entry(1000+k);written.push('tmdb_'+(1000+k));}
- const out=await admitDiscoveryFilms(envOf(file),{films,written,now:()=>T,sweepLimit:0});
+ const out=await admitDiscoveryFilms(envOf(file),{films,written,now:SOON,sweepLimit:0});
  assert.equal(out.applied,ADMIT_PER_CALL);assert.equal(out.deferred,3);
  assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),ADMIT_PER_CALL);
  // the sweep (bounded) picks the rest up on a later call, with no written films at all
  let guard=0;
- while(Number(one(file,'SELECT COUNT(*) FROM film'))<ADMIT_PER_CALL+3&&guard++<10)await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:()=>T});
+ while(Number(one(file,'SELECT COUNT(*) FROM film'))<ADMIT_PER_CALL+3&&guard++<10)await admitDiscoveryFilms(envOf(file),{films:{},written:[],now:SOON});
  assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),ADMIT_PER_CALL+3,'every current admission reaches a canonical Film');
  assert.ok(SWEEP_PER_CALL>=1);
 }
@@ -351,7 +460,7 @@ for(const stage of ['legacy','r2','prepared']){
  // a deadline already past: nothing is admitted, the work is deferred, no throw
  const file=database();
  admit(file,603);
- const out=await admitDiscoveryFilms(envOf(file),{films:{tmdb_603:entry(603)},written:['tmdb_603'],deadline:Date.now()-1,now:()=>T});
+ const out=await admitDiscoveryFilms(envOf(file),{films:{tmdb_603:entry(603)},written:['tmdb_603'],deadline:Date.now()-1,now:SOON});
  assert.equal(out.state,'done');assert.equal(out.applied,0);assert.equal(out.deferred,1);
  assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),0);
 }
@@ -360,7 +469,7 @@ for(const stage of ['legacy','r2','prepared']){
  const file=database();
  admit(file,603);
  const env=envOf(file,{onBatch:async()=>{throw new Error('D1 transport');}});
- const out=await admitDiscoveryFilms(env,{films:{tmdb_603:entry(603)},written:['tmdb_603'],now:()=>T});
+ const out=await admitDiscoveryFilms(env,{films:{tmdb_603:entry(603)},written:['tmdb_603'],now:SOON});
  assert.equal(out.state,'done');assert.ok(out.failed>=1);
  assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),0);
 }
@@ -413,7 +522,7 @@ for(const stage of ['legacy','r2','prepared']){
   // (c) the real unit: a past budget defers the canonical admission (the admission row is stored), a later EMPTY upsert completes it
   {
    const {file,env,lease}=await open();
-   globalThis.CanonicalDiscoveryAdmission={...M,admitDiscoveryFilms:(e,o)=>M.admitDiscoveryFilms(e,{...o,routeSkipMs:0,now:()=>T})};
+   globalThis.CanonicalDiscoveryAdmission={...M,admitDiscoveryFilms:(e,o)=>M.admitDiscoveryFilms(e,{...o,routeSkipMs:0,now:SOON})};
    const late=await Authority.upsertAdmissions(env,{tmdb_7:film(7),tmdb_8:film(8)},{lease,canonicalDeadline:Date.now()-1});
    assert.deepEqual(late.written.sort(),['tmdb_7','tmdb_8']);
    assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),0,'a spent budget admits nothing canonical');
@@ -425,7 +534,7 @@ for(const stage of ['legacy','r2','prepared']){
   // below open the real unit writes nothing through the real call
   {
    const {file,env,lease}=await open('prepared');
-   globalThis.CanonicalDiscoveryAdmission={...M,admitDiscoveryFilms:(e,o)=>M.admitDiscoveryFilms(e,{...o,routeSkipMs:0,now:()=>T})};
+   globalThis.CanonicalDiscoveryAdmission={...M,admitDiscoveryFilms:(e,o)=>M.admitDiscoveryFilms(e,{...o,routeSkipMs:0,now:SOON})};
    assert.deepEqual((await Authority.upsertAdmissions(env,{tmdb_9:film(9)},{lease,canonicalDeadline:Date.now()+60000})).written,['tmdb_9']);
    assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),0);assert.equal(receipts(file).length,0);
   }
@@ -470,5 +579,14 @@ for(const stage of ['legacy','r2','prepared']){
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(/scopedImports\('src\/canonical-discovery-admission-producer\.js','CanonicalDiscoveryAdmission'/.test(build));
  assert.ok(build.indexOf("'CanonicalMutations'")<build.indexOf("'CanonicalReceipts'")&&build.indexOf("'CanonicalReceipts'")<build.indexOf("'CanonicalProducerAdapters'")&&build.indexOf("'CanonicalProducerAdapters'")<build.indexOf("'CanonicalDiscoveryAdmission'"),'scopes are in dependency order');
+ assert.ok(build.indexOf("scopedImports('src/film-admission-unified.js'")<build.indexOf("scopedImports('src/discovery-unified-admission.js'"),'the unified commit exists before Discovery binds it');
+ const live=source.slice(source.indexOf('export async function admitDiscoveryFilms'));
+ assert.equal(live.includes('applyRouted('),false);
+ assert.equal(live.includes('mutateFilm('),false);
+ assert.equal(live.includes('writeUnit('),false);
+ const replay=source.slice(source.indexOf('replay:async'),source.indexOf('revalidate:async'));
+ assert.equal(replay.includes('writeUnit('),false);
+ assert.equal(replay.includes('reconcileDiscoveryMovie('),true);
+ assert.equal(source.includes("from './discovery-unified-admission.js'"),true);
 }
 console.log('canonical-discovery-admission-producer: ok');
