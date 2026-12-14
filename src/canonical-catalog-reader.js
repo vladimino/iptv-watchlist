@@ -10,7 +10,7 @@
 // - catalogFilmFactsById (AIR-939): year and trusted movie claims addressed only by film.id, with no spelling lookup and no copy onto another id. The caller fences the marker.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
-import {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readSource} from './film-person-authority.js';
+import {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readSource} from './film-person-authority.js';
 import {externalIdProjection,resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
@@ -436,7 +436,7 @@ const RETIRED_MOVIES_SQL=RETIREMENT_SQL.replace('SELECT 1 AS hit','SELECT r.movi
 if(RETIRED_MOVIES_SQL===RETIREMENT_SQL||!RETIRED_MOVIES_SQL.includes('json_each(?)')||RETIRED_MOVIES_SQL.includes('LIMIT')||!RETIRED_MOVIES_SQL.startsWith('SELECT r.movie_id'))throw new Error('RETIREMENT_SQL changed shape: update the bulk retirement read');
 const IDENTITY_ROWS_SQL="SELECT id,canonical_identity FROM film WHERE id IN (SELECT value FROM json_each(?))";
 export const IDENTITY_PROOF_STATEMENTS=Object.freeze({own:OWN_CLAIMS_SQL,other:OTHER_CLAIMS_SQL,redirects:REDIRECT_SOURCES_SQL,retired:RETIRED_MOVIES_SQL,film:IDENTITY_ROWS_SQL});
-export async function catalogFilmIdentityProofs(env,filmIds){
+export async function catalogFilmIdentityProofs(env,filmIds,options){
  const gate=await readAuthority(env);
  if(gate.state!=='open'){readSource(gate);throw failed('canonical_read_not_authoritative');}
  if(!Array.isArray(filmIds))throw failed('canonical_read_invalid');
@@ -457,7 +457,7 @@ export async function catalogFilmIdentityProofs(env,filmIds){
     if(redirected.has(id)){out.set(id,{state:'redirected',reason:'redirect_source'});continue;}
     const claims=byFilm.get(id)||[],trusted=name=>claims.filter(item=>item.scheme===name&&isOwn(item)).map(item=>String(item.value));
     const tmdb=trusted('tmdb'),lids=trusted('letterboxd');
-    if(claims.some(item=>!isOwn(item))||tmdb.length>1||lids.length>1){out.set(id,{state:'conflict',reason:'claim_conflict'});continue;}
+    if(claims.some(item=>!isOwn(item))||tmdb.length>1||(options?.lids!=='many'&&lids.length>1)){out.set(id,{state:'conflict',reason:'claim_conflict'});continue;}
     if(contested.has(id)){out.set(id,{state:'conflict',reason:'claimed_elsewhere'});continue;}
     if(tmdb.length&&retired.has(tmdb[0])){out.set(id,{state:'retired',reason:'tmdb_retirement'});continue;}
     const identity=row.get(id).canonical_identity;
@@ -696,6 +696,207 @@ const PEOPLE_FENCE_SQL=`${PEOPLE_HOP} SELECT landed.person_id AS person_id,lande
 // Slice 4 (AIR-499): people.json consumers of the admin snapshot. Bounded SELECTs of the requested role ids (chunks of
 // TITLE_READ_CHUNK). The R2 cache is keyed by roleId; D1 stores person.id as person:<roleId>. Missing optional names are
 // omitted, not a read error.
+const CAST_CAP=200;
+const CAST_BATCH=8;
+const CAST_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=1';
+const absentTable=error=>/no such table/i.test(String(error?.message||error))||/no such table/i.test(String(error?.cause?.message||''));
+const castOwn=id=>{const tmdb=/^tmdb_(\d+)$/.exec(String(id));return tmdb?'film:tmdb:'+tmdb[1]:'film:'+id;};
+const chunked=async(db,ids,read)=>{const out=[];for(let at=0;at<ids.length;at+=TITLE_READ_CHUNK)out.push(...await read(ids.slice(at,at+TITLE_READ_CHUNK)));return out;};
+function projectCastRows(rows){
+ const named=[];let creditsPartial=false;
+ const text=value=>typeof value==='string'&&value?value:null;
+ for(const role of ['director','actor']){
+  const roleRows=rows.filter(item=>item.role===role);
+  if(roleRows.length>CAST_CAP||roleRows.some(item=>Number(item.probe_full)===1))creditsPartial=true;
+  for(const item of roleRows.slice(0,CAST_CAP)){
+   let display;try{display=canonicalCreditName(item,declaredLanguage);}catch{throw failed('canonical_read_unavailable');}
+   const person={id:String(item.role_id),name:display.name??null};
+   if(text(display.original))person.original=display.original;
+   named.push({role,person,holder:String(item.person_id),name:person.name??null,revision:item.holder_revision==null?null:Number(item.holder_revision)});
+  }
+ }
+ const people=role=>named.filter(item=>item.role===role&&text(item.person.name)).map(item=>item.person);
+ return {directors:people('director'),actors:people('actor'),creditsPartial,creditsUnnamed:named.filter(item=>!text(item.person.name)).length,holders:named.map(item=>({id:item.holder,name:item.name,revision:item.revision}))};
+}
+// AIR-764. One person-mode proof for the cast embedded in GET /api/programme (members and catalogFilms) and GET /api/watchlist.
+// No database, or the explicit absence of canonical_person_authority, is the stand-in: the stored cast stays, and catalogCastStill checks that the stand-in still holds.
+// A missing marker row or any mode other than legacy or canonical refuses. Legacy keeps the stored cast and reads no credit row. Canonical replaces the response only.
+// Film identity is the exact id, then a redirect even when the source Film row is gone (a merge deletes the row and keeps the redirect), otherwise the sole trusted non-conflicting letterboxd or tmdb_<n> claim (identityClaim). A numeric tmdbId and a physical film:tmdb:<n> row are not proof of an external key. The landed Film uses catalogFilmIdentityProofs with several trusted Letterboxd ids allowed; retirement, a contested claim and canonical_identity still withhold. The prediction proof stays strict for its own callers. Unproven, conflicting and broken redirects are withheld, not shown as an empty cast. Only the landed Film must still be a row. Every served Film is read; there is no smaller response cap.
+export async function catalogEmbeddedCast(env,films){
+ const list=(Array.isArray(films)?films:[]).filter(film=>film&&film.id!=null);
+ const db=database(env);
+ if(!db)return {kind:'standin',cast:null};
+ let proof;
+ try{proof=await one(db,CAST_SQL);}
+ catch(error){if(absentTable(error))return {kind:'standin',cast:null};throw failed('canonical_read_unavailable',error);}
+ if(!proof||(proof.mode!=='legacy'&&proof.mode!=='canonical'))throw failed('canonical_read_unavailable');
+ const fenced={kind:'fenced',mode:proof.mode,generation:proof.generation,cast:null};
+ if(proof.mode!=='canonical'||!list.length)return fenced;
+ if(list.length>TITLE_READ_MAX_FILMS)throw failed('canonical_read_unavailable');
+ const ownIds=[...new Set(list.filter(film=>!/^tmdb_\d+$/.test(String(film.id))).map(film=>castOwn(film.id)))];
+ let present;
+ try{present=new Set(ownIds.length?(await chunked(db,ownIds,chunk=>many(db,'SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]))).map(row=>row.id):[]);}
+ catch(error){throw failed('canonical_read_unavailable',error);}
+ const missingOwn=ownIds.filter(id=>!present.has(id));
+ let redirectOnly=new Set();
+ try{redirectOnly=new Set(missingOwn.length?(await chunked(db,missingOwn,chunk=>many(db,'SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]))).map(row=>row.from_id):[]);}
+ catch(error){throw failed('canonical_read_unavailable',error);}
+ const unresolved=[];
+ for(const film of list){const key=String(film.id),own=castOwn(key);if(!/^tmdb_\d+$/.test(key)&&(present.has(own)||redirectOnly.has(own)))continue;unresolved.push(key);}
+ const values=[...new Set(unresolved.flatMap(id=>{const tmdb=/^tmdb_(\d+)$/.exec(id);return tmdb?[tmdb[1]]:[id];}))];
+ let claims=[];
+ try{if(values.length)claims=await chunked(db,values,chunk=>many(db,EXT_VALUE_SQL,[JSON.stringify(chunk)]));}
+ catch(error){throw failed('canonical_read_unavailable',error);}
+ const byValue=new Map();
+ for(const row of claims){const key=row.scheme+'\u0000'+String(row.value);if(!byValue.has(key))byValue.set(key,[]);byValue.get(key).push(row);}
+ const claimOf=(scheme,value)=>identityClaim(byValue.get(scheme+'\u0000'+String(value))||[],scheme,value);
+ const chosen=new Map();
+ const external=new Map();
+ const seeds=[];
+ let retiredMovies;
+ try{retiredMovies=new Set(values.length?(await chunked(db,values.filter(value=>/^[1-9]\d*$/.test(value)),chunk=>many(db,RETIRED_MOVIES_SQL,[JSON.stringify(chunk)]))).map(row=>String(row.movie_id)):[]);}
+ catch(error){throw failed('canonical_read_unavailable',error);}
+ for(const film of list){
+  const key=String(film.id),own=castOwn(film.id);
+  if(!/^tmdb_\d+$/.test(key)&&(present.has(own)||redirectOnly.has(own))){chosen.set(key,{id:own});seeds.push(own);continue;}
+  const tmdb=/^tmdb_(\d+)$/.exec(key);
+  const claim=tmdb?claimOf('tmdb',tmdb[1]):claimOf('letterboxd',key);
+  if(claim.conflict||!claim.filmId||(tmdb&&retiredMovies.has(tmdb[1])))chosen.set(key,{unavailable:true});
+  else{chosen.set(key,{id:claim.filmId});external.set(key,{scheme:tmdb?'tmdb':'letterboxd',value:tmdb?tmdb[1]:key,filmId:claim.filmId});seeds.push(claim.filmId);}
+ }
+ const hop=new Map();
+ const queried=new Set();
+ let frontier=[...new Set(seeds)];
+ try{
+  for(let depth=0;depth<8&&frontier.length;depth++){
+   for(const id of frontier)queried.add(id);
+   const rows=await chunked(db,frontier,chunk=>many(db,'SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]));
+   const next=[];
+   for(const row of rows){if(hop.has(row.from_id))continue;hop.set(row.from_id,row.to_film_id);next.push(row.to_film_id);}
+   frontier=[...new Set(next)];
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
+ const openEnded=new Set(frontier);
+ const targets=new Set();
+ for(const item of chosen.values()){
+  if(!item.id)continue;
+  const seen=new Set();let id=item.id;
+  while(hop.has(id)){
+   if(seen.has(id)||seen.size>=8){item.unavailable=true;item.id=null;break;}
+   seen.add(id);id=hop.get(id);
+  }
+  if(!item.unavailable&&openEnded.has(id)){item.unavailable=true;item.id=null;}
+  item.chain=item.unavailable?[]:[...seen,id];
+  item.id=item.unavailable?null:id;
+  if(item.id){targets.add(item.id);for(const step of item.chain)targets.add(step);}
+ }
+ const targetList=[...targets];
+ let known;
+ try{known=new Set(targetList.length?(await chunked(db,targetList,chunk=>many(db,'SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]))).map(row=>row.id):[]);}
+ catch(error){throw failed('canonical_read_unavailable',error);}
+ for(const item of chosen.values())if(item.id&&!known.has(item.id)){item.unavailable=true;item.id=null;}
+ const landed=[...new Set([...chosen.values()].map(item=>item.id).filter(Boolean))];
+ let proofs=new Map();
+ try{if(landed.length)proofs=await catalogFilmIdentityProofs(env,landed,{lids:'many'});}
+ catch(error){if(error?.code)throw error;throw failed('canonical_read_unavailable',error);}
+ for(const item of chosen.values())if(item.id&&proofs.get(item.id)?.state!=='ok'){item.unavailable=true;item.id=null;}
+ const readable=[...new Set([...chosen.values()].map(item=>item.id).filter(Boolean))];
+ const identityIds=new Set();
+ for(const item of chosen.values())if(item.id)for(const step of item.chain||[item.id])identityIds.add(step);
+ const filmRevision=async ids=>{
+  const map=new Map([...ids].map(id=>[id,null]));
+  if(!map.size)return map;
+  const rows=await chunked(db,[...ids],chunk=>many(db,"SELECT id,revision FROM canonical_revision WHERE kind='film' AND id IN (SELECT value FROM json_each(?))",[JSON.stringify(chunk)]));
+  for(const row of rows)map.set(row.id,Number(row.revision));
+  return map;
+ };
+ const creditCount=async ids=>{
+  const map=new Map([...ids].map(id=>[id,0]));
+  if(!map.size)return map;
+  const rows=await chunked(db,[...ids],chunk=>many(db,'SELECT film_id,COUNT(*) AS n FROM film_person_credit_record WHERE film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id',[JSON.stringify(chunk)]));
+  for(const row of rows)map.set(row.film_id,Number(row.n));
+  return map;
+ };
+ const sameMap=(left,right)=>{if(left.size!==right.size)return false;for(const [key,value] of left)if(right.get(key)!==value)return false;return true;};
+ let revisionBefore,creditsBefore;
+ try{revisionBefore=await filmRevision(identityIds);creditsBefore=await creditCount(readable);}
+ catch(error){throw failed('canonical_read_unavailable',error);}
+ const projected=new Map();
+ const seenHolder=new Map();
+ const filmProof=new Map([...identityIds].map(id=>[id,hop.get(id)||null]));
+ for(let at=0;at<readable.length;at+=CAST_BATCH){
+  const chunk=readable.slice(at,at+CAST_BATCH);
+  let answers;
+  try{answers=await readBatch(db,chunk.map(id=>[`SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CREDIT_SELECTION_SQL}) c`,[id,CAST_CAP+1,id,CAST_CAP+1],'many']));}
+  catch(error){throw failed('canonical_read_unavailable',error);}
+  chunk.forEach((id,index)=>{
+   const view=projectCastRows(answers[index]);
+   for(const holder of view.holders){
+    const prior=seenHolder.get(holder.id);
+    if(prior&&(prior.revision!==holder.revision||prior.name!==holder.name))throw failed('canonical_read_unavailable');
+    seenHolder.set(holder.id,{revision:holder.revision,name:holder.name});
+   }
+   delete view.holders;
+   projected.set(id,view);
+  });
+ }
+ if(seenHolder.size){
+  let againRevisions;
+  try{againRevisions=await chunked(db,[...seenHolder.keys()],chunk=>many(db,'SELECT id,revision FROM canonical_revision WHERE kind=\'person\' AND id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]));}
+  catch(error){throw failed('canonical_read_unavailable',error);}
+  const now=new Map(againRevisions.map(row=>[row.id,Number(row.revision)]));
+  for(const [person,prior] of seenHolder)if((now.get(person)??null)!==prior.revision)throw failed('canonical_read_unavailable');
+ }
+ if(filmProof.size){
+  let nowHops;
+  try{nowHops=await chunked(db,[...filmProof.keys()],chunk=>many(db,'SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk)]));}
+  catch(error){throw failed('canonical_read_unavailable',error);}
+  const now=new Map(nowHops.map(row=>[row.from_id,row.to_film_id]));
+  for(const [id,target] of filmProof)if((now.get(id)||null)!==target)throw failed('canonical_read_unavailable');
+ }
+ let revisionAfter,creditsAfter,proofsAfter;
+ try{
+  revisionAfter=await filmRevision(identityIds);
+  creditsAfter=await creditCount(readable);
+  proofsAfter=readable.length?await catalogFilmIdentityProofs(env,readable,{lids:'many'}):new Map();
+ }
+ catch(error){if(error?.code)throw error;throw failed('canonical_read_unavailable',error);}
+ if(!sameMap(revisionBefore,revisionAfter)||!sameMap(creditsBefore,creditsAfter))throw failed('canonical_read_unavailable');
+ for(const id of readable)if(proofsAfter.get(id)?.state!=='ok')throw failed('canonical_read_unavailable');
+ if(external.size){
+  let againClaims=[];
+  try{againClaims=await chunked(db,[...new Set([...external.values()].map(item=>item.value))],chunk=>many(db,EXT_VALUE_SQL,[JSON.stringify(chunk)]));}
+  catch(error){throw failed('canonical_read_unavailable',error);}
+  const againBy=new Map();
+  for(const row of againClaims){const key=row.scheme+'\u0000'+String(row.value);if(!againBy.has(key))againBy.set(key,[]);againBy.get(key).push(row);}
+  for(const item of external.values()){
+   const claim=identityClaim(againBy.get(item.scheme+'\u0000'+item.value)||[],item.scheme,item.value);
+   if(claim.conflict||claim.filmId!==item.filmId)throw failed('canonical_read_unavailable');
+  }
+ }
+ const again=await one(db,CAST_SQL);
+ if(!again||again.mode!==proof.mode||again.generation!==proof.generation)throw failed('canonical_read_unavailable');
+ const cast=new Map();
+ for(const film of list){
+  const item=chosen.get(String(film.id));
+  if(!item||item.unavailable||!item.id){cast.set(String(film.id),{creditsUnavailable:true});continue;}
+  const view=projected.get(item.id)||{directors:[],actors:[],creditsPartial:false,creditsUnnamed:0};
+  cast.set(String(film.id),{directors:view.directors,actors:view.actors,creditsPartial:view.creditsPartial,creditsUnnamed:view.creditsUnnamed});
+ }
+ return {...fenced,cast};
+}
+export async function catalogCastStill(env,proof){
+ if(!proof)return;
+ const db=database(env);
+ if(proof.kind==='standin'){
+  if(!db)return;
+  try{await one(db,CAST_SQL);}catch(error){if(absentTable(error))return;throw failed('canonical_read_unavailable',error);}
+  throw failed('canonical_read_unavailable');
+ }
+ let row;
+ try{row=await one(db,CAST_SQL);}catch(error){throw failed('canonical_read_unavailable',error);}
+ if(!row||row.mode!==proof.mode||row.generation!==proof.generation)throw failed('canonical_read_unavailable');
+}
 export async function catalogPeopleFromD1(env,ids,gate){
  if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
  const db=database(env);
