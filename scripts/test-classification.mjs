@@ -1205,6 +1205,10 @@ export const FILES={
  "discovery-activity.mjs": {
   "suite": "core"
  },
+ "discovery-admission-bundle.mjs": {
+  "suite": "core",
+  "note": "Loads the generated Worker module and admits through the live Discovery hook. No globalThis policy assignment."
+ },
  "discovery-admission-packed.mjs": {
   "suite": "core",
   "note": "8,312-film write stays in core. newTrips*350<60000 is a cap on round trips at a fixed 350ms model, not the runner clock. localMs is only logged."

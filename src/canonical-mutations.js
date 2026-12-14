@@ -187,12 +187,21 @@ function schemaScopeOf(scope){
   if(!Array.isArray(entry)||entry.length!==4||!SCOPE_KINDS.includes(entry[0])||typeof entry[1]!=='string'||!entry[1]||typeof entry[2]!=='string'||!scope.tables.includes(entry[2])||(entry[3]!==null&&typeof entry[3]!=='string'))throw bad();
   const id=entry[0]+'\u0000'+entry[1];if(seen.has(id))throw bad();seen.add(id);
  }
- if(JSON.stringify(scope.objects).length>SCOPE_MAX_BYTES)throw bad();
+ if(JSON.stringify(scope.objects).length>SCOPE_MAX_BYTES||scope.objects.some(entry=>Buffer.byteLength(JSON.stringify(entry),'utf8')>SCOPE_CHUNK_BYTES))throw bad();
  return Object.freeze({tables:Object.freeze([...scope.tables]),objects:Object.freeze(scope.objects.map(entry=>Object.freeze([...entry])))});
+}
+// D1 refuses a statement over 100 KB (bound parameters included) and the footprint of the real chain is ~110 KB, so the exact-SQL assertion is CHUNKED: the table/object COUNT stays one small statement, and every pinned object is then matched
+// exactly (type, name, table, SQL) by one statement per slice of at most SCOPE_CHUNK_BYTES. The slices partition the object list, so the conjunction is the same exact-footprint assertion.
+const SCOPE_CHUNK_BYTES=40000;
+function scopeChunks(objects){
+ const out=[];let cur=[],size=2;
+ for(const object of objects){const n=Buffer.byteLength(JSON.stringify(object),'utf8')+1;if(cur.length&&size+n>SCOPE_CHUNK_BYTES){out.push(cur);cur=[];size=2;}cur.push(object);size+=n;}
+ if(cur.length)out.push(cur);
+ return out;
 }
 function scopeConditions(scope){return [
  ['(SELECT COUNT(*) FROM sqlite_master WHERE tbl_name IN (SELECT value FROM json_each(?)))=?',[JSON.stringify(scope.tables),scope.objects.length]],
- ["(SELECT COUNT(*) FROM json_each(?) j JOIN sqlite_master m ON m.type=json_extract(j.value,'$[0]') AND m.name=json_extract(j.value,'$[1]') AND m.tbl_name=json_extract(j.value,'$[2]') AND m.sql IS json_extract(j.value,'$[3]'))=?",[JSON.stringify(scope.objects),scope.objects.length]],
+ ...scopeChunks(scope.objects).map(chunk=>["(SELECT COUNT(*) FROM json_each(?) j JOIN sqlite_master m ON m.type=json_extract(j.value,'$[0]') AND m.name=json_extract(j.value,'$[1]') AND m.tbl_name=json_extract(j.value,'$[2]') AND m.sql IS json_extract(j.value,'$[3]'))=?",[JSON.stringify(chunk),chunk.length]]),
 ];}
 const approvedPinStatements=pins=>[
  [assertSql("EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)"),[pins.filmPersonGeneration]],

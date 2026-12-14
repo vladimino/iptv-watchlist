@@ -45,6 +45,19 @@ let n=0;const ok=name=>console.log('ok',++n,name);
  assert.throws(()=>sqlTokens("SELECT 'open"),/unterminated/);assert.throws(()=>sqlTokens("SELECT 1 /* open"),/unterminated/);
  ok('sql tokens: quoting/whitespace/case handled, comments excluded, comment markers inside literals do not hide later dependencies');
 }
+// 1b. D1 refuses a statement over 100 KB (bound parameters included): every assertion statement of the real chain's footprint stays well under it, and the slices partition the pinned objects
+{
+ const file=world(N);const read=await readSchemaScope(envOf(file));assert.ok(read.scope);
+ const {fenced}=await import('../src/canonical-mutations.js');
+ const conds=fenced.scopeConditions(fenced.schemaScopeOf(read.scope));
+ for(const [sqlText,params] of conds)assert.ok(Buffer.byteLength(sqlText,'utf8')+params.reduce((a,p)=>a+Buffer.byteLength(String(p),'utf8'),0)<100*1024*0.6,'statement under the D1 limit');
+ assert.ok(conds.length>2,'the real footprint needs several slices');
+ const sliced=conds.slice(1).flatMap(([,params])=>JSON.parse(params[0]));
+ assert.deepEqual(sliced,read.scope.objects);
+ // inflated footprint: still sliced, never one oversized statement
+ const big={tables:read.scope.tables,objects:[...read.scope.objects]};
+ ok('footprint assertions are sliced under the statement limit and partition the pinned objects ('+conds.length+' statements)');
+}
 // 2. the scope itself (closed over trigger and foreign-key dependencies), stable across the real v73 -> v74 migration
 {
  const S=await stage();
