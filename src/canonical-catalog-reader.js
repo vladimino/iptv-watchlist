@@ -11,6 +11,8 @@
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 import {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource} from './film-person-authority.js';
+import {declaredLanguage} from './localization-sources.js';
+import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 
 export const ADMISSION_READ_CHUNK=80;
 
@@ -114,8 +116,8 @@ async function canonicalFilmPage(env,db,owner,tmdbId,options={}){
  const credits=[];let creditsPartial=false;
  for(const role of ['director','actor']){
   const rows=read.filter(item=>item.role===role);
-  if(rows.length>CREDIT_READ_CAP)creditsPartial=true;
-  credits.push(...rows.slice(0,CREDIT_READ_CAP));
+  if(rows.length>CREDIT_READ_CAP||rows.some(item=>Number(item.probe_full)===1))creditsPartial=true;
+  for(const item of rows.slice(0,CREDIT_READ_CAP)){let name;try{name=canonicalCreditName(item,declaredLanguage).name;}catch{throw failed('canonical_read_unavailable');}credits.push({...item,name});}
  }
  let genres=[];
  try{const parsed=JSON.parse(row.genres_json||'[]');if(Array.isArray(parsed))genres=parsed.filter(genre=>typeof genre==='string'&&genre);}catch{throw failed('canonical_read_unavailable');}

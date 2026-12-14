@@ -23,7 +23,7 @@
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {holderSql,nativeIdsSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
-import {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact} from './domain/canonical-person-read-model.js';
+import {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact} from './domain/canonical-person-read-model.js';
 
 export const PERSON_RECORD_CAP = 200;
 export const PERSON_ALIAS_CAP = 400;
@@ -71,7 +71,6 @@ export async function resolvePersonByKey(env, {scheme, value}) {
   return {state: holders.length > 1 ? 'ambiguous' : 'unknown', personId: null, native, key: {scheme, value}};
 }
 
-const provenanceOf = text => { if (text == null) return null; try { const value = JSON.parse(text); return value && typeof value === 'object' && !Array.isArray(value) ? value : null; } catch { return null; } };
 // The name facts of the member records, ALL of them (the Person's own record count, reached through the index of its records). `language` is proven with the existing value-bound
 // evidence of src/localization-sources.js, never from the source name or from Cyrillic alone.
 async function nameFacts(db, person) {
@@ -79,11 +78,7 @@ async function nameFacts(db, person) {
     many(db, "SELECT d.person_id AS record_id,d.status,d.source,d.authority,d.value,d.provenance_json,d.updated_at AS observed_at FROM person_record r JOIN person_dimension d ON d.person_id=r.record_id AND d.dimension='localization' WHERE r.person_id=? ORDER BY r.record_id", [person]),
     many(db, "SELECT s.person_id AS record_id,s.source,s.value,s.source_version,s.provenance_json,s.observed_at,CASE WHEN json_valid(s.provenance_json) AND json_type(s.provenance_json,'$.scope')='array' AND EXISTS (SELECT 1 FROM json_each(s.provenance_json,'$.scope') j WHERE j.value NOT IN (SELECT m.record_id FROM person_record m WHERE m.person_id=?)) THEN 1 ELSE 0 END AS scope_spans FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id=? ORDER BY r.record_id,s.source", [person, person]),
   ]);
-  const language = (row, provenance) => declaredLanguage({value: row.value, provenance});
-  return [
-    ...dimension.map(row => { const provenance = provenanceOf(row.provenance_json); return {origin: 'dimension', recordId: row.record_id, status: row.status, source: row.source, authority: row.authority, value: row.value, language: language(row, provenance), provenance, sourceVersion: null, observedAt: row.observed_at}; }),
-    ...sources.map(row => { const provenance = provenanceOf(row.provenance_json); return {origin: 'source', recordId: row.record_id, status: null, source: row.source, authority: null, value: row.value, language: language(row, provenance), provenance, sourceVersion: row.source_version, observedAt: row.observed_at, scopeSpans: Number(row.scope_spans) === 1}; }),
-  ];
+  return [...dimension.map(row => nameFactOf({...row, origin: 'dimension'}, declaredLanguage)), ...sources.map(row => nameFactOf({...row, origin: 'source'}, declaredLanguage))];
 }
 
 // The original-alphabet name, chosen by priority from ALL name aliases of the member records, never from a page of them.
