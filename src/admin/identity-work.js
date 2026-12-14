@@ -95,18 +95,16 @@ async function identityWorkLimbo(env,hasPin,nowMs){
  try{snapshot=await adminLimboLoad(env,hasPin);}
  catch(error){return {error:adminStorageRefusal(error)?'film_person_unavailable':'storage_unavailable'};}
  if(snapshot.error)return {error:snapshot.error};
- const health=limboEvaluate(snapshot,nowMs);
- if(health.error)return {error:'evaluation_failed'};
- const readable=limboIndexReadable(snapshot.observations);
- const items=LimboInventory.limboItems(health,{films:snapshot.films,observations:readable?snapshot.observations.records:[]});
- return {snapshot,health,items,pin:limboEncodePin(snapshot.tuple),observationCoverage:limboObservationCoverage(snapshot.observations)};
+ const evaluated=limboEvaluateItems(snapshot,nowMs);
+ if(evaluated.error)return {error:'evaluation_failed'};
+ return {scope:evaluated.summary,items:evaluated.items,pin:limboEncodePin(snapshot.tuple),observationCoverage:limboObservationCoverage(snapshot.observations)};
 }
 function identityWorkLaneCoverage(lane,limbo){
  if(!limbo||limbo.error)return {state:'unavailable',reason:limbo?.error??'not_read'};
- if(lane==='film')return {state:limbo.health.scope.coverage.films==='partial'?'partial':limbo.health.scope.coverage.films||'unknown',observed:limbo.health.scope.subjects.films.length};
+ if(lane==='film')return {state:limbo.scope.coverage.films==='partial'?'partial':limbo.scope.coverage.films||'unknown',observed:limbo.scope.filmsObserved};
  const coverage=limbo.observationCoverage;
  if(!coverage.available)return {state:'unavailable',reason:coverage.reason,index:coverage};
- return {state:'partial',observed:limbo.health.scope.subjects.observations.length,index:coverage};
+ return {state:'partial',observed:limbo.scope.observationsObserved,index:coverage};
 }
 function identityWorkOrder(registryRead,listing,selected){
  if(selected)return [selected];
