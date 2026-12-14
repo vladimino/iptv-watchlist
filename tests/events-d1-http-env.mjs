@@ -378,15 +378,113 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[1,5],mode:'offline'});
   assert.equal(out.status,'failed');
   const entry=out.report.at(-1);
-  assert.equal(entry.case,'harness failure');assert.equal(entry.dispatchRecorded,true);assert.equal(entry.dispatch.category,'sql_other');assert.equal(entry.dispatch.outcome,'rejected');assert.equal(entry.dispatch.httpStatus,400);
-  assert.equal(entry.phase.phase,'setup');assert.ok(entry.measuredCasesComplete>=1,'failure after completed cases');assert.equal(entry.failedDispatches,1);
-  assert.ok(entry.attemptedMaxima.statementsInRequest>=entry.acknowledgedMaxima.statementsInRequest);
-  assert.equal(afterFailure,0,'no dispatch after the failing one');noLeak(entry);
+  assert.equal(entry.case,'harness failure');assert.equal(entry.dispatchCorrelated,true);assert.equal(entry.dispatch.category,'sql_other');assert.equal(entry.dispatch.outcome,'rejected');assert.equal(entry.dispatch.httpStatus,400);
+  assert.equal(entry.phase.phase,'setup');assert.ok(entry.measuredCasesComplete>=1,'failure after completed cases');assert.equal(out.diagnostics.failedDispatches,1);assert.match(entry.error,/^(event_record_unavailable|unclassified:Error)$/);
+  assert.ok(out.diagnostics.attemptedMaxima.statementsInRequest>=out.diagnostics.acknowledgedMaxima.statementsInRequest);
+  assert.equal(afterFailure,0,'no dispatch after the failing one');noLeak(out);
  }
  // a failed dispatch is reported without a diagnostic source: stated, never guessed
  {
   const file=world();const {env,stats}=connect(file);
   const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});assert.equal(out.status,'complete');
+ }
+}
+// Controller review P1.1/P1.2/P1.3 of #1554: terminal summaries everywhere, positive acknowledgement, sanitized and correctly attributed end to end
+{
+ const {runCases,main}=await import('../scripts/events-staging-measure.mjs');
+ const SENTINEL='SENTINEL-raw-7c1e';
+ const resp=(status,payload)=>({ok:status>=200&&status<300,status,json:async()=>{if(payload===undefined)throw new Error('not json');return payload;}});
+ const attempt=async fn=>{try{await fn();return null;}catch(error){return error;}};
+ const clean=value=>{const text=JSON.stringify(value);assert.ok(!text.includes(SENTINEL),'a sentinel leaked into the report');assert.ok(!/raw provider/i.test(text));};
+ const mk=(handler,budget={})=>{const sent=[];const fetchImpl=async(url,init)=>{sent.push(init.body?JSON.parse(init.body):null);return handler(sent.length,init);};return {...createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget}),sent};};
+ // P1.2: an envelope that does not POSITIVELY acknowledge every statement is never an accepted bound
+ for(const [label,payload] of [['empty item',{success:true,result:[{}]}],['null item',{success:true,result:[null]}],['missing top-level success',{result:[{success:true,meta:{rows_read:1,rows_written:1}}]}],['non-boolean item success',{success:true,result:[{success:'yes',meta:{rows_read:1,rows_written:1}}]}]]){
+  const h=mk(()=>resp(200,payload));
+  const error=await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (1)').run());
+  assert.equal(error?.code,'write_uncertain',label);assert.equal(h.sent.length,1,label+': no new dispatch');
+  assert.equal(h.diagnostics.acknowledged.requests,0,label+': not acknowledged');assert.equal(h.diagnostics.acknowledged.maxStatementsInRequest,0,label);assert.equal(h.diagnostics.last.category,'malformed_envelope',label);
+  const read=mk(()=>resp(200,payload));
+  const readError=await attempt(()=>read.env.DB.prepare('SELECT 1').first());
+  assert.ok(readError&&readError.code!=='write_uncertain',label+': a read fails as a read');assert.equal(read.diagnostics.acknowledged.requests,0);
+ }
+ // any 5xx on a write is uncertain, not only the listed ones; an explicit 4xx provider refusal stays a rejection
+ {
+  const h=mk(()=>resp(520,{success:false,errors:[{code:1,message:'x'}]}));
+  assert.equal((await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (1)').run()))?.code,'write_uncertain');assert.equal(h.diagnostics.last.outcome,'unknown');
+  const r=mk(()=>resp(422,{success:false,errors:[{code:7500,message:'too many SQL variables'}]}));
+  assert.notEqual((await attempt(()=>r.env.DB.prepare('INSERT INTO t (a) VALUES (1)').run()))?.code,'write_uncertain');assert.equal(r.diagnostics.last.outcome,'rejected');
+ }
+ // accepted statement vs completeness of billing accounting: missing or invalid meta is counted separately, never summed as zero
+ {
+  const h=mk(()=>resp(200,{success:true,result:[{success:true,results:[]},{success:true,results:[],meta:{rows_read:'3',rows_written:-1}},{success:true,results:[],meta:{rows_read:4,rows_written:2}}]}));
+  await h.env.DB.batch([h.env.DB.prepare('SELECT 1').bind(),h.env.DB.prepare('SELECT 2').bind(),h.env.DB.prepare('SELECT 3').bind()]);
+  assert.equal(h.diagnostics.acknowledged.statements,3);assert.equal(h.diagnostics.confirmedAccountingItems,1);assert.equal(h.diagnostics.unconfirmedAccountingItems,2);
+  assert.deepEqual([h.stats.providerRowsRead,h.stats.providerRowsWritten],[4,2]);
+  assert.equal(h.diagnostics.summary().unconfirmedAccountingItems,2);
+ }
+ // the undici code list is finite: an unknown code falls back to `network`
+ {
+  const h=mk(()=>{const e=new TypeError('fetch failed');e.cause={code:'UND_ERR_MADE_UP_'+SENTINEL};throw e;});
+  await attempt(()=>h.env.DB.prepare('SELECT 1').first());assert.equal(h.diagnostics.last.transport,'network');clean(h.diagnostics.summary());
+  const k=mk(()=>{const e=new TypeError('fetch failed');e.cause={code:'UND_ERR_SOCKET'};throw e;});
+  await attempt(()=>k.env.DB.prepare('SELECT 1').first());assert.equal(k.diagnostics.last.transport,'UND_ERR_SOCKET');
+ }
+ // P1.1: a COMPLETE run carries the operation-wide summary and per-case acknowledged maxima derived from that case's own dispatches
+ {
+  const full=await main(['--refs','1001','--fills','5'],{},{});
+  assert.equal(full.status,'complete');assert.ok(full.diagnostics,'the summary is on every terminal result');
+  assert.equal(full.diagnostics.failedDispatches,0);assert.equal(full.diagnostics.unconfirmedAccountingItems,0);
+  assert.ok(full.report.every(item=>item.acknowledged&&item.acknowledged.requests>0&&item.acknowledged.statements>=item.acknowledged.requests),'every case carries its own acknowledged accounting');
+  assert.ok(full.report.some(item=>item.acknowledged.maxStatementsInRequest<full.diagnostics.acknowledgedMaxima.statementsInRequest),'per-case maxima are not the cumulative global ones');
+  assert.equal(Math.max(...full.report.map(item=>item.acknowledged.maxStatementsInRequest)),full.diagnostics.acknowledgedMaxima.statementsInRequest);
+ }
+ // P1.1: budget STOP and uncertain STOP keep the summary; the uncertain write names its correlated dispatch
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const {env,stats,diagnostics}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:fake.fetchImpl,budget:{requests:12}});
+  const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[5],mode:'offline'});
+  assert.equal(out.status,'incomplete');assert.ok(out.diagnostics);assert.ok(out.diagnostics.acknowledgedMaxima.statementsInRequest>=1);
+ }
+ {
+  const file=world();const fake=fakeEndpoint(file);let writes=0;
+  const fetchImpl=async(url,init)=>{const body=JSON.parse(init.body);const items=body.batch??[{sql:body.sql}];if(items.some(item=>!/^\s*select\b/i.test(item.sql))&&++writes===4){const e=new TypeError('fetch failed '+SENTINEL);e.cause={code:'ECONNRESET'};throw e;}return fake.fetchImpl(url,init);};
+  const {env,stats,diagnostics}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{}});
+  const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[5],mode:'offline'});
+  const last=out.report.at(-1);
+  assert.equal(out.status,'incomplete');assert.equal(last.uncertainWrite,true);assert.equal(last.dispatch.transport,'ECONNRESET');assert.equal(last.dispatch.access,'write');assert.equal(out.diagnostics.failedDispatches,1);clean(out);
+ }
+ // P1.1/P1.3: the preflight keeps its diagnostics (metadata refusal) and never prints a raw provider message
+ {
+  const file=world();const fake=fakeEndpoint(file,{metadata:META,metadataSuccess:null});
+  const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:META.uuid,EVENTS_STAGING_SCRATCH_DATABASE_NAME:META.name};
+  const flags=['--provider','--confirm-scratch',META.name,'--approved-account','c'.repeat(32),'--approved-database-id',META.uuid,'--expect-schema',String(SCHEMA),'--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5'];
+  const out=await main(flags,scratch,{fetchImpl:fake.fetchImpl});
+  assert.equal(out.status,'refused');assert.ok(out.diagnostics);assert.equal(out.diagnostics.failedDispatches,1);assert.equal(out.dispatch.kind,'metadata');assert.deepEqual(out.phase,{phase:'preflight',step:'identity'});
+  // a schema read refused by the provider with raw text: the refusal is our own controlled one, the raw text is nowhere
+  const good=fakeEndpoint(world(),{metadata:META});
+  const wrapped=async(url,init)=>{if(init.body&&/schema_contract/.test(init.body))return resp(400,{success:false,errors:[{code:7500,message:'raw provider '+SENTINEL}]});return good.fetchImpl(url,init);};
+  const second=await main(flags,scratch,{fetchImpl:wrapped});
+  assert.equal(second.status,'refused');assert.equal(second.diagnostics.failedDispatches,1);assert.equal(second.dispatch.category,'sql_other');assert.deepEqual(second.phase,{phase:'preflight',step:'schema'});clean(second);
+ }
+ // P1.3: a provider refusal of a direct setup statement that the Store does NOT normalize: its raw message is never serialized; only a controlled token is
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const fetchImpl=async(url,init)=>{if(init.body&&/CREATE TABLE IF NOT EXISTS measure_checkpoint/.test(init.body))return resp(400,{success:false,errors:[{code:7500,message:'raw provider '+SENTINEL}]});return fake.fetchImpl(url,init);};
+  const {env,stats,diagnostics}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{}});
+  const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[5],mode:'offline'});
+  const entry=out.report.at(-1);
+  assert.equal(out.status,'failed');assert.equal(entry.error,'unclassified:Error');assert.equal(entry.dispatchCorrelated,true);assert.equal(entry.dispatch.category,'sql_other');assert.deepEqual(entry.phase,{phase:'setup',step:'checkpoint-table'});clean(out);
+ }
+ // P1.3: an EARLIER recovered failed dispatch followed by an unrelated local failure is NOT attributed to it; the earlier record stays in the bounded history; reaper setup has its own context
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const fetchImpl=async(url,init)=>{if(init.body&&init.body.includes('"SELECT 1"'))return resp(400,{success:false,errors:[{code:7500,message:'raw provider '+SENTINEL}]});return fake.fetchImpl(url,init);};
+  const {env,stats,diagnostics}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{}});
+  const hooks={reaper:async(run,at)=>{at({phase:'setup',step:'reaper-seed'});await attempt(()=>env.DB.prepare('SELECT 1').first());at({phase:'setup',step:'after-recovery'});const e=new Error('local '+SENTINEL);e.code='RAW CODE '+SENTINEL;throw e;}};
+  const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[5],mode:'offline',hooks});
+  const entry=out.report.at(-1);
+  assert.equal(out.status,'failed');assert.equal(entry.dispatch,null);assert.equal(entry.dispatchCorrelated,false);assert.equal(entry.error,'unclassified:Error');assert.deepEqual(entry.phase,{phase:'setup',step:'after-recovery'});
+  assert.equal(out.diagnostics.history.length,1);assert.equal(out.diagnostics.history[0].context.step,'reaper-seed');clean(out);
  }
 }
 console.log('events-d1-http-env: ok');

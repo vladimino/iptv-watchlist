@@ -24,6 +24,12 @@ import * as Reader from '../src/event-record-reader.js';
 import {mapLegacyObject} from '../src/event-history-import.js';
 
 const AT='2026-12-05T10:00:00.000Z';
+// A final report never carries a raw error message. A typed lower-snake `code` (set by our own code: `event_record_unavailable`, `write_uncertain`, ...) is kept as a token; anything else is `unclassified` with a fixed error-class name. The raw
+// message stays inside the process for the Store's own classification and is never serialized.
+const ERROR_CLASSES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError']);
+export const errorToken=error=>{const code=error?.code;if(typeof code==='string'&&/^[a-z][a-z0-9_]{2,63}$/.test(code))return code;const name=ERROR_CLASSES.has(error?.name)?error.name:'Error';return 'unclassified:'+name;};
+// Only our own controlled refusals (`refused: ...`) and the numeric budget message are shown; any other preflight failure is reduced to its token.
+const preflightReason=error=>{const message=String(error?.message??'');return error instanceof BudgetExceeded||/^refused: [A-Za-z0-9 .,:'()_\/-]{1,300}$/.test(message)?message:'preflight failed: '+errorToken(error);};
 const pad=(text,length)=>(text+'х'.repeat(length)).slice(0,length);
 // Producer-shaped: the legacy `watchlist` object the EPG producer freezes (`added` and `removed` films: id, title, year, tmdb, and for a removed film a confirmed rating) mapped by the SAME mapper the history import and
 // the run-record visibility module use. The real run-record/outbox carrier belongs to the integration PR; the witness below is a checkpoint-shaped compare-and-set stand-in until it is linked.
@@ -62,7 +68,8 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={},diagnos
  // whole sequence (dependent cases never run on an unknown state) and the partial accounting is kept.
  let stoppedAt=null;
  // Sanitized phase tokens for the failed-dispatch diagnostic (fixed fixture facts only: phase, size, fill count; never ids or text).
- const at=context=>{if(diagnostics)diagnostics.context=context;};
+ const at=context=>{if(diagnostics)diagnostics.begin(context);};
+ const correlated=()=>diagnostics?.correlated()??null;
  const run=async(label,work,{expectOwed=false,expect=null}={})=>{
   if(stoppedAt)throw new MeasurementStopped(stoppedAt);
   at({phase:'case',case:label});
@@ -79,12 +86,12 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={},diagnos
   const unconfirmed=Boolean(value?.readbackUnconfirmed);
   const unmet=expectOwed?!owed:(owed||unconfirmed||(expect&&!stopped&&!uncertain&&!expect(value)));
   const complete=!stopped&&!uncertain&&!unmet;
-  const entry={case:label,complete,...(owed&&expectOwed?{intentionalInterruption:true}:{}),seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),...(uncertain?{uncertainWrite:true,...(diagnostics?.last?{dispatch:diagnostics.last}:{})}:{}),...(unconfirmed?{committedUnconfirmed:true}:{}),...(unmet&&!stopped&&!uncertain&&!unconfirmed?{expectationUnmet:true}:{}),value};
+  const entry={case:label,complete,...(owed&&expectOwed?{intentionalInterruption:true}:{}),seconds:Number((Number(process.hrtime.bigint()-start)/1e9).toFixed(3)),...diff(before,snap()),...(stopped?{stoppedByBudget:stopped}:{}),...(uncertain?{uncertainWrite:true,dispatch:correlated()}:{}),...(diagnostics?{acknowledged:diagnostics.snapshot()}:{}),...(unconfirmed?{committedUnconfirmed:true}:{}),...(unmet&&!stopped&&!uncertain&&!unconfirmed?{expectationUnmet:true}:{}),value};
   report.push(entry);
   if(!complete){stoppedAt=label;throw new MeasurementStopped(label);}
   return entry;
  };
- const result=()=>({mode,status:stoppedAt?'incomplete':'complete',...(stoppedAt?{stoppedAt}:{}),accounting:mode==='provider'?'provider (meta.rows_read / meta.rows_written include index writes)':'offline-sqlite (statements, bound values and bytes are exact; sqlite rows only, no index writes, no provider meta)',stats:{...stats},report});
+ const result=()=>({mode,status:stoppedAt?'incomplete':'complete',...(stoppedAt?{stoppedAt}:{}),accounting:mode==='provider'?'provider (meta.rows_read / meta.rows_written include index writes)':'offline-sqlite (statements, bound values and bytes are exact; sqlite rows only, no index writes, no provider meta)', stats:{...stats},...(diagnostics?{diagnostics:diagnostics.summary()}:{}),report});
  try{
  at({phase:'setup',step:'checkpoint-table'});
  await env.DB.prepare("CREATE TABLE IF NOT EXISTS measure_checkpoint (id TEXT PRIMARY KEY, state TEXT NOT NULL)").run();
@@ -118,22 +125,24 @@ export async function runCases({env,stats,sizes,fillCounts,mode,hooks={},diagnos
   }
   void feed;
  }
- if(hooks.reaper){await hooks.reaper(run);}
+ if(hooks.reaper){await hooks.reaper(run,at);}
  }catch(error){
   if(error instanceof MeasurementStopped)return result();
   // A hard exhaustion or an uncertain write outside a measured case (setup writes, reaper setup) keeps its typed reason and its STOP category; anything else is a harness failure. The report so far is kept.
-  if(error instanceof BudgetExceeded||error?.code==='write_uncertain'){stoppedAt=stoppedAt??'setup';report.push({case:'setup (outside a measured case)',complete:false,...(error instanceof BudgetExceeded?{stoppedByBudget:{budget:error.what,limit:error.limit}}:{uncertainWrite:true,...(diagnostics?.last?{dispatch:diagnostics.last}:{})})});return result();}
+  if(error instanceof BudgetExceeded||error?.code==='write_uncertain'){stoppedAt=stoppedAt??'setup';report.push({case:'setup (outside a measured case)',complete:false,...(error instanceof BudgetExceeded?{stoppedByBudget:{budget:error.what,limit:error.limit}}:{uncertainWrite:true,dispatch:correlated()})});return result();}
   stoppedAt=stoppedAt??'harness';
   // The shared Store normalizes an unrecognized provider error to `event_record_unavailable`; the HTTP boundary kept the sanitized record of the failed dispatch (numbers and allow-listed tokens only).
   // `measuredCasesComplete` and the phase tell whether the failure sat inside a measured case or outside one (setup) after completed cases. A dispatch the boundary did not record is stated, not guessed.
-  const last=diagnostics?.last??null;
-  report.push({case:'harness failure',complete:false,error:String(error?.code??error?.message??error),measuredCasesComplete:report.filter(item=>item.complete).length,phase:diagnostics?.context?{...diagnostics.context}:null,dispatch:last,dispatchRecorded:Boolean(last),failedDispatches:diagnostics?.failureCount??0,attemptedMaxima:{statementsInRequest:stats.maxStatementsInRequest,boundValuesInStatement:stats.maxBoundValuesInStatement,requestBytes:stats.maxRequestBytes},acknowledgedMaxima:diagnostics?{statementsInRequest:diagnostics.acknowledged.maxStatementsInRequest,boundValuesInStatement:diagnostics.acknowledged.maxBoundValuesInStatement,requestBytes:diagnostics.acknowledged.maxRequestBytes}:null,unknownAccountingAttempts:diagnostics?.unknownAccountingAttempts??0});return {...result(),status:'failed'};
+  const last=correlated();
+  report.push({case:'harness failure',complete:false,error:errorToken(error),measuredCasesComplete:report.filter(item=>item.complete).length,phase:diagnostics?.context?{...diagnostics.context}:null,dispatch:last,dispatchCorrelated:Boolean(last)});
+  return {...result(),status:'failed'};
  }
  return result();
 }
 
-export async function reaperCase(env,run){
+export async function reaperCase(env,run,at=()=>{}){
  const ev={id:'run-abandoned-watchlist',type:'watchlist',occurredAt:AT,details:{outcome:'ok'},refs:Array.from({length:1100},(_,i)=>({role:'added',ord:i,sourceKind:'letterboxd',sourceRef:`ab-${i}`,title:`Фильм ${i}`,year:2000,tmdb:String(200000+i)})),sources:[]};
+ at({phase:'setup',step:'reaper-seed'});
  try{await Store.publishEvent(env,ev,{stageBudget:6});}catch(error){if(error?.code!=='event_stage_in_progress')throw error;}
  return run('reaper: abandoned open set reaped in bounded steps',async()=>{let steps=0,last;do{last=await Store.reapAbandonedStage(env,{olderThan:'9999-01-01T00:00:00.000Z'});steps++;}while(!last.done&&steps<1000);return {steps,done:Boolean(last.done)};},{expect:value=>value.done===true});
 }
@@ -188,14 +197,18 @@ export async function main(args,env=process.env,{fetchImpl=fetch,offlineFactory=
  if(flags.provider){
   const target=providerTarget(env,flags);
   const {env:db,stats,metadata,diagnostics}=createHttpD1Env({endpoint:'https://api.cloudflare.com/client/v4',accountId:target.accountId,apiToken:target.apiToken,databaseId:target.databaseId,fetchImpl,budget:target.budget});
-  try{await requireProviderIdentity(target,metadata);}catch(error){if(error instanceof BudgetExceeded)return {mode:'provider',status:'incomplete',stoppedAt:'preflight',reason:String(error.message),stats:{...stats},report:[]};return {mode:'provider',status:'refused',reason:String(error.message),stats:{...stats},report:[]};}
-  try{await requireSchema(db,target.expectSchema);}catch(error){if(error instanceof BudgetExceeded||error?.code==='write_uncertain')return {mode:'provider',status:'incomplete',stoppedAt:'preflight',reason:String(error.message),stats:{...stats},report:[]};return {mode:'provider',status:'refused',reason:String(error.message),stats:{...stats},report:[]};}
-  return runCases({env:db,stats,diagnostics,sizes,fillCounts,mode:'provider',hooks:{reaper:async run=>{await reaperCase(db,run);}}});
+  // Preflight keeps its captured diagnostics: every return carries the same sanitized summary and the dispatch (if any) the refusal is attributable to.
+  const stopped=(status,stoppedAt,error)=>({mode:'provider',status,...(stoppedAt?{stoppedAt}:{}),reason:preflightReason(error),stats:{...stats},diagnostics:diagnostics.summary(),dispatch:diagnostics.correlated(),phase:diagnostics.context?{...diagnostics.context}:null,report:[]});
+  diagnostics.begin({phase:'preflight',step:'identity'});
+  try{await requireProviderIdentity(target,metadata);}catch(error){return error instanceof BudgetExceeded?stopped('incomplete','preflight',error):stopped('refused',null,error);}
+  diagnostics.begin({phase:'preflight',step:'schema'});
+  try{await requireSchema(db,target.expectSchema);}catch(error){return error instanceof BudgetExceeded||error?.code==='write_uncertain'?stopped('incomplete','preflight',error):stopped('refused',null,error);}
+  return runCases({env:db,stats,diagnostics,sizes,fillCounts,mode:'provider',hooks:{reaper:async(run,at)=>{await reaperCase(db,run,at);}}});
  }
  // offline: a fake endpoint over scratch SQLite, the same shim, the same hard budget (defaults generous but finite)
  const {fakeOfflineWorld}=offlineFactory?{fakeOfflineWorld:offlineFactory}:await import('./events-staging-offline-world.mjs');
  const world=await fakeOfflineWorld({budget:{requests:Number(flags['max-requests']??20000),statements:Number(flags['max-statements']??400000),boundValues:Number(flags['max-bound-values']??40000000),requestBytes:Number(flags['max-request-bytes']??2e9),seconds:Number(flags['max-seconds']??3000)}});
- return runCases({env:world.env,stats:world.stats,diagnostics:world.diagnostics,sizes,fillCounts,mode:'offline',hooks:{reaper:async run=>{await reaperCase(world.env,run);}}});
+ return runCases({env:world.env,stats:world.stats,diagnostics:world.diagnostics,sizes,fillCounts,mode:'offline',hooks:{reaper:async(run,at)=>{await reaperCase(world.env,run,at);}}});
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  main(process.argv.slice(2)).then(result=>{console.log(JSON.stringify(result,null,1));if(result.status==='incomplete')process.exit(2);if(result.status==='failed'||result.status==='refused')process.exit(1);},error=>{console.error(String(error.message??error));process.exit(error instanceof BudgetExceeded?2:1);});
