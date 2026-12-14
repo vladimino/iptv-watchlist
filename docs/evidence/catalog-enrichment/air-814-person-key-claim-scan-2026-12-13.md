@@ -58,3 +58,24 @@ The before run with 20,000 rows took 6.5 times the empty-table wall time for the
 - Other D1 consumers share the database (Producer, EPG, predictions, Monitor); their share is unknown.
 - The resilience question (why a D1 error ends the Workflow instance and leaves its last tick `started`) is a separate reliability defect and is not addressed here.
 - Fixture wall times measure a sqlite3 CLI process per statement; they are an indicator of the scanned volume, not production latency.
+
+## 14 Dec 2026 — [AIR-946 O1](https://trello.com/c/HMHo39uc): remaining Person work
+
+Baseline `3c7f37e5` already contains [#1499](https://github.com/vladimino/iptv-watchlist/pull/1499) ([deployment](https://github.com/vladimino/iptv-watchlist/actions/runs/49129969732)). The Controller's sampled Insights baseline for 9–14 Dec attributes 18.91B and 4.94B reads to the old correlated DELETEs (95,110 and 2,844 executions). Neither was in the top eight on 14 Dec through 14:07 UTC. That does **not** establish zero executions or a steady-state saving. Comparable natural windows around deployment, normalized by useful work, remain a Controller check. No live queries or forced runs for this comparison.
+
+**Recurring paths.** Run `HARNESS_PROFILE_ALL=1 node scripts/catalog-enrichment-harness.mjs base 20 12 --claims=100000 --plans --semantic` on both trees. The Person writer already handles all native keys before evidence; evidence cannot change their holder. Keep that pass and derive only other assertions afterwards. Credit upserts and Film merges derive the union of native and evidenced keys once; removal alone still bumps revisions. The DELETE still seeks `(scheme,value)`. The statement-local `kf` CTE prevents SQLite pushing key validation into the evidence lookup (`SEARCH … (scheme=?)` walked a whole scheme despite looking indexed). The plan now seeks `record_id` and filters only the touched set.
+
+- 20 Films, 260 Persons and credits, 320 units and receipts, 40 injected requests; identical normalized digest `566a9b7b4c3253b3`. Claim DELETE/INSERT pairs **560 → 280**. Binding statements 13,920 → 13,390 (41 → 42 drain steps; 731 → 732 batches). The fixture has no explicit external evidence; it measures duplicate native work, not the cost of a bridge expansion.
+- The resolver now expands holders via `person_record_by_person` and the evidence PK, not a scan of the denormalized `person_id`. Single-key rejection/reversal, the importer's `claimsOfList` and native-first holder checks already use key lookups. No claim UPDATE in the writers.
+
+**Controlled membership operations, not periodic drain cost.** Offline SQLite 3.45.1, numbered migrations, legacy Person mode, open Film/Person gate. Seed N unrelated TMDB actors, each with one record, native evidence and claim. Add one TMDB actor and one Letterboxd actor with explicit native keys and the same trusted Wikidata bridge. Expand from that bridge with `admitByResolver`, merge by `external_bridge`, then `splitPerson` reverting the merge. Capture `d1Standin` queries and batches and replay each operation in order on its pre-operation copy with foreign keys on and `.stats on`. Sum SQLite Fullscan Steps / VM Steps across statements, including fixed schema probes:
+
+| Operation | N = 1,000 before → after | N = 100,000 before → after | Statements; SQLite changes at 100k |
+| --- | --- | --- | --- |
+| Resolver | 2,006 / 14,560 → 0 / 602 | 200,006 / 1,400,560 → 0 / 602 | 10 → 10; 0 → 0 |
+| Merge | 10,957 / 122,868 → 3,942 / 33,171 | 802,957 / 10,022,868 → 102,942 / 1,122,171 | 51 → 42; 26 → 26 |
+| Split | 6,948 / 68,336 → 3,943 / 24,628 | 402,948 / 4,622,336 → 102,943 / 321,628 | 51 → 46; 29 → 29 |
+
+Membership reuses the fenced records and keys, seeks moving tuples instead of concatenating columns, and moves children by the ledger's exact record set. Both sizes had matching before/after contents for records, evidence, claims, merge ledger/members, redirects and revisions. `tests/person-key-claim-plan.mjs` and `tests/canonical-person-membership.mjs` cover plans, duplicate work, orphan cleanup, unrelated claims, split and race rollback.
+
+**Residual:** merge and split each still scan claims once by owner. The PK cannot find an owner's orphan claims through current evidence; removing that sweep changes cleanup. Merge no longer probes evidence per unrelated claim. `readPersonShadow` and the cutover closure also inspect claims by owner; full validation, reconciliation, parity and import inventories deliberately inspect the population. These are diagnostic/operator paths, not a reason for a new index on every ordinary claim write. These counters are **not** D1 billed rows, Worker CPU or production latency. No schema, authority, scheduling or throughput setting changed.
