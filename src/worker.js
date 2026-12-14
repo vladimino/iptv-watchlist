@@ -1015,12 +1015,19 @@ async function catalogAvailableRoute(env){
   // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
   try{answer=catalogAvailable({...inputs,index:seeded,freshness});}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
   try{await predictionScope.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
+  releaseComposition();
   return await finishAvailableAnswer(env,answer,()=>predictionScope.still(),finishComposition);
  }
  const legacyAnswer=catalogAvailable({...inputs,index:seeded,freshness});
  // A selected legacy route is observed again at the end: a route that moved during the request refuses, it never answers a mixed authority.
  if(routeObservation.legacy){try{await routeObservation.legacy.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
+ releaseComposition();
  return await finishAvailableAnswer(env,legacyAnswer,routeObservation.legacy?()=>routeObservation.legacy.still():null,finishComposition);
+ // The composed answer no longer reads these maps. Drop them before the title read and the closing fences so they are not retained beside the answer, the title rows and the JSON body (Finds 1102).
+ function releaseComposition(){
+  catalog=programme=watchlist=index=profile=metadata=seeded=freshness=titleExclusion=null;
+  inputs.catalog=inputs.programme=inputs.watchlist=inputs.index=inputs.profile=inputs.metadata=inputs.titleExclusion=null;
+ }
 }
 // AIR-937. The title read is inside the composed answer, so the prediction, metadata and Watchlist observations close again after it, and the title marker closes last.
 // A reader that is not loaded (the vm stand-in) adds no read. The explicit legacy stand-in keeps the catalog record title. A held or unreadable marker is the typed 503, not that title.
