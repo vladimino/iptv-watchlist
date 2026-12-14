@@ -171,7 +171,47 @@ async function d1SameKeyProjection(db,personIds){
 // Namesakes are loaded with no extra films. Owner decisions and role links are not stored in D1.
 // The film, witness and namesake probes each stop at cap+1 rows. Past a cap the answer is the same-key records
 // only, so a partial witness or namesake list cannot add a film.
-async function d1PersonIdentity(db,id,authoritative=false){
+async function personReadFence(db){
+ try{const row=await d1First(db,`SELECT mode,generation FROM canonical_person_authority WHERE id=1`);if(!row||row.mode==null)return {missing:true};return {mode:row.mode==='canonical'?'canonical':'legacy',generation:row.generation??0};}
+ catch(error){if(/no such table/i.test(String(error?.message||error)))return null;throw error;}
+}
+const personProofs=new WeakMap();
+function emptyReference(){return {state:'unknown',crossSource:null,humanId:null,canonicalPersonId:null,formerIds:[],memberIds:[],links:[],reviews:[],externalIds:[],preferred:null,original:null,nameStatus:null,reversal:{destructive:false,stored:false,formerIds:[],splits:[]}};}
+async function d1CanonicalPersonIdentity(env,db,id,authoritative,request,proof){
+ const read=await CanonicalCatalogReader.canonicalPersonRead(env,id,proof);
+ if(request)personProofs.set(request,{mode:proof.mode,generation:proof.generation,holder:read.id,revision:read.stamp?.revision??0,sig:read.stamp?.sig??''});
+ if(!read.found)return null;
+ const limitations=['owner_decisions_not_stored','role_links_not_stored',...(read.limitations||[])];
+ const withheld=read.memberCut||read.filmCut||read.keysCut||read.formerCut;
+ const bounded=withheld||(read.retired||[]).length>0;
+ if(withheld)limitations.push('neighborhood_bounded');
+ const reference=emptyReference();
+ reference.canonicalPersonId=read.id;
+ reference.humanId=read.id;
+ reference.formerIds=read.formerCut?[]:read.formerIds;
+ reference.memberIds=read.memberCut?[]:read.members;
+ reference.externalIds=read.keysCut?[]:(read.keys||[]).map(row=>({scheme:row.scheme,value:String(row.value),effective:row.effective===true,holder:row.holder,holderPersonId:row.holderPersonId,native:row.native===true,assertions:row.assertions||[]}));
+ reference.preferred=read.name?.accepted??null;
+ reference.original=read.name?.original??null;
+ reference.nameStatus=read.name?.status??null;
+ reference.nameConflicts=read.name?.conflicts||[];
+ reference.state=withheld?'unknown':'trusted';
+ reference.reversal.formerIds=reference.formerIds;
+ const surfaces={actor:{watchlist:[],catalog:[]},director:{watchlist:[],catalog:[]}};
+ if(read.films){
+  const ids=[...new Set([...read.films.actor,...read.films.director])];
+  const watched=new Set(ids.length?(await d1Rows(db,`select film_id id from watchlist_film where film_id in (select value from json_each(?))`,[JSON.stringify(ids)])).map(row=>row.id):[]);
+  for(const role of ['actor','director'])for(const filmId of read.films[role])surfaces[role][watched.has(filmId)?'watchlist':'catalog'].push(filmId);
+ }
+ const films={};
+ for(const role of ['actor','director'])films[role]={state:reference.state,crossSource:null,humanId:reference.humanId,canonicalPersonId:read.id,watchlist:surfaces[role].watchlist,catalog:surfaces[role].catalog};
+ return {source:'d1',authoritative,recordId:id,redirected:read.redirected,canonicalPersonId:read.id,reference,films,limitations,bounded};
+}
+async function d1PersonIdentity(db,id,authoritative=false,env=null,legacy=false,request=null){
+ const fence=env&&!legacy?await personReadFence(db):null;
+ if(fence?.missing){const error=new Error('canonical_read_unavailable');error.code='canonical_read_unavailable';throw error;}
+ if(fence&&request)personProofs.set(request,{mode:fence.mode,generation:fence.generation,holder:null,revision:0,sig:''});
+ if(fence?.mode==='canonical')return d1CanonicalPersonIdentity(env,db,id,authoritative,request,fence);
  if(!await d1First(db,`select id from person where id=?`,[id]))return null;
  const seed=new Set(await d1HumanIds(db,[id]));
  seed.add(id);
@@ -213,7 +253,7 @@ async function catalogD1Dispatch(request,env,url,authoritative=false,gate=null){
  const path=url.pathname.slice('/api/d1/'.length);
  if(path==='status')return json(await d1Status(env.DB,authoritative,gate));
  let match=path.match(/^persons\/((?:tmdb_)?(?:actor|director)\/[^/]{1,200})\/identity$/);
- if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}const body=await d1PersonIdentity(env.DB,'person:'+key,authoritative);return body?json(body):json({error:'Person not found'},404);}
+ if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}let body;try{body=await d1PersonIdentity(env.DB,'person:'+key,authoritative,env,false,request);}catch(error){const code=error?.code||'';if(code==='canonical_read_unavailable'||code==='film_person_unavailable'||code==='person_read_invalid'||code==='person_redirect_unresolvable')return json({error:'storage_unavailable',reason:code||'canonical_read_unavailable'},503);throw error;}return body?json(body):json({error:'Person not found'},404);}
  return json({error:'Not found'},404);
 }
 // AIR-374 P4: the marker gate of the /api/d1/* views (and of the owner-review overlay, which is reachable only through this route). legacy (the explicit local stand-in only; r2 and prepared markers are refused, ADR 0162) answers exactly as
@@ -234,6 +274,15 @@ async function catalogD1Route(request,env,url){
  }
  let response=await catalogD1Dispatch(request,env,url,authoritative,first);
  if(typeof OwnerReview!=='undefined'&&typeof OwnerReview.overlayCatalogResponse==='function')response=await OwnerReview.overlayCatalogResponse(env,response);
+ const proof=personProofs.get(request);
+ if(proof){
+  try{
+   const holder=proof.holder||'';
+   const again=await env.DB.prepare(`SELECT (SELECT mode FROM canonical_person_authority WHERE id=1) AS mode,(SELECT generation FROM canonical_person_authority WHERE id=1) AS generation,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=?) AS revision,(SELECT group_concat(record_id,char(1)) FROM (SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id)) AS sig`).bind(holder,holder).first();
+   if(!again||again.mode!==proof.mode||again.generation!==proof.generation)return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
+   if(proof.holder&&(Number(again.revision??0)!==proof.revision||(again.sig??'')!==proof.sig))return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
+  }catch{return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);}
+ }
  if(first){
   // The marker is read again after every D1 and overlay read, immediately before the answer: a view read at `open` is returned only if the marker is still open at the same
   // generation; a move to held, an unreadable marker or a new generation refuses (a response already read is never returned as authoritative).

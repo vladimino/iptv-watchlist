@@ -23,7 +23,7 @@ const T='2026-12-12T00:00:00.000Z';
 
 assert.equal(Harness.classesDigest(),Harness.CLASSES_DIGEST,'hard-pinned digest matches classesDigest()');
 assert.equal(Harness.QUERY_CLASSES.length,8);
-assert.equal(Harness.SCHEMA_PIN,74);
+assert.equal(Harness.SCHEMA_PIN,75);
 assert.equal(Harness.DEFAULT_OPTIONS.workBound,Reader.FILM_SEARCH_WORK_BOUND);
 assert.equal(Harness.DEFAULT_OPTIONS.setMax,Reader.FILM_SEARCH_SET_MAX);
 assert.ok(Harness.EXPORT_TABLES.some(t=>t.id==='owner_review_authority'));
@@ -88,7 +88,7 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.equal(plan.status,0,plan.stderr);
  const planned=JSON.parse(plan.stdout);
  assert.equal(planned.notAGo,true);
- assert.equal(planned.schemaPin,74);
+ assert.equal(planned.schemaPin,75);
  assert.ok(planned.lifecycle.includes('index-image-consistency'));
  assert.ok(planned.lifecycle.includes('canonical-displayTitles'));
  assert.ok(planned.lifecycle.some(step=>/assertShadowWritable/.test(step)));
@@ -112,7 +112,7 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.equal(proved.classesDigest,Harness.CLASSES_DIGEST);
  assert.equal(proved.stickyStop?.sends,1);
  assert.equal(proved.lifecycle?.ok,true);
- assert.equal(proved.lifecycle.schemaPin,74);
+ assert.equal(proved.lifecycle.schemaPin,75);
  assert.ok(Object.values(proved.lifecycle.exportPages).some(n=>n>1),'lifecycle export spanned >1 page');
  assert.equal(proved.lifecycle.ownerMarker.generation,7);
  assert.equal(proved.lifecycle.ownerMarker.writes,'held');
@@ -729,5 +729,68 @@ assert.equal(Harness.classifyIndexFollowUp({affectedFilms:0}).classification,'no
  }),error=>error.code==='shadow_identity');
  assert.equal(rebuildInserts,0);
 }
+{
+ const dry=await Harness.schemaDryRun();
+ assert.equal(dry.ok,true);
+ assert.equal(dry.version,75);
+ assert.equal(dry.files,75);
+ assert.ok(dry.batches>1);
+ for(const name of ['0016_tmdb_retirement_decision.sql','0019_canonical_write_receipt.sql','0039_receipt_operation_key.sql','0058_canonical_person.sql']){
+  assert.equal(dry.questionMarkFiles.includes(name),true,name);
+ }
+}
+{
+ const digest=Harness.migrationChainDigest('migrations',Harness.SCHEMA_PIN);
+ const shadow={uuid:'11111111-2222-4333-8444-555555555555',name:Harness.SHADOW_NAME};
+ const silent=()=>({readOnly:false,async describe(){return {uuid:shadow.uuid,name:shadow.name};},async rawBatch(){throw new Error('sent');},db:{prepare(){return {bind(){return {async first(){return {version:75};}};}};}}});
+ await assert.rejects(()=>Harness.applyMigrationChain(silent(),{expectedDigest:'0'.repeat(64),expectedShadow:shadow}),error=>error.code==='chain_digest');
+ const wrong={...shadow,uuid:'22222222-3333-4444-8555-666666666666'};
+ let sends=0;
+ const mismatch=()=>({readOnly:false,async describe(){return {uuid:wrong.uuid,name:shadow.name};},async rawBatch(){sends+=1;},db:{}});
+ await assert.rejects(()=>Harness.applyMigrationChain(mismatch(),{expectedDigest:digest,expectedShadow:shadow}),error=>error.code==='shadow_identity');
+ const wrongName=()=>({readOnly:false,async describe(){return {uuid:shadow.uuid,name:'other-shadow'};},async rawBatch(){sends+=1;},db:{}});
+ await assert.rejects(()=>Harness.applyMigrationChain(wrongName(),{expectedDigest:digest,expectedShadow:shadow}),error=>error.code==='shadow_identity');
+ const production=()=>({readOnly:false,async describe(){return {uuid:Harness.PRODUCTION_TARGET.uuid,name:Harness.PRODUCTION_TARGET.name};},async rawBatch(){sends+=1;},db:{}});
+ await assert.rejects(()=>Harness.applyMigrationChain(production(),{expectedDigest:digest,expectedShadow:{uuid:Harness.PRODUCTION_TARGET.uuid,name:Harness.PRODUCTION_TARGET.name}}),error=>error.code==='shadow_production');
+ assert.equal(sends,0);
+ let batches=0;
+ const refusing={readOnly:false,async describe(){return shadow;},async rawBatch(){batches+=1;if(batches===2)throw Object.assign(new Error('refused'),{code:'batch_refused'});},db:{}};
+ await assert.rejects(()=>Harness.applyMigrationChain(refusing,{expectedDigest:digest,expectedShadow:shadow,maxStatements:1}),error=>error.code==='batch_refused'||error.message==='refused');
+ assert.equal(batches,2);
+}
 
+{
+ const films=[];
+ const titles=new Map();
+ const aliases=[];
+ const samples=['Название фильма','Короткий й','A','B C','Зима в городе','冬の物語','Film alpha beta'];
+ for(let i=0;i<40;i+=1){
+  const id='film:'+i;
+  films.push({id,original_title:samples[i%samples.length]+' '+i});
+  titles.set(id,i%2?'Другое имя '+i:'Название '+i+' фильма');
+  if(i%3===0)aliases.push({film_id:id,kind:'alt',value:'й й extra '+i});
+ }
+ const catalog=Harness.catalogFromRows({films,aliases,metadata:[],watchlist:[],displayTitles:titles});
+ const derived=Harness.deriveClassQueries(catalog);
+ function tiers(q){
+  const parsed=Search.parseFilmSearchQuery(q);
+  const by={1:new Set(),2:new Set(),3:new Set()};
+  for(const film of catalog.values()){
+   const best=Search.filmSearchBestMatch(film.names.map(n=>n.text),parsed);
+   if(best)by[best.tier].add(film.id);
+  }
+  return by;
+ }
+ for(const key of ['substring_rare','substring_dense']){
+  const by=tiers(derived[key].q);
+  assert.equal(by[1].size,0);
+  assert.equal(by[2].size,0);
+  assert.equal(by[3].size,derived[key].witness.films);
+  assert.equal(derived[key].witness.bestTier,3);
+ }
+ const short=tiers(derived.short_tokens.q);
+ assert.equal(short[1].size,0);
+ assert.equal(derived.short_tokens.witness.driver,'token');
+ assert.ok(derived.exact_name.q.length>0);
+}
 console.log('ok film-search-r2-harness');

@@ -595,7 +595,11 @@ const walk = async (env, input) => {
   const importers = [];
   const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$|person-name-policy\.js$|^person-enrichment-[a-z]+\.js$/.test(entry.name) && /canonical-person-read(er|-model)|person-name-policy/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
   walkDir('src');
-  assert.deepEqual(importers, [], 'no Worker module imports the Canonical Person reader');
+  // AIR-764: the shared credit selection derives its canonical names through the pure name policy (decision 6, one hierarchy everywhere); the D1 reader itself stays unimported.
+  const policyOnly = ['src/canonical-catalog-reader.js', 'src/film-aggregate.js'];
+  const importLines = file => fs.readFileSync(file, 'utf8').split('\n').filter(line => /^\s*import\s/.test(line)).join('\n');
+  for (const file of policyOnly) assert.ok(!/canonical-person-reader/.test(importLines(file)), file + ' imports only the pure read model, not the reader');
+  assert.deepEqual(importers.filter(file => !policyOnly.includes(file)), [], 'no Worker module imports the Canonical Person reader');
   const build = fs.readFileSync('build.mjs', 'utf8');
   // AIR-756: the reader IS bundled now, but only as the scope of the drain's Person lane (readPersonForEnrichment); no route, page or MCP tool names it
   assert.ok(/scopedImports\('src\/canonical-person-reader\.js','CanonicalPersonReader'/.test(build), 'the build bundles it as one scope');

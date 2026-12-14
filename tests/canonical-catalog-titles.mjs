@@ -9,13 +9,13 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
-import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
 const READER_FILE=process.env.CATALOG_TITLES_READER_FILE||'src/canonical-catalog-reader.js',WORKER_FILE=process.env.CATALOG_TITLES_WORKER_FILE||'src/worker.js';
 // The mutation check sets CATALOG_TITLES_ONLY=mutant: the byte-identity sweep (1) and the registry scan (6) are skipped there, they exercise no mutated guard.
 const ONLY=process.env.CATALOG_TITLES_ONLY||'';
-const IMPORT='const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-canonical-titles-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -92,7 +92,7 @@ const bucket={
 };
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>new Response('unexpected',{status:599})});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
-vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);vm.runInContext(scopedReplacing(READER_FILE,'CanonicalCatalogReader',IMPORT),ctx);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);vm.runInContext(catalogReaderScope(ctx,READER_FILE),ctx);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
 for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js',WORKER_FILE])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
 const worker=ctx.worker;
 function seed(films=FILMS,titles=titlesJson()){

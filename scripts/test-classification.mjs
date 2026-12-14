@@ -420,6 +420,12 @@ export const FILES={
  "canonical-person-writers-shadow.mjs": {
   "suite": "core"
  },
+ "canonical-person-admin-identity.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-credit-reader-mode.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reader.mjs": {
   "suite": "core"
  },
@@ -764,6 +770,10 @@ export const FILES={
  },
  "events-history-map.mjs": {
   "suite": "core"
+ },
+ "events-history-import-parity-retry.mjs": {
+  "suite": "core",
+  "note": "AIR-720 parity-only read guard of the Events history import operator: read-only request proof, bounded retry of transient R2/D1 read failures, retry budget, deadline, permanent errors never retried, unchanged other commands. Offline: scratch D1 and an in-memory R2 behind a fake fetch."
  },
  "events-history-import-driver.mjs": {
   "suite": "core",

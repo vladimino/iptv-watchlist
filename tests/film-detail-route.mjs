@@ -11,7 +11,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import * as PublishedEpgModule from '../src/published-epg.js';
 import * as Authority from '../src/discovery-authority.js';
 import {
@@ -287,7 +288,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
   fetch:async()=>new Response('unexpected',{status:599})});
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);
  vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);
- vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader',"const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n"),world);
+ vm.runInContext(catalogReaderScope(world),world);
  vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
  vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
