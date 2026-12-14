@@ -72,6 +72,15 @@ function load({films,enrichment,catalogFilms=null,runId='G1',filmId='open'}){
  ui.catalogFilms=catalogFilms||[];
  const source=catalogFilms?`findsSource={films:catalogFilms,programmeRunId:'${runId}',generatedAt:'2026-06-15T10:00:00Z',ready:true,error:false,watchedMarkEnabled:false}`:`findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false,watchedMarkEnabled:false}`;
  vm.runInContext(`films=filmsList;enrichment={profile:null,films:enrichmentFilms};report={runId:'${runId}',films:[]};${source};findsMarks.clear();state.channels.clear();state.period='all';state.genres.clear();state.mechanics.clear();state.moods.clear();state.directors='';state.actors='';state.startedOnly=false;state.viewing='any';startedIds=new Set();filmScreen='${filmId}'`,ui);
+ const seed=id=>{
+  const tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id);
+  ui.typedSeed={state:'found',body:{contract:'film-detail/1',verdict:'found',filmId:tmdb?'film:tmdb:'+tmdb[1]:'film:'+id,display:{state:'resolved',title:{value:''}},claims:tmdb?[{scheme:'tmdb',value:tmdb[1]}]:[{scheme:'letterboxd',value:id}]}};
+  ui.typedSeedId=id;
+  vm.runInContext('typedFilmReads.set(typedSeedId,typedSeed)',ui);
+ };
+ for(const film of films)if(film&&film.id)seed(String(film.id));
+ for(const film of catalogFilms||[])if(film&&film.id)seed(String(film.id));
+ seed(filmId);
 }
 const rows=()=>run('buildSimilar(films.find(item=>item.id===filmScreen),now)');
 const ids=list=>JSON.stringify(Array.from(list,row=>row.film.id));

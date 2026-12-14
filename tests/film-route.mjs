@@ -42,12 +42,21 @@ const live=vm.createContext({
  Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,document,
  sessionStorage:{getItem:key=>session.has(key)?session.get(key):null,setItem:(key,value)=>session.set(key,value)},
  localStorage:{getItem:key=>local.has(key)?local.get(key):null,setItem:(key,value)=>local.set(key,value)},
- fetch(url,options){fetches.push({url:String(url),method:options?.method||'GET'});return Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}});},
+ fetch(url,options){
+  const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
+  if(text.includes('/api/catalog/film-id/')){
+   const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+   const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
+   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
+   return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
+  }
+  return Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}});
+ },
 });
 vm.runInContext(source,live);
 const run=code=>vm.runInContext(code,live);
 const film={id:'heat-1995',title:'Жара',original:'Heat',year:1995,runtime:170,genres:['Драма'],directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'}],shows:[],synopsis:'секретный сюжет',catalogOnly:false};
-const catalog={id:'tmdb_42',title:'Жара',original:'Refuge',year:2023,runtime:90,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:'каталожный сюжет',catalogOnly:true};
+const catalog={id:'tmdb_42',tmdbId:'42',canonicalIdentity:'tmdb:42',title:'Жара',original:'Refuge',year:2023,runtime:90,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:'каталожный сюжет',catalogOnly:true};
 live.film=film;live.catalog=catalog;
 run(`films=[film,catalog];report={people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${Date.parse('2026-10-21T12:00:00Z')},to:${Date.parse('2026-10-25T12:00:00Z')}}};enrichment={films:{}};urlReady=true`);
 run(`state.period='archive';state.query='жара';state.sort='personal';state.sortExplicit=true;state.shortlistMode='soon';state.genres=new Set(['Драма']);state.channels=new Set(['Первый'])`);
@@ -61,12 +70,16 @@ assert.match(listSearch,/genre=/);
 assert.match(listSearch,/channel=/);
 assert.match(listSearch,/shortlist=soon/);
 
-function click(resolver){
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+async function click(resolver){
  fetches.length=0;
  run(`onMovieClick({target:{closest(selector){return (${resolver})(selector);}},preventDefault(){},stopPropagation(){this.stopped=true;}})`);
+ await tick();await tick();
 }
-click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
-assert.equal(fetches.length,0,'opening a film does not fetch');
+await click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+assert.equal(fetches.length,1,'opening a programme film asks the typed detail read');
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/heat-1995/);
+fetches.length=0;
 assert.equal(new URL(window.location.href).pathname,'/film/heat-1995');
 assert.equal(run('window.history.state.iptvFilm'),'heat-1995');
 assert.equal(query('#film-screen-title').textContent,'Жара');
@@ -104,50 +117,53 @@ assert.equal(fetches.length,0,'forward does not fetch');
 window.history.back();
 
 const beforeControls=stack.length;
-click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'a'}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'a'}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
 assert.equal(stack.length,beforeControls,'a nested link does not open the film');
 assert.equal(window.location.href,listHref);
-click(`selector=>selector==='[data-channel]'?{dataset:{channel:'Второй'}}:null`);
+await click(`selector=>selector==='[data-channel]'?{dataset:{channel:'Второй'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/');
 assert.equal(run("state.channels.has('Второй')"),true);
 assert.equal(fetches.length,0);
-click(`selector=>selector==='[data-credit-id]'?{dataset:{creditKind:'actors',creditId:'missing'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='[data-credit-id]'?{dataset:{creditKind:'actors',creditId:'missing'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/');
-click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'summary'}:null`);
+await click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'summary'}:null`);
 assert.equal(new URL(window.location.href).pathname,'/');
-click(`selector=>selector==='[data-started-id]'?{dataset:{startedId:'heat-1995'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='[data-started-id]'?{dataset:{startedId:'heat-1995'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/','the started control keeps its own action');
 assert.equal(fetches.some(item=>String(item.url).includes('/film/')),false);
 
 window.history.replaceState(null,'',listHref);
 run(`state.channels=new Set(['Первый'])`);
 fetches.length=0;
-click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'tmdb_42'}}:null`);
+await click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'tmdb_42'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/film/tmdb_42');
 assert.equal(query('#film-screen-identity').textContent,'tmdb_42');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
 assert.equal(query('#film-screen-title').textContent,'Жара');
 assert.doesNotMatch(query('#film-screen-identity').textContent,/heat-1995/);
-assert.equal(fetches.length,0);
+assert.equal(fetches.length,1);
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/tmdb_42/);
+fetches.length=0;
 run('render()');
 assert.equal(new URL(window.location.href).pathname,'/film/tmdb_42','a list refresh does not replace the film address');
 assert.equal(fetches.length,0);
 
 window.location.href='https://iptv.example/film/tmdb_42';
 run(`filmScreen=null;applyFilmScreen(filmIdFromLocation())`);
+await tick();await tick();
 assert.equal(query('#film-screen').dataset.filmId,'tmdb_42');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
 assert.notEqual(query('#film-screen').dataset.filmId,'heat-1995');
 
 window.location.href='https://iptv.example/film/tmdb_0';
+assert.equal(run('filmIdFromLocation()'),null,'a malformed tmdb segment is not a film route');
 run(`filmScreen=null;applyFilmScreen(filmIdFromLocation())`);
-assert.equal(new URL(window.location.href).pathname,'/film/tmdb_0');
-assert.equal(query('#film-screen-title').textContent,'Фильм не найден');
-assert.equal(query('#film-screen-identity').textContent,'tmdb_0');
-assert.match(query('#film-screen-status').textContent,/нет фильма/);
-assert.doesNotMatch(query('#film-screen-title').textContent,/Жара/);
+assert.equal(run('filmScreen'),null);
 assert.equal(fetches.length,0);
 
+assert.equal(run(`filmIdFromLocation('https://iptv.example/film/film%3Atmdb%3A603')`),'film:tmdb:603');
+assert.equal(run(`filmIdFromLocation('https://iptv.example/film/tmdb_tv%3A88')`),'tmdb_tv:88');
+assert.equal(run(`filmIdFromLocation('https://iptv.example/film/%2574mdb_603')`),null);
 assert.equal(run(`filmIdFromLocation('https://iptv.example/film/${encodeURIComponent('Жара')}')`),null);
 assert.equal(run(`filmIdFromLocation('https://iptv.example/film/tmdb_42/title')`),null);
 assert.equal(run(`filmIdFromLocation('https://iptv.example/?q=${encodeURIComponent('Жара')}')`),null);
@@ -235,7 +251,7 @@ assert.equal(new URL(window.location.href).pathname,'/');
 
 const worker=fs.readFileSync('src/worker.js','utf8');
 assert.match(worker,/pathname==='\/events'\?'\/'/);
-assert.equal(worker.includes('/^\\/film\\/([A-Za-z0-9_-]{1,80})$/'),true);
+assert.equal(worker.includes('/^\\/film\\/([^/]{1,1024})$/'),true);
 const html=fs.readFileSync('public/index.html','utf8');
 const css=fs.readFileSync('public/styles.css','utf8');
 assert.match(html,/href="\/styles\.css"/);
