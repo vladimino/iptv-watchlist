@@ -113,6 +113,26 @@ export function createW2Adapter({target,databaseId,fetchImpl=fetch,timeoutMs=120
    return results;
   },
  });
+ // Migration files are scripts, not bound statements. A literal '?' stays in the SQL.
+ async function rawBatch(statements){
+  if(readOnly)throw new W2AdapterError('read_only_instance','this instance is read-only; raw batches are refused before sending');
+  if(!Array.isArray(statements)||!statements.length)throw new W2AdapterError('batch_empty','raw batch requires at least one statement');
+  const entries=statements.map(sql=>{
+   if(typeof sql!=='string'||!sql.trim())throw new W2AdapterError('batch_shape','raw batch statements must be non-empty SQL text');
+   return {sql,params:[],rendered:sql};
+  });
+  const bytes=entries.reduce((sum,entry)=>sum+Buffer.byteLength(entry.rendered,'utf8'),0);
+  if(entries.length>maxBatchStatements||bytes>maxBatchBytes)throw new W2AdapterError('batch_too_large',`raw batch of ${entries.length} statements / ${bytes} bytes exceeds the configured limits; refused before sending, never split`,{statements:entries.length,bytes,maxBatchStatements,maxBatchBytes});
+  const {payload,elapsedMs}=await send('batch',{batch:entries.map(entry=>({sql:entry.rendered}))},{write:true});
+  const results=Array.isArray(payload?.result)?payload.result:[];
+  const failed=results.find(item=>!item||item.success!==true||!Array.isArray(item.results));
+  if(failed||results.length!==entries.length){
+   requests.push({kind:'batch',status:200,elapsedMs,error:String(failed?.error||'batch response did not prove every statement')});
+   throw new W2AdapterError('batch_refused','raw batch response did not prove every statement; not retried',{reported:results.length,expected:entries.length});
+  }
+  record('batch',entries,200,elapsedMs,results.map(metaOf));
+  return results;
+ }
  async function describe(){
   const response=await fetchImpl(base,{method:'GET',headers,redirect:'error',signal:AbortSignal.timeout(timeoutMs)}).catch(error=>{throw new W2AdapterError('provider_network','identity read failed in transit; not retried',{cause:String(error?.message||error)});});
   let payload=null;try{payload=await response.json();}catch{payload=null;}
@@ -131,5 +151,5 @@ export function createW2Adapter({target,databaseId,fetchImpl=fetch,timeoutMs=120
   if(meta.rows_written!==0)throw new W2AdapterError('export_wrote_rows','export response wrote rows: '+meta.rows_written);
   return {rows:item.results||[],meta};
  }
- return Object.freeze({db,requests,describe,exportRead,readOnly:!!readOnly,databaseId});
+ return Object.freeze({db,requests,describe,exportRead,rawBatch,readOnly:!!readOnly,databaseId});
 }
