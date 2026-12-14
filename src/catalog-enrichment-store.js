@@ -26,16 +26,21 @@ const MEMBER_SQL='EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog
 // -> {schema:'absent'|'present'|'malformed'|'unavailable', enabled:boolean, state?}. The capability is the whole staged object set (the flag column, the `present` kind of the inbox, the catch-up table and the Film-insert trigger):
 // none of it is the PROVEN inert state (`absent`, the scoped behaviour); all of it is `present`; any other combination is `malformed` and a failed read is `unavailable`. Both of the last two are UNKNOWN: they never read as "on"
 // and the callers never fall back to the scoped behaviour for active data (the run stops, the wake does not spin, the Monitor reports it).
-const CAPABILITY_SQL="SELECT (SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_control') WHERE name='universal_enabled') AS flag,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='catalog_enrichment_catchup') AS catchup,(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='catalog_enrichment_film_present' AND tbl_name='film') AS trigger,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='enrichment_signal' AND instr(sql,\'\'\'present\'\'\')>0) AS kind";
+const CAPABILITY_SQL=`SELECT
+ (SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_control') WHERE name='universal_enabled') AS flag,
+ COUNT(*) FILTER (WHERE type='table' AND name='catalog_enrichment_catchup') AS catchup,
+ COUNT(*) FILTER (WHERE type='trigger' AND name='catalog_enrichment_film_present' AND tbl_name='film') AS trigger,
+ COUNT(*) FILTER (WHERE type='table' AND name='enrichment_signal' AND instr(sql,'''present''')>0) AS kind
+ FROM sqlite_master WHERE name IN ('catalog_enrichment_catchup','catalog_enrichment_film_present','enrichment_signal')`;
 export async function readUniversal(env){
  let handle;
  try{handle=db(env);}catch{return {schema:'unavailable',enabled:false};}
  let capability;
  try{capability=await one(handle,CAPABILITY_SQL);}catch{return {schema:'unavailable',enabled:false};}
  if(!capability)return {schema:'unavailable',enabled:false};
- const present=['flag','catchup','trigger','kind'].map(name=>Number(capability[name])===1);
- if(present.every(item=>!item))return {schema:'absent',enabled:false};
- if(!present.every(Boolean))return {schema:'malformed',enabled:false};
+ const counts=['flag','catchup','trigger','kind'].map(name=>Number(capability[name]??NaN));
+ if(counts.every(n=>n===0))return {schema:'absent',enabled:false};
+ if(!counts.every(n=>n===1))return {schema:'malformed',enabled:false};
  try{
   const row=await one(handle,'SELECT state,universal_enabled FROM catalog_enrichment_control WHERE id=1');
   if(!row)return {schema:'present',enabled:false,state:'inactive'};
@@ -314,12 +319,13 @@ export function ackStatement({signal,guard}){
 }
 // Consumes one signal. `plan` carries what the planner read: {generation, leaseId, now}. -> {consumed:true} or {consumed:false, reason}. The batch is one transaction; a failed batch changes nothing, records the failure
 // with the next retry and never blocks another signal.
-export async function consumeSignal(env,{signal,generation,leaseId,now,universal:selected=null}){
+export async function consumeSignal(env,{signal,generation,leaseId,now,universal:selected=null,pick=null}){
  instant(now);
  const scopes=signal.kind==='admitted'?signalScopes(signal):null;
  if(signal.kind==='admitted'&&!scopes.length)return {consumed:false,reason:'no_scope'};
- // AIR-811: the universal flag is read once here for the guard; `present` is consumed only while it is on (the guard repeats it at commit)
- const capability=await readUniversal(env);
+ // The drain has just proved the capability for this inbox page. Standalone calls prove it here.
+ // A flag transition bumps the generation; the effect and ack still check it at commit.
+ const capability=pick??await readUniversal(env);
  // an unknown capability never selects the legacy guard; a mode that differs from the one the pick selected is refused, never silently switched
  if(capability.schema==='malformed'||capability.schema==='unavailable')return {consumed:false,reason:'universal_'+capability.schema};
  const universal=capability.enabled;
@@ -354,9 +360,9 @@ export async function recordFailure(env,{signal,now,error}){
 // A `present` signal whose Film was merged away is NOT runnable (the identity guard refuses a redirected subject and the pick never selects it). Left alone it would stay pending for ever and be read as outstanding work, so a
 // guarded statement closes it: the acknowledgement of exactly the observed version, only while the Film is still redirected, the control is active at the plan's generation, the lease is live and the flag is on. The survivor's
 // own `check_anchors` row is created by the merge writer, so no effect is needed. -> {closed, remaining}
-export async function mootPresent(env,{generation,leaseId,now,limit=50}){
+export async function mootPresent(env,{generation,leaseId,now,limit=50,pick=null}){
  instant(now);
- if(!(await readUniversal(env)).enabled)return {closed:0,remaining:0,off:true};
+ if(!(pick??await readUniversal(env)).enabled)return {closed:0,remaining:0,off:true};
  const rows=await many(db(env),"SELECT s.subject AS subject,s.version AS version FROM enrichment_signal s WHERE s.kind='present' AND s.state='pending' AND s.acked_version<s.version AND EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=s.subject) LIMIT ?",[limit]);
  if(!rows.length)return {closed:0,remaining:0};
  const lease=leaseGuard(leaseId,now),control=controlGuard(generation);
