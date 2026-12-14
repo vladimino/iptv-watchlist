@@ -197,20 +197,11 @@ async function scopedParity({db,o2,closure,replay,resolveKey,now}){
  const scope=new Set(closure.holders);
  const excused=finding=>finding.kind==='reader_coverage_missing'&&!scope.has(finding.personId);
  // Owner decision 2026-12-14: a missing or historically changed fact is a gap for the existing seed, not an O3 stop. A wrong reader answer, a structural mismatch and an incomplete reader stay blocking.
- const completenessKind=new Set(['facts_not_lossless','credit_missing_in_shadow','alias_missing_in_shadow','credit_for_unmapped_record']);
- const informationalValidation=finding=>{
-  if(finding.kind!=='validation_failed')return false;
-  const name=finding.check;
-  if(O3_INFORMATIONAL_CHECKS.has(name))return true;
-  if(name!=='claims_parity')return false;
-  const detail=finding.detail;
-  return !!detail&&!detail.wrong?.length&&!detail.extra?.length;
- };
- const completeness=report.findings.filter(finding=>completenessKind.has(finding.kind)||informationalValidation(finding));
- const blocking=report.findings.filter(finding=>['loss','regression','incomplete'].includes(finding.class)&&!excused(finding)&&!completenessKind.has(finding.kind)&&!informationalValidation(finding));
- const structuralFailed=report.validation.failed.filter(name=>!O3_INFORMATIONAL_CHECKS.has(name));
+ const completeness=report.findings.filter(finding=>!o3FindingBlocks(finding)&&(finding.kind==='validation_failed'||O3_COMPLETENESS_KINDS.has(finding.kind)));
+ const blocking=report.findings.filter(finding=>o3FindingBlocks(finding)&&!excused(finding));
+ const structuralFailed=report.findings.filter(finding=>finding.kind==='validation_failed'&&o3CheckBlocks(finding.check,finding.detail)).map(finding=>finding.check);
  const passed=report.complete===true&&report.legacy.supplied&&report.snapshot.match===true&&structuralFailed.length===0&&blocking.length===0;
- const summary={passed,readerHolders:persons.length,keyProbes:probes.length,findings:report.summary,failed:structuralFailed,completeness:completeness.slice(0,20).map(({kind,class:c,personId,filmId})=>({kind,class:c,personId:personId??null,filmId:filmId??null})),completenessCount:completeness.length,blocking:blocking.slice(0,20).map(({kind,class:c,personId,key,filmId})=>({kind,class:c,personId:personId??null,key:key??null,filmId:filmId??null})),blockingCount:blocking.length};
+ const summary={passed,readerHolders:persons.length,keyProbes:probes.length,findings:report.summary,failed:structuralFailed,completenessKinds:[...new Set(completeness.map(finding=>finding.kind))],completeness:completeness.slice(0,20).map(({kind,class:c,personId,filmId,recordId})=>({kind,class:c,personId:personId??null,filmId:filmId??null,recordId:recordId??null})),completenessCount:completeness.length,blocking:blocking.slice(0,20).map(({kind,class:c,personId,key,filmId})=>({kind,class:c,personId:personId??null,key:key??null,filmId:filmId??null})),blockingCount:blocking.length};
  if(!passed)throw stop('o3_parity_failed',summary);
  return summary;
 }
@@ -218,14 +209,21 @@ async function scopedParity({db,o2,closure,replay,resolveKey,now}){
 // Historical completeness against the pinned O2 facts, and a legacy row the existing seed can still admit. Neither stops O3.
 // Claims that name the wrong owner, and every validation-SQL violation, still do.
 const O3_INFORMATIONAL_CHECKS=new Set(['lossless_facts','every_record_has_one_person']);
+const O3_COMPLETENESS_KINDS=new Set(['facts_not_lossless','credit_missing_in_shadow','alias_missing_in_shadow','credit_for_unmapped_record','legacy_record_missing_in_shadow','legacy_record_unmapped']);
+// A loss/regression/incomplete finding stops O3 unless it is one of the seed gaps above. Reader coverage outside the closure is excused by the caller.
+export function o3FindingBlocks(finding){
+ if(!finding||!['loss','regression','incomplete'].includes(finding.class))return false;
+ if(finding.kind==='validation_failed')return o3CheckBlocks(finding.check,finding.detail);
+ return !O3_COMPLETENESS_KINDS.has(finding.kind);
+}
+// One rule for both the O2 validation summary and the parity findings: a missing fact or a missing claim is a seed gap; a wrong or extra owner is not.
+export function o3CheckBlocks(name,detail){
+ if(O3_INFORMATIONAL_CHECKS.has(name))return false;
+ if(name==='claims_parity'&&detail&&!detail.wrong?.length&&!detail.extra?.length)return false;
+ return true;
+}
 function o3StructuralFailures(checked){
- const failed=[];
- for(const check of checked.checks){
-  if(check.ok||O3_INFORMATIONAL_CHECKS.has(check.name))continue;
-  if(check.name==='claims_parity'&&check.detail&&!check.detail.wrong?.length&&!check.detail.extra?.length)continue;
-  failed.push(check.name);
- }
- return failed;
+ return checked.checks.filter(check=>!check.ok&&o3CheckBlocks(check.name,check.detail)).map(check=>check.name);
 }
 
 // ---- preflight (read-only on production) ----
