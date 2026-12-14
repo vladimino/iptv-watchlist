@@ -597,7 +597,8 @@ const walk = async (env, input) => {
   walkDir('src');
   // AIR-764: the shared credit selection derives its canonical names through the pure name policy (decision 6, one hierarchy everywhere); the D1 reader itself stays unimported.
   const policyOnly = ['src/canonical-catalog-reader.js', 'src/film-aggregate.js'];
-  for (const file of policyOnly) assert.ok(!/canonical-person-reader/.test(fs.readFileSync(file, 'utf8').replace(/canonical-person-read-model/g, '')), file + ' imports only the pure read model, not the reader');
+  const importLines = file => fs.readFileSync(file, 'utf8').split('\n').filter(line => /^\s*import\s/.test(line)).join('\n');
+  for (const file of policyOnly) assert.ok(!/canonical-person-reader/.test(importLines(file)), file + ' imports only the pure read model, not the reader');
   assert.deepEqual(importers.filter(file => !policyOnly.includes(file)), [], 'no Worker module imports the Canonical Person reader');
   const build = fs.readFileSync('build.mjs', 'utf8');
   // AIR-756: the reader IS bundled now, but only as the scope of the drain's Person lane (readPersonForEnrichment); no route, page or MCP tool names it

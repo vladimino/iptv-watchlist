@@ -21,7 +21,8 @@ sqlite(`
 INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES
  ('film:live',1,'tmdb:1','Live','${T}'),('film:old',1,'tmdb:2','Old','${T}');
 INSERT INTO person (id,role_id,contract_version,updated_at) VALUES
- ('person:actor/ann','actor/ann',1,'${T}'),('person:actor/bob','actor/bob',1,'${T}');
+ ('person:actor/ann','actor/ann',1,'${T}'),('person:actor/bob','actor/bob',1,'${T}'),
+ ('person:tmdb_actor/42','tmdb_actor/42',1,'${T}'),('person:actor/zoe','actor/zoe',1,'${T}');
 INSERT INTO person_dimension (person_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES
  ('person:actor/ann','localization','reviewed','owner','1','{"language":"ru"}','Анна','owner','${T}'),
  ('person:actor/bob','localization','reviewed','wikidata','1',NULL,'Боб','automatic','${T}');
@@ -32,7 +33,11 @@ UPDATE film_person_authority SET mode='d1',generation=2,cutover='open' WHERE id=
 INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old','film:live','${T}');
 INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES
  ('person:actor/ann','person:actor/ann','letterboxd','${T}','${T}'),
- ('person:actor/bob','person:actor/ann','letterboxd','${T}','${T}');
+ ('person:actor/bob','person:actor/ann','letterboxd','${T}','${T}'),
+ ('person:tmdb_actor/42','person:actor/ann','tmdb','${T}','${T}'),
+ ('person:actor/zoe','person:actor/zoe','letterboxd','${T}','${T}');
+INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at) VALUES
+ ('person:actor/zoe','person:actor/zoe','tmdb_person','42',1,0,'letterboxd','bridge','${T}');
 INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES
  ('film:live','person:actor/ann','person:actor/ann','actor','legacy',0,'${T}'),
  ('film:old','person:actor/ann','person:actor/ann','actor','legacy',0,'${T}');
@@ -56,9 +61,9 @@ assert.equal(canonical['actor/bob'].name,'Анна','a merged record shows the h
 assert.equal(canonical['actor/bob'].authority,'owner');
 assert.equal(canonical['actor/old'].name,'Анна','a redirect resolves to the holder');
 assert.equal(PERSON_FILM_SEEK,FILM_IDS_SQL,'the identity route uses the S7 distinct-Film seek');
-const read=await reader.canonicalPersonRead(env,'person:actor/old');
+const read=await reader.canonicalPersonRead(env,'person:actor/old',{mode:'canonical',generation:1});
 assert.equal(read.id,'person:actor/ann','a retired id resolves to the holder');
-assert.deepEqual(read.members,['person:actor/ann','person:actor/bob']);
+assert.deepEqual(read.members,['person:actor/ann','person:actor/bob','person:tmdb_actor/42']);
 assert.deepEqual(read.films.actor,['film:live']);
 assert.equal(read.limitations.includes('retired_film_withheld'),true);
 assert.equal(read.name.accepted,'Анна');
@@ -68,10 +73,22 @@ const oldBody=await old.json();
 assert.equal(oldBody.canonicalPersonId,'person:actor/ann');
 assert.equal(oldBody.reference.humanId,'person:actor/ann');
 assert.equal(String(oldBody.reference.humanId).startsWith('human:'),false);
-assert.deepEqual(oldBody.reference.memberIds,['person:actor/ann','person:actor/bob']);
+assert.deepEqual(oldBody.reference.memberIds,['person:actor/ann','person:actor/bob','person:tmdb_actor/42']);
 assert.equal(oldBody.films.actor.catalog.includes('film:old'),false);
 assert.equal(oldBody.limitations.includes('retired_film_withheld'),true);
 assert.equal(oldBody.bounded,true);
+const ann=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/ann/identity'),{DB:env.DB,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/ann/identity'));
+const annBody=await ann.json();
+const tmdb=annBody.reference.externalIds.find(row=>row.scheme==='tmdb_person'&&row.value==='42');
+assert.equal(tmdb.effective,true,'a native key with no assertion row is the holder key');
+assert.equal(tmdb.native,true);
+assert.equal(annBody.reference.humanId,'person:actor/ann');
+const zoe=await (await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/zoe/identity'),{DB:env.DB,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/zoe/identity'))).json();
+const borrowed=zoe.reference.externalIds.find(row=>row.scheme==='tmdb_person');
+assert.equal(borrowed.effective,false);
+assert.equal(borrowed.holder,'other');
+assert.equal(borrowed.holderPersonId,'person:actor/ann');
+assert.equal(borrowed.assertions[0].trusted,true,'the raw assertion stays, and it is not the effective identity');
 sqlite(`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
 const rolled=await reader.catalogPeopleFromD1(env,['actor/bob'],gate);
 assert.equal(rolled['actor/bob'].name,'Боб');
@@ -79,7 +96,13 @@ const legacyRoute=await ctx.route(new Request('https://iptv.test/api/d1/persons/
 assert.equal(legacyRoute.status,200);
 const legacyBody=await legacyRoute.json();
 assert.deepEqual(legacyBody.reference.memberIds,['person:actor/bob']);
-sqlite(`UPDATE canonical_person_authority SET mode='canonical',generation=3 WHERE id=1;
+let opened=false;
+const opening=d1Standin(file,{onQuery:async text=>{if(!opened&&/from person where id/i.test(text)){opened=true;sqlite(`UPDATE canonical_person_authority SET mode='canonical',generation=3 WHERE id=1`);}}});
+const openedRoute=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/bob/identity'),{DB:opening,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/bob/identity'));
+assert.equal(opened,true,'the legacy person lookup ran');
+assert.equal(openedRoute.status,503,'a legacy read that becomes canonical before the response is refused');
+sqlite(`UPDATE canonical_person_authority SET mode='legacy',generation=4 WHERE id=1;`);
+sqlite(`UPDATE canonical_person_authority SET mode='canonical',generation=5 WHERE id=1;
 INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:actor/raw','actor/raw',1,'${T}');
 INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:actor/raw','person:actor/raw','letterboxd','${T}','${T}');
 INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:actor/raw','person:actor/raw','name','Raw','letterboxd','original','${T}');`);
@@ -89,9 +112,22 @@ sqlite(`UPDATE person_dimension SET authority='owner',source='owner',value='Бо
 const clash=await reader.catalogPeopleFromD1(env,['actor/ann'],gate);
 assert.equal(clash['actor/ann'].conflict,true,'two owner names stay a conflict');
 let flipped=false;
-const racing=d1Standin(file,{onQuery:async text=>{if(!flipped&&text.includes('watchlist_film')){flipped=true;sqlite(`UPDATE canonical_person_authority SET mode='legacy',generation=4 WHERE id=1`);}}});
+const racing=d1Standin(file,{onQuery:async text=>{if(!flipped&&text.includes('watchlist_film')){flipped=true;sqlite(`UPDATE canonical_person_authority SET mode='legacy',generation=6 WHERE id=1`);}}});
 const raced=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/ann/identity'),{DB:racing,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/ann/identity'));
 assert.equal(raced.status,503,'a mode change after the read and before the response is refused');
+sqlite(`UPDATE canonical_person_authority SET mode='canonical',generation=7 WHERE id=1;`);
+let stamps=0;
+const splitting=d1Standin(file,{onQuery:async text=>{if(text.includes('group_concat(record_id,char(1))')&&++stamps===2)sqlite(`UPDATE person_record SET person_id='person:actor/zoe',updated_at='${T}' WHERE record_id='person:actor/bob';`);}});
+const split=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/ann/identity'),{DB:splitting,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/ann/identity'));
+assert.equal(split.status,503,'a membership split during the identity read is refused');
+sqlite(`UPDATE person_record SET person_id='person:actor/ann',updated_at='${T}' WHERE record_id='person:actor/bob';`);
+let fences=0;
+const wide=d1Standin(file,{onQuery:async text=>{if(text.includes('group_concat(record_id,char(1))'))fences++;}});
+await reader.catalogPeopleFromD1({DB:wide},['actor/ann',...Array.from({length:1500},(_,i)=>'actor/gap-'+i)],gate);
+assert.equal(fences,4,'two chunks recheck holder, revision, membership and name in one statement each');
+let moved=0;
+const moving=d1Standin(file,{onQuery:async text=>{if(text.includes('group_concat(record_id,char(1))')&&++moved===2)sqlite(`UPDATE person_record SET person_id='person:actor/ann',updated_at='${T}' WHERE record_id='person:actor/raw';`);}});
+await assert.rejects(()=>reader.catalogPeopleFromD1({DB:moving},['actor/raw'],gate),error=>error.code==='canonical_read_unavailable');
 const heavy=path.join(root,'seek.sqlite');
 fs.copyFileSync(file,heavy);
 const rows=Array.from({length:20000},(_,i)=>`('film:live','person:actor/ann','person:actor/ann','actor','extra',${i+1},'${T}')`).join(',');

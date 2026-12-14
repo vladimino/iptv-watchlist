@@ -172,15 +172,14 @@ async function d1SameKeyProjection(db,personIds){
 // The film, witness and namesake probes each stop at cap+1 rows. Past a cap the answer is the same-key records
 // only, so a partial witness or namesake list cannot add a film.
 async function personReadFence(db){
- try{const row=await d1First(db,`SELECT mode,generation FROM canonical_person_authority WHERE id=1`);return {mode:row?.mode==='canonical'?'canonical':'legacy',generation:row?.generation??0};}
+ try{const row=await d1First(db,`SELECT mode,generation FROM canonical_person_authority WHERE id=1`);if(!row||row.mode==null)return {missing:true};return {mode:row.mode==='canonical'?'canonical':'legacy',generation:row.generation??0};}
  catch(error){if(/no such table/i.test(String(error?.message||error)))return null;throw error;}
 }
 const personProofs=new WeakMap();
 function emptyReference(){return {state:'unknown',crossSource:null,humanId:null,canonicalPersonId:null,formerIds:[],memberIds:[],links:[],reviews:[],externalIds:[],preferred:null,original:null,nameStatus:null,reversal:{destructive:false,stored:false,formerIds:[],splits:[]}};}
-async function d1CanonicalPersonIdentity(env,db,id,authoritative,request){
- const read=await CanonicalCatalogReader.canonicalPersonRead(env,id);
- if(read.mode!=='canonical')return d1PersonIdentity(db,id,authoritative,env,true,request);
- if(request)personProofs.set(request,{mode:read.mode,generation:read.generation,holder:read.id,revision:read.stamp?.revision??0,sig:read.stamp?.sig??''});
+async function d1CanonicalPersonIdentity(env,db,id,authoritative,request,proof){
+ const read=await CanonicalCatalogReader.canonicalPersonRead(env,id,proof);
+ if(request)personProofs.set(request,{mode:proof.mode,generation:proof.generation,holder:read.id,revision:read.stamp?.revision??0,sig:read.stamp?.sig??''});
  if(!read.found)return null;
  const limitations=['owner_decisions_not_stored','role_links_not_stored',...(read.limitations||[])];
  const withheld=read.memberCut||read.filmCut||read.keysCut||read.formerCut;
@@ -191,7 +190,7 @@ async function d1CanonicalPersonIdentity(env,db,id,authoritative,request){
  reference.humanId=read.id;
  reference.formerIds=read.formerCut?[]:read.formerIds;
  reference.memberIds=read.memberCut?[]:read.members;
- reference.externalIds=read.keysCut?[]:(read.keys||[]).map(row=>({scheme:row.scheme,value:String(row.value),trusted:Number(row.trusted)===1,conflicting:Number(row.conflicting)===1,recordId:row.recordId}));
+ reference.externalIds=read.keysCut?[]:(read.keys||[]).map(row=>({scheme:row.scheme,value:String(row.value),effective:row.effective===true,holder:row.holder,holderPersonId:row.holderPersonId,native:row.native===true,assertions:row.assertions||[]}));
  reference.preferred=read.name?.accepted??null;
  reference.original=read.name?.original??null;
  reference.nameStatus=read.name?.status??null;
@@ -209,9 +208,10 @@ async function d1CanonicalPersonIdentity(env,db,id,authoritative,request){
  return {source:'d1',authoritative,recordId:id,redirected:read.redirected,canonicalPersonId:read.id,reference,films,limitations,bounded};
 }
 async function d1PersonIdentity(db,id,authoritative=false,env=null,legacy=false,request=null){
- const fence=env?await personReadFence(db):null;
- if(fence&&request&&fence.mode!=='canonical')personProofs.set(request,{mode:fence.mode,generation:fence.generation,holder:null,revision:0,sig:''});
- if(!legacy&&env&&fence?.mode==='canonical')return d1CanonicalPersonIdentity(env,db,id,authoritative,request);
+ const fence=env&&!legacy?await personReadFence(db):null;
+ if(fence?.missing){const error=new Error('canonical_read_unavailable');error.code='canonical_read_unavailable';throw error;}
+ if(fence&&request)personProofs.set(request,{mode:fence.mode,generation:fence.generation,holder:null,revision:0,sig:''});
+ if(fence?.mode==='canonical')return d1CanonicalPersonIdentity(env,db,id,authoritative,request,fence);
  if(!await d1First(db,`select id from person where id=?`,[id]))return null;
  const seed=new Set(await d1HumanIds(db,[id]));
  seed.add(id);
@@ -284,7 +284,7 @@ async function catalogD1Route(request,env,url){
     const sig=await env.DB.prepare(`SELECT group_concat(record_id,char(1)) AS sig FROM (SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id)`).bind(proof.holder).first();
     if(Number(rev?.revision??0)!==proof.revision||(sig?.sig??'')!==proof.sig)return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);
    }
-  }catch(error){if(!/no such table/i.test(String(error?.message||error)))return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);}
+  }catch{return json({error:'storage_unavailable',reason:'canonical_read_unavailable'},503);}
  }
  if(first){
   // The marker is read again after every D1 and overlay read, immediately before the answer: a view read at `open` is returned only if the marker is still open at the same

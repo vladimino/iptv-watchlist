@@ -10,7 +10,7 @@
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 import {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readSource} from './film-person-authority.js';
-import {resolvePersonId} from './canonical-person-key.js';
+import {externalIdProjection,resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 
@@ -651,7 +651,10 @@ const PEOPLE_MODE=`(SELECT mode FROM canonical_person_authority WHERE id=1)`;
 const PEOPLE_SQL=`SELECT p.role_id AS role_id,d.value AS value,d.status AS status,d.authority AS authority FROM person_dimension d INNER JOIN person p ON p.id=d.person_id WHERE d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' AND p.id IN (SELECT value FROM json_each(?)) ORDER BY p.role_id, CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT CASE WHEN ${PEOPLE_MODE} IS NOT 'canonical' THEN ? ELSE 0 END`;
 // Canonical dictionary rows: follow a retired id (at most eight redirects) to the current holder and return that holder's name facts.
 // The anchor LIMIT is 0 unless the mode is canonical, so a legacy read does not walk person_redirect or person_record.
-const PEOPLE_CANONICAL_SQL=`WITH RECURSIVE hop(person_id,cur,n) AS (SELECT value,value,0 FROM json_each(?) WHERE ${PEOPLE_MODE}='canonical' UNION ALL SELECT h.person_id,r.to_person_id,h.n+1 FROM hop h INNER JOIN person_redirect r ON r.from_id=h.cur WHERE h.n<8) SELECT landed.person_id AS person_id,landed.holder AS holder,${PERSON_NAME_FACTS_SQL('landed.holder')} AS name_facts,${PERSON_ORIGINAL_SQL('landed.holder')} AS original FROM (SELECT h.person_id AS person_id,COALESCE((SELECT m.person_id FROM person_record m WHERE m.record_id=h.cur LIMIT 1),(SELECT m.person_id FROM person_record m WHERE m.person_id=h.cur LIMIT 1)) AS holder FROM hop h WHERE NOT EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=h.cur)) landed WHERE landed.holder IS NOT NULL`;
+const PEOPLE_HOP=`WITH RECURSIVE hop(person_id,cur,n) AS (SELECT value,value,0 FROM json_each(?) WHERE ${PEOPLE_MODE}='canonical' UNION ALL SELECT h.person_id,r.to_person_id,h.n+1 FROM hop h INNER JOIN person_redirect r ON r.from_id=h.cur WHERE h.n<8)`;
+const PEOPLE_LANDED=`(SELECT h.person_id AS person_id,COALESCE((SELECT m.person_id FROM person_record m WHERE m.record_id=h.cur LIMIT 1),(SELECT m.person_id FROM person_record m WHERE m.person_id=h.cur LIMIT 1)) AS holder FROM hop h WHERE NOT EXISTS (SELECT 1 FROM person_redirect r WHERE r.from_id=h.cur)) landed`;
+const PEOPLE_CANONICAL_SQL=`${PEOPLE_HOP} SELECT landed.person_id AS person_id,landed.holder AS holder,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=landed.holder) AS revision,(SELECT group_concat(record_id,char(1)) FROM (SELECT record_id FROM person_record WHERE person_id=landed.holder ORDER BY record_id)) AS sig,${PERSON_NAME_FACTS_SQL('landed.holder')} AS name_facts,${PERSON_ORIGINAL_SQL('landed.holder')} AS original FROM ${PEOPLE_LANDED} WHERE landed.holder IS NOT NULL`;
+const PEOPLE_FENCE_SQL=`${PEOPLE_HOP} SELECT landed.person_id AS person_id,landed.holder AS holder,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=landed.holder) AS revision,(SELECT group_concat(record_id,char(1)) FROM (SELECT record_id FROM person_record WHERE person_id=landed.holder ORDER BY record_id)) AS sig,${PERSON_NAME_FACTS_SQL('landed.holder')} AS name_facts FROM ${PEOPLE_LANDED} WHERE landed.holder IS NOT NULL`;
 // Slice 4 (AIR-499): people.json consumers of the admin snapshot. Bounded SELECTs of the requested role ids (chunks of
 // TITLE_READ_CHUNK). The R2 cache is keyed by roleId; D1 stores person.id as person:<roleId>. Missing optional names are
 // omitted, not a read error.
@@ -670,7 +673,16 @@ export async function catalogPeopleFromD1(env,ids,gate){
    const chunk=keys.slice(at,at+TITLE_READ_CHUNK);
    try{
     rows.push(...await many(db,PEOPLE_SQL,[JSON.stringify(chunk),chunk.length]));
-    rows.push(...await many(db,PEOPLE_CANONICAL_SQL,[JSON.stringify(chunk)]));
+    const canonicalRows=await many(db,PEOPLE_CANONICAL_SQL,[JSON.stringify(chunk)]);
+    rows.push(...canonicalRows);
+    if(personMode?.mode==='canonical'){
+     const fence=await many(db,PEOPLE_FENCE_SQL,[JSON.stringify(chunk)]);
+     const again=new Map(fence.map(row=>[row.person_id,row]));
+     for(const row of canonicalRows){
+      const next=again.get(row.person_id);
+      if(!next||next.holder!==row.holder||Number(next.revision??0)!==Number(row.revision??0)||(next.sig??'')!==(row.sig??'')||(next.name_facts??null)!==(row.name_facts??null))throw failed('canonical_read_unavailable');
+     }
+    }
    }
    catch(error){throw failed('canonical_read_unavailable',error);}
   }
@@ -692,14 +704,6 @@ export async function catalogPeopleFromD1(env,ids,gate){
    const status=row.status==='reviewed'?'reviewed':'provisional';
    out[role]={name:row.value,status,...(row.authority?{authority:row.authority}:{})};
   }
-  if(personMode?.mode==='canonical'){
-   for(const holder of new Set(rows.map(row=>row.holder).filter(Boolean))){
-    const quoted=sqlQuote(holder);
-    const againFacts=await one(db,`SELECT ${PERSON_NAME_FACTS_SQL(quoted)} AS name_facts`);
-    const first=rows.find(row=>row.holder===holder);
-    if((againFacts?.name_facts??null)!==(first?.name_facts??null))throw failed('canonical_read_unavailable');
-   }
-  }
   const again=await one(db,`SELECT mode,generation FROM canonical_person_authority WHERE id=1`);
   if(!personMode||!again||personMode.mode!==again.mode||personMode.generation!==again.generation)throw failed('canonical_read_unavailable');
  }
@@ -710,7 +714,7 @@ export async function catalogPeopleFromD1(env,ids,gate){
 const IDENTITY_MEMBER_CAP=200;
 const IDENTITY_FILM_CAP=200;
 const sqlQuote=value=>"'"+String(value).replace(/'/g,"''")+"'";
-// The same distinct-Film seek as S7 FILM_IDS_SQL (src/canonical-person-reader.js). One index seek per Film, not a GROUP BY over every source ordinal.
+// The same distinct-Film seek as FILM_IDS_SQL. One index seek per Film, not a GROUP BY over every source ordinal.
 export const PERSON_FILM_SEEK=`WITH RECURSIVE f(id) AS (SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>?) UNION ALL SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>f.id) FROM f WHERE f.id IS NOT NULL LIMIT ?) SELECT id FROM f WHERE id IS NOT NULL`;
 async function personStamp(db,holder){
  const rev=await one(db,`SELECT revision FROM canonical_revision WHERE kind='person' AND id=?`,[holder]);
@@ -724,11 +728,11 @@ export async function canonicalHolder(env,id){
 }
 // The canonical half of the retained D1 person identity route. Legacy mode returns before any shadow read.
 // A truncated membership is not an identity. A retired Film on the seek is reported, not dropped as if the list were complete.
-export async function canonicalPersonRead(env,id){
+export async function canonicalPersonRead(env,id,proof){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
- const before=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
- if(before?.mode!=='canonical')return {mode:before?.mode??'legacy',generation:before?.generation??null};
+ if(!proof||proof.mode!=='canonical')throw failed('canonical_read_unavailable');
+ const before=proof;
  const holder=await canonicalHolder(env,id);
  const stamp=await personStamp(db,holder.id);
  const memberRows=await many(db,'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id LIMIT ?',[holder.id,IDENTITY_MEMBER_CAP+1]);
@@ -762,12 +766,14 @@ export async function canonicalPersonRead(env,id){
  let named;
  try{named=canonicalCreditName(await one(db,`SELECT ${PERSON_NAME_FACTS_SQL(quoted)} AS name_facts,${PERSON_ORIGINAL_SQL(quoted)} AS original`),declaredLanguage);}
  catch{throw failed('canonical_read_unavailable');}
- const keys=memberCut?[]:await many(db,`SELECT e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,e.record_id AS recordId FROM person_record r JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? ORDER BY e.scheme,e.value,e.record_id LIMIT ?`,[holder.id,401]);
+ const assertions=memberCut?[]:await many(db,`SELECT e.record_id,e.scheme,e.value,e.trusted,e.conflicting,e.source,e.obtained,e.observed_at FROM person_record r JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? ORDER BY e.scheme,e.value,e.record_id LIMIT ?`,[holder.id,401]);
+ const keysCut=!memberCut&&assertions.length>400;
+ const keys=keysCut?[]:await externalIdProjection(db,holder.id,members,assertions);
  const former=await many(db,`SELECT from_id FROM person_redirect WHERE to_person_id=? ORDER BY from_id LIMIT ?`,[holder.id,201]);
  const after=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
  const again=await personStamp(db,holder.id);
  if(!after||after.mode!==before.mode||after.generation!==before.generation||again.revision!==stamp.revision||again.sig!==stamp.sig)throw failed('canonical_read_unavailable');
- return {mode:'canonical',generation:before.generation,found:true,requestedId:id,id:holder.id,redirected:holder.redirected||holder.id!==id,members,memberCut,films,filmCut,retired:retired.map(row=>({from:row.from_id,to:row.to_film_id})),limitations,name:named,keys:keys.length>400?[]:keys,keysCut:keys.length>400,formerIds:former.length>200?[]:former.map(row=>row.from_id),formerCut:former.length>200,stamp};
+ return {mode:'canonical',generation:before.generation,found:true,requestedId:id,id:holder.id,redirected:holder.redirected||holder.id!==id,members,memberCut,films,filmCut,retired:retired.map(row=>({from:row.from_id,to:row.to_film_id})),limitations,name:named,keys,keysCut,formerIds:former.length>200?[]:former.map(row=>row.from_id),formerCut:former.length>200,stamp};
 }
 
 const META_SQL=`SELECT f.id AS film_id,f.original_title AS original_title,m.year AS year,m.poster AS poster,m.url AS url,(SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?)) LIMIT ?`;
