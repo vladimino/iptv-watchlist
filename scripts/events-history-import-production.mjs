@@ -144,12 +144,22 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
    try{
     response=await fetchImpl(url,attemptInit);
     if(!response||typeof response.arrayBuffer!=='function')throw stopWith('guard_untyped_error',3,'untyped_error','terminal');
-    if(PARITY_RETRYABLE_STATUS.has(response.status)){
+    const retryable=PARITY_RETRYABLE_STATUS.has(response.status),success=response.status>=200&&response.status<300;
+    if(retryable&&cls!=='d1_read'){
      kind='http_'+response.status;phase='status';
      try{await response.body?.cancel();}catch{}
-    }else if((response.status>=200&&response.status<300)||cls==='d1_read'){
+    }else if(success||cls==='d1_read'){
+     // A D1 read body is inspected for stated written rows BEFORE its status decides anything (precedence: observed accounting over a retryable status, the deadline or a permanent status).
      phase='body';
-     bytes=new Uint8Array(await response.arrayBuffer());
+     try{bytes=new Uint8Array(await response.arrayBuffer());}
+     catch(error){
+      if(error instanceof OperatorStop)throw error;
+      // A retryable status with an unreadable diagnostic body is an ordinary transient failure; a conclusive permanent status is never made retryable by an unavailable body: stop, keep the status and the uncertainty.
+      if(retryable){kind='http_'+response.status;phase='status';bytes=null;}
+      else if(!success){last={transport:transportOf(cls),class:cls,kind:'permanent_status_unreadable_body',phase:'body',status:response.status};throw stopWith('read_accounting',3,'unreadable_permanent_body','terminal',{writeUnknown:true,observed:'unreadable'});}
+      else throw error;
+     }
+     if(bytes&&retryable){accounting(new TextDecoder().decode(bytes),response.status);kind='http_'+response.status;phase='status';}
     }
    }catch(error){
     if(error instanceof OperatorStop)throw error;
@@ -158,8 +168,8 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
     kind=error?.name==='TimeoutError'||error?.name==='AbortError'?'timeout':phase==='body'?'body_stream':'network';
    }
    if(!kind){
-    if(overDeadline())throw deadlineStop();
     if(cls==='d1_read')accounting(new TextDecoder().decode(bytes),response.status);
+    if(overDeadline())throw deadlineStop();
     if(response.status>=200&&response.status<300){
      counters.completed++;
      return new Response([204,205].includes(response.status)?null:bytes,{status:response.status,statusText:response.statusText,headers:response.headers});

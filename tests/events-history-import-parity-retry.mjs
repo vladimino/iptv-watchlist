@@ -105,6 +105,12 @@ const netErr=()=>new TypeError('fetch failed');
  await v.fetchImpl(R2URL,{method:'GET'});v.guard.assertWithinDeadline();clock=2000;assert.throws(()=>v.guard.assertWithinDeadline(),error=>error.reason==='network');
 }
 {
+ // observed written rows take precedence over the deadline
+ let clock=0;const t=scripted([()=>{clock=5000;return new Response(JSON.stringify({success:true,result:[{success:true,results:[],meta:{rows_written:1}}]}),{status:200});}],{policy:{...PARITY_POLICY,deadlineMs:1000},now:()=>clock});
+ await assert.rejects(()=>t.fetchImpl(D1URL,{method:'POST',body:'{"sql":"SELECT 1"}'}),error=>error.reason==='unexpected_write');
+ assert.deepEqual(t.guard.report().stoppedBy,{by:'unexpected_rows_written',scope:'terminal'});
+}
+{
  // an untyped programming error is never retried as a transport fault
  const t=scripted([new RangeError('bug'),okR2]);
  await assert.rejects(()=>t.fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='guard_untyped_error');
@@ -190,6 +196,10 @@ function endpoints(w,{d1Fault=null,r2Fault=null}={}){
   if(fault==='hangbody')return hangBody(init.signal);
   if(fault==='throw')throw new TypeError('network down');
   if(fault==='body')return stream();
+  if(fault==='w503'||fault==='w429')return json({success:false,result:[{success:true,meta:{rows_written:1}}]},fault==='w503'?503:429);
+  if(fault==='f403body')return new Response(new ReadableStream({start(controller){controller.error(new TypeError('terminated'));}}),{status:403});
+  if(fault==='f503body')return new Response(new ReadableStream({start(controller){controller.error(new TypeError('terminated'));}}),{status:503});
+  if(fault==='h503')return new Response('<html>busy</html>',{status:503});
   if(typeof fault==='number')return json({success:false,errors:[{message:'unavailable'}]},fault);
   if(init.method==='GET')return json({success:true,result:{uuid:PRODUCTION_DATABASE_ID,name:'iptv'}});
   const body=JSON.parse(init.body);
@@ -268,6 +278,23 @@ const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity']
  {
   const r=await parity(w,{d1Fault:n=>n===3?'contradictory':null});
   assert.equal(r.error?.reason,'unexpected_write');assert.equal(stopReport(r.error).writeState,'unknown');assert.equal(stopReport(r.error).writes,null);assert.equal(r.net.log.d1.length,3);
+ }
+  // precedence: observed written rows beat a retryable status; a permanent status is never made retryable by an unreadable body; ordinary transient answers still recover
+ for(const [label,fault] of [['503 with written rows','w503'],['429 with written rows','w429']]){
+  const r=await parity(w,{d1Fault:n=>n===3?fault:null});
+  assert.equal(r.error?.reason,'unexpected_write',label);const sr=stopReport(r.error);
+  assert.equal(sr.writeState,'unknown',label);assert.equal(sr.writes,null,label);assert.equal(sr.reconciliationRequired,true,label);
+  assert.equal(r.net.log.d1.length,3,label+': one attempt, the next (valid) answer never masks it');assert.equal(diag(r).retryBudget.used,0,label);assert.equal(diag(r).observedAccounting,'nonzero',label);
+ }
+ {
+  const r=await parity(w,{d1Fault:n=>n===3?'f403body':null});
+  assert.equal(r.error?.reason,'read_accounting');const sr=stopReport(r.error);
+  assert.equal(sr.writeState,'unknown');assert.equal(sr.writes,null);assert.equal(sr.reconciliationRequired,true);
+  assert.equal(r.net.log.d1.length,3,'a permanent 403 with an unreadable body is one attempt');assert.equal(diag(r).retryBudget.used,0);assert.equal(diag(r).lastFailure.status,403);assert.deepEqual(diag(r).stoppedBy,{by:'unreadable_permanent_body',scope:'terminal'});
+ }
+ for(const [label,fault] of [['503 with an unreadable body','f503body'],['503 with an html body','h503']]){
+  const r=await parity(w,{d1Fault:n=>n===3?fault:null});
+  assert.equal(r.summary?.ok,true,label+': an ordinary transient 503 still recovers');assert.equal(diag(r).retryBudget.used,1,label);assert.equal(diag(r).failureKinds.http_503,1,label);
  }
  // exhaustion: the logical request is dispatched exactly retries+1 times; per-request stop, sanitized diagnostics, no result file
  {
