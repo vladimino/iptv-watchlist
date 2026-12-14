@@ -21,7 +21,7 @@
 // Canonical Films. The shadow credits are written against canonical film ids. The legacy Film merge moves only `film_person_credit`, so a shadow credit can still name a RETIRED Film. The reader never serves a
 // retired id as a second Film and never guesses its survivor's roles: a page that meets one fails closed with `person_filmography_noncanonical` (the invariant is coordinated with the Film merge and S4, not repaired on GET).
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
-import {holderSql,nativeIdsSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-key.js';
+import {externalIdProjection,holderSql,nativeKeyOf,readPersonSchema,resolvePersonId,SCHEMES,validKey} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {decodeCursor,encodeCursor,effectivePortrait,mergeFilmIds,membershipDigest,nameFactOf,originalName,pageLimit,PAGE_MAX_LIMIT,preferredName,projectAliases,ROLES,topNameFact} from './domain/canonical-person-read-model.js';
 
@@ -96,40 +96,6 @@ async function aliasPage(db, person, after, limit) {
   const rows = await many(db, ALIAS_SQL + tuple + ' ORDER BY a.record_id,a.kind,a.value,a.source LIMIT ?', [person, ...(after || []), limit + 1]);
   const page = rows.slice(0, limit);
   return {rows: page.map(aliasRow), more: rows.length > limit, last: page.length ? [page[page.length - 1].record_id, page[page.length - 1].kind, page[page.length - 1].value, page[page.length - 1].source] : null};
-}
-
-// The external keys of a Person, with their EFFECTIVE mapping. The keys are those the Person's own records carry (native keys computed from the record ids with nativeKeyOf, no explicit row needed) and its own
-// raw assertions. Whether a key is EFFECTIVELY this Person's is decided by the ONE holder function of the writers (holderSql, ADR 0242), never by an assertion flag: `holder` is `self`, `other` (another Person
-// holds it now: a native holder elsewhere, or the one trusted bridge holder), `ambiguous` (two Persons hold it, computed and never stored) or `none` (nobody holds it, e.g. only rejected rows). `effective` is true only for
-// `self`. Raw assertions keep their own flags and provenance under `assertions` and never change `holder`. No second resolver and no write; the work is one statement per forty of the Person's own keys.
-const KEY_BATCH = 45;
-async function externalIdProjection(db, person, recordIds, assertionRows) {
-  const entries = new Map();
-  const entry = (scheme, value) => { const key = scheme + '\u0000' + value; if (!entries.has(key)) entries.set(key, {scheme, value, native: false, holder: 'none', holderPersonId: null, effective: false, records: [], assertions: []}); return entries.get(key); };
-  for (const recordId of recordIds) {
-    const native = nativeKeyOf(recordId);
-    if (!native) continue;
-    const item = entry(native.scheme, native.value);
-    item.native = true; item.records.push(recordId);
-  }
-  for (const row of assertionRows) {
-    const item = entry(row.scheme, row.value);
-    item.assertions.push({recordId: row.record_id, source: row.source, obtained: row.obtained, trusted: Number(row.trusted) === 1 && Number(row.conflicting) === 0, conflicting: Number(row.conflicting) === 1, observedAt: row.observed_at});
-  }
-  const list = [...entries.values()];
-  for (let at = 0; at < list.length; at += KEY_BATCH) {
-    const chunk = list.slice(at, at + KEY_BATCH);
-    // One bound JSON array of [scheme,value] pairs: a fixed-shape statement whatever the chunk size (a UNION ALL of one term per key is a compound SELECT, which D1 refuses beyond a handful of terms).
-    const keys = "SELECT json_extract(j.value,'$[0]') AS scheme,json_extract(j.value,'$[1]') AS value FROM json_each(?) j";
-    const rows = await many(db, 'SELECT k.scheme AS scheme,k.value AS value,' + holderSql('k') + ' AS holder,EXISTS (SELECT 1 FROM person_record r WHERE r.record_id IN ' + nativeIdsSql('k') + ') AS native_held,(SELECT COUNT(DISTINCT e.person_id) FROM person_record_external_id e WHERE e.scheme=k.scheme AND e.value=k.value AND e.trusted=1 AND e.conflicting=0) AS trusted_holders FROM (' + keys + ') k', [JSON.stringify(chunk.map(item => [item.scheme, item.value]))]);
-    for (const row of rows) {
-      const item = entries.get(row.scheme + '\u0000' + row.value);
-      if (row.holder) { item.holder = row.holder === person ? 'self' : 'other'; item.holderPersonId = row.holder; }
-      else item.holder = Number(row.native_held) === 1 || Number(row.trusted_holders) > 1 ? 'ambiguous' : 'none';
-      item.effective = item.holder === 'self';
-    }
-  }
-  return list.sort((a, b) => (a.scheme < b.scheme ? -1 : a.scheme > b.scheme ? 1 : a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
 }
 
 // The portrait source rows of the member records (AIR-757), read through the current membership on record_id - never on the denormalized
