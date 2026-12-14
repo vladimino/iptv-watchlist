@@ -121,12 +121,14 @@ export async function externalIdProjection(db,person,recordIds,assertionRows){
 // The revision a claim stores is the revision its HOLDER has after this batch: the current one, plus one when this batch bumps that Person. Never another Person's revision.
 export const claimRevisionSql=(pid,bumped)=>"MAX(1,COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id="+pid+"),0)+CASE WHEN "+pid+" IN ("+(bumped.length?bumped.map(()=>'?').join(','):"''")+") THEN 1 ELSE 0 END)";
 // The keys a set of Persons touches: their evidence keys and the native keys of their records. `ids` is a list of bound Person ids.
-export const keysOfPersonsSql=n=>{const m=Array(n).fill('?').join(',');return "SELECT scheme,value FROM person_record_external_id WHERE person_id IN ("+m+") UNION SELECT 'tmdb_person',substr(record_id,19) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(record_id,22) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(record_id,14) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(record_id,17) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:director/*'";};
+export const keysOfPersonsSql=n=>{const m=Array(n).fill('?').join(',');return "SELECT scheme,value FROM person_record_external_id WHERE record_id IN (SELECT record_id FROM person_record WHERE person_id IN ("+m+")) UNION SELECT 'tmdb_person',substr(record_id,19) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:tmdb_actor/*' UNION SELECT 'tmdb_person',substr(record_id,22) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:tmdb_director/*' UNION SELECT 'letterboxd_person',substr(record_id,14) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:actor/*' UNION SELECT 'letterboxd_person',substr(record_id,17) FROM person_record WHERE person_id IN ("+m+") AND instr(record_id,char(0))=0 AND record_id GLOB 'person:director/*'";};
 export const keyParamsOf=ids=>[...ids,...ids,...ids,...ids,...ids]; // keysOfPersonsSql binds the id list five times
 // Re-derive the claims of a set of keys given as a SQL relation `keysSql` (columns scheme, value) with its bound parameters.
 // Only keys of a valid KEY_FORMS form take part: an invalid key is never claimed, and a stored claim of one is left in place for parity to report, not repaired here.
 export function claimsOfKeys(rawKeysSql,keyParams,bumped){
- const keysSql="SELECT kf.scheme AS scheme,kf.value AS value FROM ("+rawKeysSql+") kf WHERE "+validKeySql('kf');
+ // Keep validation outside the touched set. Pushing its scheme predicates into the evidence
+ // query can make SQLite walk every key of a scheme instead of seeking the member records.
+ const keysSql="WITH kf AS MATERIALIZED ("+rawKeysSql+") SELECT kf.scheme,kf.value FROM kf WHERE "+validKeySql('kf');
  return [
   // AIR-814: `(scheme,value) IN (SELECT ...)`, not a correlated EXISTS: SQLite planned the EXISTS form as a full `SCAN person_key_claim` (every row of the table read and the key relation re-evaluated per row; ~10^5 rows in production), where the row-value IN looks each key up through the table's primary key (`SEARCH ... USING INDEX sqlite_autoindex_person_key_claim_1 (scheme=? AND value=?)`). Same predicate: scheme and value are NOT NULL on both sides (an invalid key is filtered out by validKeySql), so a key without a stored claim matches nothing in either form.
   ["DELETE FROM person_key_claim WHERE (scheme,value) IN (SELECT k.scheme,k.value FROM ("+keysSql+") k) AND person_id IS NOT "+holderSql('person_key_claim'),[...keyParams]],
@@ -211,7 +213,10 @@ export function recordWriteStatements({person,records,at,bumped,assertSql}){
   for(const item of record.evidence){
    // Ordinary (re-)observation never clears a stored conflict: a conflicting row stays conflicting and untrusted, a conflict may be ADDED, and only a first or a non-conflicting row follows the incoming trust.
    statements.push(['INSERT INTO person_record_external_id (record_id,person_id,scheme,value,trusted,conflicting,source,obtained,observed_at,provenance_json) VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(record_id,scheme,value) DO UPDATE SET conflicting=MAX(person_record_external_id.conflicting,excluded.conflicting),trusted=CASE WHEN MAX(person_record_external_id.conflicting,excluded.conflicting)=1 THEN 0 ELSE excluded.trusted END,provenance_json=json_insert(person_record_external_id.provenance_json,\'$.events[#]\',json(?)) WHERE (excluded.conflicting=1 AND NOT '+EVENT_STORED+') OR (excluded.conflicting=0 AND person_record_external_id.conflicting=0 AND person_record_external_id.trusted IS NOT excluded.trusted)',[item.recordId,person,item.scheme,item.value,item.trusted,item.conflicting,item.source,item.obtained,item.observedAt,item.provenance,item.event,item.event]]);
-   keys.set(item.scheme+'\u0000'+item.value,[item.scheme,item.value]);
+   // The native pass already saw ALL admitted records. Evidence cannot change a native holder
+   // (even an ambiguous one), including when another record asserts that key as a bridge.
+   const key=item.scheme+'\u0000'+item.value;
+   if(!nativeFirst.has(key))keys.set(key,[item.scheme,item.value]);
   }
   // Aliases are bulk rows (10 per statement, 90 binds of the 100 D1 allows): the count of statements grows with a tenth of the aliases, so a long cast list never turns accepted input into a bounded refusal.
   for(let at0=0;at0<record.aliases.length;at0+=ALIAS_ROWS_PER_STATEMENT){
@@ -220,8 +225,6 @@ export function recordWriteStatements({person,records,at,bumped,assertSql}){
   }
   for(const item of record.credits)statements.push(['INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,record_id,role,source,source_ordinal) DO UPDATE SET character=COALESCE(film_person_credit_record.character,excluded.character),source_value=COALESCE(film_person_credit_record.source_value,excluded.source_value) WHERE (film_person_credit_record.character IS NULL AND excluded.character IS NOT NULL) OR (film_person_credit_record.source_value IS NULL AND excluded.source_value IS NOT NULL)',[item.filmId,item.recordId,person,item.role,item.source,item.sourceOrdinal,item.character,item.sourceValue,item.observedAt]]);
  }
- // Native keys of the admitted records are re-derived too, with or without an explicit evidence row of the record (ADR 0242: native identity is a function of the record id).
- for(const record of records){const native=nativeKeyOf(record.recordId);if(native&&validKey(native.scheme,native.value))keys.set(native.scheme+'\u0000'+native.value,[native.scheme,native.value]);}
  statements.push(...claimsOfList([...keys.values()],bumped));
  return statements;
 }
