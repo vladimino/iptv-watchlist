@@ -992,24 +992,33 @@ async function catalogAvailableRoute(env){
   // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
   try{answer=catalogAvailable({...inputs,index:seeded,freshness});}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
   try{await predictionScope.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
-  {const titled=await presentAvailableTitles(env,answer);if(titled)return titled;}
-  return json(answer);
+  return await finishAvailableAnswer(env,answer,()=>predictionScope.still(),finishComposition);
  }
  const legacyAnswer=catalogAvailable({...inputs,index:seeded,freshness});
  // A selected legacy route is observed again at the end: a route that moved during the request refuses, it never answers a mixed authority.
  if(routeObservation.legacy){try{await routeObservation.legacy.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
- {const titled=await presentAvailableTitles(env,legacyAnswer);if(titled)return titled;}
- return json(legacyAnswer);
+ return await finishAvailableAnswer(env,legacyAnswer,routeObservation.legacy?()=>routeObservation.legacy.still():null,finishComposition);
 }
-// AIR-937. Finds keeps the catalog record title unless the Film/Person marker is open. Eligibility, findsTitleKey and suppression have already run.
-// A marker that is not servable leaves the record title (the page stays). A move during the open read is the same typed 503 as the other title routes.
+// AIR-937. The title read is inside the composed answer, so the prediction, metadata and Watchlist observations close again after it, and the title marker closes last.
+// A reader that is not loaded (the vm stand-in) adds no read. The explicit legacy stand-in keeps the catalog record title. A held or unreadable marker is the typed 503, not that title.
+async function finishAvailableAnswer(env,answer,predictionClose,finishComposition){
+ const titled=await presentAvailableTitles(env,answer);
+ if(titled.refusal)return titled.refusal;
+ if(!titled.gate)return json(answer);
+ if(predictionClose){try{await predictionClose();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
+ const refused=await finishComposition();
+ if(refused)return refused;
+ return await titleReadFinish(env,titled.gate,json(answer));
+}
+// AIR-937. Finds keeps the catalog record title on the explicit legacy stand-in. Eligibility, findsTitleKey and suppression have already run.
+// held, unavailable and a generation move are the typed 503. They do not fall back to the unlabeled catalog title.
 async function presentAvailableTitles(env,answer){
- if(!answer||!Array.isArray(answer.films)||!answer.films.length)return null;
+ if(!answer||!Array.isArray(answer.films))return {gate:null,refusal:null};
  let gate;
- try{gate=await titleReadGate(env);}catch(error){if(TITLE_READ_REFUSALS.includes(error?.code))return null;throw error;}
- if(!gate||gate.mode!=='d1')return null;
- try{await presentSurfaceTitles(env,answer.films);}catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
- return null;
+ try{gate=await titleReadGate(env);}catch(error){const refused=titleReadRefusal(error);if(refused)return {gate:null,refusal:refused};throw error;}
+ if(!gate||gate.mode!=='d1'||!answer.films.length)return {gate,refusal:null};
+ try{await presentSurfaceTitles(env,answer.films);}catch(error){const refused=titleReadRefusal(error);if(refused)return {gate,refusal:refused};throw error;}
+ return {gate,refusal:null};
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the completed
 // programme (`completedShowsByTmdb`), otherwise from the record's own `shows`. Every other film is only looked at by the identity bridge

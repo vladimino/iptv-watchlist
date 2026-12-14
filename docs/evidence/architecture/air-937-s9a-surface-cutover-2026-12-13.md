@@ -8,7 +8,7 @@ offline wiring. Merging it is the live switch. No production read or write was r
 
 At an open Film/Person marker, `GET /api/programme`, `GET /api/watchlist` and `GET /api/catalog/available` call `applySurfaceTitles`.
 It paints `titleState` onto the film objects those routes already return. The local stand-in still uses `localizedTitleStore`. Finds
-keeps the catalog record title when the marker is not servable, so a Finds page without the domain does not become a 503.
+keeps the catalog record title only on the explicit legacy stand-in (and when the reader is not loaded). A held or unreadable marker is the typed 503, not the catalog title. The prediction, metadata and Watchlist fences close again after the title read.
 `findsTitleKey` still sees the record title, before the paint. Person names still come from the reviewed dictionary and the owner-review
 overlay. Shows, plot and eligibility are not painted. No `/film/` permalink is added. Events keep their stored text when there is no
 resolved canonical string. `catalogTitlesFromD1` remains the provisional source for admin dictionaries, ratings labels and enrichment.
@@ -21,7 +21,7 @@ The page states, agreed with the AIR-938 and AIR-939 review holds so a conflict 
 - `unavailable`: `title` is null, `titleReason` is the reader code, the link text is «Название недоступно».
 - `unproven`: the stored document title stays.
 
-A document title that the paint replaces or clears stays in `aliases`, so programme search still finds the Letterboxd name. Sort and search use the original for conflict, missing and unavailable. They do not sort on the status phrase. A failed display-title read marks the film `unavailable` and leaves the page on D1. It does not open the EPG compatibility mirror and it does not guess the document title.
+A document title that the paint replaces or clears stays in `aliases`. Programme search and Finds search both match that name. Sort and search use the original for conflict, missing and unavailable. They do not sort on the status phrase. A failed display-title read marks the film `unavailable` and leaves the page on D1. It does not open the EPG compatibility mirror and it does not guess the document title.
 
 ## Read accounting
 

@@ -1863,7 +1863,7 @@ function findsFacets(film){
 function findsSearchRank(film,context){
  const {normalized,tokens}=context.query;if(!tokens.length)return 0;
  const facets=findsFacets(film);
- const entry={names:searchTexts([filmSortName(film),film.original]),people:[],facets:[...facets.mechanics].flatMap(id=>searchTexts([id,MECHANIC_LABELS[id]])).concat([...facets.moods].flatMap(id=>searchTexts([id,moodLabel(id)]))).concat(searchTexts(film.genres||[])),synopsis:''};
+ const entry={names:searchTexts([filmSortName(film),film.original,...(film.aliases||[])]),people:[],facets:[...facets.mechanics].flatMap(id=>searchTexts([id,MECHANIC_LABELS[id]])).concat([...facets.moods].flatMap(id=>searchTexts([id,moodLabel(id)]))).concat(searchTexts(film.genres||[])),synopsis:''};
  return rankSearchEntry(entry,normalized,tokens,{titles:!!context.scopes.titles,people:false,plot:!!context.scopes.plot});
 }
 function findsPersonHit(film,context){return !!context?.people?.ready&&context.people.ids.has(String(film.id));}

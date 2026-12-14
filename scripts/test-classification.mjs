@@ -1102,6 +1102,9 @@ export const FILES={
  "catalog-availability-writes.mjs": {
   "suite": "core"
  },
+ "catalog-available-title-fence.mjs": {
+  "suite": "core"
+ },
  "catalog-available-user-facts.mjs": {
   "suite": "core"
  },
