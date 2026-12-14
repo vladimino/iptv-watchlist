@@ -1306,10 +1306,45 @@ export function deriveClassQueries(catalog){
    if(!gramStats.has(gram))gramStats.set(gram,{postings:null,bestTier3:null});
   }
  }
+ const posting=new Map();
+ const started=new Map();
+ for(const n of names){
+  const points=codePoints(n.text);
+  const seen=new Set();
+  for(let i=0;i+3<=points.length;i+=1){
+   const gram=points.slice(i,i+3).join('');
+   if(!gramStats.has(gram))continue;
+   if(!seen.has(gram)){
+    seen.add(gram);
+    if(!posting.has(gram))posting.set(gram,new Set());
+    posting.get(gram).add(n.filmId);
+   }
+   if(i===0){
+    if(!started.has(gram))started.set(gram,new Set());
+    started.get(gram).add(n.filmId);
+   }
+  }
+ }
  for(const [gram,stat] of gramStats){
-  const postings=gramPostings(catalog,gram);
-  const measure=bestTierForQuery(catalog,gram);
-  // Prefer grams whose intended best tier is substring (3): not dominated as exact/prefix for other films.
+  const parsed=Search.parseFilmSearchQuery(gram);
+  let measure,postings;
+  if(parsed.normalized!==gram){
+   postings=gramPostings(catalog,gram);
+   measure=bestTierForQuery(catalog,gram);
+  }else{
+   const exact=byExact.get(gram)||new Set();
+   const start=started.get(gram)||new Set();
+   const posts=posting.get(gram)||new Set();
+   const films=new Set([...exact,...start,...posts]);
+   const byTier={1:new Set(),2:new Set(),3:new Set()};
+   for(const id of films){
+    if(exact.has(id))byTier[1].add(id);
+    else if(start.has(id))byTier[2].add(id);
+    else byTier[3].add(id);
+   }
+   postings=posts;
+   measure={byTier,bestDistinct:byTier[1].size+byTier[2].size+byTier[3].size};
+  }
   if(measure.byTier[1].size>0||measure.byTier[2].size>0)continue;
   if(measure.byTier[3].size<1)continue;
   stat.postings=postings.size;
