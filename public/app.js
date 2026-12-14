@@ -392,7 +392,7 @@ function resolveFilm(routeId){
  const id=String(routeId??'');
  const own=(films||[]).find(item=>String(item.id)===id);
  const tmdb=routeTmdb(id);
- if(own&&!tmdb)return {film:own,source:'programme',status:'ready'};
+ if(own)return {film:own,source:'programme',status:'ready'};
  const settled=programmeReady||programmeRefreshError||(films||[]).length>0;
  if(!tmdb)return id?typedFilmView(id):{film:null,source:null,status:settled?'missing':'loading'};
  const owners=programmeTmdbOwners().get(tmdb);

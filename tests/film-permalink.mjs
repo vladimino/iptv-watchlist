@@ -229,9 +229,10 @@ reset();setFilms([lid('heat-1995','62',movie(62))]);
 live.held=entry(62);run('findsSource={films:[held],programmeRunId:"G1",generatedAt:null,ready:true,error:false,watchedMarkEnabled:false}');
 assert.equal(run('resolveFilm("tmdb_62").film.id'),'heat-1995','catalog to watchlist keeps the permalink and shows the watchlist film');
 assert.equal(fetches.length,0);
-// Two watchlist films proving one number: a conflict, never a guess.
+// Two watchlist films proving one number: the typed detail read, never a guess of one owner.
 reset();setFilms([lid('a','63',movie(63)),lid('b','63',movie(63))]);
-assert.equal(run('resolveFilm("tmdb_63").status'),'conflict');assert.equal(fetches.length,0);
+assert.equal(run('resolveFilm("tmdb_63").status'),'loading');
+assert.equal(fetches.length,1);assert.match(fetches[0].url,/\/api\/catalog\/film-id\/tmdb_63/);
 // A generation change refreshes the film in the background and keeps the old one on screen until the new answer arrives.
 reset();plan.set('/api/catalog/film/64',found(64,{title:'Старый'},'G1'));await open('tmdb_64');
 assert.equal(query('#film-screen-title').textContent,'Старый');assert.equal(fetches.length,1);
@@ -314,7 +315,7 @@ reset();
  const alias=run('resolveFilm("tmdb_90")');
  assert.deepEqual([alias.film.id,alias.status,alias.alias],['new1','ready',true],'the permalink opens the same member, not a second card');
  setFilms([upgraded,{...upgraded,id:'other'}]);
- assert.equal(run('resolveFilm("tmdb_90").status'),'conflict','two members claiming the number keep the conflict');
+ assert.equal(run('resolveFilm("tmdb_90").status'),'loading','two members claiming the number ask the typed detail read');
 }
 
 // The composed server result (not a hand-built record) drives the real canonicalisation, history and return, and the permalink opens the same member.
