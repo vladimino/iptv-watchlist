@@ -681,9 +681,9 @@ export async function catalogPeopleFromD1(env,ids,gate){
     if(!accept.has(role)&&!accept.has('person:'+role)&&!accept.has(row.person_id))continue;
     if(out[role])continue;
     let named;try{named=canonicalCreditName(row,declaredLanguage);}catch{throw failed('canonical_read_unavailable');}
-    if(!named.name)continue;
+    if(!named.accepted)continue;
     const reviewed=named.status==='owner'||named.status==='external';
-    out[role]={name:named.name,status:reviewed?'reviewed':'provisional',...(named.status==='owner'?{authority:'owner'}:{})};
+    out[role]={name:named.accepted,status:reviewed?'reviewed':'provisional',canonicalStatus:named.status,...(named.conflicts&&named.conflicts.length?{conflict:true}:{}),...(named.status==='owner'?{authority:'owner'}:{})};
     continue;
    }
    const role=row.role_id;
@@ -691,6 +691,14 @@ export async function catalogPeopleFromD1(env,ids,gate){
    if(out[role])continue;
    const status=row.status==='reviewed'?'reviewed':'provisional';
    out[role]={name:row.value,status,...(row.authority?{authority:row.authority}:{})};
+  }
+  if(personMode?.mode==='canonical'){
+   for(const holder of new Set(rows.map(row=>row.holder).filter(Boolean))){
+    const quoted=sqlQuote(holder);
+    const againFacts=await one(db,`SELECT ${PERSON_NAME_FACTS_SQL(quoted)} AS name_facts`);
+    const first=rows.find(row=>row.holder===holder);
+    if((againFacts?.name_facts??null)!==(first?.name_facts??null))throw failed('canonical_read_unavailable');
+   }
   }
   const again=await one(db,`SELECT mode,generation FROM canonical_person_authority WHERE id=1`);
   if(!personMode||!again||personMode.mode!==again.mode||personMode.generation!==again.generation)throw failed('canonical_read_unavailable');
@@ -700,35 +708,66 @@ export async function catalogPeopleFromD1(env,ids,gate){
 }
 
 const IDENTITY_MEMBER_CAP=200;
-const IDENTITY_CREDIT_CAP=400;
+const IDENTITY_FILM_CAP=200;
 const sqlQuote=value=>"'"+String(value).replace(/'/g,"''")+"'";
-// The canonical half of the retained D1 person identity route. Legacy mode returns without reading the shadow.
-// A retired Film credit is omitted (it is not served as a current Film). Member and credit lists are capped.
+// The same distinct-Film seek as S7 FILM_IDS_SQL (src/canonical-person-reader.js). One index seek per Film, not a GROUP BY over every source ordinal.
+export const PERSON_FILM_SEEK=`WITH RECURSIVE f(id) AS (SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>?) UNION ALL SELECT (SELECT MIN(film_id) FROM film_person_credit_record WHERE person_id=? AND role=? AND film_id>f.id) FROM f WHERE f.id IS NOT NULL LIMIT ?) SELECT id FROM f WHERE id IS NOT NULL`;
+async function personStamp(db,holder){
+ const rev=await one(db,`SELECT revision FROM canonical_revision WHERE kind='person' AND id=?`,[holder]);
+ const sig=await one(db,`SELECT group_concat(record_id,char(1)) AS sig FROM (SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id)`,[holder]);
+ return {revision:Number(rev?.revision??0),sig:sig?.sig??''};
+}
+export async function canonicalHolder(env,id){
+ const resolved=await resolvePersonId(env,id);
+ if(resolved.cycle||resolved.truncated)throw failed('canonical_read_unavailable');
+ return {id:resolved.id,redirected:resolved.redirected};
+}
+// The canonical half of the retained D1 person identity route. Legacy mode returns before any shadow read.
+// A truncated membership is not an identity. A retired Film on the seek is reported, not dropped as if the list were complete.
 export async function canonicalPersonRead(env,id){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  const before=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
- if(before?.mode!=='canonical')return {mode:before?.mode??'legacy'};
- const resolved=await resolvePersonId(env,id);
- if(resolved.cycle||resolved.truncated)throw failed('canonical_read_unavailable');
- let holder=resolved.id;
- let memberRows=await many(db,'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id LIMIT ?',[holder,IDENTITY_MEMBER_CAP+1]);
+ if(before?.mode!=='canonical')return {mode:before?.mode??'legacy',generation:before?.generation??null};
+ const holder=await canonicalHolder(env,id);
+ const stamp=await personStamp(db,holder.id);
+ const memberRows=await many(db,'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id LIMIT ?',[holder.id,IDENTITY_MEMBER_CAP+1]);
  if(!memberRows.length){
-  const record=await one(db,'SELECT person_id FROM person_record WHERE record_id=?',[resolved.id]);
-  if(record?.person_id){holder=record.person_id;memberRows=await many(db,'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id LIMIT ?',[holder,IDENTITY_MEMBER_CAP+1]);}
+  const after=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
+  const again=await personStamp(db,holder.id);
+  if(!after||after.mode!==before.mode||after.generation!==before.generation||again.revision!==stamp.revision||again.sig!==stamp.sig)throw failed('canonical_read_unavailable');
+  return {mode:'canonical',generation:before.generation,found:false,requestedId:id,id:holder.id,redirected:holder.redirected,stamp};
  }
- if(!memberRows.length)return {mode:'canonical',found:false,requestedId:id,id:resolved.id,redirected:resolved.redirected};
  const memberCut=memberRows.length>IDENTITY_MEMBER_CAP;
- const members=memberRows.slice(0,IDENTITY_MEMBER_CAP).map(row=>row.record_id);
- const credits=await many(db,"SELECT c.film_id AS filmId,c.record_id AS personId,c.role AS role FROM film_person_credit_record c WHERE c.person_id=? AND c.role IN ('actor','director') AND NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=c.film_id) GROUP BY c.film_id,c.record_id,c.role ORDER BY c.film_id,c.role,c.record_id LIMIT ?",[holder,IDENTITY_CREDIT_CAP+1]);
- const creditCut=credits.length>IDENTITY_CREDIT_CAP;
- const quoted=sqlQuote(holder);
+ const members=memberCut?[]:memberRows.map(row=>row.record_id);
+ const limitations=[];
+ let films={actor:[],director:[]},filmCut=false,retired=[];
+ if(!memberCut){
+  for(const role of ['actor','director']){
+   const rows=await many(db,PERSON_FILM_SEEK,[holder.id,role,'',holder.id,role,IDENTITY_FILM_CAP+1]);
+   if(rows.length>IDENTITY_FILM_CAP){filmCut=true;films=null;break;}
+   films[role]=rows.map(row=>row.id);
+  }
+  if(films){
+   const ids=[...new Set([...films.actor,...films.director])];
+   retired=ids.length?await many(db,`SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))`,[JSON.stringify(ids)]):[];
+   if(retired.length){
+    const dropped=new Set(retired.map(row=>row.from_id));
+    films={actor:films.actor.filter(id=>!dropped.has(id)),director:films.director.filter(id=>!dropped.has(id))};
+    limitations.push('retired_film_withheld');
+   }
+  }else limitations.push('films_withheld');
+ }else limitations.push('membership_truncated');
+ const quoted=sqlQuote(holder.id);
  let named;
  try{named=canonicalCreditName(await one(db,`SELECT ${PERSON_NAME_FACTS_SQL(quoted)} AS name_facts,${PERSON_ORIGINAL_SQL(quoted)} AS original`),declaredLanguage);}
  catch{throw failed('canonical_read_unavailable');}
+ const keys=memberCut?[]:await many(db,`SELECT e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,e.record_id AS recordId FROM person_record r JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? ORDER BY e.scheme,e.value,e.record_id LIMIT ?`,[holder.id,401]);
+ const former=await many(db,`SELECT from_id FROM person_redirect WHERE to_person_id=? ORDER BY from_id LIMIT ?`,[holder.id,201]);
  const after=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
- if(!after||after.mode!==before.mode||after.generation!==before.generation)throw failed('canonical_read_unavailable');
- return {mode:'canonical',found:true,requestedId:id,id:holder,redirected:resolved.redirected||holder!==id,members,memberCut,credits:credits.slice(0,IDENTITY_CREDIT_CAP),creditCut,name:named};
+ const again=await personStamp(db,holder.id);
+ if(!after||after.mode!==before.mode||after.generation!==before.generation||again.revision!==stamp.revision||again.sig!==stamp.sig)throw failed('canonical_read_unavailable');
+ return {mode:'canonical',generation:before.generation,found:true,requestedId:id,id:holder.id,redirected:holder.redirected||holder.id!==id,members,memberCut,films,filmCut,retired:retired.map(row=>({from:row.from_id,to:row.to_film_id})),limitations,name:named,keys:keys.length>400?[]:keys,keysCut:keys.length>400,formerIds:former.length>200?[]:former.map(row=>row.from_id),formerCut:former.length>200,stamp};
 }
 
 const META_SQL=`SELECT f.id AS film_id,f.original_title AS original_title,m.year AS year,m.poster AS poster,m.url AS url,(SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?)) LIMIT ?`;
