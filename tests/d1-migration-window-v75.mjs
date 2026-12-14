@@ -108,4 +108,71 @@ const effects = file => JSON.stringify(sql(file, 'SELECT * FROM watchlist_effect
  assert.doesNotMatch(sql(broken, "SELECT sql FROM sqlite_master WHERE name='watchlist_effect'")[0].sql, /discovery_handoff/);
 }
 
+// The CLI wrapper, not Op.execute: a committed rebuild whose digest moved is reported as committed and not accepted.
+{
+ const argv = () => ['node', 'op', '--target', 'iptv', '--apply', '--window', 'v75', '--through', '76', '--start', '75', '--confirm', 'apply', '--manifest-sha256', Op.v75ManifestSha256(), '--operator-sha256', Op.operatorSha256()];
+ const marks = [];
+ const deps = binding => ({binding, bookmark: async () => 'bm-' + marks.push(1)});
+ {
+  marks.length = 0;
+  const file = populate();
+  const add = () => sqliteRun(file, `INSERT INTO watchlist_effect (snapshot_id, effect, status, receipt, attempts, done_at) VALUES ('s1','retention','pending',NULL,0,NULL);`);
+  const db = d1Standin(file);
+  let sends = 0;
+  const binding = {prepare: text => db.prepare(text), async batch(statements) { sends++; add(); await db.batch(statements); }};
+  const out = await Op.runD1MigrationWindowProduction({argv: argv(), deps: deps(binding), clock: at(NOW)});
+  assert.equal(out.exit, 3);
+  assert.equal(out.result.reason, 'landed_invariant_failed');
+  assert.equal(out.result.writeState, 'committed');
+  assert.equal(out.result.writes, true);
+  assert.equal(out.result.retry, false);
+  assert.deepEqual(out.result.applied, []);
+  assert.equal(out.result.failedFileOutcome, 'landed');
+  assert.equal(out.result.failedFile.version, 76);
+  assert.equal(out.result.details.fileOutcome, 'landed');
+  assert.equal(out.result.postState.schemaVersion, 76);
+  assert.equal(out.result.bookmarkBefore, 'bm-1');
+  assert.equal(out.result.bookmarkAfter, 'bm-3');
+  assert.ok(out.result.bookmarks.before76);
+  assert.equal(sends, 1);
+  assert.equal(version(file), 76);
+ }
+ {
+  marks.length = 0;
+  const file = populate();
+  const db = d1Standin(file);
+  const binding = {prepare: text => db.prepare(text), async batch(statements) { try { await db.batch([...statements, db.prepare("INSERT INTO schema_contract (id, version, note) VALUES (0,0,'x')").bind()]); } catch (error) { throw new D1Error('statement', String(error.message)); } }};
+  const out = await Op.runD1MigrationWindowProduction({argv: argv(), deps: deps(binding), clock: at(NOW)});
+  assert.equal(out.result.reason, 'statement_failed');
+  assert.equal(out.result.writeState, 'none');
+  assert.equal(out.result.writes, false);
+  assert.equal(out.result.applied, undefined);
+  assert.equal(version(file), 75);
+ }
+ {
+  marks.length = 0;
+  const file = populate();
+  const db = d1Standin(file);
+  const binding = {prepare: text => db.prepare(text), async batch(statements) { await db.batch(statements); sqliteRun(file, 'DROP TABLE schema_contract'); throw new Error('lost'); }};
+  const out = await Op.runD1MigrationWindowProduction({argv: argv(), deps: deps(binding), clock: at(NOW)});
+  assert.equal(out.result.reason, 'write_uncertain');
+  assert.equal(out.result.writeState, 'unknown');
+  assert.equal(out.result.writes, null);
+  assert.equal(out.result.retry, false);
+  assert.equal(out.result.failedFileOutcome, 'unknown');
+  assert.equal(out.result.details.fileOutcome, 'unknown');
+ }
+ {
+  marks.length = 0;
+  const file = populate();
+  const db = d1Standin(file);
+  const binding = {prepare: text => db.prepare(text), async batch() { throw new Error('lost'); }};
+  const out = await Op.runD1MigrationWindowProduction({argv: argv(), deps: deps(binding), clock: at(NOW)});
+  assert.equal(out.result.reason, 'lost_response_not_landed');
+  assert.equal(out.result.writeState, 'none');
+  assert.equal(out.result.writes, false);
+  assert.equal(version(file), 75);
+ }
+}
+
 console.log('d1-migration-window-v75: ok');

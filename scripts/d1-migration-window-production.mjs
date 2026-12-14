@@ -511,17 +511,20 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
  }catch(error){
   const stop=normalize(error);
   const applied=ctx.applied||[];
-  // Aggregate outcome: a file whose batch may have committed is `unknown`; otherwise any committed file makes the run `committed` (partial); a refused or stopped-before run is `none`.
-  const writeState=ctx.writeState==='unknown'?'unknown':applied.length?'committed':'none';
+  // A batch that committed and then failed its preservation check is committed and not accepted: `applied` stays empty (nothing was accepted) and the file outcome is `landed`.
+  // Prefix commits and an unknown landing keep their existing meanings. A refusal before any commit stays `none`.
+  const landedUnaccepted=ctx.writeState==='committed'&&stop.details?.fileOutcome==='landed';
+  const writeState=ctx.writeState==='unknown'?'unknown':applied.length||landedUnaccepted?'committed':'none';
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
    try{postState=ctx.window==='v75'?v75View(await readV75(binding,{clock,root})):ctx.window==='v74'?v74View(await readV74(binding,{clock,root})):ctx.window==='v73'?v73View(await readV73(binding,{clock,root})):ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
+  const failedFileOutcome=stop.details?.fileOutcome==='landed'?'landed':ctx.writeState==='unknown'?'unknown':'not_applied';
   const details={...(stop.details||{})};delete details.applied;
-  return {exit:stop.exit,result:{reason:stop.reason,writeState,writes:writeState==='none'?false:applied.length?true:null,...(any?{retry:false,partial:applied.length>0&&stop.reason!=='usage',applied,
-   ...(ctx.submitted?{failedFile:ctx.submitted,failedFileOutcome:ctx.writeState==='unknown'?'unknown':'not_applied'}:{}),
+  return {exit:stop.exit,result:{reason:stop.reason,writeState,writes:writeState==='none'?false:applied.length||landedUnaccepted?true:null,...(any?{retry:false,partial:applied.length>0&&stop.reason!=='usage',applied,
+   ...(ctx.submitted?{failedFile:ctx.submitted,failedFileOutcome}:{}),
    ...(postState?{postState}:{}),...(ctx.beforeImage?{beforeImage:ctx.beforeImage}:{}),...(ctx.bookmark?{bookmarkBefore:ctx.bookmark}:{}),...(Object.keys(ctx.bookmarks||{}).length?{bookmarks:ctx.bookmarks}:{}),...(bookmarkAfter?{bookmarkAfter}:{})}:{}),
    ...(Object.keys(details).length?{details}:{})}};
  }

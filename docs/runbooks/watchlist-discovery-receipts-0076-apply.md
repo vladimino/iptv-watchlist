@@ -22,7 +22,7 @@ The numbered file [`migrations/0076_watchlist_discovery_receipts.sql`](../../mig
 | Manifest SHA-256 | `bfb1de640baa43dd9f54faa950c386892bba21f84cbb551e63b3117f51372df0` |
 | v75 reference SHA-256 | `d97814208924b494c3a1cfe8bc9cc417d5d60f82b18d1a359d38b29ddc9c6b95` |
 
-The operator SHA-256 and the D1 UUID are read from `status` immediately before a GO. The operator refuses a database that is not a verified v75, a partial carrier, a leftover `watchlist_effect_staged`, or an authority row that is not a single row.
+The operator SHA-256 is printed by `status`. `status` does not print the database UUID. The production transport checks the pinned account and the database UUID and name (`describe`) before any statement, and a mismatch refuses the run. The GO names that pinned UUID, the operator digest from `status`, and the executor. The operator refuses a database that is not a verified v75, a partial carrier, a leftover `watchlist_effect_staged`, or an authority row that is not a single row.
 
 ## Actor and path
 
@@ -30,7 +30,7 @@ The Executor runs `scripts/d1-migration-window-production.mjs` with `--window v7
 
 The batch is one transaction. The guard inlines the observed `watchlist_authority` mode, writes and generation and the `prediction_shadow_ack` row count as literals, and lower-bounds `watchlist_current.version`. The production binding accepts no parameters. A marker change after the last read aborts the batch before DDL.
 
-Outcomes, as for the v74 window: transport `ok` / `lost_response` / `rejected`; landing `landed` (version 76, verified chain, the thirteen new objects, wake `off`, zero acknowledgement rows, zero watermark rows) or `not_landed` (version 75, no new object, no scratch table) or `unknown`; invariants `hold` only when the authority row, the effect digest and the shadow-ack count are unchanged and the current version did not decrease. Landed with a failed invariant is a stop and is not retried. Not landed is not retried. Unknown is a stop. There is no schema rollback: code rollback does not undo the DDL. Recovery after a partial or unknown landing is a separate owner-reviewed forward fix.
+Outcomes, as for the v74 window: transport `ok` / `lost_response` / `rejected`; landing `landed` (version 76, verified chain, the thirteen new objects, wake `off`, zero acknowledgement rows, zero watermark rows) or `not_landed` (version 75, no new object, no scratch table) or `unknown`; invariants `hold` only when the authority row, the effect digest and the shadow-ack count are unchanged and the current version did not decrease. Landed with a failed invariant is a stop: the CLI reports `writeState: committed`, `writes: true`, `failedFileOutcome: landed`, `retry: false`, the readback and the before/after bookmarks. It is not an accepted apply and it is not `not_applied`. Not landed is not retried and reports no write. Unknown is a stop. There is no schema rollback: code rollback does not undo the DDL. Recovery after a landed-unaccepted, partial or unknown landing is a separate owner-reviewed forward fix.
 
 ## Preconditions, read live before a GO
 
@@ -42,7 +42,7 @@ Outcomes, as for the v74 window: transport `ok` / `lost_response` / `rejected`; 
 
 - `schema_contract.version` is 76, one row, with the 0076 note.
 - The chain fingerprint matches the v75 reference at version 76, including the unchanged 0073 fence and the unchanged 0075 table.
-- `watchlist_effect` allows `discovery_handoff`, the effect digest equals the pre-apply digest, and `watchlist_effect_staged` is absent.
+- `watchlist_effect` allows `discovery_handoff`, the effect digest equals the pre-apply digest, and `watchlist_effect_staged` is absent. The independent readback runs `PRAGMA foreign_key_check(watchlist_effect)` on the rebuilt table. A database-wide `integrity_check` or `foreign_key_check` is not part of this readback.
 - Wake is the single row `off` / 0. Acknowledgement and watermark have zero rows. `watchlist_authority` is unchanged. `prediction_shadow_ack` row count is unchanged. Capture is not set.
 
 ## Offline proof
