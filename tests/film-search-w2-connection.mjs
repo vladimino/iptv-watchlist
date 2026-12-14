@@ -4,6 +4,7 @@ import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {Agent} from 'undici';
 import {createW2Adapter,W2AdapterError} from '../scripts/film-search-w2-adapter.mjs';
+import {openTraversalSession,traversalDbFromW2Adapter,createBudget} from '../scripts/film-search-r2-harness.mjs';
 
 const UUID='11111111-2222-4333-8444-555555555555';
 const NAMES=['film_search_term','film_search_term_by_film','film_search_sort','film_search_sort_order'];
@@ -135,6 +136,49 @@ try{
 }finally{
  await stuckPool.destroy();
  await closeServer(stuck);
+}
+
+function gap(){
+ return {pool:'undici_agent',readbackMark:process.hrtime.bigint(),deriveDoneMark:process.hrtime.bigint(),firstRequestMs:null,msReadbackToFirstRequest:null,firstRequestOrdinal:null};
+}
+
+const isolated=await listen();
+const load=adapter(isolated.origin,fetch);
+try{
+ await schemaSelect(load);
+ const session=openTraversalSession(load);
+ const budget=createBudget();
+ budget.preTraversal=gap();
+ const db=traversalDbFromW2Adapter(session.adapter,budget);
+ await db.prepare('SELECT name FROM sqlite_master WHERE name IN (?,?,?,?)').bind(...NAMES).all();
+ assert.equal(isolated.hits.length,2);
+ assert.notEqual(isolated.hits[0].id,isolated.hits[1].id,'openTraversalSession does not reuse the load socket');
+ assert.equal(isolated.sockets.get(isolated.hits[0].id).closed,false);
+ await session.close();
+ await assert.rejects(()=>db.prepare('SELECT 1').bind().all());
+ assert.equal(isolated.hits.length,2,'closing the session does not send another request');
+}finally{
+ await closeServer(isolated);
+}
+
+const isolatedStop=await listen({answer:false});
+const stopLoad=adapter(isolatedStop.origin,fetch,{timeoutMs:400});
+const stopSession=openTraversalSession(stopLoad);
+try{
+ const budget=createBudget();
+ budget.preTraversal=gap();
+ const db=traversalDbFromW2Adapter(stopSession.adapter,budget);
+ let hung;
+ const outcome=await Promise.race([
+  db.prepare('SELECT 1').bind().all().then(()=>'answered',error=>error),
+  new Promise(resolve=>{hung=setTimeout(()=>resolve('hung'),10_000);}),
+ ]);
+ clearTimeout(hung);
+ assert.equal(outcome?.code,'stop');
+ assert.equal(isolatedStop.hits.length,1);
+}finally{
+ await stopSession.close();
+ closeServer(isolatedStop);
 }
 
 console.log('ok film-search-w2-connection');

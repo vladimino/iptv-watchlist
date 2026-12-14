@@ -546,7 +546,9 @@ export function captureStopContext(budget,ctx){
   errorCode:controlledCode(ctx.errorCode),
   providerStatus:Number.isInteger(ctx.providerStatus)?ctx.providerStatus:null,
   readerReason:controlledCode(ctx.readerReason),
-  requestOrdinal:Number.isInteger(ctx.requestOrdinal)?ctx.requestOrdinal:(Number.isInteger(budget.preTraversal?.firstRequestOrdinal)?budget.preTraversal.firstRequestOrdinal:null),
+  // Zero-based index in the shared shadow request log of the request that was dispatched.
+  // Null when the STOP happened before a send. Never the first traversal request's ordinal.
+  requestOrdinal:Number.isInteger(ctx.requestOrdinal)?ctx.requestOrdinal:null,
  };
  return budget.stopContext;
 }
@@ -593,6 +595,7 @@ export function createReadOnlyTraversalDb({sendQuery,budget,accounting=null}={})
  if(!budget)throw new R2HarnessError('configuration','budget is required');
  let chain=Promise.resolve();
  async function critical(sql,params){
+  try{
   assertNotStopped(budget);
   const screened=assertReadOnly(sql);
   const base={fingerprint:sqlFingerprint(screened),operation:sqlOperation(screened),requestKind:'query',statements:1,binds:(params||[]).length};
@@ -610,7 +613,7 @@ export function createReadOnlyTraversalDb({sendQuery,budget,accounting=null}={})
   try{
    answer=await sendQuery(screened,params||[]);
   }catch(error){
-   captureStopContext(budget,{kind:'in_flight',...base,elapsedMs:Date.now()-startedAt,errorCode:error?.code,providerStatus:error?.details?.status});
+   captureStopContext(budget,{kind:'in_flight',...base,elapsedMs:Date.now()-startedAt,errorCode:error?.code,providerStatus:error?.details?.status,requestOrdinal:budget.dispatchedOrdinal});
    budget.inFlight=null;
    throw latchStop(budget,error);
   }
@@ -621,8 +624,11 @@ export function createReadOnlyTraversalDb({sendQuery,budget,accounting=null}={})
    accounting?.push?.({sql:screened,params:params||[],meta,rows:answer.results.length});
    return {results:answer.results,meta};
   }catch(error){
-   captureStopContext(budget,{kind:'response_validation',...base,elapsedMs:Date.now()-startedAt,errorCode:error?.code});
+   captureStopContext(budget,{kind:'response_validation',...base,elapsedMs:Date.now()-startedAt,errorCode:error?.code,requestOrdinal:budget.dispatchedOrdinal});
    throw latchStop(budget,error);
+  }
+  }finally{
+   budget.dispatchedOrdinal=null;
   }
  }
  async function runSelect(sql,params){
@@ -680,8 +686,10 @@ export function traversalDbFromW2Adapter(adapter,budget,accounting=null){
   accounting,
   async sendQuery(sql,params){
    const before=adapter.requests.length;
+   budget.dispatchedOrdinal=before;
    if(budget.preTraversal&&budget.preTraversal.firstRequestOrdinal==null){
-    budget.preTraversal.firstRequestMs=Date.now()-budget.preTraversal.markedAt;
+    budget.preTraversal.firstRequestMs=budget.preTraversal.deriveDoneMark?msSince(budget.preTraversal.deriveDoneMark):null;
+    budget.preTraversal.msReadbackToFirstRequest=budget.preTraversal.readbackMark?msSince(budget.preTraversal.readbackMark):null;
     budget.preTraversal.firstRequestOrdinal=before;
    }
    const item=await adapter.db.prepare(sql).bind(...params).all();
@@ -714,15 +722,20 @@ export function openTraversalSession(adapter){
  };
 }
 
+function msSince(mark){
+ return Math.round(Number(process.hrtime.bigint()-mark)/1e4)/100;
+}
+
 export function publicPreTraversal(gap){
  if(!gap)return null;
  return {
   pool:gap.pool,
+  imageMs:gap.imageMs??null,
   deriveMs:gap.deriveMs,
   deriveCpuUserUs:gap.deriveCpuUserUs,
   deriveCpuSystemUs:gap.deriveCpuSystemUs,
-  msReadyToDeriveDone:gap.msReadyToDeriveDone,
   firstRequestMs:gap.firstRequestMs,
+  msReadbackToFirstRequest:gap.msReadbackToFirstRequest??null,
   firstRequestOrdinal:gap.firstRequestOrdinal,
  };
 }
@@ -2057,11 +2070,15 @@ async function runShadowLifecycleBody({
   tableCounts.film_search_sort={exported:exported.film_search_sort?.rows?.length??0,loaded:rebuilt.sorts.length,source:'rebuilt'};
  }
  const phaseRebuild=indexMode==='rebuild'?budgetSnapshot(runBudget,{requests:shadowAdapter.requests?.length??null}):null;
+ const readbackMark=process.hrtime.bigint();
  runBudget.phase='index_image';
+ const imageMark=process.hrtime.bigint();
  let image;
+ let imageMs=null;
  try{
   image=indexImageConsistency(catalog,termRows,sortRows);
   if(indexMode==='rebuild')assertRebuiltSrcMask(catalog,termRows);
+  imageMs=msSince(imageMark);
  }catch(error){
   const d=error?.details||{};
   runBudget.indexImage={code:controlledCode(error?.code),expected:Number.isFinite(d.expected)?d.expected:null,actual:Number.isFinite(d.actual)?d.actual:null,
@@ -2069,20 +2086,22 @@ async function runShadowLifecycleBody({
    srcMaskRows:Number.isFinite(d.rows)?d.rows:null,srcMaskExpected:Number.isFinite(d.expected)?d.expected:null,srcMaskActual:Number.isFinite(d.actual)?d.actual:null};
   throw error;
  }
- const readyAt=Date.now();
  const deriveCpuAt=process.cpuUsage();
  const deriveMark=process.hrtime.bigint();
  const derived=deriveClassQueries(catalog);
  const deriveCpu=process.cpuUsage(deriveCpuAt);
+ const deriveDoneMark=process.hrtime.bigint();
  const session=openTraversalSession(shadowAdapter);
  runBudget.preTraversal={
   pool:session.pool,
-  deriveMs:Math.round(Number(process.hrtime.bigint()-deriveMark)/1e4)/100,
+  imageMs,
+  deriveMs:Math.round(Number(deriveDoneMark-deriveMark)/1e4)/100,
   deriveCpuUserUs:deriveCpu.user,
   deriveCpuSystemUs:deriveCpu.system,
-  msReadyToDeriveDone:Date.now()-readyAt,
-  markedAt:Date.now(),
+  readbackMark,
+  deriveDoneMark,
   firstRequestMs:null,
+  msReadbackToFirstRequest:null,
   firstRequestOrdinal:null,
  };
  const traversalDb=traversalDbFromW2Adapter(session.adapter,runBudget);
