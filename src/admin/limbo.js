@@ -194,7 +194,9 @@ function limboQueueForHealth(queue,now){
 }
 function limboEvaluate(snapshot,nowMs){
  const now=new Date(nowMs).toISOString(),run=snapshot.tuple.programmeRunId;
- const films=snapshot.films.map(record=>({...record,observedAt:now}));
+ // The evaluation clock is stamped on the loaded records themselves instead of a second copy of every Film: each evaluation overwrites it before reading.
+ const films=snapshot.films;
+ for(const record of films)record.observedAt=now;
  const queue=snapshot.queueBody?limboQueueForHealth(snapshot.queueBody,now):snapshot.queue.present?{observedAt:now}:null;
  const index=snapshot.observations,readable=limboIndexReadable(index);
  return DataHealth.evaluateDataHealth({
@@ -248,10 +250,19 @@ function limboWithActions(items,snapshot,nowMs){
   for(const record of index.records)byKey.set(record.key,limboJudgeRecord(record,index,coordination,nowIso,nowMs));
  }
  const checked=coordination?.judged===true;
- return items.map(item=>{
-  if(item.kind!=='observation')return {...item,ownerAction:{now:false,checked:true,capability:null,reason:'not_this_page'}};
-  return {...item,ownerAction:byKey.get(item.subjectId)||{now:false,checked,capability:null,reason:checked?'not_indexed':'not_checked'}};
- });
+ // The items are the caller's own fresh array: the action is attached in place, never by copying every item again.
+ for(const item of items)item.ownerAction=item.kind!=='observation'?{now:false,checked:true,capability:null,reason:'not_this_page'}:byKey.get(item.subjectId)||{now:false,checked,capability:null,reason:checked?'not_indexed':'not_checked'};
+ return items;
+}
+// One evaluation turned into Limbo items without holding the whole evaluation beside them: the summary keeps what the routes answer from it, and each issue is released once its item exists.
+function limboEvaluateItems(snapshot,nowMs){
+ let health=limboEvaluate(snapshot,nowMs);
+ if(health.error)return {error:health.error};
+ const summary={now:health.now,clock:health.clock,thresholds:health.thresholds,coverage:health.scope.coverage,filmsObserved:health.scope.subjects.films.length,observationsObserved:health.scope.subjects.observations.length,context:LimboInventory.limboContext(health)};
+ const issues=health.issues;
+ health=null;
+ const items=LimboInventory.limboItems({issues},{films:snapshot.films,observations:limboIndexReadable(snapshot.observations)?snapshot.observations.records:[],release:true});
+ return {summary,items};
 }
 function limboAttentionView(filter,snapshot,items){
  const observations=snapshot.observations,checked=snapshot.coordination?.judged===true;
@@ -293,14 +304,14 @@ async function adminLimboRoute(request,env,url){
  if(pin&&!limboSameTuple(pin,snapshot.tuple))return adminError('stale_pin',409);
  let nowMs=Date.now(),inner=null;
  if(cursor!==null){const decoded=limboDecodeCursor(cursor,snapshot.tuple);if(!decoded)return adminError('stale_cursor',400);nowMs=decoded.nowMs;inner=decoded.inner;}
- const health=limboEvaluate(snapshot,nowMs);
- if(health.error)return adminError('evaluation_failed',500);
- const all=limboWithActions(LimboInventory.limboItems(health,{films:snapshot.films,observations:limboIndexReadable(snapshot.observations)?snapshot.observations.records:[]}),snapshot,nowMs);
+ const evaluated=limboEvaluateItems(snapshot,nowMs);
+ if(evaluated.error)return adminError('evaluation_failed',500);
+ const health=evaluated.summary,all=limboWithActions(evaluated.items,snapshot,nowMs);
  const filtered=LimboInventory.filterLimboItems(all,filter);
  if(filtered.error)return adminError(filtered.error,400);
  const page=LimboInventory.pageLimboItems(filtered.items,{limit,key:filtered.key,cursor:inner});
  if(page.error)return adminError(page.error,400);
- const context=LimboInventory.limboContext(health);
+ const context=health.context;
  const attentionView=limboAttentionView(filter,snapshot,all);
  const counts=LimboInventory.limboCounts(all);
  counts.actionNow=attentionView.now;counts.actionNowByCause=attentionView.byCause;
@@ -314,7 +325,7 @@ async function adminLimboRoute(request,env,url){
   attention:{mode:attentionView.mode,checked:attentionView.checked,reason:attentionView.reason,now:attentionView.now},
   items:page.items,nextCursor:page.nextCursor?limboEncodeCursor(snapshot.tuple,nowMs,page.nextCursor):null,total:page.total,
   counts,filmStates,
-  coverage:{films:health.scope.coverage.films,filmsObserved:health.scope.subjects.films.length,observations:limboObservationCoverage(snapshot.observations),observationsObserved:health.scope.subjects.observations.length},
+  coverage:{films:health.coverage.films,filmsObserved:health.filmsObserved,observations:limboObservationCoverage(snapshot.observations),observationsObserved:health.observationsObserved},
   context:context.issues,unread:context.unread,
   thresholds:health.thresholds,
   vocabulary:{kinds:LimboInventory.LIMBO_KINDS,subsystems:LimboInventory.LIMBO_SUBSYSTEMS,causes:LimboInventory.LIMBO_CAUSES},

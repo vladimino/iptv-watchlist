@@ -117,18 +117,47 @@ function historyLoader(source){
   .replace(alias,'const historyEventId=eventIdOf;\nexport {historyEventId};\n')
   .replace(/^import fs from 'node:fs';\r?\n/m,'').replace(/^import vm from 'node:vm';\r?\n/m,'');
 }
+// AIR-921 (ADR 0245 P17e): the Predictions readers of P17a-d and the P2 repository they read, scoped behind the ONE route seam of src/film-prediction-wiring.js. The dormant seam answers `legacy`
+// and reads nothing, so every `film_id` branch is in the bundle but unreachable until P11 replaces the seam. `PredictionMigrationControl`, `PredictionD1`, `PredictionAux`, `FilmAggregateResolver`,
+// `CanonicalReadModel`, `CanonicalCatalogReader`, `TitleSourceCarrier`, `FilmMetadataProvenance`, `CatalogEnrichmentPlan`, `FilmPersonAuthority` and `Sha256Sync` must already be in scope.
+// The three Worker globals the consumers test with `typeof` are defined LAST, from the one wiring object. `PREDICTION_WIRING_LINE` is the single statement that names the seam.
+export const PREDICTION_WIRING_LINE='const PredictionWiring=FilmPredictionWiring.createPredictionWiring(FilmPredictionWiring.DORMANT_SEAM);';
+export const PREDICTION_READER_GLOBALS=Object.freeze([
+ 'const PredictionFilmState=Object.freeze({readerFor:env=>PredictionWiring.filmStateReader(env)});',
+ 'const PredictionComputedDiagnostics=Object.freeze({readerFor:env=>PredictionWiring.computedDiagnostics(env)});',
+ 'const PredictionViewRead=Object.freeze({select:env=>PredictionWiring.viewRead.select(env)});',
+]);
+export function scopedPredictionReaders(){
+ return scopedImports('src/prediction-model-input.js','PredictionModelInput','const {sha256Hex,valueDigest,normalizeValue}=FilmMetadataProvenance;\nconst {canonicalJson}=CatalogEnrichmentPlan;\nconst {database,failed,many,readAuthority,readSource}=FilmPersonAuthority;\nconst {CANONICAL_READ_CHUNK,displayPersonNames,displayTitles,resolveRedirects}=CanonicalReadModel;\nconst {catalogFilmIdentityProofs}=CanonicalCatalogReader;\nconst {canonicalCreditName,originalName}=CanonicalPersonReadModel;\nconst {declaredLanguage}=LocalizationSources;\nconst {TITLE_SOURCE_ORDER,titleSourceValueBound}=TitleSourceCarrier;',{extra:exportedClasses('src/prediction-model-input.js')})+'\n'
+  +scopedImports('src/prediction-shadow-backfill.js','PredictionShadowBackfill','const {digestOf,passIdOf,startPass,advance,resumePass,readControl,readJournalPage,verifyCoverage,EVENT_TYPES,MAX_PAGE}=PredictionMigrationControl;',{extra:exportedClasses('src/prediction-shadow-backfill.js')})+'\n'
+  +scopedImports('src/film-prediction-reconciler.js','FilmPredictionReconciler','const {sha256Hex}=Sha256Sync;\nconst {canonicalJson}=CatalogEnrichmentPlan;',{extra:exportedClasses('src/film-prediction-reconciler.js')})+'\n'
+  +scopedImports('src/film-prediction-repository.js','FilmPredictionRepository','const {sha256Hex}=Sha256Sync;\nconst {canonicalJson}=CatalogEnrichmentPlan;\nconst {leaseGuardStatement}=PredictionD1;\nconst {writerGuardStatement}=PredictionMigrationControl;\nconst {markerGuard,stageSettleStatements}=PredictionAux;\nconst {BASIS_COLUMNS,BASIS_VERSION}=PredictionModelInput;\nconst {verifyOperation,ACK_BATCH_STATEMENTS}=PredictionShadowBackfill;\nconst Rec=FilmPredictionReconciler;',{transform:reconcilerNamespace,extra:exportedClasses('src/film-prediction-repository.js')})+'\n'
+  +scopedImports('src/film-prediction-read-facade.js','FilmPredictionReadFacade','',{extra:exportedClasses('src/film-prediction-read-facade.js')})+'\n'
+  +scopedImports('src/film-prediction-film-state.js','FilmPredictionFilmState','',{extra:exportedClasses('src/film-prediction-film-state.js')})+'\n'
+  +scopedImports('src/film-prediction-selection.js','FilmPredictionSelection','',{extra:exportedClasses('src/film-prediction-selection.js')})+'\n'
+  +scopedImports('src/film-prediction-computed-diagnostics.js','FilmPredictionComputedDiagnostics','const {RETRY_BUDGET,CATEGORY_OF_TIER}=FilmPredictionSelection;\nconst {sha256Hex}=Sha256Sync;',{extra:exportedClasses('src/film-prediction-computed-diagnostics.js')})+'\n'
+  +scopedImports('src/prediction-view-reader.js','PredictionViewReader','const {MAX_FILMS_PER_CALL}=FilmPredictionReadFacade;\nconst {resolveFilmIdentityBatch,fenceFilmIdentities,createStatementBudget,IDENTITY_MAX_ROUNDS,IDENTITY_MAX_FILMS}=FilmAggregateResolver;',{extra:exportedClasses('src/prediction-view-reader.js')})+'\n'
+  +scopedImports('src/film-prediction-wiring.js','FilmPredictionWiring','const {createFilmPredictionRepository}=FilmPredictionRepository;\nconst {createPredictionReadFacade,ROUTES}=FilmPredictionReadFacade;\nconst {createFilmStateReader,legacySentinel}=FilmPredictionFilmState;\nconst {createComputedDiagnostics,ComputedDiagnosticsError}=FilmPredictionComputedDiagnostics;\nconst {createPredictionViewRead,resolveStorageKeys}=PredictionViewReader;',{extra:exportedClasses('src/film-prediction-wiring.js')})+'\n'
+  +[PREDICTION_WIRING_LINE,...PREDICTION_READER_GLOBALS].join('\n');
+}
+function reconcilerNamespace(source){
+ const pattern=/^import \* as Rec from '\.\/film-prediction-reconciler\.js';\r?\n/m;
+ if(!pattern.test(source))throw new Error('src/film-prediction-repository.js: the reconciler namespace import no longer matches the Worker replacement');
+ return source.replace(pattern,'');
+}
+
 export function scopedFilmAggregate(){
  const resolver='src/film-aggregate-resolver.js',aggregate='src/film-aggregate.js',history='src/film-history-aggregate.js';
  return scoped('src/sha256-sync.js','Sha256Sync')+'\n'
   +scopedImports('src/claim-ledger-veto.js','ClaimLedgerVeto','const {failed,one}=FilmPersonAuthority;\nconst {HISTORICAL_INFERRED_RULE}=IdentityEvidenceVocabulary;')+'\n'
-  +scopedImports(resolver,'FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:exportedClasses(resolver)})+'\n'
+  +scopedImports(resolver,'FilmAggregateResolver','const {sha256Hex}=Sha256Sync;\nconst {database,many,readAuthority,readBatch}=FilmPersonAuthority;\nconst {classifyClaimLedger}=ClaimLedgerVeto;\nconst {ledgerRowShapeValid}=IdentityEvidenceVocabulary;',{extra:exportedClasses(resolver)})+'\n'
   // AIR-848: the availability binder (publish attachment plans, Discovery late attachment) reads the resolver's guard and batch; PublishedEpg and DiscoveryAuthority, scoped earlier, late-bind it by name.
   +scopedImports('src/availability-binding.js','AvailabilityBinding','const {resolveFilmIdentityBatch,createStatementBudget,captureGuardPayload,captureGuardSql}=FilmAggregateResolver;\nconst {database,many,one}=FilmPersonAuthority;')+'\n'
   +scopedImports(aggregate,'FilmAggregate','const {sha256Hex}=Sha256Sync;\nconst {CREDIT_SELECTION_SQL,database}=FilmPersonAuthority;\nconst {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT}=FilmAggregateResolver;\nconst {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility}=PredictionLidOnly;',{extra:exportedClasses(aggregate)})+'\n'
   +scoped('src/film-readiness.js','FilmReadiness')+'\n'
   +scopedImports('src/domain/film-dimension-parity.js','FilmDimensionParity','const {isOwnerProjection,resolveLocalization}=LocalizationSources;')+'\n'
   +scopedImports('src/film-readiness-reader.js','FilmReadinessReader','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {countedDatabase,fenceOf,row,digestOf,aliases,pointerRow}=FilmAggregate;\nconst {predictionEvidence}=FilmReadiness;\nconst {predictionFacts}=FilmDimensionParity;')+'\n'
-  +scopedImports('src/film-readiness-composition.js','FilmReadinessComposition','const {readFilmAggregate,readSections}=FilmAggregate;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {deriveReadiness}=FilmReadiness;\nconst {beginPredictionEvidence,finishPredictionEvidence}=FilmReadinessReader;')+'\n'
+  +scopedImports('src/film-readiness-composition.js','FilmReadinessComposition','const {readFilmAggregate,readSections,countedDatabase,aliases}=FilmAggregate;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {deriveReadiness,predictionEvidence}=FilmReadiness;\nconst {beginPredictionEvidence,finishPredictionEvidence}=FilmReadinessReader;')+'\n'
   +scoped('src/film-readiness-binding.js','FilmReadinessBinding')+'\n'
   +scopedImports('src/film-aggregate-route.js','FilmAggregateRoute','const {handleFilmAggregateRequest}=FilmAggregate;\nconst {readFilmReadiness}=FilmReadinessComposition;\nconst {workerPredictionReader}=FilmReadinessBinding;')+'\n'
   +scopedImports(history,'FilmHistoryAggregate','const {sha256Hex}=Sha256Sync;\nconst {database}=FilmPersonAuthority;\nconst {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET}=FilmAggregateResolver;\nconst {aliases:authorizedAliases,readRatings,countedDatabase}=FilmAggregate;',{transform:historyLoader,extra:exportedClasses(history)})+'\n'

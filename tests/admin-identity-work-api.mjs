@@ -58,11 +58,11 @@ context.__stub = {
 };
 vm.runInContext(`
 var adminLimboLoad = (env, hasPin) => __stub.load(env, hasPin);
-var limboEvaluate = (snapshot, nowMs) => ({now: nowMs, scope: {coverage: {films: 'partial'}, subjects: {films: [1, 2], observations: [1]}}});
+var limboEvaluateItems = (snapshot, nowMs) => ({summary: {now: nowMs, coverage: {films: 'partial'}, filmsObserved: 2, observationsObserved: 1}, items: __stub.items(nowMs)});
 var limboIndexReadable = index => ['fresh', 'stale'].includes(index?.state);
 var limboEncodePin = () => __stub.pin();
 var limboObservationCoverage = () => ({available: true, state: 'fresh', complete: false});
-var LimboInventory = {limboItems: health => __stub.items(health.now)};
+var LimboInventory = {};
 var FilmPersonAuthority = {database: env => env.DB, many: (db, sql, params) => db.rows(sql, params)};
 `, context);
 vm.runInContext(scoped('src/domain/identity-work-inventory.js', 'IdentityWorkInventory'), context);
