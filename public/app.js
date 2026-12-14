@@ -353,17 +353,50 @@ async function ensureCatalogFilm(tmdb,{refresh=false}={}){
  }else catalogFilmReads.set(tmdb,{...next,token:null,askedRun});
  if(filmScreen&&routeTmdb(filmScreen)===tmdb)renderFilmShell();
 }
+const typedFilmReads=new Map();
+function pageFromTyped(body){
+ const title=body?.display?.state==='resolved'&&body.display.title?.value?body.display.title.value:(body?.verdict==='found'||body?.verdict==='redirected'?'':'');
+ return {id:body?.filmId||body?.requested?.value||'',title,original:title,year:null,catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display:body?.display||null,sections:body?.sections||null,genres:[],directors:[],actors:[],shows:[]};
+}
+async function ensureTypedFilm(segment){
+ const known=typedFilmReads.get(segment);
+ if(known?.state==='loading'||known&&known.state!=='unavailable'&&known.state!=='error')return;
+ const token=Symbol('typed-film');
+ typedFilmReads.set(segment,{state:'loading',token});
+ let next;
+ try{
+  const response=await fetch('/api/catalog/film-id/'+encodeURIComponent(segment),{headers:{Accept:'application/json'}});
+  let body=null;try{body=await response.json();}catch{}
+  if(body?.contract==='film-detail/1'&&(body.verdict==='found'||body.verdict==='redirected'))next={state:'found',body};
+  else if(body?.verdict==='absent')next={state:'absent',body};
+  else if(body?.verdict==='retired')next={state:'retired',body};
+  else if(body?.verdict==='conflict'||body?.verdict==='unverified'||body?.verdict==='cycle')next={state:'conflict',body};
+  else if(response.status===503||body?.verdict==='unavailable')next={state:'unavailable',body};
+  else next={state:'error',body};
+ }catch{next={state:'error'};}
+ if(typedFilmReads.get(segment)?.token!==token)return;
+ typedFilmReads.set(segment,{...next,token:null});
+ if(filmScreen===segment)renderFilmShell();
+}
+function typedFilmView(id){
+ ensureTypedFilm(id);
+ const typed=typedFilmReads.get(id);
+ if(typed?.state==='found')return {film:pageFromTyped(typed.body),source:'catalog',status:'ready'};
+ if(!typed||typed.state==='loading')return {film:null,source:null,status:'loading'};
+ if(typed.state==='absent')return {film:null,source:null,status:'missing'};
+ return {film:null,source:null,status:typed.state};
+}
 // What a film route shows: a loaded programme film (by its own id, or by its TMDB permalink when the record proves it), a catalog film the Finds
 // already hold, or the permanent catalog read. `status` is never "missing" while a source is still loading.
 function resolveFilm(routeId){
  const id=String(routeId??'');
  const own=(films||[]).find(item=>String(item.id)===id);
- if(own)return {film:own,source:'programme',status:'ready'};
  const tmdb=routeTmdb(id);
+ if(own&&!tmdb)return {film:own,source:'programme',status:'ready'};
  const settled=programmeReady||programmeRefreshError||(films||[]).length>0;
- if(!tmdb)return {film:null,source:null,status:settled?'missing':'loading'};
+ if(!tmdb)return id?typedFilmView(id):{film:null,source:null,status:settled?'missing':'loading'};
  const owners=programmeTmdbOwners().get(tmdb);
- if(owners?.size>1)return {film:null,source:null,status:'conflict'};
+ if(owners?.size>1)return typedFilmView(id);
  if(owners?.size===1){const film=films.find(item=>String(item.id)===[...owners][0]);if(film)return {film,source:'programme',status:'ready',alias:true};}
  const held=(findsSource.films||[]).find(item=>String(item.tmdbId)===tmdb&&item.canonicalIdentity==='tmdb:'+tmdb);
  if(held&&findsFresh())return {film:catalogPageFilm(held),source:'catalog',status:'ready'};

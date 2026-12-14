@@ -356,22 +356,26 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  assert.deepEqual(rows.filter(r=>r.oldStatus!==r.html).map(r=>r.name),
   ['member-no-canonical','multiple-owners','nonmember-lid','canonical-film-spelling','canonical-tv-spelling','closed-nonmember-lid'],
   'every old/new divergence is one of the listed, ADR-grounded rows');
+ world.FilmDetailRoute={parseFilmDetailSegment,filmDetailVerdict};
+ const wired=async id=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});return r.status;};
+ assert.equal(await wired('tmdb_888'),200,'two programme owners of one TMDB id are not an HTTP 409');
+ assert.equal(await wired('directlid'),200,'a non-member lid of an admitted Film is 200');
+ assert.equal(await wired('film%3Atmdb%3A603'),200,'the percent-encoded film: spelling reaches the shell');
+ const numeric=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/11'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
+ const numericBody=await numeric.json();
+ assert.notEqual(numericBody.contract,'film-detail/1','the numeric catalog API stays the legacy envelope');
+ const lidApi=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/12345678'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
+ const lidBody=await lidApi.json();
+ assert.equal(lidBody.contract,'film-detail/1');
+ assert.equal(lidBody.sections.metadata.state,'unavailable');
+ assert.equal(lidBody.sections.credits.state,'unavailable');
 }
 
-// ---- inert delivery: nothing imports it, nothing bundles it, no route registers it ----------------------------------
+// ---- registration: the Worker and the bundle name the contract; grids do not emit film: permalinks ----
 {
- const importers=[];
- for(const dir of ['src','public']){
-  const walk=p=>fs.readdirSync(p,{withFileTypes:true}).forEach(entry=>{
-   const full=p+'/'+entry.name;
-   if(entry.isDirectory())return walk(full);
-   if(/\.(m?js|html)$/.test(entry.name)&&full!=='src/film-detail-route.js'&&/film-detail-route|filmDetailVerdict/.test(fs.readFileSync(full,'utf8')))importers.push(full);
-  });
-  walk(dir);
- }
- assert.deepEqual(importers,[],'no Worker route, browser script or Admin page imports the dark detail contract');
- assert.equal(/film-detail-route|filmDetailVerdict/.test(fs.readFileSync('src/worker.js','utf8')),false,'no detail route is registered');
- assert.equal(/film-detail-route/.test(fs.readFileSync('build.mjs','utf8')),false,'no served asset and no bundle entry');
+ assert.match(fs.readFileSync('src/worker.js','utf8'),/film-id/);
+ assert.match(fs.readFileSync('build.mjs','utf8'),/film-detail-route/);
+ assert.equal(/\/film\/film:/.test(fs.readFileSync('public/app.js','utf8')),false,'the SPA does not emit a canonical film: link');
  const source=fs.readFileSync('src/film-detail-route.js','utf8');
  assert.equal(/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b\s+(INTO|FROM|TABLE|INDEX|\w+\s+SET)/i.test(source.replace(/\/\/.*$/gm,'')),false,'the contract contains no write statement');
  assert.equal(/(^|[^.\w])fetch\(|BUCKET/.test(source.replace(/\/\/.*$/gm,'')),false,'no external call and no object-storage read');
