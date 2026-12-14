@@ -60,7 +60,7 @@ const R2_TIMEOUT_MS=30000,D1_TIMEOUT_MS=30000;
 // (2) one attempt counter per LOGICAL request covers the headers, the retryable status and the body consumption (the body is read inside the attempt, with the identical request), so
 // nothing nests; (3) a global retry budget and a deadline are enforced exactly; (4) a D1 read whose accounting is missing, ambiguous or states a written row is terminal, never retried and
 // never turned into rows; (5) authorization, a changed or missing object and every other status pass through untouched. No other command, no default and no write path changes.
-export const PARITY_POLICY=Object.freeze({retries:3,backoffUnitMs:8,maxRetries:60,deadlineMs:90*60*1000});
+export const PARITY_POLICY=Object.freeze({retries:3,backoffUnitMs:8,maxRetries:60,deadlineMs:90*60*1000,attemptTimeoutMs:30000});
 const PARITY_RETRYABLE_STATUS=new Set([429,500,502,503,504]);
 const sleepMs=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 // FAIL-CLOSED read-only proof: one SELECT whose only lexical forms outside single-quoted literals are plain tokens. A literal is parsed with `''` as its only escape. Comments (`--`, `/* */`),
@@ -93,7 +93,8 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
  const failureKinds={};
  let retriesUsed=0,terminal=null,last=null;
  const transportOf=cls=>cls.startsWith('r2')?'r2':'d1';
- const stopWith=(reason,exit,by,scope)=>{terminal={reason,exit,by,scope};return new OperatorStop(reason,exit);};
+ // `writeUnknown` marks a terminal whose accounting is not proven zero: the stop is serialized with a conservative `unknown` write state and requires reconciliation, never `none`/`false`.
+ const stopWith=(reason,exit,by,scope,{writeUnknown=false,observed=null}={})=>{terminal={reason,exit,by,scope,writeUnknown,observed};return new OperatorStop(reason,exit);};
  const classify=(url,init)=>{
   const target=new URL(String(url));
   const method=String(init?.method||'GET').toUpperCase();
@@ -118,16 +119,16 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
  };
  const overDeadline=()=>now()-started>policy.deadlineMs;
  const deadlineStop=()=>stopWith('network',1,'deadline','global');
- // The accounting proof of one D1 read answer: every statement result states success and an integer rows_written that is zero.
- const accounting=text=>{
-  let payload;try{payload=JSON.parse(text);}catch{throw stopWith('read_accounting',3,'invalid_accounting','terminal');}
-  if(payload?.success===false)return;
+ // The accounting proof of one D1 read answer. Any statement of written rows is checked FIRST, even inside a response that also states `success:false`, so a contradictory answer cannot hide it;
+ // every terminal outcome here leaves the write state UNKNOWN (the request was dispatched read-only, but the observed accounting does not prove zero writes) and is never retried.
+ const accounting=(text,status)=>{
+  const ambiguous=()=>stopWith('read_accounting',3,'invalid_accounting','terminal',{writeUnknown:true,observed:'missing_or_invalid'});
+  let payload;try{payload=JSON.parse(text);}catch{if(status>=200&&status<300)throw ambiguous();return;}
   const results=Array.isArray(payload?.result)?payload.result:null;
-  if(!results)throw stopWith('read_accounting',3,'invalid_accounting','terminal');
-  for(const item of results){
-   if(item?.success!==true||!Number.isInteger(item?.meta?.rows_written))throw stopWith('read_accounting',3,'invalid_accounting','terminal');
-   if(item.meta.rows_written!==0)throw stopWith('unexpected_write',3,'unexpected_rows_written','terminal');
-  }
+  for(const item of results??[])if(item?.meta&&item.meta.rows_written!==undefined&&item.meta.rows_written!==0)throw stopWith('unexpected_write',3,'unexpected_rows_written','terminal',{writeUnknown:true,observed:'nonzero'});
+  if(!(status>=200&&status<300)||payload?.success===false)return;
+  if(!results)throw ambiguous();
+  for(const item of results)if(item?.success!==true||!Number.isInteger(item?.meta?.rows_written))throw ambiguous();
  };
  const wrapFetch=fetchImpl=>async(url,init)=>{
   const cls=classify(url,init);
@@ -138,13 +139,15 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
    if(overDeadline())throw deadlineStop();
    counters.attempts++;
    let kind=null,phase='headers',response=null,bytes=null;
+   // The adapters create ONE AbortSignal.timeout per call, which a retry would reuse after it fired: every admitted attempt gets its own fresh bounded signal instead.
+   const attemptInit={...init,signal:AbortSignal.timeout(policy.attemptTimeoutMs)};
    try{
-    response=await fetchImpl(url,init);
+    response=await fetchImpl(url,attemptInit);
     if(!response||typeof response.arrayBuffer!=='function')throw stopWith('guard_untyped_error',3,'untyped_error','terminal');
     if(PARITY_RETRYABLE_STATUS.has(response.status)){
      kind='http_'+response.status;phase='status';
      try{await response.body?.cancel();}catch{}
-    }else if(response.status>=200&&response.status<300){
+    }else if((response.status>=200&&response.status<300)||cls==='d1_read'){
      phase='body';
      bytes=new Uint8Array(await response.arrayBuffer());
     }
@@ -156,14 +159,14 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
    }
    if(!kind){
     if(overDeadline())throw deadlineStop();
+    if(cls==='d1_read')accounting(new TextDecoder().decode(bytes),response.status);
     if(response.status>=200&&response.status<300){
-     if(cls==='d1_read')accounting(new TextDecoder().decode(bytes));
      counters.completed++;
      return new Response([204,205].includes(response.status)?null:bytes,{status:response.status,statusText:response.statusText,headers:response.headers});
     }
     counters.statusOutcomes[response.status]=(counters.statusOutcomes[response.status]||0)+1;
     if(response.status===401||response.status===403)last={transport:transportOf(cls),class:cls,kind:'authorization',phase:'status',status:response.status};
-    return response;
+    return bytes?new Response([204,205,304].includes(response.status)?null:bytes,{status:response.status,statusText:response.statusText,headers:response.headers}):response;
    }
    counters.failed++;failureKinds[kind]=(failureKinds[kind]||0)+1;
    last={transport:transportOf(cls),class:cls,kind,phase,status:response?.status??null};
@@ -176,8 +179,9 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
  // The result of the command is accepted only if the promised deadline was kept (a request in flight when it expired is not accepted either).
  const assertWithinDeadline=()=>{if(overDeadline())throw deadlineStop();};
  const stopFor=error=>terminal?new OperatorStop(terminal.reason,terminal.exit):null;
- const report=(stopPhase=null)=>({transport:classes,failureKinds,retryBudget:{used:retriesUsed,max:policy.maxRetries,perRequest:policy.retries},objectsFullyRead:classes.r2_get.completed,elapsedMs:now()-started,deadlineMs:policy.deadlineMs,phase:classes.r2_get.attempts===0?'before_first_object_read':'corpus_read',stopPhase,stoppedBy:terminal?{by:terminal.by,scope:terminal.scope}:null,lastFailure:last});
- return {wrapFetch,assertWithinDeadline,stopFor,report};
+ const writeUnknown=()=>Boolean(terminal?.writeUnknown);
+ const report=(stopPhase=null)=>({transport:classes,failureKinds,retryBudget:{used:retriesUsed,max:policy.maxRetries,perRequest:policy.retries},objectsFullyRead:classes.r2_get.completed,elapsedMs:now()-started,deadlineMs:policy.deadlineMs,phase:classes.r2_get.attempts===0?'before_first_object_read':'corpus_read',stopPhase,stoppedBy:terminal?{by:terminal.by,scope:terminal.scope}:null,dispatchIntent:'read_only',observedAccounting:terminal?.observed??'zero_rows_written_on_every_completed_read',lastFailure:last});
+ return {wrapFetch,assertWithinDeadline,stopFor,writeUnknown,report};
 }
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
@@ -422,7 +426,13 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  const guard=args.command==='parity'?createParityGuard({policy:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
  const wireFetch=guard?guard.wrapFetch(fetchImpl):fetchImpl;
  // A stop raised INSIDE the guarded transport (budget, deadline, accounting, read-only proof) is masked by the adapters as `network`: the guard's own terminal stop wins.
- const stopOf=(error,phase)=>{const stop=(guard&&guard.stopFor(error))||stopFor(error);if(guard)stop.details={...stop.details,diagnostics:guard.report(phase)};return stop;};
+ const stopOf=(error,phase)=>{
+  const stop=(guard&&guard.stopFor(error))||stopFor(error);
+  // A read whose accounting is not proven zero is never reported as a zero-write run: conservative `unknown` write state, authoritative reconciliation required, no retry.
+  if(guard&&guard.writeUnknown()){ctx.writeState='unknown';stop.details={...stop.details,writeState:'unknown',writes:null,reconciliationRequired:true};}
+  if(guard)stop.details={...stop.details,diagnostics:guard.report(phase)};
+  return stop;
+ };
  let resolvedBinding=binding,resolvedSource=source;
  try{
   if(needsBinding&&!resolvedBinding){
@@ -464,7 +474,7 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  return summary;
 }
 // The CLI stop report: `writes` is three-valued (true committed, null unknown, false no write) and an explicit null is never rounded to false.
-export const stopReport=stop=>({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details&&Object.prototype.hasOwnProperty.call(stop.details,'writes')?stop.details.writes:false,...(stop.details?.diagnostics?{diagnostics:stop.details.diagnostics}:{})});
+export const stopReport=stop=>({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:stop.details&&Object.prototype.hasOwnProperty.call(stop.details,'writes')?stop.details.writes:false,...(stop.details?.reconciliationRequired?{reconciliationRequired:true}:{}),...(stop.details?.diagnostics?{diagnostics:stop.details.diagnostics}:{})});
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  runEventsHistoryImportProduction().catch(error=>{
   const stop=stopFor(error);

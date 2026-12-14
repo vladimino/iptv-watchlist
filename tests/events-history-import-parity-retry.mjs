@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {PARITY_POLICY,createParityGuard,isSingleSelect,operatorSha256,runEventsHistoryImportProduction} from '../scripts/events-history-import-production.mjs';
+import {PARITY_POLICY,createParityGuard,isSingleSelect,operatorSha256,runEventsHistoryImportProduction,stopReport} from '../scripts/events-history-import-production.mjs';
 import {OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {keyOf,legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
@@ -16,6 +16,8 @@ const writeArgs=(command,extra=[])=>['--'+command,'--target','iptv','--confirm',
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'air720-parity-'));
 const ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'SECRET-TOKEN-VALUE',R2_SNAPSHOT_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,R2_SNAPSHOT_ACCESS_KEY_ID:'AKID',R2_SNAPSHOT_SECRET_ACCESS_KEY:'SECRET-R2-VALUE'};
 const NOSLEEP=async()=>{};
+// AbortSignal.timeout timers are unref'd (a real socket keeps the process alive); the fake endpoints hold nothing, so keep the loop alive for the genuine-timeout cases.
+const keepAlive=setInterval(()=>{},1000);
 
 // ---- the read-only proof of a request: FAIL-CLOSED ----
 {
@@ -118,7 +120,9 @@ const netErr=()=>new TypeError('fetch failed');
   ['no result array',new Response(JSON.stringify({success:true}),{status:200}),'read_accounting','invalid_accounting'],
   ['junk payload',new Response('not json',{status:200}),'read_accounting','invalid_accounting'],
   ['statement not successful',answer([{success:false,meta:{rows_written:0}}]),'read_accounting','invalid_accounting'],
-  ['fractional rows_written',answer([{success:true,results:[],meta:{rows_written:0.5}}]),'read_accounting','invalid_accounting'],
+  ['fractional rows_written',answer([{success:true,results:[],meta:{rows_written:0.5}}]),'unexpected_write','unexpected_rows_written'],
+  ['contradictory success:false with rows written',new Response(JSON.stringify({success:false,result:[{success:true,results:[],meta:{rows_written:1}}]}),{status:200}),'unexpected_write','unexpected_rows_written'],
+  ['written rows inside a 400 answer',new Response(JSON.stringify({success:false,result:[{success:true,meta:{rows_written:1}}]}),{status:400}),'unexpected_write','unexpected_rows_written'],
   ['rows written',answer([{success:true,results:[],meta:{rows_written:2}}]),'unexpected_write','unexpected_rows_written'],
   ['second statement wrote',answer([{success:true,results:[],meta:{rows_written:0}},{success:true,results:[],meta:{rows_written:1}}]),'unexpected_write','unexpected_rows_written'],
  ]){
@@ -153,7 +157,9 @@ async function importAll(w){
  }
 }
 function endpoints(w,{d1Fault=null,r2Fault=null}={}){
- const log={d1:[],r2:[],writes:0};
+ const log={d1:[],r2:[],writes:0,r2Signals:[],d1Signals:[]};
+ const hang=signal=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)));
+ const hangBody=(signal,headers={})=>new Response(new ReadableStream({start(controller){signal.addEventListener('abort',()=>controller.error(signal.reason));}}),{status:200,headers});
  const json=(body,code=200)=>new Response(JSON.stringify(body),{status:code});
  const lite=(input,js)=>sqliteSync([...(js?['-json']:[]),'-bail',w.file],{input:'PRAGMA foreign_keys=ON;\n'+input,encoding:'utf8',maxBuffer:1<<28});
  const select=sql=>{const result=lite(sql,true);if(result.status!==0)return null;const out=String(result.stdout).trim();return {success:true,results:out?JSON.parse(out):[],meta:{rows_written:0}};};
@@ -161,8 +167,10 @@ function endpoints(w,{d1Fault=null,r2Fault=null}={}){
  const fetchImpl=async(url,init={})=>{
   const target=new URL(String(url));
   if(target.hostname.endsWith('.r2.cloudflarestorage.com')){
-   log.r2.push(target.pathname);
+   log.r2.push(target.pathname);log.r2Signals.push(init.signal);
    const fault=r2Fault?r2Fault(log.r2.length,target.pathname):null;
+   if(fault==='hang')return hang(init.signal);
+   if(fault==='hangbody')return hangBody(init.signal);
    if(fault==='throw')throw new TypeError('network down');
    if(fault==='timeout'){const e=new Error('timed out');e.name='TimeoutError';throw e;}
    if(typeof fault==='number')return new Response('',{status:fault});
@@ -176,7 +184,10 @@ function endpoints(w,{d1Fault=null,r2Fault=null}={}){
    return new Response(found.body,{status:200,headers});
   }
   log.d1.push(init.method+' '+(init.body?'body':'noBody'));
+  log.d1Signals.push(init.signal);
   const fault=d1Fault?d1Fault(log.d1.length):null;
+  if(fault==='hang')return hang(init.signal);
+  if(fault==='hangbody')return hangBody(init.signal);
   if(fault==='throw')throw new TypeError('network down');
   if(fault==='body')return stream();
   if(typeof fault==='number')return json({success:false,errors:[{message:'unavailable'}]},fault);
@@ -186,6 +197,7 @@ function endpoints(w,{d1Fault=null,r2Fault=null}={}){
    if(!body.batch.every(item=>/^\s*select\b/i.test(item.sql)))log.writes++;
    const results=body.batch.map(item=>select(item.sql));
    if(results.some(r=>!r))return json({success:false,errors:[{message:'bad sql'}]},400);
+   if(fault==='contradictory')return json({success:false,result:[{...results[0],meta:{rows_written:2}}]});
    if(fault==='no_accounting')delete results[0].meta;
    if(fault==='written')results[results.length-1].meta.rows_written=3;
    if(fault==='junk')return new Response('<html>',{status:200});
@@ -194,6 +206,7 @@ function endpoints(w,{d1Fault=null,r2Fault=null}={}){
   if(!/^\s*select\b/i.test(body.sql))log.writes++;
   const result=select(String(body.sql));
   if(!result)return json({success:false,errors:[{message:'bad sql'}]},400);
+  if(fault==='contradictory')return json({success:false,result:[{...result,meta:{rows_written:2}}]});
   if(fault==='no_accounting')delete result.meta;
   if(fault==='written')result.meta.rows_written=3;
   if(fault==='junk')return new Response('<html>',{status:200});
@@ -247,7 +260,14 @@ const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity']
   const r=await parity(w,{d1Fault:n=>n===3?fault:null});
   assert.equal(r.error?.reason,reason,label);const x=diag(r);
   assert.deepEqual(x.stoppedBy,{by,scope:'terminal'},label);assert.equal(x.retryBudget.used,0,label);assert.equal(x.transport.d1_read.failed,0,label);assert.equal(r.net.log.d1.length,3,label+': nothing was dispatched after the terminal answer');assert.equal(x.stopPhase,'command',label);
-  assert.equal(r.error.details.writeState,undefined,label);assert.ok(!fs.existsSync(path.join(tmp,'nofile')),label);
+  assert.equal(r.error.details.writeState,'unknown',label);assert.equal(r.error.details.writes,null,label);assert.equal(r.error.details.reconciliationRequired,true,label);
+  const serialized=stopReport(r.error);assert.equal(serialized.writeState,'unknown',label+': the serialized CLI STOP never claims none');assert.equal(serialized.writes,null,label);assert.equal(serialized.reconciliationRequired,true,label);assert.equal(serialized.reason,reason,label);
+  assert.equal(x.observedAccounting,fault==='written'?'nonzero':'missing_or_invalid',label);assert.equal(x.dispatchIntent,'read_only',label);
+ }
+  // a contradictory answer (top-level success:false that still states a written row) is terminal unknown, never an ordinary statement failure
+ {
+  const r=await parity(w,{d1Fault:n=>n===3?'contradictory':null});
+  assert.equal(r.error?.reason,'unexpected_write');assert.equal(stopReport(r.error).writeState,'unknown');assert.equal(stopReport(r.error).writes,null);assert.equal(r.net.log.d1.length,3);
  }
  // exhaustion: the logical request is dispatched exactly retries+1 times; per-request stop, sanitized diagnostics, no result file
  {
@@ -260,6 +280,26 @@ const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity']
   const e=await parity(w,{d1Fault:()=>'throw'});
   const y=diag(e);assert.equal(e.error.reason,'network');assert.equal(y.phase,'before_first_object_read');assert.equal(y.stopPhase,'binding_open');
   assert.equal(y.transport.d1_describe.attempts+y.transport.d1_read.attempts,PARITY_POLICY.retries+1);
+ }
+ // GENUINE timeouts through the real adapters: attempt 1's signal really aborts (the adapters made it with AbortSignal.timeout), attempt 2 must carry a DISTINCT, live signal and succeed
+ {
+  const fast={...PARITY_POLICY,attemptTimeoutMs:40};
+  for(const [label,fault] of [['r2 header timeout','hang'],['r2 body timeout','hangbody']]){
+   const r=await parity(w,{policy:fast,r2Fault:n=>n===2?fault:null});
+   assert.equal(r.summary?.ok,true,label+': '+(r.error?.reason??JSON.stringify(r.summary)));
+   const [first,second]=[r.net.log.r2Signals[1],r.net.log.r2Signals[2]];
+   assert.ok(first.aborted,label+': attempt 1 signal genuinely fired');assert.notEqual(first,second);assert.equal(second.aborted,false,label+': attempt 2 carries a live signal');
+   assert.equal(diag(r).failureKinds.timeout,1,label);assert.equal(diag(r).transport.r2_get.completed,4,label);assert.equal(diag(r).retryBudget.used,1,label);
+  }
+  for(const [label,fault] of [['d1 header timeout','hang'],['d1 body timeout','hangbody']]){
+   const r=await parity(w,{policy:fast,d1Fault:n=>n===3?fault:null});
+   assert.equal(r.summary?.ok,true,label+': '+(r.error?.reason??JSON.stringify(r.summary)));
+   const [first,second]=[r.net.log.d1Signals[2],r.net.log.d1Signals[3]];
+   assert.ok(first.aborted,label);assert.notEqual(first,second);assert.equal(second.aborted,false,label);assert.equal(diag(r).failureKinds.timeout,1,label);
+  }
+  // the per-attempt bound is the policy's, and a permanently dead endpoint still stops after retries+1 attempts, each with its own signal
+  const dead=await parity(w,{policy:fast,r2Fault:()=>'hang'});
+  assert.equal(dead.error.reason,'network');assert.equal(new Set(dead.net.log.r2Signals).size,PARITY_POLICY.retries+1);assert.equal(diag(dead).transport.r2_get.attempts,PARITY_POLICY.retries+1);
  }
  // local output failure after a successful read is named and carries the diagnostics
  {
@@ -313,4 +353,5 @@ const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity']
  await runEventsHistoryImportProduction({argv:['--status'],env:ENV,fetchImpl:net2.fetchImpl,out:t=>{printed=t;}});
  assert.ok(!printed.includes('diagnostics'),'status output carries no diagnostics');
 }
+clearInterval(keepAlive);
 console.log('events history import parity retry ok');
