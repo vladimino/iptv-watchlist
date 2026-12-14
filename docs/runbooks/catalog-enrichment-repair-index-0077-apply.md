@@ -1,4 +1,4 @@
-# Catalog Enrichment repair index, migration 0077: apply package (prepared, not applied)
+# Catalog Enrichment repair index, migration 0077: applied
 
 **Status:** applied to production D1 `iptv` on 14 Dec 2026 at 20:13:06 UTC, v76 to v77 ([evidence](../evidence/d1-migration/air-946-0077-apply-2026-12-14.md)). The owner assigned **0077** and later gave the exact apply GO (recorded by the Controller on [AIR-946](https://trello.com/c/HMHo39uc), 14 Dec 2026). **No repeat is authorized.** A deploy applies nothing. Code rollback does not drop the index. The procedure below is the record of the operation that ran.
 
