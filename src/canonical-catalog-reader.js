@@ -658,6 +658,73 @@ const PEOPLE_FENCE_SQL=`${PEOPLE_HOP} SELECT landed.person_id AS person_id,lande
 // Slice 4 (AIR-499): people.json consumers of the admin snapshot. Bounded SELECTs of the requested role ids (chunks of
 // TITLE_READ_CHUNK). The R2 cache is keyed by roleId; D1 stores person.id as person:<roleId>. Missing optional names are
 // omitted, not a read error.
+const CAST_CAP=200;
+const CAST_BATCH=40;
+const castSpelling=film=>{
+ const id=String(film.id);
+ const tmdb=/^tmdb_(\d+)$/.exec(id);
+ const own=tmdb?'film:tmdb:'+tmdb[1]:'film:'+id;
+ const linked=film.tmdbId!=null&&/^[1-9]\d{0,11}$/.test(String(film.tmdbId))?'film:tmdb:'+String(film.tmdbId):null;
+ return [...new Set([own,linked].filter(Boolean))];
+};
+// AIR-764: the cast embedded in GET /api/programme and GET /api/watchlist. Legacy mode returns null before any shadow read, and the route keeps the stored payload.
+// Canonical mode replaces that payload for the response only, from CREDIT_SELECTION_SQL of the exact Film id (own spelling, else the typed tmdb spelling, else one redirect hop). No title match.
+export async function catalogEmbeddedCast(env,films){
+ const list=(Array.isArray(films)?films:[]).filter(film=>film&&film.id!=null);
+ if(!list.length)return null;
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ let proof;
+ try{proof=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');}
+ catch(error){if(/no such table/i.test(String(error?.message||error)))return null;throw failed('canonical_read_unavailable',error);}
+ if(!proof||proof.mode!=='canonical')return null;
+ const candidates=[...new Set(list.flatMap(castSpelling))];
+ const present=new Set(candidates.length?(await many(db,'SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(candidates)])).map(row=>row.id):[]);
+ const redirects=present.size?await many(db,'SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))',[JSON.stringify([...present])]):[];
+ const hop=new Map(redirects.map(row=>[row.from_id,row.to_film_id]));
+ const chosen=new Map();
+ const targets=new Set();
+ for(const film of list){
+  let id=castSpelling(film).find(item=>present.has(item))||null;
+  const seen=new Set();
+  while(id&&hop.has(id)){
+   if(seen.has(id)||seen.size>=8)throw failed('canonical_read_unavailable');
+   seen.add(id);id=hop.get(id);
+  }
+  chosen.set(String(film.id),id);
+  if(id)targets.add(id);
+ }
+ const targetList=[...targets];
+ const known=new Set(targetList.length?(await many(db,'SELECT id FROM film WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(targetList)])).map(row=>row.id):[]);
+ const credits=new Map();
+ const readable=targetList.filter(id=>known.has(id));
+ for(let at=0;at<readable.length;at+=CAST_BATCH){
+  const chunk=readable.slice(at,at+CAST_BATCH);
+  const prepared=chunk.map(id=>db.prepare(CREDIT_SELECTION_SQL).bind(id,CAST_CAP+1,id,CAST_CAP+1));
+  const results=typeof db.batch==='function'?await db.batch(prepared):await Promise.all(prepared.map(item=>item.all()));
+  chunk.forEach((id,index)=>{const body=results[index];credits.set(id,body?.results||body||[]);});
+ }
+ const again=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
+ if(!again||again.mode!==proof.mode||again.generation!==proof.generation)throw failed('canonical_read_unavailable');
+ const out=new Map();
+ for(const film of list){
+  const id=chosen.get(String(film.id));
+  const rows=id&&known.has(id)?credits.get(id)||[]:[];
+  const named=[];let creditsPartial=false;
+  for(const role of ['director','actor']){
+   const roleRows=rows.filter(item=>item.role===role);
+   if(roleRows.length>CAST_CAP||roleRows.some(item=>Number(item.probe_full)===1))creditsPartial=true;
+   for(const item of roleRows.slice(0,CAST_CAP)){
+    let name;try{name=canonicalCreditName(item,declaredLanguage).name;}catch{throw failed('canonical_read_unavailable');}
+    named.push({role,id:String(item.role_id),name});
+   }
+  }
+  const text=value=>typeof value==='string'&&value?value:null;
+  const people=role=>named.filter(item=>item.role===role&&text(item.name)).map(item=>({id:item.id,name:item.name}));
+  out.set(String(film.id),{directors:people('director'),actors:people('actor'),creditsPartial,creditsUnnamed:named.filter(item=>!text(item.name)).length});
+ }
+ return out;
+}
 export async function catalogPeopleFromD1(env,ids,gate){
  if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
  const db=database(env);

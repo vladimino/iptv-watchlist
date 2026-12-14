@@ -769,4 +769,49 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(failed.success,false);
  assert.equal(Serving.wellFormedReceipt(row({due_at:null})),false,'a pending receipt without a due time is malformed');
 }
+// AIR-764: programme and watchlist replace the embedded cast only while the person mode is canonical.
+{
+ const AT='2026-12-01T00:00:00.000Z';
+ w1.directors=[{id:'actor/old',name:'Legacy'}];
+ const seed=async sql=>{const made=await arrange({typed:true});made.db.sql(sql);return made;};
+ const people=`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:keep','keep',1,'${AT}'),('person:tmdb_actor/1','actor/1',1,'${AT}'),('person:tmdb_director/1','director/1',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/1','person:keep','tmdb','${AT}','${AT}'),('person:tmdb_director/1','person:keep','tmdb','${AT}','${AT}');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:tmdb_actor/1','person:keep','name','Анна','tmdb','original','${AT}');`;
+ const films=`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:w1',1,'${AT}'),('film:live',1,'${AT}');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:w1','film:live','${AT}');`;
+ const credits=`INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:live','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}'),('film:live','person:tmdb_director/1','person:keep','director','legacy',1,'${AT}');`;
+ const canonical=`UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;`;
+ const legacy=await call('/api/programme',await seed(people+films+credits));
+ assert.equal(legacy.status,200);
+ assert.deepEqual(legacy.body.films[0].directors,[{id:'actor/old',name:'Legacy'}],'legacy mode keeps the stored cast');
+ {
+  const quiet=await seed(people+films+credits);let shadow=0;
+  const db=d1Standin(quiet.file,{onBatch:async statements=>{if(statements.some(item=>/film_person_credit_record/.test(item.text)))shadow++;},onQuery:async text=>{if(/film_person_credit_record/.test(text))shadow++;}});
+  await bundle.worker.fetch(new Request(SITE+'/api/watchlist'),{BUCKET:quiet.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
+  assert.equal(shadow,0,'legacy mode does not read the shadow cast');
+ }
+ const seen=[];
+ const made=await seed(people+films+credits+canonical);
+ const db=d1Standin(made.file,{onBatch:async statements=>{if(statements.some(item=>/film_person_credit_record/.test(item.text)))seen.push(statements.length);},onQuery:async text=>{if(/film_person_credit_record/.test(text))seen.push('query');}});
+ const env={BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'};
+ const log=console.log;console.log=()=>{};
+ let response;try{response=await bundle.worker.fetch(new Request(SITE+'/api/programme'),env,{waitUntil(){}});}finally{console.log=log;}
+ const body=await response.json();
+ assert.equal(response.status,200,JSON.stringify(body).slice(0,300));
+ assert.deepEqual(body.films.find(film=>film.id==='w1').directors,[{id:'keep',name:'Анна'}],'one holder, the redirect target, the shared name');
+ assert.deepEqual(seen,[2],'two films, one credit batch, no per-person read');
+ const back=await seed(people+films+credits+canonical+`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
+ const rolled=await call('/api/watchlist',back);
+ assert.equal(rolled.status,200);
+ assert.deepEqual(rolled.body.films.find(film=>film.id==='w1').directors,[{id:'actor/old',name:'Legacy'}],'rollback restores the stored cast');
+ let partial='';
+ for(let i=0;i<201;i++)partial+=`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:tmdb_actor/${100+i}','actor/${100+i}',1,'${AT}');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:tmdb_actor/${100+i}','person:tmdb_actor/${100+i}','tmdb','${AT}','${AT}');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:tmdb_actor/${100+i}','person:tmdb_actor/${100+i}','name','Имя ${i}','tmdb','original','${AT}');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:live','person:tmdb_actor/${100+i}','person:tmdb_actor/${100+i}','actor','legacy',${i},'${AT}');`;
+ const wide=await seed(people+films+credits+partial+canonical);
+ const wideBody=await (await bundle.worker.fetch(new Request(SITE+'/api/programme'),{BUCKET:wide.bucket,DB:d1Standin(wide.file),TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}})).json();
+ assert.equal(wideBody.films.find(film=>film.id==='w1').creditsPartial,true,'a role past the cap stays partial');
+ assert.equal(wideBody.films.find(film=>film.id==='w1').actors.length,200);
+ const flipped=await seed(people+films+credits+canonical);
+ const flip=d1Standin(flipped.file,{onBatch:async statements=>{if(statements.some(item=>/film_person_credit_record/.test(item.text)))flipped.db.sql("UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1");}});
+ const refused=await bundle.worker.fetch(new Request(SITE+'/api/programme'),{BUCKET:flipped.bucket,DB:flip,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
+ const refusedBody=await refused.json();
+ assert.equal(refused.status,503);
+ assert.equal(refusedBody.reason,'canonical_read_unavailable','a mode change during the read is not a stored-cast fallback');
+}
 console.log('watchlist-routes: ok');
