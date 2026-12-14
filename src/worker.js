@@ -1122,30 +1122,12 @@ function eventTmdb(film){
 }
 const eventFilm=(film,titles=new Map())=>{const tmdb=eventTmdb(film);return {id:String(film.id),title:(film.titleAuthority==='owner'&&(film.titleRu||film.title))||reviewedTitle(film)?.title||titles.get(String(film.id))||film.title||film.original,year:film.year,...(tmdb?{tmdb}:{})};};
 function eventRemovedFilm(film,titles=new Map()){const rating=removalRating(film);return {...eventFilm(film,titles),...(rating||{})};}
-// AIR-393: titles of the films a Ratings run changed, from what is already stored (the metadata cache and the title dictionary): no
-// external lookup. An id the stores do not know has no label. A TMDB link is given only where every stored id agrees (`catalogLidTmdb`).
+// Titles of the films a Ratings run changed. The title is the canonical display title of the Film the typed identity
+// resolver confirms (src/ratings-film-labels.js): no title dictionary, no title taken from the metadata row, no external
+// lookup and no new Film. A bundle that has not scoped the module fails closed rather than inventing a label.
 async function ratingsFilmLabels(env,ids){
- const wanted=[...new Set((ids||[]).map(String).filter(Boolean))],out=new Map();
- if(!wanted.length)return out;
- const {gate,records:meta}=await catalogMetadataRead(env,wanted);
- let names={};
- try{
-  if(gate)names=gate.mode==='d1'?await CanonicalCatalogReader.catalogTitlesFromD1(env,wanted.map(id=>({id,tmdbId:meta[id]?.tmdbId})),gate):(await loadJSON(env,'titles.json').catch(()=>null))||{};
-  else names=(await loadJSON(env,'titles.json').catch(()=>null))||{};
- }catch(error){if(TITLE_READ_REFUSALS.includes(error?.code))throw error;names={};}
- const namesObj=names&&typeof names==='object'&&!Array.isArray(names)?names:{};
- const byLid=(!gate||gate.mode!=='d1')?catalogLidTmdb({metadata:meta}):null;
- for(const id of wanted){
-  const film=meta[id],cached=namesObj[id];
-  const named=film&&typeof film==='object'?eventFilm({...film,id}):null;
-  const title=(named&&typeof named.title==='string'&&named.title.trim())||(cached&&typeof cached.title==='string'&&cached.title.trim())||null;
-  const bridged=byLid?byLid.get(id):null;
-  const direct=film&&film.tmdbId!=null&&/^[1-9]\d*$/.test(String(film.tmdbId))?String(film.tmdbId):null;
-  const tmdb=byLid?bridged||null:direct;
-  out.set(id,{title,year:named&&Number.isInteger(named.year)?named.year:null,tmdb});
- }
- await catalogMetadataFinish(env,gate);
- return out;
+ if(typeof RatingsFilmLabels==='undefined'||typeof RatingsFilmLabels.ratingsFilmLabels!=='function'){const error=new Error('canonical_read_unavailable');error.code='canonical_read_unavailable';throw error;}
+ return RatingsFilmLabels.ratingsFilmLabels(env,ids);
 }
 const eventTitles=report=>new Map((report?.films||[]).map(f=>[String(f.id),f.title]));
 function removalEventKey(event){if(Number(event?.pub)===2&&event?.id)return 'events/pub/'+event.id+'.json';return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
@@ -1327,25 +1309,34 @@ async function writeDiscoveryEventLegacy(env,event){
  const replaced=await env.BUCKET.put(key,JSON.stringify(event),{httpMetadata,onlyIf:{etagMatches:current.etag}});
  return replaced!==null?'written':'failed';
 }
-// AIR-489 / ADR 0166: read-side presentation only. A stored ratings event whose film has no title is shown with the label of the TMDB movie its Letterboxd id has
-// been bridged to since (a verified source check), from the facts link and the catalog / rated admission. The stored event is never rewritten; an unbridged id stays unlabelled.
+// AIR-489 / ADR 0166, AIR-939: read-side presentation only. The current title and a response-only conflict come from
+// the shared Events proof (`catalogEventFilmTitles`), which requires the stored movie id to be that Film's movie
+// claim. This function does not resolve titles again. It only fills a blank historical line from a rated-admission
+// receipt: the movie id the line already stores, or, when the line stored none, the verified Personal link. That
+// link never replaces a stored movie id. Nothing is written.
 async function presentRatingsEvents(env,events){
  try{
-  if(typeof LetterboxdFacts==='undefined'||typeof LetterboxdFacts.tmdbForLids!=='function')return;
   const films=[];
-  for(const event of events||[]){if(event?.type!=='ratings'||!event.details)continue;for(const group of ['added','updated','rated'])for(const film of Array.isArray(event.details[group])?event.details[group]:[])if(film&&!film.title&&typeof film.id==='string'&&!film.id.startsWith('tmdb_'))films.push(film);}
-  const capped=films.slice(0,50);
-  if(!capped.length)return;
-  const tmdbs=await LetterboxdFacts.tmdbForLids(env,capped.map(film=>film.id));
-  if(!tmdbs.size)return;
-  const ids=[...new Set([...tmdbs.values()].map(tmdb=>'tmdb_'+tmdb))],labels=await ratingsFilmLabels(env,ids);
+  for(const event of events||[]){if(event?.type!=='ratings'||!event.details)continue;for(const group of ['added','updated','rated','resolved'])for(const film of Array.isArray(event.details[group])?event.details[group]:[])if(film&&typeof film.id==='string'&&!film.id.startsWith('tmdb_'))films.push(film);}
+  if(!films.length)return;
+  const movie=value=>value!=null&&/^[1-9]\d{0,11}$/.test(String(value))?String(value):null;
+  const blank=film=>!(typeof film.title==='string'&&film.title.trim());
+  const open=film=>blank(film)&&!movie(film.tmdb);
+  let linked=new Map();
+  const personalIds=[...new Set(films.filter(open).map(film=>film.id))];
+  if(personalIds.length&&typeof LetterboxdFacts!=='undefined'&&typeof LetterboxdFacts.tmdbForLids==='function')try{const found=await LetterboxdFacts.tmdbForLids(env,personalIds);if(found)linked=found;}catch{linked=new Map();}
+  const receiptMovies=new Set();
+  for(const film of films){if(!blank(film))continue;const chosen=movie(film.tmdb)||(open(film)?movie(linked.get?.(film.id)):null);if(chosen)receiptMovies.add(chosen);}
   let admitted=new Map();
-  if(ids.some(id=>!labels.get(id)?.title)&&typeof CanonicalCatalogReader!=='undefined')try{admitted=await CanonicalCatalogReader.readAdmissions(env,ids.map(id=>'film:tmdb:'+id.slice(5)));}catch{admitted=new Map();}
-  for(const film of capped){
-   const tmdb=tmdbs.get(film.id);if(!tmdb)continue;
-   const label=labels.get('tmdb_'+tmdb),receipt=admitted.get?.('film:tmdb:'+tmdb)?.ratedAdmission||null,title=(label&&label.title)||(receipt&&receipt.title)||null;
-   if(!film.tmdb)film.tmdb=tmdb;
-   if(title){film.title=title;if(!Number.isInteger(film.year))film.year=(label&&Number.isInteger(label.year)?label.year:null)??(receipt&&Number.isInteger(receipt.year)?receipt.year:null);}
+  if(receiptMovies.size&&typeof CanonicalCatalogReader!=='undefined'&&typeof CanonicalCatalogReader.readAdmissions==='function')try{admitted=await CanonicalCatalogReader.readAdmissions(env,[...receiptMovies].map(id=>'film:tmdb:'+id));}catch{admitted=new Map();}
+  for(const film of films){
+   if(!blank(film))continue;
+   const stored=movie(film.tmdb),chosen=stored||movie(linked.get?.(film.id)),receipt=chosen?admitted.get?.('film:tmdb:'+chosen)?.ratedAdmission:null;
+   const title=typeof RatingsFilmLabels!=='undefined'&&typeof RatingsFilmLabels.ratingsPresentedTitle==='function'?RatingsFilmLabels.ratingsPresentedTitle(null,receipt&&receipt.title):receipt&&typeof receipt.title==='string'?receipt.title:null;
+   if(!title)continue;
+   film.title=title;
+   if(!Number.isInteger(film.year)&&receipt&&Number.isInteger(receipt.year))film.year=receipt.year;
+   if(!stored&&chosen)film.tmdb=chosen;
   }
  }catch{}
 }
@@ -1386,13 +1377,14 @@ async function presentEventFilmTitles(env,events){
   for(const ref of refs){
    const title=titles.get(ref.key);
    if(typeof title==='string'&&title)ref.film.title=title;
-   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&!(typeof ref.film.title==='string'&&ref.film.title.trim())&&titles.states instanceof Map){
-    const state=titles.states.get(ref.key);
-    if(state==='title_conflict')ref.film.titleState='title_conflict';
-    else if(state==='title_missing'&&titles.fallbacks instanceof Map){
-     const fallback=titles.fallbacks.get(ref.key);
-     if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
-    }
+   const blank=!(typeof ref.film.title==='string'&&ref.film.title.trim());
+   const state=titles.states instanceof Map?titles.states.get(ref.key):null;
+   // A proven owner conflict is response-only. Ratings, including a tmdb_<n> reference, show it even when a stored
+   // title string remains. Started keeps its blank-title rule and is the only consumer of the original-title fallback.
+   if(state==='title_conflict'&&(ref.eventType==='ratings'||((ref.eventType==='started'||ref.eventType==='unstarted')&&blank)))ref.film.titleState='title_conflict';
+   else if((ref.eventType==='started'||ref.eventType==='unstarted')&&blank&&state==='title_missing'&&titles.fallbacks instanceof Map){
+    const fallback=titles.fallbacks.get(ref.key);
+    if(fallback&&fallback.label==='original_title'&&typeof fallback.value==='string'&&fallback.value){ref.film.title=fallback.value;ref.film.titleLabel='original_title';}
    }
   }
  }catch{}

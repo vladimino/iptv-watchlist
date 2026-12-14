@@ -2761,6 +2761,9 @@ export const FILES={
  "ratings-event.mjs": {
   "suite": "core"
  },
+ "ratings-film-labels.mjs": {
+  "suite": "core"
+ },
  "ratings-harness.mjs": {
   "suite": "core"
  },
