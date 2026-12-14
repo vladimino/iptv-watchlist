@@ -17,6 +17,8 @@ import {canonicalJson} from './catalog-enrichment-plan.js';
 import {database,failed,many,readAuthority,readSource} from './film-person-authority.js';
 import {CANONICAL_READ_CHUNK,displayPersonNames,displayTitles,resolveRedirects} from './canonical-read-model.js';
 import {catalogFilmIdentityProofs} from './canonical-catalog-reader.js';
+import {canonicalCreditName,originalName} from './domain/canonical-person-read-model.js';
+import {declaredLanguage} from './localization-sources.js';
 import {TITLE_SOURCE_ORDER,titleSourceValueBound} from './title-source-carrier.js';
 
 // ---- classification (ADR 0245 decision 7, verbatim; changing it needs an amendment) ------------------------------------------------------------------------------------------------------
@@ -236,8 +238,12 @@ const OWNER_MARKER_SQL='SELECT mode,generation,writes FROM owner_review_authorit
 // Credits are paged by (role, ordinal): the first page of every Film of the chunk in one statement, then keyset pages per Film while a page is full. No Film's cast is read in one statement and none is truncated.
 const FIRST_CREDITS_SQL='SELECT film_id,role,ordinal,person_id FROM (SELECT film_id,role,ordinal,person_id,ROW_NUMBER() OVER (PARTITION BY film_id ORDER BY role,ordinal) AS rn FROM film_person_credit WHERE film_id IN (SELECT value FROM json_each(?))) WHERE rn<=? ORDER BY film_id,role,ordinal';
 const NEXT_CREDITS_SQL='SELECT role,ordinal,person_id FROM film_person_credit WHERE film_id=? AND (role>? OR (role=? AND ordinal>?)) ORDER BY role,ordinal LIMIT ?';
+// Canonical credits are the raw record rows, paged in (role, source ordinal, record, source). The effective credit is computed afterwards: source rank, then that order, one holder per role.
+const NEXT_RECORD_CREDITS_SQL='SELECT c.role AS role,c.source AS source,c.source_ordinal AS source_ordinal,c.record_id AS record_id,r.person_id AS holder FROM film_person_credit_record c JOIN person_record r ON r.record_id=c.record_id WHERE c.film_id=? AND c.role=? AND (c.source_ordinal,c.record_id,c.source)>(?,?,?) ORDER BY c.source_ordinal,c.record_id,c.source LIMIT ?';
+const PERSON_REDIRECT_SQL='SELECT from_id,to_person_id FROM person_redirect WHERE from_id IN (SELECT value FROM json_each(?))';
+const PERSON_MODE_SQL='SELECT mode,generation FROM canonical_person_authority WHERE id=1';
 export const CREDIT_PAGE=200;
-export const READ_STATEMENTS=Object.freeze({film:FILM_SQL,titleSource:TITLE_SOURCE_SQL,metadata:META_SQL,fieldRows:FIELD_SQL,revision:REVISION_SQL,personRevision:PERSON_REVISION_SQL,ownerMarker:OWNER_MARKER_SQL,firstCredits:FIRST_CREDITS_SQL,nextCredits:NEXT_CREDITS_SQL});
+export const READ_STATEMENTS=Object.freeze({film:FILM_SQL,titleSource:TITLE_SOURCE_SQL,metadata:META_SQL,fieldRows:FIELD_SQL,revision:REVISION_SQL,personRevision:PERSON_REVISION_SQL,ownerMarker:OWNER_MARKER_SQL,firstCredits:FIRST_CREDITS_SQL,nextCredits:NEXT_CREDITS_SQL,nextRecordCredits:NEXT_RECORD_CREDITS_SQL,personRedirect:PERSON_REDIRECT_SQL,personMode:PERSON_MODE_SQL});
 function titleSourceOf(row){
  if(!row)return null;
  let provenance;
@@ -267,7 +273,7 @@ function classifyOriginalProof(storedTitle,titleSource,trustedTmdbId,originalSou
 }
 const noTable=error=>/no such table/i.test(String(error?.cause?.message||error?.message||error));
 // Failures of the shared authority (the marker, the owner-evidence table) fail the whole call closed; every other failure of a read is isolated to the Film it belongs to.
-const GATE_ERRORS=new Set(['film_person_generation_moved','canonical_read_not_authoritative','film_person_held','film_person_unavailable','canonical_read_invalid','canonical_read_bounded','canonical_read_owner_unavailable']);
+const GATE_ERRORS=new Set(['film_person_generation_moved','canonical_read_not_authoritative','film_person_held','film_person_unavailable','canonical_read_invalid','canonical_read_bounded','canonical_read_owner_unavailable','person_reader_unavailable','person_reader_moved']);
 const PERSON_ID=/^person:[a-z_]+\/.+/;
 
 const unknownRecord=(filmId,reason,error)=>({filmId,filmFound:true,state:'unknown',reason,stable:false,inputCoherent:false,modelMetadata:null,fields:{},coverage:null,basis:null,modelInputDigest:null,...(error?{error:error.code||String(error.message)}:{})});
@@ -293,10 +299,113 @@ async function creditsOf(db,id,first,page){
  }
  return rows;
 }
+// A missing marker table is not legacy. Legacy is only an explicit legacy row.
+async function personMode(db){
+ let row;
+ try{row=(await many(db,PERSON_MODE_SQL,[]))[0];}
+ catch{throw failed('person_reader_unavailable');}
+ if(!row||(row.mode!=='legacy'&&row.mode!=='canonical')||!Number.isInteger(Number(row.generation)))throw failed('person_reader_unavailable');
+ return {mode:row.mode,generation:Number(row.generation)};
+}
+function samePersonMode(before,after){
+ return before.mode===after.mode&&before.generation===after.generation;
+}
+async function rawRecordCredits(db,id,page){
+ const take=row=>({role:row.role,source:row.source,sourceOrdinal:Number(row.source_ordinal),recordId:row.record_id,holder:row.holder});
+ const rows=[];
+ for(const role of ['actor','director']){
+  let last=null;
+  for(;;){
+   const more=await many(db,NEXT_RECORD_CREDITS_SQL,[id,role,last?last.sourceOrdinal:-1,last?last.recordId:'',last?last.source:'',page]);
+   for(const row of more)rows.push(take(row));
+   if(more.length<page)break;
+   last=take(more.at(-1));
+  }
+ }
+ return rows;
+}
+const sourceRank=row=>row.source==='legacy'?0:1;
+function compareRaw(a,b){
+ if(a.role!==b.role)return a.role<b.role?-1:1;
+ const rank=sourceRank(a)-sourceRank(b);
+ if(rank)return rank;
+ if(a.sourceOrdinal!==b.sourceOrdinal)return a.sourceOrdinal-b.sourceOrdinal;
+ if(a.recordId!==b.recordId)return a.recordId<b.recordId?-1:1;
+ if(a.source!==b.source)return a.source<b.source?-1:1;
+ return 0;
+}
+// One indexed read of the holders, then further reads only for ids that actually redirect. The bound matches resolvePersonId (eight hops, then unproved).
+async function currentHolders(db,ids){
+ const unique=[...new Set(ids)];
+ const current=new Map(unique.map(id=>[id,id]));
+ const seen=new Map(unique.map(id=>[id,new Set([id])]));
+ let frontier=unique;
+ for(let depth=0;depth<=8;depth++){
+  if(!frontier.length)break;
+  const rows=await many(db,PERSON_REDIRECT_SQL,[JSON.stringify(frontier)]);
+  const hop=new Map();
+  for(const row of rows){
+   if(hop.has(row.from_id)&&hop.get(row.from_id)!==row.to_person_id)throw failed('person_redirect_unresolvable');
+   hop.set(row.from_id,row.to_person_id);
+  }
+  const next=[];
+  for(const start of unique){
+   const at=current.get(start);
+   if(!hop.has(at))continue;
+   const to=hop.get(at);
+   if(seen.get(start).has(to)||depth===8)throw failed('person_redirect_unresolvable');
+   seen.get(start).add(to);
+   current.set(start,to);
+   next.push(to);
+  }
+  frontier=[...new Set(next)];
+ }
+ return current;
+}
+// One effective credit per holder and role. The same holder may keep a credit in both roles. Order is role, then decision 1.
+export function projectEffectiveCredits(raw,holders){
+ const ordered=raw.slice().sort(compareRaw);
+ const seen=new Set();
+ const ordinal={};
+ const out=[];
+ for(const row of ordered){
+  const holder=holders.get(row.holder);
+  if(!holder)throw failed('person_redirect_unresolvable');
+  const key=row.role+'\0'+holder;
+  if(seen.has(key))continue;
+  seen.add(key);
+  out.push({personId:holder,role:row.role,ordinal:ordinal[row.role]??0});
+  ordinal[row.role]=(ordinal[row.role]??0)+1;
+ }
+ return out;
+}
 // Names of ONE Film's Persons, in bounded batches. No cache crosses Films: a name is only ever used with the revision witness taken for the same Film before it was read.
 async function namesOf(env,personIds){
  const out=new Map(),wanted=personIds.filter(id=>PERSON_ID.test(id));
  for(const batch of batches(wanted))for(const [id,name] of (await displayPersonNames(env,batch)).names)out.set(id,name);
+ return out;
+}
+// Decision 6 over every current member record. A malformed fact refuses the Film rather than guessing a name.
+async function canonicalNames(db,holders){
+ const out=new Map();
+ if(!holders.length)return out;
+ const bind=JSON.stringify(holders);
+ const dimensions=await many(db,"SELECT r.person_id AS holder,d.person_id AS record_id,d.status AS status,d.source AS source,d.authority AS authority,d.value AS value,d.provenance_json AS provenance_json,NULL AS source_version,d.updated_at AS observed_at,0 AS scope_spans FROM person_record r JOIN person_dimension d ON d.person_id=r.record_id AND d.dimension='localization' WHERE r.person_id IN (SELECT value FROM json_each(?))",[bind]);
+ const sources=await many(db,"SELECT r.person_id AS holder,s.person_id AS record_id,NULL AS status,s.source AS source,NULL AS authority,s.value AS value,s.provenance_json AS provenance_json,s.source_version AS source_version,s.observed_at AS observed_at,CASE WHEN json_valid(s.provenance_json) AND json_type(s.provenance_json,'$.scope')='array' AND EXISTS (SELECT 1 FROM json_each(s.provenance_json,'$.scope') j WHERE j.value NOT IN (SELECT m.record_id FROM person_record m WHERE m.person_id=r.person_id)) THEN 1 ELSE 0 END AS scope_spans FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id IN (SELECT value FROM json_each(?))",[bind]);
+ const aliases=await many(db,"SELECT r.person_id AS holder,a.value AS value,a.type AS type,a.record_id AS record_id FROM person_record r JOIN person_record_alias a ON a.record_id=r.record_id AND a.kind='name' WHERE r.person_id IN (SELECT value FROM json_each(?))",[bind]);
+ const by=new Map(holders.map(id=>[id,{facts:[],alias:[]}]));
+ const pack=(row,origin)=>[origin,row.record_id,row.status,row.source,row.authority,row.value,row.provenance_json,row.source_version,row.observed_at,row.scope_spans];
+ for(const row of dimensions)by.get(row.holder)?.facts.push(pack(row,'dimension'));
+ for(const row of sources)by.get(row.holder)?.facts.push(pack(row,'source'));
+ for(const row of aliases)by.get(row.holder)?.alias.push(row);
+ for(const id of holders){
+  const item=by.get(id);
+  const chosen=originalName(item.alias.map(row=>({kind:'name',value:row.value,type:row.type,recordId:row.record_id})));
+  let named;
+  try{named=canonicalCreditName({name_facts:JSON.stringify(item.facts),original:chosen==null?null:JSON.stringify([chosen,'original','']),name:null},declaredLanguage);}
+  catch(error){if(error instanceof TypeError)throw failed('canonical_credit_name_malformed');throw error;}
+  out.set(id,{value:named.name??null,tier:named.conflicts&&named.conflicts.length?'owner_conflict':null});
+ }
  return out;
 }
 async function titlesOf(env,ids){
@@ -312,9 +421,11 @@ async function titlesOf(env,ids){
  return out;
 }
 
-async function readChunk(env,db,chunk,{creditPage}){
+async function readChunk(env,db,chunk,{creditPage,pinned}){
  const gate=await readAuthority(env);
  if(readSource(gate)!=='d1')throw failed('canonical_read_not_authoritative');
+ const modeBefore=await personMode(db);
+ if(!samePersonMode(pinned,modeBefore))throw failed('person_reader_moved');
  const redirects=await resolveRedirects(env,chunk);
  const direct=chunk.filter(id=>redirects.get(id).state==='direct');
  // the opening witnesses come BEFORE the facts they fence: the revision token first (a writer that lands after it and before the Film row is read moves the closing token), then the typed identity read-set, then the owner-review marker
@@ -333,7 +444,8 @@ async function readChunk(env,db,chunk,{creditPage}){
   titleSourceReadFailed=true;return [];
  }):[];
  const fieldRows=ready.length?await many(db,FIELD_SQL,[readyBind]).catch(error=>{if(noTable(error)){provenanceSchema=false;return [];}throw error;}):[];
- const firstCredits=ready.length?group(await many(db,FIRST_CREDITS_SQL,[readyBind,creditPage])):new Map();
+ const canonical=modeBefore.mode==='canonical';
+ const firstCredits=!canonical&&ready.length?group(await many(db,FIRST_CREDITS_SQL,[readyBind,creditPage])):new Map();
  const titles=await titlesOf(env,ready);
  const metaBy=new Map(meta.map(row=>[row.film_id,row])),fieldBy=new Map(),titleSourceBy=new Map();
  if(titleSourceSchema&&!titleSourceReadFailed)for(const row of titleSourceRows)titleSourceBy.set(row.film_id,titleSourceOf(row));
@@ -342,13 +454,15 @@ async function readChunk(env,db,chunk,{creditPage}){
  const assembled=new Map(),failed1=new Map();
  for(const id of ready){
   try{
-   const credits=await creditsOf(db,id,firstCredits.get(id)||[],creditPage),people=uniq(credits.map(c=>c.personId));
+   const raw=canonical?await rawRecordCredits(db,id,creditPage):null;
+   const credits=canonical?projectEffectiveCredits(raw,await currentHolders(db,raw.map(row=>row.holder))):await creditsOf(db,id,firstCredits.get(id)||[],creditPage);
+   const people=uniq(credits.map(c=>c.personId));
    // the Persons' revisions are read BEFORE their names: a name written after this read leaves the old revision against the new name and the closing comparison catches it
    const witnessed=await personRevisions(db,people);
-   assembled.set(id,{credits,people,names:await namesOf(env,people),personRevisions:witnessed});
+   assembled.set(id,{credits,people,names:canonical?await canonicalNames(db,people):await namesOf(env,people),personRevisions:witnessed});
   }catch(error){if(GATE_ERRORS.has(error.code))throw error;failed1.set(id,error);}
  }
- // the closing witnesses
+ // closing witnesses, after credits, names and the opening person revisions, before the per-Film display re-read
  const revisionAfter=existing.length?revisionMap(await many(db,REVISION_SQL,[bind])):new Map();
  const proofAfter=await catalogFilmIdentityProofs(env,existing);
  const ownerAfter=await ownerMarkerToken(db);
@@ -370,6 +484,12 @@ async function readChunk(env,db,chunk,{creditPage}){
   const item=assembled.get(id),row=metaBy.get(id);
   let genres=[];try{genres=JSON.parse(row?.genres_json||'[]');}catch{}
   const title=titles.get(id);
+  if(canonical){
+   const modeAfter=await personMode(db);
+   if(!samePersonMode(pinned,modeAfter))throw failed('person_reader_moved');
+   out.set(id,unknownRecord(id,'canonical_signature_unresolved'));
+   continue;
+  }
   const record=buildModelInput({
    filmId:id,view:{originalTitle:filmBy.get(id).original_title??null},
    // Schema-absent or failed diagnostic read -> 'unreadable' (proof unknown, material present). No identity row / empty carrier -> null (unproven).
@@ -381,14 +501,17 @@ async function readChunk(env,db,chunk,{creditPage}){
    tmdb:proof.tmdb?{state:'present',id:proof.tmdb}:{state:'missing',id:null},
    unreadable:[],
   });
-  // display coherence: the credited Persons' revisions and the owner-review marker. The material basis does not depend on either; the batch input does (names and title).
   const lateRevisions=await personRevisionsLater(db,item);
+  const modeAfter=await personMode(db);
+  if(!samePersonMode(pinned,modeAfter))throw failed('person_reader_moved');
   const displaySame=ownerBefore===ownerAfter&&lateRevisions;
   record.revision=revisionBefore.get(id)??0;record.generation=gate.generation;
   record.inputCoherent=displaySame;
   if(!displaySame){record.modelInputDigest=null;record.inputReason='display_moved';}
   out.set(id,record);
  }
+ const modeClose=await personMode(db);
+ if(!samePersonMode(pinned,modeClose))throw failed('person_reader_moved');
  return out;
 }
 const group=rows=>{const out=new Map();for(const row of rows){if(!out.has(row.film_id))out.set(row.film_id,[]);out.get(row.film_id).push(row);}return out;};
@@ -411,17 +534,20 @@ export async function readModelInputs(env,filmIds,options={}){
  for(const id of ids)if(!id.startsWith('film:'))throw failed('prediction_model_input_invalid_id');
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
+ const pinned=await personMode(db);
  const out=new Map();
  for(const chunk of batches(ids,FILM_CHUNK)){
-  try{for(const [id,record] of await readChunk(env,db,chunk,{creditPage}))out.set(id,record);}
+  try{for(const [id,record] of await readChunk(env,db,chunk,{creditPage,pinned}))out.set(id,record);}
   catch(error){
    if(GATE_ERRORS.has(error.code))throw error;
    if(chunk.length===1){out.set(chunk[0],unknownRecord(chunk[0],'read_failed',error));continue;}
    for(const id of chunk){
-    try{for(const [key,record] of await readChunk(env,db,[id],{creditPage}))out.set(key,record);}
+    try{for(const [key,record] of await readChunk(env,db,[id],{creditPage,pinned}))out.set(key,record);}
     catch(single){if(GATE_ERRORS.has(single.code))throw single;out.set(id,unknownRecord(id,'read_failed',single));}
    }
   }
  }
+ const closed=await personMode(db);
+ if(!samePersonMode(pinned,closed))throw failed('person_reader_moved');
  return out;
 }
