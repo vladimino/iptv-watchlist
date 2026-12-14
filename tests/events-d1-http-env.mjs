@@ -297,4 +297,96 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   assert.ok(out.status==='refused'||out.status==='threw',label);assert.equal(fake.log.requests,0,label);assert.equal(fake.log.metadataReads||0,0,label+': refused before the metadata read');
  }
 }
+// AIR-720 failed-dispatch diagnostics: sanitized and bounded (no raw message/SQL/params/ids/URL/credential), attempted vs acknowledged maxima, unknown provider accounting, no extra dispatch
+{
+ const {runCases}=await import('../scripts/events-staging-measure.mjs');
+ const SECRET='SECRET-IDENT-9f3a';
+ const mk=(handler,budget={})=>{let n=0;const sent=[];const fetchImpl=async(url,init)=>{n++;sent.push(init.body?JSON.parse(init.body):null);return handler(n,init);};return {...createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'Bearer-'+SECRET,databaseId:'b'.repeat(36),fetchImpl,budget}),sent};};
+ const resp=(status,payload)=>({ok:status>=200&&status<300,status,json:async()=>{if(payload===undefined)throw new Error('not json');return payload;}});
+ const good=results=>resp(200,{success:true,result:results});
+ const noLeak=value=>{const text=JSON.stringify(value);for(const word of [SECRET,'SELECT','INSERT','UPDATE ','https://','Bearer','raw provider text'])assert.ok(!text.includes(word),'diagnostic leaks '+word);};
+ const attempt=async fn=>{try{await fn();return null;}catch(error){return error;}};
+ // read 429 / 5xx
+ for(const [status,category] of [[429,'rate_limited'],[502,'server_error']]){
+  const h=mk(()=>resp(status,{success:false,errors:[{code:7001,message:'raw provider text '+SECRET}]}));
+  assert.ok(await attempt(()=>h.env.DB.prepare('SELECT ? AS a').bind(SECRET).first()));
+  const d=h.diagnostics.last;
+  assert.deepEqual([d.ordinal,d.kind,d.access,d.httpStatus,d.providerCode,d.category,d.outcome,d.providerAccounting],[1,'sql','read',status,7001,category,'read_no_effect','unknown']);
+  assert.equal(h.sent.length,1,'no extra dispatch');assert.equal(h.diagnostics.unknownAccountingAttempts,1);assert.equal(h.stats.providerRowsRead,0);noLeak(d);
+  assert.equal(h.diagnostics.acknowledged.maxStatementsInRequest,0,'a failed attempt acknowledges nothing');assert.equal(h.stats.maxStatementsInRequest,1,'the attempted maximum is separate');
+ }
+ // write uncertain: transient status, transport failure, partial envelope
+ for(const [label,handler,check] of [
+  ['transient 503',()=>resp(503,{success:false,errors:[{code:7500,message:'raw provider text'}]}),d=>assert.deepEqual([d.httpStatus,d.category],[503,'server_error'])],
+  ['429 write',()=>resp(429,{success:false,errors:[{code:971,message:'raw provider text'}]}),d=>assert.deepEqual([d.httpStatus,d.category,d.providerCode],[429,'rate_limited',971])],
+  ['transport reset',()=>{const e=new TypeError('fetch failed '+SECRET);e.cause={code:'ECONNRESET',message:SECRET};throw e;},d=>assert.deepEqual([d.httpStatus,d.category,d.transport],[null,'transport','ECONNRESET'])],
+  ['timeout',()=>{const e=new Error('x');e.name='TimeoutError';throw e;},d=>assert.deepEqual([d.category,d.transport],['timeout','timeout'])],
+  ['partial envelope',()=>good([{success:true,results:[],meta:{rows_read:5,rows_written:5}}]),d=>assert.deepEqual([d.httpStatus,d.category],[200,'partial_envelope'])],
+  ['malformed envelope',()=>resp(200,undefined),d=>assert.deepEqual([d.httpStatus,d.category],[200,'malformed_envelope'])]]){
+  const h=mk(handler);
+  const error=await attempt(()=>h.env.DB.batch([h.env.DB.prepare('INSERT INTO t (a) VALUES (?)').bind(SECRET),h.env.DB.prepare('INSERT INTO t (a) VALUES (?)').bind(2)]));
+  assert.equal(error?.code,'write_uncertain',label);
+  const d=h.diagnostics.last;check(d);assert.deepEqual([d.access,d.outcome,d.statements,d.boundValues],['write','unknown',2,2],label);
+  assert.equal(h.sent.length,1,label+': never retried');noLeak(d);assert.equal(h.stats.providerRowsWritten,0,label+': unknown meta is not summed');assert.equal(h.diagnostics.unknownAccountingAttempts,1,label);
+ }
+ // provider SQL refusal: classified into a fixed token, the raw message never kept; the write is provider-rejected (transaction rolled back)
+ for(const [message,token] of [['UNIQUE constraint failed: event_record.id raw provider text '+SECRET,'sql_unique_constraint'],['too many SQL variables','sql_variable_limit'],['event_record is immutable raw provider text','sql_guard_abort'],['something unrecognized '+SECRET,'sql_other']]){
+  const h=mk(()=>resp(400,{success:false,errors:[{code:7500,message}]}));
+  assert.ok(await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (?)').bind(SECRET).run()));
+  const d=h.diagnostics.last;assert.deepEqual([d.httpStatus,d.providerCode,d.category,d.outcome],[400,7500,token,'rejected']);noLeak(d);
+ }
+ {
+  const h=mk(()=>good([{success:false,error:'UNIQUE constraint failed raw provider text '+SECRET}]));
+  assert.ok(await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (1)').run()));
+  assert.equal(h.diagnostics.last.category,'statement_failed:sql_unique_constraint');noLeak(h.diagnostics.last);
+ }
+ // a non-numeric provider code is dropped, a bounded list is kept
+ {
+  const h=mk(()=>resp(400,{success:false,errors:[{code:'oops '+SECRET,message:'x'}]}));
+  for(let i=0;i<25;i++)await attempt(()=>h.env.DB.prepare('SELECT 1').first());
+  assert.equal(h.diagnostics.last.providerCode,null);assert.equal(h.diagnostics.failures.length,20,'the list is bounded');assert.equal(h.diagnostics.failureCount,25);
+ }
+ // acknowledged maxima follow only proven responses; attempted maxima include the failed one
+ {
+  const h=mk(n=>n===1?good([{success:true,results:[],meta:{rows_read:3,rows_written:1}},{success:true,results:[],meta:{rows_read:2,rows_written:0}}]):resp(400,{success:false,errors:[{code:7500,message:'too many SQL variables'}]}));
+  await h.env.DB.batch([h.env.DB.prepare('SELECT 1').bind(),h.env.DB.prepare('SELECT ?').bind(1)]);
+  await attempt(()=>h.env.DB.batch(Array.from({length:5},()=>h.env.DB.prepare('SELECT ?,?,?').bind(1,2,3))));
+  assert.equal(h.stats.maxStatementsInRequest,5,'attempted');assert.equal(h.diagnostics.acknowledged.maxStatementsInRequest,2,'acknowledged');
+  assert.equal(h.stats.maxBoundValuesInStatement,3);assert.equal(h.diagnostics.acknowledged.maxBoundValuesInStatement,1);
+  assert.equal(h.stats.providerRowsRead,5,'only the proven response is summed');assert.equal(h.diagnostics.unknownAccountingAttempts,1);
+ }
+ // metadata failure is recorded too
+ {
+  const h=mk(()=>resp(429,{success:false,errors:[{code:971,message:'x'}]}));
+  assert.ok(await attempt(()=>h.metadata()));
+  assert.deepEqual([h.diagnostics.last.kind,h.diagnostics.last.httpStatus,h.diagnostics.last.category,h.diagnostics.last.statements],['metadata',429,'rate_limited',0]);
+ }
+ // the harness: a failure OUTSIDE a measured case after completed cases (setup seed), the shared Store normalizing the error; one sanitized entry, correct stop, exactly one failed dispatch, no dispatch afterwards
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  let writes=0,failed=0,afterFailure=0;
+  const fetchImpl=async(url,init)=>{
+   if(failed)afterFailure++;
+   const body=JSON.parse(init.body);const items=body.batch??[{sql:body.sql}];
+   const isWrite=items.some(item=>!/^\s*select\b/i.test(item.sql));
+   if(isWrite)writes++;
+   // the first fill-seed publication (setup, outside every measured case) is refused by the provider with an unrecognized error
+   if(isWrite&&JSON.stringify(body).includes('fill-1-watchlist')&&!failed){failed=1;return resp(400,{success:false,errors:[{code:7500,message:'raw provider text '+SECRET}]});}
+   return fake.fetchImpl(url,init);
+  };
+  const {env,stats,diagnostics}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{}});
+  const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[1,5],mode:'offline'});
+  assert.equal(out.status,'failed');
+  const entry=out.report.at(-1);
+  assert.equal(entry.case,'harness failure');assert.equal(entry.dispatchRecorded,true);assert.equal(entry.dispatch.category,'sql_other');assert.equal(entry.dispatch.outcome,'rejected');assert.equal(entry.dispatch.httpStatus,400);
+  assert.equal(entry.phase.phase,'setup');assert.ok(entry.measuredCasesComplete>=1,'failure after completed cases');assert.equal(entry.failedDispatches,1);
+  assert.ok(entry.attemptedMaxima.statementsInRequest>=entry.acknowledgedMaxima.statementsInRequest);
+  assert.equal(afterFailure,0,'no dispatch after the failing one');noLeak(entry);
+ }
+ // a failed dispatch is reported without a diagnostic source: stated, never guessed
+ {
+  const file=world();const {env,stats}=connect(file);
+  const out=await runCases({env,stats,sizes:[1001],fillCounts:[5],mode:'offline'});assert.equal(out.status,'complete');
+ }
+}
 console.log('events-d1-http-env: ok');
