@@ -964,13 +964,13 @@ async function catalogAvailableRoute(env){
  const pinnedRunId=publication.phase==='published'&&publication.programmeRunId?publication.programmeRunId:null;
  const generationCopy=name=>catalogGenerationCopy(env,publication,pinnedRunId,name);
  const wbox={};
- const watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
- let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null;const routeObservation={legacy:null};
+ let watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
+ let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others;const routeObservation={legacy:null};
  try{
   // AIR-586: the programme is read first, so the catalog can keep whole only the films that air in it (`availableCatalogProjection`).
-  const programmeRead=pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
+  programmeRead=pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
   predictionScope=await viewPredictionSelect(env,routeObservation);
-  const others=Promise.all([watchlistLoad,predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
+  others=Promise.all([watchlistLoad,predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
   others.catch(()=>{});
   programme=await programmeRead;
   const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,publication.authority==='d1'&&!!pinnedRunId);
@@ -1015,12 +1015,20 @@ async function catalogAvailableRoute(env){
   // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
   try{answer=catalogAvailable({...inputs,index:seeded,freshness});}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
   try{await predictionScope.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
+  releaseComposition();
   return await finishAvailableAnswer(env,answer,()=>predictionScope.still(),finishComposition);
  }
  const legacyAnswer=catalogAvailable({...inputs,index:seeded,freshness});
  // A selected legacy route is observed again at the end: a route that moved during the request refuses, it never answers a mixed authority.
  if(routeObservation.legacy){try{await routeObservation.legacy.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
+ releaseComposition();
  return await finishAvailableAnswer(env,legacyAnswer,routeObservation.legacy?()=>routeObservation.legacy.still():null,finishComposition);
+ // The composed answer no longer reads these maps. Drop them, and the fulfilled Watchlist promise that still carries the document, before the title read and the closing fences. The fence witnesses (metaGate, wbox, predictionScope) stay.
+ function releaseComposition(){
+  catalog=programme=watchlist=index=profile=metadata=seeded=freshness=titleExclusion=null;
+  watchlistLoad=programmeRead=others=null;
+  inputs.catalog=inputs.programme=inputs.watchlist=inputs.index=inputs.profile=inputs.metadata=inputs.titleExclusion=null;
+ }
 }
 // AIR-937. The title read is inside the composed answer, so the prediction, metadata and Watchlist observations close again after it, and the title marker closes last.
 // A reader that is not loaded (the vm stand-in) adds no read. The explicit legacy stand-in keeps the catalog record title. A held or unreadable marker is the typed 503, not that title.
