@@ -31,12 +31,19 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
  // AIR-720 failed-dispatch diagnostics (sanitized, bounded, never permanent product instrumentation): the shared Store normalizes every unrecognized provider error to `event_record_unavailable`, so the boundary keeps its own record.
  // A record holds ONLY numbers and tokens from fixed allow-lists: never an error message or body, SQL, bound values, identifiers, URL or credential. `stats.max*` are ATTEMPTED maxima (updated before sending); `acknowledged` is updated
  // only from a response that proved every statement. The provider accounting of a failed attempt is UNKNOWN (never summed as zero): `unknownAccountingAttempts` counts them.
+ const thrownBy=new WeakMap();
  const zeroAck=()=>({requests:0,statements:0,maxStatementsInRequest:0,maxBoundValuesInStatement:0,maxRequestBytes:0,failedDispatches:0,unconfirmedAccountingItems:0});
  const diagnostics={context:null,failureCount:0,failures:[],last:null,unknownAccountingAttempts:0,confirmedAccountingItems:0,unconfirmedAccountingItems:0,acknowledged:zeroAck(),window:zeroAck(),base:0,
   // A step (a measured case, a setup step, a preflight step) starts here: `window` holds the acknowledged maxima of THIS step's dispatches only (not a difference of cumulative maxima).
   begin(context){this.context=context?{...context}:null;this.base=this.failureCount;this.window=zeroAck();},
   // The dispatch a terminal failure is attributed to: only a failure recorded inside the current step AND the very last request sent. Anything else is reported as not correlated (earlier records stay in `failures`).
-  correlated(){return this.last&&this.failureCount>this.base&&this.last.ordinal===stats.requests?this.last:null;},
+  // PROVEN only when the very error object a dispatch threw reaches the caller (a WeakMap of thrown error to its dispatch record). A failed dispatch that is merely the last one of the current step is a CANDIDATE, not a cause: the Store may have
+  // normalized the causal identity away, or the failure may have been recovered and a separate local error followed before any new request.
+  attribute(error){
+   if(error&&typeof error==='object'&&thrownBy.has(error))return {correlation:'proven',dispatch:thrownBy.get(error)};
+   if(this.last&&this.failureCount>this.base&&this.last.ordinal===stats.requests)return {correlation:'candidate',dispatch:this.last};
+   return {correlation:'none',dispatch:null};
+  },
   snapshot(){return {...this.window};},
   summary(){return {attemptedMaxima:{statementsInRequest:stats.maxStatementsInRequest,boundValuesInStatement:stats.maxBoundValuesInStatement,requestBytes:stats.maxRequestBytes},acknowledgedMaxima:{statementsInRequest:this.acknowledged.maxStatementsInRequest,boundValuesInStatement:this.acknowledged.maxBoundValuesInStatement,requestBytes:this.acknowledged.maxRequestBytes},acknowledgedRequests:this.acknowledged.requests,failedDispatches:this.failureCount,unknownAccountingAttempts:this.unknownAccountingAttempts,confirmedAccountingItems:this.confirmedAccountingItems,unconfirmedAccountingItems:this.unconfirmedAccountingItems,history:this.failures.map(item=>({...item}))};}};
  const SQL_CATEGORIES=[[/immutab|guard|raise|abort/i,'sql_guard_abort'],[/unique|primary key/i,'sql_unique_constraint'],[/foreign key/i,'sql_foreign_key'],[/not null/i,'sql_not_null'],[/check constraint|constraint/i,'sql_constraint'],[/too many sql variables|too many (terms|columns|parameters)|variable number/i,'sql_variable_limit'],[/too big|too large|exceed|limit/i,'sql_size_limit'],[/no such (table|column)/i,'sql_missing_object'],[/syntax error/i,'sql_syntax'],[/timeout|timed out|overloaded|busy|locked/i,'sql_busy_or_timeout']];
@@ -49,11 +56,16 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   if(diagnostics.failures.length<20)diagnostics.failures.push(entry);
   diagnostics.last=entry;
  };
- async function send(statements,{write}){
+ async function send(statements,options){
+  let dispatched=false;
+  try{return await sendOnce(statements,options,()=>{dispatched=true;});}
+  catch(error){if(dispatched&&error&&typeof error==='object'&&diagnostics.last)thrownBy.set(error,diagnostics.last);throw error;}
+ }
+ async function sendOnce(statements,{write},mark){
   const body=JSON.stringify(statements.length===1?{sql:statements[0].sql,params:statements[0].params}:{batch:statements.map(item=>({sql:item.sql,params:item.params}))});
   const bytes=Buffer.byteLength(body);
   const values=check(statements,bytes);
-  stats.requests++;stats.statements+=statements.length;stats.boundValues+=values;stats.requestBytes+=bytes;
+  stats.requests++;mark();stats.statements+=statements.length;stats.boundValues+=values;stats.requestBytes+=bytes;
   stats.maxStatementsInRequest=Math.max(stats.maxStatementsInRequest,statements.length);stats.maxRequestBytes=Math.max(stats.maxRequestBytes,bytes);
   for(const item of statements)stats.maxBoundValuesInStatement=Math.max(stats.maxBoundValuesInStatement,item.params.length);
   const shape={kind:'sql',write,statements:statements.length,values,bytes};
@@ -67,11 +79,14 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   if(response.status===401||response.status===403){record(shape,{httpStatus:response.status,providerCode,category:'credential_refused',outcome:write?'rejected':'read_no_effect'});throw new Error('D1 credential was refused');}
   const results=Array.isArray(payload?.result)?payload.result:[];
   if(!response.ok||payload?.success===false){
-   const category=response.status===429?'rate_limited':response.status>=500?'server_error':payload===null?'malformed_envelope':sqlCategory(payload?.errors?.[0]?.message);
-   record(shape,{httpStatus:response.status,providerCode,category,outcome:write?(response.status>=500?'unknown':'rejected'):'read_no_effect'});
+   // An EXPLICIT provider rejection (a parsed envelope with success:false and at least one error, HTTP below 500, not 408) is evidence that the statement did not commit. Anything else on a write (408, an unparseable or non-explicit
+   // envelope) does not establish that the transaction did not commit: it is a typed uncertainty, never redispatched.
+   const explicit=payload?.success===false&&Array.isArray(payload.errors)&&payload.errors.length>0&&response.status<500&&response.status!==408;
+   const category=response.status===429?'rate_limited':response.status>=500?'server_error':response.status===408?'timeout':payload===null?'malformed_envelope':explicit?sqlCategory(payload?.errors?.[0]?.message):'ambiguous_response';
+   if(write&&!explicit){record(shape,{httpStatus:response.status,providerCode,category,outcome:'unknown'});throw new WriteUncertain('a write request answered HTTP '+response.status+' without an explicit provider rejection; its outcome is unknown and it is not retried');}
+   record(shape,{httpStatus:response.status,providerCode,category,outcome:write?'rejected':'read_no_effect'});
    throw new Error(String(payload?.errors?.[0]?.message||('D1 request failed with HTTP '+response.status)));
   }
-  // POSITIVE acknowledgement only: the envelope and EVERY item must carry an explicit `success:true`. An absent or non-boolean flag, a null or non-object item is not proof of a committed statement (never an accepted bound).
   const failed=results.find(item=>item&&item.success===false);
   if(failed){record(shape,{httpStatus:response.status,category:'statement_failed:'+sqlCategory(failed.error),outcome:write?'rejected':'read_no_effect'});throw new Error(String(failed.error||'a statement failed'));}
   const proven=payload?.success===true&&results.length===statements.length&&results.every(item=>item&&typeof item==='object'&&item.success===true);
@@ -97,8 +112,13 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
  // ONE provider-metadata read (the identity pin of the scratch preflight) inside the SAME operation-wide request and deadline fence: it counts as a request (attempted calls included, refusals too), carries zero statements, values and body bytes,
  // is never retried and its timeout is capped to the remaining deadline. Only a positive provider envelope (`success===true`) with a result object is accepted.
  async function metadata(){
+  let dispatched=false;
+  try{return await metadataOnce(()=>{dispatched=true;});}
+  catch(error){if(dispatched&&error&&typeof error==='object'&&diagnostics.last)thrownBy.set(error,diagnostics.last);throw error;}
+ }
+ async function metadataOnce(mark){
   check([],0);
-  stats.requests++;stats.metadataRequests++;
+  stats.requests++;mark();stats.metadataRequests++;
   let response,payload=null;
   try{response=await fetchImpl(endpoint.replace(/\/$/,'')+'/accounts/'+accountId+'/d1/database/'+databaseId,{method:'GET',headers:{Authorization:'Bearer '+apiToken},redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.min(timeoutMs,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000))))});payload=await response.json();}
   catch(error){record({kind:'metadata',write:false,statements:0,values:0,bytes:0},{category:'transport',transport:TRANSPORT(error),outcome:'read_no_effect'});throw new Error('the provider metadata of the database could not be read');}

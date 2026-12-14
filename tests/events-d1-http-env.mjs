@@ -378,7 +378,7 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[1,5],mode:'offline'});
   assert.equal(out.status,'failed');
   const entry=out.report.at(-1);
-  assert.equal(entry.case,'harness failure');assert.equal(entry.dispatchCorrelated,true);assert.equal(entry.dispatch.category,'sql_other');assert.equal(entry.dispatch.outcome,'rejected');assert.equal(entry.dispatch.httpStatus,400);
+  assert.equal(entry.case,'harness failure');assert.equal(entry.dispatchCorrelation,'candidate','the Store normalized the causal identity away: a candidate, not a cause');assert.equal(entry.dispatch,null);assert.equal(entry.candidateDispatch.category,'sql_other');assert.equal(entry.candidateDispatch.outcome,'rejected');assert.equal(entry.candidateDispatch.httpStatus,400);
   assert.equal(entry.phase.phase,'setup');assert.ok(entry.measuredCasesComplete>=1,'failure after completed cases');assert.equal(out.diagnostics.failedDispatches,1);assert.match(entry.error,/^(event_record_unavailable|unclassified:Error)$/);
   assert.ok(out.diagnostics.attemptedMaxima.statementsInRequest>=out.diagnostics.acknowledgedMaxima.statementsInRequest);
   assert.equal(afterFailure,0,'no dispatch after the failing one');noLeak(out);
@@ -451,7 +451,7 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   const {env,stats,diagnostics}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{}});
   const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[5],mode:'offline'});
   const last=out.report.at(-1);
-  assert.equal(out.status,'incomplete');assert.equal(last.uncertainWrite,true);assert.equal(last.dispatch.transport,'ECONNRESET');assert.equal(last.dispatch.access,'write');assert.equal(out.diagnostics.failedDispatches,1);clean(out);
+  assert.equal(out.status,'incomplete');assert.equal(last.uncertainWrite,true);assert.ok(['proven','candidate'].includes(last.dispatchCorrelation));assert.equal((last.dispatch??last.candidateDispatch).transport,'ECONNRESET');assert.equal((last.dispatch??last.candidateDispatch).access,'write');assert.equal(out.diagnostics.failedDispatches,1);clean(out);
  }
  // P1.1/P1.3: the preflight keeps its diagnostics (metadata refusal) and never prints a raw provider message
  {
@@ -459,12 +459,12 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:META.uuid,EVENTS_STAGING_SCRATCH_DATABASE_NAME:META.name};
   const flags=['--provider','--confirm-scratch',META.name,'--approved-account','c'.repeat(32),'--approved-database-id',META.uuid,'--expect-schema',String(SCHEMA),'--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5'];
   const out=await main(flags,scratch,{fetchImpl:fake.fetchImpl});
-  assert.equal(out.status,'refused');assert.ok(out.diagnostics);assert.equal(out.diagnostics.failedDispatches,1);assert.equal(out.dispatch.kind,'metadata');assert.deepEqual(out.phase,{phase:'preflight',step:'identity'});
+  assert.equal(out.status,'refused');assert.ok(out.diagnostics);assert.equal(out.diagnostics.failedDispatches,1);assert.equal(out.dispatch,null);assert.equal(out.dispatchCorrelation,'candidate');assert.equal(out.candidateDispatch.kind,'metadata');assert.deepEqual(out.phase,{phase:'preflight',step:'identity'});
   // a schema read refused by the provider with raw text: the refusal is our own controlled one, the raw text is nowhere
   const good=fakeEndpoint(world(),{metadata:META});
   const wrapped=async(url,init)=>{if(init.body&&/schema_contract/.test(init.body))return resp(400,{success:false,errors:[{code:7500,message:'raw provider '+SENTINEL}]});return good.fetchImpl(url,init);};
   const second=await main(flags,scratch,{fetchImpl:wrapped});
-  assert.equal(second.status,'refused');assert.equal(second.diagnostics.failedDispatches,1);assert.equal(second.dispatch.category,'sql_other');assert.deepEqual(second.phase,{phase:'preflight',step:'schema'});clean(second);
+  assert.equal(second.status,'refused');assert.equal(second.diagnostics.failedDispatches,1);assert.equal(second.candidateDispatch.category,'sql_other');assert.deepEqual(second.phase,{phase:'preflight',step:'schema'});clean(second);
  }
  // P1.3: a provider refusal of a direct setup statement that the Store does NOT normalize: its raw message is never serialized; only a controlled token is
  {
@@ -473,7 +473,7 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   const {env,stats,diagnostics}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{}});
   const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[5],mode:'offline'});
   const entry=out.report.at(-1);
-  assert.equal(out.status,'failed');assert.equal(entry.error,'unclassified:Error');assert.equal(entry.dispatchCorrelated,true);assert.equal(entry.dispatch.category,'sql_other');assert.deepEqual(entry.phase,{phase:'setup',step:'checkpoint-table'});clean(out);
+  assert.equal(out.status,'failed');assert.equal(entry.error,'unclassified:Error');assert.equal(entry.dispatchCorrelation,'proven','the very error a dispatch threw reached the harness');assert.equal(entry.dispatch.category,'sql_other');assert.deepEqual(entry.phase,{phase:'setup',step:'checkpoint-table'});clean(out);
  }
  // P1.3: an EARLIER recovered failed dispatch followed by an unrelated local failure is NOT attributed to it; the earlier record stays in the bounded history; reaper setup has its own context
  {
@@ -483,8 +483,68 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   const hooks={reaper:async(run,at)=>{at({phase:'setup',step:'reaper-seed'});await attempt(()=>env.DB.prepare('SELECT 1').first());at({phase:'setup',step:'after-recovery'});const e=new Error('local '+SENTINEL);e.code='RAW CODE '+SENTINEL;throw e;}};
   const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[5],mode:'offline',hooks});
   const entry=out.report.at(-1);
-  assert.equal(out.status,'failed');assert.equal(entry.dispatch,null);assert.equal(entry.dispatchCorrelated,false);assert.equal(entry.error,'unclassified:Error');assert.deepEqual(entry.phase,{phase:'setup',step:'after-recovery'});
+  assert.equal(out.status,'failed');assert.equal(entry.dispatch,null);assert.equal(entry.dispatchCorrelation,'none');assert.equal(entry.error,'unclassified:Error');assert.deepEqual(entry.phase,{phase:'setup',step:'after-recovery'});
   assert.equal(out.diagnostics.history.length,1);assert.equal(out.diagnostics.history[0].context.step,'reaper-seed');clean(out);
+ }
+}
+// Controller re-review P1.3a / P1.2a of #1554: a real allow-list (not a shape regex), the outer CLI boundary, proven vs candidate attribution, ambiguous non-2xx writes
+{
+ const M=await import('../scripts/events-staging-measure.mjs');
+ const {runCases,main,errorToken,safeMessage,Refusal}=M;
+ const resp=(status,payload)=>({ok:status>=200&&status<300,status,json:async()=>{if(payload===undefined)throw new Error('not json');return payload;}});
+ const attempt=async fn=>{try{await fn();return null;}catch(error){return error;}};
+ const LOWER='private_token_fixture_7c1e';
+ const clean=value=>{const text=JSON.stringify(value);assert.ok(!text.includes(LOWER),'a lower-snake sentinel leaked');};
+ // the allow-list: a shape that merely LOOKS owned is not owned
+ {
+  const foreignCode=Object.assign(new Error('x'),{code:LOWER});assert.equal(errorToken(foreignCode),'unclassified:Error');
+  assert.equal(errorToken(Object.assign(new Error('x'),{code:'event_record_unavailable'})),'event_record_unavailable');
+  assert.equal(errorToken(Object.assign(new Error('x'),{code:'write_uncertain'})),'write_uncertain');
+  const foreignRefusal=new Error('refused: '+LOWER);assert.equal(safeMessage(foreignRefusal,'preflight failed'),'preflight failed: unclassified:Error');
+  assert.equal(safeMessage(new Refusal('refused: the scratch Events namespace is not empty (use a fresh database)'),'x'),'refused: the scratch Events namespace is not empty (use a fresh database)');
+  assert.equal(safeMessage(new BudgetExceeded('requests',5,5),'x'),'events staging budget exceeded: requests 5/5');
+  assert.equal(safeMessage(Object.assign(new Error('m '+LOWER),{name:'MadeUpError'}),'measurement failed'),'measurement failed: unclassified:Error');
+ }
+ // a foreign `refused:` message and a lower-snake code thrown through a preflight read and through the outer CLI path are never printed
+ {
+  const file=world();const good=fakeEndpoint(file,{metadata:META});
+  const scratch={EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:META.uuid,EVENTS_STAGING_SCRATCH_DATABASE_NAME:META.name};
+  const flags=['--provider','--confirm-scratch',META.name,'--approved-account','c'.repeat(32),'--approved-database-id',META.uuid,'--expect-schema',String(SCHEMA),'--max-requests','5000','--max-statements','50000','--max-bound-values','5000000','--max-request-bytes','200000000','--max-seconds','600','--refs','1001','--fills','5'];
+  const throwing=async(url,init)=>{if(init.method==='GET'){const e=new Error('refused: '+LOWER);e.code=LOWER;throw e;}return good.fetchImpl(url,init);};
+  const out=await main(flags,scratch,{fetchImpl:throwing});
+  assert.equal(out.status,'refused');clean(out);
+  // the real CLI entry: exit status stays typed, stderr/stdout carry no raw text
+  const {spawnSync}=await import('node:child_process');
+  const run=spawnSync(process.execPath,['scripts/events-staging-measure.mjs','--provider','--confirm-scratch',LOWER],{encoding:'utf8',env:{...process.env,EVENTS_STAGING_SCRATCH_ACCOUNT_ID:'c'.repeat(32),EVENTS_STAGING_SCRATCH_API_TOKEN:'t',EVENTS_STAGING_SCRATCH_DATABASE_ID:META.uuid,EVENTS_STAGING_SCRATCH_DATABASE_NAME:'iptv-scratch-events'}});
+  assert.equal(run.status,1);assert.ok(!(run.stdout+run.stderr).includes(LOWER),'the CLI refusal never echoes the raw flag value');
+  assert.match(run.stderr,/^refused: /);
+ }
+ // same-step recovered dispatch followed by an unrelated local error: a CANDIDATE, never a proven cause; history kept
+ {
+  const file=world();const fake=fakeEndpoint(file);
+  const fetchImpl=async(url,init)=>{if(init.body&&init.body.includes('"SELECT 1"'))return resp(400,{success:false,errors:[{code:7500,message:'raw '+LOWER}]});return fake.fetchImpl(url,init);};
+  const {env,stats,diagnostics}=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{}});
+  const hooks={reaper:async(run,at)=>{at({phase:'setup',step:'same-step'});await attempt(()=>env.DB.prepare('SELECT 1').first());throw Object.assign(new Error('local '+LOWER),{code:LOWER});}};
+  const out=await runCases({env,stats,diagnostics,sizes:[1001],fillCounts:[5],mode:'offline',hooks});
+  const entry=out.report.at(-1);
+  assert.equal(out.status,'failed');assert.equal(entry.dispatch,null,'not named a cause');assert.equal(entry.dispatchCorrelation,'candidate');assert.equal(entry.candidateDispatch.category,'sql_other');assert.equal(entry.error,'unclassified:Error');
+  assert.equal(out.diagnostics.history.length,1);clean(out);
+  // the SAME error object a dispatch threw is proven
+  const g=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{}});
+  const thrown=await attempt(()=>g.env.DB.prepare('SELECT 1').first());
+  assert.equal(g.diagnostics.attribute(thrown).correlation,'proven');assert.equal(g.diagnostics.attribute(new Error('other')).correlation,'candidate');
+ }
+ // P1.2a: ambiguous non-2xx writes are typed uncertainty with no redispatch; explicit rejection stays a rejection
+ for(const [label,handler,category] of [['408',()=>resp(408,{success:false,errors:[{code:1,message:'x'}]}),'timeout'],['unparseable 4xx',()=>resp(400,undefined),'malformed_envelope'],['4xx without errors',()=>resp(400,{success:false}),'ambiguous_response'],['4xx non-envelope',()=>resp(404,{message:'x'}),'ambiguous_response'],['200 success false without errors',()=>resp(200,{success:false}),'ambiguous_response']]){
+  let sent=0;const h=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:async(...args)=>{sent++;return handler(...args);},budget:{}});
+  const error=await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (1)').run());
+  assert.equal(error?.code,'write_uncertain',label);assert.equal(sent,1,label+': no redispatch');assert.deepEqual([h.diagnostics.last.outcome,h.diagnostics.last.category],['unknown',category],label);
+  const read=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:async(...args)=>handler(...args),budget:{}});
+  const readError=await attempt(()=>read.env.DB.prepare('SELECT 1').first());assert.ok(readError&&readError.code!=='write_uncertain',label+': a read stays an ordinary failure');assert.equal(read.diagnostics.last.outcome,'read_no_effect');
+ }
+ {
+  const h=createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl:async()=>resp(422,{success:false,errors:[{code:7500,message:'UNIQUE constraint failed'}]}),budget:{}});
+  assert.notEqual((await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (1)').run()))?.code,'write_uncertain');assert.deepEqual([h.diagnostics.last.outcome,h.diagnostics.last.category],['rejected','sql_unique_constraint']);
  }
 }
 console.log('events-d1-http-env: ok');
