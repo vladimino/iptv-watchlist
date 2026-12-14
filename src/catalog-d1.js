@@ -182,8 +182,8 @@ async function identityReadSet(env,filmIds){
  if(!ids.length)return '';
  const bind=JSON.stringify(ids);
  const claims=await d1Rows(env.DB,"SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id,scheme,value",[bind]);
- const values=[...new Set(claims.map(row=>row.scheme+'\u0000'+String(row.value)))];
- const others=values.length?await d1Rows(env.DB,"SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND scheme||char(0)||value IN (SELECT value FROM json_each(?)) ORDER BY film_id,scheme,value",[JSON.stringify(values)]):[];
+ const pairs=[...new Map(claims.map(row=>[row.scheme+'\0'+String(row.value),[row.scheme,String(row.value)]])).values()];
+ const others=pairs.length?await d1Rows(env.DB,"SELECT f.film_id AS film_id,f.scheme AS scheme,f.value AS value,f.trusted AS trusted,f.conflicting AS conflicting FROM json_each(?) j JOIN film_external_id f ON f.scheme=json_extract(j.value,'$[0]') AND f.value=json_extract(j.value,'$[1]') ORDER BY f.film_id,f.scheme,f.value",[JSON.stringify(pairs)]):[];
  const revisions=await d1Rows(env.DB,"SELECT id,revision FROM canonical_revision WHERE kind='film' AND id IN (SELECT value FROM json_each(?)) ORDER BY id",[bind]);
  const movies=[...new Set(claims.filter(row=>row.scheme==='tmdb').map(row=>String(row.value)))];
  let retired=[];
