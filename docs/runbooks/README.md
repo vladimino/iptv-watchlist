@@ -30,6 +30,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Events C2: concrete E2 scratch-measurement and E3 delta-import envelopes (AIR-720, prepared, not executed)](events-c2-e2-e3-envelopes.md)
 - [Events staging: apply preparation and isolated measurement envelope (ADR 0240 decision 7: the historical 0074 apply procedure and the isolated measurement envelope)](events-staging-apply.md)
 - [Watchlist Discovery receipts, migration 0076: prepared apply package (ADR 0232, AIR-943; not applied, needs its own owner L3 GO)](watchlist-discovery-receipts-0076-apply.md)
+- [Catalog Enrichment repair index, migration 0077: prepared apply package (AIR-946 O2b; not applied, needs its own owner GO)](catalog-enrichment-repair-index-0077-apply.md)
 - [Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (applied 7 Dec 2026 under AIR-873; ADR 0244), and the node D4 gate flip preparation (AIR-729)](receipt-effect-measurement-apply.md)
 - [Canonical Producer outcome measured-freeze payload schema: admission, exact GO, apply and readback (numbered 0072, AIR-727 against v71, applied 9 Dec 2026; ADR 0244 decision 20)](canonical-producer-outcome-provenance-apply.md)
 - [Producer progress baseline and identity ledger, migration 0067: preflight, apply order, readback, rollback compatibility and decision 9 telemetry, natural-event read plan and the AIR-873 apply delivery (applied 7 Dec 2026; ADR 0238)](producer-progress-ledger-migration.md)
