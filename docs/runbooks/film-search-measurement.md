@@ -1,6 +1,6 @@
 # Canonical Film search: actual-D1 workload measurement (S5b)
 
-Status: **writer phases Done; R1 executed; R2 harness prepared offline, not executed.** This runbook is the
+Status: **writer phases Done; R1 executed; R2 attempt 7 executed** ([evidence](../evidence/architecture/air-899-s5b-r2-attempt7-2026-12-14.md)): eight classes exhausted with ordered parity on one throwaway shadow. Per-class reader-work counters from that run were not retained. The harness is not authorized to run again by this page. This runbook is the
 scoped measurement procedure for [ADR 0243](../adr/0243-canonical-film-search-and-read-contract.md)
 decisions 3, 4, 8 and 10. Owner split 09.12.2026: writer readiness W1/W2 is
 [AIR-878](https://trello.com/c/4GJhyRxo) (Done); reader readiness R1/R2 is
@@ -31,7 +31,7 @@ preparation.
 | W1 | Before writer maintenance is enabled (schema 0060 applied; index may still be empty); card [AIR-878](https://trello.com/c/4GJhyRxo) **Done** | one scoped GO for the W bundle | Where do the heaviest real Films sit on the measured unit curve (aliases count/chars, redirect fan-in), and what is the exact owner reclassification drift set of the current document — stored versus recomputed links, both affected sides resolved film-first to survivors (below)? |
 | W2 | After W1, before maintenance enablement; **mandatory**; AIR-878 **Done** | its own scoped GO (shadow-database write experiment, below) | The complete atomic batches of the heaviest real units and of an ordinary owner commit, on the real provider path: statements, binds, SQL and bound bytes, elapsed, rows_written, any refusal |
 | R1 | After Done AIR-877; card [AIR-899](https://trello.com/c/dBmAI1Jw); [R1 GO envelope](../evidence/architecture/air-899-s5b-r1-go-envelope-2026-12-12.md); **executed** [R1 evidence](../evidence/architecture/air-899-s5b-r1-measurement-2026-12-12.md) | one scoped GO for the R bundle | Do the reader's driver shapes use their indexes on D1, what are the per-class candidate counts (exact, prefix, hottest/rarest gram, token, browse, watchlist browse), and what do rows_read/duration say per statement? Candidate-count agreement is not ordered parity |
-| R2 | After R1; card AIR-899; [R2 GO envelope](../evidence/architecture/air-899-s5b-r2-go-envelope-2026-12-12.md) prepared offline (**recommended binding: throwaway shadow**) | scoped GO naming the harness | End-to-end traversal work of the dark reader itself against D1: pages to exhaustion (including empty continuations) per query class, exact ordered parity against the oracle, latency (outline below) |
+| R2 | After R1; card AIR-899; [R2 GO envelope](../evidence/architecture/air-899-s5b-r2-go-envelope-2026-12-12.md); **attempt 7 executed** [evidence](../evidence/architecture/air-899-s5b-r2-attempt7-2026-12-14.md) | scoped GO naming the harness | End-to-end traversal work of the dark reader itself against D1: pages to exhaustion (including empty continuations) per query class, exact ordered parity against the oracle, latency (outline below). Attempt 7 proved ordered parity and page counts. Its per-class work counters were not retained |
 
 Phase W1 is pure reads over `film`, `film_alias`, `film_redirect`, `watchlist_film`, `film_external_id`
 and `owner_review_entry`. Phase R1 reads the populated `film_search_term` / `film_search_sort` plus the
@@ -210,7 +210,7 @@ walk cursors to exhaustion and record pages, empty intermediate pages, the reade
 sequence, in order and deduplicated, against the brute-force oracle over the same frozen **canonical
 catalog** name/sort/filter facts (`catalogFromRows`, not the search index alone). Equality of candidate
 counts in R1 is never presented as this proof. R2 needs no second reader and no new runtime surface;
-nothing here executes the harness against production or a shadow.
+This procedure does not itself start a run. Attempt 7 did, under its own GO, and its retained numbers are in the evidence linked above. Empty continuations, per-page work and per-class provider deltas from that run were not kept.
 
 **Query derivation.** `deriveClassQueries` chooses the eight class queries from catalog names. Gram postings and best-tier counts are accumulated in one pass over those names. The chosen queries, their order and the witnesses stay the ones the per-gram scan produced. The pass is local and does not call Cloudflare. `result.preTraversal` records the local index-image interval, that pass's wall and CPU time, the monotonic delay from the end of the last readback to the first traversal send, and that send's zero-based ordinal in the shared request log.
 
