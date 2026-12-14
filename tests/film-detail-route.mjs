@@ -19,6 +19,7 @@ import {
  FILM_DETAIL_ROUTE_CONTRACT,FILM_DETAIL_API_STATUS,FILM_DETAIL_HTML_STATUS,
  parseFilmDetailSegment,filmDetailPathSegment,canonicalFilmPermalink,filmDetailVerdict,
 } from '../src/film-detail-route.js';
+import * as CanonicalReadModel from '../src/canonical-read-model.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-detail-route-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -63,7 +64,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
   ['film:'+'x'.repeat(200),{input:'film:'+'x'.repeat(200),scheme:'film',value:'film:'+'x'.repeat(200)}],
  ];
  for(const [segment,expected] of accepted)assert.deepEqual(parseFilmDetailSegment(segment),expected,segment);
- for(const bad of ['',null,undefined,12,{},'tmdb_0','tmdb_01','tmdb_','tmdb_x','tmdb:603','tmdb_tv_12','tmdb_tv:0','tmdb_tv:','tmdb_tv:12a','film:','film:a b','film:'+'x'.repeat(201),'a'.repeat(81),'a/b','film:a/b','Some Title','%zz','%','%2520','tmdb_603/extra','..','.'])
+ for(const bad of ['',null,undefined,12,{},'tmdb_0','tmdb_01','tmdb_','tmdb_x','tmdb:603','tmdb_tv_12','tmdb_tv:0','tmdb_tv:','tmdb_tv:12a','film:','film:a b','film:'+'x'.repeat(201),'a'.repeat(81),'a/b','film:a/b','Some Title','%zz','%','%2520','%2574mdb_603','tmdb_603/extra','..','.'])
   assert.equal(parseFilmDetailSegment(bad),null,String(bad));
  // A percent-encoded slash decodes once, inside the segment, to the film grammar's value; it is never a second path segment.
  assert.deepEqual(parseFilmDetailSegment('film%3Aa%2Fb'),{input:'film:a/b',scheme:'film',value:'film:a/b'});
@@ -270,6 +271,10 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  film(file,'film:tmdb:11',[['tmdb','11']]);film(file,'film:tmdb:11b',[['tmdb','11',0]]);
  film(file,'film:tmdb:301',[['letterboxd','directlid']]);
  film(file,'film:tmdbtv:88',[['tmdb_tv','88']]);
+ film(file,'film:lid:12345678',[['letterboxd','12345678']]);
+ film(file,'film:tmdb:12345678',[['tmdb','12345678']]);
+ sqlite(file,"UPDATE film SET original_title='Numeric Letterboxd' WHERE id='film:lid:12345678'");
+ sqlite(file,"INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at) VALUES ('film:lid:12345678',1,1999,100,'[]','{}','2026-01-01T00:00:00Z')");
  // Document side (the live route reads these): Discovery admissions, one payload disagreeing with its row.
  const admitRow=(filmId,tmdb,state,payloadIdentity)=>{
   const payload={id:filmId,tmdbId:String(tmdb),canonicalIdentity:payloadIdentity||'tmdb:'+tmdb,title:'Film '+filmId,original:'Original '+filmId,year:2020,genres:[],directors:[],actors:[],shows:[]};
@@ -292,6 +297,8 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
  vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
+ const canonicalReads={readFilms:(env,ids)=>CanonicalReadModel.readFilms(env,ids)};
+ world.CanonicalReadModel=canonicalReads;
  for(const f of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js','src/worker.js'])vm.runInContext(fs.readFileSync(f,'utf8').replace('export default','globalThis.worker='),world);
  world.DiscoveryAuthority=Authority;
  const oldDoc=async(id,envW={DB:worldDb,BUCKET:memBucket})=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id),envW,{waitUntil(){}});return r.status;};
@@ -356,22 +363,47 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  assert.deepEqual(rows.filter(r=>r.oldStatus!==r.html).map(r=>r.name),
   ['member-no-canonical','multiple-owners','nonmember-lid','canonical-film-spelling','canonical-tv-spelling','closed-nonmember-lid'],
   'every old/new divergence is one of the listed, ADR-grounded rows');
+ world.FilmDetailRoute={parseFilmDetailSegment,filmDetailVerdict};
+ const wired=async id=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});return r.status;};
+ assert.equal(await wired('tmdb_888'),200,'two programme owners of one TMDB id are not an HTTP 409');
+ assert.equal(await wired('directlid'),200,'a non-member lid of an admitted Film is 200');
+ assert.equal(await wired('film%3Atmdb%3A603'),200,'the percent-encoded film: spelling reaches the shell');
+ assert.equal(await wired('tmdb_555'),404,'a member with no canonical Film is the typed absence');
+ assert.equal(await wired('tmdb_tv:88'),200,'the canonical TV spelling is the typed document');
+ const closedDoc=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/blablabla'),{DB:closedDb,BUCKET:closedBucket},{waitUntil(){}});
+ assert.equal(closedDoc.status,200,'a closed authority stays the unavailable shell');
+ const bumped=await filmDetailVerdict({DB:worldDb,BUCKET:memBucket},'directlid',{sections:async env=>{await env.DB.prepare("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:301','letterboxd','other-lid',1,0)").run();return {metadata:{state:'resolved',year:1},credits:{state:'resolved',people:[]}};}});
+ assert.equal(bumped.verdict,'unavailable','a marker move during the optional read closes the identity');
+ assert.equal(bumped.apiStatus,503);
+ assert.equal(bumped.htmlStatus,200);
+ assert.equal(bumped.filmId,undefined);
+ const numeric=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/11'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
+ const numericBody=await numeric.json();
+ assert.notEqual(numericBody.contract,'film-detail/1','the numeric catalog API stays the legacy envelope');
+ const lidApi=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/12345678'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
+ const lidBody=await lidApi.json();
+ assert.equal(lidBody.contract,'film-detail/1');
+ assert.equal(lidBody.verdict,'found');
+ assert.equal(lidBody.filmId,'film:lid:12345678','an all-digit segment is the Letterboxd claim, not the movie of the same number');
+ assert.equal(lidBody.sections.metadata.state,'resolved');
+ assert.equal(lidBody.sections.metadata.year,1999);
+ assert.equal(lidBody.sections.metadata.originalTitle,'Numeric Letterboxd');
+ assert.equal(await wired('%2574mdb_603'),404,'a double-encoded segment is the canonical invalid document, not the old membership page');
+ const moved=await filmDetailVerdict({DB:worldDb,BUCKET:memBucket},'12345678',{readFilms:async()=>({items:new Map([['film:lid:12345678',{id:'film:tmdb:12345678',redirect:{to:'film:tmdb:12345678'}}]])})});
+ assert.equal(moved.sections.metadata.reason,'survivor_moved');
+ assert.equal(moved.sections.credits.reason,'survivor_moved');
+ const doubled=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/%2574mdb_603'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
+ const doubledBody=await doubled.json();
+ assert.equal(doubledBody.verdict,'invalid','a double-encoded segment is not decoded twice into tmdb_603');
+ assert.match(fs.readFileSync('src/worker.js','utf8'),/filmDetailVerdict\(env,typed\[1\]\)/);
+ assert.equal(/CanonicalReadModel\.readFilms/.test(fs.readFileSync('src/worker.js','utf8')),false,'section composition stays in the detail route');
 }
 
-// ---- inert delivery: nothing imports it, nothing bundles it, no route registers it ----------------------------------
+// ---- registration: the Worker and the bundle name the contract; grids do not emit film: permalinks ----
 {
- const importers=[];
- for(const dir of ['src','public']){
-  const walk=p=>fs.readdirSync(p,{withFileTypes:true}).forEach(entry=>{
-   const full=p+'/'+entry.name;
-   if(entry.isDirectory())return walk(full);
-   if(/\.(m?js|html)$/.test(entry.name)&&full!=='src/film-detail-route.js'&&/film-detail-route|filmDetailVerdict/.test(fs.readFileSync(full,'utf8')))importers.push(full);
-  });
-  walk(dir);
- }
- assert.deepEqual(importers,[],'no Worker route, browser script or Admin page imports the dark detail contract');
- assert.equal(/film-detail-route|filmDetailVerdict/.test(fs.readFileSync('src/worker.js','utf8')),false,'no detail route is registered');
- assert.equal(/film-detail-route/.test(fs.readFileSync('build.mjs','utf8')),false,'no served asset and no bundle entry');
+ assert.match(fs.readFileSync('src/worker.js','utf8'),/film-id/);
+ assert.match(fs.readFileSync('build.mjs','utf8'),/film-detail-route/);
+ assert.equal(/\/film\/film:/.test(fs.readFileSync('public/app.js','utf8')),false,'the SPA does not emit a canonical film: link');
  const source=fs.readFileSync('src/film-detail-route.js','utf8');
  assert.equal(/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b\s+(INTO|FROM|TABLE|INDEX|\w+\s+SET)/i.test(source.replace(/\/\/.*$/gm,'')),false,'the contract contains no write statement');
  assert.equal(/(^|[^.\w])fetch\(|BUCKET/.test(source.replace(/\/\/.*$/gm,'')),false,'no external call and no object-storage read');

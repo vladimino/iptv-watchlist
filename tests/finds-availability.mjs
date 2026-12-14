@@ -104,9 +104,9 @@ assert.equal(ids(run('buildFinds(input,now)',[futureOnly,archiveRepeat,onAirOnly
  const timers=[],requests=[],cleared=[];
  const stub=()=>new Proxy({hidden:false,dataset:{},style:{},classList:{add(){},remove(){},toggle(){}},children:[],addEventListener(){},setAttribute(){},removeAttribute(){},focus(){},contains(){return false;},closest(){return null;},querySelector(){return null;},querySelectorAll(){return [];}},{get:(t,k)=>k in t?t[k]:'' ,set:(t,k,v)=>{t[k]=v;return true;}});
  const els=new Map(),el=sel=>{if(!els.has(sel))els.set(sel,stub());return els.get(sel);};
- const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,console,window:{addEventListener(){},history:{replaceState(){}},location:{pathname:'/',search:''}},location:{pathname:'/',search:'',href:'/'},history:{replaceState(){}},
+ const live=vm.createContext({Date,Intl,Promise,Set,Map,URL,URLSearchParams,JSON,console,window:{addEventListener(){},history:{replaceState(){}},location:{pathname:'/',search:''}},location:{pathname:'/',search:'',href:'/'},history:{replaceState(){}},
   document:{querySelector:el,querySelectorAll:()=>[],addEventListener(){},activeElement:null,documentElement:{classList:{toggle(){},add(){},remove(){}}}},
-  fetch:async url=>{requests.push(String(url));return {ok:false,status:503,json:async()=>({})};},
+  fetch:async url=>{const text=String(url);requests.push(text);if(!text.includes('/api/catalog/film-id/'))return {ok:false,status:503,json:async()=>({})};return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:30',display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:'30'}]})};},
   setTimeout:(fn,ms)=>{const timer={fn,ms,unref(){}};timers.push(timer);return timer;},clearTimeout:timer=>{cleared.push(timer);}});
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),live);
  vm.runInContext(app.replace(/init\(\);\s*$/,''),live);
@@ -114,6 +114,8 @@ assert.equal(ids(run('buildFinds(input,now)',[futureOnly,archiveRepeat,onAirOnly
  const solo={id:'tmdb_30',tmdbId:'30',canonicalIdentity:'tmdb:30',title:'Только страница',original:'Only page',year:2020,runtime:100,genres:['Драма'],poster:null,url:'https://www.themoviedb.org/movie/30',directors:[],actors:[],shows:[{channelId:'c',channel:'Один',start:t0-H/2,end:t0+20*60000}],prediction:{predictedRating:4.5,probability4Plus:.8,confidence:'high',matchSignals:[],mainRisk:null,moodIds:[]},fingerprint:null};
  live.solo=solo;
  vm.runInContext(`report={runId:'G1',films:[],window:{from:${t0-72*H},to:${t0+24*H}},cutoff:${t0}};viewClock=null;films=[];findsSource={films:[solo],programmeRunId:'G1',generatedAt:null,ready:true,error:false,watchedMarkEnabled:false};filmScreen='tmdb_30';`,live);
+ vm.runInContext('ensureTypedFilm(filmScreen)',live);
+ for(let i=0;i<6;i++)await Promise.resolve();
  assert.equal(vm.runInContext('resolveFilm(filmScreen).source',live),'catalog','the page film comes from the Finds catalog answer only');
  assert.equal(vm.runInContext('document.querySelectorAll(".movie-card").length',live),0);
  vm.runInContext('renderFilmShell()',live);
@@ -123,9 +125,10 @@ assert.equal(ids(run('buildFinds(input,now)',[futureOnly,archiveRepeat,onAirOnly
  // a second render of the same page does not stack timers (an equal moment is already pending)
  vm.runInContext('renderFilmShell()',live);assert.equal(timers.length,1);assert.equal(cleared.length,0);
  // the clock moves past the end: the timer's own callback re-renders the page and the hourglass is gone, with no request
- solo.shows[0].end=t0-1000;timers[0].fn();
+ solo.shows[0].end=t0-1000;const asked=requests.length;timers[0].fn();
  assert.equal(el('#film-poster').innerHTML.includes('soon-badge'),false,'the hourglass disappears at the effective end');
- assert.deepEqual(requests,[],'no request was needed');
+ assert.equal(requests.length,asked,'the clock removes the badge without another request');
+ assert.ok(requests.every(url=>url.includes('/api/catalog/film-id/')),'the page asks only the typed detail read');
 }
 
 // 10. The shared badge on every poster surface: one helper, one selector, accessible text, and it works without a poster.

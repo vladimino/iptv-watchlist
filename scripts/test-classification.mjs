@@ -661,6 +661,12 @@ export const FILES={
  "watchlist-discovery-receipts-0076.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-repair-index-0077.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v76.mjs": {
+  "suite": "core"
+ },
  "events-d1-http-env.mjs": {
   "suite": "core"
  },
@@ -1119,6 +1125,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-available-title-fence.mjs": {
+  "suite": "core"
+ },
+ "catalog-available-retention.mjs": {
   "suite": "core"
  },
  "catalog-available-user-facts.mjs": {
@@ -1953,6 +1962,16 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-selection.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-selection-lib.mjs": {
+  "suite": "support",
+  "note": "Shared real-schema world and P0 harness adapter of the P5 selection planner (film-prediction-selection.mjs, -oracle.mjs, -predicate.mjs). Executing this file runs no check."
+ },
+ "film-prediction-selection-oracle.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-selection-predicate.mjs": {
   "suite": "core"
  },
  "film-prediction-x1-admission-read.mjs": {
