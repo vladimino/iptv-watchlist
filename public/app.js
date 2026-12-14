@@ -393,6 +393,7 @@ async function ensureTypedFilm(segment,{refresh=false}={}){
  if(askedRun!==typedRun()){
   if(known&&known.state!=='loading')typedFilmReads.set(segment,{...known,token:null,refreshing:false});
   else typedFilmReads.delete(segment);
+  if(filmScreen===segment)ensureTypedFilm(segment);
   return;
  }
  typedFilmReads.set(segment,{...next,token:null,at:Date.now(),run:askedRun,refreshing:false});
@@ -410,8 +411,8 @@ function sameCanonicalFilm(film,body){
  const movies=verifiedClaimValues(body,'tmdb');
  const link=film.tmdbLink;
  const movie=link?.status==='resolved'&&link.link?.type==='movie'?String(link.link.id):null;
- if(movie&&movies.size&&!movies.has(movie))return false;
- if(lids.has(String(film.id))&&(!movie||!movies.size||movies.has(movie)))return true;
+ if(movie&&!movies.has(movie))return false;
+ if(lids.has(String(film.id)))return true;
  if(movie&&movies.has(movie))return true;
  return !!(film.canonicalIdentity&&film.tmdbId&&movies.has(String(film.tmdbId))&&film.canonicalIdentity==='tmdb:'+film.tmdbId);
 }
@@ -448,6 +449,8 @@ function resolveFilm(routeId){
   const cached=catalogFilmReads.get(tmdb);
   if(!cached||cached.state==='loading')ensureCatalogFilm(tmdb);
   else if(cached.state==='found'&&cached.film&&String(cached.film.tmdbId)===tmdb){
+   const run=report?.runId??null;
+   if(run&&cached.programmeRunId&&cached.programmeRunId!==run&&cached.askedRun!==run&&!cached.refreshing&&settled)ensureCatalogFilm(tmdb,{refresh:true});
    if(cached.mirror&&!cached.refreshing&&settled&&Date.now()-(cached.at||0)>15000)ensureCatalogFilm(tmdb,{refresh:true});
    return overlay(catalogPageFilm(cached.film),'catalog');
   }
@@ -466,7 +469,10 @@ function canonicalizeFilmUrl(film){
  const from=String(filmScreen);
  try{window.history.replaceState(window.history.state,'',ReturnHome.keep(filmHref(permalink),new URL(window.location.href).search));filmScreen=permalink;}catch{return;}
  const carried=typedFilmReads.get(from);
- if(carried&&verifiedClaimValues(carried.body,'tmdb').has(movies[0]))typedFilmReads.set(String(filmScreen),carried);
+ const target=typedFilmReads.get(String(filmScreen));
+ const completed=carried&&(carried.state==='found'||carried.state==='redirected')&&!carried.refreshing&&!carried.token&&typedGeneration(carried);
+ if(completed&&verifiedClaimValues(carried.body,'tmdb').has(movies[0])&&!(target?.state==='loading'||target?.refreshing))typedFilmReads.set(String(filmScreen),carried);
+ else if(!(target?.state==='loading'||target?.refreshing))ensureTypedFilm(String(filmScreen));
 }
 function filmOpener(id){
  if(!id||typeof document.querySelector!=='function')return null;
