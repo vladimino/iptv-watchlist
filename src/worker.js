@@ -1031,15 +1031,37 @@ async function catalogAvailableRoute(env){
 }
 // AIR-937. The title read is inside the composed answer, so the prediction, metadata and Watchlist observations close again after it, and the title marker closes last.
 // A reader that is not loaded (the vm stand-in) adds no read. The explicit legacy stand-in keeps the catalog record title. A held or unreadable marker is the typed 503, not that title.
+async function personReaderMark(env){
+ const db=env?.DB;
+ if(!db||typeof db.prepare!=='function')return {kind:'standin'};
+ try{
+  const row=await db.prepare('SELECT mode,generation FROM canonical_person_authority WHERE id=1').first();
+  if(!row||(row.mode!=='legacy'&&row.mode!=='canonical'))return {kind:'missing'};
+  return {kind:'fenced',mode:row.mode,generation:row.generation};
+ }catch(error){
+  if(/no such table/i.test(String(error?.message||error)))return {kind:'standin'};
+  const refused=new Error('canonical_read_unavailable');refused.code='canonical_read_unavailable';throw refused;
+ }
+}
+function samePersonReader(left,right){return left?.kind===right?.kind&&left?.mode===right?.mode&&left?.generation===right?.generation;}
 async function finishAvailableAnswer(env,answer,predictionClose,finishComposition){
  const titled=await presentAvailableTitles(env,answer);
  if(titled.refusal)return titled.refusal;
- if(!titled.gate)return json(answer);
- if(predictionClose){try{await predictionClose();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
- const refused=await finishComposition();
- if(refused)return refused;
- try{return await titleReadFinish(env,titled.gate,json(answer));}
+ if(titled.gate){
+  if(predictionClose){try{await predictionClose();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
+  const refused=await finishComposition();
+  if(refused)return refused;
+ }
+ let personBefore;
+ try{personBefore=await personReaderMark(env);}catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
+ if(personBefore.kind==='fenced')answer.personReader={mode:personBefore.mode,generation:personBefore.generation};
+ else if(personBefore.kind==='missing')answer.personReader={state:'unavailable'};
+ let response;
+ try{response=titled.gate?await titleReadFinish(env,titled.gate,json(answer)):json(answer);}
  catch(error){const refusal=titleReadRefusal(error);if(refusal)return refusal;throw error;}
+ try{if(!samePersonReader(personBefore,await personReaderMark(env))){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';throw moved;}}
+ catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
+ return response;
 }
 // AIR-937. Finds keeps the catalog record title on the explicit legacy stand-in. Eligibility, findsTitleKey and suppression have already run.
 // held, unavailable and a generation move are the typed 503. They do not fall back to the unlabeled catalog title.

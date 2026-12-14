@@ -157,7 +157,7 @@ the static maintenance gate. Reader phases R1/R2 moved to [AIR-899](https://trel
 R2 operator package prepared offline
 ([R2 GO envelope](../../evidence/architecture/air-899-s5b-r2-go-envelope-2026-12-12.md),
 `scripts/film-search-r2-harness.mjs` reusing the W2 adapter) with **recommended throwaway-shadow binding**
-for same-dataset ordered parity; actual R2 remains separately gated and not executed. Synthetic SQLite is not production
+for same-dataset ordered parity. R2 attempt 7 executed under its own GO ([evidence](../../evidence/architecture/air-899-s5b-r2-attempt7-2026-12-14.md)): eight classes reached ordered parity. The per-class D1 work and latency counters from that run were not retained. ADR 0243, amended 14 December 2026, keeps that measurement mandatory on [AIR-934](https://trello.com/c/NESBAkyX) before Main and Admin. The amendment is not a waiver and not an activation. Synthetic SQLite is not production
 evidence. Phase W1
 measured the exact owner reclassification drift set of the then-current document — stored versus
 recomputed links under the live `classify` contract — never a histogram of stored held rows. The
