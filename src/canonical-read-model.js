@@ -210,7 +210,7 @@ export async function readFilms(env,requested){
 
 // AIR-809 (ADR 0243 decision 2, slice S5a): the current display title of up to CANONICAL_READ_MAX_IDS Films, by the SAME `resolved()` responsibility readFilms uses
 // (owner evidence with its authority proof, `owner_conflict` as a typed outcome with no lower tier chosen, then resolveLocalization). It reads the CURRENT title even when the
-// stored localization projection or the search index is stale. No caller uses it yet (the dark search reader injects it); it writes nothing and makes no external call.
+// stored localization projection or the search index is stale. The Ratings bridge (src/ratings-film-labels.js) and the Events title presentation call it; the dark search reader injects it. It writes nothing and makes no external call.
 // -> {generation, resolverVersion, titles: Map(filmId -> {value, tier, source, held, rejected, ownerConflict?})}; tier 'owner_conflict' is title_conflict, tier 'none' with no value is title_missing.
 // `resolverVersion` is the wire identity of the shared display-title policy (`filmTitlePolicyId(FILM_TITLE_POLICY)` of src/film-title-policy.js, `fixed_order/v1`), the descriptor AIR-808 owns and shares.
 export async function displayTitles(env,requested){
