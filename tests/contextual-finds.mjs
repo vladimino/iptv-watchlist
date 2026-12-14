@@ -514,4 +514,27 @@ assert.doesNotMatch(escaped,/<b>Харди<\/b>/);
  assert.equal(vm.runInContext(`state.query='старое имя';findsSearchRank(statusOnly,findsContext())`,ui),null,'a status-only title has no displaced name to match');
 }
 
+// Canonical person mode: typed tmdb keys, no co_credit. A legacy body while the catalog says canonical matches nothing.
+const canonicalBody=(id,role,catalog,extra={})=>({source:'d1',mode:'canonical',generation:4,authoritative:true,recordId:'person:'+id,bounded:false,limitations:extra.limitations||['retired_film_withheld'],reference:{state:'trusted'},films:{actor:{state:'trusted',catalog:role==='actor'?catalog:[]},director:{state:'trusted',catalog:role==='director'?catalog:[]}},...extra.fields});
+reset();arm();set(`findsSource.personReader={mode:'canonical',generation:4};report.people.actors.push({id:'keep',name:'Держатель'});state.actors='keep'`);
+identityCalls.length=0;showFinds();
+assert.equal(identityCalls.at(-1).url,'/api/d1/persons/keep/identity','a role-neutral holder is requested only in canonical mode');
+reply('/api/d1/persons/keep/identity',http(200,canonicalBody('keep','actor',['tmdb:1','tmdb:3'])));
+await flush();
+assert.deepEqual(showFinds(),['tmdb_1','tmdb_3'],'canonical typed keys become finds without co_credit');
+set(`findsSource.personReader={mode:'legacy',generation:4}`);
+assert.deepEqual(showFinds(),[],'leaving canonical mode drops the cached holder and a role-neutral id has no legacy route');
+reset();arm();set(`findsSource.personReader={mode:'canonical',generation:4};state.actors='actor/hardy'`);
+showFinds();
+reply('/api/d1/persons/actor/hardy/identity',http(200,personBody('actor/hardy','actor',['film:tmdb:1'])));
+await flush();
+assert.deepEqual(showFinds(),[],'legacy co_credit is not applied while the catalog mode is canonical');
+set(`findsSource.personReader={mode:'canonical',generation:5}`);
+showFinds();
+reply('/api/d1/persons/actor/hardy/identity',http(200,canonicalBody('actor/hardy','actor',['tmdb:2'],{fields:{generation:5}})));
+await flush();
+assert.deepEqual(showFinds(),['tmdb_2'],'the canonical answer for the old role id is applied after the generation moves');
+set(`findsSource.personReader={state:'unavailable'}`);
+assert.deepEqual(showFinds(),[],'a missing person marker matches nothing');
+
 console.log('contextual finds: filters, ranking, exclusions, genre identity, person identity and render passed');

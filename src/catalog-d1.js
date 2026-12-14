@@ -177,6 +177,14 @@ async function personReadFence(db){
 }
 const personProofs=new WeakMap();
 function emptyReference(){return {state:'unknown',crossSource:null,humanId:null,canonicalPersonId:null,formerIds:[],memberIds:[],links:[],reviews:[],externalIds:[],preferred:null,original:null,nameStatus:null,reversal:{destructive:false,stored:false,formerIds:[],splits:[]}};}
+async function typedFindsKeys(env,filmIds){
+ const ids=[...new Set((filmIds||[]).filter(id=>typeof id==='string'&&id.startsWith('film:')))];
+ if(!ids.length)return [];
+ const proofs=await CanonicalCatalogReader.catalogFilmIdentityProofs(env,ids,{lids:'many'});
+ const keys=[];
+ for(const id of ids){const proof=proofs.get(id);if(proof?.state==='ok'&&proof.tmdb)keys.push('tmdb:'+proof.tmdb);}
+ return [...new Set(keys)];
+}
 async function d1CanonicalPersonIdentity(env,db,id,authoritative,request,proof){
  const read=await CanonicalCatalogReader.canonicalPersonRead(env,id,proof);
  if(request)personProofs.set(request,{mode:proof.mode,generation:proof.generation,holder:read.id,revision:read.stamp?.revision??0,sig:read.stamp?.sig??''});
@@ -204,8 +212,11 @@ async function d1CanonicalPersonIdentity(env,db,id,authoritative,request,proof){
   for(const role of ['actor','director'])for(const filmId of read.films[role])surfaces[role][watched.has(filmId)?'watchlist':'catalog'].push(filmId);
  }
  const films={};
- for(const role of ['actor','director'])films[role]={state:reference.state,crossSource:null,humanId:reference.humanId,canonicalPersonId:read.id,watchlist:surfaces[role].watchlist,catalog:surfaces[role].catalog};
- return {source:'d1',authoritative,recordId:id,redirected:read.redirected,canonicalPersonId:read.id,reference,films,limitations,bounded};
+ for(const role of ['actor','director']){
+  const catalog=reference.state==='trusted'?await typedFindsKeys(env,surfaces[role].catalog):[];
+  films[role]={state:reference.state,crossSource:null,humanId:reference.humanId,canonicalPersonId:read.id,watchlist:surfaces[role].watchlist,catalog};
+ }
+ return {source:'d1',authoritative,recordId:id,mode:'canonical',generation:proof.generation,redirected:read.redirected,canonicalPersonId:read.id,reference,films,limitations,bounded};
 }
 async function d1PersonIdentity(db,id,authoritative=false,env=null,legacy=false,request=null){
  const fence=env&&!legacy?await personReadFence(db):null;
@@ -252,8 +263,8 @@ async function catalogD1Dispatch(request,env,url,authoritative=false,gate=null){
  if(!env.DB)return json({error:'D1 is not bound to this Worker'},503);
  const path=url.pathname.slice('/api/d1/'.length);
  if(path==='status')return json(await d1Status(env.DB,authoritative,gate));
- let match=path.match(/^persons\/((?:tmdb_)?(?:actor|director)\/[^/]{1,200})\/identity$/);
- if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}let body;try{body=await d1PersonIdentity(env.DB,'person:'+key,authoritative,env,false,request);}catch(error){const code=error?.code||'';if(code==='canonical_read_unavailable'||code==='film_person_unavailable'||code==='person_read_invalid'||code==='person_redirect_unresolvable')return json({error:'storage_unavailable',reason:code||'canonical_read_unavailable'},503);throw error;}return body?json(body):json({error:'Person not found'},404);}
+ let match=path.match(/^persons\/((?:tmdb_)?(?:actor|director)\/[^/]{1,200})\/identity$/)||path.match(/^persons\/([^/]{1,200})\/identity$/);
+ if(match){let key;try{key=decodeURIComponent(match[1]);}catch{return json({error:'Person not found'},404);}let body;try{body=await d1PersonIdentity(env.DB,'person:'+key,authoritative,env,false,request);}catch(error){const code=error?.code||'';if(code==='canonical_read_unavailable'||code==='canonical_read_not_authoritative'||code==='film_person_unavailable'||code==='film_person_generation_moved'||code==='person_read_invalid'||code==='person_redirect_unresolvable')return json({error:'storage_unavailable',reason:code||'canonical_read_unavailable'},503);throw error;}return body?json(body):json({error:'Person not found'},404);}
  return json({error:'Not found'},404);
 }
 // AIR-374 P4: the marker gate of the /api/d1/* views (and of the owner-review overlay, which is reachable only through this route). legacy (the explicit local stand-in only; r2 and prepared markers are refused, ADR 0162) answers exactly as

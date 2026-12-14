@@ -1637,13 +1637,14 @@ const FINDS_MIN_RATING=4,FINDS_MIN_PROBABILITY=.7,FINDS_LIMIT=5,FINDS_PERSON_CAC
 let findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false,watchedMarkEnabled:false},findsLoading=false;
 // One identity GET per selected actor or director. The cache keeps a few answers for this programme generation.
 // A generation change drops them. An in-flight answer for another generation or another selection is not shown.
-let findsPeople={generation:undefined,cache:new Map(),inflight:new Set()};
+let findsPeople={generation:undefined,reader:undefined,cache:new Map(),inflight:new Set()};
 function findsPersonRoute(field,id){
  const role=field==='directors'?'director':'actor';
  if(typeof id!=='string'||id.length>200||/[\s#&?]/.test(id))return null;
  const match=/^(tmdb_)?(actor|director)\/([^/]+)$/.exec(id);
- if(!match||match[2]!==role)return null;
- return {field,role,id,path:'/api/d1/persons/'+(match[1]||'')+match[2]+'/'+encodeURIComponent(match[3])+'/identity'};
+ if(match){if(match[2]!==role)return null;return {field,role,id,path:'/api/d1/persons/'+(match[1]||'')+match[2]+'/'+encodeURIComponent(match[3])+'/identity'};}
+ if(findsSource.personReader?.mode!=='canonical'||id.includes('/'))return null;
+ return {field,role,id,path:'/api/d1/persons/'+encodeURIComponent(id)+'/identity'};
 }
 function findsPersonLabel(field,id){
  const people=report?.people?.[field];
@@ -1651,9 +1652,26 @@ function findsPersonLabel(field,id){
  const name=typeof found?.name==='string'?found.name.trim():'';
  return name||(field==='directors'?'режиссёр':'актёр');
 }
+// Canonical mode uses the holder filmography as typed tmdb keys. It does not require co_credit. A body from the other mode matches nothing.
+function findsCanonicalAccepted(body,route){
+ if(!body||body.source!=='d1'||body.mode!=='canonical'||!Number.isInteger(body.generation)||body.bounded!==false||body.recordId!=='person:'+route.id)return null;
+ const limitations=body.limitations;
+ if(!Array.isArray(limitations)||['neighborhood_bounded','films_withheld','membership_truncated','namesakes_truncated'].some(name=>limitations.includes(name)))return null;
+ const surface=body.films?.[route.role];
+ if(!surface||surface.state!=='trusted'||!Array.isArray(surface.catalog))return null;
+ const ids=[];
+ for(const id of surface.catalog){if(typeof id!=='string'||!/^tmdb:[1-9]\d{0,11}$/.test(id))return null;ids.push(id);}
+ return ids;
+}
 // A confirmed cross-source answer is unbounded, trusted and verified, and carries co_credit for this role.
 // Owner decisions and role links are not in D1; a body that does not say so is not applied. Anything else matches no catalog film.
 function findsPersonAccepted(body,route){
+ const reader=findsSource.personReader;
+ if(reader?.state==='unavailable')return null;
+ if(reader?.mode==='canonical'||body?.mode==='canonical'){
+  if(reader?.mode!=='canonical'||body?.mode!=='canonical'||body.generation!==reader.generation)return null;
+  return findsCanonicalAccepted(body,route);
+ }
  if(!body||typeof body!=='object'||Array.isArray(body))return null;
  if(body.source!=='d1'||body.authoritative!==false||body.bounded!==false)return null;
  if(body.recordId!=='person:'+route.id)return null;
@@ -1679,7 +1697,7 @@ function findsTypedMovie(film){
 }
 function findsBindPerson(d1Ids,films){
  const wanted=new Set();
- for(const id of d1Ids||[]){const match=/^film:tmdb:(\d+)$/.exec(id);if(match)wanted.add('tmdb:'+match[1]);}
+ for(const id of d1Ids||[]){const match=/^(?:film:)?tmdb:([1-9]\d*)$/.exec(id);if(match)wanted.add('tmdb:'+match[1]);}
  const hits=new Map();
  for(const film of films||[]){
   const typed=findsTypedMovie(film);
@@ -1712,9 +1730,16 @@ function findsPersonView(){
  for(const item of people){const next=item.catalogIds;ids=ids?new Set([...ids].filter(id=>next.has(id))):new Set(next);}
  return {active:true,ready:true,pending:false,closed:false,reason:'ready',people,ids};
 }
+function findsReaderKey(){
+ const mark=findsSource.personReader;
+ if(!mark)return 'standin';
+ if(mark.state==='unavailable')return 'unavailable';
+ return (mark.mode||'')+'/'+mark.generation;
+}
 function syncFindsPeople(){
  const generation=report?.runId??null;
- if(findsPeople.generation!==generation){findsPeople.generation=generation;findsPeople.cache.clear();}
+ const readerKey=findsReaderKey();
+ if(findsPeople.generation!==generation||findsPeople.reader!==readerKey){findsPeople.generation=generation;findsPeople.reader=readerKey;findsPeople.cache.clear();}
  const routes=[];
  for(const field of ['directors','actors']){const route=state[field]?findsPersonRoute(field,state[field]):null;if(route)routes.push(route);}
  for(const route of routes){
@@ -1723,10 +1748,10 @@ function syncFindsPeople(){
   while(findsPeople.cache.size>=FINDS_PERSON_CACHE)findsPeople.cache.delete(findsPeople.cache.keys().next().value);
   findsPeople.cache.set(cacheKey,{status:'loading'});
   findsPeople.inflight.add(cacheKey);
-  loadFindsPerson(route,cacheKey,generation);
+  loadFindsPerson(route,cacheKey,generation,readerKey);
  }
 }
-async function loadFindsPerson(route,cacheKey,generation){
+async function loadFindsPerson(route,cacheKey,generation,readerKey){
  let entry={status:'error'};
  try{
   const response=await fetch(route.path);
@@ -1736,7 +1761,7 @@ async function loadFindsPerson(route,cacheKey,generation){
   }
  }catch{entry={status:'error'};}
  findsPeople.inflight.delete(cacheKey);
- if(findsPeople.generation!==generation)return;
+ if(findsPeople.generation!==generation||findsPeople.reader!==readerKey)return;
  findsPeople.cache.set(cacheKey,entry);
  renderFinds();
 }
@@ -2307,7 +2332,7 @@ async function loadCatalogNow(signal){
   if(!response.ok)throw new Error();
   const data=await response.json();
   if(!data||!Array.isArray(data.films))throw new Error();
-  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true};
+  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true,personReader:data.personReader&&typeof data.personReader==='object'?data.personReader:null};
   renderFinds();
   return true;
  }catch{
