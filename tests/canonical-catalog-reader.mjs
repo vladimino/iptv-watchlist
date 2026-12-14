@@ -23,7 +23,7 @@ const ONLY=process.env.CANONICAL_CATALOG_READER_ONLY||'';
 const reader=await import(MODULE||'../src/canonical-catalog-reader.js');
 const READER_FILE=MODULE?fileURLToPath(MODULE):'src/canonical-catalog-reader.js';
 const D1_FILE=process.env.CATALOG_D1_MODULE?fileURLToPath(process.env.CATALOG_D1_MODULE):'src/catalog-d1.js';
-const IMPORT='const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n';
+const IMPORT='const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\n';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-canonical-catalog-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -216,6 +216,8 @@ WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<${count-1})
 if(ONLY!=='reader'){
 const ctx=vm.createContext({Response,Request,URL,JSON,Promise,Number,String,Math,Map,Set,Error});
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
+// The /api/d1/* route reads no credit; the two name-policy scopes the reader preamble names are present as inert stand-ins.
+vm.runInContext("const LocalizationSources={declaredLanguage:()=>null};const CanonicalPersonReadModel={canonicalCreditName:()=>{throw new Error('not reached');}};",ctx);
 vm.runInContext(scopedReplacing(READER_FILE,'CanonicalCatalogReader',IMPORT),ctx);
 vm.runInContext("const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});\n"+fs.readFileSync('src/d1-enrichment.js','utf8')+'\n'+scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js'])+'\n'+fs.readFileSync(D1_FILE,'utf8')+'\nglobalThis.route=catalogD1Route;',ctx);
 const T0='2026-10-29T00:00:00.000Z',PATHS=['status','persons/director/michael-mann/identity','persons/actor/solo/identity','nothing'],RETIRED=['persons','persons/review','persons/director/michael-mann','films/tmdb:1','films/tmdb:9','persons/actor/%zz'];
@@ -297,6 +299,6 @@ if(!ONLY){
  assert.deepEqual(importers('canonical-read-model'),['src/film-detail-route.js','src/film-search-reader.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unbundled Film search reader (AIR-809), the dormant prediction model-input adapter (AIR-833) and the Ratings bridge (AIR-939) import the bulk read model');
  const text=fs.readFileSync(READER_FILE,'utf8').replace(/\/\/.*$/gm,'');
  assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE)\b\s+(INTO|FROM)?\s*\w/.test(text)&&!/R2|BUCKET|fetch\(/.test(text),'the reader has no write statement and no R2 or network access');
- if(!MODULE)assert.deepEqual([...text.matchAll(/^import\s.*from\s+'([^']+)'/gm)].map(match=>match[1]),['./film-person-authority.js'],'it imports only the marker reader');
+ if(!MODULE)assert.deepEqual([...text.matchAll(/^import\s.*from\s+'([^']+)'/gm)].map(match=>match[1]),['./film-person-authority.js','./localization-sources.js','./domain/canonical-person-read-model.js'],'it imports only the marker reader and the pure name policy (AIR-764)');
 }
 console.log('canonical-catalog-reader: the gate reads D1 only at open and fails closed (503, typed reason) for legacy, r2, prepared, held and every unknown state (ADR 0162; the explicit local stand-in is the only non-open answer); the D1 fallback reads admissions, identity claims, redirects and the retirement ledger with no R2 handle and refuses a marker that moves; /api/d1/* answers byte-identically before open and says authoritative:true only at open; the module is read-only and only the allowlisted importers name it');
