@@ -744,6 +744,10 @@ export const FILES={
  "events-history-map.mjs": {
   "suite": "core"
  },
+ "events-history-import-parity-retry.mjs": {
+  "suite": "core",
+  "note": "AIR-720 parity-only read guard of the Events history import operator: read-only request proof, bounded retry of transient R2/D1 read failures, retry budget, deadline, permanent errors never retried, unchanged other commands. Offline: scratch D1 and an in-memory R2 behind a fake fetch."
+ },
  "events-history-import-driver.mjs": {
   "suite": "core",
   "note": "AIR-795 driver: the dormant events-history-import-production operator over the delivered library on a scratch D1 and the in-memory R2 stand-in (argument gates, partial/resume sweeps, owner decisions, late object, parity/readiness). No production read or write."
