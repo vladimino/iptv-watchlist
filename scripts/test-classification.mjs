@@ -664,6 +664,9 @@ export const FILES={
  "catalog-enrichment-repair-index-0077.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v76.mjs": {
+  "suite": "core"
+ },
  "events-d1-http-env.mjs": {
   "suite": "core"
  },
