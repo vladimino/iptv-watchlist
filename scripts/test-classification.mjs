@@ -1130,6 +1130,9 @@ export const FILES={
  "catalog-availability-writes.mjs": {
   "suite": "core"
  },
+ "catalog-available-title-fence.mjs": {
+  "suite": "core"
+ },
  "catalog-available-user-facts.mjs": {
   "suite": "core"
  },
@@ -1809,6 +1812,10 @@ export const FILES={
  "film-search-w2-adapter.mjs": {
   "suite": "core",
   "note": "The W2 shadow wiring (scripts/film-search-w2-adapter.mjs) against mocked D1 responses: one request per batch/statement, raw meta recorded, read-only production instance, no retries. Offline only; it executes nothing and authorizes no production call."
+ },
+ "film-search-w2-connection.mjs": {
+  "suite": "core",
+  "note": "Loopback observation of the sockets used by the W2 adapter for the reader's first sqlite_master select, including an unanswered connection that fails once. No Cloudflare and no production call."
  },
  "film-search-w2-smoke.mjs": {
   "suite": "core",

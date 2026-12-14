@@ -212,7 +212,9 @@ catalog** name/sort/filter facts (`catalogFromRows`, not the search index alone)
 counts in R1 is never presented as this proof. R2 needs no second reader and no new runtime surface;
 nothing here executes the harness against production or a shadow.
 
-**Query derivation.** `deriveClassQueries` chooses the eight class queries from catalog names. Gram postings and best-tier counts are accumulated in one pass over those names. The chosen queries, their order and the witnesses stay the ones the per-gram scan produced. The pass is local and does not call Cloudflare.
+**Query derivation.** `deriveClassQueries` chooses the eight class queries from catalog names. Gram postings and best-tier counts are accumulated in one pass over those names. The chosen queries, their order and the witnesses stay the ones the per-gram scan produced. The pass is local and does not call Cloudflare. `result.preTraversal` records the local index-image interval, that pass's wall and CPU time, the monotonic delay from the end of the last readback to the first traversal send, and that send's zero-based ordinal in the shared request log.
+
+**Traversal pool.** Catalog reads use the load adapter. The class loop uses `openTraversalSession`: a new `undici` Agent with one connection, the same request log and the same budget. A second Agent does not reuse the load socket. The parent destroys the Agent when the loop finishes and when it stops. A timed-out request is not retried. Sqlite stand-ins have no pool and report `sqlite_stand_in`.
 
 **Shadow schema.** The shadow chain is the numbered files `migrations/0001` through `migrations/00NN`, where `NN` is `SCHEMA_PIN` in `scripts/film-search-r2-harness.mjs`. Statements go out through `rawBatch` as the text `migrationScriptStatements` extracted, comments included. `prepare().bind()` is not used for that text: a literal `?` is part of the script. `node scripts/film-search-r2-harness.mjs schema-dry-run` applies that chain on local sqlite, compares it with sqlite reading the files directly, and does not call Cloudflare. A live preflight still stops when production `schema_contract.version` is not the pin.
 
@@ -226,7 +228,7 @@ export is the only STOP evidence that goes into a dated evidence file. It holds:
 - the first STOP context only, which no later queued refusal overwrites. Its `kind` is one of
   `pre_send_refusal`, `in_flight`, `response_validation`, `class_failure` or `phase_failure`
   (`phase_failure` is a phase-only fallback with no SQL).
-- phase, class, page, `classElapsedMs` and the per-statement `elapsedMs`.
+- phase, class, page, `classElapsedMs`, the per-statement `elapsedMs`, and `requestOrdinal`: the zero-based index in the shared request log of the request that failed, or null when nothing was sent.
 - the 16-hex SQL-shape `fingerprint` and the `operation` label (verb plus tables, for example
   `select:sqlite_master`), plus `requestKind`, statement count and bind count.
 - the controlled `errorCode` and typed `readerReason`. Each is a code matching `^[a-z][a-z0-9_]{0,63}$`;
