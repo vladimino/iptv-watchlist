@@ -673,7 +673,7 @@ export async function catalogEmbeddedCast(env,films){
  const list=(Array.isArray(films)?films:[]).filter(film=>film&&film.id!=null);
  if(!list.length)return null;
  const db=database(env);
- if(!db)throw failed('film_person_unavailable');
+ if(!db)return null;
  let proof;
  try{proof=await one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');}
  catch(error){if(/no such table/i.test(String(error?.message||error)))return null;throw failed('canonical_read_unavailable',error);}
