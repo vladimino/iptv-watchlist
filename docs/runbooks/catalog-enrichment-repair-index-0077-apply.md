@@ -1,6 +1,6 @@
-# Catalog Enrichment repair index, migration 0077: apply package (prepared, not applied)
+# Catalog Enrichment repair index, migration 0077: applied
 
-**Status:** numbered file prepared on the chain through 0076, **not applied and not an apply GO.** The owner assigned **0077** to this one partial index (recorded by the Controller on [AIR-946](https://trello.com/c/HMHo39uc), 14 Dec 2026). A deploy applies nothing. Code rollback does not drop the index.
+**Status:** applied to production D1 `iptv` on 14 Dec 2026 at 20:13:06 UTC, v76 to v77 ([evidence](../evidence/d1-migration/air-946-0077-apply-2026-12-14.md)). The owner assigned **0077** and later gave the exact apply GO (recorded by the Controller on [AIR-946](https://trello.com/c/HMHo39uc), 14 Dec 2026). **No repeat is authorized.** A deploy applies nothing. Code rollback does not drop the index. The procedure below is the record of the operation that ran.
 
 [`migrations/0077_catalog_enrichment_repair_index.sql`](../../migrations/0077_catalog_enrichment_repair_index.sql) guards a complete version 76, creates `catalog_enrichment_state_repair (part, source, updated_at) WHERE status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL`, and raises the version to 77. It inserts no enrichment row and updates none.
 
