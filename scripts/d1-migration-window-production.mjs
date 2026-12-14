@@ -2503,15 +2503,20 @@ export function inertProblemsV74(state){
 // whole batch aborts with zero carrier objects unless the control row and the markers still read exactly as observed immediately before the send AND still satisfy the agreed safe state. The authority and recovery counters (generation, queue/profile generation, revision) are natural: only a lower bound is checked, so ordinary writer increments pass and a regression refuses.
 export function guardStatementV74(binding,facts){
  const c=facts.control,m=facts.markers,k=facts.counters;
+ // The production window binding refuses every bound parameter (strictBinding), so the observed values are inlined as validated literals: an integer must be a safe non-negative integer, a mode/writes/timestamp
+ // must be a plain token (letters, digits, `_ - : . Z`), and `activated_at` NULL is `IS NULL`. Anything else is refused before a statement is built, never quoted into the text.
+ const int=value=>{if(!Number.isSafeInteger(value)||value<0)throw new OperatorStop('state_unreadable',3,{reason:'guard_literal'});return String(value);};
+ const token=value=>{if(typeof value!=='string'||!/^[A-Za-z0-9_.:-]{1,64}$/.test(value))throw new OperatorStop('state_unreadable',3,{reason:'guard_literal'});return "'"+value+"'";};
+ const activated=m.aux.activatedAt===null?'activated_at IS NULL':'activated_at = '+token(m.aux.activatedAt);
  const sql="INSERT INTO schema_contract (id, version, note) SELECT 0, 0, 'refused' WHERE NOT ("
   +"(SELECT COUNT(*) FROM prediction_migration_control) = 1"
-  +" AND EXISTS (SELECT 1 FROM prediction_migration_control WHERE id = 1 AND state = 'open' AND journal_active = 0 AND fenced_domain_mode IS NULL AND fenced_aux_mode IS NULL AND activated_seq = ? AND main_gen0 = ? AND aux_gen0 = ? AND recovery_rev0 = ? AND fence_epoch = ? AND new_commits = ?)"
+  +" AND EXISTS (SELECT 1 FROM prediction_migration_control WHERE id = 1 AND state = 'open' AND journal_active = 0 AND fenced_domain_mode IS NULL AND fenced_aux_mode IS NULL AND activated_seq = "+int(c.activatedSeq)+" AND main_gen0 = "+int(c.gen0[0])+" AND aux_gen0 = "+int(c.gen0[1])+" AND recovery_rev0 = "+int(c.gen0[2])+" AND fence_epoch = "+int(c.fenceEpoch)+" AND new_commits = "+int(c.newCommits)+")"
   +" AND (SELECT COUNT(*) FROM prediction_domain_authority) = 1"
-  +" AND EXISTS (SELECT 1 FROM prediction_domain_authority WHERE id = 1 AND mode = ? AND writes = ? AND generation >= ? AND queue_generation >= ? AND profile_generation >= ?)"
+  +" AND EXISTS (SELECT 1 FROM prediction_domain_authority WHERE id = 1 AND mode = "+token(m.domain.mode)+" AND writes = "+token(m.domain.writes)+" AND generation >= "+int(k.main)+" AND queue_generation >= "+int(k.queue)+" AND profile_generation >= "+int(k.profile)+")"
   +" AND (SELECT COUNT(*) FROM prediction_aux_authority) = 1"
-  +" AND EXISTS (SELECT 1 FROM prediction_aux_authority WHERE id = 1 AND mode = ? AND activated_at IS ? AND generation >= ?)"
-  +" AND (SELECT COUNT(*) FROM prediction_recovery_revision WHERE revision >= ?) = 1)";
- return binding.prepare(sql).bind(c.activatedSeq,c.gen0[0],c.gen0[1],c.gen0[2],c.fenceEpoch,c.newCommits,m.domain.mode,m.domain.writes,k.main,k.queue,k.profile,m.aux.mode,m.aux.activatedAt,k.aux,k.recovery);
+  +" AND EXISTS (SELECT 1 FROM prediction_aux_authority WHERE id = 1 AND mode = "+token(m.aux.mode)+" AND "+activated+" AND generation >= "+int(k.aux)+")"
+  +" AND (SELECT COUNT(*) FROM prediction_recovery_revision WHERE revision >= "+int(k.recovery)+") = 1)";
+ return binding.prepare(sql).bind();
 }
 // Transport outcome, proven schema landing and the invariants are three separate facts. `landing` is proven only by a full readback (the exact version, the verified chain and all six carrier objects with no row for
 // `landed`; the exact predecessor and no carrier object for `not_landed`); `invariants` is `hold` only when the control row and the markers did not move, no counter regressed and the inert/safe state holds.
