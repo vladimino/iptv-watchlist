@@ -3401,7 +3401,6 @@ async function routeRequest(request,env,execution){
     const publishedAt=typeof epgUxPublishedAt==='function'?epgUxPublishedAt(sync,data):null;
     if(publishedAt)presented.publishedAt=publishedAt;else delete presented.publishedAt;
     const castProof=await applyEmbeddedCast(env,presented);
-    if(gate?.mode==='d1')overlaySurfacePeople(presented,reviews.body);
     degradedRecovered('programme');
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presented),castProof);
@@ -3423,7 +3422,6 @@ async function routeRequest(request,env,execution){
     data=await watchlistDiscoveryReadout(env,data,pinned);
     const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,titles,reviews.body);
     const castProof=await applyEmbeddedCast(env,presented);
-    if(gate?.mode==='d1')overlaySurfacePeople(presented,reviews.body);
     degradedRecovered('watchlist');
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presented),castProof);
