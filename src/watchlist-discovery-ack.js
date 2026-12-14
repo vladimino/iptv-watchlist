@@ -318,7 +318,11 @@ export async function readUnsettledOccurrences(source,{limit=50,after=null}={}){
 
 // A receipt is recorded due now: the same chunk settles it without a deliberate wait. Settlement reschedules an unresolved one with its own due time.
 const PENDING_RECEIPT_DUE_MS=0;
-const UNACKNOWLEDGED="SELECT c.snapshot_id AS snapshot_id, c.kind AS kind, c.lid AS lid, s.version AS version FROM watchlist_snapshot s JOIN watchlist_effect e ON e.snapshot_id=s.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' JOIN watchlist_change c ON c.snapshot_id=s.snapshot_id WHERE s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) AND NOT EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version) ORDER BY s.version, c.kind, c.lid LIMIT ?";
+// The receipt writer inserts in (version, kind, lid) order and stops at the first failure, so the receipts of one snapshot are a prefix of its changes. The next page is a seek past that prefix on the change key, limited to the oldest pending version that still has a gap. It does not re-walk receipts of other films.
+const NEXT_PENDING="SELECT s.snapshot_id AS snapshot_id, s.version AS version FROM watchlist_snapshot s JOIN watchlist_effect e ON e.snapshot_id=s.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' WHERE s.version>? ORDER BY s.version LIMIT 1";
+const LAST_KEY="SELECT kind AS kind, lid AS lid FROM ";
+// The page is one seek on the change primary key, strictly after the last receipt of that snapshot. The receipt writer inserts in that order and stops at the first failure, so the receipts are a prefix and the last key is the cursor.
+export const UNACKNOWLEDGED_PAGE="SELECT c.snapshot_id AS snapshot_id, c.kind AS kind, c.lid AS lid FROM watchlist_change c WHERE c.snapshot_id=? AND (c.kind, c.lid)>(?, ?) ORDER BY c.kind, c.lid LIMIT ?";
 
 // The current lawful Discovery owner records one pending receipt per captured change that has none. Bounded, oldest version first, idempotent: a change that already has a receipt is not read again.
 // A refused or conflicting write stops the batch and is reported; it never throws and never settles anything.
@@ -332,8 +336,23 @@ export async function recordPendingReceipts(source,{leaseId,programmeGeneration,
  try{
   wake=await one(db,"SELECT mode FROM watchlist_discovery_wake WHERE id=1");
   if(wake?.mode!=='capture')return {ok:true,outcome:'off',recorded:0};
-  if(!await one(db,'SELECT 1 AS n FROM watchlist_discovery_watermark WHERE id=1'))return {ok:false,reason:'uninstalled'};
-  rows=await many(db,UNACKNOWLEDGED,[Math.max(1,Math.min(100,Number(limit)||25))]);
+  const mark=await one(db,'SELECT version FROM watchlist_discovery_watermark WHERE id=1');
+  if(!mark)return {ok:false,reason:'uninstalled'};
+  const cap=Math.max(1,Math.min(100,Number(limit)||25));
+  rows=[];
+  let after=Number(mark.version);
+  while(rows.length<cap){
+   const head=await one(db,NEXT_PENDING,[after]);
+   if(!head)break;
+   const cursor=await one(db,LAST_KEY+"watchlist_discovery_ack WHERE snapshot_id=? AND watchlist_version=? ORDER BY kind DESC, lid DESC LIMIT 1",[head.snapshot_id,head.version]);
+   const end=await one(db,LAST_KEY+"watchlist_change WHERE snapshot_id=? ORDER BY kind DESC, lid DESC LIMIT 1",[head.snapshot_id]);
+   const covered=!!cursor&&!!end&&cursor.kind===end.kind&&cursor.lid===end.lid;
+   if(!covered){
+    const page=await many(db,UNACKNOWLEDGED_PAGE,[head.snapshot_id,cursor?.kind??'',cursor?.lid??'',cap-rows.length]);
+    for(const row of page)rows.push({...row,version:Number(head.version)});
+   }
+   after=Number(head.version);
+  }
  }catch{return {ok:false,reason:'unavailable'};}
  let recorded=0;
  for(const row of rows){

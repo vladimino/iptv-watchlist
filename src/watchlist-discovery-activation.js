@@ -40,21 +40,20 @@ export function pinsMatch(pins,expect){
  return !!pins?.ok&&!!expect&&ACTIVATION_PINS.every(key=>pins[key]===expect[key]);
 }
 
-// One read after an uncertain write. It does not write and it is not a retry.
+// A proven own commit: this batch's response proved every statement, and the readback is a capture that started at the approved pointer. Later promotions may add handoffs and receipts and may move the watermark forward; they do not undo the commit. An uncertain response plus a capture that a competing call could have written is unknown, not proof that this call landed.
 export function activationVerdict(write,readback,expect){
- const landed=!!readback?.ok&&readback.wakeMode==='capture'&&readback.wakeGeneration===expect.wakeGeneration+1&&readback.watermarkVersion===expect.pointerVersion&&readback.watermarkRows===1&&readback.handoffRows===0&&readback.ackRows===0;
- const resting=!!readback?.ok&&readback.wakeMode==='off'&&readback.wakeGeneration===expect.wakeGeneration&&readback.watermarkRows===0;
+ const readable=!!readback?.ok&&readback.malformed!==true;
+ const own=readable&&readback.wakeMode==='capture'&&readback.wakeGeneration===expect.wakeGeneration+1&&readback.watermarkRows===1&&Number.isInteger(readback.watermarkVersion)&&readback.watermarkVersion>=expect.pointerVersion&&readback.watermarkVersion<=readback.pointerVersion;
+ const resting=readable&&readback.wakeMode==='off'&&readback.wakeGeneration===expect.wakeGeneration&&readback.watermarkRows===0&&readback.watermarkVersion===null;
+ if(!readable)return {status:'unknown',retry:false,attribution:'unreadable'};
  if(write?.reason==='uncertain'||write?.uncertain){
-  if(!readback?.ok)return {status:'unknown',retry:false};
-  if(landed)return {status:'landed',retry:false};
-  if(resting)return {status:'not_landed',retry:false};
-  return {status:'unknown',retry:false};
+  if(resting)return {status:'not_landed',retry:false,attribution:'unchanged'};
+  return {status:'unknown',retry:false,attribution:own?'compatible_unattributed':'unreadable'};
  }
- if(write?.outcome==='installed'&&write.committed===true&&landed)return {status:'landed',retry:false};
- if(write?.outcome==='already_installed')return {status:'already_installed',retry:false};
- if(write?.reason==='conflict'||write?.reason==='pin_mismatch'||write?.reason==='captured'||write?.reason==='confirm'||write?.reason==='not_inert')return {status:'rejected',retry:false};
- if(!readback?.ok)return {status:'unknown',retry:false};
- return {status:'unknown',retry:false};
+ if(write?.outcome==='installed'&&write.committed===true&&own)return {status:'landed',retry:false,attribution:'this_batch'};
+ if(write?.outcome==='already_installed')return {status:'already_installed',retry:false,attribution:'earlier'};
+ if(write?.reason==='conflict'||write?.reason==='pin_mismatch'||write?.reason==='captured'||write?.reason==='confirm'||write?.reason==='not_inert')return {status:'rejected',retry:false,attribution:'none'};
+ return {status:'unknown',retry:false,attribution:'unreadable'};
 }
 
 // One fenced activation. `beforeBatch`, when set, runs after the pin read and before the batch, so a test can move a pin in that gap.
@@ -70,5 +69,6 @@ export async function activateOnce(source,{expect,confirmGo=false,now=Date.now()
  catch{write={ok:false,reason:'uncertain',uncertain:true};}
  const readback=await readActivationPins(source);
  const verdict=activationVerdict(write,readback,expect);
- return {ok:verdict.status==='landed',reason:write.reason??null,outcome:write.outcome??null,version:write.version??null,...verdict};
+ const writes=verdict.status==='landed'?true:verdict.status==='not_landed'||verdict.status==='rejected'?false:null;
+ return {ok:verdict.status==='landed',reason:write.reason??null,outcome:write.outcome??null,version:write.version??null,writes,...verdict};
 }
