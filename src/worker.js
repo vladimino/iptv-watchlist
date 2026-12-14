@@ -693,7 +693,8 @@ const CATALOG_DISCOVERY_FAULTS=['discovery_fence','discovery_incomplete','discov
 async function filmDocumentStatus(env,id){
  // AIR-934: a segment the canonical grammar accepts takes the identity verdict's HTML status (ADR 0243 decision 5).
  // Membership and memberTmdbOwners are not the HTTP decision. A bundle that has not scoped FilmDetailRoute keeps the previous order.
- if(typeof FilmDetailRoute!=='undefined'&&FilmDetailRoute.parseFilmDetailSegment(id)){
+ if(typeof FilmDetailRoute!=='undefined'){
+  if(!FilmDetailRoute.parseFilmDetailSegment(id))return 404;
   const verdict=await FilmDetailRoute.filmDetailVerdict(env,id);
   return verdict.htmlStatus;
  }
@@ -760,7 +761,7 @@ async function filmIdSections(env,verdict){
  try{
   const read=await CanonicalReadModel.readFilms(env,[verdict.filmId]);
   const item=read?.items?.get?.(verdict.filmId);
-  if(!item||item.state==='cycle'||item.state==='too_deep')return {display,metadata:{state:'unavailable',reason:'metadata_absent'},credits:{state:'unavailable',reason:'credits_absent'}};
+  if(!item||item.state==='cycle'||item.state==='too_deep'||item.redirect||item.id!==verdict.filmId)return {display,metadata:{state:'unavailable',reason:'survivor_moved'},credits:{state:'unavailable',reason:'survivor_moved'}};
   const meta=item.metadata;
   return {display,metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null}:{state:'unavailable',reason:'metadata_absent'},credits:Array.isArray(item.credits)?{state:'resolved',people:item.credits}:{state:'unavailable',reason:'credits_absent'}};
  }catch{return {display,metadata:{state:'unavailable',reason:'metadata_unavailable'},credits:{state:'unavailable',reason:'credits_unavailable'}};}

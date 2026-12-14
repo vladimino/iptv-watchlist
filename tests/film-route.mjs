@@ -42,7 +42,16 @@ const live=vm.createContext({
  Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,document,
  sessionStorage:{getItem:key=>session.has(key)?session.get(key):null,setItem:(key,value)=>session.set(key,value)},
  localStorage:{getItem:key=>local.has(key)?local.get(key):null,setItem:(key,value)=>local.set(key,value)},
- fetch(url,options){fetches.push({url:String(url),method:options?.method||'GET'});return Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}});},
+ fetch(url,options){
+  const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
+  if(text.includes('/api/catalog/film-id/')){
+   const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+   const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
+   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:'typed '+movie[1]}}}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:'typed '+segment}}};
+   return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
+  }
+  return Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}});
+ },
 });
 vm.runInContext(source,live);
 const run=code=>vm.runInContext(code,live);
@@ -61,11 +70,13 @@ assert.match(listSearch,/genre=/);
 assert.match(listSearch,/channel=/);
 assert.match(listSearch,/shortlist=soon/);
 
-function click(resolver){
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+async function click(resolver){
  fetches.length=0;
  run(`onMovieClick({target:{closest(selector){return (${resolver})(selector);}},preventDefault(){},stopPropagation(){this.stopped=true;}})`);
+ await tick();await tick();
 }
-click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
 assert.equal(fetches.length,1,'opening a programme film asks the typed detail read');
 assert.match(fetches[0].url,/\/api\/catalog\/film-id\/heat-1995/);
 fetches.length=0;
@@ -106,25 +117,25 @@ assert.equal(fetches.length,0,'forward does not fetch');
 window.history.back();
 
 const beforeControls=stack.length;
-click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'a'}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'a'}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
 assert.equal(stack.length,beforeControls,'a nested link does not open the film');
 assert.equal(window.location.href,listHref);
-click(`selector=>selector==='[data-channel]'?{dataset:{channel:'Второй'}}:null`);
+await click(`selector=>selector==='[data-channel]'?{dataset:{channel:'Второй'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/');
 assert.equal(run("state.channels.has('Второй')"),true);
 assert.equal(fetches.length,0);
-click(`selector=>selector==='[data-credit-id]'?{dataset:{creditKind:'actors',creditId:'missing'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='[data-credit-id]'?{dataset:{creditKind:'actors',creditId:'missing'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/');
-click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'summary'}:null`);
+await click(`selector=>selector==='a,button,summary,input,select,label,textarea'?{tag:'summary'}:null`);
 assert.equal(new URL(window.location.href).pathname,'/');
-click(`selector=>selector==='[data-started-id]'?{dataset:{startedId:'heat-1995'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
+await click(`selector=>selector==='[data-started-id]'?{dataset:{startedId:'heat-1995'}}:selector==='article.movie-card'?{dataset:{filmId:'heat-1995'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/','the started control keeps its own action');
 assert.equal(fetches.some(item=>String(item.url).includes('/film/')),false);
 
 window.history.replaceState(null,'',listHref);
 run(`state.channels=new Set(['Первый'])`);
 fetches.length=0;
-click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'tmdb_42'}}:null`);
+await click(`selector=>selector==='article.movie-card'?{dataset:{filmId:'tmdb_42'}}:null`);
 assert.equal(new URL(window.location.href).pathname,'/film/tmdb_42');
 assert.equal(query('#film-screen-identity').textContent,'tmdb_42');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
@@ -139,6 +150,7 @@ assert.equal(fetches.length,0);
 
 window.location.href='https://iptv.example/film/tmdb_42';
 run(`filmScreen=null;applyFilmScreen(filmIdFromLocation())`);
+await tick();await tick();
 assert.equal(query('#film-screen').dataset.filmId,'tmdb_42');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
 assert.notEqual(query('#film-screen').dataset.filmId,'heat-1995');

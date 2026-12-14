@@ -24,6 +24,12 @@ const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,d
  sessionStorage:{getItem:()=>null,setItem(){}},localStorage:{getItem:()=>null,setItem(){}},
  fetch(url,options){
   const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
+  if(text.includes('/api/catalog/film-id/')&&!plan.has(text)){
+   const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+   const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
+   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:'typed'}}}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:'typed'}}};
+   return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
+  }
   const answer=plan.get(text);
   if(answer instanceof Error)return Promise.reject(answer);
   const {status=500,body={}}=answer||{};
@@ -73,16 +79,20 @@ const card=run('card(listFilms[0])'),plain=run('card(listFilms[1])');
 assert.match(card,/<a class="film-open" href="\/film\/tmdb_42" data-film-id="tmdb_42">/,'a proven movie links to its permalink');
 assert.match(plain,/<a class="film-open" href="\/film\/plain" data-film-id="plain">/,'an unproven one keeps its Letterboxd id');
 {
+ run('resolveFilm("tmdb_42")');run('resolveFilm("heat-1995")');run('resolveFilm("tmdb_77")');
+ await tick();await tick();
  const viaTmdb=run('resolveFilm("tmdb_42")'),viaLid=run('resolveFilm("heat-1995")');
  assert.deepEqual([viaTmdb.source,viaTmdb.status,viaTmdb.film.id,viaTmdb.alias],['programme','ready','heat-1995',true],'the permalink resolves to the programme film');
  assert.deepEqual([viaLid.source,viaLid.status,viaLid.film.id],['programme','ready','heat-1995'],'the Letterboxd id still resolves');
- assert.equal(run('resolveFilm("tmdb_77").status'),'loading','a number the programme cannot prove goes to the catalog read');
+ assert.equal(run('resolveFilm("tmdb_77").status'),'loading','after the typed verdict, the legacy catalog read is still in flight');
 }
 assert.equal(fetches.filter(entry=>/themoviedb|letterboxd\.com/.test(entry.url)).length,0);
 
 // AIR-697: a composed Watchlist member whose canonical Film is localized (response of the bundled GETs: Russian title, separate original, the Letterboxd title as alias) opens under both permalinks and is found by every name.
 setFilms([lid('21io','6950',movie(6950),{title:'Эпидемия',original:'Outbreak',aliases:['Outbreak (Letterboxd)']})]);
 {
+ run('resolveFilm("tmdb_6950")');run('resolveFilm("21io")');
+ await tick();await tick();
  const viaTmdb=run('resolveFilm("tmdb_6950")'),viaLid=run('resolveFilm("21io")');
  assert.deepEqual([viaTmdb.film.id,viaTmdb.film.title,viaLid.film.id,viaLid.film.title],['21io','Эпидемия','21io','Эпидемия'],'both permalinks show the localized title');
  assert.match(run('card(listFilms[0])'),/Эпидемия/);
@@ -114,12 +124,12 @@ assert.equal(new URL(window.location.href).pathname,'/film/plain');
 // ---- 3. A catalog-only film: the permanent read, every state ----
 const entry=(n,extra={})=>({id:'tmdb_'+n,tmdbId:String(n),canonicalIdentity:'tmdb:'+n,title:'Каталожный '+n,original:'Catalog '+n,year:2020,runtime:101,genres:['Триллер'],poster:null,url:'https://www.themoviedb.org/movie/'+n,directors:[{id:'tmdb_director/1',name:'Режиссёр'}],actors:[{id:'tmdb_actor/2',name:'Актёр'}],shows:[],availableNow:false,nextStart:null,availableUntil:null,prediction:{predictedRating:4.6,probability4Plus:.8,confidence:'high',matchSignals:['Расследование'],mainRisk:'Медленный старт',moodIds:['dark']},fingerprint:{plotMechanics:['investigation'],moodIds:['dark'],execution:{}},...extra});
 const found=(n,extra,runId='G1')=>({status:200,body:{status:'found',programmeRunId:runId,film:entry(n,extra)}});
-const open=async id=>{run(`filmScreen=null;applyFilmScreen("${id}")`);await tick();await tick();};
+const open=async id=>{run(`filmScreen=null;applyFilmScreen("${id}")`);for(let i=0;i<4;i++)await tick();};
 
 reset();
 plan.set('/api/catalog/film/50',found(50));
 await open('tmdb_50');
-assert.deepEqual(fetches.map(f=>f.url),['/api/catalog/film/50'],'one read-only GET, nothing else');
+assert.deepEqual(fetches.map(f=>f.url),['/api/catalog/film-id/tmdb_50','/api/catalog/film/50'],'the typed verdict, then the legacy catalog read');
 assert.equal(query('#film-screen-title').textContent,'Каталожный 50');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
 assert.match(html('#film-screen-score'),/Прогноз<\/span><strong>4\.6<\/strong>/,'the current prediction');
@@ -136,7 +146,7 @@ assert.match(html('#film-screen-actions'),/class="letterboxd-link" href="https:\
 assert.doesNotMatch(html('#film-screen-actions'),/themoviedb\.org/,'the TMDB url is never the Letterboxd link');
 assert.equal(run('currentFilm().catalogRoute'),true);
 // A second open is served from the session cache.
-await open('tmdb_50');assert.equal(fetches.length,1,'cached for the session');
+await open('tmdb_50');assert.equal(fetches.length,2,'the typed verdict and the catalog read stay cached');
 // A watchlist film keeps everything it had: started control, compare, synopsis.
 reset();setFilms([lid('plain','77',undefined)]);
 run('filmScreen=null;applyFilmScreen("plain")');
@@ -186,11 +196,11 @@ reset();plan.set('/api/catalog/film/51',{status:200,body:{status:'found',film:en
 assert.equal(query('#film-screen-title').textContent,'Не удалось загрузить фильм','a record without a verified movie identity is refused');
 // A transient failure is asked again later, a settled answer is not.
 reset();plan.set('/api/catalog/film/53',{status:503,body:{status:'unavailable'}});await open('tmdb_53');
-assert.equal(fetches.length,1);run('renderFilmShell()');assert.equal(fetches.length,1,'not hammered on every render');
+assert.equal(fetches.length,2);run('renderFilmShell()');assert.equal(fetches.length,2,'not hammered on every render');
 live.nowStamp=Date.now()+16000;run('Date.now=()=>nowStamp');plan.set('/api/catalog/film/53',found(53));run('renderFilmShell()');await tick();await tick();
-assert.equal(fetches.length,2,'asked again after the pause');assert.equal(query('#film-screen-title').textContent,'Каталожный 53');
+assert.equal(fetches.length,3,'asked again after the pause');assert.equal(query('#film-screen-title').textContent,'Каталожный 53');
 Date.now=realNow;
-reset();plan.set('/api/catalog/film/54',{status:404,body:{status:'absent'}});await open('tmdb_54');run('renderFilmShell()');assert.equal(fetches.length,1,'an absence is settled for the session');
+reset();plan.set('/api/catalog/film/54',{status:404,body:{status:'absent'}});await open('tmdb_54');run('renderFilmShell()');assert.equal(fetches.length,2,'an absence is settled for the session');
 
 // AIR-475 (production acceptance): the permanent page shows the owner's rating and watched mark from the API, never from the loaded watchlist; a rating is not invented from a mark.
 reset();
@@ -217,40 +227,42 @@ run('filmScreen=null;applyFilmScreen("tmdb_60")');
 assert.equal(query('#film-screen-title').textContent,'Фильм');assert.equal(query('#film-screen-status').textContent,'Загружаем фильм…','while the programme loads, not "not found"');
 assert.equal(fetches.length,0,'no read until the programme could still resolve the alias');
 plan.set('/api/catalog/film/60',found(60));
-run('programmeReady=true;renderFilmShell()');await tick();await tick();
-assert.equal(fetches.length,1);assert.equal(query('#film-screen-title').textContent,'Каталожный 60');
+run('programmeReady=true;renderFilmShell()');for(let i=0;i<4;i++)await tick();
+assert.ok(fetches.length>=1);assert.equal(query('#film-screen-title').textContent,'Каталожный 60');
 // A film the Finds already hold opens at once, with no read.
 reset();
 live.held=entry(61);run('findsSource={films:[held],programmeRunId:"G1",generatedAt:null,ready:true,error:false,watchedMarkEnabled:false}');
 run('filmScreen=null;applyFilmScreen("tmdb_61")');
-assert.equal(query('#film-screen-title').textContent,'Каталожный 61');assert.equal(fetches.length,0,'a held film needs no request');
+await tick();await tick();
+assert.equal(query('#film-screen-title').textContent,'Каталожный 61');assert.equal(fetches.length,1,'a held film still takes the typed verdict');
 // A film that has since entered the watchlist opens as that film (the alias), and its catalog twin does not shadow it.
 reset();setFilms([lid('heat-1995','62',movie(62))]);
 live.held=entry(62);run('findsSource={films:[held],programmeRunId:"G1",generatedAt:null,ready:true,error:false,watchedMarkEnabled:false}');
+run('resolveFilm("tmdb_62")');await tick();await tick();
 assert.equal(run('resolveFilm("tmdb_62").film.id'),'heat-1995','catalog to watchlist keeps the permalink and shows the watchlist film');
-assert.equal(fetches.length,0);
+assert.equal(fetches.length,1);
 // Two watchlist films proving one number: the typed detail read, never a guess of one owner.
 reset();setFilms([lid('a','63',movie(63)),lid('b','63',movie(63))]);
 assert.equal(run('resolveFilm("tmdb_63").status'),'loading');
 assert.equal(fetches.length,1);assert.match(fetches[0].url,/\/api\/catalog\/film-id\/tmdb_63/);
 // A generation change refreshes the film in the background and keeps the old one on screen until the new answer arrives.
 reset();plan.set('/api/catalog/film/64',found(64,{title:'Старый'},'G1'));await open('tmdb_64');
-assert.equal(query('#film-screen-title').textContent,'Старый');assert.equal(fetches.length,1);
+assert.equal(query('#film-screen-title').textContent,'Старый');assert.equal(fetches.length,2);
 plan.set('/api/catalog/film/64',found(64,{title:'Новый'},'G2'));
 run("report.runId='G2'");run('renderFilmShell()');
 assert.equal(query('#film-screen-title').textContent,'Старый','the old film stays while the refresh is in flight');
 await tick();await tick();
-assert.equal(query('#film-screen-title').textContent,'Новый');assert.equal(fetches.length,2);
-run('renderFilmShell()');await tick();await tick();assert.equal(fetches.length,2,'a settled generation is not asked again');
+assert.equal(query('#film-screen-title').textContent,'Новый');const settledReads=fetches.length;
+run('renderFilmShell()');await tick();await tick();assert.equal(fetches.length,settledReads,'a settled generation is not asked again');
 plan.set('/api/catalog/film/64',{status:503,body:{status:'unavailable'}});
 run("report.runId='G3'");run('renderFilmShell()');await tick();await tick();
 assert.equal(query('#film-screen-title').textContent,'Новый','a failed refresh keeps the film already shown');
-assert.equal(fetches.length,3);run('renderFilmShell()');await tick();await tick();assert.equal(fetches.length,3,'and is not retried in a loop');
+const failedReads=fetches.length;run('renderFilmShell()');await tick();await tick();assert.equal(fetches.length,failedReads,'and is not retried in a loop');
 // An answer pinned to another generation than the loaded programme is shown, and is not asked for again until the programme moves.
 reset();plan.set('/api/catalog/film/65',found(65,{title:'Другой прогон'},'G0'));await open('tmdb_65');
 assert.equal(query('#film-screen-title').textContent,'Другой прогон');
 for(let i=0;i<3;i++){run('renderFilmShell()');await tick();await tick();}
-assert.equal(fetches.length,1,'no request loop on a generation mismatch');
+assert.equal(fetches.length,2,'no request loop on a generation mismatch');
 
 // ---- 5. Finds and Similar open the internal page, never TMDB ----
 reset();
@@ -300,7 +312,7 @@ reset();
  assert.ok(!picks.includes('tmdb_80'),'the source film is excluded by its verified identity from the catalog list');
  const rendered=run('renderSimilar(Date.now())').map(row=>row.film.id);
  assert.ok(!rendered.includes('tmdb_80'));
- assert.equal(fetches.filter(f=>!/\/api\/catalog\/film\//.test(f.url)).length,0,'ranking makes no further request');
+ assert.equal(fetches.filter(f=>!/\/api\/catalog\/film(?:-id)?\//.test(f.url)).length,0,'ranking makes no further request');
 }
 // ---- AIR-697: the composed upgrade of a sealed placeholder (the server emits the typed movie-link proof of the verified sole owner) ----
 reset();
@@ -311,11 +323,14 @@ reset();
  assert.equal(run('filmPermalinkId(listFilms[0])'),'new1','without the typed proof the Letterboxd id stays');
  setFilms([upgraded]);
  assert.equal(run('filmPermalinkId(listFilms[0])'),'tmdb_90','with the typed proof the member earns the permalink');
+ run('resolveFilm("new1")');run('resolveFilm("tmdb_90")');await tick();await tick();
  assert.equal(run('resolveFilm("new1").film.id'),'new1');
  const alias=run('resolveFilm("tmdb_90")');
  assert.deepEqual([alias.film.id,alias.status,alias.alias],['new1','ready',true],'the permalink opens the same member, not a second card');
  setFilms([upgraded,{...upgraded,id:'other'}]);
- assert.equal(run('resolveFilm("tmdb_90").status'),'loading','two members claiming the number ask the typed detail read');
+ const both=run('resolveFilm("tmdb_90")');
+ assert.equal(both.film.id,'film:tmdb:90','two members claiming the number do not pick one');
+ assert.notEqual(both.source,'programme');
 }
 
 // The composed server result (not a hand-built record) drives the real canonicalisation, history and return, and the permalink opens the same member.

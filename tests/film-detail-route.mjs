@@ -19,6 +19,7 @@ import {
  FILM_DETAIL_ROUTE_CONTRACT,FILM_DETAIL_API_STATUS,FILM_DETAIL_HTML_STATUS,
  parseFilmDetailSegment,filmDetailPathSegment,canonicalFilmPermalink,filmDetailVerdict,
 } from '../src/film-detail-route.js';
+import * as CanonicalReadModel from '../src/canonical-read-model.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-detail-route-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -270,6 +271,10 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  film(file,'film:tmdb:11',[['tmdb','11']]);film(file,'film:tmdb:11b',[['tmdb','11',0]]);
  film(file,'film:tmdb:301',[['letterboxd','directlid']]);
  film(file,'film:tmdbtv:88',[['tmdb_tv','88']]);
+ film(file,'film:lid:12345678',[['letterboxd','12345678']]);
+ film(file,'film:tmdb:12345678',[['tmdb','12345678']]);
+ sqlite(file,"UPDATE film SET original_title='Numeric Letterboxd' WHERE id='film:lid:12345678'");
+ sqlite(file,"INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at) VALUES ('film:lid:12345678',1,1999,100,'[]','{}','2026-01-01T00:00:00Z')");
  // Document side (the live route reads these): Discovery admissions, one payload disagreeing with its row.
  const admitRow=(filmId,tmdb,state,payloadIdentity)=>{
   const payload={id:filmId,tmdbId:String(tmdb),canonicalIdentity:payloadIdentity||'tmdb:'+tmdb,title:'Film '+filmId,original:'Original '+filmId,year:2020,genres:[],directors:[],actors:[],shows:[]};
@@ -292,6 +297,8 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
  vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
+ const canonicalReads={readFilms:(env,ids)=>CanonicalReadModel.readFilms(env,ids)};
+ world.CanonicalReadModel=canonicalReads;
  for(const f of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js','src/worker.js'])vm.runInContext(fs.readFileSync(f,'utf8').replace('export default','globalThis.worker='),world);
  world.DiscoveryAuthority=Authority;
  const oldDoc=async(id,envW={DB:worldDb,BUCKET:memBucket})=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id),envW,{waitUntil(){}});return r.status;};
@@ -367,8 +374,19 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  const lidApi=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/12345678'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
  const lidBody=await lidApi.json();
  assert.equal(lidBody.contract,'film-detail/1');
- assert.equal(lidBody.sections.metadata.state,'unavailable');
- assert.equal(lidBody.sections.credits.state,'unavailable');
+ assert.equal(lidBody.verdict,'found');
+ assert.equal(lidBody.filmId,'film:lid:12345678','an all-digit segment is the Letterboxd claim, not the movie of the same number');
+ assert.equal(lidBody.sections.metadata.state,'resolved');
+ assert.equal(lidBody.sections.metadata.year,1999);
+ assert.equal(lidBody.sections.metadata.originalTitle,'Numeric Letterboxd');
+ assert.equal(await wired('%2574mdb_603'),404,'a double-encoded segment is the canonical invalid document, not the old membership page');
+ const realRead=canonicalReads.readFilms;
+ canonicalReads.readFilms=async()=>({items:new Map([['film:lid:12345678',{id:'film:tmdb:12345678',redirect:{to:'film:tmdb:12345678'}}]])});
+ const moved=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/12345678'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
+ const movedBody=await moved.json();
+ assert.equal(movedBody.sections.metadata.reason,'survivor_moved');
+ assert.equal(movedBody.sections.credits.reason,'survivor_moved');
+ canonicalReads.readFilms=realRead;
  const doubled=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film-id/%2574mdb_603'),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});
  const doubledBody=await doubled.json();
  assert.equal(doubledBody.verdict,'invalid','a double-encoded segment is not decoded twice into tmdb_603');
