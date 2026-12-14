@@ -9,7 +9,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
-import {claimsOfList} from '../src/canonical-person-key.js';
+import {claimsOfList,normalizeShadowRecords,recordWriteStatements} from '../src/canonical-person-key.js';
+import {admitByResolver,creditShadowStatements,mergeFilmShadowStatements} from '../src/canonical-person-shadow.js';
+import {d1Standin} from './d1-standin.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-claim-plan-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -59,4 +61,42 @@ const afterOld=outcome(inline(previous(statements[0])));
 assert.deepEqual(afterNew,afterOld,'the new predicate deletes exactly what the previous EXISTS form deleted');
 // 1001 keeps its holder (claim left alone); 1002 is held by person:new but claimed by person:old (changed mapping: deleted); the slug has no holder (ambiguous: deleted); 9999 is not in the list (untouched)
 assert.deepEqual(afterNew,[{scheme:'tmdb_person',value:'1001',person_id:'person:keep'},{scheme:'tmdb_person',value:'9999',person_id:'person:old'}]);
+
+// AIR-946: one derivation per touched key. An explicit assertion of an admitted native key
+// must still be stored, but cannot affect its holder. A distinct bridge still needs the late pass.
+const at='2026-12-01T00:00:00.000Z',person='person:tmdb_actor/1001';
+const native={scheme:'tmdb_person',value:'1001',trusted:true,source:'tmdb'};
+const bridge={...native,scheme:'wikidata',value:'Q42'};
+const sql={assertSql:condition=>'SELECT '+condition};
+const claimDml=statements=>statements.filter(([text])=>/^(DELETE FROM|INSERT INTO) person_key_claim /.test(text));
+const write=externalIds=>recordWriteStatements({...sql,person,at,bumped:[person],records:normalizeShadowRecords([{recordId:person,source:'tmdb',externalIds}],at)});
+for(const evidence of [[],[native],[native,bridge]]){
+ const batch=write(evidence);
+ assert.equal(batch.filter(([text])=>text.startsWith('INSERT INTO person_record_external_id ')).length,evidence.length);
+ const passes=claimDml(batch).filter(([text])=>text.startsWith('DELETE')).map(([,params])=>JSON.parse(params[0]));
+ assert.deepEqual(passes,evidence.includes(bridge)?[[keys[0]],[['wikidata','Q42']]]:[[keys[0]]]);
+}
+const ready={state:'ready',generation:0,mode:'legacy'},credit={personId:person,role:'actor'};
+const credits=upsert=>creditShadowStatements(sql,ready,{filmId:'film:one',upsert,remove:[credit],at});
+assert.equal(claimDml(credits([])).length,0,'removal alone has no keys to derive');
+for(const batch of [credits([credit]),mergeFilmShadowStatements(sql,ready,{from:'film:old',to:'film:one',at}).adopt]){
+ const pair=claimDml(batch);
+ assert.equal(pair.length,2,'one pair for native and evidenced keys together');
+ for(const statement of pair){
+  const plan=run(template,'EXPLAIN QUERY PLAN '+inline(statement)+';');
+  assert.doesNotMatch(plan,/SCAN (person_key_claim|person_record_external_id|film_person_credit)\b/);
+  assert.match(plan,/SEARCH person_record_external_id .* \(record_id=\?\)/,'seek records, not every key of a scheme');
+ }
+}
+
+// Exercise the resolver's real holder expansion, not just the first (scheme,value) lookup.
+run(template,`UPDATE film_person_baseline SET state='loading',reference='t'; UPDATE film_person_baseline SET state='verified';
+ UPDATE film_person_authority SET mode='prepared',generation=1; UPDATE film_person_authority SET mode='d1',generation=2;
+ INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${person}','a',1,'${at}');
+ INSERT INTO person_record VALUES ('${person}','${person}','tmdb','${at}','${at}');`);
+const reads=[];
+await admitByResolver(d1Standin(template,{onQuery:text=>reads.push(text)}),[{id:'person:actor/new',rows:[{...native,recordId:'person:actor/new',obtained:'bridge'}]}]);
+const expansion=reads.find(text=>text.includes('trusted,conflicting,obtained FROM person_record_external_id'));
+assert.ok(expansion);
+assert.match(run(template,'EXPLAIN QUERY PLAN '+expansion+';'),/SEARCH person_record_external_id .* \(record_id=\?\)/);
 console.log('person key claim plan (AIR-814): ok');
