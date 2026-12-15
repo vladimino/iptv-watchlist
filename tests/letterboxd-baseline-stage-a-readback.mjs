@@ -24,7 +24,7 @@ vm.runInContext(fs.readFileSync('src/letterboxd-facts.js', 'utf8'), ctx);
 vm.runInContext('globalThis.derivedViewIndex=async()=>({});globalThis.viewIndexD1Version=async()=>null;', ctx);
 const Facts = vm.runInContext('LetterboxdFacts', ctx);
 
-let n = 0, loseReceipt = false;
+let n = 0, loseReceipt = false, holdBeforeReadback = false, raiseBeforeReadback = false;
 function setup(stageSql) {
   const file = path.join(root, 'c' + (n++) + '.sqlite');
   fs.copyFileSync(template, file);
@@ -41,7 +41,20 @@ function setup(stageSql) {
       r2.set(key, JSON.parse(value)); etags.set(key, String(++rev)); return {etag: String(rev)};
     },
   };
-  return {env: {DB: d1Standin(file), BUCKET}, file};
+  const DB = d1Standin(file, {onBatch: async statements => {
+    const text = statements.map(item => item.text).join('\n');
+    if (text.includes('flip_generation AS flip') && text.includes('FROM personal_fact') && !text.includes('personal_floor')) {
+      if (holdBeforeReadback) {
+        holdBeforeReadback = false;
+        assert.equal(sqlite(file, "UPDATE personal_stage SET state='held' WHERE stage='A'").status, 0);
+      }
+      if (raiseBeforeReadback) {
+        raiseBeforeReadback = false;
+        assert.equal(sqlite(file, "UPDATE personal_fact SET observed_at='2026-12-15T00:00:00.000Z', observation_id='" + 'g'.repeat(64) + "' WHERE film_id='film:tmdb:101'").status, 0);
+      }
+    }
+  }});
+  return {env: {DB, BUCKET}, file};
 }
 const OPEN = "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-01T00:00:00.000Z');";
 const origin = (sha, at) => ({archiveSha256: sha, generatedAt: at, generatedAtSource: 'archive_name'});
@@ -77,9 +90,17 @@ assert.equal(factRows(held.file).length, 0);
 const mismatch = setup("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',2,1,'2026-12-01T00:00:00.000Z');");
 await assert.rejects(() => Facts.commitBaselineChunk(mismatch.env, {origin: origin('e'.repeat(64), '2026-11-01T00:00:00.000Z'), chunk: 0, items: [item({watched: true})]}), error => error.code === 'stage_a_unavailable');
 
-const mixed = setup(OPEN);
-await assert.rejects(() => Facts.commitBaselineChunk(mixed.env, {origin: origin('f'.repeat(64), '2026-11-01T00:00:00.000Z'), chunk: 0, items: [item({watched: true, watchlist: true})]}), error => error.code === 'stage_a_unrouted');
-assert.equal(factRows(mixed.file).length, 0);
-assert.equal(factDoc(mixed.file), 0);
+const moved = setup(OPEN);
+holdBeforeReadback = true;
+await assert.rejects(() => Facts.commitBaselineChunk(moved.env, {origin: origin('f'.repeat(64), '2026-11-01T00:00:00.000Z'), chunk: 0, items: [item({watched: true, rating: 4})]}), error => error.code === 'readback_failed');
+assert.equal(rows(moved.file, "SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE 'letterboxd/imports/%receipt.json'")[0].n, 0);
+assert.equal(rows(moved.file, "SELECT state FROM personal_stage WHERE stage='A'")[0].state, 'held');
+
+const raised = setup(OPEN);
+raiseBeforeReadback = true;
+const keptGreater = await Facts.commitBaselineChunk(raised.env, {origin: origin('1'.repeat(64), '2026-11-01T00:00:00.000Z'), chunk: 0, items: [item({watched: true, rating: 4})]});
+assert.equal(keptGreater.replay, false);
+assert.equal(keptGreater.films, 1);
+assert.ok(factRows(raised.file).every(row => row.observation_id === 'g'.repeat(64) && row.observed_at === '2026-12-15T00:00:00.000Z'));
 
 console.log('letterboxd baseline stage A readback: ok');

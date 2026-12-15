@@ -10,6 +10,7 @@ import {scoped, scopedImports} from '../scripts/bundle-scope.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {loadArchiveWorker} from './fixtures/letterboxd-archive-worker.mjs';
+import * as PersonalStageA from '../src/personal-stage-a-route.js';
 import {exportArchive} from './fixtures/letterboxd-archive.mjs';
 
 const NOW = Date.parse('2026-10-31T09:00:00.000Z');
@@ -61,7 +62,7 @@ const {context, worker, resetCache} = loadArchiveWorker({now: NOW, console: {log
 vm.runInContext(scoped('src/film-person-authority.js', 'FilmPersonAuthority'), context);
 vm.runInContext(scopedImports('src/letterboxd-admission-authority.js', 'LetterboxdAdmissionAuthority', 'const {database,failed,one}=FilmPersonAuthority;\n'), context);
 vm.runInContext(scoped('src/letterboxd-admission-documents.js', 'LetterboxdAdmissionDocuments'), context);
-vm.runInContext(scopedImports('src/personal-stage-a-route.js', 'PersonalStageA', 'const {database}=FilmPersonAuthority;\nconst writeObservation=()=>{throw new Error("stage_a_write");};\nconst publishFloor=()=>{throw new Error("stage_a_floor");};\nconst guardsFromEnv=()=>[];\n'), context);
+context.PersonalStageA = PersonalStageA;
 const execution = {waitUntil() {}};
 let dbFile = freshFile();
 const env = () => ({BUCKET: bucket, DB: d1Standin(dbFile, {onBatch: async statements => {
@@ -274,6 +275,33 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   assert.equal(doc(dbFile, 'letterboxd/imports/' + openSha + '/chunks/0.receipt.json').itemsHash, intent.itemsHash);
   assert.equal(JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json')), partial);
   assert.equal(records.has('letterboxd/imports/' + openSha + '/chunks/0.intent.json'), false);
+}
+
+// Stage A open: the retained Admin preview compares rating and watched with the relational row, and apply does not write the legacy fact document.
+{
+  seed();
+  sqlite(dbFile, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:101',2,'tmdb:101','Synthetic','2026-10-01T00:00:00.000Z');"
+    + "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:101','tmdb','101',1,0),('film:tmdb:101','letterboxd','a1',1,0);");
+  // The stage A slice fence refuses a legacy link-index write once the flip is recorded. The film is already linked, so apply does not rewrite that document.
+  const linked = await vm.runInContext('RatingsD1', context).putOwned(env(), 'letterboxd/facts/links.json', null, {'letterboxd:a1': 'tmdb-101', 'tmdb:101': 'tmdb-101'});
+  assert.ok(linked.saved, 'the link index is stored before the flip');
+  sqlite(dbFile, "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-01T00:00:00.000Z');");
+  const bytes = bytesOf();
+  const seen = await preview(bytes);
+  assert.equal(seen.status, 200, JSON.stringify(seen.body));
+  const compared = seen.body.details.adds.rows.find(item => item.code === 'a1');
+  assert.equal(compared.outcomes.rating, 'new');
+  const issued = await confirm(bytes, seen.body, 'apply-key-air903-stage-a');
+  const written = await apply(bytes, issued.body.confirmation);
+  assert.equal(written.status, 200, JSON.stringify(written.body));
+  assert.equal(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json'), null);
+  const facts = rows(dbFile, "SELECT kind,source FROM personal_fact WHERE film_id='film:tmdb:101' ORDER BY kind");
+  assert.deepEqual(facts.map(row => row.kind), ['rating', 'watched']);
+  assert.ok(facts.every(row => row.source === 'letterboxd_export'));
+  sqlite(dbFile, "UPDATE personal_stage SET state='held' WHERE stage='A'");
+  const held = await preview(bytesOf());
+  const heldItem = held.body.details.unverified.rows.find(item => item.code === 'a1');
+  assert.equal(heldItem.held, 'stage_not_open');
 }
 
 console.log('AIR-910 Admin recovery at admission d1: retired Worker prefix, accepted apply, intent resume, receipt replay passed');

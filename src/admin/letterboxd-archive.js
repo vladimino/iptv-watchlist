@@ -250,6 +250,14 @@ async function lbaCompare(env,parsed,origin){
   const value=stored.get(item);
   const record=value?JSON.parse(JSON.stringify(value)):LetterboxdFacts.emptyRecord(item.factKey,{letterboxd:item.lid,tmdb:item.tmdb});
   record.factKey=record.factKey||item.factKey;
+  if(typeof PersonalStageA!=='undefined'&&PersonalStageA.previewPersonalFacts){
+   const personal=await PersonalStageA.previewPersonalFacts(env,{letterboxd:item.lid,tmdb:item.tmdb});
+   if(personal.authority==='unavailable'){item.state='unverified';item.reason=personal.reason||'stage_a_unavailable';item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
+   if(personal.authority==='d1'){
+    if('rating' in item.facts){if(personal.rating)record.rating=personal.rating;else delete record.rating;}
+    if('watched' in item.facts){if(personal.watched)record.watched=personal.watched;else delete record.watched;}
+   }
+  }
   const floors={...await LetterboxdFacts.summaryObservations('films-list',floorsSource.filmsList,item.lid,record.factKey),...await LetterboxdFacts.summaryObservations('watchlist',floorsSource.watchlist,item.lid,record.factKey)};
   item.outcomes=await lbaOutcomes(item,record,floors,origin);
   delete item.factKey;

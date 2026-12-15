@@ -2,7 +2,7 @@
 // not-handled and the document path is unchanged. After the flip, open-at-generation is the relational path.
 // A recorded flip that is not open fails closed and does not fall back to documents. Stages B and C are untouched.
 import {database} from './film-person-authority.js';
-import {writeObservation,publishFloor} from './personal-facts.js';
+import {writeObservation,publishFloor,rowObservation} from './personal-facts.js';
 import {guardsFromEnv} from './personal-guards.js';
 
 const STAGE_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'";
@@ -52,7 +52,6 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const foreign=(observations||[]).filter(item=>item.fact!=='rating'&&item.fact!=='watched'&&item.fact!=='watchlist');
  if(foreign.length)throw refuse('stage_a_unrouted');
  const watchlist=(observations||[]).filter(item=>item.fact==='watchlist');
- if(personal.length&&watchlist.length)throw refuse('stage_a_unrouted');
  if(!personal.length&&watchlist.length)return {handled:false};
  const db=database(env);
  const filmId=await filmOf(db,links||{});
@@ -80,13 +79,37 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  return {handled:true,result:{factKey,filmId,record,outcomes,relational:true}};
 }
 
-// The commit readback of a relational fact. A missing row is null. A stage that is not the open flip is a refusal, never a document.
+const FACT_ROW='SELECT value,observed_at,source,source_ref,observation_id,ingested_at,effective_on FROM personal_fact WHERE film_id=? AND kind=?';
+
+function openMarker(row){
+ if(!row||row.flip==null)return {authority:'legacy'};
+ if(row.state==='open'&&Number(row.generation)===Number(row.flip))return {authority:'d1',generation:Number(row.generation)};
+ return {authority:'unavailable',reason:'stage_not_open'};
+}
+
+// One batch: the Stage A marker and the fact row. A marker that is not the open flip refuses, even when the row is still there.
 export async function readCommittedFact(env,filmId,kind){
- const marker=await stageAMarker(env);
- if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
- const row=await database(env).prepare('SELECT observation_id,observed_at,source,value FROM personal_fact WHERE film_id=? AND kind=?').bind(filmId,kind).first();
- if(!row)return null;
- return {observationId:row.observation_id,observedAt:row.observed_at,source:row.source,value:row.value};
+ let out;
+ try{out=await database(env).batch([database(env).prepare(STAGE_SQL).bind(),database(env).prepare(FACT_ROW).bind(filmId,kind)]);}
+ catch(error){if(/no such table/i.test(String(error?.message||error)))throw refuse('stage_a_unavailable');throw error;}
+ if(openMarker(out[0].results?.[0]).authority!=='d1')throw refuse('stage_a_unavailable');
+ const row=out[1].results?.[0];
+ return row?rowObservation(kind,row):null;
+}
+
+// Preview of rating and watched for one film. Legacy means the caller keeps the document. Unavailable fails closed.
+export async function previewPersonalFacts(env,links){
+ const db=database(env);
+ if(!db)return {authority:'legacy',reason:'no_database'};
+ const filmId=await filmOf(db,links||{});
+ let out;
+ try{out=await db.batch([db.prepare(STAGE_SQL).bind(),...(filmId?[db.prepare(FACT_ROW).bind(filmId,'rating'),db.prepare(FACT_ROW).bind(filmId,'watched')]:[])]);}
+ catch(error){if(/no such table/i.test(String(error?.message||error)))return {authority:'legacy'};return {authority:'unavailable',reason:'stage_unreadable'};}
+ const marker=openMarker(out[0].results?.[0]);
+ if(marker.authority!=='d1')return marker;
+ const rating=out[1]?.results?.[0]?rowObservation('rating',out[1].results[0]):null;
+ const watched=out[2]?.results?.[0]?rowObservation('watched',out[2].results[0]):null;
+ return {authority:'d1',filmId,rating,watched};
 }
 
 export async function effectiveWatched(env,tmdb){
