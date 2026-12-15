@@ -104,7 +104,7 @@ export function watchlistRepository(WatchlistD1, {epochGuard, scanGuard = null, 
     async recordAttempt(ctx, {outcome, at, code}) {
       const g = guards(ctx);
       if (!g) return;
-      await WatchlistD1.recordAttempt(ctx.env, {at, outcome: String(outcome).slice(0, 60), now: ctx.now(), guards: g});
+      await WatchlistD1.recordAttempt(ctx.env, {at, outcome: String(outcome).slice(0, 40), code: typeof code === 'string' ? code : null, now: ctx.now(), guards: g});
     },
     ...(typeof admitNew === 'function' ? {admitNew: (ctx, arg) => admitNew(ctx, arg)} : {}),
     ...(typeof admissionStatus === 'function' ? {admissionStatus: (ctx, arg) => admissionStatus(ctx, arg)} : {}),

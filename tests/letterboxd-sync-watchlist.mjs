@@ -181,4 +181,17 @@ function repo(over={}){
  const text=fs.readFileSync('src/letterboxd-sync-watchlist.js','utf8');
  assert.doesNotMatch(text,/discovery_lease|epg_checkpoint|epg_priority|resolver_lease|published_epg|watchlist_(current|snapshot|member|staging)|env\.DB|BUCKET/i);
 }
+// 8. AIR-951: one clock stamp is the attempt and the phase receipt, even when now() moves during the write.
+{
+ let tick=0;
+ const stamps=['2026-12-15T15:31:09.000Z','2026-12-15T15:31:14.000Z','2026-12-15T15:31:19.000Z'];
+ const seen=[];
+ const r=repo({recordAttempt:async(env,arg)=>{seen.push(arg.at);}});
+ const s=site({films:ids(1),failAt:()=>403});
+ const out=await W.watchlistPhase({repository:r,fetchPage:async()=>{throw Object.assign(new Error('Source HTTP 403: /x'),{code:'challenge',status:403});},parse:s.parse,firstUrl:'https://letterboxd.com/me/watchlist/',username:'me'}).run({env:{},slotKey:'2026-12-15T1630',runId:'r',now:()=>Date.parse(stamps[tick++])});
+ assert.equal(out.outcome,'unavailable');
+ assert.equal(out.reason,'challenge');
+ assert.equal(out.at,seen[0]);
+ assert.notEqual(stamps[0],stamps[1],'the clock advanced and the two stamps still match');
+}
 console.log('letterboxd-sync-watchlist ok');

@@ -162,12 +162,15 @@ context.unknownRatings={integrations:{aggregate:'attention',attentionCount:1,sou
 assert.equal(vm.runInContext('footerStatusText(unknownRatings)',context).integrations.letterboxd_ratings,'нет данных');
 context.pendingRatings={integrations:{aggregate:'attention',attentionCount:1,sources:[{id:'letterboxd_ratings',state:'degraded',code:'ratings_pending',pendingSince:'2026-10-29T04:50:00Z',lastSuccessAt:null,lastFailureAt:null,manualRefreshEnabled:false,retiredRefresh:{state:'retired',lastOutcome:'failed',code:'ratings_blocked',lastSuccessAt:null,lastFailureAt:'2026-10-29T04:57:00Z'}}]}};
 const pendingLine=vm.runInContext('footerStatusText(pendingRatings)',context).integrations.letterboxd_ratings;
-assert.equal(pendingLine,'требует внимания · чтение оценок не завершилось, причина неизвестна · синхронизация 29 окт., 05:50 · отдельное обновление снято, последний сбой 29 окт., 05:57');
+assert.equal(pendingLine,'требует внимания · чтение оценок не завершилось, причина неизвестна · синхронизация 29 окт., 05:50');
 assert.doesNotMatch(pendingLine,/временно недоступен|успех/,'pending is not shown as blocked or as a success');
 context.failedRatings={integrations:{aggregate:'failed',failedCount:1,attentionCount:1,sources:[{id:'letterboxd_ratings',state:'failed',code:'ratings_failed',lastSuccessAt:'2026-10-28T04:00:00Z',lastFailureAt:'2026-10-29T04:50:00Z',retiredRefresh:null}]}};
 assert.equal(vm.runInContext('footerStatusText(failedRatings)',context).integrations.letterboxd_ratings,'сбой · оценки прочитать не удалось · ошибка 29 окт., 05:50 · успех 28 окт., 05:00');
 context.retiredOk={integrations:{aggregate:'attention',attentionCount:1,sources:[{id:'letterboxd_ratings',state:'unknown',code:'no_data',retiredRefresh:{state:'retired',lastOutcome:'unknown',code:null,lastSuccessAt:null,lastFailureAt:null}}]}};
-assert.equal(vm.runInContext('footerStatusText(retiredOk)',context).integrations.letterboxd_ratings,'нет данных · отдельное обновление снято');
+assert.equal(vm.runInContext('footerStatusText(retiredOk)',context).integrations.letterboxd_ratings,'нет данных');
+context.watchlistCooldown={integrations:{aggregate:'attention',attentionCount:1,sources:[{id:'letterboxd_watchlist',state:'degraded',code:'watchlist_cooldown',lastSuccessAt:'2026-12-14T21:32:49.000Z',lastFailureAt:'2026-12-15T15:31:09.000Z'}]}};
+assert.match(vm.runInContext('footerStatusText(watchlistCooldown)',context).integrations.letterboxd_watchlist,/cooldown/);
+assert.match(vm.runInContext('footerStatusText(watchlistCooldown)',context).integrations.letterboxd_watchlist,/ошибка /);
 context.many={integrations:{aggregate:'attention',attentionCount:21,sources:[]}};
 assert.equal(vm.runInContext('footerStatusText(many)',context).integrationAggregate,'21 требует внимания');
 context.few={integrations:{aggregate:'attention',attentionCount:2,sources:[]}};

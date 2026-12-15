@@ -911,6 +911,97 @@ export async function run(env, payload, step, hooks = {}) {
   return {stopped: !closed.closed, reason: closed.closed ? 'complete' : closed.reason, slotKey: key, status: closed.status};
 }
 
+// The live source clocks. Slot rows stay as stored (`recent` still shows them). The Ratings and Watchlist readers are the lexical bindings of this Worker, resolved when the function runs. A held or unreadable Ratings authority is not read through R2. A run classifies only the slot it names. Absent bindings keep the slot clocks, which is the offline control-plane fixture.
+function ratingsBinding() {
+  return typeof LetterboxdRatings !== 'undefined' ? LetterboxdRatings : null;
+}
+function watchlistBinding() {
+  return typeof WatchlistD1 !== 'undefined' ? WatchlistD1 : null;
+}
+function namedReason(reason, kinds) {
+  const text = String(reason || '');
+  return kinds.find(kind => text.startsWith(kind)) || null;
+}
+function ratingsReceiptOf(payload) {
+  if (!payload || typeof payload !== 'object') return {outcome: 'unknown', reason: 'unvalidated'};
+  const pages = Number.isInteger(payload.diary?.pages) ? payload.diary.pages : null;
+  const phase = payload.interruptedPhase || null;
+  const stated = payload.outcome || null;
+  if (stated === 'blocked' || payload.cause === 'blocked') return {outcome: 'blocked', reason: namedReason(payload.reason, ['challenge', 'http_403', 'upstream_blocked'])};
+  if (stated === 'rate_limited' || payload.cause === 'rate_limited') return {outcome: 'rate_limited', reason: namedReason(payload.reason, ['upstream_cooldown', 'http_429'])};
+  if (stated === 'error' || stated === 'failed' || payload.state === 'error' || payload.cause === 'failed') return {outcome: 'error', reason: payload.reason ? String(payload.reason).slice(0, 60) : 'diary_failed'};
+  if (stated === 'interrupted' || (payload.state === 'unknown' && phase === 'diary')) return {outcome: 'interrupted', reason: 'interrupted'};
+  // Removal interrupted after a Diary that already read pages. An interrupted Diary is not that case.
+  if (payload.state === 'unknown' && phase === 'removal' && pages > 0) return {outcome: 'finished', reason: null};
+  if (stated === 'noop') return {outcome: 'noop', reason: null};
+  if (stated === 'finished' || payload.state === 'finished') return pages > 0 ? {outcome: 'finished', reason: null} : {outcome: 'unknown', reason: 'unvalidated'};
+  if (stated === 'deferred') return {outcome: 'deferred', reason: namedReason(payload.reason, ['challenge', 'http_403', 'upstream_cooldown', 'http_429', 'upstream_blocked'])};
+  return {outcome: 'unknown', reason: 'unvalidated'};
+}
+async function ratingsReceipt(env, slotKey) {
+  try {
+    const row = await first(env, "SELECT payload_json FROM letterboxd_slot_event WHERE slot_key = ? AND type = 'ratings'", slotKey);
+    if (!row?.payload_json) return {outcome: 'unknown', reason: 'unvalidated'};
+    return ratingsReceiptOf(JSON.parse(row.payload_json));
+  } catch { return {outcome: 'unknown', reason: 'unvalidated'}; }
+}
+function ratingsClass(run) {
+  const stop = String(run?.diary?.stopReason || '');
+  const kind = ['failed', 'blocked', 'rate_limited'].includes(run?.diary?.outcome) ? run.diary.outcome : (['failed', 'blocked', 'rate_limited'].includes(run?.cause) ? run.cause : null);
+  if (kind === 'blocked') return {outcome: 'blocked', reason: namedReason(stop, ['challenge', 'http_403', 'upstream_blocked'])};
+  if (kind === 'rate_limited') return {outcome: 'rate_limited', reason: namedReason(stop, ['upstream_cooldown', 'http_429'])};
+  if (kind === 'failed' || run?.state === 'error') return {outcome: 'error', reason: 'diary_failed'};
+  if (run?.state === 'unknown') {
+    const pages = Number.isInteger(run.diary?.counts?.pages) ? run.diary.counts.pages : 0;
+    if ((run.interruptedPhase || run.phase) === 'removal' && pages > 0) return {outcome: 'finished', reason: null};
+    return {outcome: 'interrupted', reason: 'interrupted'};
+  }
+  if (run?.state === 'finished') return {outcome: 'finished', reason: null};
+  return null;
+}
+async function liveSources(env, {slots, lastClosed, ratingsAt, watchlistAt, now = Date.now()}) {
+  const ratings = {lastSuccessAt: ratingsAt, lastOutcome: lastClosed?.ratings.outcome ?? null, reason: null, evidence: null};
+  const watchlist = {lastSuccessAt: watchlistAt, lastOutcome: lastClosed?.watchlist.outcome ?? null, reason: null, evidence: null};
+  const Ratings = ratingsBinding();
+  if (Ratings && typeof Ratings.storageState === 'function') {
+    try {
+      const state = await Ratings.storageState(env);
+      if (state.authority !== 'open') { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = state.authority === 'held' ? 'held' : 'unreadable'; }
+      else {
+        const run = (await Ratings.readDocument(env, Ratings.KEYS.run)).value;
+        if (!run) { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unknown'; }
+        else {
+          const cursor = state.cursor;
+          ratings.lastSuccessAt = cursor && Object.hasOwn(cursor, 'lastSuccessAt') ? (cursor.lastSuccessAt || null) : (Ratings.health(run, now).lastSuccessAt || null);
+          ratings.evidence = 'run';
+          const classified = ratingsClass(run);
+          if (classified && lastClosed && run.slotKey === lastClosed.key) { ratings.lastOutcome = classified.outcome; ratings.reason = classified.reason; }
+          else if (lastClosed) {
+            const receipt = await ratingsReceipt(env, lastClosed.key);
+            ratings.lastOutcome = receipt.outcome;
+            ratings.reason = receipt.reason;
+          }
+        }
+      }
+    } catch { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unreadable'; }
+  }
+  const Watch = watchlistBinding();
+  if (Watch && typeof Watch.membershipFreshness === 'function') {
+    try {
+      const fresh = await Watch.membershipFreshness(env);
+      if (!fresh || fresh.authority === 'unreadable') { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = 'unreadable'; }
+      else if (fresh.authority === 'd1') {
+        watchlist.evidence = 'snapshot';
+        watchlist.lastSuccessAt = fresh.lastSuccessAt || null;
+        const attemptAt = Date.parse(fresh.lastAttemptAt || ''), successAt = Date.parse(fresh.lastSuccessAt || '');
+        const failed = fresh.lastAttemptOutcome && !['committed', 'no_change'].includes(fresh.lastAttemptOutcome) && Number.isFinite(attemptAt) && (!Number.isFinite(successAt) || attemptAt >= successAt);
+        if (failed || ['committed', 'no_change'].includes(fresh.lastAttemptOutcome)) { watchlist.lastOutcome = fresh.lastAttemptOutcome; watchlist.reason = fresh.lastAttemptReason || null; }
+      } else if (fresh.authority === 'epg' || fresh.authority === 'legacy') watchlist.evidence = fresh.authority;
+      else { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = fresh.authority || 'unknown'; }
+    } catch { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = 'unreadable'; }
+  }
+  return {ratings, watchlist};
+}
 // ---- the read model (reads only; never creates or repairs) --------------------------------------------------------------------
 export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt = null, ratingsLastSuccessAt = null} = {}) {
   let mode;
@@ -926,6 +1017,7 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
   const activeFor = mode.mode === 'cloudflare' && mode.changedAt ? now - Date.parse(mode.changedAt) : 0;
   const stale = ts => ts ? now - Date.parse(ts) > LIMITS.watchlistStaleMs : activeFor > LIMITS.watchlistStaleMs;
   const lwl = watchlistLastSuccessAt || lastSuccess('watchlist'), lrt = ratingsLastSuccessAt || lastSuccess('ratings');
+  const live = await liveSources(env, {slots, lastClosed, ratingsAt: lrt, watchlistAt: lwl, now});
   const missedRecent = slots.filter(item => item.status === 'skipped_missed').length;
   // An earlier slot still unclosed after ITS window ended is invisible behind the newer slot: look at every recent slot, not only the current one.
   const overdue = slots.filter(item => !item.closedAt && item.key !== current.key && nextSlot(item.key).dueAt <= now).map(item => item.key);
@@ -936,6 +1028,9 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
     else if (!slot && now - current.dueAt > LIMITS.startupGraceMs) health = 'late';
     else if (lastClosed && lastClosed.status === 'error') health = 'failed';
     else if (missedRecent) health = 'missed';
+    else if (['held', 'absent', 'contradictory', 'malformed', 'unknown', 'unreadable'].includes(live.ratings.evidence) || ['held', 'absent', 'contradictory', 'malformed', 'unknown', 'unreadable'].includes(live.watchlist.evidence)) health = live.ratings.evidence === 'unreadable' || live.watchlist.evidence === 'unreadable' ? 'unreadable' : 'degraded';
+    // Closing the slot is scheduler liveness. A stored `finished` that the Diary run contradicts is not a success, and both sources failing to update is not healthy.
+    else if (lastClosed?.closedAt && !['finished', 'noop'].includes(live.ratings.lastOutcome) && !['committed', 'no_change'].includes(live.watchlist.lastOutcome)) health = 'degraded';
     else health = slot?.closedAt ? 'healthy' : 'waiting';
   } else if (mode.mode === 'switching') health = 'switching';
   // AIR-571 M1: the root mirror's own health (`mirror_stale` is independent of the slot health). Read only; a failed read is reported as unreadable.
@@ -952,8 +1047,8 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
     slot: {key: current.key, dueAt: iso(current.dueAt), windowEndsAt: iso(current.windowEndsAt), status: slot?.status ?? null, phase: slot?.phase ?? null, instanceId: slot?.instanceId ?? null, closedAt: slot?.closedAt ?? null},
     nextSlot: {key: nextSlot(current.key).key, dueAt: iso(nextSlot(current.key).dueAt)},
     sources: {
-      ratings: {lastSuccessAt: lrt, lastOutcome: lastClosed?.ratings.outcome ?? null},
-      watchlist: {lastSuccessAt: lwl, lastOutcome: lastClosed?.watchlist.outcome ?? null, stale: !!stale(lwl), warning: stale(lwl) ? (lwl ? 'watchlist_stale' : 'watchlist_never_succeeded') : null}
+      ratings: {lastSuccessAt: live.ratings.lastSuccessAt, lastOutcome: live.ratings.lastOutcome, ...(live.ratings.reason ? {reason: live.ratings.reason} : {}), ...(live.ratings.evidence ? {evidence: live.ratings.evidence} : {})},
+      watchlist: {lastSuccessAt: live.watchlist.lastSuccessAt, lastOutcome: live.watchlist.lastOutcome, ...(live.watchlist.reason ? {reason: live.watchlist.reason} : {}), ...(live.watchlist.evidence ? {evidence: live.watchlist.evidence} : {}), stale: live.watchlist.evidence === 'unreadable' ? false : !!stale(live.watchlist.lastSuccessAt), warning: live.watchlist.evidence === 'unreadable' ? null : (stale(live.watchlist.lastSuccessAt) ? (live.watchlist.lastSuccessAt ? 'watchlist_stale' : 'watchlist_never_succeeded') : null)}
     },
     reconciliation: {lastOutcome: lastClosed?.reconciliation ?? null},
     mirror,

@@ -87,10 +87,13 @@ const LetterboxdRatings=(()=>{
   return withRecent({...run,state:'unknown',cause,interruptedPhase:run.phase,closedAt:at,updatedAt:at,lease:{step:null,expiresAt:null},isolation});
  }
  function finish(run,now){
-  const at=iso(now),diaryOutcome=run.diary?.outcome??null,failed=DIARY_ERRORS.includes(diaryOutcome);
+  const at=iso(now),diaryOutcome=run.diary?.outcome??null,pages=run.checkpoint?.diaryPagesRead??0;
+  // A Diary that confirmed no page is not a success, including a summary that is not one of the named errors. `partial` is a step budget, not a completed empty read.
+  const empty=pages===0&&!!diaryOutcome&&diaryOutcome!=='partial'&&!DIARY_ERRORS.includes(diaryOutcome);
+  const failed=DIARY_ERRORS.includes(diaryOutcome)||empty;
   // A recorded diary outcome is the cause when it failed, and null when the page was read. `diary_off` is only a
   // missing summary. The retired binding does not take that path (ADR 0075).
-  return withRecent({...run,state:failed?'error':'finished',phase:'done',outcome:diaryOutcome,cause:failed?diaryOutcome:diaryOutcome?null:'diary_off',finishedAt:at,updatedAt:at,lease:{step:null,expiresAt:null}});
+  return withRecent({...run,state:failed?'error':'finished',phase:'done',outcome:diaryOutcome,cause:failed?(DIARY_ERRORS.includes(diaryOutcome)?diaryOutcome:'failed'):diaryOutcome?null:'diary_off',finishedAt:at,updatedAt:at,lease:{step:null,expiresAt:null}});
  }
 
  // AIR-361: one aggregated `ratings` event per terminal run, in the shared Events Log (R2). The run record in D1 is the durable
@@ -583,8 +586,17 @@ const LetterboxdRatings=(()=>{
   if(!run)return {...base,state:'unknown',code:'no_data'};
   const stale=staleness(run,now);
   if(run.isolation||stale||run.state==='unknown')return {...base,state:'degraded',code:'ratings_pending'};
+  // A Diary failure is known as soon as the summary is stored, while removal is still running. Waiting for the run to close hid it behind "running" and a later false slot success.
+  const diaryStop=String(run.diary?.stopReason||'');
+  if(run.state==='running'&&DIARY_ERRORS.includes(run.diary?.outcome)&&run.phase==='removal'){
+   const code=run.diary.outcome==='blocked'?(diaryStop.startsWith('challenge')?'ratings_challenge':'ratings_blocked'):run.diary.outcome==='rate_limited'?(diaryStop.startsWith('upstream_cooldown')?'ratings_cooldown':'ratings_rate_limit'):'ratings_failed';
+   return {...base,state:run.diary.outcome==='failed'?'failed':'degraded',code,lastFailureAt:run.diary.at||base.lastFailureAt};
+  }
   if(run.state==='running')return {...base,state:'running',code:'running'};
-  if(run.state==='error')return {...base,state:run.cause==='failed'?'failed':'degraded',code:run.cause==='blocked'?'ratings_blocked':run.cause==='rate_limited'?'ratings_rate_limit':'ratings_failed'};
+  if(run.state==='error'){
+   const code=run.cause==='blocked'?(diaryStop.startsWith('challenge')?'ratings_challenge':'ratings_blocked'):run.cause==='rate_limited'?(diaryStop.startsWith('upstream_cooldown')?'ratings_cooldown':'ratings_rate_limit'):'ratings_failed';
+   return {...base,state:run.cause==='failed'?'failed':'degraded',code};
+  }
   return {...base,state:'ok',code:'ok'};
  }
  // The request contract of the `handle` adapter: a JSON object with only the listed fields. No HTTP route and no MCP tool reaches `handle` any more; it stays for the fence tests and the external-path gate.
