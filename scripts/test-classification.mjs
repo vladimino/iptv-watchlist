@@ -649,19 +649,24 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-v1-parity.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The original nine-person world stays on migrated() and the process-local schema cache."
  },
  "canonical-person-v1-reconcile.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The stops and completeness cases are the contract, not a repeated cohort."
  },
  "canonical-person-v1-proof.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The film proof and movement re-judgement stay in core."
  },
  "canonical-person-v1-diagnostics.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The original diagnostics contract stays in core."
  },
  "canonical-person-v1-retention.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. PASS-only retention, seals and pin mismatches stay in core."
  },
  "canonical-person-o3-production.mjs": {
   "suite": "core"
