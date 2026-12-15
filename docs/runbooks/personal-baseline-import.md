@@ -95,7 +95,7 @@ Legacy writers keep running after the freeze. `planBaselineDelta(basePlan, nextP
 - **Effective to historical**: a superseded effective fact or floor must still be retained by the later plan as the **same observation for the same Film, kind and payload**, either as a recorded disposition or (for a rating) as a history entry or its `previous` with the same value, observed instant and source; an id match alone is not retention, and a disposition must carry the same source key (an observation moved to another source key is not retained). The history fallback is bound to the retained occurrence identity (observation id, Film, value, observed instant, source) because the history schema carries no source key; no field is invented for it. Otherwise `superseded_without_evidence` (blocker). New evidence rows are reported as `added` for G3.
 - **History and lineage**: a removed or altered row blocks; the lineage `manifest_id` is freeze provenance and is not compared.
 
-`safeForCatchUp` is false whenever a blocker is listed. The catch-up writer, the old-writer drain, parity under the fence and the atomic flip are G3 and are not delivered or authorized here.
+`safeForCatchUp` is false whenever a blocker is listed. The catch-up writer, parity and the atomic flip are prepared offline by [AIR-903](personal-stage-a-cutover.md) and are not authorized to run.
 
 ## 7. Boundaries
 

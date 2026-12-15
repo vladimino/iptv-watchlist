@@ -1,0 +1,105 @@
+// AIR-903: Stage A catch-up, parity and the atomic flip. Scratch SQLite on the real migration chain. No production call.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
+import {assembleFreezeBundle,rowSetDigest,DOCUMENT_KEYS,RECORD_PREFIX} from '../src/personal-baseline-freeze.js';
+import {buildImportPackage,createImportRun} from '../src/personal-baseline-import.js';
+import {readFilms,writeObservation,observe} from '../src/personal-facts.js';
+import {sliceFenceStatement} from '../src/ratings-d1.js';
+import {readPersonalConsumerAuthority} from '../src/personal-consumers.js';
+import {planStageACutover,applyCatchUp,proveParity,flipStageA,IMPORTED_BASELINE_20261215,PersonalCutoverError} from '../src/personal-stage-a-cutover.js';
+import {world,sql,rows} from './personal-facts-support.mjs';
+import {LISTING_SQL} from './personal-g1-numbered.mjs';
+
+const T=(day,second=0)=>new Date(Date.UTC(2026,0,day,10,0,second)).toISOString();
+const SCAN_AT=T(3);
+const AT='2026-12-15T12:00:00.000Z';
+const hex=ch=>ch.repeat(64);
+const obs=async(factKey,fact,value,observedAt,source,{sourceRef=null,ingestedAt=null}={})=>{const o=await observe({factKey,fact,value,observedAt,source,sourceRef});return ingestedAt?{...o,ingestedAt}:o;};
+const claim=(filmId,scheme,value)=>({film_id:filmId,scheme,value,trusted:1,conflicting:0});
+const docRows=(key,value,etag='e1',size=4000)=>{const body=JSON.stringify(value);const out=[];for(let i=0,p=0;i<Math.max(body.length,1);i+=size,p++)out.push({key,part:p,body:body.slice(i,i+size),etag});return out;};
+
+async function rawLegacy({later=false}={}){
+ const aRating=await obs('tmdb-101','rating',4,SCAN_AT,'letterboxd_films_list',{sourceRef:'scan1'});
+ const newer=later?await obs('tmdb-101','rating',4.5,T(6),'owner'):aRating;
+ const aWatched=await obs('tmdb-101','watched',true,SCAN_AT,'letterboxd_films_list',{sourceRef:'scan1'});
+ const history=[{kind:'first_observed',recordedAt:T(3),value:4,observedAt:SCAN_AT,source:'letterboxd_films_list',sourceRef:'scan1',observationId:aRating.observationId,previous:null}];
+ if(later)history.push({kind:'changed',recordedAt:T(6),value:4.5,observedAt:T(6),source:'owner',sourceRef:null,observationId:newer.observationId,previous:{value:4,observedAt:SCAN_AT,source:'letterboxd_films_list',observationId:aRating.observationId}});
+ const records={
+  'tmdb-101':{schemaVersion:1,factKey:'tmdb-101',links:{letterboxd:'aaa',tmdb:'101'},rating:newer,watched:aWatched,ratingHistory:history},
+ };
+ const documents=[
+  ...docRows(DOCUMENT_KEYS.links,{'letterboxd:aaa':'tmdb-101','tmdb:101':'tmdb-101'}),
+  ...docRows(DOCUMENT_KEYS.filmsListScan,{schemaVersion:1,scanId:'scan1',observedAt:SCAN_AT,total:1,films:{aaa:4}},'e2',40),
+  ...Object.entries(records).flatMap(([k,v])=>docRows(RECORD_PREFIX+k+'.json',v,'r-'+k)),
+ ];
+ const claims=[claim('film:a','letterboxd','aaa'),claim('film:a','tmdb','101')];
+ const watchlist={current:{version:2,snapshot_id:'s2',revision:3,effects_drained_version:2},snapshots:[{snapshot_id:'s2',version:2,observed_at:T(2)}],members:[{snapshot_id:'s2',lid:'aaa'}],changes:[],ledger:[]};
+ return {pins:{before:{ratings:{mode:'d1',cutover:'open',generation:7},claimAuthority:{mode:'r2',cutover:'open',generation:0},watchlistCurrent:watchlist.current},after:{}},documents,claims,watchlist};
+}
+const setsOf=raw=>({documents:raw.documents,claims:raw.claims,snapshots:raw.watchlist.snapshots,members:raw.watchlist.members,changes:raw.watchlist.changes,ledger:raw.watchlist.ledger});
+const digestsOf=async raw=>Object.fromEntries(await Promise.all(Object.entries(setsOf(raw)).map(async([k,v])=>[k,await rowSetDigest(v)])));
+const repin=async raw=>{
+ const enc=new TextEncoder(),w=raw.watchlist;
+ const pin={ratings:raw.pins.before.ratings,claimAuthority:raw.pins.before.claimAuthority,watchlistCurrent:raw.pins.before.watchlistCurrent,
+  inventory:{documents:{parts:raw.documents.length,keys:new Set(raw.documents.map(d=>d.key)).size,bytes:raw.documents.reduce((n,d)=>n+enc.encode(d.body).length,0)},
+   claims:{n:raw.claims.length,trusted:raw.claims.reduce((n,c)=>n+c.trusted,0),conflicting:raw.claims.reduce((n,c)=>n+c.conflicting,0)},
+   watchlist:{snapshots:w.snapshots.length,members:w.members.length,changes:w.changes.length,ledger:w.ledger.length}},rowSets:await digestsOf(raw)};
+ return {...raw,pins:{before:pin,after:JSON.parse(JSON.stringify(pin))}};
+};
+const planOf=async(raw,id)=>planPersonalBaseline(await assembleFreezeBundle(await repin(raw),{manifestId:id,frozenAt:T(8)}));
+
+const base=await planOf(await rawLegacy(),'base');
+const next=await planOf(await rawLegacy({later:true}),'next');
+const cutover=await planStageACutover(base,next,{importedBaseline:{synthetic:true}});
+assert.equal(cutover.delta.safeForCatchUp,true);
+assert.equal(cutover.delta.rows.facts.changed,1);
+await assert.rejects(planStageACutover(base,next,{}),e=>e instanceof PersonalCutoverError&&e.code==='baseline_unpinned');
+await assert.rejects(planStageACutover(base,next,{importedBaseline:{...IMPORTED_BASELINE_20261215,rows:1}}),e=>e.code==='baseline_pin_mismatch');
+const blocked=JSON.parse(JSON.stringify(next));
+blocked.plannedHistory.shift();
+{const {digest:_ignored,...rest}=blocked;blocked.digest=await sectionDigest(rest);}
+await assert.rejects(planStageACutover(base,blocked,{importedBaseline:{synthetic:true}}),e=>e.code==='delta_blocked');
+
+const {file,env}=world({films:['film:a'],stageA:false});
+const db=env.DB;
+const pkg=await buildImportPackage(base,{at:AT,manifestDigest:null});
+assert.ok((await (await createImportRun(pkg,base,{packageDigest:pkg.packageDigest})).runAll(db)).every(r=>r.outcome==='applied'));
+const beforeRead=(await readFilms(env,['film:a']))[0];
+assert.equal(beforeRead.coverage.state,'unavailable');
+assert.equal(beforeRead.rating.state,'unknown');
+await assert.rejects(writeObservation(env,{filmId:'film:a',kind:'rating',observation:await obs('tmdb-101','rating',5,T(9),'owner'),sourceKey:'tmdb:101'}),e=>e.code==='stage_not_open');
+const first=await applyCatchUp(db,cutover,{at:AT});
+assert.ok(first.written>0);
+const again=await applyCatchUp(db,cutover,{at:AT});
+assert.equal(again.written,0);
+const parity=await proveParity(db,cutover);
+assert.equal(parity.ok,true,JSON.stringify(parity.mismatches));
+await assert.rejects(flipStageA(db,cutover,{at:AT}),e=>e.code==='listing_not_sealed');
+sql(file,LISTING_SQL);
+const pointerVersion=rows(file,'SELECT version FROM watchlist_current WHERE id=1')[0].version;
+sql(file,`INSERT INTO watchlist_listing_capability (id,mode,generation,captured_through,updated_at) VALUES (1,'sealed',1,${pointerVersion},'${AT}');
+INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('B','closed',0,NULL,'${AT}');`);
+const generationBefore=rows(file,'SELECT generation FROM ratings_domain_authority')[0].generation;
+const racing={prepare:sql=>db.prepare(sql),batch(list){sql(file,'UPDATE ratings_domain_authority SET generation=generation+9 WHERE id=1');return db.batch(list);}};
+await assert.rejects(flipStageA(racing,cutover,{at:AT}),e=>e.code==='ratings_generation_moved');
+sql(file,`UPDATE ratings_domain_authority SET generation=${generationBefore} WHERE id=1`);
+const flipped=await flipStageA(db,cutover,{at:AT});
+assert.equal(flipped.outcome,'flipped');
+assert.equal(flipped.generation,1);
+const b=rows(file,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='B'")[0];
+assert.equal(b.state,'closed');assert.equal(b.flip_generation,null);
+assert.equal(rows(file,'SELECT generation FROM ratings_domain_authority')[0].generation,1);
+const after=(await readFilms(env,['film:a']))[0];
+assert.equal(after.rating.state,'known');assert.equal(after.rating.value,4.5);
+assert.equal(after.coverage.state,'complete');
+assert.equal((await readPersonalConsumerAuthority(env)).authority,'d1');
+await assert.rejects(db.batch([db.prepare(sliceFenceStatement('A')[0]).bind('A')]),e=>/CHECK constraint failed/i.test(String(e.message)));
+const replay=await flipStageA(db,cutover,{at:AT});
+assert.equal(replay.outcome,'already_open');
+await assert.rejects(applyCatchUp(db,cutover,{at:AT}),e=>e.code==='catchup_after_flip');
+sql(file,"UPDATE personal_stage SET state='held' WHERE stage='A'");
+assert.equal((await readPersonalConsumerAuthority(env)).authority,'unavailable');
+await assert.rejects(flipStageA(db,cutover,{at:AT}),e=>e.code==='roll_forward_only');
+for(const fileName of ['src/worker.js','build.mjs'])assert.equal(fs.readFileSync(fileName,'utf8').includes('personal-stage-a-cutover'),false,fileName);
+console.log('personal-stage-a-cutover ok');
