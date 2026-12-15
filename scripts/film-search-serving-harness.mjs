@@ -4,7 +4,7 @@
 import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {searchFilms} from '../src/film-search-reader.js';
+import {FILM_SEARCH_PREFIX_TOP,searchFilms} from '../src/film-search-reader.js';
 import {createW2Adapter} from './film-search-w2-adapter.mjs';
 import {renderSql} from './d1-adapter.mjs';
 import {
@@ -30,6 +30,16 @@ export const RANGE_FIRST_SQL="SELECT term FROM film_search_term WHERE kind=? AND
 export const RANGE_NEXT_SQL="SELECT term FROM film_search_term WHERE kind=? AND term>? AND term<? ORDER BY term,film_id,name_id LIMIT 1";
 export const RANGE_TERMS=8;
 export const COUNT_SQL='SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind=? AND term=? LIMIT 501)';
+export const NAME_PREFIX_COUNT_SQL="SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind='name' AND term>? AND term<? LIMIT 51)";
+export const EXACT_NAME_COUNT_SQL="SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind='name' AND term=? LIMIT 51)";
+export const TOKEN_POSTING_SQL="SELECT film_id FROM film_search_term WHERE kind='token' AND term=? AND film_id>? ORDER BY film_id,name_id LIMIT 1";
+export const NAME_COMPETITOR_SQL="SELECT film_id FROM film_search_term WHERE kind='name' AND film_id=? AND (term=? OR (term>? AND term<?)) LIMIT 1";
+export const COMPLETION_LOW='n';
+export const COMPLETION_HIGH='{';
+export const DENSE_SENDS=16;
+export const SHORT_SENDS=28;
+export const SHORT_COMPETITOR_MAX=49;
+export const COMPLETION_CLASS_IDS=['substring_dense','short_tokens'];
 
 if(classesDigest()!==CLASSES_DIGEST)throw new Error('CLASSES_DIGEST drift');
 
@@ -47,6 +57,10 @@ const EXACT=new Map([
  [RANGE_FIRST_SQL,{bucket:'selectivity',role:'input'}],
  [RANGE_NEXT_SQL,{bucket:'selectivity',role:'input'}],
  [COUNT_SQL,{bucket:'selectivity',role:'input'}],
+ [NAME_PREFIX_COUNT_SQL,{bucket:'selectivity',role:'input'}],
+ [EXACT_NAME_COUNT_SQL,{bucket:'selectivity',role:'input'}],
+ [TOKEN_POSTING_SQL,{bucket:'selectivity',role:'input'}],
+ [NAME_COMPETITOR_SQL,{bucket:'selectivity',role:'input'}],
  ["SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind='gram' AND term=? LIMIT ?)",{bucket:'selectivity',role:'reader'}],
  ["SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind='token' AND term>=? AND term<? LIMIT ?)",{bucket:'selectivity',role:'reader'}],
  ['SELECT COUNT(*) AS n FROM (SELECT 1 FROM watchlist_film LIMIT ?)',{bucket:'selectivity',role:'reader'}],
@@ -222,6 +236,11 @@ const WITNESS={
  watchlist_filter:'watch',
 };
 
+export function completionObserved(klass,page,entries,body){
+ const phaseSeen=witnessed(klass,entries,body);
+ return klass.id==='short_tokens'?entries.some(entry=>entry.witness==='token'):page===0&&phaseSeen;
+}
+
 function witnessed(klass,entries,body){
  const names=new Set(entries.map(entry=>entry.witness).filter(Boolean));
  const plan=body.work?.plan||null;
@@ -242,6 +261,21 @@ export function deriveInputs(samples){
  return {exact_name:exact,prefix_name:exact?exact.slice(0,2):null,alphabetical_text:exact?exact.slice(0,2):null,substring_rare:rare,substring_dense:dense,short_tokens:short,browse:null,watchlist_filter:null};
 }
 
+function selectionReceipt(row, counts){
+ if(!row)return {selected:false,sends:null,reason:null,...counts};
+ const out={selected:Boolean(row.term),sends:row.sends??null,reason:row.reason??null,...counts};
+ for(const key of Object.keys(counts))out[key]=row[key]??null;
+ return out;
+}
+
+function completionReceipt(dense,short){
+ return {
+  range:[COMPLETION_LOW,COMPLETION_HIGH],
+  dense:selectionReceipt(dense,{count:null}),
+  short:selectionReceipt(short,{exactCount:null,prefixCount:null}),
+ };
+}
+
 function receipt(budget,extra){
  return {
   status:extra.status,
@@ -260,6 +294,7 @@ function receipt(budget,extra){
   buckets:bucketTotals(extra.entries||[]),
   shapes:shapeTotals(extra.entries||[]),
   input:bucketTotals((extra.entries||[]).filter(entry=>entry.role==='input')),
+  completion:extra.completion||null,
  };
 }
 
@@ -315,6 +350,62 @@ export async function runMeasurement({send,samples=null,budget=null}){
  }
 }
 
+export async function runCompletion({send,budget=null}={}){
+ const active=budget||createBudget(SERVING_CAPS);
+ active.sends=active.sends||0;
+ active.attempted=active.attempted||0;
+ if(active.rowsWritten===undefined)active.rowsWritten=0;
+ const opened=openServingDb({send,budget:active});
+ const classes=[];
+ let current=null;
+ let dense=null;
+ let short=null;
+ try{
+  dense=await selectDenseGram(opened.db);
+  short=await selectShortToken(opened.db);
+  const queries={substring_dense:dense,short_tokens:short};
+  const env=opened.db;
+  for(const klass of QUERY_CLASSES.filter(item=>COMPLETION_CLASS_IDS.includes(item.id))){
+   const picked=queries[klass.id];
+   const q=picked.term;
+   if(!q){classes.push({classId:klass.id,incomplete:true,reason:picked.reason||'no_sample',inputSends:picked.sends,pages:[]});continue;}
+   const input=inputForClass(klass,q);
+   const held={classId:klass.id,incomplete:true,reason:null,inputSends:picked.sends,pages:[],elapsedMs:0};
+   classes.push(held);
+   const pages=held.pages;
+   let cursor=null;
+   for(let page=0;page<SERVING_CAPS.pagesPerClass;page+=1){
+    if(page>0&&!cursor)break;
+    if(page===2){
+     const second=pages[1];
+     const tokenPending=klass.id==='short_tokens'&&second?.next&&!pages.some(item=>item.witnesses.includes('token'));
+     if(second&&second.items>0&&!tokenPending)break;
+    }
+    current={classId:klass.id,page};
+    const before=opened.entries.length;
+    const started=Date.now();
+    const response=await searchFilms(env,{...input,cursor},{db:opened.db,options:{workBound:SERVING_CAPS.workBound,setMax:SERVING_CAPS.setMax}});
+    const latencyMs=Date.now()-started;
+    if(active.callOverrun)throw latchStop(active,new R2HarnessError('cap_call','provider call exceeded 10s'));
+    if(response.http!==200)throw latchStop(active,new R2HarnessError('page_http','page refused',{http:response.http}));
+    const pageEntries=opened.entries.slice(before);
+    const account=reconcile(pageEntries,response.body);
+    const observed=completionObserved(klass,page,pageEntries,response.body);
+    pages.push({plan:response.body.work.plan,items:(response.body.items||[]).length,next:Boolean(response.body.next),latencyMs,observed,workBound:response.body.workBound===true,indexLag:response.body.indexLag??null,statements:account.readerStatements,readerRows:account.readerRows,witnesses:[...new Set(pageEntries.map(entry=>entry.witness).filter(Boolean))],account});
+    held.elapsedMs+=latencyMs;
+    cursor=response.body.next??null;
+   }
+   held.incomplete=!pages.some(item=>item.observed);
+   current=null;
+  }
+  const incomplete=classes.some(item=>item.incomplete);
+  return receipt(active,{status:incomplete?'INCOMPLETE':'PASS',classes,entries:opened.entries,stop:null,completion:completionReceipt(dense,short)});
+ }catch(error){
+  latchStop(active,error instanceof R2HarnessError?error:new R2HarnessError(error?.code||'stop',String(error?.message||error)));
+  return receipt(active,{status:'STOP',classes,current,entries:opened.entries,stop:{code:active.stop.code},completion:completionReceipt(dense,short)});
+ }
+}
+
 export async function collectSamples(db){
  const out={};
  for(const kind of ['name','gram','token']){
@@ -339,10 +430,73 @@ export async function collectSamples(db){
  return out;
 }
 
+function prefixHigh(term){return term+FILM_SEARCH_PREFIX_TOP;}
+
+// Completion samples avoid the a–b window that produced no dense gram and a short token whose name prefix filled three pages.
+// One finite range, n inclusive through z. The standing caps are not raised.
+export async function selectDenseGram(db,{low=COMPLETION_LOW,high=COMPLETION_HIGH,sendsBudget=DENSE_SENDS}={}){
+ let cursor=low;
+ let first=true;
+ let sends=0;
+ while(sends<sendsBudget){
+  const step=await db.prepare(first?RANGE_FIRST_SQL:RANGE_NEXT_SQL).bind('gram',first?low:cursor,high).all();
+  sends+=1;
+  const term=step.results?.[0]?.term;
+  if(!term||(!first&&term===cursor))return {term:null,count:null,sends,reason:'no_sample'};
+  first=false;
+  cursor=term;
+  if(sends>=sendsBudget)return {term:null,count:null,sends,reason:'budget'};
+  const count=await db.prepare(COUNT_SQL).bind('gram',term).all();
+  sends+=1;
+  const n=Number(count.results?.[0]?.n)||0;
+  if(n>=501)return {term,count:n,sends,reason:null};
+ }
+ return {term:null,count:null,sends,reason:'budget'};
+}
+
+export async function selectShortToken(db,{low=COMPLETION_LOW,high=COMPLETION_HIGH,sendsBudget=SHORT_SENDS}={}){
+ let cursor=low;
+ let first=true;
+ let sends=0;
+ while(sends<sendsBudget){
+  const step=await db.prepare(first?RANGE_FIRST_SQL:RANGE_NEXT_SQL).bind('token',first?low:cursor,high).all();
+  sends+=1;
+  const term=step.results?.[0]?.term;
+  if(!term||(!first&&term===cursor))return {term:null,filmId:null,sends,reason:'no_sample'};
+  first=false;
+  cursor=term;
+  if(term.length>=3)continue;
+  if(sends+2>sendsBudget)return {term:null,filmId:null,sends,reason:'budget'};
+  const exact=await db.prepare(EXACT_NAME_COUNT_SQL).bind(term).all();
+  const prefix=await db.prepare(NAME_PREFIX_COUNT_SQL).bind(term,prefixHigh(term)).all();
+  sends+=2;
+  const exactCount=Number(exact.results?.[0]?.n)||0;
+  const prefixCount=Number(prefix.results?.[0]?.n)||0;
+  if(exactCount+prefixCount>SHORT_COMPETITOR_MAX)continue;
+  let filmCursor='';
+  for(let probe=0;probe<4&&sends<sendsBudget;probe+=1){
+   const posting=await db.prepare(TOKEN_POSTING_SQL).bind(term,filmCursor).all();
+   sends+=1;
+   const filmId=posting.results?.[0]?.film_id;
+   if(!filmId)break;
+   filmCursor=filmId;
+   if(sends>=sendsBudget)return {term:null,filmId:null,sends,reason:'budget'};
+   const competitor=await db.prepare(NAME_COMPETITOR_SQL).bind(filmId,term,term,prefixHigh(term)).all();
+   sends+=1;
+   if(!competitor.results?.[0])return {term,filmId,exactCount,prefixCount,sends,reason:null};
+  }
+ }
+ return {term:null,filmId:null,sends,reason:'budget'};
+}
+
 const EXPECTED_PLAN={
  [RANGE_FIRST_SQL]:'film_search_term',
  [RANGE_NEXT_SQL]:'film_search_term',
  [COUNT_SQL]:'film_search_term',
+ [EXACT_NAME_COUNT_SQL]:'film_search_term',
+ [NAME_PREFIX_COUNT_SQL]:'film_search_term',
+ [TOKEN_POSTING_SQL]:'film_search_term',
+ [NAME_COMPETITOR_SQL]:'film_search_term',
  ["SELECT film_id,name_id FROM film_search_term WHERE kind='name' AND term=? ORDER BY film_id,name_id LIMIT ?"]:'film_search_term',
  ["SELECT film_id,name_id FROM film_search_term WHERE kind='gram' AND term=? ORDER BY film_id,name_id LIMIT ?"]:'film_search_term',
  ["SELECT term,film_id,name_id FROM film_search_term WHERE kind='token' AND term>=? AND term<? ORDER BY term,film_id,name_id LIMIT ?"]:'film_search_term',
@@ -384,7 +538,7 @@ export function planText(){
  };
 }
 
-export async function runAgainstAdapter(adapter,{budget=createBudget(SERVING_CAPS),samples=null}={}){
+export async function runAgainstAdapter(adapter,{budget=createBudget(SERVING_CAPS),samples=null,completion=false}={}){
  budget.startedAt=budget.startedAt||Date.now();
  budget.sends=budget.sends||0;
  budget.attempted=budget.attempted||0;
@@ -418,10 +572,10 @@ export async function runAgainstAdapter(adapter,{budget=createBudget(SERVING_CAP
    throw error;
   }
  };
- return runMeasurement({send,budget,samples});
+ return completion?runCompletion({send,budget}):runMeasurement({send,budget,samples});
 }
 
-async function productionRun(){
+async function productionRun(completion=false){
  const started=Date.now();
  const budget=createBudget(SERVING_CAPS);
  budget.startedAt=started;
@@ -431,7 +585,7 @@ async function productionRun(){
  try{
   if(databaseId!==PRODUCTION_DATABASE)throw new R2HarnessError('configuration','database is not the production iptv uuid');
   const adapter=createW2Adapter({readOnly:true,databaseId,timeoutMs:budget.caps.msCall??SERVING_CAPS.msCall,target:{accountId,apiToken}});
-  const report=await runAgainstAdapter(adapter,{budget});
+  const report=await runAgainstAdapter(adapter,{budget,completion});
   return {...report,identity:'iptv'};
  }catch(error){
   latchStop(budget,error instanceof R2HarnessError?error:new R2HarnessError(error?.code||'stop',String(error?.message||error)));
@@ -451,7 +605,16 @@ else if(command==='run'){
  console.log(JSON.stringify(report));
  if(report.status==='STOP')process.exit(1);
 }
+else if(command==='complete'){
+ if(!process.argv.includes('--confirm-go')){
+  console.error('refused: completion needs its own --confirm-go and sends nothing without it');
+  process.exit(2);
+ }
+ const report=await productionRun(true);
+ console.log(JSON.stringify(report));
+ if(report.status==='STOP')process.exit(1);
+}
 else if(command){
- console.error('usage: plan | prove | run --confirm-go');
+ console.error('usage: plan | prove | run --confirm-go | complete --confirm-go');
  process.exit(2);
 }

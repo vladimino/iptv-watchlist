@@ -1,16 +1,18 @@
 // Read-only parity of the actual hot outstanding work against the persisted hot queue: `predictionHotParity` and the `prediction_hot_parity` MCP tool.
-// One fixed published generation `p1` on a migrated sqlite D1 stand-in with 3,200 Discovery-admitted films, the real Worker code in a vm, a local R2. The expected side is the queue
+// One fixed published generation `p1` on a migrated sqlite D1 stand-in. Core uses 48 Discovery-admitted films; the 3,200-film repetition is nightly. The real Worker code runs in a vm, with a local R2. The expected side is the queue
 // builder itself, so each scenario changes the world or the stored queue and asserts the verdict. Nothing here calls Cloudflare, TMDB or production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 
-const TOTAL=3200,HOUR=3600000,MIN=60000;
+const HOUR=3600000,MIN=60000;
+async function proveParity(total,{hotShows,futureCold,pastHot,measure}){
 const T0=Date.now();
 const lowerEdge=T0+24*HOUR+5*MIN,upperEdge=T0-72*HOUR+5*MIN,farPast=T0-10*86400000;
-const w=await flowWorld({films:TOTAL,extra:()=>({shows:[{start:farPast}]})});
+const w=await flowWorld({films:total,extra:()=>({shows:[{start:farPast}]})});
 const {records,env,ctx,hooks,stats,file}=w;
 vm.runInContext(fs.readFileSync('src/prediction-diagnostics.js','utf8'),ctx);
 
@@ -22,7 +24,7 @@ ctx.PublishedEpg={
 };
 const show=start=>({channelId:'c',channel:'C',start,end:start+7200000,basis:'discovery'});
 // The completed programme: film n gets one assigned show starting at `at(n)` (null: no show).
-const assign=(at,sig)=>{records.set('programme.json',{runId:'p1',films:[],catalogFilms:Array.from({length:TOTAL},(_,i)=>at(i+1)==null?null:({tmdbId:String(i+1),shows:[show(at(i+1))]})).filter(Boolean)});signature=sig;};
+const assign=(at,sig)=>{records.set('programme.json',{runId:'p1',films:[],catalogFilms:Array.from({length:total},(_,i)=>at(i+1)==null?null:({tmdbId:String(i+1),shows:[show(at(i+1))]})).filter(Boolean)});signature=sig;};
 // The answer crosses the vm realm: a JSON copy is what the MCP layer returns and keeps deepEqual away from foreign prototypes.
 const parity=async(now=Date.now())=>JSON.parse(JSON.stringify(await ctx.predictionHotParity(env,now)));
 const head=async()=>PredictionD1.openQueue(env);
@@ -38,26 +40,26 @@ const readOnly=async(fn)=>{writes=[];const before=JSON.stringify(await queue()),
 // 1. Matching parity: every film cold, an identical queue.
 assign(()=>farPast+1,'s0');
 let built=await reconcile();
-assert.equal(built.hotPending.length,0);assert.equal(built.coldPending.length,TOTAL);
+assert.equal(built.hotPending.length,0);assert.equal(built.coldPending.length,total);
 {const r=await readOnly(()=>parity());
  assert.equal(r.verdict,'match',JSON.stringify(r).slice(0,400));assert.deepEqual(r.reasons,[]);
  assert.equal(r.generation.programmeRunId,'p1');assert.equal(r.generation.authority,'d1');assert.ok(r.cutoff);assert.equal(r.atomic,false);
- assert.equal(r.expected.hotOutstanding,0);assert.equal(r.queueCounts.hotOutstanding,0);assert.equal(r.evaluated.films,TOTAL);
+ assert.equal(r.expected.hotOutstanding,0);assert.equal(r.queueCounts.hotOutstanding,0);assert.equal(r.evaluated.films,total);
  assert.equal(r.showsSignature.matches,true);assert.equal(r.diff.missingFromQueueHot,0);assert.equal(r.diff.extraInQueueHot,0);}
 
 // 2. A false queue snapshot: 3,100 films got completed shows inside the same generation and the queue was not rebuilt. The stored hot lane is empty; the actual hot outstanding is 3,100.
-assign(i=>i<=3100?T0-600000:farPast+1,'s1');
+assign(i=>i<=hotShows?T0-600000:farPast+1,'s1');
 {const r=await readOnly(()=>parity());
- assert.equal(r.verdict,'mismatch');assert.equal(r.expected.hotOutstanding,3100,'actual hot outstanding');assert.equal(r.queueCounts.hotOutstanding,0,'queue hot lane');
- assert.equal(r.diff.missingFromQueueHot,3100);assert.equal(r.diff.extraInQueueHot,0);assert.deepEqual(r.reasons,['shows_signature_changed']);
+ assert.equal(r.verdict,'mismatch');assert.equal(r.expected.hotOutstanding,hotShows,'actual hot outstanding');assert.equal(r.queueCounts.hotOutstanding,0,'queue hot lane');
+ assert.equal(r.diff.missingFromQueueHot,hotShows);assert.equal(r.diff.extraInQueueHot,0);assert.deepEqual(r.reasons,['shows_signature_changed']);
  assert.equal(r.showsSignature.matches,false);
- assert.equal(r.examples.missingFromQueueHot.ids.length,10,'bounded examples');assert.equal(r.examples.missingFromQueueHot.total,3100);assert.equal(r.examples.missingFromQueueHot.truncated,true);
+ assert.equal(r.examples.missingFromQueueHot.ids.length,Math.min(10,hotShows),'bounded examples');assert.equal(r.examples.missingFromQueueHot.total,hotShows);assert.equal(r.examples.missingFromQueueHot.truncated,hotShows>10);
  assert.ok(r.examples.missingFromQueueHot.ids.every(id=>/^tmdb_\d+$/.test(id)));
- assert.equal(r.queueCounts.actionableNow,TOTAL,'the queue would select cold work');assert.equal(r.expected.actionableNow,3100);}
+ assert.equal(r.queueCounts.actionableNow,total,'the queue would select cold work');assert.equal(r.expected.actionableNow,hotShows);}
 
 // 3. The natural rebuild closes the gap: match with 3,100 hot on both sides.
 built=await reconcile();
-{const r=await readOnly(()=>parity());assert.equal(r.verdict,'match',JSON.stringify(r).slice(0,300));assert.equal(r.expected.hotOutstanding,3100);assert.equal(r.queueCounts.hotOutstanding,3100);assert.equal(r.showsSignature.stored,'s1');}
+{const r=await readOnly(()=>parity());assert.equal(r.verdict,'match',JSON.stringify(r).slice(0,300));assert.equal(r.expected.hotOutstanding,hotShows);assert.equal(r.queueCounts.hotOutstanding,hotShows);assert.equal(r.showsSignature.stored,'s1');}
 
 // 4. Stale, missing and extra Film IDs in the stored hot lane.
 {const base=await queue(),tampered=clone(base),dropped=base.hotPending[0],kept=base.hotPending.slice(1);
@@ -114,10 +116,10 @@ const predicted=new Set();
  await reconcile();assert.equal((await readOnly(()=>parity())).verdict,'match');}
 
 // 8. The clock-only window edge. 3,000 films start 24 h 5 min after the build instant (cold at the build, hot 5 min later); 200 films started 72 h minus 5 min before it (hot at the build, cold 5 min later).
-assign(i=>i<=3000?lowerEdge:i<=3200?upperEdge:null,'s3');
+assign(i=>i<=futureCold?lowerEdge:i<=futureCold+pastHot?upperEdge:null,'s3');
 built=await reconcile();
 // The film settled by the real submit above has a current prediction: it is outstanding in neither lane.
-const lower=Array.from({length:3000},(_,i)=>'tmdb_'+(i+1)).filter(id=>!predicted.has(id)).length,upper=Array.from({length:200},(_,i)=>'tmdb_'+(3001+i)).filter(id=>!predicted.has(id)).length;
+const lower=Array.from({length:futureCold},(_,i)=>'tmdb_'+(i+1)).filter(id=>!predicted.has(id)).length,upper=Array.from({length:pastHot},(_,i)=>'tmdb_'+(futureCold+1+i)).filter(id=>!predicted.has(id)).length;
 assert.equal(built.hotPending.length,upper,'the films that are inside the window at the build are hot');
 {const builtAt=Date.parse(built.refreshedAt);
  // The queue was ranked before the edge; the signature is unchanged. Inside the 15-minute rate cap this is the accepted deferral: degraded, with the cause named, never a PASS.
@@ -171,13 +173,19 @@ assert.equal(built.hotPending.length,upper,'the films that are inside the window
  {const live=records.get('programme.json');records.delete('programme.json');const r=await parity();records.set('programme.json',live);assert.equal(r.verdict,'unknown');assert.ok(['programme_not_recorded','source_unreadable','generation_unreadable','programme_generation_mismatch'].includes(r.reasons[0]),r.reasons[0]);}
 }
 
-// 11. Cost on 3,200 films: the statements and wall time of one full parity read. It is an occasional owner read, so it must be bounded and read-only, not free.
-{let selects=0,queries=0;writes=[];hooks.query=text=>{queries++;if(/^\s*(SELECT|WITH)/i.test(text))selects++;else if(!/^\s*PRAGMA/i.test(text))writes.push(text.slice(0,80));};
+if(measure){
+ let selects=0,queries=0;writes=[];hooks.query=text=>{queries++;if(/^\s*(SELECT|WITH)/i.test(text))selects++;else if(!/^\s*PRAGMA/i.test(text))writes.push(text.slice(0,80));};
  const trips0=stats.queries+stats.batches;signatureReads=0;
  const t0=performance.now();const r=await parity(Date.parse((await queue()).refreshedAt));const ms=performance.now()-t0;
  const trips=stats.queries+stats.batches-trips0;
  assert.equal(r.verdict,'match',JSON.stringify(r).slice(0,300));assert.deepEqual(writes,[]);assert.ok(r.elapsedMs>=0);
  assert.ok(signatureReads<=3,'the assigned-shows signature is read at most before, and once after, the evaluation: '+signatureReads);
- assert.ok(trips<=40,'D1 round trips of one parity read stay bounded on 3,200 films: '+trips);
- console.log('hot parity on '+TOTAL+' films: '+ms.toFixed(0)+' ms, '+queries+' statements ('+selects+' SELECT), '+trips+' D1 round trips, signature reads '+signatureReads+', elapsedMs reported '+r.elapsedMs);}
+ assert.ok(trips<=40,'D1 round trips of one parity read stay bounded: '+trips);
+ console.log('hot parity on '+total+' films: '+ms.toFixed(0)+' ms, '+queries+' statements ('+selects+' SELECT), '+trips+' D1 round trips, signature reads '+signatureReads+', elapsedMs reported '+r.elapsedMs);
+}
+}
+await proveParity(48,{hotShows:40,futureCold:36,pastHot:8,measure:false});
+await nonFunctional('prediction-hot-parity-scale',async()=>{
+ await proveParity(3200,{hotShows:3100,futureCold:3000,pastHot:200,measure:true});
+});
 console.log('prediction hot parity: ok');
