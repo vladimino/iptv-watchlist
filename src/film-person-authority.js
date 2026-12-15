@@ -52,6 +52,31 @@ function legacy(version=null){return {state:'legacy',r2Allowed:true,open:false,h
 // The explicit local stand-in (FILM_PERSON_DB_OPTIONAL set to standin, never set in the deployed configuration) answers `legacy` (R2 allowed) only for a domain that is not
 // installed at all: no binding, no schema_contract, or a contract below 13 with none of the tables.
 export async function readAuthority(env){return readState(env,{servedOnly:true});}
+// AIR-946 O3b. The post-read fence of a catalog read compares state and generation only. It reads the marker, fence and baseline rows fresh and does not walk sqlite_master or schema_contract again: those facts were already proven by the opening readAuthority, and a missing table here fails the row read closed. It is not the writer snapshot and it does not answer a version.
+export async function readServedMarker(env){
+ const db=database(env);
+ if(!db){
+  if(env?.FILM_PERSON_DB_OPTIONAL==='standin')return legacy();
+  throw failed('film_person_unavailable');
+ }
+ return servedFrom(await markerRows(db),{servedOnly:true,version:null,reused:false});
+}
+const MARKER_ROWS_SQL="SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference";
+async function markerRows(db){
+ try{return await one(db,MARKER_ROWS_SQL);}
+ catch(error){throw failed('film_person_unavailable',error);}
+}
+function servedFrom(read,{servedOnly,version,reused}){
+ const row=Number(read?.marker_rows)>0?{mode:read.mode,cutover:read.cutover,generation:read.generation}:null;
+ const fence=Number(read?.fence_rows)>0?{ok:read.fence_ok}:null;
+ const baseline=Number(read?.baseline_rows)>0?{state:read.baseline_state,reference:read.baseline_reference}:null;
+ const generation=Number(row?.generation);
+ const ok=row&&['r2','prepared','d1'].includes(row.mode)&&['open','held'].includes(row.cutover)&&Number.isInteger(generation)&&generation>=0&&(row.mode==='d1'||row.cutover==='open');
+ if(!ok||!fence||Number(fence.ok)<1||!baseline||!['empty','loading','verified'].includes(baseline.state))throw failed('film_person_unavailable');
+ const state=row.mode==='r2'?'r2':row.mode==='prepared'?'prepared':row.cutover==='held'?'held':'open';
+ if(servedOnly&&(state==='r2'||state==='prepared'))throw failed('film_person_unavailable');
+ return {state,r2Allowed:state==='r2'||state==='prepared',open:state==='open',held:state==='held',generation,version:reused?null:version,...(reused?{versionLowerBound:version}:{}),baseline:baseline.state};
+}
 // AIR-916: the MINIMUM-CAPABILITY read of the routing boundary and the fenced writers (`readRouteGate`, `readWriterGate` only). It may serve the monotonic table inventory and the proof `version >= FILM_PERSON_MIN_VERSION` from the operation scope; the
 // marker, fence and baseline rows are still read fresh. Because a reused fact proves a lower bound and not the current schema version, a gate answered from it carries `version:null` and `versionLowerBound`. The exact public `readAuthority` above,
 // the reports and every pin comparison (Search backfill and Localization repair `readPins`) never take this path and always read the live version.
@@ -95,22 +120,8 @@ async function readState(env,{servedOnly,reuse=false}){
   // AIR-916: a POSITIVE answer (all four tables, a version at or above the minimum) is kept inside an operation-scoped `env.gateReuse`; absent, partial, unknown or failing answers keep nothing.
   if(reuse)rememberSchemaFact(env,'film_person_schema',numeric);
  }
- let row,fence,baseline;
- try{
-  // AIR-532: the three marker rows come back in ONE statement (the four tables are known to exist here: the inventory above ran first), same rows, same checks below.
-  const read=await one(db,"SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference");
-  row=Number(read?.marker_rows)>0?{mode:read.mode,cutover:read.cutover,generation:read.generation}:null;
-  fence=Number(read?.fence_rows)>0?{ok:read.fence_ok}:null;
-  baseline=Number(read?.baseline_rows)>0?{state:read.baseline_state,reference:read.baseline_reference}:null;
- }catch(error){
-  throw failed('film_person_unavailable',error);
- }
- const generation=Number(row?.generation);
- const ok=row&&['r2','prepared','d1'].includes(row.mode)&&['open','held'].includes(row.cutover)&&Number.isInteger(generation)&&generation>=0&&(row.mode==='d1'||row.cutover==='open');
- if(!ok||!fence||Number(fence.ok)<1||!baseline||!['empty','loading','verified'].includes(baseline.state))throw failed('film_person_unavailable');
- const state=row.mode==='r2'?'r2':row.mode==='prepared'?'prepared':row.cutover==='held'?'held':'open';
- if(servedOnly&&(state==='r2'||state==='prepared'))throw failed('film_person_unavailable');
- return {state,r2Allowed:state==='r2'||state==='prepared',open:state==='open',held:state==='held',generation,version:reused?null:numeric,...(reused?{versionLowerBound:numeric}:{}),baseline:baseline.state};
+ // AIR-532: the three marker rows come back in ONE statement (the four tables are known to exist here: the inventory above ran first), same rows, same checks.
+ return servedFrom(await markerRows(db),{servedOnly,version:numeric,reused});
 }
 
 // AIR-688: a TIME-BOUNDED, OPERATION-SCOPED reuse of the writer gate. A drain (or any other long operation) that creates a scope with `createGateReuse()` and carries it as `env.gateReuse` lets the fenced writers
