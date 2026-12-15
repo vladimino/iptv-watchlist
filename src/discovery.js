@@ -913,7 +913,8 @@ async function resolveDiscoveryBatch(env,report,limit=24){
 async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,source,startedAt,hopId,fence,pinned,entryAt=null,chunkBudgetMs=PAGED_CHUNK_BUDGET_MS){
  const writeAvailability=pinned?.epgPin?.authority!=='d1';
  const last=await loadJSON(env,'epg/discovery-status.json');
- if(last?.retryAt&&Date.parse(last.retryAt)>Date.now())return {...last,stage:'backoff',checked:0};
+ const owedReceipt=last?.receiptAfter&&typeof last.receiptAfter==='object'&&Number.isInteger(last.receiptAfter.version);
+ if(last?.retryAt&&Date.parse(last.retryAt)>Date.now()&&!owedReceipt)return {...last,stage:'backoff',checked:0};
  // The D1 lease lives 90 s and cannot be renewed once it has expired, so the chunk renews it on every long phase
  // boundary instead of only before its final write. `timings` is the chunk's own wall clock: it is the evidence a
  // later reader needs to tell a slow read from a lost lease or a client that went away.
@@ -1551,7 +1552,8 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
  if(Array.isArray(source?.items)&&source.archive?.source==='d1')return resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,{...source,paged:true,itemCount:source.items.length,items:null},startedAt,hopId,fence,pinned,entryAt,chunkBudgetMs);
  if(!source?.items)return {stage:'awaiting_epg_discovery',checked:0,remaining:null};
  const last=await loadJSON(pinned,'epg/discovery-status.json');
- if(last?.retryAt&&Date.parse(last.retryAt)>Date.now())return {...last,stage:'backoff',checked:0};
+ const owedReceipt=last?.receiptAfter&&typeof last.receiptAfter==='object'&&Number.isInteger(last.receiptAfter.version);
+ if(last?.retryAt&&Date.parse(last.retryAt)>Date.now()&&!owedReceipt)return {...last,stage:'backoff',checked:0};
  const resolution=await loadJSON(pinned,'epg/discovery-resolution.json');
  let films=await loadJSON(pinned,'epg/discovered-films.json')||{};
  const decisions=resolution||{},watchlist=(report.films||[]),knownTmdb=new Map(watchlist.filter(f=>f.tmdbId).map(f=>[String(f.tmdbId),String(f.id)])),aliasIndex=new Map();

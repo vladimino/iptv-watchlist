@@ -132,7 +132,7 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
  assert.ok(result.status);
  assert.deepEqual(acks(file),[]);
 }
-// A chunk whose persist deadline is already past still runs the replay slice, then leaves the receipt pending. The replay cursor is whatever that slice wrote; settlement does not replace it.
+// A chunk whose budget is already gone still runs the replay slice and writes no receipt. The saved status stays partial, with the safe receipt cursor, and the next same-run chunk records and settles that receipt once.
 {
  const {file}=await setup('0059_watchlist_discovery_ack.sql',{capture:true});
  const open=await chunkAgainst(file);
@@ -151,14 +151,28 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
   const report={films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,canonicalIdentity:'tmdb:101',shows:[]}]};
   const lease=await wrapped.acquireLease(env,{programmeRunId:RUN,role:'epg'});env.discoveryLease=lease.lease;
   try{
-   sql(file2,'DELETE FROM discovery_status');
+   sql(file2,"DELETE FROM discovery_status; DELETE FROM discovery_checkpoint; INSERT INTO discovery_status (id, programme_run_id, generation, retry_at, payload_json) VALUES (1, NULL, 0, NULL, NULL); INSERT INTO discovery_checkpoint (id, programme_run_id, generation, hop_id, payload_json) VALUES (1, NULL, 0, NULL, NULL);");
    const status=await context.resolveDiscoveryChunk(env,report,24,lease.lease,null,null,1);
-   return {status,assigns,file:file2};
+   const stored=JSON.parse(sql(file2,'SELECT payload_json FROM discovery_status WHERE id=1')[0].payload_json);
+   const acksAfterStop=acks(file2);
+   const assignsAfterStop=assigns.length;
+   const continued=await context.resolveDiscoveryChunk(env,report,24,lease.lease);
+   const kept=sql(file2,'SELECT payload_json FROM discovery_status WHERE id=1')[0];
+   return {status,stored,continued,acksAfterStop,assignsAfterStop,kept:kept?JSON.parse(kept.payload_json):null,file:file2};
   }finally{await wrapped.releaseLease(env,lease.lease);}
  })();
- assert.equal(stopped.status.replayAfter,open.status.replayAfter,'a settlement stop does not move the replay cursor');
- assert.deepEqual(acks(stopped.file),[{lid:'lb1',kind:'added',state:'pending',reason:'pending'}],'the receipt stays pending when the chunk deadline has passed');
- assert.equal(stopped.assigns.length,0,'no slot assignment starts after the deadline');
+ assert.equal(stopped.status.replayAfter,open.status.replayAfter,'a deadline before the receipt scan does not move the replay cursor');
+ assert.equal(stopped.status.stage,'partial');
+ assert.equal(typeof stopped.status.receiptAfter,'object');
+ assert.equal(Number.isInteger(stopped.status.receiptAfter?.version),true);
+ assert.deepEqual(stopped.acksAfterStop,[],'an expired budget writes no receipt');
+ assert.equal(stopped.assignsAfterStop,0,'no slot assignment starts after the deadline');
+ assert.equal(stopped.stored.stage,'partial');
+ assert.equal(Number.isInteger(stopped.stored.receiptAfter?.version),true,'the expired chunk persists the safe receipt cursor');
+ assert.equal(stopped.kept?.programmeRunId,RUN,'the continuation keeps the status checkpoint');
+ assert.equal(stopped.continued.replayAfter,open.status.replayAfter,'the continuation keeps the replay cursor');
+ assert.deepEqual(acks(stopped.file),[{lid:'lb1',kind:'added',state:'settled',reason:null}],'the next chunk of the same run records and settles the missing receipt once');
+ assert.equal(sql(stopped.file,"SELECT COUNT(*) AS n FROM watchlist_discovery_ack")[0].n,1);
 }
 // The deadline moves when coverage starts, after the replay slice has run. The receipt stays pending and the replay cursor is the one that slice wrote.
 {
