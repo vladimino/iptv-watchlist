@@ -891,6 +891,9 @@ export const FILES={
  "air-946-cas-probes.mjs": {
   "suite": "core"
  },
+ "discovery-ledger-archive-optout.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-drain.mjs": {
   "suite": "core"
  },
