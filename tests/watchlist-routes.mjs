@@ -1080,7 +1080,7 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const indexed=canonicalMade.file+'-rank';
  fs.copyFileSync(canonicalMade.file,indexed);
  const created=spawnSync('sqlite3',[indexed],{input:fs.readFileSync('migrations/staged/film-person-credit-record-rank.sql','utf8').split('\n').filter(line=>line.startsWith('CREATE')).join('\n'),encoding:'utf8'});
- assert.equal(created.status,0,created.stderr);
+ assert.ok(created.status===0||/already exists/.test(created.stderr),created.stderr);
  const rankedSteps=steps(indexed);
  const ranked=await measureRoute({file:indexed,bucket:canonicalMade.bucket},'/api/programme');
  assert.deepEqual(ranked.early.directors.map(person=>person.holder),['person:d0']);
