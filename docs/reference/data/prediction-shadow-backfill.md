@@ -104,6 +104,8 @@ The earlier `appliedVectorOf` aggregated the whole acknowledged commit-marker pr
 
 None is a new P8 acceptance gate, and none launches P9 or P11.
 
+> **Resolved by direction (ADR 0245 Amendment 1, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1568#issuecomment-7751913509)):** G4-A (reuse 0024, canonical Film ownership) and G5-A (append-only decisions; a displaced proven version may win again). The text below is the finding; implementation is in progress and neither gap is closed until delivered and reviewed.
+
 ### G4. Recovery intent, cohort and revision records are not applied by the import (found by AIR-922)
 
 The G1 writer validates the mapped recovery records against the real 0024 columns and returns them with every fact under an evidence-only `recovery.status` (`not_supplied`, `incomplete`, `missing_mapping`, `deferred_not_applied`, `none_proven`; `receipt` is always `false`, blocker for a mapping `recovery_family_not_in_0064`) but writes nothing: a deferred status is NOT a baseline or closure receipt and the composed batch carries `recovery.claimable: false` (G4 owns applying the family). ADR 0245 decisions 2 and 8 keep the existing recovery family with `film.id` ownership, so absence of a table in 0064 is not a decision to create another family. The exact ownership and revision constraints of the existing family (0024) and the application of the mapped records are an integration blocker for the cutover closure, not delivered here. No schema number is reserved.

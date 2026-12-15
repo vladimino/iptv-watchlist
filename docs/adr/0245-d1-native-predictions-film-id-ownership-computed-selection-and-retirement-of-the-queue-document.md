@@ -340,6 +340,36 @@ Each node is its own card with real prerequisites; none is registered or started
 
 **Rollback boundary.** Until P11 the old authority serves and every node is inert or read-only, so reverting code changes no data. P7, P8 and P10 write new rows beside the old ones and never change old authority. P11 is reversible only until the first post-cutover commit; after it, a version committed under the new authority is retained, and a return to the old authority needs its own owner-approved, fenced, **version-level** procedure that exports those versions and their fingerprint generations back. A code rollback never reverts D1 or R2 data or markers (ADR 0162).
 
+## Amendment 1 (2026-12-15): recovery family ownership (G4-A) and prediction decision history (G5-A)
+
+**Decision date:** 2026-12-15 (Product Owner, Europe/Madrid; selected `G4 — A; G5 — A`; the B alternatives of both remain rejected).
+**Approval source:** [Product Owner decision, ADR 0245 amendment](https://github.com/vladimino/iptv-watchlist/pull/1568#issuecomment-7751913509). The original acceptance of 2026-12-05 and its Approval source above are unchanged and remain the provenance of decisions 1 to 16.
+**Authorizes:** design, offline implementation, tests and documentation of the contract below. It is not a production GO: no corpus read or write, ENABLE, shadow write, flag, Task, migration number or apply.
+
+### G4-A. The existing 0024 recovery family, owned by the canonical Film
+
+- Reuse `prediction_recovery_revision`, `prediction_recovery_cohort` and `prediction_recovery_intent`. No second recovery table, writer or authority.
+- Canonical `film.id` (`canonical_film_id`) owns reads, reservations, active uniqueness and every new write. The historical `film_id` column is provenance, not runtime identity. A canonical-only Film is supported without manufacturing a legacy identifier.
+- Preserve the original cohorts, tokens, lifecycle states, expiry and the revision counter; the historical facts are carried, not regenerated.
+- Two active intents whose historical keys map to one canonical Film are a conflict: fence them (typed, evidence retained), never settle by timestamp.
+- Prove mapping and revision coverage before an import claims `recovery.claimable`; do not replay a write into a recovery family that is already authoritative; legacy serving stays until the gated transition.
+- Schema: the minimal compatible change is a canonical-keyed active-uniqueness index (`prediction_recovery_intent(canonical_film_id) WHERE state = 'active'`) and a relaxed legacy `film_id` shape for canonical-only rows. It is a separately numbered candidate, staged until the owner assigns the number; its apply is a separate gate.
+
+### G5-A. Immutable version, current disposition, append-only decisions
+
+- A prediction version and its first observation stay immutable. The current disposition is the pointer. Later decisions are appended, never rewritten.
+- A previously displaced proven version may win again under the unchanged comparator, without regeneration or rewriting provenance (A to B to A, repeated displacement, late proof). The writer no longer refuses it as `lineage_conflict`; non-current history is derived from lineage excluding the version the pointer holds.
+- Exact fingerprint binding, conflict semantics and replay identity are unchanged. A true conflict stays a conflict; a replay composes to guards; the acknowledgement stays atomic with the batch.
+- The 0064 reconciliation key `(film_id, historical_key, version_ref)` admits one observation per source. The minimal representation adds an append-only decision sequence keyed `(film_id, historical_key, version_ref, decision_seq)`; it is a separately numbered, staged candidate. Version and generation parity counts do not count a decision event twice.
+
+### Delivery split and boundaries
+
+1. AIR-925 (this PR): offline shadow operator, G4/G5 offline implementation, item 1 catch-up of pointer and lineage with a bounded keyed artifact.
+2. Producer repair (separate PR): journal exact committed ADR 0152 retry records and removal and the recovery intent, cohort and revision evidence, including zero-event revision changes. No retry-policy change. A prerequisite of the AIR-925 acceptance and of ENABLE, not of AIR-926.
+3. Schema candidates (G4, G5): staged, numbered on assignment, applied only under their own gate. Rollback is forward only; a code revert does not change stored rows.
+
+The existing HOLD remains until the full offline cycle is proven and independently reviewed.
+
 ## Alternatives considered
 
 - **Keep the queue document as the selection store** with a smaller footprint or an incremental update. Rejected: it is the cause, not the symptom; it keeps derived state persisted, a global generation serializer and whole-document decodes, and it violates INV-8 and INV-14 (ADR 0237).
@@ -365,7 +395,7 @@ This record is documentation only. Reverting it is an ordinary reviewed document
 ## Evidence
 
 - **Original decision:** [owner direction, 5 December 2026](https://trello.com/c/rYrPyzwa#comment-6b144da55362a6ca89c343f5).
-- **Implementation:** none.
+- **Implementation:** none for decisions 1 to 16; Amendment 1 is delivered offline by AIR-925 and the producer repair.
 - **Dated verification:** [actual-state trace at `2c5a063`](../evidence/prediction/air-768-actual-state-trace-2026-12-05.md): offline code inspection, no production reads and no test execution. The census figures used for context are the [AIR-712 census of 29 November 2026](../evidence/prediction/air-712-census-2026-11-29.md), a historical claims-known proxy.
 - **Uncertainty:** the number of genuine historical conflicts; the live marker, flag and Task-registry state; the profile body size; whether canonical metadata covers every `modelMetadata` field (proved by P3); the behavior of the comparator on real legacy evidence (proved by the dry run of P4).
 
