@@ -202,20 +202,26 @@ assert.equal(catalogHot({programme:{runId:'run-b',films:[]},discoveredFilms:{tmd
 assert.equal(catalogHot({programme:{runId:'run-b',films:[{id:'a',tmdbId:'9',original:'Shown',title:'Shown',shows:[windowShow]},{id:'b',tmdbId:'9',original:'Empty',title:'Empty',shows:[]}],catalogFilms:[]}},'film:b'),false,'exact-id empty shows beat another member with the same TMDB');
 assert.equal(catalogHot({programme:{runId:'run-b',films:[{id:'b',tmdbId:'9',original:'Empty',title:'Empty',shows:[]},{id:'a',tmdbId:'9',original:'Shown',title:'Shown',shows:[windowShow]}],catalogFilms:[]}},'film:b'),false,'exact-id empty shows still win when that member is listed first');
 assert.match(reader,/function completedSlots\(store\)\{[\s\S]*readerIndex\(store\.programme/);
-{
- const n=2500,films=[],catalogFilms=[],discoveredFilms={};
+function catalogProgramme(n){
+ const films=[],catalogFilms=[],discoveredFilms={};
  for(let i=0;i<n;i++){
   films.push({id:'m'+i,original:'M'+i,title:'M'+i,shows:[]});
   catalogFilms.push({id:'tmdb_'+(1000+i),tmdbId:String(1000+i),shows:i===n-1?[windowShow]:[]});
   discoveredFilms['tmdb_'+(1000+i)]={id:'tmdb_'+(1000+i),tmdbId:String(1000+i),original:'C'+i,title:'C'+i,discoveredAt:FRESH};
  }
- const at=Date.now();
- const view=readLifecycle({programme:{runId:'run-b',films,catalogFilms},discoveredFilms,filmTitles:[],personNames:[]},NOW);
- nonFunctional('film-person-reader-completed-slots-index',()=>{
-  assert.equal(Date.now()-at<8000,true,'completed slots are indexed once, not scanned per Film');
- });
- assert.equal(view.films.find(item=>item.id==='film:tmdb:'+(1000+n-1))?.availability.hot,true);
+ return {programme:{runId:'run-b',films,catalogFilms},discoveredFilms,filmTitles:[],personNames:[]};
 }
+{
+ const view=readLifecycle(catalogProgramme(2),NOW);
+ assert.equal(view.films.find(item=>item.id==='film:tmdb:1001')?.availability.hot,true,'the last catalog item is hot');
+}
+await nonFunctional('film-person-reader-completed-slots-index',async()=>{
+ const n=2500;
+ const at=Date.now();
+ const view=readLifecycle(catalogProgramme(n),NOW);
+ assert.equal(Date.now()-at<8000,true,'completed slots are indexed once, not scanned per Film');
+ assert.equal(view.films.find(item=>item.id==='film:tmdb:'+(1000+n-1))?.availability.hot,true);
+});
 
 // A verdict of the shared compatibility evaluator, when the store supplies one, replaces the strict comparison in both the
 // lifecycle dimension and the legacy status, and a carried prediction keeps its own profile provenance.

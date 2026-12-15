@@ -2070,7 +2070,7 @@ export const FILES={
  "film-person-reader.mjs": {
   "suite": "split",
   "kind": "performance",
-  "note": "The lifecycle contract, including the 2500-film hot result, stays in core. The 8s runner bound is scenario film-person-reader-completed-slots-index."
+  "note": "The lifecycle contract stays in core, with a two-film last-catalog hot check. The 2,500-film setup, read and 8s bound are scenario film-person-reader-completed-slots-index."
  },
  "film-person.mjs": {
   "suite": "core"
@@ -2126,8 +2126,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-computed-diagnostics.mjs": {
-  "suite": "core",
-  "note": "AIR-948 audit: retain. The 400-film limbo read must not load the 2 MB object, and the heap delta under 48 MB is that bound. No speed threshold."
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 audit: two films prove the limbo read does not GET the 2 MB object. The 400-film setup and the host heap delta are nightly."
  },
  "film-prediction-consumer-composition.mjs": {
   "suite": "core"
