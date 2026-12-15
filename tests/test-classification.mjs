@@ -23,6 +23,8 @@ const SCENARIOS={
  'film-aggregate-ancestry-scale':{file:'film-aggregate.mjs',marker:'the work grows with the fan-out'},
  'film-search-r2-harness-prove':{file:'film-search-r2-harness.mjs',marker:'lifecycle export spanned'},
  'prediction-hot-parity-scale':{file:'prediction-hot-parity.mjs',marker:'futureCold:3000'},
+ 'film-search-index-unit-budget-heavy':{file:'film-search-index-unit-budget.mjs',marker:'closure-1000-owners-200'},
+ 'epg-r2-known-length-full':{file:'epg-r2-known-length.mjs',marker:'full active ledger'},
  'prediction-hot-reconcile-scale':{file:'prediction-hot-reconcile-same-generation.mjs',marker:'batchCatalog(3200,3100'},
  'generation-stage-scaled':{file:'generation-stage.mjs',marker:'1.25x staged generation'},
  'prediction-batch-start-keyed-join-bound':{file:'prediction-batch-start-keyed.mjs',marker:'waited>=9000'},
