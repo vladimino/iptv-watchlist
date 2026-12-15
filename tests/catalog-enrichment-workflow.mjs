@@ -328,14 +328,14 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
    assert.equal(record(w.file).witness.versionId,V1,'the stored witness is untouched, and the step that did not run under '+String(now)+' is not credited with it');
   }
  }
- // 5. a competing owner: the record names another instance. The older instance is not credited with a witness (nothing is written for it), it still drains as before because the lease is acquired independently, and the other instance's record and witness are never overwritten
+ // 5. a competing owner: the record names another instance. ADR 0259 decision 3: the lease statement itself asserts that the run record names the caller, so the obsolete instance acquires nothing, writes nothing and ends `superseded`; the other instance's record and witness are never overwritten
  {
   const w=await seed(world({films:2}));
   const newer=JSON.stringify({phase:'running',instance:'ce-00000002',seq:2,wakeAt:null,successor:null,at:'2026-11-26T09:00:00.000Z',occAfter:null,witness:{versionId:V1,instance:'ce-00000002',round:0,at:'2026-11-26T09:00:00.000Z'}});
   setRecord(w.file,newer);
   const up2=upstream();
-  await W.run(withVersion(w,V2),{instance:ONE},mockStep(),deps(up2));
-  assert.ok(up2.calls.length>0&&metaCount(w.file)===2,'the ordinary drain is preserved for a non-owner');
+  const stale=await W.run(withVersion(w,V2),{instance:ONE},mockStep(),deps(up2));
+  assert.equal(stale.stop,'superseded');assert.ok(up2.calls.length===0&&metaCount(w.file)===0,'the atomic admission refuses a non-owner: no lease, no upstream request, no write');
   const r=record(w.file);
   assert.deepEqual([r.instance,r.witness.instance,r.witness.versionId],['ce-00000002','ce-00000002',V1],'the newer owner record and its witness are untouched by the stale instance');
   // kick and handover create records without a witness

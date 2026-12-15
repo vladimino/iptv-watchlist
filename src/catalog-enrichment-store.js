@@ -165,13 +165,23 @@ export async function setUniversalEnabled(env,{enabled,expectedRevision,by,at}){
 // ADR 0247 decision 1: the SAME conditional statement that takes the lease advances `projection_run.attempt_gen`, so the generation exists exactly when the lease was taken. The statement is chosen BEFORE it is issued by a read-only
 // schema probe (a column check, not an attempted write), so a schema without the column runs the legacy statement and never produces an expected SQL failure that would be counted into the tick's failure telemetry; the legacy result
 // carries no generation (`attemptGen: null`). An unreadable probe fails the acquire (never a guess). A lost reply on the advancing statement gives no generation: the caller reads none and reports a missing observation.
-export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS}){
+// AIR-814 / ADR 0259 decision 3: ATOMIC ADMISSION. With `owner:{instance,generation}` (passed only by the Workflow's drain) the lease statement itself asserts, in the same single statement that takes the lease, that the run record
+// NAMES the calling instance (`$.instance` or `$.successor`; an ABSENT row names no other owner and admits, a row that exists but is malformed, unreadable or names nobody refuses) and that the control is `active` at the
+// generation the drain read at its start. Both the INSERT and the conflict-UPDATE paths carry it, in both schema branches, so a recovery claim that commits first leaves an obsolete instance nothing to acquire, and a lease that
+// commits first leaves the claim (its own statement asserts no live lease) nothing to take. A caller without `owner` (the offline harness, tests) keeps today's semantics. A refusal -> {acquired:false,reason:'not_owner'|'generation_moved'}.
+const RUN_RECORD_PROJECTION='catalog_enrichment_run';
+const ADMISSION_SQL="(NOT EXISTS (SELECT 1 FROM projection_run r WHERE r.projection=?) OR EXISTS (SELECT 1 FROM projection_run r WHERE r.projection=? AND json_valid(r.summary_json) AND (json_extract(r.summary_json,'$.instance')=? OR json_extract(r.summary_json,'$.successor')=?))) AND EXISTS (SELECT 1 FROM catalog_enrichment_control c WHERE c.id=1 AND c.state='active' AND c.generation=?)";
+export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS,owner=null}){
  if(typeof leaseId!=='string'||leaseId.length<8||leaseId.length>100)throw failed('film_person_invalid');
  instant(now);
+ if(owner!==null&&(typeof owner?.instance!=='string'||!Number.isInteger(owner?.generation)))throw failed('film_person_invalid');
  const until=new Date(Date.parse(now)+ttlMs).toISOString();
- const legacy=["INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES (?,?,?,?) ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at WHERE projection_run.lease_id IS NULL OR projection_run.lease_until<=?",[LEASE_PROJECTION,leaseId,until,now,now]];
+ const adm=owner?[RUN_RECORD_PROJECTION,RUN_RECORD_PROJECTION,owner.instance,owner.instance,owner.generation]:[];
+ const gate=owner?' AND '+ADMISSION_SQL:'';
+ const source=(cols,vals)=>owner?`INSERT INTO projection_run (${cols}) SELECT ${vals} WHERE ${ADMISSION_SQL}`:`INSERT INTO projection_run (${cols}) VALUES (${vals})`;
+ const legacy=[source('projection,lease_id,lease_until,started_at','?,?,?,?')+" ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at WHERE (projection_run.lease_id IS NULL OR projection_run.lease_until<=?)"+gate,[LEASE_PROJECTION,leaseId,until,now,...adm,now,...adm]];
  // The generation comes ONLY from this statement's own RETURNING row: a repeat with the same live lease id takes nothing (the WHERE is false), returns no row and so yields no generation.
- const advancing=["INSERT INTO projection_run (projection,lease_id,lease_until,started_at,attempt_gen) VALUES (?,?,?,?,1) ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at,attempt_gen=COALESCE(projection_run.attempt_gen,0)+1 WHERE projection_run.lease_id IS NULL OR projection_run.lease_until<=? RETURNING attempt_gen",[LEASE_PROJECTION,leaseId,until,now,now]];
+ const advancing=[source('projection,lease_id,lease_until,started_at,attempt_gen','?,?,?,?,1')+" ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until,started_at=excluded.started_at,attempt_gen=COALESCE(projection_run.attempt_gen,0)+1 WHERE (projection_run.lease_id IS NULL OR projection_run.lease_until<=?)"+gate+" RETURNING attempt_gen",[LEASE_PROJECTION,leaseId,until,now,...adm,now,...adm]];
  let gen=null,ambiguous=null;
  const handle=db(env);
  const hasGen=Number((await one(handle,"SELECT COUNT(*) AS n FROM pragma_table_info('projection_run') WHERE name='attempt_gen'",[]))?.n)>0;
@@ -186,7 +196,19 @@ export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS}){
  let row;
  try{row=await one(db(env),'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);}
  catch(error){throw ambiguous||error;}
- if(row?.lease_id!==leaseId){if(ambiguous)throw ambiguous;return {acquired:false};}
+ if(row?.lease_id!==leaseId){
+  if(ambiguous)throw ambiguous;
+  if(owner){
+   // the refusal is classified on this failure path only (a held lease is the ordinary refusal): a record that no longer names the caller, or a control that moved
+   try{
+    const named=await one(db(env),"SELECT (NOT EXISTS (SELECT 1 FROM projection_run r WHERE r.projection=?) OR EXISTS (SELECT 1 FROM projection_run r WHERE r.projection=? AND json_valid(r.summary_json) AND (json_extract(r.summary_json,'$.instance')=? OR json_extract(r.summary_json,'$.successor')=?))) AS ok",adm.slice(0,4));
+    if(Number(named?.ok)!==1)return {acquired:false,reason:'not_owner'};
+    const ctl=await one(db(env),"SELECT 1 AS ok FROM catalog_enrichment_control c WHERE c.id=1 AND c.state='active' AND c.generation=?",[owner.generation]);
+    if(!ctl)return {acquired:false,reason:'generation_moved'};
+   }catch{/* an unclassifiable refusal stays the ordinary held lease */}
+  }
+  return {acquired:false};
+ }
  return {acquired:true,leaseId,until:row.lease_until,attemptGen:ambiguous?null:gen};
 }
 // Extends our own live lease only (a step renews before it starts). -> boolean

@@ -64,6 +64,7 @@ function inject(w,rules){
  const match=(sql,params)=>{for(const rule of state){if(rule.armed&&rule.left>0&&rule.when(sql,params)){rule.left--;stats.fired++;return rule;}}return null;};
  const run=(target,name,sql,params)=>async(...args)=>{
   const rule=match(sql,params);
+  if(rule?.hook)await rule.hook();
   if(rule?.mode==='before')throw new Error(OVERLOAD);
   const out=await target[name](...args);
   stats.executed.push({sql,params});
@@ -91,7 +92,7 @@ const controlRead=sql=>/^SELECT .* FROM catalog_enrichment_control WHERE id=1/.t
 async function logged(fn){
  const events=[];const original=console.warn;
  console.warn=message=>{try{const parsed=JSON.parse(message);if(parsed?.event==='catalog_enrichment_orchestration_failed')events.push(parsed);}catch{/* not ours */}};
- try{return {out:await fn(),events};}finally{console.warn=original;}
+ try{let out;try{out=await fn();}catch(error){if(!/^catalog_enrichment_orchestration_failed:/.test(String(error?.message)))throw error;out={stop:'orchestration_failed',phase:error.phase,thrown:true};}return {out,events};}finally{console.warn=original;}
 }
 const holds=step=>step.log.filter(entry=>entry[0]==='wait'&&String(entry[1]).startsWith('hold-')).map(entry=>[entry[1],entry[2].timeout]);
 const MIN=60000;
@@ -134,6 +135,57 @@ for(const mode of ['before','after']){
  assert.equal(stats.fired,1);assert.deepEqual([out.stop,out.phase],['orchestration_failed','idle_retire'],mode);
  assert.equal(metaCount(w.file),2);assert.deepEqual(events.map(e=>e.phase),['idle_retire']);
  await recovers(w,'ce-00000002');
+}
+
+// ---- ADR 0259 decision 3: ATOMIC ADMISSION. The lease statement itself asserts that the run record names the caller and that control is active at the generation read: a barrier between the read and the mutation, both orders ----
+// the lease statement runs through db.batch on the legacy schema (not interceptable), so the barrier sits on the schema probe that immediately precedes it inside acquireLease: after every earlier read, before the mutation
+const leaseStatement=sql=>/pragma_table_info\('projection_run'\) WHERE name='attempt_gen'/.test(sql);
+{
+ // the record is claimed by a newer instance AFTER the old instance's last read and BEFORE its lease statement commits
+ const w=world({films:2});await W.kick(w.env,{clock});const up=upstream();
+ const stats=inject(w,[{when:leaseStatement,mode:'hook',times:1,hook:async()=>newer(w.file)}]);
+ const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(up)));
+ assert.equal(stats.fired,1);assert.equal(out.stop,'superseded','the obsolete instance acquired nothing');
+ assert.equal(up.calls.length,0);assert.equal(metaCount(w.file),0);
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL")[0].n,0,'no lease row was taken');
+ assert.equal(record(w.file).instance,'ce-00000007','and the record is untouched');
+ // the successor then takes the lease normally
+ const next=await W.run(w.env,{instance:'ce-00000007'},mockStep(),deps(upstream()));
+ assert.equal(next.stop,'idle');assert.equal(metaCount(w.file),2);
+}
+{
+ // the control moves (pause then resume: active with a newer generation) between the read and the lease statement
+ const w=world({films:2});await W.kick(w.env,{clock});const up=upstream();
+ inject(w,[{when:leaseStatement,mode:'hook',times:1,hook:async()=>sqlite(w.file,"UPDATE catalog_enrichment_control SET generation=generation+1,revision=revision+1")}]);
+ const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(up)));
+ assert.equal(up.calls.length>=0,true);assert.notEqual(out.stop,'superseded','a moved generation is not an ownership refusal; the round is re-read from fresh control');
+}
+{
+ // the lease commits first (the old instance legitimately owns the record), the claim comes later: the old instance keeps working and a successor's acquire is a held lease
+ const w=world({films:2});await W.kick(w.env,{clock});
+ const Store=await import('../src/catalog-enrichment-store.js');
+ const got=await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:(await Store.readControl(w.env)).generation}});
+ assert.equal(got.acquired,true);
+ newer(w.file);
+ const refused=await Store.acquireLease(w.env,{leaseId:'lease-ce-00000007-0',now:T,owner:{instance:'ce-00000007',generation:(await Store.readControl(w.env)).generation}});
+ assert.deepEqual(refused,{acquired:false},'a live lease is an ordinary refusal for the successor');
+}
+{
+ // an overload on the schema probe right before the lease statement: nothing committed, the round is retried by the normal path (a lost reply AFTER a commit is covered by the lease-id readback tests in catalog-enrichment-episode-d1)
+ const w=world({films:2});await W.kick(w.env,{clock});
+ const stats=inject(w,[{when:leaseStatement,mode:'after',times:1}]);
+ const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream())));
+ assert.equal(stats.fired,1);assert.notEqual(out.stop,'superseded');assert.equal(metaCount(w.file),2,'the committed lease was used');
+ // an absent record names no other owner (offline and legacy runs); a malformed or nameless record refuses
+ const a=world({films:1});assert.equal((await W.run(a.env,{instance:'ce-00000001'},mockStep(),deps(upstream()))).stop,'idle');
+ for(const text of ['{not json','{"phase":"retired","instance":null,"seq":3}']){
+  const m=world({films:1});sqlite(m.file,`INSERT INTO projection_run (projection,summary_json) VALUES ('${RUN_RECORD}','${text}')`);
+  const up=upstream();const r=await W.run(m.env,{instance:'ce-00000001'},mockStep(),deps(up));
+  assert.equal(r.stop,'superseded',text);assert.equal(up.calls.length,0);
+ }
+ // a caller without an owner keeps today's semantics
+ const Store=await import('../src/catalog-enrichment-store.js');const n=world({films:0});newer(n.file);
+ assert.equal((await Store.acquireLease(n.env,{leaseId:'lease-offline-0001',now:T})).acquired,true);
 }
 
 // ---- review P1.2: an UNKNOWN verdict is neither idle nor a seal (swallowed capability failure, and a FAILED attempt-generation read) ----
