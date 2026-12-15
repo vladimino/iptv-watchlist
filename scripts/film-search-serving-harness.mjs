@@ -256,6 +256,21 @@ export function deriveInputs(samples){
  return {exact_name:exact,prefix_name:exact?exact.slice(0,2):null,alphabetical_text:exact?exact.slice(0,2):null,substring_rare:rare,substring_dense:dense,short_tokens:short,browse:null,watchlist_filter:null};
 }
 
+function selectionReceipt(row, counts){
+ if(!row)return {selected:false,sends:null,reason:null,...counts};
+ const out={selected:Boolean(row.term),sends:row.sends??null,reason:row.reason??null,...counts};
+ for(const key of Object.keys(counts))out[key]=row[key]??null;
+ return out;
+}
+
+function completionReceipt(dense,short){
+ return {
+  range:[COMPLETION_LOW,COMPLETION_HIGH],
+  dense:selectionReceipt(dense,{count:null}),
+  short:selectionReceipt(short,{exactCount:null,prefixCount:null}),
+ };
+}
+
 function receipt(budget,extra){
  return {
   status:extra.status,
@@ -338,16 +353,19 @@ export async function runCompletion({send,budget=null}={}){
  const opened=openServingDb({send,budget:active});
  const classes=[];
  let current=null;
+ let dense=null;
+ let short=null;
  try{
-  const dense=await selectDenseGram(opened.db);
-  const short=await selectShortToken(opened.db);
-  const queries={substring_dense:dense.term,short_tokens:short.term};
+  dense=await selectDenseGram(opened.db);
+  short=await selectShortToken(opened.db);
+  const queries={substring_dense:dense,short_tokens:short};
   const env=opened.db;
   for(const klass of QUERY_CLASSES.filter(item=>COMPLETION_CLASS_IDS.includes(item.id))){
-   const q=queries[klass.id];
-   if(!q){classes.push({classId:klass.id,incomplete:true,reason:'no_sample',pages:[]});continue;}
+   const picked=queries[klass.id];
+   const q=picked.term;
+   if(!q){classes.push({classId:klass.id,incomplete:true,reason:picked.reason||'no_sample',inputSends:picked.sends,pages:[]});continue;}
    const input=inputForClass(klass,q);
-   const held={classId:klass.id,incomplete:true,pages:[],elapsedMs:0};
+   const held={classId:klass.id,incomplete:true,reason:null,inputSends:picked.sends,pages:[],elapsedMs:0};
    classes.push(held);
    const pages=held.pages;
    let cursor=null;
@@ -376,10 +394,10 @@ export async function runCompletion({send,budget=null}={}){
    current=null;
   }
   const incomplete=classes.some(item=>item.incomplete);
-  return receipt(active,{status:incomplete?'INCOMPLETE':'PASS',classes,entries:opened.entries,stop:null,completion:{range:[COMPLETION_LOW,COMPLETION_HIGH],dense,short}});
+  return receipt(active,{status:incomplete?'INCOMPLETE':'PASS',classes,entries:opened.entries,stop:null,completion:completionReceipt(dense,short)});
  }catch(error){
   latchStop(active,error instanceof R2HarnessError?error:new R2HarnessError(error?.code||'stop',String(error?.message||error)));
-  return receipt(active,{status:'STOP',classes,current,entries:opened.entries,stop:{code:active.stop.code}});
+  return receipt(active,{status:'STOP',classes,current,entries:opened.entries,stop:{code:active.stop.code},completion:completionReceipt(dense,short)});
  }
 }
 
@@ -470,6 +488,10 @@ const EXPECTED_PLAN={
  [RANGE_FIRST_SQL]:'film_search_term',
  [RANGE_NEXT_SQL]:'film_search_term',
  [COUNT_SQL]:'film_search_term',
+ [EXACT_NAME_COUNT_SQL]:'film_search_term',
+ [NAME_PREFIX_COUNT_SQL]:'film_search_term',
+ [TOKEN_POSTING_SQL]:'film_search_term',
+ [NAME_COMPETITOR_SQL]:'film_search_term',
  ["SELECT film_id,name_id FROM film_search_term WHERE kind='name' AND term=? ORDER BY film_id,name_id LIMIT ?"]:'film_search_term',
  ["SELECT film_id,name_id FROM film_search_term WHERE kind='gram' AND term=? ORDER BY film_id,name_id LIMIT ?"]:'film_search_term',
  ["SELECT term,film_id,name_id FROM film_search_term WHERE kind='token' AND term>=? AND term<? ORDER BY term,film_id,name_id LIMIT ?"]:'film_search_term',
