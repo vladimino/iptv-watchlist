@@ -468,4 +468,82 @@ assert.equal(writes.length,writesBeforeStall,'recognition classification stays r
  assert.notEqual(watch.lastSuccessAt,'2026-12-15T16:03:00.000Z');
  delete context.WatchlistD1;
 }
+{
+ records.set('sync.json',{stage:'complete',updatedAt:new Date(now-60000).toISOString(),ratingObservedAt:new Date(now-60000).toISOString(),runId:'programme-1'});
+ const freshClock=new Date(now-60000).toISOString();
+ context.LetterboxdRatings={
+  storageState:async()=>({supported:false,authority:'unavailable',queueV2:false,cursorV2:false}),
+  health(){return {state:'ok',lastSuccessAt:freshClock,code:'ok'};},
+  async readRun(){return {state:'finished'};}
+ };
+ let unavailable=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ let ratings=sourceOf(unavailable,'letterboxd_ratings');
+ assert.equal(ratings.code,'ratings_unreadable');
+ assert.equal(ratings.lastSuccessAt,null);
+ context.LetterboxdRatings.storageState=async()=>{const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;};
+ unavailable=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ ratings=sourceOf(unavailable,'letterboxd_ratings');
+ assert.equal(ratings.code,'ratings_unreadable');
+ assert.equal(ratings.lastSuccessAt,null,'a failed Ratings read does not keep the EPG rating clock');
+ context.LetterboxdRatings.storageState=async()=>({supported:false,authority:'held',queueV2:false,cursorV2:false});
+ const held=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.equal(sourceOf(held,'letterboxd_ratings').code,'ratings_held');
+ context.LetterboxdRatings.storageState=async()=>({supported:false,authority:'open',queueV2:false,cursorV2:true});
+ const unsupported=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.equal(sourceOf(unsupported,'letterboxd_ratings').code,'ratings_storage_unsupported');
+ context.LetterboxdRatings.storageState=async()=>({supported:true,authority:'open',queueV2:true,cursorV2:true});
+ const healthy=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.equal(sourceOf(healthy,'letterboxd_ratings').code,'ok');
+ assert.equal(sourceOf(healthy,'letterboxd_ratings').lastSuccessAt,freshClock);
+ delete context.LetterboxdRatings;
+}
+{
+ const notes=[];
+ const write=console.log;
+ console.log=line=>{try{const parsed=JSON.parse(line);if(parsed?.event==='footer_source_degraded')notes.push(parsed);}catch{}write(line);};
+ context.LetterboxdRatings={async storageState(){return {supported:false,authority:'unavailable',queueV2:false,cursorV2:false};},health(){return {state:'ok'};},async readRun(){return {};}};
+ await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);
+ delete context.LetterboxdRatings;
+ context.CanonicalCatalogReader={async catalogReaderGate(){const error=new Error('film_person_unavailable');error.code='film_person_unavailable';error.temporary=true;throw error;}};
+ await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);
+ context.CanonicalCatalogReader={async catalogReaderGate(){return {mode:'d1',generation:1};},async catalogMetadataFromD1(){return {};},async catalogReaderStill(){const error=new Error('film_person_unavailable');error.code='film_person_unavailable';error.temporary=true;throw error;}};
+ await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);
+ console.log=write;
+ const opening=notes.find(item=>item.stage==='opening'),closing=notes.find(item=>item.stage==='closing');
+ assert.equal(opening?.source,'film_person');assert.equal(opening?.class,'film_person_unavailable');assert.equal(typeof opening?.elapsedMs,'number');
+ assert.equal(closing?.source,'film_person');assert.equal(closing?.class,'film_person_unavailable');
+ const stored=notes.find(item=>item.source==='ratings');
+ assert.equal(stored?.stage,'storage');assert.equal(stored?.class,'unavailable');assert.equal(typeof stored?.elapsedMs,'number');
+ assert.equal(notes.some(item=>item.message||item.sql||item.filmId),false);
+ delete context.CanonicalCatalogReader;
+ const ranges=[];
+ const previous=env.BUCKET.get.bind(env.BUCKET);
+ env.BUCKET.get=async(key,options)=>{if(String(key).includes('/discovery-latest.json')&&options?.range)ranges.push(options.range.offset);return previous(key,options);};
+ context.DiscoveryAuthority={
+  ownsKey(){return false;},
+  async readAuthority(){return {ready:false};},
+  async streamActiveLedger(){return {handled:true,programmeRunId:'programme-1',itemCount:3,ledgerMode:'unknown',archive:{source:'d1',d1:{archiveOnlyRows:0,unreferencedRows:0,segmentRows:0}}};},
+  async sealSource(){now+=20000;return {programmeRunId:'programme-1',sourceKey:'epg/generations/programme-1/discovery-latest.json',sourceEtag:'e',itemTotal:1,cursorItems:1,cursorBytes:10,phase:'done'};}
+ };
+ const timed=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.ok(timed.degraded.includes('ledger'));
+ assert.equal(timed.epgTmdb.ledgerTotal,null);
+ assert.equal(timed.degraded.includes('programme'),false);
+ assert.equal(timed.degraded.includes('profile'),false);
+ assert.equal(ranges.length,0,'a budget that expires during the seal read does not start the generation range read');
+ now=Date.parse('2026-10-13T09:30:00Z');
+ context.DiscoveryAuthority.sealSource=async()=>({programmeRunId:'programme-1',sourceKey:'epg/generations/programme-1/discovery-latest.json',sourceEtag:'e',itemTotal:1,cursorItems:1,cursorBytes:10,phase:'done'});
+ env.BUCKET.get=async(key,options)=>{
+  if(String(key).includes('/discovery-latest.json')&&options?.range){ranges.push(options.range.offset);now+=20000;return {etag:'e',size:400,async text(){return '],"ledgerMode":"bounded","archive":{"version":"v1","manifestId":"m","segments":1,"items":2,"bytes":3,"alsoArchived":[';}};}
+  return previous(key,options);
+ };
+ const headed=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.deepEqual(ranges,[9]);
+ assert.ok(headed.degraded.includes('ledger'));
+ assert.equal(headed.degraded.includes('programme'),false);
+ assert.equal(headed.epgTmdb.ledgerTotal,null);
+ env.BUCKET.get=previous;
+ delete context.DiscoveryAuthority;
+ now=Date.parse('2026-10-13T09:30:00Z');
+}
 console.log('Status footer API: canonical coverage, invariants, duplicate suppression, off-window distinction and read-only behavior passed');
