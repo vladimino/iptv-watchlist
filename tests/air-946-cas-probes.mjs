@@ -16,6 +16,8 @@ function binding(answer){
 const marker=binding(()=>openRow);
 const served=await readServedMarker({DB:marker.db});
 assert.deepEqual(await readServedMarker({FILM_PERSON_DB_OPTIONAL:'standin'}),{state:'legacy',r2Allowed:true,open:false,held:false,generation:0,version:null,baseline:null});
+const missing=binding(()=>{const error=new Error('no such table: film_person_authority');throw error;});
+await assert.rejects(readServedMarker({DB:missing.db}),error=>error.code==='film_person_unavailable');
 assert.equal(served.state,'open');
 assert.equal(served.generation,4);
 assert.equal(served.version,null);

@@ -55,11 +55,13 @@ export async function readAuthority(env){return readState(env,{servedOnly:true})
 // AIR-946 O3b. The post-read fence of a catalog read compares state and generation only. It reads the marker, fence and baseline rows fresh and does not walk sqlite_master or schema_contract again: those facts were already proven by the opening readAuthority, and a missing table here fails the row read closed. It is not the writer snapshot and it does not answer a version.
 export async function readServedMarker(env){
  const db=database(env);
- if(!db){
-  if(env?.FILM_PERSON_DB_OPTIONAL==='standin')return legacy();
-  throw failed('film_person_unavailable');
+ if(!db)return readAuthority(env);
+ try{return servedFrom(await markerRows(db),{servedOnly:true,version:null,reused:false});}
+ catch(error){
+  // The four tables are absent (the local stand-in, or a contract that has not installed the domain). The opening read already classified that; this fence repeats that classification and does not invent a state.
+  if(error?.code==='film_person_unavailable'&&/no such table/i.test(String(error?.cause?.message||'')))return readAuthority(env);
+  throw error;
  }
- return servedFrom(await markerRows(db),{servedOnly:true,version:null,reused:false});
 }
 const MARKER_ROWS_SQL="SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference";
 async function markerRows(db){
