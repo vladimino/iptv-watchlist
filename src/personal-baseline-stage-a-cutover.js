@@ -194,7 +194,9 @@ export async function applyCatchUp(db,cutover,{at}={}){
   const existing=await one(db,'SELECT status,film_id,value,observed_at,source FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?',[o.sourceKey,o.kind,o.observationId]);
   if(existing){
    const payload=o.payload||o;
-   if(existing.status!==(o.status||'attributed')||existing.film_id!==(o.filmId??null)||Number(existing.value)!==Number(col(o.kind,payload.value))||existing.observed_at!==payload.observedAt||existing.source!==payload.source)throw refuse('catchup_conflict','observation '+key);
+   const eqNum=(a,b)=>a==null&&b==null||a!=null&&b!=null&&Number(a)===Number(b);
+   const eq=(a,b)=>(a==null?null:a)===(b==null?null:b);
+   if(existing.status!==(o.status||'attributed')||!eq(existing.film_id,o.filmId??null)||!eqNum(existing.value,col(o.kind,payload.value))||existing.observed_at!==payload.observedAt||existing.source!==payload.source)throw refuse('catchup_conflict','observation '+key);
    counts.replay++;continue;
   }
   const scheme=o.claimedScheme||o.sourceKey.slice(0,o.sourceKey.indexOf(':'));
@@ -302,7 +304,9 @@ export async function proveParity(db,cutover){
  for(const key of cutover.delta?.detail?.sourceObservations?.promoted||[]){
   const old=baseEvidence.get(key);
   if(!old){mismatches.push('observation:'+key);continue;}
-  expectedObs.set(key,obsShape(old,old.payload||old,'attributed',old.filmId));
+  const id=key.split('|').slice(2).join('|');
+  const dest=[...nextPlan.plannedFacts,...nextPlan.plannedFloors].find(f=>f.observationId===id&&f.sourceKey===old.sourceKey&&f.kind===old.kind);
+  expectedObs.set(key,{...obsShape(old,old.payload||old,'attributed',dest?dest.filmId:null),reason:null});
  }
  if(observations.length!==expectedObs.size)mismatches.push('observation_count');
  for(const row of observations){
