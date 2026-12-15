@@ -1,6 +1,6 @@
 # EPG live-claim index, migration 0081: numbered, not applied (AIR-946)
 
-**Status:** not applied. The owner assigned **0081** on 15 Dec 2026. Predecessor is a complete version 80. The separate apply card is https://trello.com/c/lpsHAdvp. This page is the apply plan. It is not an apply GO. A deploy does not apply it. Code rollback does not drop the index.
+**Status:** not applied. The owner assigned **0081** on 15 Dec 2026. Predecessor is a complete version 80. This page is the apply plan. It is not an apply GO. A deploy does not apply it. Code rollback does not drop the index.
 
 The carrier stays [`migrations/staged/published-epg-stage-live-claim.sql`](../../migrations/staged/published-epg-stage-live-claim.sql). [`migrations/0081_published_epg_stage_live_claim.sql`](../../migrations/0081_published_epg_stage_live_claim.sql) admits it: the guard requires complete version 80, the no-downgrade trigger, `published_epg_stage.state`, `published_epg_stage.claim_expires_at`, and no object named `published_epg_stage_live_claim`; then the staged `CREATE INDEX` byte for byte; then the contract becomes 81.
 
