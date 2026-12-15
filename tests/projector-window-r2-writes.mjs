@@ -46,7 +46,7 @@ const classes={
  'discovery.js|env.BUCKET.put|CATALOG_POSTER_NEGATIVES_KEY':{count:1,input:false,guard:LEASE},
  "discovery.js|saveJSON|epgGenerationKey(seenRunId,'programme.json')":{count:1,input:true,guard:/publishedPointer\(env\)|await fence\(\)/,note:'the D1 published programme is the projector input under D1 (PublishedEpg.authoritativeSnapshot); this is the R2 compatibility copy behind a D1 CAS or pointer check'},
  "discovery.js|saveJSON|'programme.json'":{count:1,input:true,guard:LEASE,note:'only without a published D1 pointer'},
- "discovery.js|saveJSON|'epg/discovery-status.json'":{count:5,input:false,guard:null},
+ "discovery.js|saveJSON|'epg/discovery-status.json'":{count:6,input:false,guard:null}, // AIR-743: the receipt-only pass during a stored retry writes the same status object
  "discovery.js|saveJSON|'epg/discovery-resolution.json'":{count:3,input:true,guard:LEASE,routed:'epg/discovery-resolution.json'},
  'discovery.js|saveJSON|manifestKey':{count:1,input:false,guard:LEASE},
  'discovery.js|env.BUCKET.put|CONTINUATION_DIAGNOSTICS_KEY':{count:1,input:false,guard:null},

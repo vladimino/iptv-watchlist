@@ -65,7 +65,26 @@ const FRESH=new Date().toISOString();
 // A fresh closed slot, so the ten-minute ceiling is not already past for the control cases.
 sqlite(file,"INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, run_id, budget_consecutive, budget_total, cooldown_until, failure_code, quarantine_reason, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, watchlist_summary, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('2026-12-02T1200','"+FRESH+"',1,'instf',3,'finished','done','runf',0,0,NULL,NULL,NULL,'finished','"+FRESH+"','committed','"+FRESH+"',NULL,'done','"+FRESH+"','"+FRESH+"','"+FRESH+"',1,'writef');");
 const publishFresh=(films,id)=>Watchlist.publishSnapshot(db,films,{scanId:id,observedAt:FRESH,runId:'run-'+id,slotKey:'2026-12-02T1200'},{now:Date.now(),epoch:3});
-const record=()=>Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1'});
+let receiptCursor=null;
+const record=async()=>{
+ let total=0,last;
+ for(let pass=0;pass<40;pass++){
+  last=await Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',afterVersion:receiptCursor?.version??null,afterKind:receiptCursor?.kind??'',afterLid:receiptCursor?.lid??''});
+  total+=last.recorded||0;
+  receiptCursor=last.resumeAfter||null;
+  if(!last.ok||last.recorded||!last.resumeAfter)break;
+ }
+ return {...last,recorded:total};
+};
+const drainReceipts=async(source,programme)=>{
+ let cursor=null,last;
+ for(let pass=0;pass<80;pass++){
+  last=await Ack.recordPendingReceipts(source,{leaseId:'lease-1',programmeGeneration:programme,afterVersion:cursor?.version??null,afterKind:cursor?.kind??'',afterLid:cursor?.lid??''});
+  cursor=last.resumeAfter||null;
+  if(!last.ok||last.recorded||!last.resumeAfter)break;
+ }
+ return last;
+};
 const settle=(extra={})=>Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-1',normalize,assign:async()=>({outcomes:{},skipped:[],reason:null}),clock,...extra});
 const state=lid=>rows(file,"SELECT state, reason, identity, metadata_state, serving_state, breach, revision, due_at FROM watchlist_discovery_ack WHERE lid='"+lid+"'")[0];
 const coreRow=id=>" INSERT INTO catalog_enrichment_state (film_id, part, source, slot, status, cohort, held, refresh_epoch, plan_epoch, failures, transport_streak, due_since, updated_at) VALUES ('"+id+"','core','tmdb',0,'complete','live',0,0,0,0,0,'"+T+"','"+T+"');";
@@ -384,7 +403,7 @@ const before20=rows(file,"SELECT programme_generation AS programme, revision FRO
 assert.equal(before20.programme,'prog-1');
 sqlite(file,"UPDATE discovery_authority SET programme_run_id='prog-2', published_programme_run_id='prog-2'; UPDATE discovery_lease SET programme_run_id='prog-2'; UPDATE published_epg_authority SET programme_run_id='prog-2';");
 assert.equal((await publishFresh([...live,film(11),film(13),film(15),film(16)],'rm20')).ok,true);
-assert.equal((await Ack.recordPendingReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-2'})).ok,true);
+assert.equal((await drainReceipts(db,'prog-2')).ok,true);
 const repinned=await Settle.settleReadyReceipts(db,{leaseId:'lease-1',programmeGeneration:'prog-2',assign:positive,clock:later(120000000),limit:25});
 assert.equal(repinned.ok,true,JSON.stringify(repinned));
 const after20=rows(file,"SELECT state, reason, identity, programme_generation AS programme, revision FROM watchlist_discovery_ack WHERE lid='lb20' AND kind='added'")[0];
@@ -402,7 +421,7 @@ const arm=async n=>{
  const key='typed '+n+'|2000';
  sqlite(file,"INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, confirmed_tmdb_id, payload_json) VALUES ('active','"+key+"','active','prog-2','typed "+n+"','Typed "+n+"',2000,1,'"+n+"','{}'); INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, decision_hash, payload_json) VALUES ('"+key+"','prog-2',1,'verified','movie','film:tmdb_"+n+"','"+n+"','h','{\"status\":\"verified\",\"tmdbId\":\""+n+"\"}'); INSERT INTO discovery_observation_show (source_key, observation_key, ordinal, channel_id, channel, start_ms, end_ms) VALUES ('active','"+key+"',0,'c','C',"+(n*100000)+","+(n*100000+5400000)+")");
  assert.equal((await publishFresh([film(n)],'typed'+n)).ok,true);
- assert.equal((await Ack.recordPendingReceipts(typedEnv,{leaseId:'lease-1',programmeGeneration:'prog-2'})).ok,true);
+ assert.equal((await drainReceipts(typedEnv,'prog-2')).ok,true);
  const assigned=await Authority.assignObservationSlots(typedEnv,{observationKey:key,programmeRunId:'prog-2',expectedFilmId:'film:tmdb_'+n,},{lease:{id:'lease-1'},availabilityBinding:Binding});
  return {key,assigned};
 };
@@ -430,7 +449,7 @@ const stage=async n=>{
  const key='film '+n+'|2000';
  sqlite(file,"INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, confirmed_tmdb_id, payload_json) VALUES ('active','"+key+"','active','prog-2','film "+n+"','Film "+n+"',2000,1,'"+n+"','{}'); INSERT INTO discovery_decision (observation_key, programme_run_id, generation, status, media_kind, film_id, tmdb_id, decision_hash, payload_json) VALUES ('"+key+"','prog-2',1,'verified','movie','film:tmdb_"+n+"','"+n+"','h','{\"status\":\"verified\",\"tmdbId\":\""+n+"\"}'); INSERT INTO discovery_observation_show (source_key, observation_key, ordinal, channel_id, channel, start_ms, end_ms) VALUES ('active','"+key+"',0,'c','C',"+(n*100000)+","+(n*100000+5400000)+")");
  assert.equal((await publishFresh([film(n)],'same'+n)).ok,true);
- assert.equal((await Ack.recordPendingReceipts(typedEnv,{leaseId:'lease-1',programmeGeneration:'prog-2'})).ok,true);
+ assert.equal((await drainReceipts(typedEnv,'prog-2')).ok,true);
  onlyDue('lb'+n);
  return key;
 };
