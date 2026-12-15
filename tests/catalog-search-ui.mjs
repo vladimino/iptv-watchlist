@@ -476,15 +476,15 @@ const searchOf=h=>h.calls.map(call=>new URL(call.url,'https://x').searchParams);
  const h=harness({href:'https://iptv.example/?catalog=1&q=old&csort=alphabetical',query:'old'});
  queued(h,200,page(['film:a']));
  h.controller.bind();h.controller.start();await h.flush();
- h.controller.sync('новый запрос');
+ h.controller.sync('новый запрос',{write:true});
  const url=new URL(h.location.href);
  assert.equal(url.searchParams.get('q'),'новый запрос','q in the URL is the displayed query at once (no programme writer involved)');
  assert.equal(url.searchParams.get('catalog'),'1');assert.equal(url.searchParams.get('csort'),'alphabetical','the order is kept');
  assert.deepEqual([...url.searchParams.keys()].sort(),['catalog','csort','q'],'only the catalog parameters and q: no programme filter is serialized');
- h.controller.sync('');
+ h.controller.sync('',{write:true});
  assert.equal(new URL(h.location.href).searchParams.has('q'),false,'an emptied query leaves the URL');
  // closing the surface does not touch q: the programme owns it again
- h.controller.sync('abc');h.controller.setMode(false);
+ h.controller.sync('abc',{write:true});h.controller.setMode(false);
  const closed=new URL(h.location.href);
  assert.equal(closed.searchParams.get('q'),'abc');assert.equal(closed.searchParams.has('catalog'),false);
 }
@@ -591,6 +591,65 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
   assert.equal(new URL(window.location.href).searchParams.has('catalog'),false);
   assert.equal(root.hidden,true);
   assert.equal(run('state.query'),'жара 1995','the shared query is kept');
+  // ---- review P1.2b: a catalog query update never rewrites a Film route or an incoming history entry ------------------------------------------
+  const model=()=>JSON.parse(JSON.stringify(run('({on:catalogSearch.model.on,sort:catalogSearch.model.sort,query:catalogSearch.model.query})')));
+  for(const entry of timers)entry.fn=null;   // timers of the earlier cases were fired by hand and are spent
+  const fireTimers=()=>{for(const entry of timers){if(entry.fn){const fn=entry.fn;entry.fn=null;fn();}}};
+  const searches=()=>fetches.filter(url=>url.startsWith('/api/catalog/search')).length;
+  const clickCard=id=>run(`onMovieClick({target:{closest(selector){return selector==='article.movie-card'?{dataset:{filmId:${JSON.stringify(id)}}}:null;}},preventDefault(){},stopPropagation(){}})`);
+  // (1) open a Film from a catalog with a nonempty q, then the live sidebar Reset
+  answers.push(page(['film:r1']));
+  for(const fn of modeButtons[1].listeners.click)fn({});await tick();await tick();
+  assert.equal(model().on,true);assert.equal(model().query,'жара 1995');
+  clickCard('film:r1');await tick();await tick();
+  const film=()=>new URL(window.location.href);
+  assert.equal(film().pathname,'/film/film%3Ar1');
+  const askedBefore=searches();
+  run('reset()');await tick();await tick();
+  fireTimers();await tick();await tick();
+  assert.equal(film().pathname,'/film/film%3Ar1','the Film route is untouched by the Reset');
+  assert.equal(film().searchParams.has('catalog'),false,'no catalog parameter is ever added to a Film route');
+  assert.equal(film().searchParams.has('csort'),false);
+  assert.equal(film().searchParams.has('q'),false);
+  assert.equal(searches(),askedBefore,'no invisible search runs behind the Film screen');
+  const nested=new URL(film().searchParams.get('return')||'/','https://iptv.example');
+  assert.equal(nested.searchParams.get('catalog'),'1','the nested return contract is preserved');
+  assert.equal(nested.searchParams.has('q'),false,'the nested return target follows the Reset');
+  // reload of that Film URL starts in the programme, not in a polluted catalog mode
+  assert.equal(CS.readLocation(film().search).on,false);
+  // return: the catalog comes back with the query of the return target, in step with the input
+  answers.push(page(['film:r2']));
+  window.history.back();await tick();await tick();
+  fireTimers();await tick();await tick();
+  assert.equal(model().on,true);assert.equal(model().query,run('state.query'),'catalog and programme agree on the query after the return');
+  // (2) incoming history entries with a different q AND a different mode/order are restored atomically and never written over
+  const push=url=>{window.history.pushState({},'',url);};
+  const incoming=[['/?catalog=1&csort=alphabetical&q=%D0%B0','catalog, other q, alphabetical',{on:true,sort:'alphabetical',query:'а'}],['/?q=%D0%B1','programme target with another q',{on:false,query:'б'}],['/?catalog=1&q=%D0%B2','catalog again, relevance',{on:true,sort:'relevance',query:'в'}]];
+  for(const [url] of incoming)push(url);
+  for(let i=incoming.length-2;i>=0;i--){
+   for(let j=0;j<3;j++)answers.push(page(['film:h'+i+j]));
+   const before=window.history.length;
+   window.history.back();await tick();await tick();
+   fireTimers();await tick();await tick();
+   const [url,label,expected]=incoming[i];
+   assert.equal(new URL(window.location.href).pathname+new URL(window.location.href).search,url,label+': the incoming entry is not written over');
+   const now=model();
+   assert.equal(now.on,expected.on,label+': mode');
+   if(expected.on){assert.equal(now.sort,expected.sort,label+': order');assert.equal(now.query,expected.query,label+': query');}
+  }
+  // forward restores the same way
+  window.history.forward();await tick();await tick();
+  fireTimers();await tick();await tick();
+  assert.equal(new URL(window.location.href).search,'?q=%D0%B1','forward keeps the incoming programme target');assert.equal(model().on,false);
+  // (3) cold Programme (never ready): Back and forward still restore mode, order and query from the URL alone
+  run('urlReady=false');
+  window.history.forward();await tick();await tick();
+  fireTimers();await tick();await tick();
+  assert.equal(new URL(window.location.href).search,'?catalog=1&q=%D0%B2');
+  assert.deepEqual([model().on,model().sort,model().query],[true,'relevance','в'],'cold programme: restored from the URL alone');
+  window.history.back();await tick();await tick();
+  assert.equal(new URL(window.location.href).search,'?q=%D0%B1','cold programme: Back is not written over');
+  assert.equal(model().on,false);
  }
 }
 console.log('Catalog search UI: dark switch, request/location/presentation contract, sequential continuation, typed failures, escaping, permalink and return flow passed');

@@ -2537,7 +2537,7 @@ function render(){
  syncSearchControls();
   syncUrl();
   // AIR-935: the programme's search box is the catalog's input too; before the first URL restore `state.query` is not yet the URL's, so only the input event feeds it then.
-  if(urlReady)catalogSearch?.sync(state.query);
+  if(urlReady&&!filmScreen&&!eventsScreen)catalogSearch?.sync(state.query);
   if(filmScreen)renderFilmShell();
   noteTimeView(valid?visible:[]);
   return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,minActualRating:state.minActualRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
@@ -2777,7 +2777,7 @@ function bindControls(){
  document.querySelectorAll('[data-shortlist-mode]').forEach(button=>button.addEventListener('click',()=>{state.shortlistMode=normalizeShortlistMode(button.dataset.shortlistMode);render();}));
  $('#shortlist').addEventListener('click',event=>{const button=event.target.closest('[data-shortlist-film]');if(!button)return;const target=[...document.querySelectorAll('.movie-card')].find(card=>card.dataset.filmId===button.dataset.shortlistFilm);if(target){target.scrollIntoView({behavior:'smooth',block:'start'});target.setAttribute('tabindex','-1');target.focus({preventScroll:true});}});
  $('#sort').addEventListener('change',e=>{state.sort=e.target.value;state.sortExplicit=true;render();});
- $('#search').addEventListener('input',e=>{applySearchInput(e.target.value);render();catalogSearch?.sync(e.target.value);});
+ $('#search').addEventListener('input',e=>{applySearchInput(e.target.value);render();catalogSearch?.sync(e.target.value,{write:true});});
  document.querySelectorAll('[data-search-scope]').forEach(button=>{
   button.addEventListener('mousedown',event=>event.preventDefault());
   button.addEventListener('click',()=>{

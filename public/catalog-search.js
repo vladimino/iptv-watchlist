@@ -183,6 +183,8 @@ const CatalogSearch=(()=>{
   }
   function writeLocation(){
    if(!deps.href||!deps.replace)return;
+   // Only the home route is ever rewritten: a Film or Events URL never receives catalog parameters.
+   if(new URL(deps.href(),'https://iptv.local').pathname.replace(/\/+$/,'')!=='')return;
    const target=locationFor(deps.href(),{on:model.on,sort:model.sort,query:model.query});
    const here=(()=>{const url=new URL(deps.href(),'https://iptv.local');return url.pathname+url.search+url.hash;})();
    if(target!==here)deps.replace(target);
@@ -241,17 +243,20 @@ const CatalogSearch=(()=>{
   return {
    model,
    // The programme's search box is the one input. `app.js` calls this after every render; only a changed query starts a request.
-   sync(query){
+   // `write` is true only for the owner's own typing on the home screen. Renders, URL restoration and the Film sidebar call it without `write`, so they
+   // can never overwrite an incoming location (mode, order and query are restored from it by `syncFromLocation`).
+   sync(query,{write=false}={}){
     const next=String(query??'');
-    if(next===model.query)return;
-    model.query=next;
-    if(!model.on){return;}
-    invalidate();writeLocation();paint();schedule();
+    if(next!==model.query){
+     model.query=next;
+     if(model.on){invalidate();paint();schedule();}
+    }
+    if(write&&model.on)writeLocation();
    },
-   setMode(on,{write=true}={}){
+   setMode(on,{write=true,query}={}){
     const flag=!!on;
     if(flag===model.on)return;
-    model.on=flag;model.query=String(deps.getQuery?.()??model.query);
+    model.on=flag;model.query=typeof query==='string'?query:String(deps.getQuery?.()??model.query);
     if(write)writeLocation();
     if(flag){model.phase='idle';paint();load({reset:true});}
     else{clearTimer(model.timer);model.timer=null;model.pending=false;model.controller?.abort?.();model.seq++;model.loading=false;paint();}
@@ -262,12 +267,14 @@ const CatalogSearch=(()=>{
     model.sort=next;writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
    },
    // Back, forward and a reload restore the mode from the URL; the list itself is kept while the same query and order are still shown.
+   // Mode, order and query are restored together from the incoming home URL and never written back over it.
    syncFromLocation(){
-    const read=readLocation(new URL(deps.href(),'https://iptv.local').search);
+    const search=new URL(deps.href(),'https://iptv.local').search;
+    const read=readLocation(search),query=new URLSearchParams(search.replace(/^\?/,'')).get('q')||'';
     const sortChanged=read.sort!==model.sort;
     model.sort=read.sort;
-    if(read.on!==model.on){this.setMode(read.on,{write:false});return;}
-    if(model.on&&sortChanged)load({reset:true});
+    if(read.on!==model.on){this.setMode(read.on,{write:false,query:read.on?query:undefined});return;}
+    if(model.on&&(sortChanged||query!==model.query)){model.query=query;invalidate();load({reset:true});}
    },
    loadMore(){return load({reset:false});},
    retry(){if(model.pending||model.loading)return;return load({reset:!(model.list.length&&model.next)});},
