@@ -89,7 +89,7 @@ async function commit(db, {commitId, events, stream = 'main'}){
   [STEP[stream], []], ...MC.eventStatements({commitId, events})];
  return db.batch(statements.map(([s, p]) => db.prepare(s).bind(...p)));
 }
-const fpEvent = (filmId, hash, invalidatedAt) => ({family: 'fingerprint', kind: 'changed', evidence: {filmId, generatedAt: invalidatedAt, producedBy: 'run1', binding: {filmId}, row: {film_id: filmId, fingerprint_hash: hash, invalidated_at: invalidatedAt}}});
+const fpEvent = (filmId, key, hash, generatedAt, invalidatedAt) => ({family: 'fingerprint', kind: 'changed', evidence: {filmId, generatedAt, producedBy: 'legacy-writer', binding: {filmId, key, fingerprintHash: hash}, row: {film_id: key, fingerprint_hash: hash, generated_at: generatedAt, invalidated_at: invalidatedAt}}});
 const recoveryEvent = filmId => ({family: 'recovery_intent', kind: 'changed', evidence: {cohortId: 'c1', filmId, state: 'open', tokens: ['t']}});
 const deletionEvent = filmId => ({family: 'deletion', kind: 'changed', evidence: {family: 'fingerprint', key: filmId, reason: 'removed'}});
 const stageEvent = () => ({family: 'stage', kind: 'changed', evidence: {filmId: 'film:1', itemDigest: 'd', heldByRunId: 'run', drained: false}});
@@ -133,36 +133,51 @@ const refused = await OP.runOfflineCycle({...ctx, operation: stale, commit: true
 assert.equal(refused.problem, 'snapshot_moved');
 assert.equal(pointers(), 0);
 assert.equal(ackCount(), 0);
+const substituted = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, resume: page.checkpoint, maxPages: 1, loaderLimits: {pageKeys: 1}});
+assert.equal(substituted.problem, 'checkpoint_kind', JSON.stringify(substituted));
+assert.equal(pointers(), 0, 'a read-only checkpoint cannot resume an import');
+assert.equal(ackCount(), 0);
 
 const committed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, maxPages: 1, loaderLimits: {pageKeys: 1}});
 assert.equal(committed.phase, 'holdpoint', JSON.stringify({problem: committed.problem, costs: committed.costs}));
 assert.equal(committed.receipt, null);
 assert.equal(ackCount(), 0);
 assert.equal(pointers(), 1, 'one page writes one Film and does not certify the corpus');
-const finished = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, loaderLimits: {pageKeys: 1}, resume: committed.checkpoint, snapshotItems: committed.snapshotItems});
+const finished = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, loaderLimits: {pageKeys: 1}, resume: committed.checkpoint});
 assert.equal(finished.phase, 'consume', JSON.stringify({problem: finished.problem, detail: finished.detail, consume: finished.consume}));
 assert.equal(finished.consume.status, 'acknowledged_to_watermark');
 assert.equal(pointers(), 2);
 assert.equal(ackCount(), 1);
 const go = finished.review.go;
 assert.equal(go.notAuthorizedByThisTemplate.includes('ENABLE'), true);
-const artifact = finished.snapshotItems;
+const identity = await L.readInventoryIdentity(legacy.db);
+const pin = {identity, mappingDigest: MAPPING, readMappingDigest, comparison: compatibility.pin};
+const artifact = await OP.collectItems({db: legacy.db, readObject: legacy.readObject, resolve, spellingsOf, compatibility, pin});
+assert.equal(finished.artifact.length, 2);
+assert.equal(sha256Hex(canonicalJson(artifact.find(item => item.film === 'film:1').holders)), finished.artifact.find(row => row.filmId === 'film:1').digest);
 
 const versions = sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n;
 const replayed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, snapshotItems: artifact});
 assert.equal(replayed.consume.status, 'acknowledged_to_watermark');
 assert.equal(sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n, versions);
 
-const hash = sql(legacy.file, "SELECT fingerprint_hash h FROM prediction_fingerprint WHERE film_id='tmdb_1'")[0].h;
+const fpRow = sql(legacy.file, "SELECT fingerprint_hash h, generated_at g FROM prediction_fingerprint WHERE film_id='tmdb_1'")[0];
 const invalidatedAt = '2026-12-15T12:00:00.000Z';
-await commit(rel.db, {commitId: 'inv-1', events: [fpEvent('film:1', hash, invalidatedAt)]});
+await commit(rel.db, {commitId: 'inv-1', events: [fpEvent('film:1', 'tmdb_1', fpRow.h, fpRow.g, invalidatedAt)]});
 const applied = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, consume: true, snapshotItems: artifact});
-assert.equal(applied.consume.status, 'acknowledged_to_watermark', JSON.stringify(applied.consume));
+assert.equal(applied.consume && applied.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: applied.problem, detail: applied.detail, consume: applied.consume}));
 assert.equal(applied.consume.ack.lastCommitId, 'inv-1');
-assert.ok(sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n >= versions, 'the proven invalidation is written');
+const invalidated = sql(rel.file, "SELECT invalidated_at a FROM film_prediction_fingerprint_generation WHERE film_id='film:1'");
+assert.ok(invalidated.some(row => row.a === invalidatedAt), JSON.stringify(invalidated));
+const doubled = structuredClone(artifact.find(item => item.film === 'film:1'));
+const generation = doubled.holders.flatMap(holder => holder.generations || []).find(gen => gen.contentHash === fpRow.h);
+assert.ok(generation);
+doubled.holders[0].generations = [generation, {...generation}];
+const ambiguous = OP.applyJournalEvidence(doubled, [fpEvent('film:1', 'tmdb_1', fpRow.h, fpRow.g, invalidatedAt)]);
+assert.equal(ambiguous.stop, 'change_unproven');
 
 const before = sql(rel.file, 'SELECT applied_seq s, last_commit_id c FROM prediction_shadow_ack')[0];
-await commit(rel.db, {commitId: 'new-film', events: [fpEvent('film:9', hash, invalidatedAt)]});
+await commit(rel.db, {commitId: 'new-film', events: [fpEvent('film:9', 'tmdb_9', fpRow.h, fpRow.g, invalidatedAt)]});
 const unknown = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, consume: true, snapshotItems: artifact});
 assert.equal(unknown.problem, 'change_unproven');
 assert.deepEqual(sql(rel.file, 'SELECT applied_seq s, last_commit_id c FROM prediction_shadow_ack')[0], before);

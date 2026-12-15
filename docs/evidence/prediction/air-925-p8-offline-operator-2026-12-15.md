@@ -11,7 +11,8 @@
 - A dry review of both Films binds one operation and writes nothing. It does not mint a baseline receipt. The same pin reproduces the binding. A mapping reader that returns another digest returns `mapping_moved` and writes nothing.
 - `maxPages: 1` with `pageKeys: 1` returns a holdpoint and no receipt. Resuming that checkpoint finishes the review at the same operation digest.
 - An operation whose limits differ from that review returns `snapshot_moved` before any shadow row or ack row.
-- Import of the reviewed operation with the same page budget writes one Film, returns the checkpoint, and writes no ack. The resume writes the second Film, confirms the manifest, then acknowledges the activation point.
+- A read-only review checkpoint passed as an import resume returns `checkpoint_kind` and writes nothing.
+- Import of the reviewed operation with the same page budget writes one Film and returns an import checkpoint, with no ack. The resume writes the second Film. The receipt is minted only when that write pass matches the reviewed manifest and both Films read back as present pointers.
 - A second cycle with the same operation and the snapshot artifact replays: no new version row, the same ack row.
 - A fingerprint journal event whose evidence invalidates a generation hash present in that artifact is applied and acknowledged. An event for a Film absent from the artifact stops `change_unproven` and leaves the ack.
 - `recovery_intent` and `deletion` stop `unresolved_family`. `stage` stops `outside_scope`. In each case the ack stays at the activation point.
