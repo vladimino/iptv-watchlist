@@ -2592,6 +2592,9 @@ export const FILES={
  "monitor-canonical-producer.mjs": {
   "suite": "core"
  },
+ "monitor-letterboxd-authority.mjs": {
+  "suite": "core"
+ },
  "monitor-runtime.mjs": {
   "suite": "core"
  },
