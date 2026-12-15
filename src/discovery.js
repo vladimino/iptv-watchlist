@@ -165,15 +165,20 @@ function d1LedgerCounts(source,counts){
 // reason: the feature flag is never used as evidence, because it says what the next commit will do, not what this generation is.
 const LEDGER_HEADER_BYTES=512,LEDGER_TAIL_BYTES=96;
 const LEDGER_HEADER_PATTERN=/^\],"ledgerMode":"(bounded|frozen)"(?:,"drain":\{"backlog":(\d{1,9}),"cap":(\d{1,9})\})?,"archive":(null\}$|\{"version":"v1","manifestId":"([A-Za-z0-9_-]{1,100})","segments":(\d{1,9}),"items":(\d{1,12}),"bytes":(\d{1,15}),"alsoArchived":\[)/;
-async function provenGenerationLedger(env,programmeRunId){
+function ledgerProofExpired(options){
+ if(Number.isFinite(options?.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
+}
+async function provenGenerationLedger(env,programmeRunId,options={}){
  const unknown=reason=>({ledgerMode:'unknown',reason});
  try{
   if(typeof programmeRunId!=='string'||!programmeRunId)return unknown('no_published_generation');
   if(typeof DiscoveryAuthority==='undefined'||typeof DiscoveryAuthority.sealSource!=='function')return unknown('seal_record_unavailable');
-  const seal=await DiscoveryAuthority.sealSource(env);
+  ledgerProofExpired(options);
+  const seal=await DiscoveryAuthority.sealSource(env,options);
   if(!seal||!seal.sourceKey)return unknown('seal_record_unavailable');
   if(seal.programmeRunId!==programmeRunId||seal.sourceKey!=='epg/generations/'+programmeRunId+'/discovery-latest.json')return unknown('seal_of_another_generation');
   if(seal.phase!=='done'||seal.cursorItems!==seal.itemTotal||!Number.isSafeInteger(seal.cursorBytes)||seal.cursorBytes<1)return unknown('seal_not_complete');
+  ledgerProofExpired(options);
   const head=await env.BUCKET.get(seal.sourceKey,{range:{offset:seal.cursorBytes-1,length:LEDGER_HEADER_BYTES}});
   if(!head)return unknown('generation_document_missing');
   if(!seal.sourceEtag||head.etag!==seal.sourceEtag)return unknown('generation_document_changed');
@@ -188,6 +193,7 @@ async function provenGenerationLedger(env,programmeRunId){
   const size=Number(head.size);
   if(!Number.isSafeInteger(size)||size<=seal.cursorBytes)return unknown('generation_document_unreadable');
   const tailAt=Math.max(seal.cursorBytes,size-LEDGER_TAIL_BYTES);
+  ledgerProofExpired(options);
   const tail=await env.BUCKET.get(seal.sourceKey,{range:{offset:tailAt,length:size-tailAt}});
   if(!tail||tail.etag!==seal.sourceEtag)return unknown('generation_document_changed');
   const closing=/"uniqueArchivedItems":(\d{1,12})\}\}$/.exec((await tail.text()).slice(-LEDGER_TAIL_BYTES));
@@ -195,7 +201,7 @@ async function provenGenerationLedger(env,programmeRunId){
   const items=Number(match[7]),unique=Number(closing[1]);
   if(unique>items)return unknown('generation_document_unreadable');
   return {ledgerMode:match[1],...(drain?{drain}:{}),archive:{manifestId:match[5],segments:Number(match[6]),items,bytes:Number(match[8]),uniqueArchivedItems:unique}};
- }catch{return unknown('read_failed');}
+ }catch(error){if(error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout')throw error;return unknown('read_failed');}
 }
 // AIR-344: the status readers' view of the pinned ledger, read once. An R2 ledger is streamed item by item and no item is
 // kept: each one is counted as it is read (the same rules as ledgerCounts) and the per-status tallies are taken from the
@@ -216,16 +222,19 @@ async function ledgerStatusAggregates(pinned,decisions,now=Date.now(),options={}
    const source={programmeRunId:walked.programmeRunId,itemCount:walked.itemCount,ledgerMode:walked.ledgerMode,archive:walked.archive};
    if(source.ledgerMode&&source.archive?.source==='d1'){
     if(Number.isFinite(options.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
-    source.ledger=await provenGenerationLedger(pinned,source.programmeRunId);
+    source.ledger=await provenGenerationLedger(pinned,source.programmeRunId,options);
    }
    return {source,counts:ledgerCountsFrom(source,counts),statuses,confirmed,recognized};
   }
  }
  let streamed=false,loaded;
+ ledgerProofExpired(options);
  try{loaded=await loadJSON(pinned,'epg/discovery-latest.json',{item:item=>{streamed=true;add(item,map[item?.key]);return null;}});}
  catch(e){
   // A stored document without an `items` array is refused by the streamed reader; a whole parse reads it as before.
+  if(e?.code==='footer_source_timeout'||e?.message==='footer_source_timeout')throw e;
   if(e?.message!=='Discovery ledger JSON is incomplete')throw e;
+  ledgerProofExpired(options);
   streamed=false;loaded=await loadJSON(pinned,'epg/discovery-latest.json');
  }
  if(!streamed){
@@ -233,7 +242,7 @@ async function ledgerStatusAggregates(pinned,decisions,now=Date.now(),options={}
   for(const item of loaded?.items||[])add(item,map[item.key]);
  }
  const source=loaded?{...loaded,items:undefined}:null;
- if(source?.ledgerMode&&source.archive?.source==='d1')source.ledger=await provenGenerationLedger(pinned,source.programmeRunId);
+ if(source?.ledgerMode&&source.archive?.source==='d1'){ledgerProofExpired(options);source.ledger=await provenGenerationLedger(pinned,source.programmeRunId,options);}
  return {source,counts:ledgerCountsFrom(source,counts),statuses,confirmed,recognized};
 }
 // The public status still reports the retired variant-search counters. They stay zero: the Worker does not plan those searches.

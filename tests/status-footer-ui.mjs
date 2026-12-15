@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
-const html=fs.readFileSync('public/index.html','utf8'),css=fs.readFileSync('public/styles.css','utf8'),app=fs.readFileSync('public/app.js','utf8');
+const html=fs.readFileSync('public/index.html','utf8'),css=fs.readFileSync('public/styles.css','utf8'),app=fs.readFileSync('public/app.js','utf8'),footerScript=fs.readFileSync('public/status-footer.js','utf8');
+for(const label of ["ratings_unreadable:'хранилище оценок не ответило'","ratings_held:'хранилище оценок удержано'"]){assert.match(app,new RegExp(label),label);assert.match(footerScript,new RegExp(label),label);}
 const footer=html.match(/<footer class="status-footer"[\s\S]*?<\/footer>/)?.[0]||'';
 // AIR-389: five meaning-first indicators, in this order, and four thematic groups of details.
 assert.equal((footer.match(/class="status-row(?: [^"]*)?"/g)||[]).length,5,'the collapsed status has exactly five indicators');

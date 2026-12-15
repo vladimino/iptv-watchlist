@@ -2639,10 +2639,11 @@ function integrationHealth({posters,producer,sync,ratings,enabled,report,continu
 // turned the whole route into the Worker's generic 502.
 const FOOTER_SOURCE_TIMEOUT_MS=10000;
 const FOOTER_NOTE_CLASS=/^(timeout|unavailable|held|unsupported|film_person_unavailable|film_person_generation_moved|failed)$/;
-function footerSourceNote(source,kind,started){
+function footerSourceNote(source,kind,started,stage){
  const name=/^[a-z_]{1,40}$/.test(String(source))?source:'source';
  const failure=FOOTER_NOTE_CLASS.test(kind)?kind:'failed';
- try{console.log(JSON.stringify({event:'footer_source_degraded',source:name,class:failure,elapsedMs:Math.max(0,Date.now()-(started||Date.now()))}));}catch{/* a log line is never part of the answer */}
+ const place=/^(opening|closing|storage|guard)$/.test(stage)?stage:'guard';
+ try{console.log(JSON.stringify({event:'footer_source_degraded',source:name,class:failure,stage:place,elapsedMs:Math.max(0,Date.now()-(started||Date.now()))}));}catch{/* a log line is never part of the answer */}
 }
 function footerGuard(env,degraded){
  const limit=Number(env?.FOOTER_SOURCE_TIMEOUT_MS)>0?Number(env.FOOTER_SOURCE_TIMEOUT_MS):FOOTER_SOURCE_TIMEOUT_MS;
@@ -2659,7 +2660,7 @@ function footerGuard(env,degraded){
    })]);
   }catch(error){
    const kind=error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout'?'timeout':(typeof error?.code==='string'&&/^[a-z][a-z0-9_]{0,40}$/.test(error.code)?error.code:'failed');
-   footerSourceNote(name,kind,started);
+   footerSourceNote(name,kind,started,'guard');
    // A transient Film/Person storage fault is one source, the same class the programme answers from a saved copy. It must not blank the rest of the footer, and it must not be read from the frozen R2 mirrors. A structural refusal still fails the route closed.
    if(error?.temporary===true&&['film_person_unavailable','canonical_read_unavailable'].includes(error?.code)){if(!degraded.includes(name))degraded.push(name);return null;}
    if(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'].includes(error?.code))throw error;
@@ -2790,13 +2791,13 @@ async function footerStatus(env){
   const filmPersonStarted=Date.now();
   try{filmPersonGate=await CanonicalCatalogReader.catalogReaderGate(env);}
   catch(error){
-   if(error?.temporary===true&&error?.code==='film_person_unavailable'){filmPersonRefused=true;degraded.push('film_person');footerSourceNote('film_person','film_person_unavailable',filmPersonStarted);}
+   if(error?.temporary===true&&error?.code==='film_person_unavailable'){filmPersonRefused=true;degraded.push('film_person');footerSourceNote('film_person','film_person_unavailable',filmPersonStarted,'opening');}
    else throw error;
   }
  }
  const pinned=await guard('publication',()=>pinEpg(env))||env;
  const ratingsPresent=typeof LetterboxdRatings!=='undefined';
- const ratingsState=ratingsPresent?await guard('ratings',async()=>{const started=Date.now();const state=await LetterboxdRatings.storageState(env);if(state.supported)return {run:LetterboxdRatings.health(await LetterboxdRatings.readRun(env),Date.now())};const storage=state.authority==='held'?'held':state.authority==='unavailable'?'unavailable':'unsupported';footerSourceNote('ratings',storage,started);return {blocked:{storage}};}):null;
+ const ratingsState=ratingsPresent?await guard('ratings',async()=>{const started=Date.now();const state=await LetterboxdRatings.storageState(env);if(state.supported)return {run:LetterboxdRatings.health(await LetterboxdRatings.readRun(env),Date.now())};const storage=state.authority==='held'?'held':state.authority==='unavailable'?'unavailable':'unsupported';footerSourceNote('ratings',storage,started,'storage');return {blocked:{storage}};}):null;
  const ratingsUnread=ratingsPresent&&!ratingsState;
  const ratingsRun=ratingsState?.run??null,ratingsBlocked=ratingsState?.blocked??null;
  // AIR-344: the ledger is streamed and counted once, without keeping its items, before the other records are read.
@@ -2851,9 +2852,9 @@ async function footerStatus(env){
   try{await CanonicalCatalogReader.catalogReaderStill(env,filmPersonGate);}
   catch(error){
    // A generation move is a fence: the route stays a typed 503. A transient re-read cannot prove the Film/Person facts already taken, so those facts are dropped and the sections that do not depend on them still answer.
-   if(error?.code==='film_person_generation_moved'){footerSourceNote('film_person','film_person_generation_moved',stillStarted);throw error;}
+   if(error?.code==='film_person_generation_moved'){footerSourceNote('film_person','film_person_generation_moved',stillStarted,'closing');throw error;}
    if(error?.temporary===true&&error?.code==='film_person_unavailable'){
-    footerSourceNote('film_person','film_person_unavailable',stillStarted);
+    footerSourceNote('film_person','film_person_unavailable',stillStarted,'closing');
     metadata=null;index=null;
     for(const name of ['film_person','metadata','index'])if(!degraded.includes(name))degraded.push(name);
    }else throw error;

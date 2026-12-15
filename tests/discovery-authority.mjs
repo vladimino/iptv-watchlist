@@ -642,6 +642,29 @@ const shortDb=d1Standin(streamed.file,{onQuery(sql){
 }});
 await assert.rejects(()=>Authority.streamActiveLedger(envFor(shortDb),()=>{},shortBudget),error=>error.code==='footer_source_timeout');
 assert.deepEqual(shortLater,[],'a short final page does not start the closing authority read after the budget');
+const nested=(file,arm,label)=>{
+ const budget={expired:false,get deadline(){return this.expired?Date.now()-1:Date.now()+60000;}};
+ const later=[];
+ const db=d1Standin(file,{onQuery(sql){
+  const text=String(sql);
+  if(arm(text))budget.expired=true;
+  else if(budget.expired)later.push(text.replace(/\s+/g,' ').slice(0,90));
+ }});
+ return {budget,later,db,label};
+};
+const inventory=nested(streamed.file,text=>/sqlite_master/.test(text),'opening inventory');
+await assert.rejects(()=>Authority.streamActiveLedger(envFor(inventory.db),()=>{},inventory.budget),error=>error.code==='footer_source_timeout');
+assert.deepEqual(inventory.later,[],'expiry during the opening inventory starts no schema, marker or transfer read');
+const archiveStop=nested(streamed.file,text=>/residence='archive'/.test(text)&&/NOT IN/.test(text),'archive count');
+await assert.rejects(()=>Authority.streamActiveLedger(envFor(archiveStop.db),()=>{},archiveStop.budget),error=>error.code==='footer_source_timeout');
+assert.equal(archiveStop.later.some(text=>/unreferenced|discovery_segment/.test(text)),false,'expiry during the archive-only count starts neither the unreferenced nor the segment count');
+let inventories=0;
+const closing=nested(streamed.file,text=>{if(!/sqlite_master/.test(text))return false;inventories++;return inventories===2;},'closing inventory');
+await assert.rejects(()=>Authority.streamActiveLedger(envFor(closing.db),()=>{},closing.budget),error=>error.code==='footer_source_timeout');
+assert.deepEqual(closing.later,[],'expiry during the closing inventory starts no schema, marker or transfer read');
+const decisionStop=nested(streamed.file,text=>/FROM discovery_decision/.test(text),'last page query');
+await assert.rejects(()=>Authority.streamActiveLedger(envFor(decisionStop.db),()=>{},decisionStop.budget),error=>error.code==='footer_source_timeout');
+assert.equal(decisionStop.later.some(text=>/sqlite_master|schema_contract|discovery_authority|discovery_transfer/.test(text)),false,'expiry during the final page decision query starts no closing authority read');
 hold(wide.db);
 await assert.rejects(()=>Authority.streamActiveLedger(wideEnv,()=>{throw new Error('held walks nothing');}),error=>error.code==='discovery_unavailable','a held cutover is refused (ADR 0162)');
 open(wide.db);

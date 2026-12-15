@@ -502,7 +502,13 @@ export async function readPublishedPin(env){
  }catch{return null;}
 }
 
-export async function readAuthority(env){
+function ledgerBudgetExpired(options){
+ if(Number.isFinite(options?.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
+}
+function rethrowLedgerBudget(error){
+ if(error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout')throw error;
+}
+export async function readAuthority(env,options={}){
  const db=database(env);
  // ADR 0162: a missing binding, a missing schema_contract, a contract below 11 and a database without the tables are refused. Only the explicit local stand-in
  // (DISCOVERY_DB_OPTIONAL set to standin, never set by wrangler.jsonc) serves the R2 objects, and only for a domain that is not installed at all.
@@ -514,13 +520,16 @@ export async function readAuthority(env){
  // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
  let names;
  // ADR 0175: the certificate column is detected in the same round trip (the stored CREATE text of the table names it after the ALTER), so the gate read costs no extra D1 call.
+ ledgerBudgetExpired(options);
  try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window') UNION ALL SELECT 'col:finalized_run_id' FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'")).map(row=>row.name);}
- catch(error){throw failed('discovery_unavailable',error);}
+ catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
  const installed=TABLES.every(name=>names.includes(name));
  if(!installed&&names.some(name=>name.startsWith('discovery_')))throw failed('discovery_unavailable');
  let version;
+ ledgerBudgetExpired(options);
  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
  catch(error){
+  rethrowLedgerBudget(error);
   if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return closed();
   throw failed('discovery_unavailable',error);
  }
@@ -534,10 +543,12 @@ export async function readAuthority(env){
  }
  if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
  let row,transfer;
+ ledgerBudgetExpired(options);
  try{
   row=await one(db,'SELECT mode, cutover, programme_run_id AS programmeRunId, generation, published_programme_run_id AS publishedProgrammeRunId FROM discovery_authority WHERE id=1');
+  ledgerBudgetExpired(options);
   transfer=await one(db,'SELECT state, batches FROM discovery_transfer WHERE id=1');
- }catch(error){throw failed('discovery_unavailable',error);}
+ }catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
  // ADR 0162: only mode d1 with cutover open is served. A marker in mode r2 (the migration inserts it) or with cutover held is refused, never read as the R2 objects.
  if(!row||row.mode!=='d1'||row.cutover!=='open')throw failed('discovery_unavailable');
  if(!transfer||!['idle','loading','committed'].includes(transfer.state))throw failed('discovery_unavailable');
@@ -964,9 +975,12 @@ export async function ingestLedger(env,spec){
  }catch(error){throw error.code?error:failed('discovery_unavailable',error);}
  return {handled:true,items:count};
 }
-async function ledgerArchive(env){
+async function ledgerArchive(env,options={}){
+ ledgerBudgetExpired(options);
  const archive=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE residence=\'archive\' AND observation_key NOT IN (SELECT observation_key FROM discovery_observation WHERE residence=\'active\')');
+ ledgerBudgetExpired(options);
  const unreferenced=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE residence=\'unreferenced\'');
+ ledgerBudgetExpired(options);
  const segments=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_segment WHERE residence=\'archive\'');
  // These are D1 rows only. The immutable archive lives in R2 segments and may never have been imported, so a zero here is not an
  // empty archive: the counts are named for what they are and never stand for the archive as a whole.
@@ -978,12 +992,14 @@ async function ledgerArchive(env){
 const LEDGER_MODE_UNPROVEN='unknown';
 // The completed seal of a generation: which R2 document was sealed, its etag, and the byte offset just past its last item. One read,
 // no authority gate (the caller already holds a consistent read of the ledger); null when the table or the row is not there.
-export async function sealSource(env){
+export async function sealSource(env,options={}){
  const db=database(env);
  if(!db)return null;
  let row;
+ ledgerBudgetExpired(options);
  try{row=await one(db,'SELECT programme_run_id, source_key, source_etag, item_total, cursor_items, cursor_bytes, phase FROM discovery_seal WHERE id=1');}
  catch(error){
+  rethrowLedgerBudget(error);
   if(/no such table/i.test(String(error?.message||error)))return null;
   throw failed('discovery_unavailable',error);
  }
@@ -1020,9 +1036,6 @@ async function loadPageDecisions(env,after,lastKey,pageKeys){
  }
  return decisions;
 }
-function ledgerBudgetExpired(options){
- if(Number.isFinite(options?.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
-}
 async function visitActivePage(env,after,limit,visit,options){
  const rows=await many(database(env),'SELECT observation_key, payload_json FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key>? ORDER BY observation_key LIMIT ?',[after,limit]);
  if(!rows.length)return {after,count:0};
@@ -1041,14 +1054,15 @@ async function visitActivePage(env,after,limit,visit,options){
 // stays at or under BIND_CAP (D1's 100 bound parameters). READ_CAP stays the
 // bound for a whole-document read; this walk is not that read and does not raise it.
 export async function streamActiveLedger(env,visit,options={}){
- const opened=await readAuthority(env);
+ ledgerBudgetExpired(options);
+ const opened=await readAuthority(env,options);
  if(!opened.ready)return {handled:false};
  if(opened.transfer==='loading')throw failed('discovery_incomplete');
  ledgerBudgetExpired(options);
  const counted=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\'');
  const itemCount=Number(counted?.n||0);
  ledgerBudgetExpired(options);
- const archive=await ledgerArchive(env);
+ const archive=await ledgerArchive(env,options);
  let after='';
  for(;;){
   // The deadline stops the next storage call. A query already sent to D1 is not cancelled. A partial page is not returned as a complete count.
@@ -1059,7 +1073,7 @@ export async function streamActiveLedger(env,visit,options={}){
   if(page.count<LEDGER_PAGE)break;
  }
  ledgerBudgetExpired(options);
- const closedGate=await readAuthority(env);
+ const closedGate=await readAuthority(env,options);
  if(!closedGate.ready||closedGate.generation!==opened.generation||closedGate.programmeRunId!==opened.programmeRunId||closedGate.transfer==='loading')throw failed('discovery_fence');
  return {handled:true,programmeRunId:opened.programmeRunId,itemCount,ledgerMode:opened.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive};
 }
