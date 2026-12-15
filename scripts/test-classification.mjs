@@ -474,7 +474,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-producer-budget-boundaries.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3. Limit 2100 keeps every boundary kind (sweep end, successor past the last unit, completion end) and the reopen path stays in core. Limit 2300 repeats those three shapes and is nightly."
  },
  "canonical-producer-budget-lib.mjs": {
   "suite": "support",
@@ -528,7 +530,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-producer-budget.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3. The representative chain, the production-limit lost-receipt recovery, the infeasible no-write and the fresh and same-memory replay stay in core. The same lost-receipt recovery at the test limit 3200 is nightly."
  },
  "canonical-producer-chain.mjs": {
   "suite": "core"

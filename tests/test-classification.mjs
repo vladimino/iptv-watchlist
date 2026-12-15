@@ -21,6 +21,8 @@ const SCENARIOS={
  'footer-resilience-silent-source':{file:'footer-resilience.mjs',marker:'took<3000'},
  'owner-limbo-memory-production-size':{file:'footer-memory.mjs',marker:'result.d1Queries<=400'},
  'prediction-p17e-production-size':{file:'prediction-p17e-profile.mjs',marker:"under 1,000 D1 queries per invocation: '+result.d1Invocations"},
+ 'canonical-producer-budget-narrow-3200':{file:'canonical-producer-budget.mjs',marker:'3200 repeats the lost-receipt recovery'},
+ 'canonical-producer-budget-boundary-2300':{file:'canonical-producer-budget-boundaries.mjs',marker:'limit 2300 repeats the three boundary shapes'},
  'canonical-producer-stage3-long-walk':{file:'canonical-producer-stage3-matrix.mjs',marker:'more than 70 healthy hand-offs'},
  'canonical-producer-stage3-credit-reset':{file:'canonical-producer-stage3-matrix.mjs',marker:'more than three hand-offs'},
  'film-aggregate-ancestry-scale':{file:'film-aggregate.mjs',marker:'the work grows with the fan-out'},

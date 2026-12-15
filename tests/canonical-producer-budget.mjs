@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
+import {nonFunctional} from './suite-gate.mjs';
 import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} from './canonical-producer-budget-lib.mjs';
 
 {
@@ -30,8 +31,8 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
 }
 // A real receipt backlog: three receipt batches commit and lose their response, so units fail on transport, receipts stay open, and the reconcile of the next invocations
 // (the drain at the start and before the completion, both admitted per page) settles them. Default and narrow limits; the bound and the ceilings hold, the chain completes, no open receipt.
-// AIR-755 (review P1 #5, integrated measurement at the final revision): 2400 and 3200 are per-INSTANCE call limits applied to the SAME workload (three lost receipt responses, recovery), not different workloads and not production limits. Measured instances to complete this chain, schema absent (the legacy writers, no Person shadow) vs ready (the identity-first shadow): 58 vs 64+ (does not complete within CHAIN_EPOCH_CAP, 64) at 2400, and 35 vs 43 at 3200. The default production limit completes in both worlds. The extra cost is the shadow's reads (schema verdict, membership and native sibling in one read, key closure only for a record without membership) plus the producer's lazy holder read; the batch itself stays ONE D1 call. 3200 is an interim TEST parameter, not an accepted throughput regression and not a product cap: nothing is refused or excluded at 2400, the chain stops resumably at the epoch cap and the hourly recovery relaunches it with a fresh budget.
-for(const limitCalls of [undefined,3200]){
+// AIR-755: the production limit and 3200 are the same workload (three lost receipt responses, then recovery), not different contracts and not product caps. Core keeps the production limit. 3200 is nightly.
+const lostReceipts=async limitCalls=>{
  const world=producerWorld({loseReceiptResponses:3});
  const out=await driveChain(world,{generation:10,limitCalls,recover:true});
  assert.ok(out.recovered>=1,'the transport stops were recovered by the reconcile path');
@@ -40,7 +41,12 @@ for(const limitCalls of [undefined,3200]){
  assert.equal(Number(one(world.file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='epg' AND state IN ('pending','failed','unknown')")),0,'every receipt is terminal');
  const r=runRow(world.file);
  assert.equal(r.pass_state,'passed');assert.equal(r.done,r.unit_count);
-}
+};
+await lostReceipts(undefined);
+await nonFunctional('canonical-producer-budget-narrow-3200',async()=>{
+ await lostReceipts(3200);
+ assert.ok(true,'3200 repeats the lost-receipt recovery');
+});
 // Infeasible: an instance whose fixed part plus ONE operation and the end reserve cannot fit stops `producer_budget_infeasible` (fail_closed) without a successor and without a write
 // to the run.
 {
