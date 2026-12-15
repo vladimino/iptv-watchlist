@@ -668,10 +668,6 @@ export const FILES={
   "suite": "core",
   "note": "AIR-948 CI-3: retain. PASS-only retention, seals and pin mismatches stay in core."
  },
- "canonical-person-v1-setup.mjs": {
-  "suite": "support",
-  "note": "AIR-948 CI-3 library: a pristine migration copy inside the verified runner root. A direct run uses the existing process-local schema cache. Executing this file runs no check."
- },
  "canonical-person-o3-production.mjs": {
   "suite": "core"
  },
