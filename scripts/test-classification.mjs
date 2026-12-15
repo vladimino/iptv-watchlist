@@ -453,6 +453,9 @@ export const FILES={
  "canonical-person.mjs": {
   "suite": "core"
  },
+ "canonical-producer-admission-handoff.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-adapters-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
