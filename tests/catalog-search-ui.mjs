@@ -393,6 +393,84 @@ const searchOf=h=>h.calls.map(call=>new URL(call.url,'https://x').searchParams);
  assert.equal(h.replaced.some(url=>/[?&]catalog=1/.test(url)&&!url.includes('q=x')),false);
 }
 
+// 2.11 (review P1.1) request identity and cursor ownership are immutable across a query change: nothing of the old chain is painted, continued or offered
+{
+ const empty=cursor=>page([],{next:cursor});
+ // an old EMPTY page with a cursor lands inside the debounce window: it is dropped and the old cursor is never sent with the new query
+ {
+  const h=harness({href:'https://iptv.example/?catalog=1&q=old',query:'old'});
+  h.queue.push({http:200,body:empty('old-cursor'),immediate:false});
+  h.controller.bind();h.controller.start();await h.flush();
+  assert.equal(h.calls.length,1);
+  h.controller.sync('new');                      // the debounce has NOT fired yet
+  assert.equal(h.calls[0].aborted,true,'the old chain is aborted the moment the query changes');
+  h.calls[0].release();await h.flush();           // the old empty page arrives in the window
+  assert.equal(h.calls.length,1,'the old chain does not continue with its cursor');
+  assert.doesNotMatch(h.list.innerHTML,/old/);
+  assert.equal(h.more.hidden,true,'no More for the old query while the new one is pending');
+  queued(h,200,page(['film:new']));
+  h.fire();await h.flush();
+  assert.equal(h.calls.length,2);
+  assert.equal(searchOf(h)[1].get('q'),'new');assert.equal(searchOf(h)[1].get('cursor'),null,'the new query starts from no cursor');
+ }
+ // an old NON-EMPTY page in the window is not appended
+ {
+  const h=harness({href:'https://iptv.example/?catalog=1&q=old',query:'old'});
+  h.queue.push({http:200,body:page(['film:old1']),immediate:false});
+  h.controller.bind();h.controller.start();await h.flush();
+  h.controller.sync('new');h.calls[0].release();await h.flush();
+  assert.doesNotMatch(h.list.innerHTML,/film:old1/,'an old answer is never painted after the query changed');
+ }
+ // More and Retry of the previous query are dead while the new query is pending
+ {
+  const h=harness({href:'https://iptv.example/?catalog=1&q=old',query:'old'});
+  queued(h,200,page(['film:o1'],{next:'c1'}));
+  h.controller.bind();h.controller.start();await h.flush();
+  assert.equal(h.more.hidden,false);
+  h.controller.sync('new');
+  assert.equal(h.more.hidden,true);
+  h.more.fire('click');h.retry.fire('click');await h.flush();
+  assert.equal(h.calls.length,1,'a click on the old More or Retry sends nothing');
+ }
+ // More pending, then the query changes: the late old completion (ok, stale and failed) changes nothing
+ for(const late of [{http:200,body:page(['film:late'],{next:'x'})},{http:409,body:{contract:'film-search/1',error:{code:'stale_cursor'}}},{http:503,body:{contract:'film-search/1',error:{code:'unavailable'}}}]){
+  const h=harness({href:'https://iptv.example/?catalog=1&q=old',query:'old'});
+  queued(h,200,page(['film:o1'],{next:'c1'}));
+  h.controller.bind();h.controller.start();await h.flush();
+  h.queue.push({...late,immediate:false});
+  h.more.fire('click');await h.flush();
+  assert.equal(h.calls.length,2);
+  h.controller.sync('new');
+  h.calls[1].release();await h.flush();
+  assert.equal(h.calls.length,2,'a late '+late.http+' of the old query starts nothing (no restart, no failure)');
+  assert.notEqual(h.status.dataset.phase,'failed');
+  assert.doesNotMatch(h.list.innerHTML,/film:late/,'the late answer is never painted');
+ }
+ // a sort change is a new request identity too
+ {
+  const h=harness({href:'https://iptv.example/?catalog=1&q=old',query:'old'});
+  h.queue.push({http:200,body:empty('c'),immediate:false});
+  h.controller.bind();h.controller.start();await h.flush();
+  queued(h,200,page(['film:s']));
+  h.controller.setSort('alphabetical');await h.flush();
+  h.calls[0].release();await h.flush();
+  assert.equal(h.calls.length,2,'the old order chain is not continued');
+  assert.equal(searchOf(h)[1].get('sort'),'alphabetical');assert.equal(searchOf(h)[1].get('cursor'),null);
+ }
+ // the stale restart is bound per user action: empty-then-stale-then-empty-then-stale ends in a failure, not another restart
+ {
+  const h=harness({href:'https://iptv.example/?catalog=1&q=x',query:'x'});
+  const stale={contract:'film-search/1',error:{code:'stale_cursor'}};
+  queued(h,200,empty('a'));queued(h,409,stale);      // first chain: empty page, then stale on its continuation
+  queued(h,200,empty('b'));queued(h,409,stale);      // the one restart: empty page, then stale again
+  queued(h,200,page(['film:never']));
+  h.controller.bind();h.controller.start();await h.flush();
+  assert.equal(h.calls.length,4,'one restart per user action, however many empty pages came before it');
+  assert.equal(h.status.dataset.phase,'failed');
+  assert.doesNotMatch(h.list.innerHTML,/film:never/);
+ }
+}
+
 // ---- 3. app.js with the controller wired in -------------------------------------------------------------------------------------
 {
  const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n';

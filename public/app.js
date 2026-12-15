@@ -472,6 +472,17 @@ function canonicalizeFilmUrl(){
  const carried=typedFilmReads.get(from);
  const completed=carried&&(carried.state==='found'||carried.state==='redirected')&&!carried.refreshing&&!carried.token&&typedGeneration(carried);
  if(!completed)return;
+ // AIR-935: a canonical `film:<id>` route is already the permanent permalink and is never rewritten to a TMDB spelling. A Film that was merged
+ // into another one (`redirected`) is moved in place to the surviving Film's own `film.id` route, same entry and same `return`.
+ if(from.startsWith('film:')){
+  const target=carried.body?.verdict==='redirected'&&typeof carried.body.filmId==='string'&&carried.body.filmId.startsWith('film:')?carried.body.filmId:null;
+  if(!target||target===from||filmIdFromLocation()!==from)return;
+  const known=typedFilmReads.get(target);
+  if(known?.state==='loading'||known?.refreshing)return;
+  try{window.history.replaceState(window.history.state,'',ReturnHome.keep(filmHref(target),new URL(window.location.href).search));filmScreen=target;}catch{return;}
+  typedFilmReads.set(target,carried);
+  return;
+ }
  const movies=[...verifiedClaimValues(carried.body,'tmdb')];
  if(movies.length!==1)return;
  const permalink='tmdb_'+movies[0];

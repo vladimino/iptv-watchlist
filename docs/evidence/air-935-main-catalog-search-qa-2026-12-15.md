@@ -5,6 +5,8 @@ Scope: the dark Main consumer of `GET /api/catalog/search` ([AIR-935](https://tr
 ## Automated
 
 - `tests/catalog-search-ui.mjs` (core suite): dark-switch and markup assertions, pure contract, controller over fake DOM and fake fetch, and `public/app.js` wired with the consumer off (nothing created, no request) and on.
+- `tests/catalog-search-consumer-contract.mjs` (core suite): the **real** contract. Search pages come from the real `filmSearchResponse` over a full-migration-chain D1 stand-in with the derived term index written by the real row builder; detail answers from the real `filmDetailVerdict`. It proves: a Film outside the Watchlist with no shows is a result; the card link equals the detail route's canonical permalink and the same current title; original-title and alias searches find the same Film and say how they matched; typed ids go through the real identity read; the app keeps `/film/film%3A<id>` after a successful found read, moves a redirected Film in place to the surviving `film.id` route with `replaceState`, leaves the legacy Letterboxd-to-`tmdb_<n>` canonicalisation unchanged, resolves a reloaded permalink, and leaves modified clicks to the browser.
+- Request identity (review P1.1): `tests/catalog-search-ui.mjs` case 2.11 releases old answers (empty with cursor, non-empty, 409, 503) inside the debounce window and while More is pending, and proves nothing is painted, continued or restarted, More/Retry of the old query are dead, a sort change is a new identity, and the stale restart is bounded per user action.
 - Regression: every test that reads `public/app.js`, `index.html`, `styles.css` or `build.mjs` passes, including `sort-default` (AIR-626: `index.html` has no "relevance") and `film-search-reader` (no permalink while dark).
 
 ## Visual and accessibility (Chromium, 1280 and 390 px)
@@ -15,4 +17,5 @@ Scope: the dark Main consumer of `GET /api/catalog/search` ([AIR-935](https://tr
 - Verdicts: absent, conflict (not chosen for the user), found by id; failures: 503 shows "unavailable, not zero results" with retry, 400 shows the limit and no retry, no automatic retry.
 - Empty pages with a cursor: one request plus three sequential continuations, then «Продолжить поиск».
 - Card opens `/film/film%3A<id>`; Back returns to the same catalog query. Consumer off: grid unchanged, switch hidden. Programme API down: catalog still works.
+- Rendered QA is measured, not pictured: computed layout (card and column widths, no horizontal overflow), accessible-name tree, focus ring and target sizes are asserted by script. No screenshot was made or kept: the repository rule forbids creating or attaching them, so reviewable image attachments are left to the owner's decision.
 - One defect found and fixed: `.search-scopes{display:flex}` overrode `hidden` in catalog mode.

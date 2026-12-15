@@ -150,7 +150,7 @@ const CatalogSearch=(()=>{
   const fetcher=deps.fetch,setTimer=deps.setTimeout||setTimeout,clearTimer=deps.clearTimeout||clearTimeout;
   const root=deps.root,node=selector=>root?.querySelector?.(selector);
   const view={list:node('[data-catalog-list]'),status:node('[data-catalog-status]'),more:node('[data-catalog-more]'),retry:node('[data-catalog-retry]'),sort:deps.sortSelect||node('[data-catalog-sort]')};
-  const model={on:false,sort:'relevance',query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,stale:0,bound:false,filmCount:0};
+  const model={on:false,sort:'relevance',query:'',list:[],next:null,phase:'idle',failure:null,notice:'',pending:false,loading:false,seq:0,controller:null,timer:null,bound:false,filmCount:0};
   const browse=()=>!trimmed(model.query);
   function statusModel(){
    const verdicts=model.list.some(entry=>entry.type==='verdict');
@@ -171,9 +171,9 @@ const CatalogSearch=(()=>{
    if(view.list)view.list.innerHTML=listHTML(model.list);
    if(view.status)view.status.textContent=model.on?statusText(statusModel()):'';
    if(view.status)view.status.dataset.phase=model.phase;
-   const exhaustedAfterWork=model.phase==='ready'&&model.next;
+   const exhaustedAfterWork=model.phase==='ready'&&model.next&&!model.pending;
    if(view.more){view.more.hidden=!(exhaustedAfterWork&&!model.loading);view.more.textContent=model.filmCount?'Показать ещё':'Продолжить поиск';}
-   if(view.retry)view.retry.hidden=model.phase!=='failed'||model.failure?.kind==='invalid';
+   if(view.retry)view.retry.hidden=model.phase!=='failed'||model.failure?.kind==='invalid'||model.pending;
    if(root)root.setAttribute('aria-busy',String(model.loading));
   }
   function writeLocation(){
@@ -182,31 +182,32 @@ const CatalogSearch=(()=>{
    const here=(()=>{const url=new URL(deps.href(),'https://iptv.local');return url.pathname+url.search+url.hash;})();
    if(target!==here)deps.replace(target);
   }
-  async function fetchPage(cursor,signal){
-   const response=await fetcher(requestPath({query:model.query,sort:model.sort,cursor}),{headers:{Accept:'application/json'},signal});
+  // The request identity (query, order, cursor) is captured when a chain starts and never re-read from the mutable model.
+  async function fetchPage(identity,cursor,signal){
+   const response=await fetcher(requestPath({query:identity.query,sort:identity.sort,cursor}),{headers:{Accept:'application/json'},signal});
    let body=null;try{body=await response.json();}catch{}
    return {http:response.status,body};
   }
   // One user action = one sequential chain of at most 1+AUTO_CONTINUE_MAX requests; never parallel, never an automatic retry of a failure.
-  async function load({reset,keepNotice=false}){
+  // `restarts` belongs to one user action: a stale cursor may restart the chain once, however many empty pages came before it.
+  async function load({reset,keepNotice=false,restarts=0}){
    if(!model.on)return;
    if(reset){model.controller?.abort?.();model.list=[];model.next=null;model.filmCount=0;model.failure=null;}
-   else if(model.loading||!model.next)return;
+   else if(model.loading||model.pending||!model.next)return;
    if(!keepNotice)model.notice='';
    clearTimer(model.timer);model.timer=null;model.pending=false;
-   const token=++model.seq,controller=typeof AbortController==='function'?new AbortController():null;
+   const token=++model.seq,controller=typeof AbortController==='function'?new AbortController():null,identity={query:model.query,sort:model.sort};
    model.controller=controller;model.loading=true;model.phase='loading';paint();
    let cursor=reset?null:model.next,auto=0,firstNew=null;
    try{
     for(;;){
-     const page=await fetchPage(cursor,controller?.signal);
+     const page=await fetchPage(identity,cursor,controller?.signal);
      if(token!==model.seq)return;
      if(page.http!==200||!page.body||page.body.contract!=='film-search/1'||page.body.error){
       const failed=failure(page.http,page.body);
-      if(failed.kind==='stale'&&model.stale<1){model.stale+=1;model.loading=false;model.notice=failed.text;return load({reset:true,keepNotice:true});}
-      model.stale=0;model.failure=failed;model.phase='failed';model.loading=false;paint();return;
+      if(failed.kind==='stale'&&restarts<1){model.loading=false;model.notice=failed.text;return load({reset:true,keepNotice:true,restarts:restarts+1});}
+      model.failure=failed;model.phase='failed';model.loading=false;paint();return;
      }
-     model.stale=0;
      const merged=mergeEntries(model.list,entriesOf(page.body));
      if(firstNew===null&&merged.added>0)firstNew=model.list.length;
      model.list=merged.list;model.filmCount+=merged.added;model.next=typeof page.body.next==='string'&&page.body.next?page.body.next:null;
@@ -227,6 +228,11 @@ const CatalogSearch=(()=>{
    model.pending=true;
    model.timer=setTimer(()=>{model.timer=null;load({reset:true});},DEBOUNCE_MS);
   }
+  // A changed query ends the old chain at once: its answer can no longer be painted or continued, and no More/Retry of the old query is offered.
+  function invalidate(){
+   model.seq++;model.controller?.abort?.();model.controller=null;
+   model.loading=false;model.next=null;model.failure=null;model.phase='idle';
+  }
   return {
    model,
    // The programme's search box is the one input. `app.js` calls this after every render; only a changed query starts a request.
@@ -235,7 +241,7 @@ const CatalogSearch=(()=>{
     if(next===model.query)return;
     model.query=next;
     if(!model.on){return;}
-    paint();schedule();
+    invalidate();paint();schedule();
    },
    setMode(on,{write=true}={}){
     const flag=!!on;
@@ -248,7 +254,7 @@ const CatalogSearch=(()=>{
    setSort(sort){
     const next=SORTS.includes(sort)?sort:'relevance';
     if(next===model.sort)return;
-    model.sort=next;writeLocation();paint();if(model.on)load({reset:true});
+    model.sort=next;writeLocation();if(model.on){invalidate();clearTimer(model.timer);model.timer=null;}paint();if(model.on)load({reset:true});
    },
    // Back, forward and a reload restore the mode from the URL; the list itself is kept while the same query and order are still shown.
    syncFromLocation(){
@@ -259,7 +265,7 @@ const CatalogSearch=(()=>{
     if(model.on&&sortChanged)load({reset:true});
    },
    loadMore(){return load({reset:false});},
-   retry(){return load({reset:!(model.list.length&&model.next)});},
+   retry(){if(model.pending||model.loading)return;return load({reset:!(model.list.length&&model.next)});},
    bind(){
     if(model.bound)return;model.bound=true;
     if(view.sort&&!(view.sort.options?.length))view.sort.innerHTML=SORTS.map(id=>`<option value="${id}">${SORT_LABELS[id]}</option>`).join('');

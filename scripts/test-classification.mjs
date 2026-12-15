@@ -163,6 +163,9 @@ export const FILES={
  "catalog-search-ui.mjs": {
   "suite": "core"
  },
+ "catalog-search-consumer-contract.mjs": {
+  "suite": "core"
+ },
  "catalog-surface-titles.mjs": {
   "suite": "core"
  },
