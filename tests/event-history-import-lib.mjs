@@ -49,8 +49,9 @@ export function memorySource({pageSize=3,hooks={}}={}){
 
 // The import manifest is migration 0070 (migrations/0070_event_history_import.sql), part of the real chain: a scratch database with every real migration already carries it.
 // A scratch database with every real migration (including 0070), and a binding that behaves like D1 (statements, batches, bind bound).
-export function world({source=memorySource(),standin={}}={}){
- const file=migrated();
+// `schema` caps the chain: a world without the write-admission carrier is the chain below 0082 (provisional number, AIR-720 E1.2).
+export function world({source=memorySource(),standin={},schema=Infinity}={}){
+ const file=migrated(schema);
  // `calls` is the D1 transport the importer actually used: round trips, statements per batch and the largest statement text (bound values expanded, so it measures bytes sent).
  const calls={batches:0,statements:0,batchSizes:[],maxStatementBytes:0,queries:0};
  const db=d1Standin(file,{maxBinds:100,onQuery:async text=>{calls.queries++;calls.maxStatementBytes=Math.max(calls.maxStatementBytes,new TextEncoder().encode(text).length);},

@@ -21,7 +21,7 @@ import {readAdmissionState,seedSeqCounter,seqContinuity,setWriteAdmission,switch
 
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
-export const PINNED_FILES=Object.freeze(['scripts/events-authority-switch-production.mjs','scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/staged/event-write-admission.sql']);
+export const PINNED_FILES=Object.freeze(['scripts/events-authority-switch-production.mjs','scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0082_event_write_admission.sql']);
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
 export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+item.sha256).join('\n'));

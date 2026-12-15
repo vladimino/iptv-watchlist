@@ -7,12 +7,13 @@ import {operatorSha256,parseArgs,runEventsAuthoritySwitchProduction,stopReport,P
 import {sqliteSync} from './sqlite-session.mjs';
 import {world} from './event-history-import-lib.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
+import {installCarrier} from './support/event-carrier.mjs';
 
 const GO='https://example.test/owner-go-air720-admission';
 const SHA=operatorSha256();
 const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
 const T1='2026-12-13T10:00:00.000Z',T2='2026-12-13T10:05:00.000Z',T3='2026-12-13T10:10:00.000Z';
-const install=w=>{const r=sqliteSync(['-bail',w.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(r.status,0,r.stderr);};
+const install=w=>{const r=installCarrier(w.file);assert.equal(r.status,0,r.stderr);};
 const admission=w=>w.sql('SELECT closed,changed_at,reason FROM event_write_admission WHERE id=1')[0];
 const marker=w=>w.sql('SELECT mode,generation FROM event_authority WHERE id=1')[0];
 // every command carries the PRECEDING revision of the admission row (changed_at and reason, `none` for a null reason) the caller was approved against; by default it is the row's current revision
@@ -34,11 +35,12 @@ assert.equal(reason(args('close',REV0)),null);
 assert.equal(reason(args('close',[])),'expected_admission_revision_required','the preceding revision is required');
 assert.equal(reason(args('close',['--expect-changed-at','x','--expect-reason','initial'])),'expected_admission_revision_required');
 assert.equal(reason(['--status',...REV0]),'usage','the expected revision belongs to the admission commands only');
+assert.ok(PINNED_FILES.includes('migrations/0082_event_write_admission.sql')&&!PINNED_FILES.includes('migrations/staged/event-write-admission.sql'),'the operator pins the numbered carrier, whose statements are the staged carrier byte for byte (tests/d1-migration-window-v81.mjs)');
 assert.ok(PINNED_FILES.every(file=>fs.existsSync(new URL('../'+file,import.meta.url))),'every pinned file exists on this checkout, so --pins stays executable');
 
 // ---- no carrier: refused, nothing written ----
 {
- const w=world();
+ const w=world({schema:81});
  await refuses(run(w,'close',T1,{expected:REV0}),'event_admission_not_installed');
 }
 
