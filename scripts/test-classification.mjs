@@ -646,6 +646,9 @@ export const FILES={
  "event-generation-staging.mjs": {
   "suite": "core"
  },
+ "event-d1-statement-limits.mjs": {
+  "suite": "core"
+ },
  "events-0074-package.mjs": {
   "suite": "core"
  },
@@ -665,6 +668,9 @@ export const FILES={
   "suite": "core"
  },
  "d1-migration-window-v76.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v77.mjs": {
   "suite": "core"
  },
  "events-d1-http-env.mjs": {
@@ -880,6 +886,12 @@ export const FILES={
   "suite": "core"
  },
  "film-external-id-conflict-seek.mjs": {
+  "suite": "core"
+ },
+ "air-946-cas-probes.mjs": {
+  "suite": "core"
+ },
+ "discovery-ledger-archive-optout.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-drain.mjs": {
@@ -1149,6 +1161,12 @@ export const FILES={
   "suite": "core"
  },
  "catalog-available-retention.mjs": {
+  "suite": "core"
+ },
+ "catalog-available-fields.mjs": {
+  "suite": "core"
+ },
+ "catalog-available-field-bytes.mjs": {
   "suite": "core"
  },
  "catalog-available-user-facts.mjs": {
@@ -1883,6 +1901,9 @@ export const FILES={
   "suite": "core"
  },
  "film-discovery-order.mjs": {
+  "suite": "core"
+ },
+ "film-discovery-order-candidate.mjs": {
   "suite": "core"
  },
  "film-history.mjs": {
