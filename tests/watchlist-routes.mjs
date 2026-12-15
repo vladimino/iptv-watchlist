@@ -934,14 +934,44 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
   assert.equal(retained.body.film.directors[0].holder,'person:keep');
   assert.equal(retained.body.film.personReader.mode,'canonical');
   assert.equal(retained.holder,0,'the retained page proves its own cast and is not overlaid again');
-  const available=async mode=>{const made=await seed(catalogSql+(mode==='canonical'?'':`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`));let statements=0,holder=0;const db=d1Standin(made.file,{onBatch:async statementsIn=>{statements+=statementsIn.length;holder+=statementsIn.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async()=>{statements++;}});const response=await bundle.worker.fetch(new Request(SITE+'/api/catalog/available'),{BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});const body=await response.json();return {status:response.status,films:(body.films||[]).length,holder:body.films?.[0]?.directors?.[0]?.holder||null,statements,creditStatements:holder,reason:body.reason||null,castOverlap:body.castOverlap||null};};
+  const offerShow={channelId:'c1',channel:'Ch 1',start:NOW-3600000,end:NOW+3600000};
+  const offerFilm={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],poster:null,directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}],shows:[offerShow],showsProgrammeRunId:RUN2};
+  const offerSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',5,'${AT}');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','${JSON.stringify(offerFilm).replace(/'/g,"''")}');`;
+  const available=async mode=>{
+   const made=await seed(offerSql+(mode==='canonical'?'':`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`));
+   const discovered={...JSON.parse(catalogPayload),tmdb_91:offerFilm};
+   made.bucket.objects.set('epg/generations/'+RUN2+'/discovered-films.json',{text:JSON.stringify(discovered),customMetadata:{}});
+   made.bucket.objects.set('epg/discovered-films.json',{text:JSON.stringify(discovered),customMetadata:{}});
+   const profileBody=JSON.parse(made.bucket.objects.get('enrichment/profile/current.json').text);
+   const canon=value=>Array.isArray(value)?value.map(canon):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canon(value[key])])):value;
+   const profileHash=createHash('sha256').update(JSON.stringify(canon(profileBody))).digest('hex');
+   made.db.sql("INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256) VALUES (1,'"+profileBody.profileHash+"',1,'2026-11-01T00:00:00.000Z','enrichment/profile/current.json','"+profileHash+"')");
+   const hash='h91';
+   const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.74,confidence:'high',fingerprintHash:hash,tasteProfileVersion:profileBody.version,tasteProfileHash:profileBody.profileHash,fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-01T00:00:00.000Z',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный']}).replaceAll("'","''");
+   const features=JSON.stringify({fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong'}}).replaceAll("'","''");
+   made.db.sql("INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_91',"+profileBody.version+",'"+profileBody.profileHash+"','"+hash+"',1,1,4.5,'pv/tmdb_91','sha','2026-11-01T00:00:00.000Z','"+display+"');INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES ('tmdb_91','"+hash+"',1,1,'2026-11-01T00:00:00.000Z',NULL,'fp/tmdb_91','"+"a".repeat(64)+"','"+features+"')");
+   made.db.sql("INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_tmdb) VALUES ('"+RUN2+"','tmdb_91','c1',"+offerShow.start+","+offerShow.end+",'Ch 1',NULL,'discovery','confirmed','91')");
+   let statements=0,holder=0,rows=0;
+   const db=d1Standin(made.file,{onBatch:async statementsIn=>{statements+=statementsIn.length;holder+=statementsIn.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async()=>{statements++;}});
+   const real=db.batch.bind(db);db.batch=async statementsIn=>{const answers=await real(statementsIn);for(const answer of answers)rows+=(answer?.results||[]).length;return answers;};
+   const response=await bundle.worker.fetch(new Request(SITE+'/api/catalog/available'),{BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
+   const body=await response.json();
+   const film=(body.films||[]).find(item=>item.id==='tmdb_91')||null;
+   return {status:response.status,ids:(body.films||[]).map(item=>item.id),profile:body.profile||null,run:body.programmeRunId||null,pinned:body.pinned,error:body.error||null,film,statements,rows,creditStatements:holder,reason:body.reason||null};
+  };
   const legacyAvailable=await available('legacy');
   const canonicalAvailable=await available('canonical');
-  console.log('AIR-764 available cast: legacy '+JSON.stringify(legacyAvailable)+' canonical '+JSON.stringify(canonicalAvailable));
-  assert.equal(legacyAvailable.status,canonicalAvailable.status,'the same films answer in both person modes');
-  assert.equal(legacyAvailable.films,canonicalAvailable.films);
-  if(canonicalAvailable.status===200&&canonicalAvailable.films)assert.equal(canonicalAvailable.holder,'person:keep');
-  assert.ok(canonicalAvailable.creditStatements>=legacyAvailable.creditStatements);
+  console.log('AIR-946 available cast: legacy '+JSON.stringify(legacyAvailable)+' canonical '+JSON.stringify(canonicalAvailable));
+  assert.equal(legacyAvailable.status,200,JSON.stringify(legacyAvailable));
+  assert.equal(canonicalAvailable.status,200,JSON.stringify(canonicalAvailable));
+  assert.deepEqual(canonicalAvailable.ids,legacyAvailable.ids,'the same eligible ids in both person modes');
+  assert.ok(legacyAvailable.ids.includes('tmdb_91'),'a film off the watchlist with a show in the window is offered');
+  assert.deepEqual(legacyAvailable.film.directors,[{id:'actor/old',name:'Legacy'}]);
+  assert.deepEqual(legacyAvailable.film.actors,[{id:'actor/old2',name:'Stored'}]);
+  assert.deepEqual(canonicalAvailable.film.directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}]);
+  assert.deepEqual(canonicalAvailable.film.actors,[]);
+  assert.equal(legacyAvailable.creditStatements,0,'legacy Finds reads no canonical credit row');
+  assert.ok(canonicalAvailable.creditStatements>=1,'canonical Finds reads the offered film');
  }
  const legacyFlip=await seed(people+films+credits);
  let legacyStamps=0;
@@ -956,5 +986,60 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const dictActor=dictBody.films.find(film=>film.id==='w1').actors.find(person=>person.id==='director/alex-brewer');
  assert.equal(dictActor.name,'Каноническое','the shared name policy wins over the compiled dictionary');
  assert.notEqual(dictActor.name,'Чужое','a source fact scoped outside the holder is not the display name');
+}
+{
+ const {spawnSync}=await import('node:child_process');
+ const measureRoute=async(made,pathname)=>{
+  let statements=0,rows=0,credits=0,counts=0,proofs=0,names=0;
+  const db=d1Standin(made.file,{onBatch:async list=>{statements+=list.length;for(const item of list){if(/holder_revision/.test(item.text))credits++;if(/COUNT\(\*\) AS n FROM film_person_credit_record/.test(item.text))counts++;if(/canonical_revision/.test(item.text)&&!/holder_revision/.test(item.text))proofs++;if(/person_dimension|person_record_alias|person_localization_source/.test(item.text))names++;}},onQuery:async text=>{statements++;if(/holder_revision/.test(text))credits++;}});
+  const real=db.batch.bind(db);db.batch=async list=>{const answers=await real(list);for(const answer of answers)rows+=(answer?.results||[]).length;return answers;};
+  const before=process.memoryUsage();
+  const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
+  const after=process.memoryUsage();
+  const body=await response.json();
+  return {status:response.status,films:Array.isArray(body.films)?body.films.length:null,reason:body.reason||body.error||null,statements,rows,credits,counts,proofs,names,heap:after.heapUsed-before.heapUsed,rss:after.rss-before.rss};
+ };
+ const wide=await arrange({typed:true,canonical:'trusted'});
+ const cohort=Array.from({length:1100},(_,i)=>member('c'+i,'Cohort '+i));
+ const listed=[member('w1','Hot Film'),...cohort,member('new1','New Film')];
+ for(const end of [400,800,1100]){
+  wide.db.sql("UPDATE watchlist_admission_pending SET state='resolved' WHERE state='pending'");
+  const slice=[listed[0],...listed.slice(1,1+end),listed[listed.length-1]];
+  const published=await Watchlist.publishSnapshot(wide.db,slice,{scanId:'s'+end,observedAt:PAST,completedAt:PAST},{now:NOW-1000});
+  assert.equal(published.ok,true,end+' '+JSON.stringify(published));
+ }
+ wide.db.sql("UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1");
+ {
+  const start=NOW-3600000,end=NOW+3600000;
+  const offer={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],directors:[{id:'actor/old',name:'Legacy'}],actors:[],shows:[{channelId:'c1',channel:'Ch 1',start,end}],showsProgrammeRunId:RUN2};
+  wide.db.sql("UPDATE discovery_authority SET programme_run_id='"+RUN2+"' WHERE id=1;INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason,source_tmdb) VALUES ('"+RUN2+"','tmdb_91','c1',"+start+","+end+",'Ch 1','discovery','confirmed','91');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','"+JSON.stringify(offer).replaceAll("'","''")+"')");
+  const profileBody=JSON.parse(wide.bucket.objects.get('enrichment/profile/current.json').text);
+  const canon=value=>Array.isArray(value)?value.map(canon):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canon(value[key])])):value;
+  wide.db.sql("INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256) VALUES (1,'"+profileBody.profileHash+"',1,'2026-11-01T00:00:00.000Z','enrichment/profile/current.json','"+createHash('sha256').update(JSON.stringify(canon(profileBody))).digest('hex')+"')");
+  const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.74,confidence:'high',fingerprintHash:'h91',tasteProfileVersion:profileBody.version,tasteProfileHash:profileBody.profileHash,fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-01T00:00:00.000Z',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный']}).replaceAll("'","''");
+  wide.db.sql("INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_91',"+profileBody.version+",'"+profileBody.profileHash+"','h91',1,1,4.5,'pv/tmdb_91','sha','2026-11-01T00:00:00.000Z','"+display+"')");
+  wide.bucket.objects.set('epg/generations/'+RUN2+'/discovered-films.json',{text:JSON.stringify({tmdb_91:offer}),customMetadata:{}});
+ }
+ const programme=await measureRoute(wide,'/api/programme');
+ const watchlist=await measureRoute(wide,'/api/watchlist');
+ const finds=await measureRoute(wide,'/api/catalog/available');
+ let peak=0;
+ const sample=()=>{peak=Math.max(peak,process.memoryUsage().heapUsed);};
+ const copies=['a','b','c'].map(name=>{const file=wide.file+name;fs.copyFileSync(wide.file,file);return {file,bucket:wide.bucket};});
+ const timer=setInterval(sample,20);
+ const together=await Promise.all(['/api/programme','/api/watchlist','/api/catalog/available'].map((pathname,index)=>measureRoute(copies[index],pathname)));
+ clearInterval(timer);sample();
+ console.log('AIR-946 route work: programme '+JSON.stringify(programme)+' watchlist '+JSON.stringify(watchlist)+' finds '+JSON.stringify(finds)+' concurrent '+JSON.stringify(together)+' peakHeap '+peak);
+ assert.equal(programme.status,200);assert.equal(watchlist.status,200);
+ assert.equal(watchlist.films,1102,'the cohort, the sealed member and the new member');
+ assert.equal(finds.status,200);
+ assert.equal(finds.films,0,'this snapshot does not offer the extra catalog film; the nonempty comparison is the earlier case');
+ assert.ok(programme.credits>0,'canonical mode reads the embedded cast');
+ const planFile=wide.file;
+ const without=spawnSync('sqlite3',[planFile],{input:"EXPLAIN QUERY PLAN SELECT record_id FROM film_person_credit_record WHERE film_id='film:tmdb:90' AND role='actor' AND (CASE WHEN source='legacy' THEN 0 ELSE 1 END)=0 ORDER BY source_ordinal,record_id,source LIMIT 4;",encoding:'utf8'}).stdout;
+ spawnSync('sqlite3',[planFile],{input:fs.readFileSync('migrations/staged/film-person-credit-record-rank.sql','utf8').split('\n').filter(line=>line.startsWith('CREATE')).join('\n'),encoding:'utf8'});
+ const withIndex=spawnSync('sqlite3',[planFile],{input:"EXPLAIN QUERY PLAN SELECT record_id FROM film_person_credit_record WHERE film_id='film:tmdb:90' AND role='actor' AND (CASE WHEN source='legacy' THEN 0 ELSE 1 END)=0 ORDER BY source_ordinal,record_id,source LIMIT 4;",encoding:'utf8'}).stdout;
+ console.log('AIR-946 rank plan current: '+without.trim()+' | staged: '+withIndex.trim());
+ assert.match(withIndex,/film_person_credit_record_by_rank/,'the staged index is the one the bounded probe can use');
 }
 console.log('watchlist-routes: ok');
