@@ -1,61 +1,69 @@
 // AIR-942: the ordered discovery reader on the REAL migrated schema (full chain through 0078), not a hand-built film table.
-// Pages the whole catalog by cursor and compares every page with an independent in-test ordering; proves typed unavailability on v77,
-// bounded seeks (plan + VM steps at two sizes) and that a read writes nothing. Offline sqlite only.
+// Functional proof: cursor paging against an independent ordering, exact typed codes for unavailable storage versus an absent schema,
+// input bounds, a write-free read, and the plan of every statement the reader actually emits. The scale/VM measurement is film-discovery-order-reader-scale.mjs.
 import assert from 'node:assert/strict';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
-import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {DISCOVERY_ORDER_EXPR, DISCOVERY_ORDER_LIMIT, DISCOVERY_ORDER_STATE, discoveryOrderSql, readDiscoveryOrder} from '../src/film-discovery-order.js';
+import {DISCOVERY_ORDER_LIMIT, readDiscoveryOrder} from '../src/film-discovery-order.js';
+import {code, cursorOf, faulty, planOf, reference, seed, seedRows} from './film-discovery-order-reader-lib.mjs';
 
 const envOf = file => ({DB: d1Standin(file)});
-const digest = 'a'.repeat(64);
-const code = async promise => { try { await promise; } catch (error) { return error.code || error.message; } return null; };
-const vmSteps = (file, text) => { const r = sqliteSync(['-bail', file], {input: '.stats vmstep\n' + text + ';\n', encoding: 'utf8'}); if (r.status !== 0) throw new Error(r.stderr); const m = /VM-steps:\s*(\d+)/.exec(String(r.stdout)); assert.ok(m, String(r.stdout)); return Number(m[1]); };
-const planOf = (file, text) => { const r = sqliteSync(['-bail', file], {input: 'EXPLAIN QUERY PLAN ' + text + ';\n', encoding: 'utf8'}); if (r.status !== 0) throw new Error(r.stderr); return String(r.stdout); };
-const q = value => value === null ? 'NULL' : typeof value === 'number' ? String(value) : "'" + String(value).replace(/'/g, "''") + "'";
+const FACTS = 'SELECT id, discovered_at_ms, discovery_source, discovery_generation, discovery_programme_run_id, discovery_proof_digest FROM film ORDER BY id';
 
-// Classes: proven live (distinct and tied instants), proven historical, bare timestamp (unknown), digest without instant (unknown), nothing (unknown).
-function seedRows(size) {
-  const rows = [];
-  for (let i = 1; i <= size; i++) {
-    const id = 'film:' + (i % 7 === 0 ? 'Z' : i % 11 === 0 ? 'a' : 'm') + String(i).padStart(5, '0'); // mixed case: BINARY order differs from localeCompare
-    const kind = i % 6;
-    let fact = [null, null, null, null, null];
-    if (kind === 1) fact = [9_000_000_000_000 - i * 1_000_000, 'discovery', 4, 'run-1', digest];
-    else if (kind === 2) fact = [5_000_000_000_000, 'discovery', 4, 'run-1', digest]; // one big tie group
-    else if (kind === 3) fact = [5_000_000_000_000, 'historical', null, null, digest]; // same instant, historical provenance
-    else if (kind === 4) fact = [7_000_000_000_000, null, null, null, null]; // bare timestamp: unknown
-    else if (kind === 5) fact = [null, null, null, null, digest]; // digest alone: unknown
-    rows.push({id, fact});
-  }
-  return rows;
-}
-const keyOf = fact => (fact[0] > 0 && fact[4] && ((fact[1] === 'discovery' && fact[2] >= 0 && fact[3] !== null) || (fact[1] === 'historical' && fact[2] === null && fact[3] === null))) ? fact[0] : 0;
-const reference = rows => rows.map(r => ({filmId: r.id, discoveredMs: keyOf(r.fact), state: keyOf(r.fact) > 0 ? 'proven' : 'unknown'}))
-  .sort((a, b) => b.discoveredMs - a.discoveredMs || (a.filmId < b.filmId ? -1 : a.filmId > b.filmId ? 1 : 0));
-function seed(file, rows) {
-  for (let i = 0; i < rows.length; i += 400) {
-    const values = rows.slice(i, i + 400).map(r => `(${q(r.id)},1,'t',${r.fact.map(q).join(',')})`).join(',');
-    sql(file, `INSERT INTO film (id,contract_version,updated_at,discovered_at_ms,discovery_source,discovery_generation,discovery_programme_run_id,discovery_proof_digest) VALUES ${values}`);
-  }
-}
-
-// 1. v77 has no columns: typed unavailable, never an empty page or a guess. v78 reads.
+// 1. Unavailable is not end-of-catalog and not an absent schema: exact codes.
 {
-  const old = migrated(77);
-  assert.equal(await code(readDiscoveryOrder(envOf(old), {limit: 5})), 'film_discovery_schema');
-  const empty = migrated(78);
-  assert.deepEqual((await readDiscoveryOrder(envOf(empty), {limit: 5})).rows, []);
-  assert.equal(await code(readDiscoveryOrder({}, {limit: 5})) !== null, true, 'missing binding is typed, not an empty page');
+  const ok = migrated(78);
+  const dbOf = file => d1Standin(file);
+  // Missing or unusable binding.
+  for (const env of [undefined, null, {}, {DB: null}, {DB: {}}, {DB: {all: async () => []}}]) assert.equal(await code(readDiscoveryOrder(env, {limit: 5})), 'film_discovery_unavailable', JSON.stringify(env));
+  // Genuinely absent or partial schema is film_discovery_schema.
+  assert.equal(await code(readDiscoveryOrder(envOf(migrated(77)), {limit: 5})), 'film_discovery_schema');
+  const partial = migrated(77);
+  sql(partial, 'ALTER TABLE film ADD COLUMN discovered_at_ms INTEGER');
+  assert.equal(await code(readDiscoveryOrder(envOf(partial), {limit: 5})), 'film_discovery_schema', 'columns without the rest');
+  const noIndex = migrated(78);
+  sql(noIndex, 'DROP INDEX film_discovery_order');
+  assert.equal(await code(readDiscoveryOrder(envOf(noIndex), {limit: 5})), 'film_discovery_schema', 'columns without the index');
+  // A thrown read, a failed envelope or a malformed result is unavailable, for the schema probes and for each page statement.
+  const boom = () => { throw new Error('D1_ERROR: Network connection lost'); };
+  const faults = {
+    thrown: boom,
+    failedEnvelope: async () => ({success: false}),
+    noResults: async () => ({success: true}),
+    notArray: async () => ({success: true, results: {}}),
+    nullAnswer: async () => null,
+    wrongShape: async () => ({success: true, results: [{film_id: 7, discovered_ms: 'x', state: 'maybe'}]})
+  };
+  const columns = text => text.includes('pragma_table_info'), index = text => text.includes("name='film_discovery_order'"), page = text => text.includes('ORDER BY') && text.includes('FROM film');
+  for (const [name, fault] of Object.entries(faults)) {
+    assert.equal(await code(readDiscoveryOrder({DB: faulty(dbOf(ok), columns, fault)}, {limit: 5})), 'film_discovery_unavailable', 'columns probe: ' + name);
+    assert.equal(await code(readDiscoveryOrder({DB: faulty(dbOf(ok), index, fault)}, {limit: 5})), 'film_discovery_unavailable', 'index probe: ' + name);
+    assert.equal(await code(readDiscoveryOrder({DB: faulty(dbOf(ok), page, fault)}, {limit: 5})), 'film_discovery_unavailable', 'first page: ' + name);
+  }
+  assert.equal((await readDiscoveryOrder({DB: faulty(dbOf(ok), columns, boom)}, {limit: 5}).catch(error => error)).cause?.message, 'D1_ERROR: Network connection lost', 'the cause is kept');
+  // A genuinely empty successful page stays empty.
+  assert.deepEqual((await readDiscoveryOrder(envOf(ok), {limit: 5})).rows, []);
+
+  // A failed older seek after a valid same-key tail is unavailable, not a truncated page.
+  const rows = seedRows(300), file = migrated(78);
+  seed(file, rows);
+  const expected = reference(rows);
+  const tie = expected.filter(r => r.discoveredMs === 5_000_000_000_000);
+  const cursor = cursorOf(tie[tie.length - 4]); // three rows of the tie group remain
+  const real = await readDiscoveryOrder(envOf(file), {after: cursor, limit: 10});
+  assert.equal(real.rows.length, 10);
+  assert.deepEqual(real.rows.slice(0, 3).map(r => r.discoveredMs), [5_000_000_000_000, 5_000_000_000_000, 5_000_000_000_000]);
+  const olderOnly = text => /WHERE .* < \?|WHERE .*<\s*\?/.test(text.replace(/\s+/g, ' ')) && text.includes('ORDER BY') && !text.includes(' id > ');
+  for (const [name, fault] of Object.entries(faults)) assert.equal(await code(readDiscoveryOrder({DB: faulty(dbOf(file), olderOnly, fault)}, {after: cursor, limit: 10})), 'film_discovery_unavailable', 'older seek: ' + name);
 }
 
-// 2. Whole-catalog cursor paging equals the independent ordering for several page sizes, including pages that start inside the tie group and the zero class.
+// 2. Whole-catalog cursor paging equals the independent ordering at several page sizes.
 {
   const rows = seedRows(500);
   const file = migrated(78);
   seed(file, rows);
   const expected = reference(rows);
-  const before = JSON.stringify(sql(file, 'SELECT id, discovered_at_ms, discovery_source, discovery_generation, discovery_programme_run_id, discovery_proof_digest FROM film ORDER BY id'));
+  const before = JSON.stringify(sql(file, FACTS));
   const env = envOf(file);
   for (const size of [1, 7, 33, 100]) {
     const got = [];
@@ -65,51 +73,67 @@ function seed(file, rows) {
       if (!page.length) break;
       assert.ok(page.length <= size, 'bounded page');
       got.push(...page);
-      const last = page[page.length - 1];
-      after = {discoveredMs: last.discoveredMs, filmId: last.filmId};
+      after = cursorOf(page[page.length - 1]);
     }
     assert.deepEqual(got, expected, 'page size ' + size);
   }
-  assert.equal(new Set(expected.map(r => r.state)).size, 2, 'fixture has both proven and unknown rows');
-  assert.ok(expected.some(r => r.filmId.startsWith('film:Z')) && expected.some(r => r.filmId.startsWith('film:a')), 'mixed-case ids present');
-  // BINARY: uppercase 'Z' sorts before lowercase 'a' and 'm' inside one class.
+  assert.equal(new Set(expected.map(r => r.state)).size, 2, 'both proven and unknown rows');
+  // The live tuple that lacks only a generation is unknown on v78 (SQL NULL must not make it proven), and the oracle says so explicitly.
+  const missingGeneration = sql(file, "SELECT id FROM film WHERE discovery_source='discovery' AND discovery_generation IS NULL AND discovered_at_ms>0 AND discovery_proof_digest IS NOT NULL AND discovery_programme_run_id IS NOT NULL").map(r => r.id);
+  assert.ok(missingGeneration.length > 10);
+  for (const id of missingGeneration) assert.deepEqual(expected.find(r => r.filmId === id), {filmId: id, discoveredMs: 0, state: 'unknown'});
+  assert.ok(expected.some(r => r.filmId.startsWith('film:Z')) && expected.some(r => r.filmId.startsWith('film:a')), 'mixed-case ids');
   const zeros = expected.filter(r => r.discoveredMs === 0).map(r => r.filmId);
   assert.deepEqual(zeros, [...zeros].sort(), 'zero class is BINARY by id');
-  // The reader never writes.
-  assert.equal(JSON.stringify(sql(file, 'SELECT id, discovered_at_ms, discovery_source, discovery_generation, discovery_programme_run_id, discovery_proof_digest FROM film ORDER BY id')), before);
-  // A cursor on a row that no longer exists still resumes after its position (no row required).
+  assert.equal(JSON.stringify(sql(file, FACTS)), before, 'the read writes nothing');
   const resumed = await readDiscoveryOrder(env, {after: {discoveredMs: 5_000_000_000_000, filmId: 'film:0'}, limit: 3});
-  assert.equal(resumed.rows[0].discoveredMs, 5_000_000_000_000);
-  assert.ok(resumed.rows.every(r => r.discoveredMs <= 5_000_000_000_000));
-  // Input contract.
+  assert.equal(resumed.rows[0].discoveredMs, 5_000_000_000_000, 'a cursor needs no stored row');
   assert.equal(await code(readDiscoveryOrder(env, {limit: DISCOVERY_ORDER_LIMIT + 1})), 'film_discovery_bounded');
   assert.equal(await code(readDiscoveryOrder(env, {limit: 0})), 'film_discovery_bounded');
   assert.equal(await code(readDiscoveryOrder(env, {after: {discoveredMs: -1, filmId: 'film:x'}, limit: 3})), 'film_discovery_invalid');
   assert.equal(await code(readDiscoveryOrder(env, {after: {discoveredMs: 1, filmId: 'x'}, limit: 3})), 'film_discovery_invalid');
 }
 
-// 3. Bounded access on the real schema: every page kind seeks the index without a sort, and the work does not grow with the catalog.
+// 3. The statements the reader actually emits seek the index: same/zero by expression equality and id, older by expression range, no sort.
 {
-  const measure = size => {
-    const file = migrated(78);
-    seed(file, seedRows(size));
-    const e = DISCOVERY_ORDER_EXPR, s = DISCOVERY_ORDER_STATE;
-    const first = discoveryOrderSql('first').replace('LIMIT ?', 'LIMIT 100');
-    const older = `SELECT id AS film_id, ${e} AS discovered_ms, ${s} AS state FROM film WHERE ${e} < 8998500000000 ORDER BY ${e} DESC, id LIMIT 100`;
-    const tie = `SELECT id AS film_id, ${e} AS discovered_ms, ${s} AS state FROM film WHERE ${e} = 5000000000000 AND id > 'film:Z00014' ORDER BY id LIMIT 100`;
-    const zero = `SELECT id AS film_id, ${e} AS discovered_ms, ${s} AS state FROM film WHERE ${e} = 0 AND id > 'film:Z00014' ORDER BY id LIMIT 100`;
-    const offset = `SELECT id FROM film ORDER BY ${e} DESC, id LIMIT 100 OFFSET ${Math.floor(size * 0.75)}`;
-    for (const [name, text] of Object.entries({first, older, tie, zero})) {
-      const plan = planOf(file, text);
-      assert.match(plan, /USING INDEX film_discovery_order/, name + ': ' + plan);
-      assert.equal(/TEMP B-TREE|SCAN film(?! USING)/.test(plan), false, name + ' neither sorts nor scans: ' + plan);
+  const rows = seedRows(1200);
+  const file = migrated(78);
+  seed(file, rows);
+  const expected = reference(rows);
+  const seen = [];
+  const env = {DB: d1Standin(file, {onQuery: text => { if (/ORDER BY/.test(text) && /FROM film/.test(text) && !/pragma_table_info/.test(text)) seen.push(text); }})};
+  const tie = expected.filter(r => r.discoveredMs === 5_000_000_000_000), zero = expected.filter(r => r.discoveredMs === 0), distinct = expected.filter(r => r.discoveredMs > 5_000_000_000_000);
+  const pages = [
+    {}, // first
+    {after: cursorOf(distinct[Math.floor(distinct.length / 2)])}, // deep older
+    {after: cursorOf(tie[Math.floor(tie.length / 2)])}, // deep tie
+    {after: cursorOf(tie[tie.length - 31])}, // same tail then older
+    {after: cursorOf(zero[Math.floor(zero.length / 2)])}, // deep zero
+    {after: cursorOf(zero[zero.length - 31])} // terminal zero page
+  ];
+  for (const page of pages) await readDiscoveryOrder(env, {...page, limit: 100});
+  const kinds = {first: 0, same: 0, older: 0};
+  for (const text of seen) {
+    const plan = planOf(file, text);
+    assert.equal(/TEMP B-TREE/.test(plan), false, 'no sort: ' + plan);
+    if (/discovered_ms = |= \d+ AND id > '/.test(text) || / AND id > '/.test(text)) {
+      kinds.same++;
+      assert.match(plan, /SEARCH film USING INDEX film_discovery_order \(<expr>=\? AND id>\?\)/, 'same-key tail seeks expression and id: ' + plan);
+    } else if (/< \d+ ORDER BY/.test(text.replace(/\s+/g, ' '))) {
+      kinds.older++;
+      assert.match(plan, /SEARCH film USING INDEX film_discovery_order \(<expr><\?\)/, 'older seeks the expression range: ' + plan);
+    } else {
+      kinds.first++;
+      assert.match(plan, /USING INDEX film_discovery_order/, 'first walks the index in order: ' + plan);
     }
-    return {first: vmSteps(file, first), older: vmSteps(file, older), tie: vmSteps(file, tie), zero: vmSteps(file, zero), offset: vmSteps(file, offset)};
-  };
-  const small = measure(2000), large = measure(8000);
-  console.log('v78 reader VM steps at 2,000 / 8,000:', JSON.stringify({small, large}));
-  for (const key of ['first', 'older', 'tie', 'zero']) assert.ok(large[key] < small[key] * 1.5, key + ' does not grow with the catalog: ' + small[key] + ' / ' + large[key]);
-  assert.ok(large.zero < large.offset && large.older < large.offset, 'keyset beats walking an offset');
+  }
+  assert.deepEqual([kinds.first > 0, kinds.same > 0, kinds.older > 0], [true, true, true], 'every statement kind was emitted: ' + JSON.stringify(kinds));
+  // Two statements for a page that crosses the tie group; a terminal zero page ends without an older row.
+  const crossing = await readDiscoveryOrder(env, {after: cursorOf(tie[tie.length - 31]), limit: 100});
+  assert.equal(crossing.rows.slice(0, 30).every(r => r.discoveredMs === 5_000_000_000_000), true);
+  assert.ok(crossing.rows[30].discoveredMs < 5_000_000_000_000);
+  const terminal = await readDiscoveryOrder(env, {after: cursorOf(zero[zero.length - 31]), limit: 100});
+  assert.equal(terminal.rows.length, 30);
 }
 
 console.log('film-discovery-order-reader: ok');

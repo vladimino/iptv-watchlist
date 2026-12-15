@@ -258,7 +258,33 @@ export async function attributeHistoricalDiscovery(env,input){
 }
 
 function pageRow(row){
+ // A row that does not have the reader's shape is a malformed answer, not a page.
+ if(!row||typeof row!=='object'||typeof row.film_id!=='string'||!FILM_ID.test(row.film_id)||!Number.isSafeInteger(Number(row.discovered_ms))||Number(row.discovered_ms)<0||(row.state!=='proven'&&row.state!=='unknown'))throw failed('film_discovery_unavailable');
  return {filmId:row.film_id,discoveredMs:Number(row.discovered_ms),state:row.state};
+}
+
+// The reader's own storage boundary (AIR-942). A missing binding, a thrown read, a failed envelope or a result that is not an array is
+// film_discovery_unavailable and is never an empty page; only a genuinely absent or partial schema is film_discovery_schema.
+function readerDatabase(env){
+ const db=database(env);
+ if(!db||typeof db.prepare!=='function')throw failed('film_discovery_unavailable');
+ return db;
+}
+async function readRows(db,sql,params=[]){
+ let answer;
+ try{answer=await db.prepare(sql).bind(...params).all();}
+ catch(error){throw failed('film_discovery_unavailable',error);}
+ if(!answer||typeof answer!=='object'||answer.success===false||!Array.isArray(answer.results))throw failed('film_discovery_unavailable');
+ return answer.results;
+}
+async function requireReaderReady(db){
+ const columns=await readRows(db,"SELECT name FROM pragma_table_info('film')");
+ if(columns.some(row=>!row||typeof row.name!=='string'))throw failed('film_discovery_unavailable');
+ const names=new Set(columns.map(row=>row.name));
+ if(!COLUMNS.every(name=>names.has(name)))throw failed('film_discovery_schema');
+ const index=await readRows(db,"SELECT 1 AS present FROM sqlite_master WHERE type='index' AND name='film_discovery_order'");
+ if(index.some(row=>!row||Number(row.present)!==1))throw failed('film_discovery_unavailable');
+ if(index.length===0)throw failed('film_discovery_schema');
 }
 
 export async function readDiscoveryOrder(env,{after=null,limit=DISCOVERY_ORDER_LIMIT}={}){
@@ -270,17 +296,17 @@ export async function readDiscoveryOrder(env,{after=null,limit=DISCOVERY_ORDER_L
   if(typeof after.discoveredMs!=='number'||!Number.isSafeInteger(after.discoveredMs)||after.discoveredMs<0)throw failed('film_discovery_invalid');
   cursor={discoveredMs:after.discoveredMs,filmId:filmId(after.filmId)};
  }
- const db=database(env);
- await requireReady(db);
+ const db=readerDatabase(env);
+ await requireReaderReady(db);
  const rows=[];
  if(cursor){
-  const same=await many(db,discoveryOrderSql('same'),[cursor.discoveredMs,cursor.filmId,limit]);
+  const same=await readRows(db,discoveryOrderSql('same'),[cursor.discoveredMs,cursor.filmId,limit]);
   for(const row of same)rows.push(pageRow(row));
  }
  if(rows.length<limit){
   const older=cursor
-   ?await many(db,discoveryOrderSql('older'),[cursor.discoveredMs,limit-rows.length])
-   :await many(db,discoveryOrderSql('first'),[limit]);
+   ?await readRows(db,discoveryOrderSql('older'),[cursor.discoveredMs,limit-rows.length])
+   :await readRows(db,discoveryOrderSql('first'),[limit]);
   for(const row of older)rows.push(pageRow(row));
  }
  return {rows};
