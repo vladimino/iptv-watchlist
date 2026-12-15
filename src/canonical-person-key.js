@@ -11,7 +11,8 @@ export function stableJson(value) {
 }
 
 export const PERSON_SCHEMA_VERSION=58;
-export const PERSON_STATEMENT_CAP=60;
+// 66 keeps a 19-person merge and a 6-group split inside the cap after person_portrait_source adds one child UPDATE per merge and one per split group. The previous budget was 60.
+export const PERSON_STATEMENT_CAP=66;
 export const SCHEMES=Object.freeze(['tmdb_person','imdb_nm','wikidata','letterboxd_person']);
 export const OBTAINED=Object.freeze(['credit','external_ids','bridge','owner','legacy']);
 // Every object of migration 0058, by exact name. A prefix count is not capability proof: readiness and the O1 validation check these names (tests/migration-0058-canonical-person.mjs compares them with the file).

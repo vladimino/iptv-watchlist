@@ -1,5 +1,7 @@
-# AIR-490. Mutant-kill checks and runner wall-clock checks. A red run is a regression signal.
+# AIR-490. Mutant-kill checks, measurements and extended rehearsals. A red run is a regression signal.
 # It is not a needs of Deploy to Cloudflare and it is not a branch-protection required check.
+# AIR-948 CI-1: three independent groups. One group's failure does not cancel the others, and one file
+# does not skip the rest of its group. None of the groups is a deploy gate.
 # 04:17 UTC is 05:17 Europe/Madrid while the offset is UTC+1 and 06:17 while it is UTC+2.
 # Minute 17 avoids GitHub's documented high-load drop of scheduled runs at :00.
 name: Non-functional tests
@@ -18,9 +20,13 @@ concurrency:
 
 jobs:
   nonfunctional:
-    name: Non-functional tests
+    name: Non-functional ${{ matrix.group }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [mutation, performance, rehearsal]
 
     steps:
       - name: Checkout
@@ -40,10 +46,13 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Run non-functional tests
-        # AIR-490: --jobs 3 instead of the default 6 on the 4 vCPU runner. Run 44310326343 (18 Nov 2026) hit the 300 s per-file
-        # limit in both canonical-producer-driver-mutation halves while six heavy mutation files ran at once. The per-file
-        # timeout and fail-fast stay as they are.
-        run: npm test -- --suite non-functional --jobs 3
+        timeout-minutes: 80
+        run: |
+          if [ "${{ matrix.group }}" = "mutation" ]; then
+            npm test -- --suite non-functional --kind mutation --jobs 3 --continue-on-failure
+          else
+            npm test -- --suite non-functional --kind "${{ matrix.group }}" --jobs 1 --continue-on-failure --isolate-measurements
+          fi
         env:
           IPTV_TEST_REPORT: nonfunctional-report.json
 
@@ -51,7 +60,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: nonfunctional-test-report
+          name: nonfunctional-test-report-${{ matrix.group }}
           path: nonfunctional-report.json
           retention-days: 14
           if-no-files-found: warn

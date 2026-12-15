@@ -143,6 +143,35 @@ process.${stream}.write(out + '${marker}-LAST-LINE\\n'); }`;
     assert.match(result.stderr, /2 not started after the first failure/);
   }
 
+  // 3b. --continue-on-failure still fails the run and still starts the later files (nightly groups).
+  {
+    const dir = suite({
+      'a-fail.mjs': 'process.exit(1);',
+      'b.mjs': "console.log('ran after failure');",
+    });
+    const result = await run(['--dir', dir, '--serial', '--continue-on-failure']);
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /ran after failure/);
+    assert.doesNotMatch(result.stderr, /not started after the first failure/);
+  }
+
+  // 3c. A failure and a per-file timeout are both in the report; with --continue-on-failure the later file still runs and notStarted is empty.
+  {
+    const report = path.join(root, 'report-continue.json');
+    const dir = suite({
+      'a-fail.mjs': 'process.exit(2);',
+      'b-hang.mjs': 'setInterval(() => {}, 1000);',
+      'c-ok.mjs': "console.log('ran after timeout');",
+    });
+    const result = await run(['--dir', dir, '--serial', '--continue-on-failure', '--timeout-ms', '400'], {IPTV_TEST_REPORT: report});
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /ran after timeout/);
+    const written = JSON.parse(fs.readFileSync(report, 'utf8'));
+    assert.deepEqual(written.failed, ['a-fail.mjs', 'b-hang.mjs']);
+    assert.deepEqual(written.notStarted, []);
+    assert.equal(written.files.find(item => item.file === 'b-hang.mjs').ok, false);
+  }
+
   // 4. A file killed by a signal is a failure that names the signal.
   {
     const dir = suite({'a-signal.mjs': "process.kill(process.pid, 'SIGKILL'); await new Promise(r => setTimeout(r, 5000));"});

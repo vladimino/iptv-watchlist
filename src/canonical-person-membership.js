@@ -89,7 +89,7 @@ function errorOf(error) {
 
 async function commit(env, gate, statements, entities, tail) {
   if (statements.length > PERSON_STATEMENT_CAP) throw failed('film_person_bounded');
-  try { await fenced.commit(env, gate, statements, entities, tail); } catch (error) { throw errorOf(error); }
+  try { await fenced.commit(env, gate, statements, entities, tail, [], PERSON_STATEMENT_CAP); } catch (error) { throw errorOf(error); }
 }
 
 const latestMerge = async (db, ids) => {
