@@ -66,15 +66,24 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
 
 // 4. A repeat while the owner request is still persisting: the stored answer when it appears, else a bounded wait and `start_pending`, and the read-only manifest tool answers pending.
 {
- const w=await world(6,{virtualClock:true});
+ const w=await world(6,{logicalClock:true});
  const first=await batch(w,{invocationKey:KEY});const stored=await auxManifest(w,first.data.runId);assert.ok(stored,'the owner request stored its answer');
  const lease=leaseDoc(w);let restore=hideManifest(w,first.data.runId);setLease(w,{...lease,phase:'claim',expiresAt:Date.now()+180000});
- restore();
+ const held=leaseDoc(w);const writes=w.stats.writeBatches;
+ w.clock.mark();
+ w.clock.onWait(info=>{if(info.waits===1)restore();});
  const joined=await batch(w,{invocationKey:KEY});
- assert.equal(joined.status,200);assert.equal(joined.data.runId,first.data.runId);assert.equal(joined.data.status,'running','the stored answer is returned once it exists');
+ assert.equal(joined.status,200);assert.equal(joined.data.runId,first.data.runId);assert.equal(joined.data.lease.epoch,first.data.lease.epoch);assert.equal(joined.data.status,'running','the answer published after one missing poll is returned');
+ assert.equal(w.clock.waits,1,'the join observed one missing-manifest poll before the answer existed');
+ assert.equal(leaseDoc(w).epoch,held.epoch);assert.equal(leaseDoc(w).expiresAt,held.expiresAt,'an in-flight join does not renew the lease');
+ assert.equal(w.stats.writeBatches,writes,'an in-flight join writes nothing');
+ w.clock.onWait(null);
  restore=hideManifest(w,first.data.runId);
+ w.clock.mark();
  const pending=await batch(w,{invocationKey:KEY});
  assert.equal(pending.status,200,JSON.stringify(pending.data).slice(0,200));assert.equal(pending.data.status,'start_pending');assert.equal(pending.data.runId,first.data.runId);assert.equal(pending.data.epoch,first.data.lease.epoch);assert.equal(pending.data.retryAfterMs,2000);
+ assert.equal(w.clock.waits,10,'an answer that never appears is polled across the 10 s contract');
+ assert.equal(w.clock.advanced,10000,'the logical wait is JOIN_WAIT_MS');
  await nonFunctional('prediction-batch-start-keyed-join-bound',async()=>{
   const real=await world();
   const started=await batch(real,{invocationKey:KEY});assert.ok(await auxManifest(real,started.data.runId));

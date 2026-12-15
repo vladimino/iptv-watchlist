@@ -21,7 +21,7 @@ const SCENARIOS={
  'prediction-batch-start-keyed-join-bound':{file:'prediction-batch-start-keyed.mjs',marker:'waited>=9000'},
  'prediction-task-id-join-bound':{file:'prediction-task-id.mjs',marker:'waited>=9000'},
  'availability-source-refs-byte-sweep':{file:'availability-source-refs.mjs',marker:'the sweep crosses the boundary'},
- 'availability-source-refs-statement-step':{file:'availability-source-refs.mjs',marker:'the 10-byte walk finds the same legacy statement limit'},
+ 'availability-source-refs-statement-step':{file:'availability-source-refs.mjs',marker:'the 10-byte walk stops on the grid'},
  'availability-source-refs-production-payload':{file:'availability-source-refs.mjs',marker:'every show carries its LID at pad'},
  'availability-source-refs-wide-sweep':{file:'availability-source-refs.mjs',marker:'the sweep crosses several layouts'},
  'film-history-work-rss':{file:'film-history-work.mjs',marker:'baselineRssKb'},

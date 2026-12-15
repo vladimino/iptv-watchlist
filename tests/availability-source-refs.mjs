@@ -334,16 +334,25 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
   });
   // (b) per-statement cap: a show at the legacy statement limit publishes reference-less instead of failing.
   const big = len => [{id: 'b1', title: 'B', tmdbId: '201', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 201}}, shows: [{channelId: 'c', channel: 'C', start: 1000, end: 2000, epgTitle: 'x'.repeat(len)}]}];
+  const statementSized = error => error && error.code === 'published_epg_show';
+  const legacyPublishes = async len => { try { await runOn(big(len), {}, undefined); return true; } catch (error) { if (!statementSized(error)) throw error; return false; } };
   let lo = 88000, hi = 91000, good = 0;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    try { await runOn(big(mid), {}, undefined); good = mid; lo = mid + 1; } catch { hi = mid - 1; }
+    if (await legacyPublishes(mid)) { good = mid; lo = mid + 1; } else hi = mid - 1;
   }
   assert.ok(good > 88000 && good < 91000, 'found the legacy statement limit');
+  assert.equal(await legacyPublishes(good), true, 'the last accepted byte publishes');
+  assert.equal(await legacyPublishes(good + 1), false, 'the next byte is the statement-size refusal');
   await nonFunctional('availability-source-refs-statement-step', async () => {
-    let stepped = 0;
-    for (let len = 88000; len <= 91000; len += 10) { try { await runOn(big(len), {}, undefined); stepped = len; } catch { break; } }
-    assert.equal(stepped, good, 'the 10-byte walk finds the same legacy statement limit');
+    let stepped = 0, failed = null;
+    for (let len = 88000; len <= 91000; len += 10) {
+      if (await legacyPublishes(len)) stepped = len;
+      else { failed = len; break; }
+    }
+    const grid = good - good % 10;
+    assert.equal(stepped, grid, 'the 10-byte walk stops on the grid at or just below the exact maximum');
+    assert.equal(failed, stepped + 10, 'the next grid probe is the first that the statement cap refuses');
   });
   const edge = await runOn(big(good), {});
   assert.deepEqual(edge, [{source_lid: null, source_tmdb: null}], 'at the legacy limit the stage publishes reference-less rather than failing');
@@ -358,21 +367,22 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
 // Production case: a chunk mixing ~545 shows with 13 full documents measured 987.5 kB legacy and ~1.011 MB extended (cap 1 MB), so the whole stage fell back to reference-less every day.
 {
   const films = (count, pad) => Array.from({length: count}, (_, i) => ({id: 'l' + (1000 + i).toString(36), title: 'Film ' + i, tmdbId: String(1000 + i), tmdbLink: {status: 'resolved', link: {type: 'movie', id: 1000 + i}}, synopsis: 'я'.repeat(pad), shows: Array.from({length: 1 + (i % 2)}, (_, k) => ({channelId: 'ch' + (i % 40), channel: 'Channel ' + (i % 40), start: 1e12 + i * 1e6 + k * 1e5, end: 1e12 + i * 1e6 + k * 1e5 + 7e6, epgTitle: 'Film title ' + i, basis: 'title_year', matchReason: null}))}));
-  const publishAt = async (pad, setting) => {
+  const publishAt = async (count, pad, setting, cap) => {
     const file = chain(true); openAuthority(file);
-    const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting ? {AVAILABILITY_SOURCE_REFS: setting} : {})}, {programmeRunId: 'run-big', phase: 'published', expectedProgrammeRunId: null, programme: doc(films(1665, pad), 'run-big'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0});
+    const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting ? {AVAILABILITY_SOURCE_REFS: setting} : {})}, {programmeRunId: 'run-big', phase: 'published', expectedProgrammeRunId: null, programme: doc(films(count, pad), 'run-big'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, ...(cap ? {chunkBytes: cap} : {})});
     const rows = sql(file, 'SELECT COUNT(*) AS n, SUM(source_lid IS NOT NULL) AS lid, SUM(source_tmdb IS NOT NULL) AS tmdb FROM published_epg_show')[0];
-    return {out, rows, chunks: sql(file, 'SELECT COUNT(*) AS n FROM published_epg_stage_chunk')[0].n};
+    return {out, rows, chunks: sql(file, 'SELECT chunk_index AS i, content_sha256 AS sha FROM published_epg_stage_chunk ORDER BY chunk_index')};
   };
-  // Real caps, production-sized payload: references everywhere, no fallback. The 1,665-film stage is the nightly workload; core keeps the same assertions on the smaller pad below.
   await nonFunctional('availability-source-refs-production-payload', async () => {
     const pad = 700;
-    const {out, rows, chunks} = await publishAt(pad, 'on');
+    const {out, rows, chunks} = await publishAt(1665, pad, 'on');
     assert.equal(rows.n, 2497, 'the expected number of shows at pad ' + pad);
-    assert.ok(chunks >= 5, 'a multi-chunk stage at pad ' + pad);
+    assert.ok(chunks.length >= 5, 'a multi-chunk stage at pad ' + pad);
     assert.equal(out.refsReason, undefined, 'no fallback at payload pad ' + pad);
     assert.equal(rows.lid, rows.n, 'every show carries its LID at pad ' + pad);
     assert.equal(rows.tmdb, rows.n, 'every show carries its TMDB id at pad ' + pad);
+    const smaller = await publishAt(1665, 300, 'on'), off = await publishAt(1665, 300);
+    assert.deepEqual(smaller.chunks, off.chunks, 'the production-sized layout is identical with the setting on and off');
   });
   // The boundary itself: sweep the per-chunk byte cap across every legacy near-fit (same sweep as F7). Before AIR-851 the legacy chunk packed to the cap and the wider statements overflowed it, so about half of the caps
   // fell back to reference-less; now every cap that can hold a statement carries all the references.
@@ -386,11 +396,19 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
       assert.equal(out.refsReason, undefined, 'no fallback at byte cap ' + cap);
     }
   }
-  // The layout is identical whatever the setting (a stage resumes across a flip) and the legacy publication is unchanged.
-  for (const pad of [300]) {
-    const on = await publishAt(pad, 'on'), off = await publishAt(pad);
-    assert.equal(on.chunks, off.chunks, 'same chunk layout with the setting on and off at pad ' + pad);
-    assert.equal(off.out.refsReason, undefined, 'setting off is not a fallback');
+  // The 14-film fixture at one cap that the boundary sweep already knows can carry references. It is more than one chunk, and the hash does not depend on the setting.
+  {
+    const cap = 6000;
+    const publishFilms = async setting => {
+      const file = chain(true); openAuthority(file);
+      const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting ? {AVAILABILITY_SOURCE_REFS: setting} : {})}, {programmeRunId: 'run-b', phase: 'published', expectedProgrammeRunId: null, programme: doc(FILMS, 'run-b'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, chunkBytes: cap});
+      return {out, rows: sql(file, 'SELECT COUNT(*) AS n, SUM(source_lid IS NOT NULL) AS lid FROM published_epg_show')[0], chunks: sql(file, 'SELECT chunk_index AS i, content_sha256 AS sha FROM published_epg_stage_chunk ORDER BY chunk_index')};
+    };
+    const on = await publishFilms('on'), off = await publishFilms();
+    assert.ok(on.chunks.length >= 2, 'the 14-film fixture is more than one chunk at cap ' + cap);
+    assert.deepEqual(on.chunks, off.chunks, 'same chunk index and hash with the setting on and off');
+    assert.equal(on.out.refsReason, undefined);
+    assert.equal(on.rows.lid, on.rows.n, 'every show carries its LID');
     assert.equal(off.rows.lid, 0);
   }
 }
@@ -398,11 +416,15 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
 {
   const big = len => [{id: 'b1', title: 'B', tmdbId: '201', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 201}}, shows: [{channelId: 'c', channel: 'C', start: 1000, end: 2000, epgTitle: 'x'.repeat(len)}]}];
   const publishOne = async (file, films, setting, opts) => PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: setting}, {programmeRunId: 'run-w', phase: 'published', expectedProgrammeRunId: null, programme: doc(films, 'run-w'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, ...opts});
+  const statementSized = error => error && error.code === 'published_epg_show';
   let lo = 88000, hi = 91000, good = 0;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    try { const f = chain(true); openAuthority(f); await publishOne(f, big(mid), undefined); good = mid; lo = mid + 1; } catch { hi = mid - 1; }
+    try { const f = chain(true); openAuthority(f); await publishOne(f, big(mid), undefined); good = mid; lo = mid + 1; }
+    catch (error) { if (!statementSized(error)) throw error; hi = mid - 1; }
   }
+  try { const f = chain(true); openAuthority(f); await publishOne(f, big(good + 1), undefined); assert.fail('the next byte must be refused'); }
+  catch (error) { if (error && error.code === 'ERR_ASSERTION') throw error; assert.ok(statementSized(error), 'the next byte is a statement-size refusal, not another error: ' + error); }
   const edge = chain(true); openAuthority(edge);
   assert.equal((await publishOne(edge, big(good), 'on')).refsReason, 'layout_statement', 'a genuinely oversized unit names the statement cap');
   const noColumns = chain(false); openAuthority(noColumns);

@@ -443,6 +443,19 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
   assert.deepEqual(justEnough.retried[0].retry, {groupSize: 1});
   assert.deepEqual(justEnough.served.map(row => row.shortCode), lateSmall.codes.slice(45));
  }
+ {
+  // A page that cannot finish the archive hands back a cursor and the next request continues. The budget is a fraction of one full read, not the 11,096-entry document.
+  const mini = seedArchive(40, 'mini-continue', {conflictFrom: 30});
+  const admissions = admissionsOf(mini.codes, mini.adm);
+  const rows = candidateRows(verifiedDoc(mini.codes), SHA, {nowMs: Date.parse(AT), admissions, isRetryable: () => false});
+  const fullMini = await readArchiveEvidence({DB: d1Standin(mini.target, {maxBinds: 100})}, SHA, {codes: mini.codes, filmIds: mini.adm});
+  const tightBudget = fullMini.stats.queries - 1;
+  const continued = await walk({DB: d1Standin(mini.target, {maxBinds: 100})}, rows, admissions, {disposition: null, includeResolved: false, q: null}, {budget: {queries: tightBudget}});
+  assert.ok(continued.requests.length >= 2, 'a budget one query under a full read continues: ' + JSON.stringify({queries: fullMini.stats.queries, pages: continued.requests.length, stopped: continued.requests[0] && continued.requests[0].evidence && continued.requests[0].evidence.stoppedBy, incomplete: continued.incomplete && continued.incomplete.evidence}));
+  assert.equal(continued.requests[0].evidence.stoppedBy, 'budget');
+  assert.equal(continued.requests.every(page => page.spent.queries <= tightBudget), true);
+  assert.equal(continued.incomplete, undefined);
+ }
  await nonFunctional('identity-work-archive-15k-noise', async () => {
   // A first code whose isolated read costs between 400 and 800 queries, with its decisive row last in key order: a fresh page decides it.
   const firstFile = path.join(root, 'first.sqlite');

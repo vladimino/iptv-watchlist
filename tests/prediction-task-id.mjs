@@ -51,13 +51,19 @@ const submit=(w,taskId,run,items,extra={})=>w.api('batch/submit',{...(taskId?{ta
 
 // 3. (a) A repeat while the first start still prepares the manifest (claim phase, answer not stored): `start_pending` with the real run id and epoch, never `already_running`; the readback is pending.
 {
- const w=await world(6,{virtualClock:true});
+ const w=await world(6,{logicalClock:true});
  const first=await batch(w,'task15');assert.ok(await auxManifest(w,first.data.runId));
  const restore=hideManifest(w,first.data.runId);setLease(w,{...leaseDoc(w),phase:'claim',expiresAt:Date.now()+180000});
+ const held=leaseDoc(w);const writes=w.stats.writeBatches;
+ w.clock.mark();
  const pending=await batch(w,'task15');
  assert.equal(pending.status,200,JSON.stringify(pending.data).slice(0,200));assert.equal(pending.data.status,'start_pending');assert.equal(pending.data.runId,first.data.runId);assert.equal(pending.data.epoch,first.data.lease.epoch);
  assert.equal(pending.data.taskId,'task15');assert.equal(pending.data.read.tool,'prediction_batch_manifest');assert.ok(pending.data.retryAfterMs>0);
  assert.notEqual(pending.data.status,'already_running');
+ assert.equal(w.clock.waits,10,'the missing manifest is polled across the 10 s contract');
+ assert.equal(w.clock.advanced,10000,'the logical wait is JOIN_WAIT_MS, not a wall-clock sleep');
+ assert.equal(leaseDoc(w).epoch,held.epoch);assert.equal(leaseDoc(w).expiresAt,held.expiresAt,'a pending join does not renew the lease');
+ assert.equal(w.stats.writeBatches,writes,'a pending join writes nothing');
  await nonFunctional('prediction-task-id-join-bound',async()=>{
   const real=await world();
   const started=await batch(real,'task15');

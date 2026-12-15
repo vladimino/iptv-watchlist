@@ -1197,6 +1197,9 @@ export const FILES={
  "catalog-available-title-fence.mjs": {
   "suite": "core"
  },
+ "catalog-available-retention-contract.mjs": {
+  "suite": "core"
+ },
  "catalog-available-retention.mjs": {
   "suite": "non-functional",
   "kind": "performance",

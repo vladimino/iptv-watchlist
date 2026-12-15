@@ -23,7 +23,7 @@ export function migrated(upTo=Infinity){
 // `extra(n)` adds fields to film n (for example genres or a synopsis that fingerprint evidence cites).
 // AIR-553: `aux:'closed'` sets the marker to closed (ADR 0196); `aux:'d1'` goes r2 -> closed -> d1 (the only chain the schema allows) and flips the auxiliary-state marker (stage, sources, manifest, outbox in D1) and gives the Worker scope the PredictionAux module; `aux:'r2'` gives the module with the marker at r2
 // (the production default before the activation); without the option the module is absent, as in every older test.
-export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=Infinity,rowStats=null,policy=false,virtualClock=false}={}){
+export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=Infinity,rowStats=null,policy=false,logicalClock=false}={}){
  const hooks={write:null,query:null};
  const records=new Map(),etags=new Map();let revision=0;
  const bucket={
@@ -43,11 +43,12 @@ export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=
  const db=d1Standin(file,{rowStats,onQuery:text=>{stats.queries++;if(hooks.query)return hooks.query(text);},onBatch:async statements=>{stats.batches++;if(hooks.query)for(const item of statements)await hooks.query(item.text);if(!statements.every(item=>/^\s*SELECT/i.test(item.text))){stats.writeBatches++;if(hooks.write)await hooks.write(statements,stats.writeBatches);}}});
  const env={BUCKET:bucket,DB:db,PREDICTION_DB_REQUIRED:'on'};
  const module=scope?PredictionD1:{...PredictionD1,scopeRequest:undefined};
- // A virtual clock advances only when the Worker waits. JOIN_WAIT_MS stays 10s in production; the core suite does not sleep it.
- let virtualNow=Date.now();
- const VirtualDate=new Proxy(Date,{apply(target,thisArg,args){return args.length?new target(...args):new target(virtualNow);},construct(target,args){return args.length?new target(...args):new target(virtualNow);},get(target,prop){if(prop==='now')return ()=>virtualNow;const value=target[prop];return typeof value==='function'?value.bind(target):value;}});
- const virtualSetTimeout=(fn,ms)=>{virtualNow+=Number(ms)||0;queueMicrotask(fn);return 1;};
- const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date:virtualClock?VirtualDate:Date,Intl,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console:capture,setTimeout:virtualClock?virtualSetTimeout:setTimeout,clearTimeout,DiscoveryAuthority:Authority,PredictionD1:module,PredictionAux,encodeURIComponent,decodeURIComponent});
+ // A logical clock moves only when a scheduled wait fires, and by that delay. Date is a real Date. No timer handle is kept. JOIN_WAIT_MS in the Worker is unchanged.
+ let logical=Date.now(),waits=0,markAt=logical,markWaits=0;
+ const waitHook={fn:null};
+ class ClockDate extends Date{static now(){return logical;}constructor(...args){super(...(args.length?args:[logical]));}}
+ const logicalSetTimeout=(fn,ms)=>{const delay=Number(ms)||0;queueMicrotask(()=>{logical+=delay;waits++;if(waitHook.fn)waitHook.fn({delay,waits:waits-markWaits,advanced:logical-markAt});fn();});return 0;};
+ const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date:logicalClock?ClockDate:Date,Intl,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console:capture,setTimeout:logicalClock?logicalSetTimeout:setTimeout,clearTimeout:logicalClock?()=>{}:clearTimeout,DiscoveryAuthority:Authority,PredictionD1:module,PredictionAux,encodeURIComponent,decodeURIComponent});
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
  if(policy)for(const f of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js'])vm.runInContext(fs.readFileSync(f,'utf8'),ctx);
  for(const f of ['src/sources.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(f,'utf8').replace('export default','globalThis.worker='),ctx);
@@ -74,7 +75,8 @@ export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=
  const fingerprint={fingerprintSchemaVersion:1,plotMechanics:['heist','investigation'],execution,moodLabels:['мрачный','напряжённый'],strengths:['A causal puzzle'],risks:['Mixed payoff'],confidence:'medium',sourceBasis:'model_knowledge',sourceRefs:['model_knowledge']};
  const prediction={predictedRating:3.5,probability4Plus:.45,confidence:'medium',matchSignals:['Investigation'],mainRisk:'Mixed payoff',moodLabels:['мрачный','напряжённый']};
  const manifests=new Map();
- return {records,file,env,db,stats,hooks,api,rawApi,logs,ctx,fingerprint,prediction,
+ const clock={mark(){markAt=logical;markWaits=waits;},onWait(fn){waitHook.fn=fn;},get waits(){return waits-markWaits;},get advanced(){return logical-markAt;}};
+ return {records,file,env,db,stats,hooks,api,rawApi,logs,ctx,fingerprint,prediction,clock,
   // Batch runner v2 (the only runner since ADR 0167): rebuild the queue, then one batch start whose answer is the manifest (runId, lease.epoch, films).
   async reconcileAndStart(body={}){const built=await api('queue/reconcile',{});const start=await api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:LABEL_STARTS?'scheduled':'manual',capacity:{remainingPercent:100},...body});if(start.status===200&&start.data.runId)manifests.set(start.data.runId,{manifest:start.data,sent:new Set()});return {built,start};},
   // One film per batch submit: the next manifest film of the run not yet sent. Returns the answer and the D1 round trips of the submit.
