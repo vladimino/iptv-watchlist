@@ -19,6 +19,7 @@ const steps = (file) => { const r = sqliteSync([file], {input: '.stats vmstep\n'
   exec(file, `INSERT INTO person (id, role_id, contract_version, updated_at) VALUES ('${PERSON}', 'tmdb_actor/62', 1, '${T}');`);
   exec(file, `INSERT INTO person_record (record_id, person_id, source, created_at, updated_at) VALUES ('${PERSON}', '${PERSON}', 'tmdb', '${T}', '${T}');`);
   exec(file, `WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<4999) INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) SELECT '${FILM}','${PERSON}','${PERSON}','actor',CASE WHEN i%2=0 THEN 'legacy' ELSE 'tmdb' END,i,NULL,NULL,'${T}' FROM n;`);
+  exec(file, 'DROP INDEX IF EXISTS film_person_credit_record_by_rank;');
   const before = Number(sql(file, 'SELECT version FROM schema_contract WHERE id=1')[0].version);
   const started = Date.now();
   const built = sqliteSync([file], {input: '.stats vmstep\n' + DDL + '\n', encoding: 'utf8', maxBuffer: 1 << 28});
@@ -37,5 +38,5 @@ const steps = (file) => { const r = sqliteSync([file], {input: '.stats vmstep\n'
   const a = steps(small), b = steps(large);
   assert.ok(b <= a * 1.2 + 500, `dense cast does not grow with both ranks filled (${a} VM steps at 200, ${b} at 20000)`);
   fs.rmSync(file, {force: true}); fs.rmSync(small, {force: true}); fs.rmSync(large, {force: true});
-  console.log('film person credit rank profile: 5000-row build and dense comparison: ok');
+  console.log(`film person credit rank profile: 5000-row build ${buildSteps} VM steps, dense ${a} at 200 and ${b} at 20000: ok`);
 }

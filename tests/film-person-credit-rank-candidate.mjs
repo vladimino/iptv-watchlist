@@ -1,5 +1,5 @@
-// AIR-764: the unnumbered film_person_credit_record_by_rank admission on the repository chain head. Offline sqlite only.
-// No number is reserved and no file is added under migrations/NNNN. The production operator is not extended here.
+// AIR-764: 0080 is the admitted film_person_credit_record_by_rank carrier. The builder still follows the live chain head.
+// Offline sqlite only. Applying 0080 to production is a separate owner GO.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
@@ -15,21 +15,26 @@ let copies = 0;
 const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies++) + '.sqlite'); fs.copyFileSync(file, target); return target; };
 
 const headInfo = chainHead();
-assert.equal(numberedCarrier(), null, 'the rank index is not in the numbered chain');
-assert.equal(headInfo.file, '0079_person_portrait_source.sql');
-assert.ok(headInfo.version >= 79);
+const numbered = numberedCarrier();
+assert.equal(numbered.file, '0080_film_person_credit_record_rank.sql');
+assert.equal(numbered.version, 80);
+assert.ok(headInfo.version >= 80, 'the chain head may grow past 0080; the admitted carrier stays 0080');
+assert.deepEqual(statementsOf(numbered.text), buildCandidate({predecessor: 79}).statements);
 const body = carrierBody();
 assert.equal(body, DDL);
 assert.equal(statementsOf(body).length, 1);
 assert.equal(COLUMNS.length, 5);
+const growth = buildCandidate({predecessor: headInfo.version});
+assert.equal(growth.next, headInfo.version + 1, 'a later head gets its own successor; 0080 stays the admitted rank file');
 
 const T = '2026-12-15T10:00:00.000Z';
 const FILM = 'film:tmdb:1';
 const PERSON = 'person:tmdb_actor/62';
-const head = migrated(headInfo.version);
-assert.equal(version(head), headInfo.version);
-const candidate = buildCandidate({predecessor: headInfo.version});
-assert.equal(candidate.next, headInfo.version + 1, 'successor of the repository head only; 0079 is assigned to AIR-898 and is not this package');
+const PREDECESSOR = 79;
+const head = migrated(PREDECESSOR);
+assert.equal(version(head), PREDECESSOR);
+const candidate = buildCandidate({predecessor: PREDECESSOR});
+assert.equal(candidate.next, 80);
 assert.equal(candidate.statements.length, 3);
 assert.equal(candidate.statements[0].startsWith('INSERT INTO schema_contract'), true);
 assert.equal(candidate.statements[1] + ';', DDL);
@@ -59,7 +64,7 @@ async function applyBatch(file, statements) {
 
 const applied = copyOf(head);
 await applyBatch(applied, candidate.statements);
-assert.equal(version(applied), headInfo.version + 1);
+assert.equal(version(applied), 80);
 assert.equal(sql(applied, 'SELECT COUNT(*) AS n FROM schema_contract')[0].n, 1);
 assert.equal(sql(applied, `SELECT sql FROM sqlite_master WHERE type='index' AND name='${INDEX}'`)[0].sql + ';', DDL);
 assert.deepEqual(credits(applied), beforeCredits, 'the credit count and bounds are unchanged');
@@ -70,41 +75,40 @@ assert.equal((plan.match(/SEARCH film_person_credit_record USING (COVERING )?IND
 
 const again = copyOf(applied);
 await assert.rejects(applyBatch(again, candidate.statements));
-assert.equal(version(again), headInfo.version + 1);
+assert.equal(version(again), 80);
 assert.deepEqual(credits(again), beforeCredits);
 assert.equal(sql(again, 'SELECT COUNT(*) AS n FROM schema_contract')[0].n, 1);
 
 const wrong = copyOf(head);
-run(wrong, 'DROP TRIGGER schema_contract_no_downgrade; UPDATE schema_contract SET version = ' + (headInfo.version - 1) + ' WHERE id = 1;');
+run(wrong, 'DROP TRIGGER schema_contract_no_downgrade; UPDATE schema_contract SET version = ' + (PREDECESSOR - 1) + ' WHERE id = 1;');
 run(wrong, "CREATE TRIGGER schema_contract_no_downgrade BEFORE UPDATE OF version ON schema_contract FOR EACH ROW WHEN NEW.version < OLD.version BEGIN SELECT RAISE(ABORT, 'schema_contract_downgrade'); END;");
 const wrongAttempt = copyOf(wrong);
 await assert.rejects(applyBatch(wrongAttempt, candidate.statements));
-assert.equal(version(wrongAttempt), headInfo.version - 1);
+assert.equal(version(wrongAttempt), PREDECESSOR - 1);
 assert.equal(names(wrongAttempt).has(INDEX), false);
 assert.deepEqual(credits(wrongAttempt), beforeCredits);
-assert.deepEqual(sql(wrongAttempt, 'SELECT id, version FROM schema_contract'), [{id: 1, version: headInfo.version - 1}]);
+assert.deepEqual(sql(wrongAttempt, 'SELECT id, version FROM schema_contract'), [{id: 1, version: PREDECESSOR - 1}]);
 
 const collided = copyOf(head);
 run(collided, `CREATE TABLE ${INDEX} (id INTEGER);`);
 const collidedAttempt = copyOf(collided);
 await assert.rejects(applyBatch(collidedAttempt, candidate.statements));
-assert.equal(version(collidedAttempt), headInfo.version);
+assert.equal(version(collidedAttempt), PREDECESSOR);
 assert.equal(sql(collidedAttempt, `SELECT type FROM sqlite_master WHERE name='${INDEX}'`)[0].type, 'table', 'a non-index object of the same name is left in place');
 assert.deepEqual(credits(collidedAttempt), beforeCredits);
 assert.deepEqual(sql(collidedAttempt, 'SELECT id, version FROM schema_contract'), beforeContract);
 
 const late = copyOf(head);
 await assert.rejects(applyBatch(late, [...candidate.statements, DDL]));
-assert.equal(version(late), headInfo.version, 'a second CREATE after the bump rolls the batch back, including the version');
+assert.equal(version(late), PREDECESSOR, 'a second CREATE after the bump rolls the batch back, including the version');
 assert.equal(names(late).has(INDEX), false);
 assert.deepEqual(credits(late), beforeCredits);
 assert.deepEqual(sql(late, 'SELECT id, version FROM schema_contract'), beforeContract);
 
 const full = migrated();
 assert.equal(version(full), headInfo.version);
+assert.equal(sql(full, `SELECT sql FROM sqlite_master WHERE name='${INDEX}'`)[0].sql + ';', DDL, 'the numbered chain already carries the admitted index');
 seed(full);
-await applyBatch(full, buildCandidate({predecessor: version(full)}).statements);
-assert.equal(version(full), headInfo.version + 1);
 assert.equal(sql(full, 'PRAGMA integrity_check')[0].integrity_check, 'ok');
 assert.equal(sql(full, `SELECT COUNT(*) AS n FROM ${TABLE}`)[0].n, 2);
 assert.deepEqual(sql(full, 'SELECT mode, generation FROM film_person_authority WHERE id=1'), [{mode: 'd1', generation: 2}]);

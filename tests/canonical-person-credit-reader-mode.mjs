@@ -155,7 +155,7 @@ function world() {
   const steps = (file, limit) => { const r = sqliteSync([file], {input: '.stats vmstep\n' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',${limit},'${FILM}',${limit}`) + ';\n', encoding: 'utf8', maxBuffer: 1 << 28}); const m = /VM-steps: (\d+)/.exec(String(r.stdout)); assert.ok(m, 'the sqlite3 shell reports VM steps'); return Number(m[1]); };
   const castOf = (rows, source) => {
     const file = world();
-    exec(file, RANK_INDEX);
+    exec(file, 'DROP INDEX IF EXISTS film_person_credit_record_by_rank;\n' + RANK_INDEX);
     mode(file, 'canonical');
     // one holder's large duplicate group of one source: the other rank's probe finds nothing, the own rank's probe finds a huge group
     exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit_record SELECT '${FILM}','${H}','${H}','actor','${source}',1000+i,NULL,NULL,'${AT}' FROM n;`);

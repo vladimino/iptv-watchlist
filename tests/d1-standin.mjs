@@ -18,7 +18,15 @@ export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=n
  const LIMIT=limits.map(([name,value])=>'.limit '+name+' '+Number(value)+'\n').join(''),unlimit=text=>limits.reduce((out,[name,value])=>out.replace(new RegExp('^\\s*'+name+' '+Number(value)+'\\r?\\n'),''),String(text));
  const calls={queries:0,batches:0,statements:0};
  const sqlite=(sql,json)=>{const result=sqliteSync([...(json?['-json']:[]),'-bail',file],{input:LIMIT+'PRAGMA foreign_keys=ON;\n'+sql});if(result.status!==0)throw new Error(result.stderr.trim()||'sqlite failed');return unlimit(result.stdout);};
- const rows=text=>{const out=sqlite(text+';',true).trim();const list=out?JSON.parse(out):[];if(rowStats)rowStats.read+=list.length;return list;};
+ const rows=text=>{
+  if(/^\s*EXPLAIN\s+QUERY\s+PLAN\b/i.test(text)){
+   const out=sqlite(text.replace(/;\s*$/,'')+';',false);
+   const list=out.split('\n').map(line=>line.trim()).filter(line=>line&&line!=='QUERY PLAN').map(detail=>({detail}));
+   if(rowStats)rowStats.read+=list.length;
+   return list;
+  }
+  const out=sqlite(text+';',true).trim();const list=out?JSON.parse(out):[];if(rowStats)rowStats.read+=list.length;return list;
+ };
  const changed=text=>{if(!rowStats){sqlite(text);return;}const out=sqlite(text+'\nSELECT total_changes() AS n;',true).trim();if(out){const list=JSON.parse(out);rowStats.written+=Number(list[list.length-1]?.n)||0;}};
  const statement=(sql,params)=>{
   if(maxBinds!=null&&params.length>maxBinds)throw new Error('D1_ERROR: too many SQL variables at offset 0: SQLITE_ERROR');
