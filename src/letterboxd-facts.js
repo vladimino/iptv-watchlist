@@ -935,15 +935,24 @@ function recordRatingChange(record,incoming,effective){
    if(!factKey){conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;}
    const observations=await exportObservations(factKey,item,origin),floors=await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,links,observations,{floors});
    tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
-   films.push({lid:item.lid,factKey:result.factKey,observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
+   films.push({lid:item.lid,factKey:result.factKey,filmId:result.filmId||null,relational:result.relational===true,observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
   }
   await projectRecords(env,records);
   // Read back: every fact this import made current is still current, or a greater observation replaced it.
+  // After Stage A is open the authority is the relational fact row. The legacy fact document is not a fallback.
   for(const film of films.filter(film=>!film.conflict)){
-   const {value:stored}=await readJSON(env,recordKey(film.factKey));
    for(const {fact,outcome} of film.outcomes){
     if(outcome!=='new'&&outcome!=='replaces')continue;
-    const mine=film.observations.find(item=>item.fact===fact),current=stored?.[fact];
+    const mine=film.observations.find(item=>item.fact===fact);
+    let current;
+    if(film.relational){
+     if(typeof PersonalStageA==='undefined'||!film.filmId)throw new FactsError('readback_failed','Fact '+fact+' has no relational readback');
+     try{current=await PersonalStageA.readCommittedFact(env,film.filmId,fact);}
+     catch(error){if(error&&error.code==='stage_a_unavailable')throw new FactsError('readback_failed','Stage A is not the open authority for '+fact);throw error;}
+    }else{
+     const {value:stored}=await readJSON(env,recordKey(film.factKey));
+     current=stored?.[fact];
+    }
     if(!current||current.observationId!==mine.observationId&&compareObservations(current,mine.observation)<=0)throw new FactsError('readback_failed','Fact '+fact+' is not current after commit');
    }
   }

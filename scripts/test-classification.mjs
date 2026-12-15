@@ -2358,6 +2358,9 @@ export const FILES={
  "letterboxd-baseline-admin-recovery.mjs": {
   "suite": "core"
  },
+ "letterboxd-baseline-stage-a-readback.mjs": {
+  "suite": "core"
+ },
  "letterboxd-baseline-chunks.mjs": {
   "suite": "core"
  },

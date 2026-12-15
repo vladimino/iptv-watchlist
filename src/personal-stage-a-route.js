@@ -52,6 +52,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const foreign=(observations||[]).filter(item=>item.fact!=='rating'&&item.fact!=='watched'&&item.fact!=='watchlist');
  if(foreign.length)throw refuse('stage_a_unrouted');
  const watchlist=(observations||[]).filter(item=>item.fact==='watchlist');
+ if(personal.length&&watchlist.length)throw refuse('stage_a_unrouted');
  if(!personal.length&&watchlist.length)return {handled:false};
  const db=database(env);
  const filmId=await filmOf(db,links||{});
@@ -65,7 +66,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
   if(watchlist.length)return {handled:false};
   if(!record.links.letterboxd&&record.links.tmdb==null)return {handled:false};
   if(guards.length)await db.batch(guards.map(([sql,params])=>db.prepare(sql).bind(...(params||[]))));
-  return {handled:true,result:{factKey,record,outcomes:[],relational:true}};
+  return {handled:true,result:{factKey,filmId,record,outcomes:[],relational:true}};
  }
  const outcomes=[];
  for(const item of personal){
@@ -76,7 +77,16 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
   if((kind!=='rating'&&kind!=='watched')||!floor)continue;
   await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards});
  }
- return {handled:true,result:{factKey,record,outcomes,relational:true}};
+ return {handled:true,result:{factKey,filmId,record,outcomes,relational:true}};
+}
+
+// The commit readback of a relational fact. A missing row is null. A stage that is not the open flip is a refusal, never a document.
+export async function readCommittedFact(env,filmId,kind){
+ const marker=await stageAMarker(env);
+ if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
+ const row=await database(env).prepare('SELECT observation_id,observed_at,source,value FROM personal_fact WHERE film_id=? AND kind=?').bind(filmId,kind).first();
+ if(!row)return null;
+ return {observationId:row.observation_id,observedAt:row.observed_at,source:row.source,value:row.value};
 }
 
 export async function effectiveWatched(env,tmdb){
