@@ -2018,6 +2018,9 @@ export const FILES={
  "film-discovery-order-candidate.mjs": {
   "suite": "core"
  },
+ "film-discovery-order-reader.mjs": {
+  "suite": "core"
+ },
  "film-history.mjs": {
   "suite": "core"
  },
