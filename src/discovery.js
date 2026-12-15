@@ -978,11 +978,13 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  };
  // ADR 0232 (AIR-743): the lawful owner of this generation records a pending receipt for every captured Watchlist change that has none. Best effort and bounded; capture off or absent acknowledgement objects do nothing, and a refusal never fails the chunk. Settlement itself runs after the replay slice, so this recording does not spend that slice.
  const receiptSameRun=!!last?.programmeRunId&&last.programmeRunId===source.programmeRunId;
- let receiptResume=null;
+ const storedReceipt=receiptSameRun&&last?.receiptAfter&&typeof last.receiptAfter==='object'&&Number.isInteger(last.receiptAfter.version)?last.receiptAfter:null;
+ let receiptResume=storedReceipt;
  if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoveryAck!=='undefined'&&typeof WatchlistDiscoveryAck.recordPendingReceipts==='function'){
   try{
-   const recorded=await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,afterVersion:receiptSameRun&&Number.isInteger(last?.receiptAfter)?last.receiptAfter:null});
-   receiptResume=Number.isInteger(recorded?.resumeAfter)?recorded.resumeAfter:null;
+   const recorded=await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,afterVersion:storedReceipt?storedReceipt.version:null,afterKind:typeof storedReceipt?.kind==='string'?storedReceipt.kind:'',afterLid:typeof storedReceipt?.lid==='string'?storedReceipt.lid:'',shouldStop:()=>Date.now()>=walkDeadline});
+   const safe=recorded?.resumeAfter&&typeof recorded.resumeAfter==='object'&&Number.isInteger(recorded.resumeAfter.version)?recorded.resumeAfter:null;
+   receiptResume=recorded?.ok===false?(safe||storedReceipt):safe;
   }catch{}
  }
  const selectAfter=typeof last?.selectAfter==='string'?last.selectAfter:'';
@@ -1472,7 +1474,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  if(!selected.items.length&&remaining===0)nextAfter=selected.after||'';
  const nextTouchAfter=selected.touches.length?selected.touchAfter||touchAfter:touchAfter;
- const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||replayRun.complete===false||(bindRun&&bindRun.complete===false&&!bindRun.stale)||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),replayStats,timings};
+ const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||replayRun.complete===false||(bindRun&&bindRun.complete===false&&!bindRun.stale)||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),replayStats,timings};
  try{await fence();}catch(e){throw lost(e,'final');}
  // `preCommitMs` is what the stored status carries: the time up to its own write. The status write, the continuation
  // checkpoint and the total through that checkpoint are measured after the writes and reach only the returned
@@ -1952,7 +1954,7 @@ function continuationAfterChunk(result,budget,hopId,at,programmeRunId){
  }
  if(result.stage==='backoff'||result.retryAt&&!result.checked)return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:budget,nextCatchUpAt:result.retryAt||nextCatchUpAt(),retryAt:result.retryAt||null,programmeRunId:result.programmeRunId??programmeRunId??null,...(result.fenceCollisions?{fenceCollisions:result.fenceCollisions,fenceFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),fenceCause:diagnosticCode(FENCE_CAUSES,result.fenceCause),fenceBasis:diagnosticCode(FENCE_BASES,result.fenceBasis)}:{}),...(result.availabilityCollisions?{availabilityCollisions:result.availabilityCollisions,availabilityFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),availabilityCause:diagnosticCode(FENCE_CAUSES,result.availabilityCause),availabilityBasis:diagnosticCode(FENCE_BASES,result.availabilityBasis)}:{})};
  if(result.retryAt)return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:Math.max(0,budget-1),nextCatchUpAt:result.retryAt,retryAt:result.retryAt,programmeRunId:result.programmeRunId??null};
- if(result.remaining===0&&!(result.cheapRemaining>0)&&!(result.deferred>0)&&!(result.waitingRetry>0)&&!result.legacyPending&&!result.error)return {stage:'complete',reason:null,at,hopId,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
+ if(result.remaining===0&&!(result.cheapRemaining>0)&&!(result.deferred>0)&&!(result.waitingRetry>0)&&!result.legacyPending&&!result.error&&result.receiptAfter==null)return {stage:'complete',reason:null,at,hopId,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
  if(budget<=1)return {stage:'paused',reason:'chunk_budget',at,hopId,remainingChunks:0,nextCatchUpAt:nextCatchUpAt(),retryAt:null,programmeRunId:result.programmeRunId??null};
  return {stage:'paused',reason:null,at,hopId,remainingChunks:budget-1,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
 }
@@ -2760,3 +2762,5 @@ async function discoveryPipelineStatus(env){
  pipeline.discoveryExecutor=await discoveryExecutorReadout(env,continuation,{workflow:workflowRecord,queue:queueState});
  return pipeline;
 }
+globalThis.discoveryContinuationAfterChunk=continuationAfterChunk;
+globalThis.discoveryContinuationDecision=continuationDecision;

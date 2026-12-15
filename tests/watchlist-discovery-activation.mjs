@@ -117,7 +117,7 @@ const fill=(target,acked,open)=>{
  }
  sql(target,text);
 };
-const measure=(target,sqlText)=>{const out=spawnSync('sqlite3',[target],{input:'.mode list\n.stats on\n'+sqlText+';',encoding:'utf8'}).stdout;return {steps:Number(/Virtual Machine Steps:\s+(\d+)/.exec(out)[1]),rows:out.split('\n').filter(line=>/^s1\|/.test(line)).length};};
+const measure=(target,sqlText)=>{const out=spawnSync('sqlite3',[target],{input:'.mode list\n.stats on\n'+sqlText+';',encoding:'utf8'}).stdout;return {steps:Number(/Virtual Machine Steps:\s+(\d+)/.exec(out)[1]),rows:out.split('\n').filter(line=>/^added\|/.test(line)).length};};
 const fresh=copy();fill(fresh,0,25);
 const later=copy();fill(later,1500,25);
 const tail=copy();fill(tail,25,0);
