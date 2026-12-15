@@ -19,7 +19,15 @@ Read-only census on `main` `695e9fa5` (2026-12-15). No production call, no impor
 
 In-repo production caller of `/api/letterboxd/baseline/`: `src/worker.js` dispatches the prefix to `handleBaselineRequest`. No workflow, cron, Personal module or Admin module fetches that URL. Admin calls `commitBaselineChunk` directly.
 
-Other readers of the CLI module: `scripts/letterboxd-display-exclusion.mjs` imports `loadVerifiedPlan` and `planItem` (offline, no HTTP). Tests import the script or call `handleBaselineRequest` in process (`tests/letterboxd-baseline-import.mjs`, `tests/letterboxd-baseline-chunks.mjs`, `tests/letterboxd-inferred.mjs`, `tests/letterboxd-admission-callers.mjs`, `tests/letterboxd-admission-closed.mjs`, `tests/admin-letterboxd-archive-api.mjs` for `planItem`). GitHub workflows do not name the script. `src/personal-control.js` stores `identity_kind` on a planned import row and does not call the route.
+Other readers of the CLI module: `scripts/letterboxd-display-exclusion.mjs` imports `ImportError`, `loadVerifiedPlan` and `planItem`. `build` requires `--plan` to match the ZIP and requires the snapshot to reproduce the plan items as `accepted` matches only. An inferred item in that plan fails the comparison. The script performs no HTTP call. Tests import the script or call `handleBaselineRequest` in process (`tests/letterboxd-baseline-import.mjs`, `tests/letterboxd-baseline-chunks.mjs`, `tests/letterboxd-inferred.mjs`, `tests/letterboxd-admission-callers.mjs`, `tests/letterboxd-admission-closed.mjs`, `tests/admin-letterboxd-archive-api.mjs` for `planItem`). GitHub workflows do not name the script. `src/personal-control.js` stores `identity_kind` on a planned import row and does not call the route.
+
+## Shared chunk key
+
+`letterboxd/imports/<sha>/chunks/<n>.intent.json` and `.receipt.json` are one namespace. Admin `lbaOwnBaseline` returns `foreign` when the stored `itemsHash` is not the Admin plan hash, and `commitBaselineChunk` throws `chunk_conflict` (Admin surfaces `idempotency_conflict`). A CLI plan that included inferred rows, or that chunked a different item order, does not match an accepted-only Admin plan of the same ZIP and the same chunk index. Admin must not complete, overwrite or renumber that object. Same hash replays. Different hash stops and leaves the intent or receipt, including facts written before a missing receipt. No automatic retry and no production read of those keys is part of this census.
+
+## Finds reader
+
+Runtime Finds reads only `letterboxd/display-exclusion.json` on the catalog request. The runbook `docs/runbooks/finds-display-exclusion.md` builds a new file from `--zip`, `--plan`, `--snapshot` and `--view-index-d1`, then an owner places the object out of band. There is no Worker writer for that object. A fresh list still needs an accepted-only plan directory. The deletion keeps that offline input and a compatibility test; it does not add a remote writer or an inferred admission. The placed object remains the reader input until a separate placement.
 
 `scripts/letterboxd-reconcile.mjs` does not import the CLI. The runbook option `--imported` points at a private `plan.jsonl` the operator already has.
 
@@ -37,4 +45,4 @@ Admin facts apply never enters A–C. That is why retiring the HTTP prefix remov
 
 ## Not established
 
-Whether any production intent or receipt for this route is unfinished. Whether the owner still runs `plan` in order to feed `letterboxd-display-exclusion.mjs`. Historical evidence files that mention the route were not re-executed.
+Whether any production intent or receipt for this route is unfinished. This census does not read production. Historical evidence files that mention the route were not re-executed. The date the owner last built a Finds exclusion list is not in the repository; the builder's code requirement for an accepted-only plan is.
