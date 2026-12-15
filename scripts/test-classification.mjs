@@ -1154,6 +1154,9 @@ export const FILES={
  "catalog-available-fields.mjs": {
   "suite": "core"
  },
+ "catalog-available-field-bytes.mjs": {
+  "suite": "core"
+ },
  "catalog-available-user-facts.mjs": {
   "suite": "core"
  },
