@@ -10,7 +10,7 @@
 //   - HANDOVER: at the statement budget the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor writes only after it acquires its own lease.
 import {drain,hasRunnableWork,idleProof,BUDGET,DEFER_MINUTES,countingEnv} from './catalog-enrichment-drain.js';
 import {readControl,readUniversal} from './catalog-enrichment-store.js';
-import {deliverEpisodes,sealEpisode,readAttemptGen} from './catalog-enrichment-episode-d1.js';
+import {deliverEpisodes,sealEpisode,readAttemptGenChecked} from './catalog-enrichment-episode-d1.js';
 
 // Delivery is separate from sealing (ADR 0247 D4): owed episode Events (warning and error transitions at every terminal tick boundary, finals once sealed) reach the Events Log best effort; none of it blocks a run.
 // AIR-927: there is NO per-tick delivery any more. A technical tick is diagnostics only; the episode report is the only `catalog_enrichment` Event.
@@ -30,9 +30,13 @@ async function sealAt(env,{now,requireStopped,observedGen}){
 // so a successor that takes and releases a lease during the check is never folded into the verdict.
 // -> 'runnable' | 'held' | 'idle' | 'unknown' (AIR-814: an unreadable capability or a failed strict read is UNKNOWN, never idle: it is not evidence to answer idle, to seal or to park on).
 export async function recheckVerdict(env,{clock,requireRetired}){
- const observedGen=await readAttemptGen(env);
+ const {gen:observedGen,failed}=await readAttemptGenChecked(env);
  const now=nowIso(clock);
- if(observedGen===null)return runnableVerdict(env,{now});
+ if(observedGen===null){
+  // an ABSENT generation (the legacy schema) schedules as before; a FAILED read is not evidence of an absent one: runnable work is still runnable, anything else is unknown, never a proven idle
+  const v=await runnableVerdict(env,{now});
+  return failed&&v!=='runnable'?'unknown':v;
+ }
  const verdict=await idleProof(env,{now,scheduling:true});
  if(verdict!=='idle')return verdict;
  try{
@@ -65,13 +69,12 @@ const nowIso=clock=>typeof clock==='function'?clock():new Date().toISOString();
 const text=value=>JSON.stringify(value);
 
 // ---- the orchestration failure boundary (AIR-814; ADR 0219 decision 2, ADR 0244 decision 3, ADR 0247 D2) ----
-// A storage error thrown by an ORCHESTRATION call of the instance body (the control and run-record reads, the park, retire and resume moves, the handover compare-and-swap and its readback, the runnable re-checks) used to escape `run`:
-// the platform ended the instance as `errored` 100-240 ms after its last successful step (D1 "overloaded", six of six instances inspected), leaving the tick it had just worked unfinished and the work unowned until the lease and the
-// reconcile recovered it. The drain callback already turns the same failure into `error_backoff`; these calls now follow the SAME semantics instead of a second, fatal one: the failure is logged by PHASE (a fixed vocabulary and a
-// failure class, never the message), the instance HOLDS on the existing ADR 0098 tiers (the `hold-N` event wait is a platform step and writes nothing, so the hold never depends on a successful park write) and the next round starts
-// from a FRESH control and run-record read. Nothing is retried blindly (no compare-and-swap, create or drain step is repeated), nothing already committed is replayed, no successor, owner or version witness is overwritten, and an
-// unknown outcome never seals. A handover whose compare-and-swap has an unknown outcome is decided by a fresh readback of the run record; when that cannot be read either, the instance ends and the standing recovery (the reconcile
-// cron and `kick`, which read the record and the lease) takes over. No tick is closed or rewritten here: an unfinished tick stays `started` and its totals stay UNKNOWN (ADR 0247).
+// A storage error thrown by an ORCHESTRATION call of the instance body (the control and run-record reads, the park, retire and resume moves, the handover compare-and-swap, the runnable re-checks) used to escape `run`: the platform
+// ended the instance as `errored` 100-240 ms after its last successful step (D1 "overloaded", six of six instances inspected), leaving the tick it had just worked unfinished. These calls are now guarded: the failure is logged
+// by PHASE (a fixed vocabulary and a failure class, never the message) and the instance ENDS as `orchestration_failed`. It adds no wait, no branch and no step after a failure, so a body re-entry can never take another path
+// than the original one (no skipped drain can start, no committed swap can repeat), and nothing is written by the ending. The standing recovery (the reconcile cron and `kick`, which read the run record, the lease and its
+// grace window) yields to a fresh instance; the drain step's own failures keep their `error_backoff` tiers. The handover swap is made only over a record naming this instance, and an unknown swap outcome never creates a
+// successor on a guess. An UNKNOWN runnable verdict never answers idle, seals or parks. No tick is closed or rewritten here: an unfinished tick stays `started` and its totals stay UNKNOWN (ADR 0247).
 export const ORCHESTRATION_PHASES=Object.freeze(['run_record_read','control','retire','park','park_recheck','hold_park','hold_resume','handover_read','handover_cas','handover_readback','idle_retire','idle_recheck','idle_resume']);const failureClass=error=>{let message='';try{message=String(error&&typeof error==='object'?error.message??'':'')+' '+String(error&&typeof error==='object'&&error.cause&&typeof error.cause==='object'?error.cause.message??'':'');}catch{message='';}return /overloaded/i.test(message)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database/i.test(message)?'d1_error':'other';};
 function logOrchestrationFailure(phase,instance,round,error){
  try{console.warn(JSON.stringify({event:'catalog_enrichment_orchestration_failed',phase:ORCHESTRATION_PHASES.includes(phase)?phase:'unknown',instance:ID.test(String(instance))?instance:null,round:Number.isInteger(round)?round:null,class:failureClass(error)}));}catch{/* logging never changes the outcome */}
@@ -190,40 +193,25 @@ export async function run(rawEnv,payload,step,deps={}){
  let occAfter=null,occLoaded=false;
  // INSTANCE-level accounting: the statements every executed step issued (failed calls included) accumulate across the steps of this instance, so the instance hands over at its own budget instead of every step starting
  // from zero; a replayed (cached) step issues nothing and adds nothing.
- let stepSpent=0,errorRounds=0,orchestrationRounds=0;
+ let stepSpent=0,errorRounds=0;
  const spentNow=()=>stepSpent+orchestration.statements;
  const stepBase=deps.stepBudget||STEP_BUDGET;
  const base=deps.budget||BUDGET;
-const guarded=async(phase,round,call)=>{try{return {ok:true,value:await call()};}catch(error){logOrchestrationFailure(phase,id,round,error);return {ok:false,error};}};
+ // One orchestration call under the failure boundary: -> {ok:true,value} | {ok:false,error}. It never throws and issues nothing of its own.
+ const guarded=async(phase,round,call)=>{try{return {ok:true,value:await call()};}catch(error){logOrchestrationFailure(phase,id,round,error);return {ok:false,error};}};
+ // A failed orchestration call ENDS the instance (logged by phase): no wait, no branch and no step is added after a failure, so a body re-entry can never take another path than the original one, and the standing recovery
+ // (the reconcile cron and `kick`: the run record, the lease, the grace window) yields to a fresh instance. Nothing is written by the ending itself.
+ const ended=(round,phase)=>({stop:'orchestration_failed',phase,rounds:round});
  const namesOther=({exists,record})=>!!exists&&!!record.instance&&record.instance!==id&&record.successor!==id;
- // AIR-814 (review): every orchestration decision that can change the control flow is made INSIDE a Workflow step and its outcome is cached under a round-indexed name (`rec-N`, `ctl-N`, `ho-N`, `hb-N`, `pk-N`, `idl-N`). A body
- // re-entry (the platform replays the body from the top) therefore takes the SAME branch it took originally, whatever the storage answers now: a failure before a drain can never make a later replay start `drain-0` ahead of the
- // completed `drain-1`, and a committed handover compare-and-swap is never repeated. The callbacks never throw (a failed call is returned as an outcome and logged by phase), so the platform never retries them.
- const attempt=async(name,phase,round,body)=>doStep(name,async()=>{
-  const fault=(f,error)=>{logOrchestrationFailure(f,id,round,error);return {outcome:'failed',phase:f};};
-  try{return await body(fault);}catch(error){return fault(phase,error);}
- });
- // The hold of a failed ORCHESTRATION call: the ADR 0098 tiers (1, 5, 15, 60 minutes), a platform event wait that writes nothing and that a kick ends early. The counter is reset by every drain step that made its own progress. After
- // any such hold the next control read also checks the run record afresh (`fresh`): this instance resumes only while the record still names it.
- let fresh=false;
- const holdAfterFailure=async round=>{orchestrationRounds++;fresh=true;await sleepFor('hold-'+round,Math.max(1000,DEFER_MINUTES[Math.min(orchestrationRounds-1,DEFER_MINUTES.length-1)]*60000),null);};
  for(let round=0;round<MAX_ROUNDS;round++){
   if(!occLoaded){
-   const rec=await attempt('rec-'+round,'run_record_read',round,async()=>{const r=await readRunRecord(env);return {outcome:'ok',occAfter:r.record.occAfter??null};});
-   if(rec.outcome!=='ok'){await holdAfterFailure(round);continue;}
-   occAfter=rec.occAfter;occLoaded=true;
+   const record=await guarded('run_record_read',round,()=>readRunRecord(env));
+   if(!record.ok)return ended(round,'run_record_read');
+   occAfter=record.value.record.occAfter??null;occLoaded=true;
   }
-  const checkOwner=fresh;fresh=false;
-  const ctl=await attempt('ctl-'+round,'control',round,async fault=>{
-   const control=await readControl(env);
-   let superseded=false;
-   if(checkOwner){try{superseded=namesOther(await readRunRecord(env));}catch(error){return fault('run_record_read',error);}}
-   return {outcome:'ok',control,superseded};
-  });
-  if(ctl.outcome!=='ok'){await holdAfterFailure(round);continue;}
-  // a record that names another instance after a hold: a newer owner took over while this one waited; this instance does nothing more and moves nothing
-  if(ctl.superseded)return {stop:'superseded',rounds:round};
-  const control=ctl.control;
+  const controlRead=await guarded('control',round,()=>readControl(env));
+  if(!controlRead.ok)return ended(round,'control');
+  const control=controlRead.value;
   if(control.state!=='active'){await guarded('retire',round,()=>settle(env,id,'retired'));return {stop:control.state==='paused'?'paused':'not_active',rounds:round};}
   // the remaining instance budget bounds this step; with less left than one step needs, the instance hands over without starting it
   const spent=spentNow();
@@ -243,90 +231,49 @@ const guarded=async(phase,round,call)=>{try{return {ok:true,value:await call()};
   });
   stepSpent+=Number(result.counts?.statements)||0;
   if(result.occurrenceAfter!==undefined)occAfter=result.occurrenceAfter;
-  if(result.stop!=='error_backoff')orchestrationRounds=0;
   // the terminal outbox entry and the owed episode transitions of this step reach the Events Log at EVERY terminal tick boundary, including a step continuation and an error or backoff stop
   await deliverOwed(env,Date.parse(nowIso(clock)));
   // a step that ended only at its own slice is NOT a handover of the instance: the next step continues here while the instance budget lasts
   if(result.stop==='handover'&&!result.instance&&spentNow()<base.handoverAt&&base.statements-spentNow()-base.reserve>=(base.stepEstimate||150)){last='step';continue;}
   last=result.stop;
   if(result.stop==='handover'){
-   // the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor re-checks the runnable work in full. The read and the swap are ONE step, so a replay never repeats the swap.
+   // the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor re-checks the runnable work in full.
    // The swap is made only over a record that names this instance (or none): a record that names another instance belongs to a newer owner and is never overwritten.
-   const ho=await attempt('ho-'+round,'handover_read',round,async fault=>{
-    let run0;
-    try{run0=await readRunRecord(env);}catch(error){return fault('handover_read',error);}
-    if(namesOther(run0))return {outcome:'superseded'};
-    // the successor is strictly newer than this instance and than the record: it can never be this instance's own id
-    const seq=Math.max(run0.record.seq,Number(id.slice(3))||0)+1,successor=instanceId(seq);
-    try{return {outcome:(await casRunRecord(env,run0,{phase:'running',instance:successor,seq,wakeAt:null,successor:null,at:nowIso(clock),occAfter}))?'landed':'contended',seq,successor};}
-    catch(error){logOrchestrationFailure('handover_cas',id,round,error);return {outcome:'unknown',seq,successor};}
-   });
-   if(ho.outcome==='superseded')return {stop:'superseded',rounds:round+1};
-   if(ho.outcome==='failed'){await holdAfterFailure(round);continue;} // nothing was written: a fresh decision in the next round
-   let successor=ho.successor,landed=ho.outcome==='landed';
-   if(ho.outcome==='unknown'){
-    // UNKNOWN outcome (the swap may have committed and only its reply or readback been lost): never swap again and never create on a guess. Hold, then decide from a fresh readback of the record AND the control.
-    await holdAfterFailure(round);
-    const hb=await attempt('hb-'+round,'handover_readback',round,async()=>{const back=await readRunRecord(env);const control=await readControl(env);return {outcome:'ok',exists:back.exists,instance:back.record.instance,seq:back.record.seq,control:control.state};});
-    // unreadable: neither this instance's continuing nor a successor's creation can be justified; the instance ends and the standing recovery (reconcile, kick: the record and the lease) takes over
-    if(hb.outcome!=='ok')return {stop:'handover_unconfirmed',rounds:round+1};
-    landed=hb.exists&&hb.instance===ho.successor&&hb.seq===ho.seq;
-    if(!landed){
-     // another owner moved the record during the hold: it is theirs, nothing more is moved or created here
-     if(hb.exists&&hb.instance&&hb.instance!==id)return {stop:'superseded',rounds:round+1};
-     continue; // the swap did not land: decide again from fresh reads
-    }
-    // a paused or inactive control is not permission to create the successor: the record stays, the standing recovery creates it once the control is active again
-    if(hb.control!=='active')return {stop:'handover_held',rounds:round+1};
-   }
-   if(landed){
-    const created=await createInstance(env,successor); // idempotent by id: an instance that already exists is attached
-    if(!created.ok){await guarded('retire',round,()=>settle(env,id,'retired'));return {stop:'handover_failed',reason:created.reason};}
-    return {stop:'handover',successor};
-   }
-   continue; // another writer moved the record: re-read and decide again
+   const read0=await guarded('handover_read',round,()=>readRunRecord(env));
+   if(!read0.ok)return ended(round,'handover_read'); // nothing was written
+   const run0=read0.value;
+   if(namesOther(run0))return {stop:'superseded',rounds:round+1};
+   // the successor is strictly newer than this instance and than the record: it can never be this instance's own id
+   const seq=Math.max(run0.record.seq,Number(id.slice(3))||0)+1,successor=instanceId(seq);
+   const swapped=await guarded('handover_cas',round,()=>casRunRecord(env,run0,{phase:'running',instance:successor,seq,wakeAt:null,successor:null,at:nowIso(clock),occAfter}));
+   // UNKNOWN outcome (the swap may have committed and only its reply or readback been lost): never swap again and never create on a guess. The instance ends; if the swap landed, the record names a successor that nobody created,
+   // and the reconcile / kick (a `running` record whose grace and lease have passed) creates the next instance. No successor is ever created here without a confirmed swap.
+   if(!swapped.ok)return ended(round,'handover_cas');
+   if(swapped.value!==true)continue; // another writer moved the record: re-read and decide again
+   const created=await createInstance(env,successor); // idempotent by id: an instance that already exists is attached
+   if(!created.ok){await guarded('retire',round,()=>settle(env,id,'retired'));return {stop:'handover_failed',reason:created.reason};}
+   return {stop:'handover',successor};
   }
   if(result.stop==='parked'){
-   // intent first, then the re-check: runnable work cancels the park. A park that cannot be written is not an intent, and an unknown verdict (an unreadable capability) is not "nothing runnable": the instance holds and decides again from fresh reads.
-   const pk=await attempt('pk-'+round,'park',round,async fault=>{
-    let moved;
-    try{moved=await settle(env,id,'parked',{wakeAt:result.wakeAt});}catch(error){return fault('park',error);}
-    if(!moved)return {outcome:'superseded'};
-    let verdict;
-    try{verdict=await runnableVerdict(env,{now:nowIso(clock)});}catch(error){return fault('park_recheck',error);}
-    if(verdict==='runnable'){try{if(!await settle(env,id,'running'))return {outcome:'superseded'};}catch(error){logOrchestrationFailure('hold_resume',id,round,error);}}
-    return {outcome:verdict};
-   });
-   if(pk.outcome==='superseded')return {stop:'superseded',rounds:round+1};
-   if(pk.outcome==='failed'||pk.outcome==='unknown'){await holdAfterFailure(round);continue;}
-   if(pk.outcome==='runnable')continue;
+   // intent first, then the re-check: runnable work cancels the park. A park that cannot be written is not an intent, and an unknown verdict (an unreadable capability) is not "nothing runnable": the instance ends and the standing recovery decides.
+   const parked=await guarded('park',round,()=>settle(env,id,'parked',{wakeAt:result.wakeAt}));
+   if(!parked.ok)return ended(round,'park');
+   const verdict=await guarded('park_recheck',round,()=>runnableVerdict(env,{now:nowIso(clock)}));
+   if(!verdict.ok||verdict.value==='unknown'){await guarded('retire',round,()=>settle(env,id,'retired'));return ended(round,'park_recheck');}
+   if(verdict.value==='runnable'){await guarded('hold_resume',round,()=>settle(env,id,'running'));continue;}
    const ms=result.wakeAt?Math.max(0,Date.parse(result.wakeAt)-Date.parse(nowIso(clock))):MAX_WAIT_MS;
    await sleepFor('park-'+round,ms,result.wakeAt);
-   const resumed=await guarded('hold_resume',round,()=>settle(env,id,'running'));
-   if(resumed.ok&&resumed.value===false)return {stop:'superseded',rounds:round+1};
+   await guarded('hold_resume',round,()=>settle(env,id,'running'));
    continue;
   }
   if(result.stop==='idle'){
-   // the terminal empty-queue exit uses the same protocol: intent durable, then the re-check. The generation is captured BEFORE the re-check and bound to the seal. An unreadable re-check is UNKNOWN: it never seals and never
-   // answers idle, the instance holds and works on from fresh reads. A proven idle or a held verdict (a retry or catch-up pass is due later) ends the instance as before.
-   const idl=await attempt('idl-'+round,'idle_retire',round,async fault=>{
-    let moved;
-    try{moved=await settle(env,id,'retired');}catch(error){return fault('idle_retire',error);}
-    if(!moved)return {outcome:'superseded'};
-    let verdict;
-    try{verdict=await recheckVerdict(env,{clock,requireRetired:false});}catch(error){return {...fault('idle_recheck',error),resume:true};}
-    if(verdict==='unknown')return {outcome:'unknown',resume:true};
-    if(verdict==='runnable'){try{if(!await settle(env,id,'running'))return {outcome:'superseded'};}catch(error){logOrchestrationFailure('idle_resume',id,round,error);}}
-    return {outcome:verdict};
-   });
-   if(idl.outcome==='superseded')return {stop:'superseded',rounds:round+1};
-   if(idl.outcome==='failed'||idl.outcome==='unknown'){
-    await holdAfterFailure(round);
-    // the record said retired (or could not be written): the instance works on, so it announces `running` again once the hold is over, best effort
-    if(idl.phase!=='idle_retire'){const r=await guarded('idle_resume',round,()=>settle(env,id,'running'));if(r.ok&&r.value===false)return {stop:'superseded',rounds:round+1};}
-    continue;
-   }
-   if(idl.outcome==='runnable')continue;
+   const retired=await guarded('idle_retire',round,()=>settle(env,id,'retired'));
+   if(!retired.ok)return ended(round,'idle_retire');
+   // the terminal empty-queue exit uses the same protocol: intent durable, then the re-check. The generation is captured BEFORE the re-check and bound to the seal.
+   // An UNKNOWN re-check (an unreadable capability, a failed read) never seals and never answers idle: the instance ends as such and the reconcile re-checks.
+   const verdict=await guarded('idle_recheck',round,()=>recheckVerdict(env,{clock,requireRetired:false}));
+   if(!verdict.ok||verdict.value==='unknown')return ended(round,'idle_recheck');
+   if(verdict.value==='runnable'){await guarded('idle_resume',round,()=>settle(env,id,'running'));continue;}
    return {stop:'idle',rounds:round+1};
   }
   // YIELD (the narrow EPG hold) and ERROR BACKOFF are deliberate holds, not an absence of work: the instance parks until the holder's lease expiry, or by the ADR 0098 tiers (1, 5, 15 minutes, then hourly) after repeated
@@ -338,8 +285,7 @@ const guarded=async(phase,round,call)=>{try{return {ok:true,value:await call()};
    // The park is the announced intent for a kick; the hold itself (a platform event wait) does not depend on it, so a park that cannot be written is logged and the instance still holds.
    await guarded('hold_park',round,()=>settle(env,id,'parked',{wakeAt:new Date(until).toISOString()}));
    await sleepFor('hold-'+round,Math.max(1000,until-now),null);
-   const resumed=await guarded('hold_resume',round,()=>settle(env,id,'running'));
-   if(resumed.ok&&resumed.value===false)return {stop:'superseded',rounds:round+1};
+   await guarded('hold_resume',round,()=>settle(env,id,'running'));
    continue;
   }
   errorRounds=0;

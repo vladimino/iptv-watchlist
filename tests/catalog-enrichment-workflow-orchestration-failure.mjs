@@ -96,6 +96,12 @@ async function logged(fn){
 const holds=step=>step.log.filter(entry=>entry[0]==='wait'&&String(entry[1]).startsWith('hold-')).map(entry=>[entry[1],entry[2].timeout]);
 const MIN=60000;
 
+const later=()=>new Date(Date.parse(T)+86400000).toISOString();
+const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
+const newer=file=>sqlite(file,`UPDATE projection_run SET summary_json='{"phase":"running","instance":"ce-00000007","seq":7,"wakeAt":null,"successor":null,"at":"${T}"}' WHERE projection='${RUN_RECORD}'`);
+// the standing recovery: once the record's grace and the lease have passed, kick (the reconcile calls it) names and creates a fresh instance
+const recovers=async(w,expected)=>{const kicked=await W.kick(w.env,{clock:later});assert.deepEqual([kicked.kicked,kicked.mode,kicked.instance],[true,'created',expected]);};
+
 // ---- normal path: the guard adds no hold, no log and no extra call ----
 {
  const w=world({films:2});const up=upstream();const step=mockStep();
@@ -103,111 +109,91 @@ const MIN=60000;
  assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),2);
  assert.deepEqual(events,[],'a healthy instance logs no orchestration failure');
  assert.deepEqual(holds(step),[],'and holds nowhere');
+ assert.deepEqual(step.log.filter(e=>e[0]==='do').map(e=>e[1]).filter(n=>!/^drain-/.test(n)),[],'no step is added to the healthy path');
 }
 
-// ---- control read at the start of a round: hold on the first tier, then a FRESH read, then the work ----
-for(const mode of ['before']){
- const w=world({films:2});const up=upstream();const step=mockStep();
- const stats=inject(w,[{when:controlRead,mode,times:1}]);
+// ---- reads at the start of the body and of a round: the instance logs by phase, ENDS, writes nothing; the standing recovery takes over ----
+for(const item of [{phase:'control',rule:{when:controlRead,mode:'before',times:1}},{phase:'run_record_read',rule:{when:runRecordRead,mode:'before',times:1}}]){
+ const w=world({films:2});await W.kick(w.env,{clock});const up=upstream();const step=mockStep();
+ const stats=inject(w,[item.rule]);
  const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(up)));
  assert.equal(stats.fired,1);
- assert.equal(out.stop,'idle','the instance did not die: it held and finished');assert.equal(metaCount(w.file),2,'the held work completed afterwards');
- assert.deepEqual(events.map(event=>event.phase),['control']);assert.equal(events[0].instance,'ce-00000001');assert.equal(events[0].round,0);
- assert.deepEqual(holds(step),[['hold-0',MIN]],'one hold on the first ADR 0098 tier, a platform event wait that writes nothing');
- assert.ok(!JSON.stringify(events).includes('10 second')&&!JSON.stringify(events).includes('D1_ERROR'),'the log carries a class, never the message');assert.equal(events[0].class,'d1_overloaded');
+ assert.deepEqual([out.stop,out.phase],['orchestration_failed',item.phase]);
+ assert.deepEqual(events.map(e=>[e.phase,e.class,e.instance,e.round]),[[item.phase,'d1_overloaded','ce-00000001',0]]);
+ assert.ok(!JSON.stringify(events).includes('10 second')&&!JSON.stringify(events).includes('D1_ERROR'),'the log carries a class, never the message');
+ assert.deepEqual(holds(step),[],'no wait and no extra step after the failure');assert.equal(up.calls.length,0);assert.equal(metaCount(w.file),0);
+ assert.equal(stats.executed.filter(e=>runRecordWrite(e.sql,e.params)).length,0,'nothing was written by the ending');
+ await recovers(w,'ce-00000002');
 }
 
-// ---- the initial run-record read (the occurrence cursor) ----
-{
- const w=world({films:2});const step=mockStep();
- inject(w,[{when:runRecordRead,mode:'before',times:1}]);
- const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream())));
- assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),2);
- assert.deepEqual(events.map(event=>event.phase),['run_record_read']);assert.deepEqual(holds(step),[['hold-0',MIN]]);
-}
-
-// ---- the idle exit: a retire that cannot be written is not a seal and not an answer; before and after the commit ----
+// ---- the idle exit: a retire that cannot be written, before and after the commit, is neither a seal nor an answer ----
 for(const mode of ['before','after']){
- const w=world({films:2});await W.kick(w.env,{clock});assert.equal(record(w.file).instance,'ce-00000001');
- const step=mockStep();
- const stats=inject(w,[{when:(sql,params)=>runRecordWrite(sql,params),mode,times:1}]);
- const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream())));
- assert.equal(stats.fired,1);
- assert.equal(out.stop,'idle',mode);assert.equal(metaCount(w.file),2);
- assert.ok(events.every(event=>event.phase==='idle_retire'),mode+': '+JSON.stringify(events));assert.equal(events.length,1);
- assert.deepEqual(holds(step),[['hold-0',MIN]],mode);
- assert.equal(record(w.file).phase,'retired',mode+': the record ends retired');assert.equal(record(w.file).instance,'ce-00000001');
- // a retire that DID commit (reply lost) is recognised by the fresh read of the next round, not written a second time
- const writes=stats.executed.filter(entry=>runRecordWrite(entry.sql,entry.params)&&/"phase":"retired"/.test(entry.params.map(String).join(' ')));
- assert.equal(writes.length,mode==='after'?1:1,mode+': the retire is written once');
-}
-
-// ---- the runnable re-check after the retire: an unreadable verdict is UNKNOWN (never idle, never a seal) ----
-{
  const w=world({films:2});await W.kick(w.env,{clock});
- const step=mockStep();
- // the attempt-generation read swallows its own failure (null), so the verdict falls back to the plain runnable read; that read is the one that throws
- const stats=inject(w,[{when:sql=>/attempt_gen/.test(sql)&&/^SELECT/i.test(sql.trim()),mode:'before',times:1,armOn:/^UPDATE projection_run SET summary_json/},{when:sql=>/^SELECT/i.test(sql.trim())&&/FROM enrichment_signal/.test(sql),mode:'before',times:1,armOn:/^UPDATE projection_run SET summary_json/}]);
- const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream())));
- assert.equal(stats.fired,2);
- assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),2);
- assert.deepEqual(events.map(event=>event.phase),['idle_recheck']);
- assert.deepEqual(holds(step),[['hold-0',MIN]],'the unknown verdict held the instance instead of answering idle at once');
- assert.ok(step.log.some(entry=>entry[0]==='do'&&entry[1]==='drain-1'),'and the instance worked on from fresh reads (a second drain step ran)');
+ const stats=inject(w,[{when:(sql,params)=>runRecordWrite(sql,params),mode,times:1}]);
+ const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream())));
+ assert.equal(stats.fired,1);assert.deepEqual([out.stop,out.phase],['orchestration_failed','idle_retire'],mode);
+ assert.equal(metaCount(w.file),2);assert.deepEqual(events.map(e=>e.phase),['idle_retire']);
+ await recovers(w,'ce-00000002');
 }
 
-// ---- handover: the compare-and-swap, in both shapes, and the readback ----
+// ---- review P1.2: an UNKNOWN verdict is neither idle nor a seal (swallowed capability failure, and a FAILED attempt-generation read) ----
 {
- const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
- const handoverCases=[
-  {name:'swap not executed',rule:{when:runRecordWrite,mode:'before',times:1},created:['ce-00000002'],phases:['handover_cas']},
-  {name:'swap committed, reply lost',rule:{when:runRecordWrite,mode:'after',times:1},created:['ce-00000002'],phases:['handover_cas']},
+ const afterRetire=/^UPDATE projection_run SET summary_json/;
+ const cases=[
+  {name:'unreadable capability',rule:{when:sql=>/SELECT state,universal_enabled FROM catalog_enrichment_control/.test(sql),mode:'before',times:1,armOn:afterRetire}},
+  {name:'failed generation read',rule:{when:sql=>/attempt_gen/.test(sql)&&/^SELECT/i.test(sql.trim()),mode:'before',times:1,armOn:afterRetire}},
  ];
- for(const item of handoverCases){
-  const w=world({films:6});await W.kick(w.env,{clock});
-  const step=mockStep();
+ for(const item of cases){
+  const w=world({films:2});await W.kick(w.env,{clock});
   const stats=inject(w,[item.rule]);
-  const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{budget:small})));
+  const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream())));
   assert.equal(stats.fired,1,item.name);
-  assert.deepEqual([out.stop,out.successor],['handover','ce-00000002'],item.name);
-  assert.deepEqual(w.created,['ce-00000001',...item.created],item.name+': the successor is created exactly once, and only after the record names it');
-  assert.equal(record(w.file).instance,'ce-00000002',item.name);assert.equal(record(w.file).phase,'running');
-  assert.deepEqual(events.map(event=>event.phase),item.phases,item.name);
-  assert.equal(holds(step).length,1,item.name+': one hold before the fresh readback');
-  const swaps=stats.executed.filter(entry=>runRecordWrite(entry.sql,entry.params)&&/ce-00000002/.test(entry.params.map(String).join(' ')));
-  assert.equal(swaps.length,1,item.name+': the handover swap reached the database once (never repeated blindly)');
+  assert.deepEqual([out.stop,out.phase],['orchestration_failed','idle_recheck'],item.name+': the unknown verdict never answered idle');
  }
- // the swap committed AND the readback cannot be read: nothing is created on a guess, the instance ends, the standing recovery takes over
+ // an ABSENT generation (this chain has no episode schema) is the ordinary legacy path and still answers a proven idle
+ const w=world({films:2});const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream())));
+ assert.equal(out.stop,'idle');
+}
+
+// ---- handover: the swap is made only over this instance's record; an unknown outcome ends the instance and creates nothing ----
+for(const item of [{mode:'before',next:'ce-00000002'},{mode:'after',next:'ce-00000003'}]){
  const w=world({films:6});await W.kick(w.env,{clock});
- const step=mockStep();
- inject(w,[{when:runRecordWrite,mode:'after',times:1},{when:runRecordRead,mode:'before',times:1,armOn:/^UPDATE projection_run SET summary_json/}]);
- const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{budget:small})));
- assert.equal(out.stop,'handover_unconfirmed');assert.deepEqual(w.created,['ce-00000001'],'no successor was created on an unconfirmed swap (only the kicked instance exists)');
- assert.deepEqual(events.map(event=>event.phase),['handover_cas','handover_readback']);
- assert.equal(record(w.file).instance,'ce-00000002','the committed swap stands; no second swap');
- // the reconcile / kick is the standing recovery: once the record's own grace and the lease have passed it names and creates the next instance, and the chain finishes the work
- const later=()=>new Date(Date.parse(T)+86400000).toISOString();
- const kicked=await W.kick(w.env,{clock:later});
- assert.deepEqual([kicked.kicked,kicked.mode],[true,'created']);assert.deepEqual(w.created,['ce-00000001','ce-00000003']);
+ const stats=inject(w,[{when:runRecordWrite,mode:item.mode,times:1}]);
+ const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream(),{budget:small})));
+ assert.equal(stats.fired,1);assert.deepEqual([out.stop,out.phase],['orchestration_failed','handover_cas'],item.mode);
+ assert.deepEqual(w.created,['ce-00000001'],item.mode+': no successor is created on an unknown swap');
+ assert.deepEqual(events.map(e=>e.phase),['handover_cas']);
+ assert.equal(stats.executed.filter(e=>runRecordWrite(e.sql,e.params)&&/ce-00000002/.test(e.params.map(String).join(' '))).length,item.mode==='after'?1:0,'the swap is never repeated');
+ await recovers(w,item.next);
+}
+{
+ // the handover read fails: nothing is written
+ const w=world({films:6});await W.kick(w.env,{clock});
+ inject(w,[{when:runRecordRead,mode:'before',times:1,armOn:/^UPDATE projection_run SET summary_json/}]);
+ const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream(),{budget:small})));
+ assert.equal(out.stop,'orchestration_failed');assert.deepEqual(w.created,['ce-00000001']);
+}
+{
+ // review P1.1: a newer owner's record is never taken over as the swap predecessor
+ const w=world({films:6});await W.kick(w.env,{clock});
+ const step=mockStep({after:async name=>{if(name==='drain-0')newer(w.file);}});
+ const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{budget:small})));
+ assert.equal(out.stop,'superseded');assert.equal(record(w.file).instance,'ce-00000007');assert.equal(record(w.file).seq,7);assert.deepEqual(w.created,['ce-00000001']);
 }
 
 // ---- park: an unwritable park is not an intent, an unreadable re-check is not "nothing runnable" ----
-{
- for(const phase of ['park','park_recheck']){
-  const w=world({films:2});await W.kick(w.env,{clock});
-  const real=upstream();let recovered=false;
-  const flip=async url=>!recovered&&String(url).startsWith('https://api.themoviedb.org/')?res(503):real(url);
-  const step=mockStep({wait:async()=>{recovered=true;sqlite(w.file,"UPDATE catalog_enrichment_state SET retry_at=NULL");throw new Error('timeout');}});
-  const rule=phase==='park'
-   ?{when:(sql,params)=>runRecordWrite(sql,params)&&/"phase":"parked"/.test(params.map(String).join(' ')),mode:'before',times:1}
-   :{when:sql=>/^SELECT/i.test(sql.trim())&&/FROM enrichment_signal/.test(sql),mode:'before',times:1,armOn:/^UPDATE projection_run SET summary_json/};
-  const stats=inject(w,[rule]);
-  const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(flip)));
-  assert.ok(stats.fired>=1,phase);
-  assert.equal(out.stop,'idle',phase);assert.equal(metaCount(w.file),2,phase+': the held work ran after the hold');
-  assert.ok(events.some(event=>event.phase===phase),phase+': '+JSON.stringify(events));
-  assert.ok(holds(step).length>=1,phase+': the instance held on a platform wait');
- }
+for(const phase of ['park','park_recheck']){
+ const w=world({films:2});await W.kick(w.env,{clock});
+ const real=upstream();
+ const flip=async url=>String(url).startsWith('https://api.themoviedb.org/')?res(503):real(url);
+ const rule=phase==='park'
+  ?{when:(sql,params)=>runRecordWrite(sql,params)&&/"phase":"parked"/.test(params.map(String).join(' ')),mode:'before',times:1}
+  :{when:sql=>/^SELECT/i.test(sql.trim())&&/FROM enrichment_signal/.test(sql),mode:'before',times:1,armOn:/^UPDATE projection_run SET summary_json/};
+ const stats=inject(w,[rule]);
+ const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(flip)));
+ assert.ok(stats.fired>=1,phase);
+ assert.deepEqual([out.stop,out.phase],['orchestration_failed',phase]);assert.ok(events.some(event=>event.phase===phase));
+ if(phase==='park_recheck')assert.equal(record(w.file).phase,'retired','the park intent was withdrawn');
 }
 
 // ---- yield / error backoff hold: the wait does not depend on a successful park write ----
@@ -222,122 +208,31 @@ for(const mode of ['before','after']){
  assert.ok(step.log.some(entry=>entry[0]==='wait'&&entry[1]==='hold-0'&&entry[2].timeout>=1000),'the hold itself still happened');
 }
 
-// ---- a hold that sees a pause on its fresh read ends the instance retired ----
-{
- const w=world({films:2});await W.kick(w.env,{clock});
- const step=mockStep({wait:async()=>{sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");throw new Error('timeout');}});
- inject(w,[{when:controlRead,mode:'before',times:1}]);
- const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream())));
- assert.equal(out.stop,'paused');assert.equal(record(w.file).phase,'retired');assert.equal(metaCount(w.file),0,'nothing was drained after the pause');
-}
-
-// ---- a repeated outage is bounded: the ADR 0098 tiers, the round cap, no error out of the instance, no work and no upstream call ----
+// ---- a permanent outage is bounded: every attempt ends at once, no work, no upstream call, no error out of the instance ----
 {
  const w=world({films:2});const up=upstream();const step=mockStep();
  inject(w,[{when:controlRead,mode:'before',times:1000}]);
- const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(up)));
- assert.equal(out.rounds,64);assert.equal(out.stop,'rounds');
- const waits=holds(step);assert.equal(waits.length,64);
- assert.deepEqual(waits.slice(0,6).map(entry=>entry[1]),[1,5,15,60,60,60].map(minutes=>minutes*MIN),'the tiers escalate and stay at the last one');
- assert.equal(up.calls.length,0);assert.equal(metaCount(w.file),0);
- assert.equal(events.filter(event=>event.phase==='control').length,64);
+ const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(up)));
+ assert.equal(out.stop,'orchestration_failed');assert.equal(up.calls.length,0);assert.equal(metaCount(w.file),0);assert.equal(step.log.length,0);
 }
 
-// ---- review P1.1: after an orchestration hold the instance resumes only while the record still names it; a newer owner is never touched ----
-{
- const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
- const newer=file=>sqlite(file,`UPDATE projection_run SET summary_json='{"phase":"running","instance":"ce-00000007","seq":7,"wakeAt":null,"successor":null,"at":"${T}"}' WHERE projection='${RUN_RECORD}'`);
- for(const mode of ['before','after']){
-  const w=world({films:6});await W.kick(w.env,{clock});
-  const step=mockStep({wait:async name=>{if(name.startsWith('hold-'))newer(w.file);throw new Error('timeout');}});
-  inject(w,[{when:runRecordWrite,mode,times:1}]);
-  const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{budget:small})));
-  assert.equal(out.stop,'superseded',mode);
-  assert.equal(record(w.file).instance,'ce-00000007',mode+': the newer owner\'s record is untouched (seq '+record(w.file).seq+')');assert.equal(record(w.file).seq,7);
-  assert.deepEqual(w.created,['ce-00000001'],mode+': nothing was created for the superseded instance');
- }
- // a pause during the handover hold, swap committed: the record stays, nothing is created
- {
-  const w=world({films:6});await W.kick(w.env,{clock});
-  const step=mockStep({wait:async name=>{if(name.startsWith('hold-'))sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");throw new Error('timeout');}});
-  inject(w,[{when:runRecordWrite,mode:'after',times:1}]);
-  const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{budget:small})));
-  assert.equal(out.stop,'handover_held');assert.deepEqual(w.created,['ce-00000001']);
- }
- // a settle that is refused (the record names another owner) ends the instance on the park path as well
- {
-  const w=world({films:2});await W.kick(w.env,{clock});
-  const step=mockStep({wait:async name=>{if(name.startsWith('hold-')||name.startsWith('park-'))newer(w.file);throw new Error('timeout');}});
-  inject(w,[{when:controlRead,mode:'before',times:1}]);
-  const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream())));
-  assert.equal(out.stop,'superseded','the first fresh control read after the hold also reads the record');
-  assert.equal(record(w.file).instance,'ce-00000007');
- }
-}
-
-// ---- review P1.2: an UNKNOWN verdict is neither idle nor a seal nor a proven-no-work park (real swallowed failures) ----
-{
- const afterRetire=/^UPDATE projection_run SET summary_json/;
- const cases=[
-  {name:'unreadable capability',universal:false,rule:{when:sql=>/SELECT state,universal_enabled FROM catalog_enrichment_control/.test(sql),mode:'before',times:1,armOn:afterRetire}},
- ];
- for(const item of cases){
-  const w=world({films:2,universal:item.universal});await W.kick(w.env,{clock});
-  const step=mockStep();
-  const stats=inject(w,[item.rule]);
-  const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream())));
-  assert.equal(stats.fired,1,item.name);
-  assert.equal(holds(step).length>=1,true,item.name+': the unknown verdict held instead of answering idle');
-  assert.equal(holds(step)[0][0],'hold-0',item.name);
-  assert.ok(step.log.some(entry=>entry[0]==='do'&&entry[1]==='drain-1'),item.name+': the instance worked on');
-  assert.equal(out.stop,'idle',item.name+': and only a later PROVEN verdict ended it');
- }
-}
-
-// ---- review P1.3: decisions are stable across a body re-entry with cached steps ----
-function cachingStep({abortAfter=null,cache=new Map(),wait}={}){
+// ---- body re-entry (review P1.3): with cached steps a failure can only END the instance, never start a drain the original path skipped ----
+function cachingStep({abortAfter=null,cache=new Map()}={}){
  const ran=[];
- return {cache,ran,
-  do:async(name,fn)=>{if(cache.has(name))return cache.get(name);ran.push(name);const out=await fn();cache.set(name,out);if(name===abortAfter)throw new Error('evicted');return out;},
-  waitForEvent:async(name,options)=>{if(cache.has(name))return;ran.push(name);if(wait)await wait(name,options);cache.set(name,true);},
- };
+ return {cache,ran,do:async(name,fn)=>{if(cache.has(name))return cache.get(name);ran.push(name);const out=await fn();cache.set(name,out);if(name===abortAfter)throw new Error('evicted');return out;},waitForEvent:async()=>{throw new Error('timeout');}};
 }
 {
- // failure BEFORE a drain: control read fails in round 0, hold-0, drain-1 completes; the body is re-entered with a healthy store
  const w=world({films:4});await W.kick(w.env,{clock});
- const first=cachingStep({abortAfter:'drain-1'});
- inject(w,[{when:controlRead,mode:'before',times:1}]);
+ const first=cachingStep({abortAfter:'drain-0'});
  await assert.rejects(logged(()=>W.run(w.env,{instance:'ce-00000001'},first,deps(upstream()))),/evicted/);
- assert.ok(first.ran.includes('drain-1')&&!first.ran.includes('drain-0'));
- const before=metaCount(w.file);
- w.env.DB=d1Fresh(w);
+ const done=metaCount(w.file);
+ // re-entry on a failing control read: the cached drain-0 is not run again and nothing new starts
+ const stats=inject(w,[{when:controlRead,mode:'before',times:1}]);
  const second=cachingStep({cache:first.cache});
- const out=await logged(()=>W.run(w.env,{instance:'ce-00000001'},second,deps(upstream())));
- assert.ok(!second.ran.includes('drain-0'),'the re-entry never starts a drain the original path never executed: '+second.ran.join(','));
- assert.ok(!second.ran.includes('drain-1')&&!second.ran.includes('ctl-0')&&!second.ran.includes('hold-0'),'completed steps came from the cache: '+second.ran.join(','));
- assert.ok(metaCount(w.file)>=before);void out;
+ const up=upstream();
+ const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},second,deps(up)));
+ assert.equal(stats.fired,1);assert.equal(out.stop,'orchestration_failed');assert.deepEqual(second.ran,[],'no step was run on the re-entry');assert.equal(up.calls.length,0);assert.equal(metaCount(w.file),done);
 }
-for(const owner of ['same','changed']){
- // failure AFTER a completed drain and a committed handover swap (reply lost); the re-entry sees a recovered D1 and, in one case, a changed owner
- const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
- const w=world({films:6});await W.kick(w.env,{clock});
- let hoName=null;
- const first=cachingStep({});
- const origDo=first.do;first.do=async(name,fn)=>{const out=await origDo(name,fn);if(name.startsWith('ho-')){hoName=name;throw new Error('evicted');}return out;};
- inject(w,[{when:runRecordWrite,mode:'after',times:1}]);
- await assert.rejects(logged(()=>W.run(w.env,{instance:'ce-00000001'},first,deps(upstream(),{budget:small}))),/evicted/);
- assert.ok(hoName,'the handover step ran');
- w.env.DB=d1Fresh(w);
- if(owner==='changed')sqlite(w.file,`UPDATE projection_run SET summary_json='{"phase":"running","instance":"ce-00000007","seq":7,"wakeAt":null,"successor":null,"at":"${T}"}' WHERE projection='${RUN_RECORD}'`);
- const second=cachingStep({cache:first.cache});
- const stats2=inject(w,[]);
- const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},second,deps(upstream(),{budget:small})));
- assert.ok(!second.ran.includes(hoName),'the committed swap step is not run again');
- assert.equal(stats2.executed.filter(entry=>runRecordWrite(entry.sql,entry.params)).length,0,'no record write on the re-entry');
- if(owner==='same'){assert.equal(out.stop,'handover');assert.deepEqual(w.created,['ce-00000001','ce-00000002']);}
- else{assert.equal(out.stop,'superseded');assert.deepEqual(w.created,['ce-00000001']);assert.equal(record(w.file).instance,'ce-00000007');}
-}
-function d1Fresh(w){return d1Standin(w.file);}
 
 // ---- an unknown phase name never reaches the log ----
 assert.deepEqual([...W.ORCHESTRATION_PHASES].sort(),[...new Set(W.ORCHESTRATION_PHASES)].sort());
