@@ -1218,6 +1218,10 @@ export const FILES={
  "catalog-available-fields.mjs": {
   "suite": "core"
  },
+ "catalog-available-metadata-parity.mjs": {
+  "suite": "core",
+  "note": "Real canonical reader. Full admission metadata and the narrowed identity-plus-rich read answer the same Finds body, including a legacy lid, a non-airing claim, a blocked lid and the scoped branch."
+ },
  "catalog-available-field-bytes.mjs": {
   "suite": "core"
  },
