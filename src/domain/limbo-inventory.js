@@ -97,7 +97,11 @@ export function limboItems(health, context) {
   const films = context?.films instanceof Map ? context.films : new Map((Array.isArray(context?.films) ? context.films : []).filter(record => record && typeof record.id === 'string').map(record => [record.id, record]));
   const observations = new Map((Array.isArray(context?.observations) ? context.observations : []).filter(record => record && typeof record.key === 'string').map(record => [record.key, record]));
   const items = [];
-  for (const issue of issues) {
+  // `release` lets a caller that owns the issue array drop each issue once its item exists, so the two lists are never both whole.
+  const release = context?.release === true;
+  for (let index = 0; index < issues.length; index++) {
+    const issue = issues[index];
+    if (release) issues[index] = undefined;
     const kind = issue?.subject?.kind;
     if (!LIMBO_KINDS.includes(kind) || !LIMBO_SUBSYSTEMS.includes(issue.subsystem)) continue;
     const record = kind === 'film' ? films.get(issue.subject.id) || null : null;

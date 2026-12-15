@@ -363,8 +363,9 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  for(let i=0;i<50;i++){film(pageFile,'film:p'+i,[['letterboxd','page-'+i]]);dimension(pageFile,'film:p'+i,'Страница '+i);}
  const pageDb=d1Standin(pageFile);
  await R.labelledChanges({DB:pageDb,R2:noR2,BUCKET:bucket},{added:Array.from({length:50},(_,i)=>({id:'page-'+i,rating:4})),updated:[],rated:[],resolved:[]});
- assert.equal(pageDb.calls.queries,34,`a 50-id page took ${pageDb.calls.queries} D1 statements`);
- assert.equal(pageDb.calls.batches,0);
+ // The identity snapshots of one wave travel as read batches (AIR-921): the statements stay 34, the round trips fall.
+ assert.equal(pageDb.calls.queries+pageDb.calls.statements,34,`a 50-id page took ${pageDb.calls.queries+pageDb.calls.statements} D1 statements`);
+ assert.ok(pageDb.calls.queries+pageDb.calls.batches<34,JSON.stringify(pageDb.calls));
 }
 
 // A title-read refusal marks the diary page incomplete and still writes the personal fact.

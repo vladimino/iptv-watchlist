@@ -1,4 +1,5 @@
 // AIR-920 (ADR 0245 node P17d): dormant computed diagnostics on the real migration chain. Both routes, exact counts against an unclassified frontier, retry and recovery, pending pages, per-film causes, hot-parity classification with no queue read, health counts, and a limbo film_id read that does not GET the queue object.
+import {assertBundleReachability} from './prediction-p17e-reachability.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -528,7 +529,7 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  assert.match(source,/from '\.\/film-prediction-selection\.js'/);
  assert.doesNotMatch(source,/film-prediction-repository/);
  assert.equal(/\b(INSERT|UPDATE|DELETE|REPLACE)\s+(INTO|\w+\s+SET|FROM)\b/i.test(source.replace(/\/\/.*$/gm,'')),false);
- assert.doesNotMatch(fs.readFileSync('build.mjs','utf8'),/film-prediction-computed-diagnostics/);
+ await assertBundleReachability('src/film-prediction-computed-diagnostics.js');
  for(const file of ['src/enrichment.js','src/prediction-diagnostics.js','src/monitor.js','src/admin/health.js','src/admin/limbo.js']){
   assert.match(fs.readFileSync(file,'utf8'),/PredictionComputedDiagnostics/);
  }

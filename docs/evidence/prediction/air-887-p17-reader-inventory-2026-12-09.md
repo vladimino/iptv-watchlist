@@ -49,6 +49,24 @@ Key: **L** = keyed by the legacy storage id (Letterboxd id or `tmdb_<n>`), **F**
 2. **The facade is not wired into the Worker bundle by the way.** The bundle is a hand-scoped concatenation (`scopedFilmAggregate()`), the P2 and 0064 tests assert no runtime file names the repository or its tables, and the 70 MB scenario has almost no margin. Including the branch in the real bundle is the **inert preparation** of AIR-921 (P17e), valid only with proven unreachability of the `film_id` branch under the old marker and with the old no-import tests replaced by stronger reachability tests, never deleted; it is not activation. The persisted marker seam, the flip and the owner L3 GO belong to P11.
 3. **Independence from ratings.** The `film_id` aggregate section carries no `coverage`, so a ratings movement (which degrades only coverage-carrying sections) cannot touch it (ADR 0245 decision 12, retirement of the `predictionsSection` coupling).
 
+## Update 13 Dec 2026: P17e (AIR-921) integration
+
+The readers of P17a ([PR #1421](https://github.com/vladimino/iptv-watchlist/pull/1421)), P17b ([PR #1439](https://github.com/vladimino/iptv-watchlist/pull/1439)), P17c part 1 ([PR #1454](https://github.com/vladimino/iptv-watchlist/pull/1454)) and P17d ([PR #1478](https://github.com/vladimino/iptv-watchlist/pull/1478)) are wired, inert, into the real Worker bundle behind one route seam that answers `legacy` until P11 ([AIR-921 evidence](air-921-p17e-bundle-integration-2026-12-13.md)). Per row, as of this update:
+
+| # | Status after P17e |
+| --- | --- |
+| 1 | Bundled; the internal aggregate route and `catalogFilmPage` readiness inject the facade factory. |
+| 2 | Bundled as `PredictionFilmState` with the `resolveStorageKeys` identity bridge. |
+| 3 | P17c part 1 (catalog available and Film page scoped reads) is bundled. `derivedViewIndex` (view, moods, health index, Limbo index, Finds and Similar through the catalog) is pinned to `legacy` and refuses under any other route. The whole-catalog consumers of the [P17c part 2 inventory](air-919-p17c-part2-consumer-inventory-2026-12-12.md) still have no `film_id` design; that is an open decision and a P11 prerequisite, not delivered here. The "in progress" status above is the 11 Dec state. |
+| 4 | Bundled; `GET /api/enrichment/history` injects the factory. |
+| 5–8 | Bundled as `PredictionComputedDiagnostics`; the `film_id` branch needs the P11 planner providers and selection context (refuses typed without them; computed with the real P5 planner in the tests). The pipeline status reads its queue facts in the same pinned operation. |
+| 9 | Bundled; refuses typed under `film_id` until the P11 providers exist. |
+| 10 | The legacy readiness evidence is read only under the `legacy` route. |
+| 11 | Unchanged: legacy-only diagnostics. The recovery cohort receipt (`GET /api/admin/prediction-recovery-intent/cohort`) is the one legacy-only operator path an ordinary sweep reaches. |
+| 12 | Unchanged. |
+
+The old no-import assertions are replaced by the reachability proof of `tests/prediction-p17e-reachability.mjs`; none was deleted.
+
 ## Open after P17a
 
 Update 12 Dec 2026: P17b (AIR-918), the P17c part delivered by AIR-919, and P17d (AIR-920, [evidence](air-920-p17d-computed-diagnostics-2026-12-12.md)) are dormant. The line numbers in rows 5–9 are the 9 Dec trace and were not re-measured. Bundle wiring, the marker and the flip remain P17e and P11.

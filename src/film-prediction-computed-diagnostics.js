@@ -303,14 +303,24 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   return {atomic:false,status:'recorded',filter,items,nextCursor:null};
  }
 
+ const filmIdOf=answer=>{
+  if(typeof answer==='string')return answer.startsWith('film:')?answer:null;
+  if(answer&&answer.state==='ok'&&typeof answer.filmId==='string'&&answer.filmId.startsWith('film:'))return answer.filmId;
+  return null;
+ };
  async function identityOf(storedId){
-  if(typeof resolveFilmId==='function'){
-   const answer=await resolveFilmId(storedId);
-   if(typeof answer==='string')return answer.startsWith('film:')?answer:null;
-   if(answer&&answer.state==='ok'&&typeof answer.filmId==='string'&&answer.filmId.startsWith('film:'))return answer.filmId;
-   return null;
-  }
+  if(typeof resolveFilmId==='function')return filmIdOf(await resolveFilmId(storedId));
   return typeof storedId==='string'&&storedId.startsWith('film:')?storedId:null;
+ }
+ // The records of one overlay resolved together when the resolver offers its set form (`resolveFilmId.many`): the same answer per stored id, one identity batch instead of one per record.
+ async function resolveRecords(list){
+  if(typeof resolveFilmId==='function'&&typeof resolveFilmId.many==='function'){
+   const answers=await resolveFilmId.many(list.map(record=>record.storedId).filter(id=>typeof id==='string'));
+   return list.map(record=>({recordId:record.recordId,storedId:record.storedId,filmId:typeof record.storedId==='string'?filmIdOf(answers.get(record.storedId)):null}));
+  }
+  const resolved=[];
+  for(const record of list)resolved.push({recordId:record.recordId,storedId:record.storedId,filmId:await identityOf(record.storedId)});
+  return resolved;
  }
  async function inspectMap(ids,ctx){
   const out=new Map();
@@ -330,8 +340,7 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
  async function healthOverlay(records,run){
   const pic=await picture();
   const list=Array.isArray(records)?records:[];
-  const resolved=[];
-  for(const record of list)resolved.push({recordId:record.recordId,storedId:record.storedId,filmId:await identityOf(record.storedId)});
+  const resolved=await resolveRecords(list);
   const ids=resolved.map(record=>record.filmId).filter(Boolean);
   const inspected=await inspectMap(ids,pic.ctx);
   const retries=await retryByIds(ids);
@@ -387,8 +396,7 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
  async function limboOverlay(records){
   const pic=await picture();
   const list=Array.isArray(records)?records:[];
-  const resolved=[];
-  for(const record of list)resolved.push({recordId:record.recordId,storedId:record.storedId,filmId:await identityOf(record.storedId)});
+  const resolved=await resolveRecords(list);
   const known=new Set(resolved.map(record=>record.filmId).filter(Boolean));
   const inspected=await inspectMap([...known],pic.ctx);
   const retries=await retryByIds([...known]);

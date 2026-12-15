@@ -31,6 +31,13 @@ const films = [
 ];
 const evaluation = health(films);
 const items = limboItems(evaluation, {films});
+// `release` drops each issue from the caller's own array as its item is built, and changes no item.
+{
+  const owned = [...evaluation.issues];
+  assert.deepEqual(limboItems({issues: owned}, {films, release: true}), items);
+  assert.ok(owned.every(issue => issue === undefined));
+  assert.ok(evaluation.issues.every(issue => issue !== undefined), 'without release the evaluation stays whole');
+}
 const cause = id => items.find(item => item.id === id)?.cause;
 assert.equal(cause('identity/stuck/film:film:stalled'), 'stalled');
 assert.equal(cause('identity/incomplete/film:film:due'), 'retry_eligible');
