@@ -123,12 +123,14 @@ export async function liveResult(env,{origin,runKey,kind,unitId}){
 }
 // The due LIVE results the retry pass may take: owner `unit`, state open or recoverable, next_attempt_at <= now, ordered by next_attempt_at then key. At most DUE_LIMIT_MAX. Read-only.
 // `origin` (S4-4, optional) restricts the selection to ONE origin in SQL, BEFORE the limit: a caller that handles one origin never has its bounded budget filled by rows of the other.
-export async function dueResults(env,{now,limit=DUE_LIMIT_MAX,origin}={}){
+export async function dueResults(env,{now,limit=DUE_LIMIT_MAX,origin,after=null}={}){
  if(typeof now!=='string'||!Number.isFinite(Date.parse(now))||(origin!==undefined&&!ORIGINS.includes(origin)))throw invalid();
+ if(after!==null&&(!plain(after)||typeof after.next_attempt_at!=='string'||!ORIGINS.includes(after.origin)||typeof after.run_key!=='string'||!Number.isInteger(after.pass_no)||typeof after.kind!=='string'||typeof after.unit_id!=='string'))throw invalid();
  const cap=Math.min(Math.max(Number(limit)||1,1),DUE_LIMIT_MAX);
  try{
   // ADR 0228 D8/D14: film_identity is owned by identity repair, which Stage 0 does not run. The general retry never takes those rows.
-  return await many(database(env),"SELECT "+RESULT_COLUMNS+" FROM canonical_producer_unit_result WHERE retry_owner='unit'"+(origin?' AND origin=?':'')+" AND kind<>'film_identity' AND state IN ('open','refused_recoverable') AND next_attempt_at<=? ORDER BY next_attempt_at,origin,run_key,pass_no,kind,unit_id LIMIT ?",[...(origin?[origin]:[]),now,cap]);
+  // `after` is the last key of the previous page, in the same order as the ORDER BY, so a full page of rows this caller skips cannot hide the next one.
+  return await many(database(env),"SELECT "+RESULT_COLUMNS+" FROM canonical_producer_unit_result WHERE retry_owner='unit'"+(origin?' AND origin=?':'')+" AND kind<>'film_identity' AND state IN ('open','refused_recoverable') AND next_attempt_at<=?"+(after?' AND (next_attempt_at,origin,run_key,pass_no,kind,unit_id)>(?,?,?,?,?,?)':'')+' ORDER BY next_attempt_at,origin,run_key,pass_no,kind,unit_id LIMIT ?',[...(origin?[origin]:[]),now,...(after?[after.next_attempt_at,after.origin,after.run_key,after.pass_no,after.kind,after.unit_id]:[]),cap]);
  }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
 }
 

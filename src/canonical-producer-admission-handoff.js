@@ -12,12 +12,14 @@
 // A pass completes only for its own run, and only while the caller's generation witness still names that run.
 import {database,failed,many,one} from './film-person-authority.js';
 import {movieOf,resolveSourceIdentitiesEach} from './canonical-producer-workflow.js';
-import {commitPassComplete,commitSlice,commitStop,dueResults,liveResult,liveRunFilmFactsCount,settleResult} from './canonical-producer-store.js';
+import {DUE_LIMIT_MAX,commitPassComplete,commitSlice,commitStop,dueResults,liveResult,liveRunFilmFactsCount,settleResult} from './canonical-producer-store.js';
 import {failureWrite} from './canonical-producer-run.js';
 import {digestOf,receiptedWrite,requestIdOf,RETRY_POLICY} from './canonical-receipts.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {reconcileDiscoveryMovie} from './discovery-unified-admission.js';
 import {applyFilmFacts} from './canonical-producer-adapters.js';
+import {readAuthority as readPublished} from './published-epg.js';
+import {snapshotLabel} from './canonical-producer-fence.js';
 
 export const OWED_CODE='film_person_precondition';
 export const SETTLED_BY_ADMISSION='settled_by_film_admission';
@@ -98,10 +100,15 @@ export async function handoffOwed(env,{run,fingerprint,items,at}={}){
  return {receipts:recorded,run:slice.run};
 }
 
-// The real Discovery admission of one owed movie. A lost reply is the same call again: `present`, one Film.
+// Discovery owes a movie only when that source selected it, and then only through the existing Discovery reconcile.
+// A Watchlist movie with no Discovery row is not given one: the owner is the trusted claim the Watchlist path already holds.
 export async function recoverOwedAdmission(env,item,{now}={}){
  if(!item||typeof item.movie!=='string')throw failed('film_person_invalid');
- return reconcileDiscoveryMovie(env,item.movie,now!==undefined?{now}:{});
+ const sources=Array.isArray(item.sources)?item.sources:[item.source];
+ if(sources.includes('discovery'))return reconcileDiscoveryMovie(env,item.movie,now!==undefined?{now}:{});
+ const owner=await trustedOwner(env,item.movie);
+ if(owner===item.target)return {outcome:'present',id:owner,source:'watchlist'};
+ return {outcome:'source_unavailable',terminal:false,reason:'source_unavailable',source:'watchlist'};
 }
 
 async function ownerMatches(env,item){
@@ -123,20 +130,47 @@ export async function settleOwedReceipt(env,item,{at}={}){
  }catch(error){if(error?.code!==OWED_CODE)throw error;return {state:'pending',errorClass:OWED_CODE};}
 }
 
-function factsInput(id,at){
- return {id,at,requireExisting:true,film:{contractVersion:1},metadata:{year:1999,updatedAt:at}};
+// The original facts are re-read. A Discovery movie uses its current admission payload. A Watchlist movie with no
+// Discovery row uses the year on the trusted claim the owner path stored. Nothing here invents either source.
+async function factsInput(env,id,at){
+ const movie=id.split(':').pop();
+ const discovery=await one(database(env),"SELECT payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[movie]);
+ let year=null;
+ if(discovery){
+  try{year=JSON.parse(discovery.payload_json).year;}catch{year=null;}
+ }else{
+  const claim=await one(database(env),"SELECT provenance_json FROM film_external_id WHERE scheme='tmdb' AND value=? AND film_id=? AND trusted=1 AND conflicting=0",[movie,id]);
+  try{year=JSON.parse(claim?.provenance_json||'null').year;}catch{year=null;}
+ }
+ if(!Number.isInteger(year))throw failed('film_person_precondition');
+ return {id,at,requireExisting:true,film:{contractVersion:1},metadata:{year,updatedAt:at}};
 }
 
 // The original facts, once per request id. A lost reply calls this again and the receipted writer does not apply them twice.
 export async function writeOwedFacts(env,{run,row,at}){
  if(!run||!row||typeof at!=='string')throw failed('film_person_invalid');
- const input=factsInput(row.unit_id,at);
- return applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(row.unit_id,at),now:()=>at});
+ const input=await factsInput(env,row.unit_id,at);
+ return applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(env,row.unit_id,at),now:()=>at});
+}
+
+async function publishedLabel(env){
+ const published=await readPublished(env);
+ if(!published?.ready||typeof published.programmeRunId!=='string'||!published.programmeRunId)throw failed('published_epg_unavailable');
+ return snapshotLabel(published.programmeRunId,published.generation);
 }
 
 export async function resumeOwedFacts(env,{run,now,at}={}){
  if(!run||typeof now!=='string'||typeof at!=='string')throw failed('film_person_invalid');
- const due=(await dueResults(env,{now,origin:'epg'})).filter(row=>row.run_key===run.run_key&&row.kind==='film_facts'&&row.code===OWED_CODE);
+ if((await publishedLabel(env))!==run.source_generation)return {state:'superseded',due:[],resumed:[],skipped:[],stopped:null};
+ const due=[];
+ let after=null;
+ for(;;){
+  const page=await dueResults(env,{now,origin:'epg',after});
+  for(const row of page)if(row.run_key===run.run_key&&row.kind==='film_facts'&&row.code===OWED_CODE)due.push(row);
+  if(page.length<DUE_LIMIT_MAX)break;
+  const last=page[page.length-1];
+  after={next_attempt_at:last.next_attempt_at,origin:last.origin,run_key:last.run_key,pass_no:last.pass_no,kind:last.kind,unit_id:last.unit_id};
+ }
  const resumed=[];
  const skipped=[];
  for(const row of due){
@@ -158,9 +192,10 @@ export async function resumeOwedFacts(env,{run,now,at}={}){
  return {due:due.map(row=>row.unit_id),resumed,skipped,stopped:null};
 }
 
-export async function completeOwedPass(env,{run,at,witness}={}){
- if(!run||typeof at!=='string'||typeof witness!=='string')throw failed('film_person_invalid');
- if(witness!==run.source_generation)return {state:'superseded',witness,source:run.source_generation};
+export async function completeOwedPass(env,{run,at}={}){
+ if(!run||typeof at!=='string')throw failed('film_person_invalid');
+ const label=await publishedLabel(env);
+ if(label!==run.source_generation)return {state:'superseded',witness:label,source:run.source_generation};
  const open=await liveRunFilmFactsCount(env,{runKey:run.run_key});
  if(open>0)return {state:'owed',open};
  return commitPassComplete(env,{run,openAtCompletion:0,at});

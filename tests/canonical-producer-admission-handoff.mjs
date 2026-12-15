@@ -44,13 +44,14 @@ const OPEN=[
  "UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1",
  "UPDATE letterboxd_admission_authority SET mode='closed',generation=1",
  "UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+AT+"'",
+ "UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p1',generation=1,watchlist_generation=1 WHERE id=1",
 ].join(';\n');
 sqlite(template,OPEN);
 let copies=0;
 const fresh=()=>{const file=path.join(root,'c-'+(copies++)+'.sqlite');fs.copyFileSync(template,file);return file;};
 const envOf=file=>({DB:d1Standin(file)});
-const store=(file,tmdb,state='current',kind='movie')=>{
- const payload=JSON.stringify({id:'tmdb_'+tmdb,tmdbId:String(tmdb),canonicalIdentity:(kind==='tv'?'tmdb_tv:':'tmdb:')+tmdb,title:'Title '+tmdb});
+const store=(file,tmdb,state='current',kind='movie',year=1999)=>{
+ const payload=JSON.stringify({id:'tmdb_'+tmdb,tmdbId:String(tmdb),canonicalIdentity:(kind==='tv'?'tmdb_tv:':'tmdb:')+tmdb,title:'Title '+tmdb,year});
  sqlite(file,'INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,programme_run_id,generation,state,payload_json) VALUES ('+[q('tmdb_'+tmdb),q(String(tmdb)),q(kind),q((kind==='tv'?'tmdb_tv:':'tmdb:')+tmdb),q('run-1'),'1',q(state),q(payload)].join(',')+')');
 };
 
@@ -82,7 +83,7 @@ async function openRun(file,key,items){
  for(const item of items)units.push({kind:'film_facts',id:item.target,unitDigest:await receipts.digestOf({kind:'film_facts',id:item.target,movie:item.movie})});
  units.sort((a,b)=>a.id<b.id?-1:1);
  const fingerprint=await planFingerprint({origin:'epg',event:key,units});
- const opened=await openEpgRun(envOf(file),{runKey:key,sourceGeneration:'gen-1',fingerprint,units,at:AT});
+ const opened=await openEpgRun(envOf(file),{runKey:key,sourceGeneration:'p1:1',fingerprint,units,at:AT});
  assert.equal(opened.state,'created');
  return {fingerprint,run:opened.run,units};
 }
@@ -120,14 +121,15 @@ const replayed=await writeOwedFacts(envOf(file),{run:handed.run,row:due,at:LATER
 assert.equal(rows(file,"SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:44'")[0].revision,revision);
 assert.equal(rows(file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'")[0].n,1);
 assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1999);
+const revisionAfter=rows(file,"SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:44'")[0].revision;
 assert.equal(written.state==='applied'||replayed.already===true||replayed.state==='noop'||replayed.state==='applied',true);
 const resumed=await resumeOwedFacts(envOf(file),{run:handed.run,now:AFTER,at:AFTER});
 assert.deepEqual(resumed.resumed,['film:tmdb:44']);
 assert.equal(rows(file,"SELECT state FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:44'")[0].state,'settled');
-const early=await completeOwedPass(envOf(file),{run:handed.run,at:LATER,witness:'gen-2'});
-assert.equal(early.state,'superseded');
-assert.equal(rows(file,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949'")[0].pass_state,'passing');
-const done=await completeOwedPass(envOf(file),{run:(await S.readRun(envOf(file),{origin:'epg',runKey:'air949'})),at:LATER,witness:'gen-1'});
+await writeOwedFacts(envOf(file),{run:handed.run,row:due,at:AFTER});
+assert.equal(rows(file,"SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:44'")[0].revision,revisionAfter);
+assert.equal(rows(file,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'")[0].n,1);
+const done=await completeOwedPass(envOf(file),{run:(await S.readRun(envOf(file),{origin:'epg',runKey:'air949'})),at:AFTER});
 assert.equal(done.state,'committed');
 assert.equal(done.run.pass_state,'passed');
 assert.equal(done.run.open_at_completion,0);
@@ -142,11 +144,11 @@ const wrongResume=await resumeOwedFacts(envOf(other),{run:wrongHand.run,now:LATE
 assert.deepEqual(wrongResume.skipped,['film:tmdb:77']);
 assert.equal(rows(other,"SELECT COUNT(*) AS n FROM film_metadata")[0].n,0);
 assert.equal(rows(other,"SELECT state FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:77'")[0].state,'open');
-const owedPass=await completeOwedPass(envOf(other),{run:wrongHand.run,at:LATER,witness:'gen-1'});
+const owedPass=await completeOwedPass(envOf(other),{run:wrongHand.run,at:LATER});
 assert.equal(owedPass.state,'owed');
 
 const systemic=fresh();
-store(systemic,'44');store(systemic,'88');
+store(systemic,'44');store(systemic,'88','current','movie',2001);
 const both=(await selectOwedAdmission(envOf(systemic),{listed:[],limit:10})).items;
 const sysRun=await openRun(systemic,'air949-sys',both);
 const sysHand=await handoffOwed(envOf(systemic),{run:sysRun.run,fingerprint:sysRun.fingerprint,items:both,at:AT});
@@ -174,6 +176,54 @@ assert.equal(stopped.code,'film_person_unavailable');
 assert.deepEqual(stopped.resumed,['film:tmdb:44']);
 assert.equal(rows(systemic,"SELECT state FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:88'")[0].state,'open');
 assert.equal(rows(systemic,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1999);
+
+const watch=fresh();
+const watchItem={source:'watchlist',raw:'tmdb_11',movie:'11',target:'film:tmdb:11',sources:['watchlist']};
+const watchRun=await openRun(watch,'air949-watch',[watchItem]);
+const watchHand=await handoffOwed(envOf(watch),{run:watchRun.run,fingerprint:watchRun.fingerprint,items:[watchItem],at:AT});
+const unavailable=await recoverOwedAdmission(envOf(watch),watchItem,{now:LATER});
+assert.equal(unavailable.outcome,'source_unavailable');
+assert.equal(unavailable.source,'watchlist');
+assert.equal(rows(watch,"SELECT COUNT(*) AS n FROM discovery_admission WHERE tmdb_id='11'")[0].n,0);
+sqlite(watch,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:11',1,'"+AT+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:11','tmdb','11',1,0,'{\"year\":1975}');");
+const owned=await recoverOwedAdmission(envOf(watch),watchItem,{now:LATER});
+assert.deepEqual([owned.outcome,owned.source,owned.id],['present','watchlist','film:tmdb:11']);
+assert.equal(rows(watch,"SELECT COUNT(*) AS n FROM discovery_admission WHERE tmdb_id='11'")[0].n,0);
+await settleOwedReceipt(envOf(watch),watchItem,{at:LATER});
+const watchDue=rows(watch,"SELECT * FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:11'")[0];
+await writeOwedFacts(envOf(watch),{run:watchHand.run,row:watchDue,at:LATER});
+assert.equal(rows(watch,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:11'")[0].year,1975);
+
+const rolled=fresh();
+store(rolled,'44','current','movie',1986);
+const rolledItem=(await selectOwedAdmission(envOf(rolled),{listed:[],limit:5})).items[0];
+const rolledRun=await openRun(rolled,'air949-roll',[rolledItem]);
+await handoffOwed(envOf(rolled),{run:rolledRun.run,fingerprint:rolledRun.fingerprint,items:[rolledItem],at:AT});
+assert.equal((await recoverOwedAdmission(envOf(rolled),rolledItem,{now:LATER})).outcome,'admitted');
+sqlite(rolled,"UPDATE published_epg_authority SET generation=2 WHERE id=1");
+const blocked=await resumeOwedFacts(envOf(rolled),{run:rolledRun.run,now:LATER,at:LATER});
+assert.equal(blocked.state,'superseded');
+assert.equal(rows(rolled,"SELECT COUNT(*) AS n FROM film_metadata")[0].n,0);
+const blockedPass=await completeOwedPass(envOf(rolled),{run:rolledRun.run,at:LATER});
+assert.equal(blockedPass.state,'superseded');
+assert.equal(rows(rolled,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949-roll'")[0].pass_state,'passing');
+
+const starved=fresh();
+store(starved,'44');
+const starvedItem=(await selectOwedAdmission(envOf(starved),{listed:[],limit:5})).items[0];
+const starvedRun=await openRun(starved,'air949-due',[starvedItem]);
+const starvedHand=await handoffOwed(envOf(starved),{run:starvedRun.run,fingerprint:starvedRun.fingerprint,items:[starvedItem],at:AT});
+assert.equal((await recoverOwedAdmission(envOf(starved),starvedItem,{now:LATER})).outcome,'admitted');
+await settleOwedReceipt(envOf(starved),starvedItem,{at:LATER});
+const blocker=await openRun(starved,'air949-block',[{source:'discovery',raw:'tmdb_1',movie:'1',target:'film:tmdb:1',sources:['discovery']}]);
+const digest=rows(starved,"SELECT fingerprint,unit_digest FROM canonical_producer_unit_result WHERE run_key='air949-due'")[0];
+const earlier=iso(-60*1000);
+let sql='';
+for(let i=0;i<50;i++)sql+="INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,code,attempts,next_attempt_at,created_at,updated_at) VALUES ('epg','air949-block',1,'film_facts','film:tmdb:b"+i+"','"+digest.fingerprint+"','"+digest.unit_digest+"','open','unit','film_person_precondition',1,'"+earlier+"','"+AT+"','"+AT+"');\n";
+sqlite(starved,sql);
+const progressed=await resumeOwedFacts(envOf(starved),{run:starvedHand.run,now:LATER,at:LATER});
+assert.deepEqual(progressed.resumed,['film:tmdb:44']);
+assert.equal(rows(starved,"SELECT COUNT(*) AS n FROM canonical_producer_unit_result WHERE run_key='air949-block' AND state='open'")[0].n,50);
 
 for(const name of ['worker.js','canonical-producer-workflow.js','canonical-discovery-admission-producer.js']){
  assert.equal(fs.readFileSync('src/'+name,'utf8').includes('canonical-producer-admission-handoff'),false);
