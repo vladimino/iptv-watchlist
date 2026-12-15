@@ -35,6 +35,7 @@ const SCENARIOS={
  'prediction-batch-validate-p95':{file:'prediction-batch-validate.mjs',marker:'p95<100'},
  'prediction-step-timing-overhead':{file:'prediction-step-timing.mjs',marker:'timed-base<0.25'},
  'user-reads-memory-production-size':{file:'user-read-memory.mjs',marker:'livePeakHeapMB<=88'},
+ 'watchlist-cast-cohort':{file:'watchlist-routes.mjs',marker:'cohortCastRows>'},
 };
 
 const names=readdirSync('tests').filter(file=>file.endsWith('.mjs')).sort();
