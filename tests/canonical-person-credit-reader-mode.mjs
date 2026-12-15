@@ -100,7 +100,7 @@ function world() {
   assert.ok(/^\s*SELECT/i.test(CREDIT_SELECTION_SQL));
   const file = world();
   const plan = sqliteSync([file], {input: 'EXPLAIN QUERY PLAN ' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',10,'${FILM}',10`) + ';', encoding: 'utf8'}).stdout.split('\n').map(line => line.replace(/^[\s|`-]+/, '').trim());
-  assert.equal(plan.filter(line => /^SEARCH film_person_credit_record USING INDEX film_person_credit_record_by_film \(film_id=\? AND role=\?\)/.test(line)).length, 4, 'two ranks x two roles, each an indexed range probe\n' + plan.join('\n'));
+  assert.equal(plan.filter(line => /^SEARCH film_person_credit_record USING (COVERING )?INDEX film_person_credit_record_by_rank \(film_id=\? AND role=\? AND <expr>=\?\)/.test(line)).length, 4, 'two ranks x two roles, each a rank-index seek\n' + plan.join('\n'));
   assert.ok(!plan.some(line => /^SCAN (film_person_credit_record|film_person_credit|person_record|person)\b/.test(line)), 'no base table is scanned\n' + plan.join('\n'));
   fs.rmSync(file, {force: true});
 }
@@ -189,8 +189,8 @@ function world() {
 // ---- 9. the inactive representation reads nothing, WITHOUT the staged index: legacy mode over a large shadow cast, canonical mode over a large legacy cast ----
 {
   const steps = (file, limit) => { const r = sqliteSync([file], {input: '.stats vmstep\n' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',${limit},'${FILM}',${limit}`) + ';\n', encoding: 'utf8', maxBuffer: 1 << 28}); const m = /VM-steps: (\d+)/.exec(String(r.stdout)); assert.ok(m); return Number(m[1]); };
-  const shadowCast = rows => { const file = world(); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit_record SELECT '${FILM}','${H}','${H}','actor','legacy',1000+i,NULL,NULL,'${AT}' FROM n;`); return file; };
-  const legacyCast = rows => { const file = world(); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO person (id,role_id,contract_version,updated_at) SELECT 'person:actor/x'||i,'actor/x'||i,1,'${AT}' FROM n;`
+  const shadowCast = rows => { const file = world(); exec(file, 'DROP INDEX IF EXISTS film_person_credit_record_by_rank;'); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit_record SELECT '${FILM}','${H}','${H}','actor','legacy',1000+i,NULL,NULL,'${AT}' FROM n;`); return file; };
+  const legacyCast = rows => { const file = world(); exec(file, 'DROP INDEX IF EXISTS film_person_credit_record_by_rank;'); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO person (id,role_id,contract_version,updated_at) SELECT 'person:actor/x'||i,'actor/x'||i,1,'${AT}' FROM n;`
     + 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT '${FILM}','person:actor/x'||i,'actor',1000+i FROM n;`); mode(file, 'canonical'); return file; };
   for (const [name, build] of [['legacy mode, shadow cast', shadowCast], ['canonical mode, legacy cast', legacyCast]]) {
     const small = build(200), large = build(20000);

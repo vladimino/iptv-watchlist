@@ -778,7 +778,7 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
   const values=['film:tmdb:80','actor',5000,'person:actor/z','legacy',200];
   let at=0;
   const latePlan=w.explain(M.READ_STATEMENTS.nextRecordCredits.replace(/\?/g,()=>q(values[at++])));
-  assert.ok(latePlan.some(line=>/film_person_credit_record_by_film/.test(line)&&/source_ordinal/.test(line)),latePlan.join(' | '));
+  assert.ok(latePlan.some(line=>/film_person_credit_record_by_(film|rank)/.test(line)&&/source_ordinal/.test(line)),latePlan.join(' | '));
  }
  const bulk='person:actor/bulk-80';
  await w.person(bulk,'Много');
