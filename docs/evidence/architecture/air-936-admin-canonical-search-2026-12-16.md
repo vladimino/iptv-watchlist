@@ -8,7 +8,7 @@
 
 ## Inventory of the paths this replaces
 
-| Path | Before | After (opt-in) |
+| Path | Before | After (dark, behind the consumer constant) |
 | --- | --- | --- |
 | Admin free-text and id Film search | `AdminQuery.searchFilms` over `adminLoadSnapshot` records (`GET /api/admin/films?q=`) | `GET /api/admin/film-search` calls `FilmSearchReader.filmSearchResponse`; no snapshot load |
 | Admin Film detail and navigation id | record id from the snapshot (`film:<storedId>`) | `GET /api/admin/film-id/<segment>` calls `FilmDetailRoute.filmDetailVerdict`; the link id is the canonical `film.id` |
@@ -37,3 +37,11 @@ Headless Chromium against the built page bundle with the real routes behind it, 
 - Not measured: D1 performance of the live search. The per-class D1 work remains the acceptance of the shared route activation, not of this consumer.
 - Person search, quality queues and the query-plus-queue combination still read the snapshot by design.
 - Not performed, and needing their own owner decision: making the canonical path the page default, owner visual acceptance on production data, and retiring the snapshot search code.
+
+## Review follow-up (same PR)
+
+- Activation boundary: `ADMIN_CANONICAL_CONSUMER_ENABLED=false` in `src/admin/client.js`; tests flip it in a loaded copy. Activation and rollback are that one constant.
+- Traversal: browse, relevance/alphabetical, cursor ownership by query and sort, empty-continuation group, dedup by `film.id`, fail-closed envelope (`tests/admin-canonical-client.mjs`).
+- Independence: cold overview 503, Person 409/503 and moved pins mark only their group (`view.partial`); canonical results and detail stay.
+- Review overlay: single snapshot candidate by trusted claim, identity resolved to the same `film.id`, held-pin equality and closing fence (`tests/admin-canonical-search.mjs`).
+- Title: canonical title is the primary heading; snapshot title separately labelled; original only as labelled `title_missing` fallback.

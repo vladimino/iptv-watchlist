@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import {d1Standin} from './d1-standin.mjs';
-import {Reader, root, sqlite, file, corpus, counters, rowStats, env, get, adminContext as context} from './support/admin-canonical-fixture.mjs';
+import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adminContext as context} from './support/admin-canonical-fixture.mjs';
 
 // ---- search: every admitted Film, one contract with Main, no snapshot ---------------------------------------------------------------------------------------------------------
 {
@@ -116,6 +116,66 @@ import {Reader, root, sqlite, file, corpus, counters, rowStats, env, get, adminC
   assert.equal((await get('/api/admin/film-id/')).status, 404);
   const unnamed = await get('/api/admin/film-id/' + encodeURIComponent('film:u1'));
   assert.equal(unnamed.body.verdict.display.state, 'title_missing', 'a missing title is typed, not invented');
+}
+// review overlay: the exact review subject is proven before any owner action is exposed
+{
+  const pinOf = tuple => ['2', tuple.programmeRunId, tuple.generationEtag, tuple.programmeEtag, tuple.titlesVersion ?? '', tuple.peopleVersion ?? '', tuple.reviewsVersion ?? ''].map(encodeURIComponent).join('|');
+  const detail = (segment, query = '') => get('/api/admin/film-id/' + segment + query);
+  const original = context.__snapshot;
+  const record = (storedId, externalIds) => ({id: 'film:' + storedId, storedId, preferred: 'x', originalTitle: 'x', aliases: [], externalIds});
+  const lb = value => ({scheme: 'letterboxd', value, trusted: true, conflicting: false});
+  const tm = (value, trusted = true) => ({scheme: 'tmdb', value, trusted, conflicting: false});
+  const withRecords = (records, extra = {}) => { context.__snapshot = () => ({...original(), ...extra, records: {films: records}}); };
+  const encoded = encodeURIComponent('film:m1');
+
+  withRecords([record('heatlid', [lb('heatlid'), tm('949')])]);
+  assert.equal((await detail(encoded)).body.review.state, 'member', 'one consistent, proven record is the review subject');
+  assert.equal((await detail(encodeURIComponent('film:m1'))).body.review.item.storedId, 'heatlid');
+  assert.equal((await detail('tmdb_949')).body.review.item.storedId, 'heatlid', 'a legacy TMDB spelling reaches the same review subject');
+  assert.equal((await detail('heatlid')).body.review.item.storedId, 'heatlid', 'a bare Letterboxd id reaches the same review subject');
+  sqlite(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old','film:m1','" + T + "')");
+  const redirected = await detail(encodeURIComponent('film:old'));
+  assert.equal(redirected.body.verdict.verdict, 'redirected');
+  assert.equal(redirected.body.review.item.storedId, 'heatlid', 'a redirected id reaches the survivor review subject');
+
+  withRecords([record('heatlid', [lb('heatlid')]), record('tmdb_949', [tm('949')])]);
+  assert.deepEqual((await detail(encoded)).body.review, {state: 'unavailable', reason: 'ambiguous_review_subject'}, 'two candidates never pick an action target');
+  withRecords([record('heatlid', [lb('someone-else')])]);
+  assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'a record whose own Letterboxd id contradicts the claims is refused');
+  withRecords([record('heatlid', [lb('heatlid'), tm('1234')])]);
+  assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'an inconsistent Letterboxd/TMDB pair is refused');
+  withRecords([record('heatlid', [lb('heatlid'), tm('1234', false)])]);
+  assert.equal((await detail(encoded)).body.review.state, 'member', 'an untrusted TMDB hint on the record is not a contradiction');
+  // a record whose own stored id now names another Film (stale or reassigned) fails the identity proof
+  withRecords([record('heatlid', [lb('heatlid')])]);
+  const realResolver = context.FilmAggregateResolver;
+  context.FilmAggregateResolver = {...realResolver, resolveFilmIdentity: async () => ({verdict: 'found', filmId: 'film:other'})};
+  assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'a reassigned review record is refused');
+  context.FilmAggregateResolver = {...realResolver, resolveFilmIdentity: async () => ({verdict: 'conflict', reason: 'x'})};
+  assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'a record whose identity is no longer resolved is refused');
+  context.FilmAggregateResolver = realResolver;
+  const refused = await detail(encoded);
+  assert.equal(refused.body.verdict.verdict, 'found', 'every refusal above left the canonical verdict visible');
+  assert.equal('item' in refused.body.review, true, 'and the real resolver proves the record again');
+
+  // held pin
+  withRecords([record('heatlid', [lb('heatlid')])]);
+  const tuple = original().tuple;
+  assert.equal((await detail(encoded, '?pin=' + encodeURIComponent(pinOf(tuple)))).body.review.state, 'member', 'the held pin matches the snapshot read');
+  const other = {...tuple, generationEtag: 'g2'};
+  assert.deepEqual((await detail(encoded, '?pin=' + encodeURIComponent(pinOf(other)))).body.review, {state: 'unavailable', reason: 'stale_pin'}, 'a different held pin never attaches another snapshot');
+  assert.equal((await detail(encoded, '?pin=garbage')).body.review.reason, 'invalid_pin');
+
+  // marker movement after the reads
+  withRecords([record('heatlid', [lb('heatlid')])], {filmPersonGate: {state: 'open', generation: 2}});
+  context.CanonicalCatalogReader = {catalogReaderStill: async () => { throw Object.assign(new Error('moved'), {code: 'film_person_generation_moved'}); }};
+  const moved = await detail(encoded);
+  assert.equal(moved.body.review.reason, 'film_person_generation_moved', 'a marker that moved during the overlay read refuses the overlay');
+  assert.equal(moved.body.verdict.verdict, 'found');
+  context.CanonicalCatalogReader = {catalogReaderStill: async () => {}};
+  assert.equal((await detail(encoded)).body.review.state, 'member');
+  delete context.CanonicalCatalogReader;
+  context.__snapshot = original;
 }
 // a snapshot that cannot answer leaves the canonical verdict intact
 {

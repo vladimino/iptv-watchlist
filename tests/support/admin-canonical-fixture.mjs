@@ -12,6 +12,7 @@ import * as Index from '../../src/domain/film-search-index.js';
 import * as Reader from '../../src/film-search-reader.js';
 import * as DetailRoute from '../../src/film-detail-route.js';
 import * as CanonicalReadModel from '../../src/canonical-read-model.js';
+import * as FilmAggregateResolver from '../../src/film-aggregate-resolver.js';
 
 export {Reader};
 export const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-admin-canonical-search-'));
@@ -21,7 +22,7 @@ const OPEN = "UPDATE film_person_baseline SET state='loading',reference='t' WHER
 export const file = path.join(root, 'admin.sqlite');
 sqlite(file, chain.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
 sqlite(file, OPEN);
-const T = '2026-12-16T00:00:00.000Z';
+export const T = '2026-12-16T00:00:00.000Z';
 const q = value => value == null ? 'NULL' : "'" + String(value).replace(/'/g, "''") + "'";
 const inline = ({sql: text, params}) => { let i = 0; return text.replace(/\?/g, () => q(params[i++])); };
 
@@ -51,12 +52,13 @@ export const rowStats = {read: 0, written: 0};
 export const counters = {snapshot: 0};
 export const stubSnapshot = {
   tuple: {programmeRunId: 'run-1', generationEtag: 'g1', programmeEtag: 'p1', titlesVersion: null, peopleVersion: null, reviewsVersion: null},
-  records: {films: [{id: 'film:heatlid', storedId: 'heatlid', preferred: 'Жара', originalTitle: 'Heat', aliases: []}]},
+  filmPersonGate: null,
+  records: {films: [{id: 'film:heatlid', storedId: 'heatlid', preferred: 'Жара', originalTitle: 'Heat', aliases: [], externalIds: [{scheme: 'letterboxd', value: 'heatlid', trusted: true, conflicting: false}, {scheme: 'tmdb', value: '949', trusted: true, conflicting: false}]}]},
 };
 export const context = vm.createContext({
   Response, Request, Headers, URL, URLSearchParams, Date, Intl, Map, Set, JSON, Promise, Object, Array, Number, String, Error, TextEncoder, TextDecoder, Uint8Array, crypto: webcrypto, console,
   json: (body, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}}),
-  FilmSearchReader: Reader, FilmDetailRoute: DetailRoute, CanonicalReadModel,
+  FilmSearchReader: Reader, FilmDetailRoute: DetailRoute, CanonicalReadModel, FilmAggregateResolver,
   fetch: () => { throw new Error('network must not be touched'); },
 });
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), context);
