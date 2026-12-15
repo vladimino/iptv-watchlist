@@ -582,5 +582,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-930 H3 production apply (1785 historical inferred claims) and read-only acceptance, aggregates only | [d1-migration/air-930-h3-apply-2026-12-15.md](d1-migration/air-930-h3-apply-2026-12-15.md) |
 | AIR-950 S9 stored-fact reconciliation: offline classifier, real indexes and cost shape (no production read) | [d1-migration/air-950-s9-offline-2026-12-15.md](d1-migration/air-950-s9-offline-2026-12-15.md) |
 | AIR-950 S9 read-only preflight: index set and film count on production D1 (no body pass) | [d1-migration/air-950-s9-preflight-2026-12-15.md](d1-migration/air-950-s9-preflight-2026-12-15.md) |
+| AIR-950 S9 body pass: one read-only corpus walk, aggregates only (no S10) | [d1-migration/air-950-s9-body-2026-12-15.md](d1-migration/air-950-s9-body-2026-12-15.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
