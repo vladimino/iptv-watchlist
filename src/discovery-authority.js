@@ -2253,7 +2253,10 @@ async function readCatalog(env,gate,options=null){
  logCatalogRead(rows.length,started,project!==null);
  for(const row of rows){
   let film;
-  if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}}
+  if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}
+   // The value columns are JSON text for arrays and objects. Drop them once the film exists, the same way the raw path drops payload_json, so the result rows do not keep a second copy until the function returns.
+   for(const key of Object.keys(row))if(key==='ok'||/^t\d+$/.test(key)||/^v\d+$/.test(key))row[key]=null;
+  }
   else{
    try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
    // AIR-586: the raw text is released as soon as it is parsed, so a whole-catalog read never holds every payload twice (text and object).
