@@ -30,4 +30,4 @@ Before any live dry-run or shadow write, AIR-926 still has to read, under its ow
 - a dry-run of the real corpus whose counts are reviewed before the shadow-write GO;
 - an exact binding of that reviewed dry-run. An offline manifest, receipt or count is not that binding.
 
-G4 remains open: recovery intent, cohort and revision rows are mapped and not applied, and a reconciliation observation that later changes is reported (`reconciliation_decision_changed`) rather than rewritten.
+G4-A: recovery records are proven against the existing 0024 family in place (`covered_in_place`, never written by the import); the operator still refuses a batch that claims recovery coverage (`recovery_claim_refused`) until the separate producer repair is delivered. G5-A: with the staged decision-history table a changed decision is appended; without it a changed observation stays `reconciliation_decision_changed`. Both schema candidates are staged and unnumbered; apply is a separate gate.

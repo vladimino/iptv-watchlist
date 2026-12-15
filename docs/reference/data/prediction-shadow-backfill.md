@@ -104,7 +104,7 @@ The earlier `appliedVectorOf` aggregated the whole acknowledged commit-marker pr
 
 None is a new P8 acceptance gate, and none launches P9 or P11.
 
-> **Resolved by direction (ADR 0245 Amendment 1, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1568#issuecomment-7751913509)):** G4-A (reuse 0024, canonical Film ownership) and G5-A (append-only decisions; a displaced proven version may win again). The text below is the finding; implementation is in progress and neither gap is closed until delivered and reviewed.
+> **Offline implementation delivered (AIR-925): G4-A coverage proof in place and G5-A decision history behind staged, unnumbered schema candidates (see [migrations README](../../../migrations/README.md)); apply stays separately gated.** **Resolved by direction (ADR 0245 Amendment 1, [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1568#issuecomment-7751913509)):** G4-A (reuse 0024, canonical Film ownership) and G5-A (append-only decisions; a displaced proven version may win again). The text below is the finding; implementation is in progress and neither gap is closed until delivered and reviewed.
 
 ### G4. Recovery intent, cohort and revision records are not applied by the import (found by AIR-922)
 

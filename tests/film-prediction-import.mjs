@@ -349,14 +349,55 @@ const basisRows=file=>count(file,'film_prediction_basis');
  sql(w3.file,'DROP TRIGGER film_prediction_generation_invalidate_only');
  sql(w3.file,"UPDATE film_prediction_fingerprint_generation SET prompt_version=2,schema_version=1 WHERE film_id='film:1'");
  refused(await w3.repo.importHistorical(await input(w3,[base],{out,expected:await w3.current('film:1')})),'idempotency_collision','generation');
- // a version that was lineage cannot also become current: lineage is immutable
+ // G5-A: a version that was lineage MAY become current again (the lineage row is immutable history). Without the decision-history table the changed decision of its source is still the typed block.
  const w4=world();
  const low=holder('tmdb_6950',{label:'low',supported:1,rating:2,prob:0.2,confidence:'low'}),high=holder('21io',{label:'high',supported:2,rating:4,prob:0.7,confidence:'high'});
  assert.equal((await run(w4,[low,high])).ok,true);
- // the reverse decision (low chosen) would need the dominated version current again
  const reversed=reconcile([low]);
- const back=await w4.repo.importHistorical(await input(w4,[low],{out:reversed}));
- refused(back,'lineage_conflict');
+ const back=await w4.repo.planHistoricalImport(await input(w4,[low],{out:reversed}));
+ refused(back,'plan_blocked',/reconciliation_decision_changed/);
+}
+
+// ---- 4b. G5-A: immutable version, current disposition, append-only decisions ------------------------------------------------------------------------------------------------------------------------------------
+{
+ const staged=fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname),'..','migrations','staged','film-prediction-reconciliation-decision.sql'),'utf8');
+ const gworld=()=>{const w=world({repoOptions:{decisionHistory:true}});sql(w.file,staged);return w;};
+ const low=holder('tmdb_6950',{label:'low',supported:1,rating:2,prob:0.2,confidence:'low'}),high=holder('21io',{label:'high',supported:2,rating:4,prob:0.7,confidence:'high'});
+ const versionOf=h=>h.versions[0].versionId;
+ const pointer=w=>sql(w.file,"SELECT version_id v FROM film_prediction_pointer WHERE film_id='film:1'")[0]?.v;
+ const decisions=w=>sql(w.file,'SELECT historical_key k,decision_seq n,classification c FROM film_prediction_reconciliation_decision ORDER BY historical_key,decision_seq').map(r=>r.k+'#'+r.n+':'+r.c);
+ // A -> B -> A: the dominated version wins again under the unchanged comparator, no regeneration, provenance rows untouched
+ const w=gworld();
+ assert.equal((await run(w,[low,high])).ok,true);                       // B (high) is current, A (low) is lineage
+ assert.equal(pointer(w),versionOf(high));
+ const versions=count(w.file,'film_prediction_version'),generations=count(w.file,'film_prediction_fingerprint_generation'),obs=sql(w.file,'SELECT * FROM film_prediction_reconciliation ORDER BY 1,2,3');
+ const second=await run(w,[low],{out:reconcile([low])});
+ assert.equal(second.ok,true,JSON.stringify(second));assert.equal(pointer(w),versionOf(low),'the displaced proven version wins again');
+ assert.equal(count(w.file,'film_prediction_version'),versions,'no regeneration');assert.equal(count(w.file,'film_prediction_fingerprint_generation'),generations);
+ assert.deepEqual(sql(w.file,'SELECT * FROM film_prediction_reconciliation ORDER BY 1,2,3').filter(r=>r.historical_key==='tmdb_6950'||r.historical_key==='21io').length,obs.length,'first observations are never rewritten');
+ assert.ok(decisions(w).length>0,'the later decisions are appended');
+ // the non-current history excludes the version the pointer holds (derived, not rewritten)
+ const lin=await w.repo.readLineage('film:1');assert.ok(!lin.rows.some(r=>r.version_id===versionOf(low)),'the current version is not reported as non-current');assert.equal(lin.total,count(w.file,'film_prediction_lineage',"version_id<>'"+versionOf(low)+"'"));
+ // replay identity: the same decision again composes to guards, writes nothing and appends nothing
+ const before=decisions(w),beforeSnap=snapshot(w.file);
+ const replay=await run(w,[low],{out:reconcile([low])});
+ assert.equal(replay.ok,true);assert.equal(replay.outcome,'replay');assert.deepEqual(decisions(w),before);assert.equal(snapshot(w.file),beforeSnap);
+ // ...and back to B again (repeated displacement): the sequence keeps counting, the pointer follows the comparator
+ const third=await run(w,[low,high]);
+ assert.equal(third.ok,true,JSON.stringify(third));assert.equal(pointer(w),versionOf(high));
+ assert.ok(Math.max(...sql(w.file,'SELECT decision_seq n FROM film_prediction_reconciliation_decision').map(r=>r.n))>=2,'a repeated displacement appends again');
+ // the decision log is append-only even against a direct writer, and its sequence has no gap
+ assert.throws(()=>sql(w.file,"UPDATE film_prediction_reconciliation_decision SET reason='x'"),/film_prediction_immutable/);
+ assert.throws(()=>sql(w.file,'DELETE FROM film_prediction_reconciliation_decision'),/film_prediction_immutable/);
+ assert.throws(()=>sql(w.file,"INSERT INTO film_prediction_reconciliation_decision SELECT film_id,historical_key,version_ref,99,classification,reason,version_id,generation_event_id,comparator_version,explanation_json,recorded_at FROM film_prediction_reconciliation_decision LIMIT 1"),/film_prediction_decision_sequence/);
+ // true conflict stays a conflict (semantics unchanged): two equally strong, different holders are unresolvable and the pointer is the conflict pointer
+ const wc=gworld();
+ const c1=holder('tmdb_6950',{label:'c1',supported:0,rating:2,prob:0.2,confidence:'low'}),c2=holder('21io',{label:'c2',supported:0,rating:5,prob:0.9,confidence:'high'});
+ const sole=holder('m77',{label:'solo',supported:0,rating:3,prob:0.4,confidence:'medium'});
+ assert.equal((await run(wc,[sole])).ok,true);
+ const conflict=await run(wc,[sole,c1,c2],{out:reconcile([sole,c1,c2])});
+ assert.equal(conflict.ok,true,JSON.stringify(conflict));
+ assert.equal(sql(wc.file,"SELECT state s FROM film_prediction_pointer WHERE film_id='film:1'")[0].s,'conflict');
 }
 
 // ---- 5. atomic rollback, replay, no loss -------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -411,7 +452,38 @@ const basisRows=file=>count(file,'film_prediction_basis');
   intent:{cohortId:'pr_'+'a'.repeat(24),filmId:'tmdb_6950',canonicalFilmId:'film:1',tmdb:'6950',lid:null,mode:'prediction_only',predictionToken:'tok-abc',fingerprintToken:null,state:'active',createdAt:T,expiresAt:'2026-12-20T00:00:00.000Z',closedAt:null}};
  const control={retry:{filmId:'film:1',record:retryRecord,sourceKeys:mapped.mapped[0].sourceKeys},recovery:{mapped:[{filmId:'film:1',sourceKeys:['tmdb_6950'],record:recoveryRecord}],revision:7,complete:true,sourceScope:'b'.repeat(64),ambiguous:[]}};
  const res=await w.repo.importHistorical(await input(w,[h],{control}));
- assert.equal(res.ok,true,JSON.stringify(res));assert.deepEqual(res.recovery,{status:'deferred_not_applied',blocker:'recovery_family_not_in_0064',receipt:false,sourceScope:'b'.repeat(64),mapped:1,revision:7,sourceKeys:['tmdb_6950'],records:[{sourceKeys:['tmdb_6950'],record:recoveryRecord}]},'the recovery mapping is validated and carried with every fact, explicitly NOT applied: nothing is written for it');
+ assert.equal(res.ok,true,JSON.stringify(res));assert.deepEqual(res.recovery,{status:'row_missing',blocker:'recovery_row_missing',receipt:false,sourceScope:'b'.repeat(64),mapped:1,revision:7,sourceKeys:['tmdb_6950'],records:[{sourceKeys:['tmdb_6950'],record:recoveryRecord}],coverage:{inPlace:false,storedRevision:0,sourceRevision:7,missing:['pr_'+'a'.repeat(24)]}},'the recovery mapping is validated, carried with every fact and proven against the existing 0024 family in place: a family that does not hold it is typed, never covered');
+ assert.equal(count(w.file,'prediction_recovery_cohort')+count(w.file,'prediction_recovery_intent'),0,'nothing is ever written into the recovery family by the import');
+ // G4-A: the SAME family, seeded as the existing authority holds it, covers the mapping in place (revision forward-only by trigger)
+
+ const seedFamily=w=>{
+ for(let i=0;i<7;i++)sql(w.file,'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
+ const c=recoveryRecord.cohort,n=recoveryRecord.intent;
+ sql(w.file,`INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES (${q(c.cohortId)},${q(c.idempotencyKey)},${q(c.scopeHash)},${q(c.requestDigest)},${q(c.mode)},1,'active',${q(c.createdAt)},${q(c.expiresAt)})`);
+ sql(w.file,`INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at) VALUES (${q(n.cohortId)},${q(n.filmId)},${q(n.canonicalFilmId)},${q(n.tmdb)},NULL,${q(n.mode)},${q(n.predictionToken)},NULL,'active',${q(n.createdAt)},${q(n.expiresAt)})`);
+ };
+ const c=recoveryRecord.cohort,n=recoveryRecord.intent;
+ seedFamily(w);
+ const covered=await w.repo.planHistoricalImport(await input(w,[h],{control}));
+ assert.equal(covered.ok,true,JSON.stringify(covered));assert.deepEqual([covered.recovery.status,covered.recovery.blocker,covered.recovery.receipt,covered.recovery.coverage.inPlace],['covered_in_place',null,false,true]);
+ assert.equal(count(w.file,'prediction_recovery_intent'),1,'a plan reads the family, it never replays a write into it');
+ // a differing immutable column is a fenced conflict, a source revision ahead of the stored one is unproven, a lifecycle that moved after the pin is `moved_forward`
+ const tokenChanged=await w.repo.planHistoricalImport(await input(w,[h],{control:{...control,recovery:{...control.recovery,mapped:[{...control.recovery.mapped[0],record:{...recoveryRecord,intent:{...n,predictionToken:'tok-other'}}}]}}}));
+ assert.deepEqual([tokenChanged.recovery.status,tokenChanged.recovery.blocker,tokenChanged.recovery.coverage.mismatch[0].fields],['conflict_fenced','recovery_row_conflict',['intent.predictionToken']]);
+ const ahead=await w.repo.planHistoricalImport(await input(w,[h],{control:{...control,recovery:{...control.recovery,revision:9}}}));
+ assert.deepEqual([ahead.recovery.status,ahead.recovery.blocker],['revision_unproven','recovery_revision_behind']);
+ // a second active intent of the same canonical Film under another historical spelling is fenced, never settled by a timestamp or a winner
+ sql(w.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('pr_"+'b'.repeat(24)+"','idem-key-other-0123456',"+q('3'.repeat(64))+","+q('4'.repeat(64))+",'prediction_only',1,'active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+ sql(w.file,"INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,mode,prediction_token,state,created_at,expires_at) VALUES ('pr_"+'b'.repeat(24)+"','alias_two','film:1','prediction_only','tok-two','active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+ const aliased=await w.repo.planHistoricalImport(await input(w,[h],{control:{...control,recovery:{...control.recovery,revision:7}}}));
+ assert.deepEqual([aliased.recovery.status,aliased.recovery.blocker],['conflict_fenced','recovery_active_alias_conflict']);
+ assert.equal(aliased.recovery.coverage.aliases.length>=1,true);
+ assert.equal(R.composeImportPlans([aliased.ok?aliased:aliased],{operation:w.op}).recovery.claimable,false,'a fenced family is never a coverage claim');
+ const ws=world();seedFamily(ws);
+ sql(ws.file,"UPDATE prediction_recovery_intent SET state='settled',closed_at='2026-12-12T00:00:00.000Z'");
+ assert.equal((await ws.repo.planHistoricalImport(await input(ws,[h],{control}))).recovery.status,'moved_forward');
+ sql(ws.file,'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
+
  const row=sql(w.file,'SELECT * FROM film_prediction_retry')[0];
  assert.equal(row.attempts,3);assert.equal(row.retry_at,'2026-12-11T00:00:00.000Z');assert.equal(row.kind,'submit_failure');assert.equal(row.last_run_id,'old-run');assert.deepEqual(JSON.parse(row.validation_summary_json),{reason:'schema'});
  // replay, then a changed record under a compare-and-swap, then a removal
@@ -507,6 +579,38 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.equal(snapshot(w2.file),empty,'every refusal left no row');
 }
 
+// ---- 6b. G4-A: the staged canonical-owner schema over the existing 0024 family ---------------------------------------------------------------------------------------------------------------------------------
+{
+ const staged=fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname),'..','migrations','staged','prediction-recovery-canonical-owner.sql'),'utf8');
+ const W=()=>{const w=world();sql(w.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('pr_"+'a'.repeat(24)+"','idem-key-0123456789',"+q('1'.repeat(64))+","+q('2'.repeat(64))+",'prediction_only',1,'active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+  sql(w.file,"INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,tmdb,mode,prediction_token,state,created_at,expires_at) VALUES ('pr_"+'a'.repeat(24)+"','tmdb_6950','film:1','6950','prediction_only','tok-abc','active',"+q(T)+",'2026-12-20T00:00:00.000Z')");return w;};
+ const w=W(),before=sql(w.file,'SELECT * FROM prediction_recovery_intent ORDER BY cohort_id,film_id'),rev=sql(w.file,'SELECT revision r FROM prediction_recovery_revision')[0].r;
+ sql(w.file,staged);
+ assert.deepEqual(sql(w.file,'SELECT * FROM prediction_recovery_intent ORDER BY cohort_id,film_id'),before,'every existing row keeps its cohort, tokens, lifecycle, expiry and historical spelling');
+ assert.equal(sql(w.file,'SELECT revision r FROM prediction_recovery_revision')[0].r,rev,'the revision counter is untouched');
+ // a canonical-only Film is written without a manufactured legacy identifier; one active intent per canonical Film; the existing guards survive
+ sql(w.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('pr_"+'c'.repeat(24)+"','idem-key-canonical-0001',"+q('5'.repeat(64))+","+q('6'.repeat(64))+",'prediction_only',1,'active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+ sql(w.file,"INSERT INTO prediction_recovery_intent (cohort_id,canonical_film_id,mode,prediction_token,state,created_at,expires_at) VALUES ('pr_"+'c'.repeat(24)+"','film:2','prediction_only','tok-two','active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+ assert.equal(sql(w.file,"SELECT film_id f FROM prediction_recovery_intent WHERE canonical_film_id='film:2'")[0].f,null);
+ assert.throws(()=>sql(w.file,"INSERT INTO prediction_recovery_intent (cohort_id,canonical_film_id,film_id,mode,prediction_token,state,created_at,expires_at) VALUES ('pr_"+'c'.repeat(24)+"','film:1','other_spelling','prediction_only','tok-x','active',"+q(T)+",'2026-12-20T00:00:00.000Z')"),/UNIQUE constraint failed/,'a second active alias of the same canonical Film');
+ assert.throws(()=>sql(w.file,'DELETE FROM prediction_recovery_intent'),/prediction_recovery_delete/);
+ assert.throws(()=>sql(w.file,"UPDATE prediction_recovery_intent SET prediction_token='tok-zzz' WHERE canonical_film_id='film:2'"),/prediction_recovery_intent_immutable/);
+ sql(w.file,"UPDATE prediction_recovery_intent SET state='settled',closed_at='2026-12-12T00:00:00.000Z' WHERE canonical_film_id='film:2'");
+ // refused before any change when two active aliases already exist (the import fences that conflict; the migration never settles it)
+ const wd=W();sql(wd.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('pr_"+'d'.repeat(24)+"','idem-key-alias-00000001',"+q('7'.repeat(64))+","+q('8'.repeat(64))+",'prediction_only',1,'active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+ sql(wd.file,"INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,mode,prediction_token,state,created_at,expires_at) VALUES ('pr_"+'d'.repeat(24)+"','alias_two','film:1','prediction_only','tok-two','active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+ assert.throws(()=>sql(wd.file,staged),/UNIQUE constraint failed|schema_contract/);
+ assert.equal(sql(wd.file,"SELECT COUNT(*) n FROM sqlite_master WHERE name='prediction_recovery_intent_next'")[0].n,0,'nothing was rebuilt');
+ // the import proof reads a canonical-only record in place (no legacy spelling)
+ const cohort={cohortId:'pr_'+'c'.repeat(24),idempotencyKey:'idem-key-canonical-0001',scopeHash:'5'.repeat(64),requestDigest:'6'.repeat(64),mode:'prediction_only',filmCount:1,state:'active',createdAt:T,expiresAt:'2026-12-20T00:00:00.000Z',cancelledAt:null};
+ const intent={cohortId:cohort.cohortId,filmId:null,canonicalFilmId:'film:2',tmdb:null,lid:null,mode:'prediction_only',predictionToken:'tok-two',fingerprintToken:null,state:'settled',createdAt:T,expiresAt:cohort.expiresAt,closedAt:'2026-12-12T00:00:00.000Z'};
+ const h2=holder('tmdb_9',{label:'two',supported:1}),out2=reconcile([h2],'film:2');
+ const control={recovery:{mapped:[{filmId:'film:2',sourceKeys:['canonical:film:2'],record:{cohort:{...cohort,state:'active'},intent}}],revision:0,complete:true,sourceScope:'b'.repeat(64),ambiguous:[]}};
+ const plan=await w.repo.planHistoricalImport(await input(w,[h2],{film:'film:2',out:out2,identity:{spellings:spellingsOf('film:2')},control}));
+ assert.equal(plan.ok,true,JSON.stringify(plan));assert.equal(plan.recovery.status,'covered_in_place',JSON.stringify(plan.recovery));
+ assert.equal(plan.recovery.records[0].record.intent.filmId,null,'no legacy identifier is manufactured');
+}
+
 // ---- 7. exact fences and guards: control only, no lease, the activation bit pinned ------------------------------------------------------------------------------------------------------------------------------
 {
  const w=world();
@@ -575,7 +679,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
  const plan=await w.repo.planHistoricalImport(await input(w,holders,{out}));
  const bytes=plan.statements.reduce((sum,[text,params=[]])=>sum+new TextEncoder().encode(text).length+params.reduce((s,v)=>s+(v==null?4:typeof v==='number'||typeof v==='boolean'?String(v).length:2+new TextEncoder().encode(String(v)).length+(String(v).split("'").length-1)),0),0);
  assert.equal(plan.accounting.statements,plan.statements.length);assert.equal(plan.accounting.bytes,bytes,'the byte account is the measured statement size');assert.equal(plan.accounting.reads,10,'one keyed batch of ten reads per Film, whatever the history');
- assert.deepEqual(plan.accounting.rows,{fingerprint:2,generation:2,invalidation:0,version:2,assessment:1,lineage:1,pointer:1,retry:0,reconciliation:4});
+ assert.deepEqual(plan.accounting.rows,{fingerprint:2,generation:2,invalidation:0,version:2,assessment:1,lineage:1,pointer:1,retry:0,reconciliation:4,decision:0});
  assert.deepEqual(plan.accounting.reused,{fingerprint:0,generation:0,version:0,assessment:0,lineage:0,retry:0,reconciliation:0});
  // the shape is a fixed list of statements per row, not a function of the catalog: fence + owner + pointer guard + rows
  assert.equal(plan.statements.length,4+1+1+2+2+2+1+1+1+4,'five guards (control fence, exact operation pin, owner, pointer, retry state), the relied-on generation guard, two fingerprints, two generations, two versions, one assessment, the pointer, one lineage row and four reconciliation rows');
