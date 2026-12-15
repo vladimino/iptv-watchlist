@@ -337,6 +337,27 @@ assert.equal(rows(settleLost,"SELECT state,settled_by FROM canonical_producer_un
 assert.equal(rows(settleLost,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1944);
 assert.equal(rows(settleLost,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'")[0].n,1);
 
+const noop=fresh();
+store(noop,'44','current','movie',1933);
+const noopItem=(await selectOwedAdmission(envOf(noop),{listed:[],limit:5})).items[0];
+const noopRun=await openRun(noop,'air949-noop',[noopItem]);
+const noopHand=await handoffOwed(envOf(noop),{run:noopRun.run,fingerprint:noopRun.fingerprint,items:[noopItem],at:AT});
+assert.equal((await recoverOwedAdmission(envOf(noop),noopItem,{now:LATER})).outcome,'admitted');
+await settleOwedReceipt(envOf(noop),noopItem,{at:LATER});
+const noopRow=rows(noop,"SELECT * FROM canonical_producer_unit_result WHERE run_key='air949-noop'")[0];
+await writeOwedFacts(envOf(noop),{run:noopHand.run,row:noopRow,at:LATER});
+assert.equal(rows(noop,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1933);
+assert.equal(rows(noop,"SELECT state FROM canonical_producer_unit_result WHERE run_key='air949-noop' AND pass_no=1")[0].state,'open');
+let noopFlip=false;
+const noopEnv={DB:d1Standin(noop,{onBatch:async statements=>{if(!noopFlip&&statements.some(item=>/canonical_producer_unit_result/.test(item.text)&&/settled/.test(item.text))){noopFlip=true;sqlite(noop,"UPDATE film_external_id SET conflicting=1 WHERE scheme='tmdb' AND value='44'");}}})};
+const noopResume=await resumeOwedFacts(noopEnv,{run:noopHand.run,now:AFTER,at:AFTER});
+assert.equal(noopFlip,true);
+assert.deepEqual(noopResume.resumed,[]);
+assert.equal(rows(noop,"SELECT state FROM canonical_producer_unit_result WHERE run_key='air949-noop' AND pass_no=1")[0].state,'open');
+const noopPass=await completeOwedPass(envOf(noop),{run:(await S.readRun(envOf(noop),{origin:'epg',runKey:'air949-noop'})),at:AFTER});
+assert.equal(noopPass.state,'owed');
+assert.equal(rows(noop,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949-noop'")[0].pass_state,'passing');
+
 for(const name of ['worker.js','canonical-producer-workflow.js','canonical-discovery-admission-producer.js']){
  assert.equal(fs.readFileSync('src/'+name,'utf8').includes('canonical-producer-admission-handoff'),false);
 }

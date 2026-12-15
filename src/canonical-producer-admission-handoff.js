@@ -196,7 +196,7 @@ export async function writeOwedFacts(env,{run,row,at}){
  if(!answer||answer.refused||answer.target!==row.unit_id)return {state:'owed',reason:'owner'};
  const input=factsInput(row.unit_id,at,planned,fence,answer.guards||[]);
  const written=await applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(row.unit_id,at,planned,fence,answer.guards||[]),now:()=>at});
- return {...written,plannedYear:planned.year};
+ return {...written,plannedYear:planned.year,witness:input.guards};
 }
 
 async function publishedLabel(env){
@@ -240,9 +240,9 @@ export async function resumeOwedFacts(env,{run,now,at}={}){
    if(!stored||stored.year!==written.plannedYear){skipped.push(row.unit_id);continue;}
   }
   let settled;
-  try{settled=await settleResult(fencedEnv(env,run),{row,state:'settled',settledBy:'applied',at});}
+  try{settled=await settleResult(fencedEnv(env,run),{row,state:'settled',settledBy:'applied',at,asserts:written.witness||[]});}
   catch(error){
-   const again=await readResult(env,{origin:'epg',runKey:run.run_key,kind:'film_facts',unitId:row.unit_id});
+   const again=await readResult(env,{origin:'epg',runKey:run.run_key,passNo:row.pass_no,kind:'film_facts',unitId:row.unit_id});
    if(again?.state==='settled'&&again.settled_by==='applied'){resumed.push(row.unit_id);continue;}
    if(error?.code==='film_person_held'||error?.code==='film_person_not_open'||error?.code==='film_person_fence'){skipped.push(row.unit_id);continue;}
    if(SYSTEMIC.has(error?.code)){
@@ -253,7 +253,7 @@ export async function resumeOwedFacts(env,{run,now,at}={}){
    continue;
   }
   if(settled?.state!=='committed'){
-   const again=await readResult(env,{origin:'epg',runKey:run.run_key,kind:'film_facts',unitId:row.unit_id});
+   const again=await readResult(env,{origin:'epg',runKey:run.run_key,passNo:row.pass_no,kind:'film_facts',unitId:row.unit_id});
    if(again?.state==='settled'&&again.settled_by==='applied')resumed.push(row.unit_id);
    else skipped.push(row.unit_id);
    continue;

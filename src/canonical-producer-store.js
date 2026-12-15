@@ -122,9 +122,9 @@ export async function liveResult(env,{origin,runKey,kind,unitId}){
  return (await one(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND kind=? AND unit_id=? AND state IN ('+LIVE_STATES.map(()=>'?').join(',')+')',[origin,runKey,kind,unitId,...LIVE_STATES]))||null;
 }
 // Any state of one unit, including a terminal row a lost settle reply has to read back. The newest pass wins.
-export async function readResult(env,{origin,runKey,kind,unitId}){
- if(!ORIGINS.includes(origin)||typeof runKey!=='string'||typeof kind!=='string'||typeof unitId!=='string')throw invalid();
- return (await one(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND kind=? AND unit_id=? ORDER BY pass_no DESC LIMIT 1',[origin,runKey,kind,unitId]))||null;
+export async function readResult(env,{origin,runKey,passNo,kind,unitId}){
+ if(!ORIGINS.includes(origin)||typeof runKey!=='string'||!Number.isInteger(passNo)||typeof kind!=='string'||typeof unitId!=='string')throw invalid();
+ return (await one(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND pass_no=? AND kind=? AND unit_id=?',[origin,runKey,passNo,kind,unitId]))||null;
 }
 // The due LIVE results the retry pass may take: owner `unit`, state open or recoverable, next_attempt_at <= now, ordered by next_attempt_at then key. At most DUE_LIMIT_MAX. Read-only.
 // `origin` (S4-4, optional) restricts the selection to ONE origin in SQL, BEFORE the limit: a caller that handles one origin never has its bounded budget filled by rows of the other.
@@ -365,12 +365,13 @@ export async function commitStop(env,{run,stoppedBy,at}={}){
 
 // ---- result settle ----
 // The terminal settle of ONE live result, compare-and-set on its state and attempts (a row another path moved is refused, `producer_cas_lost`). state: settled | superseded | abandoned.
-export async function settleResult(env,{row,state,settledBy,at}={}){
+export async function settleResult(env,{row,state,settledBy,at,asserts=[]}={}){
  if(!plain(row)||!TERMINAL_STATES.includes(state)||!canTransition(row.state,state)||typeof settledBy!=='string'||!/^[a-z][a-z_0-9]{0,63}$/.test(settledBy)||typeof at!=='string')throw invalid();
+ if(!Array.isArray(asserts)||asserts.length>12||asserts.some(guard=>!guard||typeof guard.sql!=='string'||!guard.sql||!Array.isArray(guard.params)))throw invalid();
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
  const key=keyOfRow(row);
- await commit(env,gate,[fence(gate),...producerExtras(env,gate,{at}),
+ await commit(env,gate,[fence(gate),...producerExtras(env,gate,{at}),...asserts.map(guard=>[assertSql(guard.sql),guard.params]),
   ["UPDATE canonical_producer_unit_result SET state=?,settled_by=?,settled_at=?,updated_at=?,next_attempt_at=NULL WHERE origin=? AND run_key=? AND pass_no=? AND kind=? AND unit_id=? AND state=? AND attempts=?",[state,settledBy,at,at,key.origin,key.run_key,key.pass_no,key.kind,key.unit_id,row.state,row.attempts]],changesOne()],'cas');
  return {state:'committed'};
 }
