@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-15 (UTC)  
 **Approval source:** not documented (concept direction only: [Product Owner direction on PR 1606](https://github.com/vladimino/iptv-watchlist/pull/1606#issuecomment-7753018330); the final ADR-specific disposition is still owed through the [ADR merge gate](../process/agent-workflow.md#adr-merge-gate))  
 **Related work:** [AIR-814](https://trello.com/c/qW7SvUlp) (D6 catch-up; stays open until its own exit proof, which this ADR does not change); corrective implementation [PR 1606](https://github.com/vladimino/iptv-watchlist/pull/1606) (on HOLD, to be aligned after an Accepted disposition); precedent [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) decision 6 (AIR-772)  
-**Supersedes:** None. It **qualifies** [ADR 0174](0174-discovery-only-fast-recovery-cron.md) (the shared two-minute firing hosts domain-owned recovery paths, not Discovery alone, already qualified for the Producer by ADR 0238), [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) decisions 2 and 6 (the reconcile cron remains the safety net; a dead owner no longer waits for it) and does not change [ADR 0244](0244-universal-film-enrichment-and-catch-up.md) or [ADR 0247](0247-catalog-enrichment-episode-reporting.md).  
+**Supersedes:** None. It **qualifies** [ADR 0174](0174-discovery-only-fast-recovery-cron.md) (the shared two-minute firing hosts domain-owned recovery paths, not Discovery alone, already qualified for the Producer by ADR 0238), [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) decisions 2 and 6 (the reconcile cron remains the safety net; a dead owner no longer waits for it) and does not change [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) or [ADR 0247](0247-catalog-enrichment-episode-is-a-domain-entity-with-one-generation-counter.md).  
 **Superseded by:** None
 
 ## Context
@@ -23,35 +23,46 @@ Confirmed on `main` (`src/catalog-enrichment-workflow.js`, `src/worker.js`, `wra
 
 The existing `1-59/2 * * * *` firing additionally starts **`CatalogEnrichmentRunner.reconcileFast`** as an **independent promise with its own catch**, next to the unchanged Discovery path and the ADR 0238 Producer path. No new cron, Scheduled Task, flag, schema, store, framework or checkpoint protocol. What is generalized is the **boundary**: a domain may attach a cheap, domain-owned recovery path to the shared two-minute firing. Ownership and business recovery rules stay in the domain. **No automatic expansion** to any other scheduled job or external Task; each future participant needs its own ADR. Independent promises isolate exceptions only (ADR 0238 6.1): the combined invocation budget is measured (decision 6), not assumed.
 
-### 2. The addressed path (reads in order, stop at the first "nothing to do")
+### 2. The addressed path (reads in order; the first "nothing to do" ends it, and every outcome is typed)
 
-1. `readControl`. Not `active`, or unreadable: **noop** (sealing at a stopped control stays with the periodic reconcile).
-2. `readRunRecord`. Absent, malformed (parse failure), unreadable, `parked`, `retired`, or `running` younger than `OWNER_GRACE_MS` since `record.at`: **noop**. A parked instance sleeps by design and a retired record means "idle by the last proof"; their recovery stays with the causal `kick` and the periodic reconcile.
-3. Only for a `running` record older than the grace: read the drainer lease row. A live lease (`lease_until` in the future): **noop** (a live owner is never taken over).
-4. Only then, **one platform status read** of `record.instance` (the same binding `get`; no D1):
-   | Instance status | Action |
-   |---|---|
-   | not found (the creation after a committed successor swap never happened, or an unknown create) | `create` the **same deterministic id** (idempotent; no new seq, no new CAS) |
-   | terminal (`complete`, `errored`, `terminated`) | claim the next seq by the **existing** `casRunRecord` over the exact record text that was read, then create that deterministic id (the `kick` primitive) |
-   | running, queued, waiting, paused, or unreadable | **noop** |
+The decision clock is the real execution time (`Date.now()`) taken **after** the reads, never `controller.scheduledTime` (ADR 0238 decision 5).
 
-The path runs **no** `hasRunnable`/`idleProof`, no outbox delivery, no sealing, no `deliverOwed` and no signal, catch-up or due-Film scan. A created instance performs the full runnable check itself at its start and retires cheaply when nothing is runnable, so a dead-owner recovery costs at most one idle instance, and an unnecessary creation is bounded to one per dead record (the claim moves the record).
+1. `readControl`. Not `active`: **held** (sealing at a stopped control stays with the periodic reconcile). Unreadable: **refused (unknown authority)**, never a healthy idle.
+2. The run record, **validated, not normalized**. `readRunRecord` turns malformed JSON into a `retired` default and coerces fields, so the fast path uses a strict reading of the stored text: it parses, `phase` is `running`, `successor` is null, `seq` is an integer of at least 1, `instance` equals the deterministic `instanceId(seq)`, and `at` is a finite timestamp. Absent record, `parked`, `retired`, or `running` younger than `OWNER_GRACE_MS` since `at`: **held** (deliberate waits and live owners are left intact; their recovery stays with the causal `kick` and the periodic reconcile). Any other shape (malformed, unsupported phase or successor, invalid identity or timestamp) or an unreadable record: **refused (unknown)**, logged, no write.
+3. Only for a validated `running` record past the grace: read the drainer lease row. A live lease: **held**. A lease that cannot be read, or whose `lease_until` is malformed, is **unknown, not a dead owner**: **refused**. Only a row that is absent, released or expired is a known absence.
+4. Only then, **one platform status read** of `record.instance`, classified positively:
+   | Platform answer | Class | Action |
+   |---|---|---|
+   | the binding's definite not-found answer for that id (pinned by a test against the binding's real error shape) | not found | eligible |
+   | `complete`, `errored`, `terminated` | terminal | eligible |
+   | `queued`, `running`, `paused`, `waiting`, `waitingForPause` | live | **held** |
+   | any other value, an unknown status, a generic failure or a timeout | unknown | **refused**, fail closed |
 
-### 3. Races, unknown outcomes and fallbacks
+   An eligible record is recovered by the **one guarded claim every successor path uses**: the next seq by `casRunRecord` over the exact record text that was read, carrying the record's occurrence cursor (`occAfter`) forward exactly as a handover does, then `create` of that deterministic id. There is **no special same-id recreation**: a never-created instance is abandoned by the claim (its seq is burnt), so a stale observation can only lose the CAS.
 
-- **Writers.** The fast tick, the periodic reconcile, a causal `kick`, a handover and a live instance all mutate the run record only by compare-and-swap on the stored text and create instances only by deterministic id. A loser sees a lost CAS or `attached` and does nothing; there is exactly one fenced writer, as in ADR 0238 6.4. The fast path never extends a lease, never writes a tick, never closes or restores a tick and never touches `attempt_gen`.
-- **Unknown CAS outcome.** The claim is never repeated on a guess. After an unreadable readback the path ends; the next tick reads the record again: if the swap landed, the record names a `running` instance that the status read finds not found (create the same id) or terminal (claim the next seq); if it did not land, the old record is unchanged and the decision repeats from fresh reads. No blind mutation retry exists.
-- **Control and generation.** The path acts only with a control read `active` in the same tick; the created instance revalidates control, generation and the lease itself before any write (ADR 0219 decision 2 point 6, ADR 0247). A pause or generation move between the read and the create only creates an instance that ends at its first control read.
-- **Fallback.** Everything the fast path declines (absent or malformed record, parked, retired, unknown authority, unreadable status) stays with the unchanged causal `kick` and the periodic `reconcile`, which keeps its housekeeping: the full runnable check, outbox delivery and episode sealing. The periodic cron is **not** run more often.
-- **Platform status.** An instance that failed stays `errored` in the platform: the corrective PR 1606 will keep logging the failing phase and keep the honest failure status instead of ending as `complete`.
+Bounded typed result, also logged as one `catalog_enrichment_fast_tick` line: `idle` (nothing owed), `held` (live owner, grace, parked, retired, paused control), `refused` (unknown authority, malformed or unreadable record or lease, unknown status: **an outage is never reported as a healthy idle**), `recovered` (claimed and created or attached), `uncertain` (CAS or create outcome unknown), plus `recoveryDelayMs` (decision time minus grace expiry) for due-to-recovery evidence. A `refused` or `uncertain` tick is an incident signal, not a silent noop.
 
-### 4. Cost and idle behaviour (to be measured, not asserted)
+The path runs no `hasRunnable`/`idleProof`, no outbox delivery, no sealing and no signal, catch-up or due-Film scan, and the dispatcher itself writes nothing unless it claims. **The admitted instance is not a cheap read-only proof:** it starts a normal drain (the version witness, the drainer lease, `attempt_gen`, a tick row, the runnable pick), and retires after one idle round when nothing is runnable. That work is real and is measured separately from the dispatch cost (decision 4).
 
-The idle tick reads the control row and the run record (two D1 statements), plus the lease row for a `running` record past the grace, and makes a platform status call only for a candidate dead owner. **Zero idle writes.** Implementation must measure, with the metered environment on the real migrated schema, the **physical D1 statements and rows read** of an idle tick, of each eligible case and of an overlap with the periodic reconcile, the **combined** statements and subrequests of one two-minute firing across Discovery, the Producer and Enrichment, and the peak contention with the existing participants (the 14 to 15 December incidents were D1 overload). No arbitrary new cap is introduced; the result is evidence for the review.
+### 3. The authorization boundary of a successor, common to every path
+
+The run record says **whom to wake**; the **drainer lease** and the control generation stay the authority to **write** (ADR 0219 decision 2). The guarantee is therefore **one fenced writer, not one platform instance**: two instances may briefly exist (a delayed or lost create, a slow owner past its grace); at most one holds the lease, and every other ends without a write.
+
+- **Claim.** Fast, `kick`, the periodic reconcile and a handover all claim by `casRunRecord` over the exact stored text; a stale observation loses the CAS. A claim followed by a lost, delayed or unknown create leaves a record that names a `running` instance with no lease, which the next tick reads again by the same rules (the status read then classifies it).
+- **Admission at the effect boundary.** Each instance, **before it acquires the lease in a writing step**, re-reads the run record (the version-witness read already issues it) and **ends as `superseded` without a lease or a write when the record exists and names another instance** (`not_owner` becomes a refusal, today it only blocks on `unconfirmed`). A delayed create of an instance that a later claim superseded, and an old instance that resumes between its no-lease read and a newer claim, therefore end at that gate or at `lease_held`; a handover over a record that names another instance is refused (PR 1606).
+- **Pause and resume.** An instance created before a pause that resumes after it sees an `active` control with a newer generation. That is a legitimate instance of the new generation only if the record still names it; otherwise it ends at the gate above. The statement that a stale instance "ends at its first control read" is withdrawn.
+- **Occurrence cursor.** The fast claim carries `occAfter`; `kick`'s existing claim is unchanged by this ADR.
+- **Minimum implementation prerequisites and order.** (1) PR 1606 aligned: the ownership refusal above, the ownership-checked handover, phase-logged failures with the honest platform `errored` status and the previously identified corrections, with offline tests; (2) only then the fast path, as a separate change that does not rely on any fix that is not already delivered and tested. Required offline interleavings: a concurrent claim of the next seq while the fast tick holds a stale read; a delayed create after supersession; pause and resume; an old instance resuming between the no-lease read and the claim; an unknown CAS; an unknown create; a lost create followed by the next tick.
+
+### 4. Races, fallbacks and cost
+
+- **Writers and fallback.** The fast tick never extends a lease, writes a tick, closes or restores a tick or touches `attempt_gen`. Everything it declines (absent, malformed, unknown, parked, retired, paused) stays with the unchanged causal `kick` and the periodic reconcile, which keeps the full runnable check, outbox delivery and episode sealing and is **not** run more often. An instance that failed keeps the platform `errored` status.
+- **Latency claim, narrowed.** Only an **eligible `running` record** (a dead or unstarted owner behind a running record) is recovered earlier. A dead parked instance, a retired record with work, an absent or malformed record and an unknown authority keep the existing fallback and its latency.
+- **Cost.** The idle dispatcher issues about two or three logical D1 reads and, for an eligible candidate only, one platform status call; these are logical operations, **not a measured physical cost**. Implementation measures, with the metered environment on the real migrated schema: the physical statements and rows read of an idle tick, of each eligible case and of an overlap with the periodic reconcile; the **combined** statements and subrequests of one two-minute firing across Discovery, the Producer and Enrichment, with **simultaneous eligible participants**; the dispatch cost **separately from the work of a newly admitted instance**; and the contention at the peak (the 14 to 15 December incidents were D1 overload). The measured headroom is the evidence; no throughput cap is invented.
 
 ### 5. Timing claim
 
-The target is **the next ordinary two-minute tick after the domain's own recovery eligibility** (lease released or expired, and `now - record.at >= OWNER_GRACE_MS`), not a hard end-to-end SLA. Grace and lease remain binding. Cloudflare cron delivery is best effort; a skipped firing costs one more tick and the periodic reconcile remains the residual fallback. An illustrative envelope, not a promise: roughly the grace plus up to one tick instead of the grace plus up to one 15-minute period.
+The target is **the next ordinary two-minute tick after the domain's own eligibility** (the lease released or expired and `now - record.at >= OWNER_GRACE_MS`) for an eligible running record, not a hard end-to-end SLA. Grace and lease remain binding. Cloudflare cron delivery is best effort; the periodic reconcile remains the residual fallback.
 
 ```mermaid
 flowchart TD
@@ -59,15 +70,19 @@ flowchart TD
   tick --> prod["Producer recovery (ADR 0238)"]
   tick --> fast["Enrichment reconcileFast<br/>independent promise, own catch"]
   fast --> ctl{"control active?"}
-  ctl -- "no / unreadable" --> noop["noop"]
-  ctl -- yes --> rec{"run record: running<br/>and older than grace?"}
-  rec -- "no, parked, retired,<br/>absent, malformed" --> noop
-  rec -- yes --> lease{"drainer lease live?"}
-  lease -- yes --> noop
-  lease -- no --> st{"platform status of record.instance"}
-  st -- "not found" --> mk["create the same deterministic id"]
-  st -- "terminal" --> cas["claim next seq by CAS, then create"]
-  st -- "running / unreadable" --> noop
+  ctl -- "no" --> held["held"]
+  ctl -- "unreadable" --> refused["refused (logged)"]
+  ctl -- yes --> rec{"run record valid and running,<br/>older than grace?"}
+  rec -- "absent, parked, retired,<br/>younger than grace" --> held
+  rec -- "malformed or unreadable" --> refused
+  rec -- yes --> lease{"drainer lease known absent<br/>or expired?"}
+  lease -- "live" --> held
+  lease -- "unreadable or malformed" --> refused
+  lease -- yes --> st{"platform status of record.instance"}
+  st -- "not found or terminal" --> cas["claim next seq by CAS<br/>(carries occAfter), then create"]
+  st -- "live" --> held
+  st -- "unknown" --> refused
+  cas --> gate["new instance: run record names it?<br/>else superseded, no lease"]
   periodic["Cron 11-59/15: full reconcile<br/>runnable check, outbox, sealing (unchanged)"] --> cas
 ```
 
@@ -87,9 +102,9 @@ This ADR is **proposal only** and authorizes nothing. After an Accepted disposit
 
 ## Consequences
 
-- A dead or unstarted Enrichment instance is recovered about one ordinary tick after its own eligibility instead of at the next 15-minute firing, with no extra schedule entry.
-- Idle cost is two to three D1 reads per tick and no writes; a candidate dead owner adds one platform status call. A fourth domain on the shared tick raises the combined invocation cost, which is why the measurement is a precondition of acceptance.
-- A second consumer of the shared firing makes the "domain-owned path, shared clock" pattern a rule, not an accident; the explicit no-automatic-expansion clause keeps it bounded.
+- A dead or unstarted Enrichment instance behind an **eligible `running` record** is recovered about one ordinary tick after its own eligibility instead of at the next 15-minute firing, with no extra schedule entry; every other case (parked, retired, absent, malformed, unknown) keeps the existing fallback and latency.
+- Idle dispatch cost is an estimated two to three logical D1 reads per tick, no dispatcher writes and one platform status call only for an eligible candidate; the admitted instance's own drain work (lease, tick row, version witness) is additional and measured separately. The combined cost of the shared firing with a third participant is a precondition of acceptance.
+- The shared firing gains a **third participant** after Discovery and the Producer. The "domain-owned path, shared clock" pattern stays bounded by the existing material-change rule (a new participant that changes a contract goes through the ordinary ADR process); no unconditional gate is added for every future participant.
 - Operations read the existing cron list; nothing new to configure.
 
 ## Recovery and migration boundary
@@ -101,7 +116,7 @@ Code-only and reversible by reverting the pull request; no data, schema or sched
 - **Original decision:** [Product Owner concept direction](https://github.com/vladimino/iptv-watchlist/pull/1606#issuecomment-7753018330) (PR 1606); the Controller's proposal and the recovery-envelope report on the same PR.
 - **Implementation:** none (proposal).
 - **Dated verification:** not recorded. The 10 to 12 minute gaps and the six `errored` instances are AIR-814 card measurements; the cron expressions are read from `wrangler.jsonc` and `src/worker.js` on `main`.
-- **Uncertainty:** which orchestration call failed in production is unproven; the cost of the added firing share is not measured; whether a Workflow `status()` call is cheap enough per candidate is to be measured.
+- **Uncertainty:** which orchestration call failed in production is unproven; the cost of the added firing share is not measured; whether a Workflow `status()` call is cheap enough per candidate, and the binding's exact not-found shape, are to be measured and pinned by tests.
 
 ## Follow-ups
 
