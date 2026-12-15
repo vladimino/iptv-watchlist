@@ -5,14 +5,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {Miniflare} from 'miniflare';
 import {scoped} from '../scripts/bundle-scope.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 
 const OLD='71820185-3cc1-4303-b674-14293dca938b';
 const RUN='00ff34fa-e518-4ac7-ae63-b2e46f803503';
-const ACTIVE=34102;
-const LATEST=19868;
-const ARCHIVED=23820;
-const WATCH=395;
-const CATALOG=2631;
 
 function workerSource(){
  const files=['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js','src/enrichment.js','src/continuation.js','src/worker.js'];
@@ -21,9 +17,11 @@ function workerSource(){
  source+=String.raw`
 const OLD='71820185-3cc1-4303-b674-14293dca938b';
 const RUN='00ff34fa-e518-4ac7-ae63-b2e46f803503';
-const ACTIVE=34102,LATEST=19868,ARCHIVED=23820,WATCH=395,CATALOG=2631,BASE=Date.UTC(2026,10,1,12);
+const BASE=Date.UTC(2026,10,1,12);
+function shapeOf(full){return full?{ACTIVE:34102,LATEST:19868,ARCHIVED:23820,WATCH:395,CATALOG:2631}:{ACTIVE:4,LATEST:3,ARCHIVED:1,WATCH:2,CATALOG:2};}
+let activeCount=4;
 function storedRow(i,pad){
- const dup=i===ACTIVE-1,n=dup?0:i,title='Брат '+n;
+ const dup=i===activeCount-1,n=dup?0:i,title='Брат '+n;
  const item={title:title+' (1997)',year:1997,rawTitles:[title],description:(dup?'ДУБЛЬ ':'')+'О'.repeat(pad),firstAiring:BASE+i,lastAiring:BASE+i+10,airings:3,duration:90,shows:[
   {channelId:'ch'+(i%5),channel:'Канал '+(i%5),start:BASE+i*1000,end:BASE+i*1000+5400000,epgTitle:title},
   {channelId:'chx',channel:'Канал доп',start:BASE+i*1000+60000,end:BASE+i*1000+5460000,epgTitle:title},
@@ -37,7 +35,7 @@ function reentryRow(){
  item.key=discoveryCandidateKey(item);
  return item;
 }
-async function seedLedger(env,pad,archive){
+async function seedLedger(env,pad,archive,ACTIVE){
  const enc=new TextEncoder();
  const prefix='{"programmeRunId":"'+OLD+'","updatedAt":"2026-11-02T16:13:02.965Z","rawCandidates":'+ACTIVE+',"filteredNonMovies":0,"ledgerMode":"frozen","archive":'+JSON.stringify(archive)+',"items":[';
  const suffix=']}';
@@ -53,7 +51,9 @@ async function seedLedger(env,pad,archive){
  await putKnownLength(env.BUCKET,epgGenerationKey(OLD,'discovery-latest.json'),length,source,{httpMetadata:{contentType:'application/json'}});
  return length;
 }
-async function publishSynthetic(env){
+async function publishSynthetic(env,full){
+ const {ACTIVE,LATEST,ARCHIVED,WATCH,CATALOG}=shapeOf(full);
+ activeCount=ACTIVE;
  env.offlineLedgerFixture={domain:'offline-fixture'};
  env.DISCOVERY_LEDGER_MODE='frozen';
  const reentry=reentryRow();
@@ -65,9 +65,9 @@ async function publishSynthetic(env){
  await env.BUCKET.put('epg/discovery-archive/v1/current.json',JSON.stringify({manifestId}),{httpMetadata:{contentType:'application/json'}});
  const sample=new TextEncoder().encode(JSON.stringify(storedRow(0,1))).byteLength;
  const wider=new TextEncoder().encode(JSON.stringify(storedRow(0,2))).byteLength;
- const pad=Math.max(8,Math.round(((43116001/ACTIVE)-sample)/Math.max(1,wider-sample))+1);
+ const pad=full?Math.max(8,Math.round(((43116001/ACTIVE)-sample)/Math.max(1,wider-sample))+1):1;
  const seededAt=Date.now();
- const seedBytes=await seedLedger(env,pad,archive);
+ const seedBytes=await seedLedger(env,pad,archive,ACTIVE);
  const seedMs=Date.now()-seededAt;
  await env.BUCKET.put('sync.json',JSON.stringify({runId:RUN,stage:'epg'}),{httpMetadata:{contentType:'application/json'}});
  const latest=[];
@@ -116,7 +116,7 @@ export default {async fetch(request,env){
    try{await putKnownLength(env.BUCKET,'mismatch.json',bytes.byteLength+4,source,{httpMetadata:{contentType:'application/json'}});return Response.json({ok:true,stored:!!await env.BUCKET.head('mismatch.json')});}
    catch(error){return Response.json({ok:false,name:error.name,message:String(error.message),stored:!!await env.BUCKET.head('mismatch.json')});}
   }
-  if(url.pathname==='/publish')return Response.json(await publishSynthetic(env));
+  if(url.pathname==='/publish')return Response.json(await publishSynthetic(env,url.searchParams.get('scale')==='full'));
   return new Response('no',{status:404});
  }catch(error){return Response.json({ok:false,name:error.name,message:String(error.message)},{status:500});}
 }};
@@ -172,7 +172,6 @@ try{
  const db=await mf.getD1Database('DB');
  for(const name of migrations)for(const statement of sqlStatements(fs.readFileSync('migrations/'+name+'.sql','utf8')))await db.exec(statement);
  await db.exec("UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+OLD+"', generation=1, mirror_programme_run_id='"+OLD+"' WHERE id=1");
- const before=sampleHost();
  const plain=await (await mf.dispatchFetch('http://worker.test/plain')).json();
  assert.equal(plain.ok,false);
  assert.equal(plain.name,'TypeError');
@@ -183,21 +182,39 @@ try{
  const mismatch=await (await mf.dispatchFetch('http://worker.test/mismatch')).json();
  assert.equal(mismatch.ok,false);
  assert.equal(mismatch.stored,false);
+ if(process.env.IPTV_TEST_SUITE!=='non-functional'){
+ const compactResponse=await mf.dispatchFetch('http://worker.test/publish');
+ const compact=await compactResponse.json();
+ assert.equal(compactResponse.status,200,JSON.stringify(compact));
+ assert.equal(compact.latest,3);
+ assert.equal(compact.watch,2);
+ assert.equal(compact.catalog,2);
+ assert.equal(compact.count,4);
+ assert.equal(compact.sawBrother,true);
+ assert.equal(compact.sawReentry,true);
+ assert.equal(compact.storedSize,compact.sharedSize);
+ assert.ok(compact.storedSize>0);
+ assert.ok(compact.programmeSize>0&&compact.catalogSize>0);
+ assert.equal(compact.authoritative,true);
+ assert.equal(compact.programmeRunId,RUN);
+ assert.equal(compact.generation,2);
+ }
+ await nonFunctional('epg-r2-known-length-full',async()=>{
+ const before=sampleHost();
  const started=Date.now();
- const response=await mf.dispatchFetch('http://worker.test/publish');
+ const response=await mf.dispatchFetch('http://worker.test/publish?scale=full');
  const body=await response.json();
  const after=sampleHost();
  assert.equal(response.status,200,JSON.stringify(body));
  assert.ok(body.seedBytes>=40_000_000&&body.seedBytes<=48_000_000,'seed '+body.seedBytes);
- assert.equal(body.latest,LATEST);
- assert.equal(body.watch,WATCH);
- assert.equal(body.catalog,CATALOG);
- assert.equal(body.count,ACTIVE);
+ assert.equal(body.latest,19868);
+ assert.equal(body.watch,395);
+ assert.equal(body.catalog,2631);
+ assert.equal(body.count,34102,'full active ledger');
  assert.equal(body.sawBrother,true);
  assert.equal(body.sawReentry,true);
  assert.equal(body.storedSize,body.sharedSize);
  assert.ok(body.storedSize>1_000_000,'stored '+body.storedSize);
- assert.ok(body.programmeSize>0&&body.catalogSize>0);
  assert.equal(body.authoritative,true);
  assert.equal(body.programmeRunId,RUN);
  assert.equal(body.generation,2);
@@ -220,6 +237,7 @@ try{
   hostAfter:after
  };
  console.log('epg r2 known length '+JSON.stringify(measured));
+ });
 }finally{
  await mf.dispose();
 }

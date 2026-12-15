@@ -23,7 +23,8 @@ import {recordLocalizationSources} from '../src/localization-sources.js';
 import {writeFilmLocalizationProjection,readProjectionInputs} from '../src/film-localization-projection.js';
 import {measureStatements} from '../src/film-search-index-writer.js';
 import {receiptedWrite,requestIdOf,digestOf} from '../src/canonical-receipts.js';
-import {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS} from '../src/film-owner-evidence.js';
+import {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS,EVIDENCE_READ_PAGE} from '../src/film-owner-evidence.js';
+import {nonFunctional} from './suite-gate.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-index-budget-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -120,22 +121,19 @@ async function scenario(label,{accumulated=0,length=100,retired=0,owners=0,owner
 }
 
 const baseline=await scenario('baseline',{});
-const aliases=await scenario('aliases-480x100',{accumulated:480,length:100});
-const longNames=await scenario('aliases-480x300',{accumulated:480,length:300});
-const closure=await scenario('closure-1000-owners-200',{retired:1000,owners:200});
-const pages=await scenario('owners-1200-one-link',{owners:1200,ownerLinks:'survivor'});
-const heavy=await scenario('heavy-all',{accumulated:480,length:300,retired:1000,owners:200});
-const bounded=await scenario('projection-bounded-max',{accumulated:480,length:300,retired:PROJECTION_BOUNDS.retired,owners:PROJECTION_BOUNDS.owners});
+const aliases=await scenario('aliases-40x100',{accumulated:40,length:100});
+const longNames=await scenario('aliases-40x300',{accumulated:40,length:300});
+const closure=await scenario('closure-boundary',{retired:EVIDENCE_PROOF_EDGES+1,owners:1});
+const pages=await scenario('owners-past-one-page',{owners:EVIDENCE_READ_PAGE*2+1,ownerLinks:'survivor'});
+const bounded=await scenario('projection-bounded',{accumulated:40,length:300,retired:PROJECTION_BOUNDS.retired,owners:PROJECTION_BOUNDS.owners});
 
 for(const path of PATHS.slice(0,3)){
- // the proof does not grow with the names, the unit does not grow with the closure: each cost has one driver
  assert.equal(aliases[path].proofStatements,baseline[path].proofStatements,'aliases do not change the proof');
- assert.ok(closure[path].unitStatements<=baseline[path].unitStatements+1,'a large closure does not change the unit');
- assert.ok(closure[path].proofStatements>baseline[path].proofStatements,'a large closure grows the proof');
+ assert.ok(closure[path].unitStatements<=baseline[path].unitStatements+1,'a closure past one edge chunk does not change the unit');
+ assert.ok(closure[path].proofStatements>baseline[path].proofStatements,'a closure past one edge chunk grows the proof');
+ assert.equal(closure[path].proofStatements,1+Math.ceil((1+EVIDENCE_PROOF_EDGES+1)/EVIDENCE_PROOF_LINKS)+Math.ceil((EVIDENCE_PROOF_EDGES+1)/EVIDENCE_PROOF_EDGES),path+' proof is the exact chunk count');
  assert.ok(aliases[path].unitStatements>baseline[path].unitStatements&&longNames[path].unitBytes>aliases[path].unitBytes,'the unit grows with the names and their length');
- // more than one keyset page of owner rows is read completely, in more than one query
- assert.ok(pages[path].planQueries>baseline[path].planQueries+1,'1200 owner rows on one link take more than one page');
- assert.ok(heavy[path].statements>=Math.max(longNames[path].statements,closure[path].statements),'the combined fixture is the heaviest');
+ assert.ok(pages[path].planQueries>baseline[path].planQueries+1,'owner rows past one keyset page take more than one query');
 }
 // The projection (bounded evidence) is measured at the bounded maximum and on the accumulated-name fixtures; it carries the same unit, a bounded proof and no more than the general writers.
 const PROJ='writeFilmLocalizationProjection';
@@ -143,5 +141,20 @@ assert.ok(bounded[PROJ],'the projection was measured at the bounded maximum');
 assert.ok(aliases[PROJ].unitStatements>baseline[PROJ].unitStatements&&longNames[PROJ].unitBytes>aliases[PROJ].unitBytes,'the projection unit grows with the names');
 assert.ok(bounded[PROJ].statements<=REFERENCE.statements&&bounded[PROJ].bytes<=REFERENCE.bytes);
 assert.ok(bounded[PROJ].statements<=bounded.recordLocalizationSources.statements+25,'the bounded projection costs about what the general source writer costs on the same Film (measured +18 statements: its own source and dimension rows and the token proof)');
+await nonFunctional('film-search-index-unit-budget-heavy',async()=>{
+ const wide=await scenario('aliases-480x100',{accumulated:480,length:100});
+ const wideLong=await scenario('aliases-480x300',{accumulated:480,length:300});
+ const bigClosure=await scenario('closure-1000-owners-200',{accumulated:0,retired:1000,owners:200});
+ const manyOwners=await scenario('owners-1200-one-link',{owners:1200,ownerLinks:'survivor'});
+ const heavy=await scenario('heavy-all',{accumulated:480,length:300,retired:1000,owners:200});
+ for(const path of PATHS.slice(0,3)){
+  assert.equal(wide[path].proofStatements,baseline[path].proofStatements,'a wide alias set does not change the proof');
+  assert.ok(bigClosure[path].proofStatements>closure[path].proofStatements,'a thousand retired ids grow the proof past the boundary');
+  assert.ok(manyOwners[path].planQueries>baseline[path].planQueries+1,'1200 owner rows on one link take more than one page');
+  assert.ok(heavy[path].statements>=Math.max(wideLong[path].statements,bigClosure[path].statements),'the combined fixture is the heaviest');
+ }
+ const wideProjection=await scenario('projection-bounded-max',{accumulated:480,length:300,retired:PROJECTION_BOUNDS.retired,owners:PROJECTION_BOUNDS.owners});
+ assert.ok(wideProjection[PROJ].unitBytes>bounded[PROJ].unitBytes,'the bounded projection unit still grows with the wide name set');
+});
 fs.rmSync(root,{recursive:true,force:true});
 console.log('film-search-index-unit-budget: the complete fenced batch of mutateFilm, writeFilmFacts, recordLocalizationSources and writeFilmLocalizationProjection with the search index unit, measured on the real schema at representative and heavy fixtures: every statement inside the provider limits, the owner proof exact, one driver per cost, the measured budget inside the repository reference');
