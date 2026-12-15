@@ -343,6 +343,11 @@ function recordRatingChange(record,incoming,effective){
  }
  // Writes observations into one record. A redirected record is followed once; a fenced one sends the write to its target.
  async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false}={}){
+  // AIR-903: after Stage A is open at its flip generation, rating and watched observations are relational writes. Before that flip this returns handled:false and the document path below is unchanged. A flipped stage that is not open fails closed.
+  if(typeof PersonalStageA!=='undefined'&&!identity&&!lidOnly&&!attach&&!rewrite){
+   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors});
+   if(routed.handled)return routed.result;
+  }
   let key=factKey;
   for(let hop=0;hop<2;hop++){
    const {value}=await readJSON(env,recordKey(key));

@@ -668,7 +668,14 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
  const ratings=await readRatings(db,budget,resolution,set);
  const ratingsAvailable=ratings.state==='open';
  let coverage=ratingsAvailable?ratings.coverage:{status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
- if(ratingsAvailable){
+ // AIR-903: when Stage A is open at its flip generation, the personal section is the relational reader. Before the flip PersonalStageA is absent or returns null and the document section below is unchanged.
+ let relationalPersonal=null;
+ if(typeof PersonalStageA!=='undefined'){
+  try{relationalPersonal=await PersonalStageA.aggregatePersonal(env,resolution.filmId);}
+  catch{relationalPersonal={status:'unavailable',reason:'personal_unavailable',source:'d1:personal_fact',token:null,tokenStatus:'unavailable'};}
+ }
+ if(relationalPersonal)out.personal=relationalPersonal;
+ else if(ratingsAvailable){
   try{out.personal=personalSection(ratings,set);}
   catch{out.personal=unavailable('personal_unavailable');}
  }else out.personal=unavailable(ratings.state==='budget'?'budget_exceeded':ratings.reason);

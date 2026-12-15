@@ -7,7 +7,7 @@ import {buildImportPackage,createImportRun} from '../src/personal-baseline-impor
 import {readFilms,writeObservation,observe} from '../src/personal-facts.js';
 import {sliceFenceStatement} from '../src/ratings-d1.js';
 import {readPersonalConsumerAuthority} from '../src/personal-consumers.js';
-import {planStageACutover,applyCatchUp,proveParity,flipStageA,IMPORTED_BASELINE_20261215,PersonalCutoverError} from '../src/personal-baseline-stage-a-cutover.js';
+import {planStageACutover,applyCatchUp,proveParity,flipStageA,SYNTHETIC,PersonalCutoverError} from '../src/personal-baseline-stage-a-cutover.js';
 import {world,sql,rows} from './personal-facts-support.mjs';
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
 
@@ -51,17 +51,19 @@ const planOf=async(raw,id)=>planPersonalBaseline(await assembleFreezeBundle(awai
 
 const base=await planOf(await rawLegacy(),'base');
 const next=await planOf(await rawLegacy({later:true}),'next');
-const cutover=await planStageACutover(base,next,{importedBaseline:{synthetic:true}});
-assert.equal(cutover.delta.safeForCatchUp,true);
-assert.equal(cutover.delta.rows.facts.changed,1);
-await assert.rejects(planStageACutover(base,next,{}),e=>e instanceof PersonalCutoverError&&e.code==='baseline_unpinned');
-await assert.rejects(planStageACutover(base,next,{importedBaseline:{...IMPORTED_BASELINE_20261215,rows:1}}),e=>e.code==='baseline_pin_mismatch');
+await assert.rejects(planStageACutover(base,next,{}),e=>e instanceof PersonalCutoverError&&e.code==='generation_unpinned');
+await assert.rejects(planStageACutover(base,next,{synthetic:true,approved:{ratingsGeneration:0,listing:{generation:1,capturedThrough:1,pointerVersion:1,legacyFacts:[]}}}),e=>e.code==='synthetic_refused');
 const blocked=JSON.parse(JSON.stringify(next));
 blocked.plannedHistory.shift();
 {const {digest:_ignored,...rest}=blocked;blocked.digest=await sectionDigest(rest);}
-await assert.rejects(planStageACutover(base,blocked,{importedBaseline:{synthetic:true}}),e=>e.code==='delta_blocked');
 
 const {file,env}=world({films:['film:a'],stageA:false});
+const pointerVersion=rows(file,'SELECT version FROM watchlist_current WHERE id=1')[0].version;
+const approved={ratingsGeneration:0,listing:{generation:1,capturedThrough:pointerVersion,pointerVersion,legacyFacts:[]}};
+const cutover=await planStageACutover(base,next,{synthetic:SYNTHETIC,approved});
+assert.equal(cutover.delta.safeForCatchUp,true);
+assert.equal(cutover.delta.rows.facts.changed,1);
+await assert.rejects(planStageACutover(base,blocked,{synthetic:SYNTHETIC,approved}),e=>e.code==='delta_blocked');
 const db=env.DB;
 const pkg=await buildImportPackage(base,{at:AT,manifestDigest:null});
 assert.ok((await (await createImportRun(pkg,base,{packageDigest:pkg.packageDigest})).runAll(db)).every(r=>r.outcome==='applied'));
@@ -77,7 +79,6 @@ const parity=await proveParity(db,cutover);
 assert.equal(parity.ok,true,JSON.stringify(parity.mismatches));
 await assert.rejects(flipStageA(db,cutover,{at:AT}),e=>e.code==='listing_not_sealed');
 sql(file,LISTING_SQL);
-const pointerVersion=rows(file,'SELECT version FROM watchlist_current WHERE id=1')[0].version;
 sql(file,`INSERT INTO watchlist_listing_capability (id,mode,generation,captured_through,updated_at) VALUES (1,'sealed',1,${pointerVersion},'${AT}');
 INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('B','closed',0,NULL,'${AT}');`);
 const generationBefore=rows(file,'SELECT generation FROM ratings_domain_authority')[0].generation;
