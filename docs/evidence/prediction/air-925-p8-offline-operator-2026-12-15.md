@@ -21,3 +21,7 @@
 ## What this is not
 
 Not a corpus dry-run, not a live binding, not ENABLE, not a shadow write against production, and not the completion of P8. Those belong to AIR-926. The counts above are the two-Film fixture, not production accounting. Pointer, lineage and retry journal families stop as `change_unproven` until a composition from their evidence exists. Recovery rows still block a baseline when `loadControlState` reports facts (G4).
+
+## Amendment 1 delivery (offline, 15 December 2026)
+
+Tests (offline, injected sqlite handles, no production read or write): `tests/film-prediction-import.mjs` (4b: A to B to A, repeated displacement, replay, true conflict, append-only decision log; 6: recovery coverage in place, fenced alias, moved forward; 6b: staged canonical-owner schema), `tests/film-prediction-repository.mjs` (query plans of the new keyed reads over both staged schemas), `tests/prediction-shadow-operator.mjs` (journal-proven same-occurrence conflict, new stronger occurrence with pointer and lineage rotation, a Film admitted after the baseline, a missing rotation, a tampered object, replay). Staged, unnumbered schema candidates: `migrations/staged/film-prediction-reconciliation-decision.sql`, `migrations/staged/prediction-recovery-canonical-owner.sql`. Not done here: the separate producer repair PR (retry records, recovery intent, cohort and revision evidence), production apply of either candidate, ENABLE and any live operation.

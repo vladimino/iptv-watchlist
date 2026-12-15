@@ -167,6 +167,117 @@ export function applyJournalEvidence(item, events){
  return {item: copy};
 }
 
+
+// ---- item 1: the journal-proven catch-up of new occurrences, pointer, lineage and new Films ---------------------------------------------------------------------------------------------------------------
+// The snapshot item of a Film (its holders) is EVOLVED by the journal evidence of a group, never re-read from the live legacy source: the evidence rows are the exact rows the producer committed (P18), their immutable
+// objects are read by key and verified against their digests by the loader reader (`holderFromRows`), and only the NEW facts are derived. Facts already in the holder keep their exact binding, so a replay composes to guards.
+// Anything the evidence cannot prove (a pointer replaced without its lineage rotation, a removal, two observed currents, an object that fails its digest) is a typed `change_unproven`, never a guess.
+const rowOfRef = ref => ({...ref.row, r2_key: ref.objectKey, content_sha256: ref.contentHash});
+const refIdentity = ref => canonicalJson([ref.kind, ref.objectKey, ref.contentHash, ref.stamp ?? null]);
+const unproven = detail => ({stop: 'change_unproven', detail});
+const spellingOfEvent = ev => ev.evidence?.row?.film_id ?? ev.evidence?.filmId;
+
+function currentRowOf(holder){
+ const current = (holder.generations || []).filter(g => g.evidenceKind === 'observed_current');
+ if(current.length > 1) return unproven('more than one observed current occurrence');
+ if(!current.length) return {row: null, gen: null};
+ const g = current[0];
+ if(!g.source?.objectKey || !g.legacyRecord) return unproven('the observed current occurrence has no row to rebuild');
+ return {gen: g, row: {film_id: holder.key, fingerprint_hash: g.contentHash, schema_version: g.schema, prompt_version: g.prompt, generated_at: g.generatedAt ?? null, invalidated_at: g.invalidatedAt ?? null, r2_key: g.source.objectKey, content_sha256: g.source.contentHash, features_json: JSON.stringify(g.legacyRecord)}};
+}
+function refsOf(holder, kind){ return (holder.versions || []).flatMap(v => (v.refs || []).filter(ref => ref.kind === kind).map(ref => ({version: v, ref}))); }
+
+async function evolveSpelling({holder, events, loaderCtx}){
+ const key = holder.key;
+ let current = currentRowOf(holder);
+ if(current.stop) return current;
+ let newCurrent = null;
+ const lineageRows = [], rotated = new Set();
+ let pointerRow = null, pointerSeen = false;
+ for(const ev of events){
+  const row = ev.evidence?.row;
+  if(!['fingerprint', 'pointer', 'lineage'].includes(ev.family)) return unproven('the ' + ev.family + ' family is not composed from the journal evidence yet');
+  if(ev.family === 'fingerprint'){
+   if(!row || typeof row.fingerprint_hash !== 'string') return unproven('fingerprint evidence carries no row');
+   const same = (holder.generations || []).filter(g => g.contentHash === row.fingerprint_hash && (row.schema_version === undefined || g.schema === row.schema_version) && (row.prompt_version === undefined || g.prompt === row.prompt_version) && (g.generatedAt ?? null) === (row.generated_at ?? null));
+   if(same.length > 1) return unproven('more than one generation matches this evidence');
+   if(same.length === 1){
+    // the same occurrence: only the forward-only invalidation can differ, and a recorded invalidation is never undone
+    const g = same[0];
+    if(row.invalidated_at != null){ if(g.invalidatedAt != null && g.invalidatedAt !== row.invalidated_at) return unproven('invalidation already recorded with another time'); g.invalidatedAt = row.invalidated_at; }
+    else if(g.invalidatedAt != null) return unproven('an invalidation is never undone');
+    if(newCurrent && newCurrent.generated_at === row.generated_at && newCurrent.fingerprint_hash === row.fingerprint_hash) newCurrent.invalidated_at = row.invalidated_at ?? newCurrent.invalidated_at;
+    continue;
+   }
+   if(!(typeof row.generated_at === 'string')) return unproven('a new occurrence needs its generation stamp');
+   newCurrent = {...row, film_id: key};
+  }else if(ev.family === 'pointer'){
+   if(ev.kind === 'removed') return unproven('a pointer removal is not composed from the journal');
+   if(!row || row.film_id !== key) return unproven('pointer evidence names another key');
+   pointerRow = row; pointerSeen = true;
+  }else if(ev.family === 'lineage'){
+   if(ev.kind === 'removed'){ continue; }   // the shadow lineage is append-only history: a legacy retention removal is not a shadow change
+   if(!row || row.film_id !== key) return unproven('lineage evidence names another key');
+   lineageRows.push(row);
+   if(typeof ev.evidence?.rotatedOut === 'string') rotated.add(ev.evidence.rotatedOut);
+  }
+ }
+ if(newCurrent){
+  if(current.gen) current.gen.evidenceKind = 'journal_proven';   // the stored occurrence columns are unchanged; only its place as the source current ends
+  current = {gen: null, row: newCurrent};
+ }
+ if(pointerSeen){
+  const heldPointers = refsOf(holder, 'pointer');
+  if(heldPointers.length > 1) return unproven('more than one held pointer reference');
+  const old = heldPointers[0];
+  if(old && !(old.ref.objectKey === pointerRow.r2_key && old.ref.contentHash === pointerRow.content_sha256)){
+   // a replaced pointer must rotate into the lineage in the same evidence: otherwise the displaced version has no proven reference
+   if(!rotated.has(old.ref.contentHash) && !lineageRows.some(r => r.content_sha256 === old.ref.contentHash)) return unproven('pointer replaced without its lineage rotation');
+   old.version.refs = old.version.refs.filter(ref => refIdentity(ref) !== refIdentity(old.ref));
+  }
+ }
+ if(!newCurrent && !pointerSeen && !lineageRows.length) return {holder, changed: true};
+ const built = await L.holderFromRows(loaderCtx, key, {fingerprint: current.row, pointer: pointerSeen ? pointerRow : null, lineage: lineageRows});
+ const known = new Map((holder.versions || []).map(v => [v.versionId, v]));
+ const needed = new Set();
+ for(const v of built.holder.versions){
+  const had = known.get(v.versionId);
+  if(had){
+   const have = new Set((had.refs || []).map(refIdentity));
+   for(const ref of v.refs || []) if(!have.has(refIdentity(ref))) had.refs.push(ref);
+  }else{ holder.versions.push(v); if(v.boundGeneration) needed.add(v.boundGeneration); }
+ }
+ const curGen = built.holder.generations.find(g => g.evidenceKind === 'observed_current');
+ if(curGen && (newCurrent || !current.gen)) needed.add(curGen.eventId);
+ const held = new Set((holder.generations || []).map(g => g.eventId));
+ for(const g of built.holder.generations) if(needed.has(g.eventId) && !held.has(g.eventId)) holder.generations.push(g);
+ if(built.holder.sourceProblems) holder.sourceProblems = [...(holder.sourceProblems || []), ...built.holder.sourceProblems];
+ return {holder, changed: true};
+}
+
+export async function evolveItem({item, filmId, events, resolve, loaderCtx}){
+ const copy = item ? structuredClone(item) : {film: filmId, holders: [], loader: {ownerKey: null, spellings: [], problems: []}};
+ const bySpelling = new Map();
+ for(const ev of events){
+  const spelling = spellingOfEvent(ev);
+  if(typeof spelling !== 'string') return unproven('evidence names no key');
+  if(!bySpelling.has(spelling)) bySpelling.set(spelling, []);
+  bySpelling.get(spelling).push(ev);
+ }
+ for(const [spelling, list] of [...bySpelling.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1)){
+  if(spelling !== filmId){
+   const found = typeof resolve === 'function' ? resolve(spelling) : null;
+   if(!found || found.filmId !== filmId) return unproven('key does not resolve to this Film: ' + spelling);
+  }
+  let holder = copy.holders.find(h => h.key === spelling);
+  if(!holder){ holder = {key: spelling, versions: [], generations: []}; copy.holders.push(holder); copy.loader.spellings = [...new Set([...(copy.loader.spellings || []), spelling])].sort(); }
+  const out = await evolveSpelling({holder, events: list, loaderCtx});
+  if(out.stop) return out;
+ }
+ copy.holders.sort((a, b) => a.key < b.key ? -1 : 1);
+ return {item: copy};
+}
+
 function reassemble(events){
  const plain = [], groups = new Map();
  for(const ev of events){
@@ -198,9 +309,10 @@ function canonicalFilm(evidence, resolve, known){
  return known.has(spelling) ? spelling : null;
 }
 
-export function journalApply({operation, snapshotItems, sourcePin, repo, resolve, assess, spellingsOf, readObject, classified}){
+export function journalApply({operation, snapshotItems, sourcePin, repo, resolve, assess, spellingsOf, readObject, compatibility, loaderLimits, classified, evolved, baselineFilms}){
  const noted = classified || [];
  const byFilm = new Map((snapshotItems || []).filter(it => it?.film).map(it => [it.film, it]));
+ const loaderCtx = {readObject, compatibility, limits: loaderLimits};
  return async groups => {
   const plans = [];
   const touched = new Map();
@@ -219,19 +331,26 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
     if(row && typeof row.r2_key === 'string' && typeof row.content_sha256 === 'string'){
      if(typeof readObject !== 'function') throw failed('change_unproven', 'retained object reader required');
      const got = await readObject(row.r2_key, {maxBytes: 8 * 1024 * 1024});
-     if(!got || typeof got.text !== 'string' || sha256Hex(got.text) !== row.content_sha256) throw failed('change_unproven', 'retained object digest ' + row.r2_key);
+     // the producer's digest is the SHA-256 of the canonical JSON of the parsed body (the loader reader and prediction-d1 `verified` agree), not of the stored text
+     let digest = null;
+     try{ digest = got && typeof got.text === 'string' ? sha256Hex(canonicalJson(JSON.parse(got.text))) : null; }catch{ digest = null; }
+     if(digest !== row.content_sha256) throw failed('change_unproven', 'retained object digest ' + row.r2_key);
     }
-    if(!byFilm.has(filmId)) throw failed('change_unproven', 'film not in the completed snapshot: ' + filmId);
+    if(typeof filmId !== 'string') throw failed('change_unproven', 'identity unproven for the evidence of ' + ev.family);
     if(!touched.has(filmId)) touched.set(filmId, []);
     touched.get(filmId).push(ev);
    }
   }
   for(const [filmId, events] of [...touched.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1)){
-   const composed = applyJournalEvidence(byFilm.get(filmId), events);
+   if(typeof compatibility !== 'function') throw failed('change_unproven', 'the compatibility provider is required to compose journal evidence');
+   // a Film of the baseline must be in the artifact the caller passed back; only a Film the baseline never held is built from evidence alone
+   if(!byFilm.has(filmId) && baselineFilms && baselineFilms.has(filmId)) throw failed('change_unproven', 'film not in the snapshot artifact: ' + filmId);
+   const composed = await evolveItem({item: byFilm.get(filmId) || null, filmId, events, resolve, loaderCtx});
    if(composed.stop) throw failed(composed.stop, filmId + (composed.detail ? ' ' + composed.detail : ''));
    const planned = await planOneFilm({repo, item: composed.item, operation, sourcePin, resolve, assess, spellingsOf});
    if(!planned.ok) throw failed(planned.blocked ? 'plan_blocked' : (planned.code || 'replan_refused'), filmId + (planned.detail ? ' ' + planned.detail : ''));
    plans.push(planned.plan);
+   if(evolved) evolved.set(filmId, composed.item);
    noted.push({filmId, disposition: 'applied', applied: true, statements: planned.statements.length});
   }
   if(!plans.length) return [];
@@ -265,6 +384,16 @@ function seal(body){
  return {...cp, digest: sha256Hex(canonicalJson(cp))};
 }
 function holderDigest(item){ return sha256Hex(canonicalJson(item.holders)); }
+// The artifact after a consumed batch: the items of the Films the journal changed replace their snapshot items, a Film the journal admitted is added, and every digest index row follows its item. Nothing else moves.
+function evolveArtifact(items, index, evolved){
+ if(!evolved.size) return {};
+ const byFilm = new Map(items.map(it => [it.film, it]));
+ for(const [film, item] of evolved) byFilm.set(film, item);
+ const rows = new Map((index || []).map(row => [row.filmId, row]));
+ for(const [film, item] of evolved) rows.set(film, {...(rows.get(film) || {filmId: film}), digest: holderDigest(item)});
+ const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+ return {snapshotItems: [...byFilm.values()].sort((a, b) => order(a.film, b.film)), artifactIndex: [...rows.values()].sort((a, b) => order(a.filmId, b.filmId))};
+}
 function verifyArtifact(items, index){
  if(!items) return {items: [], problem: null};
  if(!Array.isArray(items) || !Array.isArray(index)) return {problem: 'snapshot_artifact_required'};
@@ -384,10 +513,11 @@ export async function runOfflineCycle(ctx){
   const classified = [];
   const art = verifyArtifact(ctx.snapshotItems, storedEarly ? ctx.artifactIndex : writePass.artifact);
   if(art.problem) return {phase: 'consume', ...base, receipt: null, problem: art.problem};
-  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, classified});
+  const evolved = new Map();
+  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set((storedEarly ? ctx.artifactIndex : writePass.artifact || []).map(r => r.filmId))});
   try{
    const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation: bound, baselineReceipt: storedEarly ? null : done.receipt, now: ctx.now || (() => new Date().toISOString())});
-   return {phase: 'consume', ...base, consume: {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified}};
+   return {phase: 'consume', ...base, ...evolveArtifact(art.items, storedEarly ? ctx.artifactIndex : writePass.artifact, evolved), consume: {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified}};
   }catch(error){
    return {phase: 'consume', ...base, receipt: null, problem: error.code || 'consume_failed', detail: String(error.message || error), consume: {status: error.code || 'stopped', classified}};
   }
@@ -409,13 +539,15 @@ export async function runOfflineCycle(ctx){
  const art = verifyArtifact(ctx.snapshotItems, ctx.artifactIndex);
  if(art.problem) return {...report, problem: art.problem, receipt: stored.baselineReceipt, wrote: false};
  const classified = [];
- const apply = journalApply({operation, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, classified});
+  const evolved = new Map();
+ const apply = journalApply({operation, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set((ctx.artifactIndex || []).map(r => r.filmId))});
  try{
   if(!stored) return {...report, problem: 'receipt_required', receipt: null, wrote: false};
   const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation, baselineReceipt: null, now: ctx.now || (() => new Date().toISOString())});
   report.phase = 'consume';
   report.receipt = stored.baselineReceipt;
   report.review = {...review, operation, receipt: report.receipt, go: null};
+  Object.assign(report, evolveArtifact(art.items, ctx.artifactIndex, evolved));
   report.consume = {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified};
   return report;
  }catch(error){

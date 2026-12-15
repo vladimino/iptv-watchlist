@@ -37,8 +37,8 @@ function legacyWorld(){
  };
  const put = (key, value) => { objects.set(key, typeof value === 'string' ? value : JSON.stringify(value)); };
  const insert = (table, row) => sql(file, 'INSERT INTO ' + table + ' (' + Object.keys(row).join(',') + ') VALUES (' + Object.values(row).map(lit).join(',') + ')');
- const fingerprintOf = (id, label) => {
-  const {fingerprintHash: _h, ...content} = fingerprintFixture({label, supported: 10, notApplicable: 2, evidence: true});
+ const fingerprintOf = (id, label, supported = 10) => {
+  const {fingerprintHash: _h, ...content} = fingerprintFixture({label, supported, notApplicable: 2, evidence: true});
   const body = {...content, filmId: id};
   body.fingerprintHash = H({...content, filmId: id});
   return {body, hash: body.fingerprintHash, key: fingerprintKey(id, body.fingerprintHash), digest: H(body), schemaVersion: 1, prompt: 1};
@@ -57,7 +57,7 @@ function legacyWorld(){
   put(p.key, p.payload);
   insert('prediction_pointer', {film_id: id, taste_profile_version: 3, taste_profile_hash: p.profile, fingerprint_hash: fp.hash, fingerprint_schema_version: 1, prediction_prompt_version: 2, predicted_rating: p.payload.predictedRating, r2_key: p.key, content_sha256: p.digest, updated_at: p.at, display_json: JSON.stringify(p.payload)});
  };
- return {file, db, readObject, fingerprintOf, writeFingerprintRow, predictionOf, writePointer};
+ return {file, db, readObject, fingerprintOf, writeFingerprintRow, predictionOf, writePointer, objectsPut: put};
 }
 
 const IDENTITY = {tmdb_1: 'film:1', tmdb_2: 'film:2'};
@@ -74,8 +74,10 @@ function relationalWorld(){
  sql(file, "UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");
  sql(file, "UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
  sql(file, "UPDATE prediction_migration_control SET journal_active=1, main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1), aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1), recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1");
+ // the staged, unnumbered G5-A decision history (ADR 0245 Amendment 1): a pointer that moves re-states the decision of its sources by appending
+ sql(file, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
  const db = d1Standin(file);
- const repo = R.createFilmPredictionRepository(db, {now: () => T});
+ const repo = R.createFilmPredictionRepository(db, {now: () => T, decisionHistory: true});
  return {file, db, repo};
 }
 
@@ -220,6 +222,131 @@ async function proveStop(event, code){
 await proveStop(recoveryEvent('film:1'), 'unresolved_family');
 await proveStop(deletionEvent('film:1'), 'unresolved_family');
 await proveStop(stageEvent(), 'outside_scope');
+
+// ---- item 1: journal-proven pointer, lineage, new occurrence and new Film, applied onto the artifact with exact readback ---------------------------------------------------------------------------------
+{
+ // the legacy rows exactly as the producer journals them (the three legacy tables), with the immutable objects they name
+ const pointerRowOf = (id, p) => ({film_id: id, taste_profile_version: 3, taste_profile_hash: p.profile, fingerprint_hash: p.payload.fingerprintHash, fingerprint_schema_version: 1, prediction_prompt_version: 2, predicted_rating: p.payload.predictedRating, r2_key: p.key, content_sha256: p.digest, updated_at: p.at, display_json: JSON.stringify(p.payload)});
+ const lineageRowOf = (id, p, replacedAt) => ({film_id: id, replaced_at: replacedAt, predicted_rating: p.payload.predictedRating, taste_profile_version: 3, fingerprint_hash: p.payload.fingerprintHash, r2_key: p.key, content_sha256: p.digest, display_json: JSON.stringify(p.payload)});
+ const fpRowOf = (id, fp, generatedAt) => ({film_id: id, fingerprint_hash: fp.hash, schema_version: 1, prompt_version: 1, generated_at: generatedAt, invalidated_at: null, r2_key: fp.key, content_sha256: fp.digest, features_json: JSON.stringify({fingerprintHash: fp.hash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, invalidatedAt: null, generatedAt, produced: 'generated', previous: null, plotMechanics: [], moodLabels: [], execution: {}, fields: ['plotMechanics']})});
+ const pointerEvent = (kind, id, row) => ({family: 'pointer', kind, evidence: {filmId: id, binding: {tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: row.fingerprint_hash, contentSha256: row.content_sha256}, row}});
+ const lineageEvent = (id, row) => ({family: 'lineage', kind: 'added', evidence: {filmId: id, replacedAt: row.replaced_at, binding: {r2Key: row.r2_key, contentSha256: row.content_sha256}, rotatedOut: row.content_sha256, row}});
+ const fingerprintEvent = (id, row) => ({family: 'fingerprint', kind: 'changed', evidence: {filmId: id, generatedAt: row.generated_at, producedBy: 'legacy-writer', binding: {filmId: id, key: id, fingerprintHash: row.fingerprint_hash}, row}});
+
+ // a fresh world through the baseline and the first acknowledgement, so each scenario starts from a proven artifact
+ async function started(){
+  const world = relationalWorld();
+  const local = {...ctx, relationalDb: world.db, repo: world.repo};
+  const rev = await OP.runOfflineCycle(local);
+  const done = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true});
+  assert.equal(done.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: done.problem, detail: done.detail}));
+  const items = await OP.collectItems({db: legacy.db, readObject: legacy.readObject, resolve, spellingsOf, compatibility, pin: {identity: await L.readInventoryIdentity(legacy.db), mappingDigest: MAPPING, readMappingDigest, comparison: compatibility.pin}});
+  return {world, local, rev, done: {...done, snapshotItems: items}};
+ }
+ const rows = (world, sqlText) => sql(world.file, sqlText);
+
+ // (1) a new prediction version under the SAME current occurrence: the pointer moves, the displaced version rotates into the lineage
+ {
+  const {world, local, rev, done} = await started();
+  const fp = legacy.fingerprintOf('tmdb_1', 'f1');
+  const before = legacy.predictionOf('tmdb_1', fp);
+  const next = legacy.predictionOf('tmdb_1', fp);
+  next.payload = {...next.payload, predictedRating: 4.5, probability4Plus: 0.8, generatedAt: '2026-12-15T09:00:00.000Z', runId: 'run-2'};
+  next.digest = H(next.payload); next.key = 'enrichment/films/tmdb_1/predictions/' + next.digest + '.json'; next.at = '2026-12-15T09:00:00.000Z';
+  legacy.objectsPut(next.key, next.payload);
+   await commit(world.db, {commitId: 'ptr-1', events: [pointerEvent('changed', 'tmdb_1', pointerRowOf('tmdb_1', next)), lineageEvent('tmdb_1', lineageRowOf('tmdb_1', before, '2026-12-15T09:00:00.000Z'))]});
+  const applied = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems, artifactIndex: done.artifact});
+  assert.equal(applied.consume && applied.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: applied.problem, detail: applied.detail}));
+  // two versions of equal evidence strength and different outcomes are a TRUE conflict by the accepted policy (C3: no timestamp winner): the pointer is the conflict pointer, the displaced version is conflict evidence
+  const pointerRow = rows(world, "SELECT state s, version_id v, reason r FROM film_prediction_pointer WHERE film_id='film:1'")[0];
+  assert.equal(pointerRow.s, 'conflict', JSON.stringify(pointerRow));
+  assert.notEqual(rows(world, "SELECT COUNT(*) n FROM film_prediction_version WHERE film_id='film:1'")[0].n, 1, 'the new version is stored with its bound occurrence');
+  assert.ok(rows(world, "SELECT version_id v FROM film_prediction_lineage WHERE film_id='film:1'").length >= 1);
+  // exact readback and a bounded, evolved artifact: the digest index follows the changed Film only
+  const digest = row => row.digest;
+  const before2 = new Map(done.artifact.map(r => [r.filmId, digest(r)])), after2 = new Map(applied.artifactIndex.map(r => [r.filmId, digest(r)]));
+  assert.notEqual(after2.get('film:1'), before2.get('film:1'));assert.equal(after2.get('film:2'), before2.get('film:2'));
+  // replay: the same group again composes to guards and writes nothing new
+  const versions = rows(world, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n;
+  const again = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: applied.snapshotItems, artifactIndex: applied.artifactIndex});
+  assert.equal(again.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: again.problem, detail: again.detail}));
+  assert.equal(rows(world, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n, versions);
+ }
+ // (2) a new, stronger occurrence plus the prediction bound to it: the fingerprint row, the pointer and the lineage rotation arrive as one commit and the new version wins under the unchanged comparator
+ {
+  const {world, local, rev, done} = await started();
+  const old = legacy.predictionOf('tmdb_1', legacy.fingerprintOf('tmdb_1', 'f1'));
+  const fp2 = legacy.fingerprintOf('tmdb_1', 'f1-strong', 40);
+  legacy.objectsPut(fp2.key, fp2.body);
+  const next = legacy.predictionOf('tmdb_1', fp2);
+  next.payload = {...next.payload, predictedRating: 4.5, probability4Plus: 0.8, generatedAt: '2026-12-15T09:00:00.000Z', runId: 'run-4'};
+  next.digest = H(next.payload); next.key = 'enrichment/films/tmdb_1/predictions/' + next.digest + '.json'; next.at = '2026-12-15T09:00:00.000Z';
+  legacy.objectsPut(next.key, next.payload);
+  const oldVersion = rows(world, "SELECT version_id v FROM film_prediction_pointer WHERE film_id='film:1'")[0].v;
+  const generations = rows(world, "SELECT COUNT(*) n FROM film_prediction_fingerprint_generation WHERE film_id='film:1'")[0].n;
+  await commit(world.db, {commitId: 'occ-1', events: [fingerprintEvent('tmdb_1', fpRowOf('tmdb_1', fp2, '2026-12-15T08:59:00.000Z')), pointerEvent('changed', 'tmdb_1', pointerRowOf('tmdb_1', next)), lineageEvent('tmdb_1', lineageRowOf('tmdb_1', old, '2026-12-15T09:00:00.000Z'))]});
+  const applied = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems, artifactIndex: done.artifact});
+  assert.equal(applied.consume && applied.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: applied.problem, detail: applied.detail}));
+  const pointer = rows(world, "SELECT state s, version_id v, current_fingerprint_generation_id g FROM film_prediction_pointer WHERE film_id='film:1'")[0];
+  assert.equal(pointer.s, 'present', JSON.stringify(pointer));
+  assert.notEqual(pointer.v, oldVersion);
+  assert.equal(rows(world, "SELECT predicted_rating r FROM film_prediction_version WHERE film_id='film:1' AND version_id='" + pointer.v + "'")[0].r, 4.5);
+  assert.equal(rows(world, "SELECT COUNT(*) n FROM film_prediction_fingerprint_generation WHERE film_id='film:1'")[0].n, generations + 1, 'one new occurrence, the stored one keeps its exact binding');
+  assert.ok(rows(world, "SELECT version_id v FROM film_prediction_lineage WHERE film_id='film:1'").some(r => r.v === oldVersion), 'the displaced version is lineage');
+  assert.ok(rows(world, 'SELECT COUNT(*) n FROM film_prediction_reconciliation_decision')[0].n >= 1, 'the changed decision of the displaced source is appended');
+  // exact readback of the evolved artifact: replaying the same commit composes to guards and appends nothing
+  const stable = JSON.stringify(rows(world, 'SELECT * FROM film_prediction_version ORDER BY film_id, version_id'));
+  const again = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: applied.snapshotItems, artifactIndex: applied.artifactIndex});
+  assert.equal(again.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: again.problem, detail: again.detail}));
+  assert.equal(JSON.stringify(rows(world, 'SELECT * FROM film_prediction_version ORDER BY film_id, version_id')), stable);
+ }
+
+ // a replaced pointer without its lineage rotation is a typed stop, the acknowledgement does not move
+ {
+  const {world, local, rev, done} = await started();
+  const fp = legacy.fingerprintOf('tmdb_1', 'f1');
+  const next = legacy.predictionOf('tmdb_1', fp);
+  next.payload = {...next.payload, predictedRating: 1.5, generatedAt: '2026-12-15T09:30:00.000Z', runId: 'run-3'};
+  next.digest = H(next.payload); next.key = 'enrichment/films/tmdb_1/predictions/' + next.digest + '.json'; next.at = '2026-12-15T09:30:00.000Z';
+  legacy.objectsPut(next.key, next.payload);
+  await commit(world.db, {commitId: 'ptr-norot', events: [pointerEvent('changed', 'tmdb_1', pointerRowOf('tmdb_1', next))]});
+  const stopped = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems, artifactIndex: done.artifact});
+  assert.equal(stopped.problem, 'change_unproven', JSON.stringify(stopped.consume));
+  assert.match(String(stopped.detail), /lineage rotation/);
+  assert.equal(rows(world, 'SELECT last_commit_id c FROM prediction_shadow_ack')[0].c, null);
+ }
+ // an object that does not hash to the digest the evidence names is refused before anything is derived from it
+ {
+  const {world, local, rev, done} = await started();
+  const fp = legacy.fingerprintOf('tmdb_1', 'f1');
+  const next = legacy.predictionOf('tmdb_1', fp);
+  next.payload = {...next.payload, predictedRating: 2.5, generatedAt: '2026-12-15T09:40:00.000Z', runId: 'run-5'};
+  next.digest = H(next.payload); next.key = 'enrichment/films/tmdb_1/predictions/' + next.digest + '.json'; next.at = '2026-12-15T09:40:00.000Z';
+  legacy.objectsPut(next.key, {...next.payload, predictedRating: 5});   // the stored object is not the one the row names
+  await commit(world.db, {commitId: 'ptr-tamper', events: [pointerEvent('changed', 'tmdb_1', pointerRowOf('tmdb_1', next)), lineageEvent('tmdb_1', lineageRowOf('tmdb_1', legacy.predictionOf('tmdb_1', fp), '2026-12-15T09:40:00.000Z'))]});
+  const stopped = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems, artifactIndex: done.artifact});
+  assert.equal(stopped.problem, 'change_unproven', JSON.stringify(stopped));
+  assert.match(String(stopped.detail), /retained object digest/);
+  assert.equal(rows(world, 'SELECT last_commit_id c FROM prediction_shadow_ack')[0].c, null, 'the acknowledgement does not move');
+ }
+
+ // (3) a Film the journal admits after the baseline: rows and objects by key, digest-verified, then the pointer
+ {
+  const {world, local, rev, done} = await started();
+  sql(world.file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:3',1,'Film 3','" + T + "')");
+  const ids = {tmdb_3: 'film:3'};
+  const res = key => ids[key] ? {filmId: ids[key]} : resolve(key), sp = filmId => filmId === 'film:3' ? ['tmdb_3'] : spellingsOf(filmId);
+  const fp = legacy.fingerprintOf('tmdb_3', 'f3');
+  legacy.objectsPut(fp.key, fp.body);
+  const p = legacy.predictionOf('tmdb_3', fp);
+  legacy.objectsPut(p.key, p.payload);
+  await commit(world.db, {commitId: 'new-film-real', events: [fingerprintEvent('tmdb_3', fpRowOf('tmdb_3', fp, '2026-11-01T10:00:00.000Z')), pointerEvent('added', 'tmdb_3', pointerRowOf('tmdb_3', p))]});
+  const applied = await OP.runOfflineCycle({...local, resolve: res, spellingsOf: sp, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems, artifactIndex: done.artifact});
+  assert.equal(applied.consume && applied.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: applied.problem, detail: applied.detail}));
+  assert.equal(rows(world, "SELECT state s FROM film_prediction_pointer WHERE film_id='film:3'")[0].s, 'present');
+  assert.ok(applied.artifactIndex.some(r => r.filmId === 'film:3') && applied.snapshotItems.some(i => i.film === 'film:3'), 'the admitted Film is part of the evolved artifact');
+ }
+}
 
 // ---- dormant ------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {

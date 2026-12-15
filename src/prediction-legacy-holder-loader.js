@@ -337,6 +337,16 @@ async function holderOf(ctx,key,rows,delta,problems){
  if(evidenceFailed)holder.sourceProblems=[{code:evidenceFailed,objectKey:fp.r2_key,contentHash:fp.content_sha256}];
  return {holder,handedRows:{pointer:rows.pointer?1:0,lineage:rows.lineage.length,fingerprint:fp?1:0}};
 }
+// Rebuilds the holder of ONE storage spelling from exact legacy ROWS ({fingerprint, pointer, lineage[]}, the shapes of the three legacy tables, as the P18 journal carries them) through the SAME reader as the inventory:
+// every referenced immutable object is read by key and verified against its stored digest, so a row the journal names is never trusted without its object. Bounded by the same per-Film limits; no scan, no write.
+export async function holderFromRows({readObject,compatibility,retained=null,limits},key,rows){
+ if(typeof readObject!=='function'||typeof compatibility!=='function')throw new LoaderError('injection_required','readObject and compatibility');
+ const ctx={db:null,readObject,compatibility,retained,limits:normalizeLimits(limits),pin:null,work:newWork(),film:{objects:0,bytes:0,cache:new Map()},passBytes:0};
+ const delta=zeroCounts(),problems=[];
+ const lineage=[...(rows.lineage||[])].sort((x,y)=>cmp(x.replaced_at,y.replaced_at));
+ const out=await holderOf(ctx,key,{fingerprint:rows.fingerprint??null,pointer:rows.pointer??null,lineage},delta,problems);
+ return {holder:out.holder,problems,counts:delta,work:ctx.work};
+}
 // The evidence a journal hook must return for ONE version reference. It is specific to the version and the reference (not only holder, hash, schema and prompt) and carries the typed source commit.
 function journalEvidenceProblem(ev,{key,hash,schema,prompt,versionId,ref}){
  if(!plain(ev)||ev.evidenceKind!=='journal_proven')return 'shape';
