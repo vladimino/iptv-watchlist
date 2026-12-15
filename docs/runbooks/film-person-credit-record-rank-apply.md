@@ -1,6 +1,6 @@
-# Canonical credit rank index, migration 0080: numbered, not applied (AIR-764)
+# Canonical credit rank index, migration 0080: applied (AIR-764)
 
-**Status:** numbered and not applied. The owner assigned **0080** on 15 Dec 2026. Predecessor is a complete version 79. This page is not an apply GO. A deploy applies nothing. Code rollback does not drop the index. `person_reader.ready` stays false until this index is applied and the other open gates close.
+**Status:** applied to production D1 `iptv` on 15 Dec 2026. Receipt: [0080 apply](../evidence/d1-migration/air-764-0080-apply-2026-12-15.md). The owner assigned **0080** on 15 Dec 2026. Predecessor was a complete version 79. A deploy does not re-apply it. Code rollback does not drop the index. `person_reader.ready` stays false until the other open gates close.
 
 The approved DDL stays [`migrations/staged/film-person-credit-record-rank.sql`](../../migrations/staged/film-person-credit-record-rank.sql): one index, `film_person_credit_record_by_rank`, on `(film_id, role, CASE WHEN source='legacy' THEN 0 ELSE 1 END, source_ordinal, record_id, source)`. No table, row, CHECK, trigger, rank, order or cap changes.
 
