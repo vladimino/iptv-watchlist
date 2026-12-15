@@ -1,10 +1,12 @@
 // ADR 0255 (Accepted, option A) / AIR-930: the dormant `historical_inferred_v1` planner, writer and correction (src/historical-inferred-claim.js) on the real migration chain over the sqlite3-CLI D1 stand-in.
 // SYNTHETIC ids only. No Worker, R2, D1 or Cloudflare access.
-// Support module (not a test) of the AIR-930 historical inferred claim suite: the real migration chain applied to a template sqlite D1 stand-in (exprDepth=100) and the synthetic fixtures/helpers shared by tests/historical-inferred-claim*.mjs. Importing it builds one private template per test process.
+// Support module (not a test) of the AIR-930 historical inferred claim suite: the real migration chain applied once to a pristine sqlite file and copied per database. A verified runner root (IPTV_TEST_RUN_ROOT is a real iptv-run-* directory and is TMPDIR) shares that file with the other files of the same run. A direct invocation keeps it in this process's private directory, which is removed on exit. The published file is never opened for writes; owner-review initialization is applied to each private copy.
 import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {pathToFileURL} from 'node:url';
 import crypto from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
 import * as V from '../src/claim-ledger-veto.js';
@@ -25,21 +27,61 @@ const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
 function migrationNames(maxVersion){
  return fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&& (maxVersion==null||Number(name.slice(0,4))<=maxVersion)).sort();
 }
-// One immutable migrated file per chain, shared by every process. Each database is a private copy.
+const SQLITE_MAGIC=Buffer.from('SQLite format 3\0');
+const templateAccounting={builds:0,hits:0,copies:0};
+// The runner owns this directory and deletes it. A mismatched or unset root is not a cache.
+function verifiedSharedRoot(){
+ const run=process.env.IPTV_TEST_RUN_ROOT,tmp=process.env.TMPDIR;
+ if(!run||!tmp)return null;
+ let real,tmpReal;
+ try{real=fs.realpathSync(run);tmpReal=fs.realpathSync(tmp);}catch{return null;}
+ if(real!==tmpReal||!path.basename(real).startsWith('iptv-run-'))return null;
+ try{if(!fs.statSync(real).isDirectory())return null;}catch{return null;}
+ return real;
+}
+function templateDir(){
+ const dir=path.join(verifiedSharedRoot()||root,'hist-templates');
+ fs.mkdirSync(dir,{recursive:true});
+ return dir;
+}
+function publishedOk(file){
+ const named=Number(path.basename(file).split('-').pop().replace(/\.sqlite$/,''));
+ let fd;
+ try{
+  const stat=fs.statSync(file);
+  if(!stat.isFile()||!Number.isFinite(named)||stat.size!==named||stat.size<SQLITE_MAGIC.length)return false;
+  fd=fs.openSync(file,'r');
+  const header=Buffer.alloc(SQLITE_MAGIC.length);
+  return fs.readSync(fd,header,0,header.length,0)===header.length&&header.equals(SQLITE_MAGIC);
+ }catch{return false;}
+ finally{if(fd!=null)fs.closeSync(fd);}
+}
+// Pristine migrations only. `dir` is the run cache or this process's private directory. A published file is copied, never opened for SQL.
+function publishChain(label,sql,dir){
+ fs.mkdirSync(dir,{recursive:true});
+ const digest=crypto.createHash('sha256').update(label).update('\0').update(sql).digest('hex').slice(0,20);
+ const prefix=digest;
+ for(const name of fs.readdirSync(dir)){
+  if(!name.startsWith(prefix+'-')||!name.endsWith('.sqlite'))continue;
+  const file=path.join(dir,name);
+  if(publishedOk(file)){templateAccounting.hits++;return file;}
+ }
+ const tmp=path.join(dir,prefix+'.'+process.pid+'.'+crypto.randomBytes(4).toString('hex')+'.building');
+ try{
+  const built=sqlite(tmp,sql);
+  if(built.status!==0)throw new Error(built.stderr||'migration failed');
+  const size=fs.statSync(tmp).size;
+  const final=path.join(dir,prefix+'-'+size+'.sqlite');
+  try{fs.linkSync(tmp,final);}catch(error){if(error.code!=='EEXIST')throw error;}
+  if(!publishedOk(final))throw new Error('published template is not a complete database');
+  templateAccounting.builds++;
+  return final;
+ }finally{fs.rmSync(tmp,{force:true});}
+}
 function migratedTemplate(maxVersion){
  const names=migrationNames(maxVersion);
- const digest=crypto.createHash('sha256');
- for(const name of names){digest.update(name);digest.update(fs.readFileSync('migrations/'+name));}
- const dir=path.join(os.tmpdir(),'iptv-hist-templates');
- fs.mkdirSync(dir,{recursive:true});
- const final=path.join(dir,(maxVersion==null?'head':'v'+maxVersion)+'-'+digest.digest('hex').slice(0,20)+'.sqlite');
- if(fs.existsSync(final)&&fs.statSync(final).size>0)return final;
- const tmp=final+'.'+process.pid;
- assert.equal(sqlite(tmp,names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
- if(maxVersion==null)assert.equal(sqlite(tmp,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
- try{fs.linkSync(tmp,final);}catch(error){if(error.code!=='EEXIST')throw error;}
- fs.rmSync(tmp,{force:true});
- return final;
+ const sql=names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+ return publishChain((maxVersion==null?'head':'v'+maxVersion)+'\0'+names.join('\0'),sql,templateDir());
 }
 const template=migratedTemplate(null);
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
@@ -49,6 +91,8 @@ let n=0;
 function database(stage='open'){
  const file=path.join(root,'c-'+(n++)+'.sqlite');
  fs.copyFileSync(template,file);
+ templateAccounting.copies++;
+ assert.equal(sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
  if(['prepared','open','held'].includes(stage))assert.equal(sqlite(file,VERIFY).status,0);
  if(['prepared','open','held'].includes(stage))assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  if(stage==='open'||stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
@@ -100,6 +144,7 @@ function databaseThrough(version){
  const chain=migrationNames(version);
  assert.equal(chain.length,version,'the fixture is the real chain through '+version);
  fs.copyFileSync(migratedTemplate(version),file);
+ templateAccounting.copies++;
  assert.equal(sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
  assert.equal(sqlite(file,VERIFY).status,0);
  assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
@@ -145,4 +190,59 @@ const CORR={...REQ,lid:'L1',tmdb:'1',filmId:FID(1),correctionRef:'owner-approved
 const correct=(file,key,over={})=>H.correctHistoricalInferredClaim(over.env||envOf(file),{...CORR,evidenceKey:key,...over.args});
 const writeOne=async file=>{const w=await apply(file);assert.equal(w.state,'written',JSON.stringify(w));return w;};
 
-export {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,databaseThrough,envOf,q,sha,T,FID,seedFilm,evidenceSql,legacyRestrict,REQ,ext,SRC_REF,BASIS,ENTRY,putDoc,getDoc,seedRetained,FROZEN,freezeOf,world,worldThrough,plan,apply,claims,histRows,completeIndex,authorityOf,receipts,snapshot,hookAfterPlan,memProgress,CORR,correct,writeOne};
+const childScript=path.join(root,'template-child.mjs');
+fs.writeFileSync(childScript,'import {templateAccounting,database} from '+JSON.stringify(pathToFileURL(path.resolve('tests/historical-inferred-claim-support.mjs')).href)+';\ndatabase();\nconsole.log(JSON.stringify(templateAccounting));\n');
+function runChild(env){
+ return new Promise(resolve=>{
+  const child=spawn(process.execPath,[childScript],{env:{...process.env,...env},stdio:['ignore','pipe','pipe']});
+  let stdout='',stderr='';
+  child.stdout.on('data',chunk=>{stdout+=chunk;});
+  child.stderr.on('data',chunk=>{stderr+=chunk;});
+  child.on('close',status=>resolve({status,stdout,stderr}));
+ });
+}
+// Two private copies, a later copy, a prefix chain, a failed build, a mismatched root, and two processes publishing into one runner root.
+async function assertTemplateContract(){
+ const before=fs.readFileSync(template);
+ const a=database(),b=database();
+ assert.equal(sqlite(a,'CREATE TABLE template_probe(id INTEGER)').status,0);
+ assert.equal(Number(one(b,"SELECT COUNT(*) FROM sqlite_master WHERE name='template_probe'")),0);
+ const again=database();
+ assert.equal(Number(one(again,"SELECT COUNT(*) FROM sqlite_master WHERE name='template_probe'")),0);
+ assert.ok(fs.readFileSync(template).equals(before));
+ const headVersion=Number(one(a,'SELECT version FROM schema_contract WHERE id=1'));
+ const prefix=databaseThrough(73);
+ assert.equal(Number(one(prefix,'SELECT version FROM schema_contract WHERE id=1')),73);
+ assert.ok(headVersion>73);
+ const failDir=path.join(root,'fail-cache');
+ assert.throws(()=>publishChain('bad','NOT SQL;',failDir));
+ assert.deepEqual(fs.readdirSync(failDir).filter(name=>name.endsWith('.sqlite')||name.endsWith('.building')),[]);
+ const fake=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-run-'));
+ const direct=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-hist-direct-'));
+ const mismatched=await runChild({IPTV_TEST_RUN_ROOT:fake,TMPDIR:direct});
+ assert.equal(mismatched.status,0,mismatched.stderr);
+ assert.equal(fs.existsSync(path.join(fake,'hist-templates')),false);
+ const shared=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-run-'));
+ const warmFirst=await runChild({IPTV_TEST_RUN_ROOT:shared,TMPDIR:shared});
+ const warmSecond=await runChild({IPTV_TEST_RUN_ROOT:shared,TMPDIR:shared});
+ assert.equal(warmFirst.status,0,warmFirst.stderr);
+ assert.equal(warmSecond.status,0,warmSecond.stderr);
+ const first=JSON.parse(warmFirst.stdout.trim().split('\n').pop());
+ const second=JSON.parse(warmSecond.stdout.trim().split('\n').pop());
+ assert.equal(first.builds,1);assert.equal(first.hits,0);
+ assert.equal(second.builds,0);assert.equal(second.hits,1);
+ const cold=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-run-'));
+ const [left,right]=await Promise.all([runChild({IPTV_TEST_RUN_ROOT:cold,TMPDIR:cold}),runChild({IPTV_TEST_RUN_ROOT:cold,TMPDIR:cold})]);
+ assert.equal(left.status,0,left.stderr);
+ assert.equal(right.status,0,right.stderr);
+ const published=fs.readdirSync(path.join(cold,'hist-templates'));
+ assert.equal(published.filter(name=>name.endsWith('.sqlite')).length,1);
+ assert.equal(published.filter(name=>name.endsWith('.building')).length,0);
+ fs.rmSync(fake,{recursive:true,force:true});
+ fs.rmSync(direct,{recursive:true,force:true});
+ fs.rmSync(shared,{recursive:true,force:true});
+ fs.rmSync(cold,{recursive:true,force:true});
+ console.log('template-contract shared-builds='+first.builds+' shared-hits='+second.hits+' concurrent-published=1');
+}
+
+export {U,root,sqlite,rows,one,template,templateAccounting,VERIFY,EMPTY,BASELINE,database,databaseThrough,envOf,q,sha,T,FID,seedFilm,evidenceSql,legacyRestrict,REQ,ext,SRC_REF,BASIS,ENTRY,putDoc,getDoc,seedRetained,FROZEN,freezeOf,world,worldThrough,plan,apply,claims,histRows,completeIndex,authorityOf,receipts,snapshot,hookAfterPlan,memProgress,CORR,correct,writeOne,assertTemplateContract};
