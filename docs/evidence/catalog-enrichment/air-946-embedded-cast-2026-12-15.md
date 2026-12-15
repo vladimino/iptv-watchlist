@@ -1,40 +1,29 @@
 # AIR-946 O3c — embedded cast read — 15 Dec 2026
 
-Offline. The reader on `main` is unchanged. SQLite 3.45.1 here. VM steps and `process.memoryUsage().heapUsed` are not billed `rows_read` and not a Cloudflare isolate peak.
+Offline. The reader on `main` is unchanged. SQLite 3.45.1. `d1Standin` `rowStats.read` counts rows the stand-in returns. It is not billed `rows_read` and not a Cloudflare isolate peak. The stand-in runs each statement before the next fetch continues, so three overlapping route calls are not an isolate concurrency measurement. No heap threshold is asserted.
 
 ## Rejected set statement
 
-Candidate `0a04f45e` (`EMBEDDED_CAST_SQL` in `src/film-person-authority.js` on that commit) replaced eight runs of `CREDIT_SELECTION_SQL` with one statement. Each Film kept a `LIMIT`, implemented as `rowid IN (SELECT rowid … ORDER BY source_ordinal, record_id, source LIMIT n)` and a second fetch. The count was rewritten from `film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id` to `json_each LEFT JOIN`.
+Candidate `0a04f45e` replaced eight runs of `CREDIT_SELECTION_SQL` with one correlated `rowid IN (SELECT rowid … LIMIT n)` statement and rewrote the count as `json_each LEFT JOIN`. Compared with the current `(film_id, role, source_ordinal)` index and again after `migrations/staged/film-person-credit-record-rank.sql`, eight selections cost 12,644 VM steps at 3 credits per Film and the set statement costs 19,734. At 200 credits the selections tie because the name-fact subqueries dominate, and the new count is about twice the existing `IN` count (12,995 versus 25,783). That statement is not in the tree.
 
-The comparison used those two SQL strings, a database with `film_person_credit_record`, the 0058 `(film_id, role, source_ordinal)` index, and `migrations/staged/film-person-credit-record-rank.sql`. Sixteen Films, eight asked, canonical mode, limit 201, `ANALYZE`, `.stats vmstep`. `person_alias` and `film_person_credit` were empty, so the legacy arm was present and limited to 0.
+## Populated Finds, core
 
-| credits per Film | eight `CREDIT_SELECTION_SQL` | one set statement | count, `IN` | count, `LEFT JOIN` |
-| ---: | ---: | ---: | ---: | ---: |
-| 3 | 12,644 VM steps | 19,734 (1.56×) | 387 | 567 |
-| 200 | 2,275,967 | 2,276,655 | 12,995 | 25,783 |
+`tests/watchlist-routes.mjs` offers `tmdb_91` off the Watchlist, with a discovery show inside the window and a current forecast. Both modes return that id. Legacy directors stay `actor/old` / `Legacy` and actors stay `actor/old2` / `Stored`. Canonical directors are holder `person:keep`, name `Анна`; actors are empty because that Film has no actor credit. Legacy: 102 statements, 30 returned rows, 0 credit statements. Canonical: 135 statements, 31 returned rows, 1 credit statement.
 
-On a small cast the set statement does more work. On a large cast the name-fact subqueries inside the selection dominate and the two selections tie. The new count is slower. `EXPLAIN QUERY PLAN` of one rank probe on the current schema does not name `film_person_credit_record_by_rank`; after the staged index is created on the same file, the plan uses that index. The index is not applied.
+## Cohort with a real credit, nightly
 
-## Populated Finds
+`arrange({typed:true, cohort:400})` publishes one snapshot. 400 is inside `pendingCap` 500. A single snapshot cannot admit 1,100 new ids, and this run does not mark pending rows resolved to get past that cap. Each cohort Film gets one legacy director credit for `person:cohort`, with the alias `Когорта`. One run, `IPTV_TEST_SUITE=non-functional`.
 
-`tests/watchlist-routes.mjs` offers `tmdb_91`, which is not a Watchlist member, with a discovery show inside the window and a current stored forecast. Both person modes return the id `tmdb_91`. Legacy directors stay `actor/old` / `Legacy` and actors stay `actor/old2` / `Stored`. Canonical directors are `keep` / `person:keep` / `Анна`, and actors are empty because that Film has no actor credit. Legacy uses 102 statements, 30 rows and 0 credit statements. Canonical uses 135 statements, 31 rows and 1 credit statement.
+| mode | route | films | statements | returned rows | credit statements | `c0` directors |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| canonical | `/api/programme` | 402 | 664 | 7,563 | 402 | holder `person:cohort`, name `Когорта` |
+| canonical | `/api/watchlist` | 402 | 655 | 7,477 | 401 | the same holder and name |
+| legacy | `/api/programme` | 402 | — | — | 0 | `[]` |
 
-## 1,102-film list
+The same three routes called together on the canonical database return 200, 200 and 200. Programme again reads 402 credit statements and 7,563 rows. Finds on this snapshot returns 0 films and 0 credit statements (2,243 rows for the rest of the route). The same offer is nonempty on the small fixture above. The cohort measurement does not use the empty Finds result as evidence about cast cost.
 
-The same file publishes 1,100 cohort members plus `w1` and `new1` in three snapshots of at most 400 new ids. One snapshot cannot add 1,100 ids: `publishSnapshot` refuses above `pendingCap` 500 (`admission_ledger_full`). The fixture marks the previous pending rows resolved between snapshots so the next scan can admit the next 400. That is the existing cap, not a larger writer.
-
-Canonical mode. One process, `d1Standin` statement and result counts. Heap is `process.memoryUsage().heapUsed`, sampled every 20 ms during three concurrent reads of copied database files. A negative delta is garbage collection. The peak below is the process heap, not an isolate limit.
-
-| route | status | films | statements | result rows | credit statements | name-fact statements |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `/api/programme` | 200 | 1,102 | 5,644 | 1,105 | 2 | 2 |
-| `/api/watchlist` | 200 | 1,102 | 5,635 | 1,105 | 1 | 1 |
-| `/api/catalog/available` | 200 | 0 | 5,588 | 1,130 | 0 | 0 |
-
-Concurrent peak heap 117,703,192 bytes. Finds on this snapshot returned no film. The nonempty holder comparison is the separate case above.
-
-The statement count on this list is about five per Film. Credit and name-fact statements stay at one or two, because the cohort lids have no canonical credit rows. The name-fact work that dominated the 200-credit VM-step comparison is inside `CREDIT_SELECTION_SQL` when a Film actually has credits. It is not the cost of this list.
+Copying the database and creating the staged rank index leaves programme at 664 statements and 7,563 returned rows, and `c0` still resolves to `person:cohort`. Returned rows do not show a saving from that index on a one-credit cast. The index package is unchanged.
 
 ## Recommendation
 
-Keep the per-film `CREDIT_SELECTION_SQL`. The set statement costs more VM steps on a small cast and does not reduce the work that dominates a long cast. The 1,102-film routes are not waiting on cast batching. No weaker fence, cache, cap change or second rank migration.
+Keep the per-film read. The rejected set statement costs more VM steps on a small cast. On 400 Films with one credit each, the canonical programme issues one credit statement per Film and returns 7,563 rows. That is the cast work. Batching it is not justified by the earlier VM-step comparison, and the staged index does not reduce the returned rows. `person_reader.ready` stays false.

@@ -1565,7 +1565,8 @@ export const FILES={
   "suite": "core"
  },
  "watchlist-routes.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "note": "AIR-946. Core: route refusal, race and the populated Finds holder comparison. Scenario watchlist-cast-cohort: a 400-film canonical cohort with one real credit each, both person modes, row counts and the staged rank index. The nightly suite runs that measurement; core does not."
  },
  "watchlist-worker.mjs": {
   "suite": "core"
