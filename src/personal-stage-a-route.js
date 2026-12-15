@@ -44,13 +44,15 @@ async function filmOf(db,links){
  return lid.filmId||movie.filmId||null;
 }
 
-export async function writeObservations(env,{factKey,links,observations,floors,extra}={}){
+export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,attach=null,rewrite=false}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
  if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
  const personal=(observations||[]).filter(item=>item.fact==='rating'||item.fact==='watched');
  const foreign=(observations||[]).filter(item=>item.fact!=='rating'&&item.fact!=='watched'&&item.fact!=='watchlist');
  if(foreign.length)throw refuse('stage_a_unrouted');
+ const watchlist=(observations||[]).filter(item=>item.fact==='watchlist');
+ if(!personal.length&&watchlist.length)return {handled:true,result:{factKey,record:null,outcomes:[],relational:true,watchlistIndependent:true}};
  const db=database(env);
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
@@ -58,16 +60,16 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  if(links?.letterboxd&&links?.tmdb!=null&&typeof PersonalClaimPlanner!=='undefined'){
   const claim=await PersonalClaimPlanner.planRelationalLetterboxdClaim(env,{lid:String(links.letterboxd),tmdb:String(links.tmdb)});
   if(claim.verdict!=='pass')throw refuse(claim.reason||'stage_a_claim_refused');
-  if(claim.statements?.length)throw refuse('stage_a_claim_uncommitted');
   for(const guard of claim.guards||[])claimGuards.push(['UPDATE personal_guard SET ok=CASE WHEN ('+guard.sql+') THEN 1 ELSE 0 END WHERE id=1',guard.params]);
+  for(const statement of claim.statements||[])claimGuards.push(['UPDATE personal_guard SET ok=CASE WHEN ('+statement.sql+') THEN 1 ELSE 0 END WHERE id=1',statement.params]);
  }
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
  const ownerGuard=(scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
  const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
  const guards=[...guardsFromEnv(env),...claimGuards,...ownerGuards,...(extra||[])];
- const record={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb!=null?String(links.tmdb):null}};
+ const record={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb!=null?String(links.tmdb):null},identity:identity||null,lidOnly:lidOnly===true,attach:attach||null,rewrite:rewrite===true};
  if(!personal.length){
-  if((observations||[]).some(item=>item.fact==='watchlist'))return {handled:false};
+  if(watchlist.length)return {handled:true,result:{factKey,record:null,outcomes:[],relational:true,watchlistIndependent:true}};
   if(!record.links.letterboxd&&record.links.tmdb==null)return {handled:false};
   if(guards.length)await db.batch(guards.map(([sql,params])=>db.prepare(sql).bind(...(params||[]))));
   return {handled:true,result:{factKey,record,outcomes:[],relational:true}};
@@ -81,7 +83,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
   if((kind!=='rating'&&kind!=='watched')||!floor)continue;
   await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards});
  }
- return {handled:true,result:{factKey,record,outcomes,relational:true}};
+ return {handled:true,result:{factKey,record,outcomes,relational:true,watchlistIndependent:watchlist.length>0}};
 }
 
 export async function effectiveWatched(env,tmdb){

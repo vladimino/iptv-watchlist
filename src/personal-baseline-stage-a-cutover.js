@@ -55,6 +55,9 @@ export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,ba
   const regenerated=await planPersonalBaseline(nextFreeze);
   if(regenerated.digest!==nextPlan.digest)throw refuse('plan_not_from_freeze');
   if(!approved.stages?.B||!approved.stages?.C)throw refuse('stage_image_required');
+  const claims=nextFreeze.manifest.freeze.authority.claims;
+  const watchlist=nextFreeze.manifest.freeze.authority.watchlist;
+  if(!claims||claims.generation==null||!watchlist||watchlist.version==null)throw refuse('freeze_claims_required');
  }
  const delta=await planBaselineDelta(basePlan,nextPlan);
  if(!delta.safeForCatchUp)throw refuse('delta_blocked',JSON.stringify(delta.blockers.slice(0,8)));
@@ -64,6 +67,8 @@ export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,ba
   packageDigest:baselinePackage?.packageDigest??null,manifestDigest:baselinePackage?.manifestDigest??null,
   freezeGeneration:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.ratings.generation),
   freezeManifestDigest:synthetic===SYNTHETIC?null:await sectionDigest(nextFreeze.manifest),
+  freezeClaimsGeneration:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.claims.generation),
+  freezeWatchlistVersion:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.watchlist.version),
   approved:pins,
   rows:delta.rows,holdpoints:['scoped_freeze','quiet_generation','l3_flip'],
  };
@@ -126,6 +131,18 @@ async function assertPreFlip(db){
 
 function filmKey(key){const i=key.lastIndexOf('|');return {filmId:key.slice(0,i),kind:key.slice(i+1)};}
 
+export async function classifyAttempt(db,intent){
+ if(!intent||!Array.isArray(intent.rows)||!intent.rows.length)return 'unknown';
+ let present=0;
+ for(const row of intent.rows){
+  const found=await one(db,'SELECT film_id FROM personal_fact WHERE film_id=? AND kind=?',[row.filmId,row.kind]);
+  if(found)present++;
+ }
+ if(present===intent.rows.length)return 'applied_after_error';
+ if(present===0)return 'not_applied';
+ return 'unknown';
+}
+
 export async function applyCatchUp(db,cutover,{at,onBatch}={}){
  if(typeof at!=='string'||!ISO.test(at))throw refuse('invalid_at');
  await assertBound(cutover);
@@ -146,7 +163,8 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   counts.batches=(counts.batches||0)+1;
   const batch=counts.batches;
   const digest=await sectionDigest(statements);
-  if(onBatch)await onBatch({batch,phase:'intent',statements:statements.length,digest});
+  const rows=statements.filter(([sql])=>sql.startsWith('INSERT INTO personal_fact')||sql.startsWith('UPDATE personal_fact')).map(([sql,params])=>sql.startsWith('INSERT')?{filmId:params[0],kind:params[1]}:{filmId:params[9],kind:params[10]}).filter(row=>row&&typeof row.filmId==='string');
+  if(onBatch)await onBatch({batch,phase:'intent',statements:statements.length,digest,rows});
   await run(db,[[GUARD_SQL,[]],["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",[Number(approved.ratingsGeneration)]],...statements.flatMap(statement=>[statement,effect])]);
   counts.written+=statements.length;
   if(onBatch)await onBatch({batch,phase:'committed',statements:statements.length,written:counts.written});

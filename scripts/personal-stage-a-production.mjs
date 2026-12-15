@@ -14,7 +14,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {applyCatchUp,flipStageA} from '../src/personal-baseline-stage-a-cutover.js';
+import {applyCatchUp,classifyAttempt,flipStageA} from '../src/personal-baseline-stage-a-cutover.js';
 import {verifyPackage} from '../src/personal-baseline-import.js';
 import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
 import {createD1Adapter} from './d1-adapter.mjs';
@@ -93,7 +93,8 @@ const receiptFd=fs.openSync(receipts,'wx',0o600);
 fs.writeSync(receiptFd,JSON.stringify({at,command,intent:true,bookmarkBefore,cutoverDigest:cutover.plan?.digest||null,expectedFlip})+'\n');
 let outcome;
 try{
- outcome=command==='--catch-up'?await applyCatchUp(db,cutover,{at,onBatch:batch=>fs.writeSync(receiptFd,JSON.stringify({at,batch})+'\n')}):await flipStageA(db,cutover,{at});
+ let lastIntent=null;
+ outcome=command==='--catch-up'?await applyCatchUp(db,cutover,{at,onBatch:batch=>{if(batch.phase==='intent')lastIntent=batch;fs.writeSync(receiptFd,JSON.stringify({at,batch})+'\n');}}):await flipStageA(db,cutover,{at});
 }catch(error){
  const code=error?.code||'outcome_unknown';
  let bookmarkAfter=null;
@@ -106,7 +107,7 @@ try{
     const stage=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
     const ratings=await db.prepare('SELECT generation FROM ratings_domain_authority WHERE id=1').first();
     readback=flipReadback({stage,ratings,expected:expectedFlip});
-   }else readback='unknown';
+   }else readback=await classifyAttempt(db,lastIntent);
   }catch{readback='unknown';}
   fs.writeSync(receiptFd,JSON.stringify({at,readback})+'\n');
  }
