@@ -12,11 +12,11 @@ import {appendRecord,contentTree,recordPath} from './test-pass-record.mjs';
 //   npm test                          the core suite: min(6, ceil(1.5 x CPUs)) files at a time (AIR-408: the suite waits more than it computes)
 //   npm test -- --suite non-functional  mutant-kill checks and runner wall-clock checks (also TEST_SUITE); the nightly workflow runs this
 //   npm test -- --suite all           core, then the non-functional suite (split files run in both, with the matching callbacks); a full pass on an unchanged
-//                                     working tree is recorded for the pre-push hook (AIR-668, scripts/test-pass-record.mjs; IPTV_TEST_PASS_RECORD=0 skips it)
+//                                     working tree may be recorded for local diagnosis (AIR-668, scripts/test-pass-record.mjs; IPTV_TEST_PASS_RECORD=0 skips it)
 //   npm test -- --serial              one file at a time, in name order (the previous behaviour)
 //   npm test -- --jobs 2              at most 2 files at a time (also TEST_JOBS=2)
 //   npm test -- --timeout-ms 120000   per-file limit (also TEST_TIMEOUT_MS), default 300000
-//   npm test -- --suite all --isolate-measurements  non-functional measurement files run alone after the parallel phase (the pre-push hook; also TEST_ISOLATE_MEASUREMENTS=1)
+//   npm test -- --suite all --isolate-measurements  non-functional measurement files run alone after the parallel phase (also TEST_ISOLATE_MEASUREMENTS=1)
 //   npm test -- --shard 1/3           this part of the selected suite only (also TEST_SHARD); CI runs the core suite as three jobs (AIR-418)
 //
 // AIR-583. Every run creates one private temporary root `iptv-run-XXXXXX` inside the OS temp directory and hands it to every test file as TMPDIR, TMP and TEMP
@@ -269,7 +269,7 @@ export function capture(){
 export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,serialOnly=SERIAL_ONLY,shard=null,weights,firstShardOffset=FIRST_SHARD_OFFSET,heavyMinWeight=HEAVY_MIN_WEIGHT,heavyCredit,mutationPressure=HEAVY_MUTATION_PRESSURE,suite='core',isolateMeasurements=false}={}){
  const listed=readdirSync(directory).filter(file=>file.endsWith('.mjs')&&!fixtureDependent.has(file)).sort();
  const all=selectSuite(listed,directory,suite);
- // The pre-push hook asks for this (--isolate-measurements). A non-functional file that is not a mutant-kill check measures wall time, memory or a latency budget,
+ // For explicit diagnostic runs with --isolate-measurements. A non-functional file that is not a mutant-kill check measures wall time, memory or a latency budget,
  // and beside five CPU-bound mutation files on a laptop those measurements miss their bounds although the file passes alone (25 Nov 2026: film-person-reader's 8 s
  // index bound and discovery-chunk-budget's hop comparison failed in turn on three hooked pushes of an unrelated branch). Such files then run alone, after the
  // parallel phase, like the serial-only files; the mutation files keep running in parallel. The nightly workflow and CI do not pass it and are unchanged.
@@ -367,8 +367,8 @@ async function main(){
   };
   process.on('SIGINT',()=>forward('SIGINT'));
   process.on('SIGTERM',()=>forward('SIGTERM'));
-  // AIR-668: a full pass of the repository's own suite on an unchanged working tree is recorded (scripts/test-pass-record.mjs), so the pre-push hook can
-  // skip running the same suite again on the same content. A synthetic --dir run, or IPTV_TEST_PASS_RECORD=0, records nothing.
+  // AIR-668: a full pass of the repository's own suite on an unchanged working tree is recorded (scripts/test-pass-record.mjs), as optional local
+  // diagnostic provenance, not a push or merge gate. A synthetic --dir run, or IPTV_TEST_PASS_RECORD=0, records nothing.
   const recordable=process.env.IPTV_TEST_PASS_RECORD!=='0'&&path.resolve(directory)===path.resolve('tests');
   const testedTree=recordable?contentTree():null;
   const first=await runStage('core');
@@ -379,9 +379,9 @@ async function main(){
   if(process.exitCode===0&&testedTree){
    const endTree=contentTree();
    if(endTree===testedTree){
-    try{if(appendRecord(recordPath(),{tree:testedTree}))console.log(`Recorded the pass of tree ${testedTree.slice(0,12)} for the pre-push hook.`);}
-    catch(error){console.error(`Could not record the pass for the pre-push hook: ${error.message}`);}
-   }else console.log('The working tree changed during the run; the pass is not recorded for the pre-push hook.');
+    try{if(appendRecord(recordPath(),{tree:testedTree}))console.log(`Recorded the pass of tree ${testedTree.slice(0,12)} for local diagnosis.`);}
+    catch(error){console.error(`Could not record the pass for local diagnosis: ${error.message}`);}
+   }else console.log('The working tree changed during the run; the pass is not recorded for local diagnosis.');
   }
   return;
  }
