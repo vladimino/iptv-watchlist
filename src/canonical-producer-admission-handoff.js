@@ -6,10 +6,10 @@
 // reads the following page. A movie named by both the Watchlist and Discovery is one target.
 //
 // The handoff is one Producer slice: the open film_facts unit and its film_admission receipt commit together
-// or not at all. The receipt does not hold `admission:tmdb:<n>`. Recovery admits through reconcileDiscoveryMovie.
-// When that movie's trusted owner is the unit target, the synthetic receipt is abandoned
-// (`settled_by_film_admission`) and the original facts are written by applyFilmFacts, which is idempotent.
-// A pass completes only for its own run, and only while the caller's generation witness still names that run.
+// or not at all. The receipt does not hold `admission:tmdb:<n>`. A Discovery movie is recovered through
+// reconcileDiscoveryMovie. A Watchlist movie is not given a Discovery row: its owner is whatever the Watchlist
+// writer persisted, and its year is film_rated_admission.year. Facts, settlement and completion carry the
+// existing retry fence, so a published generation that moves before the batch writes nothing and does not pass.
 import {database,failed,many,one} from './film-person-authority.js';
 import {movieOf,resolveSourceIdentitiesEach} from './canonical-producer-workflow.js';
 import {DUE_LIMIT_MAX,commitPassComplete,commitSlice,commitStop,dueResults,liveResult,liveRunFilmFactsCount,settleResult} from './canonical-producer-store.js';
@@ -26,6 +26,7 @@ export const SETTLED_BY_ADMISSION='settled_by_film_admission';
 const SYSTEMIC=new Set(['film_person_unavailable','film_person_held','film_person_not_open','film_person_fence']);
 export const DISCOVERY_OWED_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.state='current' AND a.canonical_identity='tmdb:'||a.tmdb_id AND a.tmdb_id>? AND NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='tmdb' AND e.value=a.tmdb_id AND e.trusted=1 AND e.conflicting=0) AND NOT EXISTS (SELECT 1 FROM film f WHERE f.id='film:'||'tmdb:'||a.tmdb_id) ORDER BY a.tmdb_id LIMIT ?";
 const RECEIPT_INSERT='INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?)';
+const PUBLISHED_STILL="EXISTS (SELECT 1 FROM published_epg_authority a WHERE a.id=1 AND a.mode='d1' AND a.cutover='open' AND a.programme_run_id=? AND a.generation=?) AND NOT EXISTS (SELECT 1 FROM canonical_producer_chain WHERE programme_run_id=? AND owner_state IN ('pending','active'))";
 
 function targetOf(movie){return 'film:'+'tmdb:'+movie;}
 const plus=(iso,ms)=>new Date(Date.parse(iso)+ms).toISOString();
@@ -86,7 +87,7 @@ export async function handoffOwed(env,{run,fingerprint,items,at}={}){
  const alongside=[];
  for(const item of items){
   const receipt=await receiptOf(item,route.generation,at);
-  const unitDigest=await digestOf({kind:'film_facts',id:item.target,movie:item.movie});
+  const unitDigest=await owedDigest(env,item);
   recorded.push({...item,unitDigest,requestId:receipt.requestId,digest:receipt.digest});
   const existing=await one(database(env),'SELECT request_id FROM canonical_write_receipt WHERE request_id=?',[receipt.requestId]);
   if(!existing)alongside.push(receipt.statement);
@@ -96,7 +97,7 @@ export async function handoffOwed(env,{run,fingerprint,items,at}={}){
   const live=await liveResult(env,{origin:'epg',runKey:run.run_key,kind:'film_facts',unitId:item.target});
   writes.push(failureWrite(live,{origin:'epg',runKey:run.run_key,passNo:run.pass_no,fingerprint,unit:{kind:'film_facts',id:item.target,digest:item.unitDigest},state:'open',code:OWED_CODE,at}));
  }
- const slice=await commitSlice(env,{run,next:{cursor_kind:'film_facts',cursor_id:recorded[recorded.length-1].target},writes,counts:{failed:recorded.length},at,alongside});
+ const slice=await commitSlice(fencedEnv(env,run),{run,next:{cursor_kind:'film_facts',cursor_id:recorded[recorded.length-1].target},writes,counts:{failed:recorded.length},at,alongside});
  return {receipts:recorded,run:slice.run};
 }
 
@@ -130,27 +131,62 @@ export async function settleOwedReceipt(env,item,{at}={}){
  }catch(error){if(error?.code!==OWED_CODE)throw error;return {state:'pending',errorClass:OWED_CODE};}
 }
 
-// The original facts are re-read. A Discovery movie uses its current admission payload. A Watchlist movie with no
-// Discovery row uses the year on the trusted claim the owner path stored. Nothing here invents either source.
-async function factsInput(env,id,at){
- const movie=id.split(':').pop();
- const discovery=await one(database(env),"SELECT payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[movie]);
- let year=null;
- if(discovery){
-  try{year=JSON.parse(discovery.payload_json).year;}catch{year=null;}
- }else{
-  const claim=await one(database(env),"SELECT provenance_json FROM film_external_id WHERE scheme='tmdb' AND value=? AND film_id=? AND trusted=1 AND conflicting=0",[movie,id]);
-  try{year=JSON.parse(claim?.provenance_json||'null').year;}catch{year=null;}
+function fenceOf(run){
+ const label=String(run?.source_generation||'');
+ const cut=label.lastIndexOf(':');
+ const programmeRunId=cut>0?label.slice(0,cut):'';
+ const inputGeneration=Number(label.slice(cut+1));
+ if(!programmeRunId||!Number.isInteger(inputGeneration)||inputGeneration<0)throw failed('film_person_invalid');
+ return {kind:'retry',programmeRunId,inputGeneration};
+}
+function fencedEnv(env,run){return {...env,producerFence:fenceOf(run)};}
+
+async function owedDigest(env,item){
+ const sources=Array.isArray(item.sources)?item.sources:[item.source];
+ if(sources.includes('discovery')){
+  const planned=await discoveryYear(env,item.movie);
+  return digestOf({kind:'film_facts',id:item.target,movie:item.movie,source:'discovery',year:planned});
  }
+ return digestOf({kind:'film_facts',id:item.target,movie:item.movie,source:'watchlist',year:null});
+}
+async function discoveryYear(env,movie){
+ const row=await one(database(env),"SELECT payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[movie]);
+ let year=null;
+ try{year=JSON.parse(row?.payload_json||'null').year;}catch{year=null;}
  if(!Number.isInteger(year))throw failed('film_person_precondition');
- return {id,at,requireExisting:true,film:{contractVersion:1},metadata:{year,updatedAt:at}};
+ return year;
 }
 
-// The original facts, once per request id. A lost reply calls this again and the receipted writer does not apply them twice.
+function factsInput(id,at,planned,fence){
+ const guard=planned.source==='discovery'
+  ?["EXISTS (SELECT 1 FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current' AND json_extract(payload_json,'$.year')=?)",[planned.movie,planned.year]]
+  :['EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=? AND tmdb=? AND year=?)',[id,planned.movie,planned.year]];
+ return {id,at,requireExisting:true,film:{contractVersion:1},metadata:{year:planned.year,updatedAt:at},guards:[{sql:PUBLISHED_STILL,params:[fence.programmeRunId,fence.inputGeneration,fence.programmeRunId]},{sql:guard[0],params:guard[1]}]};
+}
+
+// The original facts, once per request id. The published generation and the source year are asserted inside the
+// writer batch. A digest that no longer matches the planned source does not write.
 export async function writeOwedFacts(env,{run,row,at}){
  if(!run||!row||typeof at!=='string')throw failed('film_person_invalid');
- const input=await factsInput(env,row.unit_id,at);
- return applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(env,row.unit_id,at),now:()=>at});
+ const fence=fenceOf(run);
+ if((await publishedLabel(env))!==run.source_generation)return {state:'superseded'};
+ const movie=row.unit_id.split(':').pop();
+ const discovery=await one(database(env),"SELECT payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[movie]);
+ let planned;
+ if(discovery){
+  let year=null;
+  try{year=JSON.parse(discovery.payload_json).year;}catch{year=null;}
+  planned={source:'discovery',year,movie};
+ }else{
+  const rated=await one(database(env),'SELECT year FROM film_rated_admission WHERE film_id=? AND tmdb=?',[row.unit_id,movie]);
+  planned={source:'watchlist',year:rated?.year,movie};
+ }
+ if(!Number.isInteger(planned.year))return {state:'superseded'};
+ const bound=await digestOf({kind:'film_facts',id:row.unit_id,movie,source:planned.source,year:planned.year});
+ const opened=await digestOf({kind:'film_facts',id:row.unit_id,movie,source:planned.source,year:planned.source==='watchlist'?null:planned.year});
+ if(row.unit_digest!==bound&&row.unit_digest!==opened)return {state:'superseded'};
+ const input=factsInput(row.unit_id,at,planned,fence);
+ return applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(row.unit_id,at,planned,fence),now:()=>at});
 }
 
 async function publishedLabel(env){
@@ -177,16 +213,23 @@ export async function resumeOwedFacts(env,{run,now,at}={}){
   const movie=row.unit_id.split(':').pop();
   const owner=await trustedOwner(env,movie);
   if(owner!==row.unit_id){skipped.push(row.unit_id);continue;}
-  try{await writeOwedFacts(env,{run,row,at});}
+  let written;
+  try{written=await writeOwedFacts(env,{run,row,at});}
   catch(error){
    if(SYSTEMIC.has(error?.code)){
-    const stopped=await commitStop(env,{run,stoppedBy:'producer_storage',at});
+    const stopped=await commitStop(fencedEnv(env,run),{run,stoppedBy:'producer_storage',at});
     return {due:due.map(item=>item.unit_id),resumed,skipped,stopped:stopped.run?.pass_state??'stopped',code:error.code};
    }
    skipped.push(row.unit_id);
    continue;
   }
-  await settleResult(env,{row,state:'settled',settledBy:'applied',at});
+  if(written?.state==='superseded'){
+   await settleResult(fencedEnv(env,run),{row,state:'superseded',settledBy:'source_changed',at});
+   skipped.push(row.unit_id);
+   continue;
+  }
+  if(written?.state!=='applied'&&written?.state!=='noop'){skipped.push(row.unit_id);continue;}
+  await settleResult(fencedEnv(env,run),{row,state:'settled',settledBy:'applied',at});
   resumed.push(row.unit_id);
  }
  return {due:due.map(row=>row.unit_id),resumed,skipped,stopped:null};
@@ -198,5 +241,9 @@ export async function completeOwedPass(env,{run,at}={}){
  if(label!==run.source_generation)return {state:'superseded',witness:label,source:run.source_generation};
  const open=await liveRunFilmFactsCount(env,{runKey:run.run_key});
  if(open>0)return {state:'owed',open};
- return commitPassComplete(env,{run,openAtCompletion:0,at});
+ try{return await commitPassComplete(fencedEnv(env,run),{run,openAtCompletion:0,at});}
+ catch(error){
+  if(error?.code==='producer_slice_commit_failed'||error?.code==='film_person_fence')return {state:'superseded',witness:await publishedLabel(env).catch(()=>null),source:run.source_generation};
+  throw error;
+ }
 }

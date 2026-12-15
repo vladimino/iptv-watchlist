@@ -13,6 +13,8 @@ const S=await load('canonical-producer-store.js');
 const R=await load('canonical-producer-run.js');
 const A=await load('canonical-producer-adapters.js');
 const receipts=await load('canonical-receipts.js');
+const {admitWatchlistItem}=await load('watchlist-admission-unified.js');
+const {loadPageTools}=await import(pathToFileURL(path.resolve('scripts/letterboxd-identity-resolve.mjs')).href);
 const {selectOwedAdmission,handoffOwed,recoverOwedAdmission,settleOwedReceipt,writeOwedFacts,resumeOwedFacts,completeOwedPass,DISCOVERY_OWED_SQL,SETTLED_BY_ADMISSION}=H;
 const {openEpgRun,commitSlice}=S;
 const {planFingerprint}=R;
@@ -45,6 +47,7 @@ const OPEN=[
  "UPDATE letterboxd_admission_authority SET mode='closed',generation=1",
  "UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='"+AT+"'",
  "UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='p1',generation=1,watchlist_generation=1 WHERE id=1",
+ "UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1",
 ].join(';\n');
 sqlite(template,OPEN);
 let copies=0;
@@ -178,21 +181,32 @@ assert.equal(rows(systemic,"SELECT state FROM canonical_producer_unit_result WHE
 assert.equal(rows(systemic,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1999);
 
 const watch=fresh();
-const watchItem={source:'watchlist',raw:'tmdb_11',movie:'11',target:'film:tmdb:11',sources:['watchlist']};
+const watchListed=await selectOwedAdmission(envOf(watch),{listed:['tmdb_10750'],limit:5});
+const watchItem=watchListed.items.find(item=>item.movie==='10750');
+assert.deepEqual(watchItem.sources,['watchlist']);
+assert.equal(rows(watch,"SELECT COUNT(*) AS n FROM discovery_admission WHERE tmdb_id='10750'")[0].n,0);
 const watchRun=await openRun(watch,'air949-watch',[watchItem]);
 const watchHand=await handoffOwed(envOf(watch),{run:watchRun.run,fingerprint:watchRun.fingerprint,items:[watchItem],at:AT});
-const unavailable=await recoverOwedAdmission(envOf(watch),watchItem,{now:LATER});
-assert.equal(unavailable.outcome,'source_unavailable');
-assert.equal(unavailable.source,'watchlist');
-assert.equal(rows(watch,"SELECT COUNT(*) AS n FROM discovery_admission WHERE tmdb_id='11'")[0].n,0);
-sqlite(watch,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:11',1,'"+AT+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:11','tmdb','11',1,0,'{\"year\":1975}');");
-const owned=await recoverOwedAdmission(envOf(watch),watchItem,{now:LATER});
-assert.deepEqual([owned.outcome,owned.source,owned.id],['present','watchlist','film:tmdb:11']);
-assert.equal(rows(watch,"SELECT COUNT(*) AS n FROM discovery_admission WHERE tmdb_id='11'")[0].n,0);
+const tools=loadPageTools();
+const markup=fs.readFileSync('tests/fixtures/air-678-letterboxd-real-markup/movie-with-tmdb-id.html','utf8');
+const detail={id:10750,title:'Toy Soldiers',original_title:'Toy Soldiers',release_date:'1991-06-07'};
+const checked=()=>({fetched:{html:markup,landing:new URL('https://letterboxd.com/film/toy-soldiers/'),followCode:'1Vuo'},detail:{detail},observedAt:new Date().toISOString()});
+const occurrence={lid:'1Vuo',slug:'toy-soldiers',firstSeenSnapshotId:'snap-1',firstSeenVersion:7,queuedAt:AT};
+const admitted=await admitWatchlistItem(envOf(watch),occurrence,{fenceOldWriter:async()=>true,tools,now:()=>new Date().toISOString(),check:checked});
+assert.equal(admitted.outcome,'admitted');
+assert.equal(admitted.id,'film:tmdb:10750');
+const watchReplay=await admitWatchlistItem(envOf(watch),occurrence,{fenceOldWriter:async()=>true,tools,now:()=>new Date().toISOString(),check:()=>{throw new Error('must not recheck');},envelope:admitted.envelope});
+assert.equal(watchReplay.outcome,'present');
+assert.equal(rows(watch,"SELECT COUNT(*) AS n FROM discovery_admission WHERE tmdb_id='10750'")[0].n,0);
+assert.equal(rows(watch,"SELECT year FROM film_rated_admission WHERE film_id='film:tmdb:10750'")[0].year,1991);
+assert.equal(rows(watch,"SELECT provenance_json FROM film_external_id WHERE film_id='film:tmdb:10750' AND scheme='tmdb'")[0].provenance_json.includes('"year"'),false);
 await settleOwedReceipt(envOf(watch),watchItem,{at:LATER});
-const watchDue=rows(watch,"SELECT * FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:11'")[0];
-await writeOwedFacts(envOf(watch),{run:watchHand.run,row:watchDue,at:LATER});
-assert.equal(rows(watch,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:11'")[0].year,1975);
+assert.equal(rows(watch,"SELECT state FROM canonical_write_receipt WHERE operation='film_admission' AND target_id='film:tmdb:10750' AND error_class='settled_by_film_admission'")[0].state,'abandoned');
+const watchResumed=await resumeOwedFacts(envOf(watch),{run:watchHand.run,now:AFTER,at:AFTER});
+assert.deepEqual(watchResumed.resumed,['film:tmdb:10750']);
+assert.equal(rows(watch,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:10750'")[0].year,1991);
+const watchDone=await completeOwedPass(envOf(watch),{run:(await S.readRun(envOf(watch),{origin:'epg',runKey:'air949-watch'})),at:AFTER});
+assert.equal(watchDone.state,'committed');
 
 const rolled=fresh();
 store(rolled,'44','current','movie',1986);
@@ -224,6 +238,45 @@ sqlite(starved,sql);
 const progressed=await resumeOwedFacts(envOf(starved),{run:starvedHand.run,now:LATER,at:LATER});
 assert.deepEqual(progressed.resumed,['film:tmdb:44']);
 assert.equal(rows(starved,"SELECT COUNT(*) AS n FROM canonical_producer_unit_result WHERE run_key='air949-block' AND state='open'")[0].n,50);
+let movedPass=false;
+const passEnv={DB:d1Standin(starved,{onBatch:async statements=>{if(!movedPass&&statements.some(item=>/pass_state='passed'/.test(item.text))){movedPass=true;sqlite(starved,"UPDATE published_epg_authority SET generation=2 WHERE id=1");}}})};
+const racedDone=await completeOwedPass(passEnv,{run:(await S.readRun(envOf(starved),{origin:'epg',runKey:'air949-due'})),at:AFTER});
+assert.equal(movedPass,true);
+assert.equal(racedDone.state,'superseded');
+assert.equal(rows(starved,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949-due'")[0].pass_state,'passing');
+assert.equal(rows(starved,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1999);
+
+const changed=fresh();
+store(changed,'44','current','movie',1986);
+const changedItem=(await selectOwedAdmission(envOf(changed),{listed:[],limit:5})).items[0];
+const changedRun=await openRun(changed,'air949-src',[changedItem]);
+const changedHand=await handoffOwed(envOf(changed),{run:changedRun.run,fingerprint:changedRun.fingerprint,items:[changedItem],at:AT});
+assert.equal((await recoverOwedAdmission(envOf(changed),changedItem,{now:LATER})).outcome,'admitted');
+await settleOwedReceipt(envOf(changed),changedItem,{at:LATER});
+sqlite(changed,"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.year',2002) WHERE tmdb_id='44'");
+const changedResume=await resumeOwedFacts(envOf(changed),{run:changedHand.run,now:AFTER,at:AFTER});
+assert.deepEqual(changedResume.resumed,[]);
+assert.equal(rows(changed,"SELECT COUNT(*) AS n FROM film_metadata")[0].n,0);
+assert.equal(rows(changed,"SELECT state,settled_by FROM canonical_producer_unit_result WHERE run_key='air949-src'")[0].state,'superseded');
+assert.equal(rows(changed,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949-src'")[0].pass_state,'passing');
+
+const raced=fresh();
+store(raced,'44','current','movie',1972);
+const racedItem=(await selectOwedAdmission(envOf(raced),{listed:[],limit:5})).items[0];
+const racedRun=await openRun(raced,'air949-race',[racedItem]);
+const racedHand=await handoffOwed(envOf(raced),{run:racedRun.run,fingerprint:racedRun.fingerprint,items:[racedItem],at:AT});
+assert.equal((await recoverOwedAdmission(envOf(raced),racedItem,{now:LATER})).outcome,'admitted');
+await settleOwedReceipt(envOf(raced),racedItem,{at:LATER});
+let movedWrite=false;
+const racedEnv={DB:d1Standin(raced,{onBatch:async statements=>{if(!movedWrite&&statements.some(item=>/INSERT INTO film_metadata|UPDATE film_metadata/.test(item.text))){movedWrite=true;sqlite(raced,"UPDATE published_epg_authority SET generation=2 WHERE id=1");}}})};
+const racedResume=await resumeOwedFacts(racedEnv,{run:racedHand.run,now:AFTER,at:AFTER});
+assert.equal(movedWrite,true);
+assert.deepEqual(racedResume.resumed,[]);
+assert.equal(rows(raced,"SELECT COUNT(*) AS n FROM film_metadata")[0].n,0);
+assert.equal(rows(raced,"SELECT state FROM canonical_producer_unit_result WHERE run_key='air949-race'")[0].state,'open');
+const racedPass=await completeOwedPass(envOf(raced),{run:racedHand.run,at:AFTER});
+assert.equal(racedPass.state,'superseded');
+assert.equal(rows(raced,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949-race'")[0].pass_state,'passing');
 
 for(const name of ['worker.js','canonical-producer-workflow.js','canonical-discovery-admission-producer.js']){
  assert.equal(fs.readFileSync('src/'+name,'utf8').includes('canonical-producer-admission-handoff'),false);
