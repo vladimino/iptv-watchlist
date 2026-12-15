@@ -8,7 +8,7 @@ import {buildFilmSearchRows} from '../src/domain/film-search-index.js';
 import {searchFilms} from '../src/film-search-reader.js';
 import {R2HarnessError,createBudget} from '../scripts/film-search-r2-harness.mjs';
 import {
- EXACT_NAME_COUNT_SQL,NAME_COMPETITOR_SQL,NAME_PREFIX_COUNT_SQL,PRODUCTION_DATABASE,SERVING_CAPS,TOKEN_POSTING_SQL,classifySql,collectSamples,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runCompletion,runMeasurement,selectDenseGram,selectShortToken,
+ EXACT_NAME_COUNT_SQL,NAME_COMPETITOR_SQL,NAME_PREFIX_COUNT_SQL,PRODUCTION_DATABASE,SERVING_CAPS,TOKEN_POSTING_SQL,classifySql,collectSamples,completionObserved,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runCompletion,runMeasurement,selectDenseGram,selectShortToken,
 } from '../scripts/film-search-serving-harness.mjs';
 import {createW2Adapter} from '../scripts/film-search-w2-adapter.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -338,7 +338,14 @@ assert.equal(completed.classes.map(item=>item.classId).join(','),'substring_dens
 const denseClass=completed.classes.find(item=>item.classId==='substring_dense');
 const shortClass=completed.classes.find(item=>item.classId==='short_tokens');
 assert.equal(denseClass.incomplete,false);
+assert.equal(denseClass.pages[0].observed,true);
 assert.equal(denseClass.pages[0].witnesses.includes('gram'),true);
+const laterGram=[
+ {observed:completionObserved({id:'substring_dense'},0,[{witness:'prefix'}],{work:{plan:'relevance'}})},
+ {observed:completionObserved({id:'substring_dense'},1,[{witness:'gram'}],{work:{plan:'relevance'}})},
+];
+assert.equal(laterGram[1].observed,false);
+assert.equal(laterGram.some(page=>page.observed),false);
 assert.ok(denseClass.pages[0].items>=1);
 assert.equal(shortClass.incomplete,false);
 assert.equal(shortClass.pages.some(page=>page.witnesses.includes('token')&&page.items>=1),true);

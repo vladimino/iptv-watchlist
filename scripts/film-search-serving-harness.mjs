@@ -236,6 +236,11 @@ const WITNESS={
  watchlist_filter:'watch',
 };
 
+export function completionObserved(klass,page,entries,body){
+ const phaseSeen=witnessed(klass,entries,body);
+ return klass.id==='short_tokens'?entries.some(entry=>entry.witness==='token'):page===0&&phaseSeen;
+}
+
 function witnessed(klass,entries,body){
  const names=new Set(entries.map(entry=>entry.witness).filter(Boolean));
  const plan=body.work?.plan||null;
@@ -385,7 +390,7 @@ export async function runCompletion({send,budget=null}={}){
     if(response.http!==200)throw latchStop(active,new R2HarnessError('page_http','page refused',{http:response.http}));
     const pageEntries=opened.entries.slice(before);
     const account=reconcile(pageEntries,response.body);
-    const observed=klass.id==='short_tokens'?pageEntries.some(entry=>entry.witness==='token'):pageEntries.some(entry=>entry.witness==='gram');
+    const observed=completionObserved(klass,page,pageEntries,response.body);
     pages.push({plan:response.body.work.plan,items:(response.body.items||[]).length,next:Boolean(response.body.next),latencyMs,observed,workBound:response.body.workBound===true,indexLag:response.body.indexLag??null,statements:account.readerStatements,readerRows:account.readerRows,witnesses:[...new Set(pageEntries.map(entry=>entry.witness).filter(Boolean))],account});
     held.elapsedMs+=latencyMs;
     cursor=response.body.next??null;
