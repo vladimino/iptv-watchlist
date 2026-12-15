@@ -1,0 +1,279 @@
+// AIR-910 / ADR 0258 decisions 4 and 6. Admin accepted-film apply on the real schema at admission marker d1,
+// through the Worker routes. Synthetic archive only. No production read.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import vm from 'node:vm';
+import {createHash} from 'node:crypto';
+import {scoped, scopedImports} from '../scripts/bundle-scope.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import {loadArchiveWorker} from './fixtures/letterboxd-archive-worker.mjs';
+import {exportArchive} from './fixtures/letterboxd-archive.mjs';
+
+const NOW = Date.parse('2026-10-31T09:00:00.000Z');
+const ORIGIN = 'https://iptv.test';
+const G1 = '11111111-1111-4111-8111-111111111111';
+const NAME = 'letterboxd-demo-user-2026-10-20-08-15-utc.zip';
+const ACCESS = 'owner-session-assertion';
+const STAMP = '2026-11-26T10:00:00.000Z';
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iptv-air910-admin-'));
+const sqlite = (file, text) => {const r = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(r.stderr);};
+const rows = (file, text) => {const r = sqliteSync(['-json', '-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text + ';', encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(r.stderr); const o = r.stdout.trim(); return o ? JSON.parse(o) : [];};
+const files = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
+const template = path.join(root, 'template.sqlite');
+sqlite(template, files.map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n'));
+const q = text => "'" + String(text).replace(/'/g, "''") + "'";
+const manifestBody = JSON.stringify({schemaVersion: 1, complete: true, count: 0, keys: [], inventorySha256: createHash('sha256').update('[]').digest('hex')});
+let copies = 0;
+function freshFile() {
+  const file = path.join(root, 'c-' + (copies++) + '.sqlite');
+  fs.copyFileSync(template, file);
+  sqlite(file, "UPDATE ratings_domain_authority SET mode='d1', cutover='open', generation=3;");
+  sqlite(file, "UPDATE letterboxd_admission_authority SET mode='closed', generation=1");
+  sqlite(file, "UPDATE letterboxd_admission_authority SET mode='d1', generation=2, activated_at=" + q(STAMP));
+  sqlite(file, 'INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES (' + q('letterboxd/imports/documents-manifest.json') + ',0,' + q(manifestBody) + ',' + q(createHash('sha256').update(manifestBody).digest('hex')) + ',' + q(STAMP) + ')');
+  return file;
+}
+const doc = (file, key) => {const found = rows(file, 'SELECT body FROM ratings_document WHERE key=' + q(key) + ' ORDER BY part'); return found.length ? JSON.parse(found.map(row => row.body).join('')) : null;};
+const importCount = file => rows(file, "SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE 'letterboxd/imports/%' AND key NOT LIKE '%documents-manifest.json'")[0].n;
+
+const records = new Map();
+let version = 0, fault = null;
+const bucket = {
+  async get(key) {
+    const entry = records.get(key);
+    if (!entry) return null;
+    return {etag: entry.etag, json: async () => JSON.parse(entry.text), text: async () => entry.text, body: new ReadableStream({start(c) {c.enqueue(new TextEncoder().encode(entry.text)); c.close();}})};
+  },
+  async put(key, value, options = {}) {
+    const current = records.get(key);
+    if (options.onlyIf?.etagMatches && current?.etag !== options.onlyIf.etagMatches) return null;
+    if (options.onlyIf?.etagDoesNotMatch === '*' && current) return null;
+    const etag = 'e' + (++version);
+    records.set(key, {text: typeof value === 'string' ? value : new TextDecoder().decode(value), etag});
+    return {etag};
+  },
+};
+const put = (key, value) => records.set(key, {text: JSON.stringify(value), etag: 'e' + (++version)});
+const {context, worker, resetCache} = loadArchiveWorker({now: NOW, console: {log() {}, warn() {}, error() {}, info() {}, debug() {}}, fetch: async () => {throw new Error('no outbound request');}});
+vm.runInContext(scoped('src/film-person-authority.js', 'FilmPersonAuthority'), context);
+vm.runInContext(scopedImports('src/letterboxd-admission-authority.js', 'LetterboxdAdmissionAuthority', 'const {database,failed,one}=FilmPersonAuthority;\n'), context);
+vm.runInContext(scoped('src/letterboxd-admission-documents.js', 'LetterboxdAdmissionDocuments'), context);
+vm.runInContext(scopedImports('src/personal-stage-a-route.js', 'PersonalStageA', 'const {database}=FilmPersonAuthority;\nconst writeObservation=()=>{throw new Error("stage_a_write");};\nconst publishFloor=()=>{throw new Error("stage_a_floor");};\nconst guardsFromEnv=()=>[];\n'), context);
+const execution = {waitUntil() {}};
+let dbFile = freshFile();
+const env = () => ({BUCKET: bucket, DB: d1Standin(dbFile, {onBatch: async statements => {
+  if (!fault) return;
+  const text = statements.map(item => item.text + JSON.stringify(item.params || [])).join('\n');
+  if (fault(text)) {fault = null; throw new Error('injected batch loss');}
+}})});
+
+async function encode(init) {
+  const request = new Request('https://encode.test/', init);
+  return {type: request.headers.get('content-type'), body: new Uint8Array(await request.arrayBuffer())};
+}
+async function send(pathName, {form, json, access = ACCESS} = {}) {
+  const init = form ? {method: 'POST', body: form} : {method: 'POST', body: JSON.stringify(json), headers: {'Content-Type': 'application/json'}};
+  const encoded = await encode(init);
+  const headers = {'Content-Type': encoded.type, 'Content-Length': String(encoded.body.length), Origin: ORIGIN, ...(access ? {'Cf-Access-Jwt-Assertion': access, 'X-IPTV-Admin-Action': 'letterboxd_archive_apply'} : {})};
+  const response = await worker.fetch(new Request(ORIGIN + pathName, {method: 'POST', headers, body: encoded.body}), env(), execution);
+  return {status: response.status, body: await response.json()};
+}
+function seed() {
+  records.clear(); version = 0; fault = null; resetCache(); dbFile = freshFile();
+  put('epg/published-generation.json', {phase: 'published', programmeRunId: G1, publishedAt: '2026-10-30T09:00:00.000Z'});
+  put('titles.json', {}); put('people.json', {}); put('metadata.json', {});
+  put('epg/generations/' + G1 + '/programme.json', {runId: G1, updatedAt: '2026-10-30T09:00:00.000Z', films: [{id: 'a1', tmdbId: 101, title: 'Alpha', original: 'Alpha', titleRu: 'Alpha', titleStatus: 'verified', year: 2001, directors: [], actors: [], shows: []}], people: {directors: [], actors: []}, stats: {}});
+}
+const bytesOf = () => exportArchive([{code: 'a1', name: 'Alpha', year: 2001, watched: true, watchedDate: '2026-09-01', rating: 4}]);
+async function preview(bytes) {
+  const form = new FormData();
+  form.append('archive', new File([bytes], NAME, {type: 'application/zip'}));
+  return send('/api/admin/letterboxd-archive/preview', {form, access: null});
+}
+async function confirm(bytes, answer, key) {
+  const batch = answer.batches.chunks.find(item => item.chunk === 0 && item.kind !== 'candidates');
+  const form = new FormData();
+  form.append('archive', new File([bytes], NAME, {type: 'application/zip'}));
+  form.append('chunk', '0');
+  form.append('planHash', batch.planHash);
+  form.append('programmeRunId', answer.batches.programmeRunId);
+  form.append('scopeFingerprint', batch.scopeFingerprint);
+  form.append('idempotencyKey', key);
+  form.append('accepted', 'true');
+  return send('/api/admin/letterboxd-archive/apply-confirm', {form});
+}
+async function apply(bytes, confirmation) {
+  const form = new FormData();
+  form.append('archive', new File([bytes], NAME, {type: 'application/zip'}));
+  form.append('confirmation', JSON.stringify(confirmation));
+  return send('/api/admin/letterboxd-archive/apply', {form});
+}
+const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+
+// The retired prefix is the Worker route. It does not parse a body into storage.
+{
+  seed();
+  const before = importCount(dbFile), puts = records.size;
+  for (const action of ['validate', 'commit']) {
+    const gone = await send('/api/letterboxd/baseline/' + action, {json: {origin: {archiveSha256: 'a'.repeat(64)}, chunk: 0, items: [{lid: 'a1', identity: 'inferred', admit: {title: 'Alpha', year: 2001}}]}, access: null});
+    assert.equal(gone.status, 404, action);
+  }
+  assert.equal(importCount(dbFile), before);
+  assert.equal(records.size, puts);
+  assert.equal([...records.keys()].some(key => key.startsWith('letterboxd/imports/')), false);
+}
+
+// Fresh accepted preview, confirm and apply. The chunk intent and receipt are D1 documents. A newer stored rating stays.
+{
+  seed();
+  const bytes = bytesOf();
+  const seen = await preview(bytes);
+  assert.equal(seen.status, 200, JSON.stringify(seen.body));
+  assert.equal(seen.body.writes, false);
+  assert.equal(seen.body.batches.chunks.some(item => item.chunk === 0 && item.confirmable), true, JSON.stringify(seen.body.batches));
+  const issued = await confirm(bytes, seen.body, 'apply-key-air910-01');
+  assert.equal(issued.status, 200, JSON.stringify(issued.body));
+  assert.equal(issued.body.writes, false);
+  const written = await apply(bytes, issued.body.confirmation);
+  assert.equal(written.status, 200, JSON.stringify(written.body));
+  assert.equal(written.body.writes, true);
+  const sha = await shaOf(bytes);
+  const receipt = doc(dbFile, 'letterboxd/imports/' + sha + '/chunks/0.receipt.json');
+  assert.equal(receipt?.itemsHash, seen.body.batches.chunks.find(item => item.chunk === 0 && item.kind !== 'candidates').planHash);
+  assert.equal(records.has('letterboxd/imports/' + sha + '/chunks/0.receipt.json'), false, 'no R2 fallback for the receipt');
+  assert.equal(records.has('letterboxd/imports/' + sha + '/chunks/0.intent.json'), false);
+  const replay = await apply(bytes, issued.body.confirmation);
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.equal(replay.body.replayed, true);
+  assert.equal(replay.body.writes, false);
+  assert.equal(doc(dbFile, 'letterboxd/imports/' + sha + '/chunks/0.receipt.json').itemsHash, receipt.itemsHash);
+}
+
+// An open matching intent is finished by the same Admin apply. A foreign intent and a foreign receipt are refused and left unchanged.
+{
+  seed();
+  const bytes = bytesOf();
+  const seen = await preview(bytes);
+  const issued = await confirm(bytes, seen.body, 'apply-key-air910-02');
+  assert.equal(issued.status, 200, JSON.stringify(issued.body));
+  fault = text => text.includes('.receipt.json');
+  const interrupted = await apply(bytes, issued.body.confirmation);
+  assert.notEqual(interrupted.status, 200, JSON.stringify(interrupted.body));
+  const sha = await shaOf(bytes);
+  const intent = doc(dbFile, 'letterboxd/imports/' + sha + '/chunks/0.intent.json');
+  assert.ok(intent && intent.itemsHash, 'the interrupted apply opened the D1 intent');
+  assert.equal(doc(dbFile, 'letterboxd/imports/' + sha + '/chunks/0.receipt.json'), null);
+  const partial = JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json'));
+  assert.ok(partial.includes('letterboxd_export'), 'the interrupted apply already wrote the export observation');
+  const resumed = await apply(bytes, issued.body.confirmation);
+  assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+  assert.equal(doc(dbFile, 'letterboxd/imports/' + sha + '/chunks/0.receipt.json')?.itemsHash, intent.itemsHash);
+  assert.equal(JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json')), partial, 'resume does not add a second observation');
+  const again = await apply(bytes, issued.body.confirmation);
+  assert.equal(again.body.replayed, true);
+  assert.equal(JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json')), partial);
+}
+
+// A foreign intent and a foreign receipt are an Admin conflict. The stored document is unchanged. A newer rating is kept.
+{
+  seed();
+  const Facts = vm.runInContext('LetterboxdFacts', context);
+  await Facts.linkFilm(env(), {letterboxd: 'a1', tmdb: '101'});
+  const rating = await Facts.observation({factKey: 'tmdb-101', fact: 'rating', value: 5, observedAt: '2026-10-25T00:00:00.000Z', source: 'letterboxd_films_list', sourceRef: 'scan'});
+  const watched = await Facts.observation({factKey: 'tmdb-101', fact: 'watched', value: true, observedAt: '2026-10-25T00:00:00.000Z', source: 'letterboxd_films_list', sourceRef: 'scan'});
+  await Facts.recordObservations(env(), 'tmdb-101', {letterboxd: 'a1', tmdb: '101'}, [{fact: 'rating', observation: rating}, {fact: 'watched', observation: watched}], {});
+  const bytes = bytesOf();
+  const seen = await preview(bytes);
+  const issued = await confirm(bytes, seen.body, 'apply-key-air910-03');
+  const written = await apply(bytes, issued.body.confirmation);
+  assert.equal(written.status, 200, JSON.stringify(written.body));
+  const ratingOutcome = written.body.receipt.outcomes.find(item => item.id === 'a1');
+  assert.equal(ratingOutcome.outcome, 'skipped_changed');
+  assert.equal(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json').rating.value, 5);
+
+  seed();
+  const foreignBytes = bytesOf();
+  const foreignSeen = await preview(foreignBytes);
+  const foreignIssued = await confirm(foreignBytes, foreignSeen.body, 'apply-key-air910-04');
+  const sha = await shaOf(foreignBytes);
+  const intentKey = 'letterboxd/imports/' + sha + '/chunks/0.intent.json';
+  const Docs = vm.runInContext('LetterboxdAdmissionDocuments', context);
+  await Docs.casDocument(env(), intentKey, null, () => ({schemaVersion: 1, itemsHash: 'f'.repeat(64), archiveSha256: sha, chunk: 0}));
+  const refused = await apply(foreignBytes, foreignIssued.body.confirmation);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.code || refused.body.error, 'idempotency_conflict');
+  assert.equal(doc(dbFile, intentKey).itemsHash, 'f'.repeat(64));
+  assert.equal(records.has(intentKey), false);
+
+  seed();
+  const receiptBytes = bytesOf();
+  const receiptSeen = await preview(receiptBytes);
+  const receiptIssued = await confirm(receiptBytes, receiptSeen.body, 'apply-key-air910-05');
+  const receiptSha = await shaOf(receiptBytes);
+  const receiptKey = 'letterboxd/imports/' + receiptSha + '/chunks/0.receipt.json';
+  await Docs.casDocument(env(), receiptKey, null, () => ({schemaVersion: 1, itemsHash: 'e'.repeat(64), archiveSha256: receiptSha, chunk: 0, entries: []}));
+  const receiptRefused = await apply(receiptBytes, receiptIssued.body.confirmation);
+  assert.equal(receiptRefused.status, 409);
+  assert.equal(doc(dbFile, receiptKey).itemsHash, 'e'.repeat(64));
+  assert.equal(records.has(receiptKey), false);
+}
+
+// Historical accepted chunk, written by commitBaselineChunk before any Admin confirmation.
+// Stage A is in the runtime and not flipped, so the shared writer stays on the document path.
+{
+  seed();
+  const Stage = vm.runInContext('PersonalStageA', context);
+  const marker = await Stage.stageAMarker(env());
+  assert.equal(marker.authority, 'legacy');
+  const Facts = vm.runInContext('LetterboxdFacts', context);
+  const bytes = bytesOf();
+  const sha = await shaOf(bytes);
+  const origin = {archiveSha256: sha, generatedAt: '2026-10-20T08:15:00.000Z', generatedAtSource: 'archive_name'};
+  const items = [{lid: 'a1', tmdb: '101', facts: {watched: true, rating: 4}, effectiveOn: {watched: '2026-09-01'}}];
+  const committed = await Facts.commitBaselineChunk(env(), {origin, chunk: 0, items});
+  assert.equal(committed.replay, false);
+  const receiptKey = 'letterboxd/imports/' + sha + '/chunks/0.receipt.json';
+  const sealed = doc(dbFile, receiptKey);
+  assert.equal(sealed.itemsHash, committed.itemsHash);
+  assert.equal(records.has(receiptKey), false);
+  const onceDoc = doc(dbFile, 'letterboxd/facts/films/tmdb-101.json');
+  assert.equal(onceDoc.rating.source, 'letterboxd_export');
+  assert.equal(onceDoc.watched.source, 'letterboxd_export');
+  const once = JSON.stringify(onceDoc);
+  const seen = await preview(bytes);
+  const batch = seen.body.batches.chunks.find(item => item.chunk === 0 && item.kind !== 'candidates');
+  assert.equal(batch.planHash, sealed.itemsHash);
+  const issued = await confirm(bytes, seen.body, 'apply-key-air910-06');
+  const written = await apply(bytes, issued.body.confirmation);
+  assert.equal(written.status, 200, JSON.stringify(written.body));
+  assert.equal(written.body.replayed, true);
+  assert.equal(written.body.writes, false);
+  assert.equal(written.body.baseline.replay, true, 'the matching receipt is returned by the shared writer');
+  assert.equal(JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json')), once);
+  assert.equal(doc(dbFile, receiptKey).itemsHash, sealed.itemsHash);
+
+  seed();
+  const openBytes = bytesOf();
+  const openSha = await shaOf(openBytes);
+  fault = text => text.includes('.receipt.json');
+  await assert.rejects(() => Facts.commitBaselineChunk(env(), {origin: {...origin, archiveSha256: openSha}, chunk: 0, items}));
+  const intent = doc(dbFile, 'letterboxd/imports/' + openSha + '/chunks/0.intent.json');
+  assert.equal(doc(dbFile, 'letterboxd/imports/' + openSha + '/chunks/0.receipt.json'), null);
+  const partial = JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json'));
+  assert.ok(partial.includes('letterboxd_export'));
+  const openSeen = await preview(openBytes);
+  const openBatch = openSeen.body.batches.chunks.find(item => item.chunk === 0 && item.kind !== 'candidates');
+  assert.equal(openBatch.planHash, intent.itemsHash);
+  const openIssued = await confirm(openBytes, openSeen.body, 'apply-key-air910-07');
+  const finished = await apply(openBytes, openIssued.body.confirmation);
+  assert.equal(finished.status, 200, JSON.stringify(finished.body));
+  assert.equal(finished.body.baseline.replay, false);
+  assert.equal(doc(dbFile, 'letterboxd/imports/' + openSha + '/chunks/0.receipt.json').itemsHash, intent.itemsHash);
+  assert.equal(JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json')), partial);
+  assert.equal(records.has('letterboxd/imports/' + openSha + '/chunks/0.intent.json'), false);
+}
+
+console.log('AIR-910 Admin recovery at admission d1: retired Worker prefix, accepted apply, intent resume, receipt replay passed');

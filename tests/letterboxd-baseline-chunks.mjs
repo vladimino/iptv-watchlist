@@ -9,7 +9,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {crc32} from '../src/letterboxd-zip.js';
 import {writeD1Input} from './view-index-d1-input.mjs';// AIR-558
-import {DEFAULT_CHUNK_SIZE,LEGACY_CHUNK_SIZE,MAX_CHUNK_SIZE,loadVerifiedPlan,plan,remote} from '../scripts/letterboxd-baseline-import.mjs';
+import {DEFAULT_CHUNK_SIZE,LEGACY_CHUNK_SIZE,MAX_CHUNK_SIZE,loadVerifiedPlan,plan} from '../scripts/letterboxd-baseline-import.mjs';
 
 // Chunking of the baseline import: bounded plan chunk sizes, the legacy 200-film plans, client-side network failures and
 // resume from the Worker's intents. Invented films only, an in-memory bucket and the Worker module in a context of its own.
@@ -34,8 +34,6 @@ function bucket(){
 }
 const ctx=vm.createContext({crypto:webcrypto,TextEncoder,console,Date,JSON,Map,Set,Response,Request,URL});
 const F=vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8')+';LetterboxdFacts',ctx);installRawViewProjection(ctx); // AIR-558
-const handle=(env,url,init)=>F.handleBaselineRequest(new Request(url,init),env,new URL(url).pathname);
-const workerFetch=(env,seen=[])=>async(url,init)=>{const body=JSON.parse(init.body);seen.push(body.chunk);const response=await handle(env,url,init);return {ok:response.ok,status:response.status,json:()=>response.json()};};
 const gates=b=>({BUCKET:b});
 const endpoint='https://site.example',now=Date.parse('2026-10-27T00:00:00Z');
 
@@ -71,7 +69,7 @@ try{
  assert.equal(fs.existsSync(out('bad')),false,'a refused plan writes nothing');
  const cli=args=>spawnSync(process.execPath,['scripts/letterboxd-baseline-import.mjs',...args],{encoding:'utf8'});
  let run=cli(['commit','--zip',fx.zip,'--output',out('cli'),'--endpoint',endpoint,'--chunk-size','10']);
- assert.equal(run.status,2);assert.match(run.stderr,/--chunk-size is a plan option/);
+ assert.equal(run.status,2);assert.match(run.stderr,/retired/);
  run=cli(['plan','--zip',fx.zip,'--snapshot',fx.snapshot,'--view-index-d1',fx.viewIndexFile,'--output',out('cli'),'--chunk-size','101']);
  assert.equal(run.status,2);assert.match(run.stderr,/1\.\.100/);
  run=cli(['plan','--zip',fx.zip,'--snapshot',fx.snapshot,'--view-index-d1',fx.viewIndexFile,'--output',out('cli'),'--chunk-size','3']);
@@ -93,9 +91,8 @@ try{
  for(const name of ['origin.json','plan.jsonl','report.json'])assert.equal(fs.readFileSync(path.join(out('again-2'),name),'utf8'),fs.readFileSync(path.join(out('again-1'),name),'utf8'),name);
  // A directory holds one plan for good: no re-plan over it, whatever the archive, size or snapshot, and whatever it holds.
  {
-  const output=out('occupied'),b=bucket(),env=gates(b);await plan({...fx,output,chunkSize:3,now});
-  await remote({mode:'commit',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env),env:{},now});
-  await remote({mode:'validate',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env),env:{},now,fromChunk:2});
+  const output=out('occupied');await plan({...fx,output,chunkSize:3,now});
+  await writeFile(path.join(output,'commit.json'),'{}\n');await writeFile(path.join(output,'validate.json'),'{}\n');
   const names=['origin.json','plan.jsonl','report.json','commit.json','validate.json'],before=Object.fromEntries(names.map(name=>[name,fs.readFileSync(path.join(output,name),'utf8')]));
   const fewer=await fixture(7,5);// the same archive bytes, a snapshot that accepts five films
   assert.equal(sha256(fs.readFileSync(fewer.zip)),sha256(fs.readFileSync(fx.zip)));
@@ -124,93 +121,20 @@ try{
   rewrite(lines,{});assert.deepEqual(await chunkSizes(output),[3,3,1]);
  }
 
- // Network failures: a dropped connection and a client timeout stop the run at that chunk, write the result file with the
- // completed chunks and the failure, and never print or store the error message.
- const facts=n=>{let total=0;for(let i=0;i<n;i++)total+=1+1+(i%4===0?1:0);return total;};// watched + rating/not rated + watchlist
+ // ADR 0258: remote validate/commit are retired. A duplicate film is still refused by the shared writer.
  {
-  const output=out('network');await plan({...fx,output,chunkSize:3,now});
-  const b=bucket(),env=gates(b),seen=[];
-  const dropping=async(url,init)=>{const body=JSON.parse(init.body);if(body.chunk===1)throw new TypeError('fetch failed https://site.example secret',{cause:{code:'ECONNRESET'}});return workerFetch(env,seen)(url,init);};
-  const summary=await remote({mode:'commit',zip:fx.zip,output,endpoint,fetchImpl:dropping,env:{},now});
-  assert.deepEqual(summary.failed,{chunk:1,status:null,error:'network_error',cause:'ECONNRESET'});
-  assert.deepEqual([summary.chunksRequested,summary.chunksDone,summary.chunkSize],[3,1,3]);assert.deepEqual(seen,[0],'stops at the first failure');
-  const written=fs.readFileSync(path.join(output,'commit.json'),'utf8');assert.ok(!written.includes('secret')&&!written.includes('site.example'));
-  assert.equal(JSON.parse(written).results.length,2);
-  // An answer that cannot be read is a failure too, not a crash.
-  const unreadable=async()=>({ok:true,status:200,json:async()=>{throw new SyntaxError('Unexpected end of JSON input');}});
-  const broken=await remote({mode:'validate',zip:fx.zip,output,endpoint,fetchImpl:unreadable,env:{},now});
-  assert.deepEqual(broken.failed,{chunk:0,status:200,error:'response_unreadable',cause:'SyntaxError'});
-  // The CLI reports the failure as a summary with exit 1 instead of an uncaught error.
-  run=cli(['validate','--zip',fx.zip,'--output',output,'--endpoint','http://127.0.0.1:9']);
-  assert.equal(run.status,1,run.stderr);assert.equal(JSON.parse(run.stdout).failed.error,'network_error');assert.equal(run.stderr,'');
- }
-
- // A client timeout while the Worker is cut off part-way through a chunk: the rerun completes the chunk from its intent,
- // the next rerun is a replay of every chunk, and the facts are exactly the plan's.
- {
-  fx=await fixture(7);const output=out('timeout');await plan({...fx,output,chunkSize:3,now});
-  const b=bucket(),env=gates(b),sha=JSON.parse(fs.readFileSync(path.join(output,'origin.json'),'utf8')).archiveSha256;
-  const intent=chunk=>b.records.has('letterboxd/imports/'+sha+'/chunks/'+chunk+'.intent.json'),receipt=chunk=>b.records.get('letterboxd/imports/'+sha+'/chunks/'+chunk+'.receipt.json');
-  let armed=true;
-  const timingOut=async(url,init)=>{
-   const body=JSON.parse(init.body);
-   if(armed&&body.chunk===1){armed=false;const start=b.puts;b.failWhile(()=>b.puts-start>=3);await handle(env,url,init).catch(()=>{});b.failWhile(null);throw new DOMException('The operation was aborted due to timeout','TimeoutError');}
-   return workerFetch(env)(url,init);
-  };
-  let summary=await remote({mode:'commit',zip:fx.zip,output,endpoint,fetchImpl:timingOut,env:{},now});
-  assert.deepEqual(summary.failed,{chunk:1,status:null,error:'network_error',cause:'TimeoutError'});assert.equal(summary.chunksDone,1);
-  assert.ok(intent(1)&&!receipt(1),'chunk 1 is opened, not committed');assert.equal(intent(2),false,'chunk 2 was never sent');
-  const partial=b.records.get(F.recordKey('lb-'+lid(3)));assert.ok(partial?.watched,'part of chunk 1 was written before the cut');
-  summary=await remote({mode:'commit',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env),env:{},now});
-  assert.equal(summary.failed,null);assert.equal(summary.chunksDone,3);
-  const results=JSON.parse(fs.readFileSync(path.join(output,'commit.json'),'utf8')).results;assert.deepEqual(results.map(result=>result.replay),[true,false,false]);
-  assert.deepEqual([0,1,2].map(chunk=>receipt(chunk).films),[3,3,1]);
-  for(let i=0;i<7;i++){const record=b.records.get(F.recordKey('lb-'+lid(i)));assert.equal(record.watched.value,true);assert.equal(record.rating.value,i%3===0?1+i%5:null);assert.equal(record.watchlist?.value,i%4===0?true:undefined);}
-  // Reruns: every chunk is a replay and nothing is written; validate now reports every fact unchanged.
-  const putsBefore=b.puts;summary=await remote({mode:'commit',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env),env:{},now});
-  assert.equal(b.puts,putsBefore);assert.ok(JSON.parse(fs.readFileSync(path.join(output,'commit.json'),'utf8')).results.every(result=>result.replay));
-  summary=await remote({mode:'validate',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env),env:{},now});
-  assert.deepEqual(summary.totals,{unchanged:facts(7)});assert.equal(b.puts,putsBefore);
-  // The same items under another chunk number would be another chunk; a duplicate film inside one request is refused.
-  const origin=JSON.parse(fs.readFileSync(path.join(output,'origin.json'),'utf8')),originBody={archiveSha256:sha,generatedAt:origin.generatedAt,generatedAtSource:origin.generatedAtSource};
-  const duplicate=await handle(env,endpoint+'/api/letterboxd/baseline/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin:originBody,chunk:0,items:[{lid:lid(0),facts:{watched:true}},{lid:lid(0),facts:{watched:true}}]})});
-  assert.equal(duplicate.status,400);
-  // --from-chunk/--to-chunk bound a run; a run walks the chunks in order and resumes after a dropped connection (AIR-558: the reverse rollback walk is retired).
-  const seen=[];summary=await remote({mode:'validate',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env,seen),env:{},now,fromChunk:1,toChunk:1});
-  assert.deepEqual(seen,[1]);assert.equal(summary.chunksRequested,1);
-  await assert.rejects(remote({mode:'rollback',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env),env:{},now}),/Unknown mode/);
-  const resumeSeen=[];let drop=true;
-  const dropping=async(url,init)=>{if(drop&&JSON.parse(init.body).chunk===1){drop=false;throw new TypeError('fetch failed',{cause:{code:'UND_ERR_SOCKET'}});}return workerFetch(env,resumeSeen)(url,init);};
-  summary=await remote({mode:'validate',zip:fx.zip,output,endpoint,fetchImpl:dropping,env:{},now});
-  assert.equal(summary.failed.chunk,1);assert.deepEqual(resumeSeen,[0]);
-  summary=await remote({mode:'validate',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env,resumeSeen),env:{},now});
-  assert.equal(summary.failed,null);assert.deepEqual(resumeSeen,[0,0,1,2]);assert.deepEqual(summary.totals,{unchanged:facts(7)});
-  for(let i=0;i<7;i++){const record=b.records.get(F.recordKey('lb-'+lid(i)));assert.equal(record?.watched?.value,true,'still written '+i);}
- }
-
- // A legacy plan (schema 1, no chunkSize, chunks of 200) as the earlier tool wrote it still validates, commits, replays and
- // resumes with its own chunking. A new plan of the same archive with another size is refused: in the legacy plan's
- // directory by the tool, in a fresh directory by the Worker (chunk_conflict), so the old receipts stay unambiguous.
- {
-  fx=await fixture(401);const output=out('legacy');await plan({...fx,output,now});
-  const originPath=path.join(output,'origin.json'),planPath=path.join(output,'plan.jsonl'),origin=JSON.parse(fs.readFileSync(originPath,'utf8'));
-  const text=fs.readFileSync(planPath,'utf8').split('\n').filter(Boolean).map((line,i)=>JSON.stringify({chunk:Math.floor(i/LEGACY_CHUNK_SIZE),item:JSON.parse(line).item})).join('\n')+'\n';
-  const {chunkSize,...legacy}=origin;assert.equal(chunkSize,DEFAULT_CHUNK_SIZE);
-  fs.writeFileSync(planPath,text);fs.writeFileSync(originPath,JSON.stringify({...legacy,schemaVersion:1,planSha256:sha256(text),chunks:3},null,1)+'\n');
-  assert.deepEqual(await chunkSizes(output),[200,200,1]);
-  const b=bucket(),env=gates(b),seen=[];
-  let summary=await remote({mode:'validate',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env),env:{},now});
-  assert.equal(summary.failed,null);assert.equal(summary.chunkSize,LEGACY_CHUNK_SIZE);assert.equal(summary.totals.new,facts(401));
-  summary=await remote({mode:'commit',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env,seen),env:{},now});
-  assert.equal(summary.failed,null);assert.deepEqual(seen,[0,1,2]);
-  const putsBefore=b.puts;summary=await remote({mode:'commit',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env),env:{},now});
-  assert.equal(b.puts,putsBefore,'a legacy rerun is a replay');
-  await assert.rejects(plan({...fx,output,now}),/already holds a plan/);
-  const fresh=out('legacy-resized');await plan({...fx,output:fresh,now});
-  summary=await remote({mode:'commit',zip:fx.zip,output:fresh,endpoint,fetchImpl:workerFetch(env),env:{},now});
-  assert.deepEqual([summary.failed.chunk,summary.failed.status,summary.failed.error],[0,409,'chunk_conflict']);assert.equal(b.puts,putsBefore);
-  summary=await remote({mode:'validate',zip:fx.zip,output,endpoint,fetchImpl:workerFetch(env),env:{},now});
-  assert.equal(summary.failed,null);assert.deepEqual(summary.totals,{unchanged:facts(401)});
+  const output=out('writer');await plan({...fx,output,chunkSize:3,now});
+  const loaded=await loadVerifiedPlan({zip:fx.zip,output,now});
+  const origin=JSON.parse(fs.readFileSync(path.join(output,'origin.json'),'utf8'));
+  const b=bucket(),env=gates(b);
+  const request={origin:{archiveSha256:origin.archiveSha256,generatedAt:origin.generatedAt,generatedAtSource:origin.generatedAtSource},chunk:0,items:loaded.chunks[0]};
+  const first=await F.commitBaselineChunk(env,request);
+  assert.equal(first.replay,false);assert.equal(first.films,3);
+  const again=await F.commitBaselineChunk(env,request);
+  assert.equal(again.replay,true);
+  await assert.rejects(()=>F.commitBaselineChunk(env,{...request,items:[request.items[0],request.items[0]]}),error=>error.code==='invalid_request');
+  run=cli(['validate','--zip',fx.zip,'--output',output,'--endpoint',endpoint]);
+  assert.equal(run.status,2);assert.match(run.stderr,/retired/);
  }
 }finally{await rm(scratch,{recursive:true,force:true});}
-console.log('Letterboxd baseline chunks: bounded plan chunk size, CLI size rules, chunk boundaries, one size per plan, one plan per directory with nothing overwritten, network error and unreadable answer reported without a crash, timeout mid-chunk resumed from the intent, replay and unchanged reruns, bounded runs, resumable reverse rollback, legacy 200-film plans kept and not mixed passed');
+console.log('Letterboxd baseline chunks: bounded plan chunk size, one plan per directory, shared writer replay, retired remote steps passed');

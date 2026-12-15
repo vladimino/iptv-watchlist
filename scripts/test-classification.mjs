@@ -2355,6 +2355,9 @@ export const FILES={
  "letterboxd-archive-zip.mjs": {
   "suite": "core"
  },
+ "letterboxd-baseline-admin-recovery.mjs": {
+  "suite": "core"
+ },
  "letterboxd-baseline-chunks.mjs": {
   "suite": "core"
  },
