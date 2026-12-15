@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {renderSql} from '../scripts/d1-adapter.mjs';
+import {buildFilmSearchRows} from '../src/domain/film-search-index.js';
 import {searchFilms} from '../src/film-search-reader.js';
 import {R2HarnessError,createBudget} from '../scripts/film-search-r2-harness.mjs';
 import {
- PRODUCTION_DATABASE,SERVING_CAPS,classifySql,collectSamples,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runMeasurement,
+ EXACT_NAME_COUNT_SQL,NAME_COMPETITOR_SQL,NAME_PREFIX_COUNT_SQL,PRODUCTION_DATABASE,SERVING_CAPS,TOKEN_POSTING_SQL,classifySql,collectSamples,completionObserved,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runCompletion,runMeasurement,selectDenseGram,selectShortToken,
 } from '../scripts/film-search-serving-harness.mjs';
 import {createW2Adapter} from '../scripts/film-search-w2-adapter.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -313,4 +314,72 @@ const blocked=noToken.classes.find(item=>item.classId==='short_tokens');
 assert.equal(blocked.pages.length,3);
 assert.equal(blocked.pages.every(page=>page.witnesses.includes('token')),false);
 assert.equal(blocked.incomplete,true);
+const emptyRange=await selectDenseGram(openServingDb({budget:createBudget(SERVING_CAPS),send}).db,{low:'q',high:'r',sendsBudget:2});
+assert.equal(emptyRange.term,null);
+assert.equal(emptyRange.reason,'no_sample');
+const spent=await selectDenseGram(openServingDb({budget:createBudget(SERVING_CAPS),send}).db,{low:'a',high:'b',sendsBudget:1});
+assert.equal(spent.term,null);
+assert.equal(spent.reason,'budget');
+const beforeSeed=await runCompletion({send});
+assert.equal(beforeSeed.status,'INCOMPLETE');
+assert.equal(beforeSeed.classes.find(item=>item.classId==='substring_dense').reason,'no_sample');
+assert.equal(beforeSeed.classes.find(item=>item.classId==='short_tokens').reason,'no_sample');
+assert.ok(beforeSeed.classes.every(item=>item.inputSends>=1));
+assert.equal(JSON.stringify(beforeSeed.completion).includes('film:'),false);
+const indexed=[];
+for(let id=1;id<=501;id+=1){
+ const built=buildFilmSearchRows({filmId:'film:tmdb:'+id,displayTitle:'zz nabokov qn '+id});
+ for(const term of built.terms)indexed.push(`('${term.kind}','${term.term}','${term.filmId}',${term.nameId},${term.srcMask})`);
+}
+assert.equal(sqliteSync(['-bail',file],{input:'INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES '+indexed.join(',')+';',encoding:'utf8'}).status,0);
+const completed=await runCompletion({send});
+assert.equal(completed.status,'PASS');
+assert.equal(completed.classes.map(item=>item.classId).join(','),'substring_dense,short_tokens');
+const denseClass=completed.classes.find(item=>item.classId==='substring_dense');
+const shortClass=completed.classes.find(item=>item.classId==='short_tokens');
+assert.equal(denseClass.incomplete,false);
+assert.equal(denseClass.pages[0].observed,true);
+assert.equal(denseClass.pages[0].witnesses.includes('gram'),true);
+const laterGram=[
+ {observed:completionObserved({id:'substring_dense'},0,[{witness:'prefix'}],{work:{plan:'relevance'}})},
+ {observed:completionObserved({id:'substring_dense'},1,[{witness:'gram'}],{work:{plan:'relevance'}})},
+];
+assert.equal(laterGram[1].observed,false);
+assert.equal(laterGram.some(page=>page.observed),false);
+assert.ok(denseClass.pages[0].items>=1);
+assert.equal(shortClass.incomplete,false);
+assert.equal(shortClass.pages.some(page=>page.witnesses.includes('token')&&page.items>=1),true);
+assert.equal(completed.completion.dense.selected,true);
+assert.ok(completed.completion.dense.count>=501);
+assert.equal(completed.completion.dense.reason,null);
+assert.equal(completed.completion.short.selected,true);
+assert.ok(completed.completion.short.exactCount+completed.completion.short.prefixCount<=49);
+assert.equal(JSON.stringify(completed.completion).includes('nab'),false);
+assert.equal(JSON.stringify(completed.completion).includes('film:'),false);
+const selectorShapes=new Set([EXACT_NAME_COUNT_SQL,NAME_PREFIX_COUNT_SQL,TOKEN_POSTING_SQL,NAME_COMPETITOR_SQL].map(sql=>sql.replace(/\s+/g,' ')));
+const selectorPlans=plans.filter(item=>selectorShapes.has(item.shape));
+assert.equal(selectorPlans.length,4);
+assert.ok(selectorPlans.every(item=>item.plan.includes('SEARCH')&&item.plan.includes('film_search_term')));
+const completionHttp=sqliteHttp();
+const throughAdapter=await runAgainstAdapter(completionHttp.http,{completion:true});
+assert.equal(throughAdapter.status,'PASS');
+assert.ok(throughAdapter.classes.every(item=>item.pages.some(page=>page.items>=1)));
+assert.equal(JSON.stringify(throughAdapter.completion).includes('nab'),false);
+const wrongIdentity=await runAgainstAdapter(adapter((url,init)=>{
+ if(init.method==='GET')return {success:true,result:{uuid:PRODUCTION_DATABASE,name:'other'}};
+ throw new Error('completion must not send after a bad identity');
+}),{completion:true});
+assert.equal(wrongIdentity.status,'STOP');
+assert.equal(wrongIdentity.stop.code,'identity');
+assert.equal(wrongIdentity.sends,0);
+const completionCap=await runCompletion({send:async(sql,params)=>{const answer=await send(sql,params);return {...answer,meta:{...answer.meta,rows_read:10}};},budget:createBudget({...SERVING_CAPS,rowsReadProviderTotal:1})});
+assert.equal(completionCap.status,'STOP');
+assert.equal(completionCap.stop.code,'cap_provider_rows_exceeded');
+assert.equal(completionCap.shapes.reduce((sum,row)=>sum+row.providerRows,0),completionCap.rowsReadMeasured);
+assert.equal(completionCap.sends,1);
+assert.equal(completionCap.completion.dense.selected,false);
+assert.equal(JSON.stringify(completionCap.completion).includes('film:'),false);
+const refusedCompletion=spawnSync(process.execPath,[path.resolve('scripts/film-search-serving-harness.mjs'),'complete'],{encoding:'utf8'});
+assert.equal(refusedCompletion.status,2);
+assert.match(refusedCompletion.stderr,/confirm-go/);
 fs.rmSync(root,{recursive:true,force:true});
