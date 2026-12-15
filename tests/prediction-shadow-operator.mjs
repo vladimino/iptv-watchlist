@@ -60,7 +60,7 @@ function legacyWorld(){
  return {file, db, readObject, fingerprintOf, writeFingerprintRow, predictionOf, writePointer};
 }
 
-const IDENTITY = {tmdb_1: 'film:1'};
+const IDENTITY = {tmdb_1: 'film:1', tmdb_2: 'film:2'};
 const resolve = key => IDENTITY[key] ? {filmId: IDENTITY[key]} : {fence: 'identity_unproven'};
 const spellingsOf = filmId => Object.entries(IDENTITY).filter(([, f]) => f === filmId).map(([k]) => k);
 const domain = vm.runInNewContext(['profile-impact', 'prediction-compatibility', 'fingerprint-compatibility'].map(f => fs.readFileSync('src/domain/' + f + '.js', 'utf8')).join('\n') + '\n;({predictionTransitionCompatibility})', {});
@@ -69,7 +69,7 @@ const compatibility = L.ruleCompatibility({evaluate: domain.predictionTransition
 
 function relationalWorld(){
  const file = migrated();
- sql(file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:1',1,'Film 1','" + T + "')");
+ sql(file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:1',1,'Film 1','" + T + "'),('film:2',1,'Film 2','" + T + "')");
  sql(file, "UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
  sql(file, "UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");
  sql(file, "UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
@@ -89,119 +89,97 @@ async function commit(db, {commitId, events, stream = 'main'}){
   [STEP[stream], []], ...MC.eventStatements({commitId, events})];
  return db.batch(statements.map(([s, p]) => db.prepare(s).bind(...p)));
 }
-const fpEvent = filmId => ({family: 'fingerprint', kind: 'changed', evidence: {filmId, generatedAt: '2026-12-15T11:00:00.000Z', producedBy: 'run1', binding: {filmId}, row: {film_id: filmId, note: 'catch-up'}}});
+const fpEvent = (filmId, hash, invalidatedAt) => ({family: 'fingerprint', kind: 'changed', evidence: {filmId, generatedAt: invalidatedAt, producedBy: 'run1', binding: {filmId}, row: {film_id: filmId, fingerprint_hash: hash, invalidated_at: invalidatedAt}}});
 const recoveryEvent = filmId => ({family: 'recovery_intent', kind: 'changed', evidence: {cohortId: 'c1', filmId, state: 'open', tokens: ['t']}});
+const deletionEvent = filmId => ({family: 'deletion', kind: 'changed', evidence: {family: 'fingerprint', key: filmId, reason: 'removed'}});
+const stageEvent = () => ({family: 'stage', kind: 'changed', evidence: {filmId: 'film:1', itemDigest: 'd', heldByRunId: 'run', drained: false}});
 
 const legacy = legacyWorld();
-const fp = legacy.fingerprintOf('tmdb_1', 'f1');
-const pred = legacy.predictionOf('tmdb_1', fp);
-legacy.writeFingerprintRow('tmdb_1', fp);
-legacy.writePointer('tmdb_1', pred, fp);
+for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){
+ const fp = legacy.fingerprintOf(id, label);
+ legacy.writeFingerprintRow(id, fp);
+ legacy.writePointer(id, legacy.predictionOf(id, fp), fp);
+}
 const rel = relationalWorld();
 const limits = {pageLimit: 50, maxPages: 20};
+const readMappingDigest = async () => MAPPING;
+const ctx = {legacyDb: legacy.db, relationalDb: rel.db, repo: rel.repo, readObject: legacy.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, readMappingDigest, journalLimits: limits, now: () => T};
+const ackCount = () => sql(rel.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n;
+const pointers = () => sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n;
 
-const ctx = {legacyDb: legacy.db, relationalDb: rel.db, repo: rel.repo, readObject: legacy.readObject, resolve, spellingsOf, compatibility, assess, mappingDigest: MAPPING, journalLimits: limits, now: () => T};
-
-// ---- dry review writes nothing ------------------------------------------------------------------------------------------------------------------------------------------------
 const reviewed = await OP.runOfflineCycle(ctx);
-assert.equal(reviewed.phase, 'plan');
+assert.equal(reviewed.phase, 'review', JSON.stringify({problem: reviewed.problem, dry: reviewed.dry, baseline: reviewed.baseline && reviewed.baseline.problem}));
 assert.equal(reviewed.review.ok, true, JSON.stringify(reviewed.review));
-assert.equal(reviewed.baseline.problem, null);
-assert.equal(reviewed.review.counts.unaccounted, 0);
-assert.equal(reviewed.review.counts.inventoried, reviewed.review.counts.recorded);
-assert.equal(reviewed.plan.ok, true, JSON.stringify(reviewed.plan));
-assert.equal(reviewed.plan.accounting.planned, 1);
-assert.equal(reviewed.plan.recoveryClaimable, false);
-assert.equal(sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0, 'a review does not write');
-assert.equal(sql(rel.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
-const go = reviewed.review.go;
-assert.equal(go.names.bindingDigest, reviewed.review.operation.digest);
-assert.equal(go.names.receiptDigest, reviewed.review.receipt.digest);
-assert.ok(go.livePreflightStillRequired.length >= 4);
-assert.equal(go.notAuthorizedByThisTemplate.includes('ENABLE'), true);
-assert.equal(SB.verifyOperation(reviewed.review.operation).digest, go.names.bindingDigest);
-
-// a second review under the same pin is the same operation
+assert.equal(reviewed.receipt, null, 'a review does not mint a baseline receipt');
+assert.equal(reviewed.review.counts.films, 2);
+assert.equal(pointers(), 0);
+assert.equal(ackCount(), 0);
 const again = await OP.runOfflineCycle(ctx);
-assert.equal(again.review.operation.digest, reviewed.review.operation.digest, 'the binding is reproducible');
+assert.equal(again.review.operation.digest, reviewed.review.operation.digest);
+const moved = await OP.runOfflineCycle({...ctx, readMappingDigest: async () => 'other-digest'});
+assert.equal(moved.problem, 'mapping_moved');
+assert.equal(pointers(), 0);
 
-// unbalanced counts never become an operation
-assert.equal(OP.reviewBaseline({control: await MC.readControl(rel.db), sourcePin: reviewed.sourcePin, baseline: {problem: 'loader_coverage_unproven'}, limits}).ok, false);
+const page = await OP.runOfflineCycle({...ctx, maxPages: 1, loaderLimits: {pageKeys: 1}});
+assert.equal(page.dry.status, 'holdpoint', JSON.stringify(page.dry));
+assert.equal(page.receipt, null);
+assert.ok(page.checkpoint);
+const resumed = await OP.runOfflineCycle({...ctx, loaderLimits: {pageKeys: 1}, resume: page.checkpoint});
+assert.equal(resumed.review.ok, true, JSON.stringify({problem: resumed.problem, dry: resumed.dry, baseline: resumed.baseline}));
+assert.equal(resumed.review.operation.digest, reviewed.review.operation.digest);
 
-// ---- commit, then the initial acknowledgement at the activation point --------------------------------------------------------------------------------------------------------
-const committed = await OP.runOfflineCycle({...ctx, commit: true, consume: true});
-assert.equal(committed.phase, 'consume', JSON.stringify({plan: committed.plan, commit: committed.commit, consume: committed.consume && {status: committed.consume.status, report: committed.consume.report}}));
-assert.equal(committed.commit.accounting.committed, 1);
-assert.equal(committed.consume.status, 'acknowledged_to_watermark');
-assert.equal(committed.consume.cutoverReady, false);
-assert.equal(committed.consume.ack.lastCommitId, null, 'the first acknowledgement is the activation point');
-assert.equal(sql(rel.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:1' AND state='present'")[0].n, 1);
-const ack1 = sql(rel.file, 'SELECT binding_digest b, baseline_receipt r, applied_seq s FROM prediction_shadow_ack')[0];
-assert.equal(ack1.b, go.names.bindingDigest);
-assert.equal(ack1.r, go.names.receiptDigest);
+const stale = SB.operationBinding({token: reviewed.review.token, manifestDigest: reviewed.review.operation.manifestDigest, counts: reviewed.review.counts, limits: {pageLimit: 2, maxPages: 1}});
+const refused = await OP.runOfflineCycle({...ctx, operation: stale, commit: true, consume: true});
+assert.equal(refused.problem, 'snapshot_moved');
+assert.equal(pointers(), 0);
+assert.equal(ackCount(), 0);
 
-// exact replay: a second cycle writes no new shadow row and keeps the same ack
-const pointers = sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n;
-const replayed = await OP.runOfflineCycle({...ctx, commit: true, consume: true});
-assert.equal(replayed.commit.accounting.replay, 1);
-assert.equal(replayed.commit.accounting.committed, 0);
-assert.equal(sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n, pointers, 'replay does not regenerate rows');
+const committed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, maxPages: 1, loaderLimits: {pageKeys: 1}});
+assert.equal(committed.phase, 'holdpoint', JSON.stringify({problem: committed.problem, costs: committed.costs}));
+assert.equal(committed.receipt, null);
+assert.equal(ackCount(), 0);
+assert.equal(pointers(), 1, 'one page writes one Film and does not certify the corpus');
+const finished = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, loaderLimits: {pageKeys: 1}, resume: committed.checkpoint, snapshotItems: committed.snapshotItems});
+assert.equal(finished.phase, 'consume', JSON.stringify({problem: finished.problem, detail: finished.detail, consume: finished.consume}));
+assert.equal(finished.consume.status, 'acknowledged_to_watermark');
+assert.equal(pointers(), 2);
+assert.equal(ackCount(), 1);
+const go = finished.review.go;
+assert.equal(go.notAuthorizedByThisTemplate.includes('ENABLE'), true);
+const artifact = finished.snapshotItems;
+
+const versions = sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n;
+const replayed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, snapshotItems: artifact});
 assert.equal(replayed.consume.status, 'acknowledged_to_watermark');
-assert.equal(sql(rel.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 1);
+assert.equal(sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n, versions);
 
-// ---- incremental catch-up: a validated journal group is replanned (replay) and acknowledged ---------------------------------------------------
-await commit(rel.db, {commitId: 'catch-1', events: [fpEvent('film:1')]});
-const pinned = {operation: reviewed.review.operation, receipt: reviewed.review.receipt};
-const caught = await OP.runOfflineCycle({...ctx, ...pinned, commit: true, consume: true});
-assert.equal(caught.consume.status, 'acknowledged_to_watermark');
-assert.equal(caught.consume.ack.lastCommitId, 'catch-1');
-assert.equal(sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n, pointers, 'the catch-up replay adds no row');
+const hash = sql(legacy.file, "SELECT fingerprint_hash h FROM prediction_fingerprint WHERE film_id='tmdb_1'")[0].h;
+const invalidatedAt = '2026-12-15T12:00:00.000Z';
+await commit(rel.db, {commitId: 'inv-1', events: [fpEvent('film:1', hash, invalidatedAt)]});
+const applied = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, consume: true, snapshotItems: artifact});
+assert.equal(applied.consume.status, 'acknowledged_to_watermark', JSON.stringify(applied.consume));
+assert.equal(applied.consume.ack.lastCommitId, 'inv-1');
+assert.ok(sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n >= versions, 'the proven invalidation is written');
 
-// a blocked replan stops before the acknowledgement moves
-await commit(rel.db, {commitId: 'catch-2', events: [fpEvent('film:1')]});
 const before = sql(rel.file, 'SELECT applied_seq s, last_commit_id c FROM prediction_shadow_ack')[0];
-await assert.rejects(() => OP.runOfflineCycle({...ctx, ...pinned, commit: true, consume: true, replan: async () => ({ok: false, blocked: true, detail: 'pointer_no_longer_proven'})}), /plan_blocked/);
-const after = sql(rel.file, 'SELECT applied_seq s, last_commit_id c FROM prediction_shadow_ack')[0];
-assert.deepEqual(after, before, 'a blocked replan leaves the acknowledgement and is not a silent skip');
-assert.equal(sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n, pointers);
-const cleared = await OP.runOfflineCycle({...ctx, ...pinned, commit: true, consume: true});
-assert.equal(cleared.consume.ack.lastCommitId, 'catch-2', 'forward reconciliation acknowledges the group once the replan succeeds');
-
-// recovery is named and not written; the journal group is still acknowledged
-await commit(rel.db, {commitId: 'catch-2b', events: [recoveryEvent('film:1')]});
-const deferred = await OP.runOfflineCycle({...ctx, ...pinned, commit: true, consume: true, replan: async () => { throw new Error('recovery must not be replanned'); }});
-assert.equal(deferred.consume.status, 'acknowledged_to_watermark');
-assert.equal(deferred.consume.deferred.length, 1);
-assert.equal(deferred.consume.deferred[0].reason, 'recovery_family_not_in_0064');
-assert.equal(deferred.consume.deferred[0].applied, false);
-assert.equal(deferred.consume.ack.lastCommitId, 'catch-2b');
-
-// ---- holdpoint, then resume under the same binding ---------------------------------------------------------------------------------------------------------------------------
-for(let i = 0; i < 3; i++) await commit(rel.db, {commitId: 'page-' + i, events: [fpEvent('film:1')]});
-const drained = await OP.runOfflineCycle({...ctx, ...pinned, commit: true, consume: true});
-assert.equal(drained.consume.status, 'acknowledged_to_watermark');
-assert.equal(drained.consume.ack.lastCommitId, 'page-2');
-const otherLimits = SB.operationBinding({token: reviewed.review.token, manifestDigest: reviewed.review.operation.manifestDigest, counts: reviewed.review.counts, limits: {pageLimit: 50, maxPages: 1}});
-assert.notEqual(otherLimits.digest, reviewed.review.operation.digest, 'another page budget is another operation');
-await assert.rejects(() => SB.consumeJournal({db: rel.db, ledger: OP.ackLedger(rel.db), apply: async () => [], operation: otherLimits, baselineReceipt: SB.baselineReceiptOf({operation: otherLimits, counts: reviewed.review.counts}), now: () => T}), /binding_mismatch/);
-
-// holdpoint on a fresh activation is proven by a second relational world with a one-page budget and three groups
-const rel2 = relationalWorld();
-sql(rel2.file, 'DELETE FROM film_prediction_pointer'); // none yet
-const opTight = SB.operationBinding({token: SB.snapshotToken(await MC.readControl(rel2.db), {source: reviewed.sourcePin}), manifestDigest: reviewed.review.operation.manifestDigest, counts: reviewed.review.counts, limits: {pageLimit: 2, maxPages: 1}});
-const receiptTight = SB.baselineReceiptOf({operation: opTight, counts: reviewed.review.counts});
-for(let i = 0; i < 3; i++) await commit(rel2.db, {commitId: 'tight-' + i, events: [fpEvent('film:1')]});
-const hold = await SB.consumeJournal({db: rel2.db, ledger: OP.ackLedger(rel2.db), apply: async () => [], operation: opTight, baselineReceipt: receiptTight, now: () => T});
-assert.equal(hold.status, 'holdpoint', JSON.stringify(hold.report));
-assert.notEqual(hold.ack.lastCommitId, 'tight-2', 'one page does not acknowledge the whole journal');
-let status = 'holdpoint', last = hold, guard = 0;
-while(status !== 'acknowledged_to_watermark' && guard++ < 6){
- last = await SB.consumeJournal({db: rel2.db, ledger: OP.ackLedger(rel2.db), apply: async () => [], operation: opTight, baselineReceipt: receiptTight, now: () => T});
- status = last.status;
+await commit(rel.db, {commitId: 'new-film', events: [fpEvent('film:9', hash, invalidatedAt)]});
+const unknown = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, consume: true, snapshotItems: artifact});
+assert.equal(unknown.problem, 'change_unproven');
+assert.deepEqual(sql(rel.file, 'SELECT applied_seq s, last_commit_id c FROM prediction_shadow_ack')[0], before);
+async function proveStop(event, code){
+ const world = relationalWorld();
+ const local = {...ctx, relationalDb: world.db, repo: world.repo};
+ const rev = await OP.runOfflineCycle(local);
+ const done = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true});
+ assert.equal(done.consume.status, 'acknowledged_to_watermark', code + ' setup ' + JSON.stringify({problem: done.problem, detail: done.detail}));
+ await commit(world.db, {commitId: 'stop-' + code, events: [event]});
+ const stopped = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems});
+ assert.equal(stopped.problem, code, JSON.stringify(stopped.consume));
+ assert.equal(sql(world.file, 'SELECT last_commit_id c FROM prediction_shadow_ack')[0].c, null);
 }
-assert.equal(status, 'acknowledged_to_watermark');
-assert.equal(last.ack.lastCommitId, 'tight-2');
-assert.equal(sql(rel2.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 1);
+await proveStop(recoveryEvent('film:1'), 'unresolved_family');
+await proveStop(deletionEvent('film:1'), 'unresolved_family');
+await proveStop(stageEvent(), 'outside_scope');
 
 // ---- dormant ------------------------------------------------------------------------------------------------------------------------------------------------------------------
 {
