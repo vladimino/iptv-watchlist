@@ -106,7 +106,8 @@ assert.equal((await readPersonalConsumerAuthority(env)).authority,'unavailable')
 await assert.rejects(flipStageA(db,cutover,{at:AT}),e=>e.code==='roll_forward_only');
 for(const fileName of ['src/worker.js','build.mjs'])assert.equal(fs.readFileSync(fileName,'utf8').includes('personal-baseline-stage-a-cutover'),false,fileName);
 assert.equal(flipReadback(null),'not_applied');
-assert.equal(flipReadback({state:'open',generation:8,flip_generation:8}),'applied_after_error');
+assert.equal(flipReadback({state:'open',generation:8,flip_generation:8},{expectedGeneration:8}),'applied_after_error');
+assert.equal(flipReadback({state:'open',generation:8,flip_generation:8}),'unknown');
 assert.equal(flipReadback({state:'closed',generation:7,flip_generation:null}),'not_applied');
 assert.ok(executionClosure().some(line=>line.startsWith('scripts/personal-stage-a-production.mjs ')));
 console.log('personal-stage-a-cutover ok');

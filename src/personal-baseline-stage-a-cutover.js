@@ -117,7 +117,7 @@ export async function applyCatchUp(db,cutover,{at}={}){
   if(!statements.length)return;
   await assertPreFlip(db);
   await assertGeneration(db,approved);
-  await run(db,[[GUARD_SQL,[]],...statements]);
+  await run(db,[[GUARD_SQL,[]],["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",[Number(approved.ratingsGeneration)]],...statements]);
   counts.written+=statements.length;
  };
  const factSql=(key,mode)=>{
@@ -207,7 +207,7 @@ export async function applyCatchUp(db,cutover,{at}={}){
  const settleOne=async(key,filmId)=>{
   const [sourceKey,kind,observationId]=[key.split('|')[0],key.split('|')[1],key.split('|').slice(2).join('|')];
   const row=await one(db,'SELECT status,film_id FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?',[sourceKey,kind,observationId]);
-  if(!row)return;
+  if(!row)throw refuse('catchup_conflict','settle '+key);
   if(row.status==='attributed'&&row.film_id===filmId){counts.replay++;return;}
   if(row.status!=='pending'&&row.status!=='conflict')throw refuse('catchup_conflict','settle '+key);
   evidence.push(['UPDATE personal_source_observation SET status=?,reason=NULL,film_id=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?',['attributed',filmId,sourceKey,kind,observationId,row.status]]);

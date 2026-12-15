@@ -34,9 +34,11 @@ export function executionClosure(root=ROOT){
  visit(path.join(root,'scripts/personal-stage-a-production.mjs'));
  return [...seen].sort(([a],[b])=>a<b?-1:1).map(([file,digest])=>file+' '+digest);
 }
-export function flipReadback(row){
+export function flipReadback(row,{expectedGeneration}={}){
+ if(row&&row.state==='open'&&Number(row.generation)===Number(row.flip_generation)&&Number(row.generation)===Number(expectedGeneration))return 'applied_after_error';
+ if(row&&row.flip_generation==null&&(row.state==='closed'||row.state==null))return 'not_applied';
  if(!row)return 'not_applied';
- return row.state==='open'&&Number(row.generation)===Number(row.flip_generation)?'applied_after_error':'not_applied';
+ return 'unknown';
 }
 const invoked=process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
 const args=process.argv.slice(2);
@@ -64,30 +66,37 @@ if(cutover.plan?.synthetic===true){console.error('synthetic_refused');process.ex
 const at=flag('--at');
 const receipts=flag('--receipts');
 if(!receipts){console.error('receipts_required');process.exit(2);}
-let bookmarkBefore=null;
-try{bookmarkBefore=await readBookmark(process.env);}catch{bookmarkBefore=null;}
+let bookmarkBefore;
+try{bookmarkBefore=await readBookmark(target,fetch);}
+catch(error){console.error(error?.code||'bookmark_unavailable');process.exit(3);}
+const receiptFd=fs.openSync(receipts,'wx',0o600);
+fs.writeSync(receiptFd,JSON.stringify({at,command,intent:true,bookmarkBefore})+'\n');
 let outcome;
 try{
  outcome=command==='--catch-up'?await applyCatchUp(db,cutover,{at}):await flipStageA(db,cutover,{at});
 }catch(error){
  const code=error?.code||'outcome_unknown';
- fs.writeFileSync(receipts,JSON.stringify({at,command,code})+'\n',{flag:'wx'});
+ fs.writeSync(receiptFd,JSON.stringify({at,command,code})+'\n');
  if(code==='outcome_unknown'){
   let readback='unknown';
   try{
    if(command==='--flip'){
     const row=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
-    readback=flipReadback(row);
+    const expectedGeneration=Number(cutover.approved?.ratingsGeneration)+1;
+    readback=flipReadback(row,{expectedGeneration});
    }else{
     const parity=await proveParity(db,cutover);
     readback=parity.ok?'applied_after_error':'not_applied';
    }
   }catch{readback='unknown';}
-  fs.appendFileSync(receipts,JSON.stringify({at,readback})+'\n');
+  fs.writeSync(receiptFd,JSON.stringify({at,readback})+'\n');
  }
  process.exit(code==='outcome_unknown'?1:3);
 }
- let bookmarkAfter=null;
-try{bookmarkAfter=await readBookmark(process.env);}catch{bookmarkAfter=null;}
-fs.writeFileSync(receipts,JSON.stringify({at,command,outcome:outcome.outcome||'catch-up',written:outcome.written??null,bookmarkBefore,bookmarkAfter})+'\n',{flag:'wx'});
+ let bookmarkAfter=null,recovery=false;
+try{bookmarkAfter=await readBookmark(target,fetch);}
+catch{recovery=true;}
+fs.writeSync(receiptFd,JSON.stringify({at,command,outcome:outcome.outcome||'catch-up',written:outcome.written??null,bookmarkBefore,bookmarkAfter,recovery_evidence_incomplete:recovery})+'\n');
+fs.closeSync(receiptFd);
+if(recovery)process.exit(3);
 }

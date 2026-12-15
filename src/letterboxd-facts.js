@@ -344,7 +344,7 @@ function recordRatingChange(record,incoming,effective){
  // Writes observations into one record. A redirected record is followed once; a fenced one sends the write to its target.
  async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false}={}){
   // AIR-903: after Stage A is open at its flip generation, rating and watched observations are relational writes. Before that flip this returns handled:false and the document path below is unchanged. A flipped stage that is not open fails closed.
-  if(typeof PersonalStageA!=='undefined'&&!identity&&!lidOnly&&!attach&&!rewrite&&!(extra||[]).length){
+  if(typeof PersonalStageA!=='undefined'&&!lidOnly&&!attach&&!rewrite&&!(extra||[]).length){
    const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors});
    if(routed.handled)return routed.result;
   }
@@ -611,9 +611,12 @@ function recordRatingChange(record,incoming,effective){
   if(effective&&effective.value===watched)return {factKey:key,outcome:'unchanged',watched};
   const incoming=await observation({factKey:key,fact:'watched',value:watched,observedAt,source:'owner'});
   const result=await recordObservations(env,key,{tmdb:String(tmdb)},[{fact:'watched',observation:incoming}],{floors:{watched:floor}});
+  const outcome=result.outcomes[0]?.outcome;
+  const saved=outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged';
+  if(result.relational)return {factKey:result.factKey,outcome:saved,watched:saved==='saved'?watched:(effective?effective.value:null)};
   await projectRecords(env,[result.record]);
-  const outcome=result.outcomes[0]?.outcome,current=greater(result.record.watched||null,floor);
-  return {factKey:result.factKey,outcome:outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged',watched:current?current.value:null};
+  const current=greater(result.record?.watched||null,floor);
+  return {factKey:result.factKey,outcome:saved,watched:current?current.value:null};
  }
 
  // ---- Baseline import (contract "Baseline import protocol"): a permanent owner-only maintenance route behind the Worker's
@@ -1085,7 +1088,7 @@ function recordRatingChange(record,incoming,effective){
     }
    }
    const observations=await exportObservations(factKey,item,origin),floors=await floorsFor(env,item.lid,factKey),result=await fenced(()=>recordObservations(itemEnv,factKey,links,observations,{floors,identity:inferredIdentity}));
-   tally(counts,result.outcomes);records.push(result.record);
+   tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
    films.push({lid:item.lid,factKey:result.factKey,...(item.identity==='inferred'?{identity:'inferred'}:{}),...(admitted?{admitted}:{}),...(d1Admission?{admission:d1Admission}:{}),observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
   }
   await projectRecords(env,records);
