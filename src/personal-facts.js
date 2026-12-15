@@ -129,9 +129,9 @@ export const historyStatement=(filmId,entry,recordedAt)=>[HISTORY_SQL,[filmId,en
 // ADR 0246 decision 6.3: the legacy generation is kept while consumers pin it, so every new write also bumps it, in the same batch, with the exact statement of the legacy writers.
 const COMPAT_BUMP_SQL="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open'";
 
-function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump}){
+function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floorMode,now,guards,compatBump,prelude}){
  const at=now();
- const statements=[guardStatement({stage,marker,state,kind,filmId,floorMode}),...documentGuardsCondition(guards),...guards];
+ const statements=[...(prelude||[]),guardStatement({stage,marker,state,kind,filmId,floorMode}),...documentGuardsCondition(guards),...guards];
  const value=columnValue(kind,incoming.value);
  if(decision.factChanged){
   if(state.fact)statements.push(['UPDATE personal_fact SET value=?,observed_at=?,source=?,source_ref=?,source_key=?,ingested_at=?,observation_id=?,effective_on=?,rev=rev+1,updated_at=? WHERE film_id=? AND kind=? AND rev=?',
@@ -151,7 +151,7 @@ function batch({stage,marker,state,kind,filmId,incoming,sourceKey,decision,floor
 // retry may re-decide the fact against a moved row or floor, but a marker that has moved to another generation is a new
 // authority admission the caller never made, so it refuses (`marker_generation_moved`) instead of silently re-admitting the
 // write at the new generation; row/floor contention within the pinned generation retries as before. A batch whose answer was lost is re-read: when the decision is then "the same observation is already effective", the write landed and the result is a replay.
-async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=true,attempts=WRITE_ATTEMPTS},floorMode){
+async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso,guards,compatBump=true,attempts=WRITE_ATTEMPTS,prelude=[]},floorMode){
  checkFilm(filmId);checkSourceKey(sourceKey);checkObservation(kind,observation);
  const db=handle(env);
  const extra=extraGuards(guards);
@@ -168,7 +168,8 @@ async function apply(env,{filmId,kind,observation,sourceKey,stage='A',now=nowIso
    return {outcome:decision.outcome,written:false,...(replay?{replay:true}:{}),rev:state.fact?Number(state.fact.rev):null};
   }
   try{
-   await run(db,batch({stage,marker,state,kind,filmId,incoming:observation,sourceKey,decision,floorMode,now,guards:extra,compatBump}));
+   if(prelude.some(([sql])=>typeof sql!=='string'||!sql.includes('INSERT INTO film_person_cas')))throw refuse('invalid_guard','claim_statement');
+   await run(db,batch({stage,marker,state,kind,filmId,incoming:observation,sourceKey,decision,floorMode,now,guards:extra,compatBump,prelude}));
   }catch(error){
    const text=message(error);
    if(FOREIGN_KEY.test(text))throw refuse('film_unknown',filmId,error);

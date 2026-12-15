@@ -57,7 +57,7 @@ export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,ba
   if(!approved.stages?.B||!approved.stages?.C)throw refuse('stage_image_required');
   const claims=nextFreeze.manifest.freeze.authority.claims;
   const watchlist=nextFreeze.manifest.freeze.authority.watchlist;
-  if(!claims||claims.generation==null||!watchlist||watchlist.version==null)throw refuse('freeze_claims_required');
+  if(!claims||claims.mode==null||claims.cutover==null||claims.generation==null||!watchlist||watchlist.version==null)throw refuse('freeze_claims_required');
  }
  const delta=await planBaselineDelta(basePlan,nextPlan);
  if(!delta.safeForCatchUp)throw refuse('delta_blocked',JSON.stringify(delta.blockers.slice(0,8)));
@@ -67,7 +67,7 @@ export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,ba
   packageDigest:baselinePackage?.packageDigest??null,manifestDigest:baselinePackage?.manifestDigest??null,
   freezeGeneration:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.ratings.generation),
   freezeManifestDigest:synthetic===SYNTHETIC?null:await sectionDigest(nextFreeze.manifest),
-  freezeClaimsGeneration:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.claims.generation),
+  freezeClaims:synthetic===SYNTHETIC?null:{mode:nextFreeze.manifest.freeze.authority.claims.mode,cutover:nextFreeze.manifest.freeze.authority.claims.cutover,generation:Number(nextFreeze.manifest.freeze.authority.claims.generation)},
   freezeWatchlistVersion:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.watchlist.version),
   approved:pins,
   rows:delta.rows,holdpoints:['scoped_freeze','quiet_generation','l3_flip'],
@@ -131,15 +131,34 @@ async function assertPreFlip(db){
 
 function filmKey(key){const i=key.lastIndexOf('|');return {filmId:key.slice(0,i),kind:key.slice(i+1)};}
 
+const ATTEMPT_TABLES=new Set(['personal_fact','personal_floor','personal_rating_history','personal_source_observation','personal_lineage']);
+const ATTEMPT_COLUMNS=new Set(['film_id','kind','value','observed_at','source','source_ref','source_key','ingested_at','observation_id','effective_on','event_id','origin_film_id','entry_kind','occurrence','recorded_at','prev_present','prev_value','prev_observed_at','prev_source','prev_observation_id','status','reason','claimed_scheme','claimed_value','manifest_id','legacy_key']);
+function attemptSelect(item){
+ if(!item||!ATTEMPT_TABLES.has(item.table)||!item.key||!item.expect)return null;
+ const cols=Object.keys(item.expect),keys=Object.keys(item.key);
+ if(!cols.length||cols.some(c=>!ATTEMPT_COLUMNS.has(c))||keys.some(k=>!ATTEMPT_COLUMNS.has(k)))return null;
+ return ['SELECT '+cols.join(',')+' FROM '+item.table+' WHERE '+keys.map(k=>k+'=?').join(' AND '),keys.map(k=>item.key[k])];
+}
+// The same full-row comparison the G2 import uses. A primary key that already existed before an UPDATE is not proof the
+// attempt committed. Every row of the atomic unit must match its expected image. A preimage match is `not_applied` only
+// when the caller proved the request never left the process. A lost reply with absent or old rows stays `unknown`.
 export async function classifyAttempt(db,intent){
- if(!intent||!Array.isArray(intent.rows)||!intent.rows.length)return 'unknown';
- let present=0;
- for(const row of intent.rows){
-  const found=await one(db,'SELECT film_id FROM personal_fact WHERE film_id=? AND kind=?',[row.filmId,row.kind]);
-  if(found)present++;
+ if(!intent||!Array.isArray(intent.items)||!intent.items.length)return 'unknown';
+ let applied=0,prior=0;
+ for(const item of intent.items){
+  const select=attemptSelect(item);
+  if(!select)return 'unknown';
+  let row;
+  try{row=await one(db,select[0],select[1]);}
+  catch{return 'unknown';}
+  const cols=Object.keys(item.expect);
+  const equal=(left,right)=>(left==null?null:left)===(right==null?null:right)||typeof left==='number'&&typeof right==='number'&&left===right;
+  if(row&&cols.every(c=>equal(row[c],item.expect[c])))applied++;
+  if(item.preimage==null){if(!row)prior++;}
+  else if(row&&Object.keys(item.preimage).every(c=>equal(row[c],item.preimage[c])))prior++;
  }
- if(present===intent.rows.length)return 'applied_after_error';
- if(present===0)return 'not_applied';
+ if(applied===intent.items.length)return 'applied_after_error';
+ if(intent.provedNoncommit===true&&prior===intent.items.length)return 'not_applied';
  return 'unknown';
 }
 
@@ -155,17 +174,22 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
  const baseFloors=new Map(basePlan.plannedFloors.map(f=>[f.filmId+'|'+f.kind,f]));
  const nextFloors=new Map(nextPlan.plannedFloors.map(f=>[f.filmId+'|'+f.kind,f]));
  const counts={written:0,replay:0};
- const touch=async statements=>{
+ const touch=async(statements,items)=>{
   if(!statements.length)return;
+  if(!Array.isArray(items)||items.length!==statements.length)throw refuse('attempt_identity_missing');
   await assertPreFlip(db);
   await assertGeneration(db,approved);
   const effect=["UPDATE personal_guard SET ok=CASE WHEN changes()>=1 THEN ok ELSE 0 END WHERE id=1",[]];
   counts.batches=(counts.batches||0)+1;
   const batch=counts.batches;
-  const digest=await sectionDigest(statements);
-  const rows=statements.filter(([sql])=>sql.startsWith('INSERT INTO personal_fact')||sql.startsWith('UPDATE personal_fact')).map(([sql,params])=>sql.startsWith('INSERT')?{filmId:params[0],kind:params[1]}:{filmId:params[9],kind:params[10]}).filter(row=>row&&typeof row.filmId==='string');
-  if(onBatch)await onBatch({batch,phase:'intent',statements:statements.length,digest,rows});
-  await run(db,[[GUARD_SQL,[]],["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",[Number(approved.ratingsGeneration)]],...statements.flatMap(statement=>[statement,effect])]);
+  const digest=await sectionDigest({statements,items});
+  const claims=cutover.plan.freezeClaims;
+  const pins=claims==null?[]:[
+   ["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode=? AND cutover=? AND generation=?)",[claims.mode,claims.cutover,claims.generation]],
+   ["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM watchlist_current WHERE id=1 AND version=?)",[Number(cutover.plan.freezeWatchlistVersion)]],
+  ];
+  if(onBatch)await onBatch({batch,phase:'intent',statements:statements.length,digest,items});
+  await run(db,[[GUARD_SQL,[]],["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",[Number(approved.ratingsGeneration)]],...pins,...statements.flatMap(statement=>[statement,effect])]);
   counts.written+=statements.length;
   if(onBatch)await onBatch({batch,phase:'committed',statements:statements.length,written:counts.written});
  };
@@ -196,22 +220,24 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   const {filmId,kind}=filmKey(key);
   const fact=await one(db,'SELECT * FROM personal_fact WHERE film_id=? AND kind=?',[filmId,kind]);
   const floor=await one(db,'SELECT * FROM personal_floor WHERE film_id=? AND kind=?',[filmId,kind]);
-  const statements=[];
+  const statements=[],items=[];
+  const factItem=(mode,prior)=>({table:'personal_fact',key:{film_id:filmId,kind},expect:factOf(nextFacts.get(key)),preimage:mode==='added'?null:liveFact({...prior,kind})});
+  const floorItem=(mode,prior)=>({table:'personal_floor',key:{film_id:filmId,kind},expect:floorOf(nextFloors.get(key)),preimage:mode==='added'?null:liveFloor({...prior,kind})});
   if(factMode){
    const want=factOf(nextFacts.get(key));
-   if(!fact){if(factMode!=='added')throw refuse('catchup_conflict',key);statements.push(factSql(key,'added'));}
+   if(!fact){if(factMode!=='added')throw refuse('catchup_conflict',key);statements.push(factSql(key,'added'));items.push(factItem('added'));}
    else if(same(liveFact({...fact,kind}))===same(want))counts.replay++;
-   else if(factMode==='changed'&&fact.observation_id===baseFacts.get(key).observationId&&Number(fact.rev)===Number(baseFacts.get(key).rev??fact.rev)&&same(liveFact({...fact,kind}))!==same(want))statements.push(factSql(key,'changed'));
+   else if(factMode==='changed'&&fact.observation_id===baseFacts.get(key).observationId&&Number(fact.rev)===Number(baseFacts.get(key).rev??fact.rev)&&same(liveFact({...fact,kind}))!==same(want)){statements.push(factSql(key,'changed'));items.push(factItem('changed',fact));}
    else throw refuse('catchup_conflict',key);
   }
   if(floorMode){
    const want=floorOf(nextFloors.get(key));
-   if(!floor){if(floorMode!=='added')throw refuse('catchup_conflict','floor '+key);statements.push(floorSql(key,'added'));}
+   if(!floor){if(floorMode!=='added')throw refuse('catchup_conflict','floor '+key);statements.push(floorSql(key,'added'));items.push(floorItem('added'));}
    else if(same(liveFloor({...floor,kind}))===same(want))counts.replay++;
-   else if(baseFloors.get(key)&&floor.observation_id===baseFloors.get(key).observationId)statements.push(floorSql(key,'changed'));
+   else if(baseFloors.get(key)&&floor.observation_id===baseFloors.get(key).observationId){statements.push(floorSql(key,'changed'));items.push(floorItem('changed',floor));}
    else throw refuse('catchup_conflict','floor '+key);
   }
-  await touch(statements);
+  await touch(statements,items);
  }
  const historyById=new Map(nextPlan.plannedHistory.map(h=>[h.eventId,h]));
  const historyContent=h=>{
@@ -227,10 +253,12 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
    counts.replay++;continue;
   }
   const h=historyById.get(id);
-  history.push(['INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-   [h.eventId,h.originFilmId,h.filmId,h.kind,h.occurrence,h.recordedAt,h.value,h.observedAt,h.source,h.sourceRef??null,h.observationId,h.previous?1:0,h.previous?h.previous.value:null,h.previous?.observedAt??null,h.previous?.source??null,h.previous?.observationId??null]]);
+  const content=historyContent(h);
+  history.push({statement:['INSERT INTO personal_rating_history (event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+   [h.eventId,h.originFilmId,h.filmId,h.kind,h.occurrence,h.recordedAt,h.value,h.observedAt,h.source,h.sourceRef??null,h.observationId,h.previous?1:0,h.previous?h.previous.value:null,h.previous?.observedAt??null,h.previous?.source??null,h.previous?.observationId??null]],
+   item:{table:'personal_rating_history',key:{event_id:h.eventId},expect:{origin_film_id:content.origin,film_id:content.filmId,entry_kind:content.kind,occurrence:content.occurrence,recorded_at:content.recordedAt,value:content.value,observed_at:content.observedAt,source:content.source,source_ref:content.sourceRef,observation_id:content.observationId,prev_present:content.prev.present,prev_value:content.prev.value,prev_observed_at:content.prev.observedAt,prev_source:content.prev.source,prev_observation_id:content.prev.observationId},preimage:null}});
  }
- for(let i=0;i<history.length;i+=CHUNK)await touch(history.slice(i,i+CHUNK));
+ for(let i=0;i<history.length;i+=CHUNK)await touch(history.slice(i,i+CHUNK).map(row=>row.statement),history.slice(i,i+CHUNK).map(row=>row.item));
  const obsKey=o=>o.sourceKey+'|'+o.kind+'|'+o.observationId;
  const open=new Map(nextPlan.sourceObservations.map(o=>[obsKey(o),o]));
  const settled=new Map();
@@ -254,16 +282,18 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   const status=o.status||'attributed';
   const filmId=o.filmId??null;
   const payload=o.payload||o;
-  evidence.push(['INSERT INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-   [o.sourceKey,o.kind,o.observationId,scheme,value,status,o.reason??null,filmId,nextPlan.manifestId,col(o.kind,payload.value),payload.observedAt,payload.source,payload.sourceRef??null,payload.ingestedAt??null,at]]);
+  evidence.push({statement:['INSERT INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+   [o.sourceKey,o.kind,o.observationId,scheme,value,status,o.reason??null,filmId,nextPlan.manifestId,col(o.kind,payload.value),payload.observedAt,payload.source,payload.sourceRef??null,payload.ingestedAt??null,at]],
+   item:{table:'personal_source_observation',key:{source_key:o.sourceKey,kind:o.kind,observation_id:o.observationId},expect:{status,film_id:filmId,value:col(o.kind,payload.value),observed_at:payload.observedAt,source:payload.source,source_ref:payload.sourceRef??null,claimed_scheme:scheme,claimed_value:value,reason:o.reason??null},preimage:null}});
  }
  const settleOne=async(key,filmId)=>{
   const [sourceKey,kind,observationId]=[key.split('|')[0],key.split('|')[1],key.split('|').slice(2).join('|')];
-  const row=await one(db,'SELECT status,film_id FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?',[sourceKey,kind,observationId]);
+  const row=await one(db,'SELECT status,film_id,reason FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?',[sourceKey,kind,observationId]);
   if(!row)throw refuse('catchup_conflict','settle '+key);
   if(row.status==='attributed'&&row.film_id===filmId){counts.replay++;return;}
   if(row.status!=='pending'&&row.status!=='conflict')throw refuse('catchup_conflict','settle '+key);
-  evidence.push(['UPDATE personal_source_observation SET status=?,reason=NULL,film_id=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?',['attributed',filmId,sourceKey,kind,observationId,row.status]]);
+  evidence.push({statement:['UPDATE personal_source_observation SET status=?,reason=NULL,film_id=? WHERE source_key=? AND kind=? AND observation_id=? AND status=?',['attributed',filmId,sourceKey,kind,observationId,row.status]],
+   item:{table:'personal_source_observation',key:{source_key:sourceKey,kind,observation_id:observationId},expect:{status:'attributed',film_id:filmId,reason:null},preimage:{status:row.status,film_id:row.film_id,reason:row.reason??null}}});
  };
  for(const key of delta.detail.sourceObservations.settled){
   const d=settled.get(key);
@@ -274,16 +304,17 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   const fact=[...nextPlan.plannedFacts,...nextPlan.plannedFloors].find(f=>f.observationId===id);
   await settleOne(key,fact?fact.filmId:null);
  }
- for(let i=0;i<evidence.length;i+=CHUNK)await touch(evidence.slice(i,i+CHUNK));
+ for(let i=0;i<evidence.length;i+=CHUNK)await touch(evidence.slice(i,i+CHUNK).map(row=>row.statement),evidence.slice(i,i+CHUNK).map(row=>row.item));
  const lineage=[];
  const lineageBy=new Map(nextPlan.lineage.map(l=>[l.legacyKey,l]));
  for(const key of delta.detail.lineage.added){
   const row=await one(db,'SELECT film_id FROM personal_lineage WHERE legacy_key=?',[key]);
   const want=lineageBy.get(key);
   if(row){if(row.film_id!==want.filmId)throw refuse('catchup_conflict','lineage '+key);counts.replay++;continue;}
-  lineage.push(['INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES (?,?,?,?)',[want.legacyKey,want.filmId,want.manifestId,at]]);
+  lineage.push({statement:['INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES (?,?,?,?)',[want.legacyKey,want.filmId,want.manifestId,at]],
+   item:{table:'personal_lineage',key:{legacy_key:want.legacyKey},expect:{film_id:want.filmId},preimage:null}});
  }
- for(let i=0;i<lineage.length;i+=CHUNK)await touch(lineage.slice(i,i+CHUNK));
+ for(let i=0;i<lineage.length;i+=CHUNK)await touch(lineage.slice(i,i+CHUNK).map(row=>row.statement),lineage.slice(i,i+CHUNK).map(row=>row.item));
  return counts;
 }
 
@@ -413,11 +444,19 @@ export async function flipStageA(db,cutover,{at}={}){
  }
  if(!listing||listing.mode!=='sealed'||!pointer||Number(listing.captured_through)!==Number(pointer.version))throw refuse('listing_not_sealed');
  if(Number(listing.generation)!==pinnedListing.generation||Number(listing.captured_through)!==pinnedListing.capturedThrough||Number(pointer.version)!==pinnedListing.pointerVersion)throw refuse('listing_not_sealed');
+ const claims=cutover.plan.freezeClaims;
+ if(claims){
+  const liveClaims=await one(db,'SELECT mode,cutover,generation FROM film_person_authority WHERE id=1');
+  if(!liveClaims||liveClaims.mode!==claims.mode||liveClaims.cutover!==claims.cutover||Number(liveClaims.generation)!==Number(claims.generation))throw refuse('claims_moved');
+  if(Number(pointer.version)!==Number(cutover.plan.freezeWatchlistVersion))throw refuse('freeze_watchlist_moved');
+ }
  const keyed=await listingParity({DB:db},{legacyFacts:approved.listing.legacyFacts});
  if(!keyed.ok||Number(keyed.missing)!==0)throw refuse('listing_not_sealed',keyed.reason||'keyed');
- const guard="INSERT INTO personal_guard (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM personal_guard WHERE id=1) AND EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?) AND EXISTS (SELECT 1 FROM watchlist_listing_capability WHERE id=1 AND mode='sealed' AND generation=? AND captured_through=?) AND EXISTS (SELECT 1 FROM watchlist_current WHERE id=1 AND version=?) AND (SELECT COUNT(*) FROM personal_stage WHERE stage='B')=? AND (SELECT COUNT(*) FROM personal_stage WHERE stage='C')=? AND NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='B' AND (state<>? OR generation<>? OR IFNULL(flip_generation,-1)<>?)) AND NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND (state<>? OR generation<>? OR IFNULL(flip_generation,-1)<>?)) AND "+(beforeA?"EXISTS (SELECT 1 FROM personal_stage WHERE stage='A' AND state='closed' AND generation=? AND flip_generation IS NULL)":"NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='A')")+" THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok";
+ const claimSql=claims?" AND EXISTS (SELECT 1 FROM film_person_authority WHERE id=1 AND mode=? AND cutover=? AND generation=?)":"";
+ const guard="INSERT INTO personal_guard (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM personal_guard WHERE id=1) AND EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?) AND EXISTS (SELECT 1 FROM watchlist_listing_capability WHERE id=1 AND mode='sealed' AND generation=? AND captured_through=?) AND EXISTS (SELECT 1 FROM watchlist_current WHERE id=1 AND version=?) AND (SELECT COUNT(*) FROM personal_stage WHERE stage='B')=? AND (SELECT COUNT(*) FROM personal_stage WHERE stage='C')=? AND NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='B' AND (state<>? OR generation<>? OR IFNULL(flip_generation,-1)<>?)) AND NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND (state<>? OR generation<>? OR IFNULL(flip_generation,-1)<>?)) AND "+(beforeA?"EXISTS (SELECT 1 FROM personal_stage WHERE stage='A' AND state='closed' AND generation=? AND flip_generation IS NULL)":"NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='A')")+claimSql+" THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok";
  const params=[Number(ratings.generation),Number(listing.generation),Number(listing.captured_through),Number(pointer.version),b.n,c.n,b.state,b.generation,b.flip,c.state,c.generation,c.flip];
  if(beforeA)params.push(Number(beforeA.generation));
+ if(claims)params.push(claims.mode,claims.cutover,claims.generation);
  const flip=beforeA
   ?['UPDATE personal_stage SET state=\'open\', generation=generation+1, flip_generation=generation+1, updated_at=? WHERE stage=\'A\' AND state=\'closed\' AND generation=? AND flip_generation IS NULL',[at,Number(beforeA.generation)]]
   :['INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES (\'A\',\'open\',1,1,?)',[at]];

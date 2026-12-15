@@ -36,6 +36,14 @@ export function executionClosure(root=ROOT){
  visit(path.join(root,'scripts/personal-stage-a-production.mjs'));
  return [...seen].sort(([a],[b])=>a<b?-1:1).map(([file,digest])=>file+' '+digest);
 }
+export function intentFromReceipt(text){
+ const lines=String(text||'').split('\n').map(line=>line.trim()).filter(Boolean);
+ for(let i=lines.length-1;i>=0;i--){
+  try{const row=JSON.parse(lines[i]);if(row?.batch?.phase==='intent'&&Array.isArray(row.batch.items))return row.batch;}
+  catch{return null;}
+ }
+ return null;
+}
 export function flipReadback({stage,ratings,expected}={}){
  const applied=stage&&stage.state==='open'&&Number(stage.generation)===Number(stage.flip_generation)&&Number(stage.generation)===Number(expected?.flipGeneration)&&Number(ratings?.generation)===Number(expected?.compatGeneration);
  if(applied)return 'applied_after_error';
@@ -93,8 +101,7 @@ const receiptFd=fs.openSync(receipts,'wx',0o600);
 fs.writeSync(receiptFd,JSON.stringify({at,command,intent:true,bookmarkBefore,cutoverDigest:cutover.plan?.digest||null,expectedFlip})+'\n');
 let outcome;
 try{
- let lastIntent=null;
- outcome=command==='--catch-up'?await applyCatchUp(db,cutover,{at,onBatch:batch=>{if(batch.phase==='intent')lastIntent=batch;fs.writeSync(receiptFd,JSON.stringify({at,batch})+'\n');}}):await flipStageA(db,cutover,{at});
+ outcome=command==='--catch-up'?await applyCatchUp(db,cutover,{at,onBatch:batch=>{fs.writeSync(receiptFd,JSON.stringify({at,batch})+'\n');}}):await flipStageA(db,cutover,{at});
 }catch(error){
  const code=error?.code||'outcome_unknown';
  let bookmarkAfter=null;
@@ -107,7 +114,7 @@ try{
     const stage=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
     const ratings=await db.prepare('SELECT generation FROM ratings_domain_authority WHERE id=1').first();
     readback=flipReadback({stage,ratings,expected:expectedFlip});
-   }else readback=await classifyAttempt(db,lastIntent);
+   }else readback=await classifyAttempt(db,intentFromReceipt(fs.readFileSync(receipts,'utf8')));
   }catch{readback='unknown';}
   fs.writeSync(receiptFd,JSON.stringify({at,readback})+'\n');
  }

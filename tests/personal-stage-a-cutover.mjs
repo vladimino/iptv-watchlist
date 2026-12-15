@@ -13,7 +13,7 @@ import {spawnSync} from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
-import {flipReadback,executionClosure,acceptCutover} from '../scripts/personal-stage-a-production.mjs';
+import {flipReadback,executionClosure,acceptCutover,intentFromReceipt} from '../scripts/personal-stage-a-production.mjs';
 import {world,sql,rows} from './personal-facts-support.mjs';
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
 
@@ -40,7 +40,7 @@ async function rawLegacy({later=false}={}){
   ...Object.entries(records).flatMap(([k,v])=>docRows(RECORD_PREFIX+k+'.json',v,'r-'+k)),
  ];
  const claims=[claim('film:a','letterboxd','aaa'),claim('film:a','tmdb','101')];
- const watchlist={current:{version:2,snapshot_id:'s2',revision:3,effects_drained_version:2},snapshots:[{snapshot_id:'s2',version:2,observed_at:T(2)}],members:[{snapshot_id:'s2',lid:'aaa'}],changes:[],ledger:[]};
+ const watchlist={current:{version:0,snapshot_id:null,revision:1,effects_drained_version:0},snapshots:[],members:[],changes:[],ledger:[]};
  return {pins:{before:{ratings:{mode:'d1',cutover:'open',generation:7},claimAuthority:{mode:'r2',cutover:'open',generation:0},watchlistCurrent:watchlist.current},after:{}},documents,claims,watchlist};
 }
 const setsOf=raw=>({documents:raw.documents,claims:raw.claims,snapshots:raw.watchlist.snapshots,members:raw.watchlist.members,changes:raw.watchlist.changes,ledger:raw.watchlist.ledger});
@@ -109,10 +109,19 @@ await acceptCutover(round,{expectDigest:round.plan.digest,closureDigest});
 await assert.rejects(acceptCutover(round,{expectDigest:round.plan.digest,closureDigest:'0'.repeat(64)}),e=>e.message==='closure_mismatch');
 const batches=[];
 const first=await applyCatchUp(db,round,{at:AT,onBatch:batch=>batches.push(batch)});
-const intent=batches.find(batch=>batch.phase==='intent'&&batch.rows?.length);
-assert.ok(intent);
+const intent=batches.find(batch=>batch.phase==='intent'&&batch.items?.length);
+assert.ok(intent.items.every(item=>item.table&&item.key&&item.expect&&Object.hasOwn(item,'preimage')));
 assert.equal(await classifyAttempt(db,intent),'applied_after_error');
-assert.equal(await classifyAttempt(db,{rows:[{filmId:'film:missing',kind:'rating'}]}),'not_applied');
+const changed=intent.items.find(item=>item.preimage&&JSON.stringify(item.preimage)!==JSON.stringify(item.expect));
+assert.ok(changed);
+assert.equal(await classifyAttempt(db,{items:[{...changed,expect:changed.preimage,preimage:changed.expect}]}),'unknown');
+assert.equal(await classifyAttempt(db,{provedNoncommit:true,items:[{...changed,expect:{...changed.expect,value:-1},preimage:changed.expect}]}),'not_applied');
+assert.equal(await classifyAttempt(db,{items:[{table:'personal_fact',key:{film_id:'film:missing',kind:'rating'},expect:{value:1},preimage:null}]}),'unknown');
+assert.equal(await classifyAttempt(db,{provedNoncommit:true,items:[{table:'personal_fact',key:{film_id:'film:missing',kind:'rating'},expect:{value:1},preimage:null}]}),'not_applied');
+const receipt=batches.filter(batch=>batch.phase==='intent').map(batch=>JSON.stringify({at:AT,batch})).join('\n')+'\n';
+const durable=intentFromReceipt(receipt);
+assert.equal(durable?.digest,batches.filter(batch=>batch.phase==='intent').at(-1).digest);
+assert.ok(durable.items.length);
 assert.equal(batches.filter(batch=>batch.phase==='committed').length,batches.filter(batch=>batch.phase==='intent').length);
 assert.ok(first.written>0);
 const again=await applyCatchUp(db,cutover,{at:AT});
@@ -123,6 +132,8 @@ sql(file,`INSERT INTO personal_stage (stage,state,generation,flip_generation,upd
 await assert.rejects(flipStageA(db,cutover,{at:AT}),e=>e.code==='listing_not_sealed');
 sql(file,LISTING_SQL);
 sql(file,`INSERT INTO watchlist_listing_capability (id,mode,generation,captured_through,updated_at) VALUES (1,'sealed',1,${pointerVersion},'${AT}');`);
+const movedClaims={prepare(text){const stmt=db.prepare(text);if(text.includes('FROM film_person_authority'))return {bind(){return this;},async first(){return {mode:'r2',cutover:'open',generation:9};},async all(){return {results:[]};},async run(){return {};}};return stmt;},batch:list=>db.batch(list)};
+await assert.rejects(flipStageA(movedClaims,round,{at:AT}),e=>e.code==='claims_moved');
 const generationBefore=rows(file,'SELECT generation FROM ratings_domain_authority')[0].generation;
 const racing={prepare:sql=>db.prepare(sql),batch(list){sql(file,'UPDATE ratings_domain_authority SET generation=generation+9 WHERE id=1');return db.batch(list);}};
 await assert.rejects(flipStageA(racing,cutover,{at:AT}),e=>e.code==='ratings_generation_moved');
