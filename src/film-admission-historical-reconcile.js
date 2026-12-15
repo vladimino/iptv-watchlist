@@ -25,7 +25,9 @@ export const ALIAS_PAGE_SQL="SELECT film_id, value FROM film_alias WHERE film_id
 // Rows the alias primary-key range can visit, including other kinds. The returned short codes are not that count.
 export const ALIAS_RANGE_COUNT_SQL="SELECT COUNT(*) AS n FROM film_alias WHERE film_id > ? AND film_id <= ?";
 export const REDIRECT_PAGE_SQL="SELECT from_id, to_film_id FROM film_redirect WHERE from_id > ? AND from_id <= ? ORDER BY from_id";
-export const VALUE_LOOKUP_SQL="SELECT film_id, trusted, conflicting FROM film_external_id WHERE scheme = ? AND value = ? ORDER BY film_id";
+export const LOOKUP_PROBE_LIMIT=LOOKUP_ROW_CAP+1;
+// Indexed cap+1 probe. The reader stops when this many rows come back and does not ask for the rest.
+export const VALUE_LOOKUP_SQL="SELECT film_id, trusted, conflicting FROM film_external_id WHERE scheme = ? AND value = ? ORDER BY film_id LIMIT ?";
 export const INDEX_PRESENT_SQL="SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?";
 
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -85,7 +87,7 @@ export function classifyFilm(film,lookups){
  const identity=film.canonicalIdentity??film.canonical_identity??null;
  const tmdb=trustedTmdb.length===1&&TMDB.test(trustedTmdb[0])?trustedTmdb[0]:null;
  const identityBad=identity!=null&&(tmdb==null||identity!=='tmdb:'+tmdb);
- if(aliases.some(value=>!LID.test(value)))return finish(film,'insufficient_evidence','invalid_stored_identifier',groups,{tmdb});
+ if(aliases.some(value=>!LID.test(value))||trustedLid.some(value=>!LID.test(value)))return finish(film,'insufficient_evidence','invalid_stored_identifier',groups,{tmdb});
  if(badFlag||unsettled||trustedTmdb.length>1||trustedLid.length>1||identityBad||film.redirectTo){
   groups.add('owner_collision');
   return finish(film,'conflict','owner_collision',groups,{tmdb});
@@ -135,31 +137,47 @@ export function classifyFilm(film,lookups){
  return finish(film,'lead',aliases.length===1?'stored_alias_needs_adr_0184_proof':'historical_id_needs_proof',groups,{tmdb,proposedLid:proposed});
 }
 
-// Two Films that propose the same lid are not both clear. Neither becomes an S10 candidate.
+function storedLids(film){
+ const lids=new Set();
+ for(const code of film.shortCodes||[])if(LID.test(String(code)))lids.add(String(code));
+ const historical=historicalLid(film.id);
+ if(historical)lids.add(historical);
+ for(const claim of film.claims||[])if(claim.scheme==='letterboxd'&&LID.test(String(claim.value)))lids.add(String(claim.value));
+ return lids;
+}
+
+// A lid stored on another Film counts even when that Film is not a lead: a trusted claim, an alias or a historical suffix.
 export function classifyCorpus(films,lookupsFor){
  const rows=films.map(film=>classifyFilm(film,typeof lookupsFor==='function'?lookupsFor(film):lookupsFor));
- const byLid=new Map();
- for(const row of rows){
-  if(row.disposition!=='lead'||!row.proposedLid)continue;
-  const list=byLid.get(row.proposedLid)||[];
-  list.push(row);
-  byLid.set(row.proposedLid,list);
- }
- for(const list of byLid.values()){
-  if(list.length<2)continue;
-  for(const row of list){
-   row.disposition='conflict';
-   row.reason='proposed_lid_shared';
-   if(!row.groups.includes('owner_collision'))row.groups.push('owner_collision');
-   row.groups.sort();
+ const carriers=new Map();
+ films.forEach(film=>{
+  for(const lid of storedLids(film)){
+   const list=carriers.get(lid)||[];
+   list.push(film.id);
+   carriers.set(lid,list);
   }
- }
+ });
+ rows.forEach((row,index)=>{
+  const shared=[...storedLids(films[index])].some(lid=>(carriers.get(lid)||[]).some(id=>id!==row.id));
+  if(!shared||(row.disposition!=='lead'&&row.disposition!=='no_change'))return;
+  row.disposition='conflict';
+  row.reason='proposed_lid_shared';
+  if(!row.groups.includes('owner_collision'))row.groups.push('owner_collision');
+  row.groups.sort();
+ });
  return rows;
 }
 
-export function privateDigest(films){
- const lines=films.map(film=>[film.id,film.disposition,film.reason,film.tmdb??'',film.proposedLid??'',(film.groups||[]).join(',')].join('\t')).sort();
- return createHash('sha256').update(lines.join('\n')).digest('hex');
+function evidenceLine(bundle){
+ const claims=[...(bundle.claims||[])].map(row=>[row.scheme,String(row.value),Number(row.trusted),Number(row.conflicting),String(row.provenance_json??row.provenanceJson??'')].join('\u001f')).sort();
+ const aliases=[...(bundle.shortCodes||[])].map(String).sort();
+ const lookups=Object.keys(bundle.lookups||{}).sort().map(key=>key+'='+JSON.stringify([...(bundle.lookups[key]||[])].map(row=>[String(row.film_id??row.filmId),Number(row.trusted),Number(row.conflicting)]).sort()));
+ return [bundle.id,String(bundle.canonicalIdentity??bundle.canonical_identity??''),String(bundle.redirectTo??''),claims.join('\u001e'),aliases.join('\u001e'),lookups.join('\u001e')].join('\t');
+}
+
+// Digest of the stored rows the pass used, not of the disposition. The published aggregate stays counts only.
+export function privateDigest(bundles){
+ return createHash('sha256').update(bundles.map(evidenceLine).sort().join('\n')).digest('hex');
 }
 
 export function comparePasses(left,right){
@@ -199,22 +217,22 @@ export function aggregate(films){
  return {films:films.length,byDisposition,byGroup,intersections,leadCount:byDisposition.lead,candidateCount:byDisposition.s10_candidate};
 }
 
-// An estimate, not a bound. `boundIfCapsEnforced` counts every alias-range row and caps each value lookup at LOOKUP_ROW_CAP.
-// The reader stops when a lookup returns more than that cap or when film rows exceed FILM_ROW_STOP.
-export function estimateCost({filmRows,claimRows,aliasRangeRows,redirectRows,valueLookups}){
+// An estimate of one forward pass. It is not a total: it does not add the alias range count on top of the alias page, the cap+1 overflow row, index preflight, the terminal empty page, or the second pass.
+export function estimateCost({filmRows,valueLookups}){
  const pages=filmRows===0?0:Math.ceil(filmRows/PAGE_SIZE);
  return {
   kind:'estimate',
   notABound:true,
+  scope:'one_forward_pass_only',
   pageSize:PAGE_SIZE,
   filmPages:pages,
   indexedStatements:pages*5+valueLookups,
   stop:filmRows>FILM_ROW_STOP?'film_row_stop':'continue',
-  boundIfCapsEnforced:filmRows+claimRows+aliasRangeRows+redirectRows+valueLookups*LOOKUP_ROW_CAP,
  };
 }
 
+// `rows` is the result of VALUE_LOOKUP_SQL with LIMIT LOOKUP_PROBE_LIMIT. One extra row means the cap overflowed; the statement did not read past that limit.
 export function acceptLookup(rows){
- if(!Array.isArray(rows)||rows.length>LOOKUP_ROW_CAP)return {ok:false,stop:'lookup_row_cap'};
+ if(!Array.isArray(rows)||rows.length>=LOOKUP_PROBE_LIMIT)return {ok:false,stop:'lookup_row_cap'};
  return {ok:true,rows};
 }
