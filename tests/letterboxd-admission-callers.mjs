@@ -493,9 +493,6 @@ const file=fresh('d1'),env=world(file);
  reset();
  const body={origin:{archiveSha256:'c'.repeat(64),generatedAt:'2026-11-20T10:00:00.000Z',generatedAtSource:'archive_name'},chunk:0,items:[{lid:'Bz1',facts:{watched:true},tmdb:'700001',identity:'inferred',admit:{title:'Baseline',year:1999}}]};
  const before=JSON.stringify([...r2.entries()]);
- const response=await Facts.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),env,'/api/letterboxd/baseline/commit');
- assert.equal(response.status,404);
- assert.equal(JSON.stringify([...r2.entries()]),before);
  await assert.rejects(()=>Facts.commitBaselineChunk(env,body),error=>error.code==='invalid_request');
  assert.equal(JSON.stringify([...r2.entries()]),before);
 }

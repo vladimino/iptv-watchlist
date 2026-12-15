@@ -888,7 +888,7 @@ function recordRatingChange(record,incoming,effective){
    if(current){if(current.itemsHash!==hash)throw new FactsError('chunk_conflict','This chunk was opened with other items');intent=current;return null;}
    intent={schemaVersion:1,archiveSha256:sha,chunk,itemsHash:hash,origin,films:items.map(item=>item.lid),viewBefore:before,openedAt:new Date().toISOString()};return intent;
   });
-  const counts={},films=[],records=[],terminalGuards=[];let conflicts=0;
+  const counts={},films=[],records=[];let conflicts=0;
   for(const item of items){
    const links={letterboxd:item.lid,tmdb:item.tmdb};
    const factKey=await linkOrNote(env,links);
@@ -908,20 +908,13 @@ function recordRatingChange(record,incoming,effective){
    }
   }
   const entries=films.map(film=>film.conflict?film:{...film,observations:film.observations.map(({fact,observationId})=>({fact,observationId}))});
-  // AIR-602 (review of PR #1018): every terminal verdict of this chunk (a conflict, another code on the Film, a refusal after the link) was computed against an operation history; the receipt records them, so the
-  // history must still be the one observed. The receipt is an R2 document and cannot carry the assertion: it is checked immediately before the write, and a moved history stops the chunk before its receipt (re-send).
-  // ADR 0222: at `d1` the receipt is a D1 document and carries every observed history assertion in the SAME batch (no separate re-check); a refused batch stops the chunk before its receipt.
   const next={schemaVersion:1,archiveSha256:sha,chunk,itemsHash:hash,origin,committedAt:new Date().toISOString(),films:films.length,conflicts,outcomes:counts,entries,viewBefore:intent.viewBefore};
-  const sealed=await casJSON(env,importKey(sha,chunk,'receipt'),null,current=>current?null:next,{extra:terminalGuards.map(guard=>guard.statement)});
+  const sealed=await casJSON(env,importKey(sha,chunk,'receipt'),null,current=>current?null:next);
   if(sealed&&sealed.refused===true)throw new FactsError('admission_not_settled','The operation history of an admission moved: the chunk stops before its receipt');
   // After the receipt: a claim is never written for a chunk whose commit could still fail.
   await ensureChunkClaims(env,items,films);
   return {...next,replay:false};
  }
 
- // Owner-only route (the whole Worker is behind Cloudflare Access); every production commit is a separate owner-approved operation.
- async function handleBaselineRequest(){
-  return new Response(JSON.stringify({error:'Not found',code:'retired'}),{status:404,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
- }
- return {linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,handleBaselineRequest,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
+ return {linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
 })();

@@ -51,8 +51,6 @@ function bucket(){
 }
 const ctx=vm.createContext({crypto:webcrypto,TextEncoder,console,Date,JSON,Map,Set,Response,Request,URL});
 const F=vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8')+';LetterboxdFacts',ctx);installRawViewProjection(ctx); // AIR-558
-const workerFetch=env=>async(url,init)=>{const request=new Request(url,init),response=await F.handleBaselineRequest(request,env,new URL(url).pathname);return {ok:response.ok,status:response.status,json:()=>response.json()};};
-
 const scratch=await mkdtemp(path.join(os.tmpdir(),'iptv-lb-baseline-'));
 try{
  // Invented export: two films whose codes are stored ids, one unmatched film.
@@ -103,14 +101,23 @@ try{
  const emptySnap=path.join(scratch,'empty-snapshot');await mkdir(path.join(emptySnap,'objects'),{recursive:true});
  await writeFile(path.join(emptySnap,'manifest.json'),JSON.stringify({schemaVersion:1,source:{kind:'cloudflare-r2-s3',bucket:'iptv',readOnly:true},status:'consistent_fenced',noGoReasons:[],fence:{ok:true,keys:[]},changes:[],baselineIdentity:{programmeRunId:'run-test'},objects:[]}));
  await assert.rejects(buildExclusion({zip:zipPath,plan:output,snapshot:emptySnap,viewIndexFile:d1Main,output:path.join(scratch,'exclusion-bad.json'),now}));
+ const inferredDir=path.join(scratch,'inferred-plan');await mkdir(inferredDir);
+ const inferredLines=fs.readFileSync(path.join(output,'plan.jsonl'),'utf8').trim().split('\n').map(line=>JSON.parse(line));
+ inferredLines[0].item.identity='inferred';
+ const inferredText=inferredLines.map(line=>JSON.stringify(line)).join('\n')+'\n';
+ const inferredOrigin=JSON.parse(fs.readFileSync(path.join(output,'origin.json'),'utf8'));
+ inferredOrigin.planSha256=sha256(inferredText);inferredOrigin.identityPolicy='inferred_included';
+ fs.writeFileSync(path.join(inferredDir,'plan.jsonl'),inferredText);
+ fs.writeFileSync(path.join(inferredDir,'origin.json'),JSON.stringify(inferredOrigin));
+ const inferredOut=path.join(scratch,'exclusion-inferred.json');
+ await assert.rejects(buildExclusion({zip:zipPath,plan:inferredDir,snapshot:snapshotDir,viewIndexFile:d1Main,output:inferredOut,now}),/does not reproduce/);
+ assert.equal(fs.existsSync(inferredOut),false);
 
  for(const file of ['src/letterboxd-facts.js','src/worker.js','src/domain/prediction-confidence.js','src/enrichment.js','src/sources.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/env\??\.(LETTERBOXD_BASELINE_IMPORT|LETTERBOXD_FACTS)|baselineEnabled|factsEnabled|import_disabled|facts_disabled/,file+' reads no baseline import or facts switch');
  assert.equal(fs.readFileSync('src/worker.js','utf8').includes("'/api/letterboxd/baseline/'"),false);
  const b=bucket(),on={BUCKET:b};
  const {chunks}=await loadVerifiedPlan({zip:zipPath,output,now});
  const body={origin:{archiveSha256:origin.archiveSha256,generatedAt:origin.generatedAt,generatedAtSource:origin.generatedAtSource},chunk:0,items:chunks[0]};
- const retired=await F.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),on,'/api/letterboxd/baseline/commit');
- assert.equal(retired.status,404);assert.equal(b.puts,0);
  await b.put('enrichment/view-index.json',JSON.stringify({Cd2:{actualRating:3}}));
  b.failOnce(key=>key===F.recordKey('lb-Cd2'));
  await assert.rejects(()=>F.commitBaselineChunk(on,body));

@@ -204,8 +204,6 @@ const diaryItem={lid:'Ab1',tmdb:'900001',title:'Fixture',year:1999,filmPath:'/fi
  const plainItem={lid:'Bz2',facts:{watched:true}};
  setMarker(f,'closed');
  const stored=JSON.stringify([...records.entries()]);puts.length=0;
- const http=await Facts.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body([admitItem]))}),env,'/api/letterboxd/baseline/commit');
- assert.equal(http.status,404);assert.equal(JSON.stringify([...records.entries()]),stored);assert.deepEqual(puts,[]);
  await assert.rejects(()=>Facts.commitBaselineChunk(env,body([admitItem])),error=>error.code==='invalid_request');
  await assert.rejects(()=>Facts.commitBaselineChunk(env,body([plainItem,admitItem])),error=>error.code==='invalid_request');
  assert.equal(JSON.stringify([...records.entries()]),stored);
