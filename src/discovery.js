@@ -977,8 +977,13 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   }
  };
  // ADR 0232 (AIR-743): the lawful owner of this generation records a pending receipt for every captured Watchlist change that has none. Best effort and bounded; capture off or absent acknowledgement objects do nothing, and a refusal never fails the chunk. Settlement itself runs after the replay slice, so this recording does not spend that slice.
+ const receiptSameRun=!!last?.programmeRunId&&last.programmeRunId===source.programmeRunId;
+ let receiptResume=null;
  if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoveryAck!=='undefined'&&typeof WatchlistDiscoveryAck.recordPendingReceipts==='function'){
-  try{await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId});}catch{}
+  try{
+   const recorded=await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,afterVersion:receiptSameRun&&Number.isInteger(last?.receiptAfter)?last.receiptAfter:null});
+   receiptResume=Number.isInteger(recorded?.resumeAfter)?recorded.resumeAfter:null;
+  }catch{}
  }
  const selectAfter=typeof last?.selectAfter==='string'?last.selectAfter:'';
  const touchAfter=typeof last?.touchAfter==='string'?last.touchAfter:'';
@@ -1467,7 +1472,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  if(!selected.items.length&&remaining===0)nextAfter=selected.after||'';
  const nextTouchAfter=selected.touches.length?selected.touchAfter||touchAfter:touchAfter;
- const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||replayRun.complete===false||(bindRun&&bindRun.complete===false&&!bindRun.stale)||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),replayStats,timings};
+ const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||replayRun.complete===false||(bindRun&&bindRun.complete===false&&!bindRun.stale)||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),replayStats,timings};
  try{await fence();}catch(e){throw lost(e,'final');}
  // `preCommitMs` is what the stored status carries: the time up to its own write. The status write, the continuation
  // checkpoint and the total through that checkpoint are measured after the writes and reach only the returned

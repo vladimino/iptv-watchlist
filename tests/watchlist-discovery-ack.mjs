@@ -220,3 +220,52 @@ sqlite(late,"UPDATE letterboxd_slot SET status='finished', closed_at='"+T+"' WHE
 const lateSettled=await Ack.acknowledgeChange(d1Standin(late),{snapshotId:latePub.snapshotId,kind:lateChange.kind,lid:lateChange.lid,version:1,state:'settled',programmeGeneration:'prog-1',identity:'film:'+lateChange.lid,expectedIdentity:null,expectedProgramme:'prog-1',expectedRevision:1,metadataState:'ready',servingState:'absent'},{now:NOW,leaseId:'lease-1'});
 assert.equal(lateSettled.ok,true,JSON.stringify(lateSettled));
 assert.equal(rows(late,"SELECT slot_status, closed_at FROM watchlist_discovery_ack WHERE snapshot_id='"+latePub.snapshotId+"'")[0].slot_status,'finished');
+
+// A later receipt is not a prefix. The selector records the earlier change, and a covered run of snapshots does not hide the hole or scan every pending handoff.
+const gapFile=fresh();
+assert.equal((await Ack.installWatermark(d1Standin(gapFile),{now:NOW,epoch:3})).outcome,'installed');
+const gapPub=await Watchlist.publishSnapshot(d1Standin(gapFile),[film(20),film(21)],{scanId:'gap',observedAt:T,runId:'run-gap',slotKey:SLOT},{now:NOW,epoch:3});
+const gapChanges=rows(gapFile,"SELECT kind, lid FROM watchlist_change WHERE snapshot_id='"+gapPub.snapshotId+"' ORDER BY kind, lid");
+assert.equal(gapChanges.length,2);
+assert.equal((await Ack.acknowledgeChange(d1Standin(gapFile),{snapshotId:gapPub.snapshotId,kind:gapChanges[1].kind,lid:gapChanges[1].lid,version:1,state:'pending',dueAt:DUE,programmeGeneration:'prog-1',identity:null},{now:NOW,leaseId:'lease-1'})).reason,'conflict','a later change is not admitted while an earlier one has no receipt');
+sqlite(gapFile,"INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, slot_status, programme_generation, state, due_at, reason, revision, updated_at) VALUES ('"+gapPub.snapshotId+"','"+gapChanges[1].kind+"','"+gapChanges[1].lid+"',1,'"+SLOT+"','"+T+"','finished','prog-1','pending','"+DUE+"','pending',1,'"+T+"');");
+const recordedGap=await Ack.recordPendingReceipts(d1Standin(gapFile),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>NOW,limit:25});
+assert.equal(recordedGap.ok,true,JSON.stringify(recordedGap));
+assert.equal(rows(gapFile,"SELECT lid FROM watchlist_discovery_ack WHERE snapshot_id='"+gapPub.snapshotId+"' AND lid='"+gapChanges[0].lid+"'").length,1,'the earlier change is recorded even though the later one already has a receipt');
+
+const covered=fresh();
+assert.equal((await Ack.installWatermark(d1Standin(covered),{now:NOW,epoch:3})).outcome,'installed');
+let coveredSql='';
+const sha='c'.repeat(64);
+for(let version=1;version<=9;version++){
+ const id='c'+version;
+ coveredSql+="INSERT INTO watchlist_staging (snapshot_id, attempt_id, expected_count, expected_sha256, started_at) VALUES ('"+id+"','a',0,'"+sha+"','"+T+"');";
+ coveredSql+="INSERT INTO watchlist_snapshot (snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key) VALUES ('"+id+"',"+version+",'scan','"+T+"','"+T+"',0,'"+sha+"',"+(version-1)+",'"+SLOT+"');";
+ coveredSql+="INSERT INTO watchlist_effect (snapshot_id, effect, status, attempts) VALUES ('"+id+"','discovery_handoff','pending',0);";
+}
+coveredSql+="INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES ('c9','added','early',0,NULL),('c9','added','late',1,NULL);";
+coveredSql+="INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, slot_status, programme_generation, state, due_at, reason, revision, updated_at) VALUES ('c9','added','late',9,'"+SLOT+"','"+T+"','finished','prog-1','pending','"+DUE+"','pending',1,'"+T+"');";
+sqlite(covered,coveredSql);
+const firstPass=await Ack.recordPendingReceipts(d1Standin(covered),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>NOW,limit:25});
+assert.equal(firstPass.recorded,0,'eight zero-change snapshots fill the visit budget before the hole');
+assert.equal(firstPass.resumeAfter,8);
+const secondPass=await Ack.recordPendingReceipts(d1Standin(covered),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>NOW,limit:25,afterVersion:firstPass.resumeAfter});
+assert.equal(secondPass.recorded,1);
+assert.equal(rows(covered,"SELECT lid FROM watchlist_discovery_ack WHERE snapshot_id='c9' AND lid='early'").length,1);
+
+const pendingPlan=fresh();
+sqlite(pendingPlan,"UPDATE watchlist_discovery_wake SET mode='capture', generation=1 WHERE id=1; INSERT INTO watchlist_discovery_watermark (id, version, updated_at) VALUES (1,0,'"+T+"');");
+let planSql='';
+for(let version=1;version<=1000;version++){
+ const id='p'+version;
+ planSql+="INSERT INTO watchlist_staging (snapshot_id, attempt_id, expected_count, expected_sha256, started_at) VALUES ('"+id+"','a',0,'"+sha+"','"+T+"');";
+ planSql+="INSERT INTO watchlist_snapshot (snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key) VALUES ('"+id+"',"+version+",'scan','"+T+"','"+T+"',0,'"+sha+"',"+(version-1)+",'"+SLOT+"');";
+ planSql+="INSERT INTO watchlist_effect (snapshot_id, effect, status, attempts) VALUES ('"+id+"','discovery_handoff','pending',0);";
+}
+sqlite(pendingPlan,planSql);
+const nextSql="SELECT s.snapshot_id, s.version FROM watchlist_snapshot s WHERE s.version>0 AND EXISTS (SELECT 1 FROM watchlist_effect e WHERE e.snapshot_id=s.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending') ORDER BY s.version LIMIT 1";
+const planned=spawnSync('sqlite3',[pendingPlan],{input:'.stats on\n'+nextSql+';\nEXPLAIN QUERY PLAN '+nextSql+';',encoding:'utf8'}).stdout;
+const plannedSteps=Number(/Virtual Machine Steps:\s+(\d+)/.exec(planned)[1]);
+assert.ok(plannedSteps<500,'the oldest pending snapshot is a version seek, not a sort of every pending handoff: '+plannedSteps);
+assert.match(planned,/USING INDEX sqlite_autoindex_watchlist_snapshot_/);
+assert.doesNotMatch(planned,/USE TEMP B-TREE FOR ORDER BY/);
