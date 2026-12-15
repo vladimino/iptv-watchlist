@@ -61,6 +61,7 @@ const {context, worker, resetCache} = loadArchiveWorker({now: NOW, console: {log
 vm.runInContext(scoped('src/film-person-authority.js', 'FilmPersonAuthority'), context);
 vm.runInContext(scopedImports('src/letterboxd-admission-authority.js', 'LetterboxdAdmissionAuthority', 'const {database,failed,one}=FilmPersonAuthority;\n'), context);
 vm.runInContext(scoped('src/letterboxd-admission-documents.js', 'LetterboxdAdmissionDocuments'), context);
+vm.runInContext(scopedImports('src/personal-stage-a-route.js', 'PersonalStageA', 'const {database}=FilmPersonAuthority;\nconst writeObservation=()=>{throw new Error("stage_a_write");};\nconst publishFloor=()=>{throw new Error("stage_a_floor");};\nconst guardsFromEnv=()=>[];\n'), context);
 const execution = {waitUntil() {}};
 let dbFile = freshFile();
 const env = () => ({BUCKET: bucket, DB: d1Standin(dbFile, {onBatch: async statements => {
@@ -218,6 +219,61 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   assert.equal(receiptRefused.status, 409);
   assert.equal(doc(dbFile, receiptKey).itemsHash, 'e'.repeat(64));
   assert.equal(records.has(receiptKey), false);
+}
+
+// Historical accepted chunk, written by commitBaselineChunk before any Admin confirmation.
+// Stage A is in the runtime and not flipped, so the shared writer stays on the document path.
+{
+  seed();
+  const Stage = vm.runInContext('PersonalStageA', context);
+  const marker = await Stage.stageAMarker(env());
+  assert.equal(marker.authority, 'legacy');
+  const Facts = vm.runInContext('LetterboxdFacts', context);
+  const bytes = bytesOf();
+  const sha = await shaOf(bytes);
+  const origin = {archiveSha256: sha, generatedAt: '2026-10-20T08:15:00.000Z', generatedAtSource: 'archive_name'};
+  const items = [{lid: 'a1', tmdb: '101', facts: {watched: true, rating: 4}, effectiveOn: {watched: '2026-09-01'}}];
+  const committed = await Facts.commitBaselineChunk(env(), {origin, chunk: 0, items});
+  assert.equal(committed.replay, false);
+  const receiptKey = 'letterboxd/imports/' + sha + '/chunks/0.receipt.json';
+  const sealed = doc(dbFile, receiptKey);
+  assert.equal(sealed.itemsHash, committed.itemsHash);
+  assert.equal(records.has(receiptKey), false);
+  const onceDoc = doc(dbFile, 'letterboxd/facts/films/tmdb-101.json');
+  assert.equal(onceDoc.rating.source, 'letterboxd_export');
+  assert.equal(onceDoc.watched.source, 'letterboxd_export');
+  const once = JSON.stringify(onceDoc);
+  const seen = await preview(bytes);
+  const batch = seen.body.batches.chunks.find(item => item.chunk === 0 && item.kind !== 'candidates');
+  assert.equal(batch.planHash, sealed.itemsHash);
+  const issued = await confirm(bytes, seen.body, 'apply-key-air910-06');
+  const written = await apply(bytes, issued.body.confirmation);
+  assert.equal(written.status, 200, JSON.stringify(written.body));
+  assert.equal(written.body.replayed, true);
+  assert.equal(written.body.writes, false);
+  assert.equal(written.body.baseline.replay, true, 'the matching receipt is returned by the shared writer');
+  assert.equal(JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json')), once);
+  assert.equal(doc(dbFile, receiptKey).itemsHash, sealed.itemsHash);
+
+  seed();
+  const openBytes = bytesOf();
+  const openSha = await shaOf(openBytes);
+  fault = text => text.includes('.receipt.json');
+  await assert.rejects(() => Facts.commitBaselineChunk(env(), {origin: {...origin, archiveSha256: openSha}, chunk: 0, items}));
+  const intent = doc(dbFile, 'letterboxd/imports/' + openSha + '/chunks/0.intent.json');
+  assert.equal(doc(dbFile, 'letterboxd/imports/' + openSha + '/chunks/0.receipt.json'), null);
+  const partial = JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json'));
+  assert.ok(partial.includes('letterboxd_export'));
+  const openSeen = await preview(openBytes);
+  const openBatch = openSeen.body.batches.chunks.find(item => item.chunk === 0 && item.kind !== 'candidates');
+  assert.equal(openBatch.planHash, intent.itemsHash);
+  const openIssued = await confirm(openBytes, openSeen.body, 'apply-key-air910-07');
+  const finished = await apply(openBytes, openIssued.body.confirmation);
+  assert.equal(finished.status, 200, JSON.stringify(finished.body));
+  assert.equal(finished.body.baseline.replay, false);
+  assert.equal(doc(dbFile, 'letterboxd/imports/' + openSha + '/chunks/0.receipt.json').itemsHash, intent.itemsHash);
+  assert.equal(JSON.stringify(doc(dbFile, 'letterboxd/facts/films/tmdb-101.json')), partial);
+  assert.equal(records.has('letterboxd/imports/' + openSha + '/chunks/0.intent.json'), false);
 }
 
 console.log('AIR-910 Admin recovery at admission d1: retired Worker prefix, accepted apply, intent resume, receipt replay passed');

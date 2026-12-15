@@ -230,10 +230,11 @@ const write=(env,filmId,kind,observation)=>writeObservation(env,{filmId,kind,obs
  for(const name of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name))){
   assert.ok(!/personal-aggregate|readPersonalAggregate/.test(fs.readFileSync('src/'+name,'utf8')),name+' does not import the dormant exit');
  }
- for(const file of ['build.mjs','scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-aggregate|readPersonalAggregate/.test(fs.readFileSync(file,'utf8')),file);
+ for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-aggregate|readPersonalAggregate/.test(fs.readFileSync(file,'utf8')),file);
+ assert.match(fs.readFileSync('build.mjs','utf8'),/personal-aggregate\.js/);
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
- for(const name of ['readPersonalAggregateSection','PERSONAL_AGGREGATE_SQL','personalSectionFromRead','PERSONAL_AGGREGATE_SOURCE'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
+ for(const name of ['readPersonalAggregateSection','personalSectionFromRead'])assert.ok(bundle.includes(name),'the Stage A aggregate exit is in the bundle: '+name);
  // The live personal section file is untouched in shape: source still ratings_view.
  const live=fs.readFileSync('src/film-aggregate.js','utf8');
  assert.ok(live.includes("source:'d1:ratings_view'")&&live.includes('FROM ratings_view WHERE alias_id IN'),'the live aggregate personal section still reads ratings_view');

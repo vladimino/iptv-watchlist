@@ -1,0 +1,245 @@
+// AIR-950: offline S9 classifier, real migration indexes, keyset pages, repeatability. Synthetic ids only.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {sqliteSync} from './sqlite-session.mjs';
+import {claimProvenanceOf} from '../src/historical-inferred-claim.js';
+import {spawnSync} from 'node:child_process';
+import {ALIAS_PAGE_SQL,ALIAS_RANGE_COUNT_SQL,CLAIMS_PAGE_SQL,FILM_PAGE_SQL,LOOKUP_PROBE_LIMIT,REDIRECT_PAGE_SQL,REQUIRED_INDEXES,VALUE_LOOKUP_SQL,acceptLookup,aggregate,classifyCorpus,classifyFilm,comparePasses,estimateCost,privateDigest,reconcilePages} from '../src/film-admission-historical-reconcile.js';
+
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-s9-'));
+process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
+const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
+const rows=(file,text)=>{const result=sqliteSync(['-json','-bail',file],{input:text,encoding:'utf8'});if(result.status!==0)throw new Error(result.stderr);const out=result.stdout.trim();return out?JSON.parse(out):[];};
+const file=path.join(root,'chain.sqlite');
+{
+ const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+ assert.equal(sqlite(file,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+}
+for(const name of REQUIRED_INDEXES)assert.equal(rows(file,`SELECT name FROM sqlite_master WHERE type='index' AND name='${name}'`)[0].name,name);
+function plan(sql){
+ const result=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+sql.replace(/\?/g,"'x'")+';',encoding:'utf8'});
+ if(result.status!==0)throw new Error(result.stderr);
+ return result.stdout;
+}
+assert.match(plan(FILM_PAGE_SQL),/USING INDEX sqlite_autoindex_film_1/);
+assert.match(plan(CLAIMS_PAGE_SQL),/INDEX sqlite_autoindex_film_external_id_1/);
+assert.doesNotMatch(plan(CLAIMS_PAGE_SQL),/TEMP B-TREE/);
+assert.match(plan(ALIAS_PAGE_SQL),/INDEX sqlite_autoindex_film_alias_1/);
+assert.match(plan(REDIRECT_PAGE_SQL),/USING INDEX sqlite_autoindex_film_redirect_1/);
+assert.match(VALUE_LOOKUP_SQL,/LIMIT \?$/);
+assert.doesNotMatch(VALUE_LOOKUP_SQL,/ORDER BY/);
+assert.match(plan(VALUE_LOOKUP_SQL),/USING INDEX film_external_id_by_scheme_value/);
+assert.doesNotMatch(plan(VALUE_LOOKUP_SQL),/TEMP B-TREE/);
+assert.match(plan(ALIAS_RANGE_COUNT_SQL),/INDEX sqlite_autoindex_film_alias_1/);
+
+const proven=(lid,tmdb)=>JSON.stringify(claimProvenanceOf({entry:{letterboxd:lid,tmdb},basis:'persisted_basis',evidenceKey:'ab'.repeat(32)}));
+const loose=JSON.stringify({source:'historical_inferred',rule:'historical_inferred_v1',tmdb:'4'});
+
+function ownLookups(film){
+ const map={};
+ const trusted=(film.claims||[]).filter(row=>row.scheme==='tmdb'&&row.trusted===1&&row.conflicting===0);
+ if(trusted.length===1)map['tmdb:'+trusted[0].value]=[{film_id:film.id,trusted:1,conflicting:0}];
+ const lids=new Set();
+ for(const row of film.claims||[])if(row.scheme==='letterboxd'&&row.trusted===1&&row.conflicting===0)lids.add(String(row.value));
+ for(const code of film.shortCodes||[])if(/^[A-Za-z0-9_-]{1,80}$/.test(code))lids.add(code);
+ const historical=/^film:(?!tmdb:)([A-Za-z0-9_-]{1,80})$/.exec(film.id);
+ if(historical)lids.add(historical[1]);
+ for(const lid of lids){
+  const held=(film.claims||[]).some(claim=>claim.scheme==='letterboxd'&&claim.value===lid&&claim.trusted===1&&claim.conflicting===0);
+  map['letterboxd:'+lid]=held?[{film_id:film.id,trusted:1,conflicting:0}]:[];
+ }
+ return map;
+}
+
+const films=[
+ {id:'film:tmdb:1',canonicalIdentity:'tmdb:1',claims:[{scheme:'tmdb',value:'1',trusted:1,conflicting:0}],shortCodes:[]},
+ {id:'film:tmdb:2',canonicalIdentity:'tmdb:2',claims:[{scheme:'tmdb',value:'2',trusted:1,conflicting:0},{scheme:'tmdb',value:'9',trusted:1,conflicting:0}],shortCodes:[]},
+ {id:'film:abc',canonicalIdentity:'tmdb:3',claims:[{scheme:'tmdb',value:'3',trusted:1,conflicting:0}],shortCodes:[]},
+ {id:'film:def',canonicalIdentity:'tmdb:4',claims:[{scheme:'tmdb',value:'4',trusted:1,conflicting:0},{scheme:'letterboxd',value:'def',trusted:1,conflicting:0,provenanceJson:proven('def','4')}],shortCodes:['def']},
+ {id:'film:tmdb:5',canonicalIdentity:'tmdb:5',claims:[{scheme:'tmdb',value:'5',trusted:1,conflicting:0}],shortCodes:['bad value']},
+ {id:'film:tmdb:6',canonicalIdentity:'tmdb:6',claims:[{scheme:'tmdb',value:'6',trusted:1,conflicting:0},{scheme:'letterboxd',value:'other',trusted:1,conflicting:0}],shortCodes:['zzz']},
+ {id:'film:ghi',canonicalIdentity:null,claims:[],shortCodes:[]},
+ {id:'film:tmdb:8',canonicalIdentity:'tmdb:8',claims:[{scheme:'tmdb',value:'8',trusted:1,conflicting:0},{scheme:'letterboxd',value:'hhh',trusted:0,conflicting:0}],shortCodes:[]},
+ {id:'film:tmdb:11',canonicalIdentity:'tmdb:11',claims:[{scheme:'tmdb',value:'11',trusted:1,conflicting:0},{scheme:'letterboxd',value:'loose',trusted:1,conflicting:0,provenanceJson:loose}],shortCodes:[]},
+];
+const classified=classifyCorpus(films,ownLookups);
+const byId=Object.fromEntries(classified.map(row=>[row.id,row]));
+assert.equal(byId['film:tmdb:1'].disposition,'no_change');
+assert.deepEqual(byId['film:tmdb:1'].groups,['lid_absent_allowed']);
+assert.equal(byId['film:tmdb:2'].disposition,'conflict');
+assert.equal(byId['film:abc'].disposition,'lead');
+assert.equal(byId['film:abc'].reason,'historical_id_needs_proof');
+assert.equal(byId['film:abc'].proposedLid,'abc');
+assert.equal(byId['film:abc'].groups.includes('adr_0184_lead'),false);
+assert.equal(byId['film:def'].disposition,'no_change');
+assert.equal(byId['film:def'].reason,'inferred_trusted_already_applied');
+assert.ok(byId['film:def'].groups.includes('inferred_trusted'));
+assert.equal(byId['film:tmdb:5'].reason,'invalid_stored_identifier');
+assert.equal(classifyFilm(films[4],{}).reason,'invalid_stored_identifier');
+assert.equal(classifyFilm({id:'film:tmdb:5',canonicalIdentity:'tmdb:5',claims:films[4].claims,shortCodes:['eee']},{}).reason,'lookup_incomplete');
+assert.equal(byId['film:tmdb:6'].disposition,'conflict');
+assert.equal(byId['film:ghi'].reason,'no_trusted_tmdb');
+assert.equal(byId['film:tmdb:8'].disposition,'conflict');
+assert.equal(byId['film:tmdb:11'].reason,'inferred_provenance_not_writer_shape');
+assert.equal(aggregate(classified).candidateCount,0);
+const malformed={id:'film:tmdb:12',canonicalIdentity:'tmdb:12',claims:[{scheme:'tmdb',value:'12',trusted:1,conflicting:0},{scheme:'letterboxd',value:'bad lid',trusted:1,conflicting:0}],shortCodes:[]};
+assert.notEqual(classifyFilm(malformed,{'tmdb:12':[{film_id:malformed.id,trusted:1,conflicting:0}],'letterboxd:bad lid':[{film_id:malformed.id,trusted:1,conflicting:0}]}).disposition,'no_change');
+const blocked={id:'film:tmdb:13',canonicalIdentity:'tmdb:13',claims:[{scheme:'tmdb',value:'13',trusted:1,conflicting:0},{scheme:'tmdb',value:'14',trusted:1,conflicting:0}],shortCodes:['dup']};
+const open={id:'film:tmdb:15',canonicalIdentity:'tmdb:15',claims:[{scheme:'tmdb',value:'15',trusted:1,conflicting:0}],shortCodes:['dup']};
+const openLookups={'tmdb:13':[{film_id:blocked.id,trusted:1,conflicting:0}],'tmdb:15':[{film_id:open.id,trusted:1,conflicting:0}],'letterboxd:dup':[]};
+const mixed=classifyCorpus([blocked,open],film=>film.id==='film:tmdb:15'?{'tmdb:15':openLookups['tmdb:15'],'letterboxd:dup':[]}:{'tmdb:13':openLookups['tmdb:13']});
+assert.equal(mixed[0].reason,'owner_collision');
+assert.equal(mixed[1].reason,'proposed_lid_shared');
+
+const shared=(lid)=>({claims:[{scheme:'tmdb',value:lid==='same'?'21':'22',trusted:1,conflicting:0}],shortCodes:[lid]});
+const left={id:'film:tmdb:21',canonicalIdentity:'tmdb:21',...shared('same'),claims:[{scheme:'tmdb',value:'21',trusted:1,conflicting:0}]};
+const right={id:'film:tmdb:22',canonicalIdentity:'tmdb:22',claims:[{scheme:'tmdb',value:'22',trusted:1,conflicting:0}],shortCodes:['same']};
+const clear={'tmdb:21':[{film_id:'film:tmdb:21',trusted:1,conflicting:0}],'tmdb:22':[{film_id:'film:tmdb:22',trusted:1,conflicting:0}],'letterboxd:same':[]};
+const both=classifyCorpus([left,right],film=>film.id==='film:tmdb:21'?{'tmdb:21':clear['tmdb:21'],'letterboxd:same':[]}:{'tmdb:22':clear['tmdb:22'],'letterboxd:same':[]});
+assert.deepEqual(both.map(row=>row.reason),['proposed_lid_shared','proposed_lid_shared']);
+const keptBundle={...left,lookups:{'tmdb:21':clear['tmdb:21'],'letterboxd:same':[]}};
+const renamedBundle={...left,shortCodes:['xyz'],lookups:{'tmdb:21':clear['tmdb:21'],'letterboxd:xyz':[]}};
+assert.equal(classifyFilm(keptBundle,keptBundle.lookups).disposition,'lead');
+assert.equal(classifyFilm(renamedBundle,renamedBundle.lookups).disposition,'lead');
+assert.equal(aggregate([classifyFilm(keptBundle,keptBundle.lookups)]).leadCount,1);
+assert.throws(()=>comparePasses([keptBundle],[renamedBundle]),/pass_mismatch/);
+const claimed=(lid,key)=>({id:'film:tmdb:40',canonicalIdentity:'tmdb:40',redirectTo:null,shortCodes:[],claims:[{scheme:'tmdb',value:'40',trusted:1,conflicting:0},{scheme:'letterboxd',value:lid,trusted:1,conflicting:0,provenanceJson:proven(lid,'40').replace('ab'.repeat(32),key)}],lookups:{'tmdb:40':[{film_id:'film:tmdb:40',trusted:1,conflicting:0}],['letterboxd:'+lid]:[{film_id:'film:tmdb:40',trusted:1,conflicting:0}]}});
+const pairA=claimed('abc','ab'.repeat(32));
+const pairB=claimed('xyz','ab'.repeat(32));
+const proofB=claimed('abc','cd'.repeat(32));
+assert.equal(classifyFilm(pairA,pairA.lookups).disposition,'no_change');
+assert.equal(classifyFilm(pairB,pairB.lookups).disposition,'no_change');
+assert.equal(classifyFilm(proofB,proofB.lookups).reason,classifyFilm(pairA,pairA.lookups).reason);
+assert.throws(()=>comparePasses([pairA],[pairB]),/pass_mismatch/);
+assert.throws(()=>comparePasses([pairA],[proofB]),/pass_mismatch/);
+const pairLeft=reconcilePages([[pairA]],{pageSize:1,expectedFilms:1});
+const pairRight=reconcilePages([[pairB]],{pageSize:1,expectedFilms:1});
+const proofRight=reconcilePages([[proofB]],{pageSize:1,expectedFilms:1});
+assert.deepEqual(pairLeft.published.byDisposition,pairRight.published.byDisposition);
+assert.deepEqual(pairLeft.published.byDisposition,proofRight.published.byDisposition);
+assert.notEqual(pairLeft.digest,pairRight.digest);
+assert.notEqual(pairLeft.digest,proofRight.digest);
+assert.equal(pairLeft.digest,privateDigest([pairA]));
+const bundled={id:'film:tmdb:21',canonicalIdentity:'tmdb:21',redirectTo:null,claims:[{scheme:'tmdb',value:'21',trusted:1,conflicting:0}],shortCodes:['same'],lookups:{'tmdb:21':[{film_id:'film:tmdb:21',trusted:1,conflicting:0}],'letterboxd:same':[]}};
+const unhashed={'tmdb:21':bundled.lookups['tmdb:21'],'letterboxd:same':[{film_id:'film:tmdb:99',trusted:1,conflicting:0}]};
+assert.equal(classifyFilm(bundled,unhashed).disposition,'conflict');
+const boundReport=reconcilePages([[bundled]],{pageSize:1,expectedFilms:1,lookupsFor:()=>unhashed});
+assert.equal(boundReport.published.byDisposition.lead,1);
+assert.equal(boundReport.digest,privateDigest([bundled]));
+
+const ordered=films.map(film=>({...film,lookups:ownLookups(film)})).sort((a,b)=>a.id<b.id?-1:1);
+const report=reconcilePages([ordered.slice(0,3),ordered.slice(3,6),ordered.slice(6)],{pageSize:3,expectedFilms:ordered.length});
+assert.equal(report.published.candidateCount,0);
+assert.equal(Object.hasOwn(report.published,'candidates'),false);
+assert.throws(()=>reconcilePages([ordered.slice(0,3)],{pageSize:3,expectedFilms:ordered.length}),/coverage/);
+assert.throws(()=>reconcilePages([[ordered[1],ordered[0]]],{pageSize:2,expectedFilms:2}),/id_order/);
+const cost=estimateCost({filmRows:406,valueLookups:50});
+assert.equal(cost.notABound,true);
+assert.equal(cost.scope,'one_forward_pass_only');
+assert.equal(Object.hasOwn(cost,'boundIfCapsEnforced'),false);
+assert.equal(estimateCost({filmRows:50001,valueLookups:0}).stop,'film_row_stop');
+
+const quote=value=>"'"+String(value).replaceAll("'","''")+"'";
+const bbb=proven('bbb','31');
+assert.equal(sqlite(file,`
+INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES
+ ('film:tmdb:30',1,'tmdb:30','A','2026-12-15T00:00:00Z'),
+ ('film:tmdb:31',1,'tmdb:31','B','2026-12-15T00:00:00Z'),
+ ('film:tmdb:32',1,'tmdb:32','C','2026-12-15T00:00:00Z'),
+ ('film:tmdb:33',1,'tmdb:33','D','2026-12-15T00:00:00Z');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES
+ ('film:tmdb:30','tmdb','30',1,0,NULL),
+ ('film:tmdb:31','tmdb','31',1,0,NULL),
+ ('film:tmdb:31','letterboxd','bbb',1,0,${quote(bbb)}),
+ ('film:tmdb:32','tmdb','32',1,0,NULL),
+ ('film:tmdb:33','tmdb','33',1,0,NULL);
+INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:33','film:tmdb:31','2026-12-15T00:00:00Z');
+INSERT INTO film_alias (film_id,kind,value) VALUES
+ ('film:tmdb:30','letterboxd_short_code','dup'),
+ ('film:tmdb:32','letterboxd_short_code','dup'),
+ ('film:tmdb:30','original_title','not a lid');
+`).status,0);
+const bind=(sql,params)=>{let index=0;return sql.replace(/\?/g,()=>quote(params[index++]));};
+function walk(){
+ const built=[];
+ let after='';
+ let aliasVisited=0;
+ let aliasReturned=0;
+ for(;;){
+  const page=rows(file,bind(FILM_PAGE_SQL,[after,2]));
+  if(!page.length)break;
+  const upper=page.at(-1).id;
+  const claims=rows(file,bind(CLAIMS_PAGE_SQL,[after,upper]));
+  const aliases=rows(file,bind(ALIAS_PAGE_SQL,[after,upper]));
+  const redirects=rows(file,bind(REDIRECT_PAGE_SQL,[after,upper]));
+  aliasVisited+=rows(file,bind(ALIAS_RANGE_COUNT_SQL,[after,upper]))[0].n;
+  aliasReturned+=aliases.length;
+  for(const film of page){
+   film.canonicalIdentity=film.canonical_identity;
+   film.claims=claims.filter(row=>row.film_id===film.id);
+   film.shortCodes=aliases.filter(row=>row.film_id===film.id).map(row=>row.value);
+   film.redirectTo=redirects.find(row=>row.from_id===film.id)?.to_film_id??null;
+   const lookups={};
+   const tmdb=film.claims.find(row=>row.scheme==='tmdb'&&Number(row.trusted)===1);
+   const tmdbProbe=acceptLookup(rows(file,bind(VALUE_LOOKUP_SQL,['tmdb',tmdb.value,LOOKUP_PROBE_LIMIT])));
+   assert.equal(tmdbProbe.ok,true);
+   lookups['tmdb:'+tmdb.value]=tmdbProbe.rows;
+   const lids=new Set(film.claims.filter(row=>row.scheme==='letterboxd').map(row=>row.value).concat(film.shortCodes));
+   for(const value of lids){
+    const found=acceptLookup(rows(file,bind(VALUE_LOOKUP_SQL,['letterboxd',value,LOOKUP_PROBE_LIMIT])));
+    assert.equal(found.ok,true);
+    lookups['letterboxd:'+value]=found.rows;
+   }
+   built.push({...film,lookups});
+  }
+  after=upper;
+ }
+ return {built,aliasVisited,aliasReturned};
+}
+const first=walk();
+const second=walk();
+assert.equal(first.built.length,4);
+assert.ok(first.aliasVisited>first.aliasReturned);
+comparePasses(first.built,second.built);
+const fromSql=classifyCorpus(first.built,film=>first.built.find(row=>row.id===film.id).lookups);
+assert.equal(fromSql.find(row=>row.id==='film:tmdb:31').reason,'inferred_trusted_already_applied');
+assert.equal(fromSql.find(row=>row.id==='film:tmdb:33').reason,'owner_collision');
+assert.deepEqual(fromSql.filter(row=>row.id==='film:tmdb:30'||row.id==='film:tmdb:32').map(row=>row.reason),['proposed_lid_shared','proposed_lid_shared']);
+const pageReport=reconcilePages([first.built.slice(0,2),first.built.slice(2)],{pageSize:2,expectedFilms:4});
+assert.equal(pageReport.digest,privateDigest(first.built));
+const published=pageReport.published;
+assert.equal(published.byDisposition.conflict,3);
+assert.equal(published.byDisposition.no_change,1);
+assert.equal(published.candidateCount,0);
+const overflowCount=LOOKUP_PROBE_LIMIT+5;
+const overflow=Array.from({length:overflowCount},(_,index)=>`('film:tmdb:${100+index}',1,'tmdb:${100+index}','O','2026-12-15T00:00:00Z')`).join(',');
+const overflowClaims=Array.from({length:overflowCount},(_,index)=>`('film:tmdb:${100+index}','letterboxd','overflow',0,0,NULL)`).join(',');
+assert.equal(sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ${overflow};\nINSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ${overflowClaims};`).status,0);
+const probed=rows(file,bind(VALUE_LOOKUP_SQL,['letterboxd','overflow',LOOKUP_PROBE_LIMIT]));
+assert.equal(probed.length,LOOKUP_PROBE_LIMIT);
+assert.equal(acceptLookup(probed).stop,'lookup_row_cap');
+function wide(count,token){
+ const filmValues=[];
+ const claimValues=[];
+ for(let index=count;index>=1;index--){
+  const id=`film:wide:${token}:${String(index).padStart(5,'0')}`;
+  filmValues.push(`(${quote(id)},1,NULL,'W','2026-12-15T00:00:00Z')`);
+  claimValues.push(`(${quote(id)},'letterboxd',${quote(token)},0,0,NULL)`);
+ }
+ assert.equal(sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ${filmValues.join(',')};\nINSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ${claimValues.join(',')};`).status,0);
+}
+function vmSteps(token){
+ const result=spawnSync('sqlite3',[file],{input:`.stats on\n${bind(VALUE_LOOKUP_SQL,['letterboxd',token,LOOKUP_PROBE_LIMIT])};\n`,encoding:'utf8'});
+ if(result.status!==0)throw new Error(result.stderr);
+ const match=/Virtual Machine Steps:\s+(\d+)/.exec(result.stdout);
+ assert.ok(match,result.stdout);
+ return Number(match[1]);
+}
+wide(26,'few');
+wide(2600,'many');
+const fewSteps=vmSteps('few');
+const manySteps=vmSteps('many');
+assert.equal(rows(file,bind(VALUE_LOOKUP_SQL,['letterboxd','many',LOOKUP_PROBE_LIMIT])).length,LOOKUP_PROBE_LIMIT);
+assert.ok(manySteps<fewSteps*4,`vm steps grew with multiplicity: ${fewSteps} -> ${manySteps}`);

@@ -6,6 +6,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {CORE_FIRST_SHARD_HEAVY_CREDIT, CORE_WEIGHTS, DEFAULT_WEIGHT, FIRST_SHARD_HEAVY_CREDIT, FIRST_SHARD_OFFSET, HEAVY_MIN_WEIGHT, HEAVY_MUTATION_PRESSURE, WEIGHTS, capture, HEAD_LIMIT, TAIL_LIMIT, parseShard, planTests} from '../scripts/run-tests.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 
 const runner = path.resolve('scripts/run-tests.mjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'air378-runner-'));
@@ -49,6 +50,12 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   c = text([at(HEAD_LIMIT + TAIL_LIMIT + 1)]);
   assert.equal(c.omitted(), 1);
   assert.equal(notice.exec(c.text())[1], '1');
+  // the same overflow split across the head boundary, with a distinct head and tail
+  c = text(['H'.repeat(HEAD_LIMIT - 1), 'XYZ', 'T'.repeat(TAIL_LIMIT - 1)]);
+  assert.equal(c.omitted(), 1);
+  assert.equal(c.text().slice(0, HEAD_LIMIT), 'H'.repeat(HEAD_LIMIT - 1) + 'X');
+  assert.equal(c.text().slice(-TAIL_LIMIT), 'Z' + 'T'.repeat(TAIL_LIMIT - 1));
+  assert.equal(notice.exec(c.text())[1], '1');
   // the trim boundary: the tail reaches 2 * TAIL_LIMIT + 1, is cut to exactly TAIL_LIMIT, and the stream ends right there
   c = text([at(HEAD_LIMIT), at(2 * TAIL_LIMIT + 1)]);
   assert.equal(c.omitted(), TAIL_LIMIT + 1, 'the dropped characters are counted although the tail is exactly TAIL_LIMIT');
@@ -62,6 +69,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   // property: for any chunking, head + notice + tail covers the stream, the head is its start and the tail is its end
   let seed = 12345;
   const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+  await nonFunctional('run-tests-runner-capture-sweep', async () => {
   for (const total of [10, HEAD_LIMIT - 1, HEAD_LIMIT, HEAD_LIMIT + 1, HEAD_LIMIT + TAIL_LIMIT - 1, HEAD_LIMIT + TAIL_LIMIT, HEAD_LIMIT + TAIL_LIMIT + 1, HEAD_LIMIT + 2 * TAIL_LIMIT, HEAD_LIMIT + 2 * TAIL_LIMIT + 1, HEAD_LIMIT + 5 * TAIL_LIMIT + 7]) {
     const stream = Array.from({length: total}, (_, i) => String.fromCharCode(97 + (i * 7 + (i >> 11)) % 26)).join('');
     for (const sizes of [[total], [1 << 16], [4097], [1 + Math.floor(random() * 3000000)]]) {
@@ -79,6 +87,7 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
       assert.equal(HEAD_LIMIT + lost + TAIL_LIMIT, total, label + ': kept plus omitted is the whole stream');
     }
   }
+  });
 }
 
 try {
@@ -116,8 +125,19 @@ try {
     assert.doesNotMatch(result.stdout, /Passed \d+ self-contained/, 'no false green');
   }
 
-  // 2b. A noisy failing file keeps the beginning and the END of each stream (the assertion that matters is last) and says what was omitted.
+  // 2b. One byte past the capture limit keeps both ends of stdout and of stderr, and names both omissions.
   {
+    const body = `process.stdout.write('S'.repeat(${HEAD_LIMIT}) + 'M' + 'T'.repeat(${TAIL_LIMIT}));
+process.stderr.write('U'.repeat(${HEAD_LIMIT}) + 'N' + 'V'.repeat(${TAIL_LIMIT}));
+process.exitCode = 1;`;
+    const result = await run(['--dir', suite({'a-boundary.mjs': body}), '--jobs', '1']);
+    assert.equal(result.code, 1);
+    for (const marker of ['S', 'T', 'U', 'V']) assert.ok(result.stderr.includes(marker.repeat(32)), marker + ' end is shown');
+    assert.deepEqual([...result.stderr.matchAll(/\.\.\. \[(\d+) characters omitted\] \.\.\./g)].map(match => match[1]), ['1', '1']);
+    assert.match(result.stderr, /\(2 characters from the middle of the output of a-boundary\.mjs were omitted; the beginning and the end are shown\)/);
+    assert.ok(result.stderr.length < 9 * 1024 * 1024, 'the report itself stays bounded');
+  }
+  await nonFunctional('run-tests-runner-noisy-capture', async () => {
     const noisy = (stream, marker) => `{ const line = 'x'.repeat(99) + '\\n'; let out = '${marker}-first\\n';
 for (let i = 0; i < 70000; i++) out += line; // about 7 MB, well over the capture limit
 process.${stream}.write(out + '${marker}-LAST-LINE\\n'); }`;
@@ -127,8 +147,8 @@ process.${stream}.write(out + '${marker}-LAST-LINE\\n'); }`;
     for (const marker of ['OUT-first', 'OUT-LAST-LINE', 'ERR-first', 'ERR-LAST-LINE']) assert.ok(result.stderr.includes(marker), marker + ' is shown');
     assert.match(result.stderr, /characters omitted\] \.\.\./, 'the cut is marked inside the stream');
     assert.match(result.stderr, /characters from the middle of the output of a-noisy\.mjs were omitted; the beginning and the end are shown/);
-    assert.ok(result.stderr.length < 9 * 1024 * 1024, 'the report itself stays bounded');
-  }
+    assert.ok(result.stderr.length < 9 * 1024 * 1024, 'the 7 MB report itself stays bounded');
+  });
 
   // 3. After the first failure no new file is started and the skipped ones are counted.
   {
@@ -208,18 +228,24 @@ const now = fs.readdirSync(dir).length;
 fs.appendFileSync(path.join(dir, 'max.log'), now + '\\n');
 await new Promise(r => setTimeout(r, 400));
 fs.unlinkSync(me);`;
-    const files = Object.fromEntries(Array.from({length: 8}, (_, i) => [`f${i}.mjs`, body]));
-    for (const jobs of [1, 3]) {
-      fs.rmSync(path.join(log, 'max.log'), {force: true});
-      const result = await run(['--dir', suite(files), '--jobs', String(jobs)]);
-      assert.equal(result.code, 0, result.stderr);
-      const seen = fs.readFileSync(path.join(log, 'max.log'), 'utf8').trim().split('\n').map(Number);
-      // max.log itself is a directory entry, so the count includes it after the first write.
-      const concurrent = Math.max(...seen.map(count => count - 1));
-      assert.ok(concurrent <= jobs, `jobs ${jobs}: at most ${jobs} at once, saw ${concurrent}`);
-      if (jobs > 1) assert.ok(concurrent >= 2, `jobs ${jobs}: files really run in parallel, saw ${concurrent}`);
-      assert.match(result.stdout, /Passed 8 self-contained test files\./);
-    }
+    const check = async (count, label) => {
+      const files = Object.fromEntries(Array.from({length: count}, (_, i) => [`f${i}.mjs`, body]));
+      for (const jobs of [1, 3]) {
+        fs.rmSync(path.join(log, 'max.log'), {force: true});
+        const result = await run(['--dir', suite(files), '--jobs', String(jobs)]);
+        assert.equal(result.code, 0, result.stderr);
+        const seen = fs.readFileSync(path.join(log, 'max.log'), 'utf8').trim().split('\n').map(Number);
+        const concurrent = Math.max(...seen.map(item => item - 1));
+        assert.ok(concurrent <= jobs, `jobs ${jobs}: at most ${jobs} at once, saw ${concurrent}`);
+        if (jobs > 1) assert.ok(concurrent >= 2, `jobs ${jobs}: files really run in parallel, saw ${concurrent}`);
+        assert.match(result.stdout, new RegExp('Passed ' + count + ' self-contained test files\\.'));
+      }
+      assert.equal(label, count + ' files');
+    };
+    await check(4, '4 files');
+    await nonFunctional('run-tests-runner-wide-concurrency', async () => {
+      await check(8, '8 files');
+    });
   }
 
   // 7. Serial-only files run alone, after the parallel phase.

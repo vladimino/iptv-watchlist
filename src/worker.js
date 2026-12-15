@@ -18,11 +18,17 @@ function viewIndexRefusal(code){const error=new Error(code);error.code=code;retu
 async function derivedViewIndex(env,{ratingsOnly=false,moodFacet=canonicalMoodFacet}={}){
  if(typeof RatingsD1==='undefined'||(!ratingsOnly&&typeof PredictionD1==='undefined'))throw viewIndexRefusal('view_index_d1_unavailable');
  if(!(await RatingsD1.ratingsReady(env)))throw viewIndexRefusal('ratings_domain_not_authoritative');
- if(ratingsOnly)return RatingsD1.overlayView(env,{});
+ if(ratingsOnly){
+  const overlaid=await RatingsD1.overlayView(env,{});
+  if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintFacts==='function'){const painted=await PersonalStageA.paintFacts(env,overlaid);if(painted)return painted;}
+  return overlaid;
+ }
  const pin=await legacyPredictionRoute(env);
  const base=await PredictionD1.derivedIndex(env,moodFacet);
  await legacyPredictionRoute(env,pin);
- return RatingsD1.overlayView(env,base);
+ const overlaid=await RatingsD1.overlayView(env,base);
+ if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintFacts==='function'){const painted=await PersonalStageA.paintFacts(env,overlaid);if(painted)return painted;}
+ return overlaid;
 }
 // AIR-921 (ADR 0245 P17e): the whole legacy prediction index is a reader of the OLD authority: `legacyPredictionRoute` (src/enrichment.js) pins the route seam around it.
 // A version token for the D1 view index, in place of the raw object's ETag in pins and displayed versions: it changes whenever either domain commits.
@@ -119,6 +125,11 @@ const loadJSON=async(env,key,options=null)=>{
  }
  if(typeof PredictionD1!=='undefined'){const routed=await PredictionD1.routeRead(env,key,options);if(routed.handled)return routed.value;}
  if(typeof auxKeyKind==='function'&&auxKeyKind(key)){const routed=await auxRouteRead(env,key);if(routed.handled)return routed.value;}
+ if(typeof PersonalStageA!=='undefined'&&/^letterboxd\/facts\/films\/.+\.json$/.test(String(key||''))){
+  const marker=await PersonalStageA.stageAMarker(env);
+  if(marker.authority==='unavailable'){const error=new Error('stage_a_unavailable');error.code='stage_a_unavailable';throw error;}
+  if(marker.authority==='d1')return null;
+ }
  if(typeof RatingsD1!=='undefined'){const routed=await RatingsD1.routeRead(env,key);if(routed.handled)return routed.value;}
  if(key===VIEW_INDEX_KEY)return derivedViewIndex(env);
  const o=await env.BUCKET.get(key);
@@ -307,6 +318,65 @@ function catalogBridgeIds({catalog,programme,watchlist,index,film}){
  for(const item of [...(programme?.films||[]),...(watchlist?.films||[])])if(item?.id!=null)ids.push(String(item.id));
  for(const id of Object.keys(index||{}))ids.push(String(id));
  return ids;
+}
+// The requested-id universe is the one the full metadata read already used. One identity resolution of that universe keeps every claim, alias and conflict, and the physical film id of each record. Rich poster, year and Letterboxd URL are read by those film ids for an existing consumer or an airing TMDB id. There is no second claim resolution and no synthetic `tmdb_<n>`.
+function findsOffered(film,airing){
+ return airing?film?.tmdbId!=null&&(airing.get(String(film.tmdbId))||[]).length>0:Array.isArray(film?.shows)&&film.shows.length>0;
+}
+function findsConsumerIds(catalog,programme,watchlist,index,airing){
+ const ids=catalogBridgeIds({programme,watchlist,index});
+ for(const film of Object.values(catalog||{}))if(film?.id!=null&&findsOffered(film,airing))ids.push(String(film.id));
+ return ids;
+}
+function findsAiringTmdb(catalog,airing){
+ const ids=new Set();
+ if(airing){for(const [tmdb,shows] of airing)if(shows?.length)ids.add(String(tmdb));}
+ else for(const film of Object.values(catalog||{}))if(findsOffered(film,null)&&film?.tmdbId!=null)ids.add(String(film.tmdbId));
+ return ids;
+}
+function findsRichRequestedIds(allIds,identity,catalog,programme,watchlist,index,airing){
+ const consumers=new Set(findsConsumerIds(catalog,programme,watchlist,index,airing).map(String));
+ const hydrate=findsAiringTmdb(catalog,airing);
+ for(const [key,record] of Object.entries(identity||{})){
+  if(record?.tmdbId==null)continue;
+  if(consumers.has(key)||consumers.has(String(record.id)))hydrate.add(String(record.tmdbId));
+ }
+ const rich=[];
+ for(const id of allIds){
+  if(consumers.has(id)){rich.push(id);continue;}
+  const record=identity?.[id];
+  if(record?.tmdbId!=null&&hydrate.has(String(record.tmdbId)))rich.push(id);
+ }
+ return rich;
+}
+function findsHydratedRecords(identity,resolvedFilmIds,textByFilm){
+ const records={};
+ for(const [id,record] of Object.entries(identity||{})){
+  const text=textByFilm?.get(resolvedFilmIds?.get(id));
+  records[id]=text?{...record,poster:text.poster,year:text.year,url:text.url,title:text.title,original:text.original}:record;
+ }
+ return records;
+}
+function findsWideFilms(catalog){
+ let count=0;
+ for(const film of Object.values(catalog||{}))if(film&&AVAILABLE_WIDE_FIELDS.some(name=>Object.hasOwn(film,name)))count++;
+ return count;
+}
+async function findsCatalogMetadata(env,catalog,programme,watchlist,index,airing){
+ const allIds=[...new Set(catalogBridgeIds({catalog,programme,watchlist,index}).map(String))];
+ const shape={event:'finds_catalog_shape',films:catalog&&typeof catalog==='object'?Object.keys(catalog).length:0,airingKeys:airing?airing.size:null,wideFilms:findsWideFilms(catalog),metadataRich:null,metadataIdentity:null};
+ if(typeof CanonicalCatalogReader==='undefined'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,allIds);}
+ const gate=await CanonicalCatalogReader.catalogReaderGate(env);
+ if(gate.mode!=='d1'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,allIds);}
+ const resolvedFilmIds=new Map();
+ const identity=allIds.length?await CanonicalCatalogReader.catalogMetadataFromD1(env,allIds,gate,{identityOnly:true,resolvedFilmIds}):{};
+ const richIds=findsRichRequestedIds(allIds,identity,catalog,programme,watchlist,index,airing);
+ shape.metadataRich=richIds.length;shape.metadataIdentity=allIds.length-richIds.length;
+ try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}
+ const filmIds=[],seenFilms=new Set();
+ for(const id of richIds){const filmId=resolvedFilmIds.get(id);if(filmId&&!seenFilms.has(filmId)){seenFilms.add(filmId);filmIds.push(filmId);}}
+ const text=filmIds.length?await CanonicalCatalogReader.catalogMetadataTextByFilmId(env,filmIds,gate):new Map();
+ return {gate,records:findsHydratedRecords(identity,resolvedFilmIds,text)};
 }
 async function catalogMetadataRead(env,ids){
  if(typeof CanonicalCatalogReader==='undefined')return {gate:null,records:(await loadJSON(env,'metadata.json'))||{}};
@@ -849,10 +919,11 @@ async function catalogFilmRoute(env,tmdbId){
   if(!aggregateActive){
    if(!predictionScope&&typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
    if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
+   if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintItems==='function'){const painted=await PersonalStageA.paintItems(env,keys,facts);if(painted)facts=painted;}
   }
  }catch(error){
   const code=String(error?.code||'');
-  if(code.startsWith('prediction_')||code.startsWith('ratings_'))return json({status:'unavailable',error:'The catalog is not readable right now',reason:code},503);
+  if(code.startsWith('prediction_')||code.startsWith('ratings_')||code==='stage_a_unavailable')return json({status:'unavailable',error:'The catalog is not readable right now',reason:code},503);
   throw error;
  }
  let responseRunId=runId;
@@ -1008,9 +1079,11 @@ async function catalogAvailableRoute(env){
   others=Promise.all([watchlistLoad,predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
   others.catch(()=>{});
   programme=await programmeRead;
-  const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,publication.authority==='d1'&&!!pinnedRunId);
+  const completedOnly=publication.authority==='d1'&&!!pinnedRunId;
+  const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,completedOnly);
   [catalog,[watchlist,index,profile,titleExclusion]]=await Promise.all([pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)),others]);
-  const read=await catalogMetadataRead(env,catalogBridgeIds({catalog,programme,watchlist,index}));
+  const airing=completedOnly&&programme?.runId===pinnedRunId?completedShowsByTmdb(programme):completedOnly?new Map():null;
+  const read=await findsCatalogMetadata(env,catalog,programme,watchlist,index,airing);
   metadata=read.records;metaGate=read.gate;
  }catch(error){
   const refused=discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error);
@@ -1128,9 +1201,12 @@ const AVAILABLE_SKELETON_FIELDS=['id','tmdbId','canonicalIdentity','title','orig
 // (eligibility, policy exclusion, the title suppressor, posters and the response). On the D1 published path shows come from the programme, so the
 // admission payload's show history is not selected. The R2 copy still projects in process and keeps `shows`.
 const AVAILABLE_CATALOG_FIELDS=['id','title','original','aliases','year','runtime','genres','genreIds','overview','synopsis','normalizedTitle','categories','poster','url','directors','actors'];
+// Wide columns are the ones a non-airing film never reaches: policy exclusion, posters and the response. Title, original, aliases and year stay on every row because the global namesake and alias-year checks read them.
+const AVAILABLE_WIDE_FIELDS=['runtime','genres','genreIds','overview','synopsis','normalizedTitle','categories','poster','url','directors','actors'];
 function availableCatalogProjection(programme,programmeRunId,completedOnly){
  const completed=completedOnly?(programme?.runId===programmeRunId?completedShowsByTmdb(programme):new Map()):null;
- return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS}:{}),project:film=>{
+ const wideTmdbIds=completed?[...completed.keys()]:null;
+ return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds}:{}),project:film=>{
   if(!film||typeof film!=='object')return film;
   const airs=completed?film.tmdbId!=null&&(completed.get(String(film.tmdbId))||[]).length>0:Array.isArray(film.shows)&&film.shows.length>0;
   if(airs)return film;
