@@ -8,6 +8,7 @@ import {admissionProof, candidateRows, filterRows, pageCandidateRows} from '../s
 import {CODE_MAX_CHARS, GROUP_CODES, LIST_CHUNK, LIVE_PAGE, MOVIE_SQL, PAYLOAD_MAX, REQUEST_BUDGET, evidenceCandidatePage, groupQueryEstimate, readArchiveEvidence, verdictFromRead} from '../src/identity-work-archive-evidence-read.js';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 
 const SHA = 'a'.repeat(64);
 const CODE = 'ab12';
@@ -443,6 +444,22 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
   assert.deepEqual(justEnough.served.map(row => row.shortCode), lateSmall.codes.slice(45));
  }
  {
+  // A page that cannot finish the archive hands back a cursor and the next request continues. The budget is a fraction of one full read, not the 11,096-entry document.
+  const mini = seedArchive(40, 'mini-continue', {conflictFrom: 30});
+  const admissions = admissionsOf(mini.codes, mini.adm);
+  const rows = candidateRows(verifiedDoc(mini.codes), SHA, {nowMs: Date.parse(AT), admissions, isRetryable: () => false});
+  const fullMini = await readArchiveEvidence({DB: d1Standin(mini.target, {maxBinds: 100})}, SHA, {codes: mini.codes, filmIds: mini.adm});
+  const tightBudget = fullMini.stats.queries - 1;
+  const continued = await walk({DB: d1Standin(mini.target, {maxBinds: 100})}, rows, admissions, {disposition: null, includeResolved: false, q: null}, {budget: {queries: tightBudget}});
+  assert.ok(continued.requests.length >= 2, 'a budget one query under a full read continues: ' + JSON.stringify({queries: fullMini.stats.queries, pages: continued.requests.length, stopped: continued.requests[0] && continued.requests[0].evidence && continued.requests[0].evidence.stoppedBy, incomplete: continued.incomplete && continued.incomplete.evidence}));
+  assert.equal(continued.requests[0].evidence.stoppedBy, 'budget');
+  assert.equal(continued.requests.every(page => page.spent.queries <= tightBudget), true);
+  assert.equal(continued.incomplete, undefined);
+  assert.equal(continued.served.length, 10);
+  assert.equal(continued.served.every(row => row.reason === 'evidence_conflict'), true);
+  assert.deepEqual(continued.served.map(row => row.shortCode), mini.codes.slice(30));
+ }
+ await nonFunctional('identity-work-archive-15k-noise', async () => {
   // A first code whose isolated read costs between 400 and 800 queries, with its decisive row last in key order: a fresh page decides it.
   const firstFile = path.join(root, 'first.sqlite');
   const base = seedArchive(50, 'first450', {conflictFrom: 45});
@@ -463,9 +480,9 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
   assert.equal(first.reason, 'evidence_conflict');
   assert.deepEqual(decided.served.map(row => row.shortCode), [base.codes[0], ...base.codes.slice(45)]);
   console.log('identity-work-archive-evidence first code of ' + cost + ' queries decided after ' + decided.requests[0].spent.splits + ' splits');
- }
+ });
 }
-{
+await nonFunctional('identity-work-archive-2mib-continuation', async () => {
  // A document at the 2 MiB size: the page that needs the whole archive spends the request budget, hands back the last code it
  // examined and the next request continues there. Nothing is unreadable and the conflicts at the end of the order all arrive.
  const N = 11096;
@@ -486,7 +503,7 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
  assert.deepEqual(walked.served.map(row => row.shortCode), late.codes.slice(N - 30));
  assert.equal(rowStats.written, 0);
  console.log('identity-work-archive-evidence continuation ' + N + ' codes: ' + walked.requests.length + ' requests, queries ' + walked.requests.map(page => page.spent.queries).join('+'));
-}
+});
 // A Film id that cannot exist (no `film:` prefix) is refused and counted; a valid long one is not dropped.
 {
  const refusedRead = await readArchiveEvidence(env, SHA, {codes: [CODE], filmIds: ['not-a-film', 'film:' + 'x'.repeat(400), 'film:stored']});
