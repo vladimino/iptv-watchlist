@@ -31,18 +31,18 @@ const refuse=(code,detail)=>new PersonalCutoverError(code,detail);
 const col=(kind,value)=>kind==='watched'?(value?1:0):value;
 const same=a=>JSON.stringify(a);
 
-function pinsOf(approved){
+async function pinsOf(approved){
  if(!approved||typeof approved!=='object')throw refuse('generation_unpinned');
  const generation=Number(approved.ratingsGeneration);
  if(!Number.isInteger(generation)||generation<0)throw refuse('generation_unpinned');
  const listing=approved.listing;
  if(!listing||!Number.isInteger(Number(listing.generation))||!Number.isInteger(Number(listing.capturedThrough))||!Number.isInteger(Number(listing.pointerVersion))||!Array.isArray(listing.legacyFacts))throw refuse('listing_inventory_required');
- return {ratingsGeneration:generation,listing:{generation:Number(listing.generation),capturedThrough:Number(listing.capturedThrough),pointerVersion:Number(listing.pointerVersion),legacyFacts:listing.legacyFacts.length}};
+ return {ratingsGeneration:generation,listing:{generation:Number(listing.generation),capturedThrough:Number(listing.capturedThrough),pointerVersion:Number(listing.pointerVersion),legacyDigest:await sectionDigest({legacyFacts:listing.legacyFacts})}};
 }
 
 export async function planStageACutover(basePlan,nextPlan,{approved,synthetic}={}){
  if(!basePlan?.digest||!nextPlan?.digest)throw refuse('plan_unverified');
- const pins=pinsOf(approved);
+ const pins=await pinsOf(approved);
  if(synthetic!==undefined&&synthetic!==SYNTHETIC)throw refuse('synthetic_refused');
  const delta=await planBaselineDelta(basePlan,nextPlan);
  if(!delta.safeForCatchUp)throw refuse('delta_blocked',JSON.stringify(delta.blockers.slice(0,8)));
@@ -60,10 +60,14 @@ async function assertBound(cutover){
  const {plan,delta,basePlan,nextPlan}=cutover||{};
  if(!plan?.digest||basePlan?.digest!==plan.basePlanDigest||nextPlan?.digest!==plan.nextPlanDigest)throw refuse('plan_substituted');
  const again=await planBaselineDelta(basePlan,nextPlan);
- if(again.digest!==delta?.digest||again.digest!==plan.deltaDigest)throw refuse('delta_substituted');
+ if(again.digest!==plan.deltaDigest)throw refuse('delta_substituted');
+ cutover.delta=again;
  const copy={...plan};delete copy.digest;
  if(await sectionDigest(copy)!==plan.digest)throw refuse('cutover_digest_mismatch');
  if(plan.synthetic!==true&&plan.synthetic!==false)throw refuse('synthetic_refused');
+ if(Number(cutover.approved?.ratingsGeneration)!==Number(plan.approved.ratingsGeneration))throw refuse('generation_unpinned');
+ const legacyDigest=await sectionDigest({legacyFacts:cutover.approved?.listing?.legacyFacts});
+ if(legacyDigest!==plan.approved.listing.legacyDigest)throw refuse('listing_inventory_required');
 }
 
 async function assertGeneration(db,approved){
@@ -112,6 +116,7 @@ export async function applyCatchUp(db,cutover,{at}={}){
  const touch=async statements=>{
   if(!statements.length)return;
   await assertPreFlip(db);
+  await assertGeneration(db,approved);
   await run(db,[[GUARD_SQL,[]],...statements]);
   counts.written+=statements.length;
  };
@@ -269,14 +274,16 @@ export async function proveParity(db,cutover){
  }
  const wantLineage=new Map(nextPlan.lineage.map(l=>[l.legacyKey,l.filmId]));
  if(lineage.length!==wantLineage.size||lineage.some(r=>wantLineage.get(r.cursor)!==r.film_id))mismatches.push('lineage');
+ const floorIds=new Set(nextPlan.plannedFloors.map(f=>f.filmId+'|'+f.kind+'|'+f.observationId));
  const expectedObs=new Map();
- for(const o of nextPlan.sourceObservations)expectedObs.set(o.sourceKey+'|'+o.kind+'|'+o.observationId,{status:o.status||'pending',filmId:o.filmId??null,value:col(o.kind,(o.payload||o).value),observedAt:(o.payload||o).observedAt,source:(o.payload||o).source});
+ for(const o of nextPlan.sourceObservations)expectedObs.set(o.sourceKey+'|'+o.kind+'|'+o.observationId,{status:o.status||'pending',filmId:null,value:col(o.kind,o.value),observedAt:o.observedAt,source:o.source});
  for(const d of nextPlan.dispositions){
   if(d.disposition!=='attributed'||d.effective!==false)continue;
-  const key=d.sourceKey+'|'+d.kind+'|'+d.observationId;
-  const payload=d.payload||d;
-  expectedObs.set(key,{status:'attributed',filmId:d.filmId??null,value:col(d.kind,payload.value),observedAt:payload.observedAt,source:payload.source});
+  if(d.origin==='floor'&&floorIds.has(d.filmId+'|'+d.kind+'|'+d.observationId))continue;
+  const payload=d.payload||{};
+  expectedObs.set(d.sourceKey+'|'+d.kind+'|'+d.observationId,{status:'attributed',filmId:d.filmId??null,value:col(d.kind,payload.value),observedAt:payload.observedAt,source:payload.source});
  }
+ if(observations.length!==expectedObs.size)mismatches.push('observation_count');
  for(const row of observations){
   const want=expectedObs.get(row.cursor);
   if(!want||want.status!==row.status||want.filmId!==row.film_id||Number(want.value)!==Number(row.value)||want.observedAt!==row.observed_at||want.source!==row.source)mismatches.push('observation:'+row.cursor);

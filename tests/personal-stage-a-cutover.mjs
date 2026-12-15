@@ -52,14 +52,14 @@ const planOf=async(raw,id)=>planPersonalBaseline(await assembleFreezeBundle(awai
 const base=await planOf(await rawLegacy(),'base');
 const next=await planOf(await rawLegacy({later:true}),'next');
 await assert.rejects(planStageACutover(base,next,{}),e=>e instanceof PersonalCutoverError&&e.code==='generation_unpinned');
-await assert.rejects(planStageACutover(base,next,{synthetic:true,approved:{ratingsGeneration:0,listing:{generation:1,capturedThrough:1,pointerVersion:1,legacyFacts:[]}}}),e=>e.code==='synthetic_refused');
+await assert.rejects(planStageACutover(base,next,{synthetic:true,approved:{ratingsGeneration:7,listing:{generation:1,capturedThrough:1,pointerVersion:1,legacyFacts:[]}}}),e=>e.code==='synthetic_refused');
 const blocked=JSON.parse(JSON.stringify(next));
 blocked.plannedHistory.shift();
 {const {digest:_ignored,...rest}=blocked;blocked.digest=await sectionDigest(rest);}
 
 const {file,env}=world({films:['film:a'],stageA:false});
 const pointerVersion=rows(file,'SELECT version FROM watchlist_current WHERE id=1')[0].version;
-const approved={ratingsGeneration:0,listing:{generation:1,capturedThrough:pointerVersion,pointerVersion,legacyFacts:[]}};
+const approved={ratingsGeneration:7,listing:{generation:1,capturedThrough:pointerVersion,pointerVersion,legacyFacts:[]}};
 const cutover=await planStageACutover(base,next,{synthetic:SYNTHETIC,approved});
 assert.equal(cutover.delta.safeForCatchUp,true);
 assert.equal(cutover.delta.rows.facts.changed,1);
@@ -67,6 +67,7 @@ await assert.rejects(planStageACutover(base,blocked,{synthetic:SYNTHETIC,approve
 const db=env.DB;
 const pkg=await buildImportPackage(base,{at:AT,manifestDigest:null});
 assert.ok((await (await createImportRun(pkg,base,{packageDigest:pkg.packageDigest})).runAll(db)).every(r=>r.outcome==='applied'));
+sql(file,'UPDATE ratings_domain_authority SET generation=7 WHERE id=1');
 const beforeRead=(await readFilms(env,['film:a']))[0];
 assert.equal(beforeRead.coverage.state,'unavailable');
 assert.equal(beforeRead.rating.state,'unknown');
@@ -90,7 +91,7 @@ assert.equal(flipped.outcome,'flipped');
 assert.equal(flipped.generation,1);
 const b=rows(file,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='B'")[0];
 assert.equal(b.state,'closed');assert.equal(b.flip_generation,null);
-assert.equal(rows(file,'SELECT generation FROM ratings_domain_authority')[0].generation,1);
+assert.equal(rows(file,'SELECT generation FROM ratings_domain_authority')[0].generation,8);
 const after=(await readFilms(env,['film:a']))[0];
 assert.equal(after.rating.state,'known');assert.equal(after.rating.value,4.5);
 assert.equal(after.coverage.state,'complete');

@@ -45,8 +45,17 @@ try{
  const code=error?.code||'outcome_unknown';
  fs.appendFileSync(receipts,JSON.stringify({at,command,code})+'\n');
  if(code==='outcome_unknown'){
-  try{const parity=await proveParity(db,cutover);fs.appendFileSync(receipts,JSON.stringify({at,readback:parity.ok?'applied_after_error':'not_applied'})+'\n');}
-  catch{fs.appendFileSync(receipts,JSON.stringify({at,readback:'unknown'})+'\n');}
+  let readback='unknown';
+  try{
+   if(command==='--flip'){
+    const row=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
+    readback=row&&row.state==='open'&&Number(row.generation)===Number(row.flip_generation)?'applied_after_error':'not_applied';
+   }else{
+    const parity=await proveParity(db,cutover);
+    readback=parity.ok?'applied_after_error':'not_applied';
+   }
+  }catch{readback='unknown';}
+  fs.appendFileSync(receipts,JSON.stringify({at,readback})+'\n');
  }
  process.exit(code==='outcome_unknown'?1:3);
 }

@@ -672,7 +672,7 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
  let relationalPersonal=null;
  if(typeof PersonalStageA!=='undefined'){
   try{relationalPersonal=await PersonalStageA.aggregatePersonal(env,resolution.filmId);}
-  catch{relationalPersonal={status:'unavailable',reason:'personal_unavailable',source:'d1:personal_fact',token:null,tokenStatus:'unavailable'};}
+  catch{relationalPersonal={status:'unavailable',reason:'personal_unavailable',source:'d1:personal',token:null,tokenStatus:'unavailable'};}
  }
  if(relationalPersonal)out.personal=relationalPersonal;
  else if(ratingsAvailable){

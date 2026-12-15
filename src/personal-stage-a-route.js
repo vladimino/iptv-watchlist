@@ -1,14 +1,12 @@
-// AIR-903 (ADR 0246 G3, Stage A). The Worker seam that moves Stage A readers and writers together with the marker.
-// Before the flip (no row, or flip_generation null) every function returns "not handled" and the existing document path runs unchanged.
-// After the flip, an open stage at its flip generation is the only path that accepts a rating or watched observation; a flipped stage
-// that is not open fails closed and does not fall back to the document writer. Stages B and C are not this module's writers.
-// The Worker bundle names this module. A direct Node import is the same code the bundle runs.
+// AIR-903 (ADR 0246 G3, Stage A). Worker seam for Stage A. Before any recorded flip every function returns
+// not-handled and the document path is unchanged. After the flip, open-at-generation is the relational path.
+// A recorded flip that is not open fails closed and does not fall back to documents. Stages B and C are untouched.
 import {database} from './film-person-authority.js';
-import {writeObservation,publishFloor,readFilm} from './personal-facts.js';
+import {writeObservation,publishFloor} from './personal-facts.js';
 import {guardsFromEnv} from './personal-guards.js';
 
 const STAGE_SQL="SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'";
-const FILM_SQL="SELECT film_id AS filmId FROM film_external_id WHERE scheme=? AND external_id=? AND status='trusted' AND retired_at IS NULL";
+const CLAIM_SQL="SELECT film_id AS filmId,trusted,conflicting FROM film_external_id WHERE scheme=? AND value=?";
 
 export async function stageAMarker(env){
  const db=database(env);
@@ -24,47 +22,57 @@ export async function stageAMarker(env){
  }
 }
 
-async function filmOf(db,links){
- if(links?.letterboxd){
-  const row=await db.prepare(FILM_SQL).bind('letterboxd',String(links.letterboxd)).first();
-  if(row)return row.filmId;
- }
- if(links?.tmdb!=null){
-  const row=await db.prepare(FILM_SQL).bind('tmdb_movie',String(links.tmdb)).first();
-  if(row)return row.filmId;
- }
- return null;
+function refuse(code){const error=new Error(code);error.code=code;return error;}
+
+async function claims(db,scheme,value){
+ if(value==null||value==='')return [];
+ return (await db.prepare(CLAIM_SQL).bind(scheme,String(value)).all()).results||[];
+}
+function ownerOf(rows){
+ const own=rows.filter(row=>Number(row.trusted)===1&&Number(row.conflicting)===0);
+ if(rows.some(row=>!(Number(row.trusted)===1&&Number(row.conflicting)===0&&row.filmId===own[0]?.filmId)))return {conflict:true};
+ if(own.length!==1)return {conflict:rows.length>0};
+ return {filmId:own[0].filmId};
 }
 
-// Called from the legacy observation writer. handled:false keeps that writer. handled:true replaces it.
+async function filmOf(db,links){
+ const lids=links?.letterboxd?await claims(db,'letterboxd',links.letterboxd):[];
+ const movies=links?.tmdb!=null?await claims(db,'tmdb',links.tmdb):[];
+ const lid=ownerOf(lids),movie=ownerOf(movies);
+ if(lid.conflict||movie.conflict)throw refuse('stage_a_identity_conflict');
+ if(lid.filmId&&movie.filmId&&lid.filmId!==movie.filmId)throw refuse('stage_a_identity_conflict');
+ return lid.filmId||movie.filmId||null;
+}
+
 export async function writeObservations(env,{factKey,links,observations,floors}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
- if(marker.authority!=='d1'){const error=new Error('stage_a_unavailable');error.code='stage_a_unavailable';throw error;}
+ if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
+ const foreign=(observations||[]).filter(item=>item.fact!=='rating'&&item.fact!=='watched');
+ if(foreign.length)throw refuse('stage_a_unrouted');
  const db=database(env);
  const filmId=await filmOf(db,links||{});
- if(!filmId){const error=new Error('stage_a_film_unresolved');error.code='stage_a_film_unresolved';throw error;}
+ if(!filmId)throw refuse('stage_a_film_unresolved');
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
  const guards=guardsFromEnv(env);
  const outcomes=[];
  for(const item of observations||[]){
-  if(item.fact!=='rating'&&item.fact!=='watched')continue;
-  await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,compatBump:true,guards});
-  outcomes.push({fact:item.fact,outcome:'replaces',observationId:item.observation.observationId});
+  const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,compatBump:true,guards});
+  outcomes.push({fact:item.fact,outcome:written.outcome,observationId:item.observation.observationId});
  }
  for(const [kind,floor] of Object.entries(floors||{})){
-  if(kind!=='rating'&&kind!=='watched'||!floor)continue;
+  if((kind!=='rating'&&kind!=='watched')||!floor)continue;
   await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards});
  }
- return {handled:true,result:{factKey,record:{factKey,links:links||{},relational:true},outcomes,relational:true}};
+ return {handled:true,result:{factKey,record:null,outcomes,relational:true}};
 }
 
-// The aggregate asks this before the document personal section. null keeps that section.
+const unavailable={status:'unavailable',reason:'personal_unavailable',source:'d1:personal',token:null,tokenStatus:'unavailable'};
+
+// null keeps the document section. Anything else replaces it, including a held marker, so legacy rows are not read after a flip.
 export async function aggregatePersonal(env,filmId){
  const marker=await stageAMarker(env);
- if(marker.authority!=='d1'||!filmId)return null;
- const read=await readFilm(env,filmId);
- if(read.coverage.status==='unavailable')return {status:'unavailable',reason:read.coverage.reason,source:'d1:personal_fact',token:null,tokenStatus:'unavailable',coverage:read.coverage};
- const rating=read.facts.rating,watched=read.facts.watched;
- return {status:'present',source:'d1:personal_fact',filmId,rating:rating?rating.value:null,watched:watched?watched.value:null,coverage:read.coverage,token:{generation:marker.generation,source:'d1:personal_fact'}};
+ if(marker.authority==='legacy'||!filmId)return null;
+ if(marker.authority!=='d1'||typeof PersonalAggregate==='undefined')return {...unavailable,reason:marker.reason||'personal_unavailable'};
+ return PersonalAggregate.readPersonalAggregate(env,filmId);
 }
