@@ -16,7 +16,7 @@ The required suite still runs the contract. Scale, RSS and a real 10-second join
 
 Not in this slice: the remaining CI-2 files on the card, O3c #1574, CI-3 and CI-4.
 
-Nightly, `IPTV_TEST_SUITE=non-functional`, all exited 0 on 15 Dec 2026 (UTC):
+Nightly, `IPTV_TEST_SUITE=non-functional`, all exited 0 on the test tree of `d6fa522e` (15 Dec 2026, UTC):
 
 - `prediction-task-id.mjs` 12:04:46–12:05:00
 - `prediction-batch-start-keyed.mjs` 12:05:00–12:05:17
