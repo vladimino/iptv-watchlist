@@ -111,8 +111,7 @@ installViewIndexFixture(context);
 if(bounded)vm.runInContext(`{
  const next=findsCatalogMetadata;
  findsCatalogMetadata=async function(env,catalog,programme,watchlist,index,airing){
-  if(env&&env.findsMetadataPrior===true)return catalogMetadataRead(env,catalogBridgeIds({catalog,programme,watchlist,index}));
-  const out=await next(env,catalog,programme,watchlist,index,airing);
+  const out=env&&env.findsMetadataPrior===true?await catalogMetadataRead(env,catalogBridgeIds({catalog,programme,watchlist,index})):await next(env,catalog,programme,watchlist,index,airing);
   sampleStage('metadataReturn',sampleHeap());
   return out;
  };
@@ -126,9 +125,9 @@ if(bounded)vm.runInContext(`{
  };
  const finish=finishAvailableAnswer;
  finishAvailableAnswer=async function(env,answer,still,close){
-  sampleStage('beforeRelease',sampleHeap());
+  sampleStage('afterCompositionRelease',sampleHeap());
   const out=await finish(env,answer,still,close);
-  sampleStage('afterRelease',sampleHeap());
+  sampleStage('afterTitleFinish',sampleHeap());
   return out;
  };
 }`,context);

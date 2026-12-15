@@ -308,7 +308,7 @@ function catalogBridgeIds({catalog,programme,watchlist,index,film}){
  for(const id of Object.keys(index||{}))ids.push(String(id));
  return ids;
 }
-// The requested-id universe is the one the full metadata read already used. One identity resolution of that universe keeps every claim, alias and conflict. Rich poster, year and Letterboxd URL are copied onto records that resolution already emitted, and only when the record is an existing consumer id or its TMDB id is airing. No id is added, including no synthetic `tmdb_<n>`.
+// The requested-id universe is the one the full metadata read already used. One identity resolution of that universe keeps every claim, alias and conflict, and the physical film id of each record. Rich poster, year and Letterboxd URL are read by those film ids for an existing consumer or an airing TMDB id. There is no second claim resolution and no synthetic `tmdb_<n>`.
 function findsOffered(film,airing){
  return airing?film?.tmdbId!=null&&(airing.get(String(film.tmdbId))||[]).length>0:Array.isArray(film?.shows)&&film.shows.length>0;
 }
@@ -338,12 +338,11 @@ function findsRichRequestedIds(allIds,identity,catalog,programme,watchlist,index
  }
  return rich;
 }
-function findsHydratedRecords(identity,rich){
+function findsHydratedRecords(identity,resolvedFilmIds,textByFilm){
  const records={};
  for(const [id,record] of Object.entries(identity||{})){
-  const extra=rich?.[id];
-  const same=extra&&Object.is(extra.tmdbId,record?.tmdbId)&&Boolean(extra.identityBlocked)===Boolean(record?.identityBlocked)&&String(extra.id)===String(record?.id);
-  records[id]=same?{...record,poster:extra.poster??null,year:extra.year??null,url:extra.url??null,title:extra.title??null,original:extra.original??null}:record;
+  const text=textByFilm?.get(resolvedFilmIds?.get(id));
+  records[id]=text?{...record,poster:text.poster,year:text.year,url:text.url,title:text.title,original:text.original}:record;
  }
  return records;
 }
@@ -358,12 +357,15 @@ async function findsCatalogMetadata(env,catalog,programme,watchlist,index,airing
  if(typeof CanonicalCatalogReader==='undefined'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,allIds);}
  const gate=await CanonicalCatalogReader.catalogReaderGate(env);
  if(gate.mode!=='d1'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,allIds);}
- const identity=allIds.length?await CanonicalCatalogReader.catalogMetadataFromD1(env,allIds,gate,{identityOnly:true}):{};
+ const resolvedFilmIds=new Map();
+ const identity=allIds.length?await CanonicalCatalogReader.catalogMetadataFromD1(env,allIds,gate,{identityOnly:true,resolvedFilmIds}):{};
  const richIds=findsRichRequestedIds(allIds,identity,catalog,programme,watchlist,index,airing);
  shape.metadataRich=richIds.length;shape.metadataIdentity=allIds.length-richIds.length;
  try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}
- const rich=richIds.length?await CanonicalCatalogReader.catalogMetadataFromD1(env,richIds,gate):{};
- return {gate,records:findsHydratedRecords(identity,rich)};
+ const filmIds=[],seenFilms=new Set();
+ for(const id of richIds){const filmId=resolvedFilmIds.get(id);if(filmId&&!seenFilms.has(filmId)){seenFilms.add(filmId);filmIds.push(filmId);}}
+ const text=filmIds.length?await CanonicalCatalogReader.catalogMetadataTextByFilmId(env,filmIds,gate):new Map();
+ return {gate,records:findsHydratedRecords(identity,resolvedFilmIds,text)};
 }
 async function catalogMetadataRead(env,ids){
  if(typeof CanonicalCatalogReader==='undefined')return {gate:null,records:(await loadJSON(env,'metadata.json'))||{}};

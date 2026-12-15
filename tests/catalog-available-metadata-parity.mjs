@@ -80,11 +80,11 @@ ctx.PredictionViewRead={
    async read(keys){
     const index=records.get('enrichment/view-index.json')||{};
     const byKey={};
-    const filmIdOf=key=>key==='legacy-lid'||key==='tmdb_7'||key==='other-lid'?'film:heat':key==='tmdb_8'?'film:eight':'film:'+key;
+    const filmIdOf=key=>key==='legacy-lid'||key==='tmdb_70'?(records.get('legacy-film-id')||(key==='legacy-lid'?'film:heat':'film:'+key)):key==='tmdb_7'||key==='other-lid'?'film:heat':key==='tmdb_8'?'film:eight':key==='other-beta'?'film:other-beta':'film:'+key;
     for(const key of keys){
      const filmId=filmIdOf(key);
      if(index[key])byKey[key]={state:'present',filmId,entry:index[key]};
-     else if(key==='tmdb_7')byKey[key]={state:'absent',filmId};
+     else if(key==='tmdb_7'||key==='tmdb_70')byKey[key]={state:'absent',filmId};
      else byKey[key]={state:'absent',filmId:null};
     }
     return {byKey};
@@ -152,6 +152,37 @@ assert.equal(unresolved.poster,null,'a synthetic tmdb id is not requested, so th
 assert.equal(unresolved.letterboxdUrl,undefined);
 assert.equal(unresolved.year,1995);
 assert.equal(unresolved.original,'Heat');
+sqlite(file,`
+INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES
+ ('film:alpha',1,'tmdb:70','Alpha','${T}'),
+ ('film:other-beta',1,'tmdb:70','Beta','${T}');
+INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,r2_key,content_sha256,updated_at) VALUES
+ ('film:alpha',1,1995,170,NULL,'https://image.example/alpha.jpg','https://letterboxd.com/film/alpha/','[]',NULL,'{}',NULL,NULL,'${T}'),
+ ('film:other-beta',1,1994,90,NULL,'https://image.example/beta.jpg',NULL,'[]',NULL,'{}',NULL,NULL,'${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES
+ ('film:alpha','letterboxd','legacy-lid',1,0,NULL),
+ ('film:alpha','tmdb','70',1,0,NULL),
+ ('film:other-beta','tmdb','70',0,1,NULL);
+`);
+records.set('legacy-film-id','film:alpha');
+const coCatalog={
+ 'legacy-lid':film('legacy-lid',70,[show(now-hour)]),
+ 'other-beta':film('other-beta',70,[],{original:'Beta',year:1994}),
+ 'tmdb_8':film('tmdb_8',8,[show(now-hour)],{original:'Eight',year:2001})
+};
+records.set('epg/discovered-films.json',coCatalog);
+records.set('epg/generations/'+G1+'/discovered-films.json',coCatalog);
+records.set('programme.json',{runId:G1,updatedAt:builtAt,films:[],catalogFilms:[{id:'legacy-lid',tmdbId:'70',shows:[show(now-hour)]},{id:'tmdb_8',tmdbId:'8',shows:[show(now-hour)]}]});
+records.set('epg/generations/'+G1+'/programme.json',records.get('programme.json'));
+records.set('enrichment/view-index.json',{'legacy-lid':current(),tmdb_8:current()});
+const coPrior=await ask(true);
+const coNext=await ask(false);
+assert.equal(coPrior.status,200,JSON.stringify(coPrior.body).slice(0,400));
+assert.equal(coNext.status,200,JSON.stringify(coNext.body).slice(0,400));
+assert.deepEqual(comparable(coNext.body),comparable(coPrior.body));
+const alpha=coNext.body.films.find(item=>item.id==='legacy-lid');
+assert.equal(alpha.poster,'https://image.example/alpha.jpg','the poster follows the physical Film of the one identity resolution even when its TMDB verdict is blocked');
+assert.equal(alpha.year,1995);
 vm.runInContext(`catalogMetadataFinish=async function(){const error=new Error('film_person_generation_moved');error.code='film_person_generation_moved';throw error;};`,ctx);
 const closed=await ask(false);
 assert.equal(closed.status,503);
