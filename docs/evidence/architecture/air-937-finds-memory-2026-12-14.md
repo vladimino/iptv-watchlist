@@ -49,3 +49,20 @@ Problem: Finds suppression hides a verified film only when it is the unique owne
 Existing indexes do not answer that question. `film_external_id_by_scheme_value` answers claim identity, which the metadata read now uses, and does not store a title. `film_search_term` (AIR-934, kind `name` / `gram` / `token`) is a projection of the canonical Film title, original title and alias under the search normalization. `findsTitleKey` is a different normalization (NFKC, lower case, ё to е, non-letters removed) and it is applied to the admission payload, not to the canonical name. An admission title can differ from the canonical name, and a namesake that was never a canonical alias is absent from `film_search_term`. Using that index as the witness would change which films stay visible.
 
 A later schema contract could index the admission title key and year. This change does not add it. Until then the witness half of the one catalog statement remains. The 502 and the 1102 are not claimed cleared.
+
+## 15 Dec 2026 — #1591 baseline against this candidate
+
+`tests/catalog-available-field-bytes-production.mjs` compared this HEAD with the #1591 metadata algorithm on the same rows: identity-only resolution of every catalog id, then rich text only for the #1591 consumer set (offered admissions, programme, watchlist and view index). The catalog baseline keeps the #1591 wide field select and drops `onlyTmdbIds` and `titleWitness`. The candidate is the union plus the claim closure. Airing ids 1..40 stay fixed while unrelated admissions grow. One extra airing lid, `legacy-lid`, has no Letterboxd claim. Its poster comes from admission `tmdb_900000`, whose stored TMDB is 900000 and whose physical film `film:tmdb:900000` holds the trusted claim. The candidate's identity read requests `tmdb_900000` and does not request the next non-airing id. Both bodies match, including that poster. These ids are outside `1..N`, so they do not collide with the seeded admissions or trusted claims.
+
+Node samples from one local run, after `gc` on the catalog result. Not provider `rows_read`, not a Worker isolate peak, and not a production recovery. Catalog result width does not shrink: the witness half still returns every non-airing row.
+
+| admissions | catalog rows | catalog bytes | metadata rows | metadata bytes | metadata statements | wall ms | CPU user µs | metadata heap high-water |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 200, #1591 | 202 | 141078 | 1044 | 90926 | 4 | 69 | 99370 | 20665416 |
+| 200, candidate | 202 | 141078 | 285 | 30722 | 5 | 44 | 81864 | 20001048 |
+| 2000, #1591 | 2002 | 1104886 | 10044 | 801944 | 12 | 239 | 300025 | 30394416 |
+| 2000, candidate | 2002 | 1104886 | 285 | 30722 | 5 | 132 | 206125 | 23236568 |
+| 14653, #1591 | 14655 | 7962085 | 73309 | 5892444 | 71 | 1623 | 1468970 | 58684704 |
+| 14653, candidate | 14655 | 7962085 | 285 | 30722 | 5 | 695 | 607914 | 47724288 |
+
+The same file's unbounded pair, three airing films and no canonical reader, was full `payload_json` against the field select: 27854424 bytes and heap 121975400 against 7928942 bytes and heap 28498248. The witness scan and the live 502 remain open.
