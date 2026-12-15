@@ -87,7 +87,7 @@ An earlier research round produced three superseded results, kept only as measur
 
 ### Owner-contract gap note (X1 / Admission / Discovery)
 
-The discovery-order contract is now specified by [ADR 0257](../../adr/0257-canonical-film-discovery-order.md) (Accepted 2026-12-13) and implemented inert in `src/film-discovery-order.js`: nullable columns on `film`, the expression index `film_discovery_order`, and a two-seek keyset whose equal-instant half is ordered by `film.id` alone. It is not applied, not numbered, and not read by this planner. The bullets below are the 13 Dec 2026 measurement that motivated the contract. They describe the schema prefix through migration 0073 and are not a certification of later migrations.
+The discovery-order contract is now specified by [ADR 0257](../../adr/0257-canonical-film-discovery-order.md) (Accepted 2026-12-13) and implemented inert in `src/film-discovery-order.js`: nullable columns on `film`, the expression index `film_discovery_order`, and a two-seek keyset whose equal-instant half is ordered by `film.id` alone. It was numbered as 0078 and applied on 15 Dec 2026, and it is not read by this planner. The bullets below are the 13 Dec 2026 measurement that motivated the contract. They describe the schema prefix through migration 0073 and are not a certification of later migrations.
 
 ### Historical measurement (proposal only at the time; no schema, migration number or apply)
 
