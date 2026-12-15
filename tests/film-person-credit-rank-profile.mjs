@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {nonFunctional} from './suite-gate.mjs';
 import {CREDIT_SELECTION_SQL} from '../src/film-person-authority.js';
 import {DDL} from '../scripts/film-person-credit-rank-candidate.mjs';
 
@@ -13,7 +12,7 @@ const PERSON = 'person:tmdb_actor/62';
 const exec = (file, text) => { const r = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (r.status !== 0) throw new Error(r.stderr); };
 const steps = (file) => { const r = sqliteSync([file], {input: '.stats vmstep\n' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',11,'${FILM}',11`) + ';\n', encoding: 'utf8', maxBuffer: 1 << 28}); const m = /VM-steps: (\d+)/.exec(String(r.stdout)); assert.ok(m); return Number(m[1]); };
 
-await nonFunctional('film-person-credit-rank-profile', () => {
+{
   const file = migrated();
   exec(file, `UPDATE film_person_baseline SET state='loading', reference='t', updated_at='${T}' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1; UPDATE film_person_authority SET mode='prepared', generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1', generation=2 WHERE id=1;`);
   exec(file, `INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('${FILM}', 1, 'tmdb:1', 'Alpha', '${T}');`);
@@ -39,4 +38,4 @@ await nonFunctional('film-person-credit-rank-profile', () => {
   assert.ok(b <= a * 1.2 + 500, `dense cast does not grow with both ranks filled (${a} VM steps at 200, ${b} at 20000)`);
   fs.rmSync(file, {force: true}); fs.rmSync(small, {force: true}); fs.rmSync(large, {force: true});
   console.log('film person credit rank profile: 5000-row build and dense comparison: ok');
-});
+}

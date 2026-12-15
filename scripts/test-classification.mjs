@@ -2014,6 +2014,7 @@ export const FILES={
  },
  "film-person-credit-rank-profile.mjs": {
   "suite": "non-functional",
+  "kind": "performance",
   "note": "SQLite VM-step profile of CREATE INDEX on 5000 credits and a dense 20000-row selection. Not a production row count and not a core delivery check."
  },
  "film-person-diagnostics.mjs": {
