@@ -121,6 +121,11 @@ export async function latestDictionaryRun(env){
 export async function liveResult(env,{origin,runKey,kind,unitId}){
  return (await one(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND kind=? AND unit_id=? AND state IN ('+LIVE_STATES.map(()=>'?').join(',')+')',[origin,runKey,kind,unitId,...LIVE_STATES]))||null;
 }
+// Any state of one unit, including a terminal row a lost settle reply has to read back. The newest pass wins.
+export async function readResult(env,{origin,runKey,kind,unitId}){
+ if(!ORIGINS.includes(origin)||typeof runKey!=='string'||typeof kind!=='string'||typeof unitId!=='string')throw invalid();
+ return (await one(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND kind=? AND unit_id=? ORDER BY pass_no DESC LIMIT 1',[origin,runKey,kind,unitId]))||null;
+}
 // The due LIVE results the retry pass may take: owner `unit`, state open or recoverable, next_attempt_at <= now, ordered by next_attempt_at then key. At most DUE_LIMIT_MAX. Read-only.
 // `origin` (S4-4, optional) restricts the selection to ONE origin in SQL, BEFORE the limit: a caller that handles one origin never has its bounded budget filled by rows of the other.
 export async function dueResults(env,{now,limit=DUE_LIMIT_MAX,origin,after=null}={}){

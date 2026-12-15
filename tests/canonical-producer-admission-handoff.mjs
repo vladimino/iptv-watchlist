@@ -254,11 +254,19 @@ const changedHand=await handoffOwed(envOf(changed),{run:changedRun.run,fingerpri
 assert.equal((await recoverOwedAdmission(envOf(changed),changedItem,{now:LATER})).outcome,'admitted');
 await settleOwedReceipt(envOf(changed),changedItem,{at:LATER});
 sqlite(changed,"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.year',2002) WHERE tmdb_id='44'");
+const changedWrite=await writeOwedFacts(envOf(changed),{run:changedHand.run,row:rows(changed,"SELECT * FROM canonical_producer_unit_result WHERE run_key='air949-src'")[0],at:AFTER});
+assert.equal(changedWrite.reason,'source_changed');
 const changedResume=await resumeOwedFacts(envOf(changed),{run:changedHand.run,now:AFTER,at:AFTER});
 assert.deepEqual(changedResume.resumed,[]);
 assert.equal(rows(changed,"SELECT COUNT(*) AS n FROM film_metadata")[0].n,0);
-assert.equal(rows(changed,"SELECT state,settled_by FROM canonical_producer_unit_result WHERE run_key='air949-src'")[0].state,'superseded');
+assert.equal(rows(changed,"SELECT state FROM canonical_producer_unit_result WHERE run_key='air949-src'")[0].state,'open');
+const changedPass=await completeOwedPass(envOf(changed),{run:(await S.readRun(envOf(changed),{origin:'epg',runKey:'air949-src'})),at:AFTER});
+assert.equal(changedPass.state,'owed');
 assert.equal(rows(changed,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949-src'")[0].pass_state,'passing');
+sqlite(changed,"DELETE FROM discovery_admission WHERE tmdb_id='44'");
+const missingWrite=await writeOwedFacts(envOf(changed),{run:changedHand.run,row:rows(changed,"SELECT * FROM canonical_producer_unit_result WHERE run_key='air949-src'")[0],at:AFTER});
+assert.equal(missingWrite.reason,'source_unavailable');
+assert.equal(rows(changed,"SELECT state FROM canonical_producer_unit_result WHERE run_key='air949-src'")[0].state,'open');
 
 const raced=fresh();
 store(raced,'44','current','movie',1972);
@@ -277,6 +285,57 @@ assert.equal(rows(raced,"SELECT state FROM canonical_producer_unit_result WHERE 
 const racedPass=await completeOwedPass(envOf(raced),{run:racedHand.run,at:AFTER});
 assert.equal(racedPass.state,'superseded');
 assert.equal(rows(raced,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949-race'")[0].pass_state,'passing');
+
+const ownerRace=fresh();
+store(ownerRace,'44','current','movie',1964);
+const ownerItem=(await selectOwedAdmission(envOf(ownerRace),{listed:[],limit:5})).items[0];
+const ownerRun=await openRun(ownerRace,'air949-owner',[ownerItem]);
+const ownerHand=await handoffOwed(envOf(ownerRace),{run:ownerRun.run,fingerprint:ownerRun.fingerprint,items:[ownerItem],at:AT});
+assert.equal((await recoverOwedAdmission(envOf(ownerRace),ownerItem,{now:LATER})).outcome,'admitted');
+await settleOwedReceipt(envOf(ownerRace),ownerItem,{at:LATER});
+let ownerMoved=false;
+const ownerEnv={DB:d1Standin(ownerRace,{onBatch:async statements=>{if(!ownerMoved&&statements.some(item=>/film_metadata/.test(item.text))){ownerMoved=true;sqlite(ownerRace,"UPDATE film_external_id SET conflicting=1 WHERE scheme='tmdb' AND value='44'");}}})};
+const ownerResume=await resumeOwedFacts(ownerEnv,{run:ownerHand.run,now:AFTER,at:AFTER});
+assert.equal(ownerMoved,true);
+assert.deepEqual(ownerResume.resumed,[]);
+assert.equal(rows(ownerRace,"SELECT COUNT(*) AS n FROM film_metadata")[0].n,0);
+assert.equal(rows(ownerRace,"SELECT state FROM canonical_producer_unit_result WHERE run_key='air949-owner'")[0].state,'open');
+
+const routeRace=fresh();
+store(routeRace,'44','current','movie',1955);
+const routeItem=(await selectOwedAdmission(envOf(routeRace),{listed:[],limit:5})).items[0];
+const routeRun=await openRun(routeRace,'air949-route',[routeItem]);
+const routeHand=await handoffOwed(envOf(routeRace),{run:routeRun.run,fingerprint:routeRun.fingerprint,items:[routeItem],at:AT});
+assert.equal((await recoverOwedAdmission(envOf(routeRace),routeItem,{now:LATER})).outcome,'admitted');
+await settleOwedReceipt(envOf(routeRace),routeItem,{at:LATER});
+let heldRoute=false;
+const routeEnv={DB:d1Standin(routeRace,{onBatch:async statements=>{if(!heldRoute&&statements.some(item=>/canonical_producer_unit_result/.test(item.text)&&/settled/.test(item.text))){heldRoute=true;sqlite(routeRace,"UPDATE film_person_authority SET mode='d1',cutover='held',generation=3 WHERE id=1");}}})};
+const routeResume=await resumeOwedFacts(routeEnv,{run:routeHand.run,now:AFTER,at:AFTER});
+assert.equal(heldRoute,true);
+assert.deepEqual(routeResume.resumed,[]);
+assert.equal(rows(routeRace,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1955);
+assert.equal(rows(routeRace,"SELECT state FROM canonical_producer_unit_result WHERE run_key='air949-route'")[0].state,'open');
+sqlite(routeRace,"UPDATE film_person_authority SET mode='d1',cutover='open',generation=4 WHERE id=1");
+const routeAgain=await resumeOwedFacts(envOf(routeRace),{run:(await S.readRun(envOf(routeRace),{origin:'epg',runKey:'air949-route'})),now:AFTER,at:AFTER});
+assert.deepEqual(routeAgain.resumed,['film:tmdb:44']);
+assert.equal(rows(routeRace,"SELECT state,settled_by FROM canonical_producer_unit_result WHERE run_key='air949-route'")[0].settled_by,'applied');
+assert.equal(rows(routeRace,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'")[0].n,1);
+
+const settleLost=fresh();
+store(settleLost,'44','current','movie',1944);
+const lostItem=(await selectOwedAdmission(envOf(settleLost),{listed:[],limit:5})).items[0];
+const lostRun=await openRun(settleLost,'air949-lost',[lostItem]);
+const lostHand=await handoffOwed(envOf(settleLost),{run:lostRun.run,fingerprint:lostRun.fingerprint,items:[lostItem],at:AT});
+assert.equal((await recoverOwedAdmission(envOf(settleLost),lostItem,{now:LATER})).outcome,'admitted');
+await settleOwedReceipt(envOf(settleLost),lostItem,{at:LATER});
+let lostSettle=false;
+const lostEnv={DB:d1Standin(settleLost,{onBatch:async statements=>{const settle=statements.find(item=>/canonical_producer_unit_result/.test(item.text)&&/settled/.test(item.text));if(settle&&!lostSettle){lostSettle=true;fs.writeFileSync('/tmp/settle.sql',settle.text);sqlite(settleLost,settle.text);throw new Error('reply lost after the settle');}}})};
+const lostResume=await resumeOwedFacts(lostEnv,{run:lostHand.run,now:AFTER,at:AFTER});
+assert.equal(lostSettle,true);
+assert.deepEqual(lostResume.resumed,['film:tmdb:44']);
+assert.equal(rows(settleLost,"SELECT state,settled_by FROM canonical_producer_unit_result WHERE run_key='air949-lost'")[0].settled_by,'applied');
+assert.equal(rows(settleLost,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1944);
+assert.equal(rows(settleLost,"SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'")[0].n,1);
 
 for(const name of ['worker.js','canonical-producer-workflow.js','canonical-discovery-admission-producer.js']){
  assert.equal(fs.readFileSync('src/'+name,'utf8').includes('canonical-producer-admission-handoff'),false);

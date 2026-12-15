@@ -12,7 +12,7 @@
 // existing retry fence, so a published generation that moves before the batch writes nothing and does not pass.
 import {database,failed,many,one} from './film-person-authority.js';
 import {movieOf,resolveSourceIdentitiesEach} from './canonical-producer-workflow.js';
-import {DUE_LIMIT_MAX,commitPassComplete,commitSlice,commitStop,dueResults,liveResult,liveRunFilmFactsCount,settleResult} from './canonical-producer-store.js';
+import {DUE_LIMIT_MAX,commitPassComplete,commitSlice,commitStop,dueResults,liveResult,liveRunFilmFactsCount,readResult,settleResult} from './canonical-producer-store.js';
 import {failureWrite} from './canonical-producer-run.js';
 import {digestOf,receiptedWrite,requestIdOf,RETRY_POLICY} from './canonical-receipts.js';
 import {writerRoute} from './canonical-writer-route.js';
@@ -157,11 +157,12 @@ async function discoveryYear(env,movie){
  return year;
 }
 
-function factsInput(id,at,planned,fence){
+function factsInput(id,at,planned,fence,ownerGuards=[]){
  const guard=planned.source==='discovery'
-  ?["EXISTS (SELECT 1 FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current' AND json_extract(payload_json,'$.year')=?)",[planned.movie,planned.year]]
-  :['EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=? AND tmdb=? AND year=?)',[id,planned.movie,planned.year]];
- return {id,at,requireExisting:true,film:{contractVersion:1},metadata:{year:planned.year,updatedAt:at},guards:[{sql:PUBLISHED_STILL,params:[fence.programmeRunId,fence.inputGeneration,fence.programmeRunId]},{sql:guard[0],params:guard[1]}]};
+  ?{sql:"EXISTS (SELECT 1 FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current' AND json_extract(payload_json,'$.year')=?)",params:[planned.movie,planned.year]}
+  :{sql:'EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=? AND tmdb=? AND year=?)',params:[id,planned.movie,planned.year]};
+ const guards=[{sql:PUBLISHED_STILL,params:[fence.programmeRunId,fence.inputGeneration,fence.programmeRunId]},guard,...ownerGuards];
+ return {id,at,requireExisting:true,film:{contractVersion:1},metadata:{year:planned.year,updatedAt:at},guards};
 }
 
 // The original facts, once per request id. The published generation and the source year are asserted inside the
@@ -172,21 +173,30 @@ export async function writeOwedFacts(env,{run,row,at}){
  if((await publishedLabel(env))!==run.source_generation)return {state:'superseded'};
  const movie=row.unit_id.split(':').pop();
  const discovery=await one(database(env),"SELECT payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[movie]);
- let planned;
+ let planned=null;
  if(discovery){
   let year=null;
   try{year=JSON.parse(discovery.payload_json).year;}catch{year=null;}
+  if(!Number.isInteger(year))return {state:'owed',reason:'source_unavailable'};
+  const bound=await digestOf({kind:'film_facts',id:row.unit_id,movie,source:'discovery',year});
+  if(bound!==row.unit_digest)return {state:'owed',reason:'source_changed'};
   planned={source:'discovery',year,movie};
  }else{
   const rated=await one(database(env),'SELECT year FROM film_rated_admission WHERE film_id=? AND tmdb=?',[row.unit_id,movie]);
-  planned={source:'watchlist',year:rated?.year,movie};
+  const year=rated?.year;
+  const opened=await digestOf({kind:'film_facts',id:row.unit_id,movie,source:'watchlist',year:null});
+  const bound=Number.isInteger(year)?await digestOf({kind:'film_facts',id:row.unit_id,movie,source:'watchlist',year}):null;
+  if(row.unit_digest!==opened&&row.unit_digest!==bound)return {state:'owed',reason:'source_unavailable'};
+  if(!Number.isInteger(year))return {state:'owed',reason:'source_unavailable'};
+  planned={source:'watchlist',year,movie};
  }
- if(!Number.isInteger(planned.year))return {state:'superseded'};
- const bound=await digestOf({kind:'film_facts',id:row.unit_id,movie,source:planned.source,year:planned.year});
- const opened=await digestOf({kind:'film_facts',id:row.unit_id,movie,source:planned.source,year:planned.source==='watchlist'?null:planned.year});
- if(row.unit_digest!==bound&&row.unit_digest!==opened)return {state:'superseded'};
- const input=factsInput(row.unit_id,at,planned,fence);
- return applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(row.unit_id,at,planned,fence),now:()=>at});
+ const identity=await resolveSourceIdentitiesEach(env,['tmdb_'+movie]);
+ if(!identity.ok)return {state:'owed',reason:'source_unavailable'};
+ const answer=identity.byId.get('tmdb_'+movie);
+ if(!answer||answer.refused||answer.target!==row.unit_id)return {state:'owed',reason:'owner'};
+ const input=factsInput(row.unit_id,at,planned,fence,answer.guards||[]);
+ const written=await applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(row.unit_id,at,planned,fence,answer.guards||[]),now:()=>at});
+ return {...written,plannedYear:planned.year};
 }
 
 async function publishedLabel(env){
@@ -223,13 +233,31 @@ export async function resumeOwedFacts(env,{run,now,at}={}){
    skipped.push(row.unit_id);
    continue;
   }
-  if(written?.state==='superseded'){
-   await settleResult(fencedEnv(env,run),{row,state:'superseded',settledBy:'source_changed',at});
+  if(written?.state==='owed'||written?.state==='superseded'){skipped.push(row.unit_id);continue;}
+  if(written?.state!=='applied'&&written?.state!=='noop'){skipped.push(row.unit_id);continue;}
+  if(written.state==='noop'){
+   const stored=await one(database(env),'SELECT year FROM film_metadata WHERE film_id=?',[row.unit_id]);
+   if(!stored||stored.year!==written.plannedYear){skipped.push(row.unit_id);continue;}
+  }
+  let settled;
+  try{settled=await settleResult(fencedEnv(env,run),{row,state:'settled',settledBy:'applied',at});}
+  catch(error){
+   const again=await readResult(env,{origin:'epg',runKey:run.run_key,kind:'film_facts',unitId:row.unit_id});
+   if(again?.state==='settled'&&again.settled_by==='applied'){resumed.push(row.unit_id);continue;}
+   if(error?.code==='film_person_held'||error?.code==='film_person_not_open'||error?.code==='film_person_fence'){skipped.push(row.unit_id);continue;}
+   if(SYSTEMIC.has(error?.code)){
+    const stopped=await commitStop(fencedEnv(env,run),{run,stoppedBy:'producer_storage',at});
+    return {due:due.map(item=>item.unit_id),resumed,skipped,stopped:stopped.run?.pass_state??'stopped',code:error.code};
+   }
    skipped.push(row.unit_id);
    continue;
   }
-  if(written?.state!=='applied'&&written?.state!=='noop'){skipped.push(row.unit_id);continue;}
-  await settleResult(fencedEnv(env,run),{row,state:'settled',settledBy:'applied',at});
+  if(settled?.state!=='committed'){
+   const again=await readResult(env,{origin:'epg',runKey:run.run_key,kind:'film_facts',unitId:row.unit_id});
+   if(again?.state==='settled'&&again.settled_by==='applied')resumed.push(row.unit_id);
+   else skipped.push(row.unit_id);
+   continue;
+  }
   resumed.push(row.unit_id);
  }
  return {due:due.map(row=>row.unit_id),resumed,skipped,stopped:null};
