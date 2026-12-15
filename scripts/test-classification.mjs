@@ -1178,7 +1178,8 @@ export const FILES={
   "suite": "core"
  },
  "film-enrichment-d3-measured-writer.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 audit: retain. The 3,000-receipt and 5,000-outcome rows prove the lifetime counts and the additive migration. Timings are logged, not asserted."
  },
  "film-enrichment-d4-gate-flip.mjs": {
   "suite": "core"
@@ -1226,6 +1227,10 @@ export const FILES={
  },
  "catalog-available-fields.mjs": {
   "suite": "core"
+ },
+ "catalog-available-metadata-parity.mjs": {
+  "suite": "core",
+  "note": "Real canonical reader. Full admission metadata and the narrowed identity-plus-rich read answer the same Finds body, including a legacy lid, a non-airing claim, a blocked lid and the scoped branch."
  },
  "catalog-available-field-bytes.mjs": {
   "suite": "core"
@@ -2076,7 +2081,7 @@ export const FILES={
  "film-person-reader.mjs": {
   "suite": "split",
   "kind": "performance",
-  "note": "The lifecycle contract, including the 2500-film hot result, stays in core. The 8s runner bound is scenario film-person-reader-completed-slots-index."
+  "note": "The lifecycle contract stays in core, with a two-film last-catalog hot check. The 2,500-film setup, read and 8s bound are scenario film-person-reader-completed-slots-index."
  },
  "film-person.mjs": {
   "suite": "core"
@@ -2132,7 +2137,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-computed-diagnostics.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 audit: two films prove the limbo read does not GET the 2 MB object. The 400-film setup and the host heap delta are nightly."
  },
  "film-prediction-consumer-composition.mjs": {
   "suite": "core"
@@ -2352,6 +2359,9 @@ export const FILES={
  "letterboxd-archive-zip.mjs": {
   "suite": "core"
  },
+ "letterboxd-baseline-admin-recovery.mjs": {
+  "suite": "core"
+ },
  "letterboxd-baseline-chunks.mjs": {
   "suite": "core"
  },
@@ -2409,7 +2419,8 @@ export const FILES={
   "suite": "core"
  },
  "prediction-aux-budget.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 audit: retain. Exact statement and R2 counts on manifests of 5, 7 and 10. Latency is the separate nightly benchmark, not this file."
  },
  "prediction-aux-bench-lib.mjs": {
   "suite": "core"
@@ -2862,11 +2873,11 @@ export const FILES={
  },
  "prediction-coverage-reader.mjs": {
   "suite": "core",
-  "note": "AIR-712 S2c: dormant ratings-link coverage and D6-A write qualification. No runner call or commit fence."
+  "note": "AIR-712 S2c and AIR-948 audit: retain. Coverage and the fat-record chunk bound. Heap is logged, not asserted. No runner call or commit fence."
  },
  "prediction-identity-reader.mjs": {
   "suite": "core",
-  "note": "AIR-712 S2b: dormant identity and holder read binding. No coverage, runner call or commit fence."
+  "note": "AIR-712 S2b and AIR-948 audit: retain. Sixteen films prove the read binding. Heap is logged, not asserted. No runner call or commit fence."
  },
  "profile-compatibility-spec.mjs": {
   "suite": "core"
@@ -3026,7 +3037,8 @@ export const FILES={
   "suite": "core"
  },
  "receipt-operation-key.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 audit: retain. The key contract includes the absence of a wall clock, network and R2. No measurement to move."
  },
  "removal-rating-lookup.mjs": {
   "suite": "core"

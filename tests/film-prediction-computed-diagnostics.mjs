@@ -1,5 +1,6 @@
 // AIR-920 (ADR 0245 node P17d): dormant computed diagnostics on the real migration chain. Both routes, exact counts against an unclassified frontier, retry and recovery, pending pages, per-film causes, hot-parity classification with no queue read, health counts, and a limbo film_id read that does not GET the queue object.
 import {assertBundleReachability} from './prediction-p17e-reachability.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -411,6 +412,28 @@ function world(routeMode='film_id',contextValue=CONTEXT){
 {
  const bulk=world();
  const statements=[];
+ for(let i=0;i<2;i++)statements.push(...filmSql('film:sample-'+i));
+ sql(bulk.file,statements.join(';\n'));
+ const gets=[];
+ const context=vm.createContext({
+  canonicalFilmId:id=>typeof id==='string'&&id.startsWith('film:')?id:null,
+  adminSameTuple:()=>false,
+  ENRICHMENT_KEY:'enrichment/',
+  adminLoadSnapshot:async()=>({error:null,tuple:{programmeRunId:'run-1'},records:{films:[{id:'rec-hot',storedId:'stored-hot'}]},info:{}}),
+  adminReadObject:async()=>{gets.push('read');return {present:true,body:{huge:'x'.repeat(2_000_000)},version:'etag',uploaded:null};},
+  derivedViewIndex:async()=>{gets.push('index');return {};},
+  viewIndexD1Version:async()=>'token',
+  discoveryIndexRead:async()=>({state:'unavailable',reasons:['index_unavailable'],programmeRunId:null,manifest:null,records:[]}),
+  PredictionComputedDiagnostics:{readerFor:()=>bulk.reader},
+ });
+ vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context,{filename:'src/admin/limbo.js'});
+ const snapshot=await context.adminLimboLoad({BUCKET:{get:async()=>{gets.push('get');return {text:async()=>'x'.repeat(2_000_000)};}}},false);
+ assert.equal(gets.length,0);
+ assert.deepEqual(snapshot.films.map(film=>film.id).filter(id=>id.startsWith('film:sample-')).sort(),['film:sample-0','film:sample-1']);
+}
+await nonFunctional('film-prediction-computed-diagnostics-heap',async()=>{
+ const bulk=world();
+ const statements=[];
  for(let i=0;i<400;i++)statements.push(...filmSql('film:bulk-'+i));
  sql(bulk.file,statements.join(';\n'));
  const gets=[];
@@ -432,7 +455,7 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  assert.equal(gets.length,0);
  assert.ok(snapshot.films.length>400,String(snapshot.films.length));
  assert.ok(grown<48*1024*1024,'new-path limbo heap delta '+grown);
-}
+});
 
 {
  const caller=vm.createContext({Date,Map,Set,JSON,encodeURIComponent,decodeURIComponent,Math,Number,String,Array,Object,Error,Promise});
