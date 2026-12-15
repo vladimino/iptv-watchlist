@@ -1958,6 +1958,9 @@ export const FILES={
  "film-person-backfill.mjs": {
   "suite": "core"
  },
+ "film-person-credit-rank-candidate.mjs": {
+  "suite": "core"
+ },
  "film-person-diagnostics.mjs": {
   "suite": "core"
  },
