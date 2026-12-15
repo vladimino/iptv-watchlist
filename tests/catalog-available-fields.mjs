@@ -11,7 +11,7 @@ assert.ok(listed,'Finds names its catalog fields');
 const fields=JSON.parse(listed[1].replaceAll("'",'"'));
 assert.equal(fields.length,16);
 assert.ok(!fields.includes('shows'),'show history is not a selected column on the published path');
-assert.match(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds\}:\{\}/);
+assert.match(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true\}:\{\}/);
 
 const world=await flowWorld({films:4,extra:()=>({overview:'A story',shows:[{start:1,channelId:'c',channel:'C'}],discoveredAt:'CANARY-UNUSED',synopsis:'A synopsis'})});
 const statements=[];
@@ -42,7 +42,23 @@ const opened=await Authority.routeRead(world.env,'epg/discovered-films.json',{fi
 assert.equal(Object.values(opened.value).every(film=>film.overview==='A story'),true,'above 8000 candidates the wide gate stays open and every named field is still extracted');
 assert.equal(slim.canonicalIdentity,fat.canonicalIdentity);
 assert.equal(String(slim.tmdbId),String(fat.tmdbId));
+const picked=await Authority.routeRead(world.env,'epg/discovered-films.json',{fields,onlyTmdbIds:['1'],titleWitness:true,project:film=>{
+ if(String(film.tmdbId)==='1')return film;
+ const skeleton={};
+ for(const field of ['id','tmdbId','canonicalIdentity','title','original','aliases','year'])if(Object.hasOwn(film,field))skeleton[field]=film[field];
+ return skeleton;
+}});
+const airing=Object.values(picked.value).find(film=>String(film.tmdbId)==='1');
+const witness=Object.values(picked.value).find(film=>String(film.tmdbId)==='2');
+assert.equal(Object.keys(picked.value).length,4);
+assert.equal(airing.overview,'A story');
+assert.equal(witness.overview,undefined);
+assert.equal(witness.title,full.value[witness.id].title);
+const none=await Authority.routeRead(world.env,'epg/discovered-films.json',{fields,onlyTmdbIds:[],titleWitness:true,project:film=>film});
+assert.equal(Object.keys(none.value).length,0,'an empty airing set reads no admission row');
 const catalogSql=statements.filter(text=>text.includes('FROM discovery_admission')&&text.includes("state='current'"));
+assert.ok(catalogSql.some(text=>text.includes("tmdb_id IN (SELECT value FROM json_each('[")));
+assert.ok(catalogSql.some(text=>text.includes('tmdb_id NOT IN (SELECT value FROM json_each(')));
 assert.ok(catalogSql.some(text=>text.includes('payload_json')&&!text.includes('json_extract')));
 assert.ok(catalogSql.some(text=>text.includes('json_extract')&&!text.includes('SELECT film_id, payload_json')));
 console.log('catalog-available-fields ok');

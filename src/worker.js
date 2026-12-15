@@ -319,13 +319,17 @@ function catalogBridgeIds({catalog,programme,watchlist,index,film}){
  for(const id of Object.keys(index||{}))ids.push(String(id));
  return ids;
 }
-// The requested-id universe is the one the full metadata read already used. One identity resolution of that universe keeps every claim, alias and conflict, and the physical film id of each record. Rich poster, year and Letterboxd URL are read by those film ids for an existing consumer or an airing TMDB id. There is no second claim resolution and no synthetic `tmdb_<n>`.
+// One identity resolution of the consumer ids (airing admissions, programme, watchlist, view index). A claim conflict on an airing film is still the value walk of that film's own claims. Rich poster, year and Letterboxd URL are read by those film ids. There is no second claim resolution, no synthetic `tmdb_<n>`, and no identity resolution of a non-airing admission. Those rows stay title and alias witnesses only.
 function findsOffered(film,airing){
  return airing?film?.tmdbId!=null&&(airing.get(String(film.tmdbId))||[]).length>0:Array.isArray(film?.shows)&&film.shows.length>0;
 }
 function findsConsumerIds(catalog,programme,watchlist,index,airing){
  const ids=catalogBridgeIds({programme,watchlist,index});
- for(const film of Object.values(catalog||{}))if(film?.id!=null&&findsOffered(film,airing))ids.push(String(film.id));
+ const offered=new Set();
+ for(const film of Object.values(catalog||{}))if(film?.tmdbId!=null&&findsOffered(film,airing))offered.add(String(film.tmdbId));
+ if(airing)for(const [tmdb,shows] of airing)if(shows?.length)offered.add(String(tmdb));
+ // A second admission of an airing TMDB (a legacy id with no shows of its own) still carries that film's poster and claim.
+ for(const film of Object.values(catalog||{}))if(film?.id!=null&&film.tmdbId!=null&&offered.has(String(film.tmdbId)))ids.push(String(film.id));
  return ids;
 }
 function findsAiringTmdb(catalog,airing){
@@ -363,7 +367,7 @@ function findsWideFilms(catalog){
  return count;
 }
 async function findsCatalogMetadata(env,catalog,programme,watchlist,index,airing){
- const allIds=[...new Set(catalogBridgeIds({catalog,programme,watchlist,index}).map(String))];
+ const allIds=[...new Set(findsConsumerIds(catalog,programme,watchlist,index,airing).map(String))];
  const shape={event:'finds_catalog_shape',films:catalog&&typeof catalog==='object'?Object.keys(catalog).length:0,airingKeys:airing?airing.size:null,wideFilms:findsWideFilms(catalog),metadataRich:null,metadataIdentity:null};
  if(typeof CanonicalCatalogReader==='undefined'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,allIds);}
  const gate=await CanonicalCatalogReader.catalogReaderGate(env);
@@ -1071,7 +1075,7 @@ async function catalogAvailableRoute(env){
  let watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
  // A refused view route returns before `others` awaits this read.
  watchlistLoad.catch(()=>{});
- let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others;const routeObservation={legacy:null};
+ let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,findsStage='catalog';const routeObservation={legacy:null};
  try{
   // AIR-586: the programme is read first, so the catalog can keep whole only the films that air in it (`availableCatalogProjection`).
   programmeRead=pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
@@ -1081,11 +1085,17 @@ async function catalogAvailableRoute(env){
   programme=await programmeRead;
   const completedOnly=publication.authority==='d1'&&!!pinnedRunId;
   const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,completedOnly);
+  logFindsStage(findsStage,'start');
   [catalog,[watchlist,index,profile,titleExclusion]]=await Promise.all([pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)),others]);
+  logFindsStage(findsStage,'end');
   const airing=completedOnly&&programme?.runId===pinnedRunId?completedShowsByTmdb(programme):completedOnly?new Map():null;
+  findsStage='metadata';
+  logFindsStage(findsStage,'start');
   const read=await findsCatalogMetadata(env,catalog,programme,watchlist,index,airing);
+  logFindsStage(findsStage,'end');
   metadata=read.records;metaGate=read.gate;
  }catch(error){
+  try{logFindsStage(typeof findsStage==='string'?findsStage:'catalog','error');}catch{/* the refusal below is the answer */}
   const refused=discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error);
   if(refused)return refused;
   // ADR 0186: a Watchlist authority fault keeps its typed answer (409 moved, 503 otherwise); there is no mirror for this route.
@@ -1203,10 +1213,13 @@ const AVAILABLE_SKELETON_FIELDS=['id','tmdbId','canonicalIdentity','title','orig
 const AVAILABLE_CATALOG_FIELDS=['id','title','original','aliases','year','runtime','genres','genreIds','overview','synopsis','normalizedTitle','categories','poster','url','directors','actors'];
 // Wide columns are the ones a non-airing film never reaches: policy exclusion, posters and the response. Title, original, aliases and year stay on every row because the global namesake and alias-year checks read them.
 const AVAILABLE_WIDE_FIELDS=['runtime','genres','genreIds','overview','synopsis','normalizedTitle','categories','poster','url','directors','actors'];
+function logFindsStage(stage,outcome){
+ try{console.log(JSON.stringify({event:'finds_stage',stage,outcome}));}catch{/* a stage mark is never part of the answer */}
+}
 function availableCatalogProjection(programme,programmeRunId,completedOnly){
  const completed=completedOnly?(programme?.runId===programmeRunId?completedShowsByTmdb(programme):new Map()):null;
  const wideTmdbIds=completed?[...completed.keys()]:null;
- return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds}:{}),project:film=>{
+ return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true}:{}),project:film=>{
   if(!film||typeof film!=='object')return film;
   const airs=completed?film.tmdbId!=null&&(completed.get(String(film.tmdbId))||[]).length>0:Array.isArray(film.shows)&&film.shows.length>0;
   if(airs)return film;

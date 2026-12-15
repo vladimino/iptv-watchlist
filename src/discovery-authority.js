@@ -2218,6 +2218,10 @@ export async function upsertAdmissions(env,films,context={}){
 function logCatalogRead(rows,started,projected){
  try{console.log(JSON.stringify({event:'discovery_catalog_read',rows,ms:Math.max(0,Date.now()-started),projected}));}catch{/* a log line is never part of the read */}
 }
+// AIR-937. The title-witness select is a separate statement from the indexed airing read. Same redaction: rows returned and elapsed time, never an id or a title.
+function logCatalogWitness(rows,started){
+ try{console.log(JSON.stringify({event:'discovery_catalog_witness',rows,ms:Math.max(0,Date.now()-started)}));}catch{/* a log line is never part of the read */}
+}
 // AIR-746. `options.fields` (with `options.project`) names the top-level fields a projecting reader needs. D1 then extracts only those from each stored payload (`json_type` says whether a field is
 // present, absent or null; `json_extract` its value), so the 32 MB of payload text of the whole catalog (two-byte strings, parsed whole only to keep nine fields) never reaches the Worker: about 1 MB of rows
 // instead, and about 65% of a steady chunk's allocation volume gone. The film built from those columns has exactly the own properties of the parsed payload for those fields, so `project` and the identity
@@ -2267,35 +2271,72 @@ function filmFromFields(row,fields){
  }
  return film;
 }
+// A caller-supplied TMDB id list (Finds: the published programme's airing ids). Validated like the wide gate. Above 8000, or when the property is absent, the statement stays the whole current catalog.
+function catalogTmdbFilter(value){
+ if(!Array.isArray(value))return null;
+ const clean=[];const seen=new Set();
+ for(const id of value){
+  const text=String(id);
+  if(!/^[1-9]\d{0,11}$/.test(text)||seen.has(text))continue;
+  seen.add(text);clean.push(text);
+  if(clean.length>8000)return null;
+ }
+ return clean;
+}
+function catalogWhere(filter,exclude){
+ if(!filter)return {sql:"state='current'",params:[]};
+ const clause=exclude?'tmdb_id NOT IN (SELECT value FROM json_each(?))':'tmdb_id IN (SELECT value FROM json_each(?))';
+ return {sql:"state='current' AND "+clause,params:[JSON.stringify(filter)]};
+}
+// Two statements can tear if a catalog replacement commits between them. The catalog fence does not use the authority generation (a live Discovery Workflow bumps it). Compare the transfer epoch and the programme run, which catalog replacement does bump.
+async function catalogEpochStill(env,gate){
+ const closed=await readAuthority(env);
+ if(!closed.ready||closed.programmeRunId!==gate.programmeRunId||closed.transfer==='loading'||closed.transferBatches!==gate.transferBatches)throw failed('discovery_fence');
+}
 async function readCatalog(env,gate,options=null){
  const started=Date.now();
  // The SQL projection is chosen from plain data properties only (a descriptor read runs no accessor): an over-cap read still does not look at the options (a getter is not run), as before.
  const own=name=>{const descriptor=options&&typeof options==='object'?Object.getOwnPropertyDescriptor(options,name):null;return descriptor&&'value' in descriptor?descriptor.value:undefined;};
  const projectedFields=typeof own('project')==='function'?catalogFieldsOf({fields:own('fields'),wideFields:own('wideFields'),wideTmdbIds:own('wideTmdbIds')}):null;
  const fields=projectedFields?.names||null;
+ const filter=catalogTmdbFilter(own('onlyTmdbIds'));
+ const witness=fields&&filter&&filter.length>0&&own('titleWitness')===true;
  let rows=null;
+ const where=catalogWhere(filter,false);
  // A failed projected statement (availability, resource or response limit) is a typed failure, never a retry of the whole 32 MB catalog: that would rebuild the allocation this projection removes, during the failure.
- if(fields){try{const columns=catalogFieldColumns(fields,projectedFields.wide,projectedFields.needle);rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id',columns.params);}catch(error){throw failed('discovery_unavailable',error);}}
+ if(fields){try{const columns=catalogFieldColumns(fields,projectedFields.wide,projectedFields.needle);rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE '+where.sql+' ORDER BY film_id',[...columns.params,...where.params]);}catch(error){throw failed('discovery_unavailable',error);}}
  const projected=rows!==null;
- if(!projected)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
+ if(!projected)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE '+where.sql+' ORDER BY film_id',where.params);
  if(rows.length>READ_CAP){logCatalogRead(rows.length,started,null);throw failed('discovery_bounded');}
  const catalog={},project=typeof options?.project==='function'?options.project:null;
  logCatalogRead(rows.length,started,project!==null);
- for(const row of rows){
-  let film;
-  if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}
-   // The value columns are JSON text for arrays and objects. Drop them once the film exists, the same way the raw path drops payload_json, so the result rows do not keep a second copy until the function returns.
-   for(const key of Object.keys(row))if(key==='ok'||/^t\d+$/.test(key)||/^v\d+$/.test(key))row[key]=null;
+ const take=(list,listFields,listProjected)=>{
+  for(const row of list){
+   let film;
+   if(listProjected){try{film=filmFromFields(row,listFields);}catch{throw failed('discovery_unavailable');}
+    for(const key of Object.keys(row))if(key==='ok'||/^t\d+$/.test(key)||/^v\d+$/.test(key))row[key]=null;
+   }
+   else{
+    try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
+    row.payload_json=null;
+   }
+   if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
+   if(project){const value=project(film);if(value!==undefined)catalog[row.film_id]=value;}
+   else catalog[row.film_id]=film;
   }
-  else{
-   try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
-   // AIR-586: the raw text is released as soon as it is parsed, so a whole-catalog read never holds every payload twice (text and object).
-   row.payload_json=null;
-  }
-  if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
-  // A projection that answers `undefined` leaves the film out (AIR-586: a reader that needs a few films keeps only those).
-  if(project){const value=project(film);if(value!==undefined)catalog[row.film_id]=value;}
-  else catalog[row.film_id]=film;
+ };
+ take(rows,fields,projected);
+ if(witness){
+  await catalogEpochStill(env,gate);
+  const witnessStarted=Date.now();
+  const witnessNames=['id','title','original','aliases','year','canonicalIdentity','tmdbId'];
+  const witnessWhere=catalogWhere(filter,true);
+  let witnessRows;
+  try{const columns=catalogFieldColumns(witnessNames,null,null);witnessRows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE '+witnessWhere.sql+' ORDER BY film_id',[...columns.params,...witnessWhere.params]);}
+  catch(error){throw failed('discovery_unavailable',error);}
+  if(rows.length+witnessRows.length>READ_CAP){logCatalogWitness(witnessRows.length,witnessStarted);throw failed('discovery_bounded');}
+  logCatalogWitness(witnessRows.length,witnessStarted);
+  take(witnessRows,witnessNames,true);
  }
  return catalog;
 }
