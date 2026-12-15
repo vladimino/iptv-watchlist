@@ -304,4 +304,33 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   assert.equal(heldItem.held, 'stage_not_open');
 }
 
+// A stale legacy fact document and a newer scan floor do not decide rating or watched once Stage A is open.
+{
+  seed();
+  sqlite(dbFile, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:101',2,'tmdb:101','Synthetic','2026-10-01T00:00:00.000Z');"
+    + "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:101','tmdb','101',1,0),('film:tmdb:101','letterboxd','a1',1,0);");
+  const ratings = vm.runInContext('RatingsD1', context);
+  const staleObservation = (id, value) => ({value, observedAt: '2026-12-01T00:00:00.000Z', source: 'letterboxd_export', sourceRef: 'stale', observationId: id});
+  assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/links.json', null, {'letterboxd:a1': 'tmdb-101', 'tmdb:101': 'tmdb-101'})).saved);
+  assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/films/tmdb-101.json', null, {schemaVersion: 1, factKey: 'tmdb-101', links: {letterboxd: 'a1', tmdb: '101'}, rating: staleObservation('c'.repeat(64), 5), watched: staleObservation('d'.repeat(64), true)})).saved);
+  assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/scans/films-list.json', null, {schemaVersion: 1, scanId: 'stale-scan', observedAt: '2026-12-01T00:00:00.000Z', films: {a1: 5}})).saved);
+  const old = '2026-01-01T00:00:00.000Z';
+  sqlite(dbFile, "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-01T00:00:00.000Z');"
+    + "INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES "
+    + "('film:tmdb:101','rating',2,'" + old + "','letterboxd_export','letterboxd:a1','" + 'a'.repeat(64) + "',1,'" + old + "'),"
+    + "('film:tmdb:101','watched',1,'" + old + "','letterboxd_export','letterboxd:a1','" + 'b'.repeat(64) + "',1,'" + old + "');"
+    + "INSERT INTO personal_floor (film_id,kind,value,observed_at,source,source_key,observation_id,updated_at) VALUES "
+    + "('film:tmdb:101','rating',2,'" + old + "','letterboxd_export','letterboxd:a1','" + 'a'.repeat(64) + "','" + old + "'),"
+    + "('film:tmdb:101','watched',1,'" + old + "','letterboxd_export','letterboxd:a1','" + 'b'.repeat(64) + "','" + old + "');");
+  const seen = await preview(bytesOf());
+  assert.equal(seen.status, 200, JSON.stringify(seen.body));
+  const compared = seen.body.details.updates.rows.find(item => item.code === 'a1');
+  assert.equal(compared.outcomes.rating, 'replaces');
+  assert.equal(compared.outcomes.watched, 'replaces');
+  sqlite(dbFile, "DELETE FROM film_external_id");
+  const unresolved = await preview(bytesOf());
+  const unresolvedItem = unresolved.body.details.unverified.rows.find(item => item.code === 'a1');
+  assert.equal(unresolvedItem.held, 'stage_a_film_unresolved');
+}
+
 console.log('AIR-910 Admin recovery at admission d1: retired Worker prefix, accepted apply, intent resume, receipt replay passed');

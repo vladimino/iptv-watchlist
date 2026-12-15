@@ -245,20 +245,26 @@ async function lbaCompare(env,parsed,origin){
  for(const item of pending){item.state='unverified';item.reason='record_read_limit';}
  const floorsSource={filmsList:lbaSummaryValue(filmsList.value),watchlist:lbaSummaryValue(watchlist.value)};
  for(const item of items){
+  if(item.state!=='compared'&&item.state!=='unverified')continue;
+  let personal=null;
+  if(typeof PersonalStageA!=='undefined'&&PersonalStageA.previewPersonalFacts){
+   personal=await PersonalStageA.previewPersonalFacts(env,{letterboxd:item.lid,tmdb:item.tmdb});
+   if(personal.authority==='unavailable'){item.state='unverified';item.reason=personal.reason||'stage_a_unavailable';item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
+   if(personal.authority==='d1'&&item.state==='unverified'&&['links_unavailable','record_unavailable','record_converging','record_read_limit'].includes(item.reason)){
+    item.state='compared';delete item.reason;
+    if(!item.factKey)item.factKey=LetterboxdFacts.plannedKey({},{letterboxd:item.lid,tmdb:item.tmdb});
+   }
+  }
   if(item.state==='unverified'){item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
   if(item.state!=='compared')continue;
   const value=stored.get(item);
   const record=value?JSON.parse(JSON.stringify(value)):LetterboxdFacts.emptyRecord(item.factKey,{letterboxd:item.lid,tmdb:item.tmdb});
   record.factKey=record.factKey||item.factKey;
-  if(typeof PersonalStageA!=='undefined'&&PersonalStageA.previewPersonalFacts){
-   const personal=await PersonalStageA.previewPersonalFacts(env,{letterboxd:item.lid,tmdb:item.tmdb});
-   if(personal.authority==='unavailable'){item.state='unverified';item.reason=personal.reason||'stage_a_unavailable';item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
-   if(personal.authority==='d1'){
-    if('rating' in item.facts){if(personal.rating)record.rating=personal.rating;else delete record.rating;}
-    if('watched' in item.facts){if(personal.watched)record.watched=personal.watched;else delete record.watched;}
-   }
-  }
   const floors={...await LetterboxdFacts.summaryObservations('films-list',floorsSource.filmsList,item.lid,record.factKey),...await LetterboxdFacts.summaryObservations('watchlist',floorsSource.watchlist,item.lid,record.factKey)};
+  if(personal&&personal.authority==='d1'){
+   if('rating' in item.facts){if(personal.rating)record.rating=personal.rating;else delete record.rating;if(personal.ratingFloor)floors.rating=personal.ratingFloor;else delete floors.rating;}
+   if('watched' in item.facts){if(personal.watched)record.watched=personal.watched;else delete record.watched;if(personal.watchedFloor)floors.watched=personal.watchedFloor;else delete floors.watched;}
+  }
   item.outcomes=await lbaOutcomes(item,record,floors,origin);
   delete item.factKey;
  }

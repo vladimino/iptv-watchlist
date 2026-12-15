@@ -80,6 +80,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
 }
 
 const FACT_ROW='SELECT value,observed_at,source,source_ref,observation_id,ingested_at,effective_on FROM personal_fact WHERE film_id=? AND kind=?';
+const FLOOR_ROW='SELECT value,observed_at,source,source_ref,observation_id FROM personal_floor WHERE film_id=? AND kind=?';
 
 function openMarker(row){
  if(!row||row.flip==null)return {authority:'legacy'};
@@ -97,19 +98,27 @@ export async function readCommittedFact(env,filmId,kind){
  return row?rowObservation(kind,row):null;
 }
 
-// Preview of rating and watched for one film. Legacy means the caller keeps the document. Unavailable fails closed.
+function mapped(kind,row){return row?rowObservation(kind,row):null;}
+
+// Preview of rating and watched for one film. The marker is read on its own: a missing fact table after a recorded flip is unavailable, not a return to documents. An unresolved or conflicting identity is that typed reason, not an empty fact.
 export async function previewPersonalFacts(env,links){
  const db=database(env);
  if(!db)return {authority:'legacy',reason:'no_database'};
- const filmId=await filmOf(db,links||{});
- let out;
- try{out=await db.batch([db.prepare(STAGE_SQL).bind(),...(filmId?[db.prepare(FACT_ROW).bind(filmId,'rating'),db.prepare(FACT_ROW).bind(filmId,'watched')]:[])]);}
+ let markerRow;
+ try{markerRow=await db.prepare(STAGE_SQL).bind().first();}
  catch(error){if(/no such table/i.test(String(error?.message||error)))return {authority:'legacy'};return {authority:'unavailable',reason:'stage_unreadable'};}
- const marker=openMarker(out[0].results?.[0]);
+ const marker=openMarker(markerRow);
  if(marker.authority!=='d1')return marker;
- const rating=out[1]?.results?.[0]?rowObservation('rating',out[1].results[0]):null;
- const watched=out[2]?.results?.[0]?rowObservation('watched',out[2].results[0]):null;
- return {authority:'d1',filmId,rating,watched};
+ let filmId;
+ try{filmId=await filmOf(db,links||{});}
+ catch(error){if(error&&error.code==='stage_a_identity_conflict')return {authority:'unavailable',reason:'stage_a_identity_conflict'};throw error;}
+ if(!filmId)return {authority:'unavailable',reason:'stage_a_film_unresolved'};
+ let out;
+ try{out=await db.batch([
+  db.prepare(FACT_ROW).bind(filmId,'rating'),db.prepare(FACT_ROW).bind(filmId,'watched'),
+  db.prepare(FLOOR_ROW).bind(filmId,'rating'),db.prepare(FLOOR_ROW).bind(filmId,'watched')]);}
+ catch(error){if(/no such table/i.test(String(error?.message||error)))return {authority:'unavailable',reason:'stage_unreadable'};return {authority:'unavailable',reason:'stage_unreadable'};}
+ return {authority:'d1',filmId,rating:mapped('rating',out[0].results?.[0]),watched:mapped('watched',out[1].results?.[0]),ratingFloor:mapped('rating',out[2].results?.[0]),watchedFloor:mapped('watched',out[3].results?.[0])};
 }
 
 export async function effectiveWatched(env,tmdb){
