@@ -54,7 +54,7 @@ if(bounded){
  }
 }
 
-const measured={bytes:0,heap:0,metaRows:0,metaStatements:0,metaBytes:0};
+const measured={bytes:0,heap:0,metaRows:0,metaStatements:0,metaBytes:0,metaHeapHighWater:0,stages:[]};
 const db=d1Standin(file,{onQuery(){}});
 const prepare=db.prepare.bind(db);
 db.prepare=sqlText=>{
@@ -68,7 +68,7 @@ db.prepare=sqlText=>{
     measured.bytes=Buffer.byteLength(JSON.stringify(out.results));
     measured.heap=process.memoryUsage().heapUsed;
    }
-   if(bounded&&/FROM film\b|film_external_id|film_metadata/.test(sqlText)){measured.metaStatements++;measured.metaRows+=(out.results||[]).length;measured.metaBytes+=Buffer.byteLength(JSON.stringify(out.results||[]));}
+   if(bounded&&/FROM film\b|film_external_id|film_metadata/.test(sqlText)){measured.metaStatements++;measured.metaRows+=(out.results||[]).length;measured.metaBytes+=Buffer.byteLength(JSON.stringify(out.results||[]));const used=process.memoryUsage().heapUsed;if(used>measured.metaHeapHighWater)measured.metaHeapHighWater=used;}
    return out;
   };
   return target;
@@ -108,7 +108,32 @@ vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
 if(bounded){vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),context);vm.runInContext(catalogReaderScope(context),context);}
 for(const src of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(src,'utf8').replace('export default','globalThis.worker='),context);
 installViewIndexFixture(context);
-if(bounded)vm.runInContext(`{const next=findsCatalogMetadata;findsCatalogMetadata=async function(env,catalog,programme,watchlist,index,airing){if(env&&env.findsMetadataPrior===true)return catalogMetadataRead(env,catalogBridgeIds({catalog,programme,watchlist,index}));return next(env,catalog,programme,watchlist,index,airing);};}`,context);
+if(bounded)vm.runInContext(`{
+ const next=findsCatalogMetadata;
+ findsCatalogMetadata=async function(env,catalog,programme,watchlist,index,airing){
+  if(env&&env.findsMetadataPrior===true)return catalogMetadataRead(env,catalogBridgeIds({catalog,programme,watchlist,index}));
+  const out=await next(env,catalog,programme,watchlist,index,airing);
+  sampleStage('metadataReturn',sampleHeap());
+  return out;
+ };
+ const compose=catalogAvailable;
+ catalogAvailable=function(input){
+  const name=input&&input.collectCandidates?'dry':'final';
+  sampleStage(name+'Before',sampleHeap());
+  const answer=compose(input);
+  sampleStage(name+'After',sampleHeap());
+  return answer;
+ };
+ const finish=finishAvailableAnswer;
+ finishAvailableAnswer=async function(env,answer,still,close){
+  sampleStage('beforeRelease',sampleHeap());
+  const out=await finish(env,answer,still,close);
+  sampleStage('afterRelease',sampleHeap());
+  return out;
+ };
+}`,context);
+context.sampleHeap=()=>process.memoryUsage().heapUsed;
+context.sampleStage=(name,heap)=>{measured.stages.push([name,heap]);};
 const worker=context.worker;
 const profileKey=vm.runInContext('profileKey',context),enrichmentKey=vm.runInContext('ENRICHMENT_KEY',context);
 records.set(profileKey,{version:1,profileHash:'p1'});
@@ -119,12 +144,13 @@ const env={BUCKET:bucket,DB:db};
 
 async function call(prior){
  priorMode.value=prior;
- measured.metaRows=0;measured.metaStatements=0;measured.metaBytes=0;
+ measured.metaRows=0;measured.metaStatements=0;measured.metaBytes=0;measured.metaHeapHighWater=0;measured.stages=[];
  env.findsMetadataPrior=bounded&&prior;
- const started=Date.now();
+ const started=Date.now(),cpu=process.cpuUsage();
  const response=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/available'),env,{waitUntil(){}});
  const text=await response.text();
- return {status:response.status,body:text.startsWith('{')?JSON.parse(text):text,bytes:measured.bytes,heap:measured.heap,metaRows:measured.metaRows,metaStatements:measured.metaStatements,metaBytes:measured.metaBytes,wallMs:Date.now()-started};
+ const spent=process.cpuUsage(cpu);
+ return {status:response.status,body:text.startsWith('{')?JSON.parse(text):text,bytes:measured.bytes,heap:measured.heap,metaRows:measured.metaRows,metaStatements:measured.metaStatements,metaBytes:measured.metaBytes,metaHeapHighWater:measured.metaHeapHighWater,stages:measured.stages.map(([name,heap])=>[name,heap]),wallMs:Date.now()-started,cpuUserUs:spent.user,cpuSystemUs:spent.system};
 }
 
 const full=await call(true);
@@ -145,7 +171,7 @@ if(measure&&bounded){
  await collect(true);
  const after=process.memoryUsage().heapUsed;
  if(N>100)assert.ok(slim.metaBytes<full.metaBytes, 'metadata bytes '+slim.metaBytes+' vs prior '+full.metaBytes);
- console.log(JSON.stringify({films:slim.body.films.length,priorCatalogBytes:full.bytes,boundedCatalogBytes:slim.bytes,priorCatalogHeap:full.heap,boundedCatalogHeap:slim.heap,priorMetaBytes:full.metaBytes,boundedMetaBytes:slim.metaBytes,priorMetaRows:full.metaRows,boundedMetaRows:slim.metaRows,priorMetaStatements:full.metaStatements,boundedMetaStatements:slim.metaStatements,priorWallMs:full.wallMs,boundedWallMs:slim.wallMs,heapAfterRoute:after}));
+ console.log(JSON.stringify({films:slim.body.films.length,note:'Node heapUsed samples, not a Worker isolate peak. metaBytes is the sum of serialized SQL results, not a peak. metaRows is a row count, not bytes.',priorCatalogBytes:full.bytes,boundedCatalogBytes:slim.bytes,priorCatalogHeap:full.heap,boundedCatalogHeap:slim.heap,priorMetaBytes:full.metaBytes,boundedMetaBytes:slim.metaBytes,priorMetaRows:full.metaRows,boundedMetaRows:slim.metaRows,metaRowsUnchanged:full.metaRows===slim.metaRows,priorMetaStatements:full.metaStatements,boundedMetaStatements:slim.metaStatements,priorMetaHeapHighWater:full.metaHeapHighWater,boundedMetaHeapHighWater:slim.metaHeapHighWater,priorStages:full.stages,boundedStages:slim.stages,priorWallMs:full.wallMs,boundedWallMs:slim.wallMs,priorCpuUserUs:full.cpuUserUs,boundedCpuUserUs:slim.cpuUserUs,priorCpuSystemUs:full.cpuSystemUs,boundedCpuSystemUs:slim.cpuSystemUs,heapAfterRoute:after}));
 }
 return slim.body.films.length;
 }

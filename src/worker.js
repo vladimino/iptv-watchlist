@@ -308,22 +308,44 @@ function catalogBridgeIds({catalog,programme,watchlist,index,film}){
  for(const id of Object.keys(index||{}))ids.push(String(id));
  return ids;
 }
-// Rich metadata (poster, year, Letterboxd URL, localized title) is loaded for admissions the response can still offer, plus programme, watchlist, the view index, and `tmdb_<n>` for an airing TMDB id so the existing claim walk still loads co-claimants.
-// Every other admission id is an identity witness only: current TMDB claim and identityBlocked. That is what the lid bridge and the suppressor link read. The admission payload is not that verdict.
+// The requested-id universe is the one the full metadata read already used. One identity resolution of that universe keeps every claim, alias and conflict. Rich poster, year and Letterboxd URL are copied onto records that resolution already emitted, and only when the record is an existing consumer id or its TMDB id is airing. No id is added, including no synthetic `tmdb_<n>`.
 function findsOffered(film,airing){
  return airing?film?.tmdbId!=null&&(airing.get(String(film.tmdbId))||[]).length>0:Array.isArray(film?.shows)&&film.shows.length>0;
 }
-function findsMetadataIds(catalog,programme,watchlist,index,airing){
+function findsConsumerIds(catalog,programme,watchlist,index,airing){
  const ids=catalogBridgeIds({programme,watchlist,index});
  for(const film of Object.values(catalog||{}))if(film?.id!=null&&findsOffered(film,airing))ids.push(String(film.id));
  return ids;
 }
-function findsRichMetadataIds(catalog,programme,watchlist,index,airing){
- const ids=findsMetadataIds(catalog,programme,watchlist,index,airing),seen=new Set(ids.map(String));
- const add=id=>{const text=String(id);if(!seen.has(text)){seen.add(text);ids.push(text);}};
- if(airing){for(const [tmdb,shows] of airing)if(shows?.length&&/^[1-9]\d{0,11}$/.test(String(tmdb)))add('tmdb_'+tmdb);}
- else for(const film of Object.values(catalog||{}))if(findsOffered(film,null)&&/^[1-9]\d{0,11}$/.test(String(film?.tmdbId)))add('tmdb_'+film.tmdbId);
+function findsAiringTmdb(catalog,airing){
+ const ids=new Set();
+ if(airing){for(const [tmdb,shows] of airing)if(shows?.length)ids.add(String(tmdb));}
+ else for(const film of Object.values(catalog||{}))if(findsOffered(film,null)&&film?.tmdbId!=null)ids.add(String(film.tmdbId));
  return ids;
+}
+function findsRichRequestedIds(allIds,identity,catalog,programme,watchlist,index,airing){
+ const consumers=new Set(findsConsumerIds(catalog,programme,watchlist,index,airing).map(String));
+ const hydrate=findsAiringTmdb(catalog,airing);
+ for(const [key,record] of Object.entries(identity||{})){
+  if(record?.tmdbId==null)continue;
+  if(consumers.has(key)||consumers.has(String(record.id)))hydrate.add(String(record.tmdbId));
+ }
+ const rich=[];
+ for(const id of allIds){
+  if(consumers.has(id)){rich.push(id);continue;}
+  const record=identity?.[id];
+  if(record?.tmdbId!=null&&hydrate.has(String(record.tmdbId)))rich.push(id);
+ }
+ return rich;
+}
+function findsHydratedRecords(identity,rich){
+ const records={};
+ for(const [id,record] of Object.entries(identity||{})){
+  const extra=rich?.[id];
+  const same=extra&&Object.is(extra.tmdbId,record?.tmdbId)&&Boolean(extra.identityBlocked)===Boolean(record?.identityBlocked)&&String(extra.id)===String(record?.id);
+  records[id]=same?{...record,poster:extra.poster??null,year:extra.year??null,url:extra.url??null,title:extra.title??null,original:extra.original??null}:record;
+ }
+ return records;
 }
 function findsWideFilms(catalog){
  let count=0;
@@ -331,19 +353,17 @@ function findsWideFilms(catalog){
  return count;
 }
 async function findsCatalogMetadata(env,catalog,programme,watchlist,index,airing){
- const allIds=catalogBridgeIds({catalog,programme,watchlist,index});
- const richIds=findsRichMetadataIds(catalog,programme,watchlist,index,airing);
- const rich=new Set(richIds.map(String));
- const identityIds=[...new Set(allIds.map(String))].filter(id=>!rich.has(id));
- const shape={event:'finds_catalog_shape',films:catalog&&typeof catalog==='object'?Object.keys(catalog).length:0,airingKeys:airing?airing.size:null,wideFilms:findsWideFilms(catalog),metadataRich:rich.size,metadataIdentity:null};
+ const allIds=[...new Set(catalogBridgeIds({catalog,programme,watchlist,index}).map(String))];
+ const shape={event:'finds_catalog_shape',films:catalog&&typeof catalog==='object'?Object.keys(catalog).length:0,airingKeys:airing?airing.size:null,wideFilms:findsWideFilms(catalog),metadataRich:null,metadataIdentity:null};
  if(typeof CanonicalCatalogReader==='undefined'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,allIds);}
  const gate=await CanonicalCatalogReader.catalogReaderGate(env);
  if(gate.mode!=='d1'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,allIds);}
- shape.metadataIdentity=identityIds.length;
+ const identity=allIds.length?await CanonicalCatalogReader.catalogMetadataFromD1(env,allIds,gate,{identityOnly:true}):{};
+ const richIds=findsRichRequestedIds(allIds,identity,catalog,programme,watchlist,index,airing);
+ shape.metadataRich=richIds.length;shape.metadataIdentity=allIds.length-richIds.length;
  try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}
- const identity=identityIds.length?await CanonicalCatalogReader.catalogMetadataFromD1(env,identityIds,gate,{identityOnly:true}):{};
- const richRecords=rich.size?await CanonicalCatalogReader.catalogMetadataFromD1(env,[...rich],gate):{};
- return {gate,records:{...identity,...richRecords}};
+ const rich=richIds.length?await CanonicalCatalogReader.catalogMetadataFromD1(env,richIds,gate):{};
+ return {gate,records:findsHydratedRecords(identity,rich)};
 }
 async function catalogMetadataRead(env,ids){
  if(typeof CanonicalCatalogReader==='undefined')return {gate:null,records:(await loadJSON(env,'metadata.json'))||{}};
