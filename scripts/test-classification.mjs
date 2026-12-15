@@ -2768,12 +2768,14 @@ export const FILES={
   "suite": "core"
  },
  "prediction-hot-parity.mjs": {
-  "suite": "core",
-  "note": "AIR-536: read-only parity of the actual hot outstanding work against the persisted hot queue on 3,200 films; unknown is never a PASS."
+  "suite": "split",
+  "kind": "performance",
+  "note": "Match, mismatch, degraded, unknown, read-only and the window edge stay in core on 48 films. The same checks on 3,200 films, with the statement measurement, are nightly."
  },
  "prediction-hot-reconcile-same-generation.mjs": {
-  "suite": "core",
-  "note": "AIR-529: new Discovery show assignments in the same published EPG generation move the shows signature and the next batch start rebuilds hot/cold."
+  "suite": "split",
+  "kind": "performance",
+  "note": "Same-generation rebuild, the empty-queue admission, the clock edge and the lease races stay in core on 40 films. The 3,200-film catalog and the 3,600-show signature are nightly."
  },
  "prediction-queue-discovery-independence.mjs": {
   "suite": "core",
