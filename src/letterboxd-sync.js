@@ -918,6 +918,29 @@ function ratingsBinding() {
 function watchlistBinding() {
   return typeof WatchlistD1 !== 'undefined' ? WatchlistD1 : null;
 }
+function ratingsReceiptOf(payload) {
+  if (!payload || typeof payload !== 'object') return {outcome: 'unknown', reason: 'unvalidated'};
+  const pages = Number.isInteger(payload.diary?.pages) ? payload.diary.pages : null;
+  const cause = ['failed', 'blocked', 'rate_limited'].includes(payload.cause) ? payload.cause : null;
+  if (cause === 'blocked') return {outcome: 'blocked', reason: String(payload.reason || '').startsWith('challenge') ? 'challenge' : String(payload.reason || '').startsWith('http_403') ? 'http_403' : 'upstream_blocked'};
+  if (cause === 'rate_limited') return {outcome: 'rate_limited', reason: String(payload.reason || '').startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429'};
+  if (cause === 'failed' || payload.state === 'error') return {outcome: 'error', reason: 'diary_failed'};
+  // A later interruption does not undo a Diary read that already recorded pages.
+  if (payload.state === 'unknown') return pages > 0 ? {outcome: 'finished', reason: null} : {outcome: 'unknown', reason: 'unvalidated'};
+  if (payload.state === 'finished' || payload.outcome === 'finished' || payload.outcome === 'noop') {
+    if (payload.outcome === 'noop') return {outcome: 'noop', reason: null};
+    if (pages > 0) return {outcome: 'finished', reason: null};
+    return {outcome: 'unknown', reason: 'unvalidated'};
+  }
+  return {outcome: 'unknown', reason: 'unvalidated'};
+}
+async function ratingsReceipt(env, slotKey) {
+  try {
+    const row = await first(env, "SELECT payload_json FROM letterboxd_slot_event WHERE slot_key = ? AND type = 'ratings'", slotKey);
+    if (!row?.payload_json) return {outcome: 'unknown', reason: 'unvalidated'};
+    return ratingsReceiptOf(JSON.parse(row.payload_json));
+  } catch { return {outcome: 'unknown', reason: 'unvalidated'}; }
+}
 function ratingsClass(run) {
   const stop = String(run?.diary?.stopReason || '');
   const kind = ['failed', 'blocked', 'rate_limited'].includes(run?.diary?.outcome) ? run.diary.outcome : (['failed', 'blocked', 'rate_limited'].includes(run?.cause) ? run.cause : null);
@@ -945,6 +968,11 @@ async function liveSources(env, {slots, lastClosed, ratingsAt, watchlistAt, now 
           ratings.evidence = 'run';
           const classified = ratingsClass(run);
           if (classified && lastClosed && run.slotKey === lastClosed.key) { ratings.lastOutcome = classified.outcome; ratings.reason = classified.reason; }
+          else if (lastClosed) {
+            const receipt = await ratingsReceipt(env, lastClosed.key);
+            ratings.lastOutcome = receipt.outcome;
+            ratings.reason = receipt.reason;
+          }
         }
       }
     } catch { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unreadable'; }
@@ -992,7 +1020,7 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
     else if (!slot && now - current.dueAt > LIMITS.startupGraceMs) health = 'late';
     else if (lastClosed && lastClosed.status === 'error') health = 'failed';
     else if (missedRecent) health = 'missed';
-    else if (['held', 'absent', 'contradictory', 'unknown', 'unreadable'].includes(live.ratings.evidence) || ['held', 'absent', 'contradictory', 'unknown', 'unreadable'].includes(live.watchlist.evidence)) health = live.ratings.evidence === 'unreadable' || live.watchlist.evidence === 'unreadable' ? 'unreadable' : 'degraded';
+    else if (['held', 'absent', 'contradictory', 'malformed', 'unknown', 'unreadable'].includes(live.ratings.evidence) || ['held', 'absent', 'contradictory', 'malformed', 'unknown', 'unreadable'].includes(live.watchlist.evidence)) health = live.ratings.evidence === 'unreadable' || live.watchlist.evidence === 'unreadable' ? 'unreadable' : 'degraded';
     // Closing the slot is scheduler liveness. A stored `finished` that the Diary run contradicts is not a success, and both sources failing to update is not healthy.
     else if (lastClosed?.closedAt && !['finished', 'noop'].includes(live.ratings.lastOutcome) && !['committed', 'no_change'].includes(live.watchlist.lastOutcome)) health = 'degraded';
     else health = slot?.closedAt ? 'healthy' : 'waiting';

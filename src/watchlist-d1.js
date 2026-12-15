@@ -308,17 +308,21 @@ export async function recordMirror(source,{outcome,snapshotId,lastSuccessAt,gene
 }
 
 // Footer and read-model freshness. One read of the marker, the CAS row and the snapshot pointer. `epg` and `legacy` are the only authorities that may use the EPG clock. A held marker, a missing or unmatched snapshot, an unreadable store and a contradictory marker are explicit. The attempt reason is taken only from the watchlist slot event whose time matches this attempt. Read only.
-const FRESH_SQL="SELECT c.version AS version, c.snapshot_id AS snapshot_id, c.last_success_at AS last_success_at, c.last_attempt_at AS last_attempt_at, c.last_attempt_outcome AS last_attempt_outcome, a.mode AS mode, a.writes AS writes, a.generation AS generation, (SELECT COUNT(*) FROM watchlist_cas WHERE id=1) AS cas, (SELECT COUNT(*) FROM watchlist_snapshot s WHERE s.snapshot_id=c.snapshot_id) AS snap FROM watchlist_current c, watchlist_authority a WHERE c.id=1 AND a.id=1";
+const FRESH_COLUMNS="c.version AS version, c.snapshot_id AS snapshot_id, c.list_sha256 AS list_sha256, c.film_count AS film_count, c.last_success_at AS last_success_at, c.last_attempt_at AS last_attempt_at, c.last_attempt_outcome AS last_attempt_outcome, a.mode AS mode, a.writes AS writes, a.generation AS generation, (SELECT COUNT(*) FROM watchlist_cas WHERE id=1) AS cas, s.version AS snap_version, s.list_sha256 AS snap_sha, s.film_count AS snap_count";
+const FRESH_FROM=" FROM watchlist_current c JOIN watchlist_authority a ON a.id=1 LEFT JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id WHERE c.id=1";
+const FRESH_SQL="SELECT "+FRESH_COLUMNS+", (SELECT e.payload_json FROM letterboxd_slot_event e WHERE e.type='watchlist' AND e.at=c.last_attempt_at LIMIT 1) AS attempt_event"+FRESH_FROM;
+const FRESH_POINTER="SELECT "+FRESH_COLUMNS+FRESH_FROM;
 const ATTEMPT_REASONS=['upstream_cooldown','http_429','http_403','challenge','http_5xx','network_error','incomplete'];
-function freshnessOfRow(row,event){
+function freshnessOfRow(row){
  if(!row||Number(row.cas)!==1||!Number.isInteger(Number(row.generation))||(row.writes!=='open'&&row.writes!=='held'))return {authority:'contradictory'};
  if(row.mode==='epg')return {authority:'epg'};
  if(row.mode!=='d1')return {authority:'contradictory'};
  if(row.writes!=='open')return {authority:'held'};
- if(!row.snapshot_id||Number(row.version)<1||Number(row.snap)!==1)return {authority:'absent'};
+ if(!row.snapshot_id||Number(row.version)<1||row.snap_version==null)return {authority:'absent'};
+ if(Number(row.snap_version)!==Number(row.version)||row.snap_sha!==row.list_sha256||Number(row.snap_count)!==Number(row.film_count))return {authority:'malformed'};
  let reason=null;
- if(event&&event.at&&event.at===row.last_attempt_at){
-  try{const payload=JSON.parse(event.payload_json||'null');if(ATTEMPT_REASONS.includes(payload?.reason))reason=payload.reason;}catch{reason=null;}
+ if(row.attempt_event){
+  try{const payload=JSON.parse(row.attempt_event);if(payload?.outcome===row.last_attempt_outcome&&ATTEMPT_REASONS.includes(payload?.reason))reason=payload.reason;}catch{reason=null;}
  }
  return {authority:'d1',lastSuccessAt:row.last_success_at??null,lastAttemptAt:row.last_attempt_at??null,lastAttemptOutcome:row.last_attempt_outcome??null,lastAttemptReason:reason};
 }
@@ -326,17 +330,12 @@ export async function membershipFreshness(source){
  const db=database(source);
  if(!db||typeof db.prepare!=='function'){const auth=await readAuthority(source);return auth.state==='legacy'?{authority:'legacy'}:{authority:auth.reason==='unavailable'?'unreadable':'contradictory'};}
  const pointer=async()=>{
-  const row=await one(db,FRESH_SQL);
-  return freshnessOfRow(row,null);
+  const row=await one(db,FRESH_POINTER);
+  return row?freshnessOfRow(row):{authority:'absent'};
  };
  try{
-  if(typeof db.batch==='function'){
-   const parts=await db.batch([db.prepare(FRESH_SQL).bind(),db.prepare("SELECT at, payload_json FROM letterboxd_slot_event WHERE type='watchlist' ORDER BY at DESC LIMIT 1").bind()]);
-   const row=parts?.[0]?.results?.[0]||null,event=parts?.[1]?.results?.[0]||null;
-   if(!row)return {authority:'absent'};
-   return freshnessOfRow(row,event);
-  }
-  return await pointer();
+  const row=await one(db,FRESH_SQL);
+  return row?freshnessOfRow(row):{authority:'absent'};
  }catch(error){
   const message=String(error?.message||error);
   if(/letterboxd_slot_event/i.test(message)){try{return await pointer();}catch{return {authority:'unreadable'};}}

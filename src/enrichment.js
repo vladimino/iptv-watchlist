@@ -2524,7 +2524,7 @@ function integrationHealth({posters,producer,sync,ratings,enabled,report,continu
  const watchlist=(()=>{
   // Under D1 Watchlist authority the snapshot pointer is the success clock. EPG sync.updatedAt is a different pipeline and must not make a failed or skipped scan look current.
   if(watchlistMembership&&watchlistMembership.authority!=='epg'&&watchlistMembership.authority!=='legacy'){
-   if(watchlistMembership.authority!=='d1')return integrationEntry('letterboxd_watchlist','source','unknown',watchlistMembership.authority==='held'?'watchlist_held':'no_data',null,null);
+   if(watchlistMembership.authority!=='d1')return integrationEntry('letterboxd_watchlist','source','unknown',watchlistMembership.authority==='held'?'watchlist_held':watchlistMembership.authority==='malformed'?'watchlist_unavailable':'no_data',null,null);
    const success=integrationTime(watchlistMembership.lastSuccessAt),attemptAt=integrationTime(watchlistMembership.lastAttemptAt),attempt=watchlistMembership.lastAttemptOutcome,reason=watchlistMembership.lastAttemptReason;
    const ok=attempt==='committed'||attempt==='no_change';
    if(attempt&&!ok&&attemptAt&&(!success||Date.parse(attemptAt)>Date.parse(success))){

@@ -105,10 +105,11 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       const at = () => new Date(ctx.now()).toISOString();
       const ready = repository && typeof repository.ready === 'function' ? await repository.ready(ctx).catch(() => ({ready: false})) : {ready: false};
       if (!ready.ready) return {done: true, outcome: 'disabled', at: at(), reason: 'watchlist_repository_absent'};
-      const attempt = async (outcome, code) => { try { await repository.recordAttempt(ctx, {outcome, at: at(), slotKey: ctx.slotKey, code: code ?? null}); } catch { /* the slot Event still reports the outcome */ } };
+      const attempt = async (outcome, code, stamp) => { try { await repository.recordAttempt(ctx, {outcome, at: stamp, slotKey: ctx.slotKey, code: code ?? null}); } catch { /* the slot Event still reports the outcome */ } };
+      const failed = async (outcome, code) => { const stamp = at(); await attempt(outcome, code, stamp); return {done: true, outcome, at: stamp, reason: code}; };
       // Pending causal effects of earlier versions first, oldest first. A persistent failure is a visible outcome, not a silent skip.
       const drain = await repository.drainEffects(ctx, {now: ctx.now()}).catch(() => ({drained: false, code: 'effects_failed'}));
-      if (!drain.drained) { await attempt('error', drain.code || 'effects_pending'); return {done: true, outcome: 'error', at: at(), reason: drain.code || 'effects_pending'}; }
+      if (!drain.drained) return failed('error', drain.code || 'effects_pending');
       // AIR-571 D2: in drain mode the effects above are applied but no new scan starts (nothing is fetched, nothing is recorded as an attempt).
       if (typeof scanOpen === 'function') {
         const open = await scanOpen(ctx.env).catch(() => ({open: false}));
@@ -116,10 +117,10 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       }
       let scanned;
       try { scanned = await scanWatchlist({fetchPage, parse, firstUrl, username}); }
-      catch (error) { const failure = classifyScanFailure(error); await attempt(failure.outcome, failure.reason); return {done: true, outcome: failure.outcome, at: at(), reason: failure.reason}; }
+      catch (error) { const failure = classifyScanFailure(error); return failed(failure.outcome, failure.reason); }
       let committed;
       try { committed = await repository.commitScan(ctx, {members: scanned.members, scan: {scanId: ctx.runId + ':watchlist', slotKey: ctx.slotKey, runId: ctx.runId, observedAt: at()}}); }
-      catch (error) { await attempt('error', String(error?.code || 'commit_failed').slice(0, 60)); return {done: true, outcome: 'error', at: at(), reason: String(error?.code || 'commit_failed').slice(0, 60)}; }
+      catch (error) { return failed('error', String(error?.code || 'commit_failed').slice(0, 60)); }
       // AIR-697 / ADR 0186 decision 1: the facts of the snapshot just promoted are applied BEFORE admission. The identity check of a new id needs its fact record (`own.factKey`); without it the check
       // answers `not_now` with no attempt and the id would wait for the next slot. Only `scan_facts` is applied here; retention and the removal hand-over stay after the slot's Event (`afterRecorded`).
       // A failure here is not fatal: the admission step then answers `not_now` for the ids that lack facts, and `afterRecorded` retries the same idempotent effect.
