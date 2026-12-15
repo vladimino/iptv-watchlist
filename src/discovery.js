@@ -933,9 +933,17 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    const candidatesFor=typeof WatchlistDiscoveryCoverage!=='undefined'?filmId=>WatchlistDiscoveryCoverage.lookupCoverage(env,{filmId,programmeGeneration:source.programmeRunId,normalize,shouldStop:settleStop,binding}):null;
    try{await WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,candidatesFor,shouldStop:settleStop,binding,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId,shouldStop:settleStop},{lease})});}catch{}
   }
-  const summary={...last,receiptAfter:receiptResume,checked:0};
-  try{await saveJSON(env,'epg/discovery-status.json',summary);if(checkpoint)await checkpoint(summary);}catch{}
-  return receiptResume?{...summary,stage:'partial'}:{...summary,stage:'backoff',checked:0};
+  const finishedAt=new Date().toISOString();
+  const summary={...last,schemaVersion:2,stage:receiptResume?'partial':'backoff',startedAt,finishedAt,at:finishedAt,hopId,checked:0,screenedOut:0,reused:0,touched:0,tmdbCalls:0,added:0,receiptAfter:receiptResume,programmeRunId:source.programmeRunId??last.programmeRunId??null};
+  if(typeof fence==='function')await fence();
+  try{
+   await saveJSON(env,'epg/discovery-status.json',summary);
+   if(checkpoint)await checkpoint(summary);
+  }catch(e){
+   if(e&&typeof e==='object'&&e.code==='discovery_fence'&&!e.chunkSummary){try{Object.defineProperty(e,'chunkSummary',{value:{checked:0,screenedOut:0,reused:0,touched:0,tmdbCalls:0,added:0},enumerable:false,writable:true,configurable:true});}catch{}}
+   throw e;
+  }
+  return summary;
  }
  // The D1 lease lives 90 s and cannot be renewed once it has expired, so the chunk renews it on every long phase
  // boundary instead of only before its final write. `timings` is the chunk's own wall clock: it is the evidence a

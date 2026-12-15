@@ -191,6 +191,66 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
  assert.ok(Date.parse(stopped.conflictChunk.retryAt)>Date.now());
  assert.equal(stopped.continued.checked,0,'the owed receipt pass does not enter the candidate walk');
  assert.equal(stopped.continued.error,'wall_budget');
+ assert.equal(stopped.continued.stage,stopped.kept.stage,'the stored and returned receipt pass name the same stage');
+ assert.equal(stopped.continued.hopId,stopped.kept.hopId);
+}
+// Two acquired hops. The second is the receipt-only pass: its status names that hop, and a crash after the status write is a completed chunk. A typed refusal of the status write does not checkpoint the new cursor.
+{
+ const file=(await setup('0059_watchlist_discovery_ack.sql',{capture:true})).file;
+ const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0};
+ const movie={id:101,title:'Film a',original_title:'Film a',release_date:'2001-05-01',runtime:90,genres:[],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
+ let refuseStatus=false,checkpoints=[];
+ const context=vm.createContext({console,Date,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
+  fetch(url){const parsed=new URL(url);return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
+  DiscoveryAuthority:Authority,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:CoverageNs,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+  loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,shows:[]}]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await Authority.routeRead(target,key);return routed.handled?routed.value:null;},
+  saveJSON:async(target,key,value)=>{if(refuseStatus&&key==='epg/discovery-status.json'){const error=new Error('discovery_fence');error.code='discovery_fence';throw error;}const routed=await Authority.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
+ for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
+ const report={films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,canonicalIdentity:'tmdb:101',shows:[]}]};
+ const first=await Authority.acquireLease(env,{programmeRunId:RUN,role:'epg'});env.discoveryLease=first.lease;
+ const openedFirst=new Date(Date.now()-1000).toISOString();
+ const priorFirst=await context.readContinuation(env);
+ assert.equal(await context.replaceContinuation(env,{stage:'running',reason:null,at:openedFirst,hopId:first.lease.id,remainingChunks:3,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN},priorFirst.etag),true);
+ let firstStatus;
+ try{firstStatus=await context.resolveDiscoveryChunk(env,report,24,first.lease,async()=>{},null,1);}finally{await Authority.releaseLease(env,first.lease);}
+ assert.equal(firstStatus.hopId,first.lease.id);
+ const refusalFile=file+'.refusal';
+ fs.copyFileSync(file,refusalFile);
+ const second=await Authority.acquireLease(env,{programmeRunId:RUN,role:'epg'});
+ assert.notEqual(second.lease.id,first.lease.id,'the receipt pass takes a different hop');
+ env.discoveryLease=second.lease;
+ const openedSecond=new Date().toISOString();
+ await new Promise(resolve=>setTimeout(resolve,5));
+ const running={stage:'running',reason:null,at:openedSecond,hopId:second.lease.id,remainingChunks:3,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN};
+ const priorSecond=await context.readContinuation(env);
+ assert.equal(await context.replaceContinuation(env,running,priorSecond.etag),true);
+ let crashed=false;
+ try{
+  await context.resolveDiscoveryChunk(env,report,24,second.lease,async()=>{crashed=true;const error=new Error('lost');error.code='discovery_unavailable';throw error;});
+  assert.fail('a lost checkpoint reply must not look like a finished return');
+ }catch(error){assert.equal(error.code,'discovery_unavailable');}
+ assert.equal(crashed,true,'the status write happens before the continuation write');
+ const stored=JSON.parse(sql(file,'SELECT payload_json FROM discovery_status WHERE id=1')[0].payload_json);
+ const keptRunning=JSON.parse(sql(file,'SELECT payload_json FROM discovery_continuation WHERE id=1')[0].payload_json);
+ assert.equal(stored.hopId,second.lease.id);
+ assert.equal(stored.startedAt>=openedSecond,true);
+ assert.equal(typeof stored.finishedAt,'string');
+ assert.equal(stored.checked,0);
+ assert.equal(stored.error,firstStatus.error);
+ assert.equal(stored.retryAt,firstStatus.retryAt);
+ const health=context.continuationHealth(keptRunning,{id:second.lease.id,expiresAt:Date.now()-1},stored,Date.now(),RUN);
+ assert.equal(health.chunkCompleted,true,'the next advance recognises the hop whose status was stored');
+ assert.equal(health.failClosed,false);
+ const refusalEnv={...env,DB:d1Standin(refusalFile)};
+ const refusalLease=await Authority.acquireLease(refusalEnv,{programmeRunId:RUN,role:'epg'});
+ refusalEnv.discoveryLease=refusalLease.lease;
+ const before=sql(refusalFile,'SELECT payload_json FROM discovery_status WHERE id=1')[0].payload_json;
+ refuseStatus=true;checkpoints=[];
+ await assert.rejects(context.resolveDiscoveryChunk(refusalEnv,report,24,refusalLease.lease,async summary=>{checkpoints.push(summary);}));
+ assert.deepEqual(checkpoints,[],'a refused status write does not checkpoint the new cursor');
+ assert.equal(sql(refusalFile,'SELECT payload_json FROM discovery_status WHERE id=1')[0].payload_json,before);
+ await Authority.releaseLease(env,second.lease);
+ await Authority.releaseLease(refusalEnv,refusalLease.lease);
 }
 // The deadline moves when coverage starts, after the replay slice has run. The receipt stays pending and the replay cursor is the one that slice wrote.
 {
