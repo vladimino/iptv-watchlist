@@ -16,15 +16,16 @@ function adminHealthIso(ms){return new Date(ms).toISOString();}
 function adminHealthPresent(object){return object.present&&object.body&&typeof object.body==='object'?object.body:null;}
 // The fingerprint and prediction envelopes of one programme film, derived from the view index with the same
 // freshness rule every other reader uses. Without the index or the profile nothing is derived.
-function adminHealthDimensions(storedId,film,index,freshness){
+// `ownerKey` (the `film_id` route only) names the public key whose proved canonical owner the recovery adapter checks; the legacy route keeps its unkeyed fingerprint rule.
+function adminHealthDimensions(storedId,film,index,freshness,ownerKey=undefined){
  const item=index[storedId];
  const fingerprintRecord=indexedFingerprintRecord(item);
  const fingerprint=!item?.fingerprintHash?{status:'missing',updatedAt:null}
-  :fingerprintRecord&&freshness.fingerprintUsable(fingerprintRecord,film.genres)?{status:'current',updatedAt:null}
+  :fingerprintRecord&&freshness.fingerprintUsable(fingerprintRecord,film.genres,ownerKey)?{status:'current',updatedAt:null}
   :{status:'stale',updatedAt:null,failureReason:fingerprintRecord?.invalidatedAt?'invalidated':null};
  const generatedAt=typeof item?.prediction?.generatedAt==='string'?item.prediction.generatedAt:null;
  const prediction=!item?.prediction?{status:'missing',updatedAt:null}
-  :freshness.indexed(item,film)?{status:'current',updatedAt:generatedAt}
+  :freshness.indexed(item,ownerKey===undefined?film:{...film,id:ownerKey})?{status:'current',updatedAt:generatedAt}
   :{status:'stale',updatedAt:generatedAt};
  return {fingerprint,prediction};
 }
@@ -109,8 +110,21 @@ async function adminHealthRoute(request,env,url){
  if(snapshot.error)return adminError(snapshot.error,snapshot.error==='stale_pin'?409:503);
  if(pin&&!adminSameTuple(pin,snapshot.tuple))return adminError('stale_pin',409);
  const run=snapshot.tuple.programmeRunId,bucket=env.BUCKET,reads=[];
+ // AIR-921 (ADR 0245 P17e): at the `film_id` route the dimensions read the programme records' public keys through the view scope (shared identity proof, 0064 tables by canonical film.id) and the population
+ // is the named canonical sets, not a legacy key count. The scope closes (identity, recovery, route) before any dimension is derived; movement is a 503, never a mixed answer.
+ let viewScope=null;
+ try{viewScope=typeof PredictionViewRead==='undefined'?null:await PredictionViewRead.select(env);}
+ catch(error){return adminError('storage_unavailable',503);}
+ const canonical=!!viewScope&&!viewScope.legacy;
  const read=async key=>{
   reads.push(key);
+  if(key===ENRICHMENT_KEY+'view-index.json'&&canonical){
+   const keys=[...new Set(snapshot.records.films.map(record=>record.storedId).filter(Boolean))];
+   const [answer,population]=await Promise.all([viewScope.read(keys,null),PredictionWiring.repositoryFor(env).readPopulation()]);
+   const body={};
+   for(const id of keys){const entry=answer.byKey[id]?.entry;if(entry)body[id]=entry;}
+   return {present:true,body,version:'film_id:'+viewScope.token,etag:null,population};
+  }
   // ADR 0183 / AIR-558: the view index is always derived from D1; the displayed version is the D1 token, not an ETag.
   if(key===ENRICHMENT_KEY+'view-index.json')return {present:true,body:await derivedViewIndex(env),version:await viewIndexD1Version(env),etag:null};
   if(key===predictionQueueKey&&typeof PredictionComputedDiagnostics!=='undefined'){
@@ -145,7 +159,8 @@ async function adminHealthRoute(request,env,url){
  const programme=snapshot.programme.body,pointer=snapshot.pointer?.body||null;
  const index=adminHealthPresent(viewIndex),profileBody=adminHealthPresent(profile);
  let freshness=null;
- if(index&&profileBody){try{freshness=await predictionFreshness(env,profileBody);}catch{freshness=null;}}
+ if(index&&profileBody){try{freshness=canonical?await predictionFreshnessWith(await viewScope.recovery(),profileBody):await predictionFreshness(env,profileBody);}catch{freshness=null;}}
+ if(viewScope){try{await viewScope.still();}catch{return adminError('storage_unavailable',503);}}
  try{if(snapshot.filmPersonGate)await CanonicalCatalogReader.catalogReaderStill(env,snapshot.filmPersonGate);}
  catch(error){const refused=adminStorageRefusal(error);if(refused)return refused;throw error;}
  const byStored=new Map();
@@ -154,7 +169,7 @@ async function adminHealthRoute(request,env,url){
  const recordIdOf=id=>recordIdByStored.get(id)??id;
  const films=snapshot.records.films.map(record=>{
   const film=byStored.get(record.storedId)||{};
-  const dimensions=freshness?adminHealthDimensions(record.storedId,film,index,freshness):{};
+  const dimensions=freshness?adminHealthDimensions(record.storedId,film,index,freshness,canonical?record.storedId:undefined):{};
   return {...record,programmeRunId:run,observedAt:now,...(Object.hasOwn(film,'poster')?{poster:typeof film.poster==='string'&&film.poster?film.poster:null}:{}),...dimensions};
  });
  const d1=snapshot.pointer?.authority==='d1';
@@ -180,7 +195,7 @@ async function adminHealthRoute(request,env,url){
   sources:{
    published:{key:d1?'published_epg_authority':EPG_GENERATION_KEY,evidence:'observed',observedAt:now},
    films:{key:d1?'published_epg_document':epgGenerationKey(run,'programme.json'),evidence:'observed',count:films.length,coverage:'complete',observedAt:now},
-   viewIndex:{key:ENRICHMENT_KEY+'view-index.json',evidence:index?'observed':'object_missing',present:!!index,entries:index?Object.keys(index).length:0,version:viewIndex.version,observedAt:now},
+   viewIndex:{key:ENRICHMENT_KEY+'view-index.json',evidence:index?'observed':'object_missing',present:!!index,entries:viewIndex.population?viewIndex.population.pointers:index?Object.keys(index).length:0,version:viewIndex.version,...(viewIndex.population?{population:viewIndex.population}:{}),observedAt:now},
    profile:{key:profileKey,evidence:profileBody?'observed':'object_missing',present:!!profileBody,version:profileBody?.version??null,observedAt:now},
    predictionQueue:{key:predictionQueueKey,evidence:queue.present?'observed':'object_missing',present:queue.present,refreshedAt:queue.present?queue.body?.refreshedAt??null:null,observedAt:now},
    discovery:{key:'discovery_records',source:continuation.source,evidence:continuation.present?'observed':'object_missing',present:continuation.present,queue:continuation.queue?{state:continuation.queue.state,reason:continuation.queue.reason}:null,observedAt:now},

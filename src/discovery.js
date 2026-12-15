@@ -2682,6 +2682,38 @@ function catalogFilmById(catalog,id){
  for(const key in catalog||{}){const film=catalog[key];if(String(film?.id)===id)return film;}
  return undefined;
 }
+// AIR-921: the public rows of the next hot predictions. A legacy queue names catalog ids, looked up directly. A computed queue (the `film_id` Predictions route) names canonical `film.id`s, which
+// are not catalog keys: each is resolved by the one identity contract (pair veto) to its authorized public spellings, exactly one catalog Film must carry one of them, and the identity is fenced
+// again after the composition. Anything else (unresolved, retired, conflicting, no or several catalog Films, a moved identity) keeps the canonical id with typed-unknown fields, never a guess.
+async function nextHotRows(env,queue,nextIds,catalog){
+ const ids=(nextIds||[]).slice(0,5);
+ const fields=f=>({title:f?.title||null,tmdbId:f?.tmdbId||null,hot:f?filmIsHot(f):null,discoveredAt:f?.discoveredAt||null});
+ if(!queue?.computed)return ids.map(id=>({filmId:id,...fields(catalogFilmById(catalog,id))}));
+ const unknown=(id,identity)=>({filmId:id,...fields(undefined),identity});
+ if(!ids.length)return [];
+ if(typeof FilmAggregateResolver==='undefined'||typeof FilmAggregate==='undefined')return ids.map(id=>unknown(id,'identity_unavailable'));
+ const budget=FilmAggregateResolver.createStatementBudget(6+ids.length*(FilmAggregateResolver.IDENTITY_MAX_ROUNDS+3));
+ let results;
+ try{({results}=await FilmAggregateResolver.resolveFilmIdentityBatch(env,ids,{budget,pairVeto:true}));}catch{return ids.map(id=>unknown(id,'identity_unavailable'));}
+ const rows=ids.map((id,index)=>{
+  const resolution=results?.[index];
+  if(!resolution||resolution.verdict!=='found'||resolution.filmId!==id)return {row:unknown(id,resolution?.verdict==='redirected'?'redirected':resolution?.verdict==='absent'?'unresolved':'identity_unknown')};
+  const films=[...new Set(FilmAggregate.aliases(resolution).storageIds.map(key=>catalogFilmById(catalog,key)).filter(Boolean))];
+  if(films.length!==1)return {row:unknown(id,films.length?'catalog_conflict':'not_in_catalog'),resolution};
+  return {row:{filmId:id,...fields(films[0]),identity:'proven'},resolution};
+ });
+ const captures=new Map();
+ for(const item of rows)if(item.row.identity==='proven'&&item.resolution.capture)captures.set(item.resolution.capture.digest,item.resolution.capture);
+ const moved=new Set();
+ if(captures.size){
+  const fence=FilmAggregateResolver.createStatementBudget(captures.size*FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS);fence.reserve(fence.limit);
+  const list=[...captures.values()];
+  let closed;try{closed=await FilmAggregateResolver.fenceFilmIdentities(env,list.map(capture=>({keys:capture.keys,digest:capture.digest,generation:capture.generation})),fence);}catch{closed=[];}
+  list.forEach((capture,index)=>{if(!closed[index]?.ok)moved.add(capture.digest);});
+ }
+ for(const item of rows)if(item.row.identity==='proven'&&(!item.resolution.capture||moved.has(item.resolution.capture.digest)))item.row=unknown(item.row.filmId,'identity_moved');
+ return rows.map(item=>item.row);
+}
 // AIR-430. The operational status of Discovery: what an operator or a monitor needs while writers commit continuously. It reads only the small
 // authoritative records (one consistent D1 snapshot of the authority row, status, continuation, workflow, lease and projector window; the same
 // small R2 objects outside D1 authority), never the ledger, the decisions or the catalog, never TMDB, and it writes nothing. The backlog is only
@@ -2730,11 +2762,13 @@ async function discoveryOperationalStatus(env){
   backlog,queue,executor,unavailable:[...new Set(unavailable)],
   detailed:{view:'detailed',note:'The detailed view reads the whole ledger under a snapshot fence and can be refused with discovery_fence while Discovery commits; that is not a failure of Discovery.'}};
 }
+// A computed queue reports an unproven count as null; only the legacy document's absent counter means zero.
+function queueCount(queue,field){return queue?.computed?(queue[field]??null):(queue?.[field]??0);}
 async function discoveryPipelineStatus(env){
  const pinned=await pinEpg(env);
  // AIR-344: the small records are read together; the decisions, the ledger and the catalog one after another, and the
  // ledger is streamed and counted without keeping its items, so no two large documents are held at once.
- const [last,queue,continuation,persistedQueue,scorePreview,continuationDiagnostics,lease]=await Promise.all([loadJSON(pinned,'epg/discovery-status.json'),queueStatus(env),loadJSON(pinned,'epg/resolver-continuation.json'),loadJSON(pinned,predictionQueueKey),loadJSON(env,DISCOVERY_SCORE_PREVIEW_KEY),loadJSON(env,CONTINUATION_DIAGNOSTICS_KEY),loadJSON(env,DISCOVERY_LEASE_KEY)]);
+ const [last,{queue,nextIds},continuation,scorePreview,continuationDiagnostics,lease]=await Promise.all([loadJSON(pinned,'epg/discovery-status.json'),pipelineQueueRead(env,pinned),loadJSON(pinned,'epg/resolver-continuation.json'),loadJSON(env,DISCOVERY_SCORE_PREVIEW_KEY),loadJSON(env,CONTINUATION_DIAGNOSTICS_KEY),loadJSON(env,DISCOVERY_LEASE_KEY)]);
  const authority=typeof DiscoveryAuthority!=='undefined'?await DiscoveryAuthority.readAuthority(env):null;
  const decisionsMap=authority?.ready?{}:await loadJSON(pinned,'epg/discovery-resolution.json')||{};
  const {source,counts,statuses,confirmed}=await ledgerStatusAggregates(pinned,decisionsMap,Date.now());
@@ -2746,7 +2780,7 @@ async function discoveryPipelineStatus(env){
   try{interruptedRecovery=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease,published:pinned.epgPin?.programmeRunId||null,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'report'}});}
   catch{interruptedRecovery={permit:'refused',reason:'owner_investigation',cause:'unreadable',budget:null,proof:null};}
  }
- const pipeline={schemaVersion:2,programmeRunId:source?.programmeRunId||null,updatedAt:source?.updatedAt||null,candidates:counts.ledgerTotal,rawCandidates:counts.ledgerTotal,latestRawCandidates:source?.rawCandidates??null,latestFilteredNonMovies:source?.filteredNonMovies??null,filteredNonMovies:counts.rejectedNonfilm,checked:Object.values(statuses).reduce((a,b)=>a+b,0),pending:counts.currentUnresolved,unresolved:counts.currentUnresolved,ready:counts.readyNow,...counts,confirmedFilms:confirmed.size,verifiedFilms:Object.keys(catalog||{}).length,hot:queue?.hotCount??0,cold:queue?.coldCount??0,queuedForPrediction:queue?.pendingCount??0,hotQueuedForPrediction:queue?.priorityCount??0,predicted:queue?.hotPredicted??0,coldWithoutPrediction:queue?.coldWithoutPrediction??0,nextHotPredictions:(persistedQueue?.pending||[]).slice(0,persistedQueue?.priorityCount||0).slice(0,5).map(id=>{const f=catalogFilmById(catalog,id);return {filmId:id,title:f?.title||null,tmdbId:f?.tmdbId||null,hot:f?filmIsHot(f):null,discoveredAt:f?.discoveredAt||null};}),statuses,scoringPreview:scorePreviewSummary(scorePreview,pinned.epgPin?.programmeRunId||source?.programmeRunId||null),lastBatch:last||null,continuation:continuation||null,continuationHealth:continuationHealthReport,continuationDiagnostics:continuationDiagnostics||null};
+ const pipeline={schemaVersion:2,programmeRunId:source?.programmeRunId||null,updatedAt:source?.updatedAt||null,candidates:counts.ledgerTotal,rawCandidates:counts.ledgerTotal,latestRawCandidates:source?.rawCandidates??null,latestFilteredNonMovies:source?.filteredNonMovies??null,filteredNonMovies:counts.rejectedNonfilm,checked:Object.values(statuses).reduce((a,b)=>a+b,0),pending:counts.currentUnresolved,unresolved:counts.currentUnresolved,ready:counts.readyNow,...counts,confirmedFilms:confirmed.size,verifiedFilms:Object.keys(catalog||{}).length,hot:queueCount(queue,'hotCount'),cold:queueCount(queue,'coldCount'),queuedForPrediction:queueCount(queue,'pendingCount'),hotQueuedForPrediction:queueCount(queue,'priorityCount'),predicted:queueCount(queue,'hotPredicted'),coldWithoutPrediction:queueCount(queue,'coldWithoutPrediction'),nextHotPredictions:await nextHotRows(env,queue,nextIds,catalog),statuses,scoringPreview:scorePreviewSummary(scorePreview,pinned.epgPin?.programmeRunId||source?.programmeRunId||null),lastBatch:last||null,continuation:continuation||null,continuationHealth:continuationHealthReport,continuationDiagnostics:continuationDiagnostics||null};
  if(interruptedRecovery)pipeline.interruptedRecovery=interruptedRecovery;
  // AIR-598: the detailed view classifies the small records it already read (under its own fence) with the shared rule, plus the Workflow record and the
  // EPG-priority pause read on their own; it adds no snapshot batch of its own.

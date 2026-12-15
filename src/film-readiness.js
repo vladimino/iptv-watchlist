@@ -129,6 +129,7 @@ export function predictionEvidence(facts,captured={}){
   contract:PREDICTION_EVIDENCE_CONTRACT,filmId,identityToken,predictionToken,coverageToken,profile,registryToken,fingerprintToken,
   examinedStorageIds:[...(examinedStorageIds||[])],fingerprint:facts?.fingerprint?.status??'unknown',fingerprintStorageIds:[...(facts?.fingerprint?.storageIds||[])],
   compatibility:facts?.compatibility??'unknown',
+  ...(facts?.coverage===undefined?{}:{coverage:facts.coverage}),
  };
 }
 
@@ -143,7 +144,9 @@ export function checkPredictionEvidence(body,evidence,context){
   // Identity: the observation, the context and the body's own fenced identity token must be one and the same, and stated.
   if(!same(evidence.identityToken,identity?.token)||!same(context.identityToken,identity?.token))return 'evidence_identity_moved';
   // The aggregate's own prediction and coverage tokens, as the observation captured them.
-  if(!p||!same(evidence.predictionToken,p.token)||!same(evidence.coverageToken,p.coverage?.token))return 'evidence_token_moved';
+  // A `film_id`-routed section has no coverage block (recovery coverage is the canonical provider's, read by the verdict), so its coverage token is absent on both sides, and only there (AIR-921).
+  const coverageAbsent=p?.token?.route==='film_id'&&p.coverage==null&&evidence.coverageToken==null;
+  if(!p||!same(evidence.predictionToken,p.token)||!(coverageAbsent||same(evidence.coverageToken,p.coverage?.token)))return 'evidence_token_moved';
   // The active profile and the compatibility registry the verdict was computed against, versus the expected ones.
   if(!same(evidence.profile,context.profile)||!same(evidence.registryToken,context.registryToken))return 'evidence_profile_changed';
   // The fingerprint read-set: every authorized storage id examined, under the expected read-set and its token.
@@ -170,7 +173,8 @@ export function predictionReady(body,evidence,context){
  const compatibility=ev?.compatibility??'unknown';
  if(!sectionOk(p)||fingerprint==='unavailable')return out('unknown','P1','prediction_unavailable');
  if(p.status==='conflict')return out('unknown','P2','conflict');
- const complete=p.coverage?.status==='complete';
+ // A `film_id`-routed section has no coverage block: its completeness is the canonical recovery provider's, carried by the coherent evidence (AIR-921), never assumed.
+ const complete=p?.token?.route==='film_id'&&p.coverage==null?ev?.coverage==='complete':p.coverage?.status==='complete';
  if(fingerprint==='absent'&&complete)return out(false,'P3','fingerprint_absent');
  if(p.status==='absent'&&p.reason==='none'&&complete)return out(false,'P4','prediction_absent');
  if(compatibility==='incompatible')return out(false,'P5','incompatible');

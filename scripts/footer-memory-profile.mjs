@@ -26,6 +26,8 @@ const REQUESTS = Number(arg('requests', 1)), CONCURRENT = Number(arg('concurrent
 const FIX = arg('fixtures', path.join(os.tmpdir(), 'air519-fixtures'));
 const file = path.join(FIX, 'd1.sqlite');
 const G1 = '22222222-2222-4222-8222-222222222222', H = 3600000;
+// RELATIONAL=1 (AIR-921) also seeds the 0064 prediction rows; their writer needs a 64-hex profile hash, so that fixture's ONE profile hash is the digest of 'p7' for both routes. Default: the legacy fixture, unchanged.
+const RELATIONAL = process.env.RELATIONAL === '1', P7 = RELATIONAL ? createHash('sha256').update('p7').digest('hex') : 'p7';
 const sha = text => createHash('sha256').update(text).digest('hex');
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
 
@@ -51,7 +53,7 @@ if (process.argv.includes('--build')) {
   const programme = {runId: G1, updatedAt: T, watchlistCount: watchlistFilms.length, watchlistUpdatedAt: T, films: programmeFilms, catalogFilms, stats: {epgStart: T, epgEnd: T, channels: 120, scanned: 90000, titleMissing: 0, titleProvisional: 3, metadataMissing: 2}};
   const watchlist = {updatedAt: T, films: watchlistFilms};
   const fpSchema = 1, promptVersion = 1;
-  const prediction = () => ({predictedRating: Math.round((2.5 + rnd() * 2.4) * 10) / 10, probability4Plus: Math.round(rnd() * 100) / 100, confidence: pick(['low', 'medium', 'high']), matchSignals: [text(70), text(70), text(70)], mainRisk: text(150), moodLabels: [text(9), text(10)], tasteProfileVersion: 7, tasteProfileHash: 'p7', fingerprintHash: 'f', fingerprintSchemaVersion: fpSchema, fingerprintPromptVersion: 1, predictionPromptVersion: promptVersion, generatedAt: T, trigger: 'scheduled'});
+  const prediction = () => ({predictedRating: Math.round((2.5 + rnd() * 2.4) * 10) / 10, probability4Plus: Math.round(rnd() * 100) / 100, confidence: pick(['low', 'medium', 'high']), matchSignals: [text(70), text(70), text(70)], mainRisk: text(150), moodLabels: [text(9), text(10)], tasteProfileVersion: 7, tasteProfileHash: P7, fingerprintHash: 'f', fingerprintSchemaVersion: fpSchema, fingerprintPromptVersion: 1, predictionPromptVersion: promptVersion, generatedAt: T, trigger: 'scheduled'});
   const features = () => ({fingerprintHash: 'f', fingerprintSchemaVersion: fpSchema, fingerprintPromptVersion: 1, invalidatedAt: null, plotMechanics: [text(90), text(90), text(90), text(90)], moodLabels: [text(9), text(10), text(8)], execution: {pacing: text(30), tone: text(30), payoff: 'strong', craft: text(40), ending_quality: 'mixed', hero_vulnerability: 'high'}});
   // The R2 view index is the older mirror the overlays start from: the same entries with their stored facts (all replaced by D1 at d1).
   const index = {};
@@ -59,7 +61,7 @@ if (process.argv.includes('--build')) {
   for (let i = 0; i < 1500; i++) {const lid = i < N_LID ? lidOf(i) : lidOf(200000 + i); index[lid] = {watched: true, actualRating: i % 3 ? Math.round(rnd() * 10) / 2 : null, ...(i % 2 ? {watchlist: true} : {})};}
   const queueIds = Object.keys(catalog);
   const queue = {schemaVersion: 3, programmeRunId: G1, hotPending: queueIds.slice(0, 3000), coldPending: queueIds.slice(3000, 9000), pending: queueIds.slice(0, 9000), priorityCount: 3000, coldRemaining: 6000, retries: Object.fromEntries(queueIds.slice(0, 2000).map((id, i) => [id, {attempts: 1 + i % 3, retryAt: now + (i % 5 - 2) * H, lastError: text(40)}])), work: Object.fromEntries(queueIds.slice(0, 4000).map(id => [id, {migration: false, reason: 'missing'}]))};
-  const profile = {version: 7, updatedAt: T, profileHash: 'p7', profile: {summary: text(4000)}};
+  const profile = {version: 7, updatedAt: T, profileHash: P7, profile: {summary: text(4000)}};
 
   const R2 = new Map();
   const put = (key, value) => R2.set(key, Buffer.from(typeof value === 'string' ? value : JSON.stringify(value)));
@@ -101,13 +103,13 @@ if (process.argv.includes('--build')) {
     }
   }
   // Predictions (d1): profile, queue, latest run, pointers and fingerprints.
-  sql += `INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (7,'p7',1,${q(T)},${q(profileKey)},${q(sha(JSON.stringify(canonical(profile))))},NULL);\n`;
+  sql += `INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256,lineage_json) VALUES (7,${q(P7)},1,${q(T)},${q(profileKey)},${q(sha(JSON.stringify(canonical(profile))))},NULL);\n`;
   // The queue is stored in parts, as the Worker writes it (D1 caps one statement), and read back joined in `seq` order.
   {const queueText = JSON.stringify(queue); for (let at = 0, part = 0; at < queueText.length; at += 60000, part++) sql += `INSERT INTO prediction_queue (seq,chunk_text,generation) VALUES (${part},${q(queueText.slice(at, at + 60000))},0);\n`;}
   sql += `INSERT INTO prediction_run (run_id,latest,updated_at,document_json) VALUES ('r1',1,${q(T)},${q(JSON.stringify({runId: 'r1', status: 'complete', createdAt: T, completedAt: T, results: {}, selectedIds: [], batchCount: 1, stopReason: 'queue_empty'}))});\n`;
   for (let i = 0; i < N_PRED; i++) {
     const id = 'tmdb_' + tmdbOf(i), display = {...prediction(), filmId: id, runId: 'run-' + i}, f = features();
-    sql += `INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(id)},7,'p7','f',${fpSchema},${promptVersion},${display.predictedRating},${q('pv/' + id)},${q('a'.repeat(64))},${q(T)},${q(JSON.stringify(display))});\n`;
+    sql += `INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(id)},7,${q(P7)},'f',${fpSchema},${promptVersion},${display.predictedRating},${q('pv/' + id)},${q('a'.repeat(64))},${q(T)},${q(JSON.stringify(display))});\n`;
     sql += `INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(id)},'f',${fpSchema},1,${q(T)},NULL,${q('fp/' + id)},${q('b'.repeat(64))},${q(JSON.stringify(f))});\n`;
   }
   // Ratings (d1/open): the owner's marks and ratings.
@@ -124,6 +126,29 @@ if (process.argv.includes('--build')) {
   const mirror = {async get(key) {const buf = R2.get(key); return buf ? {etag: 'e', json: async () => JSON.parse(buf.toString('utf8'))} : null;}, async put(key, value) {R2.set(key, Buffer.from(String(value))); return {etag: 'e'};}, async list() {return {objects: [], truncated: false};}};
   const published = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: mirror}, {programmeRunId: G1, phase: 'published', expectedProgrammeRunId: null, programme, watchlist}, {now});
   if (!published.pointed) throw new Error('the generation was not published');
+  // AIR-921: with RELATIONAL=1 the SAME current predictions also as 0064 rows, committed through the real P2 writer on an in-process binding, so a `--route film_id` run answers from its own authority
+  // with the same Films, profile and fingerprint versions instead of refusing. The legacy rows stay: each route reads only its own.
+  if (RELATIONAL) {
+    const {DatabaseSync} = await import('node:sqlite');
+    const R = await import(pathToFileURL(path.join(cwd, 'src/film-prediction-repository.js')));
+    const {canonicalJson} = await import(pathToFileURL(path.join(cwd, 'src/catalog-enrichment-plan.js')));
+    const {BASIS_VERSION} = await import(pathToFileURL(path.join(cwd, 'src/prediction-model-input.js')));
+    const seedDb = new DatabaseSync(file); seedDb.exec('PRAGMA foreign_keys=ON');
+    const bind = (sql, params = []) => ({sql, bind: (...next) => bind(sql, next), async all() {return {success: true, results: seedDb.prepare(sql).all(...params).map(row => ({...row})), meta: {}};}, async first(column) {const row = seedDb.prepare(sql).get(...params); return row ? (column ? row[column] : {...row}) : null;}, async run() {const info = seedDb.prepare(sql).run(...params); return {success: true, meta: {changes: Number(info.changes)}};}, async raw() {return seedDb.prepare(sql).all(...params).map(row => Object.values(row));}});
+    const binding = {prepare: sql => bind(sql), async batch(list) {seedDb.exec('BEGIN'); try {const out = []; for (const item of list) out.push(/^\s*(SELECT|WITH)/i.test(item.sql ?? '') ? await item.all() : await item.run()); seedDb.exec('COMMIT'); return out;} catch (error) {seedDb.exec('ROLLBACK'); throw error;}}};
+    seedDb.exec(`INSERT OR IGNORE INTO prediction_lease (name,token,expires_at,document_json) VALUES ('runner','t',99999999999999,'{"runId":"seed-run","epoch":1,"submitGate":{"token":"tok"}}')`);
+    const repo = R.createFilmPredictionRepository(binding), fence = {control: {}, lease: {runId: 'seed-run', epoch: 1, token: 'tok'}};
+    const basis = label => ({basis_version: BASIS_VERSION, year_state: 'present', year_digest: sha(label + ':y'), year_digest_source: 'field_row', runtime_state: 'present', runtime_digest: sha(label + ':r'), runtime_digest_source: 'field_row', synopsis_state: 'present', synopsis_digest: sha(label + ':s'), synopsis_digest_source: 'value', genres_state: 'missing', genres_digest: null, genres_digest_source: null, original_title_state: 'present', original_title: 'O', credits_state: 'present', credits_signature: 'director:p1', credits_people_version: 1});
+    for (let i = 0; i < N_PRED; i++) {
+      const filmId = 'film:tmdb:' + tmdbOf(i), f = features(), shown = prediction();
+      const g = {runId: 'seed-run', inputDigest: 'd-' + filmId, discriminator: 0, ...R.fingerprintIdentityOf({...f, content: filmId, kind: 'profile'}), schemaVersion: fpSchema, promptVersion: 1, produced: 'generated', generatedAt: T};
+      const payload = {...shown, filmId, predictedRating: Math.round(shown.predictedRating), tasteProfileVersion: 7, tasteProfileHash: P7, fingerprintHash: g.fingerprintHash, runId: 'seed-run'};
+      const version = {versionId: R.versionIdOf(payload), payloadJson: canonicalJson(payload), predictedRating: payload.predictedRating, probability4Plus: payload.probability4Plus, confidence: payload.confidence, profileVersion: 7, profileHash: P7, predictionPromptVersion: promptVersion, runId: 'seed-run', generatedAt: T};
+      const result = await repo.commitVersion({filmId, expected: {state: 'absent'}, version, generation: g, basis: basis('v' + i), generationBasis: basis('g' + i), fence});
+      if (!result.ok) throw new Error('relational seed refused for ' + filmId + ': ' + JSON.stringify(result));
+    }
+    seedDb.close();
+  }
   fs.writeFileSync(path.join(FIX, 'r2.json'), JSON.stringify([...R2.keys()]));
   fs.writeFileSync(path.join(FIX, 'meta.json'), JSON.stringify({now}));
   for (const [key, buf] of R2) fs.writeFileSync(path.join(FIX, encodeURIComponent(key)), buf);
@@ -152,13 +177,36 @@ const bundle = path.join(cwd, 'dist/server/index.js');
 if (!fs.existsSync(bundle)) throw new Error('run `npm run build` in ' + cwd + ' first');
 if (process.argv.includes('--freeze')) {const RealDate = Date; globalThis.Date = class extends RealDate {constructor(...args) {super(...(args.length ? args : [now]));} static now() {return now;}};}
 const copy = path.join(os.tmpdir(), 'air519-bundle-' + process.pid + '.mjs'); fs.copyFileSync(bundle, copy);
+// --route film_id (AIR-921): the same bundle with its ONE Predictions route seam replaced by a test seam answering `film_id` (what P11 will install); default: the bundle as built (legacy).
+const ROUTE = arg('route', 'legacy');
+if (ROUTE !== 'legacy') {
+  // Read from the source text, not imported: importing the bundle scoper would add its own heap to the measured baseline.
+  const PREDICTION_WIRING_LINE = JSON.parse(fs.readFileSync(path.join(cwd, 'scripts/bundle-scope.mjs'), 'utf8').match(/export const PREDICTION_WIRING_LINE=('[^']*');/)[1].replace(/^'|'$/g, '"'));
+  // Buffers, not strings: a 10 MB bundle text in the V8 heap would be counted in the baseline until the next collection.
+  const text = fs.readFileSync(copy), line = Buffer.from(PREDICTION_WIRING_LINE), at = text.indexOf(line);
+  if (at < 0 || text.indexOf(line, at + 1) >= 0) throw new Error('the Predictions route seam is not exactly once in the bundle');
+  fs.writeFileSync(copy, Buffer.concat([text.subarray(0, at), Buffer.from('const PredictionWiring=FilmPredictionWiring.createPredictionWiring(globalThis.__P17E_SEAM__);'), text.subarray(at + line.length)]));
+  // The P11 inputs a working `film_id` route needs, as synthetic test providers: the X1 admission relation over every canonical Film (P5 planner), the active selection context of the fixtures' profile,
+  // and a canonical recovery provider with no open intent. `--refusing` keeps the bare route (the typed-refusal profile of the first AIR-921 revision).
+  if (process.argv.includes('--refusing')) globalThis.__P17E_SEAM__ = {route: async () => ({route: ROUTE, token: 'profile'})};
+  else {
+    const S = await import(pathToFileURL(path.join(cwd, 'src/film-prediction-selection.js')));
+    const recovery = {coverage: 'canonical', ready: true, revision: 'profile', size: 0, deniesPrediction: () => false, deniesFingerprint: () => false, materiallyStale: () => false, observe: async () => ({coverage: 'canonical', ready: true, revision: 'profile'})};
+    globalThis.__P17E_SEAM__ = {
+      route: async () => ({route: ROUTE, token: 'profile'}), recovery: async () => recovery,
+      planner: (_env, db) => S.createSelectionPlanner(db, {providers: {admission: {sql: 'SELECT id AS film_id,0 AS discovered_ms,1 AS eligible,1 AS model_input_ready,0 AS input_available_ms FROM film'}}, verdictOf: async facts => new Map(facts.map(fact => [fact.filmId, {verdict: 'compatible', migration: false}]))}),
+      context: async () => ({now: Date.now(), profileHash: P7, profileVersion: 7, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1, programmeRunId: G1}),
+    };
+  }
+}
 process.removeAllListeners('warning');
 const quiet = console.log; console.log = () => {}; console.warn = () => {}; const errors = []; console.error = (...a) => errors.push(a.map(String).join(' ').slice(0, 300));
 const worker = (await import(pathToFileURL(copy))).default;
 fs.rmSync(copy, {force: true});
 const work = path.join(os.tmpdir(), 'air519-run-' + process.pid + '.sqlite'); fs.copyFileSync(file, work);
 
-let r2Gets = 0, d1Queries = 0, writes = 0;
+let r2Gets = 0, d1Queries = 0, d1Invocations = 0, inBatch = 0, writes = 0, d1Rows = 0, legacyPredictionQueries = 0, relationalPredictionQueries = 0;
+const LEGACY_PREDICTION = /(?<!film_)\bprediction_(pointer|fingerprint|queue|current|history|lineage|recovery_intent|recovery_cohort|recovery_revision)\b/, RELATIONAL_PREDICTION = /\bfilm_prediction_[a-z_]+\b/;
 // --phases (needs --expose-gc): the live heap after a full GC at every R2 read and D1 statement, labelled, to attribute what a request retains. The largest of them
 // is reported as `livePeakHeapMB`: it does not depend on when V8 happens to collect, so it is the deterministic figure to assert (tests/user-read-memory.mjs).
 const phases = process.argv.includes('--phases') && typeof gc === 'function' ? [] : null;
@@ -170,15 +218,18 @@ const bucket = {
   async list() {return {objects: [], truncated: false};},
 };
 // An in-process D1 binding over node:sqlite (the tests' sqlite3 stand-in starts a process per statement, which only adds wall time). Rows arrive as
-// plain objects, as D1 returns them; the database itself lives outside the V8 heap, as D1 does. Every statement is counted; a write fails the run.
+// plain objects, as D1 returns them; the database itself lives outside the V8 heap, as D1 does. Every statement is counted; a write fails the run. `d1Invocations` counts as D1's
+// per-invocation query limit does: one per statement outside a batch, one per `db.batch()`.
 const {DatabaseSync} = await import('node:sqlite');
 const native = new DatabaseSync(work);
+// --histogram: the invocations per statement shape (the first 90 characters), to attribute a statement count; printed as `histogram`, the 15 largest.
+const histogram = process.argv.includes('--histogram') ? new Map() : null;
 const statement = (sql, params) => {
-  const check = () => {d1Queries++; if (!/^\s*(SELECT|WITH|PRAGMA)/i.test(sql)) {writes++; throw new Error('no D1 write from a GET');}};
-  const rows = () => {check(); mark('d1 ' + sql.replace(/\s+/g, ' ').trim()); return native.prepare(sql).all(...params.map(v => typeof v === 'boolean' ? Number(v) : v)).map(row => ({...row}));};
+  const check = () => {d1Queries++; if (!inBatch) {d1Invocations++; if (histogram) {const shape = sql.replace(/\s+/g, ' ').trim().slice(0, 90); histogram.set(shape, (histogram.get(shape) || 0) + 1);}} if (LEGACY_PREDICTION.test(sql) && !/sqlite_master/.test(sql)) legacyPredictionQueries++; if (RELATIONAL_PREDICTION.test(sql)) relationalPredictionQueries++; if (!/^\s*(SELECT|WITH|PRAGMA)/i.test(sql)) {writes++; throw new Error('no D1 write from a GET');}};
+  const rows = () => {check(); mark('d1 ' + sql.replace(/\s+/g, ' ').trim()); const out = native.prepare(sql).all(...params.map(v => typeof v === 'boolean' ? Number(v) : v)).map(row => ({...row})); d1Rows += out.length; return out;};
   return {sql, bind: (...next) => statement(sql, next), async all() {return {success: true, results: rows(), meta: {}};}, async first(column) {const row = rows()[0] ?? null; return column && row ? row[column] : row;}, async run() {check(); return {success: true, meta: {}};}, async raw() {return rows().map(row => Object.values(row));}};
 };
-const db = {prepare: sql => statement(sql, []), async batch(list) {return Promise.all(list.map(item => item.all()));}, async exec() {throw new Error('no exec from a GET');}};
+const db = {prepare: sql => statement(sql, []), async batch(list) {d1Invocations++; if (histogram) histogram.set('<batch of ' + list.length + '>', (histogram.get('<batch of ' + list.length + '>') || 0) + 1); inBatch++; try {const out = []; for (const item of list) out.push(await item.all()); return out;} finally {inBatch--;}}, async exec() {throw new Error('no exec from a GET');}};
 // The profile serves the run checkpoint (`sync.json`) from its R2 object: that is the local stand-in, since production reads only the D1 checkpoint (ADR 0199).
 const env = {BUCKET: bucket, DB: db, PREDICTION_DB_REQUIRED: 'on', EPG_CHECKPOINT_DB_OPTIONAL: 'standin'};
 
@@ -191,7 +242,8 @@ const PATHS = (arg('paths', null) || arg('path', '/api/enrichment/footer/status'
 // AIR-586: only the body of the first request is kept (for --dump and the summary). Keeping every body made a series of requests look like a Worker heap that
 // grows by the size of each answer (5 MB of JSON for the view), which is the harness, not the Worker.
 let firstAsked = false;
-const one = async (_, index = 0) => {const keep = !firstAsked; firstAsked = true; const r = await worker.fetch(new Request('https://iptv.vladimino.workers.dev' + PATHS[index % PATHS.length]), env, {waitUntil() {}}); const body = await r.text(); sample(); return {status: r.status, body: keep ? body : ''};};
+const one = async (_, index = 0) => {const keep = !firstAsked; firstAsked = true; const r = await worker.fetch(new Request('https://iptv.vladimino.workers.dev' + PATHS[index % PATHS.length]), env, {waitUntil() {}}); const body = await r.text(); sample(); bodyBytes.push(Buffer.byteLength(body)); return {status: r.status, body: keep ? body : ''};};
+const bodyBytes = [];
 const cpu0 = process.cpuUsage(), t0 = performance.now();
 const results = [];
 for (let i = 0; i < REQUESTS; i++) if (process.argv.includes('--sequential') && arg('paths', null)) for (let index = 0; index < PATHS.length; index++) results.push(await one(null, index));   // one route after the other, as the owner page does after the change
@@ -201,5 +253,5 @@ clearInterval(timer);
 let body = {}; try {body = JSON.parse(results[0].body);} catch {body = {raw: results[0].body.slice(0, 200)};}
 const {generatedAt, ...stable} = body;
 if (DUMP) fs.writeFileSync(DUMP, JSON.stringify(stable, null, 1));
-quiet(JSON.stringify({statuses: results.map(r => r.status), degraded: body.degraded || [], collection: body.collection, newUnseen: body.recommendations?.newUnseen, coverage: body.coverage && {confirmed: body.coverage.confirmedFilmsTotal, current: body.coverage.currentPredictionsTotal, window: body.coverage.windowFilmsTotal}, requests: REQUESTS * CONCURRENT, concurrent: CONCURRENT, wallMs: Math.round(wall), cpuMs: Math.round((cpu.user + cpu.system) / 1000), baselineHeapMB: +(baseline / 1e6).toFixed(1), sampledPeakHeapMB: +(peak / 1e6).toFixed(1), r2Gets, d1Queries, writes, errors: errors.slice(0, 3), ...(phases ? {livePeakHeapMB: Math.max(...phases.map(p => p[1])), phases} : {})}));
+quiet(JSON.stringify({...(histogram ? {histogram: [...histogram].sort((a, b) => b[1] - a[1]).slice(0, 15)} : {}), statuses: results.map(r => r.status), degraded: body.degraded || [], collection: body.collection, newUnseen: body.recommendations?.newUnseen, coverage: body.coverage && {confirmed: body.coverage.confirmedFilmsTotal, current: body.coverage.currentPredictionsTotal, window: body.coverage.windowFilmsTotal}, requests: REQUESTS * CONCURRENT, concurrent: CONCURRENT, wallMs: Math.round(wall), cpuMs: Math.round((cpu.user + cpu.system) / 1000), baselineHeapMB: +(baseline / 1e6).toFixed(1), sampledPeakHeapMB: +(peak / 1e6).toFixed(1), route: ROUTE, r2Gets, d1Queries, d1Invocations, d1Rows, legacyPredictionQueries, relationalPredictionQueries, bodyBytes, writes, errors: errors.slice(0, 3), ...(phases ? {livePeakHeapMB: Math.max(...phases.map(p => p[1])), phases} : {})}));
 fs.rmSync(work, {force: true});

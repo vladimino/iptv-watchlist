@@ -9,7 +9,7 @@
 //   4. `createPredictionViewRead`: the Worker-facing seam, with the canonical recovery provider.
 // The `film.id` to legacy key mapping is presentation only: it names where a consumer's key points, it is not an identity authority and nothing is stored.
 import {MAX_FILMS_PER_CALL} from './film-prediction-read-facade.js';
-import {resolveFilmIdentityBatch,fenceFilmIdentity,createStatementBudget,IDENTITY_MAX_ROUNDS,IDENTITY_MAX_FILMS} from './film-aggregate-resolver.js';
+import {resolveFilmIdentityBatch,fenceFilmIdentities,createStatementBudget,IDENTITY_MAX_ROUNDS,IDENTITY_MAX_FILMS} from './film-aggregate-resolver.js';
 
 export class PredictionViewError extends Error{constructor(code,detail){super(code+(detail?': '+detail:''));this.name='PredictionViewError';this.code=code;}}
 
@@ -65,10 +65,9 @@ export async function closeIdentity(env,captures){
  if(!captures.length)return true;
  const budget=createStatementBudget(captures.length);
  budget.reserve(captures.length);
- for(const capture of captures){
-  const fence=await fenceFilmIdentity(env,{fence:{keys:capture.keys,digest:capture.digest,generation:capture.generation}},budget);
-  if(!fence.ok)throw new PredictionViewError('prediction_view_identity_moved',fence.reason);
- }
+ const fences=await fenceFilmIdentities(env,captures.map(capture=>({keys:capture.keys,digest:capture.digest,generation:capture.generation})),budget);
+ const moved=fences.find(fence=>!fence.ok);
+ if(moved)throw new PredictionViewError('prediction_view_identity_moved',moved.reason);
  return true;
 }
 

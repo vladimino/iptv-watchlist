@@ -1,6 +1,7 @@
 // AIR-918 (ADR 0245 node P17b): offline proof of the addressed per-Film state adapter (src/film-prediction-film-state.js) and of its dormant seam in `readFilmState` / `readFilmStateCurrent` (src/enrichment.js).
 // REAL migration chain (0064 relational tables) through the sqlite D1 stand-in, the REAL P2 repository and the REAL P17a facade for the `film_id` branch. The `legacy` branch is the unchanged old read, observed by a spy.
 // No production, no R2, no network, no model.
+import {assertBundleReachability} from './prediction-p17e-reachability.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -505,7 +506,7 @@ const env={};
  const source=fs.readFileSync('src/film-prediction-film-state.js','utf8');
  assert.doesNotMatch(source,/^\s*import\b/m,'the adapter imports nothing: the facade, the resolver and the identity bridge are injected');
  assert.doesNotMatch(source.replace(/\/\/.*$/gm,''),/\b(BUCKET|loadJSON|saveJSON|INSERT|UPDATE|DELETE|prediction_queue|prediction_pointer)\b/i,'no R2, legacy document or write access');
- assert.doesNotMatch(fs.readFileSync('build.mjs','utf8'),/film-prediction-film-state/,'the adapter is not in the Worker bundle (P17e wires it)');
+ await assertBundleReachability('src/film-prediction-film-state.js',{allowed:['src/enrichment.js']});
  // the traced callers of the two readers (docs/evidence/prediction/air-918-p17b-readfilmstate-2026-12-10.md): every one still goes through readFilmState / readFilmStateCurrent
  const enrichment=fs.readFileSync('src/enrichment.js','utf8').split('\n');
  const hits=enrichment.flatMap((line,i)=>/\breadFilmState(Current)?\(env,/.test(line)&&!/^async function/.test(line)?[i+1]:[]);

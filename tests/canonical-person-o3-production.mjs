@@ -240,11 +240,77 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
   const closure = await O3.currentClosure(d1Standin(after), acc, {});
   assert.ok(closure.holders.includes(holder), 'the holder whose filmography changed without a Person revision is replayed and grounded');
   assert.ok(closure.keys.includes('imdb:nm0000999') || closure.keys.some(token => token.startsWith('tmdb_person:700')), JSON.stringify(closure.keys));
-  // the same removal through the real Film writer is refused before any closure by the O2 losslessness contract (a credit present in the pinned O2 facts is gone)
+  // the same removal through the real Film writer is reported against the pinned O2 facts and does not stop O3, and preflight does not write the credit back
   const copy = world();
+  const shadowBefore = sql(copy, "SELECT COUNT(*) n FROM film_person_credit_record")[0].n;
   await mutateFilm({DB: d1Standin(copy)}, {id: 'film:tmdb:2', expectedRevision: revision(copy, 'film', 'film:tmdb:2'), at: AT, film: {contractVersion: 1}, credits: {remove: [{personId: TA(700), role: 'actor'}]}});
-  const refused = await reason(plan(copy), 'o3_validation_failed');
-  assert.deepEqual(refused.details.failed, ['lossless_facts']);
+  const removed = await plan(copy);
+  assert.equal(removed.writes, false);
+  assert.equal(removed.plan.validation.factsComparison.informational, true);
+  assert.equal(removed.plan.validation.factsComparison.ok, false);
+  assert.equal(sql(copy, "SELECT COUNT(*) n FROM film_person_credit_record")[0].n, shadowBefore - 1, 'preflight does not recreate a removed credit');
+  // a legacy credit with no shadow row is admitted by the existing seed, once; a shadow-only row stays; a second seed does not duplicate
+  const gap = world();
+  exec(gap, `DELETE FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}' AND role='actor' AND source='legacy';
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  const beforeSeed = await plan(gap);
+  assert.equal(beforeSeed.writes, false);
+  assert.equal(sql(gap, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}'`)[0].n, 0);
+  await O2.execute('seed', {binding: d1Standin(gap), params: {operatorSha256: O2.operatorSha256(), at: AT, batchSize: 20}, now});
+  assert.equal(sql(gap, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}' AND source='legacy'`)[0].n, 1);
+  await O2.execute('seed', {binding: d1Standin(gap), params: {operatorSha256: O2.operatorSha256(), at: AT, batchSize: 20}, now});
+  assert.equal(sql(gap, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}' AND source='legacy'`)[0].n, 1);
+  const kept = world();
+  exec(kept, `DELETE FROM film_person_credit WHERE film_id='film:tmdb:2' AND person_id='${TA(700)}';
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  const shadowKept = sql(kept, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}'`)[0].n;
+  assert.ok(shadowKept >= 1);
+  await plan(kept);
+  await O2.execute('seed', {binding: d1Standin(kept), params: {operatorSha256: O2.operatorSha256(), at: AT, batchSize: 20}, now});
+  assert.equal(sql(kept, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='film:tmdb:2' AND record_id='${TA(700)}'`)[0].n, shadowKept);
+  exec(kept, `UPDATE film_person_credit SET ordinal=7 WHERE film_id='film:tmdb:1' AND person_id='${TA(600)}';
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  await plan(kept);
+}
+{
+  // a current legacy Person with no shadow row, with and without a credit, is a seed gap: preflight does not stop or write, and the existing seed admits each record once
+  const copy = world();
+  const bare = 'person:tmdb_actor/880', credited = 'person:tmdb_actor/881';
+  exec(copy, `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('${bare}','tmdb_actor/880',1,'${AT}'),('${credited}','tmdb_actor/881',1,'${AT}');
+    INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:tmdb:1','${credited}','actor',9);
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','${bare}',1,'${AT}'),('person','${credited}',1,'${AT}');
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  const gap = await plan(copy);
+  assert.equal(O3.o3FindingBlocks({kind:'legacy_record_missing_in_shadow',class:'loss',recordId:bare}), false);
+  assert.equal(O3.o3FindingBlocks({kind:'legacy_record_unmapped',class:'loss',recordId:bare}), false);
+  assert.equal(O3.o3CheckBlocks('claims_parity', {missing:[{key:'imdb:nm'}], extra:[], wrong:[]}), false);
+  assert.equal(O3.o3CheckBlocks('claims_parity', {missing:[], extra:[], wrong:[{key:'imdb:nm'}]}), true);
+  assert.equal(O3.o3FindingBlocks({kind:'validation_failed',class:'regression',check:'claims_parity',detail:{missing:[],extra:[{key:'imdb:nm'}],wrong:[]}}), true);
+  assert.equal(gap.writes, false);
+  assert.equal(gap.plan.parity.blockingCount, 0);
+  assert.equal(sql(copy, `SELECT COUNT(*) n FROM person_record WHERE record_id IN ('${bare}','${credited}')`)[0].n, 0);
+  const seed = () => O2.execute('seed', {binding: d1Standin(copy), params: {operatorSha256: O2.operatorSha256(), at: AT, batchSize: 20}, now});
+  await seed();
+  assert.equal(sql(copy, `SELECT COUNT(*) n FROM person_record WHERE record_id IN ('${bare}','${credited}')`)[0].n, 2);
+  assert.equal(sql(copy, `SELECT COUNT(*) n FROM film_person_credit_record WHERE record_id='${credited}' AND role='actor' AND source='legacy'`)[0].n, 1);
+  await seed();
+  assert.equal(sql(copy, `SELECT COUNT(*) n FROM person_record WHERE record_id IN ('${bare}','${credited}')`)[0].n, 2);
+  assert.equal(sql(copy, `SELECT COUNT(*) n FROM film_person_credit_record WHERE record_id='${credited}' AND role='actor' AND source='legacy'`)[0].n, 1);
+  // a missing claim is the same gap; a canonical Person keeps its row when an external id is gone
+  const claimCopy = world();
+  const claim = sql(claimCopy, "SELECT scheme,value,person_id FROM person_key_claim WHERE scheme='tmdb_person' ORDER BY value LIMIT 1")[0];
+  exec(claimCopy, `DELETE FROM person_key_claim WHERE scheme='${claim.scheme}' AND value='${claim.value}';
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','${claim.person_id}',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  await plan(claimCopy);
+  await O2.execute('seed', {binding: d1Standin(claimCopy), params: {operatorSha256: O2.operatorSha256(), at: AT, batchSize: 20}, now});
+  assert.equal(sql(claimCopy, `SELECT COUNT(*) n FROM person_key_claim WHERE scheme='${claim.scheme}' AND value='${claim.value}'`)[0].n, 1);
+  const source = world();
+  const holder = holderOf(source, TA(190));
+  const recordsBefore = sql(source, `SELECT COUNT(*) n FROM person_record WHERE person_id='${holder}'`)[0].n;
+  exec(source, `DELETE FROM person_record_external_id WHERE record_id='${TA(190)}';
+    INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','${holder}',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  await plan(source);
+  assert.equal(sql(source, `SELECT COUNT(*) n FROM person_record WHERE person_id='${holder}'`)[0].n, recordsBefore);
 }
 {
   // a key that becomes competing has no claim before (unknown to the retained copy) and none after: it is still probed and grounded

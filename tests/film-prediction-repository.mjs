@@ -1,6 +1,7 @@
 // AIR-882 (ADR 0245 node P2): offline proof of the DORMANT relational Predictions repository (src/film-prediction-repository.js) on the REAL migration chain (0064 installed by AIR-873, 0068 migration control) through a
 // sqlite D1 stand-in whose batch is one transaction. No production, no R2, no network, no model. The fences are the EXISTING ones: the lease/epoch/gate compare-and-set of prediction-d1 and the migration-control
 // writer guard of prediction-migration-control. The P0 regression fixtures (ledger and concurrency cases) are run through an adapter over the repository.
+import {assertBundleReachability} from './prediction-p17e-reachability.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -698,12 +699,13 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
  assert.equal(await statementsOf(3),await statementsOf(300),'a commit does not grow with the catalog');
 }
 
-// ---- 13. dormant: nothing in the ordinary runtime imports or names the repository; legacy serving unchanged -----------------------------------------------------------------------------------------------
+// ---- 13. dormant: the repository is reachable only through the dormant P17e bundle wiring (read projection); legacy serving unchanged -----------------------------------------------------------------------------------------------
 {
  const files=dir=>fs.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?files(path.join(dir,e.name)):/\.(js|mjs)$/.test(e.name)?[path.join(dir,e.name)]:[]);
  const runtime=[...files('src'),...files('scripts'),'build.mjs'].filter(f=>fs.existsSync(f));
- const users=runtime.filter(f=>f!=='src/film-prediction-repository.js'&&f!=='src/film-prediction-runner.js'&&f!=='scripts/test-classification.mjs'&&f!=='src/prediction-view-reader.js'&&f!=='scripts/prediction-view-scoped-measure.mjs'&&/film-prediction-repository|createFilmPredictionRepository/.test(fs.readFileSync(f,'utf8')));
- assert.deepEqual(users,[],'no ordinary runtime file names the repository');
+ // AIR-921 (P17e): the readers reach the repository through the bundle wiring, as its read projection only; no Worker entry imports it.
+ void runtime;
+ await assertBundleReachability('src/film-prediction-repository.js',{allowed:['src/film-prediction-runner.js','src/prediction-view-reader.js','scripts/prediction-view-scoped-measure.mjs']});
  // import closure of the Worker entries
  const resolve=(from,spec)=>{const target=path.normalize(path.join(path.dirname(from),spec));return fs.existsSync(target)?target:null;};
  const closure=entry=>{const seen=new Set(),stack=[entry];while(stack.length){const file=stack.pop();if(seen.has(file)||!file||!fs.existsSync(file))continue;seen.add(file);const source=fs.readFileSync(file,'utf8');for(const m of source.matchAll(/(?:from\s*|import\s*\(\s*|import\s+)['"](\.[^'"]+)['"]/g))stack.push(resolve(file,m[1]));}return seen;};

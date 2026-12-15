@@ -18,14 +18,21 @@ function viewIndexRefusal(code){const error=new Error(code);error.code=code;retu
 async function derivedViewIndex(env,{ratingsOnly=false,moodFacet=canonicalMoodFacet}={}){
  if(typeof RatingsD1==='undefined'||(!ratingsOnly&&typeof PredictionD1==='undefined'))throw viewIndexRefusal('view_index_d1_unavailable');
  if(!(await RatingsD1.ratingsReady(env)))throw viewIndexRefusal('ratings_domain_not_authoritative');
- const base=ratingsOnly?{}:await PredictionD1.derivedIndex(env,moodFacet);
+ if(ratingsOnly)return RatingsD1.overlayView(env,{});
+ const pin=await legacyPredictionRoute(env);
+ const base=await PredictionD1.derivedIndex(env,moodFacet);
+ await legacyPredictionRoute(env,pin);
  return RatingsD1.overlayView(env,base);
 }
+// AIR-921 (ADR 0245 P17e): the whole legacy prediction index is a reader of the OLD authority: `legacyPredictionRoute` (src/enrichment.js) pins the route seam around it.
 // A version token for the D1 view index, in place of the raw object's ETag in pins and displayed versions: it changes whenever either domain commits.
 async function viewIndexD1Version(env){
  const [prediction,ratings]=await Promise.all([PredictionD1.readPredictionAuthority(env?.DB??null,env),RatingsD1.readRatingsAuthority(env?.DB??null,env)]);
  return 'd1:p'+prediction.generation+'.q'+prediction.queueGeneration+'.r'+ratings.generation;
 }
+// AIR-921 (ADR 0245 P17e): the route-seamed Predictions facade factory of the Film aggregate, readiness and history readers (src/film-prediction-wiring.js). Undefined only in an offline world
+// that loads this file without the bundle's wiring; there the readers keep their legacy read, as before.
+const predictionReadOf=env=>typeof PredictionWiring!=='undefined'?PredictionWiring.predictionReadFor(env):null;
 // AIR-919 (ADR 0245 P17c). The bounded prediction read of the view consumers. `PredictionViewRead` is NOT in the Worker bundle yet (the real wiring is P17e, AIR-921): while it is undefined, or its
 // route is `legacy` (the default, and the only answer until P11), `select` yields null and every consumer below takes its unchanged whole-index path, byte for byte. At the `film_id` route a consumer
 // reads the ratings-only index (no Prediction domain opened) and asks `select().read(keys)` for exactly the keys its own gates leave, so the cost follows the answer, not the catalog.
@@ -819,7 +826,7 @@ async function catalogFilmRoute(env,tmdbId){
   try{
    if((await FilmPersonAuthority.readAuthority(env)).state==='open'){
     const reader=typeof FilmReadinessBinding!=='undefined'&&typeof FilmReadinessBinding.workerPredictionReader==='function'?FilmReadinessBinding.workerPredictionReader():null;
-    const read=await FilmReadinessComposition.readFilmReadiness(env,'tmdb_'+tmdbId,reader?{predictionReader:reader}:{});
+    const read=await FilmReadinessComposition.readFilmReadiness(env,'tmdb_'+tmdbId,{...(reader?{predictionReader:reader}:{}),predictionRead:predictionReadOf(env),filmIdVerdict:typeof PredictionWiring!=='undefined'?PredictionWiring.readinessVerdictFor(env):null});
     aggregate=CatalogFilmAggregate.embedAggregate(read?.body);
     aggregateActive=true;
    }
@@ -972,6 +979,8 @@ async function catalogAvailableRoute(env){
  const generationCopy=name=>catalogGenerationCopy(env,publication,pinnedRunId,name);
  const wbox={};
  let watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
+ // A refused view route returns before `others` awaits this read.
+ watchlistLoad.catch(()=>{});
  let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others;const routeObservation={legacy:null};
  try{
   // AIR-586: the programme is read first, so the catalog can keep whole only the films that air in it (`availableCatalogProjection`).
@@ -3364,7 +3373,7 @@ async function filmAggregateInternalRoute(request,env){
  const access=await mcpVerifyAccess(request,env,{audience:env.ADMIN_ACCESS_AUD});
  if(!access.ok)return access.status===503?refuse(503,'owner_authorization_unavailable'):refuse(403,'forbidden');
  if(!access.email||access.email.trim().toLowerCase()!==owner)return refuse(403,'not_owner');
- return await FilmAggregateRoute.handleFilmAggregateRoute(request,env);
+ return await FilmAggregateRoute.handleFilmAggregateRoute(request,env,{predictionRead:predictionReadOf(env),filmIdVerdict:typeof PredictionWiring!=='undefined'?PredictionWiring.readinessVerdictFor(env):null});
 }
 async function routeRequest(request,env,execution){
  const url=new URL(request.url);
