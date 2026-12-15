@@ -1076,11 +1076,12 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const {CREDIT_SELECTION_SQL}=await import('../src/film-person-authority.js');
  const probe=CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?',"SELECT 'film:tmdb:1001',201,'film:tmdb:1001',201");
  const steps=file=>{const out=spawnSync('sqlite3',[file],{input:'.stats vmstep\n'+probe+';\n',encoding:'utf8'}).stdout;const found=/VM-steps: (\d+)/.exec(out);assert.ok(found,out.slice(0,200));return Number(found[1]);};
- const plainSteps=steps(canonicalMade.file);
- const indexed=canonicalMade.file+'-rank';
- fs.copyFileSync(canonicalMade.file,indexed);
- const created=spawnSync('sqlite3',[indexed],{input:fs.readFileSync('migrations/staged/film-person-credit-record-rank.sql','utf8').split('\n').filter(line=>line.startsWith('CREATE')).join('\n'),encoding:'utf8'});
- assert.equal(created.status,0,created.stderr);
+ const indexed=canonicalMade.file;
+ const plain=indexed+'-plain';
+ fs.copyFileSync(indexed,plain);
+ const dropped=spawnSync('sqlite3',[plain],{input:'DROP INDEX IF EXISTS film_person_credit_record_by_rank;\n',encoding:'utf8'});
+ assert.equal(dropped.status,0,dropped.stderr);
+ const plainSteps=steps(plain);
  const rankedSteps=steps(indexed);
  const ranked=await measureRoute({file:indexed,bucket:canonicalMade.bucket},'/api/programme');
  assert.deepEqual(ranked.early.directors.map(person=>person.holder),['person:d0']);
