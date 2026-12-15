@@ -194,6 +194,9 @@ for(const [status,outcome] of [[403,'blocked'],[429,'rate_limited'],[500,'failed
  assert.deepEqual([diaryRequests().length,result.lastOutcome,result.stopReason],[1,outcome,'http_'+status+'_page_1']);
  assert.equal(JSON.stringify(history()),before);assert.equal(state().lastSuccessAt,lastGood);assert.ok(state().lastFailureAt);
 }
+site.set(url(1),()=>({ok:false,status:403,headers:new Headers(),text:async()=>{throw new Error('body stalled');}}));
+result=await D.syncHistory(env);
+assert.equal(result.stopReason,'http_403_page_1','a known 403 is recorded before the body, so a stalled body cannot hide it');
 site.set(url(1),()=>respond(403,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}));requests.length=0;
 result=await D.syncHistory(env);
 assert.deepEqual([result.lastOutcome,result.stopReason],['blocked','challenge_page_1'],'a 403 the classifier calls a challenge is not stored as a plain http_403');

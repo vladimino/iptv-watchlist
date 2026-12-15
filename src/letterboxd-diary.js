@@ -254,11 +254,15 @@ const LetterboxdDiary=(()=>{
     let response;const request=[pageUrl(username,page),{headers:HEADERS,redirect:'manual',signal:AbortSignal.timeout(15000)}];try{response=await(coordinator?coordinator.guard(fetch):fetch)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;}
     if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});fail('rate_limited','upstream_cooldown_page_'+page);}
     else if(response.status!==200){
-     // A confirmed challenge (header or body) stays a challenge even when the HTTP status is 403 or 429. The coordinator's first look is headers only; a challenge that lives in the body is classified from that body, not discarded because the status already mapped to forbidden.
-     let html='',signal=null;
-     if(coordinator&&await coordinator.active())html=await UpstreamCooldown.readBodyBounded(response,32768);
-     if(coordinator)signal=await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html});
-     const challenge=signal?.reason==='challenge'||(typeof UpstreamCooldown!=='undefined'&&typeof UpstreamCooldown.isChallenge==='function'&&UpstreamCooldown.isChallenge(response.status,response.headers,html));
+     // A known status or header signal is recorded before any body access. The bounded body is read only when that first look finds nothing, so a stalled body cannot delay a 403, a 429 or a header challenge.
+     const signal=coordinator?await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html:''}):null;
+     const headerChallenge=signal?.reason==='challenge'||(typeof UpstreamCooldown!=='undefined'&&typeof UpstreamCooldown.isChallenge==='function'&&UpstreamCooldown.isChallenge(response.status,response.headers,''));
+     let bodyChallenge=false;
+     if(!signal&&!headerChallenge&&coordinator&&await coordinator.active()){
+      const html=await UpstreamCooldown.readBodyBounded(response,32768);
+      bodyChallenge=(await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html}))?.reason==='challenge';
+     }
+     const challenge=headerChallenge||bodyChallenge;
      mark('diary_page_fetch','exit',{page,status:response.status,...(challenge?{challenge:true}:{})});
      if(challenge)fail('blocked','challenge_page_'+page);
      else fail(outcomeOf(response.status),'http_'+response.status+'_page_'+page);}

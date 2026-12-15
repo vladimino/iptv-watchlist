@@ -911,7 +911,13 @@ export async function run(env, payload, step, hooks = {}) {
   return {stopped: !closed.closed, reason: closed.closed ? 'complete' : closed.reason, slotKey: key, status: closed.status};
 }
 
-// The live source clocks. Slot rows stay as stored (`recent` still shows them). When the Ratings run or the Watchlist marker is in this Worker, a stored `finished` does not outvote the run or the snapshot. Absent modules keep the slot clocks, which is the offline control-plane fixture.
+// The live source clocks. Slot rows stay as stored (`recent` still shows them). The Ratings and Watchlist readers are the lexical bindings of this Worker, resolved when the function runs. A held or unreadable Ratings authority is not read through R2. A run classifies only the slot it names. Absent bindings keep the slot clocks, which is the offline control-plane fixture.
+function ratingsBinding() {
+  return typeof LetterboxdRatings !== 'undefined' ? LetterboxdRatings : null;
+}
+function watchlistBinding() {
+  return typeof WatchlistD1 !== 'undefined' ? WatchlistD1 : null;
+}
 function ratingsClass(run) {
   const stop = String(run?.diary?.stopReason || '');
   const kind = ['failed', 'blocked', 'rate_limited'].includes(run?.diary?.outcome) ? run.diary.outcome : (['failed', 'blocked', 'rate_limited'].includes(run?.cause) ? run.cause : null);
@@ -922,38 +928,28 @@ function ratingsClass(run) {
   if (run?.state === 'finished') return {outcome: 'finished', reason: null};
   return null;
 }
-async function liveSources(env, {slots, lastClosed, ratingsAt, watchlistAt}) {
+async function liveSources(env, {slots, lastClosed, ratingsAt, watchlistAt, now = Date.now()}) {
   const ratings = {lastSuccessAt: ratingsAt, lastOutcome: lastClosed?.ratings.outcome ?? null, reason: null, evidence: null};
   const watchlist = {lastSuccessAt: watchlistAt, lastOutcome: lastClosed?.watchlist.outcome ?? null, reason: null, evidence: null};
-  const Ratings = globalThis.LetterboxdRatings;
-  if (Ratings && typeof Ratings.readRun === 'function') {
+  const Ratings = ratingsBinding();
+  if (Ratings && typeof Ratings.storageState === 'function') {
     try {
-      const run = await Ratings.readRun(env);
-      if (!run) { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unknown'; }
+      const state = await Ratings.storageState(env);
+      if (state.authority !== 'open') { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = state.authority === 'held' ? 'held' : 'unreadable'; }
       else {
-        const fromRun = typeof Ratings.health === 'function' ? Ratings.health(run, Date.now()).lastSuccessAt : null;
-        let success = fromRun || null;
-        const Diary = globalThis.LetterboxdDiary;
-        if (Diary && typeof Diary.readCursor === 'function') {
-          try {
-            const cursor = await Diary.readCursor(env);
-            if (cursor?.state && Object.hasOwn(cursor.state, 'lastSuccessAt')) success = cursor.state.lastSuccessAt || null;
-          } catch { /* the run's own success clock remains */ }
-        }
-        ratings.lastSuccessAt = success;
-        ratings.evidence = 'run';
-        const classified = ratingsClass(run);
-        if (classified && run.slotKey && slots.some(item => item.key === run.slotKey)) {
-          ratings.lastOutcome = classified.outcome;
-          ratings.reason = classified.reason;
-        } else if (classified && classified.outcome !== 'finished' && ['finished', 'noop'].includes(ratings.lastOutcome)) {
-          ratings.lastOutcome = classified.outcome;
-          ratings.reason = classified.reason;
+        const run = (await Ratings.readDocument(env, Ratings.KEYS.run)).value;
+        if (!run) { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unknown'; }
+        else {
+          const cursor = state.cursor;
+          ratings.lastSuccessAt = cursor && Object.hasOwn(cursor, 'lastSuccessAt') ? (cursor.lastSuccessAt || null) : (Ratings.health(run, now).lastSuccessAt || null);
+          ratings.evidence = 'run';
+          const classified = ratingsClass(run);
+          if (classified && lastClosed && run.slotKey === lastClosed.key) { ratings.lastOutcome = classified.outcome; ratings.reason = classified.reason; }
         }
       }
     } catch { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unreadable'; }
   }
-  const Watch = globalThis.WatchlistD1;
+  const Watch = watchlistBinding();
   if (Watch && typeof Watch.membershipFreshness === 'function') {
     try {
       const fresh = await Watch.membershipFreshness(env);

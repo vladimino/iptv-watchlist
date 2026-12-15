@@ -483,4 +483,44 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  // restore the state the file ended in
  db.sql("UPDATE letterboxd_sync_mode SET mode='switching',target='cloudflare',from_mode='cloudflare'");
 }
+// AIR-951: the compiled Worker joins a blocked Diary run only to the slot it names. The stored row stays finished. A run for another slot does not replace it. A held Ratings marker is not read from R2.
+{
+ db.sql("UPDATE letterboxd_sync_mode SET mode='cloudflare', target=NULL, from_mode='external', epoch=1");
+ const key='2026-12-15T1630',when=Date.parse('2026-12-15T15:40:00Z');
+ db.sql("INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, budget_consecutive, budget_total, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('"+key+"','2026-12-15T15:30:00.000Z',0,'slot',1,'finished','done',0,0,'finished','2026-12-15T15:31:12.000Z','committed','2026-12-15T15:31:12.000Z','done','2026-12-15T15:30:00.000Z','2026-12-15T15:31:12.000Z','2026-12-15T15:31:12.000Z',1,'air-951')");
+ context.__env=env;
+ const storedRun=await run("LetterboxdRatings.readDocument(__env,'letterboxd/ratings/run.json')");
+ context.__run=storedRun;
+ await run("LetterboxdRatings.writeDocument(__env,'letterboxd/ratings/run.json',__run.object,{runId:'air-951',slotKey:'"+key+"',state:'error',cause:'blocked',phase:'done',diary:{outcome:'blocked',stopReason:'challenge_page_1',counts:{pages:0}},recent:[{state:'finished',endedAt:'2026-11-20T21:34:30.000Z'}],startedAt:'2026-12-15T15:30:00.000Z',updatedAt:'2026-12-15T15:31:00.000Z'})");
+ const cursor=await run("LetterboxdRatings.readDocument(__env,'letterboxd/diary/state.json')");
+ context.__cursor=cursor;
+ await run("LetterboxdRatings.writeDocument(__env,'letterboxd/diary/state.json',__cursor.object,{...__cursor.value,lastSuccessAt:'2026-11-20T21:34:30.000Z',lastOutcome:'recent_window'})");
+ const status=await run('LetterboxdRatings.status(__env,'+when+')');
+ const model=status.letterboxdSync;
+ assert.equal(model.sources.ratings.lastOutcome,'blocked');
+ assert.equal(model.sources.ratings.reason,'challenge');
+ assert.equal(model.sources.ratings.evidence,'run');
+ assert.equal(model.sources.ratings.lastSuccessAt,'2026-11-20T21:34:30.000Z');
+ assert.equal(model.recent.find(item=>item.key===key).ratings,'finished','the stored slot row is not rewritten');
+ assert.notEqual(model.health,'healthy');
+ const facts=await run('Monitor.collect(__env,'+when+',null)');
+ assert.notEqual(facts.letterboxd.health,'healthy');
+ context.__run=await run("LetterboxdRatings.readDocument(__env,'letterboxd/ratings/run.json')");
+ await run("LetterboxdRatings.writeDocument(__env,'letterboxd/ratings/run.json',__run.object,{runId:'other',slotKey:'2026-11-20T0430',state:'error',cause:'blocked',phase:'done',diary:{outcome:'blocked',stopReason:'challenge_page_1',counts:{pages:0}},recent:[],startedAt:'2026-11-20T03:40:00.000Z',updatedAt:'2026-11-20T03:41:00.000Z'})");
+ const other=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(other.letterboxdSync.sources.ratings.lastOutcome,'finished','a run for another slot does not replace this slot');
+ const pointer=db.sql('SELECT snapshot_id, last_success_at, revision FROM watchlist_current WHERE id=1')[0];
+ assert.ok(pointer.snapshot_id,'the published snapshot pointer exists');
+ const attempt=pointer.last_success_at&&pointer.last_success_at>'2026-12-15T15:31:09.000Z'?pointer.last_success_at: '2026-12-15T15:31:09.000Z';
+ db.sql("UPDATE watchlist_current SET last_attempt_at='"+attempt+"', last_attempt_outcome='rate_limited', revision=revision+1, updated_at='"+attempt+"' WHERE id=1");
+ db.sql("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, delivered_at) VALUES ('"+key+"','watchlist','events/air-951','"+attempt+"','{\"reason\":\"upstream_cooldown\"}','delivered',0,'"+attempt+"')");
+ const watch=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(watch.letterboxdSync.sources.watchlist.reason,'upstream_cooldown');
+ assert.equal(watch.letterboxdSync.sources.watchlist.lastOutcome,'rate_limited');
+ db.sql("UPDATE ratings_domain_authority SET cutover='held'");
+ await env.BUCKET.put('letterboxd/ratings/run.json',JSON.stringify({runId:'r2-success',slotKey:key,state:'finished',recent:[{state:'finished',endedAt:'2026-12-15T15:31:12.000Z'}]}));
+ const held=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(held.letterboxdSync.sources.ratings.evidence,'held');
+ assert.equal(held.letterboxdSync.sources.ratings.lastSuccessAt,null);
+}
 console.log('letterboxd-sync-bundle ok');

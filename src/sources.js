@@ -339,9 +339,10 @@ async function getHTML(url,coordination=null){
  // The status and the headers are recorded FIRST and on their own: a known signal never waits for the body, and a failed body read cannot hide it. A header or status signal is a blocked answer and
  // the body is not read at all.
  let signal=scope?await coordination.after(scope,{status:r.status,headers:r.headers,html:''}):null;
- if(signal&&signal.reason==='challenge'&&r.ok)throw new Error(`Source HTTP 403: ${path}`);
+ const challengeError=()=>Object.assign(new Error(`Source HTTP 403: ${path}`),{code:'challenge',status:403});
+ if(signal&&signal.reason==='challenge')throw challengeError();
  let h=null;
- if(r.ok){h=await r.text();if(scope&&!signal){signal=await coordination.after(scope,{status:r.status,headers:r.headers,html:h});if(signal)throw new Error(`Source HTTP 403: ${path}`);}}
+ if(r.ok){h=await r.text();if(scope&&!signal){signal=await coordination.after(scope,{status:r.status,headers:r.headers,html:h});if(signal?.reason==='challenge')throw challengeError();if(signal)throw new Error(`Source HTTP 403: ${path}`);}}
  else if(scope&&!signal&&await coordination.active())await coordination.after(scope,{status:r.status,headers:r.headers,html:await UpstreamCooldown.readBodyBounded(r,32768)});
  if(!r.ok)throw new Error(`Source HTTP ${r.status}: ${path}`);
  if(h.length>3000000)throw new Error('Unexpected page size');return h;

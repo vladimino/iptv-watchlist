@@ -245,17 +245,9 @@ export async function cleanupAbandoned(source,ctx={}){
 
 // A failed or incomplete scan updates only the attempt columns, ordered by attempt time, never the success columns (ADR 0186 decision 1). Guarded by the authority only.
 // -> {ok:true} | {ok:false,reason}
-const ATTEMPT_REASONS=['upstream_cooldown','http_429','http_403','challenge','http_5xx','network_error','incomplete'];
-export function attemptValue(outcome,code){
- const base=String(outcome||'');
- if(!ATTEMPT_REASONS.includes(code))return base;
- const joined=base+':'+code;
- return joined.length<=60?joined:base;
-}
-export async function recordAttempt(source,{at,outcome,code=null,now,guards}){
+export async function recordAttempt(source,{at,outcome,now,guards}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
- outcome=attemptValue(outcome,code);
  if(typeof at!=='string'||!Number.isFinite(Date.parse(at))||typeof outcome!=='string'||!outcome||outcome.length>60)return {ok:false,reason:'shape'};
  const gate=await readAuthority(db);
  if(gate.state!=='d1')return {ok:false,reason:'closed'};
@@ -315,21 +307,42 @@ export async function recordMirror(source,{outcome,snapshotId,lastSuccessAt,gene
  return changed>0?{ok:true,applied:true}:{ok:true,applied:false,reason:'not_owed'};
 }
 
-// Footer and read-model freshness. `epg` and `legacy` are the only authorities that may use the EPG clock. `d1` is the snapshot pointer. Held writes, a missing pointer, an unreadable store and a contradictory marker are explicit and are not an EPG fallback. Read only.
+// Footer and read-model freshness. One read of the marker, the CAS row and the snapshot pointer. `epg` and `legacy` are the only authorities that may use the EPG clock. A held marker, a missing or unmatched snapshot, an unreadable store and a contradictory marker are explicit. The attempt reason is taken only from the watchlist slot event whose time matches this attempt. Read only.
+const FRESH_SQL="SELECT c.version AS version, c.snapshot_id AS snapshot_id, c.last_success_at AS last_success_at, c.last_attempt_at AS last_attempt_at, c.last_attempt_outcome AS last_attempt_outcome, a.mode AS mode, a.writes AS writes, a.generation AS generation, (SELECT COUNT(*) FROM watchlist_cas WHERE id=1) AS cas, (SELECT COUNT(*) FROM watchlist_snapshot s WHERE s.snapshot_id=c.snapshot_id) AS snap FROM watchlist_current c, watchlist_authority a WHERE c.id=1 AND a.id=1";
+const ATTEMPT_REASONS=['upstream_cooldown','http_429','http_403','challenge','http_5xx','network_error','incomplete'];
+function freshnessOfRow(row,event){
+ if(!row||Number(row.cas)!==1||!Number.isInteger(Number(row.generation))||(row.writes!=='open'&&row.writes!=='held'))return {authority:'contradictory'};
+ if(row.mode==='epg')return {authority:'epg'};
+ if(row.mode!=='d1')return {authority:'contradictory'};
+ if(row.writes!=='open')return {authority:'held'};
+ if(!row.snapshot_id||Number(row.version)<1||Number(row.snap)!==1)return {authority:'absent'};
+ let reason=null;
+ if(event&&event.at&&event.at===row.last_attempt_at){
+  try{const payload=JSON.parse(event.payload_json||'null');if(ATTEMPT_REASONS.includes(payload?.reason))reason=payload.reason;}catch{reason=null;}
+ }
+ return {authority:'d1',lastSuccessAt:row.last_success_at??null,lastAttemptAt:row.last_attempt_at??null,lastAttemptOutcome:row.last_attempt_outcome??null,lastAttemptReason:reason};
+}
 export async function membershipFreshness(source){
- const auth=await readAuthority(source);
- if(auth.state==='legacy'||auth.state==='epg')return {authority:auth.state};
- if(auth.state!=='d1')return {authority:auth.reason==='unavailable'?'unreadable':'contradictory'};
- if(auth.writes!=='open')return {authority:'held'};
  const db=database(source);
+ if(!db||typeof db.prepare!=='function'){const auth=await readAuthority(source);return auth.state==='legacy'?{authority:'legacy'}:{authority:auth.reason==='unavailable'?'unreadable':'contradictory'};}
+ const pointer=async()=>{
+  const row=await one(db,FRESH_SQL);
+  return freshnessOfRow(row,null);
+ };
  try{
-  const row=await one(db,'SELECT last_success_at, last_attempt_at, last_attempt_outcome FROM watchlist_current WHERE id=1');
-  if(!row)return {authority:'absent'};
-  const raw=row.last_attempt_outcome??null,split=typeof raw==='string'?raw.split(':'):[];
-  const outcome=split.length===2&&ATTEMPT_REASONS.includes(split[1])?split[0]:raw;
-  const reason=split.length===2&&ATTEMPT_REASONS.includes(split[1])?split[1]:null;
-  return {authority:'d1',lastSuccessAt:row.last_success_at??null,lastAttemptAt:row.last_attempt_at??null,lastAttemptOutcome:outcome,lastAttemptReason:reason};
- }catch{return {authority:'unreadable'};}
+  if(typeof db.batch==='function'){
+   const parts=await db.batch([db.prepare(FRESH_SQL).bind(),db.prepare("SELECT at, payload_json FROM letterboxd_slot_event WHERE type='watchlist' ORDER BY at DESC LIMIT 1").bind()]);
+   const row=parts?.[0]?.results?.[0]||null,event=parts?.[1]?.results?.[0]||null;
+   if(!row)return {authority:'absent'};
+   return freshnessOfRow(row,event);
+  }
+  return await pointer();
+ }catch(error){
+  const message=String(error?.message||error);
+  if(/letterboxd_slot_event/i.test(message)){try{return await pointer();}catch{return {authority:'unreadable'};}}
+  if(/no such table/i.test(message)){const auth=await readAuthority(source);if(auth.state==='legacy'||auth.state==='epg')return {authority:auth.state};return {authority:auth.reason==='unavailable'?'unreadable':'contradictory'};}
+  return {authority:'unreadable'};
+ }
 }
 // The exact pointer a scan started from, and the guard that re-asserts it in the batch of a replay (AIR-571 M1 review): {version, snapshotId, lastSuccessAt, revision, generation} | null.
 export async function pointerPin(source){

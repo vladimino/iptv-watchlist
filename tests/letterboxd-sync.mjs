@@ -911,39 +911,4 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
   assert.deepEqual([o.outcome,o.counts,o.event],['interrupted',null,undefined]);
  }
 }
-// 10c. AIR-951: a stored Ratings `finished` does not outvote the Diary run, and a held Watchlist marker is not the EPG clock.
-{
- const f=fresh(),wf=workflow(),b=bucket(),e=env({db:f.db,wf,bucket:b});await activate(e);
- const st=await Sync.ensure(e,{now:T('2026-11-21T09:40:00Z')});
- await Sync.run(e,{slotKey:st.slot,series:0,epoch:1},step(),{now:()=>T('2026-11-21T09:41:00Z'),ports:{ratings:okPort('finished',{at:'2026-12-15T15:31:12.000Z'}),watchlist:okPort('committed',{at:'2026-12-15T15:31:12.000Z'}),reconcile:okPort('done')}});
- globalThis.LetterboxdRatings={
-  async readRun(){return {runId:'run-blocked',slotKey:st.slot,state:'error',cause:'blocked',phase:'done',diary:{outcome:'blocked',stopReason:'challenge_page_1',counts:{pages:0}},checkpoint:{diaryPagesRead:0},recent:[{state:'finished',endedAt:'2026-12-14T21:34:30.000Z'}]};},
-  health(){return {lastSuccessAt:'2026-12-14T21:34:30.000Z'};}
- };
- globalThis.LetterboxdDiary={async readCursor(){return {state:{lastSuccessAt:'2026-12-14T21:34:30.000Z'}};}};
- globalThis.WatchlistD1={async membershipFreshness(){return {authority:'d1',lastSuccessAt:'2026-12-14T21:32:49.000Z',lastAttemptAt:'2026-12-15T15:31:09.000Z',lastAttemptOutcome:'rate_limited',lastAttemptReason:'upstream_cooldown'};}};
- try{
-  const m=await Sync.readModel(e,{now:T('2026-11-21T09:50:00Z')});
-  assert.equal(m.sources.ratings.lastOutcome,'blocked');
-  assert.equal(m.sources.ratings.reason,'challenge');
-  assert.equal(m.sources.ratings.lastSuccessAt,'2026-12-14T21:34:30.000Z');
-  assert.equal(m.sources.ratings.evidence,'run');
-  assert.equal(m.sources.watchlist.lastOutcome,'rate_limited');
-  assert.equal(m.sources.watchlist.reason,'upstream_cooldown');
-  assert.equal(m.sources.watchlist.lastSuccessAt,'2026-12-14T21:32:49.000Z');
-  assert.equal(m.health,'degraded');
-  assert.equal(m.recent[0].ratings,'finished','the stored slot row is not rewritten');
-  const {evaluateLetterboxd}=await import('../src/domain/monitor-policy.js');
-  const judged=evaluateLetterboxd(m,T('2026-11-21T09:50:00Z'));
-  assert.notEqual(judged.state,'healthy');
-  assert.ok(judged.issues.some(item=>item.key==='letterboxd_ratings_failed'));
-  globalThis.WatchlistD1={async membershipFreshness(){return {authority:'held'};}};
-  const held=await Sync.readModel(e,{now:T('2026-11-21T09:50:00Z')});
-  assert.equal(held.sources.watchlist.evidence,'held');
-  assert.equal(held.sources.watchlist.lastSuccessAt,null);
-  assert.notEqual(held.health,'healthy');
- }finally{
-  delete globalThis.LetterboxdRatings;delete globalThis.LetterboxdDiary;delete globalThis.WatchlistD1;
- }
-}
 console.log('letterboxd-sync ok');
