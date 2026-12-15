@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {renderSql} from '../scripts/d1-adapter.mjs';
+import {searchFilms} from '../src/film-search-reader.js';
 import {R2HarnessError,createBudget} from '../scripts/film-search-r2-harness.mjs';
 import {
- PRODUCTION_DATABASE,SERVING_CAPS,classifySql,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runMeasurement,
+ PRODUCTION_DATABASE,SERVING_CAPS,classifySql,collectSamples,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runMeasurement,
 } from '../scripts/film-search-serving-harness.mjs';
 import {createW2Adapter} from '../scripts/film-search-w2-adapter.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -152,7 +153,7 @@ const entry=await runAgainstAdapter(live.http);
 assert.notEqual(entry.status,'STOP',JSON.stringify(entry.stop));
 assert.equal(entry.classes.filter(item=>item.reason==='no_sample').length,0);
 assert.equal(entry.classes.filter(item=>item.incomplete).length,0);
-assert.equal(live.sqls.filter(sql=>sql.includes('ORDER BY term LIMIT 8')).length,3);
+assert.ok(live.sqls.filter(sql=>sql.includes('ORDER BY term,film_id,name_id LIMIT 1')).length>=3);
 assert.ok(live.sqls.some(sql=>sql.includes('LIMIT 501')));
 assert.ok(entry.input.selectivity.statements>=3);
 assert.equal(entry.rowsWrittenKnown,0);
@@ -190,6 +191,8 @@ assert.equal(wroteHttp.status,'STOP');
 assert.equal(wroteHttp.rowsWrittenKnown,2);
 assert.equal(wroteHttp.rowsWrittenUnknown,false);
 assert.ok(wroteHttp.rowsReadMeasured>=1);
+assert.equal(wroteHttp.shapes.reduce((sum,row)=>sum+row.providerRows,0),wroteHttp.rowsReadMeasured);
+assert.ok(wroteHttp.shapes.some(row=>row.attempted>row.answered));
 const missingHttp=await runAgainstAdapter(adapter((url,init)=>{
  if(init.method==='GET')return described;
  return {success:true,result:[{success:true,results:[],meta:{}}]};
@@ -197,6 +200,8 @@ const missingHttp=await runAgainstAdapter(adapter((url,init)=>{
 assert.equal(missingHttp.status,'STOP');
 assert.equal(missingHttp.rowsReadProvider,null);
 assert.equal(missingHttp.rowsWrittenUnknown,true);
+assert.ok(missingHttp.shapes.some(row=>row.unknown>=1));
+assert.ok(missingHttp.shapes.some(row=>row.attempted>row.answered));
 const stale={requests:[{metas:[{rows_read:9,rows_written:1,duration:1}]}],describe:async()=>({uuid:PRODUCTION_DATABASE,name:'iptv'}),exportRead:async()=>{throw new Error('down');}};
 const down=await runAgainstAdapter(stale);
 assert.equal(down.status,'STOP');
@@ -211,4 +216,101 @@ const slowIdentity=await runAgainstAdapter(adapter(async(url,init)=>{
 }),{budget:Object.assign(createBudget({...SERVING_CAPS,msCall:5}),{sends:0,attempted:0}),samples:{name:[],gram:[],token:[]}});
 assert.equal(slowIdentity.status,'STOP');
 assert.equal(slowIdentity.sends,0);
+function pageShapes(mutate){
+ const shapes=[];
+ let markers=0;
+ const opened=openServingDb({budget:createBudget(SERVING_CAPS),send:async(sql,params)=>{
+  const answer=await send(sql,params);
+  const shape=sql.replace(/\s+/g,' ');
+  shapes.push(shape);
+  if(shape.includes('film_person_authority')&&shape.startsWith('SELECT (')){markers+=1;if(markers===1&&mutate)mutate();}
+  return answer;
+ }});
+ return {opened,shapes};
+}
+const first=pageShapes();
+const onePage=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.opened.db,options:{workBound:200,setMax:500}});
+assert.equal(onePage.http,200);
+const pageOne=first.shapes.slice();
+const again=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.opened.db,options:{workBound:200,setMax:500}});
+const shown=body=>(body.items||[]).map(item=>[item.filmId??null,item.titleState??null,item.title?.value??null,item.originalTitle??null]);
+assert.ok(shown(onePage.body).some(row=>row[0]));
+assert.deepEqual(shown(again.body),shown(onePage.body));
+assert.deepEqual(shown(onePage.body)[0],['film:tmdb:1','title_missing',null,'Abyss']);
+const personInventory=shape=>shape.includes("sqlite_master")&&shape.includes('film_person_authority');
+const searchInventory=shape=>shape.includes('sqlite_master')&&!personInventory(shape);
+assert.equal(pageOne.filter(personInventory).length,1,pageOne.filter(shape=>shape.includes('sqlite_master')).join('\n'));
+assert.equal(pageOne.filter(searchInventory).length,1,pageOne.filter(shape=>shape.includes('sqlite_master')).join('\n'));
+assert.equal(pageOne.filter(shape=>shape.startsWith('SELECT version FROM schema_contract')).length,1);
+assert.ok(pageOne.filter(shape=>shape.startsWith('SELECT (SELECT COUNT(*) FROM film_person_authority')).length>=2);
+const injected=pageShapes();
+await searchFilms(injected.opened.db,{q:'abyss',limit:25},{db:injected.opened.db,authority:async()=>({state:'open',generation:2}),options:{workBound:200,setMax:500}});
+assert.ok(injected.shapes.filter(personInventory).length>=1);
+let fenceN=0;
+async function refuses(sql,check){
+ const dbFile=path.join(root,'fence-'+(fenceN+=1)+'.sqlite');
+ fs.copyFileSync(file,dbFile);
+ let markers=0;
+ let applied=null;
+ const opened=openServingDb({budget:createBudget(SERVING_CAPS),send:async(sqlText,params)=>{
+  const rendered=renderSql(sqlText,params||[]);
+  const result=sqliteSync(['-json','-bail',dbFile],{input:'PRAGMA foreign_keys=ON;\n'+rendered+';',encoding:'utf8'});
+  if(result.status!==0)throw Object.assign(new Error('sqlite'),{code:'provider_dispatch'});
+  const rows=result.stdout.trim()?JSON.parse(result.stdout):[];
+  const shape=sqlText.replace(/\s+/g,' ');
+  if(shape.startsWith('SELECT (SELECT COUNT(*) FROM film_person_authority')){
+   markers+=1;
+   if(markers===1)applied=sqliteSync(['-bail',dbFile],{input:sql,encoding:'utf8'}).status;
+  }
+  return {results:rows,meta:{rows_read:rows.length,rows_written:0,duration:1}};
+ }});
+ let caught=null;
+ try{await searchFilms(opened.db,{q:'abyss',limit:25},{db:opened.db,options:{workBound:200,setMax:500}});}
+ catch(error){caught=error;}
+ assert.equal(applied,0);
+ assert.equal(caught&&caught.code,'unavailable');
+ assert.equal(caught&&caught.reason,'film_search_title_unavailable');
+ assert.ok(markers>=2);
+ const after=sqliteSync(['-json','-bail',dbFile],{input:"SELECT a.cutover AS cutover,a.generation AS generation,c.ok AS ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline FROM film_person_authority a, film_person_cas c WHERE a.id=1 AND c.id=1;",encoding:'utf8'});
+ assert.equal(after.status,0,String(after.stderr).slice(0,200));
+ check(JSON.parse(after.stdout)[0]);
+}
+await refuses("UPDATE film_person_authority SET cutover='held', generation=generation+1 WHERE id=1;",row=>{
+ assert.equal(row.cutover,'held');
+ assert.equal(row.generation,3);
+});
+await refuses("UPDATE film_person_authority SET cutover='held', generation=generation+1 WHERE id=1; UPDATE film_person_authority SET cutover='open', generation=generation+1 WHERE id=1;",row=>{
+ assert.equal(row.cutover,'open');
+ assert.equal(row.generation,4);
+});
+await refuses("DELETE FROM film_person_baseline WHERE id=1;",row=>assert.equal(row.baseline,0));
+const crossed=await runMeasurement({send,samples:{name:[],gram:[],token:[]},budget:createBudget({...SERVING_CAPS,rowsReadProviderTotal:3})});
+assert.equal(crossed.status,'STOP');
+assert.equal(crossed.stop.code,'cap_provider_rows_exceeded');
+assert.ok(crossed.rowsReadMeasured>3);
+assert.equal(crossed.shapes.reduce((sum,row)=>sum+row.providerRows,0),crossed.rowsReadMeasured);
+assert.equal(crossed.shapes.reduce((sum,row)=>sum+row.attempted,0),crossed.sends);
+const sampled=openServingDb({budget:createBudget(SERVING_CAPS),send});
+const before=sampled.entries.length;
+const taken=await collectSamples(sampled.db);
+const sampleSends=sampled.entries.length-before;
+assert.deepEqual(taken.gram.map(row=>row.term),['aaa','abb','aby']);
+assert.ok(sampleSends<=48);
+assert.ok(sampleSends>=taken.gram.length*2);
+const wide=Array.from({length:30},(_,i)=>`('name','abyss','film:tmdb:${i+30}',0,1)`).join(',');
+assert.equal(sqliteSync(['-bail',file],{input:'INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES '+wide+';',encoding:'utf8'}).status,0);
+const tokenPage=await runMeasurement({send,samples:{name:[],gram:[],token:[{term:'ab',count:1}]}});
+const tokens=tokenPage.classes.find(item=>item.classId==='short_tokens');
+assert.equal(tokens.pages.length,3);
+assert.equal(tokens.pages[0].witnesses.includes('token'),false);
+assert.equal(tokens.pages[1].witnesses.includes('token'),false);
+assert.equal(tokens.pages[2].witnesses.includes('token'),true);
+assert.equal(tokens.incomplete,false);
+const more=Array.from({length:25},(_,i)=>`('name','abyss','film:tmdb:${i+60}',0,1)`).join(',');
+assert.equal(sqliteSync(['-bail',file],{input:'INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES '+more+';',encoding:'utf8'}).status,0);
+const noToken=await runMeasurement({send,samples:{name:[],gram:[],token:[{term:'ab',count:1}]}});
+const blocked=noToken.classes.find(item=>item.classId==='short_tokens');
+assert.equal(blocked.pages.length,3);
+assert.equal(blocked.pages.every(page=>page.witnesses.includes('token')),false);
+assert.equal(blocked.incomplete,true);
 fs.rmSync(root,{recursive:true,force:true});

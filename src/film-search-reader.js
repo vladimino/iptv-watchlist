@@ -37,7 +37,7 @@
 //    the page was an empty continuation, and the observed latency. That is an OBSERVATION of the logical page work on whatever database ran it; it is not a D1 performance claim.
 import {normalizeFilmSearchText,parseFilmSearchQuery,filmSearchNameTier,filmSearchBestMatch,FILM_SEARCH_SUBSTRING_MIN} from './domain/film-search.js';
 import {parseTypedFilmId,resolveFilmIdentity} from './film-aggregate-resolver.js';
-import {readAuthority} from './film-person-authority.js';
+import {readAuthority,readServedMarker} from './film-person-authority.js';
 import {displayTitles as canonicalDisplayTitles} from './canonical-read-model.js';
 
 export const FILM_SEARCH_CONTRACT='film-search/1';
@@ -587,7 +587,7 @@ async function hydrate(ctx,found){
  const live=[...info.keys()];
  let titles=new Map(),resolverVersion=null;
  if(live.length){
-  const titleReader=ctx.deps.displayTitles||(list=>canonicalDisplayTitles(ctx.env,list));
+  const titleReader=ctx.deps.displayTitles||(list=>canonicalDisplayTitles(ctx.env,list,ctx.servedGate));
   let answer;
   try{answer=await titleReader(live);}catch{throw unavailable('film_search_title_unavailable');}
   titles=answer?.titles instanceof Map?answer.titles:new Map(Object.entries(answer?.titles||{}));
@@ -622,8 +622,8 @@ function listItem(ctx,found,info,titles){
 const normalizeNames=values=>values.filter(value=>typeof value==='string').map(value=>normalizeFilmSearchText(value)).filter(Boolean);
 
 // ---- search ------------------------------------------------------------------------------------------------------------------------
-async function authorityGate(ctx){
- const read=ctx.deps.authority||(()=>readAuthority(ctx.env));
+async function authorityGate(ctx,close=false){
+ const read=ctx.deps.authority||(()=>close?readServedMarker(ctx.env):readAuthority(ctx.env));
  let gate;
  try{gate=await read();}catch(error){throw unavailable(error?.code==='film_person_held'?'film_person_held':'film_person_unavailable');}
  if(gate?.state==='held')throw unavailable('film_person_held');
@@ -644,6 +644,7 @@ export async function searchFilms(env,input,deps={}){
  ctx.cursor=cursor;
  await schemaVerdict(ctx);
  const gate=await authorityGate(ctx);
+ ctx.servedGate=ctx.deps.authority?null:gate;
  if(cursor&&cursor.g!==(gate.generation??null))throw new FilmSearchError(409,'stale_cursor','authority_moved');
  const base={contract:FILM_SEARCH_CONTRACT,total:'unknown',capabilities:{sorts:FILM_SEARCH_SORTS,filters:FILM_SEARCH_FILTERS}};
  if(request.refused.length){
@@ -676,7 +677,7 @@ export async function searchFilms(env,input,deps={}){
   else items.push({kind:'identity',tier:0,requested:entry.requested,verdict:'unavailable',http:503,reason:'film_not_readable'});
  }
  for(const found of traversal.emitted){const film=listItem(ctx,found,info,titles);if(film)items.push(film);}
- const again=await authorityGate(ctx);
+ const again=await authorityGate(ctx,true);
  if((again.generation??null)!==(gate.generation??null))throw unavailable('film_person_generation_moved');
  const body={...base,items};
  if(ctx.identityNext&&request.mode==='identity')traversal={...traversal,next:ctx.identityNext};
