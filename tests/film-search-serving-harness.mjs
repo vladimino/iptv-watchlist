@@ -8,7 +8,7 @@ import {buildFilmSearchRows} from '../src/domain/film-search-index.js';
 import {searchFilms} from '../src/film-search-reader.js';
 import {R2HarnessError,createBudget} from '../scripts/film-search-r2-harness.mjs';
 import {
- EXACT_NAME_COUNT_SQL,NAME_COMPETITOR_SQL,NAME_PREFIX_COUNT_SQL,PRODUCTION_DATABASE,SERVING_CAPS,TOKEN_POSTING_SQL,classifySql,collectSamples,completionObserved,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runCompletion,runMeasurement,selectDenseGram,selectShortToken,
+ EXACT_NAME_COUNT_SQL,NAME_COMPETITOR_SQL,NAME_PREFIX_COUNT_SQL,PRODUCTION_DATABASE,SERVING_CAPS,TOKEN_POSTING_SQL,classifySql,collectSamples,completionObserved,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runCompletion,runDense,runMeasurement,selectDenseByShortlist,selectDenseGram,selectShortToken,
 } from '../scripts/film-search-serving-harness.mjs';
 import {createW2Adapter} from '../scripts/film-search-w2-adapter.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -382,4 +382,30 @@ assert.equal(JSON.stringify(completionCap.completion).includes('film:'),false);
 const refusedCompletion=spawnSync(process.execPath,[path.resolve('scripts/film-search-serving-harness.mjs'),'complete'],{encoding:'utf8'});
 assert.equal(refusedCompletion.status,2);
 assert.match(refusedCompletion.stderr,/confirm-go/);
+const listed=[];
+for(let id=1;id<=501;id+=1){
+ const built=buildFilmSearchRows({filmId:'film:tmdb:'+id,displayTitle:'zz listing '+id,aliases:['the picture '+id]});
+ for(const term of built.terms)if(term.kind==='gram'&&(term.term==='the'||term.term==='ing')||term.kind==='name')listed.push(`('${term.kind}','${term.term.replace(/'/g,"''")}','${term.filmId}',${term.nameId},${term.srcMask})`);
+}
+assert.equal(sqliteSync(['-bail',file],{input:'INSERT OR IGNORE INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES '+listed.join(',')+';',encoding:'utf8'}).status,0);
+const prefixOnly=await selectDenseByShortlist(openServingDb({budget:createBudget(SERVING_CAPS),send}).db,{terms:['the']});
+assert.equal(prefixOnly.term,null);
+assert.equal(prefixOnly.reason,'no_sample');
+assert.ok(prefixOnly.prefixCount===undefined||prefixOnly.prefixCount===null);
+const densePick=await selectDenseByShortlist(openServingDb({budget:createBudget(SERVING_CAPS),send}).db,{terms:['the','ing']});
+assert.equal(densePick.term,'ing');
+assert.ok(densePick.count>=501);
+assert.equal(densePick.exactCount,0);
+assert.equal(densePick.prefixCount,0);
+const denseRun=await runDense({send});
+assert.equal(denseRun.classes.map(item=>item.classId).join(','),'substring_dense');
+assert.equal(denseRun.status,'PASS');
+assert.equal(denseRun.classes[0].pages[0].observed,true);
+assert.equal(denseRun.classes[0].pages[0].witnesses.includes('gram'),true);
+assert.ok(denseRun.classes[0].pages[0].items>=1);
+assert.equal(JSON.stringify(denseRun.completion).includes('ing'),false);
+assert.equal(JSON.stringify(denseRun.completion).includes('film:'),false);
+const refusedDense=spawnSync(process.execPath,[path.resolve('scripts/film-search-serving-harness.mjs'),'dense'],{encoding:'utf8'});
+assert.equal(refusedDense.status,2);
+assert.match(refusedDense.stderr,/confirm-go/);
 fs.rmSync(root,{recursive:true,force:true});
