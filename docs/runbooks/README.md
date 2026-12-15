@@ -33,6 +33,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Canonical Film discovery order, migration 0078: applied and independently accepted 15 Dec 2026 (ADR 0257, AIR-944)](film-discovery-order-apply.md)
 - [Canonical Person portrait source, migration 0079: applied and independently accepted 15 Dec 2026 (AIR-898)](person-portrait-source-apply.md)
 - [Canonical credit rank index, migration 0080: applied (AIR-764)](film-person-credit-record-rank-apply.md)
+- [EPG live-claim index, migration 0081: numbered, not applied (AIR-946)](published-epg-stage-live-claim-apply.md)
 - [Catalog Enrichment repair index, migration 0077: applied 14 Dec 2026 20:13:06 UTC (AIR-946 O2b; no repeat)](catalog-enrichment-repair-index-0077-apply.md)
 - [Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (applied 7 Dec 2026 under AIR-873; ADR 0244), and the node D4 gate flip preparation (AIR-729)](receipt-effect-measurement-apply.md)
 - [Canonical Producer outcome measured-freeze payload schema: admission, exact GO, apply and readback (numbered 0072, AIR-727 against v71, applied 9 Dec 2026; ADR 0244 decision 20)](canonical-producer-outcome-provenance-apply.md)
