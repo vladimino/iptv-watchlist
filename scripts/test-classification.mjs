@@ -989,6 +989,9 @@ export const FILES={
  "personal-baseline-import.mjs": {
   "suite": "core"
  },
+ "personal-stage-a-cutover.mjs": {
+  "suite": "core"
+ },
  "personal-diary.mjs": {
   "suite": "core"
  },

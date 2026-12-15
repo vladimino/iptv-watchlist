@@ -18,11 +18,17 @@ function viewIndexRefusal(code){const error=new Error(code);error.code=code;retu
 async function derivedViewIndex(env,{ratingsOnly=false,moodFacet=canonicalMoodFacet}={}){
  if(typeof RatingsD1==='undefined'||(!ratingsOnly&&typeof PredictionD1==='undefined'))throw viewIndexRefusal('view_index_d1_unavailable');
  if(!(await RatingsD1.ratingsReady(env)))throw viewIndexRefusal('ratings_domain_not_authoritative');
- if(ratingsOnly)return RatingsD1.overlayView(env,{});
+ if(ratingsOnly){
+  const overlaid=await RatingsD1.overlayView(env,{});
+  if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintFacts==='function'){const painted=await PersonalStageA.paintFacts(env,overlaid);if(painted)return painted;}
+  return overlaid;
+ }
  const pin=await legacyPredictionRoute(env);
  const base=await PredictionD1.derivedIndex(env,moodFacet);
  await legacyPredictionRoute(env,pin);
- return RatingsD1.overlayView(env,base);
+ const overlaid=await RatingsD1.overlayView(env,base);
+ if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintFacts==='function'){const painted=await PersonalStageA.paintFacts(env,overlaid);if(painted)return painted;}
+ return overlaid;
 }
 // AIR-921 (ADR 0245 P17e): the whole legacy prediction index is a reader of the OLD authority: `legacyPredictionRoute` (src/enrichment.js) pins the route seam around it.
 // A version token for the D1 view index, in place of the raw object's ETag in pins and displayed versions: it changes whenever either domain commits.
@@ -119,6 +125,11 @@ const loadJSON=async(env,key,options=null)=>{
  }
  if(typeof PredictionD1!=='undefined'){const routed=await PredictionD1.routeRead(env,key,options);if(routed.handled)return routed.value;}
  if(typeof auxKeyKind==='function'&&auxKeyKind(key)){const routed=await auxRouteRead(env,key);if(routed.handled)return routed.value;}
+ if(typeof PersonalStageA!=='undefined'&&/^letterboxd\/facts\/films\/.+\.json$/.test(String(key||''))){
+  const marker=await PersonalStageA.stageAMarker(env);
+  if(marker.authority==='unavailable'){const error=new Error('stage_a_unavailable');error.code='stage_a_unavailable';throw error;}
+  if(marker.authority==='d1')return null;
+ }
  if(typeof RatingsD1!=='undefined'){const routed=await RatingsD1.routeRead(env,key);if(routed.handled)return routed.value;}
  if(key===VIEW_INDEX_KEY)return derivedViewIndex(env);
  const o=await env.BUCKET.get(key);
@@ -849,10 +860,11 @@ async function catalogFilmRoute(env,tmdbId){
   if(!aggregateActive){
    if(!predictionScope&&typeof PredictionD1!=='undefined')facts=await PredictionD1.projectItems(env,keys,facts,canonicalMoodFacet);
    if(typeof RatingsD1!=='undefined')facts=await RatingsD1.viewItems(env,keys,facts);
+   if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintItems==='function'){const painted=await PersonalStageA.paintItems(env,keys,facts);if(painted)facts=painted;}
   }
  }catch(error){
   const code=String(error?.code||'');
-  if(code.startsWith('prediction_')||code.startsWith('ratings_'))return json({status:'unavailable',error:'The catalog is not readable right now',reason:code},503);
+  if(code.startsWith('prediction_')||code.startsWith('ratings_')||code==='stage_a_unavailable')return json({status:'unavailable',error:'The catalog is not readable right now',reason:code},503);
   throw error;
  }
  let responseRunId=runId;

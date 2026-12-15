@@ -343,6 +343,11 @@ function recordRatingChange(record,incoming,effective){
  }
  // Writes observations into one record. A redirected record is followed once; a fenced one sends the write to its target.
  async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false}={}){
+  // AIR-903: after Stage A is open at its flip generation, rating and watched observations are relational writes. Before that flip this returns handled:false and the document path below is unchanged. A flipped stage that is not open fails closed.
+  if(typeof PersonalStageA!=='undefined'){
+   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,attach,rewrite});
+   if(routed.handled)return routed.result;
+  }
   let key=factKey;
   for(let hop=0;hop<2;hop++){
    const {value}=await readJSON(env,recordKey(key));
@@ -466,6 +471,17 @@ function recordRatingChange(record,incoming,effective){
  // longer shows becomes watchlist: false. Only changed records are written.
  async function applyWatchlistScan(env,{scanId,observedAt,films}){
   if(!scanId||!Array.isArray(films))throw new FactsError('invalid_scan','Watchlist summary is incomplete');
+  if(typeof PersonalStageA!=='undefined'){
+   const marker=await PersonalStageA.stageAMarker(env);
+   if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
+   if(marker.authority==='d1'){
+    if(typeof WatchlistD1==='undefined')throw new FactsError('watchlist_facts_fenced','Watchlist authority is not in this runtime');
+    const authority=await WatchlistD1.readAuthority(env);
+    const listing=await WatchlistD1.readListingCapability(env);
+    if(authority.state==='d1'&&authority.writes==='open'&&listing.ok===true&&listing.mode==='sealed')return {written:0,conflicts:0,outcomes:{},retired:true};
+    throw new FactsError('watchlist_facts_fenced','Stage A is open and the sealed Watchlist publication is not open');
+   }
+  }
   const given=contextFilms(films.map(film=>typeof film==='object'?film:{id:film})),summary={schemaVersion:1,scanId,observedAt,films:given.map(film=>film.id)};
   return stagedScan(env,FACTS_KEYS.watchlist,summary,{watchlistFilms:given},async(current,previous,context)=>{
    const byLid=watchlistLinks(context.watchlistFilms);
@@ -489,6 +505,15 @@ function recordRatingChange(record,incoming,effective){
  // A single observation for one film by its Letterboxd id (per-film page lookup or owner edit). The scan summary's
  // observation is the floor, so a lookup older than the latest scan never overrides it.
  async function recordFilmFacts(env,lid,facts,{observedAt,source,sourceRef=null}){
+  if(typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1'){
+   const [{value:filmsList},{value:watchlist}]=await Promise.all([readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)]);
+   const floors={...await summaryObservations('films-list',filmsList,lid,lid),...await summaryObservations('watchlist',watchlist,lid,lid)};
+   const observations=[];
+   for(const [fact,value] of Object.entries(facts))observations.push({fact,observation:await observation({factKey:lid,fact,value,observedAt,source,sourceRef})});
+   const result=await recordObservations(env,lid,{letterboxd:lid},observations,{floors});
+   const accepted=result.outcomes.length>0&&result.outcomes.every(item=>item.outcome==='new'||item.outcome==='replaces'||item.outcome==='unchanged');
+   return {...result,conflict:false,accepted};
+  }
   const factKey=await linkOrNote(env,{letterboxd:lid});
   if(!factKey)return {factKey:null,record:null,outcomes:[],conflict:true,accepted:false};
   const [{value:filmsList},{value:watchlist}]=await Promise.all([readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)]);
@@ -497,7 +522,7 @@ function recordRatingChange(record,incoming,effective){
   for(const [fact,value] of Object.entries(facts))observations.push({fact,observation:await observation({factKey,fact,value,observedAt,source,sourceRef})});
   const result=await recordObservations(env,factKey,{letterboxd:lid},observations,{floors});
   const accepted=result.outcomes.length>0&&result.outcomes.every(item=>item.outcome==='new'||item.outcome==='replaces'||item.outcome==='unchanged');
-  await projectRecords(env,[result.record]);
+  if(!result.relational)await projectRecords(env,[result.record]);
   return {...result,conflict:false,accepted};
  }
 
@@ -598,6 +623,18 @@ function recordRatingChange(record,incoming,effective){
  // summary of a linked Letterboxd id) writes nothing, so a repeated click or a retry is `unchanged`.
  async function recordOwnerWatchedMark(env,tmdb,watched,{observedAt}){
   if(typeof watched!=='boolean')throw new FactsError('invalid_observation','watched must be a boolean');
+  if(typeof PersonalStageA!=='undefined'){
+   const marker=await PersonalStageA.stageAMarker(env);
+   if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable','Stage A is not open');
+   if(marker.authority==='d1'){
+    const current=await PersonalStageA.effectiveWatched(env,String(tmdb));
+    if(current&&current.value===watched)return {factKey:'tmdb:'+tmdb,outcome:'unchanged',watched};
+    const incoming=await observation({factKey:'tmdb:'+tmdb,fact:'watched',value:watched,observedAt,source:'owner'});
+    const result=await recordObservations(env,'tmdb:'+tmdb,{tmdb:String(tmdb)},[{fact:'watched',observation:incoming}],{floors:{}});
+    const outcome=result.outcomes[0]?.outcome;
+    return {factKey:result.factKey,outcome:outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged',watched:outcome==='older'&&current?current.value:watched};
+   }
+  }
   let key=await linkTmdbOnly(env,tmdb),{value:record}=await readJSON(env,recordKey(key));
   const next=record?.redirectTo||record?.migrating?.to;
   if(next){key=next;({value:record}=await readJSON(env,recordKey(key)));}
@@ -606,9 +643,12 @@ function recordRatingChange(record,incoming,effective){
   if(effective&&effective.value===watched)return {factKey:key,outcome:'unchanged',watched};
   const incoming=await observation({factKey:key,fact:'watched',value:watched,observedAt,source:'owner'});
   const result=await recordObservations(env,key,{tmdb:String(tmdb)},[{fact:'watched',observation:incoming}],{floors:{watched:floor}});
+  const outcome=result.outcomes[0]?.outcome;
+  const saved=outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged';
+  if(result.relational)return {factKey:result.factKey,outcome:saved,watched:saved==='saved'?watched:(effective?effective.value:null)};
   await projectRecords(env,[result.record]);
-  const outcome=result.outcomes[0]?.outcome,current=greater(result.record.watched||null,floor);
-  return {factKey:result.factKey,outcome:outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged',watched:current?current.value:null};
+  const current=greater(result.record?.watched||null,floor);
+  return {factKey:result.factKey,outcome:saved,watched:current?current.value:null};
  }
 
  // ---- Baseline import (contract "Baseline import protocol"): a permanent owner-only maintenance route behind the Worker's
@@ -1080,7 +1120,7 @@ function recordRatingChange(record,incoming,effective){
     }
    }
    const observations=await exportObservations(factKey,item,origin),floors=await floorsFor(env,item.lid,factKey),result=await fenced(()=>recordObservations(itemEnv,factKey,links,observations,{floors,identity:inferredIdentity}));
-   tally(counts,result.outcomes);records.push(result.record);
+   tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
    films.push({lid:item.lid,factKey:result.factKey,...(item.identity==='inferred'?{identity:'inferred'}:{}),...(admitted?{admitted}:{}),...(d1Admission?{admission:d1Admission}:{}),observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
   }
   await projectRecords(env,records);

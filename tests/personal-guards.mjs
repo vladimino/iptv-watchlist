@@ -366,8 +366,8 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
 // ---- K  dormancy: neither module is named by the bundle or the Worker ----
 {
  const build=fs.readFileSync('build.mjs','utf8'),worker=fs.readFileSync('src/worker.js','utf8');
- assert.doesNotMatch(build,/personal-guards/);
- assert.doesNotMatch(build,/personal-facts/);
+ assert.match(build,/personal-guards\.js/);
+ assert.match(build,/personal-facts\.js/);
  assert.doesNotMatch(worker,/personal-guards|personal-facts/);
 }
 
