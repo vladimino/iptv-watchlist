@@ -189,11 +189,14 @@ assert.deepEqual([twinFilm.viewingCount,twinFilm.rewatches,twinFilm.rewatchesExa
 records.delete(D.KEYS.history);records.delete(D.KEYS.state);publish(newer);await D.syncHistory(env);await D.syncHistory(env);await D.syncHistory(env);
 const before=JSON.stringify(history()),lastGood=state().lastSuccessAt;
 for(const [status,outcome] of [[403,'blocked'],[429,'rate_limited'],[500,'failed']]){
- site.set(url(1),()=>respond(status,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}));requests.length=0;
+ site.set(url(1),()=>respond(status,'nope'));requests.length=0;
  result=await D.syncHistory(env);
  assert.deepEqual([diaryRequests().length,result.lastOutcome,result.stopReason],[1,outcome,'http_'+status+'_page_1']);
  assert.equal(JSON.stringify(history()),before);assert.equal(state().lastSuccessAt,lastGood);assert.ok(state().lastFailureAt);
 }
+site.set(url(1),()=>respond(403,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}));requests.length=0;
+result=await D.syncHistory(env);
+assert.deepEqual([result.lastOutcome,result.stopReason],['blocked','challenge_page_1'],'a 403 the classifier calls a challenge is not stored as a plain http_403');
 assert.equal(state().coverage.reachedEnd,false,'a recent window never claims the last page');
 site.set(url(1),()=>respond(200,'<html><head><title>Just a moment...</title></head></html>'));result=await D.syncHistory(env);
 assert.deepEqual([result.lastOutcome,result.stopReason],['blocked','challenge_page_1']);

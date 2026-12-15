@@ -6,4 +6,6 @@ The Diary phase of a Letterboxd slot treated a run that had moved to `removal` a
 
 The footer no longer attaches the retired ratings-only refresh. While Watchlist writes are open on D1, the Watchlist footer line uses `watchlist_current.last_success_at` and the last attempt outcome, not `sync.json` `updatedAt`.
 
+The live read model, when the Ratings run and the Watchlist marker are in the Worker, does not treat a stored slot `finished` as success if the run for that slot is blocked, rate-limited or in error. The verified Ratings clock is the Diary cursor when it can be read. A held, absent, unreadable or contradictory Watchlist marker is not filled from the EPG clock. A 403 the shared classifier calls a challenge is stored as `challenge_page_N`. A terminal cooldown skip stays `upstream_cooldown`, not `http_429`. The attempt column keeps that reason after a colon (`rate_limited:upstream_cooldown`). Stored slot rows are not rewritten.
+
 Why Letterboxd started answering with a challenge on 15 Dec 2026 is not established here. No extra upstream request was made. A code rollback does not rewrite slot rows already stored as `finished`.

@@ -911,6 +911,65 @@ export async function run(env, payload, step, hooks = {}) {
   return {stopped: !closed.closed, reason: closed.closed ? 'complete' : closed.reason, slotKey: key, status: closed.status};
 }
 
+// The live source clocks. Slot rows stay as stored (`recent` still shows them). When the Ratings run or the Watchlist marker is in this Worker, a stored `finished` does not outvote the run or the snapshot. Absent modules keep the slot clocks, which is the offline control-plane fixture.
+function ratingsClass(run) {
+  const stop = String(run?.diary?.stopReason || '');
+  const kind = ['failed', 'blocked', 'rate_limited'].includes(run?.diary?.outcome) ? run.diary.outcome : (['failed', 'blocked', 'rate_limited'].includes(run?.cause) ? run.cause : null);
+  if (kind === 'blocked') return {outcome: 'blocked', reason: stop.startsWith('challenge') ? 'challenge' : stop.startsWith('http_403') ? 'http_403' : 'upstream_blocked'};
+  if (kind === 'rate_limited') return {outcome: 'rate_limited', reason: stop.startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429'};
+  if (kind === 'failed' || run?.state === 'error') return {outcome: 'error', reason: 'diary_failed'};
+  if (run?.state === 'unknown') return {outcome: 'interrupted', reason: 'interrupted'};
+  if (run?.state === 'finished') return {outcome: 'finished', reason: null};
+  return null;
+}
+async function liveSources(env, {slots, lastClosed, ratingsAt, watchlistAt}) {
+  const ratings = {lastSuccessAt: ratingsAt, lastOutcome: lastClosed?.ratings.outcome ?? null, reason: null, evidence: null};
+  const watchlist = {lastSuccessAt: watchlistAt, lastOutcome: lastClosed?.watchlist.outcome ?? null, reason: null, evidence: null};
+  const Ratings = globalThis.LetterboxdRatings;
+  if (Ratings && typeof Ratings.readRun === 'function') {
+    try {
+      const run = await Ratings.readRun(env);
+      if (!run) { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unknown'; }
+      else {
+        const fromRun = typeof Ratings.health === 'function' ? Ratings.health(run, Date.now()).lastSuccessAt : null;
+        let success = fromRun || null;
+        const Diary = globalThis.LetterboxdDiary;
+        if (Diary && typeof Diary.readCursor === 'function') {
+          try {
+            const cursor = await Diary.readCursor(env);
+            if (cursor?.state && Object.hasOwn(cursor.state, 'lastSuccessAt')) success = cursor.state.lastSuccessAt || null;
+          } catch { /* the run's own success clock remains */ }
+        }
+        ratings.lastSuccessAt = success;
+        ratings.evidence = 'run';
+        const classified = ratingsClass(run);
+        if (classified && run.slotKey && slots.some(item => item.key === run.slotKey)) {
+          ratings.lastOutcome = classified.outcome;
+          ratings.reason = classified.reason;
+        } else if (classified && classified.outcome !== 'finished' && ['finished', 'noop'].includes(ratings.lastOutcome)) {
+          ratings.lastOutcome = classified.outcome;
+          ratings.reason = classified.reason;
+        }
+      }
+    } catch { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unreadable'; }
+  }
+  const Watch = globalThis.WatchlistD1;
+  if (Watch && typeof Watch.membershipFreshness === 'function') {
+    try {
+      const fresh = await Watch.membershipFreshness(env);
+      if (!fresh || fresh.authority === 'unreadable') { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = 'unreadable'; }
+      else if (fresh.authority === 'd1') {
+        watchlist.evidence = 'snapshot';
+        watchlist.lastSuccessAt = fresh.lastSuccessAt || null;
+        const attemptAt = Date.parse(fresh.lastAttemptAt || ''), successAt = Date.parse(fresh.lastSuccessAt || '');
+        const failed = fresh.lastAttemptOutcome && !['committed', 'no_change'].includes(fresh.lastAttemptOutcome) && Number.isFinite(attemptAt) && (!Number.isFinite(successAt) || attemptAt >= successAt);
+        if (failed || ['committed', 'no_change'].includes(fresh.lastAttemptOutcome)) { watchlist.lastOutcome = fresh.lastAttemptOutcome; watchlist.reason = fresh.lastAttemptReason || null; }
+      } else if (fresh.authority === 'epg' || fresh.authority === 'legacy') watchlist.evidence = fresh.authority;
+      else { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = fresh.authority || 'unknown'; }
+    } catch { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = 'unreadable'; }
+  }
+  return {ratings, watchlist};
+}
 // ---- the read model (reads only; never creates or repairs) --------------------------------------------------------------------
 export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt = null, ratingsLastSuccessAt = null} = {}) {
   let mode;
@@ -926,6 +985,7 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
   const activeFor = mode.mode === 'cloudflare' && mode.changedAt ? now - Date.parse(mode.changedAt) : 0;
   const stale = ts => ts ? now - Date.parse(ts) > LIMITS.watchlistStaleMs : activeFor > LIMITS.watchlistStaleMs;
   const lwl = watchlistLastSuccessAt || lastSuccess('watchlist'), lrt = ratingsLastSuccessAt || lastSuccess('ratings');
+  const live = await liveSources(env, {slots, lastClosed, ratingsAt: lrt, watchlistAt: lwl, now});
   const missedRecent = slots.filter(item => item.status === 'skipped_missed').length;
   // An earlier slot still unclosed after ITS window ended is invisible behind the newer slot: look at every recent slot, not only the current one.
   const overdue = slots.filter(item => !item.closedAt && item.key !== current.key && nextSlot(item.key).dueAt <= now).map(item => item.key);
@@ -936,8 +996,9 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
     else if (!slot && now - current.dueAt > LIMITS.startupGraceMs) health = 'late';
     else if (lastClosed && lastClosed.status === 'error') health = 'failed';
     else if (missedRecent) health = 'missed';
-    // Closing the slot is scheduler liveness. Both sources failing to update is not a healthy data outcome, even when the slot status is `finished` (a Diary block does not cancel the Watchlist attempt, so the slot can still close).
-    else if (lastClosed?.closedAt && !['finished', 'noop'].includes(lastClosed.ratings.outcome) && !['committed', 'no_change'].includes(lastClosed.watchlist.outcome)) health = 'degraded';
+    else if (['held', 'absent', 'contradictory', 'unknown', 'unreadable'].includes(live.ratings.evidence) || ['held', 'absent', 'contradictory', 'unknown', 'unreadable'].includes(live.watchlist.evidence)) health = live.ratings.evidence === 'unreadable' || live.watchlist.evidence === 'unreadable' ? 'unreadable' : 'degraded';
+    // Closing the slot is scheduler liveness. A stored `finished` that the Diary run contradicts is not a success, and both sources failing to update is not healthy.
+    else if (lastClosed?.closedAt && !['finished', 'noop'].includes(live.ratings.lastOutcome) && !['committed', 'no_change'].includes(live.watchlist.lastOutcome)) health = 'degraded';
     else health = slot?.closedAt ? 'healthy' : 'waiting';
   } else if (mode.mode === 'switching') health = 'switching';
   // AIR-571 M1: the root mirror's own health (`mirror_stale` is independent of the slot health). Read only; a failed read is reported as unreadable.
@@ -954,8 +1015,8 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
     slot: {key: current.key, dueAt: iso(current.dueAt), windowEndsAt: iso(current.windowEndsAt), status: slot?.status ?? null, phase: slot?.phase ?? null, instanceId: slot?.instanceId ?? null, closedAt: slot?.closedAt ?? null},
     nextSlot: {key: nextSlot(current.key).key, dueAt: iso(nextSlot(current.key).dueAt)},
     sources: {
-      ratings: {lastSuccessAt: lrt, lastOutcome: lastClosed?.ratings.outcome ?? null},
-      watchlist: {lastSuccessAt: lwl, lastOutcome: lastClosed?.watchlist.outcome ?? null, stale: !!stale(lwl), warning: stale(lwl) ? (lwl ? 'watchlist_stale' : 'watchlist_never_succeeded') : null}
+      ratings: {lastSuccessAt: live.ratings.lastSuccessAt, lastOutcome: live.ratings.lastOutcome, ...(live.ratings.reason ? {reason: live.ratings.reason} : {}), ...(live.ratings.evidence ? {evidence: live.ratings.evidence} : {})},
+      watchlist: {lastSuccessAt: live.watchlist.lastSuccessAt, lastOutcome: live.watchlist.lastOutcome, ...(live.watchlist.reason ? {reason: live.watchlist.reason} : {}), ...(live.watchlist.evidence ? {evidence: live.watchlist.evidence} : {}), stale: live.watchlist.evidence === 'unreadable' ? false : !!stale(live.watchlist.lastSuccessAt), warning: live.watchlist.evidence === 'unreadable' ? null : (stale(live.watchlist.lastSuccessAt) ? (live.watchlist.lastSuccessAt ? 'watchlist_stale' : 'watchlist_never_succeeded') : null)}
     },
     reconciliation: {lastOutcome: lastClosed?.reconciliation ?? null},
     mirror,

@@ -3,6 +3,11 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import * as WatchlistD1 from '../src/watchlist-d1.js';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import os from 'node:os';
+import path from 'node:path';
 
 const records=new Map(),writes=[];
 const env={BUCKET:{
@@ -420,4 +425,44 @@ assert.equal(sourceOf(quota,'resolver').state,'healthy','a stored prediction quo
 assert.notEqual(sourceOf(quota,'epg').state,'failed');
 assert.notEqual(sourceOf(quota,'letterboxd_ratings').code,'resolver_no_recent_progress');
 assert.equal(writes.length,writesBeforeStall,'recognition classification stays read-only');
+{
+ const file=path.join(os.tmpdir(),'iptv-footer-watchlist-'+process.pid+'.sqlite');
+ const sql=`
+  CREATE TABLE schema_contract(id INTEGER PRIMARY KEY, version INTEGER NOT NULL);
+  INSERT INTO schema_contract VALUES (1,31);
+  CREATE TABLE watchlist_authority(id INTEGER PRIMARY KEY, mode TEXT, writes TEXT, generation INTEGER);
+  CREATE TABLE watchlist_cas(id INTEGER PRIMARY KEY, ok INTEGER);
+  CREATE TABLE watchlist_current(id INTEGER PRIMARY KEY, last_success_at TEXT, last_attempt_at TEXT, last_attempt_outcome TEXT);
+  CREATE TABLE watchlist_staging(id INTEGER);
+  CREATE TABLE watchlist_snapshot(id INTEGER);
+  CREATE TABLE watchlist_member(id INTEGER);
+  CREATE TABLE watchlist_change(id INTEGER);
+  CREATE TABLE watchlist_effect(id INTEGER);
+  CREATE TABLE watchlist_admission_pending(id INTEGER);
+  INSERT INTO watchlist_cas VALUES (1,1);
+  INSERT INTO watchlist_authority VALUES (1,'d1','open',1);
+  INSERT INTO watchlist_current VALUES (1,'2026-12-14T21:32:49.000Z','2026-12-15T15:31:09.000Z','rate_limited:upstream_cooldown');
+ `;
+ const made=sqliteSync(['-bail',file],{input:sql});
+ if(made.status!==0)throw new Error(made.stderr);
+ const db=d1Standin(file);
+ const fresh=await WatchlistD1.membershipFreshness({DB:db});
+ assert.equal(fresh.authority,'d1');
+ assert.equal(fresh.lastAttemptOutcome,'rate_limited');
+ assert.equal(fresh.lastAttemptReason,'upstream_cooldown');
+ sqliteSync(['-bail',file],{input:"UPDATE watchlist_authority SET writes='held'"});
+ assert.equal((await WatchlistD1.membershipFreshness({DB:d1Standin(file)})).authority,'held');
+ sqliteSync(['-bail',file],{input:"UPDATE watchlist_authority SET writes='open', mode='nope'"});
+ assert.equal((await WatchlistD1.membershipFreshness({DB:d1Standin(file)})).authority,'contradictory');
+ context.WatchlistD1=WatchlistD1;
+ sqliteSync(['-bail',file],{input:"UPDATE watchlist_authority SET mode='d1', writes='open'"});
+ records.set('sync.json',{stage:'complete',updatedAt:'2026-12-15T16:03:00.000Z',runId:'epg'});
+ const body=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),{...env,DB:d1Standin(file)})).json();
+ const watch=sourceOf(body,'letterboxd_watchlist');
+ assert.equal(watch.code,'watchlist_cooldown');
+ assert.equal(watch.lastSuccessAt,'2026-12-14T21:32:49.000Z');
+ assert.equal(watch.lastFailureAt,'2026-12-15T15:31:09.000Z');
+ assert.notEqual(watch.lastSuccessAt,'2026-12-15T16:03:00.000Z');
+ delete context.WatchlistD1;
+}
 console.log('Status footer API: canonical coverage, invariants, duplicate suppression, off-window distinction and read-only behavior passed');

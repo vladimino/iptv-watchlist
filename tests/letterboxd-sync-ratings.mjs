@@ -76,6 +76,10 @@ const ports=p=>({diary:ratingsSlotPhase({ratings:p.api,fenceGuard:guard,phase:'d
  p=errored('blocked');out=await ports(p).diary.run(ctx());assert.deepEqual([out.outcome,out.reason],['blocked','upstream_blocked']);
  out=await ports(p).removal.run(ctx());assert.equal(out.outcome,'deferred','a blocked run defers the reconciliation, it does not fail it');
  p=errored('rate_limited');out=await ports(p).diary.run(ctx());assert.deepEqual([out.outcome,out.reason],['rate_limited','http_429']);assert.equal(out.pausedUntil,T('2026-11-21T16:30:00Z'));
+ p=pipeline({runId:'e',state:'error',phase:'done',cause:'rate_limited',slotKey:'2026-11-21T1030',checkpoint:{},diary:{outcome:'rate_limited',stopReason:'upstream_cooldown_page_1'},removal:{pausedUntil:'2026-11-21T16:30:00.000Z'}});
+ out=await ports(p).diary.run(ctx());assert.deepEqual([out.outcome,out.reason],['rate_limited','upstream_cooldown'],'a terminal cooldown skip is not rewritten as http_429');
+ p=pipeline({runId:'e',state:'error',phase:'done',cause:'blocked',slotKey:'2026-11-21T1030',checkpoint:{},diary:{outcome:'blocked',stopReason:'challenge_page_1'}});
+ out=await ports(p).diary.run(ctx());assert.deepEqual([out.outcome,out.reason],['blocked','challenge']);
  out=await ports(p).removal.run(ctx());assert.equal(out.outcome,'deferred');
  p=errored('failed');out=await ports(p).diary.run(ctx());assert.equal(out.outcome,'error');out=await ports(p).removal.run(ctx());assert.equal(out.outcome,'error');
  for(const reason of ['lease_lost','unknown','run_mismatch','not_running','storage_unsupported']){

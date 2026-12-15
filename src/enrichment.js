@@ -2523,12 +2523,12 @@ function integrationHealth({posters,producer,sync,ratings,enabled,report,continu
  const watchlistFailure=integrationTime(watchlistIngest?.failedAt);
  const watchlist=(()=>{
   // Under D1 Watchlist authority the snapshot pointer is the success clock. EPG sync.updatedAt is a different pipeline and must not make a failed or skipped scan look current.
-  if(watchlistMembership){
-   if(watchlistMembership.unreadable)return integrationEntry('letterboxd_watchlist','source','unknown','no_data',null,null);
-   const success=integrationTime(watchlistMembership.lastSuccessAt),attemptAt=integrationTime(watchlistMembership.lastAttemptAt),attempt=watchlistMembership.lastAttemptOutcome;
+  if(watchlistMembership&&watchlistMembership.authority!=='epg'&&watchlistMembership.authority!=='legacy'){
+   if(watchlistMembership.authority!=='d1')return integrationEntry('letterboxd_watchlist','source','unknown',watchlistMembership.authority==='held'?'watchlist_held':'no_data',null,null);
+   const success=integrationTime(watchlistMembership.lastSuccessAt),attemptAt=integrationTime(watchlistMembership.lastAttemptAt),attempt=watchlistMembership.lastAttemptOutcome,reason=watchlistMembership.lastAttemptReason;
    const ok=attempt==='committed'||attempt==='no_change';
    if(attempt&&!ok&&attemptAt&&(!success||Date.parse(attemptAt)>Date.parse(success))){
-    const code=attempt==='rate_limited'?'watchlist_rate_limited':attempt==='unavailable'?'watchlist_unavailable':attempt==='incomplete'?'watchlist_incomplete':'watchlist_failed';
+    const code=attempt==='rate_limited'?(reason==='upstream_cooldown'?'watchlist_cooldown':reason==='http_429'?'watchlist_http_429':'watchlist_rate_limited'):attempt==='unavailable'?(reason==='challenge'?'watchlist_challenge':'watchlist_unavailable'):attempt==='incomplete'?'watchlist_incomplete':'watchlist_failed';
     return integrationEntry('letterboxd_watchlist','source',attempt==='rate_limited'||attempt==='incomplete'?'degraded':'failed',code,success,attemptAt);
    }
    if(!success)return integrationEntry('letterboxd_watchlist','source','unknown','no_data',null,null);
@@ -2839,7 +2839,11 @@ async function footerStatus(env){
  const live=run?.status==='running'&&lease?.runId===run.runId&&lease.expiresAt>Date.now(),summary=run?footerCompute(degraded,'run',()=>runSummary(run),null):null;
  const runStatus=!run?'idle':live?'running':run.status==='running'?'blocked':run.status==='partial'?'blocked':run.status==='complete'?'completed':run.status||'idle';
  const rawReason=run?.stopReason||run?.reason,reason=['queue_empty','eligible_queue_empty','retry_backoff'].includes(rawReason)?rawReason:safePredictionReason(rawReason);
- const watchlistMembership=typeof WatchlistD1!=='undefined'&&typeof WatchlistD1.membershipFreshness==='function'?await guard('watchlist_membership',()=>WatchlistD1.membershipFreshness(env)):null;
+ let watchlistMembership=null;
+ if(typeof WatchlistD1!=='undefined'&&typeof WatchlistD1.membershipFreshness==='function'){
+  watchlistMembership=await guard('watchlist_membership',()=>WatchlistD1.membershipFreshness(env));
+  if(!watchlistMembership)watchlistMembership={authority:'unreadable'};
+ }
  return {schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})};
 }
 function queueLaneIds(queue,exclude=new Set()){

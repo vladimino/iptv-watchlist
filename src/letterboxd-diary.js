@@ -254,9 +254,14 @@ const LetterboxdDiary=(()=>{
     let response;const request=[pageUrl(username,page),{headers:HEADERS,redirect:'manual',signal:AbortSignal.timeout(15000)}];try{response=await(coordinator?coordinator.guard(fetch):fetch)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;}
     if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});fail('rate_limited','upstream_cooldown_page_'+page);}
     else if(response.status!==200){
-     // the status and the headers (and a bounded body prefix, read only while coordination is on) go through the shared classifier: a 429, a 403 or a challenge behind any status
-     if(coordinator){const early=await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html:''});if(!early&&await coordinator.active())await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html:await UpstreamCooldown.readBodyBounded(response,32768)});}
-     mark('diary_page_fetch','exit',{page,status:response.status});fail(outcomeOf(response.status),'http_'+response.status+'_page_'+page);}
+     // A confirmed challenge (header or body) stays a challenge even when the HTTP status is 403 or 429. The coordinator's first look is headers only; a challenge that lives in the body is classified from that body, not discarded because the status already mapped to forbidden.
+     let html='',signal=null;
+     if(coordinator&&await coordinator.active())html=await UpstreamCooldown.readBodyBounded(response,32768);
+     if(coordinator)signal=await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html});
+     const challenge=signal?.reason==='challenge'||(typeof UpstreamCooldown!=='undefined'&&typeof UpstreamCooldown.isChallenge==='function'&&UpstreamCooldown.isChallenge(response.status,response.headers,html));
+     mark('diary_page_fetch','exit',{page,status:response.status,...(challenge?{challenge:true}:{})});
+     if(challenge)fail('blocked','challenge_page_'+page);
+     else fail(outcomeOf(response.status),'http_'+response.status+'_page_'+page);}
     else{
      // A 200 with a known challenge signal is a BLOCKED answer, never a Diary page: the status and the headers are recorded first and alone (no body is read for them), and a failed body read
      // cannot hide them. A challenge page behind a 200 without a header is found by the shared classifier in the one body read below, not only by the page parser's own marker.

@@ -19,15 +19,21 @@ function diaryHandoff(own, now) {
   if (diaryOutcome === 'rate_limited') {
     const paused = Date.parse(own.removal?.pausedUntil || '');
     const reason = stop.startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429';
-    return {outcome: 'rate_limited', reason, ...(Number.isFinite(paused) && paused > now ? {pausedUntil: new Date(paused).toISOString()} : {})};
+    return {outcome: 'rate_limited', reason, ...(Number.isFinite(paused) && paused > now ? {pausedUntil: paused} : {})};
   }
   return {outcome: 'error', reason: diaryOutcome === 'failed' ? 'diary_failed' : 'diary_unconfirmed'};
 }
 function outcomeOfError(run, now) {
-  if (run?.cause === 'blocked') return {outcome: 'blocked', reason: 'upstream_blocked'};
-  if (run?.cause === 'rate_limited') {
-    const paused = Date.parse(run.removal?.pausedUntil || '');
-    return {outcome: 'rate_limited', reason: 'http_429', ...(Number.isFinite(paused) && paused > now ? {pausedUntil: paused} : {})};
+  const stop = String(run?.diary?.stopReason || '');
+  const paused = Date.parse(run?.removal?.pausedUntil || '');
+  const pause = Number.isFinite(paused) && paused > now ? {pausedUntil: paused} : {};
+  if (run?.cause === 'blocked' || run?.diary?.outcome === 'blocked') {
+    const reason = stop.startsWith('challenge') ? 'challenge' : stop.startsWith('http_403') ? 'http_403' : 'upstream_blocked';
+    return {outcome: 'blocked', reason};
+  }
+  if (run?.cause === 'rate_limited' || run?.diary?.outcome === 'rate_limited') {
+    const reason = stop.startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429';
+    return {outcome: 'rate_limited', reason, ...pause};
   }
   return {outcome: 'error', reason: 'network_error'};
 }
