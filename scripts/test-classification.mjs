@@ -929,7 +929,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-drain.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-946 O4b. Core: the publication-window answers, including several live stages, a null or expired claim, the lease fallback and a failed probe. Scenario epg-publication-window: 2,000 finished stages, the current MAX, ORDER BY LIMIT 1, and the same statements after a partial index on a copy. The nightly suite records those VM steps. Core does not require a cost."
  },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
@@ -1781,8 +1783,9 @@ export const FILES={
   "suite": "core"
  },
  "epg-r2-known-length.mjs": {
-  "suite": "core",
-  "note": "Known-length publish at tens of megabytes stays in core. The assertions are sizes, counts and the type error. seedMs and publishMs are only logged."
+  "suite": "split",
+  "kind": "performance",
+  "note": "The plain-stream refusal, FixedLengthStream put and a 4-row ledger stay in core on real R2. The 34,102-active and 23,820-archived publish is nightly."
  },
  "epg-ratings-attempt.mjs": {
   "suite": "core"
@@ -1885,6 +1888,9 @@ export const FILES={
  "film-admission-tmdb-first.mjs": {
   "suite": "core"
  },
+ "film-admission-historical-reconcile.mjs": {
+  "suite": "core"
+ },
  "film-admission-unified.mjs": {
   "suite": "core"
  },
@@ -1944,7 +1950,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-unit-budget.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Provider statement limits, the exact proof chunks and one owner page stay in core. The joint 480-alias, 1,000-redirect and 1,200-owner profile is nightly."
  },
  "film-search-index-localization-writers.mjs": {
   "suite": "core"
@@ -2459,7 +2467,9 @@ export const FILES={
   "suite": "core"
  },
  "local-dev-smoke.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "One real Wrangler boot and the fixture endpoint smoke stay in core. The second start, the older migration chain and --refresh run nightly."
  },
  "local-standins.mjs": {
   "suite": "core"
@@ -2771,12 +2781,14 @@ export const FILES={
   "suite": "core"
  },
  "prediction-hot-parity.mjs": {
-  "suite": "core",
-  "note": "AIR-536: read-only parity of the actual hot outstanding work against the persisted hot queue on 3,200 films; unknown is never a PASS."
+  "suite": "split",
+  "kind": "performance",
+  "note": "Match, mismatch, degraded, unknown, read-only and the window edge stay in core on 48 films. The same checks on 3,200 films, with the statement measurement, are nightly."
  },
  "prediction-hot-reconcile-same-generation.mjs": {
-  "suite": "core",
-  "note": "AIR-529: new Discovery show assignments in the same published EPG generation move the shows signature and the next batch start rebuilds hot/cold."
+  "suite": "split",
+  "kind": "performance",
+  "note": "Same-generation rebuild, the empty-queue admission, the clock edge and the lease races stay in core on 40 films. The 3,200-film catalog and the 3,600-show signature are nightly."
  },
  "prediction-queue-discovery-independence.mjs": {
   "suite": "core",
@@ -3027,7 +3039,9 @@ export const FILES={
   "suite": "core"
  },
  "run-tests-runner.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Partition, timeout, exit, cleanup and the one-byte-past capture report stay in core. The chunking sweep, the 7 MB report and the eight-file concurrency run are nightly."
  },
  "scheduled-task-s8-taskid-candidates.mjs": {
   "suite": "core",
