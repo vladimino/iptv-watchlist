@@ -33,7 +33,7 @@ class Bucket extends MemoryBucket{
 const MIRROR=key=>key==='programme.json'||key==='watchlist.json'||/^epg\/(generations\/[^/]+\/(programme|watchlist)|published-generation)\.json$/.test(key);
 // One database per case: Film/Person open, a second published generation whose programme carries a Discovery-assigned catalog row with a stored confirmed show for TMDB 90,
 // a Watchlist snapshot [w1, new1], and (optionally) a canonical Film that owns TMDB 90 and the Letterboxd id `new1`.
-async function arrange({fresh=false,stale=0,slot=true,placeholder=false,typed=false,cohort=0,canonical='trusted',snapshot=true,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
+async function arrange({fresh=false,stale=0,slot=true,placeholder=false,typed=false,cohort=0,canonical='trusted',snapshot=true,storedCast=false,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
  const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(scenario.dbFile,file);
  const db=d1Standin(file);db.sql(OPEN);db.sql(POST_G1_CAPTURE_SQL); // production after G1: the numbered file's batch also inserts the capture row
  // AIR-558: the view index (read by GET /api/catalog/available) is derived from D1, so the ratings domain the scenario template drops is installed again here, open.
@@ -42,7 +42,7 @@ async function arrange({fresh=false,stale=0,slot=true,placeholder=false,typed=fa
  for(const [key,item] of scenario.snapshot)if(!MIRROR(key))bucket.objects.set(key,{text:item.text,customMetadata:{}});
  const movie=n=>({status:'resolved',reason:null,link:{type:'movie',id:String(n)},links:[],attributes:{types:['movie'],ids:[String(n)]}});
  const sealedNew=typed?{id:'new1',title:'New Film',year:2021,url:'https://letterboxd.com/film/new1/',poster:null,original:'New Film',runtime:100,genres:[],directors:[],actors:[],tmdbId:'90',tmdbLink:movie(90),shows:[],scheduleKnown:true}:{id:'new1',title:'New Film',year:2021,url:'https://letterboxd.com/film/new1/',poster:null,original:null,runtime:null,genres:[],directors:[],actors:[],tmdbLink:{status:'unresolved'},shows:[],scheduleKnown:false,availableUntil:'2020-01-01T00:00:00.000Z'};
- const cohortFilms=Array.from({length:cohort},(_,i)=>({id:'c'+i,title:'Cohort '+i,year:2001,url:'https://letterboxd.com/film/c'+i+'/',poster:null,original:'Cohort '+i,runtime:100,genres:[],directors:[],actors:[],tmdbId:String(1000+i),tmdbLink:movie(1000+i),shows:[],scheduleKnown:true}));
+ const cohortFilms=Array.from({length:cohort},(_,i)=>({id:'c'+i,title:'Cohort '+i,year:2001,url:'https://letterboxd.com/film/c'+i+'/',poster:null,original:'Cohort '+i,runtime:100,genres:[],directors:storedCast?[{id:'stored-d'+(i%2),name:'Stored director '+(i%2)}]:[],actors:storedCast?[{id:'stored-a'+(i%2),name:'Stored actor '+(i%2)}]:[],tmdbId:String(1000+i),tmdbLink:movie(1000+i),shows:[],scheduleKnown:true}));
  const staleFilms=Array.from({length:stale},(_,i)=>({id:'st'+i,title:'Stale '+i,year:2000,url:'https://letterboxd.com/film/st'+i+'/',poster:null,genres:[],shows:[],scheduleKnown:false}));
  const sealedFilms=placeholder||typed?[w1,...cohortFilms,...staleFilms,...(fresh?[]:[sealedNew])]:[w1,...cohortFilms];
  const programme={runId:RUN2,updatedAt:PAST,watchlistCount:sealedFilms.length,films:sealedFilms,catalogFilms:slot?[{id:'tmdb_90',tmdbId:'90',canonicalIdentity:'tmdb:90',shows:[SHOW]}]:[],stats:{}};
@@ -989,12 +989,32 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.notEqual(dictActor.name,'Чужое','a source fact scoped outside the holder is not the display name');
 }
 await nonFunctional('watchlist-cast-cohort',async()=>{
- const cohortSize=400;
+ const cohortSize=1100;
+ const roster=[['person:d0','d0','Режиссёр 0'],['person:d1','d1','Режиссёр 1'],['person:a0','a0','Актёр 0'],['person:a1','a1','Актёр 1']];
  const castSql=mode=>{
-  let sql="INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:cohort','cohort',1,'"+PAST+"');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:cohort','person:cohort','tmdb','"+PAST+"','"+PAST+"');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:cohort','person:cohort','name','Когорта','tmdb','original','"+PAST+"');";
-  for(let i=0;i<cohortSize;i++)sql+="INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:"+(1000+i)+"','person:cohort','person:cohort','director','legacy',0,'"+PAST+"');";
+  let sql='';
+  for(const [id,role,name] of roster)sql+="INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('"+id+"','"+role+"',1,'"+PAST+"');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('"+id+"','"+id+"','tmdb','"+PAST+"','"+PAST+"');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('"+id+"','"+id+"','name','"+name+"','tmdb','original','"+PAST+"');";
+  for(let i=400;i<cohortSize;i++)sql+="INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:"+(1000+i)+"',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+(1000+i)+"','tmdb','"+(1000+i)+"',1,0,NULL),('film:tmdb:"+(1000+i)+"','letterboxd','c"+i+"',1,0,NULL);";
+  for(let i=0;i<cohortSize;i++){
+   const d=roster[i%2],a=roster[2+(i%2)];
+   sql+="INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:"+(1000+i)+"','"+d[0]+"','"+d[0]+"','director','legacy',0,'"+PAST+"'),('film:tmdb:"+(1000+i)+"','"+a[0]+"','"+a[0]+"','actor','legacy',1,'"+PAST+"');";
+  }
+  for(let n=2;n<14;n++)sql+="INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:1001','"+roster[n%4][0]+"','"+roster[n%4][0]+"','actor','tmdb',"+n+",'"+PAST+"');";
   if(mode==='canonical')sql+="UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;";
   return sql;
+ };
+ const settle=async made=>{
+  const rows=made.db.sql("SELECT lid, attempts FROM watchlist_admission_pending WHERE state='pending'");
+  for(const row of rows){
+   const out=await Watchlist.settleAdmission(made.db,{lid:row.lid,state:'resolved',attempts:Number(row.attempts),resolvedBy:'cohort-credit',now:NOW});
+   assert.equal(out.ok,true,row.lid+' '+JSON.stringify(out));
+  }
+ };
+ const grow=async(made,upto)=>{
+  await settle(made);
+  const list=[member('w1','Hot Film'),...Array.from({length:upto},(_,i)=>member('c'+i,'Cohort '+i)),member('new1','New Film')];
+  const out=await Watchlist.publishSnapshot(made.db,list,{scanId:'s'+upto,observedAt:PAST,completedAt:PAST},{now:NOW});
+  assert.equal(out.ok,true,upto+' '+JSON.stringify(out));
  };
  const measureRoute=async(made,pathname)=>{
   const rowStats={read:0,written:0};let statements=0,credits=0;
@@ -1002,17 +1022,23 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
   const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
   const body=await response.json();
   const sample=(body.films||[]).find(film=>film.id==='c0')||null;
-  return {status:response.status,films:Array.isArray(body.films)?body.films.length:null,ids:(body.films||[]).map(film=>film.id),sample:sample?.directors??null,error:body.error||body.reason||null,statements,rows:rowStats.read,credits};
+  const offer=(body.films||[]).find(film=>film.id==='tmdb_91')||null;
+  const heap=process.memoryUsage();
+  return {status:response.status,films:Array.isArray(body.films)?body.films.length:null,sample:sample&&{directors:sample.directors,actors:sample.actors},offer:offer&&{directors:offer.directors,actors:offer.actors},error:body.error||body.reason||null,statements,rows:rowStats.read,credits,heap:heap.heapUsed};
  };
  const prepare=async mode=>{
-  const made=await arrange({typed:true,cohort:cohortSize,canonical:'trusted'});
+  const made=await arrange({typed:true,cohort:400,canonical:'trusted',storedCast:true});
   made.db.sql(castSql(mode));
+  await grow(made,900);
+  await grow(made,cohortSize);
   const start=NOW-3600000,end=NOW+3600000;
-  const offer={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],directors:[{id:'actor/old',name:'Legacy'}],actors:[],shows:[{channelId:'c1',channel:'Ch 1',start,end}],showsProgrammeRunId:RUN2};
+  const offer={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}],shows:[{channelId:'c1',channel:'Ch 1',start,end}],showsProgrammeRunId:RUN2};
   const profileBody=JSON.parse(made.bucket.objects.get('enrichment/profile/current.json').text);
   const canon=value=>Array.isArray(value)?value.map(canon):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canon(value[key])])):value;
-  const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.74,confidence:'high',fingerprintHash:'h91',tasteProfileVersion:profileBody.version,tasteProfileHash:profileBody.profileHash,fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-01T00:00:00.000Z',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный']}).replaceAll("'","''");
-  made.db.sql("UPDATE discovery_authority SET programme_run_id='"+RUN2+"' WHERE id=1;INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:cohort','person:cohort','director','legacy',0,'"+PAST+"');INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason,source_tmdb) VALUES ('"+RUN2+"','tmdb_91','c1',"+start+","+end+",'Ch 1','discovery','confirmed','91');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','"+JSON.stringify(offer).replaceAll("'","''")+"');INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256) VALUES (1,'"+profileBody.profileHash+"',1,'2026-11-01T00:00:00.000Z','enrichment/profile/current.json','"+createHash('sha256').update(JSON.stringify(canon(profileBody))).digest('hex')+"');INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_91',"+profileBody.version+",'"+profileBody.profileHash+"','h91',1,1,4.5,'pv/tmdb_91','sha','2026-11-01T00:00:00.000Z','"+display+"')");
+  const hash='h91';
+  const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.74,confidence:'high',fingerprintHash:hash,tasteProfileVersion:profileBody.version,tasteProfileHash:profileBody.profileHash,fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-01T00:00:00.000Z',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный']}).replaceAll("'","''");
+  const features=JSON.stringify({fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong'}}).replaceAll("'","''");
+  made.db.sql("UPDATE discovery_authority SET programme_run_id='"+RUN2+"' WHERE id=1;INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:d0','person:d0','director','legacy',0,'"+PAST+"'),('film:tmdb:91','person:a0','person:a0','actor','legacy',1,'"+PAST+"');INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason,source_tmdb) VALUES ('"+RUN2+"','tmdb_91','c1',"+start+","+end+",'Ch 1','discovery','confirmed','91');INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_91','91','movie','tmdb:91',1,'current','"+JSON.stringify(offer).replaceAll("'","''")+"');INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256) VALUES (1,'"+profileBody.profileHash+"',1,'2026-11-01T00:00:00.000Z','enrichment/profile/current.json','"+createHash('sha256').update(JSON.stringify(canon(profileBody))).digest('hex')+"');INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_91',"+profileBody.version+",'"+profileBody.profileHash+"','"+hash+"',1,1,4.5,'pv/tmdb_91','sha','2026-11-01T00:00:00.000Z','"+display+"');INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES ('tmdb_91','"+hash+"',1,1,'2026-11-01T00:00:00.000Z',NULL,'fp/tmdb_91','"+"a".repeat(64)+"','"+features+"')");
   made.bucket.objects.set('epg/generations/'+RUN2+'/discovered-films.json',{text:JSON.stringify({tmdb_91:offer}),customMetadata:{}});
   return made;
  };
@@ -1022,27 +1048,42 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const canonicalWatch=await measureRoute(canonicalMade,'/api/watchlist');
  const canonicalFinds=await measureRoute(canonicalMade,'/api/catalog/available');
  const legacyProgramme=await measureRoute(legacyMade,'/api/programme');
- const together=await Promise.all(['/api/programme','/api/watchlist','/api/catalog/available'].map(pathname=>measureRoute(canonicalMade,pathname)));
- console.log('AIR-946 cohort cast '+JSON.stringify({canonicalProgramme,canonicalWatch,canonicalFinds,legacyCredits:legacyProgramme.credits,legacySample:legacyProgramme.sample,together:together.map(item=>({status:item.status,films:item.films,credits:item.credits,rows:item.rows}))}));
+ const legacyWatch=await measureRoute(legacyMade,'/api/watchlist');
+ const legacyFinds=await measureRoute(legacyMade,'/api/catalog/available');
+ const together=await Promise.all([canonicalMade,legacyMade].flatMap(made=>['/api/programme','/api/watchlist','/api/catalog/available'].map(pathname=>measureRoute(made,pathname))));
+ const brief=item=>({status:item.status,films:item.films,credits:item.credits,rows:item.rows,sample:item.sample,offer:item.offer,error:item.error,heap:item.heap});
+ console.log('AIR-946 cohort cast '+JSON.stringify({canonicalProgramme:brief(canonicalProgramme),canonicalWatch:brief(canonicalWatch),canonicalFinds:brief(canonicalFinds),legacyProgramme:brief(legacyProgramme),legacyWatch:brief(legacyWatch),legacyFinds:brief(legacyFinds),together:together.map(brief)}));
  assert.equal(canonicalProgramme.status,200);
  assert.equal(canonicalProgramme.films,cohortSize+2);
  assert.equal(canonicalWatch.films,cohortSize+2);
- assert.equal(canonicalProgramme.sample[0].holder,'person:cohort');
- assert.equal(canonicalProgramme.sample[0].name,'Когорта');
+ assert.deepEqual(canonicalProgramme.sample.directors.map(person=>person.holder),['person:d0']);
+ assert.deepEqual(canonicalProgramme.sample.actors.map(person=>person.holder),['person:a0']);
+ assert.equal(canonicalProgramme.sample.directors[0].name,'Режиссёр 0');
  assert.ok(canonicalProgramme.credits>=cohortSize,'each cohort film is read');
  assert.equal(legacyProgramme.credits,0);
- assert.deepEqual(legacyProgramme.sample,[]);
+ assert.deepEqual(legacyProgramme.sample.directors,[{id:'stored-d0',name:'Stored director 0'}]);
+ assert.deepEqual(legacyProgramme.sample.actors,[{id:'stored-a0',name:'Stored actor 0'}]);
  assert.equal(canonicalFinds.status,200);
- assert.deepEqual(canonicalFinds.ids,[],'the same offer rows do not pass the Finds gates once the cohort snapshot is published; the holder comparison stays on the small fixture');
- assert.deepEqual(together.map(item=>item.status),[200,200,200]);
+ assert.deepEqual(canonicalFinds.offer.directors.map(person=>person.holder),['person:d0']);
+ assert.deepEqual(canonicalFinds.offer.actors.map(person=>person.holder),['person:a0']);
+ assert.deepEqual(legacyFinds.offer.directors,[{id:'actor/old',name:'Legacy'}]);
+ assert.deepEqual(legacyFinds.offer.actors,[{id:'actor/old2',name:'Stored'}]);
+ assert.deepEqual(together.map(item=>item.status),[200,200,200,200,200,200]);
+ assert.deepEqual(together[2].offer.directors.map(person=>person.holder),['person:d0']);
+ assert.deepEqual(together[5].offer.directors,[{id:'actor/old',name:'Legacy'}]);
  assert.ok(canonicalProgramme.rows>canonicalProgramme.films,'cohortCastRows>films: rowStats counts every returned row, not one figure per route');
+ const {spawnSync}=await import('node:child_process');
+ const {CREDIT_SELECTION_SQL}=await import('../src/film-person-authority.js');
+ const probe=CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?',"SELECT 'film:tmdb:1001',201,'film:tmdb:1001',201");
+ const steps=file=>{const out=spawnSync('sqlite3',[file],{input:'.stats vmstep\n'+probe+';\n',encoding:'utf8'}).stdout;const found=/VM-steps: (\d+)/.exec(out);assert.ok(found,out.slice(0,200));return Number(found[1]);};
+ const plainSteps=steps(canonicalMade.file);
  const indexed=canonicalMade.file+'-rank';
  fs.copyFileSync(canonicalMade.file,indexed);
- const {spawnSync}=await import('node:child_process');
  const created=spawnSync('sqlite3',[indexed],{input:fs.readFileSync('migrations/staged/film-person-credit-record-rank.sql','utf8').split('\n').filter(line=>line.startsWith('CREATE')).join('\n'),encoding:'utf8'});
  assert.equal(created.status,0,created.stderr);
+ const rankedSteps=steps(indexed);
  const ranked=await measureRoute({file:indexed,bucket:canonicalMade.bucket},'/api/programme');
- assert.equal(ranked.sample[0].holder,'person:cohort');
- console.log('AIR-946 cohort index rows '+canonicalProgramme.rows+' -> '+ranked.rows+' statements '+canonicalProgramme.statements+' -> '+ranked.statements);
+ assert.deepEqual(ranked.sample.directors.map(person=>person.holder),['person:d0']);
+ console.log('AIR-946 cohort index vm '+plainSteps+' -> '+rankedSteps+' rows '+canonicalProgramme.rows+' -> '+ranked.rows+' statements '+canonicalProgramme.statements+' -> '+ranked.statements+' heap '+canonicalProgramme.heap);
 });
 console.log('watchlist-routes: ok');

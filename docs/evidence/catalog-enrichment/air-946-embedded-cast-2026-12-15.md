@@ -10,20 +10,26 @@ Candidate `0a04f45e` replaced eight runs of `CREDIT_SELECTION_SQL` with one corr
 
 `tests/watchlist-routes.mjs` offers `tmdb_91` off the Watchlist, with a discovery show inside the window and a current forecast. Both modes return that id. Legacy directors stay `actor/old` / `Legacy` and actors stay `actor/old2` / `Stored`. Canonical directors are holder `person:keep`, name `Анна`; actors are empty because that Film has no actor credit. Legacy: 102 statements, 30 returned rows, 0 credit statements. Canonical: 135 statements, 31 returned rows, 1 credit statement.
 
-## Cohort with a real credit, nightly
+## 1,102-film list, nightly
 
-`arrange({typed:true, cohort:400})` publishes one snapshot. 400 is inside `pendingCap` 500. A single snapshot cannot admit 1,100 new ids, and this run does not mark pending rows resolved to get past that cap. Each cohort Film gets one legacy director credit for `person:cohort`, with the alias `Когорта`. One run, `IPTV_TEST_SUITE=non-functional`.
+`arrange({cohort:400, storedCast:true})` publishes the first snapshot. `Watchlist.settleAdmission` then marks those pending rows resolved, and two further `publishSnapshot` calls add 500 and then 200 ids. That is the admission cap of 500 outstanding rows, not a cap on Watchlist size (`maxFilms` is 5,000). No pending row is updated by hand. Films `c400`–`c1099` get the same external ids the fixture gives the first 400. Each Film has a director and an actor drawn from four people. `c0` alternates to `person:d0` and `person:a0`. `film:tmdb:1001` also has twelve further actor rows so the rank-index probe is not a one-row cast. One run, `IPTV_TEST_SUITE=non-functional`, commit measurement below.
 
-| mode | route | films | statements | returned rows | credit statements | `c0` directors |
+| mode | route | films | statements | returned rows | credit statements | cast checked |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| canonical | `/api/programme` | 402 | 664 | 7,563 | 402 | holder `person:cohort`, name `Когорта` |
-| canonical | `/api/watchlist` | 402 | 655 | 7,477 | 401 | the same holder and name |
-| legacy | `/api/programme` | 402 | — | — | 0 | `[]` |
+| canonical | `/api/programme` | 1,102 | 18,398 | 45,189 | 1,102 | `c0` director `person:d0` / `Режиссёр 0`, actor `person:a0` / `Актёр 0` |
+| canonical | `/api/watchlist` | 1,102 | — | 45,102 | 1,101 | the same two holders |
+| canonical | `/api/catalog/available` | 1 | — | 30,311 | 1 | `tmdb_91` director `person:d0`, actor `person:a0` |
+| legacy | `/api/programme` | 1,102 | — | 29,451 | 0 | `c0` stored `stored-d0` / `Stored director 0` and `stored-a0` / `Stored actor 0` |
+| legacy | `/api/watchlist` | 1,102 | — | 29,375 | 0 | the same stored roles |
+| legacy | `/api/catalog/available` | 1 | — | 28,883 | 0 | `tmdb_91` stored `actor/old` / `Legacy` and `actor/old2` / `Stored` |
 
-The same three routes called together on the canonical database return 200, 200 and 200. Programme again reads 402 credit statements and 7,563 rows. Finds on this snapshot returns 0 films and 0 credit statements (2,243 rows for the rest of the route). The same offer is nonempty on the small fixture above. The cohort measurement does not use the empty Finds result as evidence about cast cost.
+The same six calls issued together, canonical three then legacy three, all return 200 and the same holders and stored roles. `process.memoryUsage().heapUsed` after the canonical programme call was 135,868,816 bytes. That is this Node process after the call, not a sampled peak and not a Cloudflare isolate limit.
 
-Copying the database and creating the staged rank index leaves programme at 664 statements and 7,563 returned rows, and `c0` still resolves to `person:cohort`. Returned rows do not show a saving from that index on a one-credit cast. The index package is unchanged.
+`CREDIT_SELECTION_SQL` for `film:tmdb:1001` (the multi-credit Film) costs 4,540 VM steps on the current index and 4,109 after `film_person_credit_record_by_rank` is created on a copy. The programme route still returns 45,189 rows and 18,398 statements either way. Returned rows are not VM steps. The index trims that one statement by about a tenth. It does not change how many times the route asks.
+
+The earlier 400-film point, one shared director and no Finds fingerprint, was 402 credit statements and 7,563 returned rows. It is not this measurement.
 
 ## Recommendation
 
-Keep the per-film read. The rejected set statement costs more VM steps on a small cast. On 400 Films with one credit each, the canonical programme issues one credit statement per Film and returns 7,563 rows. That is the cast work. Batching it is not justified by the earlier VM-step comparison, and the staged index does not reduce the returned rows. `person_reader.ready` stays false.
+Keep the per-film read. The rejected set statement costs more VM steps on a small cast (19,734 against 12,644). On 1,102 Films with a director and an actor, canonical programme issues one credit statement per Film. The staged rank index saves VM steps on a wider cast and does not remove those statements. `person_reader.ready` stays false.
+
