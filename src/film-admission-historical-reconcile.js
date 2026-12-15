@@ -276,16 +276,16 @@ export function aggregate(films){
 // Not an authorization. `filmCount` is a fresh count, any integer from 0 through 50,000. `redirectCount` is the fresh count of film_redirect.
 // Film pages do not send VALUE_LOOKUP_SQL. Lookups are the claim rows of the whole corpus. Redirects are their own keyset, because from_id is not a Film id.
 // A COUNT(*) may read more rows than a page cap. That budget is separate from the cap+1 on a page SELECT.
-export function bodyPassPlan({filmCount,redirectCount=0}={}){
- if(!Number.isInteger(filmCount)||filmCount<0||!Number.isInteger(redirectCount)||redirectCount<0)return {ok:false,decision:'count_unreadable',bodyRead:false};
+export function bodyPassPlan({filmCount,redirectCount=0,pageSize=PAGE_SIZE}={}){
+ if(!Number.isInteger(filmCount)||filmCount<0||!Number.isInteger(redirectCount)||redirectCount<0||!Number.isInteger(pageSize)||pageSize<1)return {ok:false,decision:'count_unreadable',bodyRead:false};
  if(filmCount>FILM_ROW_STOP)return {ok:false,decision:'film_row_stop',bodyRead:false};
  if(redirectCount>FILM_ROW_STOP)return {ok:false,decision:'redirect_row_stop',bodyRead:false};
- const pages=filmCount===0?0:Math.ceil(filmCount/PAGE_SIZE);
- const lastPageRows=filmCount===0?0:filmCount-(pages-1)*PAGE_SIZE;
- const terminalFilmPage=lastPageRows===PAGE_SIZE?1:0;
+ const pages=filmCount===0?0:Math.ceil(filmCount/pageSize);
+ const lastPageRows=filmCount===0?0:filmCount-(pages-1)*pageSize;
+ const terminalFilmPage=lastPageRows===pageSize?1:0;
  const filmPageStatements=pages*4+terminalFilmPage;
- const redirectPages=redirectCount===0?1:Math.ceil(redirectCount/PAGE_SIZE);
- const redirectTerminal=redirectCount>0&&redirectCount%PAGE_SIZE===0?1:0;
+ const redirectPages=redirectCount===0?1:Math.ceil(redirectCount/pageSize);
+ const redirectTerminal=redirectCount>0&&redirectCount%pageSize===0?1:0;
  const perPass=5+filmPageStatements+redirectPages+redirectTerminal;
  const statementCap=perPass*2;
  return {
@@ -293,7 +293,7 @@ export function bodyPassPlan({filmCount,redirectCount=0}={}){
   decision:null,
   bodyRead:false,
   passes:2,
-  pageSize:PAGE_SIZE,
+  pageSize,
   pages,
   lastPageRows,
   terminalFilmPages:terminalFilmPage,
@@ -302,6 +302,8 @@ export function bodyPassPlan({filmCount,redirectCount=0}={}){
   redirectTerminalPages:redirectTerminal,
   statementsPerPass:perPass,
   statementCap,
+  filmCount,
+  redirectCount,
   pageRowCap:BODY_PAGE_ROW_CAP,
   pageProbeLimit:BODY_PAGE_PROBE_LIMIT,
   countStatements:5,
@@ -329,7 +331,7 @@ export function bodySlots(plan){
 
 // The response already in hand is folded before the stop. A COUNT is not a page overflow. Completion needs the plan's slot list and covered:true.
 // The 15-minute check is the clock on the responses, not a guarantee made before the statement runs.
-export function bodyObserve(events,{plan,covered}={}){
+export function bodyObserve(events,{plan,covered,pageSize=PAGE_SIZE}={}){
  const slots=bodySlots(plan);
  let rowsRead=0,rowsWritten=0,rowsReadKnown=true,rowsWrittenKnown=true,sql=0,startedAt,previousAt;
  const report=(decision,sendNext)=>({
@@ -361,8 +363,20 @@ export function bodyObserve(events,{plan,covered}={}){
   if(!rowsReadKnown||!rowsWrittenKnown||clockBad)return report(clockBad&&rowsReadKnown&&rowsWrittenKnown?'clock_unreadable':'accounting_unknown',null);
   if(event.rowsWritten!==0)return report('rows_written',null);
   if(startedAt!=null&&stamp-Date.parse(startedAt)>=plan.timeStopMs)return report('time_stop',null);
-  if((event.name.startsWith('page:')||event.name==='redirect')&&(!Number.isInteger(event.returned)||event.returned>=plan.pageProbeLimit))return report('page_overflow',null);
+  if((event.name.startsWith('count:')||event.name==='page:alias_range')&&(!Number.isInteger(event.n)||event.n<0))return report('count_unreadable',null);
+  if(event.name==='count:film'&&event.n>FILM_ROW_STOP)return report('film_row_stop',null);
+  if(event.name==='count:redirect'&&event.n>FILM_ROW_STOP)return report('redirect_row_stop',null);
+  if(sql>plan.statementsPerPass&&event.name.startsWith('count:')){
+   const prior=events.slice(0,sql-1).find(item=>item.name===event.name);
+   if(!prior||prior.n!==event.n)return report('count_changed',null);
+  }
+  if(event.name==='count:film'&&event.n!==plan.filmCount)return report('count_disagrees',null);
+  if(event.name==='count:redirect'&&event.n!==plan.redirectCount)return report('count_disagrees',null);
+  if((event.name==='page:film'||event.name==='redirect')&&event.limit!==pageSize)return report('limit_mismatch',null);
+  if((event.name==='page:claims'||event.name==='page:alias')&&event.limit!==plan.pageProbeLimit)return report('limit_mismatch',null);
+  if((event.name==='page:film'||event.name==='page:claims'||event.name==='page:alias'||event.name==='redirect')&&(!Number.isInteger(event.returned)||event.returned>=plan.pageProbeLimit))return report('page_overflow',null);
   if(rowsRead>plan.rowsReadStop)return report('rows_read_stop',null);
+  if(sql===plan.statementsPerPass&&covered!==true)return report('coverage_unproven',null);
  }
  const done=sql===plan.statementCap;
  return report(done?(covered===true?null:'coverage_unproven'):null,done?null:slots[sql]??null);
@@ -375,6 +389,10 @@ export function reconcileBody({films,claims,shortCodes,aliasRangeTotal,redirects
  if(!Array.isArray(shortCodes)||shortCodes.length!==shortCount)throw new Error('alias_short_coverage');
  if(aliasRangeTotal!==aliasCount)throw new Error('alias_range_coverage');
  if(!Array.isArray(redirects)||redirects.length!==redirectCount)throw new Error('redirect_coverage');
+ const claimKey=row=>[String(row.film_id),String(row.scheme),String(row.value)].join('\u001f');
+ const aliasKey=row=>[String(row.film_id),String(row.value)].join('\u001f');
+ if(new Set(claims.map(claimKey)).size!==claims.length)throw new Error('claim_coverage');
+ if(new Set(shortCodes.map(aliasKey)).size!==shortCodes.length)throw new Error('alias_short_coverage');
  const ids=new Set(films.map(film=>String(film.id)));
  if(claims.some(row=>!ids.has(String(row.film_id))))throw new Error('claim_coverage');
  if(shortCodes.some(row=>!ids.has(String(row.film_id))))throw new Error('alias_short_coverage');
@@ -394,6 +412,82 @@ export function reconcileBody({films,claims,shortCodes,aliasRangeTotal,redirects
  const pages=[];
  for(let index=0;index<ordered.length;index+=pageSize)pages.push(ordered.slice(index,index+pageSize));
  return reconcilePages(pages.length?pages:[[]],{pageSize,expectedFilms:filmCount,redirects});
+}
+
+// One offline sequence. The plan is built from the first five counts. Pass 2 starts only after reconcileBody accepts pass 1. There is no retry.
+export function driveBody(query,{pageSize=PAGE_SIZE}={}){
+ const events=[];
+ const sent=[];
+ let tick=Date.parse('2026-12-15T16:00:00.000Z');
+ const ask=(name,fields={})=>{
+  const spec={name,limit:fields.limit,after:fields.after??'',upper:fields.upper??''};
+  sent.push(spec);
+  const raw=query(spec)||{};
+  events.push({
+   name,
+   success:raw.success!==false,
+   rowsRead:raw.rowsRead??1,
+   rowsWritten:raw.rowsWritten??0,
+   observedAt:raw.observedAt??new Date(tick+=1000).toISOString(),
+   n:raw.n,
+   returned:Array.isArray(raw.rows)?raw.rows.length:raw.returned,
+   limit:fields.limit,
+  });
+  return raw;
+ };
+ const stop=(plan,covered)=>({sent,events,plan:plan??null,receipt:bodyObserve(events,{plan,covered,pageSize})});
+ const first={};
+ for(const name of ['count:film','count:claims','count:alias','count:alias_short','count:redirect']){
+  first[name]=ask(name).n;
+  const draft=bodyPassPlan({filmCount:Number.isInteger(first['count:film'])?first['count:film']: -1,redirectCount:Number.isInteger(first['count:redirect'])?first['count:redirect']:0,pageSize});
+  if(name==='count:film'||name==='count:redirect'){
+   const seen=bodyObserve(events,{plan:draft.ok?draft:bodyPassPlan({filmCount:0,redirectCount:0}),covered:false,pageSize});
+   if(seen.decision==='film_row_stop'||seen.decision==='redirect_row_stop')return {sent,events,plan:draft,receipt:seen};
+  }
+ }
+ const plan=bodyPassPlan({filmCount:first['count:film'],redirectCount:first['count:redirect'],pageSize});
+ if(!plan.ok)return stop(bodyPassPlan({filmCount:0,redirectCount:0}),false);
+ const slots=bodySlots(plan);
+ const bag=()=>({films:[],claims:[],shortCodes:[],redirects:[],aliasRangeTotal:0,after:'',redirectAfter:'',pageLower:'',pageUpper:''});
+ let current=bag();
+ const passes=[];
+ const passRedirects=[];
+ const second={};
+ for(let index=5;index<slots.length;index++){
+  const name=slots[index];
+  if(name.startsWith('count:')){
+   second[name]=ask(name).n;
+  }else if(name==='page:film'){
+   const page=ask(name,{limit:pageSize,after:current.after}).rows||[];
+   if(page.length){current.pageLower=current.after;current.pageUpper=page.at(-1).id;current.after=current.pageUpper;current.films.push(...page);}
+  }else if(name==='page:claims'){
+   current.claims.push(...(ask(name,{limit:plan.pageProbeLimit,after:current.pageLower,upper:current.pageUpper}).rows||[]));
+  }else if(name==='page:alias'){
+   current.shortCodes.push(...(ask(name,{limit:plan.pageProbeLimit,after:current.pageLower,upper:current.pageUpper}).rows||[]));
+  }else if(name==='page:alias_range'){
+   current.aliasRangeTotal+=ask(name,{after:current.pageLower,upper:current.pageUpper}).n||0;
+  }else if(name==='redirect'){
+   const page=ask(name,{limit:pageSize,after:current.redirectAfter}).rows||[];
+   if(page.length){current.redirectAfter=page.at(-1).from_id;current.redirects.push(...page);}
+  }
+  if(index+1===plan.statementsPerPass){
+   let pass;
+   try{pass=reconcileBody({films:current.films,claims:current.claims,shortCodes:current.shortCodes,aliasRangeTotal:current.aliasRangeTotal,redirects:current.redirects,filmCount:first['count:film'],claimCount:first['count:claims'],aliasCount:first['count:alias'],shortCount:first['count:alias_short'],redirectCount:first['count:redirect'],pageSize});}
+   catch(error){return {sent,events,plan,receipt:{...bodyObserve(events,{plan,covered:false,pageSize}),decision:'coverage',sendNext:null},error:error.message};}
+   passes.push(pass);
+   passRedirects.push(current.redirects);
+   current=bag();
+  }
+  const seen=bodyObserve(events,{plan,covered:passes.length===1,pageSize});
+  if(seen.decision)return {sent,events,plan,receipt:seen,passes};
+ }
+ let secondPass;
+ try{secondPass=reconcileBody({films:current.films,claims:current.claims,shortCodes:current.shortCodes,aliasRangeTotal:current.aliasRangeTotal,redirects:current.redirects,filmCount:second['count:film'],claimCount:second['count:claims'],aliasCount:second['count:alias'],shortCount:second['count:alias_short'],redirectCount:second['count:redirect'],pageSize});}
+ catch(error){return {...stop(plan,false),error:error.message,passes};}
+ const receipt=bodyObserve(events,{plan,covered:true,pageSize});
+ try{comparePasses(passes[0].films,secondPass.films,passRedirects[0],current.redirects);}
+ catch(error){return {sent,events,plan,passes:[passes[0],secondPass],receipt:{...receipt,decision:'pass_mismatch',sendNext:null},error:error.message};}
+ return {sent,events,plan,passes:[passes[0],secondPass],receipt};
 }
 
 // An estimate of one forward pass. It is not a total: it does not add the alias range count on top of the alias page, the cap+1 overflow row, index preflight, the terminal empty page, or the second pass.
