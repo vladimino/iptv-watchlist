@@ -18,6 +18,11 @@ const SCENARIOS={
  'footer-resilience-silent-source':{file:'footer-resilience.mjs',marker:'took<3000'},
  'owner-limbo-memory-production-size':{file:'footer-memory.mjs',marker:'result.d1Queries<=400'},
  'prediction-p17e-production-size':{file:'prediction-p17e-profile.mjs',marker:"under 1,000 D1 queries per invocation: '+result.d1Invocations"},
+ 'canonical-producer-stage3-long-walk':{file:'canonical-producer-stage3-matrix.mjs',marker:'more than 70 healthy hand-offs'},
+ 'canonical-producer-stage3-credit-reset':{file:'canonical-producer-stage3-matrix.mjs',marker:'more than three hand-offs'},
+ 'film-aggregate-ancestry-scale':{file:'film-aggregate.mjs',marker:'the work grows with the fan-out'},
+ 'film-search-r2-harness-prove':{file:'film-search-r2-harness.mjs',marker:'lifecycle export spanned'},
+ 'generation-stage-scaled':{file:'generation-stage.mjs',marker:'1.25x staged generation'},
  'prediction-batch-start-keyed-join-bound':{file:'prediction-batch-start-keyed.mjs',marker:'waited>=9000'},
  'prediction-task-id-join-bound':{file:'prediction-task-id.mjs',marker:'waited>=9000'},
  'availability-source-refs-byte-sweep':{file:'availability-source-refs.mjs',marker:'the sweep crosses the boundary'},
@@ -34,6 +39,7 @@ const SCENARIOS={
  'prediction-batch-validate-p95':{file:'prediction-batch-validate.mjs',marker:'p95<100'},
  'prediction-step-timing-overhead':{file:'prediction-step-timing.mjs',marker:'timed-base<0.25'},
  'user-reads-memory-production-size':{file:'user-read-memory.mjs',marker:'livePeakHeapMB<=88'},
+ 'watchlist-cast-cohort':{file:'watchlist-routes.mjs',marker:'cohortCastRows>'},
 };
 
 const names=readdirSync('tests').filter(file=>file.endsWith('.mjs')).sort();
