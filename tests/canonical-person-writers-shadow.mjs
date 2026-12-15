@@ -6,6 +6,7 @@ import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm, mutatePerson, mergeFilms as mergeIndexedFilms} from '../src/canonical-mutations.js';
+import {readPersonFilmography} from '../src/canonical-person-reader.js';
 // AIR-808 S3.2b: until S3.3 a merge of an INDEXED Film fails closed on the Film foreign key; these tests are about the Person shadow, so every merge starts without index rows (as tests/film-metadata-provenance.mjs does).
 const mergeFilms = async (env, input) => { for (const table of ['film_search_term', 'film_search_sort']) await env.DB.prepare('DELETE FROM ' + table).run(); return mergeIndexedFilms(env, input); };
 import {recordPersonState} from '../src/canonical-person-state.js';
@@ -555,6 +556,26 @@ const nativeKey = id => ({scheme: id.startsWith('person:tmdb') ? 'tmdb_person' :
   const racing = envOf(file, {onQuery: async text => { if (/SELECT id,revision FROM canonical_revision WHERE kind='person'/.test(text)) exec(file, `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','${A}',1,'${at}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`); }});
   assert.equal(await code(writePerson(file, B, {externalIds: [nativeKey(B), {scheme: 'imdb_nm', value: 'nm0000515', trusted: true}]}, racing)), 'film_person_precondition', 'an unsettled snapshot refuses the write retryably');
   assert.equal(one(file, `SELECT COUNT(*) FROM person_record WHERE record_id='${B}'`), 0, 'nothing was admitted');
+}
+
+// AIR-764: one real mergeFilms, then the S7 filmography. The retired Film is not a second Film and both roles land on the survivor once.
+{
+  const file = world();
+  await writePerson(file, TA, {externalIds: [nativeKey(TA)]});
+  const F1 = 'film:tmdb:1', F2 = 'film:tmdb:2';
+  exec(file, `INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('${F2}',1,NULL,'${AT}');`);
+  const credit = (film, extra = {}) => mutateFilm(envOf(file), {id: film, expectedRevision: rev(file, 'film', film), at: AT, film: {contractVersion: 1, canonicalIdentity: film === F1 ? 'tmdb:1' : null, originalTitle: 'F', externalIds: [], aliases: []}, ...extra});
+  await credit(F1, {credits: {upsert: [{personId: TA, role: 'actor', ordinal: 1}]}});
+  await credit(F2, {credits: {upsert: [{personId: TA, role: 'director', ordinal: 2}]}});
+  exec(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${F2}','${TA}','${TA}','director','tmdb',3,'Имя','n','${AT}');`);
+  await mergeFilms(envOf(file), {from: F2, to: F1, expected: {from: rev(file, 'film', F2), to: rev(file, 'film', F1)}, at: AT, evidence: {verified: true}});
+  assert.equal(one(file, `SELECT COUNT(*) FROM film_person_credit_record WHERE film_id='${F2}'`), 0, 'the retired Film keeps no credit');
+  assert.equal(one(file, `SELECT COUNT(*) FROM film_redirect WHERE from_id='${F2}' AND to_film_id='${F1}'`), 1);
+  const page = await readPersonFilmography(envOf(file), {personId: TA, limit: 20});
+  assert.deepEqual(page.films, [{filmId: F1, roles: ['director', 'actor']}], 'the survivor is one Film and carries both roles');
+  assert.equal(page.complete, true);
+  assert.deepEqual((await readPersonFilmography(envOf(file), {personId: TA, role: 'director', limit: 20})).films.map(item => item.filmId), [F1]);
+  assert.deepEqual((await readPersonFilmography(envOf(file), {personId: TA, role: 'actor', limit: 20})).films.map(item => item.filmId), [F1]);
 }
 
 console.log('canonical person writers shadow (AIR-755): identity first, same-batch shadow, legacy compatibility, fail-closed gates, credits and merge: ok');
