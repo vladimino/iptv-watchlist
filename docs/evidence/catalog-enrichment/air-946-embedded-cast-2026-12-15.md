@@ -1,14 +1,16 @@
-# AIR-946 O3c — embedded cast reads — 15 Dec 2026
+# AIR-946 O3c — embedded cast set read — 15 Dec 2026
 
-Offline, on main `495a7b79` (the merged Person baseline and O4a). No production read or write. Statement counts and `heapUsed` deltas are the sqlite stand-in, not billed `rows_read` and not an isolate peak.
+Offline. SQLite 3.45.1 on this machine. VM steps are not billed `rows_read` and not an isolate peak. The set-query was not kept.
 
-`catalogEmbeddedCast` in canonical mode used to run `CREDIT_SELECTION_SQL` once per Film (eight statements for the eight-film fixture) and counted that Film's credit rows with `film_id IN (SELECT value FROM json_each(?))`. The page query is unchanged. The embedded path now reads one chunk of Films with `EMBEDDED_CAST_SQL`: the same canonical rank, cap, `probe_full` and name facts, each Film limited by its own indexed `LIMIT`, plus the person revision in that statement. The before/after credit count starts at `json_each` and left-joins that Film's rows. Identity proofs, revision fences and the closing person-mode read stay.
+The candidate replaced eight runs of `CREDIT_SELECTION_SQL` with one `EMBEDDED_CAST_SQL`. Each Film kept an indexed `LIMIT`, but the limit was a correlated `rowid IN (SELECT rowid … LIMIT n)` and a second fetch of those rows. The credit count was also rewritten from `film_id IN (SELECT value FROM json_each(?))` to `json_each LEFT JOIN`.
 
-`tests/watchlist-routes.mjs` on that fixture, canonical versus the previous per-film read of the same eight Films (three credits each, plus eight other Films that must not be read):
+Complete selection, canonical mode, rank index from `migrations/staged/film-person-credit-record-rank.sql`, 8 asked Films and 8 unrelated Films, limit 201, `ANALYZE`. Both queries return the same shape of rows. `person_alias` and `film_person_credit` exist and are empty, so the legacy arm is present and limited to 0.
 
-| | statements | credit statements | rows returned | heapUsed delta |
-| --- | ---: | ---: | ---: | ---: |
-| before (recorded on the card) | 35 | 8 | 24 | 2,968,912 |
-| after | 28 | 1 | 24 | 837,608 |
+| credits per Film | eight single-film selections | one set statement | count, old `IN` | count, `LEFT JOIN` |
+| ---: | ---: | ---: | ---: | ---: |
+| 3 | 12,644 VM steps | 19,734 (1.56×) | 387 | 567 |
+| 200 | 2,275,967 | 2,276,655 (~1×) | 12,995 | 25,783 (2×) |
 
-Legacy stays one statement and reads no credit row. Directors and actors of `b0` stay 1 and 2. `GET /api/catalog/available` on this fixture is still empty in both modes (the only airing catalog film is a watchlist member). That is the same eligibility, not a cast-cost proof.
+On a small cast the set statement does more work. On a large cast the name-fact subqueries dominate and the statements tie, while the new count is twice the old one. The old count already seeks the asked Films. The reader on `main` is unchanged.
+
+`GET /api/catalog/available` on the existing watchlist fixture is empty in both person modes: the only airing catalog film is a watchlist member. That fixture is not a nonempty cast measurement. The 1,100-film Watchlist concurrent peak is not in this note.

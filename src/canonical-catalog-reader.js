@@ -10,7 +10,7 @@
 // - catalogFilmFactsById (AIR-939): year and trusted movie claims addressed only by film.id, with no spelling lookup and no copy onto another id. The caller fences the marker.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
-import {CREDIT_SELECTION_SQL,EMBEDDED_CAST_SQL,EMBEDDED_CREDIT_COUNT_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
+import {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {externalIdProjection,resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
@@ -822,7 +822,7 @@ export async function catalogEmbeddedCast(env,films){
  const creditCount=async ids=>{
   const map=new Map([...ids].map(id=>[id,0]));
   if(!map.size)return map;
-  const rows=await chunked(db,[...ids],chunk=>many(db,EMBEDDED_CREDIT_COUNT_SQL,[JSON.stringify(chunk)]));
+  const rows=await chunked(db,[...ids],chunk=>many(db,'SELECT film_id,COUNT(*) AS n FROM film_person_credit_record WHERE film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id',[JSON.stringify(chunk)]));
   for(const row of rows)map.set(row.film_id,Number(row.n));
   return map;
  };
@@ -835,13 +835,11 @@ export async function catalogEmbeddedCast(env,films){
  const filmProof=new Map([...identityIds].map(id=>[id,hop.get(id)||null]));
  for(let at=0;at<readable.length;at+=CAST_BATCH){
   const chunk=readable.slice(at,at+CAST_BATCH);
-  let rows;
-  try{rows=(await readBatch(db,[[EMBEDDED_CAST_SQL,[JSON.stringify(chunk),CAST_CAP+1],'many']]))[0];}
+  let answers;
+  try{answers=await readBatch(db,chunk.map(id=>[`SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CREDIT_SELECTION_SQL}) c`,[id,CAST_CAP+1,id,CAST_CAP+1],'many']));}
   catch(error){throw failed('canonical_read_unavailable',error);}
-  const byFilm=new Map(chunk.map(id=>[id,[]]));
-  for(const row of rows){const list=byFilm.get(row.film_id);if(list)list.push(row);}
-  chunk.forEach(id=>{
-   const view=projectCastRows(byFilm.get(id)||[]);
+  chunk.forEach((id,index)=>{
+   const view=projectCastRows(answers[index]);
    for(const holder of view.holders){
     const prior=seenHolder.get(holder.id);
     if(prior&&(prior.revision!==holder.revision||prior.name!==holder.name))throw failed('canonical_read_unavailable');

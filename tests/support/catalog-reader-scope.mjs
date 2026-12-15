@@ -3,7 +3,7 @@
 import {scoped, scopedImports, scopedReplacing} from '../../scripts/bundle-scope.mjs';
 import {declaredLanguage} from '../../src/localization-sources.js';
 
-export const CATALOG_READER_PREAMBLE = 'const {CREDIT_SELECTION_SQL,EMBEDDED_CAST_SQL,EMBEDDED_CREDIT_COUNT_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\nconst {externalIdProjection,resolvePersonId}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\n';
+export const CATALOG_READER_PREAMBLE = 'const {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\nconst {externalIdProjection,resolvePersonId}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\n';
 export function catalogReaderScope(ctx, file = 'src/canonical-catalog-reader.js') {
   if (!ctx.LocalizationSources) ctx.LocalizationSources = {declaredLanguage};
   return 'var LocalizationSources=globalThis.LocalizationSources;\n' + scopedImports('src/canonical-person-key.js', 'PersonKeys', 'const {database,failed,many,one,peekSchemaFact,rememberSchemaFact}=FilmPersonAuthority;') + '\n'
