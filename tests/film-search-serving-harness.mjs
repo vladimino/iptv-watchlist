@@ -233,7 +233,10 @@ const onePage=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.o
 assert.equal(onePage.http,200);
 const pageOne=first.shapes.slice();
 const again=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.opened.db,options:{workBound:200,setMax:500}});
-assert.deepEqual(again.body.items.map(item=>[item.film?.id,item.film?.titleState]),onePage.body.items.map(item=>[item.film?.id,item.film?.titleState]));
+const shown=body=>(body.items||[]).map(item=>[item.filmId??null,item.titleState??null,item.title?.value??null,item.originalTitle??null]);
+assert.ok(shown(onePage.body).some(row=>row[0]));
+assert.deepEqual(shown(again.body),shown(onePage.body));
+assert.deepEqual(shown(onePage.body)[0],['film:tmdb:1','title_missing',null,'Abyss']);
 const personInventory=shape=>shape.includes("sqlite_master")&&shape.includes('film_person_authority');
 const searchInventory=shape=>shape.includes('sqlite_master')&&!personInventory(shape);
 assert.equal(pageOne.filter(personInventory).length,1,pageOne.filter(shape=>shape.includes('sqlite_master')).join('\n'));
@@ -243,17 +246,50 @@ assert.ok(pageOne.filter(shape=>shape.startsWith('SELECT (SELECT COUNT(*) FROM f
 const injected=pageShapes();
 await searchFilms(injected.opened.db,{q:'abyss',limit:25},{db:injected.opened.db,authority:async()=>({state:'open',generation:2}),options:{workBound:200,setMax:500}});
 assert.ok(injected.shapes.filter(personInventory).length>=1);
-async function refuses(sql){
- const run=pageShapes(()=>{
-  const changed=sqliteSync(['-bail',file],{input:sql,encoding:'utf8'});
-  if(changed.status!==0)throw new Error(String(changed.stderr).slice(0,200));
- });
- await assert.rejects(searchFilms(run.opened.db,{q:'abyss',limit:25},{db:run.opened.db,options:{workBound:200,setMax:500}}));
+let fenceN=0;
+async function refuses(sql,check){
+ const dbFile=path.join(root,'fence-'+(fenceN+=1)+'.sqlite');
+ fs.copyFileSync(file,dbFile);
+ let markers=0;
+ let applied=null;
+ const opened=openServingDb({budget:createBudget(SERVING_CAPS),send:async(sqlText,params)=>{
+  const rendered=renderSql(sqlText,params||[]);
+  const result=sqliteSync(['-json','-bail',dbFile],{input:'PRAGMA foreign_keys=ON;\n'+rendered+';',encoding:'utf8'});
+  if(result.status!==0)throw Object.assign(new Error('sqlite'),{code:'provider_dispatch'});
+  const rows=result.stdout.trim()?JSON.parse(result.stdout):[];
+  const shape=sqlText.replace(/\s+/g,' ');
+  if(shape.startsWith('SELECT (SELECT COUNT(*) FROM film_person_authority')){
+   markers+=1;
+   if(markers===1)applied=sqliteSync(['-bail',dbFile],{input:sql,encoding:'utf8'}).status;
+  }
+  return {results:rows,meta:{rows_read:rows.length,rows_written:0,duration:1}};
+ }});
+ let caught=null;
+ try{await searchFilms(opened.db,{q:'abyss',limit:25},{db:opened.db,options:{workBound:200,setMax:500}});}
+ catch(error){caught=error;}
+ assert.equal(applied,0);
+ assert.equal(caught&&caught.code,'unavailable');
+ assert.equal(caught&&caught.reason,'film_search_title_unavailable');
+ assert.ok(markers>=2);
+ const after=sqliteSync(['-json','-bail',dbFile],{input:"SELECT a.cutover AS cutover,a.generation AS generation,c.ok AS ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline FROM film_person_authority a, film_person_cas c WHERE a.id=1 AND c.id=1;",encoding:'utf8'});
+ assert.equal(after.status,0,String(after.stderr).slice(0,200));
+ check(JSON.parse(after.stdout)[0]);
 }
-await refuses("UPDATE film_person_authority SET cutover='held', generation=generation+1 WHERE id=1;");
-await refuses("UPDATE film_person_cas SET ok=0 WHERE id=1;");
-await refuses("DELETE FROM film_person_baseline WHERE id=1;");
-sqliteSync(['-bail',file],{input:"UPDATE film_person_authority SET cutover='open', generation=generation+1 WHERE id=1; UPDATE film_person_cas SET ok=1 WHERE id=1; INSERT INTO film_person_baseline (id,state,reference,updated_at) SELECT 1,'verified','ref','2026-12-01T00:00:00.000Z' WHERE NOT EXISTS (SELECT 1 FROM film_person_baseline WHERE id=1);",encoding:'utf8'});
+await refuses("UPDATE film_person_authority SET cutover='held', generation=generation+1 WHERE id=1;",row=>{
+ assert.equal(row.cutover,'held');
+ assert.equal(row.generation,3);
+});
+await refuses("UPDATE film_person_authority SET cutover='held', generation=generation+1 WHERE id=1; UPDATE film_person_authority SET cutover='open', generation=generation+1 WHERE id=1;",row=>{
+ assert.equal(row.cutover,'open');
+ assert.equal(row.generation,4);
+});
+await refuses("DELETE FROM film_person_baseline WHERE id=1;",row=>assert.equal(row.baseline,0));
+const crossed=await runMeasurement({send,samples:{name:[],gram:[],token:[]},budget:createBudget({...SERVING_CAPS,rowsReadProviderTotal:3})});
+assert.equal(crossed.status,'STOP');
+assert.equal(crossed.stop.code,'cap_provider_rows_exceeded');
+assert.ok(crossed.rowsReadMeasured>3);
+assert.equal(crossed.shapes.reduce((sum,row)=>sum+row.providerRows,0),crossed.rowsReadMeasured);
+assert.equal(crossed.shapes.reduce((sum,row)=>sum+row.attempted,0),crossed.sends);
 const sampled=openServingDb({budget:createBudget(SERVING_CAPS),send});
 const before=sampled.entries.length;
 const taken=await collectSamples(sampled.db);
