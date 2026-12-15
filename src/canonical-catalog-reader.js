@@ -113,6 +113,10 @@ async function canonicalFilmPage(env,db,owner,tmdbId,options={}){
  if(row.canonical_identity!=null&&row.canonical_identity!==identity)return {state:'conflict'};
  const admission=(await readAdmissions(env,[owner])).get(owner)?.ratedAdmission??null;
  if(admission&&String(admission.tmdb)!==tmdbId)throw failed('canonical_read_unavailable');
+ const personMark=()=>one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
+ let personBefore;
+ try{personBefore=await personMark();}catch(error){throw failed('canonical_read_unavailable',error);}
+ const canonicalPerson=personBefore?.mode==='canonical';
  const read=await many(db,PAGE_CREDIT_SQL,[owner,CREDIT_READ_CAP+1,owner,CREDIT_READ_CAP+1]);
  const credits=[];let creditsPartial=false;
  for(const role of ['director','actor']){
@@ -124,10 +128,14 @@ async function canonicalFilmPage(env,db,owner,tmdbId,options={}){
  try{const parsed=JSON.parse(row.genres_json||'[]');if(Array.isArray(parsed))genres=parsed.filter(genre=>typeof genre==='string'&&genre);}catch{throw failed('canonical_read_unavailable');}
  const text=value=>typeof value==='string'&&value?value:null,integer=value=>Number.isInteger(value)?value:null;
  // A stored person without a usable name (no localized value, no same-Person name alias) is omitted and counted (creditsUnnamed), never silently; the order is the stored ordinal.
- const people=role=>credits.filter(item=>item.role===role&&text(item.name)).map(item=>({id:String(item.role_id),name:item.name,holder:String(item.person_id)}));
+ const people=role=>credits.filter(item=>item.role===role&&text(item.name)).map(item=>{const person={id:String(item.role_id),name:item.name};if(canonicalPerson)person.holder=String(item.person_id);return person;});
  const creditsUnnamed=credits.filter(item=>!text(item.name)).length;
+ let personAfter;
+ try{personAfter=await personMark();}catch(error){throw failed('canonical_read_unavailable',error);}
+ if((personBefore?.mode??null)!==(personAfter?.mode??null)||(personBefore?.generation??null)!==(personAfter?.generation??null))throw failed('canonical_read_unavailable');
+ const personReader=personBefore&&(personBefore.mode==='legacy'||personBefore.mode==='canonical')?{mode:personBefore.mode,generation:personBefore.generation}:{state:'unavailable'};
  const original=text(row.original_title);
- return {state:'found',...(options?.synopsis===true?{owner}:{}),film:{id:'tmdb_'+tmdbId,tmdbId,canonicalIdentity:identity,title:text(row.title)??text(admission?.title)??original,original,year:integer(row.year)??integer(admission?.year),runtime:integer(row.runtime),genres,poster:text(row.poster),url:typeof row.url==='string'&&row.url.startsWith('https://')?row.url:null,directors:people('director'),actors:people('actor'),shows:[],...(options?.synopsis===true&&text(row.synopsis)?{synopsis:text(row.synopsis)}:{}),...(creditsPartial?{creditsPartial:true}:{}),...(creditsUnnamed?{creditsUnnamed}:{})}};
+ return {state:'found',...(options?.synopsis===true?{owner}:{}),film:{id:'tmdb_'+tmdbId,tmdbId,canonicalIdentity:identity,title:text(row.title)??text(admission?.title)??original,original,year:integer(row.year)??integer(admission?.year),runtime:integer(row.runtime),genres,poster:text(row.poster),url:typeof row.url==='string'&&row.url.startsWith('https://')?row.url:null,directors:people('director'),actors:people('actor'),shows:[],personReader,...(options?.synopsis===true&&text(row.synopsis)?{synopsis:text(row.synopsis)}:{}),...(creditsPartial?{creditsPartial:true}:{}),...(creditsUnnamed?{creditsUnnamed}:{})}};
 }
 
 // AIR-697. The single authoritative owner decision for the Watchlist members whose identity is being established (a stored placeholder or a newly admitted member). Each requested Letterboxd id is decided by the verified

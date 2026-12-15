@@ -46,7 +46,8 @@ function world() {
   const file = world();
   assert.equal(Object.values(sql(file, 'SELECT mode FROM canonical_person_authority WHERE id=1')[0])[0], 'legacy');
   const film = await page(file);
-  assert.deepEqual(film.actors, [{id: 'tmdb_actor/190', holder: H, name: 'Клинт (сырой ИИ)'}, {id: 'actor/clint-eastwood', holder: M, name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', holder: B, name: 'Gene Hackman'}]);
+  assert.deepEqual(film.actors, [{id: 'tmdb_actor/190', name: 'Клинт (сырой ИИ)'}, {id: 'actor/clint-eastwood', name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', name: 'Gene Hackman'}]);
+  assert.equal(film.personReader.mode,'legacy','legacy carries its own fence and no holder');
   assert.equal(film.creditsPartial, undefined);
   assert.ok(select(file, 10).every(row => row.name_facts === null && row.original === null && Number(row.probe_full) === 0), 'a legacy row carries no canonical name facts');
 

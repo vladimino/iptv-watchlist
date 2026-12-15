@@ -733,4 +733,20 @@ assert.equal(stale.label,'Ограбление','a different generation drops th
 vm.runInContext(`findsSource.personReader={state:'unavailable'}`,ui);
 assert.equal(rows().find(row=>row.film.id==='tmdb_91').label,'Ограбление','an unavailable catalog fence does not borrow the programme credit');
 
+load({films:[open,watch('same-id',{title:'Тот же id',directors:[{id:'tmdb_director/525',name:'Манн'}]})],enrichment:{open:openStored, 'same-id':stored({mechanics:['heist']})}});
+vm.runInContext(`report.personReader={state:'unavailable'}`,ui);
+assert.equal(rows().find(row=>row.film.id==='same-id').label,'Ограбление','two unavailable fences do not keep a stored-id credit');
+vm.runInContext(`report.personReader={mode:'nope',generation:1}`,ui);
+assert.equal(rows().find(row=>row.film.id==='same-id').label,'Ограбление','a malformed fence does not keep a stored-id credit');
+vm.runInContext(`report.personReader=null`,ui);
+assert.equal(run(`similarCreditMode(films.find(item=>item.id==='open'),'watchlist',films.find(item=>item.id==='same-id'),'watchlist')`),'legacy','a pair with no fence stays on the stored id');
+assert.equal(run(`similarOverlap({mechanics:[],moods:[],execution:[]},{mechanics:[],moods:[],execution:[]},similarCast(films.find(item=>item.id==='open'),'legacy'),similarCast(films.find(item=>item.id==='same-id'),'legacy')).directors.length`),1,'the stored id still matches');
+load({films:[open],enrichment:{open:openStored},catalogFilms:[catalog('tmdb_92',92,{title:'Без состава',directors:[{id:'tmdb_director/525',name:'Манн'}],mechanics:['heist'],prediction:strong(4.4,.8)})]});
+vm.runInContext(`report.personReader={mode:'canonical',generation:4};findsSource.personReader=null;findsSource.castOverlap='unavailable';
+films.find(film=>film.id==='open').directors=[{id:'tmdb_director/525',holder:'person:h/aaaaaaaaaaaaaaaaaaaaaaaa',name:'Манн'}];
+films.find(film=>film.id==='open').actors=[{id:'tmdb_actor/7',holder:'person:h/dddddddddddddddddddddddd',name:'Де Ниро'}];`,ui);
+assert.equal(rows().find(row=>row.film.id==='tmdb_92').label,'Ограбление','a cast-only failure keeps the film and drops only the credit');
+vm.runInContext(`typedFilm={id:'typed',title:'Тип',directors:[{id:'tmdb_director/525',holder:'person:h/aaaaaaaaaaaaaaaaaaaaaaaa',name:'Манн'}],actors:[],shows:[{channel:'Один',start:now-4*3600000,end:now-2*3600000}],catalogRoute:true,typedDetail:true,personReader:{state:'unavailable'},canonicalIdentity:'tmdb:100',tmdbId:'100'}`,ui);
+assert.equal(run(`similarCreditMode(typedFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a typed page does not borrow the Finds fence');
+
 console.log('Similar films: eligibility, ranking, limits, franchise, identity, catalog and watchlist, freshness, links, focus and no fetch passed');

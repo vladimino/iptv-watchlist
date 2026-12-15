@@ -359,8 +359,10 @@ function pageFromTyped(body){
  const display=body?.display||{},meta=body?.sections?.metadata,credits=body?.sections?.credits;
  const resolved=display.state==='resolved'&&display.title?.value?display.title.value:'';
  const people=credits?.state==='resolved'&&Array.isArray(credits.people)?credits.people:[];
- const named=person=>({id:person.personId,name:typeof person.name==='string'?person.name:(person.name?.value||'')});
- return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],directors:people.filter(person=>person.role==='director').map(named),actors:people.filter(person=>person.role!=='director').map(named),creditsState:credits?.state||'unavailable',shows:[],catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null};
+ const proved=credits?.state==='resolved';
+ const named=person=>{const id=typeof person.personId==='string'?person.personId:'';const row={id,name:typeof person.name==='string'?person.name:(person.name?.value||'')};if(proved&&id)row.holder=id;return row;};
+ const personReader=body?.personReader&&typeof body.personReader==='object'?body.personReader:{state:'unavailable'};
+ return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],directors:people.filter(person=>person.role==='director').map(named),actors:people.filter(person=>person.role!=='director').map(named),creditsState:credits?.state||'unavailable',personReader,shows:[],catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null};
 }
 function acceptsTypedDetail(id){
  if(/^tmdb_[1-9]\d{0,11}$/.test(id)||/^tmdb_tv:[1-9]\d{0,11}$/.test(id))return true;
@@ -2101,13 +2103,21 @@ function findsAiringFromLifecycle(film,now,scope,avail){
 // watched null, absent or any other value is unknown and stays «В watchlist». A stored rating still wins over watched false.
 function similarVerifiedIdentity(film){const tmdb=film?.tmdbId==null?'':String(film.tmdbId);return /^\d+$/.test(tmdb)&&film.canonicalIdentity==='tmdb:'+tmdb?'tmdb:'+tmdb:null;}
 function similarCreditIds(people){const ids=[];for(const person of people||[]){const id=typeof person?.id==='string'?person.id:'';if(id&&!ids.includes(id))ids.push(id);}return ids;}
-function similarFence(film,sourceName){if(film?.personReader&&typeof film.personReader==='object')return film.personReader;if(film?.catalogRoute||sourceName==='catalog')return findsSource?.personReader||null;return report?.personReader||null;}
+function similarFence(film,sourceName){
+ if(film?.personReader&&typeof film.personReader==='object')return film.personReader;
+ if(film?.typedDetail)return {state:'unavailable'};
+ if(film?.catalogRoute||sourceName==='catalog'){if(findsSource?.castOverlap==='unavailable')return {state:'unavailable'};return findsSource?.personReader||null;}
+ if(report?.castOverlap==='unavailable')return {state:'unavailable'};
+ return report?.personReader||null;
+}
 function similarCreditMode(leftFilm,leftSource,rightFilm,rightSource){
- const proved=fence=>fence&&(fence.mode==='legacy'||fence.mode==='canonical')&&Number.isInteger(fence.generation)?fence:null;
- const left=proved(similarFence(leftFilm,leftSource)),right=proved(similarFence(rightFilm,rightSource));
- if(!left&&!right)return 'legacy';
- if(!left||!right||left.mode!==right.mode||left.generation!==right.generation)return 'suppress';
- return left.mode;
+ const klass=fence=>{if(!fence)return 'absent';if((fence.mode==='legacy'||fence.mode==='canonical')&&Number.isInteger(fence.generation))return fence.mode;return 'unavailable';};
+ const leftFence=similarFence(leftFilm,leftSource),rightFence=similarFence(rightFilm,rightSource);
+ const left=klass(leftFence),right=klass(rightFence);
+ if(left==='unavailable'||right==='unavailable')return 'suppress';
+ if(left==='absent'&&right==='absent')return 'legacy';
+ if(left!==right||leftFence.generation!==rightFence.generation)return 'suppress';
+ return left;
 }
 function similarRoleIds(people,mode){
  if(mode==='suppress')return null;
@@ -2460,7 +2470,7 @@ async function loadCatalogNow(signal){
   if(!response.ok)throw new Error();
   const data=await response.json();
   if(!data||!Array.isArray(data.films))throw new Error();
-  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true,personReader:data.personReader&&typeof data.personReader==='object'?data.personReader:null};
+  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true,personReader:data.personReader&&typeof data.personReader==='object'?data.personReader:null,castOverlap:data.castOverlap==='unavailable'?'unavailable':null};
   renderFinds();
   return true;
  }catch{
