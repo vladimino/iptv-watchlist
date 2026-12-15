@@ -1,9 +1,9 @@
 # ADR 0259: Catalog Enrichment recovers a dead or unstarted instance on the existing two-minute tick through a cheap, domain-owned addressed path
 
-**Status:** Proposed  
-**Original decision date:** not decided (Product Owner **concept direction** of 2026-12-16, Europe/Madrid; this record is the proposal that direction asked for)  
-**Recorded at:** 2026-12-15 (UTC)  
-**Approval source:** not documented (concept direction only: [Product Owner direction on PR 1606](https://github.com/vladimino/iptv-watchlist/pull/1606#issuecomment-7753018330); the final ADR-specific disposition is still owed through the [ADR merge gate](../process/agent-workflow.md#adr-merge-gate))  
+**Status:** Accepted  
+**Original decision date:** 2026-12-16 (Europe/Madrid; concept direction of the same day preceded it)  
+**Recorded at:** 2026-12-16 (accepted after the independent design review PASS on `0e14d7d`)  
+**Approval source:** [Product Owner final disposition, ADR 0259 Accepted, 16 December 2026 (explicit «принимаю» to the Controller's recommendation), recorded on PR 1626](https://github.com/vladimino/iptv-watchlist/pull/1626#issuecomment-7753320313) for reviewed HEAD `0e14d7d` after the [independent design PASS](https://github.com/vladimino/iptv-watchlist/pull/1626#pullrequestreview-6362092787). Selected design: the shared existing two-minute firing with an independent, cheap, domain-owned Catalog Enrichment fast path and atomic D1 claim and lease admission, keeping the 15-minute housekeeping, the event-driven wake, the domain fences and honest failure diagnostics. Acceptance authorizes implementation, tests, documentation and routine delivery of this scope after review and exact-head CI; it authorizes no production run, migration, lease reset, flag, schedule, Task or Access operation, and the D6 exit is unchanged.  
 **Related work:** [AIR-814](https://trello.com/c/qW7SvUlp) (D6 catch-up; stays open until its own exit proof, which this ADR does not change); corrective implementation [PR 1606](https://github.com/vladimino/iptv-watchlist/pull/1606) (on HOLD, to be aligned after an Accepted disposition); precedent [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) decision 6 (AIR-772)  
 **Supersedes:** None. It **qualifies** [ADR 0174](0174-discovery-only-fast-recovery-cron.md) (the shared two-minute firing hosts domain-owned recovery paths, not Discovery alone, already qualified for the Producer by ADR 0238), [ADR 0219](0219-discovery-film-enrichment-and-refresh.md) decisions 2 and 6 (the reconcile cron remains the safety net; a dead owner no longer waits for it) and does not change [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) or [ADR 0247](0247-catalog-enrichment-episode-is-a-domain-entity-with-one-generation-counter.md).  
 **Superseded by:** None
@@ -93,7 +93,7 @@ flowchart TD
 
 ### 6. Staging, documentation and acceptance
 
-This ADR is **proposal only** and authorizes nothing. After an Accepted disposition, implementation is delivered separately from the ADR PR: PR 1606 is aligned to the accepted scope (diagnostic phase logging with the honest `errored` status, and the previously identified residual corrections) and the fast path is its own reviewed change. Required in that delivery: offline tests on the real migrated schema (idle, each eligible row, races with a causal `kick`, the periodic reconcile and live instances, unknown CAS outcome, not-found claim, terminal claim, absent and malformed records, unknown authority, zero idle writes), the measurements of decision 4, the update of the [scheduling architecture](../architecture/scheduling-and-orchestration.md) diagram and text, the [Enrichment reference](../reference/domain/catalog-enrichment.md), the [producer runbook](../runbooks/catalog-enrichment-producer.md) and the [scheduled-task contract](../reference/scheduled-tasks.md), with rendered QA of every changed diagram. Natural acceptance is the next ordinary instances; no artificial overload.
+This ADR, now Accepted, authorizes implementation and routine delivery of its scope only (see the approval source); implementation is delivered separately from the ADR PR: PR 1606 is aligned to the accepted scope (diagnostic phase logging with the honest `errored` status, and the previously identified residual corrections) and the fast path is its own reviewed change. Required in that delivery: offline tests on the real migrated schema (idle, each eligible row, races with a causal `kick`, the periodic reconcile and live instances, unknown CAS outcome, not-found claim, terminal claim, absent and malformed records, unknown authority, zero idle writes), the measurements of decision 4, the update of the [scheduling architecture](../architecture/scheduling-and-orchestration.md) diagram and text, the [Enrichment reference](../reference/domain/catalog-enrichment.md), the [producer runbook](../runbooks/catalog-enrichment-producer.md) and the [scheduled-task contract](../reference/scheduled-tasks.md), with rendered QA of every changed diagram. Natural acceptance is the next ordinary instances; no artificial overload.
 
 **Not decided:** any production run, flag, schedule change, migration, lease reset, Scheduled Task or Access change; the D6 exit criteria; any change to fairness, budgets, episode semantics or the Producer and Discovery paths.
 
@@ -119,10 +119,10 @@ Code-only and reversible by reverting the pull request; no data, schema or sched
 ## Evidence
 
 - **Original decision:** [Product Owner concept direction](https://github.com/vladimino/iptv-watchlist/pull/1606#issuecomment-7753018330) (PR 1606); the Controller's proposal and the recovery-envelope report on the same PR.
-- **Implementation:** none (proposal).
+- **Implementation:** not yet delivered; sequence: PR 1606 (atomic admission and diagnostic prerequisite), then the fast-path change with metered combined resource evidence and compatibility with remaining pre-fix instances.
 - **Dated verification:** not recorded. The 10 to 12 minute gaps and the six `errored` instances are AIR-814 card measurements; the cron expressions are read from `wrangler.jsonc` and `src/worker.js` on `main`.
 - **Uncertainty:** which orchestration call failed in production is unproven; the cost of the added firing share is not measured; whether a Workflow `status()` call is cheap enough per candidate, and the binding's exact not-found shape, are to be measured and pinned by tests.
 
 ## Follow-ups
 
-Corrective implementation on [AIR-814](https://trello.com/c/qW7SvUlp) after the ADR-specific disposition; documentation updates listed in decision 6.
+Corrective implementation on [AIR-814](https://trello.com/c/qW7SvUlp): PR 1606 first, then the fast-path change; documentation updates listed in decision 6; natural recovery verification afterwards.

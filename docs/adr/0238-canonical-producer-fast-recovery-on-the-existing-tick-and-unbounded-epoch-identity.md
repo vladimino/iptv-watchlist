@@ -6,7 +6,8 @@
 **Approval source:** [ADR owner decision A (Accepted), 2026-12-05, recorded by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1240#issuecomment-7434959247) for reviewed HEAD `0e7c737` after the [independent design PASS](https://github.com/vladimino/iptv-watchlist/pull/1240#pullrequestreview-6201688979). Acceptance authorizes implementation, tests, documentation and routine delivery of this scope; it does not authorize applying the migration or any production operation.  
 **Related work:** [AIR-772](https://trello.com/c/zUDQ3UiI) (stage 1); [AIR-731](https://trello.com/c/ALaWY1di) (Done; evidence scope); [RCA of the g524 timeout/replay](../evidence/orchestration/air-731-producer-g524-timeout-replay-rca-2026-12-04.md) (cited as RCA §n); [Concept Brief v2](https://trello.com/c/zUDQ3UiI#comment-6b129e159d8a199f15cc8bff) and the [independent challenge](https://trello.com/c/zUDQ3UiI#comment-6b12a9badbccff11625747d1) on the card; [PR 1240](https://github.com/vladimino/iptv-watchlist/pull/1240)  
 **Supersedes:** None (amends the recovery clauses of [ADR 0141](0141-producer-workflow-chain-protocol.md) T-2/T-3, D3R.3/D3R.5 and D5, the Discovery-only scope of [ADR 0174](0174-discovery-only-fast-recovery-cron.md), the eligibility rule of [ADR 0208](0208-producer-outcome-events-delivery-store.md) decision 3, and the shared-counter wording of [ADR 0226](0226-proof-gated-restart-of-identity-unresolved-producer-stop.md); see Decision 10)  
-**Superseded by:** None
+**Superseded by:** None  
+**Qualified by:** [ADR 0259](0259-catalog-enrichment-fast-recovery-on-the-existing-two-minute-tick.md) (Accepted 2026-12-16): the shared two-minute firing also hosts an independent Catalog Enrichment recovery path; Discovery and Producer rules are unchanged.
 
 ## Context
 
