@@ -26,7 +26,9 @@ export const SERVING_CAPS=Object.freeze({
  exportMsTotal:0,
  loadRowsWrittenTotal:0,
 });
-export const RANGE_SQL="SELECT term FROM film_search_term WHERE kind=? AND term>=? AND term<? ORDER BY term LIMIT 8";
+export const RANGE_FIRST_SQL="SELECT term FROM film_search_term WHERE kind=? AND term>=? AND term<? ORDER BY term,film_id,name_id LIMIT 1";
+export const RANGE_NEXT_SQL="SELECT term FROM film_search_term WHERE kind=? AND term>? AND term<? ORDER BY term,film_id,name_id LIMIT 1";
+export const RANGE_TERMS=8;
 export const COUNT_SQL='SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind=? AND term=? LIMIT 501)';
 
 if(classesDigest()!==CLASSES_DIGEST)throw new Error('CLASSES_DIGEST drift');
@@ -42,7 +44,8 @@ const EXACT=new Map([
  ["SELECT name FROM sqlite_master WHERE type='table' AND name IN ('film_person_authority','film_person_cas','film_person_baseline','canonical_revision')",{bucket:'control',role:'collaborator'}],
  ['SELECT version FROM schema_contract WHERE id=1',{bucket:'control',role:'collaborator'}],
  ["SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference",{bucket:'control',role:'collaborator'}],
- [RANGE_SQL,{bucket:'selectivity',role:'input'}],
+ [RANGE_FIRST_SQL,{bucket:'selectivity',role:'input'}],
+ [RANGE_NEXT_SQL,{bucket:'selectivity',role:'input'}],
  [COUNT_SQL,{bucket:'selectivity',role:'input'}],
  ["SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind='gram' AND term=? LIMIT ?)",{bucket:'selectivity',role:'reader'}],
  ["SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind='token' AND term>=? AND term<? LIMIT ?)",{bucket:'selectivity',role:'reader'}],
@@ -92,6 +95,20 @@ export function classifySql(sql,siblings=null){
 }
 
 export const SQL_SHAPES=[...EXACT.keys(),WATCHLIST_IN];
+
+function shapeTotals(entries){
+ const shapes=[];
+ const by=new Map();
+ for(const entry of entries){
+  const key=entry.shape;
+  let row=by.get(key);
+  if(!row){row={shape:key,statements:0,rows:0,providerRows:0};by.set(key,row);shapes.push(row);}
+  row.statements+=1;
+  row.rows+=entry.rows||0;
+  row.providerRows+=entry.meta?.rows_read||0;
+ }
+ return shapes;
+}
 
 function bucketTotals(entries){
  const buckets={};
@@ -237,6 +254,7 @@ function receipt(budget,extra){
   classes:extra.classes||[],
   current:extra.current||null,
   buckets:bucketTotals(extra.entries||[]),
+  shapes:shapeTotals(extra.entries||[]),
   input:bucketTotals((extra.entries||[]).filter(entry=>entry.role==='input')),
  };
 }
@@ -272,7 +290,8 @@ export async function runMeasurement({send,samples=null,budget=null}){
     if(response.http!==200)throw latchStop(active,new R2HarnessError('page_http','page refused',{http:response.http}));
     const pageEntries=opened.entries.slice(before);
     const account=reconcile(pageEntries,response.body);
-    const observed=page===0&&witnessed(klass,pageEntries,response.body);
+    const phaseSeen=witnessed(klass,pageEntries,response.body);
+    const observed=klass.id==='short_tokens'?pageEntries.some(entry=>entry.witness==='token'):page===0&&phaseSeen;
     pages.push({plan:response.body.work.plan,items:(response.body.items||[]).length,next:Boolean(response.body.next),latencyMs,observed,workBound:response.body.workBound===true,indexLag:response.body.indexLag??null,statements:account.readerStatements,readerRows:account.readerRows,witnesses:[...new Set(pageEntries.map(entry=>entry.witness).filter(Boolean))],account});
     held.elapsedMs+=latencyMs;
     cursor=response.body.next??null;
@@ -291,19 +310,30 @@ export async function runMeasurement({send,samples=null,budget=null}){
 export async function collectSamples(db){
  const out={};
  for(const kind of ['name','gram','token']){
-  const terms=await db.prepare(RANGE_SQL).bind(kind,'a','b').all();
   const rows=[];
-  for(const term of terms.results||[]){
-   const count=await db.prepare(COUNT_SQL).bind(kind,term.term).all();
-   rows.push({term:term.term,count:Number(count.results?.[0]?.n)||0});
+  let low='a';
+  let first=true;
+  while(rows.length<RANGE_TERMS){
+   const step=await db.prepare(first?RANGE_FIRST_SQL:RANGE_NEXT_SQL).bind(kind,low,'b').all();
+   const term=step.results?.[0]?.term;
+   if(!term||(!first&&term===low))break;
+   rows.push({term});
+   low=term;
+   first=false;
   }
-  out[kind]=rows;
+  const counted=[];
+  for(const term of rows){
+   const count=await db.prepare(COUNT_SQL).bind(kind,term.term).all();
+   counted.push({term:term.term,count:Number(count.results?.[0]?.n)||0});
+  }
+  out[kind]=counted;
  }
  return out;
 }
 
 const EXPECTED_PLAN={
- [RANGE_SQL]:'film_search_term',
+ [RANGE_FIRST_SQL]:'film_search_term',
+ [RANGE_NEXT_SQL]:'film_search_term',
  [COUNT_SQL]:'film_search_term',
  ["SELECT film_id,name_id FROM film_search_term WHERE kind='name' AND term=? ORDER BY film_id,name_id LIMIT ?"]:'film_search_term',
  ["SELECT film_id,name_id FROM film_search_term WHERE kind='gram' AND term=? ORDER BY film_id,name_id LIMIT ?"]:'film_search_term',

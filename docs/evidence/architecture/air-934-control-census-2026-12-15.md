@@ -14,6 +14,8 @@ The current sample `LIMIT 8` reads postings. On the fixture the gram range `a`�
 
 A repeated `sqlite_master` inventory is the plausible source of a multi-thousand provider-row charge, because the marker statement returns one row. The retained receipt cannot confirm that split.
 
-## Envelope, not applied
+## Applied offline, not a new production read
 
-Closing a request with `readServedMarker` keeps a fresh marker, fence and baseline and skips a second schema inventory. The opening `readAuthority` stays. Nothing is cached across requests. Sample the next distinct term with a keyset seek, still eight terms inside `a`–`b`, without an unbounded `DISTINCT` scan. A short-token class whose first page is filled by exact and prefix phases stays incomplete until a later page shows the token phase; the phase is not forced. Caps, the range and the class digest stay. Another production read needs a separate acceptance of this envelope.
+The closing fence of `searchFilms` and of the canonical read model uses `readServedMarker` after an opening `readAuthority` has proved the served marker. The marker, fence and baseline are read again, and the generation is compared. `displayTitles` reuses that opening gate inside the same search. There is no cross-request cache. Exact version reads stay on `readAuthority`.
+
+Samples seek the next distinct term, at most eight per kind inside `a`–`b`: 24 statements per kind, 72 across name, gram and token. Each seek returns one row. Each count stops at 501. The receipt lists provider rows by statement shape, including on STOP. A short-token class is complete when any of its three pages shows the token phase. Search semantics and the caps are unchanged. Another production read is not authorized.
