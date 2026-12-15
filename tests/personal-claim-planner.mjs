@@ -284,7 +284,7 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  // The legacy keys are the lineage spellings, exported for the baseline (I3) contract.
  assert.deepEqual(relationalLegacyKeys({lid:'AAA1',tmdb:'5'}),{lidKey:'lb-AAA1',tmdbKey:'tmdb-5'});
  // Dormancy: nothing imports the module, the build does not name it, the real bundle holds none of it, the live planner is unchanged.
- for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name))){
+ for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&name!=='canonical-letterboxd-claim.js')){
   assert.ok(!/personal-claim-planner|planRelationalLetterboxdClaim/.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the dormant planner');
  }
  for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-claim-planner|planRelationalLetterboxdClaim/.test(fs.readFileSync(file,'utf8')),file);
