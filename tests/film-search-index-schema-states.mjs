@@ -325,8 +325,16 @@ for(const owner of ['d1','r2'])for(const name of Object.keys(allCalls)){
   if(kind==='v67absent')assert.deepEqual(indexTables(w.file),[],kind+': the absent schema stays absent after the merge');
  }
  for(const kind of ['v67absent']){
-  assert.deepEqual(runs[kind].batches,runs.v59.batches,kind+': the merge batches equal the legacy ones');
-  assert.deepEqual(runs[kind].reads,runs.v59.reads,kind+': the merge reads equal the legacy ones');
+  const discovery=batches=>batches.flat().filter(([text])=>/UPDATE film SET discovered_at_ms=/.test(text));
+  const rest=batches=>batches.map(batch=>batch.filter(([text])=>!/UPDATE film SET discovered_at_ms=/.test(text)));
+  assert.equal(discovery(runs.v59.batches).length,0);
+  assert.equal(discovery(runs[kind].batches).length,1,kind+': the current chain adds the discovery-order merge and nothing else');
+  assert.deepEqual(rest(runs[kind].batches),rest(runs.v59.batches),kind+': the merge batches equal the legacy ones aside from discovery order');
+  const probe=reads=>reads.filter(([text])=>text.includes("name='film_discovery_order'"));
+  const other=reads=>reads.filter(([text])=>!text.includes("name='film_discovery_order'"));
+  assert.equal(probe(runs.v59.reads).length,0);
+  assert.equal(probe(runs[kind].reads).length,1,kind+': the current chain probes the discovery-order index');
+  assert.deepEqual(other(runs[kind].reads),other(runs.v59.reads),kind+': the merge reads equal the legacy ones aside from the discovery-order probe');
   assert.deepEqual(runs[kind].rows,runs.v59.rows,kind+': the merge leaves the same canonical rows');
  }
 }
