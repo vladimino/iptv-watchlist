@@ -43,6 +43,7 @@ export const COMPLETION_CLASS_IDS=['substring_dense','short_tokens'];
 // Interior trigrams, not a lexicographic scan. "the" is listed first because titles often start with it, so the selector must be able to reject it.
 export const DENSE_SHORTLIST=['the','ing','ова','ени','ция','pro','ion'];
 export const DENSE_SHORTLIST_SENDS=DENSE_SHORTLIST.length*3;
+export const DENSE_NAME_ROOM=24;
 
 if(classesDigest()!==CLASSES_DIGEST)throw new Error('CLASSES_DIGEST drift');
 
@@ -503,7 +504,7 @@ export async function selectDenseGram(db,{low=COMPLETION_LOW,high=COMPLETION_HIG
  return {term:null,count:null,sends,reason:'budget'};
 }
 
-// One direct count per listed trigram. A candidate is dense only when the bounded gram count is 501 and no name equals it or starts with it, so the first relevance page is the gram phase.
+// One direct count per listed trigram. A candidate is dense when the bounded gram count is 501 and the exact-name count plus the prefix count is at most 24, leaving one slot of the 25-item page and work inside W=200 for the gram phase. The first page must still show that phase.
 export async function selectDenseByShortlist(db,{terms=DENSE_SHORTLIST,sendsBudget=DENSE_SHORTLIST_SENDS}={}){
  let sends=0;
  for(const term of terms){
@@ -516,7 +517,7 @@ export async function selectDenseByShortlist(db,{terms=DENSE_SHORTLIST,sendsBudg
   const n=Number(count.results?.[0]?.n)||0;
   const exactCount=Number(exact.results?.[0]?.n)||0;
   const prefixCount=Number(prefix.results?.[0]?.n)||0;
-  if(n>=501&&exactCount===0&&prefixCount===0)return {term,count:n,exactCount,prefixCount,sends,reason:null};
+  if(n>=501&&exactCount+prefixCount<=DENSE_NAME_ROOM)return {term,count:n,exactCount,prefixCount,sends,reason:null};
  }
  return {term:null,count:null,exactCount:null,prefixCount:null,sends,reason:sends?'no_sample':'budget'};
 }
