@@ -247,13 +247,14 @@ export async function receiptsAvailable(env){return (await receiptsStatus(env))!
 export const OPERATION_KEY_MIN_VERSION=39;
 // ADR 0252: a key has NO lifetime capacity (the former cap of 100 and its refusal `operation_key_history_exhausted` are removed). Growth is bounded by the callers' retry cadence, and reads are bounded by the protocol, never by the total.
 // Whether the receipt table has the operation key column (schema 39). An unreadable catalog throws (the caller's own query would fail the same way).
-async function keyedColumn(db){
- return Number((await one(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt' AND sql LIKE '%operation_key%'"))?.n)===1;
+async function keyedColumn(env){
+ // A present column only moves forward. A positive answer is reused inside an existing gateReuse; absence is read every time and kept nowhere.
+ return reuseSchemaFact(env,'receipt_keyed_column',async()=>Number((await one(database(env),"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt' AND sql LIKE '%operation_key%'"))?.n)===1,value=>value===true);
 }
 // The operation key of a stored receipt, or null (no key, or no such column).
-async function operationKeyOfReceipt(db,requestId){
- if(!(await keyedColumn(db)))return null;
- return (await one(db,'SELECT operation_key FROM canonical_write_receipt WHERE request_id=?',[requestId]))?.operation_key??null;
+async function operationKeyOfReceipt(env,requestId){
+ if(!(await keyedColumn(env)))return null;
+ return (await one(database(env),'SELECT operation_key FROM canonical_write_receipt WHERE request_id=?',[requestId]))?.operation_key??null;
 }
 // A lowercase namespace, a colon, then the request id alphabet; at most 200. An identifier, never a payload (the SQL CHECK is the same rule, the namespace length aside).
 const OPERATION_KEY=/^[a-z][a-z0-9_]{0,31}:[A-Za-z0-9:._/=+@-]+$/;
@@ -333,7 +334,7 @@ export async function listReceipts(env,{states=NON_TERMINAL,dueBefore=null,limit
  if(!list.length)return [];
  // AIR-600 (PR #995 review): a receipt with an operation key belongs to the keyed protocol (src/receipt-operation-key.js), which abandons and reserves anew; the legacy reconciler never selects,
  // replays, settles or abandons one, and keyed rows never use up its bounded window. Below schema 39 there is no such column and the list is exactly what it was.
- const where=(await keyedColumn(db)?'operation_key IS NULL AND ':'')+'state IN ('+list.map(()=>'?').join(',')+')'+(dueBefore?' AND next_attempt_at<=?':'')+(origin!==null?' AND origin=?':'');
+ const where=(await keyedColumn(env)?'operation_key IS NULL AND ':'')+'state IN ('+list.map(()=>'?').join(',')+')'+(dueBefore?' AND next_attempt_at<=?':'')+(origin!==null?' AND origin=?':'');
  return (await many(db,'SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE '+where+' ORDER BY next_attempt_at,request_id LIMIT ?',[...list,...(dueBefore?[dueBefore]:[]),...(origin!==null?[origin]:[]),cap])).map(view);
 }
 
@@ -623,7 +624,7 @@ export async function receiptedWrite(env,input,hooks){
  // Under a key an id that already exists is another caller's reservation of the same content at the same history: this attempt is the loser.
  if(keyed&&!created)throw failed('operation_key_moved');
  // Without a key, an existing receipt that HAS one is never replayed, settled or abandoned here: it belongs to the keyed protocol.
- if(!keyed&&!created&&(await operationKeyOfReceipt(database(env),row.requestId))!==null)throw failed('receipt_conflict');
+ if(!keyed&&!created&&(await operationKeyOfReceipt(env,row.requestId))!==null)throw failed('receipt_conflict');
  if(!sameRequest(row,request))throw failed('receipt_conflict');
  if(row.state==='applied')return {ran:false,state:'applied',already:true,receipt:row};
  if(row.state==='abandoned')return {ran:false,state:'abandoned',receipt:row};
@@ -726,7 +727,7 @@ export async function abandonOrphanReceipt(env,{requestId,expect,errorClass='ope
  const exact=row.operation===expect.operation&&row.origin===expect.origin&&row.target.kind===expect.target.kind&&row.target.id===expect.target.id
   &&(expect.digest===undefined||row.contentDigest===expect.digest)&&(expect.attempts===undefined||row.attempts===expect.attempts)&&(expect.markerGeneration===undefined||row.markerGeneration===expect.markerGeneration);
  if(!exact)return {state:'refused',reason:'receipt_not_exact'};
- if((await operationKeyOfReceipt(database(env),row.requestId))!==null)return {state:'refused',reason:'keyed_receipt'};
+ if((await operationKeyOfReceipt(env,row.requestId))!==null)return {state:'refused',reason:'keyed_receipt'};
  if(row.state==='applied')return {state:'applied',receipt:row};
  if(row.state==='abandoned')return row.errorClass===errorClass?{state:'abandoned',already:true,receipt:row}:{state:'refused',reason:'abandoned_other_class'};
  if(row.state!=='pending'&&row.state!=='unknown'&&row.state!=='failed')return {state:'refused',reason:'state_not_recoverable'};

@@ -10,7 +10,7 @@
 // - catalogFilmFactsById (AIR-939): year and trusted movie claims addressed only by film.id, with no spelling lookup and no copy onto another id. The caller fences the marker.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
-import {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readSource} from './film-person-authority.js';
+import {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {externalIdProjection,resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
@@ -93,7 +93,7 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
   if(error?.code)throw error;
   throw failed('canonical_read_unavailable',error);
  }
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  return result;
 }
@@ -198,7 +198,7 @@ export async function catalogFilmIdentityBridge(env,id){
   if(error?.code)throw error;
   throw failed('canonical_read_unavailable',error);
  }
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  return found;
 }
@@ -470,7 +470,7 @@ export async function catalogFilmIdentityProofs(env,filmIds,options){
   if(error?.code)throw error;
   throw failed('canonical_read_unavailable',error);
  }
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  return out;
 }
@@ -542,7 +542,7 @@ export async function catalogStartedFilm(env,id,titleReader){
   if(!retired)row=await one(db,STARTED_SQL,[bridge.filmId]);
  }catch(error){throw failed('canonical_read_unavailable',error);}
  if(retired){
-  const again=await readAuthority(env);
+  const again=await readServedMarker(env);
   if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
   return {state:'retired',generation:gate.generation};
  }
@@ -565,7 +565,7 @@ export async function catalogStartedFilm(env,id,titleReader){
    display=startedDisplay(titles.get(bridge.filmId),row.original_title);
   }
  }else display=startedDisplay(null,row.original_title);
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  const originalTitle=typeof row.original_title==='string'&&row.original_title.trim()?row.original_title.trim():null;
  return {state:'found',generation:gate.generation,film:{filmId:bridge.filmId,title:display.title,titleState:display.titleState,originalTitle,year:Number.isInteger(row.year)?row.year:null,tmdb:bridge.tmdb,...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})}};
@@ -588,7 +588,7 @@ export async function catalogStartedTitle(env,admitted,titleReader){
   const reason=typeof error?.code==='string'&&/^[a-z][a-z0-9_]{1,63}$/.test(error.code)?error.code:'title_unavailable';
   display={title:null,titleState:'unavailable',titleReason:reason};
  }
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  return {filmId:admitted.filmId,tmdb:admitted.tmdb??null,year:admitted.year??null,originalTitle:admitted.originalTitle??null,title:display.title,titleState:display.titleState,...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})};
 }
@@ -633,7 +633,7 @@ export async function verifiedLetterboxdMovies(env,lids){
 }
 
 export async function catalogReaderStill(env,gate){
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!==gate.state||again.generation!==gate.generation)throw failed('film_person_generation_moved');
 }
 
