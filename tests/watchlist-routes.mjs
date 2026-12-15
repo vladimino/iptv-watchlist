@@ -812,11 +812,11 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  let response;try{response=await bundle.worker.fetch(new Request(SITE+'/api/programme'),env,{waitUntil(){}});}finally{console.log=log;}
  const body=await response.json();
  assert.equal(response.status,200,JSON.stringify(body).slice(0,300));
- assert.deepEqual(body.films.find(film=>film.id==='w1').directors,[{id:'keep',name:'Анна',original:'Анна'}],'one holder, the redirect target, the shared name');
+ assert.deepEqual(body.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'one holder, the redirect target, the shared name');
  const watch=await bundle.worker.fetch(new Request(SITE+'/api/watchlist'),env,{waitUntil(){}});
  const watchBody=await watch.json();
  assert.equal(watch.status,200);
- assert.deepEqual(watchBody.films.find(film=>film.id==='w1').directors,[{id:'keep',name:'Анна',original:'Анна'}],'the watchlist response uses the same canonical cast');
+ assert.deepEqual(watchBody.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'the watchlist response uses the same canonical cast');
  assert.deepEqual(seen,[2,2],'each response reads the two resolved films once');
  const back=await seed(people+films+credits+canonical+`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
  const rolled=await call('/api/watchlist',back);
@@ -840,7 +840,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const ident=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:other',1,'${AT}'),('film:bad',1,'${AT}'),('film:tmdb:999',1,'${AT}'),('film:cyclea',1,'${AT}'),('film:cycleb',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:other','letterboxd','lidclaim',1,0,NULL),('film:bad','letterboxd','lidbad',1,1,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:other','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}'),('film:tmdb:999','person:tmdb_director/1','person:keep','actor','legacy',0,'${AT}');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:cyclea','film:cycleb','${AT}'),('film:cycleb','film:cyclea','${AT}');`);
  const castDb=d1Standin(ident.file);
  const resolved=await catalogEmbeddedCast({DB:castDb},[{id:'lidclaim',tmdbId:'999',tmdbLink:{status:'resolved',link:{type:'movie',id:'999'}}},{id:'lidtv',tmdbId:'90',tmdbLink:{status:'resolved',link:{type:'tv',id:'90'}}},{id:'lidbad'},{id:'cyclea'},{id:'tmdb_90'}]);
- assert.deepEqual(resolved.cast.get('lidclaim').directors,[{id:'keep',name:'Анна',original:'Анна'}],'the trusted lid claim wins over a different movie id');
+ assert.deepEqual(resolved.cast.get('lidclaim').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'the trusted lid claim wins over a different movie id');
  assert.equal(resolved.cast.get('lidtv').creditsUnavailable,true,'a tv link does not borrow the movie row');
  assert.equal(resolved.cast.get('lidbad').creditsUnavailable,true,'a conflicting claim is withheld');
  assert.equal(resolved.cast.get('cyclea').creditsUnavailable,true,'a redirect cycle is withheld');
@@ -865,7 +865,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const rev=id=>Number(alias.db.sql("SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='"+id+"'),0) AS r")[0].r);
  await mergeFilms({DB:d1Standin(alias.file)},{from:'film:lid-a',to:'film:lid-b',expected:{from:rev('film:lid-a'),to:rev('film:lid-b')},at:AT,evidence:{verified:true}});
  const aliasCast=await catalogEmbeddedCast({DB:d1Standin(alias.file)},[{id:'lid-a'},{id:'lid-b'}]);
- assert.deepEqual(aliasCast.cast.get('lid-a').directors,[{id:'keep',name:'Анна',original:'Анна'}],'the retired address follows the merge redirect');
+ assert.deepEqual(aliasCast.cast.get('lid-a').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'the retired address follows the merge redirect');
  assert.deepEqual(aliasCast.cast.get('lid-b').directors,aliasCast.cast.get('lid-a').directors,'both verified lids serve the survivor cast');
  const contested=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:clean',1,'${AT}'),('film:rival',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:clean','letterboxd','cleanlid',1,0,NULL),('film:clean','tmdb','42424244',1,0,NULL),('film:rival','tmdb','42424244',0,1,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:clean','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`);
  const contestedCast=await catalogEmbeddedCast({DB:d1Standin(contested.file)},[{id:'cleanlid'}]);
@@ -879,16 +879,37 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const movedClaim=d1Standin(ident.file);const claimBatch=movedClaim.batch.bind(movedClaim);movedClaim.batch=async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))movedClaim.sql("UPDATE film_external_id SET film_id='film:bad' WHERE scheme='letterboxd' AND value='lidclaim'");return claimBatch(statements);};
  await assert.rejects(catalogEmbeddedCast({DB:movedClaim},[{id:'lidclaim'}]),/canonical_read_unavailable/,'a requested claim that changes owner refuses');
  let budget='';
- for(let i=0;i<40;i++)budget+=`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:b${i}',1,'${AT}');`;
- const manyFilms=await seed(people+films+credits+canonical+budget);
- let creditStatements=0;
- const budgetDb=d1Standin(manyFilms.file,{onBatch:async statements=>{creditStatements+=statements.filter(item=>/holder_revision/.test(item.text)).length;}});
- const heapBefore=process.memoryUsage().heapUsed;
- const budgetCast=await catalogEmbeddedCast({DB:budgetDb},Array.from({length:40},(_,i)=>({id:'b'+i})));
- const heapDelta=process.memoryUsage().heapUsed-heapBefore;
- assert.equal(creditStatements,40,'every resolved film is read');
- assert.equal([...budgetCast.cast.values()].filter(item=>item.creditsUnavailable).length,0,'no film is dropped to a response cap');
- assert.ok(heapDelta<16*1024*1024,'the cast projection stays within 16 MB of heap for 40 empty films, delta '+heapDelta);
+ for(let i=0;i<8;i++){
+  budget+=`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:b${i}',1,'${AT}');`;
+  budget+=`INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:b${i}d','b${i}d',1,'${AT}'),('person:b${i}a','b${i}a',1,'${AT}'),('person:b${i}c','b${i}c',1,'${AT}');`;
+  budget+=`INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('person:b${i}d','person:b${i}d','tmdb','${AT}','${AT}'),('person:b${i}a','person:b${i}a','tmdb','${AT}','${AT}'),('person:b${i}c','person:b${i}c','tmdb','${AT}','${AT}');`;
+  budget+=`INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('person:b${i}d','person:b${i}d','name','Режиссёр ${i}','tmdb','original','${AT}'),('person:b${i}a','person:b${i}a','name','Актёр ${i}','tmdb','original','${AT}'),('person:b${i}c','person:b${i}c','name','Второй ${i}','tmdb','original','${AT}');`;
+  budget+=`INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:b${i}','person:b${i}d','person:b${i}d','director','legacy',0,'${AT}'),('film:b${i}','person:b${i}a','person:b${i}a','actor','legacy',1,'${AT}'),('film:b${i}','person:b${i}c','person:b${i}c','actor','legacy',2,'${AT}');`;
+ }
+ for(let i=0;i<8;i++)budget+=`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:other${i}',1,'${AT}');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:other${i}','person:tmdb_actor/1','person:keep','director','legacy',${i},'${AT}');`;
+ const measure=async mode=>{
+  const made=await seed(people+films+credits+budget+(mode==='canonical'?canonical:''));
+  let holderStatements=0,statements=0,rows=0;
+  const db=d1Standin(made.file,{onBatch:async statementsIn=>{statements+=statementsIn.length;for(const item of statementsIn){if(/holder_revision/.test(item.text))holderStatements++;}},onQuery:async text=>{statements++;if(/holder_revision/.test(text))holderStatements++;}});
+  const real=db.batch.bind(db);
+  db.batch=async statementsIn=>{const answers=await real(statementsIn);for(const answer of answers)rows+=(answer?.results||[]).length;return answers;};
+  const heapBefore=process.memoryUsage().heapUsed;
+  const cast=await catalogEmbeddedCast({DB:db},Array.from({length:8},(_,i)=>({id:'b'+i,directors:[{id:'stored',name:'Stored'}],actors:[{id:'stored-a',name:'Stored'}]})));
+  const heapDelta=process.memoryUsage().heapUsed-heapBefore;
+  const one=cast.cast?.get('b0');
+  return {holderStatements,statements,rows,heapDelta,directors:one?.directors.length??null,actors:one?.actors.length??null,unavailable:cast.cast?[...cast.cast.values()].filter(item=>item.creditsUnavailable).length:null};
+ };
+ const legacyCast=await measure('legacy');
+ const canonicalCast=await measure('canonical');
+ assert.equal(legacyCast.holderStatements,0,'legacy overlay reads no credit row');
+ assert.equal(canonicalCast.holderStatements,8,'canonical overlay reads each requested film once');
+ assert.equal(legacyCast.directors,null);
+ assert.equal(canonicalCast.directors,1);assert.equal(canonicalCast.actors,2);
+ assert.equal(canonicalCast.unavailable,0);
+ assert.ok(canonicalCast.heapDelta<16*1024*1024,'populated cast stays within 16 MB, delta '+canonicalCast.heapDelta);
+ const over=await seed(people+films+credits+canonical);
+ await assert.rejects(catalogEmbeddedCast({DB:d1Standin(over.file)},Array.from({length:20001},(_,i)=>({id:'x'+i}))),/canonical_read_unavailable/,'a list past the existing film cap refuses instead of scanning');
+ console.log('AIR-764 similar cast cost: legacy statements '+legacyCast.statements+' rows '+legacyCast.rows+' heap '+legacyCast.heapDelta+'; canonical statements '+canonicalCast.statements+' holder '+canonicalCast.holderStatements+' rows '+canonicalCast.rows+' heap '+canonicalCast.heapDelta);
  const catalogPayload=JSON.stringify({id:'tmdb_90',tmdbId:'90',canonicalIdentity:'tmdb:90',title:'Catalog Film',directors:[{id:'actor/old',name:'Legacy'}],actors:[],shows:[]});
  const catalogSql=people+films+credits+canonical+`INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:90','person:tmdb_actor/1','person:keep','director','legacy',4,'${AT}');UPDATE discovery_authority SET programme_run_id='${RUN2}' WHERE id=1;INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,generation,state,payload_json) VALUES ('tmdb_90','90','movie','tmdb:90',1,'current','${catalogPayload.replace(/'/g,"''")}');`;
  const catalogMade=await seed(catalogSql);
@@ -897,8 +918,31 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(catalogResponse.status,200,JSON.stringify(catalogResponse.body).slice(0,240));
  const catalogFilm=(catalogResponse.body.catalogFilms||[]).find(film=>film.id==='tmdb_90');
  assert.ok(catalogFilm,JSON.stringify({part:catalogResponse.body.catalogPart,ids:(catalogResponse.body.catalogFilms||[]).map(film=>film.id)}));
- assert.deepEqual(catalogFilm.directors,[{id:'keep',name:'Анна',original:'Анна'}],'canonical mode replaces the catalog film cast');
+ assert.deepEqual(catalogFilm.directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'canonical mode replaces the catalog film cast');
  assert.equal(catalogFilm.shows[0].channel,'Ch 1','catalog shows stay on the presented film');
+ {
+  const countReads=async(file,pathname)=>{let holder=0;const db=d1Standin(file,{onBatch:async statements=>{holder+=statements.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async text=>{if(/holder_revision/.test(text))holder++;}});const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:catalogMade.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});return {status:response.status,body:await response.json(),holder};};
+  const discovery=await countReads(catalogMade.file,'/api/catalog/film/90');
+  assert.equal(discovery.status,200,JSON.stringify(discovery.body).slice(0,240));
+  assert.deepEqual(discovery.body.film.directors,[{id:'keep',holder:'person:keep',name:'Анна'}]);
+  assert.deepEqual(discovery.body.film.personReader,{mode:'canonical',generation:1});
+  assert.equal(discovery.holder,1,'the Discovery page uses the shared overlay once');
+  const retainedSql=catalogSql+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:91',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:91','tmdb','91',1,0,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:91','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`;
+  const retainedMade=await seed(retainedSql);
+  const retained=await countReads(retainedMade.file,'/api/catalog/film/91');
+  assert.equal(retained.status,200,JSON.stringify(retained.body).slice(0,240));
+  assert.equal(retained.body.film.directors[0].holder,'person:keep');
+  assert.equal(retained.body.film.personReader.mode,'canonical');
+  assert.equal(retained.holder,0,'the retained page proves its own cast and is not overlaid again');
+  const available=async mode=>{const made=await seed(catalogSql+(mode==='canonical'?'':`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`));let statements=0,holder=0;const db=d1Standin(made.file,{onBatch:async statementsIn=>{statements+=statementsIn.length;holder+=statementsIn.filter(item=>/holder_revision/.test(item.text)).length;},onQuery:async()=>{statements++;}});const response=await bundle.worker.fetch(new Request(SITE+'/api/catalog/available'),{BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});const body=await response.json();return {status:response.status,films:(body.films||[]).length,holder:body.films?.[0]?.directors?.[0]?.holder||null,statements,creditStatements:holder,reason:body.reason||null,castOverlap:body.castOverlap||null};};
+  const legacyAvailable=await available('legacy');
+  const canonicalAvailable=await available('canonical');
+  console.log('AIR-764 available cast: legacy '+JSON.stringify(legacyAvailable)+' canonical '+JSON.stringify(canonicalAvailable));
+  assert.equal(legacyAvailable.status,canonicalAvailable.status,'the same films answer in both person modes');
+  assert.equal(legacyAvailable.films,canonicalAvailable.films);
+  if(canonicalAvailable.status===200&&canonicalAvailable.films)assert.equal(canonicalAvailable.holder,'person:keep');
+  assert.ok(canonicalAvailable.creditStatements>=legacyAvailable.creditStatements);
+ }
  const legacyFlip=await seed(people+films+credits);
  let legacyStamps=0;
  const legacyDb=d1Standin(legacyFlip.file,{onQuery:async text=>{if(/FROM canonical_person_authority/.test(text)){legacyStamps++;if(legacyStamps===2)legacyFlip.db.sql("UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1");}}});

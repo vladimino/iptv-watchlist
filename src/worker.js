@@ -368,7 +368,7 @@ function catalogLifecycle(shows,runtime,now){
   availableUntil:archiveUntil===null?null:new Date(archiveUntil).toISOString(),
   availability:{state,label,appearsAt,appearsAtKnown,appearsAtEstimated,archiveUntil,onAir}};
 }
-function catalogPerson(person){return {id:String(person.id),name:person.name||person.original||null};}
+function catalogPerson(person){const out={id:String(person.id),name:person.name||person.original||null};if(typeof person.holder==='string'&&person.holder)out.holder=person.holder;return out;}
 // Poster fallback from the stored Letterboxd metadata cache (`metadata.json`). Nothing is fetched or invented. A cached poster is
 // reused for the same stored id (cached TMDB id equal or absent) or for the same TMDB id, and only while every cached record for that
 // key agrees: once two records disagree the key is conflicted for good, whatever records follow and in whatever order. A conflicted
@@ -627,6 +627,7 @@ function catalogFilmPage({film:stored,programmeRunId,completedOnly=false,index,a
  const future=shows.filter(show=>Number(show.start)>now);
  return {id,tmdbId,canonicalIdentity:'tmdb:'+tmdbId,title:film.title||null,original:film.original||null,year:film.year??null,runtime:film.runtime??null,genres:Array.isArray(film.genres)?film.genres:[],poster:artwork.poster,url:film.url||null,...(letterboxdUrl?{letterboxdUrl}:{}),
   directors:(film.directors||[]).map(catalogPerson),actors:(film.actors||[]).map(catalogPerson),
+  ...(film.personReader&&typeof film.personReader==='object'?{personReader:film.personReader}:{}),
   // AIR-656: the canonical fallback's honest completeness: truncated by the read bound, and credits omitted for lack of a usable name. Absent on a complete, fully named cast.
   ...(film.creditsPartial===true?{creditsPartial:true}:{}),...(Number.isInteger(film.creditsUnnamed)&&film.creditsUnnamed>0?{creditsUnnamed:film.creditsUnnamed}:{}),
   ...catalogLifecycle(shows,film.runtime,now),nextStart:future.length?Number(future[0].start):null,
@@ -857,6 +858,18 @@ async function catalogFilmRoute(env,tmdbId){
  let responseRunId=runId;
  let page;
  // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
+ let castProof=null,personBefore=null;
+ try{personBefore=await personReaderMark(env);}catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+ if(!found.film.personReader&&personBefore?.kind==='fenced'&&personBefore.mode==='canonical'){
+  try{castProof=await applyEmbeddedCast(env,{films:[found.film]});}
+  catch(error){
+   if(error?.code!=='canonical_read_unavailable'){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+   found.film.creditsUnavailable=true;delete found.film.directors;delete found.film.actors;found.film.personReader={state:'unavailable'};
+  }
+  if(castProof&&(castProof.kind!=='fenced'||castProof.mode!==personBefore.mode||castProof.generation!==personBefore.generation)){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';return titleReadRefusal(moved);}
+ }
+ if(!found.film.personReader&&personBefore?.kind==='fenced')found.film.personReader={mode:personBefore.mode,generation:personBefore.generation};
+ else if(!found.film.personReader&&personBefore?.kind!=='standin')found.film.personReader={state:'unavailable'};
  try{page=catalogFilmPage({film:found.film,alias,programmeRunId:runId,completedOnly:publication?.authority==='d1'&&!!pinnedRunId,index:facts,profile:freshness?profile:null,metadata,watchlist,programme,freshness:freshness||{indexed:()=>false},now});}
  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  if(aggregateActive){
@@ -880,6 +893,12 @@ async function catalogFilmRoute(env,tmdbId){
   try{await routeObservation.legacy.still();}
   catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  }
+ try{
+  if(castProof&&typeof CanonicalCatalogReader.catalogCastStill==='function')await CanonicalCatalogReader.catalogCastStill(env,castProof);
+  const again=await personReaderMark(env);
+  const stamped=page.personReader;
+  if(stamped?.mode&&(again.kind!=='fenced'||again.mode!==stamped.mode||again.generation!==stamped.generation)){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';return titleReadRefusal(moved);}
+ }catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
  return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
 }
 // The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
@@ -1073,8 +1092,17 @@ async function finishAvailableAnswer(env,answer,predictionClose,finishCompositio
  try{personBefore=await personReaderMark(env);}catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
  if(personBefore.kind==='fenced')answer.personReader={mode:personBefore.mode,generation:personBefore.generation};
  else if(personBefore.kind==='missing')answer.personReader={state:'unavailable'};
+ let castProof=null;
+ if(personBefore.kind==='fenced'&&personBefore.mode==='canonical'){
+  try{castProof=await applyEmbeddedCast(env,answer);}
+  catch(error){
+   if(error?.code==='canonical_read_unavailable'){answer.castOverlap='unavailable';castProof=null;}
+   else{const http=titleReadRefusal(error);if(http)return http;throw error;}
+  }
+  if(castProof&&(castProof.kind!=='fenced'||castProof.mode!==personBefore.mode||castProof.generation!==personBefore.generation)){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';return titleReadRefusal(moved);}
+ }
  let response;
- try{response=titled.gate?await titleReadFinish(env,titled.gate,json(answer)):json(answer);}
+ try{response=(titled.gate||castProof)?await titleReadFinish(env,titled.gate,json(answer),castProof):json(answer);}
  catch(error){const refusal=titleReadRefusal(error);if(refusal)return refusal;throw error;}
  try{if(!samePersonReader(personBefore,await personReaderMark(env))){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';throw moved;}}
  catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
@@ -3451,6 +3479,7 @@ async function routeRequest(request,env,execution){
     const publishedAt=typeof epgUxPublishedAt==='function'?epgUxPublishedAt(sync,data):null;
     if(publishedAt)presented.publishedAt=publishedAt;else delete presented.publishedAt;
     const castProof=await applyEmbeddedCast(env,presented);
+    if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
     degradedRecovered('programme');
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presented),castProof);
@@ -3472,6 +3501,7 @@ async function routeRequest(request,env,execution){
     data=await watchlistDiscoveryReadout(env,data,pinned);
     const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,titles,reviews.body);
     const castProof=await applyEmbeddedCast(env,presented);
+    if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
     degradedRecovered('watchlist');
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presented),castProof);

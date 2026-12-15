@@ -47,6 +47,7 @@ function world() {
   assert.equal(Object.values(sql(file, 'SELECT mode FROM canonical_person_authority WHERE id=1')[0])[0], 'legacy');
   const film = await page(file);
   assert.deepEqual(film.actors, [{id: 'tmdb_actor/190', name: 'Клинт (сырой ИИ)'}, {id: 'actor/clint-eastwood', name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', name: 'Gene Hackman'}]);
+  assert.equal(film.personReader.mode,'legacy','legacy carries its own fence and no holder');
   assert.equal(film.creditsPartial, undefined);
   assert.ok(select(file, 10).every(row => row.name_facts === null && row.original === null && Number(row.probe_full) === 0), 'a legacy row carries no canonical name facts');
 
@@ -55,13 +56,14 @@ function world() {
   const canonical = await page(file);
   assert.deepEqual(canonical.actors.map(item => item.id), ['tmdb_actor/190', 'tmdb_actor/191', 'tmdb_actor/192'],
     'the two legacy records of one holder are one credit; the tmdb-source row of ordinal 0 ranks after every legacy contribution');
+  assert.deepEqual(canonical.actors.map(item => item.holder), [H, B, S], 'the credit carries the holder, not a second role id');
   assert.equal(canonical.actors[0].name, 'Клинт Иствуд!', 'a member record\'s owner name outranks the holder\'s raw provisional value and its English alias');
   assert.equal(canonical.actors[1].name, 'Gene Hackman', 'a validated AI name whose scope spans another Person is no name: missing displays the original-alphabet name');
   assert.equal(canonical.actors[2].name, 'Morgan Freeman');
   assert.equal(canonical.creditsPartial, undefined, 'a complete cast is not partial');
   // a split: the member record becomes its own Person; each side is one credit, in its first contribution's place, named by its OWN member facts
   exec(file, `UPDATE person_record SET person_id='${M}' WHERE record_id='${M}';`);
-  assert.deepEqual((await page(file)).actors, [{id: 'tmdb_actor/190', name: 'Clint Eastwood'}, {id: 'actor/clint-eastwood', name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', name: 'Gene Hackman'}, {id: 'tmdb_actor/192', name: 'Morgan Freeman'}],
+  assert.deepEqual((await page(file)).actors, [{id: 'tmdb_actor/190', holder: H, name: 'Clint Eastwood'}, {id: 'actor/clint-eastwood', holder: M, name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', holder: B, name: 'Gene Hackman'}, {id: 'tmdb_actor/192', holder: S, name: 'Morgan Freeman'}],
     'after the split the holder keeps no name of the departed record (its raw AI value is no name: the original displays)');
   exec(file, `UPDATE person_record SET person_id='${H}' WHERE record_id='${M}';`);
   // the same AI value scoped to the holder alone is a provisional name: the scope check, not the value, refused it above
