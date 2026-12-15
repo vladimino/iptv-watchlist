@@ -876,8 +876,15 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const viaCast=await catalogEmbeddedCast({DB:d1Standin(via.file)},[{id:'via'}]);
  assert.equal(viaCast.cast.get('via').creditsUnavailable,true,'a redirect onto a retired movie is withheld');
  const emptyFilm=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:emptycast',1,'${AT}');`);
- const emptyDb=d1Standin(emptyFilm.file);const emptyBatch=emptyDb.batch.bind(emptyDb);emptyDb.batch=async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))emptyDb.sql("INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:emptycast','person:tmdb_actor/1','person:keep','director','legacy',0,'"+AT+"')");return emptyBatch(statements);};
- await assert.rejects(catalogEmbeddedCast({DB:emptyDb},[{id:'emptycast'}]),/canonical_read_unavailable/,'a credit added to an empty film refuses');
+ const emptyDb=d1Standin(emptyFilm.file);const emptyBatch=emptyDb.batch.bind(emptyDb);emptyDb.batch=async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))emptyDb.sql("INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:emptycast','person:tmdb_actor/1','person:keep','director','legacy',0,'"+AT+"');INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:emptycast',1,'"+AT+"') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at");return emptyBatch(statements);};
+ await assert.rejects(catalogEmbeddedCast({DB:emptyDb},[{id:'emptycast'}]),/canonical_read_unavailable/,'a credit added with its film revision bump refuses');
+ const sameCount=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:held',1,'${AT}');INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:held','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`);
+ const sameDb=d1Standin(sameCount.file);const sameBatch=sameDb.batch.bind(sameDb);sameDb.batch=async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))sameDb.sql("UPDATE film_person_credit_record SET person_id='person:tmdb_actor/1' WHERE film_id='film:held';INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:held',1,'"+AT+"') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at");return sameBatch(statements);};
+ await assert.rejects(catalogEmbeddedCast({DB:sameDb},[{id:'held'}]),/canonical_read_unavailable/,'a same-count holder rewrite that bumps the film revision refuses');
+ let creditCounts=0;
+ const quietCast=d1Standin(sameCount.file,{onQuery:async text=>{if(/COUNT\(\*\) AS n FROM film_person_credit_record/.test(text))creditCounts++;}});
+ await catalogEmbeddedCast({DB:quietCast},[{id:'w1'}]);
+ assert.equal(creditCounts,0,'the cast reader does not count credit rows');
  const movedClaim=d1Standin(ident.file);const claimBatch=movedClaim.batch.bind(movedClaim);movedClaim.batch=async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))movedClaim.sql("UPDATE film_external_id SET film_id='film:bad' WHERE scheme='letterboxd' AND value='lidclaim'");return claimBatch(statements);};
  await assert.rejects(catalogEmbeddedCast({DB:movedClaim},[{id:'lidclaim'}]),/canonical_read_unavailable/,'a requested claim that changes owner refuses');
  let budget='';
@@ -1071,6 +1078,7 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  for(const item of [legacyFinds,together[5]])assertFinds(item,storedOffer);
  assert.ok(canonicalProgramme.credits>=cohortSize,'each cohort film is read');
  assert.equal(legacyProgramme.credits,0);
+ assert.equal(canonicalProgramme.counts,0,'the cohort cast read does not count credit rows');
  assert.ok(canonicalProgramme.rows>canonicalProgramme.films,'cohortCastRows>films: rowStats counts every returned row, not one figure per route');
  const {spawnSync}=await import('node:child_process');
  const {CREDIT_SELECTION_SQL}=await import('../src/film-person-authority.js');
