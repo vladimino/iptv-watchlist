@@ -33,7 +33,7 @@ class Bucket extends MemoryBucket{
 const MIRROR=key=>key==='programme.json'||key==='watchlist.json'||/^epg\/(generations\/[^/]+\/(programme|watchlist)|published-generation)\.json$/.test(key);
 // One database per case: Film/Person open, a second published generation whose programme carries a Discovery-assigned catalog row with a stored confirmed show for TMDB 90,
 // a Watchlist snapshot [w1, new1], and (optionally) a canonical Film that owns TMDB 90 and the Letterboxd id `new1`.
-async function arrange({fresh=false,stale=0,slot=true,placeholder=false,typed=false,cohort=0,canonical='trusted',snapshot=true,storedCast=false,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
+async function arrange({fresh=false,stale=0,slot=true,placeholder=false,typed=false,cohort=0,admitted=null,canonical='trusted',snapshot=true,storedCast=false,marker="UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",mirrors=null}={}){
  const file=path.join(root,'w'+(counter++)+'.sqlite');fs.copyFileSync(scenario.dbFile,file);
  const db=d1Standin(file);db.sql(OPEN);db.sql(POST_G1_CAPTURE_SQL); // production after G1: the numbered file's batch also inserts the capture row
  // AIR-558: the view index (read by GET /api/catalog/available) is derived from D1, so the ratings domain the scenario template drops is installed again here, open.
@@ -56,7 +56,8 @@ async function arrange({fresh=false,stale=0,slot=true,placeholder=false,typed=fa
  if(snapshot){
   for(let i=0;i<stale;i++){db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:"+(200+i)+"',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+(200+i)+"','tmdb','"+(200+i)+"',1,0,NULL),('film:tmdb:"+(200+i)+"','letterboxd','st"+i+"',1,0,NULL)");}
   if(cohort){let q='';for(let i=0;i<cohort;i++){const n=1000+i;q+="INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:"+n+"',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+n+"','tmdb','"+n+"',1,0,NULL),('film:tmdb:"+n+"','letterboxd','c"+i+"',1,0,NULL);INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:tmdb:"+n+"','localization','provisional','wikidata','v1',NULL,'Когорта "+i+"',NULL,'"+PAST+"');";}db.sql(q);}
-  const out=await Watchlist.publishSnapshot(db,[member('w1','Hot Film'),...cohortFilms.map(film=>member(film.id,film.title)),...staleFilms.map(film=>member(film.id,film.title)),member('new1','New Film')],{scanId:'s1',observedAt:PAST,completedAt:PAST},{now:NOW-1000});
+  const admittedFilms=admitted==null?cohortFilms:cohortFilms.slice(0,admitted);
+  const out=await Watchlist.publishSnapshot(db,[member('w1','Hot Film'),...admittedFilms.map(film=>member(film.id,film.title)),...staleFilms.map(film=>member(film.id,film.title)),member('new1','New Film')],{scanId:'s1',observedAt:PAST,completedAt:PAST},{now:NOW-1000});
   assert.equal(out.ok,true,JSON.stringify(out));
  }
  db.sql("UPDATE watchlist_authority SET mode='epg',generation=0,writes='open' WHERE id=1;");
@@ -994,7 +995,6 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const castSql=mode=>{
   let sql='';
   for(const [id,role,name] of roster)sql+="INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('"+id+"','"+role+"',1,'"+PAST+"');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('"+id+"','"+id+"','tmdb','"+PAST+"','"+PAST+"');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('"+id+"','"+id+"','name','"+name+"','tmdb','original','"+PAST+"');";
-  for(let i=400;i<cohortSize;i++)sql+="INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:"+(1000+i)+"',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+(1000+i)+"','tmdb','"+(1000+i)+"',1,0,NULL),('film:tmdb:"+(1000+i)+"','letterboxd','c"+i+"',1,0,NULL);";
   for(let i=0;i<cohortSize;i++){
    const d=roster[i%2],a=roster[2+(i%2)];
    sql+="INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:"+(1000+i)+"','"+d[0]+"','"+d[0]+"','director','legacy',0,'"+PAST+"'),('film:tmdb:"+(1000+i)+"','"+a[0]+"','"+a[0]+"','actor','legacy',1,'"+PAST+"');";
@@ -1017,20 +1017,28 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
   assert.equal(out.ok,true,upto+' '+JSON.stringify(out));
  };
  const measureRoute=async(made,pathname)=>{
-  const rowStats={read:0,written:0};let statements=0,credits=0;
-  const db=d1Standin(made.file,{rowStats,onBatch:async list=>{statements+=list.length;for(const item of list)if(/holder_revision/.test(item.text))credits++;},onQuery:async text=>{statements++;if(/holder_revision/.test(text))credits++;}});
+  const rowStats={read:0,written:0};let statements=0,invocations=0,credits=0,names=0,counts=0,proofs=0,other=0;const otherKinds=new Map();
+  const heap=[];
+  const note=()=>heap.push(process.memoryUsage().heapUsed);
+  const classify=text=>{if(/holder_revision/.test(text))credits++;else if(/person_dimension|person_record_alias|person_localization_source/.test(text))names++;else if(/COUNT\(\*\) AS n FROM film_person_credit_record/.test(text))counts++;else if(/canonical_revision|canonical_person_authority/.test(text))proofs++;else {other++;const key=text.replace(/\s+/g,' ').slice(0,72);otherKinds.set(key,(otherKinds.get(key)||0)+1);}};
+  const db=d1Standin(made.file,{rowStats,onBatch:async list=>{invocations++;statements+=list.length;if(invocations%200===1)note();for(const item of list)classify(item.text);},onQuery:async text=>{invocations++;statements++;classify(text);}});
+  const bucketWrites=made.bucket.writes.length;
+  note();
   const response=await bundle.worker.fetch(new Request(SITE+pathname),{BUCKET:made.bucket,DB:db,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
   const body=await response.json();
-  const sample=(body.films||[]).find(film=>film.id==='c0')||null;
-  const offer=(body.films||[]).find(film=>film.id==='tmdb_91')||null;
-  const heap=process.memoryUsage();
-  return {status:response.status,films:Array.isArray(body.films)?body.films.length:null,sample:sample&&{directors:sample.directors,actors:sample.actors},offer:offer&&{directors:offer.directors,actors:offer.actors},error:body.error||body.reason||null,statements,rows:rowStats.read,credits,heap:heap.heapUsed};
+  note();
+  const pick=id=>(body.films||[]).find(film=>film.id===id)||null;
+  const cast=film=>film&&{directors:film.directors,actors:film.actors};
+  return {status:response.status,films:Array.isArray(body.films)?body.films.length:null,ids:(body.films||[]).map(film=>film.id),early:cast(pick('c0')),late:cast(pick('c1001')),offer:cast(pick('tmdb_91')),error:body.error||body.reason||null,statements,invocations,rows:rowStats.read,written:rowStats.written,bucketWrites:made.bucket.writes.length-bucketWrites,credits,names,counts,proofs,other,otherTop:[...otherKinds.entries()].sort((a,b)=>b[1]-a[1]).slice(0,5),heap};
  };
  const prepare=async mode=>{
-  const made=await arrange({typed:true,cohort:400,canonical:'trusted',storedCast:true});
+  const made=await arrange({typed:true,cohort:cohortSize,admitted:400,canonical:'trusted',storedCast:true});
   made.db.sql(castSql(mode));
   await grow(made,900);
   await grow(made,cohortSize);
+  await settle(made);
+  const pending=Number(made.db.sql("SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE state='pending'")[0].n);
+  assert.equal(pending,0,'every cohort admission is settled');
   const start=NOW-3600000,end=NOW+3600000;
   const offer={id:'tmdb_91',tmdbId:'91',canonicalIdentity:'tmdb:91',title:'Off List',original:'Off List',year:2020,runtime:100,genres:[],directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}],shows:[{channelId:'c1',channel:'Ch 1',start,end}],showsProgrammeRunId:RUN2};
   const profileBody=JSON.parse(made.bucket.objects.get('enrichment/profile/current.json').text);
@@ -1051,26 +1059,40 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const legacyWatch=await measureRoute(legacyMade,'/api/watchlist');
  const legacyFinds=await measureRoute(legacyMade,'/api/catalog/available');
  const together=await Promise.all([canonicalMade,legacyMade].flatMap(made=>['/api/programme','/api/watchlist','/api/catalog/available'].map(pathname=>measureRoute(made,pathname))));
- const brief=item=>({status:item.status,films:item.films,credits:item.credits,rows:item.rows,sample:item.sample,offer:item.offer,error:item.error,heap:item.heap});
- console.log('AIR-946 cohort cast '+JSON.stringify({canonicalProgramme:brief(canonicalProgramme),canonicalWatch:brief(canonicalWatch),canonicalFinds:brief(canonicalFinds),legacyProgramme:brief(legacyProgramme),legacyWatch:brief(legacyWatch),legacyFinds:brief(legacyFinds),together:together.map(brief)}));
- assert.equal(canonicalProgramme.status,200);
- assert.equal(canonicalProgramme.films,cohortSize+2);
- assert.equal(canonicalWatch.films,cohortSize+2);
- assert.deepEqual(canonicalProgramme.sample.directors.map(person=>person.holder),['person:d0']);
- assert.deepEqual(canonicalProgramme.sample.actors.map(person=>person.holder),['person:a0']);
- assert.equal(canonicalProgramme.sample.directors[0].name,'Режиссёр 0');
+ const expected=[member('w1','Hot Film'),...Array.from({length:cohortSize},(_,i)=>member('c'+i,'Cohort '+i)),member('new1','New Film')].map(film=>film.id);
+ const canonicalCast={directors:[{id:'d0',name:'Режиссёр 0',holder:'person:d0',original:'Режиссёр 0'}],actors:[{id:'a0',name:'Актёр 0',holder:'person:a0',original:'Актёр 0'}]};
+ const laterCast={directors:[{id:'d1',name:'Режиссёр 1',holder:'person:d1',original:'Режиссёр 1'}],actors:[{id:'a1',name:'Актёр 1',holder:'person:a1',original:'Актёр 1'}]};
+ const storedEarly={directors:[{id:'stored-d0',name:'Stored director 0'}],actors:[{id:'stored-a0',name:'Stored actor 0'}]};
+ const storedLate={directors:[{id:'stored-d1',name:'Stored director 1'}],actors:[{id:'stored-a1',name:'Stored actor 1'}]};
+ const storedOffer={directors:[{id:'actor/old',name:'Legacy'}],actors:[{id:'actor/old2',name:'Stored'}]};
+ const brief=item=>({status:item.status,films:item.films,statements:item.statements,invocations:item.invocations,rows:item.rows,written:item.written,bucketWrites:item.bucketWrites,credits:item.credits,names:item.names,counts:item.counts,proofs:item.proofs,other:item.other,otherTop:item.otherTop,heap:Math.max(...item.heap)});
+ console.log('AIR-946 cohort cast '+JSON.stringify({canonicalProgramme:brief(canonicalProgramme),canonicalWatch:brief(canonicalWatch),canonicalFinds:brief(canonicalFinds),legacyProgramme:brief(legacyProgramme),legacyWatch:brief(legacyWatch),legacyFinds:brief(legacyFinds)}));
+ const sameList=item=>{assert.equal(item.status,200);assert.deepEqual(item.ids,expected);assert.equal(item.written,0);assert.equal(item.bucketWrites,0);};
+ for(const item of [canonicalProgramme,canonicalWatch,legacyProgramme,legacyWatch])sameList(item);
+ assert.deepEqual(canonicalProgramme.early,canonicalCast);
+ assert.deepEqual(canonicalProgramme.late,laterCast);
+ assert.deepEqual(canonicalWatch.early,canonicalCast);
+ assert.deepEqual(canonicalWatch.late,laterCast);
+ assert.deepEqual(legacyProgramme.early,storedEarly);
+ assert.deepEqual(legacyProgramme.late,storedLate);
+ assert.deepEqual(legacyWatch.early,storedEarly);
+ assert.deepEqual(legacyWatch.late,storedLate);
  assert.ok(canonicalProgramme.credits>=cohortSize,'each cohort film is read');
  assert.equal(legacyProgramme.credits,0);
- assert.deepEqual(legacyProgramme.sample.directors,[{id:'stored-d0',name:'Stored director 0'}]);
- assert.deepEqual(legacyProgramme.sample.actors,[{id:'stored-a0',name:'Stored actor 0'}]);
  assert.equal(canonicalFinds.status,200);
- assert.deepEqual(canonicalFinds.offer.directors.map(person=>person.holder),['person:d0']);
- assert.deepEqual(canonicalFinds.offer.actors.map(person=>person.holder),['person:a0']);
- assert.deepEqual(legacyFinds.offer.directors,[{id:'actor/old',name:'Legacy'}]);
- assert.deepEqual(legacyFinds.offer.actors,[{id:'actor/old2',name:'Stored'}]);
- assert.deepEqual(together.map(item=>item.status),[200,200,200,200,200,200]);
- assert.deepEqual(together[2].offer.directors.map(person=>person.holder),['person:d0']);
- assert.deepEqual(together[5].offer.directors,[{id:'actor/old',name:'Legacy'}]);
+ assert.deepEqual(canonicalFinds.ids,['tmdb_91']);
+ assert.deepEqual(canonicalFinds.offer,canonicalCast);
+ assert.equal(legacyFinds.status,200);
+ assert.deepEqual(legacyFinds.ids,['tmdb_91']);
+ assert.deepEqual(legacyFinds.offer,storedOffer);
+ assert.equal(canonicalFinds.written,0);assert.equal(legacyFinds.written,0);
+ for(const item of together){assert.equal(item.status,200);assert.equal(item.written,0);assert.equal(item.bucketWrites,0);}
+ assert.deepEqual(together[0].ids,expected);assert.deepEqual(together[0].late,laterCast);
+ assert.deepEqual(together[1].ids,expected);assert.deepEqual(together[1].early,canonicalCast);
+ assert.deepEqual(together[2].ids,['tmdb_91']);assert.deepEqual(together[2].offer,canonicalCast);
+ assert.deepEqual(together[3].ids,expected);assert.deepEqual(together[3].late,storedLate);
+ assert.deepEqual(together[4].ids,expected);assert.deepEqual(together[4].early,storedEarly);
+ assert.deepEqual(together[5].ids,['tmdb_91']);assert.deepEqual(together[5].offer,storedOffer);
  assert.ok(canonicalProgramme.rows>canonicalProgramme.films,'cohortCastRows>films: rowStats counts every returned row, not one figure per route');
  const {spawnSync}=await import('node:child_process');
  const {CREDIT_SELECTION_SQL}=await import('../src/film-person-authority.js');
@@ -1083,7 +1105,8 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  assert.equal(created.status,0,created.stderr);
  const rankedSteps=steps(indexed);
  const ranked=await measureRoute({file:indexed,bucket:canonicalMade.bucket},'/api/programme');
- assert.deepEqual(ranked.sample.directors.map(person=>person.holder),['person:d0']);
- console.log('AIR-946 cohort index vm '+plainSteps+' -> '+rankedSteps+' rows '+canonicalProgramme.rows+' -> '+ranked.rows+' statements '+canonicalProgramme.statements+' -> '+ranked.statements+' heap '+canonicalProgramme.heap);
+ assert.deepEqual(ranked.early.directors.map(person=>person.holder),['person:d0']);
+ const peak=Math.max(...[canonicalProgramme,canonicalWatch,canonicalFinds,legacyProgramme,legacyWatch,legacyFinds,...together].flatMap(item=>item.heap));
+ console.log('AIR-946 cohort index vm '+plainSteps+' -> '+rankedSteps+' rows '+canonicalProgramme.rows+' -> '+ranked.rows+' statements '+canonicalProgramme.statements+' -> '+ranked.statements+' sampledHeap '+peak);
 });
 console.log('watchlist-routes: ok');

@@ -12,24 +12,27 @@ Candidate `0a04f45e` replaced eight runs of `CREDIT_SELECTION_SQL` with one corr
 
 ## 1,102-film list, nightly
 
-`arrange({cohort:400, storedCast:true})` publishes the first snapshot. `Watchlist.settleAdmission` then marks those pending rows resolved, and two further `publishSnapshot` calls add 500 and then 200 ids. That is the admission cap of 500 outstanding rows, not a cap on Watchlist size (`maxFilms` is 5,000). No pending row is updated by hand. Films `c400`–`c1099` get the same external ids the fixture gives the first 400. Each Film has a director and an actor drawn from four people. `c0` alternates to `person:d0` and `person:a0`. `film:tmdb:1001` also has twelve further actor rows so the rank-index probe is not a one-row cast. One run, `IPTV_TEST_SUITE=non-functional`, commit measurement below.
+`arrange({cohort:400, storedCast:true})` publishes the first snapshot. The first snapshot admits 400 of them. `Watchlist.settleAdmission` resolves those pending rows, and two further snapshots add 500 and 200. A final settlement leaves no pending admission. The sealed programme from `publishGeneration` already carries stored director and actor roles for all 1,100 cohort Films, so the later members are not bare ids. Each Film also has a canonical director and actor from four people. `film:tmdb:1001` has twelve further actor rows for the rank-index probe. One run, `IPTV_TEST_SUITE=non-functional`.
 
-| mode | route | films | statements | returned rows | credit statements | cast checked |
-| --- | --- | ---: | ---: | ---: | ---: | --- |
-| canonical | `/api/programme` | 1,102 | 18,398 | 45,189 | 1,102 | `c0` director `person:d0` / `Режиссёр 0`, actor `person:a0` / `Актёр 0` |
-| canonical | `/api/watchlist` | 1,102 | — | 45,102 | 1,101 | the same two holders |
-| canonical | `/api/catalog/available` | 1 | — | 30,311 | 1 | `tmdb_91` director `person:d0`, actor `person:a0` |
-| legacy | `/api/programme` | 1,102 | — | 29,451 | 0 | `c0` stored `stored-d0` / `Stored director 0` and `stored-a0` / `Stored actor 0` |
-| legacy | `/api/watchlist` | 1,102 | — | 29,375 | 0 | the same stored roles |
-| legacy | `/api/catalog/available` | 1 | — | 28,883 | 0 | `tmdb_91` stored `actor/old` / `Legacy` and `actor/old2` / `Stored` |
+| mode | route | statements | invocations | returned rows | credit statements | other statements | cast checked |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| canonical | `/api/programme` | 1,588 | 621 | 21,391 | 1,102 | 445 | `c0` `person:d0`/`person:a0`; `c1001` `person:d1`/`person:a1` |
+| canonical | `/api/watchlist` | 1,579 | 613 | 21,304 | 1,101 | 437 | the same two pairs |
+| canonical | `/api/catalog/available` | 137 | 129 | 5,813 | 1 | 118 | `tmdb_91` `person:d0` and `person:a0` |
+| legacy | `/api/programme` | 324 | 321 | 7,053 | 0 | 291 | `c0` and `c1001` stored director and actor |
+| legacy | `/api/watchlist` | 317 | 314 | 6,977 | 0 | 284 | the same stored roles |
+| legacy | `/api/catalog/available` | 104 | 96 | 5,785 | 0 | 96 | `tmdb_91` stored `actor/old` and `actor/old2` |
 
-The same six calls issued together, canonical three then legacy three, all return 200 and the same holders and stored roles. `process.memoryUsage().heapUsed` after the canonical programme call was 135,868,816 bytes. That is this Node process after the call, not a sampled peak and not a Cloudflare isolate limit.
+A statement is one SQL text. An invocation is one `batch` or one single query. 1,588 statements in 621 invocations means the stand-in already groups some of them. That grouping is not a count of Cloudflare D1 round trips. Returned rows are not billed scans. All six reads wrote 0 D1 rows and 0 R2 objects. The six calls repeated together return the same ids and the same casts.
 
-`CREDIT_SELECTION_SQL` for `film:tmdb:1001` (the multi-credit Film) costs 4,540 VM steps on the current index and 4,109 after `film_person_credit_record_by_rank` is created on a copy. The programme route still returns 45,189 rows and 18,398 statements either way. Returned rows are not VM steps. The index trims that one statement by about a tenth. It does not change how many times the route asks.
+The largest class on canonical programme is the credit statement, 1,102 of 1,588. Name facts sit inside that statement, so they are not a separate count. The next class is about 40 chunked identity reads (`film_external_id`, `film_redirect`, `tmdb_retirement_decision`, `film`), plus 45 `schema_contract` reads and 39 revision or authority proofs. Those are the non-credit work. They do not grow one-for-one with the cast.
 
-The earlier 400-film point, one shared director and no Finds fingerprint, was 402 credit statements and 7,563 returned rows. It is not this measurement.
+`process.memoryUsage().heapUsed` was sampled before each route, after it, and on every 200th batch. The highest sample during canonical programme was 146,000,192 bytes. Across the six routes and the repeat, the highest sample was 194,645,952 bytes. The process already held the built fixture and the worker bundle. This is not a cold process and not a Cloudflare isolate peak.
+
+`CREDIT_SELECTION_SQL` for `film:tmdb:1001` costs 4,540 VM steps on the current index and 4,109 after the staged rank index. The programme route stays at 1,588 statements and 21,391 returned rows. VM steps and returned rows are different quantities.
 
 ## Recommendation
 
-Keep the per-film read. The rejected set statement costs more VM steps on a small cast (19,734 against 12,644). On 1,102 Films with a director and an actor, canonical programme issues one credit statement per Film. The staged rank index saves VM steps on a wider cast and does not remove those statements. `person_reader.ready` stays false.
+Keep the per-film credit statement. The rejected set statement costs more VM steps on a small cast, so it is not a cheaper replacement. On this list the credit statement is the largest class: one per Film, 1,102 of 1,588. The rest is chunked identity and marker reads. This measurement does not say that 1,588 statements is an acceptable production bill, and it does not open Person readiness. The staged index trims one wide selection by about a tenth and does not remove the per-film statement.
+
 
