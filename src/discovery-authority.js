@@ -2242,6 +2242,10 @@ export async function upsertAdmissions(env,films,context={}){
 function logCatalogRead(rows,started,projected){
  try{console.log(JSON.stringify({event:'discovery_catalog_read',rows,ms:Math.max(0,Date.now()-started),projected}));}catch{/* a log line is never part of the read */}
 }
+// AIR-937. The title-witness select is a separate statement from the indexed airing read. Same redaction: rows returned and elapsed time, never an id or a title.
+function logCatalogWitness(rows,started){
+ try{console.log(JSON.stringify({event:'discovery_catalog_witness',rows,ms:Math.max(0,Date.now()-started)}));}catch{/* a log line is never part of the read */}
+}
 // AIR-746. `options.fields` (with `options.project`) names the top-level fields a projecting reader needs. D1 then extracts only those from each stored payload (`json_type` says whether a field is
 // present, absent or null; `json_extract` its value), so the 32 MB of payload text of the whole catalog (two-byte strings, parsed whole only to keep nine fields) never reaches the Worker: about 1 MB of rows
 // instead, and about 65% of a steady chunk's allocation volume gone. The film built from those columns has exactly the own properties of the parsed payload for those fields, so `project` and the identity
@@ -2291,36 +2295,75 @@ function filmFromFields(row,fields){
  }
  return film;
 }
+// A caller-supplied TMDB id list (Finds: the published programme's airing ids). Validated like the wide gate. Above 8000, or when the property is absent, the statement stays the whole current catalog.
+function catalogTmdbFilter(value){
+ if(!Array.isArray(value))return null;
+ const clean=[];const seen=new Set();
+ for(const id of value){
+  const text=String(id);
+  if(!/^[1-9]\d{0,11}$/.test(text)||seen.has(text))continue;
+  seen.add(text);clean.push(text);
+  if(clean.length>8000)return null;
+ }
+ return clean;
+}
+// Both legal media kinds, each with the leading column of discovery_admission_identity constrained, so the airing half can SEARCH that index.
+function catalogKindSql(exclude){
+ const op=exclude?'NOT IN':'IN';
+ return "(media_kind='movie' AND tmdb_id "+op+" (SELECT value FROM json_each(?))) OR (media_kind='tv' AND tmdb_id "+op+" (SELECT value FROM json_each(?)))";
+}
+function catalogWitnessColumns(fields){
+ const keep=new Set(['id','title','original','aliases','year','canonicalIdentity','tmdbId']);
+ const sql=fields.map((name,index)=>keep.has(name)
+  ?`CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.${name}') END AS t${index}, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.${name}') END AS v${index}`
+  :`NULL AS t${index}, NULL AS v${index}`).join(', ');
+ return 'json_valid(payload_json) AS ok, '+sql;
+}
 async function readCatalog(env,gate,options=null){
+ void gate;
  const started=Date.now();
  // The SQL projection is chosen from plain data properties only (a descriptor read runs no accessor): an over-cap read still does not look at the options (a getter is not run), as before.
  const own=name=>{const descriptor=options&&typeof options==='object'?Object.getOwnPropertyDescriptor(options,name):null;return descriptor&&'value' in descriptor?descriptor.value:undefined;};
  const projectedFields=typeof own('project')==='function'?catalogFieldsOf({fields:own('fields'),wideFields:own('wideFields'),wideTmdbIds:own('wideTmdbIds')}):null;
  const fields=projectedFields?.names||null;
+ const filter=catalogTmdbFilter(own('onlyTmdbIds'));
+ const witness=fields&&filter&&filter.length>0&&own('titleWitness')===true;
  let rows=null;
  // A failed projected statement (availability, resource or response limit) is a typed failure, never a retry of the whole 32 MB catalog: that would rebuild the allocation this projection removes, during the failure.
- if(fields){try{const columns=catalogFieldColumns(fields,projectedFields.wide,projectedFields.needle);rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id',columns.params);}catch(error){throw failed('discovery_unavailable',error);}}
+ // The airing rows and the title witness are one UNION ALL, so an admission upsert cannot commit between them. The catalog fence stays the single-statement fence, including a ledger seal.
+ if(fields){
+  try{
+   const columns=catalogFieldColumns(fields,projectedFields.wide,projectedFields.needle);
+   if(!filter)rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id',columns.params);
+   else if(!witness)rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(false)+') ORDER BY film_id',[...columns.params,JSON.stringify(filter),JSON.stringify(filter)]);
+   else rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(false)+') UNION ALL SELECT film_id, canonical_identity, tmdb_id, media_kind, '+catalogWitnessColumns(fields)+' FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(true)+') ORDER BY film_id',[...columns.params,JSON.stringify(filter),JSON.stringify(filter),JSON.stringify(filter),JSON.stringify(filter)]);
+  }catch(error){throw failed('discovery_unavailable',error);}
+ }
  const projected=rows!==null;
- if(!projected)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
+ if(!projected){
+  if(!filter)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
+  else rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(false)+') ORDER BY film_id',[JSON.stringify(filter),JSON.stringify(filter)]);
+ }
  if(rows.length>READ_CAP){logCatalogRead(rows.length,started,null);throw failed('discovery_bounded');}
  const catalog={},project=typeof options?.project==='function'?options.project:null;
  logCatalogRead(rows.length,started,project!==null);
+ const wanted=filter?new Set(filter):null;
+ let witnessRows=0;
  for(const row of rows){
+  if(wanted&&!wanted.has(String(row.tmdb_id)))witnessRows++;
   let film;
   if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}
-   // The value columns are JSON text for arrays and objects. Drop them once the film exists, the same way the raw path drops payload_json, so the result rows do not keep a second copy until the function returns.
    for(const key of Object.keys(row))if(key==='ok'||/^t\d+$/.test(key)||/^v\d+$/.test(key))row[key]=null;
   }
   else{
    try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
-   // AIR-586: the raw text is released as soon as it is parsed, so a whole-catalog read never holds every payload twice (text and object).
    row.payload_json=null;
   }
   if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
-  // A projection that answers `undefined` leaves the film out (AIR-586: a reader that needs a few films keeps only those).
   if(project){const value=project(film);if(value!==undefined)catalog[row.film_id]=value;}
   else catalog[row.film_id]=film;
  }
+ if(witness)logCatalogWitness(witnessRows,started);
  return catalog;
 }
 

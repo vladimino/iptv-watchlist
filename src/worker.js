@@ -319,13 +319,17 @@ function catalogBridgeIds({catalog,programme,watchlist,index,film}){
  for(const id of Object.keys(index||{}))ids.push(String(id));
  return ids;
 }
-// The requested-id universe is the one the full metadata read already used. One identity resolution of that universe keeps every claim, alias and conflict, and the physical film id of each record. Rich poster, year and Letterboxd URL are read by those film ids for an existing consumer or an airing TMDB id. There is no second claim resolution and no synthetic `tmdb_<n>`.
+// One identity resolution of the consumer ids (airing admissions, programme, watchlist, view index). A claim conflict on an airing film is still the value walk of that film's own claims. Rich poster, year and Letterboxd URL are read by those film ids. There is no second claim resolution, no synthetic `tmdb_<n>`, and no identity resolution of a non-airing admission. Those rows stay title and alias witnesses only.
 function findsOffered(film,airing){
  return airing?film?.tmdbId!=null&&(airing.get(String(film.tmdbId))||[]).length>0:Array.isArray(film?.shows)&&film.shows.length>0;
 }
 function findsConsumerIds(catalog,programme,watchlist,index,airing){
  const ids=catalogBridgeIds({programme,watchlist,index});
- for(const film of Object.values(catalog||{}))if(film?.id!=null&&findsOffered(film,airing))ids.push(String(film.id));
+ const offered=new Set();
+ for(const film of Object.values(catalog||{}))if(film?.tmdbId!=null&&findsOffered(film,airing))offered.add(String(film.tmdbId));
+ if(airing)for(const [tmdb,shows] of airing)if(shows?.length)offered.add(String(tmdb));
+ // A second admission of an airing TMDB (a legacy id with no shows of its own) still carries that film's poster and claim.
+ for(const film of Object.values(catalog||{}))if(film?.id!=null&&film.tmdbId!=null&&offered.has(String(film.tmdbId)))ids.push(String(film.id));
  return ids;
 }
 function findsAiringTmdb(catalog,airing){
@@ -363,11 +367,17 @@ function findsWideFilms(catalog){
  return count;
 }
 async function findsCatalogMetadata(env,catalog,programme,watchlist,index,airing){
- const allIds=[...new Set(catalogBridgeIds({catalog,programme,watchlist,index}).map(String))];
  const shape={event:'finds_catalog_shape',films:catalog&&typeof catalog==='object'?Object.keys(catalog).length:0,airingKeys:airing?airing.size:null,wideFilms:findsWideFilms(catalog),metadataRich:null,metadataIdentity:null};
- if(typeof CanonicalCatalogReader==='undefined'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,allIds);}
+ if(typeof CanonicalCatalogReader==='undefined'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,findsConsumerIds(catalog,programme,watchlist,index,airing));}
  const gate=await CanonicalCatalogReader.catalogReaderGate(env);
- if(gate.mode!=='d1'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,allIds);}
+ if(gate.mode!=='d1'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,findsConsumerIds(catalog,programme,watchlist,index,airing));}
+ const ids=new Set(findsConsumerIds(catalog,programme,watchlist,index,airing).map(String));
+ // After the gate, and only in d1 mode: a non-airing admission can carry the current claim of an airing TMDB while its stored tmdb_id is stale. The same gate is checked around this lookup. Only an id that is already an admission is added.
+ if(CanonicalCatalogReader.catalogClaimSourceIds){
+  const present=new Set(Object.keys(catalog||{}));
+  for(const id of await CanonicalCatalogReader.catalogClaimSourceIds(env,[...findsAiringTmdb(catalog,airing)],gate))if(present.has(id))ids.add(id);
+ }
+ const allIds=[...ids];
  const resolvedFilmIds=new Map();
  const identity=allIds.length?await CanonicalCatalogReader.catalogMetadataFromD1(env,allIds,gate,{identityOnly:true,resolvedFilmIds}):{};
  const richIds=findsRichRequestedIds(allIds,identity,catalog,programme,watchlist,index,airing);
@@ -1071,21 +1081,32 @@ async function catalogAvailableRoute(env){
  let watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
  // A refused view route returns before `others` awaits this read.
  watchlistLoad.catch(()=>{});
- let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others;const routeObservation={legacy:null};
+ let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,findsStage='catalog';const routeObservation={legacy:null};
  try{
   // AIR-586: the programme is read first, so the catalog can keep whole only the films that air in it (`availableCatalogProjection`).
   programmeRead=pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
+  findsStage='prediction';logFindsStage(findsStage,'start');
   predictionScope=await viewPredictionSelect(env,routeObservation);
+  logFindsStage(findsStage,'end');
+  findsStage=null;
   others=Promise.all([watchlistLoad,predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
   others.catch(()=>{});
   programme=await programmeRead;
   const completedOnly=publication.authority==='d1'&&!!pinnedRunId;
   const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,completedOnly);
-  [catalog,[watchlist,index,profile,titleExclusion]]=await Promise.all([pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)),others]);
+  const catalogRead=async()=>{logFindsStage('catalog','start');try{const value=await (pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)));logFindsStage('catalog','end');return value;}catch(error){logFindsStage('catalog','error');throw error;}};
+  const consumerRead=async()=>{logFindsStage('consumers','start');try{const value=await others;logFindsStage('consumers','end');return value;}catch(error){logFindsStage('consumers','error');throw error;}};
+  findsStage=null;
+  [catalog,[watchlist,index,profile,titleExclusion]]=await Promise.all([catalogRead(),consumerRead()]);
   const airing=completedOnly&&programme?.runId===pinnedRunId?completedShowsByTmdb(programme):completedOnly?new Map():null;
+  findsStage='metadata';
+  logFindsStage(findsStage,'start');
   const read=await findsCatalogMetadata(env,catalog,programme,watchlist,index,airing);
+  logFindsStage(findsStage,'end');
+  findsStage=null;
   metadata=read.records;metaGate=read.gate;
  }catch(error){
+  if(findsStage)try{logFindsStage(findsStage,'error');}catch{/* the refusal below is the answer */}
   const refused=discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error);
   if(refused)return refused;
   // ADR 0186: a Watchlist authority fault keeps its typed answer (409 moved, 503 otherwise); there is no mirror for this route.
@@ -1101,8 +1122,9 @@ async function catalogAvailableRoute(env){
  let freshness;
  if(predictionScope){
   // AIR-919: the pure compatibility rule over the canonical recovery facts of the scope; no legacy recovery overlay read, typed unavailable without that proof.
-  try{freshness=await predictionFreshnessWith(await predictionScope.recovery(),profile);}
-  catch(error){const refused=viewPredictionRefusal(error);if(refused)return refused;throw error;}
+  findsStage='recovery';logFindsStage(findsStage,'start');
+  try{freshness=await predictionFreshnessWith(await predictionScope.recovery(),profile);logFindsStage(findsStage,'end');}
+  catch(error){logFindsStage(findsStage,'error');const refused=viewPredictionRefusal(error);if(refused)return refused;throw error;}
  }else freshness=await predictionFreshness(env,profile);
  const finishComposition=async()=>{try{await catalogMetadataFinish(env,metaGate);await watchlistStill(env,wbox);}catch(error){const refused=titleReadRefusal(error)||watchlistRouteFault(error);if(refused)return refused;throw error;}return null;};
  if(!predictionScope){const refused=await finishComposition();if(refused)return refused;}
@@ -1112,21 +1134,35 @@ async function catalogAvailableRoute(env){
   // one gate that needs a prediction and records which films reach it. Only those keys are read, then the real gates run once on the merged index.
   try{
    const wanted={ids:new Set(),declared:new Set(),pairs:[],add(id){this.ids.add(id);},get keys(){return new Set([...this.ids,...this.declared]);}};
-   catalogAvailable({...inputs,index:seeded,freshness:{...freshness,indexed:()=>true},collectCandidates:wanted});
+   logFindsStage('composition','start');
+   try{catalogAvailable({...inputs,index:seeded,freshness:{...freshness,indexed:()=>true},collectCandidates:wanted});}
+   catch(error){logFindsStage('composition','error');throw error;}
+   logFindsStage('composition','end');
    const before=seeded;
-   seeded=await viewPredictionMerge(predictionScope,seeded,wanted.keys,{sameFilm:wanted.pairs});
+   logFindsStage('prediction','start');
+   try{seeded=await viewPredictionMerge(predictionScope,seeded,wanted.keys,{sameFilm:wanted.pairs});}
+   catch(error){logFindsStage('prediction','error');throw error;}
+   logFindsStage('prediction','end');
    for(const key of wanted.declared)if(!wanted.ids.has(key)&&!Object.hasOwn(before,key))delete seeded[key];
   }catch(error){const refused=viewPredictionRefusal(error);if(refused)return refused;throw error;}
   // The closing observations come last, after the scoped reads and the metadata and Watchlist closing checks: the selected route and the identity read-sets must still hold for the WHOLE composed answer.
-  const refused=await finishComposition();if(refused)return refused;
+  logFindsStage('fences','start');
+  const refused=await finishComposition();
+  logFindsStage('fences',refused?'error':'end');
+  if(refused)return refused;
   let answer;
   // the freshness rule asks the canonical recovery adapter while composing: an unproved verdict is the typed refusal, not a 502
-  try{answer=catalogAvailable({...inputs,index:seeded,freshness});}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
-  try{await predictionScope.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
+  logFindsStage('composition','start');
+  try{answer=catalogAvailable({...inputs,index:seeded,freshness});}catch(error){logFindsStage('composition','error');const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
+  logFindsStage('composition','end');
+  logFindsStage('prediction','start');
+  try{await predictionScope.still();logFindsStage('prediction','end');}catch(error){logFindsStage('prediction','error');const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}
   releaseComposition();
   return await finishAvailableAnswer(env,answer,()=>predictionScope.still(),finishComposition);
  }
+ logFindsStage('composition','start');
  const legacyAnswer=catalogAvailable({...inputs,index:seeded,freshness});
+ logFindsStage('composition','end');
  // A selected legacy route is observed again at the end: a route that moved during the request refuses, it never answers a mixed authority.
  if(routeObservation.legacy){try{await routeObservation.legacy.still();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
  releaseComposition();
@@ -1154,15 +1190,18 @@ async function personReaderMark(env){
 }
 function samePersonReader(left,right){return left?.kind===right?.kind&&left?.mode===right?.mode&&left?.generation===right?.generation;}
 async function finishAvailableAnswer(env,answer,predictionClose,finishComposition){
+ logFindsStage('title','start');
  const titled=await presentAvailableTitles(env,answer);
+ logFindsStage('title',titled.refusal?'error':'end');
  if(titled.refusal)return titled.refusal;
  if(titled.gate){
   if(predictionClose){try{await predictionClose();}catch(error){const refusal=viewPredictionRefusal(error);if(refusal)return refusal;throw error;}}
   const refused=await finishComposition();
   if(refused)return refused;
  }
+ logFindsStage('person','start');
  let personBefore;
- try{personBefore=await personReaderMark(env);}catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
+ try{personBefore=await personReaderMark(env);}catch(error){logFindsStage('person','error');const http=titleReadRefusal(error);if(http)return http;throw error;}
  if(personBefore.kind==='fenced')answer.personReader={mode:personBefore.mode,generation:personBefore.generation};
  else if(personBefore.kind==='missing')answer.personReader={state:'unavailable'};
  let castProof=null;
@@ -1175,10 +1214,13 @@ async function finishAvailableAnswer(env,answer,predictionClose,finishCompositio
   if(castProof&&(castProof.kind!=='fenced'||castProof.mode!==personBefore.mode||castProof.generation!==personBefore.generation)){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';return titleReadRefusal(moved);}
  }
  let response;
+ logFindsStage('close','start');
  try{response=(titled.gate||castProof)?await titleReadFinish(env,titled.gate,json(answer),castProof):json(answer);}
- catch(error){const refusal=titleReadRefusal(error);if(refusal)return refusal;throw error;}
+ catch(error){logFindsStage('close','error');const refusal=titleReadRefusal(error);if(refusal)return refusal;throw error;}
  try{if(!samePersonReader(personBefore,await personReaderMark(env))){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';throw moved;}}
- catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
+ catch(error){logFindsStage('close','error');const http=titleReadRefusal(error);if(http)return http;throw error;}
+ logFindsStage('person','end');
+ logFindsStage('close','end');
  return response;
 }
 // AIR-937. Finds keeps the catalog record title on the explicit legacy stand-in. Eligibility, findsTitleKey and suppression have already run.
@@ -1203,10 +1245,13 @@ const AVAILABLE_SKELETON_FIELDS=['id','tmdbId','canonicalIdentity','title','orig
 const AVAILABLE_CATALOG_FIELDS=['id','title','original','aliases','year','runtime','genres','genreIds','overview','synopsis','normalizedTitle','categories','poster','url','directors','actors'];
 // Wide columns are the ones a non-airing film never reaches: policy exclusion, posters and the response. Title, original, aliases and year stay on every row because the global namesake and alias-year checks read them.
 const AVAILABLE_WIDE_FIELDS=['runtime','genres','genreIds','overview','synopsis','normalizedTitle','categories','poster','url','directors','actors'];
+function logFindsStage(stage,outcome){
+ try{console.log(JSON.stringify({event:'finds_stage',stage,outcome}));}catch{/* a stage mark is never part of the answer */}
+}
 function availableCatalogProjection(programme,programmeRunId,completedOnly){
  const completed=completedOnly?(programme?.runId===programmeRunId?completedShowsByTmdb(programme):new Map()):null;
  const wideTmdbIds=completed?[...completed.keys()]:null;
- return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds}:{}),project:film=>{
+ return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true}:{}),project:film=>{
   if(!film||typeof film!=='object')return film;
   const airs=completed?film.tmdbId!=null&&(completed.get(String(film.tmdbId))||[]).length>0:Array.isArray(film.shows)&&film.shows.length>0;
   if(airs)return film;
