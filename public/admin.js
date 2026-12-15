@@ -41,6 +41,12 @@ const ERROR_TEXT = {
   queue_unavailable: 'Эта очередь не читается из опубликованной программы: состояние отпечатков и прогнозов хранится отдельно.',
   stale_cursor: 'Страница устарела. Откройте запрос заново.',
   not_found: 'Запись не найдена в опубликованной программе.',
+  film_person_held: 'Каталог фильмов временно удержан. Поиск не показывает пустой список вместо этого: повторите позже.',
+  film_person_unavailable: 'Каталог фильмов сейчас не отвечает. Поиск не подменяется программой: повторите позже.',
+  film_person_generation_moved: 'Каталог обновился во время запроса. Повторите поиск.',
+  film_search_unavailable: 'Канонический поиск фильмов сейчас недоступен. Результаты не загружены.',
+  cursor_mismatch: 'Страница не относится к этому запросу. Откройте запрос заново.',
+  authority_moved: 'Каталог обновился. Откройте запрос заново.',
   method_not_allowed: 'Этот запрос не поддерживается.',
   missing_person: 'Этого человека нет в опубликованной программе.',
   version_conflict: 'Имя уже изменилось. Обновите карточку и повторите.',
@@ -84,6 +90,8 @@ function adminState() {
     queue: url.searchParams.get('queue') ?? '',
     kind: url.searchParams.get('kind') === 'person' ? 'person' : 'film',
     id: url.searchParams.get('id') ?? '',
+    // AIR-936: the explicit, reversible opt-in to the canonical Film search and detail; absent, the page is unchanged.
+    canonical: url.searchParams.get('search') === 'canonical',
   };
 }
 
@@ -91,6 +99,7 @@ function adminUrl(state) {
   const params = new URLSearchParams();
   if (state.q) params.set('q', state.q);
   if (state.queue) params.set('queue', state.queue);
+  if (state.canonical) params.set('search', 'canonical');
   if (state.id) {
     params.set('kind', state.kind === 'person' ? 'person' : 'film');
     params.set('id', state.id);
@@ -162,7 +171,33 @@ function adminSource(dimension, seen) {
   return parts.length ? parts.join(' · ') : 'не указано';
 }
 
+const ADMIN_VERDICT_TEXT = {
+  found: 'найден', redirected: 'перенаправлен на текущий фильм', absent: 'такого фильма нет', retired: 'id снят с использования',
+  conflict: 'конфликт идентичности', unverified: 'идентичность не подтверждена', cycle: 'цикл перенаправлений', invalid: 'неверный формат id', unavailable: 'чтение недоступно',
+};
+const ADMIN_TITLE_STATE_TEXT = {title_conflict: 'конфликт названия', title_missing: 'нет названия', unavailable: 'название недоступно'};
+const ADMIN_MATCH_TEXT = {title: 'название', original: 'оригинальное название', alias: 'альтернативное название', alternate: 'альтернативное название'};
+
+// A row of the canonical Film search (AIR-936). Every row is one canonical film.id; a typed verdict without a Film is a row with no link.
+function adminCanonicalHit(item, state) {
+  const verdict = item.verdict && item.verdict !== 'found' ? `<span class="admin-status admin-status-${item.verdict === 'redirected' ? 'plain' : 'conflict'}">${adminEscape(ADMIN_VERDICT_TEXT[item.verdict] || item.verdict)}</span>` : '';
+  if (!item.id) {
+    const reason = item.reason ? ' · ' + item.reason : '';
+    return `<div class="admin-hit admin-hit-typed" data-admin-verdict="${adminEscape(item.verdict)}"><span class="admin-hit-title">${adminEscape(item.requested || 'id')}</span><span class="admin-hit-meta">${adminEscape(ADMIN_VERDICT_TEXT[item.verdict] || item.verdict)}${adminEscape(reason)}</span></div>`;
+  }
+  const title = item.preferred || item.originalTitle || item.id;
+  const badges = [verdict];
+  if (item.titleState && ADMIN_TITLE_STATE_TEXT[item.titleState]) badges.push(`<span class="admin-status admin-status-conflict">${adminEscape(ADMIN_TITLE_STATE_TEXT[item.titleState])}</span>`);
+  if (item.matched) badges.push(`<span class="admin-status admin-status-plain">совпало: ${adminEscape(ADMIN_MATCH_TEXT[item.matched.kind] || item.matched.kind || '')}${item.matchedStale ? ' (индекс отстаёт)' : ''}</span>`);
+  if (item.inWatchlist) badges.push('<span class="admin-status admin-status-plain">в списке</span>');
+  const meta = [item.year ? String(item.year) : null, item.originalTitle && item.originalTitle !== title ? item.originalTitle : null, item.id].filter(Boolean).join(' · ');
+  const current = state.kind === 'film' && state.id === item.id ? ' aria-current="true"' : '';
+  const next = adminUrl({...state, kind: 'film', id: item.id});
+  return `<a class="admin-hit" href="${adminEscape(next)}" data-admin-kind="film" data-admin-id="${adminEscape(item.id)}"${current}><span class="admin-hit-title">${adminEscape(title)}</span><span class="admin-hit-meta">${adminEscape(meta)}</span><span class="admin-badges">${badges.join('')}</span></a>`;
+}
+
 function adminHit(item, kind, state) {
+  if (kind === 'film' && item && item.canonical) return adminCanonicalHit(item, state);
   const title = item.preferred || item.originalTitle || item.original || item.epgTitle || item.id;
   const next = adminUrl({...state, kind, id: item.id});
   const badges = [
@@ -183,6 +218,35 @@ function adminGroup(kind, items, next, state) {
   const heading = kind === 'person' ? 'Люди' : 'Фильмы';
   const more = next ? `<button type="button" class="admin-more" data-admin-more="${kind}">Показать ещё</button>` : '';
   return `<section class="admin-group" data-admin-group="${kind}"><h3>${heading} <small>${items.length}${next ? '+' : ''}</small></h3><div class="admin-group-items">${items.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
+}
+
+// The canonical identity, title and alias facts of one Film (AIR-936), shown above the review record when the Film is in the published programme and alone when it is not.
+function adminCanonicalPanel(detail, compact = false) {
+  if (!detail) return '';
+  const verdictText = ADMIN_VERDICT_TEXT[detail.verdict] || detail.verdict;
+  const reason = detail.reason ? ` · ${adminEscape(detail.reason)}` : '';
+  if (detail.verdict !== 'found' && detail.verdict !== 'redirected') {
+    return `<section class="admin-canonical" data-admin-canonical="${adminEscape(detail.verdict)}"><p class="eyebrow">ФИЛЬМ</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(verdictText)}</h2><p class="muted">Идентичность фильма не определена${reason}. Конкурирующие id здесь не показываются.</p></section>`;
+  }
+  const display = detail.display || {};
+  const title = display.title && display.title.value;
+  const titleLine = title
+    ? `<h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2>`
+    : `<h2 id="admin-detail-title" tabindex="-1">${adminEscape(ADMIN_TITLE_STATE_TEXT[display.state] || 'нет названия')}</h2>`;
+  const conflict = display.state === 'title_conflict' && display.conflict ? `<p class="admin-provenance">Кандидаты названия: ${(display.conflict.candidates || []).map(item => adminEscape(item.value)).join(' · ')}. Выбор владельца не сделан.</p>` : '';
+  const original = detail.sections && detail.sections.metadata && detail.sections.metadata.originalTitle;
+  const aliases = Array.isArray(detail.aliases) && detail.aliases.length
+    ? `<p class="admin-provenance">Альтернативные названия: ${detail.aliases.map(item => adminEscape(item.value)).join(' · ')}</p>`
+    : (detail.aliases === null ? '<p class="muted">Альтернативные названия сейчас недоступны.</p>' : '');
+  const claims = (detail.claims || []).map(claim => adminEscape(claim.scheme + ':' + claim.value)).join(' · ');
+  const redirected = detail.redirectedFrom && detail.redirectedFrom.length ? `<p class="admin-provenance">Запрошенный id перенаправлен: ${detail.redirectedFrom.map(adminEscape).join(' → ')}.</p>` : '';
+  const outside = detail.review && detail.review.state === 'not_in_snapshot'
+    ? '<p class="muted admin-outside-note">Фильма нет в опубликованной программе: действия владельца над названием и метаданными недоступны, показано только каноническое чтение.</p>'
+    : (detail.review && detail.review.state === 'unavailable' ? `<p class="muted admin-outside-note">Снимок программы сейчас недоступен (${adminEscape(detail.review.reason || '')}): действия владельца скрыты, каноническое чтение показано.</p>` : '');
+  const head = compact
+    ? `<h3>Каноническое чтение · ${adminEscape(verdictText)}</h3><p class="admin-canonical-title">${adminEscape(title || ADMIN_TITLE_STATE_TEXT[display.state] || 'нет названия')}</p>`
+    : `<p class="eyebrow">ФИЛЬМ · ${adminEscape(verdictText)}</p>${titleLine}`;
+  return `<section class="admin-canonical" data-admin-canonical="found">${head}${original ? `<p class="admin-original">Оригинал: ${adminEscape(original)}</p>` : ''}${conflict}${aliases}${redirected}<dl><div><dt>film.id</dt><dd>${adminEscape(detail.filmId)}</dd></div>${claims ? `<div><dt>подтверждённые id</dt><dd>${claims}</dd></div>` : ''}</dl>${outside}</section>`;
 }
 
 function adminFacts(record, kind) {
@@ -272,6 +336,11 @@ function adminDetail(view) {
     return;
   }
   detail.hidden = false;
+  if (!view.entity && view.canonicalDetail) {
+    host.innerHTML = adminCanonicalPanel(view.canonicalDetail);
+    adminPlaceCatalog();
+    return;
+  }
   if (!view.entity) {
     host.innerHTML = '<h2 id="admin-detail-title" tabindex="-1">Запись не найдена</h2><p>В опубликованной программе нет записи с этим id.</p>';
     adminPlaceCatalog();
@@ -299,7 +368,8 @@ function adminDetail(view) {
   const provenance = kind === 'film'
     ? `<p class="admin-provenance">Происхождение локализации: ${adminEscape(record.localization?.source || record.localization?.provenance?.authority || 'не указано')}. Происхождение идентичности: ${adminEscape(record.identity?.source || 'не указано')}.</p>`
     : `<p class="admin-provenance">Происхождение локализации: ${adminSource(record.localization)}. Происхождение идентичности: ${adminSource(record.identity)}.</p>`;
-  host.innerHTML = `<p class="eyebrow">${kind === 'person' ? 'ЧЕЛОВЕК' : 'ФИЛЬМ'}</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2>${kind === 'film' ? originalLine : ''}<div class="admin-badges">${adminStatus('локализация', record.localization?.status)}${adminStatus('идентичность', record.identity?.status)}${(record.externalIds || []).some(entry => entry?.conflicting) ? '<span class="admin-status admin-status-conflict">конфликт внешнего id</span>' : ''}</div>${provenance}${filmForm}<h3>Сводка</h3><dl>${adminFacts(record, kind)}</dl>${diagnostics}${filmTail}${filmJournal}${filmMetadata}${personForm}`;
+  const canonicalPanel = kind === 'film' && view.canonicalDetail ? adminCanonicalPanel(view.canonicalDetail, true) : '';
+  host.innerHTML = canonicalPanel + `<p class="eyebrow">${kind === 'person' ? 'ЧЕЛОВЕК' : 'ФИЛЬМ'}</p><h2 id="admin-detail-title" tabindex="-1">${adminEscape(title)}</h2>${kind === 'film' ? originalLine : ''}<div class="admin-badges">${adminStatus('локализация', record.localization?.status)}${adminStatus('идентичность', record.identity?.status)}${(record.externalIds || []).some(entry => entry?.conflicting) ? '<span class="admin-status admin-status-conflict">конфликт внешнего id</span>' : ''}</div>${provenance}${filmForm}<h3>Сводка</h3><dl>${adminFacts(record, kind)}</dl>${diagnostics}${filmTail}${filmJournal}${filmMetadata}${personForm}`;
   if (kind === 'film') { adminBindTitleReview(host); adminBindFilmMetadata(host); }
   else {
     const form = host.querySelector('#admin-name-form');

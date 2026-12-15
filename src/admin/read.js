@@ -317,9 +317,62 @@ async function adminLoadSnapshot(env,hasPin,passedGate){
  return {error:'programme_unavailable'};
 }
 function adminError(error,status){return json({error},status);}
+// AIR-936 (ADR 0243 slice S8): Admin free-text and id Film search and detail by film.id over the shared canonical read contract. Both routes are
+// separate from the snapshot routes above: they never call adminLoadSnapshot for search, add no resolver, index or cache, and write nothing. The
+// legacy `/films?q=` path is unchanged until the consumer switch (its own owner GO); the page opts in explicitly.
+// SEARCH: the reader's own answer, body and status unchanged (`film-search/1`), so Admin and Main receive one contract for one request.
+async function adminCanonicalSearch(env,url){
+ if(typeof FilmSearchReader==='undefined'||typeof FilmSearchReader.filmSearchResponse!=='function')return json({contract:'film-search/1',error:{code:'unavailable',reason:'reader_unloaded'}},503);
+ const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
+ return json(answered.body,answered.http);
+}
+// The snapshot record (review overlay and review actions) of one canonical Film, only for a found verdict and only through the trusted,
+// non-conflicting claims the verdict already carries. A Film outside the published programme has no snapshot record; that is not an error.
+async function adminCanonicalReview(env,verdict){
+ const stored=new Set();
+ for(const claim of Array.isArray(verdict.claims)?verdict.claims:[]){
+  if(claim.scheme==='letterboxd')stored.add(claim.value);
+  else if(claim.scheme==='tmdb')stored.add('tmdb_'+claim.value);
+ }
+ try{
+  const snapshot=await adminLoadSnapshot(env,false);
+  if(snapshot.error)return {state:'unavailable',reason:snapshot.error};
+  const record=snapshot.records.films.find(item=>item.id===verdict.filmId||stored.has(item.storedId))||null;
+  if(!record)return {state:'not_in_snapshot'};
+  return {state:'member',pin:adminEncodePin(snapshot.tuple),item:{...record,titleReview:adminTitleReview(record)}};
+ }catch(error){
+  return {state:'unavailable',reason:typeof error?.code==='string'?error.code:'snapshot_unavailable'};
+ }
+}
+// DETAIL: the shared identity verdict and display title (`film-detail/1`) plus the Film's aliases from the same canonical read the verdict's
+// sections make (captured, not read twice). A conflict or unverified verdict carries only the resolver's reason code, never a competing id.
+async function adminCanonicalDetail(env,segment){
+ if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'admin-film-detail/1',verdict:{verdict:'unavailable',reason:'route_unloaded'}},503);
+ let captured=null;
+ const deps=typeof CanonicalReadModel!=='undefined'&&typeof CanonicalReadModel.readFilms==='function'
+  ?{readFilms:async(readEnv,ids)=>{const read=await CanonicalReadModel.readFilms(readEnv,ids);captured=read?.items?.get?.(ids[0])||null;return read;}}
+  :{};
+ const verdict=await FilmDetailRoute.filmDetailVerdict(env,segment,deps);
+ const body={contract:'admin-film-detail/1',verdict};
+ if(verdict.verdict==='found'||verdict.verdict==='redirected'){
+  body.aliases=captured&&captured.id===verdict.filmId&&Array.isArray(captured.aliases)?captured.aliases:null;
+  body.review=await adminCanonicalReview(env,verdict);
+ }
+ return json(body,verdict.apiStatus);
+}
 async function adminReadRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  const rest=url.pathname.slice('/api/admin/'.length);
+ if(rest==='film-search'){
+  try{return await adminCanonicalSearch(env,url);}
+  catch(error){return json({contract:'film-search/1',error:{code:'unavailable',reason:'film_search_unavailable'}},503);}
+ }
+ if(rest.startsWith('film-id/')){
+  const segment=rest.slice('film-id/'.length);
+  if(!segment||segment.includes('/'))return adminError('not_found',404);
+  try{return await adminCanonicalDetail(env,segment);}
+  catch(error){return json({contract:'admin-film-detail/1',verdict:{verdict:'unavailable',reason:'canonical_read_unavailable'}},503);}
+ }
  let kind=null,id=null,overview=false;
  if(rest==='overview')overview=true;
  else if(rest==='films')kind='film';
