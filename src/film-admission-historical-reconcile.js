@@ -10,6 +10,10 @@ import {HISTORICAL_INFERRED_RULE} from './identity-evidence-vocabulary.js';
 
 export const PAGE_SIZE=200;
 export const FILM_ROW_STOP=50000;
+// One page is 200 Films. Ten stored rows per Film is the most one page statement may return or count before the pass stops.
+export const BODY_PAGE_ROW_CAP=PAGE_SIZE*10;
+// The same bounded window the migration operators use. It is the operator clock already on the receipt, checked before the next statement.
+export const BODY_TIME_STOP_MS=15*60*1000;
 export const LOOKUP_ROW_CAP=20;
 export const REQUIRED_INDEXES=Object.freeze([
  'sqlite_autoindex_film_1',
@@ -25,6 +29,9 @@ export const ALIAS_PAGE_SQL="SELECT film_id, value FROM film_alias WHERE film_id
 // Rows the alias primary-key range can visit, including other kinds. The returned short codes are not that count.
 export const ALIAS_RANGE_COUNT_SQL="SELECT COUNT(*) AS n FROM film_alias WHERE film_id > ? AND film_id <= ?";
 export const REDIRECT_PAGE_SQL="SELECT from_id, to_film_id FROM film_redirect WHERE from_id > ? AND from_id <= ? ORDER BY from_id";
+export const CLAIMS_COUNT_SQL="SELECT COUNT(*) AS n FROM film_external_id";
+export const ALIAS_COUNT_SQL="SELECT COUNT(*) AS n FROM film_alias";
+export const REDIRECT_COUNT_SQL="SELECT COUNT(*) AS n FROM film_redirect";
 export const LOOKUP_PROBE_LIMIT=LOOKUP_ROW_CAP+1;
 // Indexed cap+1 probe. The reader stops when this many rows come back and does not ask for the rest.
 // No ORDER BY: film_external_id_by_scheme_value is (scheme, value) on a rowid table, so ordering by film_id would sort every match before LIMIT. The reader sorts the accepted rows itself.
@@ -229,6 +236,43 @@ export function aggregate(films){
   }
  }
  return {films:films.length,byDisposition,byGroup,intersections,leadCount:byDisposition.lead,candidateCount:byDisposition.s10_candidate};
+}
+
+// Not an authorization. `filmCount` is a fresh count, any integer from 0 through 50,000. Pages are recomputed from it.
+// The 15,522 preflight count is one such count, not a lock. There is no per-value probe: film_external_id, film_alias and film_redirect reference film(id), and the page reads plus the three table counts are the lookup evidence when the sums match.
+// Two passes compare that evidence. Equal digests mean the two reads matched. They are not a snapshot. POST /query does not attach a bookmark, and a bookmark can change because of an unrelated write.
+export function bodyPassPlan({filmCount}={}){
+ if(!Number.isInteger(filmCount)||filmCount<0)return {ok:false,decision:'count_unreadable',bodyRead:false};
+ if(filmCount>FILM_ROW_STOP)return {ok:false,decision:'film_row_stop',bodyRead:false};
+ const pages=filmCount===0?0:Math.ceil(filmCount/PAGE_SIZE);
+ const lastPageRows=filmCount===0?0:filmCount-(pages-1)*PAGE_SIZE;
+ const terminalFilmPage=lastPageRows===PAGE_SIZE?1:0;
+ const pageStatements=pages*5+terminalFilmPage;
+ const perPass=1+3+pageStatements;
+ const statementCap=perPass*2;
+ return {
+  ok:true,
+  decision:null,
+  bodyRead:false,
+  passes:2,
+  pageSize:PAGE_SIZE,
+  pages,
+  lastPageRows,
+  terminalFilmPages:terminalFilmPage,
+  pageStatements,
+  statementsPerPass:perPass,
+  statementCap,
+  pageRowCap:BODY_PAGE_ROW_CAP,
+  rowsReadStop:statementCap*BODY_PAGE_ROW_CAP,
+  rowsReadStopKind:'post_statement_accounting',
+  valueLookupStatements:0,
+  timeStopMs:BODY_TIME_STOP_MS,
+  consistency:'two_pass_repeatability_not_snapshot',
+  bookmarkPinsSql:false,
+  bookmarkGatesPass:false,
+  retries:0,
+  restore:false,
+ };
 }
 
 // An estimate of one forward pass. It is not a total: it does not add the alias range count on top of the alias page, the cap+1 overflow row, index preflight, the terminal empty page, or the second pass.
