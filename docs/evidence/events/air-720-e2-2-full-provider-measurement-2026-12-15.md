@@ -71,7 +71,7 @@ All 28 cases `complete`; every case: 0 failed dispatches, 0 unconfirmed accounti
 
 ## What this establishes
 
-- The mutation cases (1, 50, 200 and 450 removed films at 1,001, 5,000 and 20,000 references) are all accepted, each in one atomic revision (`rev` 1). The 50-film case that failed in both earlier attempts passes at all three sizes with the same 92 bound values per statement and 51 written rows. The 200 and 450 cases are accepted too, as are as are the full 20,000-reference reader (80 pages) and the staged publication with its resumes (the largest resume took 66 transport requests).
+- The mutation cases (1, 50, 200 and 450 removed films at 1,001, 5,000 and 20,000 references) are all accepted, each in one atomic revision (`rev` 1). The 50-film case that failed in both earlier attempts passes at all three sizes with the same 92 bound values per statement and 51 written rows. The 200 and 450 cases are accepted too, as are the full 20,000-reference reader (80 pages) and the staged publication with its resumes (the largest resume took 66 transport requests).
 - The historical refusal is consistent with the demonstrated source defect (18/30-term `UNION ALL` rowsets over the documented 5-term compound-SELECT limit), now corroborated by the focused proof and the corrected mutation; the attribution is strongly supported, not a causal identity proof of the historical statement.
 - The values are **measured accepted bounds, not provider ceilings**. No provider maximum is inferred, no ceiling search was made, and nothing here accepts production behaviour.
 
