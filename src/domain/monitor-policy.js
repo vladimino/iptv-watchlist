@@ -189,7 +189,6 @@ export function evaluateDiscovery(facts, now, previous = null) {
 export const LEGACY_RATINGS_KEYS = ['ratings_stalled', 'ratings_quarantined', 'ratings_failed_permanent', 'ratings_unreadable', 'ratings_switch_open', 'ratings_resource_limit'];
 export const ratingsSuperseded = letterboxd => !!letterboxd && !letterboxd.error && letterboxd.mode === 'cloudflare';
 export function evaluateRatings(model, now, opts = {}) {
-  if (opts.superseded) return {stream: 'ratings', state: 'healthy', issues: [], facts: {mode: model?.mode ?? null, health: model?.health ?? null, superseded: 'letterboxd_sync'}};
   if (!model || model.error) return unreadable('ratings', 'Ratings');
   const issues = [];
   const health = model.health;
@@ -211,7 +210,28 @@ export function evaluateRatings(model, now, opts = {}) {
 
 // ---- Letterboxd Sync (ADR 0186): the slot read model derives health; the stream exists only while the executor is `switching` or `cloudflare` (facts are supplied by the monitor then), so a dormant
 // executor adds nothing. A slot or Watchlist problem is actionable; a pending Event backlog is actionable only when it has grown past one day of slots.
-export function evaluateLetterboxd(model, now) {
+// AIR-951: an open Letterboxd SOURCE incident is carried through every snapshot that is not affirmative evidence: a read error, `switching`, an unknown, `rate_limited` or incomplete outcome, a slot that failed for both sources
+// (which suppresses the per-source issue) or a stale success. It recovers only on a validated success of its own source newer than the incident's first observation (Ratings `finished`/`noop`, Watchlist `committed`/`no_change`)
+// in the readable `cloudflare` mode. `open` is the existing alert state of those keys (`firstSeenAt`, `critical`); no new store.
+const LETTERBOXD_CARRIED = [
+  {key: 'letterboxd_ratings_failed', source: 'ratings', label: 'Ratings', ok: ['finished', 'noop']},
+  {key: 'letterboxd_ratings_unvalidated', source: 'ratings', label: 'Ratings', ok: ['finished', 'noop']},
+  {key: 'letterboxd_watchlist_failed', source: 'watchlist', label: 'the Watchlist', ok: ['committed', 'no_change']},
+];
+export function evaluateLetterboxd(model, now, open = {}) {
+  const result = evaluateLetterboxdNow(model, now);
+  for (const rule of LETTERBOXD_CARRIED) {
+    const was = open?.[rule.key];
+    if (!was || result.issues.some(item => item.key === rule.key)) continue;
+    const source = model && !model.error && model.mode === 'cloudflare' ? model.sources?.[rule.source] : null;
+    const since = time(was.firstSeenAt), success = time(source?.lastSuccessAt);
+    if (source && rule.ok.includes(source.lastOutcome) && success !== null && (since === null || success > since)) continue;
+    result.issues.push(issue(rule.key, 'degraded', 'letterboxd', 'Letterboxd ' + rule.label + ' has not been confirmed recovered since the last failure', metrics({held: 'recovery_unconfirmed', outcome: source?.lastOutcome ?? null})));
+    if (STATE_RANK[result.state] < STATE_RANK.degraded) result.state = 'degraded';
+  }
+  return result;
+}
+function evaluateLetterboxdNow(model, now) {
   if (!model || model.error) return unreadable('letterboxd', 'Letterboxd Sync');
   const issues = [];
   const health = model.health;
@@ -581,19 +601,33 @@ export function evaluateCatalogEnrichment(facts, now) {
 
 // All four streams (plus catalog posters, Letterboxd Sync and the canonical Producer when their facts are supplied) and the overall state. A stream that is `delayed` or `waiting` is recorded but never alerts.
 export function evaluateAll(facts, previous, now, helpers) {
+  const superseded = ratingsSuperseded(facts.letterboxd);
+  const authorityUnconfirmed = facts.letterboxd !== undefined && facts.letterboxd !== null && !superseded;
+  const openAlerts = previous?.alertsOpen || {};
   const streams = [
     evaluateEpg(facts.epg, now, helpers),
     evaluateDiscovery(facts.discovery, now, previous?.discovery ?? null),
-    evaluateRatings(facts.ratings, now, {superseded: ratingsSuperseded(facts.letterboxd)}),
+    ...(superseded ? [] : [evaluateRatings(facts.ratings, now)]),
     evaluatePredictions(facts.predictions, previous?.predictions ?? null, now),
     ...(facts.catalogPosters === undefined ? [] : [evaluateCatalogPosters(facts.catalogPosters)]),
-    ...(facts.letterboxd === undefined ? [] : [evaluateLetterboxd(facts.letterboxd, now)]),
+    ...(facts.letterboxd === undefined ? [] : [evaluateLetterboxd(facts.letterboxd, now, openAlerts)]),
     ...(facts.canonicalProducer === undefined ? [] : [evaluateCanonicalProducer(facts.canonicalProducer, now, previous?.canonicalProducer?.open ?? null)]),
     ...(facts.catalogEnrichment === undefined ? [] : [evaluateCatalogEnrichment(facts.catalogEnrichment, now)]),
   ];
+  // The legacy Ratings issue is held, never inferred healthy, while the authoritative mode cannot be established (unreadable or switching): a vanished legacy key is not a recovery.
+  if (authorityUnconfirmed) {
+    const ratings = streams.find(stream => stream.stream === 'ratings');
+    for (const key of LEGACY_RATINGS_KEYS) {
+      const was = openAlerts[key];
+      if (!was || !ratings || ratings.issues.some(item => item.key === key)) continue;
+      ratings.issues.push(issue(key, 'degraded', 'ratings', 'The legacy Ratings incident is held until the Letterboxd authority is established', {...(isCritical(was) ? {critical: true} : {}), ...metrics({held: 'authority_unconfirmed'})}));
+      ratings.state = 'degraded';
+    }
+  }
   const issues = streams.flatMap(stream => stream.issues);
   const overall = streams.reduce((state, stream) => STATE_RANK[stream.state] > STATE_RANK[state] ? stream.state : state, 'healthy');
-  return {overall, streams, issues, retiredKeys: ratingsSuperseded(facts.letterboxd) ? LEGACY_RATINGS_KEYS : []};
+  // A superseded daily evaluator is not a current health: it is exposed only as non-authoritative legacy evidence.
+  return {overall, streams, issues, retiredKeys: superseded ? LEGACY_RATINGS_KEYS : [], ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null}}} : {})};
 }
 
 // ---- Alert planning: single issue key, confirmation, one reminder interval, escalation, bounded sends, recovery once.

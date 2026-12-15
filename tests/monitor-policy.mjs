@@ -220,7 +220,7 @@ const keys=result=>result.issues.map(item=>item.key);
  for(const letterboxd of [undefined,{error:true},{mode:'switching',health:'switching'}])assert.ok(keys(P.evaluateAll({...base,ratings:legacyStalled,...(letterboxd?{letterboxd}:{})},null,now,helpers)).includes('ratings_stalled'),'legacy kept for '+JSON.stringify(letterboxd));
  const all=P.evaluateAll({...base,ratings:legacyStalled,letterboxd:blocked},null,now,helpers);
  assert.ok(!keys(all).includes('ratings_stalled'),'the legacy incident is not raised under cloudflare authority');
- assert.equal(all.streams.find(stream=>stream.stream==='ratings').facts.superseded,'letterboxd_sync');
+ assert.ok(!all.streams.some(stream=>stream.stream==='ratings'),'the retired daily evaluator is not a current health stream');assert.equal(all.legacy.ratings.authoritative,false);
  assert.equal(all.overall,'degraded','the authoritative blocked slot still degrades the overall state');
  assert.deepEqual(all.retiredKeys,P.LEGACY_RATINGS_KEYS);
  assert.deepEqual(P.evaluateAll({...base,ratings:legacyStalled},null,now,helpers).retiredKeys,[]);
@@ -229,8 +229,8 @@ const keys=result=>result.issues.map(item=>item.key);
  const open={key:'letterboxd_ratings_failed',severity:'degraded',stream:'letterboxd',message:'x'};
  const plan=P.planAlerts([open],{issues:{ratings_stalled:sent,letterboxd_ratings_failed:{...sent,stream:'letterboxd',sendCount:1,seen:1}}},now,{retiredKeys:all.retiredKeys});
  assert.ok(!plan.sends.some(item=>item.kind==='recovery'),'no false recovery');assert.equal(plan.state.issues.ratings_stalled,undefined);assert.equal(plan.state.issues.letterboxd_ratings_failed.sendCount,1,'the active failure is kept');
- // Without the retirement list (authority unreadable or switching) a vanished issue still recovers as before.
- assert.equal(P.planAlerts([],{issues:{ratings_stalled:sent}},now,{retiredKeys:[]}).sends[0].kind,'recovery');
+ // Authority unreadable or switching: the open legacy incident is held, not recovered (the Monitor.run fixture covers the delivery path).
+ for(const letterboxd of [{error:true},{mode:'switching',health:'switching'}])assert.deepEqual(keys(P.evaluateAll({...base,ratings:{mode:'external',health:'healthy'},letterboxd},{alertsOpen:{ratings_stalled:sent}},now,helpers)).filter(key=>key==='ratings_stalled'),['ratings_stalled']);
 }
 
 // 6. Alert planning: confirmation, cooldown, escalation, bounded sends per day, recovery once, no duplicates on repeat.

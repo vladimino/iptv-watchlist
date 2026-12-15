@@ -249,6 +249,7 @@ const Monitor=(()=>{
    const discoveryKey=['discovery_stalled','discovery_unconfirmed'].find(key=>doc?.alerts?.issues?.[key])||null;
    const openDiscovery=discoveryKey?{key:discoveryKey,...doc.alerts.issues[discoveryKey]}:null;
    const evaluation=policy().evaluateAll(facts,{predictions:{...(doc?.predictions||{}),noProgressOpenSince:openPrediction?.firstSeenAt||null,openMetrics:openPrediction?.metrics||null,openMetricsAt:openPrediction?.metricsAt||null},
+    alertsOpen:doc?.alerts?.issues||{},
     discovery:{open:openDiscovery,unknownSince:doc?.discovery?.unknownSince||null},
     // AIR-692: the open canonical Producer no-progress incident is carried through an unready/unreadable tick or a stop without newer progress (no spurious recovery).
     canonicalProducer:{open:doc?.alerts?.issues?.canonical_producer_no_progress?{key:'canonical_producer_no_progress',...doc.alerts.issues.canonical_producer_no_progress}:null}},now,{dailyDue:OrchestrationPolicy.dailyDue});
@@ -269,6 +270,8 @@ const Monitor=(()=>{
    // that is active again is superseded (the new alert replaces it), so an obsolete "Recovered" is never sent.
    for(let index=outbox.length-1;index>=0;index--){
     const item=outbox[index];
+    // AIR-951: a message of a key retired by a confirmed authority (the legacy daily Ratings issues) is dropped from the queue without delivery: neither its alert nor its recovery is evidence about the data.
+    if((evaluation.retiredKeys||[]).includes(item.key)){outbox.splice(index,1);continue;}
     if(item.kind==='recovery'){if(alerts.issues[item.key])outbox.splice(index,1);}
     else if(!alerts.issues[item.key]){outbox.splice(index,1);cancelled++;}
    }
@@ -292,6 +295,7 @@ const Monitor=(()=>{
    const queued=outbox;
    const publishedRunId=facts.epg?.publishedRunId||null,predictions=facts.predictions?.present?{pendingCount:facts.predictions.pendingCount,processedTotal:facts.predictions.processedTotal,progressAt:facts.predictions.lastProgressAt,progressBasis:'evidence',unknownSince:facts.predictions.unknownSince}:doc?.predictions||null;
    const next={schemaVersion:SCHEMA_VERSION,updatedAt:iso(now),heartbeatAt:iso(now),mode:current,overall:evaluation.overall,
+    ...(evaluation.legacy?{legacy:evaluation.legacy}:{}),
     streams:evaluation.streams.map(stream=>({stream:stream.stream,state:stream.state,facts:stream.facts,issues:stream.issues.map(item=>({key:item.key,severity:item.severity,critical:item.critical===true}))})),
     alerts,outbox:queued,cancelledUndelivered:cancelled,holdUntil:doc?.holdUntil||null,lastDeliveryFailure:doc?.lastDeliveryFailure||null,predictions,
     discovery:{unknownSince:evaluation.streams.find(stream=>stream.stream==='discovery')?.facts?.unknownSince??null},

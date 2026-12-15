@@ -14,12 +14,12 @@
 
 `node tests/monitor-policy.mjs` (section 5b), `tests/monitor-*.mjs`, `npm run build`. No production writes, forced ticks or notifications; natural Monitor tick and the 16 Dec 04:30 Madrid slot remain the acceptance.
 
-## Stage 1 observability: sanitized Diary request evidence
+## Review corrections (Controller HOLD on 4b5c930)
 
-The RCA of the repeated challenge is INCONCLUSIVE: existing telemetry counts cooldown decisions only and cannot separate an actual request from a guard, nor show the classifier origin. `LetterboxdDiary.syncHistory` now writes ONE Worker-log line per page decision, `{"event":"upstream_request","caller":"letterboxd-diary","endpoint":"diary_page","page","runId","step","latencyMs","sent","status","challenge","origin","coordinatorReason","retryAfter","outcome"}`:
+- P1.1: retired keys are also reconciled in the outbox (`src/monitor.js`), so a queued legacy alert or recovery is never delivered; the superseded stream is removed from the current streams and exposed as `legacy.ratings.authoritative:false`.
+- P1.2: open Letterboxd source incidents are carried through unreadable/switching/both-failed/rate_limited/unknown/stale snapshots and recover once on newer validated own-source success; an open legacy incident is held while the authority is unconfirmed. Real `Monitor.run` fixture: `tests/monitor-letterboxd-authority.mjs`.
+- P1.3: one receipt per Diary page decision at the fetch boundary (see the runbook), fixtures in `tests/letterboxd-diary.mjs` for success, 403 header challenge, plain 403, 429 with retry-after, 200 body/parser challenge and header challenge (coordinated), unrecognized page, network, timeout, body failure and cooldown skip.
 
-- `sent:false,guard:"cooldown"` is a skipped request; `sent:true` is an actual fetch with its HTTP status.
-- `origin` is the look that found a challenge (`status_or_header`, `header`, `body`, `early_200`, `late_200`); `retryAfter` is only the presence of the header.
-- No URL, user name, header value, body or secret; no new durable store, request, probe, cooldown or schedule change.
+## Stage 1 observability
 
-Test: `node tests/letterboxd-diary.mjs` (assertion on the 403 challenge line). Read the lines at the next natural slot (16 Dec 04:30 Madrid) via the existing Observability read; Catalog Enrichment and Watchlist traffic counters are not yet instrumented and are not excluded as contributors.
+The RCA of the repeated challenge is INCONCLUSIVE: existing telemetry counts cooldown decisions only. The receipt is the bounded evidence to read at the next natural slot (16 Dec 04:30 Madrid) via the existing Observability read. Catalog Enrichment and Watchlist traffic are not instrumented and are not excluded as contributors.

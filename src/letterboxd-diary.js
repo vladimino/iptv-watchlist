@@ -233,10 +233,13 @@ const LetterboxdDiary=(()=>{
  // without another request.
  async function syncHistory(env,{now=Date.now(),afterPage=null,trace=null,writer=null,beforePage=null,onPage=null,progressWrites=false}={}){
   const page=1,mark=(phase,edge,fields={})=>{try{trace?.(phase,edge,fields);}catch{}};
-  // AIR-951: ONE sanitized Worker-log line per Diary page decision (no URL, user, header, body or secret): `sent` separates an actual request from a cooldown guard, `status` is the answer, `origin` says which look found a challenge
-  // (status, header, body, early/late 200) and `retryAfter` only whether the header was present. A failing log never changes the run.
-  const t0=Date.now();
-  const evidence=(fields)=>{try{console.log(JSON.stringify({event:'upstream_request',caller:'letterboxd-diary',endpoint:'diary_page',page,runId:stamp.runId,step:stamp.step,latencyMs:Date.now()-t0,...fields}));}catch{/* diagnostics never fail a run */}};
+  // AIR-951: exactly ONE sanitized receipt (a Worker-log line) per Diary page decision, emitted at the fetch boundary: `invoked` is true only once the underlying fetch was called INSIDE the cooldown guard (a guard skip is
+  // `invoked:false`, `guard:'cooldown'`); it claims an invocation and an HTTP answer, never wire transmission. `code` is a fixed set (page_ok, cooldown_skip, transport_error, timeout, body_read_error, status_challenge,
+  // http_error, challenge_200_header, challenge_200_body, parser_challenge, unrecognized_page, post_response_error); `httpStatus` and `retryAfter` (header presence only) are kept once a response existed; `headersMs` and
+  // `latencyMs` run from the fetch invocation (never from the local storage or coordination work). No URL, user, header value, body or secret; a failing log never changes the run.
+  let invoked=false,invokedAt=0,headersMs=null,httpStatus=null,retryAfter=null,receipted=false;
+  const receipt=(code,fields={})=>{if(receipted)return;receipted=true;try{console.log(JSON.stringify({event:'upstream_request',caller:'letterboxd-diary',endpoint:'diary_page',page,runId:stamp.runId,step:stamp.step,invoked,guard:invoked?null:'cooldown',httpStatus,retryAfter,code,challenge:false,origin:null,headersMs,latencyMs:invoked?Date.now()-invokedAt:null,...fields}));}catch{/* diagnostics never fail a run */}};
+  const seen=response=>{httpStatus=response.status;retryAfter=!!response.headers?.get?.('retry-after');headersMs=Date.now()-invokedAt;};
   const startedAt=new Date(now).toISOString(),username=sourceConfig(env).letterboxdUsername;
   const stamp={runId:String(writer?.runId||'unknown'),step:String(writer?.step||'inline')};
   mark('diary_state_load','enter');
@@ -255,8 +258,9 @@ const LetterboxdDiary=(()=>{
     mark('diary_page_fetch','enter',{page});
     // AIR-604 (ADR 0211 decision 5): the shared Letterboxd cooldown. An enforced cooldown reads no page and reports the existing non-charging `rate_limited` outcome; `off` is today's request.
     const coordinator=typeof UpstreamCooldown==='undefined'?null:UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-diary'});
-    let response;const request=[pageUrl(username,page),{headers:HEADERS,redirect:'manual',signal:AbortSignal.timeout(15000)}];try{response=await(coordinator?coordinator.guard(fetch):fetch)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;}
-    if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});evidence({sent:false,guard:'cooldown',outcome:'rate_limited'});fail('rate_limited','upstream_cooldown_page_'+page);}
+    let response;const request=[pageUrl(username,page),{headers:HEADERS,redirect:'manual',signal:AbortSignal.timeout(15000)}];const probe=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};try{response=await(coordinator?coordinator.guard(probe):probe)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;}
+    if(response)seen(response);
+    if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});receipt('cooldown_skip');fail('rate_limited','upstream_cooldown_page_'+page);}
     else if(response.status!==200){
      // A known status or header signal is recorded before any body access. The bounded body is read only when that first look finds nothing, so a stalled body cannot delay a 403, a 429 or a header challenge.
      const signal=coordinator?await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html:''}):null;
@@ -268,30 +272,30 @@ const LetterboxdDiary=(()=>{
      }
      const challenge=headerChallenge||bodyChallenge;
      mark('diary_page_fetch','exit',{page,status:response.status,...(challenge?{challenge:true}:{})});
-     evidence({sent:true,status:response.status,challenge,origin:challenge?(headerChallenge?(signal?.reason==='challenge'?'status_or_header':'header'):'body'):null,coordinatorReason:signal?.reason??null,retryAfter:response.headers?.get?.('retry-after')!=null,outcome:challenge?'blocked':outcomeOf(response.status)});
+     receipt(challenge?'status_challenge':'http_error',{challenge,origin:challenge?(headerChallenge?'header':'body'):null});
      if(challenge)fail('blocked','challenge_page_'+page);
      else fail(outcomeOf(response.status),'http_'+response.status+'_page_'+page);}
     else{
      // A 200 with a known challenge signal is a BLOCKED answer, never a Diary page: the status and the headers are recorded first and alone (no body is read for them), and a failed body read
      // cannot hide them. A challenge page behind a 200 without a header is found by the shared classifier in the one body read below, not only by the page parser's own marker.
      const early=coordinator?await coordinator.after('letterboxd',{status:200,headers:response.headers,html:''}):null;
-     if(early&&early.reason==='challenge'){mark('diary_page_fetch','exit',{page,status:200,challenge:true});evidence({sent:true,status:200,challenge:true,origin:'early_200',retryAfter:false,outcome:'blocked'});fail('blocked','challenge_page_'+page);}
+     if(early&&early.reason==='challenge'){mark('diary_page_fetch','exit',{page,status:200,challenge:true});receipt('challenge_200_header',{challenge:true,origin:'header'});fail('blocked','challenge_page_'+page);}
      else{
-      let html;try{html=await response.text();}catch(e){mark('diary_page_fetch','error',{page,status:200});fail('failed','read:'+String(e.message).slice(0,120)+'_page_'+page);}
+      let html;try{html=await response.text();}catch(e){mark('diary_page_fetch','error',{page,status:200});receipt('body_read_error');fail('failed','read:'+String(e.message).slice(0,120)+'_page_'+page);}
       if(!outcome){
        const late=coordinator?await coordinator.after('letterboxd',{status:200,headers:response.headers,html}):null;
-       if(late&&late.reason==='challenge'){mark('diary_page_fetch','exit',{page,status:200,challenge:true});evidence({sent:true,status:200,challenge:true,origin:'late_200',retryAfter:false,outcome:'blocked'});fail('blocked','challenge_page_'+page);}
+       if(late&&late.reason==='challenge'){mark('diary_page_fetch','exit',{page,status:200,challenge:true});receipt('challenge_200_body',{challenge:true,origin:'body'});fail('blocked','challenge_page_'+page);}
       }
       if(!outcome){
        mark('diary_page_fetch','exit',{page,status:200,bytes:html.length});
-       evidence({sent:true,status:200,challenge:false,origin:null,retryAfter:false,bytes:html.length,outcome:'page'});
        mark('diary_page_parse','enter',{page});
        parsed=parsePage(html);
        mark('diary_page_parse','exit',{page,rows:parsed.rows.length,challenge:parsed.challenge});
+       receipt(parsed.challenge?'parser_challenge':!parsed.rows.length?'unrecognized_page':'page_ok',{challenge:!!parsed.challenge,origin:parsed.challenge?'parser':null,bytes:html.length,rows:parsed.rows.length});
       }
      }
     }
-   }catch(e){fail('failed','fetch:'+String(e.message).slice(0,120));}
+   }catch(e){receipt(httpStatus!==null?'post_response_error':e?.name==='TimeoutError'||e?.name==='AbortError'?'timeout':'transport_error');fail('failed','fetch:'+String(e.message).slice(0,120));}
    if(!outcome&&parsed?.challenge)fail('blocked','challenge_page_'+page);
    // A page without rows is never an empty diary: no layout for that is known, so it fails and keeps the coverage.
    if(!outcome&&parsed&&!parsed.rows.length)fail('failed','unrecognized_page_'+page);
