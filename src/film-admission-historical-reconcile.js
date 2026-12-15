@@ -418,35 +418,40 @@ export function reconcileBody({films,claims,shortCodes,aliasRangeTotal,redirects
 export function driveBody(query,{pageSize=PAGE_SIZE}={}){
  const events=[];
  const sent=[];
- let tick=Date.parse('2026-12-15T16:00:00.000Z');
  const ask=(name,fields={})=>{
   const spec={name,limit:fields.limit,after:fields.after??'',upper:fields.upper??''};
   sent.push(spec);
-  const raw=query(spec)||{};
+  const raw=query(spec);
+  const row=raw&&typeof raw==='object'?raw:{};
   events.push({
    name,
-   success:raw.success!==false,
-   rowsRead:raw.rowsRead??1,
-   rowsWritten:raw.rowsWritten??0,
-   observedAt:raw.observedAt??new Date(tick+=1000).toISOString(),
-   n:raw.n,
-   returned:Array.isArray(raw.rows)?raw.rows.length:raw.returned,
+   success:row.success,
+   rowsRead:row.rowsRead,
+   rowsWritten:row.rowsWritten,
+   observedAt:row.observedAt,
+   n:row.n,
+   returned:Array.isArray(row.rows)?row.rows.length:row.returned,
    limit:fields.limit,
   });
-  return raw;
+  return row;
+ };
+ const prefixPlan=()=>{
+  const filmN=events.find(event=>event.name==='count:film')?.n;
+  const redirectN=events.find(event=>event.name==='count:redirect')?.n??0;
+  const filmOk=Number.isInteger(filmN)&&filmN>=0&&filmN<=FILM_ROW_STOP;
+  const redirectOk=Number.isInteger(redirectN)&&redirectN>=0&&redirectN<=FILM_ROW_STOP;
+  const draft=bodyPassPlan({filmCount:filmOk?filmN:0,redirectCount:filmOk&&redirectOk?redirectN:0,pageSize});
+  return draft.ok?draft:bodyPassPlan({filmCount:0,redirectCount:0,pageSize});
  };
  const stop=(plan,covered)=>({sent,events,plan:plan??null,receipt:bodyObserve(events,{plan,covered,pageSize})});
  const first={};
  for(const name of ['count:film','count:claims','count:alias','count:alias_short','count:redirect']){
   first[name]=ask(name).n;
-  const draft=bodyPassPlan({filmCount:Number.isInteger(first['count:film'])?first['count:film']: -1,redirectCount:Number.isInteger(first['count:redirect'])?first['count:redirect']:0,pageSize});
-  if(name==='count:film'||name==='count:redirect'){
-   const seen=bodyObserve(events,{plan:draft.ok?draft:bodyPassPlan({filmCount:0,redirectCount:0}),covered:false,pageSize});
-   if(seen.decision==='film_row_stop'||seen.decision==='redirect_row_stop')return {sent,events,plan:draft,receipt:seen};
-  }
+  const seen=bodyObserve(events,{plan:prefixPlan(),covered:false,pageSize});
+  if(seen.decision)return {sent,events,plan:prefixPlan(),receipt:seen};
  }
  const plan=bodyPassPlan({filmCount:first['count:film'],redirectCount:first['count:redirect'],pageSize});
- if(!plan.ok)return stop(bodyPassPlan({filmCount:0,redirectCount:0}),false);
+ if(!plan.ok)return stop(prefixPlan(),false);
  const slots=bodySlots(plan);
  const bag=()=>({films:[],claims:[],shortCodes:[],redirects:[],aliasRangeTotal:0,after:'',redirectAfter:'',pageLower:'',pageUpper:''});
  let current=bag();
