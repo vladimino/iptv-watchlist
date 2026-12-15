@@ -2461,7 +2461,9 @@ export const FILES={
   "suite": "core"
  },
  "local-dev-smoke.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "One real Wrangler boot and the fixture endpoint smoke stay in core. The second start, the older migration chain and --refresh run nightly."
  },
  "local-standins.mjs": {
   "suite": "core"
@@ -3031,7 +3033,9 @@ export const FILES={
   "suite": "core"
  },
  "run-tests-runner.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Partition, timeout, exit, cleanup and the one-byte-past capture report stay in core. The chunking sweep, the 7 MB report and the eight-file concurrency run are nightly."
  },
  "scheduled-task-s8-taskid-candidates.mjs": {
   "suite": "core",
