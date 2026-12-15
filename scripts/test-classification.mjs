@@ -357,7 +357,9 @@ export const FILES={
   "suite": "core"
  },
  "historical-inferred-claim-bundle.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3: depth limit, the original bundle cohort and a six-film same-year resume stay in core. The cap-plus-three same-year cohort is nightly."
  },
  "historical-inferred-claim-correction.mjs": {
   "suite": "core"
@@ -369,10 +371,13 @@ export const FILES={
   "suite": "core"
  },
  "historical-inferred-claim-runner.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3: gates, drift, lost response and a cap-plus-one resume stay in core. The cap-plus-five cohort is nightly."
  },
  "historical-inferred-claim-runner-bounds.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The N=12 linear statement bound is the cost contract, not a benchmark. H930_SCALE stays opt-in."
  },
  "historical-inferred-claim-recovery.mjs": {
   "suite": "core"
