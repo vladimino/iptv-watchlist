@@ -32,6 +32,9 @@ const status = file => Op.execute('status', {binding: strict(d1Standin(file)), c
  assert.equal(out.chain.verified, true, JSON.stringify(out.chain));
  assert.equal(out.plan[80].decision, 'apply');
  assert.equal(out.facts.indexSql, null);
+ assert.equal(out.schemaContractRows, 1);
+ assert.equal(out.filesPinned, true);
+ assert.equal(out.facts.queryPlan.kind, 'credit_selection_sql');
  assert.equal(out.facts.creditCount, 0);
  assert.deepEqual(out.facts.marker, {mode: 'r2', cutover: 'open', generation: 0});
  assert.equal(out.target.uuid, '3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb');
@@ -53,7 +56,7 @@ const status = file => Op.execute('status', {binding: strict(d1Standin(file)), c
  assert.equal(version(file), 80);
  assert.deepEqual(sql(file, 'SELECT COUNT(*) AS n FROM film_person_credit_record'), before);
  assert.deepEqual(sql(file, 'SELECT mode, cutover, generation FROM film_person_authority WHERE id=1'), marker);
- assert.equal(out.problems.length, 0);
+ assert.equal(out.applied.length, 1);
 }
 
 {
@@ -64,7 +67,7 @@ const status = file => Op.execute('status', {binding: strict(d1Standin(file)), c
 
 {
  const file = migrated(78);
- await stop(run(d1Standin(file)), 'predecessor');
+ await stop(run(d1Standin(file)), 'schema_unexpected');
  assert.equal(version(file), 78);
 }
 
@@ -103,7 +106,92 @@ const status = file => Op.execute('status', {binding: strict(d1Standin(file)), c
   sql(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:1','person:tmdb_actor/62','person:tmdb_actor/62','actor','tmdb',1,'${T}');`);
  }};
  const error = await stop(run(unexplained), 'credit_count_unexplained');
+ assert.equal(error.details.fileOutcome, 'landed');
  assert.equal(error.details.retry, false);
  assert.equal(version(file), 80);
  assert.equal(sql(file, 'SELECT COUNT(*) AS n FROM film_person_credit_record')[0].n, 2);
+}
+
+const argv = fileSha => ['node', 'op', '--target', 'iptv', '--window', 'v79', '--apply', '--through', '80', '--start', '79', '--confirm', 'apply', '--manifest-sha256', fileSha || Op.v79ManifestSha256(), '--operator-sha256', Op.operatorSha256()];
+const receipt = (binding, {bookmark = async () => ({bookmark: 'before'}), clock = at(NOW)} = {}) => Op.runD1MigrationWindowProduction({argv: argv(), deps: {binding: strict(binding), bookmark}, clock});
+
+{
+ const file = migrated(79);
+ const {exit, result} = await receipt(d1Standin(file));
+ assert.equal(exit, 0);
+ assert.equal(result.writeState, 'committed');
+ assert.equal(result.writes, true);
+ assert.equal(result.landing, 'landed');
+ assert.equal(result.applied.length, 1);
+ assert.equal(result.bookmarks.before80.bookmark, 'before');
+ assert.equal(version(file), 80);
+}
+
+{
+ const file = migrated(79);
+ const db = d1Standin(file);
+ const rejected = {prepare: text => db.prepare(text), async batch() { throw new D1Error('statement', 'injected'); }};
+ const {result} = await receipt(rejected);
+ assert.equal(result.reason, 'statement_failed');
+ assert.equal(result.writeState, 'none');
+ assert.equal(result.writes, false);
+ assert.equal(result.details.fileOutcome, 'not_applied');
+ assert.equal(version(file), 79);
+}
+
+{
+ const file = migrated(79);
+ const db = d1Standin(file);
+ const lost = {prepare: text => db.prepare(text), async batch() { throw new Error('socket'); }};
+ const {result} = await receipt(lost);
+ assert.equal(result.reason, 'lost_response_not_landed');
+ assert.equal(result.writes, false);
+ assert.equal(result.writeState, 'none');
+ assert.equal(version(file), 79);
+}
+
+{
+ const file = migrated(79);
+ const db = d1Standin(file);
+ let sent = false;
+ const unreadable = {prepare(text) { if (sent && !/^(BEGIN|COMMIT|ROLLBACK)/i.test(text)) throw new Error('readback down'); return db.prepare(text); }, async batch(statements) { sent = true; throw new Error('socket'); }};
+ const {result} = await receipt(unreadable);
+ assert.equal(result.reason, 'write_uncertain');
+ assert.equal(result.writeState, 'unknown');
+ assert.equal(result.writes, null);
+ assert.equal(result.retry, false);
+ assert.equal(result.postState.readable, false);
+}
+
+{
+ const file = migrated(79);
+ const T = '2026-12-15T12:45:00.000Z';
+ sql(file, `UPDATE film_person_baseline SET state='loading', reference='t', updated_at='${T}' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1; UPDATE film_person_authority SET mode='prepared', generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1', generation=2 WHERE id=1;`);
+ sql(file, `INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:tmdb:1', 2, 'tmdb:1', 'Alpha', '${T}');`);
+ sql(file, `INSERT INTO person (id, role_id, contract_version, updated_at) VALUES ('person:tmdb_actor/62', 'tmdb_actor/62', 1, '${T}');`);
+ sql(file, `INSERT INTO person_record (record_id, person_id, source, created_at, updated_at) VALUES ('person:tmdb_actor/62', 'person:tmdb_actor/62', 'tmdb', '${T}', '${T}');`);
+ sql(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:1','person:tmdb_actor/62','person:tmdb_actor/62','actor','legacy',0,'${T}');`);
+ const db = d1Standin(file);
+ const drifted = {prepare: text => db.prepare(text), async batch(statements) {
+  await db.batch(statements);
+  sql(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:1','person:tmdb_actor/62','person:tmdb_actor/62','actor','tmdb',1,'${T}');`);
+ }};
+ const {result} = await receipt(drifted);
+ assert.equal(result.reason, 'credit_count_unexplained');
+ assert.equal(result.writeState, 'committed');
+ assert.equal(result.writes, true);
+ assert.equal(result.failedFileOutcome, 'landed');
+ assert.equal(result.retry, false);
+ assert.equal(result.postState.schemaVersion, 80);
+ assert.equal(version(file), 80);
+}
+
+{
+ const file = migrated(79);
+ sql(file, 'CREATE TABLE rank_index_chain_drift (id INTEGER);');
+ const out = await status(file);
+ assert.equal(out.chain.verified, false);
+ assert.equal(out.plan[80].decision, 'predecessor_unverified');
+ await stop(run(d1Standin(file)), 'predecessor_unverified');
+ assert.equal(version(file), 79);
 }

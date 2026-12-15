@@ -21,6 +21,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {createPublishedBinding,STATEMENT_BYTES,migrationStatements,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {CHAIN_BOUNDARY_MARGIN_MS} from '../src/canonical-producer-fence.js';
+import {CREDIT_SELECTION_SQL} from '../src/film-person-authority.js';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
@@ -522,7 +523,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
-   try{postState=ctx.window==='v79'?v79View(await readV79(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v78'?v78View(await readV78(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v77'?v77View(await readV77(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v76'?v76View(await readV76(binding,{clock,root})):ctx.window==='v75'?v75View(await readV75(binding,{clock,root})):ctx.window==='v74'?v74View(await readV74(binding,{clock,root})):ctx.window==='v73'?v73View(await readV73(binding,{clock,root})):ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
+   try{postState=ctx.window==='v79'?(stop.details?.state||{readable:false}):ctx.window==='v78'?v78View(await readV78(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v77'?v77View(await readV77(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v76'?v76View(await readV76(binding,{clock,root})):ctx.window==='v75'?v75View(await readV75(binding,{clock,root})):ctx.window==='v74'?v74View(await readV74(binding,{clock,root})):ctx.window==='v73'?v73View(await readV73(binding,{clock,root})):ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
   const failedFileOutcome=stop.details?.fileOutcome==='landed'?'landed':ctx.writeState==='unknown'?'unknown':'not_applied';
@@ -3532,102 +3533,132 @@ export function chainReportV79(state,{root=ROOT,alternateDecision=V58_ALTERNATE_
  for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
  return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
 }
-const rankIndexFact=rows=>{
- const sql=rows[0]?.sql==null?null:String(rows[0].sql);
- return {present:Boolean(sql),sql};
-};
-const creditCountFact=rows=>rawNonnegative(rows,'creditCount');
-const rankPlanFact=rows=>{
+const RANK_PLAN_SQL='EXPLAIN QUERY PLAN '+CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?',"SELECT 'film:tmdb:1',11,'film:tmdb:1',11");
+function rankPlanFact(rows){
  const plans=rows.map(row=>String(row.detail||'')).filter(Boolean);
  const seeks=plans.filter(detail=>/SEARCH film_person_credit_record USING (COVERING )?INDEX film_person_credit_record_by_rank \(film_id=\? AND role=\? AND/.test(detail));
- return {seeks:seeks.length,plans};
-};
-const RANK_SEEKS=[
- "EXPLAIN QUERY PLAN SELECT record_id FROM film_person_credit_record WHERE film_id='film:tmdb:1' AND role='director' AND (CASE WHEN source='legacy' THEN 0 ELSE 1 END)=0 ORDER BY source_ordinal, record_id",
- "EXPLAIN QUERY PLAN SELECT record_id FROM film_person_credit_record WHERE film_id='film:tmdb:1' AND role='actor' AND (CASE WHEN source='legacy' THEN 0 ELSE 1 END)=0 ORDER BY source_ordinal, record_id",
- "EXPLAIN QUERY PLAN SELECT record_id FROM film_person_credit_record WHERE film_id='film:tmdb:1' AND role='director' AND (CASE WHEN source='legacy' THEN 0 ELSE 1 END)=1 ORDER BY source_ordinal, record_id",
- "EXPLAIN QUERY PLAN SELECT record_id FROM film_person_credit_record WHERE film_id='film:tmdb:1' AND role='actor' AND (CASE WHEN source='legacy' THEN 0 ELSE 1 END)=1 ORDER BY source_ordinal, record_id",
-];
-export async function readV79(binding,{root=ROOT,ceiling=null,clock=Date.now}={}){
- const started=clock();
- const base=await readStateV76(binding);
- const creditCount=await countFactV77(binding,'SELECT COUNT(*) AS n FROM film_person_credit_record');
+ return {kind:'credit_selection_sql',seeks:seeks.length,plans};
+}
+async function windowFactsV79(binding,state,{ceiling}={}){
  const cohort=await filmCeilingV78(binding,ceiling);
- const indexRows=await rowsOf(binding,`SELECT sql FROM sqlite_master WHERE name='${RANK_INDEX}'`);
- const planRows=[];
- for(const sql of RANK_SEEKS)planRows.push(...await rowsOf(binding,sql));
+ const creditCount=await countFactV77(binding,'SELECT COUNT(*) AS n FROM film_person_credit_record');
+ const index=state.master.find(row=>row.name===RANK_INDEX&&row.sql);
+ const plan=rankPlanFact(await rowsOf(binding,RANK_PLAN_SQL));
  const marker=await markerFactV78(binding);
- const readMs=clock()-started;
- return {schemaVersion:base.schemaVersion,schemaReadable:Number.isInteger(base.schemaVersion),master:base.master,marker,creditCount,cohort:cohort.cohortCount,index:rankIndexFact(indexRows),plan:rankPlanFact(planRows),readMs,windowFacts:{creditCount,maxRowid:cohort.maxRowid}};
+ return {indexSql:index&&index.sql?String(index.sql):null,creditCount,queryPlan:plan,marker,...cohort};
 }
-const v79View=current=>({at:current.at,schemaVersion:current.schemaVersion,schemaRows:current.schemaRows,marker:current.marker,creditCount:current.creditCount,index:current.index,plan:current.plan,cohort:current.cohort});
-function classifyV79(before,after,item){
- const problems=[];
- if(!after||!after.schemaReadable||after.schemaVersion==null||after.creditCount==null||after.marker==null||after.index==null||after.plan==null)return {file:item.file,fileOutcome:'unknown',landing:'unknown',invariants:'unknown',problems:['unreadable']};
- const versionOk=after.schemaVersion===item.to;
- const indexOk=squash(after.index.sql)===squash(RANK_INDEX_SQL);
- if(!versionOk||!indexOk||after.plan.seeks!==4)return {file:item.file,fileOutcome:'unknown',landing:'unknown',invariants:'unknown',problems:[...(!versionOk?['version']:[]),...(!indexOk?['index_sql']:[]),...(after.plan.seeks!==4?['query_plan']:[])]};
- if(before.marker.mode!==after.marker.mode||before.marker.cutover!==after.marker.cutover||before.marker.generation!==after.marker.generation)problems.push('marker');
- if(before.cohort!==after.cohort)problems.push('existing_rows');
- const countDelta=before.creditCount!==after.creditCount;
- if(countDelta)problems.push('credit_count_unexplained');
- if(problems.includes('marker')||problems.includes('existing_rows'))return {file:item.file,fileOutcome:'landed',landing:'landed',invariants:'failed',problems};
- if(countDelta)return {file:item.file,fileOutcome:'unknown',landing:'unknown',invariants:'unknown',problems};
- return {file:item.file,fileOutcome:'landed',landing:'landed',invariants:'hold',problems:[]};
+function preservedProblemsV79(before,after){
+ const problems=[],b=before.windowFacts,a=after&&after.windowFacts;
+ if(!b||!a||!Number.isInteger(b.cohortCount)||!Number.isInteger(a.cohortCount)||!Number.isInteger(b.maxRowid)||b.maxRowid!==a.maxRowid)return ['cohort_unreadable'];
+ if(!b.marker||!a.marker)return ['marker_unreadable'];
+ if(!Number.isInteger(b.creditCount)||!Number.isInteger(a.creditCount))return ['credit_count_unreadable'];
+ if(b.cohortCount!==a.cohortCount)problems.push('existing_rows');
+ if(b.marker.mode!==a.marker.mode||b.marker.cutover!==a.marker.cutover||b.marker.generation!==a.marker.generation)problems.push('marker_drift');
+ if(b.creditCount!==a.creditCount)problems.push('credit_count_unexplained');
+ return problems;
 }
-function planV79(current,chain,{root,through=V79_END}={}){
- const plan={};
- let prior=current.schemaVersion;
- for(const item of V79_MANIFEST){
-  if(item.version>through)continue;
-  let decision='apply';
-  if(!chain.verified)decision='blocked';
-  else if(current.schemaVersion===item.version)decision='already_at_target';
-  else if(current.schemaVersion!==item.from||prior!==item.from)decision='refused';
-  plan[item.version]={decision,from:item.from,file:item.file};
-  if(decision==='apply')prior=item.version;
- }
- const beyond=through>=V79_END?fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V79_END).sort():[];
- return {plan,beyond,next:Object.values(plan).find(item=>item.decision==='apply')?.file||null};
+export function classifyV79(before,after,item){
+ if(!after||!after.chain)return {landing:'unknown',invariants:'unknown',problems:['readback_unreadable']};
+ const facts=after.windowFacts;
+ const indexOk=facts&&squash(facts.indexSql)===squash(RANK_INDEX_SQL)&&facts.queryPlan&&facts.queryPlan.seeks===4;
+ const landed=after.schemaVersion===item.to&&after.contract.length===1&&after.chain.verified&&indexOk;
+ const notLanded=after.schemaVersion===item.from&&after.contract.length===1&&after.chain.verified&&facts&&!facts.indexSql;
+ if(!landed&&!notLanded)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
+ const problems=preservedProblemsV79(before,after);
+ return {landing:landed?'landed':'not_landed',invariants:problems.length?'failed':'hold',problems};
 }
-export async function executeV79(command,{binding,ctx={track:()=>{}},params={},clock=Date.now,root=ROOT}={}){
- ctx.applied=ctx.applied||[];
+export function decideV79(state,{through,start=null,apply=false}={}){
+ if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
+ const version=state.schemaVersion;
+ if(version<V79_BASE||version>V79_END)return {decision:'schema_unexpected'};
+ if(!state.chain?.verified)return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified'};
+ if(!V79_TARGETS.includes(through))return {decision:'target_invalid'};
+ if(apply&&start!==version)return {decision:'start_mismatch'};
+ if(version===through)return {decision:'already_at_target'};
+ if(version>through)return {decision:'target_behind'};
+ if(!state.windowFacts)return {decision:'state_unreadable'};
+ return {decision:'apply',next:80};
+}
+export async function readV79(binding,{root=ROOT,ceiling}={}){
+ const state=await readStateV76(binding);
+ state.windowFacts=await windowFactsV79(binding,state,{ceiling});
+ state.chain=chainReportV79(state,{root});
+ return state;
+}
+const imageOfV79=state=>({schemaVersion:state.schemaVersion,maxRowid:state.windowFacts?.maxRowid??null,cohortCount:state.windowFacts?.cohortCount??null,creditCount:state.windowFacts?.creditCount??null,marker:state.windowFacts?.marker??null,indexSql:state.windowFacts?.indexSql??null});
+const v79View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v79',chain:state.chain,facts:state.windowFacts,beforeImage:imageOfV79(state)}:null;
+export const v79ReferenceSha256=(root=ROOT)=>sha256(fs.readFileSync(path.join(root,V79_REFERENCE_FILE)));
+export async function executeV79(command,{binding,ctx={track:()=>{},applied:[]},params={},clock=Date.now,root=ROOT}={}){
  ctx.window='v79';
+ ctx.applied=ctx.applied||[];
+ const done=ctx.applied;
  const startedMs=clock();
- const current=await readV79(binding,{root,clock});
- const chain=chainReportV79(current,{root});
- const planned=planV79(current,chain,{root,through:params.through||V79_END});
+ let current=await readV79(binding,{root});
  const digest=v79ManifestSha256(root),opDigest=operatorSha256();
- const base={operation:command,window:'v79',writes:false,writeState:'none',schemaVersion:current.schemaVersion,facts:{indexSql:current.index.sql,creditCount:current.creditCount,queryPlan:current.plan,marker:current.marker},chain,plan:planned.plan,beyond:planned.beyond,next:planned.next,manifestSha256:digest,operatorSha256:opDigest,target:{name:PRODUCTION_DATABASE_NAME,uuid:PRODUCTION_DATABASE_ID},
-  externalValidity:'A credit-count difference is unexplained and concurrent-compatible. It is not evidence that the write was legal. Marker drift, a cohort change, a wrong index definition or an unreadable count stops as uncertain or failed and is not retried. rows_written is what D1 reports or unknown, and is not billed rows_written.'};
- if(command==='status')return base;
- if(command!=='apply')throw new OperatorStop('usage',2);
- if(params.through!==80||params.start!==79)throw new OperatorStop('usage',2);
+ const decidedMs=clock();
+ const pins=V79_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
+ if(command==='status'){
+  const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V79_END).sort();
+  return {operation:'status',window:'v79',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v79ReferenceSha256(root),filesPinned:pins,
+   files:V79_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,scope:item.scope})),
+   target:{name:PRODUCTION_DATABASE_NAME,uuid:PRODUCTION_DATABASE_ID},
+   treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v79View(current),
+   plan:{80:{remaining:current.schemaVersion===null?null:current.schemaVersion<80?[80]:[],...decideV79(current,{through:80})}},
+   externalValidity:'The plan witness is EXPLAIN QUERY PLAN of CREDIT_SELECTION_SQL with its four parameters inlined, not a separate probe. A credit-count difference with version 80 and the exact index is committed and not accepted: it is unexplained, not proof of a legal write, and it is not retried. A marker or pinned-cohort change is the same committed-unaccepted stop. An unreadable landing stays unknown. rows_written is what D1 reports or unknown, and is not billed rows_written.'};
+ }
  if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
- if(current.schemaVersion!==79)throw new OperatorStop('predecessor',3,{schemaVersion:current.schemaVersion});
- if(!chain.verified)throw new OperatorStop('chain_unverified',3,{chain});
+ if(!pins)throw new OperatorStop('file_not_pinned',3);
+ const {through,start}=params;
  const item=V79_MANIFEST[0];
- if(!filePinned(item,fileBytes(item,root)))throw new OperatorStop('file_not_pinned',3);
- if(clock()-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3);
- const outcome=await runV79File(binding,{ctx,root,current,item});
- if(outcome.problems.includes('credit_count_unexplained'))throw new OperatorStop('credit_count_unexplained',3,{fileOutcome:outcome.fileOutcome,landing:outcome.landing,problems:outcome.problems,retry:false});
- if(outcome.landing!=='landed'||outcome.invariants!=='hold')throw new OperatorStop(outcome.landing==='unknown'?'write_uncertain':'landed_invariant_failed',3,{fileOutcome:outcome.fileOutcome,problems:outcome.problems,retry:false});
- ctx.applied.push(item.file);
- return {...base,writes:true,writeState:'committed',landing:'landed',invariants:'hold',applied:[item.file],problems:[],after:v79View(await readV79(binding,{root,ceiling:current.windowFacts.maxRowid}))};
-}
-async function runV79File(binding,{ctx,root,current,item}){
- const statements=stepStatements(item,fileBytes(item,root));
- try{await binding.batch(statements.map(sql=>binding.prepare(sql).bind()));}
+ const verdict=decideV79(current,{through,start,apply:true});
+ if(verdict.decision==='already_at_target')return {operation:'apply',window:'v79',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,through,applied:[],after:v79View(current)};
+ if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[],...(verdict.detail?{detail:verdict.detail}:{}),state:v79View(current)});
+ const fileStatements=stepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
+ const boundaryMs=clock();
+ if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
+ const freshStartMs=clock();
+ if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before80:mark};}
+ const fresh=await readV79(binding,{root,ceiling:current.windowFacts.maxRowid});
+ const sendMs=clock();
+ if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[],state:v79View(fresh),beforeImage:imageOfV79(current)});
+ const again=decideV79(fresh,{through,start:item.from,apply:true});
+ if(again.decision!=='apply')throw new OperatorStop(again.decision,3,{applied:[],...(again.detail?{detail:again.detail}:{}),state:v79View(fresh),beforeImage:imageOfV79(current)});
+ if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:sendMs-freshStartMs});
+ if(preservedProblemsV79(current,fresh).length)throw new OperatorStop('intervening_write',3,{applied:[],state:v79View(fresh),beforeImage:imageOfV79(current)});
+ current=fresh;
+ ctx.beforeImage=imageOfV79(current);
+ ctx.submitted={version:item.version,file:path.basename(item.file)};
+ ctx.track('unknown');
+ const finish=(after,transport,outcome)=>{
+  const base={file:item.file,transport,landing:outcome.landing,invariants:outcome.invariants,applied:[],state:v79View(after),beforeImage:ctx.beforeImage||null,problems:outcome.problems,retry:false};
+  if(outcome.landing==='landed'&&outcome.invariants==='hold'&&transport!=='rejected'){
+   ctx.track('committed');
+   done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
+   ctx.submitted=null;
+   return {operation:'apply',window:'v79',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,transport,landing:'landed',invariants:'hold',applied:[...done],after:v79View(after)};
+  }
+  if(outcome.landing==='landed'&&outcome.invariants==='failed'){
+   ctx.track('committed');
+   const reason=outcome.problems.length===1&&outcome.problems[0]==='credit_count_unexplained'?'credit_count_unexplained':'landed_invariant_failed';
+   throw new OperatorStop(reason,3,{...base,fileOutcome:'landed'});
+  }
+  if(outcome.landing==='not_landed'){
+   ctx.track('none');
+   throw new OperatorStop(transport==='rejected'?'statement_failed':'lost_response_not_landed',3,{...base,fileOutcome:'not_applied'});
+  }
+  ctx.track('unknown');
+  throw new OperatorStop('write_uncertain',3,{...base,fileOutcome:'unknown'});
+ };
+ try{await binding.batch(fileStatements);}
  catch(error){
-  const after=await readV79(binding,{root,ceiling:current.windowFacts.maxRowid}).catch(()=>null);
-  if(after&&after.schemaVersion===current.schemaVersion&&!after.index.present)throw new OperatorStop('statement_failed',3,{fileOutcome:'not_applied',retry:false});
-  throw new OperatorStop('write_uncertain',3,{fileOutcome:'unknown',retry:false,detail:String(error&&error.message||error).slice(0,160)});
+  if(error instanceof OperatorStop){ctx.track('none');throw error;}
+  let after=null;try{after=await readV79(binding,{root,ceiling:current.windowFacts.maxRowid});}catch{after=null;}
+  return finish(after,error instanceof D1Error&&error.kind==='statement'?'rejected':'lost_response',classifyV79(current,after,item));
  }
- ctx.writeState='committed';
  let after=null;
  try{after=await readV79(binding,{root,ceiling:current.windowFacts.maxRowid});}catch{after=null;}
- return classifyV79(current,after,item);
+ return finish(after,'ok',classifyV79(current,after,item));
 }
 
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;

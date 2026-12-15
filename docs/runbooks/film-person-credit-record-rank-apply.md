@@ -11,10 +11,19 @@ The shared operator window is `--window v79` (`scripts/d1-migration-window-produ
 ## Readback
 
 1. Before image: schema version 79, no object named `film_person_credit_record_by_rank`, `film_person_authority` (`mode`, `cutover`, `generation`), and `COUNT(*)` of `film_person_credit_record`. That count estimates index entries. It is not billed `rows_written`. Bookmark with the operator's existing hook. Do not export credit rows.
-2. Readback: version 80, the index SQL equal to the staged DDL, four seeks on `film_person_credit_record_by_rank`, the marker unchanged, and the credit count. A count difference is unexplained and concurrent-compatible. Matching marker and DDL do not prove the difference was a legal write, and the operator stops (`credit_count_unexplained`) without retry and without a restore. A marker change or a film-cohort change at the pinned rowid ceiling is `landed_invariant_failed`. A partial index, a wrong definition, or an unreadable count is `write_uncertain`. No producer pause.
+2. Readback is one classified post-state. Version 80, the index SQL equal to the staged DDL, the chain fingerprint, and four seeks of `CREDIT_SELECTION_SQL` on `film_person_credit_record_by_rank` mean the batch landed. A credit-count difference is then committed and not accepted (`credit_count_unexplained`): matching marker and DDL do not prove a legal write. A marker change or a film-cohort change at the pinned rowid ceiling is `landed_invariant_failed`, also committed and not accepted. An unreadable or partial landing is `write_uncertain` (`writes` null). A positively verified version 79 with the index absent is not landed. No retry, no restore, no producer pause.
 3. `rows_written` is recorded as D1 reports it or as unknown. Build feasibility uses the authorized preflight count and the provider's index-build limits. The offline 5,000-row profile is not that count.
-4. Rollback of an uncertain apply is a forward repair. Reverting the Worker does not drop the index.
-6. Rollback of an uncertain apply is a forward repair of the proven state. Reverting the Worker does not drop the index.
+4. Rollback of an uncertain apply is a forward repair of the proven state. Reverting the Worker does not drop the index.
+
+## Command
+
+`--status` writes nothing. `--apply` is one batch and waits for a separate owner GO that names the digests below. Target `iptv` (`3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`).
+
+```
+node scripts/d1-migration-window-production.mjs --target iptv --window v79 --apply --through 80 --start 79 --confirm apply --manifest-sha256 <v79 manifest digest> --operator-sha256 <operator digest>
+```
+
+The manifest digest is `v79ManifestSha256()` (the pinned 0080 blob `1e8f25882e5790cc8b27b90633ff9992a6b7b2fe`, SHA-256 `5587a313c0358d83e649f58a724db09793dd732830194fef2c2ac1f8cdfc0c6a`, plus the v79 reference digest). The operator digest is the SHA-256 of `scripts/d1-migration-window-production.mjs`. Recompute both on the exact delivered HEAD; do not copy them from an older commit. The operator records a bookmark immediately before the batch and re-reads the pinned film ceiling, the marker and the credit count before it sends.
 
 ## Offline cost and atomicity
 
