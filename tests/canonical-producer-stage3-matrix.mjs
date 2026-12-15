@@ -6,22 +6,31 @@ import * as Chain from '../src/canonical-producer-chain.js';
 import * as Fence from '../src/canonical-producer-fence.js';
 import {streakNoticeEvent,STREAK_NOTICE_THRESHOLD} from '../src/canonical-producer-telemetry.js';
 import {AT,P,rows,sqlite,producerWorld,driveChain} from './canonical-producer-budget-lib.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 
 const row=world=>rows(world.file,"SELECT * FROM canonical_producer_chain WHERE programme_run_id='"+P+"'")[0];
 const ms=Date.parse(AT);
 
-// 1. 70+ healthy hand-offs: progress credit resets the streak at every hand-off; the epoch is a fencing identity, not a budget.
+// 1. Healthy hand-offs reset the streak. The 70-epoch walk is nightly; one ordinary completion stays here.
 {
  const world=producerWorld();
- const out=await driveChain(world,{generation:10,limitCalls:1800}); // AIR-916: the per-instance cap that keeps this chain past 70 hand-offs moved from 1850 to 1800 because a Person plan read is one statement now (the premise, 70+ healthy hand-offs, is unchanged)
+ const out=await driveChain(world,{generation:10});
  assert.equal(out.last.state,'complete',JSON.stringify(out.last));
  const r=row(world);
- assert.ok(Number(r.owner_epoch)>70,'more than 70 healthy hand-offs: epoch '+r.owner_epoch);
- assert.ok(Number(r.owner_epoch)>Fence.CHAIN_EPOCH_CAP,'past the former epoch cap');
  assert.equal(Number(r.recovery_attempts),0,'healthy hand-offs never accumulate attempts');
  assert.equal(r.streak_started_at,null,'no streak was ever open');
  assert.equal(Number(r.identity_restarts),0);
 }
+await nonFunctional('canonical-producer-stage3-long-walk',async()=>{
+ const world=producerWorld();
+ const out=await driveChain(world,{generation:10,limitCalls:1800});
+ assert.equal(out.last.state,'complete',JSON.stringify(out.last));
+ const r=row(world);
+ assert.ok(Number(r.owner_epoch)>70,'more than 70 healthy hand-offs: epoch '+r.owner_epoch);
+ assert.ok(Number(r.owner_epoch)>Fence.CHAIN_EPOCH_CAP,'past the former epoch cap');
+ assert.equal(Number(r.recovery_attempts),0);
+ assert.equal(r.streak_started_at,null);
+});
 
 // 2. An uncredited streak of recoverable stops: counted per epoch-creating CAS, never held by count or epoch, gated by the ladder, with exactly one degradation notice.
 {
@@ -89,16 +98,16 @@ const degrade=(world,attempts)=>{const r=sqlite(world.file,"UPDATE canonical_pro
  assert.deepEqual(lines.map(l=>l.notice),['recovered'],'completion of a streak that had reached the threshold: '+JSON.stringify(lines));
  assert.equal(lines[0].streakStartedAt,AT);assert.ok(lines[0].eid.endsWith(':recovered'));
 }
-{
+await nonFunctional('canonical-producer-stage3-credit-reset',async()=>{
  // a healthy credit-reset hand-off (a real narrow-limit Workflow) emits the recovery notice; the same streak key; nothing else follows (the streak is closed, attempts 0)
  const world=producerWorld();
  await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:ms});
  degrade(world,5);
- const lines=await capture(async()=>{const out=await driveChain(world,{generation:10,limitCalls:1850});assert.equal(out.last.state,'complete');assert.ok(out.instances>3);});
+ const lines=await capture(async()=>{const out=await driveChain(world,{generation:10,limitCalls:1850});assert.equal(out.last.state,'complete');assert.ok(out.instances>3,'more than three hand-offs');});
  assert.ok(lines.length>=1&&lines.every(l=>l.notice==='recovered'),'the credit-reset hand-off emits the recovery notice: '+JSON.stringify(lines.map(l=>l.notice)));
  assert.equal(new Set(lines.map(l=>l.eid)).size,1,'one streak key: the reader de-duplicates at-least-once logs');
  assert.equal(Number(row(world).recovery_attempts),0);
-}
+});
 {
  // a streak below the threshold that completes emits nothing
  const world=producerWorld();
@@ -156,4 +165,4 @@ const degrade=(world,attempts)=>{const r=sqlite(world.file,"UPDATE canonical_pro
  const pend={...base,owner_epoch:8,revision:11,recovery_attempts:4,owner_state:'pending',stopped_by:null,recovery_class:null};
  assert.equal(streakNoticeEvent({before:base,after:pend}),null,'no degraded notice for an authority streak');
 }
-console.log('canonical-producer-stage3-matrix: 116 healthy hand-offs past the former cap, uncredited streak not held by count or epoch and gated by the ladder, genuine Retry-After consumed, one degradation and one recovery notice per streak');
+console.log('canonical-producer-stage3-matrix: ordinary completion resets the streak; the 70-epoch walk is nightly; uncredited streak is not held by count or epoch; genuine Retry-After is consumed; one degradation and one recovery notice per streak');
