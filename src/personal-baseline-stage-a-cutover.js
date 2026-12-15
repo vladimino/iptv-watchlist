@@ -12,7 +12,7 @@
 // Watchlist listing capability must already show captured_through equal to the pointer version (AIR-901);
 // this module does not seed or seal it.
 import {sectionDigest} from './personal-baseline.js';
-import {GUARD_SQL,planBaselineDelta} from './personal-baseline-import.js';
+import {GUARD_SQL,planBaselineDelta,verifyPackage} from './personal-baseline-import.js';
 import {floorParity} from './personal-facts.js';
 import {listingParity} from './watchlist-listing-evidence.js';
 
@@ -40,10 +40,12 @@ async function pinsOf(approved){
  return {ratingsGeneration:generation,listing:{generation:Number(listing.generation),capturedThrough:Number(listing.capturedThrough),pointerVersion:Number(listing.pointerVersion),legacyDigest:await sectionDigest({legacyFacts:listing.legacyFacts})}};
 }
 
-export async function planStageACutover(basePlan,nextPlan,{approved,synthetic}={}){
+export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,baselinePackage}={}){
  if(!basePlan?.digest||!nextPlan?.digest)throw refuse('plan_unverified');
  const pins=await pinsOf(approved);
  if(synthetic!==undefined&&synthetic!==SYNTHETIC)throw refuse('synthetic_refused');
+ if(synthetic!==SYNTHETIC&&!baselinePackage)throw refuse('package_required');
+ if(baselinePackage)await verifyPackage(baselinePackage,basePlan);
  const delta=await planBaselineDelta(basePlan,nextPlan);
  if(!delta.safeForCatchUp)throw refuse('delta_blocked',JSON.stringify(delta.blockers.slice(0,8)));
  const plan={
@@ -101,7 +103,7 @@ async function assertPreFlip(db){
 
 function filmKey(key){const i=key.lastIndexOf('|');return {filmId:key.slice(0,i),kind:key.slice(i+1)};}
 
-export async function applyCatchUp(db,cutover,{at}={}){
+export async function applyCatchUp(db,cutover,{at,onBatch}={}){
  if(typeof at!=='string'||!ISO.test(at))throw refuse('invalid_at');
  await assertBound(cutover);
  const {delta,basePlan,nextPlan,approved}=cutover;
@@ -120,6 +122,8 @@ export async function applyCatchUp(db,cutover,{at}={}){
   const effect=["UPDATE personal_guard SET ok=CASE WHEN changes()>=1 THEN ok ELSE 0 END WHERE id=1",[]];
   await run(db,[[GUARD_SQL,[]],["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",[Number(approved.ratingsGeneration)]],...statements.flatMap(statement=>[statement,effect])]);
   counts.written+=statements.length;
+  counts.batches=(counts.batches||0)+1;
+  if(onBatch)await onBatch({batch:counts.batches,statements:statements.length,written:counts.written});
  };
  const factSql=(key,mode)=>{
   const next=nextFacts.get(key),base=baseFacts.get(key);
@@ -335,6 +339,10 @@ export async function flipStageA(db,cutover,{at}={}){
   if(beforeA.state==='open'&&Number(beforeA.generation)===Number(beforeA.flip_generation))return {outcome:'already_open',generation:Number(beforeA.generation)};
   throw refuse('roll_forward_only',String(beforeA.state));
  }
+ const b=otherPin(await one(db,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='B'"));
+ const c=otherPin(await one(db,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='C'"));
+ if(b.n&&(b.state==='open'||b.flip!==-1))throw refuse('other_stage_open','B');
+ if(c.n&&(c.state==='open'||c.flip!==-1))throw refuse('other_stage_open','C');
  const parity=await proveParity(db,cutover);
  if(!parity.ok)throw refuse('parity_failed',parity.mismatches.join(','));
  if(beforeA&&beforeA.state!=='closed')throw refuse('stage_not_closed',String(beforeA.state));
@@ -352,10 +360,6 @@ export async function flipStageA(db,cutover,{at}={}){
  if(Number(listing.generation)!==pinnedListing.generation||Number(listing.captured_through)!==pinnedListing.capturedThrough||Number(pointer.version)!==pinnedListing.pointerVersion)throw refuse('listing_not_sealed');
  const keyed=await listingParity({DB:db},{legacyFacts:approved.listing.legacyFacts});
  if(!keyed.ok||Number(keyed.missing)!==0)throw refuse('listing_not_sealed',keyed.reason||'keyed');
- const b=otherPin(await one(db,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='B'"));
- const c=otherPin(await one(db,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='C'"));
- if(b.n&&(b.state==='open'||b.flip!==-1))throw refuse('other_stage_open','B');
- if(c.n&&(c.state==='open'||c.flip!==-1))throw refuse('other_stage_open','C');
  const guard="INSERT INTO personal_guard (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM personal_guard WHERE id=1) AND EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?) AND EXISTS (SELECT 1 FROM watchlist_listing_capability WHERE id=1 AND mode='sealed' AND generation=? AND captured_through=?) AND EXISTS (SELECT 1 FROM watchlist_current WHERE id=1 AND version=?) AND (SELECT COUNT(*) FROM personal_stage WHERE stage='B')=? AND (SELECT COUNT(*) FROM personal_stage WHERE stage='C')=? AND NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='B' AND (state<>? OR generation<>? OR IFNULL(flip_generation,-1)<>?)) AND NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND (state<>? OR generation<>? OR IFNULL(flip_generation,-1)<>?)) AND "+(beforeA?"EXISTS (SELECT 1 FROM personal_stage WHERE stage='A' AND state='closed' AND generation=? AND flip_generation IS NULL)":"NOT EXISTS (SELECT 1 FROM personal_stage WHERE stage='A')")+" THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok";
  const params=[Number(ratings.generation),Number(listing.generation),Number(listing.captured_through),Number(pointer.version),b.n,c.n,b.state,b.generation,b.flip,c.state,c.generation,c.flip];
  if(beforeA)params.push(Number(beforeA.generation));

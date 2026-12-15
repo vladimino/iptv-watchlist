@@ -44,7 +44,7 @@ async function filmOf(db,links){
  return lid.filmId||movie.filmId||null;
 }
 
-export async function writeObservations(env,{factKey,links,observations,floors}={}){
+export async function writeObservations(env,{factKey,links,observations,floors,extra}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
  if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
@@ -65,7 +65,7 @@ export async function writeObservations(env,{factKey,links,observations,floors}=
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
  const ownerGuard=(scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
  const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
- const guards=[...guardsFromEnv(env),...claimGuards,...ownerGuards];
+ const guards=[...guardsFromEnv(env),...claimGuards,...ownerGuards,...(extra||[])];
  const outcomes=[];
  for(const item of personal){
   const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,compatBump:true,guards});

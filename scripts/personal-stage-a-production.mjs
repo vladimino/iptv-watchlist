@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {applyCatchUp,flipStageA} from '../src/personal-baseline-stage-a-cutover.js';
+import {verifyPackage} from '../src/personal-baseline-import.js';
 import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark} from './published-epg-production.mjs';
 
@@ -65,6 +66,9 @@ const expected=command==='--catch-up'?'catch-up':'flip';
 if(flag('--confirm')!==expected){console.error('confirm_required');process.exit(2);}
 const cutover=JSON.parse(fs.readFileSync(flag('--cutover'),'utf8'));
 if(cutover.plan?.synthetic===true){console.error('synthetic_refused');process.exit(3);}
+if(flag('--expect')!==cutover.plan?.digest){console.error('digest_mismatch');process.exit(3);}
+try{await verifyPackage(cutover.baselinePackage,cutover.basePlan);}
+catch(error){console.error(error?.code||'package_unverified');process.exit(3);}
 const at=flag('--at');
 const receipts=flag('--receipts');
 if(!receipts){console.error('receipts_required');process.exit(2);}
@@ -78,10 +82,12 @@ const receiptFd=fs.openSync(receipts,'wx',0o600);
 fs.writeSync(receiptFd,JSON.stringify({at,command,intent:true,bookmarkBefore,cutoverDigest:cutover.plan?.digest||null,expectedFlip})+'\n');
 let outcome;
 try{
- outcome=command==='--catch-up'?await applyCatchUp(db,cutover,{at}):await flipStageA(db,cutover,{at});
+ outcome=command==='--catch-up'?await applyCatchUp(db,cutover,{at,onBatch:batch=>fs.writeSync(receiptFd,JSON.stringify({at,batch})+'\n')}):await flipStageA(db,cutover,{at});
 }catch(error){
  const code=error?.code||'outcome_unknown';
- fs.writeSync(receiptFd,JSON.stringify({at,command,code})+'\n');
+ let bookmarkAfter=null;
+ try{bookmarkAfter=await readBookmark(target,fetch);}catch{bookmarkAfter=null;}
+ fs.writeSync(receiptFd,JSON.stringify({at,command,code,bookmarkAfter,recovery_evidence_incomplete:bookmarkAfter==null})+'\n');
  if(code==='outcome_unknown'){
   let readback='unknown';
   try{
