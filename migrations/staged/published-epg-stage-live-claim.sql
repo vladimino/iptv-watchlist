@@ -1,6 +1,6 @@
 -- STAGED, UNNUMBERED, NOT APPLIED (AIR-946 O4c, 15 Dec 2026).
--- It reserves NO number and writes NO schema_contract row. Migration 0080 (the Person credit-rank index) was applied on 15 Dec 2026; this file does not follow it and does not take 0081.
--- 0081 is only the next repository-chain candidate, not an assignment. The owner assigns the number after the live chain is read again. The exact apply is a separate owner GO. A deploy does not apply this file.
+-- The owner assigned 0081 on 15 Dec 2026. The admission is migrations/0081_published_epg_stage_live_claim.sql. This file stays the byte source of the CREATE INDEX and writes no schema_contract row.
+-- 0081 is not applied. The exact apply is a separate owner GO. A deploy does not apply it.
 --
 -- Additive only: one partial index. No table, column, row, CHECK or trigger changes. The publication-window statement stays
 -- SELECT MAX(claim_expires_at) ... WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL AND claim_expires_at>?.

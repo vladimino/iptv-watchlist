@@ -703,6 +703,10 @@ export const FILES={
  "d1-migration-window-v79.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v80.mjs": {
+  "suite": "core",
+  "note": "AIR-946 O4c. The shared operator window v80 to v81 for published_epg_stage_live_claim: pins, status, one apply, a refused digest, an injected statement failure and a stage-count change that is committed and not accepted."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core"
  },

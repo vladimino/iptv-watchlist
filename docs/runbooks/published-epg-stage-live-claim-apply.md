@@ -1,0 +1,27 @@
+# EPG live-claim index, migration 0081: numbered, not applied (AIR-946)
+
+**Status:** not applied. The owner assigned **0081** on 15 Dec 2026. Predecessor is a complete version 80. The separate apply card is [AIR-946 apply 0081](https://trello.com/c/lpsHAdvp). This page is the apply plan. It is not an apply GO. A deploy does not apply it. Code rollback does not drop the index.
+
+The carrier stays [`migrations/staged/published-epg-stage-live-claim.sql`](../../migrations/staged/published-epg-stage-live-claim.sql). [`migrations/0081_published_epg_stage_live_claim.sql`](../../migrations/0081_published_epg_stage_live_claim.sql) admits it: the guard requires complete version 80, the no-downgrade trigger, `published_epg_stage.state`, `published_epg_stage.claim_expires_at`, and no object named `published_epg_stage_live_claim`; then the staged `CREATE INDEX` byte for byte; then the contract becomes 81.
+
+The shared operator is `scripts/d1-migration-window-production.mjs`, window `--window v80` (reference `scripts/d1-migration-window-v80-reference.json`). `--status` writes nothing. `--apply` is one batch. Target database name `iptv`, id `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`.
+
+Numbering evidence used for this admission, not a full preflight: one read-only observation at 16:02:45 UTC (17:02:45 Madrid) on 15 Dec 2026 saw schema 80, the 0080 index, `published_epg_stage` with both columns, the downgrade trigger, this index absent, 538 stage rows and zero rows in the partial predicate. Three SELECTs, `rows_read` 1,549, `rows_written` 0. Re-read the live predecessor immediately before any apply. Do not reuse this observation as the apply preflight.
+
+## Readback
+
+1. Bookmark with the operator's existing hook immediately before the batch. The before image is schema version 80, this index absent, `COUNT(*)` of `published_epg_stage`, and the film-cohort and authority marker the shared operator already reads. The stage count is not billed `rows_written`. Do not export stage rows.
+2. Immediate readback: version 81, `sqlite_master.sql` equal to the staged `CREATE INDEX`, the chain fingerprint, and `EXPLAIN QUERY PLAN` of the publication-window `MAX` using `published_epg_stage_live_claim`. That is landed. The stage rows are preserved by this DDL, so a stage-count difference against the before image is committed and not accepted (`stage_count_unexplained`). A marker or pinned-cohort change is `landed_invariant_failed`, also committed and not accepted. An unreadable landing is `write_uncertain`. A verified version 80 with the index absent is not landed. No retry, no restore, no downgrade.
+3. A later readback must not require `state` or `claim_expires_at` to still match. The publisher renews claims and moves `loading` to `validated` and `validated` to `published`. Those are ordinary writes after the apply.
+
+## Command
+
+`--status` writes nothing. `--apply` waits for a separate owner GO that names the digests below.
+
+```
+node scripts/d1-migration-window-production.mjs --target iptv --window v80 --apply --through 81 --start 80 --confirm apply --manifest-sha256 <v80 manifest digest> --operator-sha256 <operator digest>
+```
+
+The manifest digest is `v80ManifestSha256()` (the pinned 0081 blob and SHA-256, plus the v80 reference digest). The operator digest is the SHA-256 of `scripts/d1-migration-window-production.mjs`. Recompute both on the exact delivered HEAD.
+
+Offline proof: `tests/d1-migration-window-v80.mjs` and `tests/published-epg-stage-live-claim.mjs`. The 2,000-stage VM steps stay the nightly scenario in `tests/catalog-enrichment-drain.mjs`.

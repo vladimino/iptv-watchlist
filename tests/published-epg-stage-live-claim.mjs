@@ -16,11 +16,16 @@ const CARRIER=fs.readFileSync('migrations/staged/published-epg-stage-live-claim.
 const CREATE="CREATE INDEX published_epg_stage_live_claim ON published_epg_stage (claim_expires_at) WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL;";
 assert.match(CARRIER,new RegExp(CREATE.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
 assert.equal(CARRIER.split('\n').filter(line=>!line.startsWith('--')).join('\n').includes('schema_contract'),false);
-assert.deepEqual(fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&fs.readFileSync('migrations/'+name,'utf8').includes('published_epg_stage_live_claim')),[],'a numbered admission of published_epg_stage_live_claim updates this check in that same change');
+assert.deepEqual(fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&fs.readFileSync('migrations/'+name,'utf8').includes('published_epg_stage_live_claim')),['0081_published_epg_stage_live_claim.sql']);
 assert.equal(fs.readFileSync('src/catalog-enrichment-drain.js','utf8').includes('published_epg_stage_live_claim'),false);
 
 const template=path.join(root,'template.sqlite');
-assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+const chain=upTo=>fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=upTo).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+assert.equal(sqlite(template,chain(80)).status,0);
+const full=path.join(root,'full.sqlite');
+assert.equal(sqlite(full,chain(81)).status,0);
+assert.equal(rows(full,'SELECT version FROM schema_contract WHERE id=1')[0].version,81);
+assert.match(rows(full,"SELECT sql FROM sqlite_master WHERE name='published_epg_stage_live_claim'")[0].sql,/published_epg_stage_live_claim/);
 const version=()=>rows(template,'SELECT version FROM schema_contract WHERE id=1')[0].version;
 const HEAD=version();
 assert.ok(HEAD>=80);

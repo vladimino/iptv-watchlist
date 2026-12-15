@@ -347,6 +347,8 @@ await nonFunctional('epg-publication-window',async()=>{
   const plan=text=>{const row=text.split('\n').find(line=>line.includes('published_epg_stage'));assert.ok(row,text);return row.trim();};
   return {maxSteps:steps(plain),limitSteps:steps(other),maxPlan:plan(plain),limitPlan:plan(other),maxAnswer:answer(plain),limitAnswer:answer(other)};
  };
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name='published_epg_stage_live_claim'")[0].n,1,'0081 installs the index; the scan below drops it on this copy');
+ assert.equal(sqlite(w.file,'DROP INDEX published_epg_stage_live_claim').status,0);
  const before=measure(w.file);
  const copy=w.file+'-idx';
  fs.copyFileSync(w.file,copy);
