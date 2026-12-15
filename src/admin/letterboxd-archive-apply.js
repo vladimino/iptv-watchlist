@@ -47,8 +47,17 @@ function lbaApplyPreview(sha,chunk,pin,records,now){
  const subject={kind:'letterboxd_archive_chunk',id:sha+':'+chunk};
  return AdminActions.previewAction(LBA_APPLY_REGISTRY,{capability:LBA_APPLY_CAP.id,version:LBA_APPLY_CAP.version,subject,pin,ids:records.map(record=>record.id)},{pin,now,records,issues:records.map(record=>LetterboxdArchiveApply.applyIssue(record.id))});
 }
+function lbaWritableFilms(comparison){
+ const films=LetterboxdArchiveApply.comparedFilms(comparison.items);
+ if(!comparison.personalOnly)return films;
+ return films.map(film=>{
+  const facts={...film.facts},effectiveOn={...(film.effectiveOn||{})};
+  delete facts.watchlist;delete effectiveOn.watchlist;
+  return {...film,facts,effectiveOn,outcomes:(film.outcomes||[]).filter(entry=>entry.fact!=='watchlist')};
+ }).filter(film=>Object.keys(film.facts).length);
+}
 async function lbaChunkPlan(comparison,chunkIndex){
- const batches=LetterboxdArchiveApply.splitBatches(LetterboxdArchiveApply.comparedFilms(comparison.items));
+ const batches=LetterboxdArchiveApply.splitBatches(lbaWritableFilms(comparison));
  const batch=batches.find(item=>item.chunk===chunkIndex);
  if(!batch)return null;
  const records=[];
@@ -62,7 +71,7 @@ function lbaCandidateRows(comparison){
 }
 async function lbaCandidatePlan(comparison,chunkIndex,sha){
  if(typeof LetterboxdRatedAdmission==='undefined')return null;
- const facts=LetterboxdArchiveApply.splitBatches(LetterboxdArchiveApply.comparedFilms(comparison.items));
+ const facts=LetterboxdArchiveApply.splitBatches(lbaWritableFilms(comparison));
  const batch=LetterboxdRatedAdmission.splitPending(lbaCandidateRows(comparison),facts.length).find(item=>item.chunk===chunkIndex);
  if(!batch)return null;
  const pin='archive-'+sha;
@@ -125,7 +134,7 @@ async function lbaObject(env,key){
 // Adds the approvable chunks to a preview answer. Hashes only; no write. Films the preview did not compare are absent.
 async function lbaAttachBatches(answer,comparison,now){
  const pin=lbaProgrammePin(comparison),drift=comparison.consistency?.status!=='stable';
- const batches=LetterboxdArchiveApply.splitBatches(LetterboxdArchiveApply.comparedFilms(comparison.items));
+ const batches=LetterboxdArchiveApply.splitBatches(lbaWritableFilms(comparison));
  const chunks=[];
  for(const batch of batches){
   const records=[];

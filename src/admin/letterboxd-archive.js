@@ -269,6 +269,7 @@ async function lbaCompare(env,parsed,origin){
    if('watched' in item.facts){if(personal.watched)record.watched=personal.watched;else delete record.watched;if(personal.watchedFloor)floors.watched=personal.watchedFloor;else delete floors.watched;}
   }
   item.outcomes=await lbaOutcomes(item,record,floors,origin);
+  if(stageOpen)item.outcomes=item.outcomes.map(entry=>entry.fact==='watchlist'?{...entry,outcome:'not_applied',tie:false}:entry);
   delete item.factKey;
  }
  for(const item of items)delete item.factKey;
@@ -295,7 +296,7 @@ async function lbaCompare(env,parsed,origin){
  }
  const ratedAdmission=typeof LetterboxdRatedAdmission==='undefined'?null:LetterboxdRatedAdmission.classifyArchive({films:parsed.films,matches});
  return {
-  filmPersonGate,sources,omitted:LBA_OMITTED,receipt:receiptState,matches,hypothesis,indexSummary:index.summary,items,ratedAdmission,
+  filmPersonGate,sources,omitted:LBA_OMITTED,receipt:receiptState,matches,hypothesis,indexSummary:index.summary,items,personalOnly:stageOpen===true,ratedAdmission,
   recordReads:{limit,needed:toRead.length,done:recordReads},
   consistency:{status:changed.length?'drift':'stable',changed},
   reads:[...versions.keys()],

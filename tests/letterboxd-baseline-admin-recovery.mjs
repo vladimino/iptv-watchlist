@@ -413,4 +413,38 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   assert.equal(keptReplay.body.replayed, true);
 }
 
+// Open Stage A writes rating and watched only. Watchlist stays a comparison and is not a legacy fact or an applied receipt.
+{
+  seed();
+  put('epg/generations/' + G1 + '/programme.json', {runId: G1, updatedAt: '2026-10-30T09:00:00.000Z', films: [
+    {id: 'a1', tmdbId: 101, title: 'Alpha', original: 'Alpha', titleRu: 'Alpha', titleStatus: 'verified', year: 2001, directors: [], actors: [], shows: []},
+    {id: 'b1', tmdbId: 102, title: 'Beta', original: 'Beta', titleRu: 'Beta', titleStatus: 'verified', year: 2002, directors: [], actors: [], shows: []},
+  ], people: {directors: [], actors: []}, stats: {}});
+  sqlite(dbFile, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:101',2,'tmdb:101','Synthetic','2026-10-01T00:00:00.000Z'),('film:tmdb:102',2,'tmdb:102','Beta','2026-10-01T00:00:00.000Z');"
+    + "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:101','tmdb','101',1,0),('film:tmdb:101','letterboxd','a1',1,0),('film:tmdb:102','tmdb','102',1,0),('film:tmdb:102','letterboxd','b1',1,0);"
+    + "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-01T00:00:00.000Z');");
+  const bytes = exportArchive([
+    {code: 'a1', name: 'Alpha', year: 2001, watched: true, watchedDate: '2026-09-01', rating: 4, watchlist: true},
+    {code: 'b1', name: 'Beta', year: 2002, watchlist: true},
+  ]);
+  const seen = await preview(bytes);
+  assert.equal(seen.status, 200, JSON.stringify(seen.body).slice(0, 400));
+  const mixed = seen.body.details.adds.rows.find(item => item.code === 'a1');
+  assert.equal(mixed.outcomes.rating, 'new');
+  assert.equal(mixed.outcomes.watchlist, 'not_applied');
+  const only = seen.body.details.notApplied.rows.find(item => item.code === 'b1');
+  assert.equal(only.outcomes.watchlist, 'not_applied');
+  assert.equal(seen.body.batches.chunks.some(chunk => chunk.kind !== 'candidates' && chunk.films === 1), true);
+  const issued = await confirm(bytes, seen.body, 'apply-key-air903-watchlist');
+  assert.equal(issued.status, 200, JSON.stringify(issued.body));
+  const written = await apply(bytes, issued.body.confirmation);
+  assert.equal(written.status, 200, JSON.stringify(written.body));
+  assert.deepEqual(rows(dbFile, "SELECT film_id,kind FROM personal_fact ORDER BY film_id,kind"), [
+    {film_id: 'film:tmdb:101', kind: 'rating'}, {film_id: 'film:tmdb:101', kind: 'watched'},
+  ]);
+  assert.equal(rows(dbFile, "SELECT COUNT(*) AS n FROM ratings_document WHERE key LIKE 'letterboxd/facts/films/%'")[0].n, 0);
+  const replay = await apply(bytes, issued.body.confirmation);
+  assert.equal(replay.body.replayed, true);
+}
+
 console.log('AIR-910 Admin recovery at admission d1: retired Worker prefix, accepted apply, intent resume, receipt replay passed');

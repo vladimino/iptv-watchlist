@@ -933,9 +933,16 @@ function recordRatingChange(record,incoming,effective){
    const links={letterboxd:item.lid,tmdb:item.tmdb};
    // Once Stage A is open the observation key is the link index as it already is, including its absence. The archive route does not write that index.
    const stageOpen=typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1';
+   let writeItem=item;
+   if(stageOpen){
+    const facts={...item.facts},effectiveOn={...(item.effectiveOn||{})};
+    delete facts.watchlist;delete effectiveOn.watchlist;
+    if(!Object.keys(facts).length)continue;
+    writeItem={...item,facts,effectiveOn};
+   }
    const factKey=stageOpen?plannedKey((await readJSON(env,FACTS_KEYS.links)).value||{},links):await linkOrNote(env,links);
    if(!factKey){conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;}
-   const observations=await exportObservations(factKey,item,origin),floors=await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,links,observations,{floors,archive:true});
+   const observations=await exportObservations(factKey,writeItem,origin),floors=await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,links,observations,{floors,archive:true});
    tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
    films.push({lid:item.lid,factKey:result.factKey,filmId:result.filmId||null,relational:result.relational===true,observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
   }

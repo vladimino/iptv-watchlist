@@ -52,7 +52,10 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const foreign=(observations||[]).filter(item=>item.fact!=='rating'&&item.fact!=='watched'&&item.fact!=='watchlist');
  if(foreign.length)throw refuse('stage_a_unrouted');
  const watchlist=(observations||[]).filter(item=>item.fact==='watchlist');
- if(!personal.length&&watchlist.length)return {handled:false};
+ if(!personal.length&&watchlist.length){
+  if(archive)return {handled:true,result:{factKey,filmId:null,record,outcomes:[],relational:true,watchlist:'not_applied'}};
+  return {handled:false};
+ }
  const db=database(env);
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
