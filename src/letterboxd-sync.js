@@ -918,20 +918,24 @@ function ratingsBinding() {
 function watchlistBinding() {
   return typeof WatchlistD1 !== 'undefined' ? WatchlistD1 : null;
 }
+function namedReason(reason, kinds) {
+  const text = String(reason || '');
+  return kinds.find(kind => text.startsWith(kind)) || null;
+}
 function ratingsReceiptOf(payload) {
   if (!payload || typeof payload !== 'object') return {outcome: 'unknown', reason: 'unvalidated'};
   const pages = Number.isInteger(payload.diary?.pages) ? payload.diary.pages : null;
-  const cause = ['failed', 'blocked', 'rate_limited'].includes(payload.cause) ? payload.cause : null;
-  if (cause === 'blocked') return {outcome: 'blocked', reason: String(payload.reason || '').startsWith('challenge') ? 'challenge' : String(payload.reason || '').startsWith('http_403') ? 'http_403' : 'upstream_blocked'};
-  if (cause === 'rate_limited') return {outcome: 'rate_limited', reason: String(payload.reason || '').startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429'};
-  if (cause === 'failed' || payload.state === 'error') return {outcome: 'error', reason: 'diary_failed'};
-  // A later interruption does not undo a Diary read that already recorded pages.
-  if (payload.state === 'unknown') return pages > 0 ? {outcome: 'finished', reason: null} : {outcome: 'unknown', reason: 'unvalidated'};
-  if (payload.state === 'finished' || payload.outcome === 'finished' || payload.outcome === 'noop') {
-    if (payload.outcome === 'noop') return {outcome: 'noop', reason: null};
-    if (pages > 0) return {outcome: 'finished', reason: null};
-    return {outcome: 'unknown', reason: 'unvalidated'};
-  }
+  const phase = payload.interruptedPhase || null;
+  const stated = payload.outcome || null;
+  if (stated === 'blocked' || payload.cause === 'blocked') return {outcome: 'blocked', reason: namedReason(payload.reason, ['challenge', 'http_403', 'upstream_blocked'])};
+  if (stated === 'rate_limited' || payload.cause === 'rate_limited') return {outcome: 'rate_limited', reason: namedReason(payload.reason, ['upstream_cooldown', 'http_429'])};
+  if (stated === 'error' || stated === 'failed' || payload.state === 'error' || payload.cause === 'failed') return {outcome: 'error', reason: payload.reason ? String(payload.reason).slice(0, 60) : 'diary_failed'};
+  if (stated === 'interrupted' || (payload.state === 'unknown' && phase === 'diary')) return {outcome: 'interrupted', reason: 'interrupted'};
+  // Removal interrupted after a Diary that already read pages. An interrupted Diary is not that case.
+  if (payload.state === 'unknown' && phase === 'removal' && pages > 0) return {outcome: 'finished', reason: null};
+  if (stated === 'noop') return {outcome: 'noop', reason: null};
+  if (stated === 'finished' || payload.state === 'finished') return pages > 0 ? {outcome: 'finished', reason: null} : {outcome: 'unknown', reason: 'unvalidated'};
+  if (stated === 'deferred') return {outcome: 'deferred', reason: namedReason(payload.reason, ['challenge', 'http_403', 'upstream_cooldown', 'http_429', 'upstream_blocked'])};
   return {outcome: 'unknown', reason: 'unvalidated'};
 }
 async function ratingsReceipt(env, slotKey) {
@@ -944,10 +948,14 @@ async function ratingsReceipt(env, slotKey) {
 function ratingsClass(run) {
   const stop = String(run?.diary?.stopReason || '');
   const kind = ['failed', 'blocked', 'rate_limited'].includes(run?.diary?.outcome) ? run.diary.outcome : (['failed', 'blocked', 'rate_limited'].includes(run?.cause) ? run.cause : null);
-  if (kind === 'blocked') return {outcome: 'blocked', reason: stop.startsWith('challenge') ? 'challenge' : stop.startsWith('http_403') ? 'http_403' : 'upstream_blocked'};
-  if (kind === 'rate_limited') return {outcome: 'rate_limited', reason: stop.startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429'};
+  if (kind === 'blocked') return {outcome: 'blocked', reason: namedReason(stop, ['challenge', 'http_403', 'upstream_blocked'])};
+  if (kind === 'rate_limited') return {outcome: 'rate_limited', reason: namedReason(stop, ['upstream_cooldown', 'http_429'])};
   if (kind === 'failed' || run?.state === 'error') return {outcome: 'error', reason: 'diary_failed'};
-  if (run?.state === 'unknown') return {outcome: 'interrupted', reason: 'interrupted'};
+  if (run?.state === 'unknown') {
+    const pages = Number.isInteger(run.diary?.counts?.pages) ? run.diary.counts.pages : 0;
+    if ((run.interruptedPhase || run.phase) === 'removal' && pages > 0) return {outcome: 'finished', reason: null};
+    return {outcome: 'interrupted', reason: 'interrupted'};
+  }
   if (run?.state === 'finished') return {outcome: 'finished', reason: null};
   return null;
 }
