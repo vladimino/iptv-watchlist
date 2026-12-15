@@ -50,7 +50,8 @@ export const FILM_SEARCH_WORK_BOUND=200;
 export const FILM_SEARCH_SET_MAX=500;
 const CHUNK=80;
 const SELECTIVITY_TRIGRAMS=8;
-const TOP='\u{10FFFF}';
+export const FILM_SEARCH_PREFIX_TOP='\u{10FFFF}';
+const TOP=FILM_SEARCH_PREFIX_TOP;
 
 // Capabilities (decision 4). Basic search needs only the Film tables; everything keyed by another domain is typed unavailable until that domain delivers it.
 export const FILM_SEARCH_SORTS=Object.freeze({relevance:'available',alphabetical:'available',predicted_rating:'unavailable',own_rating:'unavailable',year:'unavailable',availability:'unavailable'});
