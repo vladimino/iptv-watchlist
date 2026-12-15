@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-934 Operation B second invocation](architecture/air-934-operation-b-2026-12-15.md) | 15 Dec 2026, one production read on checkout `78fcd6d4` (contract identical to `c5752a1a` and `main` `b1c03ac7`): INCOMPLETE, 42 642 provider rows, 355 sends, 58 247 ms, known zero writes. Dense gram absent. Short token not reached in three pages. Not serving acceptance. No retry |
 | [AIR-934 completion envelope](architecture/air-934-completion-envelope-2026-12-15.md) | 15 Dec 2026, offline, not a production GO: `complete --confirm-go` measures only the two missing classes inside `n`–`z`, with the reader's prefix bound and a real phase witness. `run --confirm-go` is unchanged |
 | [AIR-934 control census](architecture/air-934-control-census-2026-12-15.md) | 15 Dec 2026, offline. The retained receipt's 5020 control rows are not split by statement. Closing fences use `readServedMarker` after a proven opening read. Samples seek at most eight distinct terms per kind. No new production read |
 | [AIR-934 Operation B serving harness](architecture/air-934-serving-harness-2026-12-15.md) | 15 Dec 2026. The harness was prepared offline. One later production read on HEAD `19b0d139` stopped at `cap_provider_rows_exceeded` (50 632 provider rows, 260 sends, known zero writes) and is not serving acceptance. The sanitized terminal receipt is in the note. No retry |
@@ -520,6 +521,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-948 CI-1: non-functional kinds, mutant blocks and three rehearsals leave the required shards; nightly runs as three independent groups | [ci/air-948-ci-1-classification-2026-12-15.md](ci/air-948-ci-1-classification-2026-12-15.md) |
 | AIR-948 CI-2 (first files): heavy sweeps, the RSS child and the real join wait leave the core path | [ci/air-948-ci-2-heavy-split-2026-12-15.md](ci/air-948-ci-2-heavy-split-2026-12-15.md) |
 | AIR-948 CI-2 (generation stage): the 1.25x published and withheld generations leave the core path | [ci/air-948-ci-2-generation-stage-2026-12-15.md](ci/air-948-ci-2-generation-stage-2026-12-15.md) |
+| AIR-948 CI-2 (search and aggregate): the 70-epoch producer walk, ancestry scale and the R2 prove child leave the core path | [ci/air-948-ci-2-search-aggregate-2026-12-15.md](ci/air-948-ci-2-search-aggregate-2026-12-15.md) |
 | AIR-490 first nightly `schedule` at 04:00 UTC 16 Nov 2026 created no run; workflow `active`, zero runs; cron moved off `:00` | [ci/air-490-scheduled-run-missed-2026-11-16.md](ci/air-490-scheduled-run-missed-2026-11-16.md) |
 | AIR-490 manual `workflow_dispatch` 17 Nov 2026: stale producer mutant after AIR-497; route-gate harness updated | [ci/air-490-stale-producer-mutant-2026-11-17.md](ci/air-490-stale-producer-mutant-2026-11-17.md) |
 | Current core shard quality target, owner decision 15 Nov 2026: 180 seconds per `Run tests` step, non-blocking; eight recent GitHub runs and explicit historical boundary | [ci/core-shard-180s-quality-threshold-2026-11-15.md](ci/core-shard-180s-quality-threshold-2026-11-15.md) |
