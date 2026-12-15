@@ -47,7 +47,10 @@ for(const bad of [null,undefined,{error:true}]){const r=Policy.evaluateLetterbox
  const without=Policy.evaluateAll(base,null,NOW,helpers),withLb=Policy.evaluateAll({...base,letterboxd:model({health:'late'})},null,NOW,helpers);
  assert.ok(!without.streams.some(s=>s.stream==='letterboxd'));
  assert.equal(withLb.streams.length,without.streams.length+1);
- assert.deepEqual(withLb.streams.filter(s=>s.stream!=='letterboxd').map(s=>s.stream+':'+s.state),without.streams.map(s=>s.stream+':'+s.state));
+ // AIR-951: it changes no other stream except the legacy Ratings one, which a readable cloudflare authority supersedes (the legacy 17:00/2 h health is not a user health source).
+ const other=list=>list.filter(s=>s.stream!=='letterboxd'&&s.stream!=='ratings').map(s=>s.stream+':'+s.state);
+ assert.deepEqual(other(withLb.streams),other(without.streams));
+ assert.equal(withLb.streams.find(s=>s.stream==='ratings').facts.superseded,'letterboxd_sync');
  assert.ok(withLb.issues.some(i=>i.key==='letterboxd_slot_late'));
 }
 // 6. The shared alert planner: confirmation, then send, then one recovery; the stream prefix reaches the recovery message.

@@ -7,6 +7,7 @@ import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 const USER='fixture';
+const logs=[];
 const records=new Map(),etags=new Map(),writes=[],requests=[];let revision=0,failState=false;
 const bucket={
  async get(key){return records.has(key)?{etag:etags.get(key),json:async()=>structuredClone(records.get(key))}:null;},
@@ -21,7 +22,7 @@ const bucket={
 // Diary pages served by URL; a function value decides per request.
 const site=new Map();
 const respond=(status,html,headers={})=>({ok:status===200,status,headers:new Headers(headers),text:async()=>html});
-const ctx=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console:{...console,log:()=>{}},setTimeout:fn=>fn(),
+const ctx=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console:{...console,log:line=>{logs.push(String(line));}},setTimeout:fn=>fn(),
  fetch:async(url,init={})=>{
   url=String(url);requests.push({url,redirect:init.redirect});
   const page=site.get(url);if(typeof page==='function')return page();if(page!=null)return respond(200,page);
@@ -197,8 +198,17 @@ for(const [status,outcome] of [[403,'blocked'],[429,'rate_limited'],[500,'failed
 site.set(url(1),()=>({ok:false,status:403,headers:new Headers(),text:async()=>{throw new Error('body stalled');}}));
 result=await D.syncHistory(env);
 assert.equal(result.stopReason,'http_403_page_1','a known 403 is recorded before the body, so a stalled body cannot hide it');
-site.set(url(1),()=>respond(403,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}));requests.length=0;
+logs.length=0;site.set(url(1),()=>respond(403,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}));requests.length=0;
 result=await D.syncHistory(env);
+// AIR-951: one sanitized evidence line per page decision: an actual request with its status and the look that found the challenge, never a URL, user, header or body.
+{
+ const lines=logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request');
+ assert.equal(lines.length,1);
+ const line=lines[0];
+ assert.deepEqual([line.caller,line.endpoint,line.sent,line.status,line.challenge,line.outcome],['letterboxd-diary','diary_page',true,403,true,'blocked']);
+ assert.ok(['header','status_or_header'].includes(line.origin)&&Number.isFinite(line.latencyMs)&&line.retryAfter===false);
+ assert.ok(!logs.join('\n').includes(USER)&&!/https?:|cf-mitigated|Just a moment/i.test(JSON.stringify(line)),'no URL, user, header name or body in the evidence line');
+}
 assert.deepEqual([result.lastOutcome,result.stopReason],['blocked','challenge_page_1'],'a 403 the classifier calls a challenge is not stored as a plain http_403');
 assert.equal(state().coverage.reachedEnd,false,'a recent window never claims the last page');
 site.set(url(1),()=>respond(200,'<html><head><title>Just a moment...</title></head></html>'));result=await D.syncHistory(env);
