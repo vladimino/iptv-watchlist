@@ -43,6 +43,14 @@ export function flipReadback({stage,ratings,expected}={}){
  if(expected?.provedNoncommit&&samePre)return 'not_applied';
  return 'unknown';
 }
+export async function acceptCutover(cutover,{expectDigest,closureDigest}={}){
+ if(cutover?.plan?.synthetic===true)throw new Error('synthetic_refused');
+ if(expectDigest!==cutover?.plan?.digest)throw new Error('digest_mismatch');
+ if(closureDigest!==sha256(executionClosure().join('\n')))throw new Error('closure_mismatch');
+ await verifyPackage(cutover.baselinePackage,cutover.basePlan);
+ if(cutover.baselinePackage.packageDigest!==cutover.plan.packageDigest||cutover.baselinePackage.manifestDigest!==cutover.plan.manifestDigest)throw new Error('package_substituted');
+ return true;
+}
 const invoked=process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
 const args=process.argv.slice(2);
 if(invoked){
@@ -65,10 +73,8 @@ if(command==='--status'){
 const expected=command==='--catch-up'?'catch-up':'flip';
 if(flag('--confirm')!==expected){console.error('confirm_required');process.exit(2);}
 const cutover=JSON.parse(fs.readFileSync(flag('--cutover'),'utf8'));
-if(cutover.plan?.synthetic===true){console.error('synthetic_refused');process.exit(3);}
-if(flag('--expect')!==cutover.plan?.digest){console.error('digest_mismatch');process.exit(3);}
-try{await verifyPackage(cutover.baselinePackage,cutover.basePlan);}
-catch(error){console.error(error?.code||'package_unverified');process.exit(3);}
+try{await acceptCutover(cutover,{expectDigest:flag('--expect'),closureDigest:flag('--closure')});}
+catch(error){console.error(error?.code||error?.message||'cutover_refused');process.exit(3);}
 const at=flag('--at');
 const receipts=flag('--receipts');
 if(!receipts){console.error('receipts_required');process.exit(2);}

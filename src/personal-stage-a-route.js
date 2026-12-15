@@ -51,7 +51,6 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const personal=(observations||[]).filter(item=>item.fact==='rating'||item.fact==='watched');
  const foreign=(observations||[]).filter(item=>item.fact!=='rating'&&item.fact!=='watched'&&item.fact!=='watchlist');
  if(foreign.length)throw refuse('stage_a_unrouted');
- if(!personal.length)return {handled:false};
  const db=database(env);
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
@@ -66,6 +65,12 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const ownerGuard=(scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
  const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
  const guards=[...guardsFromEnv(env),...claimGuards,...ownerGuards,...(extra||[])];
+ const record={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb!=null?String(links.tmdb):null}};
+ if(!personal.length){
+  if(!record.links.letterboxd&&record.links.tmdb==null)return {handled:false};
+  if(ownerGuards.length)await db.batch(ownerGuards.map(([sql,params])=>db.prepare(sql).bind(...params)));
+  return {handled:true,result:{factKey,record,outcomes:[],relational:true}};
+ }
  const outcomes=[];
  for(const item of personal){
   const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,compatBump:true,guards});
@@ -75,7 +80,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
   if((kind!=='rating'&&kind!=='watched')||!floor)continue;
   await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards});
  }
- return {handled:true,result:{factKey,record:null,outcomes,relational:true}};
+ return {handled:true,result:{factKey,record,outcomes,relational:true}};
 }
 
 export async function effectiveWatched(env,tmdb){

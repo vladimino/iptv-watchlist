@@ -9,8 +9,8 @@ Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-b
 | Piece | Role |
 | --- | --- |
 | `src/personal-baseline-stage-a-cutover.js` | Plans a cutover from the imported baseline plan and a later frozen plan (`planBaselineDelta`). Applies only the safe delta (added or comparator-newer facts and floors, added history, observations and lineage) while Stage A has no recorded flip. Proves parity against the later plan. Flips Stage A in one batch. |
-| `scripts/personal-stage-a-cutover.mjs` | Prints that plan. Requires `--pins`. It has no apply command and no synthetic switch. |
-| `scripts/personal-stage-a-production.mjs` | The owner-gated operator: `--print-pins`, `--status`, `--catch-up`, `--flip`. Same D1 adapter as the G2 import. A lost batch is `outcome_unknown` and is not retried. Not executed by this delivery. |
+| `scripts/personal-stage-a-cutover.mjs` | Writes the full artifact. Requires `--pins` and `--package`. The package is verified with `verifyPackage` and its digests are inside `plan.digest`. It has no apply command and no synthetic switch. |
+| `scripts/personal-stage-a-production.mjs` | The owner-gated operator: `--print-pins`, `--status`, `--catch-up`, `--flip`. Catch-up and flip require `--expect` (the plan digest) and `--closure` (the operator closure digest from `--print-pins`). It verifies the package in the artifact before any write. A lost batch is `outcome_unknown` and is not retried. Not executed by this delivery. |
 | `src/personal-stage-a-route.js` | Worker routing. Before the flip it leaves the document writer and the aggregate personal section unchanged. After Stage A is open at its flip generation, rating and watched observations use `writeObservation` and the aggregate section uses `readFilm`. A flipped stage that is not open fails closed. |
 | `tests/personal-stage-a-cutover.mjs` | Scratch D1 on the real migration chain: replay, a blocked delta, listing and generation refusals, pre-flip reader `unavailable`, post-flip typed read and consumer authority `d1`, the legacy slice fence, roll-forward after a held marker. |
 
