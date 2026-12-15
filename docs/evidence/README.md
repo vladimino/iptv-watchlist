@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-910 baseline CLI and HTTP consumers](architecture/air-910-baseline-route-consumers-2026-12-15.md) | 15 Dec 2026, offline on `main` `695e9fa5`: the HTTP prefix has one Worker dispatch; Admin does not call it; inferred branches A–C require `identity` or `admit`, which Admin strips. Finds display exclusion imports the CLI plan loader. No production read |
 | [AIR-934 Operation B second invocation](architecture/air-934-operation-b-2026-12-15.md) | 15 Dec 2026, one production read on checkout `78fcd6d4` (contract identical to `c5752a1a` and `main` `b1c03ac7`): INCOMPLETE, 42 642 provider rows, 355 sends, 58 247 ms, known zero writes. Dense gram absent. Short token not reached in three pages. Not serving acceptance. No retry |
 | [AIR-934 control census](architecture/air-934-control-census-2026-12-15.md) | 15 Dec 2026, offline. The retained receipt's 5020 control rows are not split by statement. Closing fences use `readServedMarker` after a proven opening read. Samples seek at most eight distinct terms per kind. No new production read |
 | [AIR-934 Operation B serving harness](architecture/air-934-serving-harness-2026-12-15.md) | 15 Dec 2026. The harness was prepared offline. One later production read on HEAD `19b0d139` stopped at `cap_provider_rows_exceeded` (50 632 provider rows, 260 sends, known zero writes) and is not serving acceptance. The sanitized terminal receipt is in the note. No retry |
