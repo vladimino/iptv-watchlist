@@ -1,11 +1,10 @@
--- STAGED, UNNUMBERED, NOT APPLIED (AIR-757, card S6 of ADR 0236 decision 8). The schema carrier of the Canonical Person primary portrait source
--- rows: one row per (record_id, source), exactly as decision 8 prescribes. It reserves NO number and writes NO schema_contract row: under the
--- global D1 schema delivery gate (from migration 0068) a numbered migration enters the active chain only through the cross-stream schema delivery
--- Controller, after the predecessor is verified live and the exact apply is owner-approved. The predecessor at preparation is the applied 0069;
--- when the Controller admits this file it takes the next free number, an exact predecessor guard and the version raise at that moment. A deploy
--- does not apply it and nothing in the Worker writes the table until that numbered apply has happened; the Person lane's portrait writer fails
--- closed while the table is absent, the canonical reader reports the portrait absent, and merge/split skip the denormalized copy - the proven
--- inert state before the apply. Offline proof: tests/person-portrait.mjs applies this file explicitly on top of the numbered chain.
+-- STAGED CARRIER of numbered migration 0079 (AIR-757, card S6 of ADR 0236 decision 8; the owner assigned 0079 to AIR-898 on 15 Dec 2026).
+-- The schema carrier of the Canonical Person primary portrait source rows: one row per (record_id, source), exactly as decision 8 prescribes.
+-- This file writes NO schema_contract row. The refusing predecessor guard and the version bump live in migrations/0079_person_portrait_source.sql,
+-- which is not applied. A deploy does not apply either file, and nothing in the Worker writes the table until that numbered apply has happened; the
+-- Person lane's portrait writer fails closed while the table is absent, the canonical reader reports the portrait absent, and merge/split skip
+-- the denormalized copy - the proven inert state before the apply. Offline proof: tests/person-portrait.mjs applies this file explicitly on top
+-- of the numbered chain; tests/person-portrait-source-candidate.mjs applies the guarded candidate.
 --
 -- What it adds, additive only (no existing table, row, CHECK or trigger changes):
 --  1. `person_portrait_source`: the per-record portrait evidence. `record_id` is the contributing source record (the row follows its record
@@ -24,7 +23,7 @@
 --     readback can prove what that request wrote. Timestamps are length-checked instants only (the 0021 pattern limit applies to this file too).
 --  2. The index `person_portrait_source_by_person` on (person_id, source): the reader's membership join stays on person_record, the index serves
 --     diagnostics and any person_id-keyed read without a scan.
---  3. Five triggers in the 0058 evidence pattern: marker insert/update/delete refuse writes while the Film/Person marker is not d1/open;
+--  3. Six triggers in the 0058 evidence pattern: marker insert/update/delete refuse writes while the Film/Person marker is not d1/open;
 --     membership insert/update refuse a person_id that is not the record's current membership; an immutable trigger pins (record_id, source).
 --     There is no delete path in code; the marker-delete trigger refuses every DELETE while closed and the table has no other delete trigger
 --     because no writer deletes a portrait row (an absent/unusable answer replaces the row's status in place).
