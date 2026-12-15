@@ -1029,7 +1029,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-source-refs.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Exact cap ends, the statement-limit boundary, resume and rollback stay in core. The step sweeps, the 10-byte statement walk and the 1,665-film payload run nightly."
  },
  "availability-source-refs-apply-candidate.mjs": {
   "suite": "core"
@@ -1047,6 +1049,9 @@ export const FILES={
   "suite": "core"
  },
  "staged-watchlist-discovery-receipts.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-activation.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-events-ui.mjs": {
@@ -1143,7 +1148,9 @@ export const FILES={
   "suite": "core"
  },
  "film-history-work.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Parity, caps, cursor, version and refusal stay in core. The RSS child and the dense history it measures run nightly."
  },
  "film-enrichment-d0-boundary.mjs": {
   "suite": "core"
@@ -1193,8 +1200,13 @@ export const FILES={
  "catalog-available-title-fence.mjs": {
   "suite": "core"
  },
- "catalog-available-retention.mjs": {
+ "catalog-available-retention-contract.mjs": {
   "suite": "core"
+ },
+ "catalog-available-retention.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "The WeakRef lifetime check re-executes under --expose-gc. Finds route equivalence on a small fixture stays in catalog-available-field-bytes.mjs."
  },
  "catalog-available-fields.mjs": {
   "suite": "core"
@@ -1889,6 +1901,10 @@ export const FILES={
  "film-search-reader.mjs": {
   "suite": "core"
  },
+ "film-search-serving-harness.mjs": {
+  "suite": "core",
+  "note": "AIR-934 Operation B offline invocation: statement buckets, stop before the next send, and EXPLAIN plans on the migration chain. It does not query production."
+ },
  "film-search-r2-harness.mjs": {
   "suite": "core",
   "note": "The offline R2 operator package (scripts/film-search-r2-harness.mjs): pinned classes+hard digest, PK export closure + owner_review_authority, authority-transition load, index-image consistency, serialized W2 meta bind, terminal shared caps, catalog-fact oracle, code-point gram/token witnesses, prove runs offline v73 lifecycle. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
@@ -2065,7 +2081,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-selection.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Ranking, eligibility, keyset and the long-rejection semantics stay in core. The 2,000/8,000 VM-step scale, the 6,000-Film research prefix and the catalog-scale fills run nightly."
  },
  "film-prediction-selection-lib.mjs": {
   "suite": "support",
@@ -2184,10 +2202,14 @@ export const FILES={
   "suite": "core"
  },
  "generation-stage-withheld.mjs": {
-  "suite": "core"
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "The withheld generation at 1.25x. The same equality and unmoved pointer on 12 films stay in generation-stage.mjs."
  },
  "generation-stage.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "A 12-film multi-chunk publish, withheld pointer and the interrupt/resume/replay contract stay in core. The 1.25x cardinality is generation-stage-scaled."
  },
  "get-side-effects.mjs": {
   "suite": "core"
@@ -2265,7 +2287,9 @@ export const FILES={
   "suite": "core"
  },
  "identity-work-archive-evidence.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Evidence completeness, the budget stop at 11,096 entries, cursor and the encoded byte boundary stay in core. The 15,000-row noise and the repeated 2 MiB continuation run nightly."
  },
  "identity-work-route-budget.mjs": {
   "suite": "core"
