@@ -44,3 +44,21 @@ Metadata GETs, then SQL. Each is counted in its own total. A missing, non-succes
 Before each SQL submission, the summed `rows_read` of responses already in hand must be a non-negative integer at or under 50,005. Unknown accounting stops, and so does a sum above 50,005. That 50,005 figure is a post-statement accounting stop. It is not a ceiling that can be enforced before D1 executes the statement. Each SQL response must be successful, with an integer `rows_read` of at least zero and `rows_written` of exactly zero. An observed automatic attempt count, when the response supplies one, is recorded and must be a positive integer. The operator adds no retry. `film_count` above 50,000 is `film_row_stop`. `continue` means the indexes matched and the count is inside the stop. It does not authorize the body pass.
 
 Published aggregate, and nothing else: database name, database id, bookmark, the git SHA of the classifier, the decision, `film_count` when the count ran, SQL submissions, metadata GETs, and the receipt from `preflightWalk`. The receipt keeps the counters of the response that stopped the walk. A missing `rows_read`, `rows_written` or attempt count is null: it is not the previous sum and not zero. `startedAt` and `endedAt` are the operator clock on the first and last response already in hand. They are not another request. A missing clock is null, with `timestampsComplete` false. Neither timestamp nor the bookmark pins the SQL. No Film id, lid, title or provenance.
+
+## Body-pass envelope
+
+This envelope is not authorized. The preflight permission is spent. Nothing in this section is sent until a separate permission names it. `bodyPassPlan({filmCount:15522})` is the shape from the measured count. `POST /query` with `{sql}` does not attach a bookmark, so the bookmark GETs are references, not a pinned snapshot. This envelope does not restore.
+
+Order, and stop before the next request:
+
+1. `GET` the database. Name `iptv` and uuid `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`, or stop.
+2. `GET /time_travel/bookmark`. Record it. It does not pin the SQL.
+3. One `SELECT COUNT(*) AS n FROM film`. The result must be 15522. Any other integer is `count_changed` and no page is sent. A missing count stops the same way.
+4. Pass 1, then a bookmark GET. If that bookmark differs from the first, discard the pass and do not start pass 2.
+5. Pass 2, then a bookmark GET. The private digests must match. A mismatch discards both passes. The digest is not published.
+
+Each pass is 78 pages. The page size is 200, so the last page has 122 rows and no further empty film page is sent. A short page before page 78, a page over 200, an id that is not strictly increasing, or a collected count other than 15522 stops the pass. On every non-empty page the statements are, in order, `FILM_PAGE_SQL`, `CLAIMS_PAGE_SQL`, `ALIAS_PAGE_SQL`, `ALIAS_RANGE_COUNT_SQL`, `REDIRECT_PAGE_SQL`. That is 390 statements per pass and 781 fixed statements with the recount, across two passes. After those five, one `VALUE_LOOKUP_SQL` (`LIMIT 21`, no `ORDER BY`) per distinct scheme and value that page asks about. A probe that returns 21 rows stops the pass; the remaining probes and pages are not sent. The lookup count is not known until the page is read, so it is not folded into the 781.
+
+Each SQL response must be successful, with integer `rows_read` of at least zero and `rows_written` of exactly zero. Unknown accounting stops. There is no `rows_read` ceiling derived from 15522: the preflight sum 16529 is the catalog scan plus the count, and claim, alias and redirect cardinality was not measured. The receipt keeps the counters of the response that stopped the walk. A missing counter is null. `startedAt` and `endedAt` are the operator clock on the responses in hand. The operator does not retry.
+
+The published aggregate is the decision, the recount, pages read, fixed statements, lookup probes, metadata GETs, summed counters or null, the bookmarks, and the disposition counts from `aggregate` when both passes match. No Film id, lid, title, provenance or private digest. S10 is not started.

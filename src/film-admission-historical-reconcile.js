@@ -231,6 +231,36 @@ export function aggregate(films){
  return {films:films.length,byDisposition,byGroup,intersections,leadCount:byDisposition.lead,candidateCount:byDisposition.s10_candidate};
 }
 
+// The body pass is not authorized by this function. `filmCount` is the recount the pass must match before it pages.
+// Fixed statements are that recount, five statements on every non-empty page (film, claims, alias page, alias range count, redirects), and one empty film page when the count is an exact multiple of the page size.
+// Value lookups are one LIMIT 21 probe per distinct scheme and value the page asks about, on each pass. Their number is not known until the page is read.
+export function bodyPassPlan({filmCount,measuredCount=15522}={}){
+ if(!Number.isInteger(filmCount)||filmCount<0)return {ok:false,decision:'count_unreadable',bodyRead:false};
+ if(filmCount!==measuredCount)return {ok:false,decision:'count_changed',measuredCount,filmCount,bodyRead:false};
+ if(filmCount>FILM_ROW_STOP)return {ok:false,decision:'film_row_stop',bodyRead:false};
+ const pages=filmCount===0?0:Math.ceil(filmCount/PAGE_SIZE);
+ const lastPageRows=filmCount===0?0:filmCount-(pages-1)*PAGE_SIZE;
+ const terminalFilmPage=lastPageRows===PAGE_SIZE?1:0;
+ const perPass=pages*5+terminalFilmPage;
+ return {
+  ok:true,
+  decision:null,
+  bodyRead:false,
+  passes:2,
+  pageSize:PAGE_SIZE,
+  pages,
+  lastPageRows,
+  terminalFilmPages:terminalFilmPage,
+  fixedStatementsPerPass:perPass,
+  fixedStatements:1+perPass*2,
+  valueLookups:'one LIMIT 21 probe per distinct scheme and value on each pass',
+  metadataGetCap:4,
+  bookmarkPinsSql:false,
+  retries:0,
+  restore:false,
+ };
+}
+
 // An estimate of one forward pass. It is not a total: it does not add the alias range count on top of the alias page, the cap+1 overflow row, index preflight, the terminal empty page, or the second pass.
 export function estimateCost({filmRows,valueLookups}){
  const pages=filmRows===0?0:Math.ceil(filmRows/PAGE_SIZE);

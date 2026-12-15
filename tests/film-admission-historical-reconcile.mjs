@@ -6,7 +6,7 @@ import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {claimProvenanceOf} from '../src/historical-inferred-claim.js';
 import {spawnSync} from 'node:child_process';
-import {ALIAS_PAGE_SQL,ALIAS_RANGE_COUNT_SQL,CLAIMS_PAGE_SQL,FILM_COUNT_SQL,FILM_PAGE_SQL,FILM_ROW_STOP,INDEXES_PRESENT_SQL,LOOKUP_PROBE_LIMIT,PREFLIGHT_BOOKMARK_GET,PREFLIGHT_DATABASE_ID,PREFLIGHT_ROWS_READ_STOP,REDIRECT_PAGE_SQL,REQUIRED_INDEXES,VALUE_LOOKUP_SQL,acceptLookup,aggregate,classifyCorpus,classifyFilm,comparePasses,estimateCost,indexSetDecision,preflightPlan,preflightWalk,privateDigest,reconcilePages} from '../src/film-admission-historical-reconcile.js';
+import {ALIAS_PAGE_SQL,ALIAS_RANGE_COUNT_SQL,CLAIMS_PAGE_SQL,FILM_COUNT_SQL,FILM_PAGE_SQL,FILM_ROW_STOP,INDEXES_PRESENT_SQL,LOOKUP_PROBE_LIMIT,PREFLIGHT_BOOKMARK_GET,PREFLIGHT_DATABASE_ID,PREFLIGHT_ROWS_READ_STOP,REDIRECT_PAGE_SQL,REQUIRED_INDEXES,VALUE_LOOKUP_SQL,acceptLookup,aggregate,bodyPassPlan,classifyCorpus,classifyFilm,comparePasses,estimateCost,indexSetDecision,preflightPlan,preflightWalk,privateDigest,reconcilePages} from '../src/film-admission-historical-reconcile.js';
 
 const envelope=preflightPlan();
 assert.equal(envelope.databaseId,PREFLIGHT_DATABASE_ID);
@@ -86,6 +86,21 @@ assert.equal(badNames.rowsWritten,0);
 assert.equal(preflightWalk([...ready,{...count,filmCount:FILM_ROW_STOP+1,rowsRead:1}]).decision,'film_row_stop');
 assert.equal(preflightWalk([...ready.slice(0,2),{...indexes,rowsRead:PREFLIGHT_ROWS_READ_STOP+1}]).decision,'rows_read_stop');
 assert.equal(preflightWalk([...ready.slice(0,2),{...indexes,rowsRead:PREFLIGHT_ROWS_READ_STOP+1}]).sqlSubmissions,1);
+
+const measured=bodyPassPlan({filmCount:15522});
+assert.equal(measured.ok,true);
+assert.equal(measured.bodyRead,false);
+assert.equal(measured.passes,2);
+assert.equal(measured.pages,78);
+assert.equal(measured.lastPageRows,122);
+assert.equal(measured.terminalFilmPages,0);
+assert.equal(measured.fixedStatementsPerPass,390);
+assert.equal(measured.fixedStatements,781);
+assert.equal(measured.bookmarkPinsSql,false);
+assert.equal(measured.retries,0);
+assert.equal(bodyPassPlan({filmCount:15523}).decision,'count_changed');
+assert.equal(bodyPassPlan({filmCount:400,measuredCount:400}).terminalFilmPages,1);
+assert.equal(bodyPassPlan({filmCount:400,measuredCount:400}).fixedStatementsPerPass,11);
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-s9-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
