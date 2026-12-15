@@ -16,7 +16,7 @@ const CARRIER=fs.readFileSync('migrations/staged/published-epg-stage-live-claim.
 const CREATE="CREATE INDEX published_epg_stage_live_claim ON published_epg_stage (claim_expires_at) WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL;";
 assert.match(CARRIER,new RegExp(CREATE.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')));
 assert.equal(CARRIER.split('\n').filter(line=>!line.startsWith('--')).join('\n').includes('schema_contract'),false);
-assert.equal(fs.readdirSync('migrations').some(name=>/^\d{4}_.*\.sql$/.test(name)&&fs.readFileSync('migrations/'+name,'utf8').includes('published_epg_stage_live_claim')),false);
+assert.deepEqual(fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&fs.readFileSync('migrations/'+name,'utf8').includes('published_epg_stage_live_claim')),[],'a numbered admission of published_epg_stage_live_claim updates this check in that same change');
 assert.equal(fs.readFileSync('src/catalog-enrichment-drain.js','utf8').includes('published_epg_stage_live_claim'),false);
 
 const template=path.join(root,'template.sqlite');
@@ -40,10 +40,25 @@ function copy(){
  assert.equal(sqlite(file,sql).status,0);
  return file;
 }
-const fingerprint=file=>rows(file,'SELECT programme_run_id,state,claim_expires_at FROM published_epg_stage ORDER BY programme_run_id');
+const fingerprint=file=>rows(file,'SELECT * FROM published_epg_stage ORDER BY programme_run_id');
 const indexSql=file=>{const found=rows(file,"SELECT sql FROM sqlite_master WHERE type='index' AND name='published_epg_stage_live_claim'");return found.length?found[0].sql:null;};
 const ver=file=>rows(file,'SELECT version FROM schema_contract WHERE id=1')[0].version;
-const envelope=(pred)=>`BEGIN;\nINSERT INTO schema_contract (id, version, note)\nSELECT 0, 0, 'refused'\nWHERE NOT (\n (SELECT COUNT(*) FROM schema_contract) = 1\n AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = ${pred})\n AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')\n AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'published_epg_stage')\n AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'published_epg_stage_live_claim')\n);\n${CREATE}\nUPDATE schema_contract SET version = ${pred+1}, note = 'staged live-claim index proof' WHERE id = 1 AND version = ${pred};\nCOMMIT;\n`;
+const guard=(pred)=>`(SELECT COUNT(*) FROM schema_contract) = 1
+ AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = ${pred})
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
+ AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'published_epg_stage')
+ AND (SELECT COUNT(*) FROM pragma_table_info('published_epg_stage') WHERE name IN ('state','claim_expires_at')) = 2
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'published_epg_stage_live_claim')`;
+const envelope=(pred,tail='COMMIT;')=>`BEGIN;
+INSERT INTO schema_contract (id, version, note)
+SELECT 0, 0, 'refused'
+WHERE NOT (
+ ${guard(pred)}
+);
+${CREATE}
+UPDATE schema_contract SET version = ${pred+1}, note = 'staged live-claim index proof' WHERE id = 1 AND version = ${pred};
+${tail}
+`;
 
 {
  const file=copy();
@@ -67,18 +82,38 @@ const envelope=(pred)=>`BEGIN;\nINSERT INTO schema_contract (id, version, note)\
  const plain=copy();
  const indexed=copy();
  assert.equal(sqlite(indexed,CARRIER).status,0);
- const window=async file=>D.epgPublicationWindow({DB:d1Standin(file)},base);
- assert.deepEqual(await window(plain),await window(indexed));
- assert.deepEqual(await window(indexed),{until:base+D.EPG_RECHECK_MS,evidence:'epg_stage'});
- assert.equal(sqlite(indexed,"UPDATE published_epg_stage SET claim_expires_at="+(base+90_000)+", updated_at='"+T+"' WHERE programme_run_id='load' AND state='loading' AND claim_expires_at>"+base).status,0);
- assert.deepEqual(await window(indexed),{until:base+D.EPG_RECHECK_MS,evidence:'epg_stage'});
- assert.equal(rows(indexed,'SELECT MAX(claim_expires_at) AS expiresAt FROM published_epg_stage WHERE state IN (\'loading\',\'validated\') AND claim_expires_at IS NOT NULL AND claim_expires_at>'+base)[0].expiresAt,base+90_000);
- assert.equal(sqlite(indexed,"UPDATE published_epg_stage SET state='published', updated_at='"+T+"' WHERE programme_run_id='val' AND state='validated'").status,0);
- assert.equal(sqlite(indexed,"UPDATE published_epg_stage SET state='published', updated_at='"+T+"' WHERE programme_run_id='load' AND state='loading'").status,0);
- assert.equal(sqlite(indexed,"UPDATE published_epg_stage SET claim_expires_at=NULL, updated_at='"+T+"' WHERE programme_run_id='old'").status,0);
- assert.equal(await window(indexed),null);
- assert.equal(sqlite(indexed,"DELETE FROM published_epg_stage WHERE programme_run_id='edge'").status,0);
- assert.equal(rows(indexed,'SELECT COUNT(*) AS n FROM published_epg_stage')[0].n,34);
+ const window=async (file,now)=>D.epgPublicationWindow({DB:d1Standin(file)},now);
+ const maxOf=(file,now)=>rows(file,"SELECT MAX(claim_expires_at) AS expiresAt FROM published_epg_stage WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL AND claim_expires_at>"+now)[0].expiresAt;
+ const both=async (sql,now)=>{
+  assert.equal(sqlite(plain,sql).status,0);
+  assert.equal(sqlite(indexed,sql).status,0);
+  assert.deepEqual(fingerprint(plain),fingerprint(indexed));
+  assert.equal(maxOf(plain,now),maxOf(indexed,now));
+  assert.deepEqual(await window(plain,now),await window(indexed,now));
+  return window(indexed,now);
+ };
+ assert.deepEqual(await window(plain,base),await window(indexed,base));
+ assert.deepEqual(await window(indexed,base),{until:base+D.EPG_RECHECK_MS,evidence:'epg_stage'});
+ const fresh=`INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_nonce,claim_generation,claim_expires_at,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ('fresh','fresh','published','${sha}','loading','tok',NULL,1,${base+80_000},1,0,0,0,'${T}','${T}')`;
+ assert.deepEqual(await both(fresh,base),{until:base+D.EPG_RECHECK_MS,evidence:'epg_stage'});
+ assert.equal(maxOf(indexed,base),base+80_000);
+ const renew=`UPDATE published_epg_stage SET claim_expires_at=${base+90_000}, updated_at='${T}' WHERE programme_run_id='load' AND state='loading' AND claim_expires_at>${base}`;
+ await both(renew,base);
+ const toValidated=`UPDATE published_epg_stage SET state='validated', claim_expires_at=${base+90_000}, updated_at='${T}' WHERE programme_run_id='load' AND state IN ('loading','validated') AND claim_expires_at>${base}`;
+ await both(toValidated,base);
+ assert.equal(rows(indexed,"SELECT state FROM published_epg_stage WHERE programme_run_id='load'")[0].state,'validated');
+ const publish=`UPDATE published_epg_stage SET state='published', updated_at='${T}' WHERE programme_run_id IN ('load','val') AND state='validated'`;
+ await both(publish,base);
+ const clear=`UPDATE published_epg_stage SET claim_expires_at=NULL, updated_at='${T}' WHERE programme_run_id='old'`;
+ await both(clear,base);
+ const shorten=`UPDATE published_epg_stage SET claim_expires_at=${base+1000}, updated_at='${T}' WHERE programme_run_id='fresh' AND state='loading' AND claim_expires_at>${base}`;
+ assert.deepEqual(await both(shorten,base),{until:base+1000,evidence:'epg_stage'});
+ const expire=`UPDATE published_epg_stage SET claim_expires_at=${base}, updated_at='${T}' WHERE programme_run_id='fresh'`;
+ const lease=`UPDATE discovery_lease SET lease_id='epg-lease', expires_at=${base+3600000}, holder_kind='epg' WHERE id=1`;
+ assert.deepEqual(await both(expire+';'+lease,base),{until:base+D.EPG_RECHECK_MS,evidence:'epg_lease'});
+ const drop=`DELETE FROM published_epg_stage WHERE programme_run_id='edge'`;
+ await both(drop,base);
+ assert.equal(rows(indexed,'SELECT COUNT(*) AS n FROM published_epg_stage')[0].n,35);
 }
 
 {
@@ -98,4 +133,20 @@ const envelope=(pred)=>`BEGIN;\nINSERT INTO schema_contract (id, version, note)\
  assert.equal(ver(file),HEAD+1);
  assert.equal(indexSql(file),CREATE.slice(0,-1));
  assert.deepEqual(fingerprint(file),before);
+ const dropped=copy();
+ assert.equal(sqlite(dropped,'DROP TABLE published_epg_stage').status,0);
+ assert.notEqual(sqlite(dropped,envelope(HEAD)).status,0);
+ assert.equal(ver(dropped),HEAD);
+ assert.equal(indexSql(dropped),null);
+ const narrow=copy();
+ assert.equal(sqlite(narrow,"CREATE TABLE published_epg_stage_narrow (programme_run_id TEXT PRIMARY KEY, state TEXT);INSERT INTO published_epg_stage_narrow (programme_run_id,state) SELECT programme_run_id,state FROM published_epg_stage;DROP TABLE published_epg_stage;ALTER TABLE published_epg_stage_narrow RENAME TO published_epg_stage").status,0);
+ assert.notEqual(sqlite(narrow,envelope(HEAD)).status,0);
+ assert.equal(ver(narrow),HEAD);
+ assert.equal(indexSql(narrow),null);
+ const torn=copy();
+ const tornBefore=fingerprint(torn);
+ assert.notEqual(sqlite(torn,envelope(HEAD,"INSERT INTO schema_contract (id, version, note) VALUES (1, 0, 'injected');\nCOMMIT;\n")).status,0);
+ assert.equal(ver(torn),HEAD);
+ assert.equal(indexSql(torn),null);
+ assert.deepEqual(fingerprint(torn),tornBefore);
 }
