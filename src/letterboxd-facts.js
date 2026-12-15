@@ -471,10 +471,16 @@ function recordRatingChange(record,incoming,effective){
  // longer shows becomes watchlist: false. Only changed records are written.
  async function applyWatchlistScan(env,{scanId,observedAt,films}){
   if(!scanId||!Array.isArray(films))throw new FactsError('invalid_scan','Watchlist summary is incomplete');
-  if(typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1'){
-   const mode=await env.DB.prepare('SELECT mode FROM watchlist_authority WHERE id=1').first().catch(()=>null);
-   if(mode?.mode==='d1')return {written:0,conflicts:0,outcomes:{},retired:true};
-   throw new FactsError('watchlist_facts_fenced','Stage A is open and the Watchlist authority is not d1');
+  if(typeof PersonalStageA!=='undefined'){
+   const marker=await PersonalStageA.stageAMarker(env);
+   if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable',marker.reason||'stage_not_open');
+   if(marker.authority==='d1'){
+    if(typeof WatchlistD1==='undefined')throw new FactsError('watchlist_facts_fenced','Watchlist authority is not in this runtime');
+    const authority=await WatchlistD1.readAuthority(env);
+    const listing=await WatchlistD1.readListingCapability(env);
+    if(authority.state==='d1'&&authority.writes==='open'&&listing.ok===true&&listing.mode==='sealed')return {written:0,conflicts:0,outcomes:{},retired:true};
+    throw new FactsError('watchlist_facts_fenced','Stage A is open and the sealed Watchlist publication is not open');
+   }
   }
   const given=contextFilms(films.map(film=>typeof film==='object'?film:{id:film})),summary={schemaVersion:1,scanId,observedAt,films:given.map(film=>film.id)};
   return stagedScan(env,FACTS_KEYS.watchlist,summary,{watchlistFilms:given},async(current,previous,context)=>{

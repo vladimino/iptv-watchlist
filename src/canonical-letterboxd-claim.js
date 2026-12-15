@@ -144,7 +144,8 @@ export async function planLetterboxdClaim(env,{lid,tmdb}={}){
  };
  try{
   const stage=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'").catch(error=>{if(/no such table/i.test(String(error?.message||error)))return null;throw error;});
-  if(stage&&stage.flip!=null&&stage.state==='open'&&Number(stage.generation)===Number(stage.flip)){
+  if(stage&&stage.flip!=null){
+   if(!(stage.state==='open'&&Number(stage.generation)===Number(stage.flip)))return await done(out('not_proved','stage_a_unavailable'));
    const relational=await planRelationalLetterboxdClaim(env,{lid:l,tmdb:t});
    if(relational.verdict!=='pass')return await done(out(relational.verdict,relational.reason,relational.filmId?{filmId:relational.filmId}:undefined));
    if(relational.already)return await done(out('pass','already',{filmId:relational.filmId,already:true,generation:gate.generation}));
