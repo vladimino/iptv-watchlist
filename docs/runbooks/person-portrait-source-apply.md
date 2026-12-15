@@ -1,26 +1,22 @@
-# Canonical Person portrait source: unnumbered admission candidate (AIR-898)
+# Canonical Person portrait source, migration 0079: not applied
 
-**Status:** not numbered and not applied. This page is not an apply GO and not a number assignment. A deploy applies nothing. Code rollback does not drop a table that a later apply creates.
+**Status:** numbered and not applied. The owner assigned **0079** to AIR-898 on 15 Dec 2026. Predecessor is a complete version 78. **This page is not an apply GO.** A deploy applies nothing. Code rollback does not drop the table.
 
-The carrier stays [`migrations/staged/person-portrait-source.sql`](../../migrations/staged/person-portrait-source.sql): empty STRICT `person_portrait_source`, index `person_portrait_source_by_person`, and six triggers (marker insert, marker update, marker delete, membership insert, membership update, immutability of `(record_id, source)`). No backfill and no change to an existing row, marker or control row.
+[`migrations/0079_person_portrait_source.sql`](../../migrations/0079_person_portrait_source.sql) guards a complete version 78, applies the staged carrier [`migrations/staged/person-portrait-source.sql`](../../migrations/staged/person-portrait-source.sql) (comments removed, DDL unchanged), and raises the version to 79. Empty STRICT `person_portrait_source`, index `person_portrait_source_by_person`, and six triggers. The guard also requires those eight names to be absent. No portrait row is written. No backfill. No Person Enrichment activation.
 
-[`scripts/person-portrait-source-candidate.mjs`](../../scripts/person-portrait-source-candidate.mjs) builds the admission text when called with a predecessor version. The text is one refusing guard (the table, the index and the six trigger names must all be absent), that carrier byte for byte, and one `schema_contract` bump to predecessor+1. It is not a file under `migrations/NNNN_*.sql`. The shared operator `scripts/d1-migration-window-production.mjs` is not extended until the owner assigns the number: a window that names an unnumbered file would be a second apply path.
+Pins: SHA-256 `8cf420d48cebee1bd02af85881a43fb8d7741174ea9676ccb71002042f1a8522`, git blob `62d53327a9a03102b7972410d19269958bcfa5db`. Manifest SHA-256 `74433a36e7e2cd3947a6602f390eaa0b48488d1d6d8e6d68b89ef48c5c35b361`. Reference SHA-256 `ef315fd02c3fea2d2ad07adedf031153c46e22e6c04e03e7edb59ee782be643a` (`scripts/d1-migration-window-v78-reference.json`).
 
-## Chain at preparation (15 Dec 2026)
+The operator is the existing shared script, one window:
 
-Repository head of this package: numbered chain ends at `0078_film_discovery_order.sql` (version 78, AIR-944, in the repository and not treated here as a live apply). No open pull request adds another numbered migration file. `migrations/staged/catalog-enrichment-episode.sql` (AIR-737, PR #1228) stays staged and unnumbered. **The live schema version was not read for this package.** At numbering, the Person Controller re-reads the live predecessor, the applied objects and any migration that landed after 0078, and the candidate is rebuilt with that predecessor. If the head is no longer 78, version 79 in the offline test is only the test successor of 78, not a reserved number.
+```bash
+node scripts/d1-migration-window-production.mjs --status --target iptv --window v78
+node scripts/d1-migration-window-production.mjs --apply --target iptv --window v78 --through 79 --start 78 --confirm apply --manifest-sha256 74433a36e7e2cd3947a6602f390eaa0b48488d1d6d8e6d68b89ef48c5c35b361 --operator-sha256 <operator digest printed by status>
+```
 
-## What an assigned apply would do
+Do not run `--apply` from this page. `--status` is the read that an authorized session may take before a separate apply GO. Target database name `iptv`, id `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`.
 
-After the owner assigns number `NNNN` and the predecessor `P` is the live complete version:
-
-1. Rebuild the candidate with `{predecessor: P}` and place it at `migrations/00NN_person_portrait_source.sql` with the same guard, carrier and bump. Do not edit the staged carrier's DDL.
-2. Add one single-file window on `scripts/d1-migration-window-production.mjs` in the shape of `--window v77` (0078): pins of the SQL file, operator and reference; `--status` writes nothing; `--apply` is one batch.
-3. Target database name `iptv`, id `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`. `--status` is the authorized read. `--apply` waits for a separate owner GO that names this SQL digest, the operator digest, the reference digest and the tree.
-4. Before image: schema version `P`, one `schema_contract` row, `person_portrait_source` absent, Film/Person marker and a counted witness (`film` rowid ceiling, the same shape as the v77 window) unchanged. Bookmark per the operator's existing `readBookmark` hook.
-5. Readback: version `P+1`, empty table, index and six triggers present, chain fingerprint matches the new reference, marker and witness unchanged, `rows_written` reported or recorded as unknown. Stop on a partial readback. Do not retry an uncertain apply and do not restore from a backup to make the version match.
-6. Rollback of an uncertain apply is a forward repair of the proven state. Reverting the Worker does not drop the table.
+**Readback.** The DDL proof is `chain.verified` against the v78 reference. Film preservation is the catalog count already used for large tables: the first read pins `MAX(rowid)`, and every later read is `COUNT(*)` of `rowid` at or below that ceiling. A film inserted after the pin is outside the cohort. `person_portrait_source` must be empty (`portraitRows` 0) and all eight objects present. A version that stayed at 78 while any of those objects exists is `write_uncertain`, not `not_landed`. A rejected batch that leaves version 78 and the objects absent is `statement_failed`. There is no destructive rollback: the version never goes down. An uncertain apply is not retried. `rows_written` is reported by the operator accounting or recorded as unknown.
 
 Until that apply, absence of the table remains the inert state: the portrait writer fails closed, the canonical reader reports the portrait absent, and merge/split copy nothing.
 
-Offline proof: `tests/person-portrait-source-candidate.mjs` (guard, empty table, six triggers, marker/membership/immutability, repeat and conflicting-object refusal, reader compatibility, full chain) and `tests/person-portrait.mjs` (the carrier's writer and reader behaviour).
+Offline proof: `tests/d1-migration-window-v78.mjs` and `tests/person-portrait-source-candidate.mjs`. Writer and merge/split behaviour of the same DDL stays in `tests/person-portrait.mjs`.

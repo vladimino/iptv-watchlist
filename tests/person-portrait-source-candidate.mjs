@@ -1,5 +1,4 @@
-// AIR-898: the unnumbered person_portrait_source admission on the repository chain head. Offline sqlite only.
-// No number is reserved and no file is added under migrations/NNNN. The production operator is not extended here.
+// AIR-898: numbered migration 0079 on predecessor 78. Later migrations may exist. Offline sqlite only.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -19,9 +18,11 @@ const copyOf = file => { const target = file.replace(/\.sqlite$/, '-c' + (copies
 const fails = (file, text) => { const r = run(file, text); assert.notEqual(r.status, 0, text); return String(r.stderr); };
 
 const headInfo = chainHead();
-assert.equal(numberedCarrier(), null, 'the portrait table is not in the numbered chain');
-assert.equal(headInfo.file, '0078_film_discovery_order.sql');
-assert.equal(headInfo.version, 78);
+const admitted = numberedCarrier();
+assert.ok(admitted, '0079 is the numbered carrier');
+assert.equal(admitted.file, '0079_person_portrait_source.sql');
+assert.equal(admitted.version, 79);
+assert.equal(headInfo.version >= 79, true);
 const body = carrierBody();
 assert.equal(statementsOf(body).length, 8, 'one table, one index, six triggers');
 assert.equal(TRIGGERS.length, 6);
@@ -30,9 +31,10 @@ const T = '2026-12-15T10:00:00.000Z';
 const PID = 'person:tmdb_actor/62';
 const head = migrated(78);
 assert.equal(version(head), 78);
-const predecessor = headInfo.version;
+const predecessor = 78;
 const candidate = buildCandidate({predecessor});
 assert.equal(candidate.next, 79);
+assert.deepEqual(statementsOf(admitted.text), candidate.statements, 'the numbered file is the generated guard, carrier and bump');
 assert.equal(candidate.statements[0].startsWith('INSERT INTO schema_contract'), true);
 assert.equal(candidate.statements.at(-1).startsWith('UPDATE schema_contract'), true);
 assert.ok(candidate.text.includes(body));
@@ -139,9 +141,9 @@ assert.deepEqual(sql(late, 'SELECT id, original_title FROM film ORDER BY id'), b
 
 const full = migrated();
 assert.equal(version(full), headInfo.version);
+assert.equal(version(full) >= 79, true);
 seedFilm(full);
-await applyBatch(full, buildCandidate({predecessor: version(full)}).statements);
-assert.equal(version(full), headInfo.version + 1);
+assert.equal(sql(full, `SELECT COUNT(*) AS n FROM ${TABLE}`)[0].n, 0);
 assert.equal(sql(full, 'PRAGMA integrity_check')[0].integrity_check, 'ok');
 assert.equal(sql(full, 'SELECT COUNT(*) AS n FROM film')[0].n, 1);
 assert.deepEqual(sql(full, 'SELECT mode, generation FROM film_person_authority WHERE id=1'), [{mode: 'r2', generation: 0}]);

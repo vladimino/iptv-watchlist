@@ -676,6 +676,9 @@ export const FILES={
  "d1-migration-window-v77.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v78.mjs": {
+  "suite": "core"
+ },
  "events-d1-http-env.mjs": {
   "suite": "core"
  },
