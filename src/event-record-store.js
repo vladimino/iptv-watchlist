@@ -539,6 +539,10 @@ export async function stageEvent(env,event,{budget=null,authority=null}={}){
 //   mutation
 // -> {id, gen, outcome ('published'|'replayed' is decided by `outcomeOf(results)`; 'settled'|'mutated' are fixed), statements, insertedIndex, outcomeOf}. A typed defer (`event_stage_in_progress`) leaves the witness owed.
 // Bound parameters per D1 statement are limited (the harness sees at most 98 in use); 5 per fill plus 2 shared keeps a grouped fill UPDATE within it.
+// AIR-720 (second E2.2 attempt, 15 Dec 2026): D1 allows at most 5 SELECT terms in one compound statement and 100 bound parameters per statement
+// (https://developers.cloudflare.com/d1/platform/limits/). A `SELECT ? ... UNION ALL SELECT ? ...` rowset of 18 terms was refused by the provider (HTTP 400, code 7500), so a bound rowset is ONE multi-row `VALUES` list: it is not a compound
+// SELECT, and its width is bounded only by the variable limit. `names` become the columns of the derived table.
+export const valuesRowset=(names,rows)=>"(SELECT "+names.map((name,i)=>'column'+(i+1)+' AS '+name).join(', ')+" FROM (VALUES "+Array.from({length:rows},()=>'('+names.map(()=>'?').join(',')+')').join(', ')+"))";
 export const FILLS_PER_STATEMENT=18;
 export const CHECKS_PER_STATEMENT=30;
 export async function planStagedFinalization(env,event,{registerLegacyKey=true,authority=null,witness=[],budget=null,head=undefined,attempt=null}={}){
@@ -757,7 +761,7 @@ async function existingPlan(env,state,input,gen,fence,acknowledge){
    for(let at=0;at<mine.length;at+=CHECKS_PER_STATEMENT){
     const group=mine.slice(at,at+CHECKS_PER_STATEMENT);
     const binds=[];for(const check of group)binds.push(check.ref.role,check.ref.ord,check.value);
-    statements.push(assertStatement(env,"(SELECT count(*) FROM event_ref r, ("+group.map((_,i)=>i===0?"SELECT ? AS role, ? AS ord, ? AS value":"SELECT ?,?,?").join(' UNION ALL ')+") v WHERE r.event_id=? AND r.gen=? AND r.role=v.role AND r.ord=v.ord AND r."+COLUMN[key]+"=v.value)=?",[...binds,input.id,row.gen,group.length],'moved'));
+    statements.push(assertStatement(env,"(SELECT count(*) FROM event_ref r, "+valuesRowset(['role','ord','value'],group.length)+" v WHERE r.event_id=? AND r.gen=? AND r.role=v.role AND r.ord=v.ord AND r."+COLUMN[key]+"=v.value)=?",[...binds,input.id,row.gen,group.length],'moved'));
    }
   }
   return {outcome:'settled',statements:[...statements,complete,...acknowledge]};
@@ -768,7 +772,7 @@ async function existingPlan(env,state,input,gen,fence,acknowledge){
   statements.push(env.DB.prepare("UPDATE event_record SET rev=rev+1, rev_digest=?, phase=?, details=? WHERE id=? AND rev=? AND phase=?").bind(next,input.phase,input.detailsText,row.id,row.rev,row.phase));
  }else{
   const body=currentBody(state);
-  // ONE atomic revision: every fill, the revision CAS and the caller's acknowledgement share one batch. Fills are written in GROUPS of at most FILLS_PER_STATEMENT per UPDATE (a bound UNION ALL list joined on the
+  // ONE atomic revision: every fill, the revision CAS and the caller's acknowledgement share one batch. Fills are written in GROUPS of at most FILLS_PER_STATEMENT per UPDATE (a bound multi-row VALUES list joined on the
   // primary key), each followed by an exact affected-row assertion, so a missing row or a fill that no longer applies aborts the whole batch (`event_revision_moved`).
   const index=new Map(plan.fills.map(item=>[item.ref.role+'\u0000'+item.ref.ord,item]));
   const merged=body.refs.map(ref=>{const fill=index.get(ref.role+'\u0000'+ref.ord);return fill?{...ref,...fill.patch}:ref;});
@@ -777,7 +781,7 @@ async function existingPlan(env,state,input,gen,fence,acknowledge){
    const group=plan.fills.slice(at,at+FILLS_PER_STATEMENT);
    const binds=[];
    for(const {ref,patch} of group)binds.push(ref.role,ref.ord,patch.rating??null,patch.ratingObservedAt??null,patch.explainedBy??null);
-   statements.push(env.DB.prepare("UPDATE event_ref SET rating=coalesce(event_ref.rating,v.rating), rating_observed_at=coalesce(event_ref.rating_observed_at,v.observed), explained_by=coalesce(event_ref.explained_by,v.explained) FROM ("+group.map((_,i)=>i===0?"SELECT ? AS role, ? AS ord, ? AS rating, ? AS observed, ? AS explained":"SELECT ?,?,?,?,?").join(' UNION ALL ')+") AS v WHERE event_ref.event_id=? AND event_ref.gen=? AND event_ref.role=v.role AND event_ref.ord=v.ord").bind(...binds,row.id,row.gen),
+   statements.push(env.DB.prepare("UPDATE event_ref SET rating=coalesce(event_ref.rating,v.rating), rating_observed_at=coalesce(event_ref.rating_observed_at,v.observed), explained_by=coalesce(event_ref.explained_by,v.explained) FROM "+valuesRowset(['role','ord','rating','observed','explained'],group.length)+" AS v WHERE event_ref.event_id=? AND event_ref.gen=? AND event_ref.role=v.role AND event_ref.ord=v.ord").bind(...binds,row.id,row.gen),
     env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=?, 'moved'").bind(group.length));
   }
   statements.push(env.DB.prepare("UPDATE event_record SET rev=rev+1, rev_digest=? WHERE id=? AND rev=?").bind(next,row.id,row.rev));
