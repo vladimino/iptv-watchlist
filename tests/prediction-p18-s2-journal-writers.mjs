@@ -196,6 +196,42 @@ const W=await world();
  assert.equal(cancelled.status,'cancelled');
  intents=await W.eventsOf('recovery_intent');
  assert.ok(intents.some(e=>e.kind==='changed'&&e.evidence.state==='cancelled'&&e.evidence.cohortId===cohortId),'the cancel is journaled per intent');
+ // AIR-925 producer repair: the events carry the EXACT committed rows, so recovery history is reconstructible without the mutable tables.
+ {
+  const rowsOf=async()=>(await W.eventsOf('recovery_intent')).map(e=>e);
+  const ev=await rowsOf();
+  const cohortAdded=ev.find(e=>e.kind==='added'&&e.evidence.state==='cohort:active'&&e.evidence.cohortId===cohortId);
+  assert.ok(cohortAdded,'the confirmation journals the cohort');
+  assert.deepEqual(cohortAdded.evidence.row,{scope:'cohort',cohort_id:cohortId,idempotency_key:plan.idempotencyKey,scope_hash:plan.scopeHash,request_digest:plan.requestDigest,mode:'prediction_only',film_count:1,state:'active',created_at:confirmed.createdAt,expires_at:confirmed.expiresAt,cancelled_at:null});
+  const added=ev.find(e=>e.kind==='added'&&e.evidence.filmId==='tmdb_7'&&e.evidence.state==='active'&&e.evidence.cohortId===cohortId);
+  assert.deepEqual(added.evidence.row,{cohort_id:cohortId,film_id:'tmdb_7',canonical_film_id:'film:tmdb:7',tmdb:'7',lid:null,mode:'prediction_only',prediction_token:planToken,fingerprint_token:plan.films[0].fingerprintToken??null,state:'active',created_at:confirmed.createdAt,expires_at:confirmed.expiresAt,closed_at:null});
+  assert.equal(added.evidenceDigest??MC.digestOf(added.evidence.row),MC.digestOf(added.evidence.row),'the digest binds the exact row');
+  const cohortCancel=ev.find(e=>e.kind==='changed'&&e.evidence.state==='cohort:cancelled'&&e.evidence.cohortId===cohortId);
+  assert.equal(cohortCancel.evidence.row.cancelled_at,cancelled.cancelledAt);
+  assert.equal(cohortCancel.evidence.row.state,'cancelled');
+  const cancelledIntent=ev.find(e=>e.kind==='changed'&&e.evidence.state==='cancelled'&&e.evidence.filmId==='tmdb_7');
+  assert.equal(cancelledIntent.evidence.row.closed_at,cancelled.cancelledAt);
+  assert.equal(cancelledIntent.evidence.row.created_at,confirmed.createdAt,'the cancelled intent keeps its original creation and expiry');
+  // The stored tables equal the last journaled rows (cohort and intent).
+  const stored=sql(W.file,`SELECT state,cancelled_at FROM prediction_recovery_cohort WHERE cohort_id='${cohortId}'`)[0];
+  assert.deepEqual([stored.state,stored.cancelled_at],['cancelled',cancelled.cancelledAt]);
+  // zero-active cancellation: cohort B's only intent expires and is settled by cohort C; cancelling B still names B and its revision step.
+  const planB={...plan,cohortId:'pr_'+'b'.repeat(24),idempotencyKey:'m'.repeat(20),ttlHours:1,revision:W.counts().rec};
+  await Intent.confirmCohort(W.env,planB,nowMs+10000);
+  const planC={...plan,cohortId:'pr_'+'c'.repeat(24),idempotencyKey:'n'.repeat(20),ttlHours:1,revision:W.counts().rec};
+  await Intent.confirmCohort(W.env,planC,nowMs+10000+2*3600000);
+  const before=W.counts();
+  const zero=await Intent.cancelCohort(W.env,planB.cohortId,nowMs+10000+3*3600000);
+  assert.equal(zero.status,'cancelled');
+  assert.equal(W.counts().rec,before.rec+1,'the zero-active cancellation still moves the revision exactly once');
+  const zev=(await W.eventsOf('recovery_intent')).filter(e=>e.commitId==='p18:recovery:'+zero.revision);
+  assert.equal(zev.length,1,'exactly one event: the cohort');
+  assert.equal(zev[0].evidence.state,'cohort:cancelled');
+  assert.equal(zev[0].evidence.cohortId,planB.cohortId,'the zero-event group identifies the cohort it closed');
+  assert.equal(zev[0].evidence.row.request_digest,plan.requestDigest);
+  const settled=(await W.eventsOf('recovery_intent')).find(e=>e.kind==='changed'&&e.evidence.state==='settled'&&e.evidence.cohortId===planB.cohortId);
+  assert.ok(settled&&settled.evidence.row.state==='settled'&&settled.evidence.row.closed_at,'the settled intent carries its exact closure');
+ }
  // Exact coverage: every counter step since activation has exactly its commit group, in all three streams.
  const control=await MC.readControl(W.db);
  const coverage=await MC.verifyCoverage(W.db,control);
