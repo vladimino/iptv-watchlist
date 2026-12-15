@@ -328,10 +328,14 @@ async function ensureCatalogFilm(tmdb,{refresh=false}={}){
   let body=null;try{body=await response.json();}catch{}
   const status=typeof body?.status==='string'?body.status:'';
    if(response.ok&&status==='found'&&body.film&&String(body.film.tmdbId)===tmdb&&body.film.canonicalIdentity==='tmdb:'+tmdb){
-   const film=body.source==='mirror'&&body.readOnly===true?{...body.film,mirrorCopy:true}:{...body.film};
+   const mirror=body.source==='mirror'&&body.readOnly===true;
+   const film={...body.film,catalogDetail:true};
+   if(mirror){film.mirrorCopy=true;film.personReader={state:'unavailable'};}
+   else if(film.personReader!=null&&typeof film.personReader!=='object')film.personReader={state:'unavailable'};
+   else if(body.personReader!=null&&typeof body.personReader!=='object')film.personReader={state:'unavailable'};
+   else if(body.personReader&&typeof body.personReader==='object'&&!(film.personReader&&typeof film.personReader==='object'))film.personReader=body.personReader;
    if(body.aggregate)film.aggregate=body.aggregate;
    next={state:'found',film,programmeRunId:body.programmeRunId||null,at:Date.now()};
-   if(body.personReader&&typeof body.personReader==='object')film.personReader=body.personReader;
    if(body.source==='mirror'&&body.readOnly===true){next.mirror=true;noteDegraded('film:'+tmdb,body,'mirror');}
    else if(clearDegraded('film:'+tmdb)&&programmeReady&&typeof renderPreservingScroll==='function')renderPreservingScroll();
   }
@@ -2103,12 +2107,14 @@ function findsAiringFromLifecycle(film,now,scope,avail){
 // watched null, absent or any other value is unknown and stays «В watchlist». A stored rating still wins over watched false.
 function similarVerifiedIdentity(film){const tmdb=film?.tmdbId==null?'':String(film.tmdbId);return /^\d+$/.test(tmdb)&&film.canonicalIdentity==='tmdb:'+tmdb?'tmdb:'+tmdb:null;}
 function similarCreditIds(people){const ids=[];for(const person of people||[]){const id=typeof person?.id==='string'?person.id:'';if(id&&!ids.includes(id))ids.push(id);}return ids;}
+function similarFenceValue(value){if(value==null)return null;return typeof value==='object'?value:{state:'unavailable'};}
 function similarFence(film,sourceName){
- if(film?.personReader&&typeof film.personReader==='object')return film.personReader;
- if(film?.typedDetail)return {state:'unavailable'};
- if(film?.catalogRoute||sourceName==='catalog'){if(findsSource?.castOverlap==='unavailable')return {state:'unavailable'};return findsSource?.personReader||null;}
+ const own=similarFenceValue(film?.personReader);
+ if(own)return own;
+ if(film?.typedDetail||film?.mirrorCopy||film?.catalogDetail)return {state:'unavailable'};
+ if(film?.catalogRoute||sourceName==='catalog'){if(findsSource?.castOverlap==='unavailable')return {state:'unavailable'};return similarFenceValue(findsSource?.personReader);}
  if(report?.castOverlap==='unavailable')return {state:'unavailable'};
- return report?.personReader||null;
+ return similarFenceValue(report?.personReader);
 }
 function similarCreditMode(leftFilm,leftSource,rightFilm,rightSource){
  const klass=fence=>{if(!fence)return 'absent';if((fence.mode==='legacy'||fence.mode==='canonical')&&Number.isInteger(fence.generation))return fence.mode;return 'unavailable';};
@@ -2470,7 +2476,8 @@ async function loadCatalogNow(signal){
   if(!response.ok)throw new Error();
   const data=await response.json();
   if(!data||!Array.isArray(data.films))throw new Error();
-  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true,personReader:data.personReader&&typeof data.personReader==='object'?data.personReader:null,castOverlap:data.castOverlap==='unavailable'?'unavailable':null};
+  const personFence=data.personReader;
+  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true,personReader:personFence==null?null:(typeof personFence==='object'?personFence:{state:'unavailable'}),castOverlap:data.castOverlap==='unavailable'?'unavailable':null};
   renderFinds();
   return true;
  }catch{

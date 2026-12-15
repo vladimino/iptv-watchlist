@@ -748,5 +748,10 @@ films.find(film=>film.id==='open').actors=[{id:'tmdb_actor/7',holder:'person:h/d
 assert.equal(rows().find(row=>row.film.id==='tmdb_92').label,'Ограбление','a cast-only failure keeps the film and drops only the credit');
 vm.runInContext(`typedFilm={id:'typed',title:'Тип',directors:[{id:'tmdb_director/525',holder:'person:h/aaaaaaaaaaaaaaaaaaaaaaaa',name:'Манн'}],actors:[],shows:[{channel:'Один',start:now-4*3600000,end:now-2*3600000}],catalogRoute:true,typedDetail:true,personReader:{state:'unavailable'},canonicalIdentity:'tmdb:100',tmdbId:'100'}`,ui);
 assert.equal(run(`similarCreditMode(typedFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a typed page does not borrow the Finds fence');
+vm.runInContext(`report.personReader={mode:'canonical',generation:4};findsSource.personReader={mode:'canonical',generation:4};findsSource.castOverlap=null;mirrorFilm={id:'mirror',title:'Зеркало',directors:[{id:'tmdb_director/525',name:'Манн'}],actors:[],shows:[],catalogRoute:true,catalogDetail:true,mirrorCopy:true,personReader:{state:'unavailable'},canonicalIdentity:'tmdb:90',tmdbId:'90'};cachedFilm={id:'cached',title:'Кэш',directors:[{id:'tmdb_director/525',name:'Манн'}],actors:[],shows:[],catalogRoute:true,catalogDetail:true,canonicalIdentity:'tmdb:91',tmdbId:'91'}`,ui);
+assert.equal(run(`similarCreditMode(mirrorFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a mirror page does not borrow the Finds fence');
+assert.equal(run(`similarCreditMode(cachedFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a cached permanent page without its own fence does not borrow Finds');
+vm.runInContext(`findsSource.personReader='nope'`,ui);
+assert.equal(run(`similarCreditMode(films.find(item=>item.catalogRoute),'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a primitive Finds fence is not legacy');
 
 console.log('Similar films: eligibility, ranking, limits, franchise, identity, catalog and watchlist, freshness, links, focus and no fetch passed');
