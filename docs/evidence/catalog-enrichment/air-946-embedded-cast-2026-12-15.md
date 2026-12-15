@@ -16,23 +16,23 @@ Candidate `0a04f45e` replaced eight runs of `CREDIT_SELECTION_SQL` with one corr
 
 | mode | route | statements | invocations | returned rows | credit statements | other statements | cast checked |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| canonical | `/api/programme` | 1,588 | 621 | 21,391 | 1,102 | 445 | `c0` `person:d0`/`person:a0`; `c1001` `person:d1`/`person:a1` |
-| canonical | `/api/watchlist` | 1,579 | 613 | 21,304 | 1,101 | 437 | the same two pairs |
-| canonical | `/api/catalog/available` | 137 | 129 | 5,813 | 1 | 118 | `tmdb_91` `person:d0` and `person:a0` |
-| legacy | `/api/programme` | 324 | 321 | 7,053 | 0 | 291 | `c0` and `c1001` stored director and actor |
-| legacy | `/api/watchlist` | 317 | 314 | 6,977 | 0 | 284 | the same stored roles |
-| legacy | `/api/catalog/available` | 104 | 96 | 5,785 | 0 | 96 | `tmdb_91` stored `actor/old` and `actor/old2` |
+| canonical | `/api/programme` | 1,560 | 593 | 21,321 | 1,102 | 431 | `c0` `person:d0`/`person:a0`; `c1001` `person:d1`/`person:a1` |
+| canonical | `/api/watchlist` | 1,551 | 585 | 21,234 | 1,101 | 423 | the same two pairs |
+| canonical | `/api/catalog/available` | 135 | 127 | 5,808 | 1 | 117 | `tmdb_91` `person:d0` and `person:a0` |
+| legacy | `/api/programme` | 296 | 293 | 6,983 | 0 | 277 | `c0` and `c1001` stored director and actor |
+| legacy | `/api/watchlist` | 289 | 286 | 6,907 | 0 | 270 | the same stored roles |
+| legacy | `/api/catalog/available` | 102 | 94 | 5,780 | 0 | 95 | `tmdb_91` stored `actor/old` and `actor/old2` |
 
-A statement is one SQL text. An invocation is one `batch` or one single query. 1,588 statements in 621 invocations means the stand-in already groups some of them. That grouping is not a count of Cloudflare D1 round trips. Returned rows are not billed scans. All six reads wrote 0 D1 rows and 0 R2 objects. The six calls repeated together return the same ids and the same casts.
+A statement is one SQL text. An invocation is one `batch` or one single query. 1,560 statements in 593 invocations means the stand-in already groups some of them. That grouping is not a count of Cloudflare D1 round trips. Returned rows are not billed scans. Each of the six sequential reads, and each of the six overlapping reads, returns the same ids, both cast samples on each list, the Finds offer, and 0 D1 rows written and 0 R2 writes.
 
-The largest class on canonical programme is the credit statement, 1,102 of 1,588. Name facts sit inside that statement, so they are not a separate count. The next class is about 40 chunked identity reads (`film_external_id`, `film_redirect`, `tmdb_retirement_decision`, `film`), plus 45 `schema_contract` reads and 39 revision or authority proofs. Those are the non-credit work. They do not grow one-for-one with the cast.
+The largest class on canonical programme is the credit statement, 1,102 of 1,560. Name facts sit inside that statement, so they are not a separate count. The next class is about 40 chunked identity reads (`film_external_id`, `film_redirect`, `tmdb_retirement_decision`, `film`). Revision and authority proofs are 25 on that route. Those are the non-credit work. They do not grow one-for-one with the cast. Credit statements are the same as the earlier run on the pre-merge tree. The other statement counts are lower because the merged readers issue fewer marker proofs.
 
-`process.memoryUsage().heapUsed` was sampled before each route, after it, and on every 200th batch. The highest sample during canonical programme was 146,000,192 bytes. Across the six routes and the repeat, the highest sample was 194,645,952 bytes. The process already held the built fixture and the worker bundle. This is not a cold process and not a Cloudflare isolate peak.
+Heap is a fresh Node process per mode. The process loads the bundle and that mode's fixture, then records `heapUsed` as the baseline. During the three routes together it samples at every D1 invocation, every R2 get, after each response body, and every 1ms. Canonical baseline 79,871,432 bytes, sampled maximum 119,258,688. Legacy baseline 79,871,144, sampled maximum 109,684,176. The earlier 194,645,952 figure pooled both modes and the parent that built the fixtures, and its batch sample could skip a run of single queries. These two figures replace it. They are still this process, not a Cloudflare isolate peak, and they are not a threshold.
 
-`CREDIT_SELECTION_SQL` for `film:tmdb:1001` costs 4,540 VM steps on the current index and 4,109 after the staged rank index. The programme route stays at 1,588 statements and 21,391 returned rows. VM steps and returned rows are different quantities.
+`CREDIT_SELECTION_SQL` for `film:tmdb:1001` costs 4,540 VM steps on the current index and 4,109 after the staged rank index. The programme route stays at 1,560 statements and 21,321 returned rows. VM steps and returned rows are different quantities.
 
 ## Recommendation
 
-Keep the per-film credit statement. The rejected set statement costs more VM steps on a small cast, so it is not a cheaper replacement. On this list the credit statement is the largest class: one per Film, 1,102 of 1,588. The rest is chunked identity and marker reads. This measurement does not say that 1,588 statements is an acceptable production bill, and it does not open Person readiness. The staged index trims one wide selection by about a tenth and does not remove the per-film statement.
+Keep the per-film credit statement. The rejected set statement costs more VM steps on a small cast, so it is not a cheaper replacement. On this list the credit statement is the largest class: one per Film, 1,102 of 1,560. The rest is chunked identity and marker reads. This measurement does not say that 1,560 statements is an acceptable production bill, and it does not open Person readiness. The staged index trims one wide selection by about a tenth and does not remove the per-film statement.
 
 
