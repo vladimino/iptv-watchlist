@@ -13,3 +13,9 @@ The maps that outlive the locals are the fulfilled Watchlist promise and the `Pr
 ## What is not proven
 
 The historical Finds `exceededMemory` / HTTP 503 (`error code: 1102`) on Worker `0ea67353` is a platform memory limit, not a typed title refusal. Keeping the maps alive across the title reads and the second fences is extra lifetime added by the cutover. That lifetime is a plausible contributor when another request holds its own maps. This fixture does not reach an isolate memory limit, so it does not prove that the lifetime caused those 503s or that the drop removes them. Live Finds acceptance is still outstanding.
+
+## 15 Dec 2026 — stored invocations and the catalog column read
+
+Two later read-only `GET /api/catalog/available` calls, after the map drop was deployed, also ended `exceededMemory`. Stored Worker telemetry (no new request to the route): wall 38430 ms and 38413 ms, CPU 1444 ms and 1857 ms, script versions `c346875b-0571-4a55-8f6a-fe6171bea278` and `998376cc-c566-4300-b0e9-2207cbb10c6a`. Each invocation logged one `discovery_catalog_read` before the memory error: 14653 rows, projected true, 1693 ms and 2516 ms. That flag means the caller passed a JavaScript `project`. It does not mean D1 extracted columns. `readCatalog` still selected `payload_json` for every current admission unless `fields` was set, and Finds did not set it.
+
+The published Finds path now passes the 16 fields the route reads. `tmdbId` and `canonicalIdentity` are added by the reader. Show history stays on the programme, so it is not selected. The R2 copy still projects in process and keeps shows. `tests/catalog-available-fields.mjs` checks that a stored canary and the show list are absent from the column read and that overview and synopsis remain. This does not reproduce an isolate OOM and does not claim the historical 1102 is cleared.

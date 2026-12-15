@@ -1096,9 +1096,13 @@ async function presentAvailableTitles(env,answer){
 // then skipped by the loop before anything else of it is read. Such a film is therefore kept as that skeleton instead of its whole payload. The test
 // here is a superset of the window (any show at all), so a film the response can offer is always kept whole and the response is unchanged.
 const AVAILABLE_SKELETON_FIELDS=['id','tmdbId','canonicalIdentity','title','original','aliases','year'];
+// AIR-746 allows 16 named fields; `tmdbId` and `canonicalIdentity` are added by the reader. These are every other catalog property Finds reads
+// (eligibility, policy exclusion, the title suppressor, posters and the response). On the D1 published path shows come from the programme, so the
+// admission payload's show history is not selected. The R2 copy still projects in process and keeps `shows`.
+const AVAILABLE_CATALOG_FIELDS=['id','title','original','aliases','year','runtime','genres','genreIds','overview','synopsis','normalizedTitle','categories','poster','url','directors','actors'];
 function availableCatalogProjection(programme,programmeRunId,completedOnly){
  const completed=completedOnly?(programme?.runId===programmeRunId?completedShowsByTmdb(programme):new Map()):null;
- return {project:film=>{
+ return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS}:{}),project:film=>{
   if(!film||typeof film!=='object')return film;
   const airs=completed?film.tmdbId!=null&&(completed.get(String(film.tmdbId))||[]).length>0:Array.isArray(film.shows)&&film.shows.length>0;
   if(airs)return film;
