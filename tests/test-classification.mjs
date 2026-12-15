@@ -18,6 +18,7 @@ const SCENARIOS={
  'footer-resilience-silent-source':{file:'footer-resilience.mjs',marker:'took<3000'},
  'owner-limbo-memory-production-size':{file:'footer-memory.mjs',marker:'result.d1Queries<=400'},
  'prediction-p17e-production-size':{file:'prediction-p17e-profile.mjs',marker:"under 1,000 D1 queries per invocation: '+result.d1Invocations"},
+ 'generation-stage-scaled':{file:'generation-stage.mjs',marker:'1.25x staged generation'},
  'prediction-batch-start-keyed-join-bound':{file:'prediction-batch-start-keyed.mjs',marker:'waited>=9000'},
  'prediction-task-id-join-bound':{file:'prediction-task-id.mjs',marker:'waited>=9000'},
  'availability-source-refs-byte-sweep':{file:'availability-source-refs.mjs',marker:'the sweep crosses the boundary'},

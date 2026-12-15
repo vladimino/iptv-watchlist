@@ -2194,10 +2194,14 @@ export const FILES={
   "suite": "core"
  },
  "generation-stage-withheld.mjs": {
-  "suite": "core"
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "The withheld generation at 1.25x. The same equality and unmoved pointer on 12 films stay in generation-stage.mjs."
  },
  "generation-stage.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "A 12-film multi-chunk publish, withheld pointer and the interrupt/resume/replay contract stay in core. The 1.25x cardinality is generation-stage-scaled."
  },
  "get-side-effects.mjs": {
   "suite": "core"
