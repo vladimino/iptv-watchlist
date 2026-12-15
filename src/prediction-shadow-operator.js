@@ -167,20 +167,59 @@ export function applyJournalEvidence(item, events){
  return {item: copy};
 }
 
-export function journalApply({operation, snapshotItems, sourcePin, repo, resolve, assess, spellingsOf, classified}){
+function reassemble(events){
+ const plain = [], groups = new Map();
+ for(const ev of events){
+  const row = ev.evidence?.row;
+  const field = row && Object.keys(row).find(key => key.endsWith('_pieces') && Number.isInteger(row[key]));
+  if(!field){ plain.push(ev); continue; }
+  const name = field.slice(0, -'_pieces'.length);
+  const id = ev.family + '\n' + canonicalJson({kind: ev.kind, evidence: {...ev.evidence, row: {...row, [name]: '', [field]: 0, [name + '_piece']: 0}}});
+  if(!groups.has(id)) groups.set(id, []);
+  groups.get(id).push({ev, name, field});
+ }
+ for(const parts of groups.values()){
+  parts.sort((a, b) => a.ev.evidence.row[a.name + '_piece'] - b.ev.evidence.row[b.name + '_piece']);
+  const first = parts[0], count = first.ev.evidence.row[first.field];
+  if(parts.length !== count || parts.some((part, i) => part.ev.evidence.row[part.name + '_piece'] !== i)) return {stop: 'chunk_incomplete'};
+  const text = parts.map(part => part.ev.evidence.row[part.name]).join('');
+  const { [first.field]: _pieces, [first.name + '_piece']: _piece, ...rest } = first.ev.evidence.row;
+  plain.push({...first.ev, evidence: {...first.ev.evidence, row: {...rest, [first.name]: text}}});
+ }
+ return {events: plain};
+}
+function canonicalFilm(evidence, resolve, known){
+ const spelling = evidence?.filmId;
+ if(typeof spelling !== 'string') return null;
+ if(typeof resolve === 'function'){
+  const found = resolve(spelling);
+  if(found && typeof found.filmId === 'string') return found.filmId;
+ }
+ return known.has(spelling) ? spelling : null;
+}
+
+export function journalApply({operation, snapshotItems, sourcePin, repo, resolve, assess, spellingsOf, readObject, classified}){
  const noted = classified || [];
  const byFilm = new Map((snapshotItems || []).filter(it => it?.film).map(it => [it.film, it]));
  return async groups => {
   const plans = [];
   const touched = new Map();
   for(const group of groups){
-   for(const ev of group.events || []){
+   const assembled = reassemble(group.events || []);
+   if(assembled.stop) throw failed(assembled.stop, group.commitId);
+   for(const ev of assembled.events){
     const disposition = FAMILY_DISPOSITION[ev.family] || 'unresolved';
-    const filmId = ev.evidence?.filmId ?? null;
+    const filmId = canonicalFilm(ev.evidence, resolve, byFilm);
     if(disposition === 'unresolved') throw failed('unresolved_family', ev.family + (filmId ? ' ' + filmId : ''));
     if(disposition === 'outside_scope'){
      noted.push({commitId: group.commitId, family: ev.family, filmId, disposition, applied: false, reason: ev.family === 'stage' ? 'aux_stage_not_inventoried' : 'outside_shadow_import'});
      throw failed('outside_scope', ev.family);
+    }
+    const row = ev.evidence?.row;
+    if(row && typeof row.r2_key === 'string' && typeof row.content_sha256 === 'string'){
+     if(typeof readObject !== 'function') throw failed('change_unproven', 'retained object reader required');
+     const got = await readObject(row.r2_key, {maxBytes: 8 * 1024 * 1024});
+     if(!got || typeof got.text !== 'string' || sha256Hex(got.text) !== row.content_sha256) throw failed('change_unproven', 'retained object digest ' + row.r2_key);
     }
     if(!byFilm.has(filmId)) throw failed('change_unproven', 'film not in the completed snapshot: ' + filmId);
     if(!touched.has(filmId)) touched.set(filmId, []);
@@ -314,9 +353,7 @@ export async function runOfflineCycle(ctx){
  if(storedEarly && storedEarly.bindingDigest !== bound.digest){
   return {phase: 'review', problem: 'binding_mismatch', storedBinding: storedEarly.bindingDigest, receipt: null, wrote: false};
  }
- if(storedEarly && sourcePin.inventoryDigest !== bound.token.source.inventoryDigest){
-  return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
- }
+ // The stored operation token is the baseline identity. Live inventory counts may advance; the delta comes from the journal, not from a new snapshot.
  if(ctx.commit && !bound) return {phase: 'review', problem: 'operation_required', receipt: null, wrote: false};
  // Every commit uses the reviewed operation. There is no second import path.
  if(bound && ctx.commit){
@@ -347,7 +384,7 @@ export async function runOfflineCycle(ctx){
   const classified = [];
   const art = verifyArtifact(ctx.snapshotItems, storedEarly ? ctx.artifactIndex : writePass.artifact);
   if(art.problem) return {phase: 'consume', ...base, receipt: null, problem: art.problem};
-  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, classified});
+  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, classified});
   try{
    const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation: bound, baselineReceipt: storedEarly ? null : done.receipt, now: ctx.now || (() => new Date().toISOString())});
    return {phase: 'consume', ...base, consume: {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified}};
@@ -372,7 +409,7 @@ export async function runOfflineCycle(ctx){
  const art = verifyArtifact(ctx.snapshotItems, ctx.artifactIndex);
  if(art.problem) return {...report, problem: art.problem, receipt: stored.baselineReceipt, wrote: false};
  const classified = [];
- const apply = journalApply({operation, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, classified});
+ const apply = journalApply({operation, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, classified});
  try{
   if(!stored) return {...report, problem: 'receipt_required', receipt: null, wrote: false};
   const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation, baselineReceipt: null, now: ctx.now || (() => new Date().toISOString())});
