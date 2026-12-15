@@ -30,6 +30,7 @@ await nonFunctional('canonical-producer-stage3-long-walk',async()=>{
  assert.ok(Number(r.owner_epoch)>Fence.CHAIN_EPOCH_CAP,'past the former epoch cap');
  assert.equal(Number(r.recovery_attempts),0);
  assert.equal(r.streak_started_at,null);
+ assert.equal(Number(r.identity_restarts),0,'a long walk does not restart identity');
 });
 
 // 2. An uncredited streak of recoverable stops: counted per epoch-creating CAS, never held by count or epoch, gated by the ladder, with exactly one degradation notice.
@@ -89,6 +90,22 @@ await nonFunctional('canonical-producer-stage3-long-walk',async()=>{
 // 4. Notices from the durable state (decision 9), on real rows and the real Workflow logs.
 const capture=async fn=>{const lines=[];const log=console.log;console.log=line=>{try{const o=JSON.parse(line);if(o?.event==='canonical_producer_streak_notice')lines.push(o);}catch{}};try{await fn();}finally{console.log=log;}return lines;};
 const degrade=(world,attempts)=>{const r=sqlite(world.file,"UPDATE canonical_producer_chain SET recovery_attempts="+attempts+",streak_started_at='"+AT+"',revision=revision+1 WHERE programme_run_id='"+P+"'");assert.equal(r.status,0,String(r.stderr));};
+{
+ // The first epoch only seeds the baseline, so it cannot credit. The second epoch's hand-off is the credited reset. Stop there, before that successor runs to completion.
+ const world=producerWorld();
+ await Chain.launchChain(world.env,{programmeRunId:P,generation:10,at:AT,nowMs:ms});
+ degrade(world,5);
+ const lines=await capture(async()=>{
+  const out=await driveChain(world,{generation:10,maxInstances:2});
+  assert.equal(out.last.state,'handoff','the credited epoch stops at the hand-off: '+out.last.state);
+  assert.equal(out.instances,2);
+ });
+ const r=row(world);
+ assert.equal(Number(r.recovery_attempts),0,'the hand-off clears the seeded attempts');
+ assert.equal(r.streak_started_at,null,'the hand-off closes the seeded streak');
+ assert.deepEqual(lines.map(l=>l.notice),['recovered'],'recovered is emitted at the hand-off, before the successor completes: '+JSON.stringify(lines));
+ assert.equal(lines[0].streakStartedAt,AT);
+}
 {
  // a degraded chain that finishes its pass directly (no hand-off) emits the recovery notice at completion
  const world=producerWorld();

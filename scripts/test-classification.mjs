@@ -510,7 +510,7 @@ export const FILES={
  "canonical-producer-stage3-matrix.mjs": {
   "suite": "split",
   "kind": "performance",
-  "note": "The streak ladder, Retry-After and one ordinary completion stay in core. The 70-epoch walk and the narrow-limit credit-reset hand-off are nightly."
+  "note": "The streak ladder, Retry-After, one ordinary completion and one credited hand-off of a seeded streak stay in core. The 70-epoch walk and the narrow-limit credit-reset hand-off are nightly."
  },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"

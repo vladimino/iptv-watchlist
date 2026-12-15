@@ -4,7 +4,7 @@
 
 | File | Core keeps | Nightly runs |
 | --- | --- | --- |
-| `canonical-producer-stage3-matrix.mjs` | One ordinary completion resets the streak. The uncredited ladder, a persisted Retry-After and the notice cases stay | A walk past 70 epochs (`limitCalls: 1800`) and the narrow-limit credit-reset hand-off (`limitCalls: 1850`, more than three instances) |
+| `canonical-producer-stage3-matrix.mjs` | One ordinary completion, plus one seeded streak whose second epoch hands off: attempts return to 0, the streak closes and `recovered` is logged before that successor runs. The uncredited ladder, a persisted Retry-After and the notice cases stay | A walk past 70 epochs (`limitCalls: 1800`, including `identity_restarts = 0`) and the narrow-limit credit-reset hand-off (`limitCalls: 1850`, more than three instances) |
 | `film-aggregate.mjs` | Ancestry VM steps at 64 and 128 children, a chain of 20 against a chain of 40 that is typed `bounded` | Stars of 1,000 and 20,000, 1,500 grandchildren per child, a 3,000-long chain, and the bounded status of those three |
 | `film-search-r2-harness.mjs` | `classes`, `plan`, `run`, caps, pacing and the catalog oracle | The `prove` child and its lifecycle assertions |
 
