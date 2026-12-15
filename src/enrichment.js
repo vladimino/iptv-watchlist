@@ -2649,6 +2649,8 @@ function footerGuard(env,degraded){
     if(typeof clearTimeout!=='function'&&timer&&typeof timer.unref==='function')timer.unref();
    })]);
   }catch(error){
+   // A transient Film/Person storage fault is one source, the same class the programme answers from a saved copy. It must not blank the rest of the footer, and it must not be read from the frozen R2 mirrors. A structural refusal still fails the route closed.
+   if(error?.temporary===true&&['film_person_unavailable','canonical_read_unavailable'].includes(error?.code)){if(!degraded.includes(name))degraded.push(name);return null;}
    if(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'].includes(error?.code))throw error;
    if(!degraded.includes(name))degraded.push(name);return null;
   }
@@ -2772,7 +2774,14 @@ function footerCompute(degraded,name,compute,fallback){
 }
 async function footerStatus(env){
  const degraded=[],guard=footerGuard(env,degraded);
- const filmPersonGate=typeof CanonicalCatalogReader==='undefined'?null:await CanonicalCatalogReader.catalogReaderGate(env);
+ let filmPersonGate=null,filmPersonRefused=false;
+ if(typeof CanonicalCatalogReader!=='undefined'){
+  try{filmPersonGate=await CanonicalCatalogReader.catalogReaderGate(env);}
+  catch(error){
+   if(error?.temporary===true&&error?.code==='film_person_unavailable'){filmPersonRefused=true;degraded.push('film_person');}
+   else throw error;
+  }
+ }
  const pinned=await guard('publication',()=>pinEpg(env))||env;
  const ratingsState=typeof LetterboxdRatings!=='undefined'?await guard('ratings',async()=>{const state=await LetterboxdRatings.storageState(env);return state.supported?{run:LetterboxdRatings.health(await LetterboxdRatings.readRun(env),Date.now())}:{blocked:{storage:'unsupported'}};}):null;
  const ratingsRun=ratingsState?.run??null,ratingsBlocked=ratingsState?.blocked??null;
@@ -2787,7 +2796,7 @@ async function footerStatus(env){
   // AIR-598: the Discovery records of one consistent snapshot through the shared reader, classified once (src/discovery.js `readDiscoveryQueue`).
   guard('discovery_queue',()=>readDiscoveryQueue(env)),guard('watchlist_ingest',()=>loadJSON(env,'watchlist-ingest.json')),
   // AIR-389 / AIR-499: metadata.json is frozen at open, so D1 replaces it after the large reads name the ids.
-  filmPersonGate?.mode==='d1'?Promise.resolve(undefined):guard('metadata',async()=>footerMetadataProjection(await loadJSON(env,'metadata.json'))),
+  filmPersonGate?.mode==='d1'||filmPersonRefused?Promise.resolve(undefined):guard('metadata',async()=>footerMetadataProjection(await loadJSON(env,'metadata.json'))),
   guard('prediction_runs',async()=>(await diagnosticHistory(env,8)).runs)
  ]);
  const discoveryStatus=discoveryRead?.evidence?.records?.status??null,continuation=discoveryRead?.evidence?.records?.continuation??null,discoveryQueue=discoveryRead?.queue??null;
@@ -2802,8 +2811,14 @@ async function footerStatus(env){
  // AIR-389 / AIR-499: the watchlist is still one published object.
  const watchlist=await guard('watchlist',async()=>footerWatchlistProjection(await footerPublishedDocument(pinned,'watchlist.json')));
  if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist]));
- let metadata=metadataR2;
- if(filmPersonGate?.mode==='d1')metadata=footerMetadataProjection(await CanonicalCatalogReader.catalogMetadataFromD1(env,canonicalIdentityIds([report,catalog,watchlist,index]),filmPersonGate,{identityOnly:true}));
+ let metadata=filmPersonRefused?null:metadataR2;
+ if(filmPersonGate?.mode==='d1'){
+  try{metadata=footerMetadataProjection(await CanonicalCatalogReader.catalogMetadataFromD1(env,canonicalIdentityIds([report,catalog,watchlist,index]),filmPersonGate,{identityOnly:true}));}
+  catch(error){
+   if(error?.temporary===true&&['film_person_unavailable','canonical_read_unavailable'].includes(error?.code)){metadata=null;if(!degraded.includes('metadata'))degraded.push('metadata');}
+   else throw error;
+  }
+ }
  const freshness=await guard('freshness',async()=>canonicalIndex?predictionFreshnessWith(await viewScope.recovery(),profile):predictionFreshness(env,profile));
  // The route, identity and recovery observations of the index close before any block is computed from it: movement leaves the index unknown, never counted.
  if(viewScope&&!degraded.includes('index')&&!(await guard('index_still',()=>viewScope.still()))){index=null;degraded.push('index');}
@@ -2816,7 +2831,14 @@ async function footerStatus(env){
  const producer=producerBundled?await guard('canonical_producer',()=>footerProducerView(env,readMonitorState,Date.now())):undefined;
  // AIR-596: the Monitor's stored prediction progress clock (same document, no extra read). Unreadable is simply absent: the history and the queue still decide.
  const predictionClock=await Promise.resolve().then(readMonitorState).then(doc=>doc?.predictions&&typeof doc.predictions==='object'?doc.predictions:null,()=>null);
- if(filmPersonGate)await CanonicalCatalogReader.catalogReaderStill(env,filmPersonGate);
+ if(filmPersonGate){
+  try{await CanonicalCatalogReader.catalogReaderStill(env,filmPersonGate);}
+  catch(error){
+   const transient=error?.temporary===true&&error?.code==='film_person_unavailable';
+   if(transient||error?.code==='film_person_generation_moved'){metadata=null;if(!degraded.includes('film_person'))degraded.push('film_person');}
+   else throw error;
+  }
+ }
  // Coverage needs the programme, the catalog, the view index and the freshness rule. If any of them could not be read the numbers are unknown, not zero or 100%.
  // A programme or catalog object that is simply absent (the read answered null) is as unreadable as one that failed: it is not an empty collection with 100% coverage.
  if(!footerPlainObject(report)&&!degraded.includes('programme'))degraded.push('programme_missing');

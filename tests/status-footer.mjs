@@ -468,4 +468,22 @@ assert.equal(writes.length,writesBeforeStall,'recognition classification stays r
  assert.notEqual(watch.lastSuccessAt,'2026-12-15T16:03:00.000Z');
  delete context.WatchlistD1;
 }
+{
+ const refuse=(temporary)=>{const error=new Error('film_person_unavailable');error.code='film_person_unavailable';if(temporary)error.temporary=true;return error;};
+ let metadataReads=0;
+ const bucket={get:async key=>{if(key==='metadata.json')metadataReads++;return env.BUCKET.get(key);},put:env.BUCKET.put,list:env.BUCKET.list};
+ context.CanonicalCatalogReader={catalogReaderGate:async()=>{throw refuse(true);}};
+ const transient=await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),{...env,BUCKET:bucket});
+ assert.equal(transient.status,200);
+ const transientBody=await transient.json();
+ assert.equal(metadataReads,0,'a transient Film/Person fault does not read the frozen metadata mirror');
+ assert.ok(transientBody.integrations.sources.some(item=>item.id==='letterboxd_ratings'));
+ assert.notEqual(transientBody.integrations.aggregate,'healthy');
+ context.CanonicalCatalogReader={catalogReaderGate:async()=>{throw refuse(false);}};
+ const structural=await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);
+ assert.equal(structural.status,503);
+ const structuralBody=await structural.json();
+ assert.equal(structuralBody.reason,'film_person_unavailable');
+ delete context.CanonicalCatalogReader;
+}
 console.log('Status footer API: canonical coverage, invariants, duplicate suppression, off-window distinction and read-only behavior passed');
