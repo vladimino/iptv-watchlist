@@ -8,7 +8,8 @@ import path from 'node:path';
 import vm from 'node:vm';
 import {deflateRawSync} from 'node:zlib';
 import {archiveGeneratedAt,crc32,readZip} from '../src/letterboxd-zip.js';
-import {loadVerifiedPlan,plan,planItem,remote} from '../scripts/letterboxd-baseline-import.mjs';
+import {loadVerifiedPlan,plan,planItem} from '../scripts/letterboxd-baseline-import.mjs';
+import {build as buildExclusion} from '../scripts/letterboxd-display-exclusion.mjs';
 import {writeD1Input} from './view-index-d1-input.mjs';// AIR-558
 
 const sha256=value=>createHash('sha256').update(value).digest('hex');
@@ -97,69 +98,42 @@ try{
  fs.appendFileSync(path.join(tamperedDir,'plan.jsonl'),'\n');await assert.rejects(loadVerifiedPlan({zip:zipPath,output:tamperedDir,now}),/plan.jsonl differs/);
  const other=path.join(scratch,'letterboxd-demo-user-2026-10-26-13-48-utc-copy');await mkdir(other);const otherZip=path.join(other,'letterboxd-demo-user-2026-10-26-13-48-utc.zip');
  await writeFile(otherZip,zip({...exportFiles,'ratings.csv':exportFiles['ratings.csv'].replace('4.5','3')}));await assert.rejects(loadVerifiedPlan({zip:otherZip,output,now}),/differs from origin.json/);
+ const exclusion=await buildExclusion({zip:zipPath,plan:output,snapshot:snapshotDir,viewIndexFile:d1Main,output:path.join(scratch,'exclusion.json'),now});
+ assert.equal(exclusion.counts.withIdentity,2);
+ const emptySnap=path.join(scratch,'empty-snapshot');await mkdir(path.join(emptySnap,'objects'),{recursive:true});
+ await writeFile(path.join(emptySnap,'manifest.json'),JSON.stringify({schemaVersion:1,source:{kind:'cloudflare-r2-s3',bucket:'iptv',readOnly:true},status:'consistent_fenced',noGoReasons:[],fence:{ok:true,keys:[]},changes:[],baselineIdentity:{programmeRunId:'run-test'},objects:[]}));
+ await assert.rejects(buildExclusion({zip:zipPath,plan:output,snapshot:emptySnap,viewIndexFile:d1Main,output:path.join(scratch,'exclusion-bad.json'),now}));
 
  for(const file of ['src/letterboxd-facts.js','src/worker.js','src/domain/prediction-confidence.js','src/enrichment.js','src/sources.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/env\??\.(LETTERBOXD_BASELINE_IMPORT|LETTERBOXD_FACTS)|baselineEnabled|factsEnabled|import_disabled|facts_disabled/,file+' reads no baseline import or facts switch');
- // The route has no switch (ADR 0053, ADR 0055): the routine writers always record facts, so the next sync cannot clear
- // imported ratings by absence. A stale LETTERBOXD_BASELINE_IMPORT or LETTERBOXD_FACTS of any value neither opens nor closes it.
+ assert.equal(fs.readFileSync('src/worker.js','utf8').includes("'/api/letterboxd/baseline/'"),false);
  const b=bucket(),on={BUCKET:b};
- let summary;
- {
-  const answers=[];
-  for(const name of ['LETTERBOXD_BASELINE_IMPORT','LETTERBOXD_FACTS'])for(const stale of [undefined,'off','on','ON',{token:'x'}]){
-   const bs=bucket(),envs=stale===undefined?{BUCKET:bs}:{BUCKET:bs,[name]:stale};
-   const v=await remote({mode:'validate',zip:zipPath,output,endpoint:'https://site.example',fetchImpl:workerFetch(envs),env:{},now});
-   assert.equal(v.failed,null,'validate runs with '+name+' '+JSON.stringify(stale));assert.equal(bs.puts,0,'validate writes nothing');
-   answers.push(JSON.stringify(v.totals));
-  }
-  assert.equal(new Set(answers).size,1,'no stale binding changes anything');
- }
- await assert.rejects(remote({mode:'commit',zip:zipPath,output,endpoint:'http://site.example',fetchImpl:workerFetch(on),env:{},now}),/HTTPS/);
- // Legacy view values exist before the import; validate writes nothing.
- await b.put('enrichment/view-index.json',JSON.stringify({Cd2:{actualRating:3}}));const putsBefore=b.puts;
- summary=await remote({mode:'validate',zip:zipPath,output,endpoint:'https://site.example',fetchImpl:workerFetch(on),env:{},now});
- assert.equal(summary.failed,null);assert.equal(summary.totals.new,5);assert.equal(b.puts,putsBefore,'validate writes nothing');
- // A crash after the intent is recovered by the retry; the intent keeps the pre-import view before-image.
+ const {chunks}=await loadVerifiedPlan({zip:zipPath,output,now});
+ const body={origin:{archiveSha256:origin.archiveSha256,generatedAt:origin.generatedAt,generatedAtSource:origin.generatedAtSource},chunk:0,items:chunks[0]};
+ const retired=await F.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),on,'/api/letterboxd/baseline/commit');
+ assert.equal(retired.status,404);assert.equal(b.puts,0);
+ await b.put('enrichment/view-index.json',JSON.stringify({Cd2:{actualRating:3}}));
  b.failOnce(key=>key===F.recordKey('lb-Cd2'));
- summary=await remote({mode:'commit',zip:zipPath,output,endpoint:'https://site.example',fetchImpl:workerFetch(on),env:{},now}).catch(error=>({error}));
- assert.ok(summary.error||summary.failed);
- summary=await remote({mode:'commit',zip:zipPath,output,endpoint:'https://site.example',fetchImpl:workerFetch(on),env:{},now});
- assert.equal(summary.failed,null);
+ await assert.rejects(()=>F.commitBaselineChunk(on,body));
+ const committed=await F.commitBaselineChunk(on,body);
+ assert.equal(committed.replay,false);
  const sha=origin.archiveSha256,receipt=b.records.get('letterboxd/imports/'+sha+'/chunks/0.receipt.json');
- assert.deepEqual(receipt.viewBefore.Cd2,{actualRating:3},'the before-image is the view before the import, not after the retry');
- const heat=b.records.get(F.recordKey('tmdb-949')),chase=b.records.get(F.recordKey('lb-Cd2'));
- assert.equal(heat.rating.value,4.5);assert.equal(heat.rating.source,'letterboxd_export');assert.equal(heat.rating.observedAt,'2026-10-26T13:48:00.000Z');assert.equal(heat.watched.effectiveOn,'2024-05-01');
- assert.equal(chase.rating.value,null);assert.equal(chase.watchlist.value,true);
- const view=b.records.get('enrichment/view-index.json');assert.deepEqual([view.Ab1.actualRating,view.tmdb_949.actualRating,view.Cd2.actualRating,view.Cd2.watched],[4.5,4.5,null,true]);
- // A repeated commit is a replay and writes nothing; the same chunk with other items is refused.
- const putsAfter=b.puts;summary=await remote({mode:'commit',zip:zipPath,output,endpoint:'https://site.example',fetchImpl:workerFetch(on),env:{},now});
- assert.equal(summary.chunksDone,1);assert.equal(b.puts,putsAfter);
- const conflicting=await F.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin:{archiveSha256:sha,generatedAt:origin.generatedAt,generatedAtSource:'archive_name'},chunk:0,items:[{lid:'Ab1',facts:{watchlist:true}}]})}),on,'/api/letterboxd/baseline/commit');
- assert.equal(conflicting.status,409);
- // AIR-558 (ADR 0192): rollback and unlink are retired end to end: the CLI refuses the mode and the Worker route answers the ordinary 404, writing nothing.
- await assert.rejects(remote({mode:'rollback',zip:zipPath,output,endpoint:'https://site.example',fetchImpl:workerFetch(on),env:{},now}),/Unknown mode/);
- for(const action of ['rollback','unlink']){
-  const putsRetired=b.puts,retired=await F.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({origin:{archiveSha256:sha,generatedAt:origin.generatedAt,generatedAtSource:'archive_name'},chunk:0,lid:'Ab1'})}),on,'/api/letterboxd/baseline/'+action);
-  assert.equal(retired.status,404,action);assert.equal((await retired.json()).error,'Not found');assert.equal(b.puts,putsRetired,action+' writes nothing');
- }
- assert.equal(F.rollbackBaselineChunk,undefined);assert.equal(F.unlinkBaselineFilm,undefined);
- // The summary floor: an export older than the latest films-list scan does not override it.
- const b2=bucket(),on2={BUCKET:b2};
- await F.applyFilmsListScan(on2,{scanId:'s1',observedAt:'2026-10-26T20:00:00.000Z',films:{Ab1:3},total:1},{watchlistFilms:[{id:'Ab1',tmdbId:'949'}]});
- summary=await remote({mode:'commit',zip:zipPath,output,endpoint:'https://site.example',fetchImpl:workerFetch(on2),env:{},now});
- assert.equal(b2.records.get(F.recordKey('tmdb-949')).rating.value,3);assert.ok(summary.totals.older>=2);
- // A film the latest scan saw that has no record yet: the export loses to the floor and the commit still completes.
- const b3=bucket(),on3={BUCKET:b3};
- await F.applyFilmsListScan(on3,{scanId:'s1',observedAt:'2026-10-26T20:00:00.000Z',films:{Cd2:2},total:1},{watchlistFilms:[]});
- assert.equal(b3.records.has(F.recordKey('lb-Cd2')),false);
- summary=await remote({mode:'commit',zip:zipPath,output,endpoint:'https://site.example',fetchImpl:workerFetch(on3),env:{},now});
- assert.equal(summary.failed,null,JSON.stringify(summary.failed));
- const floored=b3.records.get(F.recordKey('lb-Cd2'));assert.equal(floored.rating,undefined,'the older export rating is not written');assert.equal(floored.watchlist.value,true,'the watchlist fact the scan did not see is imported');
- // Strict request validation.
- const post=body=>F.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/validate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),on,'/api/letterboxd/baseline/validate');
- const good={origin:{archiveSha256:sha,generatedAt:origin.generatedAt,generatedAtSource:'archive_name'},chunk:0,items:[{lid:'Ab1',facts:{watched:true}}]};
- assert.equal((await post(good)).status,200);
- for(const bad of [{...good,origin:{...good.origin,archiveSha256:'x'}},{...good,origin:{...good.origin,generatedAt:'2099-01-01T00:00:00.000Z'}},{...good,items:[{lid:'Ab1',facts:{watched:false}}]},{...good,items:[{lid:'Ab1',facts:{rating:4}}]},{...good,items:[{lid:'Ab1',facts:{watched:true}},{lid:'Ab1',facts:{watched:true}}]},{...good,items:Array.from({length:201},(_,i)=>({lid:'f'+i,facts:{watched:true}}))},{...good,items:[{lid:'Ab1',facts:{watchlist:false}}]}])
-  assert.equal((await post(bad)).status,400,JSON.stringify(bad).slice(0,80));
- assert.equal((await F.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/validate',{method:'GET'}),on,'/api/letterboxd/baseline/validate')).status,405);
+ assert.deepEqual(receipt.viewBefore.Cd2,{actualRating:3});
+ assert.equal(b.records.get(F.recordKey('tmdb-949')).rating.value,4.5);
+ const putsAfter=b.puts;const replay=await F.commitBaselineChunk(on,body);
+ assert.equal(replay.replay,true);assert.equal(b.puts,putsAfter);
+ const receiptBefore=JSON.stringify(b.records.get('letterboxd/imports/'+sha+'/chunks/0.receipt.json'));
+ await assert.rejects(()=>F.commitBaselineChunk(on,{...body,items:[{lid:'Ab1',facts:{watchlist:true}}]}),error=>error.code==='chunk_conflict');
+ assert.equal(JSON.stringify(b.records.get('letterboxd/imports/'+sha+'/chunks/0.receipt.json')),receiptBefore);
+ const foreign=bucket();
+ const intentKey='letterboxd/imports/'+sha+'/chunks/0.intent.json';
+ await foreign.put(intentKey,JSON.stringify({itemsHash:'foreign',archiveSha256:sha,chunk:0}));
+ const intentBefore=JSON.stringify(foreign.records.get(intentKey));
+ await assert.rejects(()=>F.commitBaselineChunk({BUCKET:foreign},body),error=>error.code==='chunk_conflict');
+ assert.equal(JSON.stringify(foreign.records.get(intentKey)),intentBefore);
+ await assert.rejects(()=>F.commitBaselineChunk(on,{...body,items:[{...chunks[0][0],identity:'inferred'}]}),error=>error.code==='invalid_request');
+ const b2=bucket();
+ await F.applyFilmsListScan({BUCKET:b2},{scanId:'s1',observedAt:'2026-10-26T20:00:00.000Z',films:{Ab1:3},total:1},{watchlistFilms:[{id:'Ab1',tmdbId:'949'}]});
+ const floored=await F.commitBaselineChunk({BUCKET:b2},body);
+ assert.equal(b2.records.get(F.recordKey('tmdb-949')).rating.value,3);assert.ok(floored.outcomes.older>=2);
 }finally{await rm(scratch,{recursive:true,force:true});}
-console.log('Letterboxd baseline import: ZIP reader and archive name, plan of accepted films, private outputs, origin binding and tamper refusal, route with no switch (stale baseline and facts bindings inert), validate without writes, crash-safe idempotent commit, chunk conflict, retired rollback and unlink (CLI mode refused, Worker routes 404), both gates required, summary floor, strict input passed');
+console.log('Letterboxd baseline import: plan of accepted films, retired HTTP route writes nothing, shared commit replay and conflict, inferred identity refused, summary floor passed');

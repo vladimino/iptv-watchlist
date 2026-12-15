@@ -58,7 +58,7 @@ try{
  const newCatalog={...oldCatalog,tmdb_201:cat(201,'Becomes Known',2010),tmdb_605:cat(605,'Existing Later',2014),tmdb_602:cat(602,'Totally Other Original',2011)};
  const factLinks={'letterboxd:Zz1':'rec-z','tmdb:603':'rec-z'};   // TMDB 603 is now linked to another Letterboxd code
  const newDir=await catalogAt('cat-new','2026-11-08T19:30:00.000Z',newCatalog,factLinks);
- await assert.rejects(plan({zip:zipPath,catalogDir:newDir,viewIndexFile:d1Main,tmdbResults:oldPath,includeInferred:true,output:path.join(scratch,'p-stale'),now:Date.parse('2026-11-09T00:00:00Z')}),/was not made for this export and catalog read/);
+ await assert.rejects(plan({zip:zipPath,catalogDir:newDir,viewIndexFile:d1Main,tmdbResults:oldPath,includeInferred:true,output:path.join(scratch,'p-stale'),now:Date.parse('2026-11-09T00:00:00Z')}),/retired/);
  // the search tool refuses the old file for the new read as well, and asks nothing
  const staleOut=path.join(scratch,'stale-out');await mkdir(staleOut);await writeFile(path.join(staleOut,'tmdb-results.json'),oldText);
  await assert.rejects(main(['--export',exportDir,'--catalog-dir',newDir,'--view-index-d1',d1Main,'--output',staleOut],{env:{TMDB_READ_TOKEN:'t'},fetchImpl:async()=>{networkCalls++;}}),/belongs to another export or catalog read/);
@@ -88,13 +88,7 @@ try{
  assert.equal(((await stat(path.join(outDir,'tmdb-results.json'))).mode&0o777),0o600);
  assert.equal(await readFile(oldPath,'utf8'),oldText,'the old file is never rewritten');
  // The rebased file now works with the planner for the NEW catalog read, and says how it got there.
- const planned=await plan({zip:zipPath,catalogDir:newDir,viewIndexFile:d1Main,tmdbResults:path.join(outDir,'tmdb-results.json'),includeInferred:true,output:path.join(scratch,'p-new'),now:Date.parse('2026-11-09T00:00:00Z')});
- assert.equal(planned.search.rebase.requests,842);assert.equal(planned.search.rebase.originalCatalogReadAt,'2026-11-08T16:16:32.058Z');
- assert.equal(planned.search.review.tmdb_linked_elsewhere,1);assert.equal(planned.search.review.year_drift,1);
- assert.equal(planned.search.pending,1,'only the film with no attempt is pending');
- assert.equal(planned.search.blocked,1);
- // Un2 is decided and links the Film that now exists (no Film is created); Un6/Un7 claim one TMDB movie and both go to review, as before.
- assert.equal(planned.search.decided,1);assert.equal(planned.filmsToCreate,0);assert.equal(planned.search.review.tmdb_duplicate_in_export,2);
+ await assert.rejects(plan({zip:zipPath,catalogDir:newDir,viewIndexFile:d1Main,tmdbResults:path.join(outDir,'tmdb-results.json'),includeInferred:true,output:path.join(scratch,'p-new'),now:Date.parse('2026-11-09T00:00:00Z')}),/retired/);
  // Resume after a rebase keeps the rebase block and never asks a recorded code again (one attempt per film, ever).
  const asked=[];
  const resumed=await main(['--export',exportDir,'--catalog-dir',newDir,'--view-index-d1',d1Main,'--output',outDir,'--auth','proxy'],{env:{},fetchImpl:async url=>{asked.push(new URL(url).searchParams.get('query'));return new Response(JSON.stringify({results:[]}),{status:200});},sleep:async()=>{},now:()=>1});
@@ -177,8 +171,7 @@ try{
   const odd2Path=path.join(scratch,'odd2.json');await writeFile(odd2Path,JSON.stringify(odd2));await refuse({previous:odd2Path,catalogDir:read4},/unknown rebase block/,'oddblock');
  }
  // The plan from the twice-rebased file says how many steps led there.
- const plannedAfter=await plan({zip:zipPath,catalogDir:read3,viewIndexFile:d1Main,tmdbResults:path.join(out2,'tmdb-results.json'),includeInferred:true,output:path.join(scratch,'p-after'),now:Date.parse('2026-11-09T00:00:00Z')});
- assert.equal(plannedAfter.search.rebase.steps,2);assert.equal(plannedAfter.search.rebase.originalCatalogReadAt,'2026-11-08T16:16:32.058Z');assert.equal(plannedAfter.search.rebase.requests,843);
+ await assert.rejects(plan({zip:zipPath,catalogDir:read3,viewIndexFile:d1Main,tmdbResults:path.join(out2,'tmdb-results.json'),includeInferred:true,output:path.join(scratch,'p-after'),now:Date.parse('2026-11-09T00:00:00Z')}),/retired/);
  assert.equal(networkCalls,0,'no refusal path reached the network');
  assert.equal(typeof rebaseResults,'function');
 }finally{globalThis.fetch=realFetch;await rm(scratch,{recursive:true,force:true});}

@@ -195,29 +195,23 @@ const diaryItem={lid:'Ab1',tmdb:'900001',title:'Fixture',year:1999,filmPath:'/fi
  assert.ok(fetches.length>=1||legacy.outcomes.get('Dz4').class!=='not_now'||legacy.outcomes.get('Dz4').reason!=='admission_unavailable','r2 reaches the source check path');
 }
 
-// 3c. the baseline commit: a chunk with an admit item answers 409 admission_closed before its intent
+// 3c. ADR 0258: inferred identity is refused before an intent, and the HTTP prefix writes nothing
 {
  const f=fresh();
  const env={BUCKET:bucket,DB:d1Standin(f)};
  const body=items=>({origin:{archiveSha256:'c'.repeat(64),generatedAt:'2026-11-20T10:00:00.000Z',generatedAtSource:'archive_name'},chunk:0,items});
- const post=async(e,b)=>{const response=await Facts.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}),e,'/api/letterboxd/baseline/commit');return {status:response.status,json:await response.json()};};
  const admitItem={lid:'Bz1',facts:{watched:true},tmdb:'700001',identity:'inferred',admit:{title:'Baseline',year:1999}};
  const plainItem={lid:'Bz2',facts:{watched:true}};
  setMarker(f,'closed');
  const stored=JSON.stringify([...records.entries()]);puts.length=0;
- const closed=await post(env,body([admitItem]));
- assert.deepEqual([closed.status,closed.json.code],[409,'admission_closed'],'a chunk with an admit item is refused');
- assert.equal(JSON.stringify([...records.entries()]),stored,'before its intent: nothing is stored');assert.deepEqual(puts,[]);
- const mixed=await post(env,body([plainItem,admitItem]));
- assert.equal(mixed.status,409,'any admit item refuses the whole chunk');assert.deepEqual(puts,[]);
- const unreadable=await post({BUCKET:bucket,DB:{prepare(){throw new Error('down');}}},body([admitItem]));
- assert.deepEqual([unreadable.status,unreadable.json.code],[503,'admission_unavailable'],'an unreadable marker is never the legacy path');
- const noAdmit=await post(env,body([plainItem]));
- assert.notEqual(noAdmit.status,409,'a chunk that admits nothing is not refused by the marker');
- assert.notEqual(noAdmit.json.code,'admission_closed');
- setMarker(f,'r2');
- const open=await post(env,body([{...admitItem,lid:'Bz3',tmdb:'700003'}]));
- assert.notEqual(open.json.code,'admission_closed','r2: the legacy baseline commit is not refused');
+ const http=await Facts.handleBaselineRequest(new Request('https://site.example/api/letterboxd/baseline/commit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body([admitItem]))}),env,'/api/letterboxd/baseline/commit');
+ assert.equal(http.status,404);assert.equal(JSON.stringify([...records.entries()]),stored);assert.deepEqual(puts,[]);
+ await assert.rejects(()=>Facts.commitBaselineChunk(env,body([admitItem])),error=>error.code==='invalid_request');
+ await assert.rejects(()=>Facts.commitBaselineChunk(env,body([plainItem,admitItem])),error=>error.code==='invalid_request');
+ assert.equal(JSON.stringify([...records.entries()]),stored);
+ await assert.rejects(()=>Facts.commitBaselineChunk({BUCKET:bucket,DB:{prepare(){throw new Error('down');}}},body([admitItem])),error=>error.code==='invalid_request');
+ const plain=await Facts.commitBaselineChunk(env,body([plainItem]));
+ assert.equal(plain.replay,false);
 }
 
 // 3d. the rated identity step refuses before its first effect under closed
