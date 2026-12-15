@@ -28,20 +28,19 @@ Page size is 200, keyset on `film.id`. One page then reads claims, aliases and r
 
 ## Cost shape
 
-`estimateCost` is an estimate of one forward pass only. It is not a bound and not a total: it does not add the alias range count on top of the alias page, the overflow probe row, index preflight, the terminal empty page, or the second comparison pass. The enforced stop is the `LIMIT 21` lookup probe. The offline fixture records that shape; it is not a production measurement. ## Read-only preflight envelope
+`estimateCost` is an estimate of one forward pass only. It is not a bound and not a total: it does not add the alias range count on top of the alias page, the overflow probe row, index preflight, the terminal empty page, or the second comparison pass. The enforced stop is the `LIMIT 21` lookup probe. The offline fixture records that shape; it is not a production measurement.
 
-This envelope is not authorized by this page. It is the only production read proposed for review. A body pass, a second pass and S10 are outside it. Nothing here is sent until that review accepts the envelope and a separate permission names it.
+## Read-only preflight envelope
 
-Identity, checked before any statement and again on the answer:
+This envelope is not authorized by this page. It is the only production read proposed for review. A body pass, a second pass and S10 are outside it. Nothing here is sent until that review accepts the envelope and a separate permission names it. There is no new runtime path: the calls are the existing read-only D1 REST routes. The operator does not retry. `preflightWalk` says which single request may go next; a stop leaves that empty.
 
-- D1 database name `iptv`, database id `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb` (the `DB` binding in `wrangler.jsonc`, the same id as `PRODUCTION_DATABASE_ID`). A different id or name stops the preflight with nothing further read.
-- The snapshot is the Time Travel bookmark on the meta of the first successful statement (`readBookmark` in `scripts/published-epg-production.mjs` is the existing reader; this envelope does not restore). Record that bookmark. Do not issue a statement whose only purpose is a second bookmark.
+Metadata GETs, then SQL. Each is counted in its own total. A missing, non-success or malformed response stops the sequence.
 
-Statements, in order, each one read, then stop. The list is `preflightPlan()`:
+1. `GET /accounts/{account_id}/d1/database/3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`. The body must say name `iptv` and uuid `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb` (the `DB` binding in `wrangler.jsonc`, the same id as `PRODUCTION_DATABASE_ID`). Any other name or id stops before the bookmark and before SQL.
+2. `GET` the same database plus `/time_travel/bookmark`. This is the existing `readBookmark` request in `scripts/published-epg-production.mjs`. D1 query meta does not carry a Time Travel bookmark. Record the bookmark string as the reference for this observation. It does not pin the SQL that follows, and this envelope does not restore or clone.
+3. `POST` the same database plus `/query`, one statement: `INDEXES_PRESENT_SQL`, `SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?,?,?,?,?)`, bound to `sqlite_autoindex_film_1`, `sqlite_autoindex_film_external_id_1`, `film_external_id_by_scheme_value`, `sqlite_autoindex_film_alias_1`, `sqlite_autoindex_film_redirect_1`. `sqlite_master` is scanned; rows read are not the rows returned. The names must be exactly that set, once each. A missing name, a duplicate, or any other name stops before the count.
+4. The same query route, only if step 3 returned a successful exact set and a numeric `rows_read` still within the accounting stop: `SELECT COUNT(*) AS n FROM film`. No `WHERE`, no page, no claim, alias, redirect or value lookup. The cost of `COUNT(*)` is the `rows_read` on its response. It is not inferred from `n`.
 
-1. `INDEX_PRESENT_SQL` once per required index, five point reads: `sqlite_autoindex_film_1`, `sqlite_autoindex_film_external_id_1`, `film_external_id_by_scheme_value`, `sqlite_autoindex_film_alias_1`, `sqlite_autoindex_film_redirect_1`. Each must return exactly one row. A missing index stops before the count.
-2. `FILM_COUNT_SQL`: `SELECT COUNT(*) AS n FROM film`. One primary-key walk. No `WHERE`, no page, no claim, alias, redirect or value lookup.
+Before each SQL submission, the summed `rows_read` of responses already in hand must be a non-negative integer at or under 50,005. Unknown accounting stops, and so does a sum above 50,005. That 50,005 figure is a post-statement accounting stop. It is not a ceiling that can be enforced before D1 executes the statement. Each SQL response must be successful, with an integer `rows_read` of at least zero and `rows_written` of exactly zero. An observed automatic attempt count, when the response supplies one, is recorded and must be a positive integer. The operator adds no retry. `film_count` above 50,000 is `film_row_stop`. `continue` means the indexes matched and the count is inside the stop. It does not authorize the body pass.
 
-Accounting and stop. The cap is six statements. Record `meta.rows_read` for each. `preflightDecision` returns `missing_index`, `count_unreadable`, `film_row_stop` when the count is above 50,000, or `rows_read_stop` when the summed `rows_read` is above 50,005 (the count plus one row for each index probe). `continue` means the count is inside the stop and the indexes exist. It does not authorize the body pass. The body pass needs its own envelope after this count is known.
-
-Published aggregate, and nothing else: database name, database id, bookmark, the git SHA of the classifier, five index booleans, `film_count`, statement count, summed `rows_read`, and the decision. No Film id, lid, title or provenance.
+Published aggregate, and nothing else: database name, database id, bookmark, the git SHA of the classifier, the decision, `film_count` when the count ran, SQL submissions, metadata GETs, summed `rows_read`, summed `rows_written`, and observed automatic attempts. No Film id, lid, title or provenance.

@@ -29,11 +29,18 @@ export const LOOKUP_PROBE_LIMIT=LOOKUP_ROW_CAP+1;
 // Indexed cap+1 probe. The reader stops when this many rows come back and does not ask for the rest.
 // No ORDER BY: film_external_id_by_scheme_value is (scheme, value) on a rowid table, so ordering by film_id would sort every match before LIMIT. The reader sorts the accepted rows itself.
 export const VALUE_LOOKUP_SQL="SELECT film_id, trusted, conflicting FROM film_external_id WHERE scheme = ? AND value = ? LIMIT ?";
-export const INDEX_PRESENT_SQL="SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?";
+// One catalog scan for the whole required set. sqlite_master has no index on name, so five single-name probes would scan it five times.
+export const INDEXES_PRESENT_SQL="SELECT name FROM sqlite_master WHERE type = 'index' AND name IN (?,?,?,?,?)";
 export const FILM_COUNT_SQL="SELECT COUNT(*) AS n FROM film";
-// The preflight is these statements and nothing after them. The database id is the wrangler binding, re-checked live; it is not a second copy of authority.
+// The database id is the wrangler binding, re-checked live; it is not a second copy of authority.
 export const PREFLIGHT_DATABASE_NAME='iptv';
 export const PREFLIGHT_DATABASE_ID='3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb';
+// Read-only REST, counted apart from SQL. The bookmark GET is a reference for the observation, not a snapshot that pins the later SQL.
+export const PREFLIGHT_DATABASE_GET='/accounts/{account_id}/d1/database/'+PREFLIGHT_DATABASE_ID;
+export const PREFLIGHT_BOOKMARK_GET=PREFLIGHT_DATABASE_GET+'/time_travel/bookmark';
+export const PREFLIGHT_QUERY_POST=PREFLIGHT_DATABASE_GET+'/query';
+// Observed after a statement returns. It is not a ceiling the caller can enforce before D1 runs COUNT(*).
+export const PREFLIGHT_ROWS_READ_STOP=FILM_ROW_STOP+REQUIRED_INDEXES.length;
 
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
 const TMDB=/^[1-9]\d{0,11}$/;
@@ -238,30 +245,97 @@ export function estimateCost({filmRows,valueLookups}){
  };
 }
 
-// `rows` is the result of VALUE_LOOKUP_SQL with LIMIT LOOKUP_PROBE_LIMIT. One extra row means the cap overflowed; the statement did not read past that limit.
+export function indexSetDecision(names){
+ if(!Array.isArray(names)||names.some(name=>typeof name!=='string'||name==='') )return 'index_set_unreadable';
+ if(new Set(names).size!==names.length)return 'duplicate_index';
+ const required=new Set(REQUIRED_INDEXES);
+ if(names.length===REQUIRED_INDEXES.length&&names.every(name=>required.has(name)))return null;
+ if(names.length<REQUIRED_INDEXES.length&&names.every(name=>required.has(name)))return 'missing_index';
+ return 'wrong_index_set';
+}
+
+function sqlAccounting(event){
+ if(event.success!==true)return 'statement_unsuccessful';
+ if(!Number.isInteger(event.rowsRead)||event.rowsRead<0)return 'accounting_unknown';
+ if(!Number.isInteger(event.rowsWritten))return 'accounting_unknown';
+ if(event.rowsWritten!==0)return 'rows_written';
+ if(event.attempts!=null&&(!Number.isInteger(event.attempts)||event.attempts<1))return 'accounting_unknown';
+ return null;
+}
+
 export function preflightPlan(){
  return {
   databaseName:PREFLIGHT_DATABASE_NAME,
   databaseId:PREFLIGHT_DATABASE_ID,
+  metadataGets:[
+   {kind:'database',method:'GET',path:PREFLIGHT_DATABASE_GET},
+   {kind:'bookmark',method:'GET',path:PREFLIGHT_BOOKMARK_GET},
+  ],
+  query:{method:'POST',path:PREFLIGHT_QUERY_POST},
   statements:[
-   ...REQUIRED_INDEXES.map(name=>({kind:'index',sql:INDEX_PRESENT_SQL,name})),
+   {kind:'indexes',sql:INDEXES_PRESENT_SQL,names:[...REQUIRED_INDEXES]},
    {kind:'count',sql:FILM_COUNT_SQL},
   ],
-  statementCap:REQUIRED_INDEXES.length+1,
+  statementCap:2,
+  metadataGetCap:2,
   filmRowStop:FILM_ROW_STOP,
+  rowsReadStop:PREFLIGHT_ROWS_READ_STOP,
+  rowsReadStopKind:'post_statement_accounting',
+  bookmarkPinsSql:false,
+  restore:false,
+  retries:0,
   bodyRead:false,
  };
 }
 
-// `indexes` is one boolean per REQUIRED_INDEXES, in that order. `rowsRead` is the sum of D1 meta.rows_read. `continue` still does not authorize a body pass.
-export function preflightDecision({indexes,filmCount,rowsRead}){
- if(!Array.isArray(indexes)||indexes.length!==REQUIRED_INDEXES.length||indexes.some(present=>present!==true))return 'missing_index';
- if(!Number.isInteger(filmCount)||filmCount<0)return 'count_unreadable';
- if(filmCount>FILM_ROW_STOP)return 'film_row_stop';
- if(!Number.isInteger(rowsRead)||rowsRead<0||rowsRead>FILM_ROW_STOP+REQUIRED_INDEXES.length)return 'rows_read_stop';
- return 'continue';
+// Events are the responses already received, in order: database, bookmark, indexes, count.
+// `sendNext` is the only request the caller may issue. A stop leaves it null, so the count is not sent after a bad index set or unknown accounting.
+// `continue` still does not authorize a body pass. The bookmark is recorded and does not pin the SQL that follows it.
+export function preflightWalk(events){
+ const steps=['database','bookmark','indexes','count'];
+ let rowsRead=0,rowsWritten=0,attempts=0,sql=0,gets=0,bookmark=null,filmCount=null;
+ const report=decision=>({decision,sendNext:null,sqlSubmissions:sql,metadataGets:gets,rowsRead,rowsWritten,attempts,bookmark,filmCount});
+ if(!Array.isArray(events))return report('accounting_unknown');
+ for(let i=0;i<events.length;i++){
+  const event=events[i];
+  if(!event||event.kind!==steps[i])return report('accounting_unknown');
+  if(event.kind==='database'||event.kind==='bookmark'){
+   gets+=1;
+   if(event.success!==true)return report('metadata_unreadable');
+   if(event.kind==='database'){
+    if(event.uuid!==PREFLIGHT_DATABASE_ID||event.name!==PREFLIGHT_DATABASE_NAME)return report('identity_mismatch');
+   }else if(typeof event.bookmark!=='string'||event.bookmark.length===0){
+    return report('bookmark_unreadable');
+   }else bookmark=event.bookmark;
+   continue;
+  }
+  if(rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
+  sql+=1;
+  const accounted=sqlAccounting(event);
+  if(accounted)return report(accounted);
+  rowsRead+=event.rowsRead;
+  rowsWritten+=event.rowsWritten;
+  if(event.attempts!=null)attempts+=event.attempts;
+  if(event.kind==='indexes'){
+   const names=(event.names||[]).map(row=>typeof row==='string'?row:row&&row.name);
+   const indexStop=indexSetDecision(names);
+   if(indexStop)return report(indexStop);
+   if(rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
+   continue;
+  }
+  if(!Number.isInteger(event.filmCount)||event.filmCount<0)return report('count_unreadable');
+  filmCount=event.filmCount;
+  if(filmCount>FILM_ROW_STOP)return report('film_row_stop');
+  if(rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
+  if(events.length>i+1)return report('accounting_unknown');
+  return report('continue');
+ }
+ const next=steps[events.length]??null;
+ if((next==='indexes'||next==='count')&&rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
+ return {decision:null,sendNext:next,sqlSubmissions:sql,metadataGets:gets,rowsRead,rowsWritten,attempts,bookmark,filmCount};
 }
 
+// `rows` is the result of VALUE_LOOKUP_SQL with LIMIT LOOKUP_PROBE_LIMIT. One extra row means the cap overflowed; the statement did not read past that limit.
 export function acceptLookup(rows){
  if(!Array.isArray(rows)||rows.length>=LOOKUP_PROBE_LIMIT)return {ok:false,stop:'lookup_row_cap'};
  const sorted=[...rows].sort((left,right)=>String(left.film_id??left.filmId)<String(right.film_id??right.filmId)?-1:String(left.film_id??left.filmId)>String(right.film_id??right.filmId)?1:0);
