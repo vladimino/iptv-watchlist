@@ -102,10 +102,12 @@ function shapeTotals(entries){
  for(const entry of entries){
   const key=entry.shape;
   let row=by.get(key);
-  if(!row){row={shape:key,statements:0,rows:0,providerRows:0};by.set(key,row);shapes.push(row);}
-  row.statements+=1;
+  if(!row){row={shape:key,attempted:0,answered:0,unknown:0,rows:0,providerRows:0};by.set(key,row);shapes.push(row);}
+  row.attempted+=1;
+  if(entry.answered)row.answered+=1;
+  if(entry.unknown)row.unknown+=1;
   row.rows+=entry.rows||0;
-  row.providerRows+=entry.meta?.rows_read||0;
+  if(metaOk(entry.meta))row.providerRows+=entry.meta.rows_read;
  }
  return shapes;
 }
@@ -173,16 +175,18 @@ export function openServingDb({send,budget}){
    try{answer=await send(sql,params);}
    catch(error){
     noteMeta(budget,error?.knownMeta);
+    entries.push({...found,rows:0,meta:metaOk(error?.knownMeta)?error.knownMeta:null,answered:false,unknown:!metaOk(error?.knownMeta),ms:Date.now()-started});
     throw latchStop(budget,error instanceof R2HarnessError?error:new R2HarnessError(error?.code||'provider_dispatch',String(error?.message||'dispatch_failed')));
    }
    const elapsed=Date.now()-started;
    if(!metaOk(answer?.meta)){
     noteMeta(budget,null);
+    entries.push({...found,rows:0,meta:null,answered:false,unknown:true,ms:elapsed});
     throw latchStop(budget,new R2HarnessError('provider_meta_invalid','missing or invalid provider meta'));
    }
    noteMeta(budget,answer.meta);
    if(elapsed>(budget.caps.msCall??SERVING_CAPS.msCall))budget.callOverrun=true;
-   entries.push({...found,rows:answer.results.length,meta:answer.meta,ms:elapsed});
+   entries.push({...found,rows:answer.results.length,meta:answer.meta,answered:true,unknown:false,ms:elapsed});
    return {results:answer.results,meta:answer.meta};
   },
  });
@@ -280,7 +284,11 @@ export async function runMeasurement({send,samples=null,budget=null}){
    let cursor=null;
    for(let page=0;page<SERVING_CAPS.pagesPerClass;page+=1){
     if(page>0&&!cursor)break;
-    if(klass.id!=='browse'&&page===2&&pages[1]&&pages[1].items>0)break;
+    if(page===2&&klass.id!=='browse'){
+     const second=pages[1];
+     const tokenPending=klass.id==='short_tokens'&&second?.next&&!pages.some(item=>item.witnesses.includes('token'));
+     if(second&&second.items>0&&!tokenPending)break;
+    }
     current={classId:klass.id,page};
     const before=opened.entries.length;
     const started=Date.now();

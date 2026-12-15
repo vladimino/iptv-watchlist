@@ -7,7 +7,7 @@ import {renderSql} from '../scripts/d1-adapter.mjs';
 import {searchFilms} from '../src/film-search-reader.js';
 import {R2HarnessError,createBudget} from '../scripts/film-search-r2-harness.mjs';
 import {
- PRODUCTION_DATABASE,SERVING_CAPS,classifySql,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runMeasurement,
+ PRODUCTION_DATABASE,SERVING_CAPS,classifySql,collectSamples,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runMeasurement,
 } from '../scripts/film-search-serving-harness.mjs';
 import {createW2Adapter} from '../scripts/film-search-w2-adapter.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -191,6 +191,8 @@ assert.equal(wroteHttp.status,'STOP');
 assert.equal(wroteHttp.rowsWrittenKnown,2);
 assert.equal(wroteHttp.rowsWrittenUnknown,false);
 assert.ok(wroteHttp.rowsReadMeasured>=1);
+assert.equal(wroteHttp.shapes.reduce((sum,row)=>sum+row.providerRows,0),wroteHttp.rowsReadMeasured);
+assert.ok(wroteHttp.shapes.some(row=>row.attempted>row.answered));
 const missingHttp=await runAgainstAdapter(adapter((url,init)=>{
  if(init.method==='GET')return described;
  return {success:true,result:[{success:true,results:[],meta:{}}]};
@@ -198,6 +200,8 @@ const missingHttp=await runAgainstAdapter(adapter((url,init)=>{
 assert.equal(missingHttp.status,'STOP');
 assert.equal(missingHttp.rowsReadProvider,null);
 assert.equal(missingHttp.rowsWrittenUnknown,true);
+assert.ok(missingHttp.shapes.some(row=>row.unknown>=1));
+assert.ok(missingHttp.shapes.some(row=>row.attempted>row.answered));
 const stale={requests:[{metas:[{rows_read:9,rows_written:1,duration:1}]}],describe:async()=>({uuid:PRODUCTION_DATABASE,name:'iptv'}),exportRead:async()=>{throw new Error('down');}};
 const down=await runAgainstAdapter(stale);
 assert.equal(down.status,'STOP');
@@ -212,30 +216,65 @@ const slowIdentity=await runAgainstAdapter(adapter(async(url,init)=>{
 }),{budget:Object.assign(createBudget({...SERVING_CAPS,msCall:5}),{sends:0,attempted:0}),samples:{name:[],gram:[],token:[]}});
 assert.equal(slowIdentity.status,'STOP');
 assert.equal(slowIdentity.sends,0);
-const costs=[];
-const opened=openServingDb({budget:createBudget(SERVING_CAPS),send:async(sql,params)=>{
- const answer=await send(sql,params);
- costs.push({rows:answer.meta.rows_read,shape:sql.replace(/\s+/g,' ').slice(0,96)});
- return answer;
-}});
-const onePage=await searchFilms(opened.db,{q:'abyss',limit:25},{db:opened.db,options:{workBound:200,setMax:500}});
-assert.equal(onePage.http,200);
-const inventories=costs.filter(item=>item.shape.includes('sqlite_master'));
-assert.ok(inventories.length>=2);
-const markers=costs.filter(item=>item.shape.includes('film_person_authority'));
-assert.ok(markers.length>=2);
-const distinct=[];
-let low='a';
-let first=true;
-while(distinct.length<8){
- const step=await send(first?"SELECT term FROM film_search_term WHERE kind=? AND term>=? AND term<? ORDER BY term,film_id,name_id LIMIT 1":"SELECT term FROM film_search_term WHERE kind=? AND term>? AND term<? ORDER BY term,film_id,name_id LIMIT 1",['gram',low,'b']);
- const term=step.results[0]?.term;
- if(!term)break;
- distinct.push(term);
- low=term;
- first=false;
+function pageShapes(mutate){
+ const shapes=[];
+ let markers=0;
+ const opened=openServingDb({budget:createBudget(SERVING_CAPS),send:async(sql,params)=>{
+  const answer=await send(sql,params);
+  const shape=sql.replace(/\s+/g,' ');
+  shapes.push(shape);
+  if(shape.includes('film_person_authority')&&shape.startsWith('SELECT (')){markers+=1;if(markers===1&&mutate)mutate();}
+  return answer;
+ }});
+ return {opened,shapes};
 }
-assert.deepEqual(distinct,['aaa','abb','aby']);
-const postings=await send("SELECT term FROM film_search_term WHERE kind=? AND term>=? AND term<? ORDER BY term LIMIT 8",['gram','a','b']);
-assert.ok(postings.results.filter(row=>row.term==='abb').length>1);
+const first=pageShapes();
+const onePage=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.opened.db,options:{workBound:200,setMax:500}});
+assert.equal(onePage.http,200);
+const pageOne=first.shapes.slice();
+const again=await searchFilms(first.opened.db,{q:'abyss',limit:25},{db:first.opened.db,options:{workBound:200,setMax:500}});
+assert.deepEqual(again.body.items.map(item=>[item.film?.id,item.film?.titleState]),onePage.body.items.map(item=>[item.film?.id,item.film?.titleState]));
+const personInventory=shape=>shape.includes("sqlite_master")&&shape.includes('film_person_authority');
+const searchInventory=shape=>shape.includes('sqlite_master')&&!personInventory(shape);
+assert.equal(pageOne.filter(personInventory).length,1,pageOne.filter(shape=>shape.includes('sqlite_master')).join('\n'));
+assert.equal(pageOne.filter(searchInventory).length,1,pageOne.filter(shape=>shape.includes('sqlite_master')).join('\n'));
+assert.equal(pageOne.filter(shape=>shape.startsWith('SELECT version FROM schema_contract')).length,1);
+assert.ok(pageOne.filter(shape=>shape.startsWith('SELECT (SELECT COUNT(*) FROM film_person_authority')).length>=2);
+const injected=pageShapes();
+await searchFilms(injected.opened.db,{q:'abyss',limit:25},{db:injected.opened.db,authority:async()=>({state:'open',generation:2}),options:{workBound:200,setMax:500}});
+assert.ok(injected.shapes.filter(personInventory).length>=1);
+async function refuses(sql){
+ const run=pageShapes(()=>{
+  const changed=sqliteSync(['-bail',file],{input:sql,encoding:'utf8'});
+  if(changed.status!==0)throw new Error(String(changed.stderr).slice(0,200));
+ });
+ await assert.rejects(searchFilms(run.opened.db,{q:'abyss',limit:25},{db:run.opened.db,options:{workBound:200,setMax:500}}));
+}
+await refuses("UPDATE film_person_authority SET cutover='held', generation=generation+1 WHERE id=1;");
+await refuses("UPDATE film_person_cas SET ok=0 WHERE id=1;");
+await refuses("DELETE FROM film_person_baseline WHERE id=1;");
+sqliteSync(['-bail',file],{input:"UPDATE film_person_authority SET cutover='open', generation=generation+1 WHERE id=1; UPDATE film_person_cas SET ok=1 WHERE id=1; INSERT INTO film_person_baseline (id,state,reference,updated_at) SELECT 1,'verified','ref','2026-12-01T00:00:00.000Z' WHERE NOT EXISTS (SELECT 1 FROM film_person_baseline WHERE id=1);",encoding:'utf8'});
+const sampled=openServingDb({budget:createBudget(SERVING_CAPS),send});
+const before=sampled.entries.length;
+const taken=await collectSamples(sampled.db);
+const sampleSends=sampled.entries.length-before;
+assert.deepEqual(taken.gram.map(row=>row.term),['aaa','abb','aby']);
+assert.ok(sampleSends<=48);
+assert.ok(sampleSends>=taken.gram.length*2);
+const wide=Array.from({length:30},(_,i)=>`('name','abyss','film:tmdb:${i+30}',0,1)`).join(',');
+assert.equal(sqliteSync(['-bail',file],{input:'INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES '+wide+';',encoding:'utf8'}).status,0);
+const tokenPage=await runMeasurement({send,samples:{name:[],gram:[],token:[{term:'ab',count:1}]}});
+const tokens=tokenPage.classes.find(item=>item.classId==='short_tokens');
+assert.equal(tokens.pages.length,3);
+assert.equal(tokens.pages[0].witnesses.includes('token'),false);
+assert.equal(tokens.pages[1].witnesses.includes('token'),false);
+assert.equal(tokens.pages[2].witnesses.includes('token'),true);
+assert.equal(tokens.incomplete,false);
+const more=Array.from({length:25},(_,i)=>`('name','abyss','film:tmdb:${i+60}',0,1)`).join(',');
+assert.equal(sqliteSync(['-bail',file],{input:'INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES '+more+';',encoding:'utf8'}).status,0);
+const noToken=await runMeasurement({send,samples:{name:[],gram:[],token:[{term:'ab',count:1}]}});
+const blocked=noToken.classes.find(item=>item.classId==='short_tokens');
+assert.equal(blocked.pages.length,3);
+assert.equal(blocked.pages.every(page=>page.witnesses.includes('token')),false);
+assert.equal(blocked.incomplete,true);
 fs.rmSync(root,{recursive:true,force:true});

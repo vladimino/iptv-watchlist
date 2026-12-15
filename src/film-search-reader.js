@@ -644,7 +644,7 @@ export async function searchFilms(env,input,deps={}){
  ctx.cursor=cursor;
  await schemaVerdict(ctx);
  const gate=await authorityGate(ctx);
- ctx.servedGate=gate;
+ ctx.servedGate=ctx.deps.authority?null:gate;
  if(cursor&&cursor.g!==(gate.generation??null))throw new FilmSearchError(409,'stale_cursor','authority_moved');
  const base={contract:FILM_SEARCH_CONTRACT,total:'unknown',capabilities:{sorts:FILM_SEARCH_SORTS,filters:FILM_SEARCH_FILTERS}};
  if(request.refused.length){
