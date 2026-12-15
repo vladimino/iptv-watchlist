@@ -508,7 +508,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-producer-stage3-matrix.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "The streak ladder, Retry-After, one ordinary completion and one credited hand-off of a seeded streak stay in core. The 70-epoch walk and the narrow-limit credit-reset hand-off are nightly."
  },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
@@ -576,7 +578,9 @@ export const FILES={
   "suite": "core"
  },
  "film-aggregate.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Ancestry work at 128 children and a short chain stays in core. Stars of 1,000 and 20,000, 1,500 grandchildren and a 3,000-long chain are nightly."
  },
  "migration-0043-film-redirect-index.mjs": {
   "suite": "core"
@@ -694,6 +698,9 @@ export const FILES={
   "suite": "core"
  },
  "d1-migration-window-v78.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v79.mjs": {
   "suite": "core"
  },
  "events-d1-http-env.mjs": {
@@ -1908,8 +1915,9 @@ export const FILES={
   "note": "AIR-934 Operation B offline invocation: statement buckets, stop before the next send, and EXPLAIN plans on the migration chain. It does not query production."
  },
  "film-search-r2-harness.mjs": {
-  "suite": "core",
-  "note": "The offline R2 operator package (scripts/film-search-r2-harness.mjs): pinned classes+hard digest, PK export closure + owner_review_authority, authority-transition load, index-image consistency, serialized W2 meta bind, terminal shared caps, catalog-fact oracle, code-point gram/token witnesses, prove runs offline v73 lifecycle. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
+  "suite": "split",
+  "kind": "performance",
+  "note": "Classes, plan, run, caps, pacing and the catalog oracle stay in core. The full prove lifecycle child is nightly. No production or shadow D1 call."
  },
  "film-search-w2-adapter.mjs": {
   "suite": "core",
@@ -2026,6 +2034,14 @@ export const FILES={
  },
  "film-person-backfill.mjs": {
   "suite": "core"
+ },
+ "film-person-credit-rank-candidate.mjs": {
+  "suite": "core"
+ },
+ "film-person-credit-rank-profile.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "SQLite VM-step profile of CREATE INDEX on 5000 credits and a dense 20000-row selection. Not a production row count and not a core delivery check."
  },
  "film-person-diagnostics.mjs": {
   "suite": "core"
