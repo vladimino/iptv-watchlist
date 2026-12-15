@@ -1,8 +1,9 @@
 // AIR-937: the published Finds route, on the real D1 catalog reader, before and after naming fields.
-// 14 653 admissions, the production row count. Most do not air. Heap and serialized row bytes are measured
-// on the catalog SELECT result. This does not reproduce a Worker isolate OOM.
+// Core proves response equivalence on four admissions. The production row count (14 653), forced GC and the
+// heap and serialized-byte comparison run only from the non-functional callback. This does not reproduce a Worker isolate OOM.
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
+import {nonFunctional} from './suite-gate.mjs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
@@ -12,20 +13,17 @@ import * as Authority from '../src/discovery-authority.js';
 import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 
-if(typeof global.gc!=='function'){
- const child=spawnSync(process.execPath,['--expose-gc',process.argv[1]],{stdio:'inherit'});
- process.exit(child.status??1);
-}
-
-const N=14653,hour=3600000,now=Date.now(),G1='22222222-2222-4222-8222-222222222222';
+const hour=3600000,G1='22222222-2222-4222-8222-222222222222';
 const show=start=>({channelId:'c1',channel:'One',start,end:start+2*hour});
 const prediction=()=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:'Slow start',moodLabels:[],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1});
 const fingerprint={fingerprintHash:'f',plotMechanics:['investigation'],moodLabels:[],execution:{payoff:'strong',pacing:'unknown'}};
 const current=()=>({prediction:prediction(),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint});
 
 function settle(){return new Promise(resolve=>setImmediate(resolve));}
-async function collect(){for(let i=0;i<3;i++){global.gc();await settle();}}
+async function collect(measure){if(!measure)return;for(let i=0;i<3;i++){global.gc();await settle();}}
 
+async function prove(N,{measure}){
+const now=Date.now();
 const file=migrated();
 sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"' WHERE id=1");
 const shows=Array.from({length:6},(_,i)=>({channelId:'c'+i,channel:'Channel',start:i,end:i+1,title:'show-'+i}));
@@ -49,8 +47,8 @@ db.prepare=sqlText=>{
   const all=target.all.bind(target);
   target.all=async()=>{
    const out=await all();
-   if(sqlText.includes('discovery_admission')&&sqlText.includes("state='current'")&&sqlText.includes('ORDER BY film_id')){
-    await collect();
+   if(measure&&sqlText.includes('discovery_admission')&&sqlText.includes("state='current'")&&sqlText.includes('ORDER BY film_id')){
+    await collect(true);
     measured.bytes=Buffer.byteLength(JSON.stringify(out.results));
     measured.heap=process.memoryUsage().heapUsed;
    }
@@ -107,14 +105,32 @@ async function call(drop){
 }
 
 const full=await call(true);
-await collect();
+await collect(measure);
 const slim=await call(false);
 assert.equal(full.status,200,JSON.stringify(full.body).slice(0,300));
 assert.equal(slim.status,200,JSON.stringify(slim.body).slice(0,300));
 assert.ok(full.body.films.length>0&&slim.body.films.length>0);
 const comparable=body=>{const copy=structuredClone(body);delete copy.generatedAt;delete copy.window;return copy;};
-assert.deepEqual(comparable(slim.body),comparable(full.body));
+assert.deepEqual(comparable(slim.body),comparable(full.body),'field projection and the route response stay equivalent');
 assert.deepEqual(puts,[]);
-assert.ok(slim.bytes<full.bytes*0.85, 'field rows '+slim.bytes+' vs payload rows '+full.bytes);
-assert.ok(slim.heap<full.heap, 'field heap '+slim.heap+' vs payload heap '+full.heap);
-console.log(JSON.stringify({films:slim.body.films.length,payloadBytes:full.bytes,fieldBytes:slim.bytes,payloadHeap:full.heap,fieldHeap:slim.heap}));
+if(measure){
+ assert.ok(slim.bytes<full.bytes*0.85, 'field rows '+slim.bytes+' vs payload rows '+full.bytes);
+ assert.ok(slim.heap<full.heap, 'field heap '+slim.heap+' vs payload heap '+full.heap);
+ console.log(JSON.stringify({films:slim.body.films.length,payloadBytes:full.bytes,fieldBytes:slim.bytes,payloadHeap:full.heap,fieldHeap:slim.heap}));
+}
+return slim.body.films.length;
+}
+
+if(process.env.CATALOG_FIELD_BYTES_SCALE==='production'){
+ if(typeof global.gc!=='function')throw new Error('production scale needs --expose-gc');
+ const films=await prove(14653,{measure:true});
+ console.log('catalog-available-field-bytes production films '+films);
+}else{
+ const films=await prove(4,{measure:false});
+ assert.ok(films>0);
+ console.log('catalog-available-field-bytes core films '+films);
+ await nonFunctional('catalog-available-field-bytes-production',()=>{
+  const child=spawnSync(process.execPath,['--expose-gc',process.argv[1]],{stdio:'inherit',env:{...process.env,CATALOG_FIELD_BYTES_SCALE:'production',IPTV_TEST_SUITE:'non-functional'}});
+  assert.equal(child.status,0,'production field-bytes child failed');
+ });
+}

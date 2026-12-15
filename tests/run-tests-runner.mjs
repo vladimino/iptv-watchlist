@@ -143,6 +143,18 @@ process.${stream}.write(out + '${marker}-LAST-LINE\\n'); }`;
     assert.match(result.stderr, /2 not started after the first failure/);
   }
 
+  // 3b. --continue-on-failure still fails the run and still starts the later files (nightly groups).
+  {
+    const dir = suite({
+      'a-fail.mjs': 'process.exit(1);',
+      'b.mjs': "console.log('ran after failure');",
+    });
+    const result = await run(['--dir', dir, '--serial', '--continue-on-failure']);
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /ran after failure/);
+    assert.doesNotMatch(result.stderr, /not started after the first failure/);
+  }
+
   // 4. A file killed by a signal is a failure that names the signal.
   {
     const dir = suite({'a-signal.mjs': "process.kill(process.pid, 'SIGKILL'); await new Promise(r => setTimeout(r, 5000));"});

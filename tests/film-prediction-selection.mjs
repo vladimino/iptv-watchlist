@@ -598,5 +598,17 @@ assert.deepEqual(kf.ids,want,'keyset: the same late failure never happens, the m
  console.log('real 0069 start provider plan:',String(o.stdout).split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/SEARCH|SCAN/.test(l)).join(' | '));
 }
 
+// Representative no-false-negative sample. The 3,000-Film sweep, one real database per Film, stays in tests/film-prediction-selection-predicate.mjs (nightly).
+{
+ const sample=P0.productionCatalog({films:12,seed:1100});
+ let checked=0;
+ for(const row of sample){
+  const got=await adapter.classify(row,P0.CTX);
+  assert.ok(got.work===null||got.possibly,row.filmId+': needs work but the readiness predicate would exclude it');
+  checked++;
+ }
+ assert.equal(checked,12,'the core sample covers the predicate on twelve production-shaped Films');
+}
+
 fs.rmSync(dir,{recursive:true,force:true});
 console.log('film-prediction-selection: ok');

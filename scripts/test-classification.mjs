@@ -930,7 +930,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-g1-admitted-tree.mjs": {
-  "suite": "core"
+  "suite": "non-functional",
+  "kind": "rehearsal",
+  "note": "Re-runs the candidate and window suites on a scratch admitted tree. Core keeps admitted bytes, carrier retirement and the window contract in personal-g1-candidate.mjs and personal-g1-window.mjs."
  },
  "personal-facts-reader.mjs": {
   "suite": "core"
@@ -1137,6 +1139,10 @@ export const FILES={
  "canonical-readiness-classes.mjs": {
   "suite": "core"
  },
+ "canonical-readiness-classes-mutation.mjs": {
+  "suite": "non-functional",
+  "note": "Fifteen child processes, one per one-rule mutant of canonical-readiness-classes.js. The functional classification stays in canonical-readiness-classes.mjs."
+ },
  "canonical-receipted-writers-mutation.mjs": {
   "suite": "non-functional",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
@@ -1167,7 +1173,8 @@ export const FILES={
   "suite": "core"
  },
  "catalog-available-field-bytes.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "note": "Four-admission route equivalence stays in core. Scenario catalog-available-field-bytes-production measures heap and serialized bytes at 14 653 admissions."
  },
  "catalog-available-user-facts.mjs": {
   "suite": "core"
@@ -2014,7 +2021,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-selection-predicate.mjs": {
-  "suite": "core"
+  "suite": "non-functional",
+  "kind": "rehearsal",
+  "note": "The 3,000-Film no-false-negative sweep, one real database per Film. Core keeps a twelve-Film sample of the same predicate in film-prediction-selection.mjs."
  },
  "film-prediction-x1-admission-read.mjs": {
   "suite": "core"
@@ -2601,11 +2610,19 @@ export const FILES={
  },
  "prediction-p0-harness.mjs": {
   "suite": "core",
-  "note": "AIR-810 offline fixtures and regression harness self-test: determinism, matrix against ADR 0245 section 15, mutants. Statement counts only, no wall-clock bound."
+  "note": "AIR-810 offline fixtures and regression harness self-test: determinism, matrix against ADR 0245 section 15, undelivered capabilities and thrown adapters. Oracle mutants are prediction-p0-harness-mutation.mjs."
+ },
+ "prediction-p0-harness-mutation.mjs": {
+  "suite": "non-functional",
+  "note": "Each oracle mutant breaks one harness rule and must fail the matching case. The functional harness contract stays in prediction-p0-harness.mjs."
  },
  "prediction-model-input.mjs": {
   "suite": "core",
   "note": "AIR-833 canonical model-input adapter and material basis on the real schema: field mapping, states, basis comparison, statement set and query plans. Counts and plans only, no wall-clock bound."
+ },
+ "prediction-model-input-mutation.mjs": {
+  "suite": "non-functional",
+  "note": "Three wrong model-input adapters must each fail a P0 case. The passing adapter stays in prediction-model-input.mjs."
  },
  "prediction-p0-existing-facts.mjs": {
   "suite": "core",
@@ -3080,6 +3097,13 @@ export const FILES={
  }
 };
 export const SUITES=['core','non-functional','split','support','fixture'];
+export const NON_FUNCTIONAL_KINDS=['mutation','performance','rehearsal'];
+const REHEARSAL=new Set(['film-prediction-selection-predicate.mjs','personal-g1-admitted-tree.mjs']);
+for(const [file,entry] of Object.entries(FILES)){
+ if(entry.suite!=='non-functional'&&entry.suite!=='split')continue;
+ if(entry.kind)continue;
+ entry.kind=REHEARSAL.has(file)?'rehearsal':entry.suite==='split'?'performance':'mutation';
+}
 const REPO_TESTS=path.resolve(path.dirname(new URL(import.meta.url).pathname),'..','tests');
 
 export function entryOf(file){

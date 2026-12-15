@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {readdirSync,readFileSync} from 'node:fs';
 import path from 'node:path';
-import {CORE_REASON,FILES,SUITES,selectSuite} from '../scripts/test-classification.mjs';
+import {CORE_REASON,FILES,NON_FUNCTIONAL_KINDS,SUITES,selectSuite} from '../scripts/test-classification.mjs';
 import {FIXTURE_DEPENDENT,planTests} from '../scripts/run-tests.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 
@@ -24,6 +24,7 @@ const SCENARIOS={
  'prediction-batch-validate-p95':{file:'prediction-batch-validate.mjs',marker:'p95<100'},
  'prediction-step-timing-overhead':{file:'prediction-step-timing.mjs',marker:'timed-base<0.25'},
  'user-reads-memory-production-size':{file:'user-read-memory.mjs',marker:'livePeakHeapMB<=88'},
+ 'catalog-available-field-bytes-production':{file:'catalog-available-field-bytes.mjs',marker:'production field-bytes child'},
 };
 
 const names=readdirSync('tests').filter(file=>file.endsWith('.mjs')).sort();
@@ -106,10 +107,34 @@ for(const file of by('core')){
   assert.ok(!wall.test(line),`${file}:${index+1} is a runner wall-clock assertion in the core suite`);
  });
 }
-for(const file of by('non-functional')){
- const source=readFileSync(path.join('tests',file),'utf8');
- assert.ok(/mutants that no test kills|runMutationPart\(/.test(source),file+' is a mutant-kill check');
- assert.equal([...source.matchAll(/nonFunctional\('/g)].length,0,file+' is wholly non-functional');
+const HIDDEN_MUTANT=/READINESS_CLASSES_MUTANT|mutant survived|runMutationPart\(|for\(const mutant of/;
+function withoutGated(source){
+ let rest=source;
+ for(const id of [...source.matchAll(/nonFunctional\('([^']+)'/g)].map(match=>match[1])){
+  const span=callback(source,id);
+  rest=rest.replace(span.body,'');
+ }
+ return rest;
 }
+for(const file of [...by('core'),...by('split')]){
+ if(file==='test-classification.mjs')continue;
+ const source=readFileSync(path.join('tests',file),'utf8');
+ const visible=file&&FILES[file].suite==='split'?withoutGated(source):source;
+ assert.ok(!HIDDEN_MUTANT.test(visible),file+' keeps a mutant-kill loop on the core path');
+}
+for(const file of [...by('non-functional'),...by('split')]){
+ const entry=FILES[file];
+ assert.ok(NON_FUNCTIONAL_KINDS.includes(entry.kind),file+' kind');
+ const source=readFileSync(path.join('tests',file),'utf8');
+ if(entry.kind==='mutation')assert.ok(/mutants that no test kills|runMutationPart\(|mutant survived|must fail a P0 case|mutants killed/.test(source),file+' is a mutant-kill check');
+ if(entry.kind==='performance')assert.ok(/nonFunctional\(/.test(source),file+' gates its measurement');
+ if(entry.kind==='rehearsal')assert.ok(/3,000|3000|spawnSync\(process\.execPath,\[test\]/.test(source),file+' still runs its rehearsal');
+ if(entry.suite==='non-functional')assert.equal([...source.matchAll(/nonFunctional\('/g)].length,0,file+' is wholly non-functional');
+}
+const bytes=readFileSync('tests/catalog-available-field-bytes.mjs','utf8');
+const bytesGate=callback(bytes,'catalog-available-field-bytes-production');
+assert.ok(bytesGate.body.includes("CATALOG_FIELD_BYTES_SCALE:'production'"),'the production-scale child is started only from the nightly callback');
+assert.ok(bytes.includes('await prove(4,{measure:false})'),'core still proves route equivalence on the small fixture');
+assert.ok(bytes.includes('await prove(14653,{measure:true})'),'the production row count is still executed when that child starts');
 
 console.log(`test classification: ${names.length} files, core ${by('core').length}, non-functional ${by('non-functional').length}, split ${split.size}, ${Object.keys(SCENARIOS).length} gated checks`);
