@@ -146,6 +146,7 @@ export const FILES={
  },
  "canonical-catalog-reader-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-catalog-reader.mjs": {
@@ -153,6 +154,7 @@ export const FILES={
  },
  "canonical-catalog-titles-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-catalog-titles.mjs": {
@@ -175,6 +177,7 @@ export const FILES={
  },
  "canonical-dictionary-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-dictionary-producer.mjs": {
@@ -185,6 +188,7 @@ export const FILES={
  },
  "canonical-discovery-admission-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-discovery-admission-producer.mjs": {
@@ -198,10 +202,12 @@ export const FILES={
  },
  "discovery-title-source-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-epg-person-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-epg-person-producer.mjs": {
@@ -209,6 +215,7 @@ export const FILES={
  },
  "canonical-epg-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-epg-producer.mjs": {
@@ -219,6 +226,7 @@ export const FILES={
  },
  "canonical-film-external-ids-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-film-external-ids-producer.mjs": {
@@ -384,6 +392,7 @@ export const FILES={
  },
  "canonical-film-writers-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-film-writers.mjs": {
@@ -403,6 +412,7 @@ export const FILES={
  },
  "canonical-person-mutation-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-person-mutation-producer.mjs": {
@@ -434,6 +444,7 @@ export const FILES={
  },
  "canonical-person-state-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-person-state.mjs": {
@@ -444,6 +455,7 @@ export const FILES={
  },
  "canonical-producer-adapters-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-adapters.mjs": {
@@ -509,6 +521,7 @@ export const FILES={
  },
  "canonical-producer-driver-mutation-b.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-driver-mutation-lib.mjs": {
@@ -517,6 +530,7 @@ export const FILES={
  },
  "canonical-producer-driver-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-driver.mjs": {
@@ -533,6 +547,7 @@ export const FILES={
  },
  "canonical-producer-run-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-run.mjs": {
@@ -540,6 +555,7 @@ export const FILES={
  },
  "canonical-producer-schema-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-schema.mjs": {
@@ -547,6 +563,7 @@ export const FILES={
  },
  "canonical-producer-store-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-store.mjs": {
@@ -719,6 +736,7 @@ export const FILES={
  },
  "prediction-p17e-profile.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "AIR-921. Core: the profiler's --route option reads the bundle's seam line. Scenario prediction-p17e-production-size: whole-endpoint heap, CPU, wall, statement, D1 invocation and row profiles of the footer at 9,300 and 21,000 candidates, admin health, Limbo and identity-work (each under 1,000 D1 invocations), on the legacy and the simulated film_id route of the built Worker. The correctness of both routes is in prediction-p17e-bundle.mjs and prediction-p17e-route-sweep.mjs."
  },
  "prediction-view-reader.mjs": {
@@ -1141,10 +1159,12 @@ export const FILES={
  },
  "canonical-readiness-classes-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Fifteen child processes, one per one-rule mutant of canonical-readiness-classes.js. The functional classification stays in canonical-readiness-classes.mjs."
  },
  "canonical-receipted-writers-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-receipted-writers.mjs": {
@@ -1152,6 +1172,7 @@ export const FILES={
  },
  "canonical-receipts-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-receipts.mjs": {
@@ -1173,8 +1194,16 @@ export const FILES={
   "suite": "core"
  },
  "catalog-available-field-bytes.mjs": {
-  "suite": "split",
-  "note": "Four-admission route equivalence stays in core. Scenario catalog-available-field-bytes-production measures heap and serialized bytes at 14 653 admissions."
+  "suite": "core"
+ },
+ "catalog-available-field-bytes-lib.mjs": {
+  "suite": "support",
+  "note": "Shared Finds field-projection fixture. Executing this file runs no check. The four-admission route check and the production measurement import it."
+ },
+ "catalog-available-field-bytes-production.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "14 653 admissions, forced GC, and the serialized-byte and heap comparison. Route equivalence on four admissions stays in catalog-available-field-bytes.mjs."
  },
  "catalog-available-user-facts.mjs": {
   "suite": "core"
@@ -1187,6 +1216,7 @@ export const FILES={
  },
  "catalog-d1.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "The route contract stays in core. Twenty timed identity reads are scenario catalog-d1-identity-read-latency."
  },
  "catalog-film.mjs": {
@@ -1388,6 +1418,7 @@ export const FILES={
  },
  "discovery-chunk-budget.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Same-key reads, fences, the replay slice and the in-flight batch bound stay in core. The concurrent-versus-sequential runner ratio is scenario discovery-chunk-budget-concurrent-walk; the replay page-size duration comparison is scenario discovery-chunk-budget-replay-page."
  },
  "discovery-chunk-memory.mjs": {
@@ -1488,6 +1519,7 @@ export const FILES={
  },
  "discovery-user-read-fence.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Fence, HTTP 503 and R2-fallback refusals are core. The delayed-catalog wait is gated nonFunctional."
  },
  "discovery-workflow-bundle.mjs": {
@@ -1690,6 +1722,7 @@ export const FILES={
  },
  "epg-producer-dry-run-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "epg-producer-dry-run.mjs": {
@@ -1697,10 +1730,12 @@ export const FILES={
  },
  "epg-producer-m2b-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "epg-producer-m2b-reader-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "epg-producer-m2b-reader.mjs": {
@@ -1923,6 +1958,7 @@ export const FILES={
  },
  "film-person-0019-preflight-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "film-person-0019-preflight.mjs": {
@@ -1930,6 +1966,7 @@ export const FILES={
  },
  "film-person-0020-preflight-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "film-person-0020-preflight.mjs": {
@@ -1946,6 +1983,7 @@ export const FILES={
  },
  "film-localization-projection-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "film-localization-projection.mjs": {
@@ -1970,6 +2008,7 @@ export const FILES={
  },
  "film-person-e6-measure-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "film-person-e6-measure.mjs": {
@@ -1981,6 +2020,7 @@ export const FILES={
  },
  "film-person-reader.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "The lifecycle contract, including the 2500-film hot result, stays in core. The 8s runner bound is scenario film-person-reader-completed-slots-index."
  },
  "film-person.mjs": {
@@ -2115,10 +2155,12 @@ export const FILES={
  },
  "footer-memory.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "AIR-519. Equivalence of the indexed D1 identity claims, the copy-free coverage and the projected footer blocks, and the degraded malformed record stay in core. The production-sized heap and CPU reproduction is scenario footer-memory-production-size; the owner Limbo pair under a heap cap is scenario owner-limbo-memory-production-size."
  },
  "footer-resilience.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Status, degraded names and unknown values stay in core. The measured 3s waits are scenarios footer-resilience-silent-source and footer-resilience-hung-freshness. A real hang still hits the per-file timeout."
  },
  "generation-stage-faults.mjs": {
@@ -2273,6 +2315,7 @@ export const FILES={
  },
  "letterboxd-diary-identity-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "letterboxd-diary-identity.mjs": {
@@ -2541,10 +2584,12 @@ export const FILES={
  },
  "prediction-task-id.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Owner-label, join, fencing and refusal semantics stay in core. The runner-clock bound of the join wait is scenario prediction-task-id-join-bound."
  },
  "prediction-batch-start-keyed.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Join, claim fencing, pending and refusal semantics stay in core. The runner-clock bound of the join wait is scenario prediction-batch-start-keyed-join-bound."
  },
  "prediction-batch-start.mjs": {
@@ -2552,10 +2597,12 @@ export const FILES={
  },
  "prediction-batch-submit.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Settlement, byte cap and the round-trip cap stay in core. Offline wall time is scenario prediction-batch-submit-wall."
  },
  "prediction-batch-validate.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Verdicts and the request-size cap stay in core. The p95 of 200 calls is scenario prediction-batch-validate-p95."
  },
  "prediction-caller-failure-claim.mjs": {
@@ -2614,6 +2661,7 @@ export const FILES={
  },
  "prediction-p0-harness-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Each oracle mutant breaks one harness rule and must fail the matching case. The functional harness contract stays in prediction-p0-harness.mjs."
  },
  "prediction-model-input.mjs": {
@@ -2622,6 +2670,7 @@ export const FILES={
  },
  "prediction-model-input-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Three wrong model-input adapters must each fail a P0 case. The passing adapter stays in prediction-model-input.mjs."
  },
  "prediction-p0-existing-facts.mjs": {
@@ -2726,6 +2775,7 @@ export const FILES={
  },
  "prediction-step-timing.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "The logical-clock timer contract stays in core. Real hrtime overhead is scenario prediction-step-timing-overhead."
  },
  "prediction-versions.mjs": {
@@ -3066,6 +3116,7 @@ export const FILES={
  },
  "user-read-memory.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "AIR-586. Equivalence of the programme, view and Finds answers on the projected Discovery catalog (generated bundle) and the D1 projected read stay in core. The production-sized live heap (forced GC at every read, at most 88 MB) of the four user reads one after the other is scenario user-reads-memory-production-size."
  },
  "view-index-seed-membership.mjs": {
@@ -3098,12 +3149,6 @@ export const FILES={
 };
 export const SUITES=['core','non-functional','split','support','fixture'];
 export const NON_FUNCTIONAL_KINDS=['mutation','performance','rehearsal'];
-const REHEARSAL=new Set(['film-prediction-selection-predicate.mjs','personal-g1-admitted-tree.mjs']);
-for(const [file,entry] of Object.entries(FILES)){
- if(entry.suite!=='non-functional'&&entry.suite!=='split')continue;
- if(entry.kind)continue;
- entry.kind=REHEARSAL.has(file)?'rehearsal':entry.suite==='split'?'performance':'mutation';
-}
 const REPO_TESTS=path.resolve(path.dirname(new URL(import.meta.url).pathname),'..','tests');
 
 export function entryOf(file){

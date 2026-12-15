@@ -24,7 +24,6 @@ const SCENARIOS={
  'prediction-batch-validate-p95':{file:'prediction-batch-validate.mjs',marker:'p95<100'},
  'prediction-step-timing-overhead':{file:'prediction-step-timing.mjs',marker:'timed-base<0.25'},
  'user-reads-memory-production-size':{file:'user-read-memory.mjs',marker:'livePeakHeapMB<=88'},
- 'catalog-available-field-bytes-production':{file:'catalog-available-field-bytes.mjs',marker:'production field-bytes child'},
 };
 
 const names=readdirSync('tests').filter(file=>file.endsWith('.mjs')).sort();
@@ -101,13 +100,24 @@ for(const [id,spec] of Object.entries(SCENARIOS)){
  assert.ok(!(source.slice(0,span.start)+source.slice(span.end+1)).includes(spec.marker),id+' is not also asserted in the core path');
 }
 
+// Known core-path shapes only. This is not a JavaScript parser and does not detect an arbitrary expensive workload.
+// A line matches when it is a runner wall-clock assertion, a heap comparison assertion, a forced GC call, a self-reexec under --expose-gc, or a mutant child loop.
+// Ordinary data edits, a numeric bound and a timeout that is part of the product contract do not match. Gated callback bodies are not the core path.
+// catalog-available-retention.mjs already re-executes itself under --expose-gc for a WeakRef lifetime check; moving that fixture is CI-2, so this file is the one recorded exception.
 const wall=/assert\.(?:ok|equal|notEqual|deepEqual)\([^;\n]*(?:Date\.now\(\)\s*-|performance\.now\(\)|hrtime|p95\s*<)/;
-for(const file of by('core')){
- readFileSync(path.join('tests',file),'utf8').split('\n').forEach((line,index)=>{
-  assert.ok(!wall.test(line),`${file}:${index+1} is a runner wall-clock assertion in the core suite`);
- });
+const heapAssert=/assert\.(?:ok|equal|notEqual|deepEqual)\([^;\n]*(?:heap[^;\n]{0,40}<[^;\n]{0,40}heap|livePeakHeapMB\s*<=)/;
+const forcedGc=/global\.gc\(\)/;
+const exposeChild=/spawnSync\(process\.execPath,\['--expose-gc'/;
+const mutantLoop=/READINESS_CLASSES_MUTANT|mutant survived|runMutationPart\(|for\(const mutant of/;
+const HEAVY_LINE_EXCEPTION=new Set(['catalog-available-retention.mjs']);
+function heavyReason(line){
+ if(wall.test(line))return 'wall-clock';
+ if(heapAssert.test(line))return 'heap';
+ if(forcedGc.test(line))return 'forced-gc';
+ if(exposeChild.test(line))return 'expose-gc-child';
+ if(mutantLoop.test(line))return 'mutant-loop';
+ return null;
 }
-const HIDDEN_MUTANT=/READINESS_CLASSES_MUTANT|mutant survived|runMutationPart\(|for\(const mutant of/;
 function withoutGated(source){
  let rest=source;
  for(const id of [...source.matchAll(/nonFunctional\('([^']+)'/g)].map(match=>match[1])){
@@ -116,25 +126,58 @@ function withoutGated(source){
  }
  return rest;
 }
+for(const sample of [
+ 'assert.ok(Date.now()-started<3000)',
+ 'assert.ok(slim.heap<full.heap)',
+ 'global.gc();',
+ "spawnSync(process.execPath,['--expose-gc',process.argv[1]])",
+ "for(const mutant of edits)spawnSync(process.execPath,[file])",
+])assert.ok(heavyReason(sample),sample);
+for(const sample of [
+ "assert.equal(mutated.title,'next')",
+ 'assert.ok(result.d1Queries<=400)',
+ "assert.equal(error.code,'timeout')",
+])assert.equal(heavyReason(sample),null,sample);
 for(const file of [...by('core'),...by('split')]){
- if(file==='test-classification.mjs')continue;
+ if(file==='test-classification.mjs'||HEAVY_LINE_EXCEPTION.has(file))continue;
  const source=readFileSync(path.join('tests',file),'utf8');
- const visible=file&&FILES[file].suite==='split'?withoutGated(source):source;
- assert.ok(!HIDDEN_MUTANT.test(visible),file+' keeps a mutant-kill loop on the core path');
+ const visible=FILES[file].suite==='split'?withoutGated(source):source;
+ visible.split('\n').forEach((line,index)=>{
+  const reason=heavyReason(line);
+  assert.equal(reason,null,`${file}:${index+1} is a ${reason} check on the core path`);
+ });
 }
-for(const file of [...by('non-functional'),...by('split')]){
- const entry=FILES[file];
- assert.ok(NON_FUNCTIONAL_KINDS.includes(entry.kind),file+' kind');
- const source=readFileSync(path.join('tests',file),'utf8');
- if(entry.kind==='mutation')assert.ok(/mutants that no test kills|runMutationPart\(|mutant survived|must fail a P0 case|mutants killed/.test(source),file+' is a mutant-kill check');
- if(entry.kind==='performance')assert.ok(/nonFunctional\(/.test(source),file+' gates its measurement');
- if(entry.kind==='rehearsal')assert.ok(/3,000|3000|spawnSync\(process\.execPath,\[test\]/.test(source),file+' still runs its rehearsal');
- if(entry.suite==='non-functional')assert.equal([...source.matchAll(/nonFunctional\('/g)].length,0,file+' is wholly non-functional');
+function kindLegal(suite,kind){
+ if(suite==='split')return kind==='performance';
+ if(suite==='non-functional')return NON_FUNCTIONAL_KINDS.includes(kind);
+ return kind===undefined;
 }
-const bytes=readFileSync('tests/catalog-available-field-bytes.mjs','utf8');
-const bytesGate=callback(bytes,'catalog-available-field-bytes-production');
-assert.ok(bytesGate.body.includes("CATALOG_FIELD_BYTES_SCALE:'production'"),'the production-scale child is started only from the nightly callback');
-assert.ok(bytes.includes('await prove(4,{measure:false})'),'core still proves route equivalence on the small fixture');
-assert.ok(bytes.includes('await prove(14653,{measure:true})'),'the production row count is still executed when that child starts');
+for(const [suite,kind,ok] of [
+ ['non-functional','mutation',true],
+ ['non-functional','performance',true],
+ ['non-functional','rehearsal',true],
+ ['non-functional',undefined,false],
+ ['non-functional','benchmark',false],
+ ['split','performance',true],
+ ['split','mutation',false],
+ ['core','mutation',false],
+ ['core',undefined,true],
+])assert.equal(kindLegal(suite,kind),ok,suite+' '+kind);
+const registrySource=readFileSync('scripts/test-classification.mjs','utf8');
+for(const [file,entry] of Object.entries(FILES)){
+ assert.equal(kindLegal(entry.suite,entry.kind),true,file+' kind '+entry.kind);
+ if(entry.suite!=='non-functional'&&entry.suite!=='split')continue;
+ const at=registrySource.indexOf('"'+file+'": {');
+ const entryText=registrySource.slice(at,registrySource.indexOf('\n },',at));
+ assert.ok(entryText.includes('"kind": "'+entry.kind+'"'),file+' names its kind in the registry');
+ if(entry.suite==='non-functional')assert.equal([...readFileSync(path.join('tests',file),'utf8').matchAll(/nonFunctional\('/g)].length,0,file+' runs as itself');
+}
+const listed=names.filter(file=>FILES[file].suite!=='support'&&FILES[file].suite!=='fixture');
+const nightFiles=[...new Set([...by('non-functional'),...by('split')])].sort();
+const groups=NON_FUNCTIONAL_KINDS.map(kind=>[...planTests({directory:'tests',suite:'non-functional',kind}).parallel,...planTests({directory:'tests',suite:'non-functional',kind}).serial].sort());
+assert.deepEqual(groups.flat().sort(),nightFiles,'the three kinds are the nightly plan once');
+for(let i=0;i<groups.length;i++)for(let j=i+1;j<groups.length;j++)assert.deepEqual(groups[i].filter(file=>groups[j].includes(file)),[],'kinds are disjoint');
+assert.throws(()=>planTests({directory:'tests',suite:'non-functional',kind:'benchmark'}),/unknown test kind/);
+assert.ok(listed.includes('catalog-available-field-bytes.mjs'));
 
 console.log(`test classification: ${names.length} files, core ${by('core').length}, non-functional ${by('non-functional').length}, split ${split.size}, ${Object.keys(SCENARIOS).length} gated checks`);
