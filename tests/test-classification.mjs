@@ -20,6 +20,16 @@ const SCENARIOS={
  'prediction-p17e-production-size':{file:'prediction-p17e-profile.mjs',marker:"under 1,000 D1 queries per invocation: '+result.d1Invocations"},
  'prediction-batch-start-keyed-join-bound':{file:'prediction-batch-start-keyed.mjs',marker:'waited>=9000'},
  'prediction-task-id-join-bound':{file:'prediction-task-id.mjs',marker:'waited>=9000'},
+ 'availability-source-refs-byte-sweep':{file:'availability-source-refs.mjs',marker:'the sweep crosses the boundary'},
+ 'availability-source-refs-statement-step':{file:'availability-source-refs.mjs',marker:'the 10-byte walk finds the same legacy statement limit'},
+ 'availability-source-refs-production-payload':{file:'availability-source-refs.mjs',marker:'every show carries its LID at pad'},
+ 'availability-source-refs-wide-sweep':{file:'availability-source-refs.mjs',marker:'the sweep crosses several layouts'},
+ 'film-history-work-rss':{file:'film-history-work.mjs',marker:'baselineRssKb'},
+ 'film-prediction-selection-vm-scale':{file:'film-prediction-selection.mjs',marker:'a manifest filled by Hot never scans'},
+ 'film-prediction-selection-research-6k':{file:'film-prediction-selection.mjs',marker:'the research single pass ranks the same Cold prefix'},
+ 'film-prediction-selection-catalog-scale':{file:'film-prediction-selection.mjs',marker:'early fill is independent of the catalog size'},
+ 'identity-work-archive-15k-noise':{file:'identity-work-archive-evidence.mjs',marker:'decided after'},
+ 'identity-work-archive-2mib-continuation':{file:'identity-work-archive-evidence.mjs',marker:'identity-work-archive-evidence continuation'},
  'prediction-batch-submit-wall':{file:'prediction-batch-submit.mjs',marker:'ms<15000'},
  'prediction-batch-validate-p95':{file:'prediction-batch-validate.mjs',marker:'p95<100'},
  'prediction-step-timing-overhead':{file:'prediction-step-timing.mjs',marker:'timed-base<0.25'},
@@ -103,13 +113,11 @@ for(const [id,spec] of Object.entries(SCENARIOS)){
 // Known core-path shapes only. This is not a JavaScript parser and does not detect an arbitrary expensive workload.
 // A line matches when it is a runner wall-clock assertion, a heap comparison assertion, a forced GC call, a self-reexec under --expose-gc, or a mutant child loop.
 // Ordinary data edits, a numeric bound and a timeout that is part of the product contract do not match. Gated callback bodies are not the core path.
-// catalog-available-retention.mjs already re-executes itself under --expose-gc for a WeakRef lifetime check; moving that fixture is CI-2, so this file is the one recorded exception.
 const wall=/assert\.(?:ok|equal|notEqual|deepEqual)\([^;\n]*(?:Date\.now\(\)\s*-|performance\.now\(\)|hrtime|p95\s*<)/;
 const heapAssert=/assert\.(?:ok|equal|notEqual|deepEqual)\([^;\n]*(?:heap[^;\n]{0,40}<[^;\n]{0,40}heap|livePeakHeapMB\s*<=)/;
 const forcedGc=/global\.gc\(\)/;
 const exposeChild=/spawnSync\(process\.execPath,\['--expose-gc'/;
 const mutantLoop=/READINESS_CLASSES_MUTANT|mutant survived|runMutationPart\(|for\(const mutant of/;
-const HEAVY_LINE_EXCEPTION=new Set(['catalog-available-retention.mjs']);
 function heavyReason(line){
  if(wall.test(line))return 'wall-clock';
  if(heapAssert.test(line))return 'heap';
@@ -139,7 +147,7 @@ for(const sample of [
  "assert.equal(error.code,'timeout')",
 ])assert.equal(heavyReason(sample),null,sample);
 for(const file of [...by('core'),...by('split')]){
- if(file==='test-classification.mjs'||HEAVY_LINE_EXCEPTION.has(file))continue;
+ if(file==='test-classification.mjs')continue;
  const source=readFileSync(path.join('tests',file),'utf8');
  const visible=FILES[file].suite==='split'?withoutGated(source):source;
  visible.split('\n').forEach((line,index)=>{

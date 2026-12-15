@@ -23,7 +23,7 @@ export function migrated(upTo=Infinity){
 // `extra(n)` adds fields to film n (for example genres or a synopsis that fingerprint evidence cites).
 // AIR-553: `aux:'closed'` sets the marker to closed (ADR 0196); `aux:'d1'` goes r2 -> closed -> d1 (the only chain the schema allows) and flips the auxiliary-state marker (stage, sources, manifest, outbox in D1) and gives the Worker scope the PredictionAux module; `aux:'r2'` gives the module with the marker at r2
 // (the production default before the activation); without the option the module is absent, as in every older test.
-export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=Infinity,rowStats=null,policy=false}={}){
+export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=Infinity,rowStats=null,policy=false,virtualClock=false}={}){
  const hooks={write:null,query:null};
  const records=new Map(),etags=new Map();let revision=0;
  const bucket={
@@ -43,7 +43,11 @@ export async function flowWorld({scope=true,films=40,extra=null,aux='d1',schema=
  const db=d1Standin(file,{rowStats,onQuery:text=>{stats.queries++;if(hooks.query)return hooks.query(text);},onBatch:async statements=>{stats.batches++;if(hooks.query)for(const item of statements)await hooks.query(item.text);if(!statements.every(item=>/^\s*SELECT/i.test(item.text))){stats.writeBatches++;if(hooks.write)await hooks.write(statements,stats.writeBatches);}}});
  const env={BUCKET:bucket,DB:db,PREDICTION_DB_REQUIRED:'on'};
  const module=scope?PredictionD1:{...PredictionD1,scopeRequest:undefined};
- const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console:capture,setTimeout,DiscoveryAuthority:Authority,PredictionD1:module,PredictionAux,encodeURIComponent,decodeURIComponent});
+ // A virtual clock advances only when the Worker waits. JOIN_WAIT_MS stays 10s in production; the core suite does not sleep it.
+ let virtualNow=Date.now();
+ const VirtualDate=new Proxy(Date,{apply(target,thisArg,args){return args.length?new target(...args):new target(virtualNow);},construct(target,args){return args.length?new target(...args):new target(virtualNow);},get(target,prop){if(prop==='now')return ()=>virtualNow;const value=target[prop];return typeof value==='function'?value.bind(target):value;}});
+ const virtualSetTimeout=(fn,ms)=>{virtualNow+=Number(ms)||0;queueMicrotask(fn);return 1;};
+ const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date:virtualClock?VirtualDate:Date,Intl,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console:capture,setTimeout:virtualClock?virtualSetTimeout:setTimeout,clearTimeout,DiscoveryAuthority:Authority,PredictionD1:module,PredictionAux,encodeURIComponent,decodeURIComponent});
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
  if(policy)for(const f of ['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js'])vm.runInContext(fs.readFileSync(f,'utf8'),ctx);
  for(const f of ['src/sources.js','src/discovery.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/prediction-versions.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(f,'utf8').replace('export default','globalThis.worker='),ctx);

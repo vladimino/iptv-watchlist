@@ -16,7 +16,7 @@ const batch=(w,body={})=>w.api('batch/start',{scope:'watchlist_all',mode:'queued
 const leaseDoc=w=>JSON.parse(sql(w.file,"SELECT document_json AS d FROM prediction_lease WHERE name='runner'")[0].d);
 const setLease=(w,doc)=>sql(w.file,"UPDATE prediction_lease SET expires_at="+Number(doc.expiresAt)+", document_json='"+JSON.stringify(doc).replace(/'/g,"''")+"' WHERE name='runner'");
 const runs=w=>sql(w.file,'SELECT count(*) AS n FROM prediction_run')[0].n;
-const world=async(n=6)=>{const w=await flowWorld({films:n});const r=await w.api('queue/reconcile',{});assert.equal(r.status,200,JSON.stringify(r.data).slice(0,200));return w;};
+const world=async(n=6,options)=>{const w=await flowWorld({films:n,...options});const r=await w.api('queue/reconcile',{});assert.equal(r.status,200,JSON.stringify(r.data).slice(0,200));return w;};
 const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
 
 // 1. A keyed start is an ordinary run; the lease carries the correlation hashes and never the key; the key reaches no row, record or diagnostic.
@@ -66,19 +66,28 @@ const manifestKey=id=>'enrichment/batch-manifest/'+id+'.json';
 
 // 4. A repeat while the owner request is still persisting: the stored answer when it appears, else a bounded wait and `start_pending`, and the read-only manifest tool answers pending.
 {
- const w=await world();
+ const w=await world(6,{virtualClock:true});
  const first=await batch(w,{invocationKey:KEY});const stored=await auxManifest(w,first.data.runId);assert.ok(stored,'the owner request stored its answer');
- // Re-create the in-flight state: a claim phase lease, the answer not stored yet.
  const lease=leaseDoc(w);let restore=hideManifest(w,first.data.runId);setLease(w,{...lease,phase:'claim',expiresAt:Date.now()+180000});
- setTimeout(()=>restore(),1500);
- let t=Date.now();const joined=await batch(w,{invocationKey:KEY});
- assert.equal(joined.status,200);assert.equal(joined.data.runId,first.data.runId);assert.equal(joined.data.status,'running','the stored answer is returned once it exists');const joinedMs=Date.now()-t;
- await new Promise(resolve=>setTimeout(resolve,1700));restore=hideManifest(w,first.data.runId);
- t=Date.now();const pending=await batch(w,{invocationKey:KEY});const waited=Date.now()-t;
+ restore();
+ const joined=await batch(w,{invocationKey:KEY});
+ assert.equal(joined.status,200);assert.equal(joined.data.runId,first.data.runId);assert.equal(joined.data.status,'running','the stored answer is returned once it exists');
+ restore=hideManifest(w,first.data.runId);
+ const pending=await batch(w,{invocationKey:KEY});
  assert.equal(pending.status,200,JSON.stringify(pending.data).slice(0,200));assert.equal(pending.data.status,'start_pending');assert.equal(pending.data.runId,first.data.runId);assert.equal(pending.data.epoch,first.data.lease.epoch);assert.equal(pending.data.retryAfterMs,2000);
- // Runner-clock checks (ADR 0188: the join answers within JOIN_WAIT_MS, 10 s; the traces do not prove 10 s safe, natural runs do): the non-functional suite only.
- nonFunctional('prediction-batch-start-keyed-join-bound',()=>{assert.ok(joinedMs<6000,'returned as soon as the answer appeared: '+joinedMs);assert.ok(waited>=9000&&waited<13000,'bounded by JOIN_WAIT_MS (10 s): '+waited);});
- // the same keyed start again after the owner stored its answer is a join
+ await nonFunctional('prediction-batch-start-keyed-join-bound',async()=>{
+  const real=await world();
+  const started=await batch(real,{invocationKey:KEY});assert.ok(await auxManifest(real,started.data.runId));
+  const held=leaseDoc(real);let putBack=hideManifest(real,started.data.runId);setLease(real,{...held,phase:'claim',expiresAt:Date.now()+180000});
+  setTimeout(()=>putBack(),1500);
+  let t=Date.now();const early=await batch(real,{invocationKey:KEY});const joinedMs=Date.now()-t;
+  assert.equal(early.data.status,'running');
+  await new Promise(resolve=>setTimeout(resolve,1700));putBack=hideManifest(real,started.data.runId);
+  t=Date.now();const late=await batch(real,{invocationKey:KEY});const waited=Date.now()-t;
+  assert.equal(late.data.status,'start_pending');
+  assert.ok(joinedMs<6000,'returned as soon as the answer appeared: '+joinedMs);assert.ok(waited>=9000&&waited<13000,'bounded by JOIN_WAIT_MS (10 s): '+waited);
+  putBack();
+ });
  restore();
  const recovered=await batch(w,{invocationKey:KEY});assert.equal(recovered.data.status,'running');assert.equal(recovered.data.runId,first.data.runId);
 }

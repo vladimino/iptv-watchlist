@@ -13,6 +13,7 @@ import * as PublishedEpg from '../src/published-epg.js';
 // The writer of main before AIR-851, frozen verbatim (git 6fd791a): the predecessor of the chunk layout, used to resume and be resumed across the layout change.
 import * as Predecessor from './fixtures/published-epg-predecessor-air-851.mjs';
 import vm from 'node:vm';
+import {nonFunctional} from './suite-gate.mjs';
 
 const NUMBERED = fs.readFileSync('migrations/0069_availability_source_refs.sql', 'utf8');
 const run = (file, text) => sqliteSync(['-bail', file], {input: text, encoding: 'utf8', maxBuffer: 1 << 28});
@@ -314,22 +315,36 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
 {
   const runOn = async (films, opts, setting = 'on') => { const file = chain(true); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: setting}, {programmeRunId: 'run-b', phase: 'published', expectedProgrammeRunId: null, programme: doc(films, 'run-b'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, ...opts}); return sql(file, 'SELECT source_lid, source_tmdb FROM published_epg_show'); };
   // (a) per-chunk byte cap: sweep it across the boundary; every run publishes, and is all references or none, with both outcomes occurring.
-  const outcomes = new Set();
-  for (let cap = 3000; cap <= 9000; cap += 150) {
+  const atCap = async cap => {
     const rows = await runOn(FILMS, {chunkBytes: cap});
     assert.equal(rows.length, 14, 'published at byte cap ' + cap);
     const withRefs = rows.filter(r => r.source_lid !== null || r.source_tmdb !== null).length;
     assert.ok(withRefs === 0 || withRefs === 14, 'never half-filled at byte cap ' + cap);
-    outcomes.add(withRefs === 0 ? 'none' : 'all');
     const legacy = await runOn(FILMS, {chunkBytes: cap}, undefined);
     assert.equal(legacy.length, 14, 'the legacy layout publishes at the same cap');
-  }
-  assert.deepEqual([...outcomes].sort(), ['all', 'none'], 'the sweep crosses the boundary: references when the extended chunk fits, legacy when it does not');
+    return withRefs === 0 ? 'none' : 'all';
+  };
+  // Exact ends of the cap range. The step-150 sweep that crosses every layout between them is nightly.
+  assert.equal(await atCap(3000), 'none', 'a 3 kB chunk cannot hold the extended statements');
+  assert.equal(await atCap(9000), 'all', 'a 9 kB chunk holds the extended statements');
+  await nonFunctional('availability-source-refs-byte-sweep', async () => {
+    const outcomes = new Set();
+    for (let cap = 3000; cap <= 9000; cap += 150) outcomes.add(await atCap(cap));
+    assert.deepEqual([...outcomes].sort(), ['all', 'none'], 'the sweep crosses the boundary: references when the extended chunk fits, legacy when it does not');
+  });
   // (b) per-statement cap: a show at the legacy statement limit publishes reference-less instead of failing.
   const big = len => [{id: 'b1', title: 'B', tmdbId: '201', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 201}}, shows: [{channelId: 'c', channel: 'C', start: 1000, end: 2000, epgTitle: 'x'.repeat(len)}]}];
-  let good = 0;
-  for (let len = 88000; len <= 91000; len += 10) { try { await runOn(big(len), {}, undefined); good = len; } catch { break; } }
+  let lo = 88000, hi = 91000, good = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    try { await runOn(big(mid), {}, undefined); good = mid; lo = mid + 1; } catch { hi = mid - 1; }
+  }
   assert.ok(good > 88000 && good < 91000, 'found the legacy statement limit');
+  await nonFunctional('availability-source-refs-statement-step', async () => {
+    let stepped = 0;
+    for (let len = 88000; len <= 91000; len += 10) { try { await runOn(big(len), {}, undefined); stepped = len; } catch { break; } }
+    assert.equal(stepped, good, 'the 10-byte walk finds the same legacy statement limit');
+  });
   const edge = await runOn(big(good), {});
   assert.deepEqual(edge, [{source_lid: null, source_tmdb: null}], 'at the legacy limit the stage publishes reference-less rather than failing');
   const roomy = await runOn(big(good - 2000), {});
@@ -349,15 +364,16 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
     const rows = sql(file, 'SELECT COUNT(*) AS n, SUM(source_lid IS NOT NULL) AS lid, SUM(source_tmdb IS NOT NULL) AS tmdb FROM published_epg_show')[0];
     return {out, rows, chunks: sql(file, 'SELECT COUNT(*) AS n FROM published_epg_stage_chunk')[0].n};
   };
-  // Real caps, production-sized payload: references everywhere, no fallback.
-  for (const pad of [700]) {
+  // Real caps, production-sized payload: references everywhere, no fallback. The 1,665-film stage is the nightly workload; core keeps the same assertions on the smaller pad below.
+  await nonFunctional('availability-source-refs-production-payload', async () => {
+    const pad = 700;
     const {out, rows, chunks} = await publishAt(pad, 'on');
     assert.equal(rows.n, 2497, 'the expected number of shows at pad ' + pad);
     assert.ok(chunks >= 5, 'a multi-chunk stage at pad ' + pad);
     assert.equal(out.refsReason, undefined, 'no fallback at payload pad ' + pad);
     assert.equal(rows.lid, rows.n, 'every show carries its LID at pad ' + pad);
     assert.equal(rows.tmdb, rows.n, 'every show carries its TMDB id at pad ' + pad);
-  }
+  });
   // The boundary itself: sweep the per-chunk byte cap across every legacy near-fit (same sweep as F7). Before AIR-851 the legacy chunk packed to the cap and the wider statements overflowed it, so about half of the caps
   // fell back to reference-less; now every cap that can hold a statement carries all the references.
   {
@@ -382,8 +398,11 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
 {
   const big = len => [{id: 'b1', title: 'B', tmdbId: '201', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 201}}, shows: [{channelId: 'c', channel: 'C', start: 1000, end: 2000, epgTitle: 'x'.repeat(len)}]}];
   const publishOne = async (file, films, setting, opts) => PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: setting}, {programmeRunId: 'run-w', phase: 'published', expectedProgrammeRunId: null, programme: doc(films, 'run-w'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, ...opts});
-  let good = 0;
-  for (let len = 88000; len <= 91000; len += 10) { try { const f = chain(true); openAuthority(f); await publishOne(f, big(len), undefined); good = len; } catch { break; } }
+  let lo = 88000, hi = 91000, good = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    try { const f = chain(true); openAuthority(f); await publishOne(f, big(mid), undefined); good = mid; lo = mid + 1; } catch { hi = mid - 1; }
+  }
   const edge = chain(true); openAuthority(edge);
   assert.equal((await publishOne(edge, big(good), 'on')).refsReason, 'layout_statement', 'a genuinely oversized unit names the statement cap');
   const noColumns = chain(false); openAuthority(noColumns);
@@ -473,16 +492,20 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
   const wide = Array.from({length: 40}, (_, i) => ({id: i % 2 ? longLid + i : 'abc' + i, title: 'W' + i, tmdbId: '999999999999', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 999999999999}}, shows: [{channelId: 'c' + i, channel: 'C' + i, start: 1000 + i, end: 2000 + i, epgTitle: 'T' + i, basis: 'title_year', matchReason: null}]}));
   const wideInput = {programmeRunId: 'run-w', phase: 'published', expectedProgrammeRunId: null, programme: doc(wide, 'run-w'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}};
   const publishWide = async (cap, setting) => { const file = chain(true); openAuthority(file); const out = await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), ...(setting ? {AVAILABILITY_SOURCE_REFS: setting} : {})}, wideInput, {chunkBytes: cap, now: 0}); return {out, file, rows: sql(file, 'SELECT film_id, source_lid, source_tmdb FROM published_epg_show ORDER BY film_id'), chunks: sql(file, 'SELECT chunk_index AS i, content_sha256 AS sha FROM published_epg_stage_chunk ORDER BY chunk_index')}; };
-  let checked = 0, byteChunks = new Set();
-  for (let cap = 17000; cap <= 45000; cap += 700) {
+  const checkWide = async cap => {
     const on = await publishWide(cap, 'on'), off = await publishWide(cap);
     assert.equal(on.rows.length, 40, 'expected shows at cap ' + cap);
     assert.equal(on.out.refsReason, undefined, 'no fallback for valid long LIDs at cap ' + cap);
     assert.equal(on.rows.filter(r => r.source_lid === r.film_id && r.source_tmdb === '999999999999').length, 40, 'every row carries its LID and the maximum TMDB id at cap ' + cap);
     assert.deepEqual(on.chunks, off.chunks, 'identical chunk count and hashes with the setting on and off at cap ' + cap);
-    byteChunks.add(on.chunks.length); checked++;
-  }
-  assert.ok(checked > 40 && byteChunks.size > 1, 'the sweep crosses several layouts (' + [...byteChunks].join(',') + ')');
+    return on.chunks.length;
+  };
+  await checkWide(20000);
+  await nonFunctional('availability-source-refs-wide-sweep', async () => {
+    let checked = 0; const byteChunks = new Set();
+    for (let cap = 17000; cap <= 45000; cap += 700) { byteChunks.add(await checkWide(cap)); checked++; }
+    assert.ok(checked > 40 && byteChunks.size > 1, 'the sweep crosses several layouts (' + [...byteChunks].join(',') + ')');
+  });
   // The bound is exact: the widest accepted row's widening is within the reserve, and a row that cannot fit even alone still falls back.
   assert.ok(PublishedEpg.showRefsReserve(longLid) >= 27 + 60 + 2 + 14, 'the reserve covers a 60-byte LID and a 12-digit TMDB id');
   assert.equal(PublishedEpg.showRefsReserve('tmdb_1'), PublishedEpg.showRefsReserve('tmdb_222'), 'a non-LID id is bound by its NULL');
