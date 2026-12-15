@@ -29,9 +29,16 @@ export const ALIAS_PAGE_SQL="SELECT film_id, value FROM film_alias WHERE film_id
 // Rows the alias primary-key range can visit, including other kinds. The returned short codes are not that count.
 export const ALIAS_RANGE_COUNT_SQL="SELECT COUNT(*) AS n FROM film_alias WHERE film_id > ? AND film_id <= ?";
 export const REDIRECT_PAGE_SQL="SELECT from_id, to_film_id FROM film_redirect WHERE from_id > ? AND from_id <= ? ORDER BY from_id";
+// from_id is the retired id. It is not a Film id, so a keyset on film.id does not cover a retired id that sorts after the last Film.
+export const REDIRECT_KEYSET_SQL="SELECT from_id, to_film_id FROM film_redirect WHERE from_id > ? ORDER BY from_id LIMIT ?";
 export const CLAIMS_COUNT_SQL="SELECT COUNT(*) AS n FROM film_external_id";
 export const ALIAS_COUNT_SQL="SELECT COUNT(*) AS n FROM film_alias";
+export const ALIAS_SHORT_COUNT_SQL="SELECT COUNT(*) AS n FROM film_alias WHERE kind = 'letterboxd_short_code'";
 export const REDIRECT_COUNT_SQL="SELECT COUNT(*) AS n FROM film_redirect";
+// The body page stops when the range would return more than the cap. LIMIT is the cap plus one, so the extra row is the overflow and the rest is not read.
+export const BODY_PAGE_PROBE_LIMIT=BODY_PAGE_ROW_CAP+1;
+export const BODY_CLAIMS_SQL=CLAIMS_PAGE_SQL+" LIMIT ?";
+export const BODY_ALIAS_SQL=ALIAS_PAGE_SQL+" LIMIT ?";
 export const LOOKUP_PROBE_LIMIT=LOOKUP_ROW_CAP+1;
 // Indexed cap+1 probe. The reader stops when this many rows come back and does not ask for the rest.
 // No ORDER BY: film_external_id_by_scheme_value is (scheme, value) on a rowid table, so ordering by film_id would sort every match before LIMIT. The reader sorts the accepted rows itself.
@@ -195,8 +202,10 @@ function evidenceLine(bundle){
 }
 
 // Digest of the stored rows the pass used, not of the disposition. The published aggregate stays counts only.
-export function privateDigest(bundles){
- return createHash('sha256').update(bundles.map(evidenceLine).sort().join('\n')).digest('hex');
+export function privateDigest(bundles,redirects=[]){
+ const lines=bundles.map(evidenceLine);
+ for(const row of redirects)lines.push(['redirect',String(row.from_id),String(row.to_film_id)].join('\t'));
+ return createHash('sha256').update(lines.sort().join('\n')).digest('hex');
 }
 
 export function comparePasses(left,right){
@@ -204,7 +213,32 @@ export function comparePasses(left,right){
 }
 
 // Pages are evidence bundles (claims, provenance, aliases, redirect, lookups), not classified rows. The digest is that evidence. The published report is the classification of the same bundles.
-export function reconcilePages(pages,{pageSize=PAGE_SIZE,expectedFilms}={}){
+export function corpusLookups(films){
+ const index=new Map();
+ for(const film of films){
+  for(const claim of film.claims||[]){
+   if(claim.scheme!=='tmdb'&&claim.scheme!=='letterboxd')continue;
+   const key=claim.scheme+':'+String(claim.value);
+   const list=index.get(key)||[];
+   list.push({film_id:String(film.id),trusted:Number(claim.trusted),conflicting:Number(claim.conflicting)});
+   index.set(key,list);
+  }
+ }
+ return films.map(film=>{
+  const keys=new Set();
+  for(const claim of film.claims||[]){
+   if(claim.scheme==='tmdb'||claim.scheme==='letterboxd')keys.add(claim.scheme+':'+String(claim.value));
+  }
+  for(const code of film.shortCodes||[])keys.add('letterboxd:'+String(code));
+  const historical=historicalLid(film.id);
+  if(historical)keys.add('letterboxd:'+historical);
+  const lookups={};
+  for(const key of keys)lookups[key]=index.get(key)||[];
+  return {...film,lookups};
+ });
+}
+
+export function reconcilePages(pages,{pageSize=PAGE_SIZE,expectedFilms,redirects=[]}={}){
  const films=[];
  let previous='';
  for(let index=0;index<pages.length;index++){
@@ -218,8 +252,9 @@ export function reconcilePages(pages,{pageSize=PAGE_SIZE,expectedFilms}={}){
   }
  }
  if(expectedFilms!=null&&films.length!==expectedFilms)throw new Error('coverage');
- const classified=classifyCorpus(films,film=>film.lookups);
- return {published:aggregate(classified),digest:privateDigest(films)};
+ const covered=corpusLookups(films);
+ const classified=classifyCorpus(covered,film=>film.lookups);
+ return {published:aggregate(classified),digest:privateDigest(covered,redirects),films:covered};
 }
 
 export function aggregate(films){
@@ -238,17 +273,19 @@ export function aggregate(films){
  return {films:films.length,byDisposition,byGroup,intersections,leadCount:byDisposition.lead,candidateCount:byDisposition.s10_candidate};
 }
 
-// Not an authorization. `filmCount` is a fresh count, any integer from 0 through 50,000. Pages are recomputed from it.
-// The 15,522 preflight count is one such count, not a lock. There is no per-value probe: film_external_id, film_alias and film_redirect reference film(id), and the page reads plus the three table counts are the lookup evidence when the sums match.
-// Two passes compare that evidence. Equal digests mean the two reads matched. They are not a snapshot. POST /query does not attach a bookmark, and a bookmark can change because of an unrelated write.
-export function bodyPassPlan({filmCount}={}){
- if(!Number.isInteger(filmCount)||filmCount<0)return {ok:false,decision:'count_unreadable',bodyRead:false};
+// Not an authorization. `filmCount` is a fresh count, any integer from 0 through 50,000. `redirectCount` is the fresh count of film_redirect.
+// Film pages do not send VALUE_LOOKUP_SQL. Lookups are the claim rows of the whole corpus. Redirects are their own keyset, because from_id is not a Film id.
+// A COUNT(*) may read more rows than a page cap. That budget is separate from the cap+1 on a page SELECT.
+export function bodyPassPlan({filmCount,redirectCount=0}={}){
+ if(!Number.isInteger(filmCount)||filmCount<0||!Number.isInteger(redirectCount)||redirectCount<0)return {ok:false,decision:'count_unreadable',bodyRead:false};
  if(filmCount>FILM_ROW_STOP)return {ok:false,decision:'film_row_stop',bodyRead:false};
  const pages=filmCount===0?0:Math.ceil(filmCount/PAGE_SIZE);
  const lastPageRows=filmCount===0?0:filmCount-(pages-1)*PAGE_SIZE;
  const terminalFilmPage=lastPageRows===PAGE_SIZE?1:0;
- const pageStatements=pages*5+terminalFilmPage;
- const perPass=1+3+pageStatements;
+ const filmPageStatements=pages*4+terminalFilmPage;
+ const redirectPages=redirectCount===0?1:Math.ceil(redirectCount/PAGE_SIZE);
+ const redirectTerminal=redirectCount>0&&redirectCount%PAGE_SIZE===0?1:0;
+ const perPass=5+filmPageStatements+redirectPages+redirectTerminal;
  const statementCap=perPass*2;
  return {
   ok:true,
@@ -259,20 +296,61 @@ export function bodyPassPlan({filmCount}={}){
   pages,
   lastPageRows,
   terminalFilmPages:terminalFilmPage,
-  pageStatements,
+  filmPageStatements,
+  redirectPages,
+  redirectTerminalPages:redirectTerminal,
   statementsPerPass:perPass,
   statementCap,
   pageRowCap:BODY_PAGE_ROW_CAP,
+  pageProbeLimit:BODY_PAGE_PROBE_LIMIT,
+  countStatements:5,
   rowsReadStop:statementCap*BODY_PAGE_ROW_CAP,
   rowsReadStopKind:'post_statement_accounting',
   valueLookupStatements:0,
   timeStopMs:BODY_TIME_STOP_MS,
+  metadataGetCap:3,
   consistency:'two_pass_repeatability_not_snapshot',
   bookmarkPinsSql:false,
   bookmarkGatesPass:false,
   retries:0,
   restore:false,
  };
+}
+
+// Events already received. A page that comes back with the probe limit has overflowed; the extra row is kept in the receipt and nothing further is sent.
+// A COUNT is not a page: its n may exceed the page cap. Unknown counters stay null.
+export function bodyObserve(events,{rowsReadStop=FILM_ROW_STOP*BODY_PAGE_ROW_CAP}={}){
+ let rowsRead=0,rowsWritten=0,rowsReadKnown=true,rowsWrittenKnown=true,sql=0,startedAt;
+ const report=decision=>({
+  decision,
+  sendNext:null,
+  sqlSubmissions:sql,
+  rowsRead:rowsReadKnown?rowsRead:null,
+  rowsWritten:rowsWrittenKnown?rowsWritten:null,
+  startedAt:startedAt??null,
+ });
+ if(!Array.isArray(events))return report('accounting_unknown');
+ for(const event of events){
+  if(!event||(event.kind!=='count'&&event.kind!=='page'&&event.kind!=='redirect'))return report('accounting_unknown');
+  if(typeof event.observedAt==='string'&&event.observedAt){
+   if(startedAt==null)startedAt=event.observedAt;
+   else if(Date.parse(event.observedAt)-Date.parse(startedAt)>=BODY_TIME_STOP_MS){
+    sql+=1;
+    return report('time_stop');
+   }
+  }
+  sql+=1;
+  if(!Number.isInteger(event.rowsRead)||event.rowsRead<0)rowsReadKnown=false;
+  else if(rowsReadKnown)rowsRead+=event.rowsRead;
+  if(!Number.isInteger(event.rowsWritten))rowsWrittenKnown=false;
+  else if(rowsWrittenKnown)rowsWritten+=event.rowsWritten;
+  if(event.success!==true)return report('statement_unsuccessful');
+  if(!rowsReadKnown||!rowsWrittenKnown)return report('accounting_unknown');
+  if(event.rowsWritten!==0)return report('rows_written');
+  if((event.kind==='page'||event.kind==='redirect')&&(!Number.isInteger(event.returned)||event.returned>=BODY_PAGE_PROBE_LIMIT))return report('page_overflow');
+  if(rowsRead>rowsReadStop)return report('rows_read_stop');
+ }
+ return {...report(null),sendNext:'next'};
 }
 
 // An estimate of one forward pass. It is not a total: it does not add the alias range count on top of the alias page, the cap+1 overflow row, index preflight, the terminal empty page, or the second pass.
