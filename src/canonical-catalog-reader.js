@@ -1045,8 +1045,19 @@ const IDENTITY_SQL=`SELECT f.id AS film_id FROM film f WHERE f.id IN (SELECT val
 const EXT_FILM_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))`;
 const EXT_VALUE_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND value IN (SELECT value FROM json_each(?))`;
 // Letterboxd values of every Film that holds a TMDB claim for one of the given movie ids, trusted or not. The lookup is the scheme/value index. It does not scan admissions.
-const CLAIM_SOURCE_SQL=`SELECT DISTINCT lid.value AS id FROM film_external_id tmdb JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' WHERE tmdb.scheme='tmdb' AND tmdb.value IN (SELECT value FROM json_each(?))`;
-export async function catalogClaimSourceIds(env,tmdbValues){
+const CLAIM_SOURCE_SQL=`SELECT tmdb.film_id AS film_id, lid.value AS lid FROM film_external_id tmdb LEFT JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' WHERE tmdb.scheme='tmdb' AND tmdb.value IN (SELECT value FROM json_each(?))`;
+// A physical Film id is an admission id only in the two spellings catalogMetadataFromD1 already resolves: film:tmdb:<n> and film:tmdb_<n>.
+function claimAdmissionId(filmId){
+ if(typeof filmId!=='string'||!filmId.startsWith('film:'))return null;
+ const rest=filmId.slice(5);
+ if(/^tmdb:\d+$/.test(rest))return 'tmdb_'+rest.slice(5);
+ if(/^tmdb_\d+$/.test(rest))return rest;
+ return null;
+}
+// Letterboxd values and physical TMDB admission ids of every Film that holds a TMDB claim for one of the given movie ids, trusted or conflicting. The caller passes the gate it already opened. This read checks that gate before and after the lookup.
+export async function catalogClaimSourceIds(env,tmdbValues,gate){
+ if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
+ await catalogReaderStill(env,gate);
  const values=[...new Set((tmdbValues||[]).map(String))].filter(id=>/^[1-9]\d{0,11}$/.test(id));
  if(!values.length)return [];
  const db=database(env);
@@ -1055,9 +1066,14 @@ export async function catalogClaimSourceIds(env,tmdbValues){
  try{
   for(let at=0;at<values.length;at+=TITLE_READ_CHUNK){
    const chunk=values.slice(at,at+TITLE_READ_CHUNK);
-   for(const row of await many(db,CLAIM_SOURCE_SQL,[JSON.stringify(chunk)]))if(row?.id!=null&&row.id!=='')out.push(String(row.id));
+   for(const row of await many(db,CLAIM_SOURCE_SQL,[JSON.stringify(chunk)])){
+    const physical=claimAdmissionId(row?.film_id);
+    if(physical)out.push(physical);
+    if(row?.lid!=null&&row.lid!=='')out.push(String(row.lid));
+   }
   }
  }catch(error){throw failed('canonical_read_unavailable',error);}
+ await catalogReaderStill(env,gate);
  return [...new Set(out)];
 }
 // Same rule as catalogCanonicalFilmFromD1: ALL claims of the scheme (and of the typed value when given) are

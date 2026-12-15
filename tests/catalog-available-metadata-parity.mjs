@@ -36,8 +36,8 @@ INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenanc
  ('film:eight','letterboxd','clash-lid',1,0,NULL),
  ('film:heat','letterboxd','clash-lid',0,1,NULL);
 `);
-const statements=[];
-const db=d1Standin(file,{onQuery(text){statements.push(text);}});
+const statements=[],hooks={query:null};
+const db=d1Standin(file,{onQuery(text){statements.push(text);if(hooks.query)hooks.query(text);}});
 const G1='22222222-2222-4222-8222-222222222222';
 const now=Date.now(),hour=3600000;
 const show=start=>({channelId:'c1',channel:'One',start,end:start+hour});
@@ -200,6 +200,19 @@ assert.equal(stalePrior.status,200,JSON.stringify(stalePrior.body).slice(0,400))
 assert.equal(staleNext.status,200,JSON.stringify(staleNext.body).slice(0,400));
 assert.deepEqual(comparable(staleNext.body),comparable(stalePrior.body));
 assert.equal(staleNext.body.films.find(item=>item.id==='legacy-lid').poster,'https://image.example/heat.jpg','a stale stored TMDB still resolves through the airing claim');
+sqlite(file,"UPDATE film_person_authority SET cutover='held', generation=generation+1 WHERE id=1");
+const held=await ask(false);
+assert.equal(held.status,503);
+assert.equal(held.statements.some(text=>text.includes('lid.film_id=tmdb.film_id')),false,'a held marker refuses before the claim lookup');
+const standin=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/available'),{BUCKET:bucket,FILM_PERSON_DB_OPTIONAL:'standin'},{waitUntil(){}});
+assert.equal(standin.status,200,JSON.stringify(await standin.clone().json()).slice(0,300));
+sqlite(file,"UPDATE film_person_authority SET cutover='open', generation=generation+1 WHERE id=1");
+hooks.query=text=>{if(text.includes('lid.film_id=tmdb.film_id'))sqlite(file,"UPDATE film_person_authority SET cutover='held', generation=generation+1 WHERE id=1");};
+const moved=await ask(false);
+hooks.query=null;
+sqlite(file,"UPDATE film_person_authority SET cutover='open', generation=generation+1 WHERE id=1");
+assert.equal(moved.status,503);
+assert.equal(moved.body.reason,'film_person_generation_moved');
 vm.runInContext(`catalogMetadataFinish=async function(){const error=new Error('film_person_generation_moved');error.code='film_person_generation_moved';throw error;};`,ctx);
 const closed=await ask(false);
 assert.equal(closed.status,503);

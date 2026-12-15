@@ -21,7 +21,8 @@ const current=()=>({prediction:prediction(),fingerprintHash:'f',impactFeatures:{
 function settle(){return new Promise(resolve=>setImmediate(resolve));}
 async function collect(measure){if(!measure)return;for(let i=0;i<3;i++){global.gc();await settle();}}
 
-export async function prove(N,{measure,bounded=false}={}){
+export async function prove(N,{measure,bounded=false,airing=[1,2,3],conflict=false}={}){
+const shown=conflict?[...airing,42]:[...airing];
 const now=Date.now();
 const file=migrated();
 sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"' WHERE id=1");
@@ -51,6 +52,14 @@ if(bounded){
   sql(file,'INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES '+films.join(','));
   sql(file,'INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES '+claims.join(','));
   sql(file,'INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,r2_key,content_sha256,updated_at) VALUES '+meta.join(','));
+ }
+ if(conflict){
+  const airingPayload=JSON.stringify({id:'tmdb_42',tmdbId:'42',canonicalIdentity:'tmdb:42',title:'Unresolved',original:'Unresolved',year:1999,runtime:100,genres:['Драма'],poster:null,url:null,shows:[]}).replace(/'/g,"''");
+  const witnessPayload=JSON.stringify({id:'tmdb_900000',tmdbId:'900000',canonicalIdentity:'tmdb:900000',title:'Physical',original:'Physical',year:1999,runtime:100,genres:['Драма'],poster:null,url:null,shows:[]}).replace(/'/g,"''");
+  sql(file,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:900000',1,'tmdb:42','Physical','2026-12-15T00:00:00.000Z')");
+  sql(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:900000','tmdb','42',1,0)");
+  sql(file,"INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,people_version,payload_json,r2_key,content_sha256,updated_at) VALUES ('film:tmdb:900000',1,1999,NULL,NULL,'https://image.example/physical-claim.jpg','https://letterboxd.com/film/physical/','[]',NULL,'{}',NULL,NULL,'2026-12-15T00:00:00.000Z')");
+  sql(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES ('tmdb_42','42','movie','tmdb:42',NULL,'"+G1+"',1,'current','"+airingPayload+"'),('tmdb_900000','900000','movie','tmdb:900000',NULL,'"+G1+"',1,'current','"+witnessPayload+"')");
  }
 }
 
@@ -85,7 +94,7 @@ const bucket={
  async put(key,value){puts.push(key);records.set(key,JSON.parse(value));return {etag:'e'};},
  async list(){return {objects:[],truncated:false};}
 };
-const programme={runId:G1,updatedAt:new Date(now).toISOString(),films:[],catalogFilms:[1,2,3].map(n=>({id:'tmdb_'+n,tmdbId:String(n),title:'Film '+n,shows:[show(now-hour)]}))};
+const programme={runId:G1,updatedAt:new Date(now).toISOString(),films:[],catalogFilms:shown.map(n=>({id:'tmdb_'+n,tmdbId:String(n),title:'Film '+n,shows:[show(now-hour)]}))};
 const watchlist={updatedAt:new Date(now).toISOString(),films:[]};
 const PublishedEpg={
  async currentGeneration(){return {programmeRunId:G1,phase:'published',fence:'fence',generation:1};},
@@ -98,7 +107,7 @@ const DiscoveryAuthority={
  readFilmAdmission:Authority.readFilmAdmission,
  routeRead(env,key,options){
   const next=priorMode.value&&options?{...options}:options;
-  if(priorMode.value&&next){if(bounded){delete next.wideFields;delete next.wideTmdbIds;}else delete next.fields;}
+  if(priorMode.value&&next){if(bounded){delete next.onlyTmdbIds;delete next.titleWitness;}else delete next.fields;}
   return Authority.routeRead(env,key,next);
  }
 };
@@ -137,7 +146,7 @@ const worker=context.worker;
 const profileKey=vm.runInContext('profileKey',context),enrichmentKey=vm.runInContext('ENRICHMENT_KEY',context);
 records.set(profileKey,{version:1,profileHash:'p1'});
 records.set('metadata.json',{});
-records.set(enrichmentKey+'view-index.json',{tmdb_1:current(),tmdb_2:current(),tmdb_3:current()});
+records.set(enrichmentKey+'view-index.json',Object.fromEntries(shown.map(n=>['tmdb_'+n,current()])));
 if(bounded)context.PredictionViewRead={async select(){return {async read(keys){const index=records.get(enrichmentKey+'view-index.json')||{};const byKey={};for(const key of keys)byKey[key]=index[key]?{state:'present',filmId:'film:'+key,entry:index[key]}:{state:'absent',filmId:'film:'+key};return {byKey};},async recovery(){return {ready:true,deniesPrediction:()=>false,deniesFingerprint:()=>false,materiallyStale:()=>false};},async still(){}};}};
 const env={BUCKET:bucket,DB:db};
 
@@ -160,6 +169,7 @@ assert.equal(slim.status,200,JSON.stringify(slim.body).slice(0,300));
 assert.ok(full.body.films.length>0&&slim.body.films.length>0);
 const comparable=body=>{const copy=structuredClone(body);delete copy.generatedAt;delete copy.window;return copy;};
 assert.deepEqual(comparable(slim.body),comparable(full.body),'field projection and the route response stay equivalent');
+if(conflict)assert.equal(slim.body.films.find(film=>String(film.tmdbId)==='42').poster,'https://image.example/physical-claim.jpg');
 assert.deepEqual(puts,[]);
 if(measure&&!bounded){
  assert.ok(slim.bytes<full.bytes*0.85, 'field rows '+slim.bytes+' vs payload rows '+full.bytes);

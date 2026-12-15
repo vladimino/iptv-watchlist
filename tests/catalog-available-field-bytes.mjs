@@ -5,4 +5,6 @@ import {prove} from './catalog-available-field-bytes-lib.mjs';
 
 const films=await prove(4,{measure:false});
 assert.ok(films>0);
-console.log('catalog-available-field-bytes core films '+films);
+const closed=await prove(6,{measure:false,bounded:true,conflict:true});
+assert.ok(closed>0);
+console.log('catalog-available-field-bytes core films '+films+' closed '+closed);
