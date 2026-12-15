@@ -6,8 +6,9 @@ import path from 'node:path';
 import {renderSql} from '../scripts/d1-adapter.mjs';
 import {R2HarnessError,createBudget} from '../scripts/film-search-r2-harness.mjs';
 import {
- SERVING_CAPS,classifySql,deriveInputs,explainShapes,openServingDb,runMeasurement,
+ PRODUCTION_DATABASE,SERVING_CAPS,classifySql,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runMeasurement,
 } from '../scripts/film-search-serving-harness.mjs';
+import {createW2Adapter} from '../scripts/film-search-w2-adapter.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
 assert.equal(classifySql("SELECT film_id,year,poster FROM film_metadata WHERE film_id IN (?,?)").bucket,'title-hydration');
@@ -15,6 +16,8 @@ assert.equal(classifySql('SELECT film_id,year,runtime,genres_json FROM film_meta
 assert.equal(classifySql('SELECT from_id,to_film_id FROM film_redirect WHERE to_film_id IN (?) ORDER BY from_id LIMIT ?').bucket,'title-hydration');
 assert.equal(classifySql('SELECT film_id FROM watchlist_film WHERE film_id IN (?)',['SELECT id,original_title FROM film WHERE id IN (?)']).bucket,'title-hydration');
 assert.equal(classifySql('SELECT film_id FROM watchlist_film WHERE film_id IN (?)',["SELECT film_id,name_id,term,src_mask FROM film_search_term INDEXED BY film_search_term_by_film WHERE film_id IN (?) AND kind='name' ORDER BY film_id,name_id"]).bucket,'probe');
+assert.equal(classifySql('SELECT film_id FROM watchlist_film WHERE film_id IN (?)').bucket,'probe');
+assert.equal(classifySql("SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key='' AND film_id>? ORDER BY film_id LIMIT ?").bucket,'driver-returned');
 assert.throws(()=>classifySql('SELECT secret FROM film'),error=>error.code==='unknown_sql');
 
 const queries=deriveInputs({name:[{term:'abyss',count:2}],gram:[{term:'aaa',count:1},{term:'abb',count:501}],token:[{term:'ab',count:3}]});
@@ -33,14 +36,15 @@ let sent=0;
 const missing=world(async()=>{sent+=1;return {results:[],meta:null};});
 await assert.rejects(missing.db.prepare('SELECT version FROM schema_contract WHERE id=1').all(),error=>error.code==='provider_meta_invalid');
 assert.equal(sent,1);
-assert.equal(missing.budget.rowsWritten,null);
+assert.equal(missing.budget.totalsUnknown,true);
+assert.equal(missing.budget.rowsWrittenKnown||0,0);
 await assert.rejects(missing.db.prepare('SELECT version FROM schema_contract WHERE id=1').all());
 assert.equal(sent,1,'a missing meta stops before the next send');
 
 sent=0;
 const wrote=world(async()=>{sent+=1;return {results:[],meta:{rows_read:0,rows_written:1,duration:1}};});
 await assert.rejects(wrote.db.prepare('SELECT version FROM schema_contract WHERE id=1').all(),error=>error.code==='provider_wrote_rows');
-assert.equal(wrote.budget.rowsWritten,1);
+assert.equal(wrote.budget.rowsWrittenKnown,1);
 await assert.rejects(wrote.db.prepare('SELECT version FROM schema_contract WHERE id=1').all());
 assert.equal(sent,1);
 
@@ -61,7 +65,7 @@ let failedSends=0;
 const failed=world(async()=>{failedSends+=1;throw new Error('down');});
 await assert.rejects(failed.db.prepare('SELECT version FROM schema_contract WHERE id=1').all(),error=>error.code==='provider_dispatch');
 assert.equal(failedSends,1);
-assert.equal(failed.budget.rowsWritten,null);
+assert.equal(failed.budget.totalsUnknown,true);
 await assert.rejects(failed.db.prepare('SELECT version FROM schema_contract WHERE id=1').all());
 assert.equal(failedSends,1,'a failed dispatch stops the queued sibling');
 
@@ -89,7 +93,7 @@ UPDATE film_person_authority SET mode='d1', generation=2 WHERE id=1;
 UPDATE owner_review_authority SET mode='d1', generation=1, writes='open' WHERE id=1;
 INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:retired','film:tmdb:1','2026-12-01T00:00:00.000Z');
 INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','2026-12-01T00:00:00.000Z');
-INSERT INTO film_search_sort (film_id,sort_key,unnamed) VALUES ('film:tmdb:1','abyss',0),('film:tmdb:2','above',0);
+INSERT INTO film_search_sort (film_id,sort_key,unnamed) VALUES ('film:tmdb:1','abyss',0),('film:tmdb:2','above',0)${Array.from({length:24},(_,i)=>`,('film:tmdb:${i+3}','m${i+3}',0)`).join('')}${Array.from({length:30},(_,i)=>`,('film:tmdb:${i+470}','',1)`).join('')};
 INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES
  ('name','abyss','film:tmdb:1',0,1),('name','above','film:tmdb:2',0,1),
  ('gram','aby','film:tmdb:1',0,1),('gram','aaa','film:tmdb:1',0,1),('token','ab','film:tmdb:1',0,1),('token','abyss','film:tmdb:1',0,1);
@@ -97,7 +101,9 @@ INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES
 const dense=Array.from({length:501},(_,i)=>`('gram','abb','film:tmdb:${i+1}',0,1)`).join(',');
 const seeded=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+seed+'INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES '+dense+';',encoding:'utf8'});
 if(seeded.status!==0)throw new Error(String(seeded.stderr).slice(0,800));
+const seen=[];
 function send(sql,params){
+ seen.push(sql.replace(/\s+/g,' '));
  const rendered=renderSql(sql,params||[]);
  const result=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+rendered+';',encoding:'utf8'});
  if(result.status!==0)throw Object.assign(new Error('sqlite'),{code:'provider_dispatch'});
@@ -106,9 +112,18 @@ function send(sql,params){
 }
 const report=await runMeasurement({send});
 assert.notEqual(report.status,'STOP',JSON.stringify({stop:report.stop,current:report.current}));
-assert.equal(report.rowsWritten,0);
+assert.equal(report.rowsWrittenKnown,0);
+assert.equal(report.rowsWrittenUnknown,false);
+assert.equal(report.rowsReadProvider,report.rowsReadMeasured);
 assert.ok(report.classes.length===8);
 const byId=Object.fromEntries(report.classes.map(item=>[item.classId,item]));
+assert.equal(byId.browse.pages.length,3);
+assert.equal(byId.browse.pages[2].next,false);
+assert.ok(seen.some(sql=>sql.includes("unnamed=1 AND sort_key='' AND film_id>?")));
+assert.ok(seen.some(sql=>sql.includes('owner_review_authority')));
+assert.ok(seen.some(sql=>sql.includes('film_redirect WHERE to_film_id')));
+assert.equal(typeof byId.browse.pages[0].indexLag,'number');
+assert.equal(typeof byId.browse.pages[0].workBound,'boolean');
 for(const id of ['exact_name','prefix_name','substring_rare','substring_dense','short_tokens','browse','alphabetical_text','watchlist_filter']){
  assert.equal(byId[id].incomplete,false,id+' '+JSON.stringify({reason:byId[id].reason,pages:byId[id].pages.map(page=>({plan:page.plan,items:page.items,witnesses:page.witnesses}))}));
 }
@@ -119,4 +134,51 @@ const missingSample=await runMeasurement({send,samples:{name:[],gram:[],token:[]
 assert.equal(missingSample.status,'INCOMPLETE');
 assert.equal(missingSample.classes.find(item=>item.classId==='exact_name').incomplete,true);
 assert.equal(missingSample.classes.find(item=>item.classId==='browse').incomplete,false);
+const fill=sqliteSync(['-bail',file],{input:"INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES "+Array.from({length:25},(_,i)=>`('name','abyss','film:tmdb:${i+3}',0,1)`).join(',')+';',encoding:'utf8'});
+if(fill.status!==0)throw new Error(String(fill.stderr).slice(0,400));
+const phaseMiss=await runMeasurement({send,samples:{name:[],gram:[{term:'abyss',count:1}],token:[]}});
+const rare=phaseMiss.classes.find(item=>item.classId==='substring_rare');
+assert.equal(rare.incomplete,true);
+assert.equal(rare.pages[0].witnesses.includes('gram'),false);
+assert.equal(rare.pages[0].witnesses.includes('exact'),true);
+let continuations=0;
+const stoppedPage=await runMeasurement({send:async(sql,params)=>{
+ if(sql.includes('unnamed=1')&&sql.includes('film_id>?')){continuations+=1;if(continuations===1)throw new R2HarnessError('cap_rows','stop after the completed browse pages');}
+ return send(sql,params);
+}});
+assert.equal(stoppedPage.status,'STOP');
+const stoppedBrowse=stoppedPage.classes.find(item=>item.classId==='browse');
+assert.ok(stoppedBrowse.pages.length>=2);
+assert.ok(stoppedBrowse.pages[0].statements>=1);
+function adapter(handler){
+ return createW2Adapter({readOnly:true,databaseId:PRODUCTION_DATABASE,timeoutMs:10000,target:{accountId:'a'.repeat(32),apiToken:'test'},fetchImpl:async(url,init)=>{
+  const body=handler(url,init);
+  return {ok:true,json:async()=>body,status:200};
+ }});
+}
+const described={success:true,result:{uuid:PRODUCTION_DATABASE,name:'iptv'}};
+const wroteHttp=await runAgainstAdapter(adapter((url,init)=>{
+ if(init.method==='GET')return described;
+ return {success:true,result:[{success:true,results:[],meta:{rows_read:1,rows_written:2,duration:1}}]};
+}),{samples:{name:[],gram:[],token:[]}});
+assert.equal(wroteHttp.status,'STOP');
+assert.equal(wroteHttp.rowsWrittenKnown,2);
+assert.equal(wroteHttp.rowsWrittenUnknown,false);
+assert.ok(wroteHttp.rowsReadMeasured>=1);
+const missingHttp=await runAgainstAdapter(adapter((url,init)=>{
+ if(init.method==='GET')return described;
+ return {success:true,result:[{success:true,results:[],meta:{}}]};
+}),{samples:{name:[],gram:[],token:[]}});
+assert.equal(missingHttp.status,'STOP');
+assert.equal(missingHttp.rowsReadProvider,null);
+assert.equal(missingHttp.rowsWrittenUnknown,true);
+const down=await runAgainstAdapter(adapter(()=>{throw new Error('down');}),{samples:{name:[],gram:[],token:[]}});
+assert.equal(down.status,'STOP');
+assert.equal(down.sends,0);
+const slowIdentity=await runAgainstAdapter(adapter(async(url,init)=>{
+ if(init.method==='GET'){await new Promise(resolve=>setTimeout(resolve,20));return described;}
+ return {success:true,result:[{success:true,results:[],meta:{rows_read:0,rows_written:0,duration:1}}]};
+}),{budget:Object.assign(createBudget({...SERVING_CAPS,msCall:5}),{sends:0,attempted:0}),samples:{name:[],gram:[],token:[]}});
+assert.equal(slowIdentity.status,'STOP');
+assert.equal(slowIdentity.sends,0);
 fs.rmSync(root,{recursive:true,force:true});

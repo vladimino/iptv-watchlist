@@ -58,6 +58,7 @@ const EXACT=new Map([
  ['SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0 ORDER BY sort_key,film_id LIMIT ?',{bucket:'driver-returned',role:'reader',witness:'walk'}],
  ['SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0 AND (sort_key,film_id)>(?,?) ORDER BY sort_key,film_id LIMIT ?',{bucket:'driver-returned',role:'reader',witness:'walk'}],
  ["SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key='' ORDER BY film_id LIMIT ?",{bucket:'driver-returned',role:'reader',witness:'walk'}],
+ ["SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key='' AND film_id>? ORDER BY film_id LIMIT ?",{bucket:'driver-returned',role:'reader',witness:'walk'}],
  ["SELECT film_id FROM film_search_term WHERE kind='gram' AND term=? LIMIT ?",{bucket:'driver-returned',role:'reader',witness:'set'}],
  ["SELECT film_id FROM film_search_term WHERE kind='token' AND term>=? AND term<? LIMIT ?",{bucket:'driver-returned',role:'reader',witness:'set'}],
  ['SELECT film_id FROM watchlist_film LIMIT ?',{bucket:'driver-returned',role:'reader',witness:'set'}],
@@ -82,8 +83,7 @@ export function classifySql(sql,siblings=null){
  if(shape===WATCHLIST_IN){
   const around=(siblings||[]).map(shapeOf);
   const hydration=around.some(item=>item.startsWith('SELECT id,original_title FROM film'));
-  const probe=around.some(item=>item.includes('film_search_term_by_film')||item.startsWith('SELECT film_id,sort_key,unnamed'));
-  if(hydration===probe)throw new R2HarnessError('unknown_sql','watchlist membership has no single call site',{shape});
+  // Hydration always reads the title in the same batch. A probe batch, including a watchlist-only batch, does not.
   return {shape,bucket:hydration?'title-hydration':'probe',role:'reader'};
  }
  const found=EXACT.get(shape);
@@ -105,13 +105,18 @@ function bucketTotals(entries){
  return buckets;
 }
 
-export function reconcile(entries,work){
+export function reconcile(entries,body){
+ const work=body.work||body;
  const reader=entries.filter(entry=>entry.role==='reader');
  const rows=reader.reduce((sum,entry)=>sum+entry.rows,0);
  if(rows!==work.rowsRead)throw new R2HarnessError('reconcile','reader rows do not match work.rowsRead',{rows,rowsRead:work.rowsRead});
+ if(reader.length!==work.statements)throw new R2HarnessError('reconcile','reader statements do not match work.statements',{statements:reader.length,work:work.statements});
+ const probeCount=reader.filter(entry=>entry.bucket==='probe'||entry.bucket==='driver-returned').length;
+ if(probeCount!==work.probeStatements)throw new R2HarnessError('reconcile','driver statements are not folded into probeStatements',{probeCount,probeStatements:work.probeStatements});
  return {
   buckets:bucketTotals(entries),
   readerRows:rows,
+  readerStatements:reader.length,
   collaboratorRows:entries.filter(entry=>entry.role==='collaborator').reduce((sum,entry)=>sum+entry.rows,0),
   providerRows:entries.reduce((sum,entry)=>sum+(entry.meta?.rows_read||0),0),
   driverRows:work.driverRows,
@@ -119,9 +124,15 @@ export function reconcile(entries,work){
   probeStatements:work.probeStatements,
   hydrationStatements:work.hydrationStatements,
   empty:work.empty===true,
-  workBound:work.workBound===true,
-  indexLag:work.indexLag,
+  workBound:body.workBound===true,
+  indexLag:body.indexLag??null,
  };
+}
+
+function noteMeta(budget,meta){
+ if(!metaOk(meta)){budget.totalsUnknown=true;return;}
+ budget.rowsReadMeasured=(budget.rowsReadMeasured||0)+meta.rows_read;
+ budget.rowsWrittenKnown=(budget.rowsWrittenKnown||0)+meta.rows_written;
 }
 
 function metaOk(meta){
@@ -144,15 +155,15 @@ export function openServingDb({send,budget}){
    let answer;
    try{answer=await send(sql,params);}
    catch(error){
-    budget.rowsWritten=null;
-    throw latchStop(budget,error instanceof R2HarnessError?error:new R2HarnessError('provider_dispatch',String(error?.code||error?.message||'dispatch_failed')));
+    noteMeta(budget,error?.knownMeta);
+    throw latchStop(budget,error instanceof R2HarnessError?error:new R2HarnessError(error?.code||'provider_dispatch',String(error?.message||'dispatch_failed')));
    }
    const elapsed=Date.now()-started;
    if(!metaOk(answer?.meta)){
-    budget.rowsWritten=null;
+    noteMeta(budget,null);
     throw latchStop(budget,new R2HarnessError('provider_meta_invalid','missing or invalid provider meta'));
    }
-   budget.rowsWritten=(budget.rowsWritten||0)+answer.meta.rows_written;
+   noteMeta(budget,answer.meta);
    if(elapsed>(budget.caps.msCall??SERVING_CAPS.msCall))budget.callOverrun=true;
    entries.push({...found,rows:answer.results.length,meta:answer.meta,ms:elapsed});
    return {results:answer.results,meta:answer.meta};
@@ -218,8 +229,11 @@ function receipt(budget,extra){
   attempted:budget.attempted||0,
   sends:budget.sends||0,
   metadataGets:budget.metadataGets||0,
-  rowsReadProvider:budget.rowsReadProvider||0,
-  rowsWritten:budget.rowsWritten??null,
+  identityMs:budget.identityMs??null,
+  rowsReadMeasured:budget.rowsReadMeasured||0,
+  rowsReadProvider:budget.totalsUnknown?null:budget.rowsReadMeasured||0,
+  rowsWrittenKnown:budget.rowsWrittenKnown||0,
+  rowsWrittenUnknown:budget.totalsUnknown===true,
   classes:extra.classes||[],
   current:extra.current||null,
   buckets:bucketTotals(extra.entries||[]),
@@ -242,7 +256,9 @@ export async function runMeasurement({send,samples=null,budget=null}){
    const q=queries[klass.id];
    if(klass.needsQ&&!q){classes.push({classId:klass.id,incomplete:true,reason:'no_sample',pages:[]});continue;}
    const input=inputForClass(klass,q);
-   const pages=[];
+   const held={classId:klass.id,incomplete:true,pages:[],elapsedMs:0};
+   classes.push(held);
+   const pages=held.pages;
    let cursor=null;
    for(let page=0;page<SERVING_CAPS.pagesPerClass;page+=1){
     if(page>0&&!cursor)break;
@@ -255,13 +271,13 @@ export async function runMeasurement({send,samples=null,budget=null}){
     if(active.callOverrun)throw latchStop(active,new R2HarnessError('cap_call','provider call exceeded 10s'));
     if(response.http!==200)throw latchStop(active,new R2HarnessError('page_http','page refused',{http:response.http}));
     const pageEntries=opened.entries.slice(before);
-    const account=reconcile(pageEntries,response.body.work);
+    const account=reconcile(pageEntries,response.body);
     const observed=page===0&&witnessed(klass,pageEntries,response.body);
-    pages.push({plan:response.body.work.plan,items:(response.body.items||[]).length,next:Boolean(response.body.next),latencyMs,observed,witnesses:[...new Set(pageEntries.map(entry=>entry.witness).filter(Boolean))],account});
+    pages.push({plan:response.body.work.plan,items:(response.body.items||[]).length,next:Boolean(response.body.next),latencyMs,observed,workBound:response.body.workBound===true,indexLag:response.body.indexLag??null,statements:account.readerStatements,readerRows:account.readerRows,witnesses:[...new Set(pageEntries.map(entry=>entry.witness).filter(Boolean))],account});
+    held.elapsedMs+=latencyMs;
     cursor=response.body.next??null;
    }
-   const observed=pages.some(item=>item.observed);
-   classes.push({classId:klass.id,incomplete:!observed,pages});
+   held.incomplete=!pages.some(item=>item.observed);
    current=null;
   }
   const incomplete=classes.some(item=>item.incomplete);
@@ -293,6 +309,7 @@ const EXPECTED_PLAN={
  ["SELECT film_id,name_id FROM film_search_term WHERE kind='gram' AND term=? ORDER BY film_id,name_id LIMIT ?"]:'film_search_term',
  ["SELECT term,film_id,name_id FROM film_search_term WHERE kind='token' AND term>=? AND term<? ORDER BY term,film_id,name_id LIMIT ?"]:'film_search_term',
  ['SELECT sort_key,film_id FROM film_search_sort WHERE unnamed=0 ORDER BY sort_key,film_id LIMIT ?']:'film_search_sort',
+ ["SELECT film_id FROM film_search_sort WHERE unnamed=1 AND sort_key='' AND film_id>? ORDER BY film_id LIMIT ?"]:'film_search_sort',
  ["SELECT film_id,name_id,term,src_mask FROM film_search_term INDEXED BY film_search_term_by_film WHERE film_id IN (?) AND kind='name' ORDER BY film_id,name_id"]:'film_search_term_by_film',
  ['SELECT from_id,to_film_id FROM film_redirect WHERE to_film_id IN (?) ORDER BY from_id LIMIT ?']:'film_redirect',
 };
@@ -300,15 +317,21 @@ const EXPECTED_PLAN={
 export function explainShapes(file){
  return SQL_SHAPES.map(sql=>{
   const found=classifySql(sql,sql===WATCHLIST_IN?[sql,'SELECT id,original_title FROM film WHERE id IN (?)']:null);
-  const binds=Array.from({length:(sql.match(/\?/g)||[]).length},(_,index)=>index%2===0?'name':'a');
+  const binds=sql.split('?').slice(0,-1).map(before=>{
+   if(/LIMIT\s*$/i.test(before))return 8;
+   if(/name_id(?:,name_id)?\)?>\(?$/i.test(before))return 0;
+   if(/film_id(?:,name_id)?\)?>\(?$/i.test(before)||/IN\s*\($/i.test(before))return 'film:tmdb:1';
+   if(/(?:>|>=|term<)\s*$/i.test(before))return 'a';
+   return 'abyss';
+  });
   const rendered=renderSql(sql,binds);
   const result=spawnSync('sqlite3',[file],{input:'EXPLAIN QUERY PLAN '+rendered+';',encoding:'utf8'});
   if(result.status!==0)throw new Error(result.stderr||'explain failed');
   const plan=result.stdout.trim();
   const expect=EXPECTED_PLAN[sql];
-  if(expect&&!plan.includes(expect))throw new Error('plan missing '+expect+' for '+found.shape);
+  if(expect&&(!plan.includes(expect)||!plan.includes('SEARCH')))throw new Error('plan is not an indexed lookup of '+expect+' for '+found.shape+'\n'+plan);
   return {bucket:found.bucket,role:found.role,shape:found.shape,plan,expect:expect||null};
- });
+});
 }
 
 export function planText(){
@@ -323,31 +346,55 @@ export function planText(){
  };
 }
 
+export async function runAgainstAdapter(adapter,{budget=createBudget(SERVING_CAPS),samples={name:[],gram:[],token:[]}}={}){
+ budget.startedAt=budget.startedAt||Date.now();
+ budget.sends=budget.sends||0;
+ budget.attempted=budget.attempted||0;
+ budget.metadataGets=(budget.metadataGets||0)+1;
+ const identityStarted=Date.now();
+ let identity;
+ try{identity=await adapter.describe();}
+ catch(error){
+  budget.identityMs=Date.now()-identityStarted;
+  latchStop(budget,error instanceof R2HarnessError?error:new R2HarnessError(error?.code||'provider_dispatch',String(error?.message||error)));
+  return receipt(budget,{status:'STOP',entries:[]});
+ }
+ budget.identityMs=Date.now()-identityStarted;
+ if(budget.identityMs>(budget.caps.msCall??SERVING_CAPS.msCall)){
+  latchStop(budget,new R2HarnessError('cap_call','identity read exceeded 10s'));
+  return receipt(budget,{status:'STOP',entries:[]});
+ }
+ if(identity.uuid!==PRODUCTION_DATABASE||identity.name!=='iptv'){
+  latchStop(budget,new R2HarnessError('identity','provider identity is not production iptv'));
+  return receipt(budget,{status:'STOP',entries:[]});
+ }
+ const send=async(sql,params)=>{
+  try{
+   const answer=await adapter.exportRead(renderSql(sql,params));
+   return {results:answer.rows,meta:answer.meta};
+  }catch(error){
+   const meta=adapter.requests.at(-1)?.metas?.[0];
+   if(meta)error.knownMeta={rows_read:meta.rows_read,rows_written:meta.rows_written,duration:meta.duration};
+   throw error;
+  }
+ };
+ return runMeasurement({send,budget,samples});
+}
+
 async function productionRun(){
  const started=Date.now();
  const budget=createBudget(SERVING_CAPS);
  budget.startedAt=started;
- budget.sends=0;
- budget.attempted=0;
- budget.rowsWritten=0;
- budget.metadataGets=0;
  const accountId=process.env.D1_BACKFILL_ACCOUNT_ID||'';
  const apiToken=process.env.D1_BACKFILL_API_TOKEN||'';
  const databaseId=process.env.D1_BACKFILL_DATABASE_ID||PRODUCTION_DATABASE;
  try{
   if(databaseId!==PRODUCTION_DATABASE)throw new R2HarnessError('configuration','database is not the production iptv uuid');
-  const adapter=createW2Adapter({readOnly:true,databaseId,timeoutMs:SERVING_CAPS.msCall,target:{accountId,apiToken}});
-  budget.metadataGets=1;
-  const identity=await adapter.describe();
-  if(identity.uuid!==PRODUCTION_DATABASE||identity.name!=='iptv')throw new R2HarnessError('identity','provider identity is not production iptv');
-  const send=async(sql,params)=>{
-   const answer=await adapter.exportRead(renderSql(sql,params));
-   return {results:answer.rows,meta:answer.meta};
-  };
-  const report=await runMeasurement({send,budget});
+  const adapter=createW2Adapter({readOnly:true,databaseId,timeoutMs:budget.caps.msCall??SERVING_CAPS.msCall,target:{accountId,apiToken}});
+  const report=await runAgainstAdapter(adapter,{budget});
   return {...report,identity:'iptv'};
  }catch(error){
-  latchStop(budget,error instanceof R2HarnessError?error:new R2HarnessError('stop',String(error?.message||error)));
+  latchStop(budget,error instanceof R2HarnessError?error:new R2HarnessError(error?.code||'stop',String(error?.message||error)));
   return {...receipt(budget,{status:'STOP',entries:[]}),identity:null};
  }
 }
