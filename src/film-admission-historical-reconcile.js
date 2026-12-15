@@ -208,8 +208,8 @@ export function privateDigest(bundles,redirects=[]){
  return createHash('sha256').update(lines.sort().join('\n')).digest('hex');
 }
 
-export function comparePasses(left,right){
- if(privateDigest(left)!==privateDigest(right))throw new Error('pass_mismatch');
+export function comparePasses(left,right,leftRedirects=[],rightRedirects=leftRedirects){
+ if(privateDigest(left,leftRedirects)!==privateDigest(right,rightRedirects))throw new Error('pass_mismatch');
 }
 
 // Pages are evidence bundles (claims, provenance, aliases, redirect, lookups), not classified rows. The digest is that evidence. The published report is the classification of the same bundles.
@@ -279,6 +279,7 @@ export function aggregate(films){
 export function bodyPassPlan({filmCount,redirectCount=0}={}){
  if(!Number.isInteger(filmCount)||filmCount<0||!Number.isInteger(redirectCount)||redirectCount<0)return {ok:false,decision:'count_unreadable',bodyRead:false};
  if(filmCount>FILM_ROW_STOP)return {ok:false,decision:'film_row_stop',bodyRead:false};
+ if(redirectCount>FILM_ROW_STOP)return {ok:false,decision:'redirect_row_stop',bodyRead:false};
  const pages=filmCount===0?0:Math.ceil(filmCount/PAGE_SIZE);
  const lastPageRows=filmCount===0?0:filmCount-(pages-1)*PAGE_SIZE;
  const terminalFilmPage=lastPageRows===PAGE_SIZE?1:0;
@@ -317,40 +318,82 @@ export function bodyPassPlan({filmCount,redirectCount=0}={}){
  };
 }
 
-// Events already received. A page that comes back with the probe limit has overflowed; the extra row is kept in the receipt and nothing further is sent.
-// A COUNT is not a page: its n may exceed the page cap. Unknown counters stay null.
-export function bodyObserve(events,{rowsReadStop=FILM_ROW_STOP*BODY_PAGE_ROW_CAP}={}){
- let rowsRead=0,rowsWritten=0,rowsReadKnown=true,rowsWrittenKnown=true,sql=0,startedAt;
- const report=decision=>({
+export function bodySlots(plan){
+ if(!plan||plan.ok!==true)return [];
+ const one=['count:film','count:claims','count:alias','count:alias_short','count:redirect'];
+ for(let index=0;index<plan.pages;index++)one.push('page:film','page:claims','page:alias','page:alias_range');
+ for(let index=0;index<plan.terminalFilmPages;index++)one.push('page:film');
+ for(let index=0;index<plan.redirectPages+plan.redirectTerminalPages;index++)one.push('redirect');
+ return one.concat(one);
+}
+
+// The response already in hand is folded before the stop. A COUNT is not a page overflow. Completion needs the plan's slot list and covered:true.
+// The 15-minute check is the clock on the responses, not a guarantee made before the statement runs.
+export function bodyObserve(events,{plan,covered}={}){
+ const slots=bodySlots(plan);
+ let rowsRead=0,rowsWritten=0,rowsReadKnown=true,rowsWrittenKnown=true,sql=0,startedAt,previousAt;
+ const report=(decision,sendNext)=>({
   decision,
-  sendNext:null,
+  sendNext,
   sqlSubmissions:sql,
   rowsRead:rowsReadKnown?rowsRead:null,
   rowsWritten:rowsWrittenKnown?rowsWritten:null,
   startedAt:startedAt??null,
  });
- if(!Array.isArray(events))return report('accounting_unknown');
+ if(!plan||plan.ok!==true||slots.length!==plan.statementCap)return report('plan_unreadable',null);
+ if(!Array.isArray(events))return report('accounting_unknown',null);
  for(const event of events){
-  if(!event||(event.kind!=='count'&&event.kind!=='page'&&event.kind!=='redirect'))return report('accounting_unknown');
-  if(typeof event.observedAt==='string'&&event.observedAt){
-   if(startedAt==null)startedAt=event.observedAt;
-   else if(Date.parse(event.observedAt)-Date.parse(startedAt)>=BODY_TIME_STOP_MS){
-    sql+=1;
-    return report('time_stop');
-   }
-  }
+  const expected=slots[sql];
   sql+=1;
-  if(!Number.isInteger(event.rowsRead)||event.rowsRead<0)rowsReadKnown=false;
+  if(!Number.isInteger(event?.rowsRead)||event.rowsRead<0)rowsReadKnown=false;
   else if(rowsReadKnown)rowsRead+=event.rowsRead;
-  if(!Number.isInteger(event.rowsWritten))rowsWrittenKnown=false;
+  if(!Number.isInteger(event?.rowsWritten))rowsWrittenKnown=false;
   else if(rowsWrittenKnown)rowsWritten+=event.rowsWritten;
-  if(event.success!==true)return report('statement_unsuccessful');
-  if(!rowsReadKnown||!rowsWrittenKnown)return report('accounting_unknown');
-  if(event.rowsWritten!==0)return report('rows_written');
-  if((event.kind==='page'||event.kind==='redirect')&&(!Number.isInteger(event.returned)||event.returned>=BODY_PAGE_PROBE_LIMIT))return report('page_overflow');
-  if(rowsRead>rowsReadStop)return report('rows_read_stop');
+  if(sql>plan.statementCap)return report('statement_cap',null);
+  const stamp=typeof event?.observedAt==='string'?Date.parse(event.observedAt):NaN;
+  const clockBad=!Number.isFinite(stamp)||(previousAt!=null&&stamp<previousAt);
+  if(Number.isFinite(stamp)){
+   if(startedAt==null)startedAt=event.observedAt;
+   previousAt=stamp;
+  }
+  if(!event||event.name!==expected)return report('unexpected_statement',null);
+  if(event.success!==true)return report('statement_unsuccessful',null);
+  if(!rowsReadKnown||!rowsWrittenKnown||clockBad)return report(clockBad&&rowsReadKnown&&rowsWrittenKnown?'clock_unreadable':'accounting_unknown',null);
+  if(event.rowsWritten!==0)return report('rows_written',null);
+  if(startedAt!=null&&stamp-Date.parse(startedAt)>=plan.timeStopMs)return report('time_stop',null);
+  if((event.name.startsWith('page:')||event.name==='redirect')&&(!Number.isInteger(event.returned)||event.returned>=plan.pageProbeLimit))return report('page_overflow',null);
+  if(rowsRead>plan.rowsReadStop)return report('rows_read_stop',null);
  }
- return {...report(null),sendNext:'next'};
+ const done=sql===plan.statementCap;
+ return report(done?(covered===true?null:'coverage_unproven'):null,done?null:slots[sql]??null);
+}
+
+// Counts are checked before any lookup map is built. A short claim list stops; it does not become an empty lookup.
+export function reconcileBody({films,claims,shortCodes,aliasRangeTotal,redirects,filmCount,claimCount,aliasCount,shortCount,redirectCount,pageSize=PAGE_SIZE}){
+ if(!Array.isArray(films)||films.length!==filmCount)throw new Error('coverage');
+ if(!Array.isArray(claims)||claims.length!==claimCount)throw new Error('claim_coverage');
+ if(!Array.isArray(shortCodes)||shortCodes.length!==shortCount)throw new Error('alias_short_coverage');
+ if(aliasRangeTotal!==aliasCount)throw new Error('alias_range_coverage');
+ if(!Array.isArray(redirects)||redirects.length!==redirectCount)throw new Error('redirect_coverage');
+ const ids=new Set(films.map(film=>String(film.id)));
+ if(claims.some(row=>!ids.has(String(row.film_id))))throw new Error('claim_coverage');
+ if(shortCodes.some(row=>!ids.has(String(row.film_id))))throw new Error('alias_short_coverage');
+ if(new Set(redirects.map(row=>String(row.from_id))).size!==redirects.length)throw new Error('redirect_coverage');
+ const byId=new Map();
+ for(const film of films){
+  if(byId.has(film.id))throw new Error('coverage');
+  byId.set(film.id,{...film,canonicalIdentity:film.canonicalIdentity??film.canonical_identity??null,claims:[],shortCodes:[],redirectTo:null});
+ }
+ for(const claim of claims)byId.get(claim.film_id).claims.push(claim);
+ for(const alias of shortCodes)byId.get(alias.film_id).shortCodes.push(alias.value);
+ for(const redirect of redirects){
+  const film=byId.get(redirect.from_id);
+  if(film)film.redirectTo=redirect.to_film_id;
+ }
+ const ordered=[...byId.values()];
+ const pages=[];
+ for(let index=0;index<ordered.length;index+=pageSize)pages.push(ordered.slice(index,index+pageSize));
+ return reconcilePages(pages.length?pages:[[]],{pageSize,expectedFilms:filmCount,redirects});
 }
 
 // An estimate of one forward pass. It is not a total: it does not add the alias range count on top of the alias page, the cap+1 overflow row, index preflight, the terminal empty page, or the second pass.
