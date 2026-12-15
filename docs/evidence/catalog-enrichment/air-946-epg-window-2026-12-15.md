@@ -16,9 +16,10 @@ The cited Insights counts (9,136 calls and 4,909,086 rows read on 14 Dec, 4,683 
 | --- | --- | ---: | --- |
 | `SELECT MAX(claim_expires_at) … claim_expires_at>?` | `SEARCH published_epg_stage` | 8,034 | the later live claim |
 | the same filter `ORDER BY claim_expires_at DESC LIMIT 1` | `SCAN` plus a temporary b-tree | 8,040 | the same claim |
-| the `MAX` after `CREATE INDEX published_epg_stage_live_claim ON published_epg_stage (claim_expires_at) WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL` on a copy | `SEARCH` using that index | 18 | the same claim |
+| the `MAX` after `CREATE INDEX published_epg_stage_live_claim ON published_epg_stage (claim_expires_at) WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL` on a copy | `` `--SEARCH published_epg_stage USING INDEX published_epg_stage_live_claim (claim_expires_at>?) `` | 18 | the same claim |
+| the `LIMIT 1` form on that copy | the same index search | 15 | the same claim |
 
-`LIMIT 1` does not reduce the work. The partial index does, from 8,034 steps to 18, and it does not change the answer. That index is not in the tree: a numbered migration needs an assigned number and its own apply approval. The 5-second reuse and the 15-second recheck stay as they are.
+`LIMIT 1` does not reduce the work on this SQLite. The partial index does, from 8,034 steps to 18, and it does not change the answer. Those step counts are the observed run. The core suite does not require the unindexed statement to stay above a number, so a later planner cannot fail delivery by making the scan cheaper. The comparison lives in the nightly scenario `epg-publication-window`. The index is not in the tree: a numbered migration needs an assigned number and its own apply approval. The 5-second reuse and the 15-second recheck stay as they are.
 
 ## Answers that stay
 

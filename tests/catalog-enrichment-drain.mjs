@@ -11,6 +11,7 @@ import * as D from '../src/catalog-enrichment-drain.js';
 import * as S from '../src/catalog-enrichment-store.js';
 import {publishGeneration} from '../src/published-epg.js';
 import {CODE_VERSION} from '../src/catalog-enrichment-producer.js';
+import {nonFunctional} from './suite-gate.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-drain-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -326,8 +327,8 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  assert.equal((await D.epgPublicationWindow(live.env,base)).evidence,'epg_stage');
  assert.deepEqual(live.seen.map(sql=>sql.includes('published_epg_stage')?'stage':'lease'),['stage'],'a live stage does not also read the lease');
 }
-// Same local database, 2,000 finished stages plus two live claims. The current MAX and an ORDER BY LIMIT 1 both visit the history. A partial index on a copy of that file does not. VM steps are SQLite work, not billed rows_read.
-{
+// Same local database, 2,000 finished stages plus two live claims. Nightly only: the core suite does not require a planner cost.
+await nonFunctional('epg-publication-window',async()=>{
  const {spawnSync}=await import('node:child_process');
  const w=world(0);
  const base=Date.parse(T);
@@ -342,20 +343,19 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
   const run=text=>{const out=spawnSync('sqlite3',[file],{input:'.stats vmstep\nEXPLAIN QUERY PLAN '+text+';\n'+text+';\n',encoding:'utf8'});assert.equal(out.status,0,out.stderr);return out.stdout;};
   const plain=run(current),other=run(limited);
   const steps=text=>Number(/VM-steps: (\d+)\s*$/.exec(text)[1]);
-  return {plainSteps:steps(plain),limitSteps:steps(other),plainPlan:plain,limitPlan:other,answer:Number(plain.trim().split('\n').filter(line=>/^\d+$/.test(line)).pop())};
+  const answer=text=>Number(text.trim().split('\n').filter(line=>/^\d+$/.test(line)).pop());
+  const plan=text=>{const row=text.split('\n').find(line=>line.includes('published_epg_stage'));assert.ok(row,text);return row.trim();};
+  return {maxSteps:steps(plain),limitSteps:steps(other),maxPlan:plan(plain),limitPlan:plan(other),maxAnswer:answer(plain),limitAnswer:answer(other)};
  };
  const before=measure(w.file);
  const copy=w.file+'-idx';
  fs.copyFileSync(w.file,copy);
  assert.equal(spawnSync('sqlite3',[copy],{input:"CREATE INDEX published_epg_stage_live_claim ON published_epg_stage (claim_expires_at) WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL;\n",encoding:'utf8'}).status,0);
  const after=measure(copy);
- assert.equal(before.answer,base+20_000);
- assert.equal(after.answer,before.answer);
- assert.ok(before.plainSteps>1000&&after.plainSteps<100,`current ${before.plainSteps} indexed ${after.plainSteps}`);
- assert.ok(before.limitSteps>=before.plainSteps,'ORDER BY LIMIT 1 is not cheaper on the current indexes');
+ for(const item of [before,after]){assert.equal(item.maxAnswer,base+20_000);assert.equal(item.limitAnswer,base+20_000);}
  assert.match(fs.readFileSync('src/catalog-enrichment-drain.js','utf8'),/SELECT MAX\(claim_expires_at\) AS expiresAt FROM published_epg_stage/);
- console.log('AIR-946 epg window vm '+before.plainSteps+' -> '+after.plainSteps+' limit '+before.limitSteps+' plan '+before.plainPlan.split('\n')[0]+' / '+after.plainPlan.split('\n').find(line=>line.includes('published_epg_stage')));
-}
+ console.log('AIR-946 epgWindowPlanRow> MAX '+before.maxSteps+' '+before.maxPlan+' LIMIT '+before.limitSteps+' '+before.limitPlan+' indexed MAX '+after.maxSteps+' '+after.maxPlan+' LIMIT '+after.limitSteps+' '+after.limitPlan);
+});
 
 // ---- a contention failure defers the Film DURABLY with a short backoff and never touches the 72 h clock ----
 {
