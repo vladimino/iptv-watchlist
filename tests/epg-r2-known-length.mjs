@@ -215,6 +215,7 @@ try{
  assert.equal(body.sawReentry,true);
  assert.equal(body.storedSize,body.sharedSize);
  assert.ok(body.storedSize>1_000_000,'stored '+body.storedSize);
+ assert.ok(body.programmeSize>0&&body.catalogSize>0);
  assert.equal(body.authoritative,true);
  assert.equal(body.programmeRunId,RUN);
  assert.equal(body.generation,2);

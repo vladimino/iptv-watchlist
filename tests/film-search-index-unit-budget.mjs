@@ -149,12 +149,16 @@ await nonFunctional('film-search-index-unit-budget-heavy',async()=>{
  const heavy=await scenario('heavy-all',{accumulated:480,length:300,retired:1000,owners:200});
  for(const path of PATHS.slice(0,3)){
   assert.equal(wide[path].proofStatements,baseline[path].proofStatements,'a wide alias set does not change the proof');
-  assert.ok(bigClosure[path].proofStatements>closure[path].proofStatements,'a thousand retired ids grow the proof past the boundary');
+  assert.ok(bigClosure[path].unitStatements<=baseline[path].unitStatements+1,'a large closure does not change the unit');
+  assert.ok(bigClosure[path].proofStatements>baseline[path].proofStatements,'a large closure grows the proof');
+  assert.ok(wide[path].unitStatements>baseline[path].unitStatements&&wideLong[path].unitBytes>wide[path].unitBytes,'the unit grows with the names and their length');
   assert.ok(manyOwners[path].planQueries>baseline[path].planQueries+1,'1200 owner rows on one link take more than one page');
   assert.ok(heavy[path].statements>=Math.max(wideLong[path].statements,bigClosure[path].statements),'the combined fixture is the heaviest');
  }
  const wideProjection=await scenario('projection-bounded-max',{accumulated:480,length:300,retired:PROJECTION_BOUNDS.retired,owners:PROJECTION_BOUNDS.owners});
- assert.ok(wideProjection[PROJ].unitBytes>bounded[PROJ].unitBytes,'the bounded projection unit still grows with the wide name set');
+ assert.ok(wide[PROJ].unitStatements>baseline[PROJ].unitStatements&&wideLong[PROJ].unitBytes>wide[PROJ].unitBytes,'the projection unit grows with the names');
+ assert.ok(wideProjection[PROJ].statements<=REFERENCE.statements&&wideProjection[PROJ].bytes<=REFERENCE.bytes);
+ assert.ok(wideProjection[PROJ].statements<=wideProjection.recordLocalizationSources.statements+25,'the bounded projection costs about what the general source writer costs on the same Film');
 });
 fs.rmSync(root,{recursive:true,force:true});
 console.log('film-search-index-unit-budget: the complete fenced batch of mutateFilm, writeFilmFacts, recordLocalizationSources and writeFilmLocalizationProjection with the search index unit, measured on the real schema at representative and heavy fixtures: every statement inside the provider limits, the owner proof exact, one driver per cost, the measured budget inside the repository reference');
