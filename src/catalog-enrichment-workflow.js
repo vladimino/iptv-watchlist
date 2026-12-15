@@ -55,6 +55,19 @@ const ID=/^ce-[a-z0-9-]{1,60}$/;
 const nowIso=clock=>typeof clock==='function'?clock():new Date().toISOString();
 const text=value=>JSON.stringify(value);
 
+// ---- the orchestration failure boundary (AIR-814; ADR 0219 decision 2, ADR 0244 decision 3, ADR 0247 D2) ----
+// A storage error thrown by an ORCHESTRATION call of the instance body (the control and run-record reads, the park, retire and resume moves, the handover compare-and-swap and its readback, the runnable re-checks) used to escape `run`:
+// the platform ended the instance as `errored` 100-240 ms after its last successful step (D1 "overloaded", six of six instances inspected), leaving the tick it had just worked unfinished and the work unowned until the lease and the
+// reconcile recovered it. The drain callback already turns the same failure into `error_backoff`; these calls now follow the SAME semantics instead of a second, fatal one: the failure is logged by PHASE (a fixed vocabulary and a
+// failure class, never the message), the instance HOLDS on the existing ADR 0098 tiers (the `hold-N` event wait is a platform step and writes nothing, so the hold never depends on a successful park write) and the next round starts
+// from a FRESH control and run-record read. Nothing is retried blindly (no compare-and-swap, create or drain step is repeated), nothing already committed is replayed, no successor, owner or version witness is overwritten, and an
+// unknown outcome never seals. A handover whose compare-and-swap has an unknown outcome is decided by a fresh readback of the run record; when that cannot be read either, the instance ends and the standing recovery (the reconcile
+// cron and `kick`, which read the record and the lease) takes over. No tick is closed or rewritten here: an unfinished tick stays `started` and its totals stay UNKNOWN (ADR 0247).
+export const ORCHESTRATION_PHASES=Object.freeze(['run_record_read','control','retire','park','park_recheck','hold_park','hold_resume','handover_read','handover_cas','handover_readback','idle_retire','idle_recheck','idle_resume']);const failureClass=error=>{let message='';try{message=String(error&&typeof error==='object'?error.message??'':'')+' '+String(error&&typeof error==='object'&&error.cause&&typeof error.cause==='object'?error.cause.message??'':'');}catch{message='';}return /overloaded/i.test(message)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database/i.test(message)?'d1_error':'other';};
+function logOrchestrationFailure(phase,instance,round,error){
+ try{console.warn(JSON.stringify({event:'catalog_enrichment_orchestration_failed',phase:ORCHESTRATION_PHASES.includes(phase)?phase:'unknown',instance:ID.test(String(instance))?instance:null,round:Number.isInteger(round)?round:null,class:failureClass(error)}));}catch{/* logging never changes the outcome */}
+}
+
 // ---- the runtime version witness (AIR-729 D4) ----
 // The Worker version (`CF_VERSION_METADATA.id`) of the code that is ACTUALLY executing this instance, read by the instance body itself (never by the kick/create caller, never from a cached step result) and recorded in the run record
 // BEFORE the first effect of each writing step it executes (inside its callback). It names the Worker version, the namespace of the deployments list, so it needs no timestamp or UUID-equality inference. A record without it is unknown and blocks only the D4 GO.
@@ -164,17 +177,28 @@ export async function run(rawEnv,payload,step,deps={}){
   void wakeAt;
  };
  let last='none';
- // the occurrence cursor of the run: carried across the steps of this instance and, through the run record, across a handover
- let occAfter=(await readRunRecord(env)).record.occAfter??null;
+ // the occurrence cursor of the run: carried across the steps of this instance and, through the run record, across a handover (read once, in the first round that can read it)
+ let occAfter=null,occLoaded=false;
  // INSTANCE-level accounting: the statements every executed step issued (failed calls included) accumulate across the steps of this instance, so the instance hands over at its own budget instead of every step starting
  // from zero; a replayed (cached) step issues nothing and adds nothing.
- let stepSpent=0,errorRounds=0;
+ let stepSpent=0,errorRounds=0,orchestrationRounds=0;
  const spentNow=()=>stepSpent+orchestration.statements;
  const stepBase=deps.stepBudget||STEP_BUDGET;
  const base=deps.budget||BUDGET;
+ // One orchestration call under the failure boundary: -> {ok:true,value} | {ok:false,error}. It never throws and issues nothing of its own.
+ const guarded=async(phase,round,call)=>{try{return {ok:true,value:await call()};}catch(error){logOrchestrationFailure(phase,id,round,error);return {ok:false,error};}};
+ // The hold of a failed ORCHESTRATION call: the ADR 0098 tiers (1, 5, 15, 60 minutes), a platform event wait that writes nothing and that a kick ends early. The counter is reset by every drain step that made its own progress.
+ const holdAfterFailure=async round=>{orchestrationRounds++;await sleepFor('hold-'+round,Math.max(1000,DEFER_MINUTES[Math.min(orchestrationRounds-1,DEFER_MINUTES.length-1)]*60000),null);};
  for(let round=0;round<MAX_ROUNDS;round++){
-  const control=await readControl(env);
-  if(control.state!=='active'){await settle(env,id,'retired');return {stop:control.state==='paused'?'paused':'not_active',rounds:round};}
+  if(!occLoaded){
+   const record=await guarded('run_record_read',round,()=>readRunRecord(env));
+   if(!record.ok){await holdAfterFailure(round);continue;}
+   occAfter=record.value.record.occAfter??null;occLoaded=true;
+  }
+  const controlRead=await guarded('control',round,()=>readControl(env));
+  if(!controlRead.ok){await holdAfterFailure(round);continue;}
+  const control=controlRead.value;
+  if(control.state!=='active'){await guarded('retire',round,()=>settle(env,id,'retired'));return {stop:control.state==='paused'?'paused':'not_active',rounds:round};}
   // the remaining instance budget bounds this step; with less left than one step needs, the instance hands over without starting it
   const spent=spentNow();
   const remaining={...base,statements:base.statements-spent,handoverAt:base.handoverAt-spent};
@@ -193,6 +217,7 @@ export async function run(rawEnv,payload,step,deps={}){
   });
   stepSpent+=Number(result.counts?.statements)||0;
   if(result.occurrenceAfter!==undefined)occAfter=result.occurrenceAfter;
+  if(result.stop!=='error_backoff')orchestrationRounds=0;
   // the terminal outbox entry and the owed episode transitions of this step reach the Events Log at EVERY terminal tick boundary, including a step continuation and an error or backoff stop
   await deliverOwed(env,Date.parse(nowIso(clock)));
   // a step that ended only at its own slice is NOT a handover of the instance: the next step continues here while the instance budget lasts
@@ -200,30 +225,49 @@ export async function run(rawEnv,payload,step,deps={}){
   last=result.stop;
   if(result.stop==='handover'){
    // the predecessor records the successor by compare-and-swap, creates it (idempotent by id) and stops; the successor re-checks the runnable work in full
-   const run0=await readRunRecord(env);
+   const read0=await guarded('handover_read',round,()=>readRunRecord(env));
+   if(!read0.ok){await holdAfterFailure(round);continue;} // nothing was written: a fresh decision in the next round
+   const run0=read0.value;
    // the successor is strictly newer than this instance and than the record: it can never be this instance's own id
    const seq=Math.max(run0.record.seq,Number(id.slice(3))||0)+1,successor=instanceId(seq);
-   if(await casRunRecord(env,run0,{phase:'running',instance:successor,seq,wakeAt:null,successor:null,at:nowIso(clock),occAfter})){
-    const created=await createInstance(env,successor);
-    if(!created.ok){await settle(env,id,'retired');return {stop:'handover_failed',reason:created.reason};}
+   const swapped=await guarded('handover_cas',round,()=>casRunRecord(env,run0,{phase:'running',instance:successor,seq,wakeAt:null,successor:null,at:nowIso(clock),occAfter}));
+   let landed=swapped.ok&&swapped.value===true;
+   if(!swapped.ok){
+    // UNKNOWN outcome (the swap may have committed and only its reply or readback been lost): never swap again and never create on a guess. Hold, then decide from a fresh readback of the record itself.
+    await holdAfterFailure(round);
+    const back=await guarded('handover_readback',round,()=>readRunRecord(env));
+    // unreadable: neither this instance's continuing nor a successor's creation can be justified; the instance ends and the standing recovery (reconcile, kick: the record and the lease) takes over
+    if(!back.ok)return {stop:'handover_unconfirmed',rounds:round+1};
+    landed=back.value.exists&&back.value.record.instance===successor&&back.value.record.seq===seq;
+    if(!landed)continue; // the swap did not land (or another writer moved the record): decide again from fresh reads
+   }
+   if(landed){
+    const created=await createInstance(env,successor); // idempotent by id: an instance that already exists is attached
+    if(!created.ok){await guarded('retire',round,()=>settle(env,id,'retired'));return {stop:'handover_failed',reason:created.reason};}
     return {stop:'handover',successor};
    }
    continue; // another writer moved the record: re-read and decide again
   }
   if(result.stop==='parked'){
-   // intent first, then the re-check: runnable work cancels the park
-   const parked=await settle(env,id,'parked',{wakeAt:result.wakeAt});
-   if(await hasRunnable(env,{now:nowIso(clock)})){await settle(env,id,'running');continue;}
+   // intent first, then the re-check: runnable work cancels the park. A park that cannot be written is not an intent: the instance holds and decides again from fresh reads instead of sleeping on it.
+   const parked=await guarded('park',round,()=>settle(env,id,'parked',{wakeAt:result.wakeAt}));
+   if(!parked.ok){await holdAfterFailure(round);continue;}
+   const runnable=await guarded('park_recheck',round,()=>hasRunnable(env,{now:nowIso(clock)}));
+   if(!runnable.ok){await holdAfterFailure(round);continue;} // an unknown verdict is not "nothing runnable"
+   if(runnable.value){await guarded('hold_resume',round,()=>settle(env,id,'running'));continue;}
    const ms=result.wakeAt?Math.max(0,Date.parse(result.wakeAt)-Date.parse(nowIso(clock))):MAX_WAIT_MS;
    await sleepFor('park-'+round,ms,result.wakeAt);
-   await settle(env,id,'running');
-   void parked;
+   await guarded('hold_resume',round,()=>settle(env,id,'running'));
    continue;
   }
   if(result.stop==='idle'){
-   await settle(env,id,'retired');
+   const retired=await guarded('idle_retire',round,()=>settle(env,id,'retired'));
+   if(!retired.ok){await holdAfterFailure(round);continue;}
    // the terminal empty-queue exit uses the same protocol: intent durable, then the re-check. The generation is captured BEFORE the re-check and bound to the seal.
-   if(await recheckRunnable(env,{clock,requireRetired:false})){await settle(env,id,'running');continue;}
+   // An unreadable re-check is UNKNOWN: it never seals and never answers idle, the instance holds and works on from fresh reads.
+   const recheck=await guarded('idle_recheck',round,()=>recheckRunnable(env,{clock,requireRetired:false}));
+   if(!recheck.ok){await holdAfterFailure(round);await guarded('idle_resume',round,()=>settle(env,id,'running'));continue;}
+   if(recheck.value){await guarded('idle_resume',round,()=>settle(env,id,'running'));continue;}
    return {stop:'idle',rounds:round+1};
   }
   // YIELD (the narrow EPG hold) and ERROR BACKOFF are deliberate holds, not an absence of work: the instance parks until the holder's lease expiry, or by the ADR 0098 tiers (1, 5, 15 minutes, then hourly) after repeated
@@ -232,17 +276,18 @@ export async function run(rawEnv,payload,step,deps={}){
    errorRounds=result.stop==='error_backoff'?errorRounds+1:0;
    const now=Date.parse(nowIso(clock));
    const until=result.stop==='yield'&&result.wakeAt?Date.parse(result.wakeAt):now+DEFER_MINUTES[Math.min(errorRounds-1,DEFER_MINUTES.length-1)]*60000;
-   await settle(env,id,'parked',{wakeAt:new Date(until).toISOString()});
+   // The park is the announced intent for a kick; the hold itself (a platform event wait) does not depend on it, so a park that cannot be written is logged and the instance still holds.
+   await guarded('hold_park',round,()=>settle(env,id,'parked',{wakeAt:new Date(until).toISOString()}));
    await sleepFor('hold-'+round,Math.max(1000,until-now),null);
-   await settle(env,id,'running');
+   await guarded('hold_resume',round,()=>settle(env,id,'running'));
    continue;
   }
   errorRounds=0;
   if(result.stop==='generation_moved'){continue;}
-  await settle(env,id,'retired');
+  await guarded('retire',round,()=>settle(env,id,'retired'));
   return {stop:result.stop,rounds:round+1};
  }
- await settle(env,id,'retired');
+ await guarded('retire',MAX_ROUNDS,()=>settle(env,id,'retired'));
  return {stop:last==='none'?'rounds':last,rounds:MAX_ROUNDS};
 }
 // Records the version of the code executing THIS instance in the run record, by the same compare-and-swap as every other move of it. Never for a record that names another instance (a stale owner cannot overwrite a newer one), never
