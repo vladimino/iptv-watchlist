@@ -197,16 +197,27 @@ async function lbaCompare(env,parsed,origin){
   items.push(item);
  }
  items.sort((a,b)=>a.lid<b.lid?-1:a.lid>b.lid?1:0);
+ // The stage marker is read once. Open stage compares rating and watched from the relational rows and does not require the legacy record. Before a flip the record loop below is unchanged.
+ let archiveFacts=null;
+ if(typeof PersonalStageA!=='undefined'&&PersonalStageA.previewArchiveFacts)archiveFacts=await PersonalStageA.previewArchiveFacts(env,items.filter(item=>item.state==='compared').map(item=>({letterboxd:item.lid,tmdb:item.tmdb})));
+ const stageOpen=archiveFacts&&archiveFacts.authority==='d1';
+ if(archiveFacts&&archiveFacts.authority==='unavailable'){for(const item of items)if(item.state==='compared'){item.state='unverified';item.reason=archiveFacts.reason||'stage_a_unavailable';}}
  // Which films have a record: a record key exists only behind a link index alias, so a film none of whose aliases is in
  // the index has no record to read and meets only the scan summaries.
  const toRead=[];
- for(const item of items){
+ if(!stageOpen&&!(archiveFacts&&archiveFacts.authority==='unavailable'))for(const item of items){
   if(item.state!=='compared')continue;
   if(!factsReadable){item.state='unverified';item.reason='links_unavailable';continue;}
   const links_={letterboxd:item.lid,tmdb:item.tmdb},factKey=LetterboxdFacts.plannedKey(linkIndex,links_);
   if(!factKey){item.state='alias_conflict';continue;}
   item.factKey=factKey;
   if(LetterboxdFacts.aliasesOf(links_).some(alias=>linkIndex[alias]))toRead.push(item);
+ }
+ if(stageOpen)for(const item of items){
+  if(item.state!=='compared'||item.factKey)continue;
+  const factKey=LetterboxdFacts.plannedKey({},{letterboxd:item.lid,tmdb:item.tmdb});
+  if(!factKey){item.state='alias_conflict';continue;}
+  item.factKey=factKey;
  }
  // One request-wide cap on fact-record GETs. A redirect hop counts. The budget is reserved synchronously before each
  // GET, six films at a time, and a film whose hop does not fit is unverified: the stub is not compared.
@@ -245,23 +256,15 @@ async function lbaCompare(env,parsed,origin){
  for(const item of pending){item.state='unverified';item.reason='record_read_limit';}
  const floorsSource={filmsList:lbaSummaryValue(filmsList.value),watchlist:lbaSummaryValue(watchlist.value)};
  for(const item of items){
-  if(item.state!=='compared'&&item.state!=='unverified')continue;
-  let personal=null;
-  if(typeof PersonalStageA!=='undefined'&&PersonalStageA.previewPersonalFacts){
-   personal=await PersonalStageA.previewPersonalFacts(env,{letterboxd:item.lid,tmdb:item.tmdb});
-   if(personal.authority==='unavailable'){item.state='unverified';item.reason=personal.reason||'stage_a_unavailable';item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
-   if(personal.authority==='d1'&&item.state==='unverified'&&['links_unavailable','record_unavailable','record_converging','record_read_limit'].includes(item.reason)){
-    item.state='compared';delete item.reason;
-    if(!item.factKey)item.factKey=LetterboxdFacts.plannedKey({},{letterboxd:item.lid,tmdb:item.tmdb});
-   }
-  }
   if(item.state==='unverified'){item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
   if(item.state!=='compared')continue;
   const value=stored.get(item);
   const record=value?JSON.parse(JSON.stringify(value)):LetterboxdFacts.emptyRecord(item.factKey,{letterboxd:item.lid,tmdb:item.tmdb});
   record.factKey=record.factKey||item.factKey;
   const floors={...await LetterboxdFacts.summaryObservations('films-list',floorsSource.filmsList,item.lid,record.factKey),...await LetterboxdFacts.summaryObservations('watchlist',floorsSource.watchlist,item.lid,record.factKey)};
-  if(personal&&personal.authority==='d1'){
+  if(stageOpen){
+   const personal=archiveFacts.byKey[item.lid+'\0'+(item.tmdb==null?'':String(item.tmdb))];
+   if(!personal||personal.reason){item.state='unverified';item.reason=personal?.reason||'stage_a_film_unresolved';item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
    if('rating' in item.facts){if(personal.rating)record.rating=personal.rating;else delete record.rating;if(personal.ratingFloor)floors.rating=personal.ratingFloor;else delete floors.rating;}
    if('watched' in item.facts){if(personal.watched)record.watched=personal.watched;else delete record.watched;if(personal.watchedFloor)floors.watched=personal.watchedFloor;else delete floors.watched;}
   }
@@ -286,6 +289,10 @@ async function lbaCompare(env,parsed,origin){
   if(!later||later.fence!==publishedFence)changed.push('published_epg_authority');
  }
  if(filmPersonGate)await CanonicalCatalogReader.catalogReaderStill(env,filmPersonGate);
+ if(stageOpen&&typeof PersonalStageA!=='undefined'&&PersonalStageA.stageAMarker){
+  const later=await PersonalStageA.stageAMarker(env);
+  if(later.authority!=='d1'||later.generation!==archiveFacts.generation)changed.push('stage_a_marker');
+ }
  const ratedAdmission=typeof LetterboxdRatedAdmission==='undefined'?null:LetterboxdRatedAdmission.classifyArchive({films:parsed.films,matches});
  return {
   filmPersonGate,sources,omitted:LBA_OMITTED,receipt:receiptState,matches,hypothesis,indexSummary:index.summary,items,ratedAdmission,

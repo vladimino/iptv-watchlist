@@ -65,10 +65,17 @@ vm.runInContext(scoped('src/letterboxd-admission-documents.js', 'LetterboxdAdmis
 context.PersonalStageA = PersonalStageA;
 const execution = {waitUntil() {}};
 let dbFile = freshFile();
+let queryLog = null, moveMarkerOnFactRead = false;
 const env = () => ({BUCKET: bucket, DB: d1Standin(dbFile, {onBatch: async statements => {
+  const text = statements.map(item => item.text).join('\n');
+  if (queryLog) queryLog.push(text);
+  if (moveMarkerOnFactRead && text.includes('FROM personal_fact') && text.includes('personal_floor') && text.includes('flip_generation AS flip')) {
+    moveMarkerOnFactRead = false;
+    sqlite(dbFile, "UPDATE personal_stage SET state='held' WHERE stage='A'");
+  }
   if (!fault) return;
-  const text = statements.map(item => item.text + JSON.stringify(item.params || [])).join('\n');
-  if (fault(text)) {fault = null; throw new Error('injected batch loss');}
+  const rendered = statements.map(item => item.text + JSON.stringify(item.params || [])).join('\n');
+  if (fault(rendered)) {fault = null; throw new Error('injected batch loss');}
 }})});
 
 async function encode(init) {
@@ -313,7 +320,7 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
   const staleObservation = (id, value) => ({value, observedAt: '2026-12-01T00:00:00.000Z', source: 'letterboxd_export', sourceRef: 'stale', observationId: id});
   assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/links.json', null, {'letterboxd:a1': 'tmdb-101', 'tmdb:101': 'tmdb-101'})).saved);
   assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/films/tmdb-101.json', null, {schemaVersion: 1, factKey: 'tmdb-101', links: {letterboxd: 'a1', tmdb: '101'}, rating: staleObservation('c'.repeat(64), 5), watched: staleObservation('d'.repeat(64), true)})).saved);
-  assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/scans/films-list.json', null, {schemaVersion: 1, scanId: 'stale-scan', observedAt: '2026-12-01T00:00:00.000Z', films: {a1: 5}})).saved);
+  assert.ok((await ratings.putOwned(env(), 'letterboxd/facts/scans/films-list.json', null, {schemaVersion: 1, scanId: 'stale-scan', observedAt: '2026-12-01T00:00:00.000Z', total: 1, films: {a1: 5}})).saved);
   const old = '2026-01-01T00:00:00.000Z';
   sqlite(dbFile, "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-01T00:00:00.000Z');"
     + "INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_key,observation_id,rev,updated_at) VALUES "
@@ -322,15 +329,46 @@ const shaOf = async bytes => [...new Uint8Array(await crypto.subtle.digest('SHA-
     + "INSERT INTO personal_floor (film_id,kind,value,observed_at,source,source_key,observation_id,updated_at) VALUES "
     + "('film:tmdb:101','rating',2,'" + old + "','letterboxd_export','letterboxd:a1','" + 'a'.repeat(64) + "','" + old + "'),"
     + "('film:tmdb:101','watched',1,'" + old + "','letterboxd_export','letterboxd:a1','" + 'b'.repeat(64) + "','" + old + "');");
+  queryLog = [];
   const seen = await preview(bytesOf());
+  const factBatches = queryLog.filter(text => text.includes('FROM personal_fact'));
+  queryLog = null;
+  assert.equal(factBatches.length, 1, 'rating and watched are read in one batch');
+  assert.match(factBatches[0], /flip_generation AS flip/);
+  assert.match(factBatches[0], /personal_floor/);
   assert.equal(seen.status, 200, JSON.stringify(seen.body));
   const compared = seen.body.details.updates.rows.find(item => item.code === 'a1');
   assert.equal(compared.outcomes.rating, 'replaces');
   assert.equal(compared.outcomes.watched, 'replaces');
+  const issued = await confirm(bytesOf(), seen.body, 'apply-key-air903-floor');
+  assert.equal(issued.status, 200, JSON.stringify(issued.body));
+  const written = await apply(bytesOf(), issued.body.confirmation);
+  assert.equal(written.status, 200, JSON.stringify(written.body));
+  const storedFacts = rows(dbFile, "SELECT kind,value,observed_at FROM personal_fact WHERE film_id='film:tmdb:101' ORDER BY kind");
+  assert.equal(storedFacts.find(row => row.kind === 'rating').value, 4);
+  assert.equal(storedFacts.find(row => row.kind === 'rating').observed_at, '2026-10-20T08:15:00.000Z');
+  assert.equal(rows(dbFile, "SELECT observation_id FROM personal_floor WHERE film_id='film:tmdb:101' AND kind='rating'")[0].observation_id, 'a'.repeat(64));
+  const replay = await apply(bytesOf(), issued.body.confirmation);
+  assert.equal(replay.status, 200, JSON.stringify(replay.body));
+  assert.equal(replay.body.replayed, true);
   sqlite(dbFile, "DELETE FROM film_external_id");
   const unresolved = await preview(bytesOf());
   const unresolvedItem = unresolved.body.details.unverified.rows.find(item => item.code === 'a1');
   assert.equal(unresolvedItem.held, 'stage_a_film_unresolved');
+}
+
+// The marker is rechecked in the fact batch. A move there fails the preview closed.
+{
+  seed();
+  sqlite(dbFile, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:101',2,'tmdb:101','Synthetic','2026-10-01T00:00:00.000Z');"
+    + "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:101','tmdb','101',1,0),('film:tmdb:101','letterboxd','a1',1,0);"
+    + "INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('A','open',1,1,'2026-12-01T00:00:00.000Z');");
+  moveMarkerOnFactRead = true;
+  const moved = await preview(bytesOf());
+  assert.equal(moveMarkerOnFactRead, false);
+  assert.equal(moved.status, 200, JSON.stringify(moved.body).slice(0, 500));
+  const movedItem = moved.body.details.unverified.rows.find(item => item.code === 'a1');
+  assert.equal(movedItem.held, 'stage_not_open');
 }
 
 console.log('AIR-910 Admin recovery at admission d1: retired Worker prefix, accepted apply, intent resume, receipt replay passed');

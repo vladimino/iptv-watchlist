@@ -44,7 +44,7 @@ async function filmOf(db,links){
  return lid.filmId||movie.filmId||null;
 }
 
-export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,attach=null,rewrite=false}={}){
+export async function writeObservations(env,{factKey,links,observations,floors,extra,identity=null,lidOnly=false,attach=null,rewrite=false,archive=false}={}){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return {handled:false};
  if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
@@ -72,9 +72,12 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
   const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,compatBump:true,guards});
   outcomes.push({fact:item.fact,outcome:written.outcome,observationId:item.observation.observationId});
  }
- for(const [kind,floor] of Object.entries(floors||{})){
-  if((kind!=='rating'&&kind!=='watched')||!floor)continue;
-  await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards});
+ // An archive import does not publish a legacy scan floor into the open stage. Scan producers call this without `archive` and keep their floor write.
+ if(!archive){
+  for(const [kind,floor] of Object.entries(floors||{})){
+   if((kind!=='rating'&&kind!=='watched')||!floor)continue;
+   await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards});
+  }
  }
  return {handled:true,result:{factKey,filmId,record,outcomes,relational:true}};
 }
@@ -99,26 +102,79 @@ export async function readCommittedFact(env,filmId,kind){
 }
 
 function mapped(kind,row){return row?rowObservation(kind,row):null;}
+const CHUNK=80;
+const chunks=list=>{const out=[];for(let i=0;i<list.length;i+=CHUNK)out.push(list.slice(i,i+CHUNK));return out;};
+const linkKey=(links)=>String(links?.letterboxd??'')+'\0'+(links?.tmdb==null?'':String(links.tmdb));
 
-// Preview of rating and watched for one film. The marker is read on its own: a missing fact table after a recorded flip is unavailable, not a return to documents. An unresolved or conflicting identity is that typed reason, not an empty fact.
-export async function previewPersonalFacts(env,links){
+async function markerBatch(db,statements){
+ let out;
+ try{out=await db.batch([db.prepare(STAGE_SQL).bind(),...statements]);}
+ catch(error){if(/no such table/i.test(String(error?.message||error)))return {moved:{authority:'unavailable',reason:'stage_unreadable'}};throw error;}
+ const marker=openMarker(out[0].results?.[0]);
+ if(marker.authority!=='d1')return {moved:marker.authority==='legacy'?{authority:'unavailable',reason:'stage_not_open'}:marker};
+ return {out,marker};
+}
+
+// One routing read of the marker, then bounded set reads of claims, facts and floors. Every fact batch rechecks the marker. Legacy means the caller keeps documents.
+export async function previewArchiveFacts(env,linksList){
  const db=database(env);
  if(!db)return {authority:'legacy',reason:'no_database'};
  let markerRow;
  try{markerRow=await db.prepare(STAGE_SQL).bind().first();}
  catch(error){if(/no such table/i.test(String(error?.message||error)))return {authority:'legacy'};return {authority:'unavailable',reason:'stage_unreadable'};}
- const marker=openMarker(markerRow);
- if(marker.authority!=='d1')return marker;
- let filmId;
- try{filmId=await filmOf(db,links||{});}
- catch(error){if(error&&error.code==='stage_a_identity_conflict')return {authority:'unavailable',reason:'stage_a_identity_conflict'};throw error;}
- if(!filmId)return {authority:'unavailable',reason:'stage_a_film_unresolved'};
- let out;
- try{out=await db.batch([
-  db.prepare(FACT_ROW).bind(filmId,'rating'),db.prepare(FACT_ROW).bind(filmId,'watched'),
-  db.prepare(FLOOR_ROW).bind(filmId,'rating'),db.prepare(FLOOR_ROW).bind(filmId,'watched')]);}
- catch(error){if(/no such table/i.test(String(error?.message||error)))return {authority:'unavailable',reason:'stage_unreadable'};return {authority:'unavailable',reason:'stage_unreadable'};}
- return {authority:'d1',filmId,rating:mapped('rating',out[0].results?.[0]),watched:mapped('watched',out[1].results?.[0]),ratingFloor:mapped('rating',out[2].results?.[0]),watchedFloor:mapped('watched',out[3].results?.[0])};
+ const routed=openMarker(markerRow);
+ if(routed.authority!=='d1')return routed;
+ const items=Array.isArray(linksList)?linksList:[];
+ const lids=[...new Set(items.map(item=>item?.letterboxd).filter(value=>value!=null&&value!=='').map(String))];
+ const movies=[...new Set(items.map(item=>item?.tmdb).filter(value=>value!=null&&value!=='').map(String))];
+ const claimed=new Map();
+ for(const [scheme,values] of [['letterboxd',lids],['tmdb',movies]]){
+  for(const part of chunks(values)){
+   const sql='SELECT value,film_id AS filmId,trusted,conflicting FROM film_external_id WHERE scheme=? AND value IN ('+part.map(()=>'?').join(',')+')';
+   const read=await markerBatch(db,[db.prepare(sql).bind(scheme,...part)]);
+   if(read.moved)return read.moved;
+   for(const row of read.out[1].results||[]){
+    const key=scheme+'\0'+row.value;
+    const list=claimed.get(key)||[];
+    list.push(row);
+    claimed.set(key,list);
+   }
+  }
+ }
+ const filmOfLinks=links=>{
+  const lid=ownerOf(claimed.get('letterboxd\0'+String(links?.letterboxd??''))||[]);
+  const movie=ownerOf(claimed.get('tmdb\0'+String(links?.tmdb??''))||[]);
+  if(lid.conflict||movie.conflict||(lid.filmId&&movie.filmId&&lid.filmId!==movie.filmId))return {reason:'stage_a_identity_conflict'};
+  if(!lid.filmId&&!movie.filmId)return {reason:'stage_a_film_unresolved'};
+  return {filmId:lid.filmId||movie.filmId};
+ };
+ const resolved=items.map(filmOfLinks);
+ const filmIds=[...new Set(resolved.map(item=>item.filmId).filter(Boolean))];
+ const facts=new Map(),floors=new Map();
+ let generation=routed.generation;
+ if(!filmIds.length){
+  const read=await markerBatch(db,[]);
+  if(read.moved)return read.moved;
+  generation=read.marker.generation;
+ }
+ for(const part of chunks(filmIds)){
+  const marks=part.map(()=>'?').join(',');
+  const factSql='SELECT film_id,kind,value,observed_at,source,source_ref,observation_id,ingested_at,effective_on FROM personal_fact WHERE kind IN (\'rating\',\'watched\') AND film_id IN ('+marks+')';
+  const floorSql='SELECT film_id,kind,value,observed_at,source,source_ref,observation_id FROM personal_floor WHERE kind IN (\'rating\',\'watched\') AND film_id IN ('+marks+')';
+  const read=await markerBatch(db,[db.prepare(factSql).bind(...part),db.prepare(floorSql).bind(...part)]);
+  if(read.moved)return read.moved;
+  generation=read.marker.generation;
+  for(const row of read.out[1].results||[])facts.set(row.film_id+'\0'+row.kind,row);
+  for(const row of read.out[2].results||[])floors.set(row.film_id+'\0'+row.kind,row);
+ }
+ const byKey={};
+ items.forEach((links,index)=>{
+  const found=resolved[index];
+  if(found.reason){byKey[linkKey(links)]={reason:found.reason};return;}
+  const id=found.filmId;
+  byKey[linkKey(links)]={filmId:id,rating:mapped('rating',facts.get(id+'\0rating')),watched:mapped('watched',facts.get(id+'\0watched')),ratingFloor:mapped('rating',floors.get(id+'\0rating')),watchedFloor:mapped('watched',floors.get(id+'\0watched'))};
+ });
+ return {authority:'d1',generation,byKey};
 }
 
 export async function effectiveWatched(env,tmdb){
