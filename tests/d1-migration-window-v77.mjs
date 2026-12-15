@@ -114,6 +114,51 @@ const seed = file => sql(file, `INSERT INTO film (id,contract_version,canonical_
 }
 
 {
+ const bad = [false, true, '', '  ', '2', [], [2], 1.5, -1, Number.MAX_SAFE_INTEGER + 1, null, undefined];
+ for (const value of bad) {
+  const file = migrated(77);
+  seed(file);
+  const db = d1Standin(file);
+  let batches = 0;
+  const broken = {prepare: text => {
+   if (text.startsWith('SELECT COUNT(*) AS n FROM film') || text.startsWith('SELECT IFNULL(MAX(rowid),0)')) return {bind() { return {async all() { return {results: [{n: value}]}; }}; }};
+   return db.prepare(text);
+  }, async batch(statements) { batches += 1; return db.batch(statements); }};
+  await stop(run(broken), 'unknown_state');
+  assert.equal(batches, 0, 'malformed ' + JSON.stringify(value) + ' is not a cohort');
+  assert.equal(version(file), 77);
+ }
+ for (const results of [[], [{}, {n: 2}], [{m: 2}]]) {
+  const file = migrated(77);
+  seed(file);
+  const db = d1Standin(file);
+  let batches = 0;
+  const broken = {prepare: text => {
+   if (text.startsWith('SELECT IFNULL(MAX(rowid),0)')) return {bind() { return {async all() { return {results}; }}; }};
+   return db.prepare(text);
+  }, async batch(statements) { batches += 1; return db.batch(statements); }};
+  await stop(run(broken), 'unknown_state');
+  assert.equal(batches, 0);
+  assert.equal(version(file), 77);
+ }
+}
+
+{
+ const file = migrated(77);
+ seed(file);
+ const db = d1Standin(file);
+ let wrote = false;
+ const broken = {prepare: text => {
+  if (wrote && text.includes('discovery_proof_digest IS NOT NULL')) return {bind() { return {async all() { return {results: [{n: false}]}; }}; }};
+  return db.prepare(text);
+ }, async batch(statements) { wrote = true; return db.batch(statements); }};
+ const uncertain = await stop(run(broken), 'write_uncertain');
+ assert.equal(uncertain.details.landing, 'unknown');
+ assert.notEqual(uncertain.details.fileOutcome, 'landed');
+ assert.equal(version(file), 78);
+}
+
+{
  const file = migrated(77);
  seed(file);
  const db = d1Standin(file);

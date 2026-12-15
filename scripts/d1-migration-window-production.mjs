@@ -3130,16 +3130,24 @@ export function chainReportV77(state,{root=ROOT,alternateDecision=V58_ALTERNATE_
 }
 // film is a counted catalog table, the same shape as COUNTED_TABLES: one COUNT and one MAX, never a row export.
 // The ceiling is pinned on the first read. Later reads reuse it, so a film inserted after that pin is outside the cohort.
+// The v77 counts stay raw nonnegative safe integers. factOf's Number() would accept false, '', [] as zero and [2] as two.
+function rawNonnegative(value){
+ if(typeof value!=='number'||!Number.isSafeInteger(value)||value<0)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ return value;
+}
+async function countFactV77(binding,sql){
+ const rows=await rowsOf(binding,sql);
+ if(rows.length!==1||!rows[0]||!Object.hasOwn(rows[0],'n'))throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ return rawNonnegative(rows[0].n);
+}
 async function cohortV77(binding,ceiling){
  const info=await rowsOf(binding,"SELECT name FROM pragma_table_info('film') ORDER BY cid");
  if(!info.length)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
  const present=new Set(info.map(row=>String(row.name)));
  const presentDiscovery=DISCOVERY_COLUMNS.filter(name=>present.has(name)).length;
- const cap=Number.isInteger(ceiling)?ceiling:num((await factOf(binding,'SELECT IFNULL(MAX(rowid),0) AS n FROM film','n')).n);
- if(!Number.isInteger(cap)||cap<0)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
- const cohortCount=num((await factOf(binding,'SELECT COUNT(*) AS n FROM film WHERE rowid <= '+cap,'n')).n);
- if(!Number.isInteger(cohortCount)||cohortCount<0)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
- const discoveryNonNull=presentDiscovery===0?null:presentDiscovery===DISCOVERY_COLUMNS.length?num((await factOf(binding,'SELECT COUNT(*) AS n FROM film WHERE rowid <= '+cap+' AND (discovered_at_ms IS NOT NULL OR discovery_source IS NOT NULL OR discovery_generation IS NOT NULL OR discovery_programme_run_id IS NOT NULL OR discovery_proof_digest IS NOT NULL)','n')).n):presentDiscovery;
+ const cap=Number.isInteger(ceiling)?rawNonnegative(ceiling):await countFactV77(binding,'SELECT IFNULL(MAX(rowid),0) AS n FROM film');
+ const cohortCount=await countFactV77(binding,'SELECT COUNT(*) AS n FROM film WHERE rowid <= '+cap);
+ const discoveryNonNull=presentDiscovery===0?null:presentDiscovery===DISCOVERY_COLUMNS.length?await countFactV77(binding,'SELECT COUNT(*) AS n FROM film WHERE rowid <= '+cap+' AND (discovered_at_ms IS NOT NULL OR discovery_source IS NOT NULL OR discovery_generation IS NOT NULL OR discovery_programme_run_id IS NOT NULL OR discovery_proof_digest IS NOT NULL)'):presentDiscovery;
  return {maxRowid:cap,cohortCount,discoveryNonNull};
 }
 async function windowFactsV77(binding,state,{ceiling}={}){
