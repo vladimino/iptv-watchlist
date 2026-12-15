@@ -1,6 +1,6 @@
 # AIR-948 CI-3: historical inferred claim setup
 
-15 Dec 2026. Offline. No production read or write. Refreshed onto `e3ab3170`.
+15 Dec 2026. Offline. No production read or write. Refreshed onto `db83059e`.
 
 The published file is the pristine migration chain only. Owner-review initialization is applied to each private copy. The published file is copied and never opened for SQL. A hit requires the size named in the file and a SQLite header. The build file is unique and removed on failure; publication is an atomic link. A failed build leaves no `.sqlite` and no `.building` file.
 
@@ -23,7 +23,7 @@ Focused run, same day, exit 0. Direct invocations (cold private directory, then 
 
 | Command | Wall |
 | --- | --- |
-| `node tests/test-classification.mjs` | 1000 files, core 907, non-functional 36, split 32, 44 gated checks |
+| `node tests/test-classification.mjs` | 1001 files, core 908, non-functional 36, split 32, 44 gated checks |
 | core runner, including the template contract | 17:06:02–17:06:31 (29 s) |
 | core bundle | 17:06:37–17:06:51 (14 s) |
 | core scope | 17:06:51–17:09:21 (150 s): the footprint and 0077 contracts, not a second head-chain benchmark |
