@@ -16,6 +16,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {applyCatchUp,flipStageA} from '../src/personal-baseline-stage-a-cutover.js';
 import {verifyPackage} from '../src/personal-baseline-import.js';
+import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
 import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark} from './published-epg-production.mjs';
 
@@ -49,6 +50,10 @@ export async function acceptCutover(cutover,{expectDigest,closureDigest}={}){
  if(closureDigest!==sha256(executionClosure().join('\n')))throw new Error('closure_mismatch');
  await verifyPackage(cutover.baselinePackage,cutover.basePlan);
  if(cutover.baselinePackage.packageDigest!==cutover.plan.packageDigest||cutover.baselinePackage.manifestDigest!==cutover.plan.manifestDigest)throw new Error('package_substituted');
+ if(!cutover.nextFreeze)throw new Error('freeze_required');
+ if(await sectionDigest(cutover.nextFreeze.manifest)!==cutover.plan.freezeManifestDigest)throw new Error('freeze_substituted');
+ const regenerated=await planPersonalBaseline(cutover.nextFreeze);
+ if(regenerated.digest!==cutover.nextPlan.digest)throw new Error('plan_not_from_freeze');
  return true;
 }
 const invoked=process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url);

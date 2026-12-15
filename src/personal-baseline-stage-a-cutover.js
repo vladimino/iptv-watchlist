@@ -63,11 +63,12 @@ export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,ba
   stage:'A',basePlanDigest:basePlan.digest,nextPlanDigest:nextPlan.digest,deltaDigest:delta.digest,
   packageDigest:baselinePackage?.packageDigest??null,manifestDigest:baselinePackage?.manifestDigest??null,
   freezeGeneration:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.ratings.generation),
+  freezeManifestDigest:synthetic===SYNTHETIC?null:await sectionDigest(nextFreeze.manifest),
   approved:pins,
   rows:delta.rows,holdpoints:['scoped_freeze','quiet_generation','l3_flip'],
  };
  plan.digest=await sectionDigest(plan);
- return {plan,delta,basePlan,nextPlan,approved,baselinePackage:baselinePackage??null};
+ return {plan,delta,basePlan,nextPlan,approved,baselinePackage:baselinePackage??null,nextFreeze:nextFreeze??null};
 }
 
 async function assertBound(cutover){
@@ -83,6 +84,11 @@ async function assertBound(cutover){
   if(!cutover.baselinePackage)throw refuse('package_required');
   await verifyPackage(cutover.baselinePackage,basePlan);
   if(cutover.baselinePackage.packageDigest!==plan.packageDigest||cutover.baselinePackage.manifestDigest!==plan.manifestDigest)throw refuse('package_substituted');
+  if(!cutover.nextFreeze)throw refuse('freeze_required');
+  if(await sectionDigest(cutover.nextFreeze.manifest)!==plan.freezeManifestDigest)throw refuse('freeze_substituted');
+  const regenerated=await planPersonalBaseline(cutover.nextFreeze);
+  if(regenerated.digest!==nextPlan.digest)throw refuse('plan_not_from_freeze');
+  if(Number(cutover.nextFreeze.manifest?.freeze?.authority?.ratings?.generation)!==Number(plan.freezeGeneration))throw refuse('freeze_generation_mismatch');
  }
  if(Number(cutover.approved?.ratingsGeneration)!==Number(plan.approved.ratingsGeneration))throw refuse('generation_unpinned');
  const legacyDigest=await sectionDigest({legacyFacts:cutover.approved?.listing?.legacyFacts});
