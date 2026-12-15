@@ -186,7 +186,7 @@ export function comparePasses(left,right){
 }
 
 // Pages are evidence bundles (claims, provenance, aliases, redirect, lookups), not classified rows. The digest is that evidence. The published report is the classification of the same bundles.
-export function reconcilePages(pages,{pageSize=PAGE_SIZE,expectedFilms,lookupsFor}={}){
+export function reconcilePages(pages,{pageSize=PAGE_SIZE,expectedFilms}={}){
  const films=[];
  let previous='';
  for(let index=0;index<pages.length;index++){
@@ -200,7 +200,7 @@ export function reconcilePages(pages,{pageSize=PAGE_SIZE,expectedFilms,lookupsFo
   }
  }
  if(expectedFilms!=null&&films.length!==expectedFilms)throw new Error('coverage');
- const classified=classifyCorpus(films,lookupsFor||(film=>film.lookups));
+ const classified=classifyCorpus(films,film=>film.lookups);
  return {published:aggregate(classified),digest:privateDigest(films)};
 }
 

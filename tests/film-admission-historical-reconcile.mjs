@@ -122,6 +122,12 @@ assert.deepEqual(pairLeft.published.byDisposition,proofRight.published.byDisposi
 assert.notEqual(pairLeft.digest,pairRight.digest);
 assert.notEqual(pairLeft.digest,proofRight.digest);
 assert.equal(pairLeft.digest,privateDigest([pairA]));
+const bundled={id:'film:tmdb:21',canonicalIdentity:'tmdb:21',redirectTo:null,claims:[{scheme:'tmdb',value:'21',trusted:1,conflicting:0}],shortCodes:['same'],lookups:{'tmdb:21':[{film_id:'film:tmdb:21',trusted:1,conflicting:0}],'letterboxd:same':[]}};
+const unhashed={'tmdb:21':bundled.lookups['tmdb:21'],'letterboxd:same':[{film_id:'film:tmdb:99',trusted:1,conflicting:0}]};
+assert.equal(classifyFilm(bundled,unhashed).disposition,'conflict');
+const boundReport=reconcilePages([[bundled]],{pageSize:1,expectedFilms:1,lookupsFor:()=>unhashed});
+assert.equal(boundReport.published.byDisposition.lead,1);
+assert.equal(boundReport.digest,privateDigest([bundled]));
 
 const ordered=films.map(film=>({...film,lookups:ownLookups(film)})).sort((a,b)=>a.id<b.id?-1:1);
 const report=reconcilePages([ordered.slice(0,3),ordered.slice(3,6),ordered.slice(6)],{pageSize:3,expectedFilms:ordered.length});
