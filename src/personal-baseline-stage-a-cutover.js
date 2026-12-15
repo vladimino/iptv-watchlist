@@ -51,11 +51,12 @@ export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,ba
  const plan={
   tool:'personal-stage-a-cutover',version:2,readOnly:true,liveExecution:false,synthetic:synthetic===SYNTHETIC,
   stage:'A',basePlanDigest:basePlan.digest,nextPlanDigest:nextPlan.digest,deltaDigest:delta.digest,
+  packageDigest:baselinePackage?.packageDigest??null,manifestDigest:baselinePackage?.manifestDigest??null,
   approved:pins,
   rows:delta.rows,holdpoints:['scoped_freeze','quiet_generation','l3_flip'],
  };
  plan.digest=await sectionDigest(plan);
- return {plan,delta,basePlan,nextPlan,approved};
+ return {plan,delta,basePlan,nextPlan,approved,baselinePackage:baselinePackage??null};
 }
 
 async function assertBound(cutover){
@@ -67,6 +68,11 @@ async function assertBound(cutover){
  const copy={...plan};delete copy.digest;
  if(await sectionDigest(copy)!==plan.digest)throw refuse('cutover_digest_mismatch');
  if(plan.synthetic!==true&&plan.synthetic!==false)throw refuse('synthetic_refused');
+ if(plan.synthetic!==true){
+  if(!cutover.baselinePackage)throw refuse('package_required');
+  await verifyPackage(cutover.baselinePackage,basePlan);
+  if(cutover.baselinePackage.packageDigest!==plan.packageDigest||cutover.baselinePackage.manifestDigest!==plan.manifestDigest)throw refuse('package_substituted');
+ }
  if(Number(cutover.approved?.ratingsGeneration)!==Number(plan.approved.ratingsGeneration))throw refuse('generation_unpinned');
  const legacyDigest=await sectionDigest({legacyFacts:cutover.approved?.listing?.legacyFacts});
  if(legacyDigest!==plan.approved.listing.legacyDigest)throw refuse('listing_inventory_required');
@@ -120,10 +126,12 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   await assertPreFlip(db);
   await assertGeneration(db,approved);
   const effect=["UPDATE personal_guard SET ok=CASE WHEN changes()>=1 THEN ok ELSE 0 END WHERE id=1",[]];
+  counts.batches=(counts.batches||0)+1;
+  const batch=counts.batches;
+  if(onBatch)await onBatch({batch,phase:'intent',statements:statements.length});
   await run(db,[[GUARD_SQL,[]],["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",[Number(approved.ratingsGeneration)]],...statements.flatMap(statement=>[statement,effect])]);
   counts.written+=statements.length;
-  counts.batches=(counts.batches||0)+1;
-  if(onBatch)await onBatch({batch:counts.batches,statements:statements.length,written:counts.written});
+  if(onBatch)await onBatch({batch,phase:'committed',statements:statements.length,written:counts.written});
  };
  const factSql=(key,mode)=>{
   const next=nextFacts.get(key),base=baseFacts.get(key);
@@ -195,12 +203,14 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
  for(const key of delta.detail.sourceObservations.added){
   const o=open.get(key)||settled.get(key);
   if(!o)throw refuse('catchup_conflict','observation '+key);
-  const existing=await one(db,'SELECT status,film_id,value,observed_at,source FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?',[o.sourceKey,o.kind,o.observationId]);
+  const existing=await one(db,'SELECT status,film_id,value,observed_at,source,source_ref,ingested_at,claimed_scheme,claimed_value,reason,manifest_id FROM personal_source_observation WHERE source_key=? AND kind=? AND observation_id=?',[o.sourceKey,o.kind,o.observationId]);
   if(existing){
    const payload=o.payload||o;
    const eqNum=(a,b)=>a==null&&b==null||a!=null&&b!=null&&Number(a)===Number(b);
    const eq=(a,b)=>(a==null?null:a)===(b==null?null:b);
-   if(existing.status!==(o.status||'attributed')||!eq(existing.film_id,o.filmId??null)||!eqNum(existing.value,col(o.kind,payload.value))||existing.observed_at!==payload.observedAt||existing.source!==payload.source)throw refuse('catchup_conflict','observation '+key);
+   const scheme=o.claimedScheme||o.sourceKey.slice(0,o.sourceKey.indexOf(':'));
+   const claimed=o.claimedValue||o.sourceKey.slice(o.sourceKey.indexOf(':')+1);
+   if(existing.status!==(o.status||'attributed')||!eq(existing.film_id,o.filmId??null)||!eqNum(existing.value,col(o.kind,payload.value))||!eq(existing.observed_at,payload.observedAt)||!eq(existing.source,payload.source)||!eq(existing.source_ref,payload.sourceRef??null)||!eq(existing.ingested_at,payload.ingestedAt??null)||!eq(existing.claimed_scheme,scheme)||!eq(existing.claimed_value,claimed)||!eq(existing.reason,o.reason??null))throw refuse('catchup_conflict','observation '+key);
    counts.replay++;continue;
   }
   const scheme=o.claimedScheme||o.sourceKey.slice(0,o.sourceKey.indexOf(':'));

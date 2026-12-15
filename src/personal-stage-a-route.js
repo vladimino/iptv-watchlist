@@ -51,7 +51,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const personal=(observations||[]).filter(item=>item.fact==='rating'||item.fact==='watched');
  const foreign=(observations||[]).filter(item=>item.fact!=='rating'&&item.fact!=='watched'&&item.fact!=='watchlist');
  if(foreign.length)throw refuse('stage_a_unrouted');
- if(!personal.length)return {handled:true,result:{factKey,record:null,outcomes:[],relational:true,watchlistIndependent:true}};
+ if(!personal.length)return {handled:false};
  const db=database(env);
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
@@ -133,8 +133,8 @@ export async function paintItems(env,keys,facts){
  if(!pairs.length)return paint(facts,[]);
  const db=database(env);
  const rows=[];
- for(let i=0;i<pairs.length;i+=80){
-  const chunk=pairs.slice(i,i+80);
+ for(let i=0;i<pairs.length;i+=40){
+  const chunk=pairs.slice(i,i+40);
   const page=(await db.prepare("SELECT e.scheme, e.value, f.kind, f.value AS fact FROM personal_fact f JOIN film_external_id e ON e.film_id=f.film_id AND e.trusted=1 AND e.conflicting=0 WHERE (e.scheme, e.value) IN ("+chunk.map(()=>'(?,?)').join(',')+")").bind(...chunk.flat()).all()).results||[];
   rows.push(...page);
  }
