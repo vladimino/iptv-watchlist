@@ -13,7 +13,7 @@ import * as Watchlist from '../src/watchlist-d1.js';
 import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 import {catalogEmbeddedCast} from '../src/canonical-catalog-reader.js';
-import {mergeFilms} from '../src/canonical-mutations.js';
+import {mergeFilms, mutateFilm} from '../src/canonical-mutations.js';
 
 const bundle=await loadBundle(),scenario=await buildScenario('d1');
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
@@ -837,6 +837,22 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const refusedBody=await refused.json();
  assert.equal(refused.status,503);
  assert.equal(refusedBody.reason,'canonical_read_unavailable','a mode change during the read is not a stored-cast fallback');
+ assert.equal(refusedBody.films,undefined,'a refused programme does not return a partial cast');
+ {
+  const live=await seed(people+films+credits+canonical,{merge:true});
+  let armed=false;
+  const racing=d1Standin(live.file,{onBatch:async statements=>{if(armed||!statements.some(item=>/holder_revision/.test(item.text)))return;armed=true;const rev=Number(live.db.sql("SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:live'),0) AS r")[0].r);await mutateFilm({DB:d1Standin(live.file)},{id:'film:live',expectedRevision:rev,at:AT,film:{contractVersion:1},credits:{remove:[{personId:'person:tmdb_director/1',role:'director'}]}});}});
+  const raced=await bundle.worker.fetch(new Request(SITE+'/api/programme'),{BUCKET:live.bucket,DB:racing,TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
+  const racedBody=await raced.json();
+  assert.equal(raced.status,503);
+  assert.equal(racedBody.reason,'canonical_read_unavailable');
+  assert.equal(racedBody.films,undefined,'the route does not fall back to a partial cast');
+  assert.equal(Number(live.db.sql("SELECT COUNT(*) AS n FROM film_person_credit_record WHERE film_id='film:live' AND record_id='person:tmdb_director/1'")[0].n),0);
+  const settled=await bundle.worker.fetch(new Request(SITE+'/api/programme'),{BUCKET:live.bucket,DB:d1Standin(live.file),TMDB_API_READ_ACCESS_TOKEN:'t',EPG_CHECKPOINT_DB_OPTIONAL:'standin'},{waitUntil(){}});
+  const settledBody=await settled.json();
+  assert.equal(settled.status,200);
+  assert.deepEqual(settledBody.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}]);
+ }
  const emptyMarker={prepare(){return {bind(){return {async first(){return null;},async all(){return {results:[]};}}}}},async batch(){return [];}};
  await assert.rejects(catalogEmbeddedCast({DB:emptyMarker},[{id:'w1'}]),/canonical_read_unavailable/,'a missing marker row is not legacy');
  const ident=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:other',1,'${AT}'),('film:bad',1,'${AT}'),('film:tmdb:999',1,'${AT}'),('film:cyclea',1,'${AT}'),('film:cycleb',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:other','letterboxd','lidclaim',1,0,NULL),('film:bad','letterboxd','lidbad',1,1,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:other','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}'),('film:tmdb:999','person:tmdb_director/1','person:keep','actor','legacy',0,'${AT}');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:cyclea','film:cycleb','${AT}'),('film:cycleb','film:cyclea','${AT}');`);
@@ -1078,9 +1094,20 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  for(const item of [legacyFinds,together[5]])assertFinds(item,storedOffer);
  assert.ok(canonicalProgramme.credits>=cohortSize,'each cohort film is read');
  assert.equal(legacyProgramme.credits,0);
- assert.equal(canonicalProgramme.counts,0,'the cohort cast read does not count credit rows');
+ for(const item of [canonicalProgramme,canonicalWatch,canonicalFinds,together[0],together[1],together[2],legacyProgramme,legacyWatch,legacyFinds,together[3],together[4],together[5]])assert.equal(item.counts,0,'no measured route counts credit rows');
+ assert.equal(canonicalProgramme.written,0);
+ assert.equal(legacyProgramme.written,0);
  assert.ok(canonicalProgramme.rows>canonicalProgramme.films,'cohortCastRows>films: rowStats counts every returned row, not one figure per route');
  const {spawnSync}=await import('node:child_process');
+ {
+  const ids=canonicalMade.db.sql('SELECT id FROM film').map(row=>row.id);
+  const countSql="SELECT film_id, COUNT(*) AS n FROM film_person_credit_record WHERE film_id IN (SELECT value FROM json_each('"+JSON.stringify(ids).replaceAll("'","''")+"')) GROUP BY film_id";
+  const counted=spawnSync('sqlite3',[canonicalMade.file],{input:'.stats vmstep\n'+countSql+';\n',encoding:'utf8'}).stdout;
+  const steps=/VM-steps: (\d+)/.exec(counted);
+  assert.ok(steps,counted.slice(0,200));
+  const rows=(counted.trim().match(/^\d+\|/gm)||[]).length;
+  console.log('AIR-764 removed credit count vm '+steps[1]+' grouped-rows '+rows);
+ }
  const {CREDIT_SELECTION_SQL}=await import('../src/film-person-authority.js');
  const probe=CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?',"SELECT 'film:tmdb:1001',201,'film:tmdb:1001',201");
  const steps=file=>{const out=spawnSync('sqlite3',[file],{input:'.stats vmstep\n'+probe+';\n',encoding:'utf8'}).stdout;const found=/VM-steps: (\d+)/.exec(out);assert.ok(found,out.slice(0,200));return Number(found[1]);};
