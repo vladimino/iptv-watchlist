@@ -239,7 +239,7 @@ let measured=null;
  assert.equal(refused.ok,false,'a gap after the capture refuses the next publication instead of capturing a partial prefix');
 }
 
-// ===== 5. schema probes of the actual Worker: the only readers of a G1 object are the dormant I7 capture and the ratings slice fence probe =====
+// ===== 5. schema probes of the actual Worker: G1 objects are read by the I7 capture, the ratings slice fence, and the Stage A claim gate =====
 {
  const names=candidate.objects;
  const readers={};
@@ -249,7 +249,8 @@ let measured=null;
   const hits=names.filter(name=>new RegExp('\\b'+name+'\\b').test(text));
   if(hits.length)readers[file]=hits.sort();
  }
- assert.deepEqual(Object.keys(readers).sort(),['src/ratings-d1.js','src/watchlist-d1.js'],'exactly two Worker modules probe a G1 object: '+JSON.stringify(readers));
+ assert.deepEqual(Object.keys(readers).sort(),['src/canonical-letterboxd-claim.js','src/ratings-d1.js','src/watchlist-d1.js'],'the Worker modules that probe a G1 object: '+JSON.stringify(readers));
+ assert.deepEqual(readers['src/canonical-letterboxd-claim.js'],['personal_stage'],'the claim gate reads only the Stage A marker');
  assert.deepEqual(readers['src/ratings-d1.js'],['personal_stage'],'the ratings slice fence reads only personal_stage');
  assert.ok(readers['src/watchlist-d1.js'].every(name=>name.startsWith('watchlist_listing_')),'the publisher reads only the I7 objects');
  const build=fs.readFileSync('build.mjs','utf8');
