@@ -78,7 +78,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
 
 // ---- the reusable Film proof: after the replica is gone, a retained report alone adjudicates a later Film movement (offline O3 evidence contract, no O3 here) ----
 {
-  const setup = `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old:1','film:tmdb:1','${AT}'); INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:1','tmdb','1',1,0); INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',3,'${AT}');`;
+  const setup = `INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:old:1','film:tmdb:1','${AT}'); INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:1','tmdb','1',1,0); INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',3,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=3, updated_at=excluded.updated_at;`;
   const base = async tag => { const copy = filmWorld(tag, setup); const report = await run(d1Standin(copy)); return {copy, report}; };
   const clone = report => JSON.parse(JSON.stringify(report));
   const judge = (copy, report) => V1.adjudicateAgainstProof({binding: d1Standin(copy), report, now});

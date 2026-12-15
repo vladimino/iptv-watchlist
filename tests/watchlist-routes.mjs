@@ -1076,14 +1076,22 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  const {CREDIT_SELECTION_SQL}=await import('../src/film-person-authority.js');
  const probe=CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?',"SELECT 'film:tmdb:1001',201,'film:tmdb:1001',201");
  const steps=file=>{const out=spawnSync('sqlite3',[file],{input:'.stats vmstep\n'+probe+';\n',encoding:'utf8'}).stdout;const found=/VM-steps: (\d+)/.exec(out);assert.ok(found,out.slice(0,200));return Number(found[1]);};
- const plainSteps=steps(canonicalMade.file);
+ const RANK_DDL="CREATE INDEX film_person_credit_record_by_rank ON film_person_credit_record (film_id, role, (CASE WHEN source='legacy' THEN 0 ELSE 1 END), source_ordinal, record_id, source)";
+ const indexSql=file=>{const out=spawnSync('sqlite3',[file],{input:"SELECT sql FROM sqlite_master WHERE type='index' AND name='film_person_credit_record_by_rank';\n",encoding:'utf8'});assert.equal(out.status,0,out.stderr);return out.stdout.trim();};
+ const unindexed=canonicalMade.file+'-plain';
+ fs.copyFileSync(canonicalMade.file,unindexed);
+ const dropped=spawnSync('sqlite3',[unindexed],{input:'DROP INDEX IF EXISTS film_person_credit_record_by_rank;\n',encoding:'utf8'});
+ assert.equal(dropped.status,0,dropped.stderr);
+ assert.equal(indexSql(unindexed),'');
  const indexed=canonicalMade.file+'-rank';
  fs.copyFileSync(canonicalMade.file,indexed);
- const created=spawnSync('sqlite3',[indexed],{input:fs.readFileSync('migrations/staged/film-person-credit-record-rank.sql','utf8').split('\n').filter(line=>line.startsWith('CREATE')).join('\n'),encoding:'utf8'});
- assert.equal(created.status,0,created.stderr);
+ if(!indexSql(indexed)){const created=spawnSync('sqlite3',[indexed],{input:RANK_DDL+';\n',encoding:'utf8'});assert.equal(created.status,0,created.stderr);}
+ assert.equal(indexSql(indexed),RANK_DDL);
+ const plainSteps=steps(unindexed);
  const rankedSteps=steps(indexed);
  const ranked=await measureRoute({file:indexed,bucket:canonicalMade.bucket},'/api/programme');
  assert.deepEqual(ranked.early.directors.map(person=>person.holder),['person:d0']);
+ assert.notEqual(plainSteps,rankedSteps,'the unindexed arm and the rank index arm take different plans');
  console.log('AIR-946 cohort index vm '+plainSteps+' -> '+rankedSteps+' rows '+canonicalProgramme.rows+' -> '+ranked.rows+' statements '+canonicalProgramme.statements+' -> '+ranked.statements);
  const repo=path.dirname(path.dirname(new URL(import.meta.url).pathname));
  const heapProbe=async(label,made)=>{
