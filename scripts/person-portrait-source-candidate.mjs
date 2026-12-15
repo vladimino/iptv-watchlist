@@ -72,8 +72,7 @@ WHERE NOT (
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'person')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'person_record')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'film_person_authority')
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = '${TABLE}')
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = '${INDEX}')
+${[TABLE, INDEX, ...TRIGGERS].map(name => ` AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = '${name}')`).join('\n')}
 );
 `;
   const bump = `

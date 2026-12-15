@@ -4,7 +4,7 @@
 
 The carrier stays [`migrations/staged/person-portrait-source.sql`](../../migrations/staged/person-portrait-source.sql): empty STRICT `person_portrait_source`, index `person_portrait_source_by_person`, and six triggers (marker insert, marker update, marker delete, membership insert, membership update, immutability of `(record_id, source)`). No backfill and no change to an existing row, marker or control row.
 
-[`scripts/person-portrait-source-candidate.mjs`](../../scripts/person-portrait-source-candidate.mjs) builds the admission text when called with a predecessor version. The text is one refusing guard, that carrier byte for byte, and one `schema_contract` bump to predecessor+1. It is not a file under `migrations/NNNN_*.sql`. The shared operator `scripts/d1-migration-window-production.mjs` is not extended until the owner assigns the number: a window that names an unnumbered file would be a second apply path.
+[`scripts/person-portrait-source-candidate.mjs`](../../scripts/person-portrait-source-candidate.mjs) builds the admission text when called with a predecessor version. The text is one refusing guard (the table, the index and the six trigger names must all be absent), that carrier byte for byte, and one `schema_contract` bump to predecessor+1. It is not a file under `migrations/NNNN_*.sql`. The shared operator `scripts/d1-migration-window-production.mjs` is not extended until the owner assigns the number: a window that names an unnumbered file would be a second apply path.
 
 ## Chain at preparation (15 Dec 2026)
 

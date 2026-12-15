@@ -67,6 +67,7 @@ assert.deepEqual(sql(applied, 'SELECT mode, cutover, generation FROM film_person
 assert.deepEqual(sql(applied, 'SELECT id, original_title FROM film ORDER BY id'), beforeFilms);
 assert.equal(otherDigest(applied), beforeOther);
 assert.equal(sql(applied, 'PRAGMA integrity_check')[0].integrity_check, 'ok');
+const clean = copyOf(applied);
 
 openMarker(applied);
 seedPerson(applied);
@@ -92,21 +93,49 @@ const deleted = fails(applied, `DELETE FROM ${TABLE} WHERE record_id='${PID}';`)
 assert.match(deleted, /canonical_person_marker/);
 assert.equal(sql(applied, `SELECT status FROM ${TABLE} WHERE record_id='${PID}'`)[0].status, 'present', 'a held marker refuses update, insert and delete and keeps the row');
 
-await assert.rejects(applyBatch(copyOf(applied), candidate.statements));
-assert.equal(version(applied), 79);
+const again = copyOf(clean);
+await assert.rejects(applyBatch(again, candidate.statements));
+assert.equal(version(again), 79);
+assert.equal(sql(again, `SELECT COUNT(*) AS n FROM ${TABLE}`)[0].n, 0);
+assert.equal(sql(again, 'SELECT COUNT(*) AS n FROM schema_contract')[0].n, 1);
+assert.deepEqual(sql(again, 'SELECT id, original_title FROM film ORDER BY id'), beforeFilms);
 
 const wrong = copyOf(head);
 run(wrong, 'DROP TRIGGER schema_contract_no_downgrade; UPDATE schema_contract SET version = 77 WHERE id = 1;');
 run(wrong, "CREATE TRIGGER schema_contract_no_downgrade BEFORE UPDATE OF version ON schema_contract FOR EACH ROW WHEN NEW.version < OLD.version BEGIN SELECT RAISE(ABORT, 'schema_contract_downgrade'); END;");
-await assert.rejects(applyBatch(copyOf(wrong), candidate.statements));
-assert.equal(version(wrong), 77);
-assert.equal(names(wrong).has(TABLE), false);
+const wrongAttempt = copyOf(wrong);
+await assert.rejects(applyBatch(wrongAttempt, candidate.statements));
+assert.equal(version(wrongAttempt), 77);
+assert.equal(names(wrongAttempt).has(TABLE), false);
+assert.equal(sql(wrongAttempt, 'SELECT COUNT(*) AS n FROM schema_contract')[0].n, 1);
+assert.deepEqual(sql(wrongAttempt, 'SELECT id, original_title FROM film ORDER BY id'), beforeFilms);
 
 const partial = copyOf(head);
 run(partial, `CREATE TABLE ${TABLE} (record_id TEXT PRIMARY KEY);`);
-await assert.rejects(applyBatch(copyOf(partial), candidate.statements));
-assert.equal(version(partial), 78);
-assert.equal(sql(partial, `SELECT sql FROM sqlite_master WHERE name='${TABLE}'`)[0].sql.includes('STRICT'), false, 'a conflicting object is not replaced');
+const partialAttempt = copyOf(partial);
+await assert.rejects(applyBatch(partialAttempt, candidate.statements));
+assert.equal(version(partialAttempt), 78);
+assert.equal(sql(partialAttempt, `SELECT sql FROM sqlite_master WHERE name='${TABLE}'`)[0].sql.includes('STRICT'), false, 'a conflicting object is not replaced');
+assert.equal(sql(partialAttempt, 'SELECT COUNT(*) AS n FROM schema_contract')[0].n, 1);
+
+const collided = copyOf(head);
+run(collided, `CREATE TRIGGER ${TRIGGERS[0]} BEFORE UPDATE ON film FOR EACH ROW BEGIN SELECT RAISE(ABORT, 'stray'); END;`);
+const collidedAttempt = copyOf(collided);
+await assert.rejects(applyBatch(collidedAttempt, candidate.statements));
+assert.equal(version(collidedAttempt), 78);
+assert.equal(names(collidedAttempt).has(TABLE), false);
+assert.equal(sql(collidedAttempt, `SELECT COUNT(*) AS n FROM sqlite_master WHERE type='trigger' AND name='${TRIGGERS[0]}'`)[0].n, 1, 'the pre-existing trigger name is left in place');
+assert.deepEqual(sql(collidedAttempt, 'SELECT id, original_title FROM film ORDER BY id'), beforeFilms);
+
+const late = copyOf(head);
+const lateStatements = [...candidate.statements, candidate.statements.find(text => text.startsWith('CREATE TRIGGER ' + TRIGGERS[0]))];
+await assert.rejects(applyBatch(late, lateStatements));
+assert.equal(version(late), 78, 'a failure after the table is created rolls the batch back, including the version');
+assert.equal(names(late).has(TABLE), false);
+assert.equal(names(late).has(INDEX), false);
+for (const trigger of TRIGGERS) assert.equal(names(late).has(trigger), false);
+assert.equal(sql(late, 'SELECT COUNT(*) AS n FROM schema_contract')[0].n, 1);
+assert.deepEqual(sql(late, 'SELECT id, original_title FROM film ORDER BY id'), beforeFilms);
 
 const full = migrated();
 assert.equal(version(full), headInfo.version);
