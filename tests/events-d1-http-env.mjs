@@ -330,7 +330,7 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   assert.equal(h.sent.length,1,label+': never retried');noLeak(d);assert.equal(h.stats.providerRowsWritten,0,label+': unknown meta is not summed');assert.equal(h.diagnostics.unknownAccountingAttempts,1,label);
  }
  // provider SQL refusal: classified into a fixed token, the raw message never kept; the write is provider-rejected (transaction rolled back)
- for(const [message,token] of [['UNIQUE constraint failed: event_record.id raw provider text '+SECRET,'sql_unique_constraint'],['too many SQL variables','sql_variable_limit'],['event_record is immutable raw provider text','sql_guard_abort'],['something unrecognized '+SECRET,'sql_other']]){
+ for(const [message,token] of [['UNIQUE constraint failed: event_record.id raw provider text '+SECRET,'sql_unique_constraint'],['too many SQL variables','sql_variable_limit'],['too many terms in compound SELECT at offset 12','sql_compound_limit'],['event_record is immutable raw provider text','sql_guard_abort'],['something unrecognized '+SECRET,'sql_other']]){
   const h=mk(()=>resp(400,{success:false,errors:[{code:7500,message}]}));
   assert.ok(await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (?)').bind(SECRET).run()));
   const d=h.diagnostics.last;assert.deepEqual([d.httpStatus,d.providerCode,d.category,d.outcome],[400,7500,token,'rejected']);noLeak(d);
