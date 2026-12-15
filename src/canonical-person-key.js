@@ -230,6 +230,36 @@ export function recordWriteStatements({person,records,at,bumped,assertSql}){
  return statements;
 }
 
+// Films whose credit rows this batch will insert or whose holder will move. One assertion of the expected revisions (a missing row is the legal initial 0) and one UPSERT of those ids. Not one statement per Film.
+const FILM_REVISION_BUMP="INSERT INTO canonical_revision (kind,id,revision,updated_at) SELECT 'film',json_extract(value,'$[0]'),1,? FROM json_each(?) GROUP BY json_extract(value,'$[0]') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at=excluded.updated_at";
+export function filmRevisionStatements(assertSql,{films,at}){
+ if(typeof assertSql!=='function')throw failed('film_person_invalid');
+ if(!films.length)return [];
+ const pairs=JSON.stringify(films.map(film=>[film.id,film.revision]));
+ return [
+  [assertSql("(SELECT COUNT(*) FROM json_each(?) v WHERE COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=json_extract(v.value,'$[0]')),0)=json_extract(v.value,'$[1]'))=?"),[pairs,films.length]],
+  [FILM_REVISION_BUMP,[at,pairs]],
+ ];
+}
+export async function creditFilmRevisions(db,filmIds){
+ const ids=[...new Set(filmIds)].sort();
+ if(!ids.length)return [];
+ const rows=await many(db,"SELECT v.value AS id, COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=v.value),0) AS revision FROM json_each(?) v ORDER BY v.value",[JSON.stringify(ids)]);
+ return rows.map(row=>({id:String(row.id),revision:Number(row.revision)}));
+}
+// The distinct films of these records' credit rows, pinned inside the batch so a credit that appears or disappears after the read refuses the whole batch.
+export function movingCreditFilmStatements(assertSql,{recordIds,films,at}){
+ if(!recordIds.length)return [];
+ const records=JSON.stringify(recordIds),listed=JSON.stringify(films.map(film=>film.id));
+ const pin="(SELECT COUNT(DISTINCT film_id) FROM film_person_credit_record WHERE record_id IN (SELECT value FROM json_each(?)))=? AND NOT EXISTS (SELECT 1 FROM film_person_credit_record c WHERE c.record_id IN (SELECT value FROM json_each(?)) AND c.film_id NOT IN (SELECT value FROM json_each(?)))";
+ return [[assertSql(pin),[records,films.length,records,listed]],...filmRevisionStatements(assertSql,{films,at})];
+}
+export async function movingCreditFilms(db,recordIds){
+ if(!recordIds.length)return [];
+ const rows=await many(db,"SELECT c.film_id AS id, COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=c.film_id),0) AS revision FROM film_person_credit_record c WHERE c.record_id IN (SELECT value FROM json_each(?)) GROUP BY c.film_id ORDER BY c.film_id",[JSON.stringify(recordIds)]);
+ return rows.map(row=>({id:String(row.id),revision:Number(row.revision)}));
+}
+
 // A retired Person id resolves through person_redirect to the Person that holds it now. Read only; bounded, so a cycle is reported, not followed forever.
 export async function resolvePersonId(env,id,{maxDepth=8}={}){
  let current=personId(id);

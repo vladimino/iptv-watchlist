@@ -421,6 +421,9 @@ export const FILES={
  "canonical-person-membership.mjs": {
   "suite": "core"
  },
+ "canonical-person-film-revision.mjs": {
+  "suite": "core"
+ },
  "canonical-person-writer-inventory.mjs": {
   "suite": "core"
  },
