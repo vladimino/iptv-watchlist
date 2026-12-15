@@ -234,6 +234,63 @@ const W=await world();
  assert.equal(Number(sql(w.file,"SELECT count(*) AS n FROM prediction_fingerprint WHERE film_id='tmdb_7'")[0].n),0,'the source row was not written');
 }
 
+// ---- 7b. AIR-925 producer repair: a retry or hold change journals the EXACT committed ADR 0152 record, atomically, chunked source-legally, inert while the activation bit is off. ----
+{
+ const w=await world();
+ w.activate();
+ const exact={attempts:3,retryAt:300,failedAt:'2026-12-01T00:00:00.000Z',kind:'submit_failure',lastRunId:'run-9',validationSummary:{reason:'schema',fields:['a','b'],nested:{z:1,a:2}}};
+ let head=await PredictionD1.openQueue(w.env);
+ await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:exact}});
+ let rows=await w.eventsOf('retry_or_hold');
+ assert.equal(rows.length,1);
+ assert.deepEqual([rows[0].kind,rows[0].evidence.filmId,rows[0].evidence.state,rows[0].evidence.until],['added','tmdb_7','retry',300],'the descriptor identity is unchanged');
+ assert.equal(rows[0].evidence.row.film_id,'tmdb_7');
+ assert.deepEqual(JSON.parse(rows[0].evidence.row.record_json),canonical(exact),'the committed record travels exactly: attempts, retryAt, failedAt, kind, lastRunId and the validation summary');
+ assert.equal(rows[0].digest,MC.digestOf(rows[0].evidence.row),'the evidence digest is the digest of the committed content, not of a descriptor');
+ // a changed record is journaled as changed with the new exact record; an unchanged record writes no event
+ head=await PredictionD1.openQueue(w.env);
+ await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:exact}});
+ assert.equal((await w.eventsOf('retry_or_hold')).length,1,'an unchanged record journals nothing');
+ const next={...exact,attempts:10,retryAt:400,lastRunId:'run-10'};
+ head=await PredictionD1.openQueue(w.env);
+ await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:next}});
+ rows=await w.eventsOf('retry_or_hold');
+ assert.deepEqual([rows[1].kind,rows[1].evidence.state,JSON.parse(rows[1].evidence.row.record_json).attempts],['changed','held',10]);
+ // a removal carries the identity only (there is no committed content to preserve)
+ head=await PredictionD1.openQueue(w.env);
+ await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{}});
+ rows=await w.eventsOf('retry_or_hold');
+ assert.deepEqual([rows[2].kind,rows[2].evidence.state,rows[2].evidence.row],['removed','removed',undefined]);
+ assert.equal(rows[2].digest,MC.digestOf(null));
+ // a record longer than the evidence chunk is split by the same source-legal chunking and reassembles exactly
+ const big={...exact,validationSummary:{pad:'x'.repeat(70000)}};
+ head=await PredictionD1.openQueue(w.env);
+ await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_8:big}});
+ const pieces=(await w.eventsOf('retry_or_hold')).filter(r=>r.evidence.filmId==='tmdb_8');
+ assert.ok(pieces.length>=3,'a 70 KB record is split into pieces');
+ assert.deepEqual(pieces.map(r=>r.evidence.row.record_json_piece),pieces.map((_,i)=>i));
+ assert.ok(pieces.every(r=>r.evidence.row.record_json_pieces===pieces.length&&r.commitId===pieces[0].commitId),'every piece belongs to the same atomic commit');
+ assert.deepEqual(JSON.parse(pieces.map(r=>r.evidence.row.record_json).join('')),canonical(big),'the pieces reassemble to the exact record');
+ assert.ok(pieces.every(r=>new TextEncoder().encode(r.evidenceJson??JSON.stringify(r.evidence)).length<=60000),'each piece is within the source-legal evidence size');
+}
+{
+ // atomicity: a colliding commit head aborts the queue write before it, with no journal row and the queue unchanged
+ const w=await world();
+ w.activate();
+ const before=w.counts();
+ sql(w.file,`INSERT INTO prediction_change_commit VALUES ('p18:main:${before.main+1}','main',${before.main+1},'deadbeef',0,'conflicting-writer','2026-12-02T00:00:00.000Z')`);
+ const head=await PredictionD1.openQueue(w.env);
+ const refused=await PredictionD1.writeQueue(w.env,head,{schemaVersion:3,pending:[],retries:{tmdb_7:{attempts:1,retryAt:1,kind:'parse_error'}}}).then(r=>r,e=>({threw:e}));
+ assert.ok(refused===null||refused?.threw,'the colliding write is refused (CAS null or typed throw), never committed');
+ assert.equal(w.counts().journal,before.journal,'no journal row of the refused write');
+ assert.equal((await PredictionD1.openQueue(w.env)).queue?.retries?.tmdb_7??null,null,'the queue document is unchanged');
+ // inert while the activation bit is off: the same write constructs no retry event and the document is written as before
+ const wi=await world();
+ const h=await PredictionD1.openQueue(wi.env);
+ await PredictionD1.writeQueue(wi.env,h,{schemaVersion:3,pending:[],retries:{tmdb_7:{attempts:1,retryAt:1,kind:'parse_error'}}});
+ assert.equal(wi.counts().journal,0);
+}
+
 // ---- 8. Review P1.4: inactive writers construct no journal payloads — a near-budget run payload and a large
 // queue retry diff that were legal before stay legal and write no journal rows. ----
 {
