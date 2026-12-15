@@ -900,7 +900,9 @@ async function saveQueueDocument(env,queue,authority,knownQueue){
   if(sameRecord(oldRetries[filmId],nextRetries[filmId]))continue;
   if(Object.hasOwn(nextRetries,filmId)){
    const record=nextRetries[filmId];
-   events.push({family:'retry_or_hold',kind:Object.hasOwn(oldRetries,filmId)?'changed':'added',evidence:{filmId,state:Number.isInteger(record?.attempts)&&record.attempts>=10?'held':'retry',reason:record?.kind||record?.scope||'retry',until:record?.retryAt??null}});
+   // The EXACT committed ADR 0152 record travels with the descriptor (AIR-925 producer repair): the identity fields stay the typed descriptor, the row is the canonical JSON of the record as stored in the queue document, so a
+   // consumer rebuilds attempts, retryAt, failedAt, kind, lastRunId and the validation summary without a second read. A record longer than the evidence chunk is split by the same source-legal chunking as every other family.
+   events.push(...chunkedRowEvents('retry_or_hold',Object.hasOwn(oldRetries,filmId)?'changed':'added',{filmId,state:Number.isInteger(record?.attempts)&&record.attempts>=10?'held':'retry',reason:record?.kind||record?.scope||'retry',until:record?.retryAt??null},{film_id:filmId,record_json:JSON.stringify(canonical(record??null))},'record_json'));
   }else events.push({family:'retry_or_hold',kind:'removed',evidence:{filmId,state:'removed',reason:'queue_write',until:null}});
  }
  const head=headFor(authority,next,'prediction-d1:saveQueueDocument',events);

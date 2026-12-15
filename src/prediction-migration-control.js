@@ -24,7 +24,7 @@ export const EVENT_TYPES=Object.freeze({
  fingerprint:{identity:['filmId','generatedAt','producedBy','binding'],content:true},
  pointer:{identity:['filmId','binding'],content:true},
  lineage:{identity:['filmId','replacedAt','binding','rotatedOut'],content:true},
- retry_or_hold:{identity:['filmId','state','reason','until'],content:false},
+ retry_or_hold:{identity:['filmId','state','reason','until'],content:true},
  recovery_intent:{identity:['cohortId','filmId','state','tokens'],content:true},
  stage:{identity:['filmId','itemDigest','heldByRunId','drained'],content:false},
  manifest:{identity:['runId'],content:true},
