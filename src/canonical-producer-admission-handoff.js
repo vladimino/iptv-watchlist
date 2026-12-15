@@ -196,7 +196,8 @@ export async function writeOwedFacts(env,{run,row,at}){
  if(!answer||answer.refused||answer.target!==row.unit_id)return {state:'owed',reason:'owner'};
  const input=factsInput(row.unit_id,at,planned,fence,answer.guards||[]);
  const written=await applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(row.unit_id,at,planned,fence,answer.guards||[]),now:()=>at});
- return {...written,plannedYear:planned.year,witness:input.guards};
+ const fact={sql:'EXISTS (SELECT 1 FROM film_metadata WHERE film_id=? AND year=?)',params:[row.unit_id,planned.year]};
+ return {...written,plannedYear:planned.year,witness:[...input.guards,fact]};
 }
 
 async function publishedLabel(env){

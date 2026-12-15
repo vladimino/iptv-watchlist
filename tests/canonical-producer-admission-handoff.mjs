@@ -358,6 +358,26 @@ const noopPass=await completeOwedPass(envOf(noop),{run:(await S.readRun(envOf(no
 assert.equal(noopPass.state,'owed');
 assert.equal(rows(noop,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949-noop'")[0].pass_state,'passing');
 
+const fact=fresh();
+store(fact,'44','current','movie',1911);
+const factItem=(await selectOwedAdmission(envOf(fact),{listed:[],limit:5})).items[0];
+const factRun=await openRun(fact,'air949-fact',[factItem]);
+const factHand=await handoffOwed(envOf(fact),{run:factRun.run,fingerprint:factRun.fingerprint,items:[factItem],at:AT});
+assert.equal((await recoverOwedAdmission(envOf(fact),factItem,{now:LATER})).outcome,'admitted');
+await settleOwedReceipt(envOf(fact),factItem,{at:LATER});
+await writeOwedFacts(envOf(fact),{run:factHand.run,row:rows(fact,"SELECT * FROM canonical_producer_unit_result WHERE run_key='air949-fact'")[0],at:LATER});
+assert.equal(rows(fact,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1911);
+let factMoved=false;
+const factEnv={DB:d1Standin(fact,{onBatch:async statements=>{if(!factMoved&&statements.some(item=>/canonical_producer_unit_result/.test(item.text)&&/settled/.test(item.text))){factMoved=true;sqlite(fact,"UPDATE film_metadata SET year=1912 WHERE film_id='film:tmdb:44'");}}})};
+const factResume=await resumeOwedFacts(factEnv,{run:factHand.run,now:AFTER,at:AFTER});
+assert.equal(factMoved,true);
+assert.deepEqual(factResume.resumed,[]);
+assert.equal(rows(fact,"SELECT state FROM canonical_producer_unit_result WHERE run_key='air949-fact' AND pass_no=1")[0].state,'open');
+assert.equal(rows(fact,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1912);
+const factPass=await completeOwedPass(envOf(fact),{run:(await S.readRun(envOf(fact),{origin:'epg',runKey:'air949-fact'})),at:AFTER});
+assert.equal(factPass.state,'owed');
+assert.equal(rows(fact,"SELECT pass_state FROM canonical_producer_run WHERE run_key='air949-fact'")[0].pass_state,'passing');
+
 for(const name of ['worker.js','canonical-producer-workflow.js','canonical-discovery-admission-producer.js']){
  assert.equal(fs.readFileSync('src/'+name,'utf8').includes('canonical-producer-admission-handoff'),false);
 }

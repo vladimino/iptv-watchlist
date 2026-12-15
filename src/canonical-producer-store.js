@@ -121,7 +121,7 @@ export async function latestDictionaryRun(env){
 export async function liveResult(env,{origin,runKey,kind,unitId}){
  return (await one(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND kind=? AND unit_id=? AND state IN ('+LIVE_STATES.map(()=>'?').join(',')+')',[origin,runKey,kind,unitId,...LIVE_STATES]))||null;
 }
-// Any state of one unit, including a terminal row a lost settle reply has to read back. The newest pass wins.
+// Any state of one exact unit key, including pass_no. A lost settle reply reads this attempt, not another pass of the same film.
 export async function readResult(env,{origin,runKey,passNo,kind,unitId}){
  if(!ORIGINS.includes(origin)||typeof runKey!=='string'||!Number.isInteger(passNo)||typeof kind!=='string'||typeof unitId!=='string')throw invalid();
  return (await one(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND pass_no=? AND kind=? AND unit_id=?',[origin,runKey,passNo,kind,unitId]))||null;
