@@ -11,7 +11,8 @@
 // The lookup SELECTS candidates; it is not proof of absence. `absentProven` is always false here.
 
 export const TITLES_MAX=400;
-export const RANGE_BATCH=30;
+// D1 allows at most 5 SELECT terms in one compound statement. A larger UNION ALL is refused (HTTP 400 / 7500) and the lookup would report unavailable, so each batch stays at that limit and the next batch continues the same title list.
+export const RANGE_BATCH=5;
 // The exact-title window the ordinary resolver already admits (src/discovery.js, a search hit whose release year is within one year). An unverified candidate inside it stays unresolved; a wider gap is another film.
 const YEAR_WINDOW=1;
 // The same column probe the Discovery assignment uses. Both tables carry the typed-reference columns, or the legacy storage key is still the showing's identity.
