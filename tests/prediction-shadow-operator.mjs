@@ -192,6 +192,15 @@ async function proveStop(event, code){
  assert.equal(stopped.problem, code, JSON.stringify(stopped.consume));
  assert.equal(sql(world.file, 'SELECT last_commit_id c FROM prediction_shadow_ack')[0].c, null);
 }
+{
+ const world = relationalWorld();
+ const local = {...ctx, relationalDb: world.db, repo: world.repo, journalLimits: {pageLimit: 50, maxPages: 20, maxWriteStatements: 4}};
+ const rev = await OP.runOfflineCycle(local);
+ const tight = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true});
+ assert.equal(tight.problem, 'resource_limited', JSON.stringify({problem: tight.problem, detail: tight.detail}));
+ assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+ assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
+}
 await proveStop(recoveryEvent('film:1'), 'unresolved_family');
 await proveStop(deletionEvent('film:1'), 'unresolved_family');
 await proveStop(stageEvent(), 'outside_scope');
