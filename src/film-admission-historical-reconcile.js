@@ -288,51 +288,82 @@ export function preflightPlan(){
  };
 }
 
+function foldSql(event,totals){
+ totals.sql+=1;
+ if(Number.isInteger(event.rowsRead)&&event.rowsRead>=0&&totals.rowsReadKnown)totals.rowsRead+=event.rowsRead;
+ else totals.rowsReadKnown=false;
+ if(Number.isInteger(event.rowsWritten)&&event.rowsWritten>=0&&totals.rowsWrittenKnown)totals.rowsWritten+=event.rowsWritten;
+ else totals.rowsWrittenKnown=false;
+ if(Number.isInteger(event.attempts)&&event.attempts>=0&&totals.attemptsKnown)totals.attempts+=event.attempts;
+ else totals.attemptsKnown=false;
+}
+
+function foldClock(event,totals){
+ const at=typeof event.observedAt==='string'&&event.observedAt.length>0?event.observedAt:null;
+ if(totals.startedAt===undefined)totals.startedAt=at;
+ totals.endedAt=at;
+ if(at==null)totals.clockKnown=false;
+}
+
 // Events are the responses already received, in order: database, bookmark, indexes, count.
-// `sendNext` is the only request the caller may issue. A stop leaves it null, so the count is not sent after a bad index set or unknown accounting.
-// `continue` still does not authorize a body pass. The bookmark is recorded and does not pin the SQL that follows it.
+// `sendNext` is the only request the caller may issue. A stop leaves it null.
+// A stop still keeps every counter the violating response actually carried. A missing counter is null, not the previous sum and not zero.
+// `startedAt` and `endedAt` are the operator clock on the first and last response in hand. They are not another request, and they do not pin the SQL.
+// `continue` still does not authorize a body pass.
 export function preflightWalk(events){
  const steps=['database','bookmark','indexes','count'];
- let rowsRead=0,rowsWritten=0,attempts=0,sql=0,gets=0,bookmark=null,filmCount=null;
- const report=decision=>({decision,sendNext:null,sqlSubmissions:sql,metadataGets:gets,rowsRead,rowsWritten,attempts,bookmark,filmCount});
+ const totals={rowsRead:0,rowsWritten:0,attempts:0,rowsReadKnown:true,rowsWrittenKnown:true,attemptsKnown:true,sql:0,gets:0,bookmark:null,filmCount:null,startedAt:undefined,endedAt:null,clockKnown:true};
+ const report=decision=>({
+  decision,
+  sendNext:null,
+  sqlSubmissions:totals.sql,
+  metadataGets:totals.gets,
+  rowsRead:totals.rowsReadKnown?totals.rowsRead:null,
+  rowsWritten:totals.rowsWrittenKnown?totals.rowsWritten:null,
+  attempts:totals.attemptsKnown?totals.attempts:null,
+  startedAt:totals.startedAt??null,
+  endedAt:totals.endedAt,
+  timestampsComplete:totals.clockKnown&&totals.startedAt!=null&&totals.endedAt!=null,
+  bookmark:totals.bookmark,
+  filmCount:totals.filmCount,
+ });
  if(!Array.isArray(events))return report('accounting_unknown');
  for(let i=0;i<events.length;i++){
   const event=events[i];
   if(!event||event.kind!==steps[i])return report('accounting_unknown');
+  foldClock(event,totals);
   if(event.kind==='database'||event.kind==='bookmark'){
-   gets+=1;
+   totals.gets+=1;
    if(event.success!==true)return report('metadata_unreadable');
    if(event.kind==='database'){
     if(event.uuid!==PREFLIGHT_DATABASE_ID||event.name!==PREFLIGHT_DATABASE_NAME)return report('identity_mismatch');
    }else if(typeof event.bookmark!=='string'||event.bookmark.length===0){
     return report('bookmark_unreadable');
-   }else bookmark=event.bookmark;
+   }else totals.bookmark=event.bookmark;
    continue;
   }
-  if(rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
-  sql+=1;
+  if(totals.rowsReadKnown&&totals.rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
+  foldSql(event,totals);
   const accounted=sqlAccounting(event);
   if(accounted)return report(accounted);
-  rowsRead+=event.rowsRead;
-  rowsWritten+=event.rowsWritten;
-  if(event.attempts!=null)attempts+=event.attempts;
   if(event.kind==='indexes'){
-   const names=(event.names||[]).map(row=>typeof row==='string'?row:row&&row.name);
+   if(!Array.isArray(event.names))return report('index_set_unreadable');
+   const names=event.names.map(row=>typeof row==='string'?row:row&&row.name);
    const indexStop=indexSetDecision(names);
    if(indexStop)return report(indexStop);
-   if(rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
+   if(totals.rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
    continue;
   }
   if(!Number.isInteger(event.filmCount)||event.filmCount<0)return report('count_unreadable');
-  filmCount=event.filmCount;
-  if(filmCount>FILM_ROW_STOP)return report('film_row_stop');
-  if(rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
+  totals.filmCount=event.filmCount;
+  if(totals.filmCount>FILM_ROW_STOP)return report('film_row_stop');
+  if(totals.rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
   if(events.length>i+1)return report('accounting_unknown');
   return report('continue');
  }
  const next=steps[events.length]??null;
- if((next==='indexes'||next==='count')&&rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
- return {decision:null,sendNext:next,sqlSubmissions:sql,metadataGets:gets,rowsRead,rowsWritten,attempts,bookmark,filmCount};
+ if((next==='indexes'||next==='count')&&totals.rowsReadKnown&&totals.rowsRead>PREFLIGHT_ROWS_READ_STOP)return report('rows_read_stop');
+ return {...report(null),sendNext:next};
 }
 
 // `rows` is the result of VALUE_LOOKUP_SQL with LIMIT LOOKUP_PROBE_LIMIT. One extra row means the cap overflowed; the statement did not read past that limit.
