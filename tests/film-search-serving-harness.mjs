@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {renderSql} from '../scripts/d1-adapter.mjs';
+import {searchFilms} from '../src/film-search-reader.js';
 import {R2HarnessError,createBudget} from '../scripts/film-search-r2-harness.mjs';
 import {
  PRODUCTION_DATABASE,SERVING_CAPS,classifySql,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runMeasurement,
@@ -211,4 +212,19 @@ const slowIdentity=await runAgainstAdapter(adapter(async(url,init)=>{
 }),{budget:Object.assign(createBudget({...SERVING_CAPS,msCall:5}),{sends:0,attempted:0}),samples:{name:[],gram:[],token:[]}});
 assert.equal(slowIdentity.status,'STOP');
 assert.equal(slowIdentity.sends,0);
+const costs=[];
+const opened=openServingDb({budget:createBudget(SERVING_CAPS),send:async(sql,params)=>{
+ const answer=await send(sql,params);
+ costs.push({rows:answer.meta.rows_read,shape:sql.replace(/\s+/g,' ').slice(0,96)});
+ return answer;
+}});
+const onePage=await searchFilms(opened.db,{q:'abyss',limit:25},{db:opened.db,options:{workBound:200,setMax:500}});
+assert.equal(onePage.http,200);
+const inventories=costs.filter(item=>item.shape.includes('sqlite_master'));
+assert.ok(inventories.length>=2);
+const markers=costs.filter(item=>item.shape.includes('film_person_authority'));
+assert.ok(markers.length>=2);
+const gramRange=await send("SELECT term FROM film_search_term WHERE kind=? AND term>=? AND term<? ORDER BY term LIMIT 8",['gram','a','b']);
+const gramTerms=gramRange.results.map(row=>row.term);
+assert.ok(gramTerms.filter(term=>term==='abb').length>1);
 fs.rmSync(root,{recursive:true,force:true});
