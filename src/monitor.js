@@ -60,7 +60,8 @@ const Monitor=(()=>{
  const letterboxdFacts=(env,now)=>guarded(async()=>{
   if(typeof LetterboxdSync==='undefined'||!env?.DB)return null;
   const model=await LetterboxdSync.readModel(env,{now});
-  return model.mode==='external'?null:{...model,identityCheck:await identityCheckFacts(env,now)};
+  // A CONFIRMED external selection is a fact of its own (`{mode:'external'}`), distinct from absent facts (null: no reader or no database) and from an unreadable model (an error).
+  return model.mode==='external'?{mode:'external'}:{...model,identityCheck:await identityCheckFacts(env,now)};
  });
  // AIR-599 / ADR 0207 decision 4b: ONE fact reader of the shared Letterboxd check (both callers), read only: the newest real check that got an answer, the due Diary entries, the backlog (a cap refusal only when the document has no free place for it: `capFull`; at its bound: `backlog_full`), the due ledger rows and the ledger rows pending longer than 14 days. A missing `lastCheckAt` falls back to the newest charged
  // check of the entries; with neither, the age is unknown and not reported as stale.
@@ -178,7 +179,7 @@ const Monitor=(()=>{
   const epg=await epgFacts(env,now,state?.epgSeen||null);
   const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env,now,state),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
   const eventPublication=await eventPublicationFacts(env,catalogEnrichment);
-  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication})};
+  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication})};
  }
 
  // ---- delivery: one transport chosen by deliberate configuration. `MONITOR_TRANSPORT` absent or `webhook` is the generic JSON webhook

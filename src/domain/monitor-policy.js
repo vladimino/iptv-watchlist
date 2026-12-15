@@ -217,16 +217,22 @@ const LETTERBOXD_CARRIED = [
   {key: 'letterboxd_ratings_failed', source: 'ratings', label: 'Ratings', ok: ['finished', 'noop']},
   {key: 'letterboxd_ratings_unvalidated', source: 'ratings', label: 'Ratings', ok: ['finished', 'noop']},
   {key: 'letterboxd_watchlist_failed', source: 'watchlist', label: 'the Watchlist', ok: ['committed', 'no_change']},
+  // The 24 h Watchlist freshness incident clears only on a PROVEN fresh success: `stale: false` alone is not proof (the read model sets it when the Watchlist evidence is unreadable).
+  {key: 'letterboxd_watchlist_stale', source: 'watchlist', label: 'the Watchlist', fresh: true},
 ];
+export const LETTERBOXD_CARRIED_KEYS = LETTERBOXD_CARRIED.map(rule => rule.key);
 export function evaluateLetterboxd(model, now, open = {}) {
-  const result = evaluateLetterboxdNow(model, now);
+  return carryOpenLetterboxd(evaluateLetterboxdNow(model, now), model, open);
+}
+function carryOpenLetterboxd(result, model, open = {}) {
   for (const rule of LETTERBOXD_CARRIED) {
     const was = open?.[rule.key];
     if (!was || result.issues.some(item => item.key === rule.key)) continue;
     const source = model && !model.error && model.mode === 'cloudflare' ? model.sources?.[rule.source] : null;
     const since = time(was.firstSeenAt), success = time(source?.lastSuccessAt);
-    if (source && rule.ok.includes(source.lastOutcome) && success !== null && (since === null || success > since)) continue;
-    result.issues.push(issue(rule.key, 'degraded', 'letterboxd', 'Letterboxd ' + rule.label + ' has not been confirmed recovered since the last failure', metrics({held: 'recovery_unconfirmed', outcome: source?.lastOutcome ?? null})));
+    const proven = success !== null && (since === null || success > since);
+    if (source && proven && (rule.fresh ? source.stale === false && !source.evidence : rule.ok.includes(source.lastOutcome))) continue;
+    result.issues.push(issue(rule.key, 'degraded', 'letterboxd', 'Letterboxd ' + rule.label + (rule.fresh ? ' has not been confirmed fresh since the last stale reading' : ' has not been confirmed recovered since the last failure'), metrics({held: 'recovery_unconfirmed', outcome: source?.lastOutcome ?? null})));
     if (STATE_RANK[result.state] < STATE_RANK.degraded) result.state = 'degraded';
   }
   return result;
@@ -602,15 +608,21 @@ export function evaluateCatalogEnrichment(facts, now) {
 // All four streams (plus catalog posters, Letterboxd Sync and the canonical Producer when their facts are supplied) and the overall state. A stream that is `delayed` or `waiting` is recorded but never alerts.
 export function evaluateAll(facts, previous, now, helpers) {
   const superseded = ratingsSuperseded(facts.letterboxd);
-  const authorityUnconfirmed = facts.letterboxd !== undefined && facts.letterboxd !== null && !superseded;
+  // A CONFIRMED `external` selection (the collector hands `letterboxdExternal: true`, and no `letterboxd` stream fact) differs from missing or unreadable facts (undefined, an error, `switching`): only the first retires the Letterboxd incidents.
+  const external = facts.letterboxdExternal === true || facts.letterboxd?.mode === 'external';
+  const authorityUnconfirmed = facts.letterboxd !== undefined && facts.letterboxd !== null && !superseded && !external;
   const openAlerts = previous?.alertsOpen || {};
+  const openLetterboxd = Object.keys(openAlerts).filter(key => key.startsWith('letterboxd_'));
+  const letterboxdStream = external ? [] : facts.letterboxd === undefined || facts.letterboxd === null
+    ? (openLetterboxd.some(key => LETTERBOXD_CARRIED_KEYS.includes(key)) ? [carryOpenLetterboxd({stream: 'letterboxd', state: 'waiting', issues: [], facts: {mode: null, unavailable: true}}, null, openAlerts)] : [])
+    : [evaluateLetterboxd(facts.letterboxd, now, openAlerts)];
   const streams = [
     evaluateEpg(facts.epg, now, helpers),
     evaluateDiscovery(facts.discovery, now, previous?.discovery ?? null),
     ...(superseded ? [] : [evaluateRatings(facts.ratings, now)]),
     evaluatePredictions(facts.predictions, previous?.predictions ?? null, now),
     ...(facts.catalogPosters === undefined ? [] : [evaluateCatalogPosters(facts.catalogPosters)]),
-    ...(facts.letterboxd === undefined ? [] : [evaluateLetterboxd(facts.letterboxd, now, openAlerts)]),
+    ...letterboxdStream,
     ...(facts.canonicalProducer === undefined ? [] : [evaluateCanonicalProducer(facts.canonicalProducer, now, previous?.canonicalProducer?.open ?? null)]),
     ...(facts.catalogEnrichment === undefined ? [] : [evaluateCatalogEnrichment(facts.catalogEnrichment, now)]),
   ];
@@ -627,7 +639,9 @@ export function evaluateAll(facts, previous, now, helpers) {
   const issues = streams.flatMap(stream => stream.issues);
   const overall = streams.reduce((state, stream) => STATE_RANK[stream.state] > STATE_RANK[state] ? stream.state : state, 'healthy');
   // A superseded daily evaluator is not a current health: it is exposed only as non-authoritative legacy evidence.
-  return {overall, streams, issues, retiredKeys: superseded ? LEGACY_RATINGS_KEYS : [], ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null}}} : {})};
+  // Confirmed change of authority: the superseded incidents of the other executor retire without a recovery (no claim that data recovered).
+  const retiredKeys = superseded ? LEGACY_RATINGS_KEYS : external ? [...new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd])] : [];
+  return {overall, streams, issues, retiredKeys, ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null}}} : {})};
 }
 
 // ---- Alert planning: single issue key, confirmation, one reminder interval, escalation, bounded sends, recovery once.

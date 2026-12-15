@@ -10,7 +10,7 @@ const H=3600000,at=ms=>new Date(ms).toISOString(),T0=Date.parse('2026-12-15T22:0
 function setup(){
  const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
  const ctx=loadContext({net,clock,FakeDate,crypto});
- vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+fs.readFileSync('src/monitor.js','utf8'),ctx);
+ vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+scoped('src/domain/monitor-message.js','MonitorMessage')+'\n'+fs.readFileSync('src/monitor.js','utf8'),ctx);
  const calls=[];
  ctx.fetch=async(url,options={})=>{calls.push({url:String(url),method:options.method||'GET',body:options.body?JSON.parse(options.body):null});return new Response('',{status:200});};
  ctx.RatingsOrchestration={async readModel(){return ctx.legacy;}};ctx.legacy={mode:'external',health:'healthy',failure:null};
@@ -83,5 +83,52 @@ const bodies=calls=>calls.filter(item=>item.method==='POST').map(item=>item.body
  assert.ok(!bodies(calls).some(b=>b.key==='ratings_stalled'&&b.kind==='recovery'),'a healthy legacy read does not recover while the authority is unreadable');
  ctx.lb={mode:'external'};await M.run(env,{now:T0+3*H});
  assert.ok(bodies(calls).some(b=>b.key==='ratings_stalled'&&b.kind==='recovery'),'external (no Letterboxd stream) keeps the proven legacy recovery');
+}
+// 4. The collect boundary: confirmed external retires the Letterboxd incidents (state and queue) without a recovery; a missing fact reader or database carries them; a stale Watchlist incident clears only on a proven fresh success.
+{
+ const open=async(extra={})=>{const t=setup();t.ctx.lb=model();await t.M.run(t.env,{now:T0});await t.M.run(t.env,{now:T0+H});
+  const doc=t.bucket.value(KEY);assert.ok(doc.alerts.issues.letterboxd_ratings_failed);return {...t,doc};};
+ // blocked cloudflare -> switching -> external: no recovery, the incident and its queued message are retired.
+ {
+  const t=await open();t.ctx.lb=model({mode:'switching',health:'switching'});await t.M.run(t.env,{now:T0+2*H});
+  assert.ok(t.bucket.value(KEY).alerts.issues.letterboxd_ratings_failed,'carried through switching');
+  const doc=t.bucket.value(KEY);t.bucket.set(KEY,{...doc,outbox:[{id:'letterboxd_ratings_failed|reminder|z',key:'letterboxd_ratings_failed',kind:'reminder',severity:'degraded',stream:'letterboxd',message:'x',firstSeenAt:at(T0),queuedAt:at(T0)}]});
+  t.ctx.lb={mode:'external'};await t.M.run(t.env,{now:T0+3*H});
+  assert.ok(!bodies(t.calls).some(b=>b.key==='letterboxd_ratings_failed'&&b.kind==='recovery'),'no recovery on a confirmed authority change');
+  assert.ok(!bodies(t.calls).slice(1).some(b=>b.key==='letterboxd_ratings_failed'&&b.kind==='reminder'),'the queued message is not delivered');
+  assert.equal(t.bucket.value(KEY).alerts.issues.letterboxd_ratings_failed,undefined);assert.deepEqual(t.bucket.value(KEY).outbox,[]);
+ }
+ // missing reader/database (facts absent): carried, no recovery.
+ {
+  const t=await open();t.ctx.LetterboxdSync=undefined;await t.M.run(t.env,{now:T0+2*H});await t.M.run(t.env,{now:T0+3*H});
+  assert.ok(t.bucket.value(KEY).alerts.issues.letterboxd_ratings_failed,'carried without a fact reader');
+  assert.ok(!bodies(t.calls).some(b=>b.kind==='recovery'),'no recovery from missing facts');
+ }
+ // stale Watchlist: unreadable evidence (stale:false with evidence) does not clear it; a proven fresh success does, once.
+ {
+  const t=setup();const stale={health:'degraded',sources:{ratings:{lastSuccessAt:at(T0-H),lastOutcome:'finished'},watchlist:{lastSuccessAt:at(T0-30*H),lastOutcome:'rate_limited',stale:true,warning:'watchlist_stale'}}};
+  t.ctx.lb=model(stale);await t.M.run(t.env,{now:T0});await t.M.run(t.env,{now:T0+H});
+  assert.ok(bodies(t.calls).some(b=>b.key==='letterboxd_watchlist_stale'&&b.kind==='alert'));
+  t.ctx.lb=model({health:'degraded',sources:{ratings:{lastSuccessAt:at(T0-H),lastOutcome:'finished'},watchlist:{lastSuccessAt:null,lastOutcome:null,stale:false,evidence:'unreadable'}}});
+  await t.M.run(t.env,{now:T0+2*H});
+  assert.ok(t.bucket.value(KEY).alerts.issues.letterboxd_watchlist_stale,'unreadable evidence keeps the stale incident');assert.ok(!bodies(t.calls).some(b=>b.key==='letterboxd_watchlist_stale'&&b.kind==='recovery'));
+  t.ctx.lb=model({health:'healthy',sources:{ratings:{lastSuccessAt:at(T0-H),lastOutcome:'finished'},watchlist:{lastSuccessAt:at(T0+2*H+60000),lastOutcome:'committed',stale:false}}});
+  await t.M.run(t.env,{now:T0+3*H});await t.M.run(t.env,{now:T0+4*H});
+  assert.equal(bodies(t.calls).filter(b=>b.key==='letterboxd_watchlist_stale'&&b.kind==='recovery').length,1);
+ }
+}
+
+// 5. The Telegram transport and renderer: no legacy recovery text, one authoritative recovery.
+{
+ const t=setup();const texts=[];const base=t.ctx.fetch;
+ t.ctx.fetch=async(url,options={})=>{if(String(url).startsWith('https://api.telegram.org/')){texts.push(JSON.parse(options.body).text);return new Response(JSON.stringify({ok:true}),{status:200});}return base(url,options);};
+ const env={...t.env,MONITOR_TRANSPORT:'telegram',MONITOR_TELEGRAM_BOT_TOKEN:'123456789:'+'A'.repeat(35),MONITOR_TELEGRAM_CHAT_ID:'-100123'};
+ t.ctx.lb=model();await t.M.run(env,{now:T0});
+ const doc=t.bucket.value(KEY);t.bucket.set(KEY,{...doc,alerts:{issues:{...doc.alerts.issues,ratings_stalled:{severity:'degraded',critical:false,firstSeenAt:at(T0-4*H),seen:3,lastSentAt:at(T0-4*H),sendCount:1,sendDay:'2026-12-15',sendsToday:1,stream:'ratings'}}}});
+ await t.M.run(env,{now:T0+H});
+ assert.ok(texts.length>=1&&!texts.some(text=>/Проблема снята/.test(text)&&/ratings_stalled/.test(text)),'no legacy recovery is rendered: '+texts.join(' | ').slice(0,200));
+ t.ctx.lb=model({health:'healthy',sources:{ratings:{lastSuccessAt:at(T0+2*H+60000),lastOutcome:'finished'},watchlist:{lastSuccessAt:at(T0+2*H+60000),lastOutcome:'committed',stale:false}}});
+ await t.M.run(env,{now:T0+2*H});
+ assert.equal(texts.filter(text=>/Проблема снята/.test(text)&&/letterboxd_ratings_failed/.test(text)).length,1,'one authoritative recovery in Telegram');
 }
 console.log('Monitor under Letterboxd authority (AIR-951): retired legacy Ratings incident and queue, carried source incident, one recovery on newer validated success');

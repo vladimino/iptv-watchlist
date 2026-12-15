@@ -74,7 +74,7 @@ for(const bad of [null,undefined,{error:true}]){const r=Policy.evaluateLetterbox
 {
  const text=fs.readFileSync('src/monitor.js','utf8');
  assert.match(text,/letterboxdFacts=\(env,now\)=>guarded/);
- assert.match(text,/model\.mode==='external'\?null:\{\.\.\.model,identityCheck:await identityCheckFacts\(env,now\)\}/);
+ assert.match(text,/model\.mode==='external'\?\{mode:'external'\}:\{\.\.\.model,identityCheck:await identityCheckFacts\(env,now\)\}/);
  assert.match(text,/!env\?\.DB\)return null/);
 }
 // 8. AIR-599 / ADR 0207 decision 4b (and review of PR #1009): one fact reader of the shared Letterboxd check, three conditions.
