@@ -27,7 +27,8 @@ export const ALIAS_RANGE_COUNT_SQL="SELECT COUNT(*) AS n FROM film_alias WHERE f
 export const REDIRECT_PAGE_SQL="SELECT from_id, to_film_id FROM film_redirect WHERE from_id > ? AND from_id <= ? ORDER BY from_id";
 export const LOOKUP_PROBE_LIMIT=LOOKUP_ROW_CAP+1;
 // Indexed cap+1 probe. The reader stops when this many rows come back and does not ask for the rest.
-export const VALUE_LOOKUP_SQL="SELECT film_id, trusted, conflicting FROM film_external_id WHERE scheme = ? AND value = ? ORDER BY film_id LIMIT ?";
+// No ORDER BY: film_external_id_by_scheme_value is (scheme, value) on a rowid table, so ordering by film_id would sort every match before LIMIT. The reader sorts the accepted rows itself.
+export const VALUE_LOOKUP_SQL="SELECT film_id, trusted, conflicting FROM film_external_id WHERE scheme = ? AND value = ? LIMIT ?";
 export const INDEX_PRESENT_SQL="SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?";
 
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
@@ -184,7 +185,8 @@ export function comparePasses(left,right){
  if(privateDigest(left)!==privateDigest(right))throw new Error('pass_mismatch');
 }
 
-export function reconcilePages(pages,{pageSize=PAGE_SIZE,expectedFilms}={}){
+// Pages are evidence bundles (claims, provenance, aliases, redirect, lookups), not classified rows. The digest is that evidence. The published report is the classification of the same bundles.
+export function reconcilePages(pages,{pageSize=PAGE_SIZE,expectedFilms,lookupsFor}={}){
  const films=[];
  let previous='';
  for(let index=0;index<pages.length;index++){
@@ -198,7 +200,8 @@ export function reconcilePages(pages,{pageSize=PAGE_SIZE,expectedFilms}={}){
   }
  }
  if(expectedFilms!=null&&films.length!==expectedFilms)throw new Error('coverage');
- return {published:aggregate(films),digest:privateDigest(films)};
+ const classified=classifyCorpus(films,lookupsFor||(film=>film.lookups));
+ return {published:aggregate(classified),digest:privateDigest(films)};
 }
 
 export function aggregate(films){
@@ -234,5 +237,6 @@ export function estimateCost({filmRows,valueLookups}){
 // `rows` is the result of VALUE_LOOKUP_SQL with LIMIT LOOKUP_PROBE_LIMIT. One extra row means the cap overflowed; the statement did not read past that limit.
 export function acceptLookup(rows){
  if(!Array.isArray(rows)||rows.length>=LOOKUP_PROBE_LIMIT)return {ok:false,stop:'lookup_row_cap'};
- return {ok:true,rows};
+ const sorted=[...rows].sort((left,right)=>String(left.film_id??left.filmId)<String(right.film_id??right.filmId)?-1:String(left.film_id??left.filmId)>String(right.film_id??right.filmId)?1:0);
+ return {ok:true,rows:sorted};
 }
