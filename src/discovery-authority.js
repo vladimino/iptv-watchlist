@@ -1053,12 +1053,16 @@ export async function streamActiveLedger(env,visit){
  if(!closedGate.ready||closedGate.generation!==opened.generation||closedGate.programmeRunId!==opened.programmeRunId||closedGate.transfer==='loading')throw failed('discovery_fence');
  return {handled:true,programmeRunId:opened.programmeRunId,itemCount,ledgerMode:opened.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive};
 }
-// AIR-746. `options.descriptor` is the paged chunk's request: it needs the ledger's size and archive, never its rows. It gets the descriptor the reader gives above READ_CAP
+// AIR-746. `options.descriptor` is the paged chunk's request: it needs the ledger's size, never its rows. It gets the descriptor the reader gives above READ_CAP
 // whatever the size, so the 13.9k observations and their 25.9k show rows are not materialized (about 28 MB of live heap beside the chunk's own state) only to be dropped.
+// AIR-946 O4a. The archive counts are status facts. The descriptor skips them only when the caller also passes `archiveCounts:false` (the resolver preflight). Any other read, including a descriptor and a ledger above READ_CAP, still counts. A skipped answer is null, never a fabricated zero. A whole-document read counts after the rows, as before.
 async function readLedger(env,gate,options=null){
  const counted=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\'');
  const itemCount=Number(counted?.n||0);
- if(itemCount>READ_CAP||options?.descriptor===true)return {programmeRunId:gate.programmeRunId,paged:true,itemCount,items:null,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:await ledgerArchive(env)};
+ if(itemCount>READ_CAP||options?.descriptor===true){
+  const archive=options?.descriptor===true&&options?.archiveCounts===false?null:await ledgerArchive(env);
+  return {programmeRunId:gate.programmeRunId,paged:true,itemCount,items:null,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive};
+ }
  const rows=await many(database(env),'SELECT observation_key, payload_json, evidence_key, seen_in_latest, last_seen_at, last_airing, confirmed_tmdb_id FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' ORDER BY observation_key');
  const showRows=await many(database(env),'SELECT observation_key, ordinal, channel_id, channel, start_ms, end_ms FROM discovery_observation_show WHERE source_key=\'active\' ORDER BY observation_key, ordinal');
  const shows=new Map();
@@ -2253,7 +2257,10 @@ async function readCatalog(env,gate,options=null){
  logCatalogRead(rows.length,started,project!==null);
  for(const row of rows){
   let film;
-  if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}}
+  if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}
+   // The value columns are JSON text for arrays and objects. Drop them once the film exists, the same way the raw path drops payload_json, so the result rows do not keep a second copy until the function returns.
+   for(const key of Object.keys(row))if(key==='ok'||/^t\d+$/.test(key)||/^v\d+$/.test(key))row[key]=null;
+  }
   else{
    try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
    // AIR-586: the raw text is released as soon as it is parsed, so a whole-catalog read never holds every payload twice (text and object).
