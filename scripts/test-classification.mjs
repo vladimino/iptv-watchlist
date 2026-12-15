@@ -1029,7 +1029,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-source-refs.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Exact cap ends, the statement-limit boundary, resume and rollback stay in core. The step sweeps, the 10-byte statement walk and the 1,665-film payload run nightly."
  },
  "availability-source-refs-apply-candidate.mjs": {
   "suite": "core"
@@ -1146,7 +1148,9 @@ export const FILES={
   "suite": "core"
  },
  "film-history-work.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Parity, caps, cursor, version and refusal stay in core. The RSS child and the dense history it measures run nightly."
  },
  "film-enrichment-d0-boundary.mjs": {
   "suite": "core"
@@ -1196,8 +1200,13 @@ export const FILES={
  "catalog-available-title-fence.mjs": {
   "suite": "core"
  },
- "catalog-available-retention.mjs": {
+ "catalog-available-retention-contract.mjs": {
   "suite": "core"
+ },
+ "catalog-available-retention.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "The WeakRef lifetime check re-executes under --expose-gc. Finds route equivalence on a small fixture stays in catalog-available-field-bytes.mjs."
  },
  "catalog-available-fields.mjs": {
   "suite": "core"
@@ -2064,7 +2073,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-selection.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Ranking, eligibility, keyset and the long-rejection semantics stay in core. The 2,000/8,000 VM-step scale, the 6,000-Film research prefix and the catalog-scale fills run nightly."
  },
  "film-prediction-selection-lib.mjs": {
   "suite": "support",
@@ -2264,7 +2275,9 @@ export const FILES={
   "suite": "core"
  },
  "identity-work-archive-evidence.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Evidence completeness, the budget stop at 11,096 entries, cursor and the encoded byte boundary stay in core. The 15,000-row noise and the repeated 2 MiB continuation run nightly."
  },
  "identity-work-route-budget.mjs": {
   "suite": "core"
