@@ -4,7 +4,7 @@
 
 The five files each call `migrated()` once (parity twice) for the same nine-person world. `sqlite-session.mjs` already copies an exact pristine migration script inside one process (`approvedMigrationChain` / `schemaTemplates`). A second cross-process file, shared only inside one runner root, was tried and removed. It is not part of the tree.
 
-The trial did not change the critical path. Direct runs before it summed to 148 s. Direct runs with the extra helper summed to 151 s. One favorable sequential run inside a single root summed to 147 s. Core CI has three roots and starts cold builders in parallel, so that single-root run is not a saving. The helper also added four child processes, each building a cold chain, to the mandatory diagnostics file.
+There is no demonstrated critical-path saving. The numbers below are summed file times, not a measured CI critical path. Direct runs before the helper summed to 148 s. Direct runs with the helper summed to 151 s. One sequential run inside a single root summed to 147 s. Core CI has three roots and starts cold builders in parallel, so that single-root sum is not a saving. The trial added five child processes to the mandatory diagnostics file: one mismatched-root case, two sequential and two concurrent. Up to four of those children built a cold chain.
 
 | File | `migrated()` on `67a81de4` | With the rejected helper, direct |
 | --- | --- | --- |

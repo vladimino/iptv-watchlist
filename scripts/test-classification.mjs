@@ -650,7 +650,7 @@ export const FILES={
  },
  "canonical-person-v1-parity.mjs": {
   "suite": "core",
-  "note": "AIR-948 CI-3: the nine-person world stays. The migration file is a pristine copy inside the runner root."
+  "note": "AIR-948 CI-3: retain. The original nine-person world stays on migrated() and the process-local schema cache."
  },
  "canonical-person-v1-reconcile.mjs": {
   "suite": "core",
@@ -662,7 +662,7 @@ export const FILES={
  },
  "canonical-person-v1-diagnostics.mjs": {
   "suite": "core",
-  "note": "AIR-948 CI-3: retain. The diagnostic and the pristine-chain contract stay in core."
+  "note": "AIR-948 CI-3: retain. The original diagnostics contract stays in core."
  },
  "canonical-person-v1-retention.mjs": {
   "suite": "core",
