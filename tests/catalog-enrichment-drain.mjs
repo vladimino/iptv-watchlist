@@ -347,14 +347,42 @@ await nonFunctional('epg-publication-window',async()=>{
   const plan=text=>{const row=text.split('\n').find(line=>line.includes('published_epg_stage'));assert.ok(row,text);return row.trim();};
   return {maxSteps:steps(plain),limitSteps:steps(other),maxPlan:plan(plain),limitPlan:plan(other),maxAnswer:answer(plain),limitAnswer:answer(other)};
  };
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name='published_epg_stage_live_claim'")[0].n,1,'0081 installs the index; the scan below drops it on this copy');
+ assert.equal(sqlite(w.file,'DROP INDEX published_epg_stage_live_claim').status,0);
  const before=measure(w.file);
  const copy=w.file+'-idx';
  fs.copyFileSync(w.file,copy);
- assert.equal(spawnSync('sqlite3',[copy],{input:"CREATE INDEX published_epg_stage_live_claim ON published_epg_stage (claim_expires_at) WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL;\n",encoding:'utf8'}).status,0);
+ const carrier=fs.readFileSync('migrations/staged/published-epg-stage-live-claim.sql','utf8');
+ assert.match(carrier,/CREATE INDEX published_epg_stage_live_claim ON published_epg_stage \(claim_expires_at\) WHERE state IN \('loading','validated'\) AND claim_expires_at IS NOT NULL;/);
+ const build=spawnSync('sqlite3',[copy],{input:'.stats vmstep\n'+carrier+'\n',encoding:'utf8'});
+ assert.equal(build.status,0,build.stderr);
+ const createSteps=Number(/VM-steps: (\d+)\s*$/.exec(build.stdout)[1]);
  const after=measure(copy);
  for(const item of [before,after]){assert.equal(item.maxAnswer,base+20_000);assert.equal(item.limitAnswer,base+20_000);}
+ const plainM=w.file+'-plain',indexedM=w.file+'-indexed';
+ fs.copyFileSync(w.file,plainM);fs.copyFileSync(copy,indexedM);
+ const stamp=T;
+ const fresh=`INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_nonce,claim_generation,claim_expires_at,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ('fresh','fresh','published','${sha}','loading','tok',NULL,1,${base+30_000},1,0,0,0,'${stamp}','${stamp}')`;
+ const statements=[
+  ['new',fresh],
+  ['renew',`UPDATE published_epg_stage SET claim_expires_at=${base+40_000}, updated_at='${stamp}' WHERE programme_run_id='late' AND state='loading' AND claim_expires_at>${base}`],
+  ['validate',`UPDATE published_epg_stage SET state='validated', claim_expires_at=${base+40_000}, updated_at='${stamp}' WHERE programme_run_id='late' AND state IN ('loading','validated') AND claim_expires_at>${base}`],
+  ['publish',`UPDATE published_epg_stage SET state='published', updated_at='${stamp}' WHERE programme_run_id='late' AND state='validated'`],
+  ['clear',`UPDATE published_epg_stage SET claim_expires_at=NULL, updated_at='${stamp}' WHERE programme_run_id='early'`],
+  ['delete',`DELETE FROM published_epg_stage WHERE programme_run_id='fresh'`]
+ ];
+ const vm=(file,text)=>{const out=spawnSync('sqlite3',[file],{input:'.stats vmstep\n'+text+';\n',encoding:'utf8'});assert.equal(out.status,0,out.stderr);return Number(/VM-steps: (\d+)\s*$/.exec(out.stdout)[1]);};
+ const maxOf=file=>{const found=rows(file,current);return found.length?found[0].expiresAt:null;};
+ const whole=file=>rows(file,'SELECT * FROM published_epg_stage ORDER BY programme_run_id');
+ const maintained=[];
+ for(const [label,text] of statements){
+  const plainSteps=vm(plainM,text),indexedSteps=vm(indexedM,text);
+  assert.equal(maxOf(plainM),maxOf(indexedM),label);
+  assert.deepEqual(whole(plainM),whole(indexedM),label);
+  maintained.push(label+' '+plainSteps+'/'+indexedSteps);
+ }
  assert.match(fs.readFileSync('src/catalog-enrichment-drain.js','utf8'),/SELECT MAX\(claim_expires_at\) AS expiresAt FROM published_epg_stage/);
- console.log('AIR-946 epgWindowPlanRow> MAX '+before.maxSteps+' '+before.maxPlan+' LIMIT '+before.limitSteps+' '+before.limitPlan+' indexed MAX '+after.maxSteps+' '+after.maxPlan+' LIMIT '+after.limitSteps+' '+after.limitPlan);
+ console.log('AIR-946 epgWindowPlanRow> MAX '+before.maxSteps+' '+before.maxPlan+' LIMIT '+before.limitSteps+' '+before.limitPlan+' indexed MAX '+after.maxSteps+' '+after.maxPlan+' LIMIT '+after.limitSteps+' '+after.limitPlan+' CREATE '+createSteps+' '+maintained.join(' '));
 });
 
 // ---- a contention failure defers the Film DURABLY with a short backoff and never touches the 72 h clock ----

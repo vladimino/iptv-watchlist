@@ -342,10 +342,10 @@ function recordRatingChange(record,incoming,effective){
   return (back.inferredPairs||[]).some(entry=>namesPair(entry,links))||statesPair(back,links);
  }
  // Writes observations into one record. A redirected record is followed once; a fenced one sends the write to its target.
- async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false}={}){
+ async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false,archive=false}={}){
   // AIR-903: after Stage A is open at its flip generation, rating and watched observations are relational writes. Before that flip this returns handled:false and the document path below is unchanged. A flipped stage that is not open fails closed.
   if(typeof PersonalStageA!=='undefined'){
-   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,attach,rewrite});
+   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,attach,rewrite,archive});
    if(routed.handled)return routed.result;
   }
   let key=factKey;
@@ -673,16 +673,7 @@ function recordRatingChange(record,incoming,effective){
    if(!item||!LID.test(String(item.lid||'')))fail('Invalid Letterboxd id');
    if(lids.has(item.lid))fail('A film appears twice in one chunk');lids.add(item.lid);
    if(item.tmdb!=null&&!TMDB.test(String(item.tmdb)))fail('Invalid TMDB id');
-   if(item.identity!==undefined&&item.identity!=='inferred')fail('Invalid identity kind');
-   if(item.identity==='inferred'&&item.tmdb==null)fail('An inferred identity needs a TMDB id');
-   // `admit` (ADR 0105) names the Film to create for a TMDB movie the catalog does not hold: only an inferred item may carry it.
-   let admit=null;
-   if(item.admit!==undefined){
-    if(item.identity!=='inferred')fail('Only an inferred identity can admit a Film');
-    const a=item.admit;
-    if(!a||typeof a!=='object'||Array.isArray(a)||typeof a.title!=='string'||!a.title.trim()||a.title.length>300||!Number.isInteger(a.year)||a.year<1888||a.year>2100)fail('Invalid admit');
-    admit={title:a.title.trim(),year:a.year};
-   }
+   if(item.identity!==undefined||item.admit!==undefined)fail('Inferred baseline identity is retired');
    const facts=item.facts||{},keys=Object.keys(facts);
    if(!keys.length||keys.some(key=>!FACT_NAMES.includes(key)))fail('Unknown or missing facts');
    if('watched' in facts&&facts.watched!==true)fail('An export can only show watched: true');
@@ -691,7 +682,7 @@ function recordRatingChange(record,incoming,effective){
    if('rating' in facts&&facts.watched!==true)fail('A rating or "not rated" row is also watched');
    const effectiveOn={};for(const [fact,day] of Object.entries(item.effectiveOn||{})){if(!FACT_NAMES.includes(fact)||!DAY.test(String(day)))fail('Invalid effectiveOn');effectiveOn[fact]=day;}
    // A verified item keeps the exact shape (and chunk hash) it always had; only an inferred one carries its kind.
-   return {lid:String(item.lid),tmdb:item.tmdb!=null?String(item.tmdb):null,facts,effectiveOn,...(item.identity==='inferred'?{identity:'inferred'}:{}),...(admit?{admit}:{})};
+   return {lid:String(item.lid),tmdb:item.tmdb!=null?String(item.tmdb):null,facts,effectiveOn};
   });
   return {origin,chunk:body.chunk,items};
  }
@@ -730,87 +721,7 @@ function recordRatingChange(record,incoming,effective){
  }
 
  const ADMISSIONS_KEY='letterboxd/admissions/verified-films.json';
- // ADR 0105: the Film behind a search-found inferred TMDB movie is admitted through the existing admissions receipt, written before the
- // facts, and the existing enrichment projector upserts the Film from it later (eventually: the receipt is queued, the Film row appears when
- // the projector runs): this is not a second Film writer. An
- // entry that already holds the movie is kept as it is; a source code already bound to another movie is a conflict and writes nothing.
- // `identity: "inferred"` marks the entry; the projector reads only the fields it knows, so the mark changes nothing for it.
- async function admitInferredFilm(env,item,origin){
-  const key='tmdb_'+item.tmdb;let outcome='present';
-  await casJSON(env,ADMISSIONS_KEY,{schemaVersion:1,films:{}},current=>{
-   const films=current.films&&typeof current.films==='object'&&!Array.isArray(current.films)?current.films:(current.films={});
-   for(const other of Object.values(films))if(other&&other.sourceCode===item.lid&&String(other.tmdb)!==item.tmdb){outcome='conflict';return null;}
-   if(films[key]){outcome='present';return null;}
-   films[key]={tmdb:item.tmdb,sourceCode:item.lid,archiveSha256:origin.archiveSha256,title:item.admit.title,year:item.admit.year,filmPath:null,verifiedAt:new Date().toISOString(),identity:'inferred'};
-   outcome='admitted';return current;
-  });
-  return outcome;
- }
-
- // Withdraws the entry THIS commit created (same code, archive and movie, still inferred) when the link then conflicted. An entry that was
- // already there is never touched. If the projector has already created the Film from it in that short window, only the receipt entry goes:
- // a Film is never deleted by this route.
- async function withdrawInferredAdmission(env,item,origin){
-  const key='tmdb_'+item.tmdb;let withdrawn=false;
-  await casJSON(env,ADMISSIONS_KEY,{schemaVersion:1,films:{}},current=>{
-   const entry=current.films&&current.films[key];
-   if(!entry||entry.identity!=='inferred'||entry.sourceCode!==item.lid||entry.archiveSha256!==origin.archiveSha256||String(entry.tmdb)!==item.tmdb)return null;
-   delete current.films[key];withdrawn=true;return current;
-  });
-  return withdrawn;
- }
-
- // AIR-602 / ADR 0207 decision 3, at the marker mode `d1`: the admission of ONE inferred item through the D1 coordinator. The evidence row is the `restricts` row of the title and year search (ADR 0213:
- // never proof). -> 'admitted' | 'present' | 'present_other_code' | 'refused_after_link'; a non-terminal answer stops the chunk before its receipt (the same chunk is re-sent).
- async function admitInferredAtD1(env,item,origin,chunk,terminalGuards=[],owned=null){
-  const out=await LetterboxdAdmissionD1.admitVerifiedFilm(env,{kind:'inferred_import',lid:item.lid,...(owned&&owned.beforeCanonical?{beforeCanonical:owned.beforeCanonical}:{}),finalize:async(result,guard)=>{terminalGuards.push(guard);return {wrote:true};},receipt:{tmdb:String(item.tmdb),archiveSha256:origin.archiveSha256,title:item.admit.title,year:item.admit.year},
-   evidence:{subject:{kind:'letterboxd_lid',value:item.lid},relation:'same_work',object:{kind:'tmdb_movie',value:String(item.tmdb)},polarity:'restricts',route:'letterboxd_export_import',method:'title_year_search',sourceRoot:origin.archiveSha256,sourceRef:'chunk:'+chunk,observedAt:new Date().toISOString()},
-   now:()=>new Date().toISOString()});
-  if(out.outcome==='admitted'||out.outcome==='present')return out.outcome;
-  if(out.outcome==='other_code'||out.outcome==='conflict'){
-   // PR #1018 review: a typed refusal is a settled terminal verdict ONLY when it was finalized (its history guard was handed to `finalize` and is now in `terminalGuards`). One that surfaced from a reservation batch that lost
-   // a race left its receipt unresolved and carries no guard: it is not a verdict. The failed attempt is reconciled, the verdict is recomputed against the now-clear history and its FRESH guard is the one the facts
-   // and the chunk receipt carry; anything other than a clean conflict or other-code answer stops the chunk (re-send replans).
-   if(out.finalized?.wrote!==true){
-    const rec=await LetterboxdAdmissionD1.admitVerifiedFilm(env,{kind:'inferred_import',lid:item.lid,settleOnly:true,now:()=>new Date().toISOString()});
-    if(rec.outcome!=='needs_check')throw new FactsError('admission_not_settled','The admission of '+item.lid+' is not settled ('+rec.outcome+'): the chunk stops before its receipt');
-    const plan=await LetterboxdAdmissionD1.planAdmissionD1(env,{tmdb:String(item.tmdb),sourceCode:item.lid});
-    if(plan.outcome==='present')return 'present';
-    if(plan.outcome!=='other_code'&&plan.outcome!=='conflict')throw new FactsError('admission_not_settled','The admission of '+item.lid+' is not settled ('+plan.outcome+'): the chunk stops before its receipt');
-    terminalGuards.push(rec.guard);
-    return plan.outcome==='other_code'?'present_other_code':'refused_after_link';
-   }
-   return out.outcome==='other_code'?'present_other_code':'refused_after_link';
-  }
-  throw new FactsError('admission_not_settled','The admission of '+item.lid+' is not settled ('+out.outcome+'): the chunk stops before its receipt');
- }
- // A replay at `d1` offers the admission again only for the items its receipt recorded as `admitted` or `present` (the answer is idempotent). A chunk committed before the activation has no such field: it gets no
- // admission on replay, only its facts and claims (its admissions were proven present at the parity pin).
- async function replayInferredAdmissionsD1(env,origin,chunk,items,entries){
-  const settled=new Set((entries||[]).filter(entry=>entry&&(entry.admission==='admitted'||entry.admission==='present')).map(entry=>entry.lid));
-  for(const item of items||[]){
-   if(!item?.admit||!item.tmdb||!settled.has(item.lid))continue;
-   const out=await admitInferredAtD1(env,item,origin,chunk);
-   if(out==='refused_after_link')throw new FactsError('admission_not_settled','The recorded admission of '+item.lid+' is now refused');
-  }
- }
- async function applyCanonicalInferredAdmissions(env,event,origin,items){
-  if(typeof CanonicalRatedAdmission==='undefined')return;
-  const {value:doc}=await readJSON(env,ADMISSIONS_KEY);
-  const admissions=[];
-  for(const item of items||[]){
-   if(!item?.admit||!item.tmdb)continue;
-   const key='tmdb_'+item.tmdb;
-   const stored=doc?.films?.[key];
-   if(stored&&stored.archiveSha256===origin.archiveSha256&&stored.sourceCode===item.lid)admissions.push({receiptKey:key,receipt:stored});
-  }
-  const cap=CanonicalRatedAdmission.UNIT_CAP||12;
-  for(let at=0;at<admissions.length;at+=cap){
-   const canonical=await CanonicalRatedAdmission.applyRatedAdmissionRetention(env,{event:event+':'+at,admissions:admissions.slice(at,at+cap)});
-   CanonicalRatedAdmission.assertRatedAdmissionAccepted(canonical);
-  }
- }
-
+ // ADR 0258: inferred admission helpers (admitInferredFilm, admitInferredAtD1, the pre-canonical link) are retired. Historical receipts stay readable.
  // AIR-489 / ADR 0166 (option A). The Film bridge of a rated-only Diary id, written only after a verified source check
  // (src/letterboxd-diary-identity.js). Reuses the receipt pattern of ADR 0105 and the alias protocol of linkFilm; nothing is merged.
  const DIARY_IDENTITY_KEY=FACTS_PREFIX+'scans/diary-identity.json',DIARY_IDENTITY_CAP=200;
@@ -1004,20 +915,9 @@ function recordRatingChange(record,incoming,effective){
  // Commit: intent (with the projection's before-image) before any write, idempotent fact writes, receipt after read-back.
  async function commitBaselineChunk(env,body){
   const {origin,chunk,items}=validateBaselineRequest(body),hash=await itemsHash(items),sha=origin.archiveSha256;
-  // AIR-602 / ADR 0207 decision 1: under `closed` a chunk with any `admit` item answers 409 `admission_closed` BEFORE its intent (and before a replay offers its admissions). The check is a fresh read of the
-  // marker; an unreadable marker is `admission_unavailable` (503), never the legacy path. A chunk without an `admit` item admits nothing and is unaffected.
-  let atD1=false;
-  if(typeof LetterboxdAdmissionAuthority!=='undefined'&&items.some(item=>item?.admit)){
-   let admission;
-   try{admission=await LetterboxdAdmissionAuthority.admissionRouteNow(env);}catch{throw new FactsError('admission_unavailable','The admission authority cannot be read');}
-   if(admission.route==='closed')throw new FactsError('admission_closed','Admissions are closed');
-   atD1=admission.route==='d1'&&typeof LetterboxdAdmissionD1!=='undefined';
-  }
   const {value:receipt}=await readJSON(env,importKey(sha,chunk,'receipt'));
   if(receipt){
    if(receipt.itemsHash!==hash)throw new FactsError('chunk_conflict','This chunk was committed with other items');
-   if(atD1)await replayInferredAdmissionsD1(env,origin,chunk,items,receipt.entries);
-   else await applyCanonicalInferredAdmissions(env,'inferred:'+sha+':'+chunk,origin,items);
    await ensureChunkClaims(env,items,(receipt.entries||[]).map(entry=>({lid:entry.lid,factKey:entry.factKey||null,conflict:!!entry.conflict})));
    return {...receipt,replay:true};
   }
@@ -1028,138 +928,51 @@ function recordRatingChange(record,incoming,effective){
    if(current){if(current.itemsHash!==hash)throw new FactsError('chunk_conflict','This chunk was opened with other items');intent=current;return null;}
    intent={schemaVersion:1,archiveSha256:sha,chunk,itemsHash:hash,origin,films:items.map(item=>item.lid),viewBefore:before,openedAt:new Date().toISOString()};return intent;
   });
-  const counts={},films=[],records=[],terminalGuards=[];let conflicts=0;
+  const counts={},films=[],records=[];let conflicts=0;
   for(const item of items){
    const links={letterboxd:item.lid,tmdb:item.tmdb};
-   let admitted=null,d1Admission=null,reconciledGuard=null;
-   // PR #1018 review: at `d1` every irreversible effect of an `admit` item that runs before the item's own admission (the inferred mark, the link and, for another code on the Film, the facts) asserts the operation
-   // history the verdict was computed against IN ITS OWN BATCH. A moved history refuses that batch whole and the chunk stops before its receipt (re-send replans); nothing is linked or published on a superseded verdict.
-   let itemEnv=env;
-   const fenced=async effect=>{try{return await effect();}catch(error){if(error&&error.code==='ratings_domain_fence'&&itemEnv!==env)throw new FactsError('admission_not_settled','The operation history of '+item.lid+' moved before its link or facts: the chunk stops before its receipt');throw error;}};
-   if(item.admit){
-    // The authoritative link conflict is checked BEFORE the admission, so a code that already aliases another movie admits nothing.
-    const {value:linkIndex}=await readJSON(env,FACTS_KEYS.links);
-    if(!plannedKey(linkIndex||{},links)){await noteConflict(env,links,'alias_conflict');conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;}
-    if(atD1){
-     // AIR-602 / ADR 0207 decision 3 (table, inferred commit), at the marker mode `d1`: no R2 entry. The pair is classified against D1 BEFORE the link (read only): a code held by another Film is a conflict (no link, no
-     // fact); another code on the Film is `present_other_code` (no admission, the link and the facts proceed); a held or redirected identity is non-terminal (the chunk stops before its receipt). The admission itself
-     // follows the link, so nothing has to be withdrawn when the link conflicts.
-     // The key's history is RECONCILED first (a live attempt waits, stale ones are abandoned, an applied one is validated), so this verdict is never computed against an unsettled history; the history guard it
-     // returns is re-checked before the chunk receipt (the terminal write of this writer, an R2 document that cannot carry the assertion) is written.
-     const reconciled=await LetterboxdAdmissionD1.admitVerifiedFilm(env,{kind:'inferred_import',lid:item.lid,settleOnly:true,now:()=>new Date().toISOString()});
-     if(reconciled.outcome!=='needs_check')throw new FactsError('admission_not_settled','The admission of '+item.lid+' is not settled ('+reconciled.outcome+'): the chunk stops before its receipt');
-     const plan=await LetterboxdAdmissionD1.planAdmissionD1(env,{tmdb:String(item.tmdb),sourceCode:item.lid});
-     itemEnv={...env,admissionGuards:[reconciled.guard.statement]};
-     if(plan.outcome==='conflict'||plan.outcome==='other_code'||plan.outcome==='lid_only')terminalGuards.push(reconciled.guard);
-     // AIR-672 / ADR 0217 decision 5b: a lid-only Film already holds this lid: the inferred import is a conflict, with no link and no fact.
-     if(plan.outcome==='conflict'||plan.outcome==='lid_only'){conflicts++;films.push({lid:item.lid,factKey:null,conflict:true,admission:'conflict'});continue;}
-     if(plan.outcome==='held'||plan.outcome==='redirect')throw new FactsError('admission_not_settled','The admission of '+item.lid+' is not settled ('+plan.outcome+'): the chunk stops before its receipt');
-     d1Admission=plan.outcome==='other_code'?'present_other_code':'planned';
-     reconciledGuard=reconciled.guard;
-    }else{
-    admitted=await admitInferredFilm(env,item,origin);
-    if(admitted==='conflict'){conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;}
-    }
+   // Once Stage A is open the observation key is the link index as it already is, including its absence. The archive route does not write that index.
+   const stageOpen=typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1';
+   let writeItem=item;
+   if(stageOpen){
+    const facts={...item.facts},effectiveOn={...(item.effectiveOn||{})};
+    delete facts.watchlist;delete effectiveOn.watchlist;
+    if(!Object.keys(facts).length)continue;
+    writeItem={...item,facts,effectiveOn};
    }
-   // AIR-559: an inferred pair is marked on its record first, and linked only to that same record.
-   const inferredIdentity=item.identity==='inferred'?{kind:'inferred',basis:'original_title_exact_year_unique',sourceRef:origin.archiveSha256}:null;
-   // The effects of the item's own identity before its admission: the inferred mark, then the link. `guardEnv` carries the assertions every one of these Ratings batches adds to its own; `wrap` maps a refused
-   // fence onto a stopped chunk. -> the fact key, or null when the code is linked elsewhere (the conflict is noted).
-   const linkEffects=async(guardEnv,wrap)=>{
-    let markedKey=null;
-    if(inferredIdentity){
-     const {value:linkIndex}=await readJSON(env,FACTS_KEYS.links);
-     markedKey=plannedKey(linkIndex||{},links);
-     if(markedKey&&!(await wrap(()=>markInferredPair(guardEnv,markedKey,links,inferredIdentity))))markedKey=null;
-    }
-    return inferredIdentity&&!markedKey?(await noteConflict(env,links,'alias_conflict'),null):await wrap(()=>linkOrNote(guardEnv,links,inferredIdentity?{expectKey:markedKey}:undefined));
-   };
-   let factKey=null,ownedLink;
-   // AIR-672 / ADR 0217 decision 5b: a NEW admission (`planned`) RESERVES the common key `admission:lid:<lid>` BEFORE its first effect. The inferred mark and the link then run inside the owned writer execution, and each of their
-   // Ratings batches asserts the exact pending attempt (request id, attempt number, inside its window) beside its document, epoch and authority fences, so an expired or abandoned attempt can never land a late link. The
-   // canonical batch follows and settles that same receipt. Every other verdict (present, another code on the Film, a conflict) reserves nothing and links as before, under the verdict's own history guard.
-   if(d1Admission!=='planned'){
-    factKey=await linkEffects(itemEnv,fenced);
-   }else{
-    const beforeCanonical=async attempt=>{
-     const guardEnv={...env,admissionGuards:[attempt.statement]};
-     const wrap=async effect=>{try{return await effect();}catch(error){if(error&&error.code==='ratings_domain_fence')throw new FactsError('admission_not_settled','The attempt of '+item.lid+' no longer owns its lid key: the chunk stops before its receipt');throw error;}};
-     ownedLink=await linkEffects(guardEnv,wrap);
-     if(!ownedLink)throw new FactsError('admission_not_settled','The code of '+item.lid+' was linked elsewhere after the reservation: the chunk stops before its receipt');
-    };
-    itemEnv=env;
-    const out=await admitInferredAtD1(env,item,origin,chunk,terminalGuards,{beforeCanonical});
-    if(out==='refused_after_link'){
-     // The batch refused after the link (a concurrent writer admitted the code for another Film): terminal. No fact and no claim; the inferred-marked link stays (it is never a claim proof, ADR 0184); the entry
-     // is an admission conflict for owner repair. When the owned attempt never ran its link (the verdict was settled before any reservation) nothing was linked: a plain conflict.
-     conflicts++;films.push({lid:item.lid,factKey:null,conflict:true,admission:ownedLink?'refused_after_link':'conflict'});continue;
-    }
-    d1Admission=out;
-    if(out==='present_other_code'){
-     // A settled `present_other_code` verdict (the pair is not admitted again) links and publishes facts only under the terminal history guard of THAT verdict (PR #1018 review).
-     const verdictGuard=terminalGuards[terminalGuards.length-1];
-     if(!verdictGuard)throw new FactsError('admission_not_settled','The verdict of '+item.lid+' has no history guard: the chunk stops before its receipt');
-     itemEnv={...env,admissionGuards:[verdictGuard.statement]};
-    }else itemEnv=ownedLink?env:{...env,admissionGuards:[reconciledGuard.statement]};
-    if(ownedLink)factKey=ownedLink;
-    else factKey=await linkEffects(itemEnv,fenced);
-    if(factKey&&out!=='present_other_code')itemEnv=env;
-   }
-   if(!factKey){
-    // A writer linked the code between the check and the link: the entry this commit just created is withdrawn, never one it found.
-    if(admitted==='admitted')await withdrawInferredAdmission(env,item,origin);
-    conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;
-   }
-   if((admitted==='admitted'||admitted==='present')&&typeof CanonicalRatedAdmission!=='undefined'){
-    const key='tmdb_'+item.tmdb;
-    const {value:doc}=await readJSON(env,ADMISSIONS_KEY);
-    const stored=doc?.films?.[key];
-    if(stored&&stored.archiveSha256===origin.archiveSha256&&stored.sourceCode===item.lid){
-     const canonical=await CanonicalRatedAdmission.applyRatedAdmissionRetention(env,{event:'inferred:'+origin.archiveSha256+':'+item.lid,admissions:[{receiptKey:key,receipt:stored}]});
-     CanonicalRatedAdmission.assertRatedAdmissionAccepted(canonical);
-    }
-   }
-   const observations=await exportObservations(factKey,item,origin),floors=await floorsFor(env,item.lid,factKey),result=await fenced(()=>recordObservations(itemEnv,factKey,links,observations,{floors,identity:inferredIdentity}));
+   const factKey=stageOpen?plannedKey((await readJSON(env,FACTS_KEYS.links)).value||{},links):await linkOrNote(env,links);
+   if(!factKey){conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;}
+   const observations=await exportObservations(factKey,writeItem,origin),floors=await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,links,observations,{floors,archive:true});
    tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
-   films.push({lid:item.lid,factKey:result.factKey,...(item.identity==='inferred'?{identity:'inferred'}:{}),...(admitted?{admitted}:{}),...(d1Admission?{admission:d1Admission}:{}),observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
+   films.push({lid:item.lid,factKey:result.factKey,filmId:result.filmId||null,relational:result.relational===true,observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
   }
   await projectRecords(env,records);
   // Read back: every fact this import made current is still current, or a greater observation replaced it.
+  // After Stage A is open the authority is the relational fact row. The legacy fact document is not a fallback.
   for(const film of films.filter(film=>!film.conflict)){
-   const {value:stored}=await readJSON(env,recordKey(film.factKey));
    for(const {fact,outcome} of film.outcomes){
     if(outcome!=='new'&&outcome!=='replaces')continue;
-    const mine=film.observations.find(item=>item.fact===fact),current=stored?.[fact];
+    const mine=film.observations.find(item=>item.fact===fact);
+    let current;
+    if(film.relational){
+     if(typeof PersonalStageA==='undefined'||!film.filmId)throw new FactsError('readback_failed','Fact '+fact+' has no relational readback');
+     try{current=await PersonalStageA.readCommittedFact(env,film.filmId,fact);}
+     catch(error){if(error&&error.code==='stage_a_unavailable')throw new FactsError('readback_failed','Stage A is not the open authority for '+fact);throw error;}
+    }else{
+     const {value:stored}=await readJSON(env,recordKey(film.factKey));
+     current=stored?.[fact];
+    }
     if(!current||current.observationId!==mine.observationId&&compareObservations(current,mine.observation)<=0)throw new FactsError('readback_failed','Fact '+fact+' is not current after commit');
    }
   }
   const entries=films.map(film=>film.conflict?film:{...film,observations:film.observations.map(({fact,observationId})=>({fact,observationId}))});
-  // AIR-602 (review of PR #1018): every terminal verdict of this chunk (a conflict, another code on the Film, a refusal after the link) was computed against an operation history; the receipt records them, so the
-  // history must still be the one observed. The receipt is an R2 document and cannot carry the assertion: it is checked immediately before the write, and a moved history stops the chunk before its receipt (re-send).
-  // ADR 0222: at `d1` the receipt is a D1 document and carries every observed history assertion in the SAME batch (no separate re-check); a refused batch stops the chunk before its receipt.
   const next={schemaVersion:1,archiveSha256:sha,chunk,itemsHash:hash,origin,committedAt:new Date().toISOString(),films:films.length,conflicts,outcomes:counts,entries,viewBefore:intent.viewBefore};
-  const sealed=await casJSON(env,importKey(sha,chunk,'receipt'),null,current=>current?null:next,{extra:terminalGuards.map(guard=>guard.statement)});
+  const sealed=await casJSON(env,importKey(sha,chunk,'receipt'),null,current=>current?null:next);
   if(sealed&&sealed.refused===true)throw new FactsError('admission_not_settled','The operation history of an admission moved: the chunk stops before its receipt');
   // After the receipt: a claim is never written for a chunk whose commit could still fail.
   await ensureChunkClaims(env,items,films);
   return {...next,replay:false};
  }
 
- // Owner-only route (the whole Worker is behind Cloudflare Access); every production commit is a separate owner-approved operation.
- async function handleBaselineRequest(request,env,pathname){
-  const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'}});
-  if(request.method!=='POST')return json({error:'Method not allowed'},405);
-  if(!/^application\/json\b/i.test(request.headers.get('Content-Type')||''))return json({error:'Expected application/json'},415);
-  let body;try{body=await request.json();}catch{return json({error:'Invalid JSON'},400);}
-  const action=pathname.slice('/api/letterboxd/baseline/'.length);
-  try{
-   if(action==='validate')return json(await previewBaselineChunk(env,body));
-   if(action==='commit')return json(await commitBaselineChunk(env,body));
-   return json({error:'Not found'},404);
-  }catch(error){
-   if(error instanceof FactsError){const status={invalid_request:400,invalid_observation:400,invalid_identity:400,chunk_conflict:409,not_committed:409,not_inferred:409,admission_closed:409,admission_not_settled:409,admission_unavailable:503}[error.code]||500;return json({error:error.message,code:error.code},status);}
-   throw error;
-  }
- }
- return {linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,handleBaselineRequest,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
+ return {linkAttachedPair,completeAttachedLink,validValue,FACTS_KEYS,DIARY_IDENTITY_KEY,reservationGuard,DIARY_IDENTITY_CAP,DIARY_BACKLOG_CAP,readDiaryIdentityVersioned,readDiaryBacklog,ownerAction,reprojectDiaryFilm,diaryLinks,tmdbForLids,bridgeDiaryFilm,admitDiaryFilm,readAdmissionReceipts,readDiaryIdentity,updateDiaryIdentity,applyDiaryEvidence,planDiaryChanges,confirmDiaryEffects,validateBaselineRequest,previewBaselineChunk,plannedKey,commitBaselineChunk,SOURCE_RANK,FACT_NAMES,recordKey,FactsError,factKeyFor,aliasesOf,projectionIds,emptyRecord,observation,compareObservations,applyObservation,overlay,mergeRatingHistories,summaryObservations,linkFilm,resolveAlias,confirmedFilmRating,recordObservations,projectRecords,applyFilmsListScan,applyWatchlistScan,recordFilmFacts,knownMovieIds,linkTmdbOnly,linksObservation,linkLidOnly,recordOwnerWatchedMark};
 })();

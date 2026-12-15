@@ -138,6 +138,8 @@ const GATES={searchCompat:'test-gate'},ABSENT={searchCompat:null};
 const run=(binding,p,{ctx={track(){}},gates=GATES}={})=>Op.execute('apply',{binding,ctx,params:p,clock:at(NOW),gates});
 const stop=async(promise,reason)=>{try{await promise;}catch(error){assert.equal(error.reason,reason,String(error.reason)+' '+JSON.stringify(error.details||{}).slice(0,400));return error;}assert.fail('expected '+reason);};
 const count=(file,table)=>Number(sql(file,'SELECT COUNT(*) AS n FROM '+table)[0].n);
+// Images of the normal chain at 60, 64 and 66, taken from the one canonical 58→67 proof below. Later guards copy one of these instead of replaying the prefix.
+const checkpointImage={};
 
 {
  const {file,db}=world();
@@ -167,6 +169,11 @@ const count=(file,table)=>Number(sql(file,'SELECT COUNT(*) AS n FROM '+table)[0]
  for(const [through,start] of [[60,58],[62,60],[64,62],[66,64],[67,66]]){
   const out=await run(db,params(through,start),{ctx});
   assert.equal(out.writes,true);assert.equal(out.writeState,'committed');assert.equal(version(file),through);assert.equal(out.after.chain.verified,true);assert.equal(out.after.inert.ok,true,JSON.stringify(out.after.inert));
+  if(through===60||through===64||through===66){
+   const image=file.replace(/\.sqlite$/,'-at-'+through+'.sqlite');
+   fs.copyFileSync(file,image);
+   checkpointImage[through]=image;
+  }
  }
  assert.ok(Object.keys(ctx.bookmarks||{}).length>=9||marks.length>=9,'one recovery bookmark before every file');
  assert.deepEqual(sql(file,'SELECT * FROM film_identity_evidence ORDER BY seq').map(({answer_class,rule_version,...row})=>row),before.evidence,'0061: every ledger row preserved');
@@ -210,13 +217,14 @@ const count=(file,table)=>Number(sql(file,'SELECT COUNT(*) AS n FROM '+table)[0]
  assert.equal(version(file),58);
 }
 
-// a copy of the populated world carried to a confirmed checkpoint by the operator itself (so the later guards are exercised on a real predecessor)
-const worldAt=async target=>{
- const w=world();
- let from=58;
- for(const through of Op.V58_TARGETS){if(through>target)break;await run(w.db,params(through,from));from=through;}
- assert.equal(version(w.file),target);
- return w;
+// a private copy of the checkpoint image the canonical proof already verified, with a fresh stand-in
+const worldAt=target=>{
+ const image=checkpointImage[target];
+ assert.ok(image,'the canonical proof has no image at '+target);
+ const file=migrated(0).replace(/flow-\d+\.sqlite$/,'copy-'+Math.random().toString(36).slice(2)+'.sqlite');
+ fs.copyFileSync(image,file);
+ assert.equal(version(file),target);
+ return {file,db:d1Standin(file)};
 };
 const refuses=async(w,mutate,through,start,reason,detail=null)=>{
  const before=version(w.file);mutate(w.file);

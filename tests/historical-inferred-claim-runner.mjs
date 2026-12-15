@@ -13,12 +13,12 @@ import {readYearWitness} from '../src/historical-inferred-ledger.js';
 import * as R from '../scripts/historical-inferred-runner.mjs';
 import {readAcceptedPairDecision,readHistoricalPairState} from '../src/claim-ledger-veto.js';
 import {database as dbOf} from '../src/film-person-authority.js';
-import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,sha,T,FID,seedFilm,evidenceSql,legacyRestrict,REQ,ext,SRC_REF,BASIS,ENTRY,putDoc,getDoc,seedRetained,FROZEN,freezeOf,world,plan,apply,claims,histRows,completeIndex,authorityOf,receipts,snapshot,hookAfterPlan,memProgress,CORR,correct,writeOne} from './historical-inferred-claim-support.mjs';
+import {nonFunctional} from './suite-gate.mjs';
+import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,sha,T,FID,seedFilm,evidenceSql,legacyRestrict,REQ,ext,SRC_REF,BASIS,ENTRY,putDoc,getDoc,seedRetained,FROZEN,freezeOf,world,plan,apply,claims,histRows,completeIndex,authorityOf,receipts,snapshot,hookAfterPlan,memProgress,CORR,correct,writeOne,assertTemplateContract} from './historical-inferred-claim-support.mjs';
+await assertTemplateContract();
 
 // --- 6. runner: one approval over one manifest, bounded resumable invocations, replay, unknown/drift ---
-{
-
- const N=H.HISTORICAL_RUN_CAP+5;
+async function resumable(N){
  const file=world(N);
  const env=envOf(file);
  const fp=await freezeOf(Array.from({length:N},(_,i)=>ENTRY(i+1)));
@@ -48,6 +48,10 @@ import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,s
  // replay: no write, no receipt
  const r3=await run({});assert.equal(r3.state,'complete');assert.equal(r3.writtenNow,0);assert.equal(r3.done,N);assert.equal(histRows(file),after);assert.equal(receipts(file),rc);
 }
+await resumable(H.HISTORICAL_RUN_CAP+1);
+await nonFunctional('historical-inferred-claim-runner-cohort',async()=>{
+ await resumable(H.HISTORICAL_RUN_CAP+5);
+});
 {
  // late movement between manifest and execution: STOP on drift, nothing further written
  const file=world(3);const fp=await freezeOf([1,2,3].map(k=>ENTRY(k)));const EXE='c'.repeat(40);

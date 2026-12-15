@@ -40,6 +40,10 @@ export const DENSE_SENDS=16;
 export const SHORT_SENDS=28;
 export const SHORT_COMPETITOR_MAX=49;
 export const COMPLETION_CLASS_IDS=['substring_dense','short_tokens'];
+// Interior trigrams, not a lexicographic scan. "the" is listed first because titles often start with it, so the selector must be able to reject it.
+export const DENSE_SHORTLIST=['the','ing','ова','ени','ция','pro','ion'];
+export const DENSE_SHORTLIST_SENDS=DENSE_SHORTLIST.length*3;
+export const DENSE_NAME_ROOM=24;
 
 if(classesDigest()!==CLASSES_DIGEST)throw new Error('CLASSES_DIGEST drift');
 
@@ -406,6 +410,52 @@ export async function runCompletion({send,budget=null}={}){
  }
 }
 
+export async function runDense({send,budget=null}={}){
+ const active=budget||createBudget(SERVING_CAPS);
+ active.sends=active.sends||0;
+ active.attempted=active.attempted||0;
+ if(active.rowsWritten===undefined)active.rowsWritten=0;
+ const opened=openServingDb({send,budget:active});
+ const classes=[];
+ let current=null;
+ let dense=null;
+ try{
+  dense=await selectDenseByShortlist(opened.db);
+  const klass=QUERY_CLASSES.find(item=>item.id==='substring_dense');
+  if(!dense.term)classes.push({classId:klass.id,incomplete:true,reason:dense.reason||'no_sample',inputSends:dense.sends,pages:[]});
+  else{
+   const held={classId:klass.id,incomplete:true,reason:null,inputSends:dense.sends,pages:[],elapsedMs:0};
+   classes.push(held);
+   const input=inputForClass(klass,dense.term);
+   let cursor=null;
+   for(let page=0;page<SERVING_CAPS.pagesPerClass;page+=1){
+    if(page>0&&!cursor)break;
+    if(page===2&&held.pages[1]&&held.pages[1].items>0)break;
+    current={classId:klass.id,page};
+    const before=opened.entries.length;
+    const started=Date.now();
+    const response=await searchFilms(opened.db,{...input,cursor},{db:opened.db,options:{workBound:SERVING_CAPS.workBound,setMax:SERVING_CAPS.setMax}});
+    const latencyMs=Date.now()-started;
+    if(active.callOverrun)throw latchStop(active,new R2HarnessError('cap_call','provider call exceeded 10s'));
+    if(response.http!==200)throw latchStop(active,new R2HarnessError('page_http','page refused',{http:response.http}));
+    const pageEntries=opened.entries.slice(before);
+    const account=reconcile(pageEntries,response.body);
+    const observed=completionObserved(klass,page,pageEntries,response.body);
+    held.pages.push({plan:response.body.work.plan,items:(response.body.items||[]).length,next:Boolean(response.body.next),latencyMs,observed,workBound:response.body.workBound===true,indexLag:response.body.indexLag??null,statements:account.readerStatements,readerRows:account.readerRows,witnesses:[...new Set(pageEntries.map(entry=>entry.witness).filter(Boolean))],account});
+    held.elapsedMs+=latencyMs;
+    cursor=response.body.next??null;
+   }
+   held.incomplete=!held.pages.some(item=>item.observed);
+   current=null;
+  }
+  const incomplete=classes.some(item=>item.incomplete);
+  return receipt(active,{status:incomplete?'INCOMPLETE':'PASS',classes,entries:opened.entries,stop:null,completion:{shortlist:DENSE_SHORTLIST.length,dense:selectionReceipt(dense,{count:null,exactCount:null,prefixCount:null})}});
+ }catch(error){
+  latchStop(active,error instanceof R2HarnessError?error:new R2HarnessError(error?.code||'stop',String(error?.message||error)));
+  return receipt(active,{status:'STOP',classes,current,entries:opened.entries,stop:{code:active.stop.code},completion:{shortlist:DENSE_SHORTLIST.length,dense:selectionReceipt(dense,{count:null,exactCount:null,prefixCount:null})}});
+ }
+}
+
 export async function collectSamples(db){
  const out={};
  for(const kind of ['name','gram','token']){
@@ -452,6 +502,24 @@ export async function selectDenseGram(db,{low=COMPLETION_LOW,high=COMPLETION_HIG
   if(n>=501)return {term,count:n,sends,reason:null};
  }
  return {term:null,count:null,sends,reason:'budget'};
+}
+
+// One direct count per listed trigram. A candidate is dense when the bounded gram count is 501 and the exact-name count plus the prefix count is at most 24, leaving one slot of the 25-item page and work inside W=200 for the gram phase. The first page must still show that phase.
+export async function selectDenseByShortlist(db,{terms=DENSE_SHORTLIST,sendsBudget=DENSE_SHORTLIST_SENDS}={}){
+ let sends=0;
+ for(const term of terms){
+  if(typeof term!=='string'||term.length!==3)continue;
+  if(sends+3>sendsBudget)return {term:null,count:null,exactCount:null,prefixCount:null,sends,reason:'budget'};
+  const count=await db.prepare(COUNT_SQL).bind('gram',term).all();
+  const exact=await db.prepare(EXACT_NAME_COUNT_SQL).bind(term).all();
+  const prefix=await db.prepare(NAME_PREFIX_COUNT_SQL).bind(term,prefixHigh(term)).all();
+  sends+=3;
+  const n=Number(count.results?.[0]?.n)||0;
+  const exactCount=Number(exact.results?.[0]?.n)||0;
+  const prefixCount=Number(prefix.results?.[0]?.n)||0;
+  if(n>=501&&exactCount+prefixCount<=DENSE_NAME_ROOM)return {term,count:n,exactCount,prefixCount,sends,reason:null};
+ }
+ return {term:null,count:null,exactCount:null,prefixCount:null,sends,reason:sends?'no_sample':'budget'};
 }
 
 export async function selectShortToken(db,{low=COMPLETION_LOW,high=COMPLETION_HIGH,sendsBudget=SHORT_SENDS}={}){
@@ -572,6 +640,7 @@ export async function runAgainstAdapter(adapter,{budget=createBudget(SERVING_CAP
    throw error;
   }
  };
+ if(completion==='dense')return runDense({send,budget});
  return completion?runCompletion({send,budget}):runMeasurement({send,budget,samples});
 }
 
@@ -614,7 +683,16 @@ else if(command==='complete'){
  console.log(JSON.stringify(report));
  if(report.status==='STOP')process.exit(1);
 }
+else if(command==='dense'){
+ if(!process.argv.includes('--confirm-go')){
+  console.error('refused: dense needs its own --confirm-go and sends nothing without it');
+  process.exit(2);
+ }
+ const report=await productionRun('dense');
+ console.log(JSON.stringify(report));
+ if(report.status==='STOP')process.exit(1);
+}
 else if(command){
- console.error('usage: plan | prove | run --confirm-go | complete --confirm-go');
+ console.error('usage: plan | prove | run --confirm-go | complete --confirm-go | dense --confirm-go');
  process.exit(2);
 }

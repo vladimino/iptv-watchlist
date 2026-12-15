@@ -30,7 +30,7 @@
 // Person that holds the rejected row).
 import {assertWritable, database, failed, many, one, readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
-import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
+import {PERSON_STATEMENT_CAP, claimStatements, claimsOfKeys, isNativeRow, keyParamsOf, keysOfPersonsSql, movingCreditFilmStatements, movingCreditFilms, nativeKeyOf, readPersonSchema} from './canonical-person-store.js';
 import {canonicalPersons, filmVerified} from './domain/canonical-person.js';
 import {OWNER_UNAVAILABLE as OWNER_AUTHORITY_UNAVAILABLE, ownerDecision, ownerIncident, ownerSnapshotStatements, readOwnerPersonSnapshot} from './canonical-person-owner.js';
 import {MERGE_PERSON_CAP, SPLIT_GROUP_CAP, connectedStep, evidenceDigest, mintSplitPersonId, planFactScopes, planMerge, planSplit, stableJson} from './domain/canonical-person-membership.js';
@@ -87,9 +87,9 @@ function errorOf(error) {
   return error;
 }
 
-async function commit(env, gate, statements, entities, tail) {
+async function commit(env, gate, statements, entities, tail, classify = []) {
   if (statements.length > PERSON_STATEMENT_CAP) throw failed('film_person_bounded');
-  try { await fenced.commit(env, gate, statements, entities, tail, [], PERSON_STATEMENT_CAP); } catch (error) { throw errorOf(error); }
+  try { await fenced.commit(env, gate, statements, [...entities, ...classify], tail, [], PERSON_STATEMENT_CAP); } catch (error) { throw errorOf(error); }
 }
 
 const latestMerge = async (db, ids) => {
@@ -396,8 +396,11 @@ export async function mergePersons(env, input) {
   statements.push(['UPDATE person_redirect SET to_person_id=? WHERE to_person_id IN (' + marks(losers) + ')', [survivor, ...losers]]);
   statements.push(['INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ' + losers.map(() => '(?,?,?)').join(','), losers.flatMap(id => [id, survivor, at])]);
   statements.push(...claimsOfKeys(keysOfPersonsSql(1), keyParamsOf([survivor]), ids));
+  const movingRecords = moving.map(item => item.recordId);
+  const movedFilms = await movingCreditFilms(db, movingRecords);
+  statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: movedFilms, at}));
   for (const id of ids) statements.push([fenced.BUMP, ['person', id, at]]);
-  await commit(env, gate, statements, entities, tail);
+  await commit(env, gate, statements, entities, tail, movedFilms.map(film => ({kind: 'film', id: film.id, expected: film.revision})));
   return {mergeId, survivor, retired: losers, moved: moving.map(item => item.recordId), links: human.links, revisions: Object.fromEntries(ids.map(id => [id, expected.get(id) + 1])), already: false};
 }
 
@@ -478,8 +481,11 @@ export async function splitPerson(env, input) {
     for (const table of tables) statements.push(['UPDATE ' + table + ' SET person_id=? WHERE record_id IN (SELECT value FROM json_each(?))', [group.personId, list]]);
   }
   statements.push(...claimsOfKeys(keysOfPersonsSql(all.length), keyParamsOf(all), all));
+  const movingRecords = moving.map(item => item.recordId);
+  const movedFilms = await movingCreditFilms(db, movingRecords);
+  statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: movedFilms, at}));
   for (const id of all) statements.push([fenced.BUMP, ['person', id, at]]);
-  await commit(env, gate, statements, entities, tail);
+  await commit(env, gate, statements, entities, tail, movedFilms.map(film => ({kind: 'film', id: film.id, expected: film.revision})));
   const after = [{personId: person, recordIds: plan.staying}, ...groups];
   return {splitId, personId: person, created: groups, staying: plan.staying, scopes: planFactScopes({facts: input.facts, groups: after}), revisions: {[person]: expectedRevision + 1, ...Object.fromEntries(created.map(id => [id, 1]))}, already: false};
 }

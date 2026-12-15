@@ -819,16 +819,9 @@ export async function catalogEmbeddedCast(env,films){
   for(const row of rows)map.set(row.id,Number(row.revision));
   return map;
  };
- const creditCount=async ids=>{
-  const map=new Map([...ids].map(id=>[id,0]));
-  if(!map.size)return map;
-  const rows=await chunked(db,[...ids],chunk=>many(db,'SELECT film_id,COUNT(*) AS n FROM film_person_credit_record WHERE film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id',[JSON.stringify(chunk)]));
-  for(const row of rows)map.set(row.film_id,Number(row.n));
-  return map;
- };
  const sameMap=(left,right)=>{if(left.size!==right.size)return false;for(const [key,value] of left)if(right.get(key)!==value)return false;return true;};
- let revisionBefore,creditsBefore;
- try{revisionBefore=await filmRevision(identityIds);creditsBefore=await creditCount(readable);}
+ let revisionBefore;
+ try{revisionBefore=await filmRevision(identityIds);}
  catch(error){throw failed('canonical_read_unavailable',error);}
  const projected=new Map();
  const seenHolder=new Map();
@@ -863,14 +856,13 @@ export async function catalogEmbeddedCast(env,films){
   const now=new Map(nowHops.map(row=>[row.from_id,row.to_film_id]));
   for(const [id,target] of filmProof)if((now.get(id)||null)!==target)throw failed('canonical_read_unavailable');
  }
- let revisionAfter,creditsAfter,proofsAfter;
+ let revisionAfter,proofsAfter;
  try{
   revisionAfter=await filmRevision(identityIds);
-  creditsAfter=await creditCount(readable);
   proofsAfter=readable.length?await catalogFilmIdentityProofs(env,readable,{lids:'many'}):new Map();
  }
  catch(error){if(error?.code)throw error;throw failed('canonical_read_unavailable',error);}
- if(!sameMap(revisionBefore,revisionAfter)||!sameMap(creditsBefore,creditsAfter))throw failed('canonical_read_unavailable');
+ if(!sameMap(revisionBefore,revisionAfter))throw failed('canonical_read_unavailable');
  for(const id of readable)if(proofsAfter.get(id)?.state!=='ok')throw failed('canonical_read_unavailable');
  if(external.size){
   let againClaims=[];
@@ -1044,6 +1036,38 @@ const META_SQL=`SELECT f.id AS film_id,f.original_title AS original_title,m.year
 const IDENTITY_SQL=`SELECT f.id AS film_id FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) LIMIT ?`;
 const EXT_FILM_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))`;
 const EXT_VALUE_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND value IN (SELECT value FROM json_each(?))`;
+// Letterboxd values of every Film that holds a TMDB claim for one of the given movie ids, trusted or not. The lookup is the scheme/value index. It does not scan admissions.
+const CLAIM_SOURCE_SQL=`SELECT tmdb.film_id AS film_id, lid.value AS lid FROM film_external_id tmdb LEFT JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' WHERE tmdb.scheme='tmdb' AND tmdb.value IN (SELECT value FROM json_each(?))`;
+// A physical Film id is an admission id only in the two spellings catalogMetadataFromD1 already resolves: film:tmdb:<n> and film:tmdb_<n>.
+function claimAdmissionId(filmId){
+ if(typeof filmId!=='string'||!filmId.startsWith('film:'))return null;
+ const rest=filmId.slice(5);
+ if(/^tmdb:\d+$/.test(rest))return 'tmdb_'+rest.slice(5);
+ if(/^tmdb_\d+$/.test(rest))return rest;
+ return null;
+}
+// Letterboxd values and physical TMDB admission ids of every Film that holds a TMDB claim for one of the given movie ids, trusted or conflicting. The caller passes the gate it already opened. This read checks that gate before and after the lookup.
+export async function catalogClaimSourceIds(env,tmdbValues,gate){
+ if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
+ await catalogReaderStill(env,gate);
+ const values=[...new Set((tmdbValues||[]).map(String))].filter(id=>/^[1-9]\d{0,11}$/.test(id));
+ if(!values.length)return [];
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const out=[];
+ try{
+  for(let at=0;at<values.length;at+=TITLE_READ_CHUNK){
+   const chunk=values.slice(at,at+TITLE_READ_CHUNK);
+   for(const row of await many(db,CLAIM_SOURCE_SQL,[JSON.stringify(chunk)])){
+    const physical=claimAdmissionId(row?.film_id);
+    if(physical)out.push(physical);
+    if(row?.lid!=null&&row.lid!=='')out.push(String(row.lid));
+   }
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
+ await catalogReaderStill(env,gate);
+ return [...new Set(out)];
+}
 // Same rule as catalogCanonicalFilmFromD1: ALL claims of the scheme (and of the typed value when given) are
 // assessed; any claim that is not the one owner's trusted, non-conflicting row is a conflict. Untrusted or
 // conflicting rows are not ignored.
@@ -1153,8 +1177,34 @@ export async function catalogMetadataFromD1(env,ids,gate,options={}){
   }
   if(tmdbClaim.conflict||lidClaim.conflict)record.identityBlocked=true;
   out[id]=record;
-  if(lidClaim.value&&lidClaim.value!==id)out[lidClaim.value]={...record,id:lidClaim.value};
+  if(options.resolvedFilmIds instanceof Map)options.resolvedFilmIds.set(id,filmId);
+  if(lidClaim.value&&lidClaim.value!==id){
+   out[lidClaim.value]={...record,id:lidClaim.value};
+   if(options.resolvedFilmIds instanceof Map)options.resolvedFilmIds.set(lidClaim.value,filmId);
+  }
  }
+ await catalogReaderStill(env,gate);
+ return out;
+}
+
+// Rich text for Films already chosen by one identity resolution. The film ids are that resolution's physical rows. This SELECT does not read claims and does not decide identity.
+export async function catalogMetadataTextByFilmId(env,filmIds,gate){
+ if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const wanted=[...new Set((filmIds||[]).map(String).filter(Boolean))];
+ if(wanted.length>TITLE_READ_MAX_FILMS)throw failed('canonical_read_unavailable');
+ const out=new Map();
+ try{
+  for(let at=0;at<wanted.length;at+=TITLE_READ_CHUNK){
+   const chunk=wanted.slice(at,at+TITLE_READ_CHUNK);
+   for(const row of await many(db,META_SQL,[JSON.stringify(chunk),chunk.length])){
+    const original=typeof row.original_title==='string'&&row.original_title?row.original_title:null;
+    const title=typeof row.title==='string'&&row.title?row.title:original;
+    out.set(row.film_id,{poster:row.poster??null,year:row.year??null,url:row.url??null,title,original});
+   }
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
  await catalogReaderStill(env,gate);
  return out;
 }

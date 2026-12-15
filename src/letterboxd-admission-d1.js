@@ -214,13 +214,6 @@ export async function admitVerifiedFilm(env,input={}){
     run:async ctx2=>{
      // AIR-672 / ADR 0217 decision 5b: the caller's pre-canonical effects (the inferred import's mark and link) run INSIDE this owned execution, after the reservation. `statement` is the assertion of the exact currently
      // owned pending attempt, for the caller to add to each of its own batches (Ratings `admissionGuards`); an expired or abandoned attempt can therefore never land a late effect.
-     if(typeof input.beforeCanonical==='function'){
-      // The deadline is enforced AT THE EFFECT, in the batch's own SQL: the assertion compares the receipt's window with the time the DATABASE executes the statement at, so a batch built in time but delayed past the
-      // deadline (a queued write, a slow link) still fails, and so does every later batch of the attempt. No Worker clock enters it.
-      const owned=ownedAttemptCondition({origin:RATED_ADMISSION_ORIGIN,operationKey,requestId:ctx2.requestId,attempt:ctx2.attempt});
-      const statement=[fenced.assertSql(owned.sql),owned.params];
-      await input.beforeCanonical({requestId:ctx2.requestId,attempt:ctx2.attempt,operationKey,statement});
-     }
      return admitRatedFilm(env,{receiptKey:'tmdb_'+a.tmdb,receipt:a.receipt,filmId:plan.id,expectedRevision:ctx2.currentRevision,at:clock(),requestId:ctx2.requestId,
       receiptMark:{requestId:ctx2.requestId,attempt:ctx2.attempt,now:clock(),target:ctx2.target},evidence:a.evidence});
     },

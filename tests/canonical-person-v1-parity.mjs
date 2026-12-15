@@ -314,9 +314,9 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
   assert.deepEqual(result.evidence.fences.reconcile.afterGrounding, []);
 }
 {
-  // an irrelevant Film update during the grounding, and a Film revision that appears for a Film that never had one: both pass
+  // an irrelevant Film update during the grounding. A credit write may already have bumped this Film, so the inject moves that revision rather than assuming the row is absent.
   const copy = filmWorld('film-irrelevant-ground');
-  const live = firstRecursive(copy, () => exec(copy, `UPDATE film SET updated_at='2026-12-09T00:00:01.000Z' WHERE id='film:tmdb:2'; INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',1,'${AT}');`));
+  const live = firstRecursive(copy, () => exec(copy, `UPDATE film SET updated_at='2026-12-09T00:00:01.000Z' WHERE id='film:tmdb:2'; INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:2',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`));
   const result = await run(live);
   assert.equal(result.passed, true);
   assert.equal(result.evidence.fences.reconcile.afterGrounding.find(item => item.round === 1).movedFilms, 1);

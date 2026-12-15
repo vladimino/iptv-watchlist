@@ -246,7 +246,8 @@ export const FILES={
   "suite": "core"
  },
  "d1-migration-window-v58.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain in core. Later guards copy the canonical proof's images at 60, 64 and 66. Raw migrated() replay of 57..67 is a few seconds and is not that operator setup."
  },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
@@ -357,7 +358,9 @@ export const FILES={
   "suite": "core"
  },
  "historical-inferred-claim-bundle.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3: depth limit, the original bundle cohort and a six-film same-year resume stay in core. The cap-plus-three same-year cohort is nightly."
  },
  "historical-inferred-claim-correction.mjs": {
   "suite": "core"
@@ -369,10 +372,13 @@ export const FILES={
   "suite": "core"
  },
  "historical-inferred-claim-runner.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3: gates, drift, lost response and a cap-plus-one resume stay in core. The cap-plus-five cohort is nightly."
  },
  "historical-inferred-claim-runner-bounds.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The N=12 linear statement bound is the cost contract, not a benchmark. H930_SCALE stays opt-in."
  },
  "historical-inferred-claim-recovery.mjs": {
   "suite": "core"
@@ -421,6 +427,9 @@ export const FILES={
  "canonical-person-membership.mjs": {
   "suite": "core"
  },
+ "canonical-person-film-revision.mjs": {
+  "suite": "core"
+ },
  "canonical-person-writer-inventory.mjs": {
   "suite": "core"
  },
@@ -453,6 +462,9 @@ export const FILES={
  "canonical-person.mjs": {
   "suite": "core"
  },
+ "canonical-producer-admission-handoff.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-adapters-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
@@ -462,7 +474,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-producer-budget-boundaries.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3. Limit 2100 keeps every boundary kind (sweep end, successor past the last unit, completion end) and the reopen path stays in core. Limit 2300 repeats those three shapes and is nightly."
  },
  "canonical-producer-budget-lib.mjs": {
   "suite": "support",
@@ -516,7 +530,9 @@ export const FILES={
   "suite": "core"
  },
  "canonical-producer-budget.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3. The representative chain, the production-limit lost-receipt recovery, the infeasible no-write and the fresh and same-memory replay stay in core. The same lost-receipt recovery at the test limit 3200 is nightly."
  },
  "canonical-producer-chain.mjs": {
   "suite": "core"
@@ -641,19 +657,24 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-v1-parity.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The original nine-person world stays on migrated() and the process-local schema cache."
  },
  "canonical-person-v1-reconcile.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The stops and completeness cases are the contract, not a repeated cohort."
  },
  "canonical-person-v1-proof.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The film proof and movement re-judgement stay in core."
  },
  "canonical-person-v1-diagnostics.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The original diagnostics contract stays in core."
  },
  "canonical-person-v1-retention.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. PASS-only retention, seals and pin mismatches stay in core."
  },
  "canonical-person-o3-production.mjs": {
   "suite": "core"
@@ -702,6 +723,10 @@ export const FILES={
  },
  "d1-migration-window-v79.mjs": {
   "suite": "core"
+ },
+ "d1-migration-window-v80.mjs": {
+  "suite": "core",
+  "note": "AIR-946 O4c. The shared operator window v80 to v81 for published_epg_stage_live_claim, numbered and not applied: pins, status, one apply with the pre-batch image, a refused digest, a statement failure, a stage-count change, a plan mismatch that is committed and not accepted, a lost response that still landed, and an unreadable landing."
  },
  "events-d1-http-env.mjs": {
   "suite": "core"
@@ -928,7 +953,7 @@ export const FILES={
  "catalog-enrichment-drain.mjs": {
   "suite": "split",
   "kind": "performance",
-  "note": "AIR-946 O4b. Core: the publication-window answers, including several live stages, a null or expired claim, the lease fallback and a failed probe. Scenario epg-publication-window: 2,000 finished stages, the current MAX, ORDER BY LIMIT 1, and the same statements after a partial index on a copy. The nightly suite records those VM steps. Core does not require a cost."
+  "note": "AIR-946 O4b. Core: the publication-window answers, including several live stages, a null or expired claim, the lease fallback and a failed probe. Scenario epg-publication-window: 2,000 finished stages, the current MAX, ORDER BY LIMIT 1, and the same statements after migrations/staged/published-epg-stage-live-claim.sql on a copy. The nightly suite records those VM steps. Core does not require a cost."
  },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
@@ -1177,7 +1202,8 @@ export const FILES={
   "suite": "core"
  },
  "film-enrichment-d3-measured-writer.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 audit: retain. The 3,000-receipt and 5,000-outcome rows prove the lifetime counts and the additive migration. Timings are logged, not asserted."
  },
  "film-enrichment-d4-gate-flip.mjs": {
   "suite": "core"
@@ -1225,6 +1251,10 @@ export const FILES={
  },
  "catalog-available-fields.mjs": {
   "suite": "core"
+ },
+ "catalog-available-metadata-parity.mjs": {
+  "suite": "core",
+  "note": "Real canonical reader. Full admission metadata and the narrowed identity-plus-rich read answer the same Finds body, including a legacy lid, a non-airing claim, a blocked lid and the scoped branch."
  },
  "catalog-available-field-bytes.mjs": {
   "suite": "core"
@@ -1895,7 +1925,8 @@ export const FILES={
   "suite": "core"
  },
  "film-admission-unified.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. One migration template is copied per case. The SQL assertions, races, fencing, lost reply and refusal cases stay in core."
  },
  "watchlist-admission-unified.mjs": {
   "suite": "core"
@@ -2075,7 +2106,7 @@ export const FILES={
  "film-person-reader.mjs": {
   "suite": "split",
   "kind": "performance",
-  "note": "The lifecycle contract, including the 2500-film hot result, stays in core. The 8s runner bound is scenario film-person-reader-completed-slots-index."
+  "note": "The lifecycle contract stays in core, with a two-film last-catalog hot check. The 2,500-film setup, read and 8s bound are scenario film-person-reader-completed-slots-index."
  },
  "film-person.mjs": {
   "suite": "core"
@@ -2131,7 +2162,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-computed-diagnostics.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 audit: two films prove the limbo read does not GET the 2 MB object. The 400-film setup and the host heap delta are nightly."
  },
  "film-prediction-consumer-composition.mjs": {
   "suite": "core"
@@ -2351,6 +2384,12 @@ export const FILES={
  "letterboxd-archive-zip.mjs": {
   "suite": "core"
  },
+ "letterboxd-baseline-admin-recovery.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-baseline-stage-a-readback.mjs": {
+  "suite": "core"
+ },
  "letterboxd-baseline-chunks.mjs": {
   "suite": "core"
  },
@@ -2408,7 +2447,8 @@ export const FILES={
   "suite": "core"
  },
  "prediction-aux-budget.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 audit: retain. Exact statement and R2 counts on manifests of 5, 7 and 10. Latency is the separate nightly benchmark, not this file."
  },
  "prediction-aux-bench-lib.mjs": {
   "suite": "core"
@@ -2861,11 +2901,11 @@ export const FILES={
  },
  "prediction-coverage-reader.mjs": {
   "suite": "core",
-  "note": "AIR-712 S2c: dormant ratings-link coverage and D6-A write qualification. No runner call or commit fence."
+  "note": "AIR-712 S2c and AIR-948 audit: retain. Coverage and the fat-record chunk bound. Heap is logged, not asserted. No runner call or commit fence."
  },
  "prediction-identity-reader.mjs": {
   "suite": "core",
-  "note": "AIR-712 S2b: dormant identity and holder read binding. No coverage, runner call or commit fence."
+  "note": "AIR-712 S2b and AIR-948 audit: retain. Sixteen films prove the read binding. Heap is logged, not asserted. No runner call or commit fence."
  },
  "profile-compatibility-spec.mjs": {
   "suite": "core"
@@ -2926,6 +2966,10 @@ export const FILES={
  },
  "published-epg-production.mjs": {
   "suite": "core"
+ },
+ "published-epg-stage-live-claim.mjs": {
+  "suite": "core",
+  "note": "AIR-946 O4c. The unnumbered partial index preserves stage rows and the schema version, refuses a second apply and a missing table, and the 0080-shaped envelope on a throwaway copy refuses a wrong predecessor and a duplicate. The publication window is unchanged. No VM-step gate."
  },
  "published-epg.mjs": {
   "suite": "core"
@@ -3021,7 +3065,8 @@ export const FILES={
   "suite": "core"
  },
  "receipt-operation-key.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 audit: retain. The key contract includes the absence of a wall clock, network and R2. No measurement to move."
  },
  "removal-rating-lookup.mjs": {
   "suite": "core"

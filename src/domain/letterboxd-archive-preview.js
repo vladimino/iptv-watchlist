@@ -151,15 +151,15 @@ export function buildPreview({archive, parsed, comparison, now, archiveStaleMs, 
   };
   const facts = zero(PREVIEW_OUTCOMES), byFact = Object.fromEntries(FACTS.map(fact => [fact, zero(PREVIEW_OUTCOMES)]));
   const state = {compared: 0, unverified: 0, alias_conflict: 0, invalid_identity: 0};
-  const adds = [], updates = [], sameValue = [], heldNewer = [], unverified = [], conflicts = [];
+  const adds = [], updates = [], sameValue = [], heldNewer = [], unverified = [], conflicts = [], notApplied = [];
   const matchByCode = new Map(comparison.matches.map(match => [match.code, match]));
   for (const item of comparison.items) {
     state[item.state] = (state[item.state] || 0) + 1;
     const film = films.get(item.code), match = matchByCode.get(item.code);
     const outcomes = {}, current = {};
     for (const entry of item.outcomes) {
-      facts[entry.outcome]++;
-      byFact[entry.fact][entry.outcome]++;
+      if (Object.prototype.hasOwnProperty.call(facts, entry.outcome)) facts[entry.outcome]++;
+      if (byFact[entry.fact] && Object.prototype.hasOwnProperty.call(byFact[entry.fact], entry.outcome)) byFact[entry.fact][entry.outcome]++;
       if (entry.tie) {facts.tie++; byFact[entry.fact].tie++;}
       outcomes[entry.fact] = entry.outcome;
       if (entry.current) current[entry.fact] = entry.current;
@@ -174,6 +174,8 @@ export function buildPreview({archive, parsed, comparison, now, archiveStaleMs, 
       if (item.outcomes.some(entry => valueKind[entry.fact] === 'changed')) updates.push(detail);
       if (item.outcomes.some(entry => valueKind[entry.fact] === 'same')) sameValue.push(detail);
       if (item.outcomes.some(entry => valueKind[entry.fact] === 'older')) heldNewer.push(detail);
+      const placed = ['new', 'changed', 'same', 'older'].some(kind => item.outcomes.some(entry => valueKind[entry.fact] === kind));
+      if (!placed && item.outcomes.some(entry => entry.outcome === 'not_applied')) notApplied.push(detail);
     }
   }
   const identity = comparison.matches.filter(match => match.status !== 'accepted').map(match => row(films.get(match.code), match, {candidates: match.candidates.length}));
@@ -207,7 +209,7 @@ export function buildPreview({archive, parsed, comparison, now, archiveStaleMs, 
   answer.details = {
     limit,
     adds: bounded(adds, limit), updates: bounded(updates, limit), sameValue: bounded(sameValue, limit), heldNewer: bounded(heldNewer, limit),
-    unverified: bounded(unverified, limit), conflicts: bounded(conflicts, limit), identity: bounded(identity, limit),
+    unverified: bounded(unverified, limit), conflicts: bounded(conflicts, limit), notApplied: bounded(notApplied, limit), identity: bounded(identity, limit),
     invalidRows: bounded(parsed.invalidRows, limit),
   };
   return answer;
