@@ -31,6 +31,8 @@ not from this page.
 The mechanisms differ, so they are separate owner GOs. Neither is granted by this page.
 Main and Admin search stay on their current code. This plan does not authorize registration.
 
+**Main consumer switch ([AIR-935](https://trello.com/c/QjnkoWUB)).** The Main consumer ships dark: `CatalogSearch.CONSUMER` in `public/catalog-search.js` is `false` (a code constant, not a Worker flag). Activation is a separate one-line commit that flips it to `true`, taken only under its own owner GO after the registration proof above and the R1/R2 measurement; rollback is flipping it back and redeploying. The commit that adds the module changes no served behavior.
+
 ### Operation A — compatible registration (code deploy)
 
 One reviewed commit after its own owner GO. It does **not** replace `catalogFilmRoute` with `filmDetailVerdict`. The numeric API the SPA already calls keeps its body and its optional context.
