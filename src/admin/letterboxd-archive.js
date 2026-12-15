@@ -215,7 +215,7 @@ async function lbaCompare(env,parsed,origin){
  }
  if(stageOpen)for(const item of items){
   if(item.state!=='compared'||item.factKey)continue;
-  const factKey=LetterboxdFacts.plannedKey({},{letterboxd:item.lid,tmdb:item.tmdb});
+  const factKey=LetterboxdFacts.plannedKey(linkIndex,{letterboxd:item.lid,tmdb:item.tmdb});
   if(!factKey){item.state='alias_conflict';continue;}
   item.factKey=factKey;
  }
