@@ -1,6 +1,6 @@
 # Canonical Film discovery order, migration 0078
 
-**Update 15 Dec 2026:** applied to production D1 `iptv` at 10:23:02 UTC under the owner L3 GO ([evidence](../evidence/d1-migration/air-944-0078-apply-2026-12-15.md)). The operator readback is schema 78, the same cohort of 15519 films, `discoveryNonNull` 0. Independent Controller acceptance is pending. The status text below is the preparation and is kept as history.
+**Update 15 Dec 2026:** applied to production D1 `iptv` at 10:23:02 UTC under the owner L3 GO ([evidence](../evidence/d1-migration/air-944-0078-apply-2026-12-15.md)). The operator readback is schema 78, the same cohort of 15519 films, `discoveryNonNull` 0. [Independent Controller acceptance PASS](https://trello.com/c/qAJYGRXv#comment-6b211d76fb0de78f9972226f). Do not repeat the apply. The status text below is the preparation and is kept as history.
 
 **Status:** numbered. The owner assigned **0078** to AIR-944 on 14 Dec 2026. **This page is not an apply GO.** A deploy applies nothing. Code rollback does not drop the columns.
 
