@@ -87,6 +87,7 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
   };
   const envOf = copy => ({DB: d1Standin(copy)});
   const revOf = (copy, id) => sql(copy, `SELECT revision FROM canonical_revision WHERE kind='person' AND id='${id}'`)[0]?.revision ?? 0;
+  const filmRevOf = (copy, id) => Number(sql(copy, `SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='${id}'),0) r`)[0].r);
   const first = result => result.evidence.fences.reconcile.afterCapture[0];
   // splitPerson (a real membership writer: creates a Person row the O2 seed gate does not know). The replica FOLLOWS the split (holder, created Person, membership, redirects); the unchanged
   // O2 seed-completeness gate then judges the followed state and stops the run with its own reason (not a movement stop) - the gate is not weakened by the delta path.
@@ -117,17 +118,18 @@ const duringCapture = (copy, effect, late = false) => { let fired = false; const
   }
   // mutateFilm (film kind: a Film-only writer, no Person revision at all)
   {
-    const result = await during('w-film', copy => mutateFilm(envOf(copy), {id: 'film:tmdb:1', expectedRevision: 0, at: AT, film: {contractVersion: 1, originalTitle: 'Moved', externalIds: [{scheme: 'tmdb', value: '1', trusted: true}]}}));
+    const result = await during('w-film', copy => mutateFilm(envOf(copy), {id: 'film:tmdb:1', expectedRevision: filmRevOf(copy, 'film:tmdb:1'), at: AT, film: {contractVersion: 1, originalTitle: 'Moved', externalIds: [{scheme: 'tmdb', value: '1', trusted: true}]}}));
     assert.equal(first(result).movedFilms, 1, 'a real Film writer moves only the film fence: ' + JSON.stringify(first(result)));
     assert.equal(first(result).movedPersons, 0);
   }
   // metadata-only real Film writer: followed, the run still passes
   {
     const copy = filmWorld('w-film-meta', `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:1','tmdb','1',1,0);`);
-    const {live, fired} = duringCapture(copy, c => mutateFilm(envOf(c), {id: 'film:tmdb:1', expectedRevision: 0, at: AT, film: {contractVersion: 1, originalTitle: 'Retitled', externalIds: [{scheme: 'tmdb', value: '1', trusted: true}]}}), true);
+    let seen = null;
+    const {live, fired} = duringCapture(copy, c => { seen = filmRevOf(c, 'film:tmdb:1'); return mutateFilm(envOf(c), {id: 'film:tmdb:1', expectedRevision: seen, at: AT, film: {contractVersion: 1, originalTitle: 'Retitled', externalIds: [{scheme: 'tmdb', value: '1', trusted: true}]}}); }, true);
     const result = await run(live);
     assert.equal(fired(), true);
-    assert.equal(sql(copy, "SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:1'")[0]?.revision ?? 0, 1, 'the real writer committed before the run finished');
+    assert.equal(sql(copy, "SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:1'")[0]?.revision ?? 0, seen + 1, 'the real writer committed before the run finished');
     assert.equal(result.passed, true);
     assert.equal(result.evidence.fences.reconcile.afterCapture[0].movedFilms, 1);
   }
