@@ -30,7 +30,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Events C2: concrete E2 scratch-measurement and E3 delta-import envelopes (AIR-720, prepared, not executed)](events-c2-e2-e3-envelopes.md)
 - [Events staging: apply preparation and isolated measurement envelope (ADR 0240 decision 7: the historical 0074 apply procedure and the isolated measurement envelope)](events-staging-apply.md)
 - [Watchlist Discovery receipts, migration 0076: prepared apply package (ADR 0232, AIR-943; not applied, needs its own owner L3 GO)](watchlist-discovery-receipts-0076-apply.md)
-- [Canonical Film discovery order, migration 0078: numbered, not applied (ADR 0257, AIR-944)](film-discovery-order-apply.md)
+- [Canonical Film discovery order, migration 0078: applied and independently accepted 15 Dec 2026 (ADR 0257, AIR-944)](film-discovery-order-apply.md)
 - [Canonical Person portrait source, migration 0079: numbered, not applied (AIR-898)](person-portrait-source-apply.md)
 - [Catalog Enrichment repair index, migration 0077: applied 14 Dec 2026 20:13:06 UTC (AIR-946 O2b; no repeat)](catalog-enrichment-repair-index-0077-apply.md)
 - [Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (applied 7 Dec 2026 under AIR-873; ADR 0244), and the node D4 gate flip preparation (AIR-729)](receipt-effect-measurement-apply.md)
