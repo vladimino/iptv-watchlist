@@ -183,6 +183,23 @@ assert.deepEqual(comparable(coNext.body),comparable(coPrior.body));
 const alpha=coNext.body.films.find(item=>item.id==='legacy-lid');
 assert.equal(alpha.poster,'https://image.example/alpha.jpg','the poster follows the physical Film of the one identity resolution even when its TMDB verdict is blocked');
 assert.equal(alpha.year,1995);
+sqlite(file,"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='legacy-lid'");
+records.delete('legacy-film-id');
+const staleCatalog={
+ 'legacy-lid':film('legacy-lid',7,[show(now-hour)]),
+ 'other-lid':film('other-lid',9,[],{tmdbId:'9',canonicalIdentity:'tmdb:9'}),
+ 'tmdb_8':film('tmdb_8',8,[show(now-hour)],{original:'Eight',year:2001})
+};
+records.set('epg/discovered-films.json',staleCatalog);
+records.set('epg/generations/'+G1+'/discovered-films.json',staleCatalog);
+records.set('programme.json',{runId:G1,updatedAt:builtAt,films:[],catalogFilms:[{id:'legacy-lid',tmdbId:'7',shows:[show(now-hour)]},{id:'tmdb_8',tmdbId:'8',shows:[show(now-hour)]}]});
+records.set('epg/generations/'+G1+'/programme.json',records.get('programme.json'));
+const stalePrior=await ask(true);
+const staleNext=await ask(false);
+assert.equal(stalePrior.status,200,JSON.stringify(stalePrior.body).slice(0,400));
+assert.equal(staleNext.status,200,JSON.stringify(staleNext.body).slice(0,400));
+assert.deepEqual(comparable(staleNext.body),comparable(stalePrior.body));
+assert.equal(staleNext.body.films.find(item=>item.id==='legacy-lid').poster,'https://image.example/heat.jpg','a stale stored TMDB still resolves through the airing claim');
 vm.runInContext(`catalogMetadataFinish=async function(){const error=new Error('film_person_generation_moved');error.code='film_person_generation_moved';throw error;};`,ctx);
 const closed=await ask(false);
 assert.equal(closed.status,503);

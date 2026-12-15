@@ -2283,17 +2283,20 @@ function catalogTmdbFilter(value){
  }
  return clean;
 }
-function catalogWhere(filter,exclude){
- if(!filter)return {sql:"state='current'",params:[]};
- const clause=exclude?'tmdb_id NOT IN (SELECT value FROM json_each(?))':'tmdb_id IN (SELECT value FROM json_each(?))';
- return {sql:"state='current' AND "+clause,params:[JSON.stringify(filter)]};
+// Both legal media kinds, each with the leading column of discovery_admission_identity constrained, so the airing half can SEARCH that index.
+function catalogKindSql(exclude){
+ const op=exclude?'NOT IN':'IN';
+ return "(media_kind='movie' AND tmdb_id "+op+" (SELECT value FROM json_each(?))) OR (media_kind='tv' AND tmdb_id "+op+" (SELECT value FROM json_each(?)))";
 }
-// Two statements can tear if a catalog replacement commits between them. The catalog fence does not use the authority generation (a live Discovery Workflow bumps it). Compare the transfer epoch and the programme run, which catalog replacement does bump.
-async function catalogEpochStill(env,gate){
- const closed=await readAuthority(env);
- if(!closed.ready||closed.programmeRunId!==gate.programmeRunId||closed.transfer==='loading'||closed.transferBatches!==gate.transferBatches)throw failed('discovery_fence');
+function catalogWitnessColumns(fields){
+ const keep=new Set(['id','title','original','aliases','year','canonicalIdentity','tmdbId']);
+ const sql=fields.map((name,index)=>keep.has(name)
+  ?`CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.${name}') END AS t${index}, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.${name}') END AS v${index}`
+  :`NULL AS t${index}, NULL AS v${index}`).join(', ');
+ return 'json_valid(payload_json) AS ok, '+sql;
 }
 async function readCatalog(env,gate,options=null){
+ void gate;
  const started=Date.now();
  // The SQL projection is chosen from plain data properties only (a descriptor read runs no accessor): an over-cap read still does not look at the options (a getter is not run), as before.
  const own=name=>{const descriptor=options&&typeof options==='object'?Object.getOwnPropertyDescriptor(options,name):null;return descriptor&&'value' in descriptor?descriptor.value:undefined;};
@@ -2302,42 +2305,41 @@ async function readCatalog(env,gate,options=null){
  const filter=catalogTmdbFilter(own('onlyTmdbIds'));
  const witness=fields&&filter&&filter.length>0&&own('titleWitness')===true;
  let rows=null;
- const where=catalogWhere(filter,false);
  // A failed projected statement (availability, resource or response limit) is a typed failure, never a retry of the whole 32 MB catalog: that would rebuild the allocation this projection removes, during the failure.
- if(fields){try{const columns=catalogFieldColumns(fields,projectedFields.wide,projectedFields.needle);rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE '+where.sql+' ORDER BY film_id',[...columns.params,...where.params]);}catch(error){throw failed('discovery_unavailable',error);}}
+ // The airing rows and the title witness are one UNION ALL, so an admission upsert cannot commit between them. The catalog fence stays the single-statement fence, including a ledger seal.
+ if(fields){
+  try{
+   const columns=catalogFieldColumns(fields,projectedFields.wide,projectedFields.needle);
+   if(!filter)rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id',columns.params);
+   else if(!witness)rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(false)+') ORDER BY film_id',[...columns.params,JSON.stringify(filter),JSON.stringify(filter)]);
+   else rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(false)+') UNION ALL SELECT film_id, canonical_identity, tmdb_id, media_kind, '+catalogWitnessColumns(fields)+' FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(true)+') ORDER BY film_id',[...columns.params,JSON.stringify(filter),JSON.stringify(filter),JSON.stringify(filter),JSON.stringify(filter)]);
+  }catch(error){throw failed('discovery_unavailable',error);}
+ }
  const projected=rows!==null;
- if(!projected)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE '+where.sql+' ORDER BY film_id',where.params);
+ if(!projected){
+  if(!filter)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
+  else rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(false)+') ORDER BY film_id',[JSON.stringify(filter),JSON.stringify(filter)]);
+ }
  if(rows.length>READ_CAP){logCatalogRead(rows.length,started,null);throw failed('discovery_bounded');}
  const catalog={},project=typeof options?.project==='function'?options.project:null;
  logCatalogRead(rows.length,started,project!==null);
- const take=(list,listFields,listProjected)=>{
-  for(const row of list){
-   let film;
-   if(listProjected){try{film=filmFromFields(row,listFields);}catch{throw failed('discovery_unavailable');}
-    for(const key of Object.keys(row))if(key==='ok'||/^t\d+$/.test(key)||/^v\d+$/.test(key))row[key]=null;
-   }
-   else{
-    try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
-    row.payload_json=null;
-   }
-   if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
-   if(project){const value=project(film);if(value!==undefined)catalog[row.film_id]=value;}
-   else catalog[row.film_id]=film;
+ const wanted=filter?new Set(filter):null;
+ let witnessRows=0;
+ for(const row of rows){
+  if(wanted&&!wanted.has(String(row.tmdb_id)))witnessRows++;
+  let film;
+  if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}
+   for(const key of Object.keys(row))if(key==='ok'||/^t\d+$/.test(key)||/^v\d+$/.test(key))row[key]=null;
   }
- };
- take(rows,fields,projected);
- if(witness){
-  await catalogEpochStill(env,gate);
-  const witnessStarted=Date.now();
-  const witnessNames=['id','title','original','aliases','year','canonicalIdentity','tmdbId'];
-  const witnessWhere=catalogWhere(filter,true);
-  let witnessRows;
-  try{const columns=catalogFieldColumns(witnessNames,null,null);witnessRows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE '+witnessWhere.sql+' ORDER BY film_id',[...columns.params,...witnessWhere.params]);}
-  catch(error){throw failed('discovery_unavailable',error);}
-  if(rows.length+witnessRows.length>READ_CAP){logCatalogWitness(witnessRows.length,witnessStarted);throw failed('discovery_bounded');}
-  logCatalogWitness(witnessRows.length,witnessStarted);
-  take(witnessRows,witnessNames,true);
+  else{
+   try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
+   row.payload_json=null;
+  }
+  if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
+  if(project){const value=project(film);if(value!==undefined)catalog[row.film_id]=value;}
+  else catalog[row.film_id]=film;
  }
+ if(witness)logCatalogWitness(witnessRows,started);
  return catalog;
 }
 

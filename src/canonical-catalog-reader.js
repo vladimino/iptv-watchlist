@@ -1044,6 +1044,22 @@ const META_SQL=`SELECT f.id AS film_id,f.original_title AS original_title,m.year
 const IDENTITY_SQL=`SELECT f.id AS film_id FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) LIMIT ?`;
 const EXT_FILM_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))`;
 const EXT_VALUE_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND value IN (SELECT value FROM json_each(?))`;
+// Letterboxd values of every Film that holds a TMDB claim for one of the given movie ids, trusted or not. The lookup is the scheme/value index. It does not scan admissions.
+const CLAIM_SOURCE_SQL=`SELECT DISTINCT lid.value AS id FROM film_external_id tmdb JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' WHERE tmdb.scheme='tmdb' AND tmdb.value IN (SELECT value FROM json_each(?))`;
+export async function catalogClaimSourceIds(env,tmdbValues){
+ const values=[...new Set((tmdbValues||[]).map(String))].filter(id=>/^[1-9]\d{0,11}$/.test(id));
+ if(!values.length)return [];
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const out=[];
+ try{
+  for(let at=0;at<values.length;at+=TITLE_READ_CHUNK){
+   const chunk=values.slice(at,at+TITLE_READ_CHUNK);
+   for(const row of await many(db,CLAIM_SOURCE_SQL,[JSON.stringify(chunk)]))if(row?.id!=null&&row.id!=='')out.push(String(row.id));
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
+ return [...new Set(out)];
+}
 // Same rule as catalogCanonicalFilmFromD1: ALL claims of the scheme (and of the typed value when given) are
 // assessed; any claim that is not the one owner's trusted, non-conflicting row is a conflict. Untrusted or
 // conflicting rows are not ignored.

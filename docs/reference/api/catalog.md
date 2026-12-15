@@ -344,7 +344,7 @@ The manual route keeps its owner gate, dry run, `recheck`, cursor and receipts. 
 
 ## Programme, Watchlist and Finds titles (AIR-937)
 
-On the D1 published path, `GET /api/catalog/available` reads current admissions by the programme's airing TMDB ids, then title, original, aliases and year of the other current admissions for the namesake and alias-year checks. Metadata identity is those airing admissions plus programme, watchlist and view-index ids. The response fields are unchanged.
+On the D1 published path, `GET /api/catalog/available` reads current admissions in one statement: the programme's airing TMDB ids, and title, original, aliases and year of the other current admissions for the namesake and alias-year checks. Metadata identity is those airing admissions plus programme, watchlist and view-index ids. The response fields are unchanged.
 
 `catalogSurfaceTitles(env, items, titleReader)` in `src/canonical-catalog-reader.js` is the current-title read for a programme member, a Watchlist grid slot and a Finds entry. `applySurfaceTitles` paints that result onto the film objects the routes already return. At an open Film/Person marker, `GET /api/programme` and `GET /api/watchlist` do this instead of `localizedTitleStore`, and `GET /api/catalog/available` does it after eligibility and `findsTitleKey`. The local stand-in still overlays `titles.json`. The explicit legacy stand-in keeps the catalog record title. A held or unreadable marker, and a generation move during the open read, are the existing typed `503` and do not fall back to that title. The prediction, metadata and Watchlist observations close again after the title read, and the title marker closes last. Merging this wiring is the live switch; it is not a flag.
 
