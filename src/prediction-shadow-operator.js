@@ -309,13 +309,40 @@ function canonicalFilm(evidence, resolve, known){
  return known.has(spelling) ? spelling : null;
 }
 
+// The retry or hold state of one Film after a run of journal events (commit order). The committed ADR 0152 record travels as the exact
+// `record_json` (AIR-925 producer repair): the typed descriptor must be exactly the one that record derives, a removal is the null record,
+// and two spellings of one Film that end in different records are a conflict, never a guess. The record becomes the plan's control record.
+function retryRecordOf(events, filmId, resolve){
+ const last = new Map();
+ for(const ev of events) last.set(ev.evidence?.filmId, ev);
+ const results = [];
+ for(const [spelling, ev] of [...last.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1)){
+  if(typeof spelling !== 'string') return {stop: 'change_unproven', detail: 'retry evidence names no key'};
+  if(spelling !== filmId){
+   const found = typeof resolve === 'function' ? resolve(spelling) : null;
+   if(!found || found.filmId !== filmId) return {stop: 'change_unproven', detail: 'retry key does not resolve to this Film: ' + spelling};
+  }
+  if(ev.kind === 'removed'){ results.push(null); continue; }
+  const text = ev.evidence?.row?.record_json;
+  if(typeof text !== 'string') return {stop: 'change_unproven', detail: 'retry evidence carries no exact record'};
+  let record;
+  try{ record = JSON.parse(text); }catch{ return {stop: 'change_unproven', detail: 'retry record is not valid JSON'}; }
+  if(!record || typeof record !== 'object' || Array.isArray(record)) return {stop: 'change_unproven', detail: 'retry record is not an object'};
+  const d = ev.evidence;
+  results.push({filmId, record: {state: d.state, reason: d.reason, until: d.until ?? null, record}});
+ }
+ if(!results.length) return {record: undefined};
+ if(results.some(r => canonicalJson(r) !== canonicalJson(results[0]))) return {stop: 'change_unproven', detail: 'ambiguous_retry_records'};
+ return {record: results[0]};
+}
+
 export function journalApply({operation, snapshotItems, sourcePin, repo, resolve, assess, spellingsOf, readObject, compatibility, loaderLimits, classified, evolved, baselineFilms}){
  const noted = classified || [];
  const byFilm = new Map((snapshotItems || []).filter(it => it?.film).map(it => [it.film, it]));
  const loaderCtx = {readObject, compatibility, limits: loaderLimits};
  return async groups => {
   const plans = [];
-  const touched = new Map();
+  const touched = new Map(), retried = new Map();
   for(const group of groups){
    const assembled = reassemble(group.events || []);
    if(assembled.stop) throw failed(assembled.stop, group.commitId);
@@ -337,17 +364,24 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
      if(digest !== row.content_sha256) throw failed('change_unproven', 'retained object digest ' + row.r2_key);
     }
     if(typeof filmId !== 'string') throw failed('change_unproven', 'identity unproven for the evidence of ' + ev.family);
-    if(!touched.has(filmId)) touched.set(filmId, []);
-    touched.get(filmId).push(ev);
+    const bucket = ev.family === 'retry_or_hold' ? retried : touched;
+    if(!bucket.has(filmId)) bucket.set(filmId, []);
+    bucket.get(filmId).push(ev);
    }
   }
-  for(const [filmId, events] of [...touched.entries()].sort((a, b) => a[0] < b[0] ? -1 : 1)){
+  for(const filmId of [...new Set([...touched.keys(), ...retried.keys()])].sort()){
+   const events = touched.get(filmId) || [];
    if(typeof compatibility !== 'function') throw failed('change_unproven', 'the compatibility provider is required to compose journal evidence');
    // a Film of the baseline must be in the artifact the caller passed back; only a Film the baseline never held is built from evidence alone
    if(!byFilm.has(filmId) && baselineFilms && baselineFilms.has(filmId)) throw failed('change_unproven', 'film not in the snapshot artifact: ' + filmId);
-   const composed = await evolveItem({item: byFilm.get(filmId) || null, filmId, events, resolve, loaderCtx});
+   // a Film touched only by retry or hold evidence must already exist in the artifact: a retry record alone never admits a Film
+   if(!events.length && !byFilm.has(filmId)) throw failed('change_unproven', 'retry evidence for a Film the artifact does not hold: ' + filmId);
+   const composed = events.length ? await evolveItem({item: byFilm.get(filmId) || null, filmId, events, resolve, loaderCtx}) : {item: byFilm.get(filmId)};
    if(composed.stop) throw failed(composed.stop, filmId + (composed.detail ? ' ' + composed.detail : ''));
-   const planned = await planOneFilm({repo, item: composed.item, operation, sourcePin, resolve, assess, spellingsOf});
+   const retry = retried.has(filmId) ? retryRecordOf(retried.get(filmId), filmId, resolve) : undefined;
+   if(retry && retry.stop) throw failed(retry.stop, filmId + ' ' + retry.detail);
+   const controlRecords = retry ? {retry: retry.record} : null;
+   const planned = await planOneFilm({repo, item: composed.item, operation, sourcePin, resolve, assess, spellingsOf, controlRecords});
    if(!planned.ok) throw failed(planned.blocked ? 'plan_blocked' : (planned.code || 'replan_refused'), filmId + (planned.detail ? ' ' + planned.detail : ''));
    plans.push(planned.plan);
    if(evolved) evolved.set(filmId, composed.item);

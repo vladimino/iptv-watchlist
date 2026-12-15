@@ -346,6 +346,42 @@ await proveStop(stageEvent(), 'outside_scope');
   assert.equal(rows(world, "SELECT state s FROM film_prediction_pointer WHERE film_id='film:3'")[0].s, 'present');
   assert.ok(applied.artifactIndex.some(r => r.filmId === 'film:3') && applied.snapshotItems.some(i => i.film === 'film:3'), 'the admitted Film is part of the evolved artifact');
  }
+
+ // (4) retries-only Films (AIR-925 producer repair): the journal carries the EXACT ADR 0152 record; the operator reconstructs, maps and reads it back, and a removal clears it
+ {
+  const retryRec = {attempts: 2, retryAt: 1765000000000, failedAt: '2026-12-15T09:00:00.000Z', kind: 'parse_error', lastRunId: 'run-9', validationSummary: {errors: ['x']}};
+  const retryEvent = (kind, id, rec, extra = {}) => ({family: 'retry_or_hold', kind, evidence: kind === 'removed'
+   ? {filmId: id, state: 'removed', reason: 'queue_write', until: null}
+   : {filmId: id, state: rec.attempts >= 10 ? 'held' : 'retry', reason: rec.kind, until: rec.retryAt, row: {film_id: id, record_json: canonicalJson(rec)}, ...extra}});
+  const {world, local, rev, done} = await started();
+  await commit(world.db, {commitId: 'retry-add', events: [retryEvent('added', 'tmdb_2', retryRec)]});
+  const applied = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems, artifactIndex: done.artifact});
+  assert.equal(applied.consume && applied.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: applied.problem, detail: applied.detail}));
+  const stored = rows(world, "SELECT attempts a, retry_at r, failed_at f, kind k, last_run_id l, validation_summary_json v FROM film_prediction_retry WHERE film_id='film:2'")[0];
+  assert.deepEqual([stored.a, stored.r, stored.f, stored.k, stored.l], [2, new Date(1765000000000).toISOString(), '2026-12-15T09:00:00.000Z', 'parse_error', 'run-9']);
+  assert.deepEqual(JSON.parse(stored.v), {errors: ['x']});
+  // replay writes nothing new
+  const again = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: applied.snapshotItems || done.snapshotItems, artifactIndex: applied.artifactIndex || done.artifact});
+  assert.equal(again.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: again.problem, detail: again.detail}));
+  assert.equal(rows(world, 'SELECT COUNT(*) n FROM film_prediction_retry')[0].n, 1);
+  // a removal clears the stored row
+  await commit(world.db, {commitId: 'retry-del', events: [retryEvent('removed', 'tmdb_2')]});
+  const removed = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: applied.snapshotItems || done.snapshotItems, artifactIndex: applied.artifactIndex || done.artifact});
+  assert.equal(removed.consume && removed.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: removed.problem, detail: removed.detail}));
+  assert.equal(rows(world, 'SELECT COUNT(*) n FROM film_prediction_retry')[0].n, 0);
+ }
+ // a descriptor that is not the one its record derives, a record-less retry and a Film the artifact does not hold stop before the acknowledgement moves
+ {
+  const rec = {attempts: 2, retryAt: 1765000000000, failedAt: '2026-12-15T09:00:00.000Z', kind: 'parse_error'};
+  const base = (id, over = {}, row) => ({family: 'retry_or_hold', kind: 'added', evidence: {filmId: id, state: 'retry', reason: 'parse_error', until: rec.retryAt, ...over, ...(row === null ? {} : {row: row || {film_id: id, record_json: canonicalJson(rec)}})}});
+  for(const [event, detail] of [[base('tmdb_2', {state: 'held'}), /descriptor|retry/i], [base('tmdb_2', {}, {film_id: 'tmdb_2'}), /exact record/], [base('tmdb_999'), /./]]){
+   const {world, local, rev, done} = await started();
+   await commit(world.db, {commitId: 'retry-bad', events: [event]});
+   const stopped = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems, artifactIndex: done.artifact});
+   assert.ok(stopped.problem, 'stopped: ' + JSON.stringify(event.evidence));
+   assert.equal(rows(world, 'SELECT last_commit_id c FROM prediction_shadow_ack')[0].c, null, 'the acknowledgement does not move');
+  }
+ }
 }
 
 // ---- dormant ------------------------------------------------------------------------------------------------------------------------------------------------------------------
