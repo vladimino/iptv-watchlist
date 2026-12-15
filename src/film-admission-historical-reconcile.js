@@ -448,7 +448,7 @@ export function driveBody(query,{pageSize=PAGE_SIZE}={}){
  for(const name of ['count:film','count:claims','count:alias','count:alias_short','count:redirect']){
   first[name]=ask(name).n;
   const seen=bodyObserve(events,{plan:prefixPlan(),covered:false,pageSize});
-  if(seen.decision)return {sent,events,plan:prefixPlan(),receipt:seen};
+  if(seen.decision)return {sent,events,plan:prefixPlan(),receipt:{...seen,provisionalBudget:!events.some(event=>event.name==='count:redirect')}};
  }
  const plan=bodyPassPlan({filmCount:first['count:film'],redirectCount:first['count:redirect'],pageSize});
  if(!plan.ok)return stop(prefixPlan(),false);
@@ -492,7 +492,7 @@ export function driveBody(query,{pageSize=PAGE_SIZE}={}){
  const receipt=bodyObserve(events,{plan,covered:true,pageSize});
  try{comparePasses(passes[0].films,secondPass.films,passRedirects[0],current.redirects);}
  catch(error){return {sent,events,plan,passes:[passes[0],secondPass],receipt:{...receipt,decision:'pass_mismatch',sendNext:null},error:error.message};}
- return {sent,events,plan,passes:[passes[0],secondPass],receipt};
+ return {sent,events,plan,passes:[passes[0],secondPass],receipt:{...receipt,provisionalBudget:false}};
 }
 
 // An estimate of one forward pass. It is not a total: it does not add the alias range count on top of the alias page, the cap+1 overflow row, index preflight, the terminal empty page, or the second pass.

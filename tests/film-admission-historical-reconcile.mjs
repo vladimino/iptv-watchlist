@@ -410,6 +410,7 @@ const emptyCorpus=driveBody(spec=>{
  return note({rows:[]});
 });
 assert.equal(emptyCorpus.receipt.decision,null);
+assert.equal(emptyCorpus.receipt.provisionalBudget,false);
 assert.equal(emptyCorpus.receipt.sendNext,null);
 assert.equal(emptyCorpus.sent.some(spec=>spec.name==='page:film'),false);
 assert.equal(emptyCorpus.sent.filter(spec=>spec.name==='redirect').every(spec=>spec.limit===200),true);
@@ -429,6 +430,7 @@ assert.equal(firstBad.receipt.decision,'statement_unsuccessful');
 assert.equal(firstBad.sent.length,1);
 assert.equal(firstBad.receipt.rowsRead,1);
 assert.equal(firstBad.receipt.rowsWritten,0);
+assert.equal(firstBad.receipt.provisionalBudget,true);
 const unknown=driveBody(()=>note({n:1,rowsRead:null}));
 assert.equal(unknown.receipt.decision,'accounting_unknown');
 assert.equal(unknown.sent.length,1);
