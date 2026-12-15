@@ -252,7 +252,7 @@ const Monitor=(()=>{
     discovery:{open:openDiscovery,unknownSince:doc?.discovery?.unknownSince||null},
     // AIR-692: the open canonical Producer no-progress incident is carried through an unready/unreadable tick or a stop without newer progress (no spurious recovery).
     canonicalProducer:{open:doc?.alerts?.issues?.canonical_producer_no_progress?{key:'canonical_producer_no_progress',...doc.alerts.issues.canonical_producer_no_progress}:null}},now,{dailyDue:OrchestrationPolicy.dailyDue});
-   const plan=policy().planAlerts(evaluation.issues,doc?.alerts||{issues:{}},now);
+   const plan=policy().planAlerts(evaluation.issues,doc?.alerts||{issues:{}},now,{retiredKeys:evaluation.retiredKeys});
    // Claim before delivery. The planned messages are committed to `monitor/state.json` (as the plan's alert state and an outbox with stable
    // ids) with a compare-and-swap first; only the tick that wins that commit sends them, so ticks reading the same snapshot never both
    // send. A message that is not delivered stays in the outbox and is retried with the same id. Delivery is at-least-once: a crash after

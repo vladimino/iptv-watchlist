@@ -184,7 +184,12 @@ export function evaluateDiscovery(facts, now, previous = null) {
 }
 
 // ---- Ratings: the orchestration read model already derives health from the run record and the Madrid 17:00 schedule.
-export function evaluateRatings(model, now) {
+// AIR-951 / ADR 0186: while Letterboxd Sync is the readable `cloudflare` authority, the legacy Ratings orchestration (daily 17:00 due time, two-hour grace, another run key) is not a
+// health source: its `healthy` could contradict a blocked Diary slot, and its absence of an incident is no recovery. The legacy keys it could have opened are listed so a persisted one is retired silently.
+export const LEGACY_RATINGS_KEYS = ['ratings_stalled', 'ratings_quarantined', 'ratings_failed_permanent', 'ratings_unreadable', 'ratings_switch_open', 'ratings_resource_limit'];
+export const ratingsSuperseded = letterboxd => !!letterboxd && !letterboxd.error && letterboxd.mode === 'cloudflare';
+export function evaluateRatings(model, now, opts = {}) {
+  if (opts.superseded) return {stream: 'ratings', state: 'healthy', issues: [], facts: {mode: model?.mode ?? null, health: model?.health ?? null, superseded: 'letterboxd_sync'}};
   if (!model || model.error) return unreadable('ratings', 'Ratings');
   const issues = [];
   const health = model.health;
@@ -579,7 +584,7 @@ export function evaluateAll(facts, previous, now, helpers) {
   const streams = [
     evaluateEpg(facts.epg, now, helpers),
     evaluateDiscovery(facts.discovery, now, previous?.discovery ?? null),
-    evaluateRatings(facts.ratings, now),
+    evaluateRatings(facts.ratings, now, {superseded: ratingsSuperseded(facts.letterboxd)}),
     evaluatePredictions(facts.predictions, previous?.predictions ?? null, now),
     ...(facts.catalogPosters === undefined ? [] : [evaluateCatalogPosters(facts.catalogPosters)]),
     ...(facts.letterboxd === undefined ? [] : [evaluateLetterboxd(facts.letterboxd, now)]),
@@ -588,7 +593,7 @@ export function evaluateAll(facts, previous, now, helpers) {
   ];
   const issues = streams.flatMap(stream => stream.issues);
   const overall = streams.reduce((state, stream) => STATE_RANK[stream.state] > STATE_RANK[state] ? stream.state : state, 'healthy');
-  return {overall, streams, issues};
+  return {overall, streams, issues, retiredKeys: ratingsSuperseded(facts.letterboxd) ? LEGACY_RATINGS_KEYS : []};
 }
 
 // ---- Alert planning: single issue key, confirmation, one reminder interval, escalation, bounded sends, recovery once.
@@ -597,7 +602,8 @@ export function evaluateAll(facts, previous, now, helpers) {
 // snapshot, an ordinary one after `confirmSnapshots` (or its per-key count). Both remind every `reminderMs`. An issue that turns from ordinary to
 // critical escalates once inside the interval; critical to ordinary sends nothing. An entry stored before ADR 0206 with `severity: needs_owner`
 // reads as critical: its history, counters and key are kept, it does not escalate or recover, and its next reminder is `lastSentAt + reminderMs`.
-export function planAlerts(issues, state, now) {
+export function planAlerts(issues, state, now, opts = {}) {
+  const retired = new Set(opts.retiredKeys || []);
   const previous = state?.issues || {};
   const next = {}, sends = [];
   const day = new Date(now).toISOString().slice(0, 10);
@@ -622,6 +628,8 @@ export function planAlerts(issues, state, now) {
   }
   for (const [key, old] of Object.entries(previous)) {
     if (next[key]) continue;
+    // A key retired by a new authority is dropped without a recovery message: its disappearance is not evidence that the domain recovered (the authority's own issue carries the state).
+    if (retired.has(key)) continue;
     // The recovery is frozen at its detection (`endedAt`): a late delivery never lengthens the incident it reports. The stream comes from the entry (an
     // entry stored before ADR 0206 has none, so the key prefix stays the fallback), and the last metrics, dated by `metricsAt`, are what the issue last showed.
     if (old.sendCount > 0) sends.push({kind: 'recovery', key, severity: 'healthy', stream: typeof old.stream === 'string' && old.stream ? old.stream : key.split('_')[0], message: 'Recovered', firstSeenAt: old.firstSeenAt, endedAt: new Date(now).toISOString(), ...(isCritical(old) ? {wasCritical: true} : {}), ...(old.metrics ? {metrics: old.metrics, ...(old.metricsAt ? {metricsAt: old.metricsAt} : {})} : {})});
