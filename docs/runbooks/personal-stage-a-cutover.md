@@ -8,7 +8,7 @@ Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-b
 
 | Piece | Role |
 | --- | --- |
-| `src/personal-stage-a-cutover.js` | Plans a cutover from the imported baseline plan and a later frozen plan (`planBaselineDelta`). Applies only the safe delta (added or comparator-newer facts and floors, added history, observations and lineage) while Stage A has no recorded flip. Proves parity against the later plan. Flips Stage A in one batch. |
+| `src/personal-baseline-stage-a-cutover.js` | Plans a cutover from the imported baseline plan and a later frozen plan (`planBaselineDelta`). Applies only the safe delta (added or comparator-newer facts and floors, added history, observations and lineage) while Stage A has no recorded flip. Proves parity against the later plan. Flips Stage A in one batch. |
 | `scripts/personal-stage-a-cutover.mjs` | Prints that plan from two plan files. There is no apply command. |
 | `tests/personal-stage-a-cutover.mjs` | Scratch D1 on the real migration chain: replay, a blocked delta, listing and generation refusals, pre-flip reader `unavailable`, post-flip typed read and consumer authority `d1`, the legacy slice fence, roll-forward after a held marker. |
 

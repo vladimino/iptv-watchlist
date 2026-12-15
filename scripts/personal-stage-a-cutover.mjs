@@ -2,9 +2,9 @@
 // plan. It does not open a database and it does not apply a catch-up or a flip.
 // Usage: node scripts/personal-stage-a-cutover.mjs base-plan.json next-plan.json [--synthetic]
 // Without --synthetic the baseline pin must be the imported 2026-12-15 package (the constant in
-// src/personal-stage-a-cutover.js). A production apply is not a command of this script.
+// src/personal-baseline-stage-a-cutover.js). A production apply is not a command of this script.
 import fs from 'node:fs';
-import {planStageACutover,IMPORTED_BASELINE_20261215} from '../src/personal-stage-a-cutover.js';
+import {planStageACutover,IMPORTED_BASELINE_20261215} from '../src/personal-baseline-stage-a-cutover.js';
 
 const [basePath,nextPath,flag]=process.argv.slice(2);
 if(!basePath||!nextPath||process.argv.includes('--apply')){

@@ -7,7 +7,7 @@ import {buildImportPackage,createImportRun} from '../src/personal-baseline-impor
 import {readFilms,writeObservation,observe} from '../src/personal-facts.js';
 import {sliceFenceStatement} from '../src/ratings-d1.js';
 import {readPersonalConsumerAuthority} from '../src/personal-consumers.js';
-import {planStageACutover,applyCatchUp,proveParity,flipStageA,IMPORTED_BASELINE_20261215,PersonalCutoverError} from '../src/personal-stage-a-cutover.js';
+import {planStageACutover,applyCatchUp,proveParity,flipStageA,IMPORTED_BASELINE_20261215,PersonalCutoverError} from '../src/personal-baseline-stage-a-cutover.js';
 import {world,sql,rows} from './personal-facts-support.mjs';
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
 
@@ -101,5 +101,5 @@ await assert.rejects(applyCatchUp(db,cutover,{at:AT}),e=>e.code==='catchup_after
 sql(file,"UPDATE personal_stage SET state='held' WHERE stage='A'");
 assert.equal((await readPersonalConsumerAuthority(env)).authority,'unavailable');
 await assert.rejects(flipStageA(db,cutover,{at:AT}),e=>e.code==='roll_forward_only');
-for(const fileName of ['src/worker.js','build.mjs'])assert.equal(fs.readFileSync(fileName,'utf8').includes('personal-stage-a-cutover'),false,fileName);
+for(const fileName of ['src/worker.js','build.mjs'])assert.equal(fs.readFileSync(fileName,'utf8').includes('personal-baseline-stage-a-cutover'),false,fileName);
 console.log('personal-stage-a-cutover ok');

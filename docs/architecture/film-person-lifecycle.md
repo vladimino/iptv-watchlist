@@ -131,7 +131,7 @@ flowchart TB
 
 ### Personal Stage A cutover (AIR-903, prepared, not live)
 
-The aggregate's `personal` section still reads the legacy Ratings authority. The offline Stage A cutover (`src/personal-stage-a-cutover.js`) can open that marker only in one batch, together with the new fact reader and writer, after parity with a later frozen plan and a sealed Watchlist listing capability. It does not admit Films, change claims, or open Stage B or C. Nothing in the live aggregate calls it. See [the cutover runbook](../runbooks/personal-stage-a-cutover.md).
+The aggregate's `personal` section still reads the legacy Ratings authority. The offline Stage A cutover (`src/personal-baseline-stage-a-cutover.js`) can open that marker only in one batch, together with the new fact reader and writer, after parity with a later frozen plan and a sealed Watchlist listing capability. It does not admit Films, change claims, or open Stage B or C. Nothing in the live aggregate calls it. See [the cutover runbook](../runbooks/personal-stage-a-cutover.md).
 
 ### Multi-alias history reader (AIR-650, offline, not live)
 
