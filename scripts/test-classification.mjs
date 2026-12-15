@@ -1622,7 +1622,9 @@ export const FILES={
   "suite": "core"
  },
  "watchlist-routes.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-946. Core: route refusal, race and the populated Finds holder comparison. Scenario watchlist-cast-cohort: a 1,100-film list built by bounded publish and admission settlement, with mixed stored and canonical cast, Finds, row counts and rank-index VM steps. The nightly suite runs that measurement; core does not."
  },
  "watchlist-worker.mjs": {
   "suite": "core"
