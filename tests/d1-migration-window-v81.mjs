@@ -6,6 +6,7 @@ import {migratedD1} from './event-authority-lib.mjs';
 import {EVENTS, EVENT_TABLES, rowsOf} from './events-0074-fixture.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Store from '../src/event-record-store.js';
+import * as Authority from '../src/event-authority.js';
 import {D1Error} from '../scripts/d1-adapter.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
@@ -197,6 +198,38 @@ for (const [label, mutate, reason] of [
  assert.equal(db.calls.batches, 1);
 }
 
+// a normal legacy registration (the real withLegacyEventWrite SQL) commits between the DDL batch and the readback: the schema HAS landed, so this is a known landing that is not accepted with the specific problem, never write_uncertain, one batch, no retry, no release of the token
+{
+ const file = await populatedV81();
+ const db = d1Standin(file);
+ let release; const gate = new Promise(resolve => { release = resolve; });
+ let running = null;
+ const racing = {prepare: text => db.prepare(text), async batch(statements) {
+  const result = await db.batch(statements);
+  running = Authority.withLegacyEventWrite({DB: d1Standin(file)}, 'journal', () => gate);
+  for (let i = 0; i < 200 && Number(sql(file, 'SELECT COUNT(*) AS n FROM event_write_inflight')[0].n) === 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+  return result;
+ }};
+ const before = rowsOf(file);
+ const {exit, result} = await Op.runD1MigrationWindowProduction({argv: argvOf([]), deps: {binding: strict(racing), bookmark: async () => ({bookmark: 'before'})}, clock: at(NOW)});
+ assert.equal(exit, 3);
+ assert.equal(result.reason, 'landed_invariant_failed');
+ assert.equal(result.details.fileOutcome, 'landed');
+ assert.deepEqual(result.details.problems, ['registry_nonempty']);
+ assert.equal(result.details.retry, false);
+ assert.equal(racing.calls?.batches ?? db.calls.batches, 1);
+ assert.equal(version(file), 82);
+ assert.equal(Number(sql(file, 'SELECT COUNT(*) AS n FROM event_write_inflight')[0].n), 1, 'the token is left alone: nothing releases it, closes admission or reapplies');
+ assert.equal(Number(sql(file, 'SELECT closed FROM event_write_admission WHERE id=1')[0].closed), 0);
+ release('put'); await running;
+ assert.equal(Number(sql(file, 'SELECT COUNT(*) AS n FROM event_write_inflight')[0].n), 0);
+ // a later read-only status observes the landed, open, empty carrier
+ const later = await status(file);
+ assert.equal(later.schemaVersion, 82);
+ assert.equal(later.facts.carrier.inflight, 0);
+ assert.deepEqual(rowsOf(file).event_record, before.event_record);
+}
+
 // ---- the real entry point, with the bookmark ----
 {
  const file = await populatedV81();
@@ -232,10 +265,24 @@ for (const [label, mutate, reason] of [
  assert.deepEqual(Op.classifyV81(before, drift, item).problems, ['marker_drift']);
  const blind = clone(after); blind.windowFacts.eventRecordReadable = false;
  assert.deepEqual(Op.classifyV81(before, blind, item).problems, ['event_count_unreadable']);
- for (const mutate of [c => { c.admission.closed = 1; }, c => { c.inflight = 1; }, c => { c.admission.reason = 'x'; }, c => { c.objects.pop(); c.installed = false; }]) {
+ for (const [mutate, expected] of [
+  [c => { c.admission.closed = 1; }, ['admission_not_open']],
+  [c => { c.inflight = 1; }, ['registry_nonempty']],
+  [c => { c.admission.reason = 'x'; }, ['admission_not_initial']],
+  [c => { c.admission.changedAt = '2026-12-15T00:00:00.000Z'; }, ['admission_not_initial']],
+  [c => { c.admission = {rows: 2}; }, ['admission_unreadable']],
+  [c => { c.inflight = null; }, ['registry_unreadable']],
+ ]) {
   const odd = clone(after); mutate(odd.windowFacts.carrier);
-  assert.equal(Op.classifyV81(before, odd, item).landing, 'unknown');
+  assert.deepEqual(Op.classifyV81(before, odd, item), {landing: 'landed', invariants: 'failed', problems: expected});
  }
+ const unreadable = clone(after); unreadable.windowFacts.carrierReadable = false; unreadable.windowFacts.carrier = null;
+ assert.deepEqual(Op.classifyV81(before, unreadable, item), {landing: 'landed', invariants: 'failed', problems: ['carrier_unreadable']});
+ // only a schema landing that is not positively observed stays unknown
+ const noChain = clone(after); noChain.chain.verified = false;
+ assert.equal(Op.classifyV81(before, noChain, item).landing, 'unknown');
+ const wrongVersion = clone(after); wrongVersion.schemaVersion = 80;
+ assert.equal(Op.classifyV81(before, wrongVersion, item).landing, 'unknown');
  const notYet = Op.classifyV81(before, before, item);
  assert.deepEqual(notYet, {landing: 'not_landed', invariants: 'hold', problems: []});
 }

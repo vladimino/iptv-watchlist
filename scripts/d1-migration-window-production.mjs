@@ -3953,14 +3953,26 @@ function preservedProblemsV81(before,after){
  if(b.marker.mode!==a.marker.mode||b.marker.generation!==a.marker.generation||b.marker.switchedAt!==a.marker.switchedAt)problems.push('marker_drift');
  return problems;
 }
+// Structural landing (exact v82, one contract row, the verified chain that fixes all four objects) is separate from the post-commit data of the carrier. A normal legacy registration may land between the batch and the readback (src/event-authority.js withLegacyEventWrite), so a nonempty registry or any other admission fact that differs from the initial one is a KNOWN landing that is not accepted, with the specific problem and no repeat; only a schema landing that is not positively observed stays unknown.
+function carrierProblemsV81(carrier,readable){
+ if(!readable||!carrier||!carrier.installed)return ['carrier_unreadable'];
+ const row=carrier.admission,problems=[];
+ if(!row||row.rows!==undefined||row.id!==1)problems.push('admission_unreadable');
+ else{
+  if(row.closed!==0)problems.push('admission_not_open');
+  if(row.reason!=='initial'||row.changedAt!=='1970-01-01T00:00:00.000Z')problems.push('admission_not_initial');
+ }
+ if(!Number.isInteger(carrier.inflight))problems.push('registry_unreadable');
+ else if(carrier.inflight!==0)problems.push('registry_nonempty');
+ return problems;
+}
 export function classifyV81(before,after,item){
  if(!after||!after.chain)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
  const facts=after.windowFacts,carrier=facts&&facts.carrier;
- const open=carrier&&carrier.installed&&carrier.admission&&carrier.admission.id===1&&carrier.admission.closed===0&&carrier.admission.reason==='initial'&&carrier.admission.changedAt==='1970-01-01T00:00:00.000Z'&&carrier.inflight===0;
- const landed=after.schemaVersion===item.to&&after.contract.length===1&&after.chain.verified&&open;
+ const landed=after.schemaVersion===item.to&&after.contract.length===1&&after.chain.verified;
  const notLanded=after.schemaVersion===item.from&&after.contract.length===1&&after.chain.verified&&carrier&&carrier.objects.length===0;
  if(!landed&&!notLanded)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
- const problems=landed?preservedProblemsV81(before,after):[];
+ const problems=landed?[...carrierProblemsV81(carrier,facts&&facts.carrierReadable),...preservedProblemsV81(before,after)]:[];
  return {landing:landed?'landed':'not_landed',invariants:problems.length?'failed':'hold',problems};
 }
 export function decideV81(state,{through,start=null,apply=false}={}){
