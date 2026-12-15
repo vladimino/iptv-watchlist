@@ -342,10 +342,10 @@ function recordRatingChange(record,incoming,effective){
   return (back.inferredPairs||[]).some(entry=>namesPair(entry,links))||statesPair(back,links);
  }
  // Writes observations into one record. A redirected record is followed once; a fenced one sends the write to its target.
- async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false}={}){
+ async function recordObservations(env,factKey,links,observations,{floors={},identity=null,extra=[],lidOnly=false,attach=null,rewrite=false,archive=false}={}){
   // AIR-903: after Stage A is open at its flip generation, rating and watched observations are relational writes. Before that flip this returns handled:false and the document path below is unchanged. A flipped stage that is not open fails closed.
   if(typeof PersonalStageA!=='undefined'){
-   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,attach,rewrite});
+   const routed=await PersonalStageA.writeObservations(env,{factKey,links,observations,floors,extra,identity,lidOnly,attach,rewrite,archive});
    if(routed.handled)return routed.result;
   }
   let key=factKey;
@@ -931,19 +931,37 @@ function recordRatingChange(record,incoming,effective){
   const counts={},films=[],records=[];let conflicts=0;
   for(const item of items){
    const links={letterboxd:item.lid,tmdb:item.tmdb};
-   const factKey=await linkOrNote(env,links);
+   // Once Stage A is open the observation key is the link index as it already is, including its absence. The archive route does not write that index.
+   const stageOpen=typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1';
+   let writeItem=item;
+   if(stageOpen){
+    const facts={...item.facts},effectiveOn={...(item.effectiveOn||{})};
+    delete facts.watchlist;delete effectiveOn.watchlist;
+    if(!Object.keys(facts).length)continue;
+    writeItem={...item,facts,effectiveOn};
+   }
+   const factKey=stageOpen?plannedKey((await readJSON(env,FACTS_KEYS.links)).value||{},links):await linkOrNote(env,links);
    if(!factKey){conflicts++;films.push({lid:item.lid,factKey:null,conflict:true});continue;}
-   const observations=await exportObservations(factKey,item,origin),floors=await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,links,observations,{floors});
+   const observations=await exportObservations(factKey,writeItem,origin),floors=await floorsFor(env,item.lid,factKey),result=await recordObservations(env,factKey,links,observations,{floors,archive:true});
    tally(counts,result.outcomes);if(!result.relational)records.push(result.record);
-   films.push({lid:item.lid,factKey:result.factKey,observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
+   films.push({lid:item.lid,factKey:result.factKey,filmId:result.filmId||null,relational:result.relational===true,observations:observations.map(({fact,observation:o})=>({fact,observationId:o.observationId,observation:o})),outcomes:result.outcomes});
   }
   await projectRecords(env,records);
   // Read back: every fact this import made current is still current, or a greater observation replaced it.
+  // After Stage A is open the authority is the relational fact row. The legacy fact document is not a fallback.
   for(const film of films.filter(film=>!film.conflict)){
-   const {value:stored}=await readJSON(env,recordKey(film.factKey));
    for(const {fact,outcome} of film.outcomes){
     if(outcome!=='new'&&outcome!=='replaces')continue;
-    const mine=film.observations.find(item=>item.fact===fact),current=stored?.[fact];
+    const mine=film.observations.find(item=>item.fact===fact);
+    let current;
+    if(film.relational){
+     if(typeof PersonalStageA==='undefined'||!film.filmId)throw new FactsError('readback_failed','Fact '+fact+' has no relational readback');
+     try{current=await PersonalStageA.readCommittedFact(env,film.filmId,fact);}
+     catch(error){if(error&&error.code==='stage_a_unavailable')throw new FactsError('readback_failed','Stage A is not the open authority for '+fact);throw error;}
+    }else{
+     const {value:stored}=await readJSON(env,recordKey(film.factKey));
+     current=stored?.[fact];
+    }
     if(!current||current.observationId!==mine.observationId&&compareObservations(current,mine.observation)<=0)throw new FactsError('readback_failed','Fact '+fact+' is not current after commit');
    }
   }

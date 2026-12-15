@@ -61,7 +61,7 @@ const ARCHIVE_ZIP_TEXT = {
   aborted: 'проверка отменена',
   time_budget: 'проверка заняла слишком много времени',
 };
-const ARCHIVE_OUTCOME_TEXT = {new: 'добавится', replaces: 'заменит наблюдение', unchanged: 'без изменений', older: 'в R2 новее, не меняется', tie: 'то же время, другое значение', unverified: 'не проверено'};
+const ARCHIVE_OUTCOME_TEXT = {new: 'добавится', replaces: 'заменит наблюдение', unchanged: 'без изменений', older: 'в R2 новее, не меняется', tie: 'то же время, другое значение', unverified: 'не проверено', not_applied: 'только сравнение, не записывается'};
 const ARCHIVE_FACT_TEXT = {watched: 'просмотрен', rating: 'оценка', watchlist: 'в watchlist'};
 const ARCHIVE_STATUS_TEXT = {accepted: 'принято', provisional: 'предварительно', candidate: 'кандидат', ambiguous: 'неоднозначно', conflict: 'конфликт', unmatched: 'не найдено'};
 const ARCHIVE_METHOD_TEXT = {lid_exact: 'точный id Letterboxd', tmdb_verified: 'id Letterboxd + TMDB', title_year: 'название и год'};
@@ -106,6 +106,7 @@ const ARCHIVE_DETAIL_TEXT = {
   heldNewer: ['В R2 новее', 'архив старше того, что уже известно; импорт это не перепишет'],
   unverified: ['Не проверено', 'запись фактов не читалась или сейчас меняется'],
   conflicts: ['Удержано: конфликт', 'импорт не тронет эти фильмы'],
+  notApplied: ['Только сравнение', 'Watchlist из архива не записывается: членство ведёт обычная синхронизация'],
   identity: ['Удержано: идентичность', 'фильм не сопоставлен однозначно'],
   invalidRows: ['Негодные строки', 'строки CSV, которые не прочитались'],
 };
@@ -344,7 +345,7 @@ function archiveRowHtml(kind, row) {
 
 function archiveDetailsHtml(answer) {
   const details = answer.details || {};
-  return Object.keys(ARCHIVE_DETAIL_TEXT).filter(kind => details[kind]).map(kind => {
+  return Object.keys(ARCHIVE_DETAIL_TEXT).filter(kind => details[kind] && (kind !== 'notApplied' || details[kind].total)).map(kind => {
     const list = details[kind], [title, hint] = ARCHIVE_DETAIL_TEXT[kind];
     const shown = list.rows.length < list.total ? 'показано ' + list.rows.length + ' из ' + list.total : String(list.total);
     return `<details class="archive-details"${list.total ? '' : ' data-empty="true"'}><summary>${archiveEscape(title)} <small>${archiveEscape(shown)}</small></summary><p class="muted">${archiveEscape(hint)}</p>${list.rows.length ? `<ul>${list.rows.map(row => archiveRowHtml(kind, row)).join('')}</ul>` : '<p class="muted">Нет.</p>'}</details>`;
