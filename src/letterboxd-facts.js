@@ -603,6 +603,18 @@ function recordRatingChange(record,incoming,effective){
  // summary of a linked Letterboxd id) writes nothing, so a repeated click or a retry is `unchanged`.
  async function recordOwnerWatchedMark(env,tmdb,watched,{observedAt}){
   if(typeof watched!=='boolean')throw new FactsError('invalid_observation','watched must be a boolean');
+  if(typeof PersonalStageA!=='undefined'){
+   const marker=await PersonalStageA.stageAMarker(env);
+   if(marker.authority==='unavailable')throw new FactsError('stage_a_unavailable','Stage A is not open');
+   if(marker.authority==='d1'){
+    const current=await PersonalStageA.effectiveWatched(env,String(tmdb));
+    if(current&&current.value===watched)return {factKey:'tmdb:'+tmdb,outcome:'unchanged',watched};
+    const incoming=await observation({factKey:'tmdb:'+tmdb,fact:'watched',value:watched,observedAt,source:'owner'});
+    const result=await recordObservations(env,'tmdb:'+tmdb,{tmdb:String(tmdb)},[{fact:'watched',observation:incoming}],{floors:{}});
+    const outcome=result.outcomes[0]?.outcome;
+    return {factKey:result.factKey,outcome:outcome==='new'||outcome==='replaces'?'saved':outcome==='older'?'older':'unchanged',watched:outcome==='older'&&current?current.value:watched};
+   }
+  }
   let key=await linkTmdbOnly(env,tmdb),{value:record}=await readJSON(env,recordKey(key));
   const next=record?.redirectTo||record?.migrating?.to;
   if(next){key=next;({value:record}=await readJSON(env,recordKey(key)));}

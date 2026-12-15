@@ -117,7 +117,8 @@ export async function applyCatchUp(db,cutover,{at}={}){
   if(!statements.length)return;
   await assertPreFlip(db);
   await assertGeneration(db,approved);
-  await run(db,[[GUARD_SQL,[]],["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",[Number(approved.ratingsGeneration)]],...statements]);
+  const effect=["UPDATE personal_guard SET ok=CASE WHEN changes()>=1 THEN ok ELSE 0 END WHERE id=1",[]];
+  await run(db,[[GUARD_SQL,[]],["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",[Number(approved.ratingsGeneration)]],...statements.flatMap(statement=>[statement,effect])]);
   counts.written+=statements.length;
  };
  const factSql=(key,mode)=>{
@@ -255,7 +256,7 @@ export async function proveParity(db,cutover){
  const floors=await page(db,'SELECT film_id||\'|\'||kind AS cursor, kind, value, observed_at, source, source_ref, source_key, observation_id FROM personal_floor WHERE film_id||\'|\'||kind > ? ORDER BY 1 LIMIT ?');
  const history=await page(db,'SELECT event_id AS cursor, origin_film_id, film_id, entry_kind, occurrence, recorded_at, value, observed_at, source, source_ref, observation_id, prev_present, prev_value, prev_observed_at, prev_source, prev_observation_id FROM personal_rating_history WHERE event_id > ? ORDER BY 1 LIMIT ?');
  const lineage=await page(db,'SELECT legacy_key AS cursor, film_id FROM personal_lineage WHERE legacy_key > ? ORDER BY 1 LIMIT ?');
- const observations=await page(db,"SELECT source_key||'|'||kind||'|'||observation_id AS cursor, status, film_id, value, observed_at, source FROM personal_source_observation WHERE source_key||'|'||kind||'|'||observation_id > ? ORDER BY 1 LIMIT ?");
+ const observations=await page(db,"SELECT source_key||'|'||kind||'|'||observation_id AS cursor, status, film_id, value, observed_at, source, source_ref, ingested_at, claimed_scheme, claimed_value, reason, manifest_id FROM personal_source_observation WHERE source_key||'|'||kind||'|'||observation_id > ? ORDER BY 1 LIMIT ?");
  const mismatches=[];
  const wantFacts=new Map(nextPlan.plannedFacts.map(f=>[f.filmId+'|'+f.kind,factOf(f)]));
  if(facts.length!==wantFacts.size)mismatches.push('fact_count');
@@ -282,18 +283,31 @@ export async function proveParity(db,cutover){
  const wantLineage=new Map(nextPlan.lineage.map(l=>[l.legacyKey,l.filmId]));
  if(lineage.length!==wantLineage.size||lineage.some(r=>wantLineage.get(r.cursor)!==r.film_id))mismatches.push('lineage');
  const floorIds=new Set(nextPlan.plannedFloors.map(f=>f.filmId+'|'+f.kind+'|'+f.observationId));
+ const eq=(a,b)=>(a==null?null:a)===(b==null?null:b);
+ const eqNum=(a,b)=>a==null&&b==null||a!=null&&b!=null&&Number(a)===Number(b);
+ const addedObs=new Set(cutover.delta?.detail?.sourceObservations?.added||[]);
+ const obsShape=(row,payload,status,filmId)=>{
+  const key=row.sourceKey+'|'+row.kind+'|'+row.observationId;
+  return {status,filmId:filmId??null,value:col(row.kind,payload.value),observedAt:payload.observedAt,source:payload.source,sourceRef:payload.sourceRef??null,ingestedAt:payload.ingestedAt??null,claimedScheme:row.claimedScheme||row.sourceKey.slice(0,row.sourceKey.indexOf(':')),claimedValue:row.claimedValue||row.sourceKey.slice(row.sourceKey.indexOf(':')+1),reason:row.reason??null,manifestId:row.manifestId??(addedObs.has(key)?nextPlan.manifestId:cutover.basePlan.manifestId)??null};
+ };
  const expectedObs=new Map();
- for(const o of nextPlan.sourceObservations)expectedObs.set(o.sourceKey+'|'+o.kind+'|'+o.observationId,{status:o.status||'pending',filmId:null,value:col(o.kind,o.value),observedAt:o.observedAt,source:o.source});
+ for(const o of nextPlan.sourceObservations)expectedObs.set(o.sourceKey+'|'+o.kind+'|'+o.observationId,obsShape(o,o,o.status||'pending',null));
  for(const d of nextPlan.dispositions){
   if(d.disposition!=='attributed'||d.effective!==false)continue;
   if(d.origin==='floor'&&floorIds.has(d.filmId+'|'+d.kind+'|'+d.observationId))continue;
-  const payload=d.payload||{};
-  expectedObs.set(d.sourceKey+'|'+d.kind+'|'+d.observationId,{status:'attributed',filmId:d.filmId??null,value:col(d.kind,payload.value),observedAt:payload.observedAt,source:payload.source});
+  expectedObs.set(d.sourceKey+'|'+d.kind+'|'+d.observationId,obsShape(d,d.payload||{},'attributed',d.filmId));
+ }
+ const baseEvidence=new Map();
+ for(const row of [...(cutover.basePlan.sourceObservations||[]),...(cutover.basePlan.dispositions||[])])baseEvidence.set(row.sourceKey+'|'+row.kind+'|'+row.observationId,row);
+ for(const key of cutover.delta?.detail?.sourceObservations?.promoted||[]){
+  const old=baseEvidence.get(key);
+  if(!old){mismatches.push('observation:'+key);continue;}
+  expectedObs.set(key,obsShape(old,old.payload||old,'attributed',old.filmId));
  }
  if(observations.length!==expectedObs.size)mismatches.push('observation_count');
  for(const row of observations){
   const want=expectedObs.get(row.cursor);
-  if(!want||want.status!==row.status||want.filmId!==row.film_id||Number(want.value)!==Number(row.value)||want.observedAt!==row.observed_at||want.source!==row.source)mismatches.push('observation:'+row.cursor);
+  if(!want||want.status!==row.status||!eq(want.filmId,row.film_id)||!eqNum(want.value,row.value)||!eq(want.observedAt,row.observed_at)||!eq(want.source,row.source)||!eq(want.sourceRef,row.source_ref)||!eq(want.ingestedAt,row.ingested_at)||!eq(want.claimedScheme,row.claimed_scheme)||!eq(want.claimedValue,row.claimed_value)||!eq(want.reason,row.reason)||!eq(want.manifestId,row.manifest_id))mismatches.push('observation:'+row.cursor);
  }
  let floorAfter=null;
  for(;;){

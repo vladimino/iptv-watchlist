@@ -53,12 +53,15 @@ export async function writeObservations(env,{factKey,links,observations,floors}=
  const db=database(env);
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
+ const claimGuards=[];
  if(links?.letterboxd&&links?.tmdb!=null&&typeof PersonalClaimPlanner!=='undefined'){
   const claim=await PersonalClaimPlanner.planRelationalLetterboxdClaim(env,{lid:String(links.letterboxd),tmdb:String(links.tmdb)});
   if(claim.verdict!=='pass')throw refuse(claim.reason||'stage_a_claim_refused');
+  if(claim.statements?.length)throw refuse('stage_a_claim_uncommitted');
+  for(const guard of claim.guards||[])claimGuards.push(['UPDATE personal_guard SET ok=CASE WHEN ('+guard.sql+') THEN 1 ELSE 0 END WHERE id=1',guard.params]);
  }
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
- const guards=guardsFromEnv(env);
+ const guards=[...guardsFromEnv(env),...claimGuards];
  const outcomes=[];
  for(const item of observations||[]){
   const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,compatBump:true,guards});
@@ -69,6 +72,56 @@ export async function writeObservations(env,{factKey,links,observations,floors}=
   await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards});
  }
  return {handled:true,result:{factKey,record:null,outcomes,relational:true}};
+}
+
+export async function effectiveWatched(env,tmdb){
+ const db=database(env);
+ const row=await db.prepare("SELECT f.value AS value FROM personal_fact f JOIN film_external_id e ON e.film_id=f.film_id WHERE e.scheme='tmdb' AND e.value=? AND e.trusted=1 AND e.conflicting=0 AND f.kind='watched'").bind(String(tmdb)).first();
+ return row?{value:Number(row.value)===1}:null;
+}
+
+async function personalRows(db){
+ const out=[];let after='';
+ for(;;){
+  const page=(await db.prepare("SELECT e.scheme||':'||e.value||':'||f.kind AS cursor, e.scheme, e.value, f.kind, f.value AS fact FROM personal_fact f JOIN film_external_id e ON e.film_id=f.film_id AND e.trusted=1 AND e.conflicting=0 AND e.scheme IN ('letterboxd','tmdb') WHERE e.scheme||':'||e.value||':'||f.kind > ? ORDER BY 1 LIMIT 500").bind(after).all()).results||[];
+  out.push(...page);
+  if(page.length<500)return out;
+  if(out.length>200000)throw refuse('stage_a_overlay_bounded');
+  after=page.at(-1).cursor;
+ }
+}
+function paint(index,rows){
+ const byKey={};
+ for(const row of rows){
+  const key=row.scheme==='tmdb'?'tmdb_'+row.value:row.value;
+  const item=byKey[key]||{};
+  if(row.kind==='watched')item.watched=Number(row.fact)===1;
+  if(row.kind==='rating')item.actualRating=row.fact==null?null:Number(row.fact);
+  byKey[key]=item;
+ }
+ const base=index&&typeof index==='object'&&!Array.isArray(index)?index:{};
+ const next={};
+ for(const [id,item] of Object.entries(base)){
+  const copy=item&&typeof item==='object'?{...item}:{};
+  delete copy.actualRating;delete copy.watched;
+  if(byKey[id])Object.assign(copy,byKey[id]);
+  next[id]=copy;
+ }
+ return next;
+}
+export async function paintFacts(env,index){
+ const marker=await stageAMarker(env);
+ if(marker.authority==='legacy')return null;
+ if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
+ return paint(index,await personalRows(database(env)));
+}
+export async function paintItems(env,keys,facts){
+ const marker=await stageAMarker(env);
+ if(marker.authority==='legacy')return null;
+ if(marker.authority!=='d1')throw refuse('stage_a_unavailable');
+ const wanted=new Set(keys||[]);
+ const rows=(await personalRows(database(env))).filter(row=>wanted.has(row.scheme==='tmdb'?'tmdb_'+row.value:row.value));
+ return paint(facts,rows);
 }
 
 const unavailable={status:'unavailable',reason:'personal_unavailable',source:'d1:personal',token:null,tokenStatus:'unavailable'};

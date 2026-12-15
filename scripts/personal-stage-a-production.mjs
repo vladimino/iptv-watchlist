@@ -14,7 +14,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {applyCatchUp,flipStageA,proveParity} from '../src/personal-baseline-stage-a-cutover.js';
+import {applyCatchUp,flipStageA} from '../src/personal-baseline-stage-a-cutover.js';
 import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark} from './published-epg-production.mjs';
 
@@ -34,10 +34,12 @@ export function executionClosure(root=ROOT){
  visit(path.join(root,'scripts/personal-stage-a-production.mjs'));
  return [...seen].sort(([a],[b])=>a<b?-1:1).map(([file,digest])=>file+' '+digest);
 }
-export function flipReadback(row,{expectedGeneration}={}){
- if(row&&row.state==='open'&&Number(row.generation)===Number(row.flip_generation)&&Number(row.generation)===Number(expectedGeneration))return 'applied_after_error';
- if(row&&row.flip_generation==null&&(row.state==='closed'||row.state==null))return 'not_applied';
- if(!row)return 'not_applied';
+export function flipReadback({stage,ratings,expected}={}){
+ const applied=stage&&stage.state==='open'&&Number(stage.generation)===Number(stage.flip_generation)&&Number(stage.generation)===Number(expected?.flipGeneration)&&Number(ratings?.generation)===Number(expected?.compatGeneration);
+ if(applied)return 'applied_after_error';
+ const pre=expected?.preimage||null;
+ const samePre=!stage&&!pre||stage&&pre&&stage.state===pre.state&&Number(stage.generation)===Number(pre.generation)&&stage.flip_generation==null&&pre.flip_generation==null&&Number(ratings?.generation)===Number(expected?.compatBefore);
+ if(expected?.provedNoncommit&&samePre)return 'not_applied';
  return 'unknown';
 }
 const invoked=process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
@@ -69,8 +71,11 @@ if(!receipts){console.error('receipts_required');process.exit(2);}
 let bookmarkBefore;
 try{bookmarkBefore=await readBookmark(target,fetch);}
 catch(error){console.error(error?.code||'bookmark_unavailable');process.exit(3);}
+const preimage=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
+const compatBefore=await db.prepare('SELECT generation FROM ratings_domain_authority WHERE id=1').first();
+const expectedFlip={flipGeneration:preimage?Number(preimage.generation)+1:1,compatGeneration:Number(compatBefore?.generation)+1,compatBefore:Number(compatBefore?.generation),preimage:preimage||null,provedNoncommit:false};
 const receiptFd=fs.openSync(receipts,'wx',0o600);
-fs.writeSync(receiptFd,JSON.stringify({at,command,intent:true,bookmarkBefore})+'\n');
+fs.writeSync(receiptFd,JSON.stringify({at,command,intent:true,bookmarkBefore,cutoverDigest:cutover.plan?.digest||null,expectedFlip})+'\n');
 let outcome;
 try{
  outcome=command==='--catch-up'?await applyCatchUp(db,cutover,{at}):await flipStageA(db,cutover,{at});
@@ -81,13 +86,10 @@ try{
   let readback='unknown';
   try{
    if(command==='--flip'){
-    const row=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
-    const expectedGeneration=Number(cutover.approved?.ratingsGeneration)+1;
-    readback=flipReadback(row,{expectedGeneration});
-   }else{
-    const parity=await proveParity(db,cutover);
-    readback=parity.ok?'applied_after_error':'not_applied';
-   }
+    const stage=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
+    const ratings=await db.prepare('SELECT generation FROM ratings_domain_authority WHERE id=1').first();
+    readback=flipReadback({stage,ratings,expected:expectedFlip});
+   }else readback='unknown';
   }catch{readback='unknown';}
   fs.writeSync(receiptFd,JSON.stringify({at,readback})+'\n');
  }
