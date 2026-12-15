@@ -246,7 +246,8 @@ export const FILES={
   "suite": "core"
  },
  "d1-migration-window-v58.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain in core. Later guards copy the canonical proof's images at 60, 64 and 66. Raw migrated() replay of 57..67 is a few seconds and is not that operator setup."
  },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
@@ -1917,7 +1918,8 @@ export const FILES={
   "suite": "core"
  },
  "film-admission-unified.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. One migration template is copied per case. The SQL assertions, races, fencing, lost reply and refusal cases stay in core."
  },
  "watchlist-admission-unified.mjs": {
   "suite": "core"
