@@ -1780,8 +1780,9 @@ export const FILES={
   "suite": "core"
  },
  "epg-r2-known-length.mjs": {
-  "suite": "core",
-  "note": "Known-length publish at tens of megabytes stays in core. The assertions are sizes, counts and the type error. seedMs and publishMs are only logged."
+  "suite": "split",
+  "kind": "performance",
+  "note": "The plain-stream refusal, FixedLengthStream put and a 4-row ledger stay in core on real R2. The 34,102-active and 23,820-archived publish is nightly."
  },
  "epg-ratings-attempt.mjs": {
   "suite": "core"
@@ -1943,7 +1944,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-unit-budget.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Provider statement limits, the exact proof chunks and one owner page stay in core. The joint 480-alias, 1,000-redirect and 1,200-owner profile is nightly."
  },
  "film-search-index-localization-writers.mjs": {
   "suite": "core"
