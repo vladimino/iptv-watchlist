@@ -604,6 +604,9 @@ export const FILES={
  "person-portrait.mjs": {
   "suite": "core"
  },
+ "person-portrait-source-candidate.mjs": {
+  "suite": "core"
+ },
  "migration-0065-person-enrichment.mjs": {
   "suite": "core"
  },
