@@ -71,6 +71,8 @@ async function run(label,workerSource){
   async catalogReaderGate(){statements++;return {mode:'d1',generation:2,state:'open'};},
   async catalogReaderStill(){statements++;markerCloses++;},
   async catalogMetadataFromD1(){statements++;return {};},
+  async catalogEmbeddedCast(){statements++;const error=new Error('canonical_read_unavailable');error.code='canonical_read_unavailable';throw error;},
+  async catalogCastStill(){statements++;},
   async applySurfaceTitles(_env,films){
    paints++;statements++;
    const heldRefs=context.__held;
@@ -112,6 +114,7 @@ async function run(label,workerSource){
   assert.equal(answered.body.films[0].titleState,'resolved',label+' '+next);
   assert.equal(answered.body.personReader.mode,'canonical',label+' '+next+' keeps the person fence');
   assert.equal(answered.body.personReader.generation,4,label+' '+next);
+  assert.equal(answered.body.castOverlap,'unavailable',label+' '+next+' keeps the films when only the cast read fails');
   assert.equal(paints,1,label+' '+next+' paints once');
   assert.ok(markerCloses>0,label+' '+next+' closes the title marker');
   assert.ok(personReads>=2,label+' '+next+' reads the person marker before and after the body');

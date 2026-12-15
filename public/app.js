@@ -328,7 +328,12 @@ async function ensureCatalogFilm(tmdb,{refresh=false}={}){
   let body=null;try{body=await response.json();}catch{}
   const status=typeof body?.status==='string'?body.status:'';
    if(response.ok&&status==='found'&&body.film&&String(body.film.tmdbId)===tmdb&&body.film.canonicalIdentity==='tmdb:'+tmdb){
-   const film=body.source==='mirror'&&body.readOnly===true?{...body.film,mirrorCopy:true}:{...body.film};
+   const mirror=body.source==='mirror'&&body.readOnly===true;
+   const film={...body.film,catalogDetail:true};
+   if(mirror){film.mirrorCopy=true;film.personReader={state:'unavailable'};}
+   else if(film.personReader!=null&&typeof film.personReader!=='object')film.personReader={state:'unavailable'};
+   else if(body.personReader!=null&&typeof body.personReader!=='object')film.personReader={state:'unavailable'};
+   else if(body.personReader&&typeof body.personReader==='object'&&!(film.personReader&&typeof film.personReader==='object'))film.personReader=body.personReader;
    if(body.aggregate)film.aggregate=body.aggregate;
    next={state:'found',film,programmeRunId:body.programmeRunId||null,at:Date.now()};
    if(body.source==='mirror'&&body.readOnly===true){next.mirror=true;noteDegraded('film:'+tmdb,body,'mirror');}
@@ -358,8 +363,10 @@ function pageFromTyped(body){
  const display=body?.display||{},meta=body?.sections?.metadata,credits=body?.sections?.credits;
  const resolved=display.state==='resolved'&&display.title?.value?display.title.value:'';
  const people=credits?.state==='resolved'&&Array.isArray(credits.people)?credits.people:[];
- const named=person=>({id:person.personId,name:typeof person.name==='string'?person.name:(person.name?.value||'')});
- return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],directors:people.filter(person=>person.role==='director').map(named),actors:people.filter(person=>person.role!=='director').map(named),creditsState:credits?.state||'unavailable',shows:[],catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null};
+ const proved=credits?.state==='resolved';
+ const named=person=>{const id=typeof person.personId==='string'?person.personId:'';const row={id,name:typeof person.name==='string'?person.name:(person.name?.value||'')};if(proved&&id)row.holder=id;return row;};
+ const personReader=body?.personReader&&typeof body.personReader==='object'?body.personReader:{state:'unavailable'};
+ return {id:body?.filmId||body?.requested?.value||'',title:resolved,original:meta?.state==='resolved'&&meta.originalTitle?meta.originalTitle:'',titleState:display.state&&display.state!=='resolved'?display.state:null,year:meta?.state==='resolved'?meta.year??null:null,runtime:meta?.state==='resolved'?meta.runtime??null:null,genres:meta?.state==='resolved'&&Array.isArray(meta.genres)?meta.genres:[],directors:people.filter(person=>person.role==='director').map(named),actors:people.filter(person=>person.role!=='director').map(named),creditsState:credits?.state||'unavailable',personReader,shows:[],catalogOnly:true,catalogRoute:true,typedDetail:true,verdict:body?.verdict||null,display,sections:body?.sections||null};
 }
 function acceptsTypedDetail(id){
  if(/^tmdb_[1-9]\d{0,11}$/.test(id)||/^tmdb_tv:[1-9]\d{0,11}$/.test(id))return true;
@@ -2090,14 +2097,46 @@ function findsAiringFromLifecycle(film,now,scope,avail){
 }
 // Similar films on the open film's page. Two sources already in memory: the loaded watchlist (`films`) and the cached
 // catalog answer (`findsSource`). No second reader and no request. List filters, the Finds person check and channel
-// scope do not apply. A credit matches only when the id string is the same; a Letterboxd id and a TMDB id are not joined,
-// and a shared name is not a match. Unknown and not_applicable execution values are not a match.
+// scope do not apply. Legacy, and a pair with no person fence, matches a credit only when the id string is the same.
+// Canonical matches the holder in the same role, and only when both answers are canonical at the same generation.
+// A Letterboxd id and a TMDB id are not joined, and a shared name is not a match.
+// A mixed, unavailable, stale or partial cast drops only the credit reason. Unknown and not_applicable execution values are not a match.
 // A catalog candidate is eligible only when its own prediction passes findsStrong, before ranking or diversity.
 // A shared mechanic, credit or execution value does not waive that floor, and a short catalog tail is not padded.
 // A watchlist film is not held to that floor. A rewatch is watched true or an actual rating. started is not watched.
 // watched null, absent or any other value is unknown and stays «В watchlist». A stored rating still wins over watched false.
 function similarVerifiedIdentity(film){const tmdb=film?.tmdbId==null?'':String(film.tmdbId);return /^\d+$/.test(tmdb)&&film.canonicalIdentity==='tmdb:'+tmdb?'tmdb:'+tmdb:null;}
 function similarCreditIds(people){const ids=[];for(const person of people||[]){const id=typeof person?.id==='string'?person.id:'';if(id&&!ids.includes(id))ids.push(id);}return ids;}
+function similarFenceValue(value){if(value==null)return null;return typeof value==='object'?value:{state:'unavailable'};}
+function similarFence(film,sourceName){
+ const own=similarFenceValue(film?.personReader);
+ if(own)return own;
+ if(film?.typedDetail||film?.mirrorCopy||film?.catalogDetail)return {state:'unavailable'};
+ if(film?.catalogRoute||sourceName==='catalog'){if(findsSource?.castOverlap==='unavailable')return {state:'unavailable'};return similarFenceValue(findsSource?.personReader);}
+ if(report?.castOverlap==='unavailable')return {state:'unavailable'};
+ return similarFenceValue(report?.personReader);
+}
+function similarCreditMode(leftFilm,leftSource,rightFilm,rightSource){
+ const klass=fence=>{if(!fence)return 'absent';if((fence.mode==='legacy'||fence.mode==='canonical')&&Number.isInteger(fence.generation))return fence.mode;return 'unavailable';};
+ const leftFence=similarFence(leftFilm,leftSource),rightFence=similarFence(rightFilm,rightSource);
+ const left=klass(leftFence),right=klass(rightFence);
+ if(left==='unavailable'||right==='unavailable')return 'suppress';
+ if(left==='absent'&&right==='absent')return 'legacy';
+ if(left!==right||leftFence.generation!==rightFence.generation)return 'suppress';
+ return left;
+}
+function similarRoleIds(people,mode){
+ if(mode==='suppress')return null;
+ if(mode==='legacy')return similarCreditIds(people);
+ const ids=[];
+ for(const person of people||[]){const holder=person?.holder;if(typeof holder!=='string'||!holder)return null;if(!ids.includes(holder))ids.push(holder);}
+ return ids;
+}
+function similarCast(film,mode){
+ if(mode==='canonical'&&(film?.creditsUnavailable||film?.creditsPartial||film?.creditsUnnamed))return {directors:[],actors:[]};
+ const directors=similarRoleIds(film?.directors,mode),actors=similarRoleIds(film?.actors,mode);
+ return directors&&actors?{directors,actors}:{directors:[],actors:[]};
+}
 function similarKnownExecution(execution){const out=[];if(!execution||typeof execution!=='object')return out;for(const dimension of EXECUTION_FILTERS){const value=execution[dimension.id];if(!value||value==='unknown'||value==='not_applicable'||!EXECUTION_VALUES[dimension.id]?.[value])continue;out.push(dimension.id+':'+value);}return out;}
 function similarFacetBundle(fingerprint,prediction){const fresh=prediction&&!prediction.stale?prediction:null;return {mechanics:knownFacetIds(fingerprint?.plotMechanics,MECHANIC_LABELS),moods:knownFacetIds([...(fingerprint?.moodIds||[]),...(fresh?.moodIds||[])],MOOD_LABELS),execution:similarKnownExecution(fingerprint?.execution)};}
 function similarNumbers(prediction){if(!prediction||prediction.stale||!Number.isFinite(prediction.predictedRating))return null;const numbers={rating:prediction.predictedRating,probability:Number.isFinite(prediction.probability4Plus)?prediction.probability4Plus:null,confidence:prediction.confidence};if(Object.hasOwn(prediction,'confidenceAssessment'))numbers.confidenceAssessment=prediction.confidenceAssessment;if(typeof prediction.fingerprintHash==='string')numbers.fingerprintHash=prediction.fingerprintHash;return numbers;}
@@ -2179,13 +2218,14 @@ function similarTake(sorted,limit,state){
 function buildSimilar(source,now=nowMs()){
  if(!source)return [];
 // A catalog page ranks from its own prediction and fingerprint, a watchlist film from the view index.
- const origin=source.catalogRoute?similarCatalogView(source):similarWatchlistView(source),people={directors:similarCreditIds(source.directors),actors:similarCreditIds(source.actors)};
+ const origin=source.catalogRoute?similarCatalogView(source):similarWatchlistView(source);
  const watchlist=[],catalog=[];
  const consider=(film,view,sourceName)=>{
   if(!film||similarSameFilm(source,film))return;
   if(!findsShows(film,now,null).length)return;
   if(sourceName==='catalog'&&!findsStrong(film.prediction))return;
-  const overlap=similarOverlap(origin.bundle,view.bundle,{directors:people.directors,actors:people.actors},{directors:similarCreditIds(film.directors),actors:similarCreditIds(film.actors)});
+  const castMode=similarCreditMode(source,source.catalogRoute?'catalog':'watchlist',film,sourceName),sourceCast=similarCast(source,castMode),candidateCast=similarCast(film,castMode);
+  const overlap=similarOverlap(origin.bundle,view.bundle,sourceCast,candidateCast);
   const fallbackPrediction={predictedRating:view.prediction?.rating,probability4Plus:view.prediction?.probability,confidence:view.prediction?.confidence,stale:false};if(view.prediction&&Object.hasOwn(view.prediction,'confidenceAssessment'))fallbackPrediction.confidenceAssessment=view.prediction.confidenceAssessment;if(typeof view.prediction?.fingerprintHash==='string')fallbackPrediction.fingerprintHash=view.prediction.fingerprintHash;const substantive=similarSubstantive(overlap),fallback=!substantive&&!view.rewatch&&findsStrong(fallbackPrediction);
   if(view.rewatch&&!substantive)return;
   const options=similarOptions(overlap,fallback);if(!options.length)return;
@@ -2436,7 +2476,8 @@ async function loadCatalogNow(signal){
   if(!response.ok)throw new Error();
   const data=await response.json();
   if(!data||!Array.isArray(data.films))throw new Error();
-  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true,personReader:data.personReader&&typeof data.personReader==='object'?data.personReader:null};
+  const personFence=data.personReader;
+  findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true,personReader:personFence==null?null:(typeof personFence==='object'?personFence:{state:'unavailable'}),castOverlap:data.castOverlap==='unavailable'?'unavailable':null};
   renderFinds();
   return true;
  }catch{
