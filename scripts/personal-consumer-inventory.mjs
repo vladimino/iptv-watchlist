@@ -31,6 +31,7 @@ export const CONSUMER_INVENTORY=Object.freeze([
  {file:'src/personal-facts.js',consumer:'compat bump of the new fact writer',disposition:'bump-producer',exit:'bump retires at G5, when no retained-compat consumer remains'},
  {file:'src/personal-reassignment.js',consumer:'compat bump of merge/split',disposition:'bump-producer',exit:'bump retires at G5, when no retained-compat consumer remains'},
  {file:'src/personal-control.js',consumer:'compat bump of the Stage C control writers',disposition:'bump-producer',exit:'bump retires at G5, when no retained-compat consumer remains'},
+ {file:'src/personal-baseline-stage-a-cutover.js',consumer:'Stage A flip pins the ratings generation and bumps it once in the same batch (AIR-903)',disposition:'bump-producer',exit:'the flip bump is the compat bump of decision 6.3; it retires at G5 with the other bump producers'},
  {file:'scripts/letterboxd-claim-historical-production.mjs',consumer:'historical claim production gate',disposition:'i6a',exit:'AIR-842; the script itself is a gated production operator'},
  {file:'scripts/letterboxd-admission-cutover-production.mjs',consumer:'admission cutover operator assertions',disposition:'retained-compat',exit:'legacy cutover tooling, retired with the legacy authority'},
  {file:'scripts/ratings-domain-production.mjs',consumer:'ratings domain operator preflight',disposition:'retained-compat',exit:'retired at G5 with the ratings documents'},
