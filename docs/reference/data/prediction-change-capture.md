@@ -21,7 +21,7 @@ Status: **dormant, offline, read-only. Superseded in part by the [migration-cont
 | Family (`CATCH_UP_SET` name) | Tables | How a change is seen |
 | --- | --- | --- |
 | `versions`: pointer, lineage, fingerprint | `prediction_pointer`, `prediction_lineage`, `prediction_fingerprint` | **No per-row marker exists.** Keyset merge join of the old rows (key columns and content hash, never `display_json`) against the ledger's source digest per key. `film_id > ?` and `(film_id, replaced_at) > (?, ?)` use the primary key (`EXPLAIN QUERY PLAN` is a test) |
-| `retry_or_hold` | `prediction_queue` (a chunked document) | `queue_generation` moved; the document is decoded **once** per catch-up (`readRetries`), then compared per Film with the ledger |
+| `retry_or_hold` | `prediction_queue` (a chunked document) | `queue_generation` moved; the document is decoded **once** per catch-up (`readRetries`), then compared per Film with the ledger. The journal row (`content:true`) carries the exact record as `record_json` (AIR-925 producer repair), so a consumer rebuilds attempts/retryAt/kind/validation without a second read |
 | `recovery_revision`, `recovery_intents` | `prediction_recovery_revision`, `prediction_recovery_intent` | the revision, and a digest of the active intents (an intent settles without moving the revision) |
 | `stage` | `prediction_batch_stage_head`, `prediction_batch_stage` | the head revision and a digest of the held items (at most 10 rows) |
 | `manifests` | `prediction_run_manifest` | create-only: count and latest `created_at` |
