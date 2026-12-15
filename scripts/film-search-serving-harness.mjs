@@ -346,7 +346,7 @@ export function planText(){
  };
 }
 
-export async function runAgainstAdapter(adapter,{budget=createBudget(SERVING_CAPS),samples={name:[],gram:[],token:[]}}={}){
+export async function runAgainstAdapter(adapter,{budget=createBudget(SERVING_CAPS),samples=null}={}){
  budget.startedAt=budget.startedAt||Date.now();
  budget.sends=budget.sends||0;
  budget.attempted=budget.attempted||0;
@@ -369,12 +369,14 @@ export async function runAgainstAdapter(adapter,{budget=createBudget(SERVING_CAP
   return receipt(budget,{status:'STOP',entries:[]});
  }
  const send=async(sql,params)=>{
+  const before=adapter.requests.length;
   try{
    const answer=await adapter.exportRead(renderSql(sql,params));
    return {results:answer.rows,meta:answer.meta};
   }catch(error){
-   const meta=adapter.requests.at(-1)?.metas?.[0];
-   if(meta)error.knownMeta={rows_read:meta.rows_read,rows_written:meta.rows_written,duration:meta.duration};
+   const recorded=adapter.requests.length>before?adapter.requests.at(-1):null;
+   const meta=recorded?.metas?.[0];
+   if(metaOk(meta))error.knownMeta={rows_read:meta.rows_read,rows_written:meta.rows_written,duration:meta.duration};
    throw error;
   }
  };

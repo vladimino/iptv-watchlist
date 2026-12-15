@@ -134,6 +134,31 @@ const missingSample=await runMeasurement({send,samples:{name:[],gram:[],token:[]
 assert.equal(missingSample.status,'INCOMPLETE');
 assert.equal(missingSample.classes.find(item=>item.classId==='exact_name').incomplete,true);
 assert.equal(missingSample.classes.find(item=>item.classId==='browse').incomplete,false);
+function sqliteHttp(){
+ const sqls=[];
+ const http=createW2Adapter({readOnly:true,databaseId:PRODUCTION_DATABASE,timeoutMs:10000,target:{accountId:'a'.repeat(32),apiToken:'test'},fetchImpl:async(url,init)=>{
+  if(init.method==='GET')return {ok:true,status:200,json:async()=>({success:true,result:{uuid:PRODUCTION_DATABASE,name:'iptv'}})};
+  const sql=JSON.parse(init.body).sql;
+  sqls.push(sql);
+  const result=sqliteSync(['-json','-bail',file],{input:sql+';',encoding:'utf8'});
+  if(result.status!==0)return {ok:false,status:400,json:async()=>({success:false,errors:[{message:'sqlite'}]})};
+  const rows=result.stdout.trim()?JSON.parse(result.stdout):[];
+  return {ok:true,status:200,json:async()=>({success:true,result:[{success:true,results:rows,meta:{rows_read:rows.length,rows_written:0,duration:1}}]})};
+ }});
+ return {http,sqls};
+}
+const live=sqliteHttp();
+const entry=await runAgainstAdapter(live.http);
+assert.notEqual(entry.status,'STOP',JSON.stringify(entry.stop));
+assert.equal(entry.classes.filter(item=>item.reason==='no_sample').length,0);
+assert.equal(entry.classes.filter(item=>item.incomplete).length,0);
+assert.equal(live.sqls.filter(sql=>sql.includes('ORDER BY term LIMIT 8')).length,3);
+assert.ok(live.sqls.some(sql=>sql.includes('LIMIT 501')));
+assert.ok(entry.input.selectivity.statements>=3);
+assert.equal(entry.rowsWrittenKnown,0);
+assert.equal(entry.rowsWrittenUnknown,false);
+assert.ok(entry.rowsReadMeasured>0);
+assert.equal(entry.rowsReadProvider,entry.rowsReadMeasured);
 const fill=sqliteSync(['-bail',file],{input:"INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES "+Array.from({length:25},(_,i)=>`('name','abyss','film:tmdb:${i+3}',0,1)`).join(',')+';',encoding:'utf8'});
 if(fill.status!==0)throw new Error(String(fill.stderr).slice(0,400));
 const phaseMiss=await runMeasurement({send,samples:{name:[],gram:[{term:'abyss',count:1}],token:[]}});
@@ -172,9 +197,14 @@ const missingHttp=await runAgainstAdapter(adapter((url,init)=>{
 assert.equal(missingHttp.status,'STOP');
 assert.equal(missingHttp.rowsReadProvider,null);
 assert.equal(missingHttp.rowsWrittenUnknown,true);
-const down=await runAgainstAdapter(adapter(()=>{throw new Error('down');}),{samples:{name:[],gram:[],token:[]}});
+const stale={requests:[{metas:[{rows_read:9,rows_written:1,duration:1}]}],describe:async()=>({uuid:PRODUCTION_DATABASE,name:'iptv'}),exportRead:async()=>{throw new Error('down');}};
+const down=await runAgainstAdapter(stale);
 assert.equal(down.status,'STOP');
-assert.equal(down.sends,0);
+assert.equal(down.sends,1);
+assert.equal(down.rowsReadMeasured,0);
+assert.equal(down.rowsWrittenKnown,0);
+assert.equal(down.rowsWrittenUnknown,true);
+assert.equal(down.metadataGets,1);
 const slowIdentity=await runAgainstAdapter(adapter(async(url,init)=>{
  if(init.method==='GET'){await new Promise(resolve=>setTimeout(resolve,20));return described;}
  return {success:true,result:[{success:true,results:[],meta:{rows_read:0,rows_written:0,duration:1}}]};
