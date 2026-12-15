@@ -7,7 +7,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Store from '../src/canonical-person-store.js';
 import * as Members from '../src/canonical-person-membership.js';
-import {mutateFilm} from '../src/canonical-mutations.js';
+import {mergeFilms, mutateFilm} from '../src/canonical-mutations.js';
+import {catalogEmbeddedCast} from '../src/canonical-catalog-reader.js';
 
 const AT = '2026-12-15T16:00:00.000Z';
 const TA = 'person:tmdb_actor/190', TD = 'person:tmdb_director/190', LA = 'person:actor/ada';
@@ -154,6 +155,110 @@ const write = (file, personId, credits, expected) => Store.writeRecordEvidence(e
   assert.equal(q(file, `SELECT original_title t FROM film WHERE id='${OTHER}'`)[0].t, 'Won');
   assert.equal(personRev(file, TA), holder);
   assert.equal(q(file, "SELECT record_id FROM person_record WHERE person_id='" + TA + "' ORDER BY record_id").map(row => row.record_id).join(), [LA, TA].sort().join(), 'the split rolled back');
+  fs.rmSync(file, {force: true});
+}
+
+const openReader = file => exec(file, `UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1; INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${FILM}','tmdb','1',1,0,NULL),('${OTHER}','tmdb','2',1,0,NULL);`);
+const reader = (file, writer) => {
+  let fired = false;
+  return d1Standin(file, {onBatch: statements => {
+    if (fired || !statements.some(item => /holder_revision/.test(item.text))) return;
+    fired = true;
+    return writer();
+  }});
+};
+// The credit query has already returned. The writer then commits, and the reader still holds the old rows when it re-reads the Film revision.
+const afterSelection = (file, writer) => {
+  const db = d1Standin(file);
+  const batch = db.batch.bind(db);
+  let fired = false;
+  db.batch = async statements => {
+    const answers = await batch(statements);
+    if (!fired && statements.some(item => /holder_revision/.test(item.text))) {
+      fired = true;
+      await writer();
+    }
+    return answers;
+  };
+  return db;
+};
+
+{
+  const file = copyOf(chain);
+  openReader(file);
+  const before = filmRev(file, OTHER);
+  await assert.rejects(() => catalogEmbeddedCast({DB: afterSelection(file, () => write(file, TA, [creditRow(OTHER, 'actor', 'tmdb')], 0))}, [{id: 'tmdb_2'}]), error => error.code === 'canonical_read_unavailable');
+  assert.equal(filmRev(file, OTHER), before + 1);
+  assert.equal(Number(q(file, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='${OTHER}' AND record_id='${TA}' AND role='actor'`)[0].n), 1);
+  const again = await catalogEmbeddedCast({DB: d1Standin(file)}, [{id: 'tmdb_2'}]);
+  assert.equal(again.cast.get('tmdb_2').creditsUnnamed, 1);
+  assert.deepEqual(again.cast.get('tmdb_2').actors, []);
+  fs.rmSync(file, {force: true});
+}
+
+{
+  const file = copyOf(chain);
+  openReader(file);
+  const before = filmRev(file, OTHER);
+  await assert.rejects(() => catalogEmbeddedCast({DB: reader(file, () => write(file, TA, [creditRow(OTHER, 'actor', 'tmdb')], 0))}, [{id: 'tmdb_2'}]), error => error.code === 'canonical_read_unavailable');
+  assert.equal(filmRev(file, OTHER), before + 1);
+  assert.equal(Number(q(file, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='${OTHER}'`)[0].n), 1);
+  const again = await catalogEmbeddedCast({DB: d1Standin(file)}, [{id: 'tmdb_2'}]);
+  assert.notEqual(again.cast.get('tmdb_2').creditsUnavailable, true);
+  fs.rmSync(file, {force: true});
+}
+
+{
+  const file = copyOf(chain);
+  openReader(file);
+  await mutateFilm(envOf(file), {id: FILM, expectedRevision: filmRev(file, FILM), at: AT, film: {contractVersion: 1}, credits: {upsert: [{personId: TA, role: 'actor'}]}});
+  const before = filmRev(file, FILM);
+  await assert.rejects(() => catalogEmbeddedCast({DB: reader(file, () => mutateFilm({DB: d1Standin(file)}, {id: FILM, expectedRevision: before, at: AT, film: {contractVersion: 1}, credits: {remove: [{personId: TA, role: 'actor'}]}}))}, [{id: 'tmdb_1'}]), error => error.code === 'canonical_read_unavailable');
+  assert.equal(filmRev(file, FILM), before + 1);
+  assert.equal(Number(q(file, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='${FILM}' AND record_id='${TA}' AND role='actor'`)[0].n), 0);
+  const again = await catalogEmbeddedCast({DB: d1Standin(file)}, [{id: 'tmdb_1'}]);
+  assert.equal(again.cast.get('tmdb_1').creditsUnnamed, 0);
+  fs.rmSync(file, {force: true});
+}
+
+{
+  const file = copyOf(chain);
+  await write(file, TA, [creditRow(OTHER, 'actor', 'tmdb')], 0);
+  await write(file, TD, [creditRow(FILM, 'director', 'tmdb')], 0);
+  openReader(file);
+  const before = filmRev(file, FILM);
+  await assert.rejects(() => catalogEmbeddedCast({DB: reader(file, () => Members.mergePersons(envOf(file), {mergeId: 'm:read', personIds: [TA, TD], expectedRevisions: {[TA]: personRev(file, TA), [TD]: personRev(file, TD)}, basis: 'same_key', evidence: {note: 'fixture'}, at: AT}))}, [{id: 'tmdb_1'}]), error => error.code === 'canonical_read_unavailable');
+  assert.equal(filmRev(file, FILM), before + 1);
+  assert.equal(q(file, `SELECT person_id p FROM film_person_credit_record WHERE film_id='${FILM}'`)[0].p, TA);
+  const again = await catalogEmbeddedCast({DB: d1Standin(file)}, [{id: 'tmdb_1'}]);
+  assert.notEqual(again.cast.get('tmdb_1').creditsUnavailable, true);
+  fs.rmSync(file, {force: true});
+}
+
+{
+  const file = copyOf(chain);
+  const bridge = (id, source) => ({scheme: 'imdb_nm', value: 'nm0000001', trusted: true, source, obtained: 'external_ids', observedAt: AT});
+  await Store.writeRecordEvidence(envOf(file), {personId: TA, expectedRevision: 0, at: AT, records: [{recordId: TA, source: 'tmdb', externalIds: [evidence(TA, 'tmdb_person', '190', 'tmdb'), bridge(TA, 'tmdb')], aliases: [], credits: [creditRow(FILM, 'actor', 'tmdb')]}]});
+  await Store.writeRecordEvidence(envOf(file), {personId: LA, expectedRevision: 0, at: AT, records: [{recordId: LA, source: 'letterboxd', externalIds: [evidence(LA, 'letterboxd_person', 'ada', 'letterboxd'), bridge(LA, 'letterboxd')], aliases: [], credits: [creditRow(OTHER, 'actor', 'letterboxd')]}]});
+  await Members.mergePersons(envOf(file), {mergeId: 'm:bridge', personIds: [TA, LA], expectedRevisions: {[TA]: personRev(file, TA), [LA]: personRev(file, LA)}, basis: 'external_bridge', evidence: {note: 'fixture'}, at: AT});
+  openReader(file);
+  const before = filmRev(file, OTHER);
+  await assert.rejects(() => catalogEmbeddedCast({DB: reader(file, () => Members.splitPerson(envOf(file), {splitId: 's:read', personId: TA, expectedRevision: personRev(file, TA), separate: [LA], reverts: 'm:bridge', at: AT}))}, [{id: 'tmdb_2'}]), error => error.code === 'canonical_read_unavailable');
+  assert.equal(filmRev(file, OTHER), before + 1);
+  assert.notEqual(q(file, `SELECT person_id p FROM film_person_credit_record WHERE film_id='${OTHER}'`)[0].p, TA);
+  const again = await catalogEmbeddedCast({DB: d1Standin(file)}, [{id: 'tmdb_2'}]);
+  assert.notEqual(again.cast.get('tmdb_2').creditsUnavailable, true);
+  fs.rmSync(file, {force: true});
+}
+
+{
+  const file = copyOf(chain);
+  await write(file, TA, [creditRow(OTHER, 'actor', 'tmdb')], 0);
+  openReader(file);
+  const fromBefore = filmRev(file, FILM), toBefore = filmRev(file, OTHER);
+  await assert.rejects(() => catalogEmbeddedCast({DB: reader(file, () => mergeFilms({DB: d1Standin(file)}, {from: FILM, to: OTHER, expected: {from: fromBefore, to: toBefore}, at: AT, evidence: {verified: true}}))}, [{id: 'tmdb_1'}]), error => error.code === 'canonical_read_unavailable');
+  assert.equal(q(file, `SELECT to_film_id t FROM film_redirect WHERE from_id='${FILM}'`)[0].t, OTHER);
+  assert.ok(filmRev(file, OTHER) > toBefore);
   fs.rmSync(file, {force: true});
 }
 

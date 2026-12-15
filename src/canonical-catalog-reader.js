@@ -819,16 +819,9 @@ export async function catalogEmbeddedCast(env,films){
   for(const row of rows)map.set(row.id,Number(row.revision));
   return map;
  };
- const creditCount=async ids=>{
-  const map=new Map([...ids].map(id=>[id,0]));
-  if(!map.size)return map;
-  const rows=await chunked(db,[...ids],chunk=>many(db,'SELECT film_id,COUNT(*) AS n FROM film_person_credit_record WHERE film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id',[JSON.stringify(chunk)]));
-  for(const row of rows)map.set(row.film_id,Number(row.n));
-  return map;
- };
  const sameMap=(left,right)=>{if(left.size!==right.size)return false;for(const [key,value] of left)if(right.get(key)!==value)return false;return true;};
- let revisionBefore,creditsBefore;
- try{revisionBefore=await filmRevision(identityIds);creditsBefore=await creditCount(readable);}
+ let revisionBefore;
+ try{revisionBefore=await filmRevision(identityIds);}
  catch(error){throw failed('canonical_read_unavailable',error);}
  const projected=new Map();
  const seenHolder=new Map();
@@ -863,14 +856,13 @@ export async function catalogEmbeddedCast(env,films){
   const now=new Map(nowHops.map(row=>[row.from_id,row.to_film_id]));
   for(const [id,target] of filmProof)if((now.get(id)||null)!==target)throw failed('canonical_read_unavailable');
  }
- let revisionAfter,creditsAfter,proofsAfter;
+ let revisionAfter,proofsAfter;
  try{
   revisionAfter=await filmRevision(identityIds);
-  creditsAfter=await creditCount(readable);
   proofsAfter=readable.length?await catalogFilmIdentityProofs(env,readable,{lids:'many'}):new Map();
  }
  catch(error){if(error?.code)throw error;throw failed('canonical_read_unavailable',error);}
- if(!sameMap(revisionBefore,revisionAfter)||!sameMap(creditsBefore,creditsAfter))throw failed('canonical_read_unavailable');
+ if(!sameMap(revisionBefore,revisionAfter))throw failed('canonical_read_unavailable');
  for(const id of readable)if(proofsAfter.get(id)?.state!=='ok')throw failed('canonical_read_unavailable');
  if(external.size){
   let againClaims=[];
