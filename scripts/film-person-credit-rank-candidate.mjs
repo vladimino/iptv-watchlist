@@ -52,7 +52,7 @@ export function buildCandidate({predecessor, root = ROOT} = {}) {
   const next = predecessor + 1;
   const body = carrierBody(root);
   const header = `-- UNNUMBERED CANDIDATE (AIR-764). Not a migration file. Predecessor version ${predecessor} is an argument, not a reserved number.
--- Refuses anything but a complete version ${predecessor} before it creates an object. ${INDEX} must be absent and ${TABLE} must already have ${COLUMNS.join(', ')}.
+-- Refuses anything but a complete version ${predecessor} before it creates an object. No object of any type may be named ${INDEX}, and ${TABLE} must already have ${COLUMNS.join(', ')}.
 -- Then the staged index, byte for byte, and one bump to ${next}. No existing row is rewritten. A deploy does not apply this text.
 `;
   const guard = `
@@ -64,7 +64,7 @@ WHERE NOT (
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
  AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '${TABLE}')
  AND (SELECT COUNT(*) FROM pragma_table_info('${TABLE}') WHERE name IN (${COLUMNS.map(name => "'" + name + "'").join(', ')})) = ${COLUMNS.length}
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = '${INDEX}')
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = '${INDEX}')
 );
 `;
   const bump = `

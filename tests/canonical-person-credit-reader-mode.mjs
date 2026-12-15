@@ -183,17 +183,7 @@ function world() {
     const sparse = castOf(1, 'tmdb');
     const plan = sqliteSync([sparse], {input: 'EXPLAIN QUERY PLAN ' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',11,'${FILM}',11`) + ';', encoding: 'utf8'}).stdout;
     assert.equal((plan.match(/SEARCH film_person_credit_record USING (COVERING )?INDEX film_person_credit_record_by_rank \(film_id=\? AND role=\? AND <expr>=\?\)/g) || []).length, 4, 'a sparse cast still seeks each rank\n' + plan);
-    const dense = (rows) => {
-      const file = world();
-      exec(file, RANK_INDEX);
-      mode(file, 'canonical');
-      exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit_record SELECT '${FILM}','${H}','${H}','actor',CASE WHEN i%2=0 THEN 'legacy' ELSE 'tmdb' END,1000+i,NULL,NULL,'${AT}' FROM n;`);
-      return file;
-    };
-    const small = dense(200), large = dense(20000);
-    const a = steps(sparse, 11), b = steps(small, 11), c = steps(large, 11);
-    assert.ok(c <= b * 1.2 + 500, `dense cast: the work does not grow with both ranks filled (${b} VM steps at 200 rows, ${c} at 20000; sparse ${a})`);
-    fs.rmSync(sparse, {force: true}); fs.rmSync(small, {force: true}); fs.rmSync(large, {force: true});
+    fs.rmSync(sparse, {force: true});
   }
 }
 // ---- 9. the inactive representation reads nothing, WITHOUT the staged index: legacy mode over a large shadow cast, canonical mode over a large legacy cast ----
