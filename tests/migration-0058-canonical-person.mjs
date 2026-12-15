@@ -248,7 +248,7 @@ const count=(file,table,where='1=1')=>sql(file,`SELECT COUNT(*) n FROM ${table} 
  // Index and plan: the reverse filmography and the film display are indexed, the evidence key lookup too.
  const plan=query=>exec(file,'EXPLAIN QUERY PLAN '+query+';').replace(/\s+/g,' ');
  assert.match(plan("SELECT DISTINCT film_id FROM film_person_credit_record WHERE person_id='person:tmdb_actor/190' AND role='actor' AND film_id>'film:' ORDER BY film_id LIMIT 50"),/USING (COVERING )?INDEX film_person_credit_record_by_person/,'reverse filmography is a keyset read over the person index');
- assert.match(plan("SELECT record_id FROM film_person_credit_record WHERE film_id='film:tmdb:1' AND role='actor' ORDER BY source_ordinal"),/INDEX film_person_credit_record_by_film|INDEX sqlite_autoindex_film_person_credit_record/,'film display');
+ assert.match(plan("SELECT record_id FROM film_person_credit_record WHERE film_id='film:tmdb:1' AND role='actor' ORDER BY source_ordinal"),/INDEX film_person_credit_record_by_film|INDEX film_person_credit_record_by_rank|INDEX sqlite_autoindex_film_person_credit_record/,'film display');
  assert.match(plan("SELECT person_id FROM person_record_external_id WHERE scheme='tmdb_person' AND value='190'"),/INDEX (person_record_external_id_by_key|sqlite_autoindex)/,'claim recompute lookup');
  assert.doesNotMatch(plan("SELECT person_id FROM person_record_external_id WHERE scheme='tmdb_person' AND value='190'"),/SCAN person_record_external_id\b/,'no table scan');
  assert.match(plan("SELECT record_id FROM person_record WHERE person_id='person:tmdb_actor/190'"),/INDEX person_record_by_person/,'membership lookup');

@@ -700,6 +700,9 @@ export const FILES={
  "d1-migration-window-v78.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v79.mjs": {
+  "suite": "core"
+ },
  "events-d1-http-env.mjs": {
   "suite": "core"
  },
@@ -923,7 +926,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-drain.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-946 O4b. Core: the publication-window answers, including several live stages, a null or expired claim, the lease fallback and a failed probe. Scenario epg-publication-window: 2,000 finished stages, the current MAX, ORDER BY LIMIT 1, and the same statements after a partial index on a copy. The nightly suite records those VM steps. Core does not require a cost."
  },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
@@ -2032,6 +2037,14 @@ export const FILES={
  "film-person-backfill.mjs": {
   "suite": "core"
  },
+ "film-person-credit-rank-candidate.mjs": {
+  "suite": "core"
+ },
+ "film-person-credit-rank-profile.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "SQLite VM-step profile of CREATE INDEX on 5000 credits and a dense 20000-row selection. Not a production row count and not a core delivery check."
+ },
  "film-person-diagnostics.mjs": {
   "suite": "core"
  },
@@ -2757,12 +2770,14 @@ export const FILES={
   "suite": "core"
  },
  "prediction-hot-parity.mjs": {
-  "suite": "core",
-  "note": "AIR-536: read-only parity of the actual hot outstanding work against the persisted hot queue on 3,200 films; unknown is never a PASS."
+  "suite": "split",
+  "kind": "performance",
+  "note": "Match, mismatch, degraded, unknown, read-only and the window edge stay in core on 48 films. The same checks on 3,200 films, with the statement measurement, are nightly."
  },
  "prediction-hot-reconcile-same-generation.mjs": {
-  "suite": "core",
-  "note": "AIR-529: new Discovery show assignments in the same published EPG generation move the shows signature and the next batch start rebuilds hot/cold."
+  "suite": "split",
+  "kind": "performance",
+  "note": "Same-generation rebuild, the empty-queue admission, the clock edge and the lease races stay in core on 40 films. The 3,200-film catalog and the 3,600-show signature are nightly."
  },
  "prediction-queue-discovery-independence.mjs": {
   "suite": "core",
