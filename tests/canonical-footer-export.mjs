@@ -125,6 +125,52 @@ const record=(body,key)=>(body.records||[]).find(item=>item.key===key);
 }
 {
  seedFooter();
+ const freshAt=new Date(Date.now()-60000).toISOString();
+ records.set('sync.json',{runId:G1,stage:'complete',updatedAt:freshAt,ratingObservedAt:freshAt});
+ reads.length=0;
+ const opened=await footer({DB:standin(database('open'),'open',{onQuery(text){if(/FROM film_person_authority/.test(text))throw new Error('D1 timeout');}})});
+ assert.equal(opened.status,200,'a transient marker read leaves the footer readable');
+ assert.equal(opened.body.reason,undefined);
+ assert.ok(!reads.includes('metadata.json'),'a transient opening refusal does not read frozen metadata.json');
+ assert.equal(opened.body.collection.state,'unknown');
+ assert.equal(opened.body.collection.watched,null);
+ const ratings=opened.body.integrations.sources.find(item=>item.id==='letterboxd_ratings');
+ assert.equal(ratings.lastSuccessAt,freshAt);
+ assert.equal(ratings.state,'healthy');
+ const again=await footer({DB:standin(database('open'),'open')});
+ assert.equal(again.status,200,'the next read recovers when the marker answers');
+ assert.equal(again.body.collection.state,'ok');
+ assert.equal(again.body.collection.watched,1);
+}
+{
+ seedFooter();
+ reads.length=0;
+ let identity=0;
+ const mid=await footer({DB:standin(database('open'),'open',{onQuery(text){if(/film_external_id/.test(text)){identity++;if(identity===1)throw new Error('D1 timeout');}}})});
+ assert.equal(mid.status,200,'a transient identity read does not blank the footer');
+ assert.ok(!reads.includes('metadata.json'));
+ assert.equal(mid.body.collection.state,'unknown');
+ assert.equal(mid.body.collection.total,null);
+}
+{
+ seedFooter();
+ const freshAt=new Date(Date.now()-60000).toISOString();
+ records.set('sync.json',{runId:G1,stage:'complete',updatedAt:freshAt,ratingObservedAt:freshAt});
+ reads.length=0;
+ const file=database('open');
+ let gates=0;
+ const closed=await footer({DB:standin(file,'open',{onQuery(text){if(/FROM film_person_authority/.test(text)){gates++;if(gates===3)throw new Error('D1 timeout');}}})});
+ assert.equal(closed.status,200,'a transient closing re-read drops unproved Film/Person facts and keeps the rest');
+ assert.ok(!reads.includes('metadata.json'));
+ assert.equal(closed.body.collection.state,'unknown');
+ assert.equal(closed.body.collection.watched,null);
+ assert.equal(closed.body.coverage.confirmedFilmsTotal,null);
+ const ratings=closed.body.integrations.sources.find(item=>item.id==='letterboxd_ratings');
+ assert.equal(ratings.lastSuccessAt,freshAt);
+ assert.equal(ratings.state,'healthy');
+}
+{
+ seedFooter();
  reads.length=0;
  const prepared=await exported({DB:standin(database('prepared'),'prepared')});
  assert.equal(prepared.status,503,'prepared is not served (ADR 0162)');

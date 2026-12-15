@@ -2834,9 +2834,12 @@ async function footerStatus(env){
  if(filmPersonGate){
   try{await CanonicalCatalogReader.catalogReaderStill(env,filmPersonGate);}
   catch(error){
-   const transient=error?.temporary===true&&error?.code==='film_person_unavailable';
-   if(transient||error?.code==='film_person_generation_moved'){metadata=null;if(!degraded.includes('film_person'))degraded.push('film_person');}
-   else throw error;
+   // A generation move is a fence: the route stays a typed 503. A transient re-read cannot prove the Film/Person facts already taken, so those facts are dropped and the sections that do not depend on them still answer.
+   if(error?.code==='film_person_generation_moved')throw error;
+   if(error?.temporary===true&&error?.code==='film_person_unavailable'){
+    metadata=null;index=null;
+    for(const name of ['film_person','metadata','index'])if(!degraded.includes(name))degraded.push(name);
+   }else throw error;
   }
  }
  // Coverage needs the programme, the catalog, the view index and the freshness rule. If any of them could not be read the numbers are unknown, not zero or 100%.
