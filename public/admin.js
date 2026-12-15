@@ -231,11 +231,14 @@ function adminSortControl(state) {
 function adminGroup(kind, items, next, state) {
   const canonical = kind === 'film' && adminCanonicalOn(state);
   // A canonical page may be empty while the traversal continues (a spent work bound). That is not "no result": the group stays, says so and offers the next page.
-  if (!items.length && !(canonical && next)) return '';
+  if (!items.length && !canonical) return '';
   const heading = kind === 'person' ? 'Люди' : 'Фильмы';
   const more = next ? `<button type="button" class="admin-more" data-admin-more="${kind}">Показать ещё</button>` : '';
   const sortControl = canonical ? adminSortControl(state) : '';
-  const pending = canonical && !items.length ? '<p class="muted admin-continues" role="status">На этой странице совпадений нет, поиск продолжается: нажмите «Показать ещё».</p>' : '';
+  // An empty page with a continuation is still searching; an empty exhausted traversal is a real "no match". The sort control stays in both.
+  const pending = canonical && !items.length
+    ? (next ? '<p class="muted admin-continues" role="status">На этой странице совпадений нет, поиск продолжается: нажмите «Показать ещё».</p>' : '<p class="muted admin-continues" role="status" data-admin-exhausted="true">Совпадений нет: обход завершён.</p>')
+    : '';
   return `<section class="admin-group" data-admin-group="${kind}"><h3>${heading} <small>${items.length}${next ? '+' : ''}</small></h3>${sortControl}${pending}<div class="admin-group-items">${items.map(item => adminHit(item, kind, state)).join('')}</div>${more}</section>`;
 }
 
@@ -1597,6 +1600,10 @@ function onAdminMore(kind) {
       adminLive.shownFilms = adminLive.shownFilms.concat(items);
       const note = document.querySelector('[data-admin-group="film"] .admin-continues');
       if (note && adminLive.shownFilms.length) note.remove();
+      else if (note && !page.nextCursor) {
+        note.textContent = 'Совпадений нет: обход завершён.';
+        note.setAttribute('data-admin-exhausted', 'true');
+      }
       const count = document.querySelector('[data-admin-group="film"] h3 small');
       if (count) count.textContent = adminLive.shownFilms.length + (page.nextCursor ? '+' : '');
     }

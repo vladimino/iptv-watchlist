@@ -1937,6 +1937,9 @@ export const FILES={
  "admin-canonical-client.mjs": {
   "suite": "core"
  },
+ "admin-canonical-page.mjs": {
+  "suite": "core"
+ },
  "film-detail-route.mjs": {
   "suite": "core"
  },

@@ -149,10 +149,37 @@ import {Reader, root, sqlite, T, file, corpus, counters, rowStats, env, get, adm
   // a record whose own stored id now names another Film (stale or reassigned) fails the identity proof
   withRecords([record('heatlid', [lb('heatlid')])]);
   const realResolver = context.FilmAggregateResolver;
-  context.FilmAggregateResolver = {...realResolver, resolveFilmIdentity: async () => ({verdict: 'found', filmId: 'film:other'})};
+  // the stub applies to the second resolution only: the first is the detail verdict's own
+  const secondCall = replacement => { let calls = 0; return {...realResolver, resolveFilmIdentity: async (...args) => (++calls === 1 ? realResolver.resolveFilmIdentity(...args) : replacement(realResolver, args))}; };
+  context.FilmAggregateResolver = secondCall(async () => ({verdict: 'found', filmId: 'film:other'}));
   assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'a reassigned review record is refused');
-  context.FilmAggregateResolver = {...realResolver, resolveFilmIdentity: async () => ({verdict: 'conflict', reason: 'x'})};
+  context.FilmAggregateResolver = secondCall(async () => ({verdict: 'conflict', reason: 'x'}));
   assert.equal((await detail(encoded)).body.review.reason, 'review_identity_mismatch', 'a record whose identity is no longer resolved is refused');
+  // read-set coherence: a claim moves without any generation change after the detail read, after the subject resolution, and the generation moves before the snapshot is taken
+  const move = () => sqlite(file, "UPDATE film_external_id SET conflicting=1 WHERE film_id='film:m1' AND scheme='tmdb'");
+  const unmove = () => sqlite(file, "UPDATE film_external_id SET conflicting=0 WHERE film_id='film:m1' AND scheme='tmdb'");
+  const expectWithdrawn = async (label, reasons) => {
+    const answer = await detail(encoded);
+    assert.equal(answer.body.verdict.verdict, 'found', label + ': the canonical verdict stays');
+    assert.equal(answer.body.review.state, 'unavailable', label);
+    assert.equal(reasons.includes(answer.body.review.reason), true, label + ': ' + answer.body.review.reason);
+    assert.equal('item' in answer.body.review, false, label + ': no action record is exposed');
+    assert.equal(JSON.stringify(answer.body).includes('titleReview'), false, label + ': no review action target');
+  };
+  context.FilmAggregateResolver = realResolver;
+  // after the detail verdict is complete (its own fence passed), while the snapshot is read
+  const snapshotBefore = context.__snapshot;
+  context.__snapshot = () => { move(); return snapshotBefore(); };
+  await expectWithdrawn('claim moved after the detail verdict', ['identity_moved', 'review_identity_mismatch', 'review_identity_unproven']);
+  context.__snapshot = snapshotBefore; unmove();
+  context.FilmAggregateResolver = secondCall(async (real, args) => { const proof = await real.resolveFilmIdentity(...args); move(); return proof; });
+  await expectWithdrawn('claim moved after the subject resolution', ['identity_moved']);
+  unmove();
+  const realSnapshot = context.__snapshot;
+  context.FilmAggregateResolver = realResolver;
+  context.__snapshot = () => { sqlite(file, "UPDATE film_person_authority SET cutover='held',generation=generation+1 WHERE id=1;UPDATE film_person_authority SET cutover='open',generation=generation+1 WHERE id=1;"); return realSnapshot(); };
+  await expectWithdrawn('generation moved before the snapshot was acquired', ['identity_moved', 'review_identity_unproven']);
+  context.__snapshot = realSnapshot;
   context.FilmAggregateResolver = realResolver;
   const refused = await detail(encoded);
   assert.equal(refused.body.verdict.verdict, 'found', 'every refusal above left the canonical verdict visible');

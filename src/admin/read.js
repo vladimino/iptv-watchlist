@@ -334,7 +334,7 @@ async function adminCanonicalSearch(env,url){
 //  - a held pin must equal the snapshot read now, and the Film/Person marker is re-checked after the reads, as every snapshot answer does.
 // Any failed proof leaves the canonical verdict untouched with a typed `unavailable` review and no record, so no owner action is exposed.
 function adminStoredInput(storedId){return typeof storedId==='string'&&storedId?storedId:null;}
-async function adminCanonicalReview(env,verdict,heldPin){
+async function adminCanonicalReview(env,verdict,heldPin,witness){
  const trusted={letterboxd:new Set(),tmdb:new Set()};
  const stored=new Set();
  for(const claim of Array.isArray(verdict.claims)?verdict.claims:[]){
@@ -358,6 +358,15 @@ async function adminCanonicalReview(env,verdict,heldPin){
   if(!input||typeof FilmAggregateResolver==='undefined')return refuse('review_identity_unproven');
   const proof=await FilmAggregateResolver.resolveFilmIdentity(env,input,{budget:FilmAggregateResolver.createStatementBudget()});
   if(!proof||(proof.verdict!=='found'&&proof.verdict!=='redirected')||proof.filmId!==verdict.filmId)return refuse('review_identity_mismatch');
+  // Closing boundary of the whole read-set: the identity witness the detail verdict was built on and the one that proved the review subject are both re-read
+  // under the existing resolver fence (same keys, digest and generation), so a claim moved after either read, or a generation change before the snapshot was taken, withdraws the overlay.
+  if(!witness||typeof FilmAggregateResolver.fenceFilmIdentity!=='function')return refuse('review_identity_unproven');
+  const closing=FilmAggregateResolver.createStatementBudget();
+  if(!closing.reserve(2*FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS))return refuse('budget_exceeded');
+  for(const resolution of [witness,proof]){
+   const fenced=await FilmAggregateResolver.fenceFilmIdentity(env,resolution,closing);
+   if(!fenced.ok)return refuse(fenced.reason==='identity_moved'?'identity_moved':'review_identity_unproven');
+  }
   if(snapshot.filmPersonGate&&typeof CanonicalCatalogReader!=='undefined')await CanonicalCatalogReader.catalogReaderStill(env,snapshot.filmPersonGate);
   return {state:'member',pin:adminEncodePin(snapshot.tuple),item:{...record,titleReview:adminTitleReview(record)}};
  }catch(error){
@@ -372,11 +381,20 @@ async function adminCanonicalDetail(env,segment,heldPin){
  const deps=typeof CanonicalReadModel!=='undefined'&&typeof CanonicalReadModel.readFilms==='function'
   ?{readFilms:async(readEnv,ids)=>{const read=await CanonicalReadModel.readFilms(readEnv,ids);captured=read?.items?.get?.(ids[0])||null;return read;}}
   :{};
+ // The detail resolution is kept internally (never on the public body) so the overlay can fence it again at its closing boundary.
+ let witness=null;
+ if(typeof FilmAggregateResolver!=='undefined'&&typeof FilmAggregateResolver.resolveFilmIdentity==='function'&&typeof FilmAggregateResolver.createStatementBudget==='function'){
+  const budget=FilmAggregateResolver.createStatementBudget();
+  if(budget.reserve(FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS)){
+   deps.budget=budget;
+   deps.identity=async input=>{witness=await FilmAggregateResolver.resolveFilmIdentity(env,input,{budget});return witness;};
+  }
+ }
  const verdict=await FilmDetailRoute.filmDetailVerdict(env,segment,deps);
  const body={contract:'admin-film-detail/1',verdict};
  if(verdict.verdict==='found'||verdict.verdict==='redirected'){
   body.aliases=captured&&captured.id===verdict.filmId&&Array.isArray(captured.aliases)?captured.aliases:null;
-  body.review=heldPin===false?{state:'unavailable',reason:'invalid_pin'}:await adminCanonicalReview(env,verdict,heldPin);
+  body.review=heldPin===false?{state:'unavailable',reason:'invalid_pin'}:await adminCanonicalReview(env,verdict,heldPin,witness);
  }
  return json(body,verdict.apiStatus);
 }

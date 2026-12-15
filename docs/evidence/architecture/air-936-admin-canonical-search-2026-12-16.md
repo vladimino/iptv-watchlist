@@ -4,7 +4,7 @@
 
 ## Scope
 
-[ADR 0243](../../adr/0243-canonical-film-search-and-read-contract.md) decisions 5 to 10, slice S8: the owner Admin free-text and id Film lookup and the Film detail read the shared canonical reader, identity verdict and display-title responsibility instead of `AdminQuery.searchFilms` over the pinned programme snapshot. Queues, health, limbo, the Person group and every owner review action keep their existing contract. The delivery is consumer wiring only: the snapshot routes are unchanged and the page opts in with `?search=canonical`, so the production consumer switch and the owner visual acceptance stay separate steps and the rollback is removing the parameter.
+[ADR 0243](../../adr/0243-canonical-film-search-and-read-contract.md) decisions 5 to 10, slice S8: the owner Admin free-text and id Film lookup and the Film detail read the shared canonical reader, identity verdict and display-title responsibility instead of `AdminQuery.searchFilms` over the pinned programme snapshot. Queues, health, limbo, the Person group and every owner review action keep their existing contract. The delivery is consumer wiring only: the snapshot routes are unchanged and the page consumes the canonical routes only behind the client constant `ADMIN_CANONICAL_CONSUMER_ENABLED` (shipped `false`) together with `?search=canonical`, so the production consumer switch and the owner visual acceptance stay separate steps and the rollback is setting the constant back to `false`.
 
 ## Inventory of the paths this replaces
 
@@ -30,7 +30,7 @@ Real migration chain over an opened Film/Person marker on the sqlite D1 stand-in
 
 ## Visual QA (local browser, synthetic fixture, no screenshots saved)
 
-Headless Chromium against the built page bundle with the real routes behind it, at 1280x900 and 390x844. Result list, typed verdict row, canonical detail of a Film outside the programme, and canonical detail above the review record of a published Film all render; text is readable and wraps at 390px with no horizontal overflow. The page without the parameter renders no canonical element. Console errors were only 404s for assets the harness does not serve.
+Headless Chromium against the built page bundle with the real routes behind it, at 1280x900 and 390x844. Result list, typed verdict row, canonical detail of a Film outside the programme, and canonical detail above the review record of a published Film all render; text is readable and wraps at 390px with no horizontal overflow. The page without the parameter, or with the constant off, renders no canonical element. Console errors were only 404s for assets the harness does not serve.
 
 ## Limits
 
@@ -45,3 +45,10 @@ Headless Chromium against the built page bundle with the real routes behind it, 
 - Independence: cold overview 503, Person 409/503 and moved pins mark only their group (`view.partial`); canonical results and detail stay.
 - Review overlay: single snapshot candidate by trusted claim, identity resolved to the same `film.id`, held-pin equality and closing fence (`tests/admin-canonical-search.mjs`).
 - Title: canonical title is the primary heading; snapshot title separately labelled; original only as labelled `title_missing` fallback.
+
+## Second review follow-up and rendered QA
+
+- Terminal continuation: an empty first page with a continuation reads "search continues"; an empty exhausted traversal reads "no match, traversal complete", the press-More instruction is replaced, and the sort control stays in both states. `tests/admin-canonical-page.mjs` drives the real page script through its render and event handlers (empty first and terminal pages, rows after an empty page, repeated Film, query change and sort change while More is pending, exhaustion).
+- Identity read-set: the detail verdict's own resolution is retained internally (not on the public body) and, with the resolution that proves the review subject, re-fenced with the existing resolver fence at the overlay closing boundary, before the Film/Person marker check. `tests/admin-canonical-search.mjs` interleaves, on the real schema, a claim moved while the snapshot is read, a claim moved after the subject resolution, and a generation change (held then open) before the snapshot is acquired; each withdraws the overlay with a typed reason, keeps the canonical verdict and exposes no review record.
+- Rendered QA (headless Chromium, local harness over the offline fixture with the consumer constant flipped in the served copy only; no screenshots saved or committed), 1280x900 and 390x844, horizontal overflow 0 and no page errors in every case: empty continuation and terminal states with the sort control present; sort change updates the URL; member detail shows the canonical title as the heading with "Original", aliases and ids, and the snapshot record under its own labelled section with the snapshot title; a Film without a canonical title shows "no title" (no original fallback because none exists); a conflicting identity shows only its reason with no competing id; a Film outside the programme shows the canonical reading and the outside-programme note.
+- Activation remains the consumer constant `ADMIN_CANONICAL_CONSUMER_ENABLED` (shipped `false`); the URL parameter alone activates nothing, and rollback is that constant.
