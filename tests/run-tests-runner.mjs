@@ -50,6 +50,12 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   c = text([at(HEAD_LIMIT + TAIL_LIMIT + 1)]);
   assert.equal(c.omitted(), 1);
   assert.equal(notice.exec(c.text())[1], '1');
+  // the same overflow split across the head boundary, with a distinct head and tail
+  c = text(['H'.repeat(HEAD_LIMIT - 1), 'XYZ', 'T'.repeat(TAIL_LIMIT - 1)]);
+  assert.equal(c.omitted(), 1);
+  assert.equal(c.text().slice(0, HEAD_LIMIT), 'H'.repeat(HEAD_LIMIT - 1) + 'X');
+  assert.equal(c.text().slice(-TAIL_LIMIT), 'Z' + 'T'.repeat(TAIL_LIMIT - 1));
+  assert.equal(notice.exec(c.text())[1], '1');
   // the trim boundary: the tail reaches 2 * TAIL_LIMIT + 1, is cut to exactly TAIL_LIMIT, and the stream ends right there
   c = text([at(HEAD_LIMIT), at(2 * TAIL_LIMIT + 1)]);
   assert.equal(c.omitted(), TAIL_LIMIT + 1, 'the dropped characters are counted although the tail is exactly TAIL_LIMIT');
@@ -119,17 +125,17 @@ try {
     assert.doesNotMatch(result.stdout, /Passed \d+ self-contained/, 'no false green');
   }
 
-  // 2b. One byte past the capture limit keeps the beginning and the end of the runner report.
+  // 2b. One byte past the capture limit keeps both ends of stdout and of stderr, and names both omissions.
   {
-    const body = `const out = 'B'.repeat(${HEAD_LIMIT}) + 'M' + 'E'.repeat(${TAIL_LIMIT});
-process.stdout.write(out);
-process.stderr.write(out);
+    const body = `process.stdout.write('S'.repeat(${HEAD_LIMIT}) + 'M' + 'T'.repeat(${TAIL_LIMIT}));
+process.stderr.write('U'.repeat(${HEAD_LIMIT}) + 'N' + 'V'.repeat(${TAIL_LIMIT}));
 process.exitCode = 1;`;
     const result = await run(['--dir', suite({'a-boundary.mjs': body}), '--jobs', '1']);
     assert.equal(result.code, 1);
-    assert.ok(result.stderr.includes('B'.repeat(32)) && result.stderr.includes('E'.repeat(32)), 'the report keeps both ends');
-    assert.match(result.stderr, /characters omitted\] \.\.\./, 'the cut is marked inside the stream');
-    assert.match(result.stderr, /characters from the middle of the output of a-boundary\.mjs were omitted; the beginning and the end are shown/);
+    for (const marker of ['S', 'T', 'U', 'V']) assert.ok(result.stderr.includes(marker.repeat(32)), marker + ' end is shown');
+    assert.deepEqual([...result.stderr.matchAll(/\.\.\. \[(\d+) characters omitted\] \.\.\./g)].map(match => match[1]), ['1', '1']);
+    assert.match(result.stderr, /\(2 characters from the middle of the output of a-boundary\.mjs were omitted; the beginning and the end are shown\)/);
+    assert.ok(result.stderr.length < 9 * 1024 * 1024, 'the report itself stays bounded');
   }
   await nonFunctional('run-tests-runner-noisy-capture', async () => {
     const noisy = (stream, marker) => `{ const line = 'x'.repeat(99) + '\\n'; let out = '${marker}-first\\n';
@@ -139,6 +145,7 @@ process.${stream}.write(out + '${marker}-LAST-LINE\\n'); }`;
     const result = await run(['--dir', dir, '--jobs', '2']);
     assert.equal(result.code, 1);
     for (const marker of ['OUT-first', 'OUT-LAST-LINE', 'ERR-first', 'ERR-LAST-LINE']) assert.ok(result.stderr.includes(marker), marker + ' is shown');
+    assert.match(result.stderr, /characters omitted\] \.\.\./, 'the cut is marked inside the stream');
     assert.match(result.stderr, /characters from the middle of the output of a-noisy\.mjs were omitted; the beginning and the end are shown/);
     assert.ok(result.stderr.length < 9 * 1024 * 1024, 'the 7 MB report itself stays bounded');
   });

@@ -47,7 +47,10 @@ try{
  if(child)await stop(child);
  await rm(state,{recursive:true,force:true});
 }
-console.log('Local dev smoke: Wrangler fixture GETs on a real local D1 and R2, a second start without import, a stale-migration import and --refresh passed');
+const rehearsed=process.env.IPTV_TEST_SUITE==='non-functional';
+console.log(rehearsed
+ ?'Local dev smoke: one Wrangler boot, a second start without import, a stale-migration import and --refresh passed'
+ :'Local dev smoke: one Wrangler boot and the fixture endpoint reads passed');
 
 function boot(label,args=[]){
  return new Promise((resolve,reject)=>{
