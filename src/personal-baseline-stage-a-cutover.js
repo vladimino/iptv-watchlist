@@ -11,7 +11,7 @@
 // turned back into legacy. Stages B and C are asserted unchanged and are never updated. The sealed
 // Watchlist listing capability must already show captured_through equal to the pointer version (AIR-901);
 // this module does not seed or seal it.
-import {sectionDigest} from './personal-baseline.js';
+import {planPersonalBaseline,sectionDigest} from './personal-baseline.js';
 import {GUARD_SQL,planBaselineDelta,verifyPackage} from './personal-baseline-import.js';
 import {floorParity} from './personal-facts.js';
 import {listingParity} from './watchlist-listing-evidence.js';
@@ -37,21 +37,32 @@ async function pinsOf(approved){
  if(!Number.isInteger(generation)||generation<0)throw refuse('generation_unpinned');
  const listing=approved.listing;
  if(!listing||!Number.isInteger(Number(listing.generation))||!Number.isInteger(Number(listing.capturedThrough))||!Number.isInteger(Number(listing.pointerVersion))||!Array.isArray(listing.legacyFacts))throw refuse('listing_inventory_required');
- return {ratingsGeneration:generation,listing:{generation:Number(listing.generation),capturedThrough:Number(listing.capturedThrough),pointerVersion:Number(listing.pointerVersion),legacyDigest:await sectionDigest({legacyFacts:listing.legacyFacts})}};
+ const stageOf=row=>row&&row.state?{n:Number(row.n),state:row.state,generation:Number(row.generation),flip:row.flip==null?null:Number(row.flip)}:null;
+ const stages=approved.stages?{B:stageOf(approved.stages.B),C:stageOf(approved.stages.C)}:null;
+ return {ratingsGeneration:generation,listing:{generation:Number(listing.generation),capturedThrough:Number(listing.capturedThrough),pointerVersion:Number(listing.pointerVersion),legacyDigest:await sectionDigest({legacyFacts:listing.legacyFacts})},...(stages?{stages}:{})};
 }
 
-export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,baselinePackage}={}){
+export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,baselinePackage,nextFreeze}={}){
  if(!basePlan?.digest||!nextPlan?.digest)throw refuse('plan_unverified');
  const pins=await pinsOf(approved);
  if(synthetic!==undefined&&synthetic!==SYNTHETIC)throw refuse('synthetic_refused');
  if(synthetic!==SYNTHETIC&&!baselinePackage)throw refuse('package_required');
  if(baselinePackage)await verifyPackage(baselinePackage,basePlan);
+ if(synthetic!==SYNTHETIC){
+  const frozen=Number(nextFreeze?.manifest?.freeze?.authority?.ratings?.generation);
+  if(!Number.isInteger(frozen))throw refuse('freeze_required');
+  if(frozen!==pins.ratingsGeneration)throw refuse('freeze_generation_mismatch');
+  const regenerated=await planPersonalBaseline(nextFreeze);
+  if(regenerated.digest!==nextPlan.digest)throw refuse('plan_not_from_freeze');
+  if(!approved.stages?.B||!approved.stages?.C)throw refuse('stage_image_required');
+ }
  const delta=await planBaselineDelta(basePlan,nextPlan);
  if(!delta.safeForCatchUp)throw refuse('delta_blocked',JSON.stringify(delta.blockers.slice(0,8)));
  const plan={
   tool:'personal-stage-a-cutover',version:2,readOnly:true,liveExecution:false,synthetic:synthetic===SYNTHETIC,
   stage:'A',basePlanDigest:basePlan.digest,nextPlanDigest:nextPlan.digest,deltaDigest:delta.digest,
   packageDigest:baselinePackage?.packageDigest??null,manifestDigest:baselinePackage?.manifestDigest??null,
+  freezeGeneration:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.ratings.generation),
   approved:pins,
   rows:delta.rows,holdpoints:['scoped_freeze','quiet_generation','l3_flip'],
  };
@@ -128,7 +139,8 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   const effect=["UPDATE personal_guard SET ok=CASE WHEN changes()>=1 THEN ok ELSE 0 END WHERE id=1",[]];
   counts.batches=(counts.batches||0)+1;
   const batch=counts.batches;
-  if(onBatch)await onBatch({batch,phase:'intent',statements:statements.length});
+  const digest=await sectionDigest(statements);
+  if(onBatch)await onBatch({batch,phase:'intent',statements:statements.length,digest});
   await run(db,[[GUARD_SQL,[]],["UPDATE personal_guard SET ok=0 WHERE id=1 AND NOT EXISTS (SELECT 1 FROM ratings_domain_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?)",[Number(approved.ratingsGeneration)]],...statements.flatMap(statement=>[statement,effect])]);
   counts.written+=statements.length;
   if(onBatch)await onBatch({batch,phase:'committed',statements:statements.length,written:counts.written});
@@ -349,8 +361,17 @@ export async function flipStageA(db,cutover,{at}={}){
   if(beforeA.state==='open'&&Number(beforeA.generation)===Number(beforeA.flip_generation))return {outcome:'already_open',generation:Number(beforeA.generation)};
   throw refuse('roll_forward_only',String(beforeA.state));
  }
- const b=otherPin(await one(db,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='B'"));
- const c=otherPin(await one(db,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='C'"));
+ const liveB=otherPin(await one(db,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='B'"));
+ const liveC=otherPin(await one(db,"SELECT state,generation,flip_generation FROM personal_stage WHERE stage='C'"));
+ const pinned=(name,live)=>{
+  const want=cutover.plan.approved.stages?.[name];
+  if(!want)return live;
+  const flip=want.flip==null?-1:Number(want.flip);
+  if(live.state!==want.state||live.generation!==Number(want.generation)||live.flip!==flip||live.n!==Number(want.n))throw refuse('other_stage_moved',name);
+  return live;
+ };
+ const b=pinned('B',liveB);
+ const c=pinned('C',liveC);
  if(b.n&&(b.state==='open'||b.flip!==-1))throw refuse('other_stage_open','B');
  if(c.n&&(c.state==='open'||c.flip!==-1))throw refuse('other_stage_open','C');
  const parity=await proveParity(db,cutover);

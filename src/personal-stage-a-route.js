@@ -67,8 +67,9 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const guards=[...guardsFromEnv(env),...claimGuards,...ownerGuards,...(extra||[])];
  const record={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb!=null?String(links.tmdb):null}};
  if(!personal.length){
+  if((observations||[]).some(item=>item.fact==='watchlist'))return {handled:false};
   if(!record.links.letterboxd&&record.links.tmdb==null)return {handled:false};
-  if(ownerGuards.length)await db.batch(ownerGuards.map(([sql,params])=>db.prepare(sql).bind(...params)));
+  if(guards.length)await db.batch(guards.map(([sql,params])=>db.prepare(sql).bind(...(params||[]))));
   return {handled:true,result:{factKey,record,outcomes:[],relational:true}};
  }
  const outcomes=[];
