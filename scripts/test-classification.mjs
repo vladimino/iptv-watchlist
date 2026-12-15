@@ -670,6 +670,9 @@ export const FILES={
  "d1-migration-window-v76.mjs": {
   "suite": "core"
  },
+ "d1-migration-window-v77.mjs": {
+  "suite": "core"
+ },
  "events-d1-http-env.mjs": {
   "suite": "core"
  },
@@ -1885,6 +1888,9 @@ export const FILES={
   "suite": "core"
  },
  "film-discovery-order.mjs": {
+  "suite": "core"
+ },
+ "film-discovery-order-candidate.mjs": {
   "suite": "core"
  },
  "film-history.mjs": {

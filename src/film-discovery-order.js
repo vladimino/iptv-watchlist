@@ -11,7 +11,7 @@
 // tuple sorts as 0 and is reported state 'unknown'.
 // The ordered read is two index seeks (the same-key tail, then strictly older keys), each bounded by the page.
 // The tie-break is SQLite BINARY order of film.id. That is not localeCompare('en').
-// The DDL is the contract text. It is not a numbered migration and a deploy does not apply it.
+// The DDL is the contract text. The numbered file is migrations/0078_film_discovery_order.sql. A deploy does not apply it.
 import {digestOf} from './canonical-digest.js';
 import {database,failed,many,one} from './film-person-authority.js';
 
