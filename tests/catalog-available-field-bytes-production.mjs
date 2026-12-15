@@ -11,3 +11,6 @@ if(typeof global.gc!=='function'){
 const films=await prove(14653,{measure:true});
 assert.ok(films>0);
 console.log('catalog-available-field-bytes production films '+films);
+const bounded=await prove(14653,{measure:true,bounded:true});
+assert.ok(bounded>0);
+console.log('catalog-available-field-bytes production bounded films '+bounded);

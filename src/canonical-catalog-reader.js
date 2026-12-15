@@ -1153,8 +1153,34 @@ export async function catalogMetadataFromD1(env,ids,gate,options={}){
   }
   if(tmdbClaim.conflict||lidClaim.conflict)record.identityBlocked=true;
   out[id]=record;
-  if(lidClaim.value&&lidClaim.value!==id)out[lidClaim.value]={...record,id:lidClaim.value};
+  if(options.resolvedFilmIds instanceof Map)options.resolvedFilmIds.set(id,filmId);
+  if(lidClaim.value&&lidClaim.value!==id){
+   out[lidClaim.value]={...record,id:lidClaim.value};
+   if(options.resolvedFilmIds instanceof Map)options.resolvedFilmIds.set(lidClaim.value,filmId);
+  }
  }
+ await catalogReaderStill(env,gate);
+ return out;
+}
+
+// Rich text for Films already chosen by one identity resolution. The film ids are that resolution's physical rows. This SELECT does not read claims and does not decide identity.
+export async function catalogMetadataTextByFilmId(env,filmIds,gate){
+ if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const wanted=[...new Set((filmIds||[]).map(String).filter(Boolean))];
+ if(wanted.length>TITLE_READ_MAX_FILMS)throw failed('canonical_read_unavailable');
+ const out=new Map();
+ try{
+  for(let at=0;at<wanted.length;at+=TITLE_READ_CHUNK){
+   const chunk=wanted.slice(at,at+TITLE_READ_CHUNK);
+   for(const row of await many(db,META_SQL,[JSON.stringify(chunk),chunk.length])){
+    const original=typeof row.original_title==='string'&&row.original_title?row.original_title:null;
+    const title=typeof row.title==='string'&&row.title?row.title:original;
+    out.set(row.film_id,{poster:row.poster??null,year:row.year??null,url:row.url??null,title,original});
+   }
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
  await catalogReaderStill(env,gate);
  return out;
 }
