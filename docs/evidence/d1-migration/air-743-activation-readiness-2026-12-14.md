@@ -10,7 +10,7 @@ Scratch sqlite on the active chain. No production read or write.
 
 ## What the existing integrated tests already cover
 
-`tests/watchlist-discovery-wake.mjs` installs the watermark and then `publishSnapshot` writes a handoff the summary reports as ahead. A promotion while the wake is `off` inserts no handoff (`src/watchlist-d1.js`, the insert is conditional on `capture`). Receipt recording, settlement, a refused old version and a replayed handoff are `tests/watchlist-discovery-ack.mjs` and `tests/watchlist-discovery-settle.mjs`. Coverage returns `absentProven: false` in `tests/watchlist-discovery-coverage.mjs`.
+`tests/watchlist-discovery-wake.mjs` installs the watermark and then `publishSnapshot` writes a handoff the summary reports as ahead. A promotion while the wake is `off` inserts no handoff (`src/watchlist-d1.js`, the insert is conditional on `capture`). Receipt recording, settlement, a refused old version and a replayed handoff are `tests/watchlist-discovery-ack.mjs` and `tests/watchlist-discovery-settle.mjs`. Coverage returns `absentProven: false` in `tests/watchlist-discovery-coverage.mjs`. Each title-range statement is at most five `UNION ALL` terms, the D1 compound SELECT limit. Six and thirty titles are several such statements; the last title is still returned, and a statement of six terms is refused by a stand-in that enforces the limit.
 
 ## Page cost
 
