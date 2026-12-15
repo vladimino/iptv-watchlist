@@ -10,15 +10,41 @@
 // A lost batch answer stays outcome_unknown. The operator stops and does not retry. Readback of the intended rows then
 // records applied_after_error, not_applied, or unknown. Before the flip, recovery is the pre-flip rollback floor.
 // After a recorded flip, recovery is roll-forward only.
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {applyCatchUp,flipStageA,proveParity} from '../src/personal-baseline-stage-a-cutover.js';
 import {createD1Adapter} from './d1-adapter.mjs';
-import {createPublishedBinding,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget} from './published-epg-production.mjs';
+import {createPublishedBinding,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark} from './published-epg-production.mjs';
 
+const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
+const sha256=value=>createHash('sha256').update(value).digest('hex');
+const importsOf=text=>[...text.matchAll(/from\s*['"](\.[^'"]+)['"]/g)].map(match=>match[1]);
+export function executionClosure(root=ROOT){
+ const seen=new Map();
+ const visit=file=>{
+  const relative=path.relative(root,file).split(path.sep).join('/');
+  if(seen.has(relative)||seen.size>40)return;
+  const bytes=fs.readFileSync(file);
+  seen.set(relative,sha256(bytes));
+  if(!file.endsWith('.mjs')&&!file.endsWith('.js'))return;
+  for(const spec of importsOf(bytes.toString('utf8')))visit(path.resolve(path.dirname(file),spec));
+ };
+ visit(path.join(root,'scripts/personal-stage-a-production.mjs'));
+ return [...seen].sort(([a],[b])=>a<b?-1:1).map(([file,digest])=>file+' '+digest);
+}
+export function flipReadback(row){
+ if(!row)return 'not_applied';
+ return row.state==='open'&&Number(row.generation)===Number(row.flip_generation)?'applied_after_error':'not_applied';
+}
+const invoked=process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
 const args=process.argv.slice(2);
+if(invoked){
 const flag=name=>{const i=args.indexOf(name);return i>=0?args[i+1]:null;};
 if(args.includes('--print-pins')||args.length===0){
- process.stdout.write(JSON.stringify({operator:'personal-stage-a-production',database:PRODUCTION_DATABASE_NAME,commands:['print-pins','status','catch-up','flip']})+'\n');
+ const closure=executionClosure();
+ process.stdout.write(JSON.stringify({operator:'personal-stage-a-production',database:PRODUCTION_DATABASE_NAME,closure,closureDigest:sha256(closure.join('\n'))})+'\n');
  process.exit(0);
 }
 if(flag('--target')!==PRODUCTION_DATABASE_NAME){console.error('target_refused');process.exit(2);}
@@ -38,18 +64,20 @@ if(cutover.plan?.synthetic===true){console.error('synthetic_refused');process.ex
 const at=flag('--at');
 const receipts=flag('--receipts');
 if(!receipts){console.error('receipts_required');process.exit(2);}
+let bookmarkBefore=null;
+try{bookmarkBefore=await readBookmark(process.env);}catch{bookmarkBefore=null;}
 let outcome;
 try{
  outcome=command==='--catch-up'?await applyCatchUp(db,cutover,{at}):await flipStageA(db,cutover,{at});
 }catch(error){
  const code=error?.code||'outcome_unknown';
- fs.appendFileSync(receipts,JSON.stringify({at,command,code})+'\n');
+ fs.writeFileSync(receipts,JSON.stringify({at,command,code})+'\n',{flag:'wx'});
  if(code==='outcome_unknown'){
   let readback='unknown';
   try{
    if(command==='--flip'){
     const row=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
-    readback=row&&row.state==='open'&&Number(row.generation)===Number(row.flip_generation)?'applied_after_error':'not_applied';
+    readback=flipReadback(row);
    }else{
     const parity=await proveParity(db,cutover);
     readback=parity.ok?'applied_after_error':'not_applied';
@@ -59,4 +87,7 @@ try{
  }
  process.exit(code==='outcome_unknown'?1:3);
 }
-fs.appendFileSync(receipts,JSON.stringify({at,command,outcome:outcome.outcome||'catch-up',written:outcome.written??null})+'\n');
+ let bookmarkAfter=null;
+try{bookmarkAfter=await readBookmark(process.env);}catch{bookmarkAfter=null;}
+fs.writeFileSync(receipts,JSON.stringify({at,command,outcome:outcome.outcome||'catch-up',written:outcome.written??null,bookmarkBefore,bookmarkAfter})+'\n',{flag:'wx'});
+}

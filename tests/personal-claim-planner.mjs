@@ -287,10 +287,11 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name))){
   assert.ok(!/personal-claim-planner|planRelationalLetterboxdClaim/.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the dormant planner');
  }
- for(const file of ['build.mjs','scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-claim-planner|planRelationalLetterboxdClaim/.test(fs.readFileSync(file,'utf8')),file);
+ for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-claim-planner|planRelationalLetterboxdClaim/.test(fs.readFileSync(file,'utf8')),file);
+ assert.match(fs.readFileSync('build.mjs','utf8'),/personal-claim-planner\.js/);
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
- for(const name of ['planRelationalLetterboxdClaim','lineage_claim_mismatch','RELATIONAL_CLAIM_VERDICTS'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
+ assert.ok(bundle.includes('planRelationalLetterboxdClaim'),'the Stage A claim exit is in the bundle');
  const live=fs.readFileSync('src/canonical-letterboxd-claim.js','utf8');
  assert.ok(live.includes("FROM ratings_view WHERE alias_id=? OR alias_id=? OR fact_key=?"),'the live planner still corroborates on ratings_view (legacy path unchanged)');
  assert.ok(!live.includes('personal_lineage'),'the live planner does not read lineage (no dual authority)');

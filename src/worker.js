@@ -119,6 +119,11 @@ const loadJSON=async(env,key,options=null)=>{
  }
  if(typeof PredictionD1!=='undefined'){const routed=await PredictionD1.routeRead(env,key,options);if(routed.handled)return routed.value;}
  if(typeof auxKeyKind==='function'&&auxKeyKind(key)){const routed=await auxRouteRead(env,key);if(routed.handled)return routed.value;}
+ if(typeof PersonalStageA!=='undefined'&&/^letterboxd\/facts\/films\/.+\.json$/.test(String(key||''))){
+  const marker=await PersonalStageA.stageAMarker(env);
+  if(marker.authority==='unavailable'){const error=new Error('stage_a_unavailable');error.code='stage_a_unavailable';throw error;}
+  if(marker.authority==='d1')return null;
+ }
  if(typeof RatingsD1!=='undefined'){const routed=await RatingsD1.routeRead(env,key);if(routed.handled)return routed.value;}
  if(key===VIEW_INDEX_KEY)return derivedViewIndex(env);
  const o=await env.BUCKET.get(key);

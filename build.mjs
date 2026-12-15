@@ -45,7 +45,8 @@ function personalStageBundle(){
  const routePreamble='const {database}=FilmPersonAuthority;const {writeObservation,publishFloor,readFilm}=PersonalFacts;const {guardsFromEnv}=PersonalGuards;';
  const withoutLoader=source=>source.replace("import fs from 'node:fs';\nimport vm from 'node:vm';\n",'').replace(/const retained=vm\.runInNewContext\([\s\S]*?\{crypto:globalThis\.crypto,TextEncoder\}\);/,'const retained=LetterboxdFacts;');
  const aggregatePreamble='const {database}=FilmPersonAuthority;const {deriveFilm,markerState}=PersonalFacts;const {sha256Hex}=Sha256Sync;';
- return scopedImports('src/personal-guards.js','PersonalGuards','')+'\n'+scopedImports('src/personal-facts.js','PersonalFacts',factsPreamble,{transform:withoutLoader})+'\n'+scopedImports('src/personal-aggregate.js','PersonalAggregate',aggregatePreamble)+'\n'+scopedImports('src/personal-stage-a-route.js','PersonalStageA',routePreamble);
+ const claimPreamble='const {database,failed,many,one,readAuthority}=FilmPersonAuthority;const {PersonalFactsError,STAGE_OPEN_SQL,markerState}=PersonalFacts;const {claimLedgerAcceptedPairStatement,readAcceptedPairDecision}=ClaimLedgerVeto;';
+ return scopedImports('src/personal-guards.js','PersonalGuards','')+'\n'+scopedImports('src/personal-facts.js','PersonalFacts',factsPreamble,{transform:withoutLoader})+'\n'+scopedImports('src/personal-aggregate.js','PersonalAggregate',aggregatePreamble)+'\n'+scopedImports('src/personal-claim-planner.js','PersonalClaimPlanner',claimPreamble)+'\n'+scopedImports('src/personal-stage-a-route.js','PersonalStageA',routePreamble);
 }
 const DIST_FILES=['dist/server/index.js','dist/server/workflow-entry.js'];
 const writeAtomic=(file,text)=>{const temp=file+'.'+process.pid+'.'+Date.now()+'.tmp';fs.writeFileSync(temp,text);fs.renameSync(temp,file);};

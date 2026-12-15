@@ -14,7 +14,7 @@ Contract: [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-b
 | `src/personal-stage-a-route.js` | Worker routing. Before the flip it leaves the document writer and the aggregate personal section unchanged. After Stage A is open at its flip generation, rating and watched observations use `writeObservation` and the aggregate section uses `readFilm`. A flipped stage that is not open fails closed. |
 | `tests/personal-stage-a-cutover.mjs` | Scratch D1 on the real migration chain: replay, a blocked delta, listing and generation refusals, pre-flip reader `unavailable`, post-flip typed read and consumer authority `d1`, the legacy slice fence, roll-forward after a held marker. |
 
-The Worker bundle includes the route. It does not include the cutover planner or the operator.
+The Worker bundle includes the route, the aggregate exit and the relational claim planner. A raw `letterboxd/facts/films/*.json` read after the flip does not return the document. The planner and the operator are not run by a deploy.
 
 ## Pins the production cutover must name
 

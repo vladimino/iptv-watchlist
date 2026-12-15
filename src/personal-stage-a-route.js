@@ -53,6 +53,10 @@ export async function writeObservations(env,{factKey,links,observations,floors}=
  const db=database(env);
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
+ if(links?.letterboxd&&links?.tmdb!=null&&typeof PersonalClaimPlanner!=='undefined'){
+  const claim=await PersonalClaimPlanner.planRelationalLetterboxdClaim(env,{lid:String(links.letterboxd),tmdb:String(links.tmdb)});
+  if(claim.verdict!=='pass')throw refuse(claim.reason||'stage_a_claim_refused');
+ }
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
  const guards=guardsFromEnv(env);
  const outcomes=[];

@@ -126,8 +126,9 @@ export async function applyCatchUp(db,cutover,{at}={}){
   const content=factOf(next);
   if(mode==='added')return ['INSERT INTO personal_fact (film_id,kind,value,observed_at,source,source_ref,source_key,ingested_at,observation_id,effective_on,rev,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,1,?)',
    [filmId,kind,content.value,content.observed_at,content.source,content.source_ref,content.source_key,content.ingested_at,content.observation_id,content.effective_on,at]];
-  return ['UPDATE personal_fact SET value=?,observed_at=?,source=?,source_ref=?,source_key=?,ingested_at=?,observation_id=?,effective_on=?,rev=rev+1,updated_at=? WHERE film_id=? AND kind=? AND observation_id=? AND rev=? AND value=? AND observed_at=? AND source=?',
-   [content.value,content.observed_at,content.source,content.source_ref,content.source_key,content.ingested_at,content.observation_id,content.effective_on,at,filmId,kind,base.observationId,Number(base.rev??1),col(base.kind,base.value),base.observedAt,base.source]];
+  const prior=col(base.kind,base.value);
+  return ['UPDATE personal_fact SET value=?,observed_at=?,source=?,source_ref=?,source_key=?,ingested_at=?,observation_id=?,effective_on=?,rev=rev+1,updated_at=? WHERE film_id=? AND kind=? AND observation_id=? AND rev=? AND (value=? OR (value IS NULL AND ? IS NULL)) AND observed_at=? AND source=?',
+   [content.value,content.observed_at,content.source,content.source_ref,content.source_key,content.ingested_at,content.observation_id,content.effective_on,at,filmId,kind,base.observationId,Number(base.rev??1),prior,prior,base.observedAt,base.source]];
  };
  const floorSql=(key,mode)=>{
   const next=nextFloors.get(key);
@@ -164,10 +165,13 @@ export async function applyCatchUp(db,cutover,{at}={}){
   await touch(statements);
  }
  const historyById=new Map(nextPlan.plannedHistory.map(h=>[h.eventId,h]));
- const historyContent=h=>({kind:h.kind||h.entry_kind,value:h.value,observedAt:h.observedAt||h.observed_at,source:h.source,observationId:h.observationId||h.observation_id,filmId:h.filmId||h.film_id,prev:h.previous?h.previous.observationId:(h.prev_observation_id??null)});
+ const historyContent=h=>{
+ const prev=h.previous?{present:1,value:h.previous.value,observedAt:h.previous.observedAt,source:h.previous.source,observationId:h.previous.observationId}:{present:Number(h.prev_present)||0,value:h.prev_value??null,observedAt:h.prev_observed_at??null,source:h.prev_source??null,observationId:h.prev_observation_id??null};
+ return {origin:h.originFilmId||h.origin_film_id,kind:h.kind||h.entry_kind,occurrence:h.occurrence==null?null:Number(h.occurrence),recordedAt:h.recordedAt||h.recorded_at,value:h.value,observedAt:h.observedAt||h.observed_at,source:h.source,sourceRef:h.sourceRef??h.source_ref??null,observationId:h.observationId||h.observation_id,filmId:h.filmId||h.film_id,prev};
+};
  const history=[];
  for(const id of delta.detail.history.added){
-  const row=await one(db,'SELECT event_id,film_id,entry_kind,value,observed_at,source,observation_id,prev_observation_id FROM personal_rating_history WHERE event_id=?',[id]);
+  const row=await one(db,'SELECT event_id,origin_film_id,film_id,entry_kind,occurrence,recorded_at,value,observed_at,source,source_ref,observation_id,prev_present,prev_value,prev_observed_at,prev_source,prev_observation_id FROM personal_rating_history WHERE event_id=?',[id]);
   if(row){
    const want=historyById.get(id);
    if(same(historyContent(row))!==same(historyContent(want)))throw refuse('catchup_conflict','history '+id);
@@ -249,7 +253,7 @@ export async function proveParity(db,cutover){
  const {nextPlan}=cutover;
  const facts=await page(db,'SELECT film_id||\'|\'||kind AS cursor, kind, value, observed_at, source, source_ref, source_key, ingested_at, observation_id, effective_on FROM personal_fact WHERE film_id||\'|\'||kind > ? ORDER BY 1 LIMIT ?');
  const floors=await page(db,'SELECT film_id||\'|\'||kind AS cursor, kind, value, observed_at, source, source_ref, source_key, observation_id FROM personal_floor WHERE film_id||\'|\'||kind > ? ORDER BY 1 LIMIT ?');
- const history=await page(db,'SELECT event_id AS cursor, film_id, entry_kind, value, observed_at, source, observation_id, prev_observation_id FROM personal_rating_history WHERE event_id > ? ORDER BY 1 LIMIT ?');
+ const history=await page(db,'SELECT event_id AS cursor, origin_film_id, film_id, entry_kind, occurrence, recorded_at, value, observed_at, source, source_ref, observation_id, prev_present, prev_value, prev_observed_at, prev_source, prev_observation_id FROM personal_rating_history WHERE event_id > ? ORDER BY 1 LIMIT ?');
  const lineage=await page(db,'SELECT legacy_key AS cursor, film_id FROM personal_lineage WHERE legacy_key > ? ORDER BY 1 LIMIT ?');
  const observations=await page(db,"SELECT source_key||'|'||kind||'|'||observation_id AS cursor, status, film_id, value, observed_at, source FROM personal_source_observation WHERE source_key||'|'||kind||'|'||observation_id > ? ORDER BY 1 LIMIT ?");
  const mismatches=[];
@@ -265,7 +269,10 @@ export async function proveParity(db,cutover){
   const want=wantFloors.get(row.cursor);
   if(!want||same(liveFloor(row))!==same(want))mismatches.push('floor:'+row.cursor);
  }
- const historyContent=h=>({kind:h.kind||h.entry_kind,value:h.value,observedAt:h.observedAt||h.observed_at,source:h.source,observationId:h.observationId||h.observation_id,filmId:h.filmId||h.film_id,prev:h.previous?h.previous.observationId:(h.prev_observation_id??null)});
+ const historyContent=h=>{
+ const prev=h.previous?{present:1,value:h.previous.value,observedAt:h.previous.observedAt,source:h.previous.source,observationId:h.previous.observationId}:{present:Number(h.prev_present)||0,value:h.prev_value??null,observedAt:h.prev_observed_at??null,source:h.prev_source??null,observationId:h.prev_observation_id??null};
+ return {origin:h.originFilmId||h.origin_film_id,kind:h.kind||h.entry_kind,occurrence:h.occurrence==null?null:Number(h.occurrence),recordedAt:h.recordedAt||h.recorded_at,value:h.value,observedAt:h.observedAt||h.observed_at,source:h.source,sourceRef:h.sourceRef??h.source_ref??null,observationId:h.observationId||h.observation_id,filmId:h.filmId||h.film_id,prev};
+};
  const wantHistory=new Map(nextPlan.plannedHistory.map(h=>[h.eventId,historyContent(h)]));
  if(history.length!==wantHistory.size)mismatches.push('history_count');
  for(const row of history){
