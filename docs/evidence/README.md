@@ -547,5 +547,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-930 historical inferred claim: writer, correction and Personal consumer on a local workerd D1 (offline proof, no production operation) | [d1-migration/air-930-historical-provider-proof-2026-12-12.md](d1-migration/air-930-historical-provider-proof-2026-12-12.md) |
 | AIR-930 H2 aggregate (read-only cohort manifest) and bounded H3 execution proof (synthetic, no production write) | [d1-migration/air-930-h2-aggregate-2026-12-12.md](d1-migration/air-930-h2-aggregate-2026-12-12.md) |
 | AIR-930 H3 fresh-witness operating contract: offline proof (synthetic, no production operation) | [d1-migration/air-930-fresh-witness-contract-2026-12-13.md](d1-migration/air-930-fresh-witness-contract-2026-12-13.md) |
+| AIR-930 H3 production apply (1785 historical inferred claims) and read-only acceptance, aggregates only | [d1-migration/air-930-h3-apply-2026-12-15.md](d1-migration/air-930-h3-apply-2026-12-15.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.

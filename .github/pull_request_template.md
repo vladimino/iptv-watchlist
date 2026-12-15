@@ -7,7 +7,7 @@ Trello: [AIR-NNN — card title](https://trello.com/c/XXXXXXXX). Prerequisites: 
 
 ## Tests
 
-<!-- For code PRs list the local `npm ci`, `npm run test:all`, `npm run build` outcomes, test count and exact verified commit SHA. Rerun after code changes. Docs-only changes can state not applicable for the expensive suite. Local Git hooks can be bypassed; reviewers must inspect the evidence. For UI or Mermaid work, give written Visual QA for desktop and mobile; no screenshots in git. -->
+<!-- For code PRs list focused local checks, applicable build, actual outcomes, exact tested SHA and checks not run. Repeat affected checks after edits. Full local suites are optional; required exact-head GitHub core CI and independent review gate merge. Local hooks are not evidence; reviewers must inspect actual results. For UI or Mermaid work, give written Visual QA for desktop and mobile; no screenshots in git. -->
 
 ## Production impact
 
