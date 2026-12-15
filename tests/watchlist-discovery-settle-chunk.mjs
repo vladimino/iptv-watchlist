@@ -153,12 +153,21 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
   try{
    sql(file2,"DELETE FROM discovery_status; DELETE FROM discovery_checkpoint; INSERT INTO discovery_status (id, programme_run_id, generation, retry_at, payload_json) VALUES (1, NULL, 0, NULL, NULL); INSERT INTO discovery_checkpoint (id, programme_run_id, generation, hop_id, payload_json) VALUES (1, NULL, 0, NULL, NULL);");
    const status=await context.resolveDiscoveryChunk(env,report,24,lease.lease,null,null,1);
+   const budgetHop=context.continuationAfterChunk(status,3,'hop',new Date().toISOString(),RUN);
+   const budgetDecision=context.continuationDecision(budgetHop,Date.now());
+   const conflictHop=context.continuationAfterChunk({...status,error:'admission_identity_conflict',retryAt:new Date(Date.now()+3600000).toISOString()},3,'hop',new Date().toISOString(),RUN);
+   const conflictDecision=context.continuationDecision(conflictHop,Date.now());
    const stored=JSON.parse(sql(file2,'SELECT payload_json FROM discovery_status WHERE id=1')[0].payload_json);
    const acksAfterStop=acks(file2);
    const assignsAfterStop=assigns.length;
+   const conflictFile=file2+'.conflict';
+   fs.copyFileSync(file2,conflictFile);
+   const conflictStatus={...stored,error:'admission_identity_conflict',retryAt:new Date(Date.now()+3600000).toISOString()};
+   sql(conflictFile,"UPDATE discovery_status SET payload_json='"+JSON.stringify(conflictStatus).replaceAll("'","''")+"' WHERE id=1");
+   const conflictChunk=await context.resolveDiscoveryChunk({...env,DB:d1Standin(conflictFile)},report,24,lease.lease);
    const continued=await context.resolveDiscoveryChunk(env,report,24,lease.lease);
    const kept=sql(file2,'SELECT payload_json FROM discovery_status WHERE id=1')[0];
-   return {status,stored,continued,acksAfterStop,assignsAfterStop,kept:kept?JSON.parse(kept.payload_json):null,file:file2};
+   return {status,stored,continued,acksAfterStop,assignsAfterStop,budgetHop,budgetDecision,conflictHop,conflictDecision,conflictChunk,kept:kept?JSON.parse(kept.payload_json):null,file:file2};
   }finally{await wrapped.releaseLease(env,lease.lease);}
  })();
  assert.equal(stopped.status.replayAfter,open.status.replayAfter,'a deadline before the receipt scan does not move the replay cursor');
@@ -173,6 +182,15 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
  assert.equal(stopped.continued.replayAfter,open.status.replayAfter,'the continuation keeps the replay cursor');
  assert.deepEqual(acks(stopped.file),[{lid:'lb1',kind:'added',state:'settled',reason:null}],'the next chunk of the same run records and settles the missing receipt once');
  assert.equal(sql(stopped.file,"SELECT COUNT(*) AS n FROM watchlist_discovery_ack")[0].n,1);
+ assert.equal(stopped.budgetHop.retryAt,null,'a budget stop with a receipt cursor is not a provider backoff');
+ assert.equal(stopped.budgetDecision.run,true);
+ assert.equal(stopped.conflictHop.reason,'backoff');
+ assert.equal(stopped.conflictDecision.run,false,'an identity conflict still waits out its retry');
+ assert.equal(stopped.conflictChunk.checked,0,'a future identity retry does not enter the candidate walk');
+ assert.equal(stopped.conflictChunk.error,'admission_identity_conflict');
+ assert.ok(Date.parse(stopped.conflictChunk.retryAt)>Date.now());
+ assert.equal(stopped.continued.checked,0,'the owed receipt pass does not enter the candidate walk');
+ assert.equal(stopped.continued.error,'wall_budget');
 }
 // The deadline moves when coverage starts, after the replay slice has run. The receipt stays pending and the replay cursor is the one that slice wrote.
 {

@@ -913,17 +913,38 @@ async function resolveDiscoveryBatch(env,report,limit=24){
 async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,source,startedAt,hopId,fence,pinned,entryAt=null,chunkBudgetMs=PAGED_CHUNK_BUDGET_MS){
  const writeAvailability=pinned?.epgPin?.authority!=='d1';
  const last=await loadJSON(env,'epg/discovery-status.json');
- const owedReceipt=last?.receiptAfter&&typeof last.receiptAfter==='object'&&Number.isInteger(last.receiptAfter.version);
- if(last?.retryAt&&Date.parse(last.retryAt)>Date.now()&&!owedReceipt)return {...last,stage:'backoff',checked:0};
+ const t0=Date.parse(startedAt)||Date.now();
+ const candidateDeadline=t0+chunkBudgetMs-PAGED_COMMIT_RESERVE_MS,walkDeadline=candidateDeadline-PAGED_MIN_REQUEST_MS;
+ if(last?.retryAt&&Date.parse(last.retryAt)>Date.now()){
+  const owed=last.receiptAfter&&typeof last.receiptAfter==='object'&&Number.isInteger(last.receiptAfter.version)&&last.programmeRunId===source.programmeRunId;
+  if(!owed)return {...last,stage:'backoff',checked:0};
+  let receiptResume=last.receiptAfter;
+  if(lease?.id&&typeof WatchlistDiscoveryAck!=='undefined'&&typeof WatchlistDiscoveryAck.recordPendingReceipts==='function'){
+   try{
+    const recorded=await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,afterVersion:receiptResume.version,afterKind:typeof receiptResume.kind==='string'?receiptResume.kind:'',afterLid:typeof receiptResume.lid==='string'?receiptResume.lid:'',shouldStop:()=>Date.now()>=walkDeadline});
+    const safe=recorded?.resumeAfter&&typeof recorded.resumeAfter==='object'&&Number.isInteger(recorded.resumeAfter.version)?recorded.resumeAfter:null;
+    receiptResume=recorded?.ok===false?(safe||receiptResume):safe;
+   }catch{}
+  }
+  if(lease?.id&&typeof WatchlistDiscoverySettle!=='undefined'){
+   const settleStop=()=>Date.now()>=walkDeadline;
+   const normalize=text=>epgTitleParts(text).normalizedTitle;
+   const binding=typeof AvailabilityBinding!=='undefined'?AvailabilityBinding:null;
+   const candidatesFor=typeof WatchlistDiscoveryCoverage!=='undefined'?filmId=>WatchlistDiscoveryCoverage.lookupCoverage(env,{filmId,programmeGeneration:source.programmeRunId,normalize,shouldStop:settleStop,binding}):null;
+   try{await WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,candidatesFor,shouldStop:settleStop,binding,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId,shouldStop:settleStop},{lease})});}catch{}
+  }
+  const summary={...last,receiptAfter:receiptResume,checked:0};
+  try{await saveJSON(env,'epg/discovery-status.json',summary);if(checkpoint)await checkpoint(summary);}catch{}
+  return receiptResume?{...summary,stage:'partial'}:{...summary,stage:'backoff',checked:0};
+ }
  // The D1 lease lives 90 s and cannot be renewed once it has expired, so the chunk renews it on every long phase
  // boundary instead of only before its final write. `timings` is the chunk's own wall clock: it is the evidence a
  // later reader needs to tell a slow read from a lost lease or a client that went away.
- const t0=Date.parse(startedAt)||Date.now(),timings={preChunkMs:Number.isFinite(entryAt)?Math.max(0,t0-entryAt):null,walkMs:null,pages:0,concurrency:PAGED_WALK_CONCURRENCY,renewals:0,firstRenewMs:null,cheapMs:null,tmdbMs:null,writeMaxMs:null,preCommitMs:null,statusMs:null,replayMs:null,checkpointMs:null,totalMs:null};
+ const timings={preChunkMs:Number.isFinite(entryAt)?Math.max(0,t0-entryAt):null,walkMs:null,pages:0,concurrency:PAGED_WALK_CONCURRENCY,renewals:0,firstRenewMs:null,cheapMs:null,tmdbMs:null,writeMaxMs:null,preCommitMs:null,statusMs:null,replayMs:null,checkpointMs:null,totalMs:null};
  // Three deadlines inside the budget. No unit of work (a cheap-pass write, a TMDB request, a candidate) starts after
  // `candidateDeadline`; no durable write other than the final status and checkpoint starts after `persistLimit`; the
  // last PAGED_CHECKPOINT_RESERVE_MS are the final renewal, status and checkpoint. A D1 write batch cannot be pre-empted, so
  // each unit is also started only if the slowest write batch seen so far still fits before its deadline.
- const candidateDeadline=t0+chunkBudgetMs-PAGED_COMMIT_RESERVE_MS,walkDeadline=candidateDeadline-PAGED_MIN_REQUEST_MS;
  let writeCostMs=0;
  const timedWrite=async write=>{const began=Date.now();try{return await write();}finally{writeCostMs=Math.max(writeCostMs,Date.now()-began);}};
  // A cheap group can be several D1 batches in one timedWrite; using that whole duration for every remaining
@@ -1552,8 +1573,7 @@ async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null
  if(Array.isArray(source?.items)&&source.archive?.source==='d1')return resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,{...source,paged:true,itemCount:source.items.length,items:null},startedAt,hopId,fence,pinned,entryAt,chunkBudgetMs);
  if(!source?.items)return {stage:'awaiting_epg_discovery',checked:0,remaining:null};
  const last=await loadJSON(pinned,'epg/discovery-status.json');
- const owedReceipt=last?.receiptAfter&&typeof last.receiptAfter==='object'&&Number.isInteger(last.receiptAfter.version);
- if(last?.retryAt&&Date.parse(last.retryAt)>Date.now()&&!owedReceipt)return {...last,stage:'backoff',checked:0};
+ if(last?.retryAt&&Date.parse(last.retryAt)>Date.now())return {...last,stage:'backoff',checked:0};
  const resolution=await loadJSON(pinned,'epg/discovery-resolution.json');
  let films=await loadJSON(pinned,'epg/discovered-films.json')||{};
  const decisions=resolution||{},watchlist=(report.films||[]),knownTmdb=new Map(watchlist.filter(f=>f.tmdbId).map(f=>[String(f.tmdbId),String(f.id)])),aliasIndex=new Map();
@@ -1954,8 +1974,9 @@ function continuationAfterChunk(result,budget,hopId,at,programmeRunId){
   const typed=TYPED_DISCOVERY_CODES.has(failure.error);
   return {stage:'error',reason:typed?failure.error:String(result.error||'discovery_failed'),at,hopId,remainingChunks:budget,nextCatchUpAt:nextCatchUpAt(),retryAt:null,programmeRunId:programmeRunId??null,failedAt:typed?failure.failedAt:null,failureKind:typed?failure.failureKind:null,failureConstraint:typed?failure.failureConstraint:null,...(result.fenceBasis?{fenceBasis:diagnosticCode(FENCE_BASES,result.fenceBasis)}:{}),...(result.availabilityBasis?{availabilityBasis:diagnosticCode(FENCE_BASES,result.availabilityBasis)}:{})};
  }
- if(result.stage==='backoff'||result.retryAt&&!result.checked)return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:budget,nextCatchUpAt:result.retryAt||nextCatchUpAt(),retryAt:result.retryAt||null,programmeRunId:result.programmeRunId??programmeRunId??null,...(result.fenceCollisions?{fenceCollisions:result.fenceCollisions,fenceFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),fenceCause:diagnosticCode(FENCE_CAUSES,result.fenceCause),fenceBasis:diagnosticCode(FENCE_BASES,result.fenceBasis)}:{}),...(result.availabilityCollisions?{availabilityCollisions:result.availabilityCollisions,availabilityFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),availabilityCause:diagnosticCode(FENCE_CAUSES,result.availabilityCause),availabilityBasis:diagnosticCode(FENCE_BASES,result.availabilityBasis)}:{})};
- if(result.retryAt)return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:Math.max(0,budget-1),nextCatchUpAt:result.retryAt,retryAt:result.retryAt,programmeRunId:result.programmeRunId??null};
+ const budgetReceipt=result.error==='wall_budget'&&result.receiptAfter&&typeof result.receiptAfter==='object';
+ if(!budgetReceipt&&(result.stage==='backoff'||result.retryAt&&!result.checked))return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:budget,nextCatchUpAt:result.retryAt||nextCatchUpAt(),retryAt:result.retryAt||null,programmeRunId:result.programmeRunId??programmeRunId??null,...(result.fenceCollisions?{fenceCollisions:result.fenceCollisions,fenceFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),fenceCause:diagnosticCode(FENCE_CAUSES,result.fenceCause),fenceBasis:diagnosticCode(FENCE_BASES,result.fenceBasis)}:{}),...(result.availabilityCollisions?{availabilityCollisions:result.availabilityCollisions,availabilityFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),availabilityCause:diagnosticCode(FENCE_CAUSES,result.availabilityCause),availabilityBasis:diagnosticCode(FENCE_BASES,result.availabilityBasis)}:{})};
+ if(!budgetReceipt&&result.retryAt)return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:Math.max(0,budget-1),nextCatchUpAt:result.retryAt,retryAt:result.retryAt,programmeRunId:result.programmeRunId??null};
  if(result.remaining===0&&!(result.cheapRemaining>0)&&!(result.deferred>0)&&!(result.waitingRetry>0)&&!result.legacyPending&&!result.error&&result.receiptAfter==null)return {stage:'complete',reason:null,at,hopId,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
  if(budget<=1)return {stage:'paused',reason:'chunk_budget',at,hopId,remainingChunks:0,nextCatchUpAt:nextCatchUpAt(),retryAt:null,programmeRunId:result.programmeRunId??null};
  return {stage:'paused',reason:null,at,hopId,remainingChunks:budget-1,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
