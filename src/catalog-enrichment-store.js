@@ -5,7 +5,7 @@
 //     Activation is an owner production operation (card C2) and is NOT reachable from pause or resume.
 //   - consume: ONE batch in which EVERY effect statement carries the same guard (the signal is pending at exactly version v, the control is active at the plan's generation, the lease is live, at least one enabled scope justifies
 //     the effect), and the acknowledgement is the last statement with the same full guard. A guard that fails applies nothing and the newest version stays pending; a replay finds acked_version >= v and writes nothing.
-import {database,failed,many,one} from './film-person-authority.js';
+import {database,failed,many,one,reuseSchemaFact} from './film-person-authority.js';
 import {controlGuard,leaseGuard} from './catalog-enrichment-plan.js';
 
 export const LEASE_PROJECTION='catalog_enrichment';
@@ -36,7 +36,8 @@ export async function readUniversal(env){
  let handle;
  try{handle=db(env);}catch{return {schema:'unavailable',enabled:false};}
  let capability;
- try{capability=await one(handle,CAPABILITY_SQL);}catch{return {schema:'unavailable',enabled:false};}
+ // AIR-946 O3b. A positive object set only moves forward, so an operation that already carries gateReuse keeps that answer for the scope TTL. The control row below stays a fresh read: clearing the flag stops the next statement. Absent, partial and unreadable answers are not kept.
+ try{capability=await reuseSchemaFact(env,'universal_capability',()=>one(handle,CAPABILITY_SQL),row=>!!row&&['flag','catchup','trigger','kind'].every(name=>Number(row[name])===1));}catch{return {schema:'unavailable',enabled:false};}
  if(!capability)return {schema:'unavailable',enabled:false};
  const counts=['flag','catchup','trigger','kind'].map(name=>Number(capability[name]??NaN));
  if(counts.every(n=>n===0))return {schema:'absent',enabled:false};

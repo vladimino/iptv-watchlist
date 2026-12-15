@@ -11,9 +11,11 @@ const literal=value=>{
 };
 // `rewrite(sql)` (tests only) changes the text of every statement before it runs: the way a test makes the database compute something other than the Worker expects.
 // `rowStats` (tests only, AIR-553): an object {read,written}; reads add the rows RETURNED (a lower bound of the rows a D1 query scans) and writes add sqlite's `total_changes()` (rows changed, triggers included).
-export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=null,rewrite=null,rowStats=null,exprDepth=null}={}){
+export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=null,rewrite=null,rowStats=null,exprDepth=null,compoundSelect=null}={}){
  // `exprDepth` (tests only, AIR-826): D1 refuses an expression tree deeper than 100 (`Expression tree is too large (maximum depth 100)`, SQLITE_ERROR); the sqlite3 CLI allows 1000. The option sets the CLI's own limit for every statement, so a test sees the production refusal.
- const LIMIT=exprDepth==null?'':'.limit expr_depth '+Number(exprDepth)+'\n',unlimit=text=>exprDepth==null?text:String(text).replace(new RegExp('^\\s*expr_depth '+Number(exprDepth)+'\\r?\\n'),'');
+ // `compoundSelect` (tests only, AIR-720): D1 allows at most 5 SELECT terms in one compound statement (https://developers.cloudflare.com/d1/platform/limits/); the sqlite3 CLI allows 500. A multi-row VALUES list is not a compound SELECT.
+ const limits=[['expr_depth',exprDepth],['compound_select',compoundSelect]].filter(([,value])=>value!=null);
+ const LIMIT=limits.map(([name,value])=>'.limit '+name+' '+Number(value)+'\n').join(''),unlimit=text=>limits.reduce((out,[name,value])=>out.replace(new RegExp('^\\s*'+name+' '+Number(value)+'\\r?\\n'),''),String(text));
  const calls={queries:0,batches:0,statements:0};
  const sqlite=(sql,json)=>{const result=sqliteSync([...(json?['-json']:[]),'-bail',file],{input:LIMIT+'PRAGMA foreign_keys=ON;\n'+sql});if(result.status!==0)throw new Error(result.stderr.trim()||'sqlite failed');return unlimit(result.stdout);};
  const rows=text=>{const out=sqlite(text+';',true).trim();const list=out?JSON.parse(out):[];if(rowStats)rowStats.read+=list.length;return list;};

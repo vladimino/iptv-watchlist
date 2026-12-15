@@ -646,6 +646,9 @@ export const FILES={
  "event-generation-staging.mjs": {
   "suite": "core"
  },
+ "event-d1-statement-limits.mjs": {
+  "suite": "core"
+ },
  "events-0074-package.mjs": {
   "suite": "core"
  },
@@ -883,6 +886,9 @@ export const FILES={
   "suite": "core"
  },
  "film-external-id-conflict-seek.mjs": {
+  "suite": "core"
+ },
+ "air-946-cas-probes.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-drain.mjs": {
