@@ -928,7 +928,7 @@ export const FILES={
  "catalog-enrichment-drain.mjs": {
   "suite": "split",
   "kind": "performance",
-  "note": "AIR-946 O4b. Core: the publication-window answers, including several live stages, a null or expired claim, the lease fallback and a failed probe. Scenario epg-publication-window: 2,000 finished stages, the current MAX, ORDER BY LIMIT 1, and the same statements after a partial index on a copy. The nightly suite records those VM steps. Core does not require a cost."
+  "note": "AIR-946 O4b. Core: the publication-window answers, including several live stages, a null or expired claim, the lease fallback and a failed probe. Scenario epg-publication-window: 2,000 finished stages, the current MAX, ORDER BY LIMIT 1, and the same statements after migrations/staged/published-epg-stage-live-claim.sql on a copy. The nightly suite records those VM steps. Core does not require a cost."
  },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
@@ -2912,6 +2912,10 @@ export const FILES={
  },
  "published-epg-production.mjs": {
   "suite": "core"
+ },
+ "published-epg-stage-live-claim.mjs": {
+  "suite": "core",
+  "note": "AIR-946 O4c. The unnumbered partial index preserves stage rows and the schema version, refuses a second apply and a missing table, and the 0080-shaped envelope on a throwaway copy refuses a wrong predecessor and a duplicate. The publication window is unchanged. No VM-step gate."
  },
  "published-epg.mjs": {
   "suite": "core"

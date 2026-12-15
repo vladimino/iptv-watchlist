@@ -350,7 +350,9 @@ await nonFunctional('epg-publication-window',async()=>{
  const before=measure(w.file);
  const copy=w.file+'-idx';
  fs.copyFileSync(w.file,copy);
- assert.equal(spawnSync('sqlite3',[copy],{input:"CREATE INDEX published_epg_stage_live_claim ON published_epg_stage (claim_expires_at) WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL;\n",encoding:'utf8'}).status,0);
+ const carrier=fs.readFileSync('migrations/staged/published-epg-stage-live-claim.sql','utf8');
+ assert.match(carrier,/CREATE INDEX published_epg_stage_live_claim ON published_epg_stage \(claim_expires_at\) WHERE state IN \('loading','validated'\) AND claim_expires_at IS NOT NULL;/);
+ assert.equal(spawnSync('sqlite3',[copy],{input:carrier,encoding:'utf8'}).status,0);
  const after=measure(copy);
  for(const item of [before,after]){assert.equal(item.maxAnswer,base+20_000);assert.equal(item.limitAnswer,base+20_000);}
  assert.match(fs.readFileSync('src/catalog-enrichment-drain.js','utf8'),/SELECT MAX\(claim_expires_at\) AS expiresAt FROM published_epg_stage/);

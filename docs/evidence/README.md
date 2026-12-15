@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-946 O4c: staged live-claim index](catalog-enrichment/air-946-epg-index-2026-12-15.md) | 15 Dec 2026, offline and unnumbered: the partial index carrier, preservation, the refusal envelope on a throwaway copy, and the apply plan. No number, no apply. 0080 stays the Person credit-rank migration |
 | [AIR-946 O4b: EPG publication window](catalog-enrichment/air-946-epg-window-2026-12-15.md) | 15 Dec 2026, offline: `MAX(claim_expires_at)` on 2,000 finished stages is 8,034 VM steps. `ORDER BY … LIMIT 1` is 8,040. The same `MAX` on a copy with a partial live-claim index is 18 steps and the same answer. The statement, the 15-second recheck and the 5-second reuse are unchanged. VM steps are not billed reads |
 | [AIR-934 Operation B second invocation](architecture/air-934-operation-b-2026-12-15.md) | 15 Dec 2026, one production read on checkout `78fcd6d4` (contract identical to `c5752a1a` and `main` `b1c03ac7`): INCOMPLETE, 42 642 provider rows, 355 sends, 58 247 ms, known zero writes. Dense gram absent. Short token not reached in three pages. Not serving acceptance. No retry |
 | [AIR-934 completion envelope](architecture/air-934-completion-envelope-2026-12-15.md) | 15 Dec 2026, offline, not a production GO: `complete --confirm-go` measures only the two missing classes inside `n`–`z`, with the reader's prefix bound and a real phase witness. `run --confirm-go` is unchanged |
