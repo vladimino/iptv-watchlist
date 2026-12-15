@@ -231,7 +231,7 @@ function carryOpenLetterboxd(result, model, open = {}) {
     const source = model && !model.error && model.mode === 'cloudflare' ? model.sources?.[rule.source] : null;
     const since = time(was.firstSeenAt), success = time(source?.lastSuccessAt);
     const proven = success !== null && (since === null || success > since);
-    if (source && proven && (rule.fresh ? source.stale === false && !source.evidence : rule.ok.includes(source.lastOutcome))) continue;
+    if (source && proven && (rule.fresh ? source.stale === false && source.evidence === 'snapshot' : rule.ok.includes(source.lastOutcome))) continue;
     result.issues.push(issue(rule.key, 'degraded', 'letterboxd', 'Letterboxd ' + rule.label + (rule.fresh ? ' has not been confirmed fresh since the last stale reading' : ' has not been confirmed recovered since the last failure'), metrics({held: 'recovery_unconfirmed', outcome: source?.lastOutcome ?? null})));
     if (STATE_RANK[result.state] < STATE_RANK.degraded) result.state = 'degraded';
   }
@@ -607,10 +607,14 @@ export function evaluateCatalogEnrichment(facts, now) {
 
 // All four streams (plus catalog posters, Letterboxd Sync and the canonical Producer when their facts are supplied) and the overall state. A stream that is `delayed` or `waiting` is recorded but never alerts.
 export function evaluateAll(facts, previous, now, helpers) {
-  const superseded = ratingsSuperseded(facts.letterboxd);
+  // The last CONFIRMED selection is kept through uncertainty (absent facts, an unreadable model, `switching`): the persisted monitor document says the daily evaluator was superseded, and only a confirmed `external` ends that.
+  const lastConfirmed = previous?.legacy?.ratings?.supersededBy === 'letterboxd_sync';
+  const confirmedNow = ratingsSuperseded(facts.letterboxd);
+  const externalNow = facts.letterboxdExternal === true || facts.letterboxd?.mode === 'external';
+  const superseded = confirmedNow || (lastConfirmed && !externalNow);
   // A CONFIRMED `external` selection (the collector hands `letterboxdExternal: true`, and no `letterboxd` stream fact) differs from missing or unreadable facts (undefined, an error, `switching`): only the first retires the Letterboxd incidents.
   const external = facts.letterboxdExternal === true || facts.letterboxd?.mode === 'external';
-  const authorityUnconfirmed = facts.letterboxd !== undefined && facts.letterboxd !== null && !superseded && !external;
+  const authorityUnconfirmed = facts.letterboxd !== undefined && facts.letterboxd !== null && !superseded && !external && !lastConfirmed;
   const openAlerts = previous?.alertsOpen || {};
   const openLetterboxd = Object.keys(openAlerts).filter(key => key.startsWith('letterboxd_'));
   const letterboxdStream = external ? [] : facts.letterboxd === undefined || facts.letterboxd === null
@@ -641,7 +645,7 @@ export function evaluateAll(facts, previous, now, helpers) {
   // A superseded daily evaluator is not a current health: it is exposed only as non-authoritative legacy evidence.
   // Confirmed change of authority: the superseded incidents of the other executor retire without a recovery (no claim that data recovered).
   const retiredKeys = superseded ? LEGACY_RATINGS_KEYS : external ? [...new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd])] : [];
-  return {overall, streams, issues, retiredKeys, ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null}}} : {})};
+  return {overall, streams, issues, retiredKeys, ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null, ...(confirmedNow ? {} : {retained: 'authority_unconfirmed'})}}} : {}), ...(external ? {retiredKeyPrefixes: ['letterboxd_']} : {})};
 }
 
 // ---- Alert planning: single issue key, confirmation, one reminder interval, escalation, bounded sends, recovery once.
