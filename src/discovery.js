@@ -214,7 +214,10 @@ async function ledgerStatusAggregates(pinned,decisions,now=Date.now(),options={}
   const walked=await DiscoveryAuthority.streamActiveLedger(pinned,(item,decision)=>add(item,decision),options);
   if(walked.handled){
    const source={programmeRunId:walked.programmeRunId,itemCount:walked.itemCount,ledgerMode:walked.ledgerMode,archive:walked.archive};
-   if(source.ledgerMode&&source.archive?.source==='d1')source.ledger=await provenGenerationLedger(pinned,source.programmeRunId);
+   if(source.ledgerMode&&source.archive?.source==='d1'){
+    if(Number.isFinite(options.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
+    source.ledger=await provenGenerationLedger(pinned,source.programmeRunId);
+   }
    return {source,counts:ledgerCountsFrom(source,counts),statuses,confirmed,recognized};
   }
  }

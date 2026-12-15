@@ -624,6 +624,24 @@ assert.equal(statusWalk.archive.d1.archiveOnlyRows,0);assert.equal(statusWalk.le
 let stopped=0;
 await assert.rejects(()=>Authority.streamActiveLedger(wideEnv,()=>{stopped++;},{deadline:0}),error=>error.code==='footer_source_timeout');
 assert.equal(stopped,0,'a deadline that has already passed does not keep paging the ledger');
+const budget={expired:false,get deadline(){return this.expired?Date.now()-1:Date.now()+60000;}};
+const later=[];
+const deadlineDb=d1Standin(wide.file,{onQuery(sql){
+ const text=String(sql);
+ if(/payload_json FROM discovery_observation/.test(text))budget.expired=true;
+ else if(budget.expired)later.push(text.replace(/\s+/g,' ').slice(0,80));
+}});
+await assert.rejects(()=>Authority.streamActiveLedger(envFor(deadlineDb),()=>{},budget),error=>error.code==='footer_source_timeout');
+assert.deepEqual(later,[],'no show, decision or closing read starts after the observation page that crossed the budget');
+const shortBudget={expired:false,get deadline(){return this.expired?Date.now()-1:Date.now()+60000;}};
+const shortLater=[];
+const shortDb=d1Standin(streamed.file,{onQuery(sql){
+ const text=String(sql);
+ if(/payload_json FROM discovery_observation/.test(text))shortBudget.expired=true;
+ else if(shortBudget.expired)shortLater.push(text.replace(/\s+/g,' ').slice(0,60));
+}});
+await assert.rejects(()=>Authority.streamActiveLedger(envFor(shortDb),()=>{},shortBudget),error=>error.code==='footer_source_timeout');
+assert.deepEqual(shortLater,[],'a short final page does not start the closing authority read after the budget');
 hold(wide.db);
 await assert.rejects(()=>Authority.streamActiveLedger(wideEnv,()=>{throw new Error('held walks nothing');}),error=>error.code==='discovery_unavailable','a held cutover is refused (ADR 0162)');
 open(wide.db);

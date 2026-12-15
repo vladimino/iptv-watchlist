@@ -1020,12 +1020,17 @@ async function loadPageDecisions(env,after,lastKey,pageKeys){
  }
  return decisions;
 }
-async function visitActivePage(env,after,limit,visit){
+function ledgerBudgetExpired(options){
+ if(Number.isFinite(options?.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
+}
+async function visitActivePage(env,after,limit,visit,options){
  const rows=await many(database(env),'SELECT observation_key, payload_json FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key>? ORDER BY observation_key LIMIT ?',[after,limit]);
  if(!rows.length)return {after,count:0};
  const lastKey=rows[rows.length-1].observation_key;
  const pageKeys=pageKeySet(rows);
+ ledgerBudgetExpired(options);
  const shows=await loadPageShows(env,after,lastKey,pageKeys);
+ ledgerBudgetExpired(options);
  const decisions=await loadPageDecisions(env,after,lastKey,pageKeys);
  for(const row of rows)await visit(observationFromRow(row,shows.get(row.observation_key)||[]),decisions.get(row.observation_key)||null);
  return {after:lastKey,count:rows.length};
@@ -1039,18 +1044,21 @@ export async function streamActiveLedger(env,visit,options={}){
  const opened=await readAuthority(env);
  if(!opened.ready)return {handled:false};
  if(opened.transfer==='loading')throw failed('discovery_incomplete');
+ ledgerBudgetExpired(options);
  const counted=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\'');
  const itemCount=Number(counted?.n||0);
+ ledgerBudgetExpired(options);
  const archive=await ledgerArchive(env);
  let after='';
  for(;;){
-  // A caller that shares the database with other reads (the footer) passes a deadline. Stopping here ends the walk; a timed-out promise that kept paging would keep the later reads waiting on the same database.
-  if(Number.isFinite(options.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
-  const page=await visitActivePage(env,after,LEDGER_PAGE,visit);
+  // The deadline stops the next storage call. A query already sent to D1 is not cancelled. A partial page is not returned as a complete count.
+  ledgerBudgetExpired(options);
+  const page=await visitActivePage(env,after,LEDGER_PAGE,visit,options);
   if(!page.count)break;
   after=page.after;
   if(page.count<LEDGER_PAGE)break;
  }
+ ledgerBudgetExpired(options);
  const closedGate=await readAuthority(env);
  if(!closedGate.ready||closedGate.generation!==opened.generation||closedGate.programmeRunId!==opened.programmeRunId||closedGate.transfer==='loading')throw failed('discovery_fence');
  return {handled:true,programmeRunId:opened.programmeRunId,itemCount,ledgerMode:opened.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive};

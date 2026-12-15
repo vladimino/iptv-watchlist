@@ -468,4 +468,33 @@ assert.equal(writes.length,writesBeforeStall,'recognition classification stays r
  assert.notEqual(watch.lastSuccessAt,'2026-12-15T16:03:00.000Z');
  delete context.WatchlistD1;
 }
+{
+ records.set('sync.json',{stage:'complete',updatedAt:new Date(now-60000).toISOString(),ratingObservedAt:new Date(now-60000).toISOString(),runId:'programme-1'});
+ const freshClock=new Date(now-60000).toISOString();
+ context.LetterboxdRatings={
+  storageState:async()=>({supported:false,authority:'unavailable',queueV2:false,cursorV2:false}),
+  health(){return {state:'ok',lastSuccessAt:freshClock,code:'ok'};},
+  async readRun(){return {state:'finished'};}
+ };
+ let unavailable=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ let ratings=sourceOf(unavailable,'letterboxd_ratings');
+ assert.equal(ratings.code,'ratings_unreadable');
+ assert.equal(ratings.lastSuccessAt,null);
+ context.LetterboxdRatings.storageState=async()=>{const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;};
+ unavailable=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ ratings=sourceOf(unavailable,'letterboxd_ratings');
+ assert.equal(ratings.code,'ratings_unreadable');
+ assert.equal(ratings.lastSuccessAt,null,'a failed Ratings read does not keep the EPG rating clock');
+ context.LetterboxdRatings.storageState=async()=>({supported:false,authority:'held',queueV2:false,cursorV2:false});
+ const held=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.equal(sourceOf(held,'letterboxd_ratings').code,'ratings_held');
+ context.LetterboxdRatings.storageState=async()=>({supported:false,authority:'open',queueV2:false,cursorV2:true});
+ const unsupported=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.equal(sourceOf(unsupported,'letterboxd_ratings').code,'ratings_storage_unsupported');
+ context.LetterboxdRatings.storageState=async()=>({supported:true,authority:'open',queueV2:true,cursorV2:true});
+ const healthy=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.equal(sourceOf(healthy,'letterboxd_ratings').code,'ok');
+ assert.equal(sourceOf(healthy,'letterboxd_ratings').lastSuccessAt,freshClock);
+ delete context.LetterboxdRatings;
+}
 console.log('Status footer API: canonical coverage, invariants, duplicate suppression, off-window distinction and read-only behavior passed');
