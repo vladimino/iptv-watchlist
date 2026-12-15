@@ -77,28 +77,3 @@ WHERE id = 1 AND version = ${predecessor};
   const bytes = Buffer.from(text, 'utf8');
   return {predecessor, next, text, sha256: sha256(bytes), blob: gitBlob(bytes), statements: statementsOf(text)};
 }
-
-const norm = text => String(text || '').replace(/\s+/g, ' ').trim();
-
-// Exact readback against the carrier text. A missing digest is a gap, not a match. This is the offline check; it is not an apply operator.
-export function acceptanceGaps(readback, {predecessor, body}) {
-  if (!readback) return ['readback_unreadable'];
-  const gaps = [];
-  if (typeof readback.rowDigest !== 'string' || !/^[0-9a-f]{64}$/.test(readback.rowDigest)) gaps.push('row_digest_missing');
-  if (typeof readback.beforeDigest !== 'string' || !/^[0-9a-f]{64}$/.test(readback.beforeDigest)) gaps.push('before_digest_missing');
-  if (readback.version !== predecessor + 1) gaps.push('version');
-  const alters = statementsOf(body).filter(part => part.startsWith('ALTER TABLE film ADD COLUMN '));
-  const index = statementsOf(body).find(part => part.startsWith('CREATE INDEX'));
-  for (const alter of alters) {
-    const column = alter.slice('ALTER TABLE film ADD COLUMN '.length);
-    const name = column.split(' ')[0];
-    if (!norm(readback.filmSql).includes(norm(column))) gaps.push('column_sql:' + name);
-    const info = (readback.columns || []).find(row => row.name === name);
-    if (!info || info.notnull !== 0 || info.pk !== 0 || info.dflt_value != null) gaps.push('column_nullable:' + name);
-  }
-  if (norm(readback.indexSql) !== norm(index)) gaps.push('index_sql');
-  if (readback.otherDigest !== readback.beforeOtherDigest) gaps.push('other_objects');
-  if (readback.preserved !== true) gaps.push('existing_rows');
-  if (readback.newValuesNull !== true) gaps.push('new_values');
-  return gaps;
-}

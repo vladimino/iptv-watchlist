@@ -3128,16 +3128,19 @@ export function chainReportV77(state,{root=ROOT,alternateDecision=V58_ALTERNATE_
  for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
  return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
 }
+// film is a counted catalog table, the same shape as COUNTED_TABLES: one COUNT and one MAX, never a row export.
+// The ceiling is pinned on the first read. Later reads reuse it, so a film inserted after that pin is outside the cohort.
 async function cohortV77(binding,ceiling){
  const info=await rowsOf(binding,"SELECT name FROM pragma_table_info('film') ORDER BY cid");
- const names=info.map(row=>String(row.name)).filter(name=>!DISCOVERY_COLUMNS.includes(name));
- const listed=names.map(name=>'"'+name.replaceAll('"','""')+'"').join(', ');
- const cap=Number.isInteger(ceiling)?ceiling:num((await factOf(binding,'SELECT IFNULL(MAX(rowid),0) AS n FROM film','n')).n);
- const rows=await rowsOf(binding,'SELECT '+listed+' FROM film WHERE rowid <= '+cap+' ORDER BY id');
+ if(!info.length)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
  const present=new Set(info.map(row=>String(row.name)));
- const hasDiscovery=DISCOVERY_COLUMNS.every(name=>present.has(name));
- const discoveryNonNull=hasDiscovery?num((await factOf(binding,"SELECT COUNT(*) AS n FROM film WHERE discovered_at_ms IS NOT NULL OR discovery_source IS NOT NULL OR discovery_generation IS NOT NULL OR discovery_programme_run_id IS NOT NULL OR discovery_proof_digest IS NOT NULL",'n')).n):null;
- return {maxRowid:cap,cohortDigest:sha256(JSON.stringify(rows)),cohortCount:rows.length,discoveryNonNull};
+ const presentDiscovery=DISCOVERY_COLUMNS.filter(name=>present.has(name)).length;
+ const cap=Number.isInteger(ceiling)?ceiling:num((await factOf(binding,'SELECT IFNULL(MAX(rowid),0) AS n FROM film','n')).n);
+ if(!Number.isInteger(cap)||cap<0)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ const cohortCount=num((await factOf(binding,'SELECT COUNT(*) AS n FROM film WHERE rowid <= '+cap,'n')).n);
+ if(!Number.isInteger(cohortCount)||cohortCount<0)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ const discoveryNonNull=presentDiscovery===0?null:presentDiscovery===DISCOVERY_COLUMNS.length?num((await factOf(binding,'SELECT COUNT(*) AS n FROM film WHERE rowid <= '+cap+' AND (discovered_at_ms IS NOT NULL OR discovery_source IS NOT NULL OR discovery_generation IS NOT NULL OR discovery_programme_run_id IS NOT NULL OR discovery_proof_digest IS NOT NULL)','n')).n):presentDiscovery;
+ return {maxRowid:cap,cohortCount,discoveryNonNull};
 }
 async function windowFactsV77(binding,state,{ceiling}={}){
  const index=state.master.find(row=>row.type==='index'&&row.name==='film_discovery_order');
@@ -3147,8 +3150,9 @@ async function windowFactsV77(binding,state,{ceiling}={}){
 }
 export function preservedProblemsV77(before,after){
  const problems=[],b=before.windowFacts,a=after&&after.windowFacts;
- if(!b||!a||typeof b.cohortDigest!=='string'||typeof a.cohortDigest!=='string')return ['cohort_unreadable'];
- if(b.cohortDigest!==a.cohortDigest)problems.push('existing_rows');
+ if(!b||!a||!Number.isInteger(b.cohortCount)||!Number.isInteger(a.cohortCount)||!Number.isInteger(b.maxRowid)||b.maxRowid!==a.maxRowid)return ['cohort_unreadable'];
+ if(b.cohortCount!==a.cohortCount)problems.push('existing_rows');
+ if(Number.isInteger(a.discoveryNonNull)&&a.discoveryNonNull!==0)problems.push('discovery_values');
  return problems;
 }
 export function inertProblemsV77(state){
@@ -3189,7 +3193,7 @@ async function readV77(binding,{root=ROOT,ceiling}={}){
  state.chain=chainReportV77(state,{root});
  return state;
 }
-const imageOfV77=state=>({schemaVersion:state.schemaVersion,maxRowid:state.windowFacts?.maxRowid??null,cohortDigest:state.windowFacts?.cohortDigest??null});
+const imageOfV77=state=>({schemaVersion:state.schemaVersion,maxRowid:state.windowFacts?.maxRowid??null,cohortCount:state.windowFacts?.cohortCount??null});
 const v77View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v77',chain:state.chain,facts:state.windowFacts,inert:{ok:inertProblemsV77(state).length===0,problems:inertProblemsV77(state)},beforeImage:imageOfV77(state)}:null;
 async function executeV77(command,{binding,ctx,params,clock,root}){
  ctx.window='v77';
@@ -3207,8 +3211,8 @@ async function executeV77(command,{binding,ctx,params,clock,root}){
    target:{name:PRODUCTION_DATABASE_NAME,uuid:PRODUCTION_DATABASE_ID},
    treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v77View(current),
    plan:{78:{remaining:current.schemaVersion===null?null:current.schemaVersion<78?[78]:[],...decideV77(current,{through:78})}},
-   unobservable:['Workflow instances','Scheduled Tasks','deployed Worker version','films inserted after the cohort ceiling'],
-   externalValidity:'No producer pause. A film inserted during the batch is outside the pre-batch rowid ceiling and does not fail preservation. A change to a pre-existing film column does. Discovery columns must stay NULL. The chain fingerprint is the exact film definition and index SQL.'};
+   unobservable:['Workflow instances','Scheduled Tasks','deployed Worker version','a live edit of a pre-existing film column'],
+   externalValidity:'No producer pause. Preservation of film is the pinned rowid ceiling plus COUNT(*) at that ceiling, and COUNT of non-null discovery columns. A film inserted after the pin is outside the cohort. The chain fingerprint is the DDL proof. A concurrent edit of an existing title is not a DDL failure.'};
  }
  if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
@@ -3223,7 +3227,7 @@ async function executeV77(command,{binding,ctx,params,clock,root}){
  if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
  const freshStartMs=clock();
  if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before78:mark};}
- const fresh=await readV77(binding,{root});
+ const fresh=await readV77(binding,{root,ceiling:current.windowFacts.maxRowid});
  const sendMs=clock();
  if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[],state:v77View(fresh),beforeImage:imageOfV77(current)});
  const again=decideV77(fresh,{through,start:item.from,apply:true});

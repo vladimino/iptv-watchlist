@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
 import {D1Error} from '../scripts/d1-adapter.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
@@ -82,14 +83,34 @@ const seed = file => sql(file, `INSERT INTO film (id,contract_version,canonical_
  const file = migrated(77);
  seed(file);
  const db = d1Standin(file);
- const rewritten = {prepare: text => db.prepare(text), async batch(statements) {
-  sql(file, "UPDATE film SET original_title='Changed' WHERE id='film:tmdb:1'");
-  await db.batch(statements);
- }};
- const failed = await stop(run(rewritten), 'landed_invariant_failed');
- assert.equal(failed.details.landing, 'landed');
- assert.ok(failed.details.problems.includes('existing_rows'));
- assert.equal(version(file), 78);
+ let contracts = 0;
+ const between = {prepare: text => {
+  const prepared = db.prepare(text);
+  return {bind(...bound) {
+   if (bound.length) throw new Error('window_binds_no_parameters');
+   if (text.includes('FROM schema_contract') && ++contracts === 2) sql(file, `INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdb:9',2,'Later','${T}');`);
+   return prepared.bind();
+  }};
+ }, batch: statements => db.batch(statements)};
+ const out = await run(between);
+ assert.equal(out.landing, 'landed', JSON.stringify(out));
+ assert.equal(out.invariants, 'hold', 'an insert between the two preflights stays outside the pinned ceiling');
+ assert.equal(sql(file, 'SELECT COUNT(*) AS n FROM film')[0].n, 3);
+ assert.equal(out.after.beforeImage.cohortCount, 2);
+}
+
+{
+ const file = migrated(77);
+ seed(file);
+ const db = d1Standin(file);
+ let batches = 0;
+ const broken = {prepare: text => {
+  if (text.startsWith('SELECT COUNT(*) AS n FROM film')) return {bind() { return {async all() { return {results: []}; }}; }};
+  return db.prepare(text);
+ }, async batch(statements) { batches += 1; return db.batch(statements); }};
+ await stop(run(broken), 'unknown_state');
+ assert.equal(batches, 0, 'a truncated count is not a cohort of length zero');
+ assert.equal(version(file), 77);
 }
 
 {
@@ -139,6 +160,23 @@ const seed = file => sql(file, `INSERT INTO film (id,contract_version,canonical_
  assert.ok(report.changed.some(name => name.includes('film')), JSON.stringify(report));
  void binding;
  void altered;
+}
+
+{
+ const file = migrated(77);
+ const size = 800;
+ sql(file, `WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<${size})
+  INSERT INTO film (id, contract_version, original_title, updated_at)
+  SELECT 'film:n:'||printf('%05d', i), 1, 'N', '${T}' FROM c`);
+ const vm = text => { const r = sqliteSync(['-bail', file], {input: '.stats vmstep\n' + text + ';\n', encoding: 'utf8'}); if (r.status) throw new Error(r.stderr); const m = /VM-steps:\s*(\d+)/.exec(String(r.stdout)); return Number(m[1]); };
+ const cap = sql(file, 'SELECT IFNULL(MAX(rowid),0) AS n FROM film')[0].n;
+ const steps = {
+  max: vm('SELECT IFNULL(MAX(rowid),0) AS n FROM film'),
+  count: vm('SELECT COUNT(*) AS n FROM film WHERE rowid <= ' + cap),
+ };
+ console.log('v77 cohort aggregates at ' + size + ':', JSON.stringify(steps));
+ assert.equal(steps.max < 5000, true, 'MAX(rowid) stays a ceiling read: ' + steps.max);
+ assert.equal(steps.count < size * 20, true, 'COUNT at the ceiling stays linear: ' + steps.count);
 }
 
 console.log('d1-migration-window-v77: ok');

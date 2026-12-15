@@ -81,6 +81,24 @@ const freezeOf=async(entries,frozenAt=FROZEN)=>{
  return {freeze:sealed.freeze,pin:{freezeDigest:sealed.freeze.digest,frozenAt,ruleDigest:await H.ruleDigest()}};
 };
 // A world: Films 1..count (tmdb claim, stored title/year), the legacy inference-only restriction, the retained Ratings pair. `n`: the number of pairs.
+function databaseThrough(version){
+ const file=path.join(root,'thru-'+version+'-'+(n++)+'.sqlite');
+ const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=version).sort();
+ assert.equal(chain.length,version,'the fixture is the real chain through '+version);
+ assert.equal(sqlite(file,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ assert.equal(sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
+ assert.equal(sqlite(file,VERIFY).status,0);
+ assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
+ assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
+ assert.equal(sqlite(file,BASELINE).status,0);
+ assert.equal(sqlite(file,"UPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1").status,0);
+ return file;
+}
+const worldThrough=(version,count=1,over={})=>{
+ const file=databaseThrough(version);
+ for(let k=1;k<=count;k++){seedFilm(file,k,{title:'Title '+k,year:2000+k,...(over.film||{})});legacyRestrict(file,{lid:'L'+k,tmdb:String(k)});seedRetained(file,k,over.retained||{});}
+ return file;
+};
 const world=(count=1,over={})=>{
  const file=database();
  for(let k=1;k<=count;k++){seedFilm(file,k,{title:'Title '+k,year:2000+k,...(over.film||{})});legacyRestrict(file,{lid:'L'+k,tmdb:String(k)});seedRetained(file,k,over.retained||{});}
@@ -113,4 +131,4 @@ const CORR={...REQ,lid:'L1',tmdb:'1',filmId:FID(1),correctionRef:'owner-approved
 const correct=(file,key,over={})=>H.correctHistoricalInferredClaim(over.env||envOf(file),{...CORR,evidenceKey:key,...over.args});
 const writeOne=async file=>{const w=await apply(file);assert.equal(w.state,'written',JSON.stringify(w));return w;};
 
-export {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,sha,T,FID,seedFilm,evidenceSql,legacyRestrict,REQ,ext,SRC_REF,BASIS,ENTRY,putDoc,getDoc,seedRetained,FROZEN,freezeOf,world,plan,apply,claims,histRows,completeIndex,authorityOf,receipts,snapshot,hookAfterPlan,memProgress,CORR,correct,writeOne};
+export {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,databaseThrough,envOf,q,sha,T,FID,seedFilm,evidenceSql,legacyRestrict,REQ,ext,SRC_REF,BASIS,ENTRY,putDoc,getDoc,seedRetained,FROZEN,freezeOf,world,worldThrough,plan,apply,claims,histRows,completeIndex,authorityOf,receipts,snapshot,hookAfterPlan,memProgress,CORR,correct,writeOne};

@@ -6,12 +6,12 @@ import {d1Standin} from './d1-standin.mjs';
 import * as R from '../scripts/historical-inferred-runner.mjs';
 import {readSchemaScope,schemaScopeHolds,sqlTokens,HISTORICAL_INFERRED_SCOPE_TABLES} from '../src/schema-scope.js';
 import {fenced} from '../src/canonical-mutations.js';
-import {sqlite,rows,envOf,T,world,freezeOf,ENTRY,authorityOf,memProgress,ext} from './historical-inferred-claim-support.mjs';
+import {sqlite,rows,envOf,T,world,worldThrough,freezeOf,ENTRY,authorityOf,memProgress,ext} from './historical-inferred-claim-support.mjs';
 
 const A='d'.repeat(40),B='e'.repeat(40),N=6,WIT='fresh',origin='historical_inferred_claim';
 const START=[...HISTORICAL_INFERRED_SCOPE_TABLES].sort();
-const stage=async(pre='')=>{
- const file=world(N),fp=await freezeOf(Array.from({length:N},(_,i)=>ENTRY(i+1)));
+const stage=async(pre='',version=null)=>{
+ const file=version==null?world(N):worldThrough(version,N),fp=await freezeOf(Array.from({length:N},(_,i)=>ENTRY(i+1)));
  if(pre)assert.equal(sqlite(file,pre).status,0,pre);
  const exact=(await R.buildManifest(envOf(file),{freeze:fp.freeze,pin:fp.pin,executable:A,actualExecutable:A,authority:authorityOf(file)})).manifest;
  const read=await readSchemaScope(envOf(file));assert.ok(read.scope,JSON.stringify(read));
@@ -257,12 +257,12 @@ for(const [name,body] of [
 
 // 10. AIR-930 regression of the failure being repaired: migration 0077 adds an index on a scoped table while a scoped run is stopped. Real chain fixture at exact v76, the REAL 0077 file applied, re-scope through scopeContinuation on a new executable.
 {
- const probe=world(1);
- const trg=String(rows(probe,"SELECT sql FROM sqlite_master WHERE type='trigger' AND name='schema_contract_no_downgrade'")[0].sql);
- const v76="DROP INDEX catalog_enrichment_state_repair;DROP TRIGGER schema_contract_no_downgrade;UPDATE schema_contract SET version=76 WHERE id=1;"+trg+";";
  const C='c'.repeat(40),M77=fs.readFileSync('migrations/0077_catalog_enrichment_repair_index.sql','utf8');
- const S=await stage(v76);
- assert.equal(authorityOf(S.file).schemaVersion,76);assert.ok(!S.scope.objects.some(o=>o[1]==='catalog_enrichment_state_repair'),'the v76 fixture has no 0077 index');
+ const S=await stage('',76);
+ assert.equal(authorityOf(S.file).schemaVersion,76);
+ assert.ok(!S.scope.objects.some(o=>o[1]==='catalog_enrichment_state_repair'),'the v76 fixture has no 0077 index');
+ assert.ok(!S.scope.objects.some(o=>o[1]==='film_discovery_order'),'the v76 fixture has no 0078 index');
+ assert.equal(rows(S.file,"SELECT COUNT(*) AS n FROM pragma_table_info('film') WHERE name='discovered_at_ms'")[0].n,0);
  // a confirmed prefix of two items on the scoped manifest, then the stopped third item with no effect and no receipt
  const adv=await S.run(S.scoped,undefined,{limit:2});assert.equal(adv.done,2);assert.equal(applied(S.file),2);
  const lineage={from:'a'.repeat(64),doneAtRecovery:0,settled:[]};
