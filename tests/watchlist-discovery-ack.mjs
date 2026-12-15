@@ -1,6 +1,7 @@
 // AIR-697 / ADR 0232: a pending acknowledgement is a receipt, the watermark does not leap, and retention does not delete the receipt.
 import {holdNames,holdRead} from './on-hold-chain.mjs';
 import {spawnSync} from 'node:child_process';
+import vm from 'node:vm';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -220,3 +221,100 @@ sqlite(late,"UPDATE letterboxd_slot SET status='finished', closed_at='"+T+"' WHE
 const lateSettled=await Ack.acknowledgeChange(d1Standin(late),{snapshotId:latePub.snapshotId,kind:lateChange.kind,lid:lateChange.lid,version:1,state:'settled',programmeGeneration:'prog-1',identity:'film:'+lateChange.lid,expectedIdentity:null,expectedProgramme:'prog-1',expectedRevision:1,metadataState:'ready',servingState:'absent'},{now:NOW,leaseId:'lease-1'});
 assert.equal(lateSettled.ok,true,JSON.stringify(lateSettled));
 assert.equal(rows(late,"SELECT slot_status, closed_at FROM watchlist_discovery_ack WHERE snapshot_id='"+latePub.snapshotId+"'")[0].slot_status,'finished');
+
+// A later receipt does not hide an earlier key: the scan has not passed that key. A refused write keeps the last confirmed key.
+const gapFile=fresh();
+assert.equal((await Ack.installWatermark(d1Standin(gapFile),{now:NOW,epoch:3})).outcome,'installed');
+const gapPub=await Watchlist.publishSnapshot(d1Standin(gapFile),[film(20),film(21)],{scanId:'gap',observedAt:T,runId:'run-gap',slotKey:SLOT},{now:NOW,epoch:3});
+const gapChanges=rows(gapFile,"SELECT kind, lid FROM watchlist_change WHERE snapshot_id='"+gapPub.snapshotId+"' ORDER BY kind, lid");
+assert.equal(gapChanges.length,2);
+sqlite(gapFile,"INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, slot_status, programme_generation, state, due_at, reason, revision, updated_at) VALUES ('"+gapPub.snapshotId+"','"+gapChanges[1].kind+"','"+gapChanges[1].lid+"',1,'"+SLOT+"','"+T+"','finished','prog-1','pending','"+DUE+"','pending',1,'"+T+"');");
+const recordedGap=await Ack.recordPendingReceipts(d1Standin(gapFile),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>NOW,limit:25});
+assert.equal(recordedGap.ok,true,JSON.stringify(recordedGap));
+assert.equal(recordedGap.recorded,1);
+assert.equal(rows(gapFile,"SELECT lid FROM watchlist_discovery_ack WHERE snapshot_id='"+gapPub.snapshotId+"' AND lid='"+gapChanges[0].lid+"'").length,1,'the earlier change is recorded even though the later one already has a receipt');
+const refuseFile=fresh();
+assert.equal((await Ack.installWatermark(d1Standin(refuseFile),{now:NOW,epoch:3})).outcome,'installed');
+const refusePub=await Watchlist.publishSnapshot(d1Standin(refuseFile),[film(30),film(31)],{scanId:'refuse',observedAt:T,runId:'run-refuse',slotKey:SLOT},{now:NOW,epoch:3});
+const refuseChanges=rows(refuseFile,"SELECT kind, lid FROM watchlist_change WHERE snapshot_id='"+refusePub.snapshotId+"' ORDER BY kind, lid");
+let ticks=0;
+const refusedScan=await Ack.recordPendingReceipts(d1Standin(refuseFile),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>ticks++?NOW+86400000*400:NOW,limit:25});
+assert.equal(refusedScan.ok,false);
+assert.equal(refusedScan.recorded,1);
+assert.equal(refusedScan.resumeAfter.lid,refuseChanges[0].lid);
+const resumed=await Ack.recordPendingReceipts(d1Standin(refuseFile),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>NOW,limit:25,afterVersion:refusedScan.resumeAfter.version,afterKind:refusedScan.resumeAfter.kind,afterLid:refusedScan.resumeAfter.lid});
+assert.equal(resumed.recorded,1);
+assert.equal(rows(refuseFile,"SELECT lid FROM watchlist_discovery_ack WHERE snapshot_id='"+refusePub.snapshotId+"' ORDER BY lid").map(row=>row.lid).join(','),refuseChanges.map(row=>row.lid).join(','));
+const heldFile=fresh();
+assert.equal((await Ack.installWatermark(d1Standin(heldFile),{now:NOW,epoch:3})).outcome,'installed');
+await Watchlist.publishSnapshot(d1Standin(heldFile),[film(40)],{scanId:'held',observedAt:T,runId:'run-held',slotKey:SLOT},{now:NOW,epoch:3});
+const heldScan=await Ack.recordPendingReceipts(d1Standin(heldFile),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>NOW,shouldStop:()=>true});
+assert.equal(heldScan.ok,true);
+assert.equal(heldScan.recorded,0);
+assert.equal(rows(heldFile,"SELECT COUNT(*) AS n FROM watchlist_discovery_ack")[0].n,0,'a stop before the write leaves the change without a receipt');
+assert.ok(heldScan.resumeAfter&&Number.isInteger(heldScan.resumeAfter.version));
+
+const covered=fresh();
+assert.equal((await Ack.installWatermark(d1Standin(covered),{now:NOW,epoch:3})).outcome,'installed');
+let coveredSql='';
+const sha='c'.repeat(64);
+for(let version=1;version<=129;version++){
+ const id='c'+version;
+ coveredSql+="INSERT INTO watchlist_staging (snapshot_id, attempt_id, expected_count, expected_sha256, started_at) VALUES ('"+id+"','a',0,'"+sha+"','"+T+"');";
+ coveredSql+="INSERT INTO watchlist_snapshot (snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key) VALUES ('"+id+"',"+version+",'scan','"+T+"','"+T+"',0,'"+sha+"',"+(version-1)+",'"+SLOT+"');";
+ coveredSql+="INSERT INTO watchlist_effect (snapshot_id, effect, status, attempts) VALUES ('"+id+"','discovery_handoff','pending',0);";
+}
+coveredSql+="INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES ('c129','added','early',0,NULL),('c129','added','late',1,NULL);";
+coveredSql+="INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, slot_status, programme_generation, state, due_at, reason, revision, updated_at) VALUES ('c129','added','late',129,'"+SLOT+"','"+T+"','finished','prog-1','pending','"+DUE+"','pending',1,'"+T+"');";
+sqlite(covered,coveredSql);
+let cursor=null,passes=0,got=null;
+while(passes<8){
+ got=await Ack.recordPendingReceipts(d1Standin(covered),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>NOW,limit:25,afterVersion:cursor?.version??null,afterKind:cursor?.kind??'',afterLid:cursor?.lid??''});
+ passes++;
+ if(got.recorded)break;
+ assert.equal(got.ok,true);
+ assert.ok(got.resumeAfter&&got.resumeAfter.version>(cursor?.version||0),'a covered page moves the confirmed cursor forward');
+ cursor=got.resumeAfter;
+}
+assert.equal(got.recorded,1);
+assert.ok(passes>1,'the hole is reached by continuing the cursor, not by one visit of every snapshot');
+assert.equal(rows(covered,"SELECT lid FROM watchlist_discovery_ack WHERE snapshot_id='c129' AND lid='early'").length,1);
+
+const pendingPlan=fresh();
+sqlite(pendingPlan,"UPDATE watchlist_discovery_wake SET mode='capture', generation=1 WHERE id=1; INSERT INTO watchlist_discovery_watermark (id, version, updated_at) VALUES (1,0,'"+T+"');");
+let planSql='';
+for(let version=1;version<=1000;version++){
+ const id='p'+version;
+ planSql+="INSERT INTO watchlist_staging (snapshot_id, attempt_id, expected_count, expected_sha256, started_at) VALUES ('"+id+"','a',0,'"+sha+"','"+T+"');";
+ planSql+="INSERT INTO watchlist_snapshot (snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key) VALUES ('"+id+"',"+version+",'scan','"+T+"','"+T+"',0,'"+sha+"',"+(version-1)+",'"+SLOT+"');";
+ planSql+="INSERT INTO watchlist_effect (snapshot_id, effect, status, attempts) VALUES ('"+id+"','discovery_handoff','pending',0);";
+}
+let changeSql="INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES ";
+const changeRows=[];
+for(let n=0;n<1500;n++)changeRows.push("('p1','added','k"+String(n).padStart(4,'0')+"',"+n+",NULL)");
+sqlite(pendingPlan,planSql+changeSql+changeRows.join(',')+';');
+const nextSql="SELECT snapshot_id, version FROM watchlist_snapshot WHERE version>0 ORDER BY version LIMIT 1";
+const planned=spawnSync('sqlite3',[pendingPlan],{input:'.stats on\n'+nextSql+';\nEXPLAIN QUERY PLAN '+nextSql+';',encoding:'utf8'}).stdout;
+const plannedSteps=Number(/Virtual Machine Steps:\s+(\d+)/.exec(planned)[1]);
+assert.ok(plannedSteps<500,'the next snapshot is one version seek: '+plannedSteps);
+assert.match(planned,/USING INDEX sqlite_autoindex_watchlist_snapshot_/);
+assert.doesNotMatch(planned,/USE TEMP B-TREE FOR ORDER BY/);
+const pageSql=Ack.UNACKNOWLEDGED_PAGE.replace(/\?/g,(function(){let i=0;const values=["'p1'","''","''",'25'];return ()=>values[i++];})());
+const tailSql=Ack.UNACKNOWLEDGED_PAGE.replace(/\?/g,(function(){let i=0;const values=["'p1'","'added'","'k1474'",'25'];return ()=>values[i++];})());
+const measured=spawnSync('sqlite3',[pendingPlan],{input:'.stats on\n'+pageSql+';\nEXPLAIN QUERY PLAN '+pageSql+';\n.stats on\n'+tailSql+';',encoding:'utf8'}).stdout;
+const stepLines=[...measured.matchAll(/Virtual Machine Steps:\s+(\d+)/g)].map(match=>Number(match[1])).filter(steps=>steps>0);
+assert.deepEqual(stepLines.length,2);
+assert.ok(stepLines[0]<800&&stepLines[1]<800,'a keyset page stays a short seek on an empty cursor and after a long prefix: '+stepLines.join(','));
+assert.match(measured,/USING COVERING INDEX sqlite_autoindex_watchlist_change_/);
+
+const world={console,globalThis:{}};
+world.globalThis=world;
+vm.runInContext(fs.readFileSync(new URL('../src/discovery.js',import.meta.url),'utf8'),vm.createContext(world));
+const idle={stage:'partial',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,legacyPending:false,error:null,receiptAfter:null,programmeRunId:'prog-1'};
+const doneHop=world.continuationAfterChunk(idle,3,'hop','2026-12-15T08:00:00.000Z','prog-1');
+const keptHop=world.continuationAfterChunk({...idle,receiptAfter:{version:4,kind:'added',lid:'early'}},3,'hop','2026-12-15T08:00:00.000Z','prog-1');
+assert.equal(doneHop.stage,'complete');
+assert.equal(keptHop.stage,'paused');
+assert.ok(keptHop.remainingChunks>0);
+assert.equal(world.continuationDecision(keptHop,Date.parse('2026-12-15T08:00:00.000Z')).run,true);
+assert.equal(world.continuationDecision(doneHop,Date.parse('2026-12-15T08:00:00.000Z')).run,false);

@@ -132,7 +132,7 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
  assert.ok(result.status);
  assert.deepEqual(acks(file),[]);
 }
-// A chunk whose persist deadline is already past still runs the replay slice, then leaves the receipt pending. The replay cursor is whatever that slice wrote; settlement does not replace it.
+// A chunk whose budget is already gone still runs the replay slice and writes no receipt. The saved status stays partial, with the safe receipt cursor, and the next same-run chunk records and settles that receipt once.
 {
  const {file}=await setup('0059_watchlist_discovery_ack.sql',{capture:true});
  const open=await chunkAgainst(file);
@@ -151,14 +151,106 @@ const shows=file=>sql(file,"SELECT COUNT(*) AS n FROM published_epg_show")[0].n;
   const report={films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,canonicalIdentity:'tmdb:101',shows:[]}]};
   const lease=await wrapped.acquireLease(env,{programmeRunId:RUN,role:'epg'});env.discoveryLease=lease.lease;
   try{
-   sql(file2,'DELETE FROM discovery_status');
+   sql(file2,"DELETE FROM discovery_status; DELETE FROM discovery_checkpoint; INSERT INTO discovery_status (id, programme_run_id, generation, retry_at, payload_json) VALUES (1, NULL, 0, NULL, NULL); INSERT INTO discovery_checkpoint (id, programme_run_id, generation, hop_id, payload_json) VALUES (1, NULL, 0, NULL, NULL);");
    const status=await context.resolveDiscoveryChunk(env,report,24,lease.lease,null,null,1);
-   return {status,assigns,file:file2};
+   const budgetHop=context.continuationAfterChunk(status,3,'hop',new Date().toISOString(),RUN);
+   const budgetDecision=context.continuationDecision(budgetHop,Date.now());
+   const conflictHop=context.continuationAfterChunk({...status,error:'admission_identity_conflict',retryAt:new Date(Date.now()+3600000).toISOString()},3,'hop',new Date().toISOString(),RUN);
+   const conflictDecision=context.continuationDecision(conflictHop,Date.now());
+   const stored=JSON.parse(sql(file2,'SELECT payload_json FROM discovery_status WHERE id=1')[0].payload_json);
+   const acksAfterStop=acks(file2);
+   const assignsAfterStop=assigns.length;
+   const conflictFile=file2+'.conflict';
+   fs.copyFileSync(file2,conflictFile);
+   const conflictStatus={...stored,error:'admission_identity_conflict',retryAt:new Date(Date.now()+3600000).toISOString()};
+   sql(conflictFile,"UPDATE discovery_status SET payload_json='"+JSON.stringify(conflictStatus).replaceAll("'","''")+"' WHERE id=1");
+   const conflictChunk=await context.resolveDiscoveryChunk({...env,DB:d1Standin(conflictFile)},report,24,lease.lease);
+   const continued=await context.resolveDiscoveryChunk(env,report,24,lease.lease);
+   const kept=sql(file2,'SELECT payload_json FROM discovery_status WHERE id=1')[0];
+   return {status,stored,continued,acksAfterStop,assignsAfterStop,budgetHop,budgetDecision,conflictHop,conflictDecision,conflictChunk,kept:kept?JSON.parse(kept.payload_json):null,file:file2};
   }finally{await wrapped.releaseLease(env,lease.lease);}
  })();
- assert.equal(stopped.status.replayAfter,open.status.replayAfter,'a settlement stop does not move the replay cursor');
- assert.deepEqual(acks(stopped.file),[{lid:'lb1',kind:'added',state:'pending',reason:'pending'}],'the receipt stays pending when the chunk deadline has passed');
- assert.equal(stopped.assigns.length,0,'no slot assignment starts after the deadline');
+ assert.equal(stopped.status.replayAfter,open.status.replayAfter,'a deadline before the receipt scan does not move the replay cursor');
+ assert.equal(stopped.status.stage,'partial');
+ assert.equal(typeof stopped.status.receiptAfter,'object');
+ assert.equal(Number.isInteger(stopped.status.receiptAfter?.version),true);
+ assert.deepEqual(stopped.acksAfterStop,[],'an expired budget writes no receipt');
+ assert.equal(stopped.assignsAfterStop,0,'no slot assignment starts after the deadline');
+ assert.equal(stopped.stored.stage,'partial');
+ assert.equal(Number.isInteger(stopped.stored.receiptAfter?.version),true,'the expired chunk persists the safe receipt cursor');
+ assert.equal(stopped.kept?.programmeRunId,RUN,'the continuation keeps the status checkpoint');
+ assert.equal(stopped.continued.replayAfter,open.status.replayAfter,'the continuation keeps the replay cursor');
+ assert.deepEqual(acks(stopped.file),[{lid:'lb1',kind:'added',state:'settled',reason:null}],'the next chunk of the same run records and settles the missing receipt once');
+ assert.equal(sql(stopped.file,"SELECT COUNT(*) AS n FROM watchlist_discovery_ack")[0].n,1);
+ assert.equal(stopped.budgetHop.retryAt,null,'a budget stop with a receipt cursor is not a provider backoff');
+ assert.equal(stopped.budgetDecision.run,true);
+ assert.equal(stopped.conflictHop.reason,'backoff');
+ assert.equal(stopped.conflictDecision.run,false,'an identity conflict still waits out its retry');
+ assert.equal(stopped.conflictChunk.checked,0,'a future identity retry does not enter the candidate walk');
+ assert.equal(stopped.conflictChunk.error,'admission_identity_conflict');
+ assert.ok(Date.parse(stopped.conflictChunk.retryAt)>Date.now());
+ assert.equal(stopped.continued.checked,0,'the owed receipt pass does not enter the candidate walk');
+ assert.equal(stopped.continued.error,'wall_budget');
+ assert.equal(stopped.continued.stage,stopped.kept.stage,'the stored and returned receipt pass name the same stage');
+ assert.equal(stopped.continued.hopId,stopped.kept.hopId);
+}
+// Two acquired hops. The second is the receipt-only pass: its status names that hop, and a crash after the status write is a completed chunk. A typed refusal of the status write does not checkpoint the new cursor.
+{
+ const file=(await setup('0059_watchlist_discovery_ack.sql',{capture:true})).file;
+ const env={DB:d1Standin(file),BUCKET:new MemoryBucket(),discoveryLease:null,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0};
+ const movie={id:101,title:'Film a',original_title:'Film a',release_date:'2001-05-01',runtime:90,genres:[],credits:{crew:[],cast:[]},translations:{translations:[]},alternative_titles:{titles:[]}};
+ let refuseStatus=false,checkpoints=[];
+ const context=vm.createContext({console,Date,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
+  fetch(url){const parsed=new URL(url);return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
+  DiscoveryAuthority:Authority,WatchlistDiscoveryAck:AckNs,WatchlistDiscoverySettle:SettleNs,WatchlistDiscoveryCoverage:CoverageNs,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
+  loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,shows:[]}]};if(key==='epg/published-generation.json')return {phase:'published',programmeRunId:RUN};const routed=await Authority.routeRead(target,key);return routed.handled?routed.value:null;},
+  saveJSON:async(target,key,value)=>{if(refuseStatus&&key==='epg/discovery-status.json'){const error=new Error('discovery_fence');error.code='discovery_fence';throw error;}const routed=await Authority.routeWrite(target,key,value);if(!routed.handled)throw new Error('not stored');}});
+ for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
+ const report={films:[{id:'member-1',tmdbId:'101',title:'Film a',original:'Film a',year:2001,runtime:90,canonicalIdentity:'tmdb:101',shows:[]}]};
+ const first=await Authority.acquireLease(env,{programmeRunId:RUN,role:'epg'});env.discoveryLease=first.lease;
+ const openedFirst=new Date(Date.now()-1000).toISOString();
+ const priorFirst=await context.readContinuation(env);
+ assert.equal(await context.replaceContinuation(env,{stage:'running',reason:null,at:openedFirst,hopId:first.lease.id,remainingChunks:3,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN},priorFirst.etag),true);
+ let firstStatus;
+ try{firstStatus=await context.resolveDiscoveryChunk(env,report,24,first.lease,async()=>{},null,1);}finally{await Authority.releaseLease(env,first.lease);}
+ assert.equal(firstStatus.hopId,first.lease.id);
+ const refusalFile=file+'.refusal';
+ fs.copyFileSync(file,refusalFile);
+ const second=await Authority.acquireLease(env,{programmeRunId:RUN,role:'epg'});
+ assert.notEqual(second.lease.id,first.lease.id,'the receipt pass takes a different hop');
+ env.discoveryLease=second.lease;
+ const openedSecond=new Date().toISOString();
+ await new Promise(resolve=>setTimeout(resolve,5));
+ const running={stage:'running',reason:null,at:openedSecond,hopId:second.lease.id,remainingChunks:3,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN};
+ const priorSecond=await context.readContinuation(env);
+ assert.equal(await context.replaceContinuation(env,running,priorSecond.etag),true);
+ let crashed=false;
+ try{
+  await context.resolveDiscoveryChunk(env,report,24,second.lease,async()=>{crashed=true;const error=new Error('lost');error.code='discovery_unavailable';throw error;});
+  assert.fail('a lost checkpoint reply must not look like a finished return');
+ }catch(error){assert.equal(error.code,'discovery_unavailable');}
+ assert.equal(crashed,true,'the status write happens before the continuation write');
+ const stored=JSON.parse(sql(file,'SELECT payload_json FROM discovery_status WHERE id=1')[0].payload_json);
+ const keptRunning=JSON.parse(sql(file,'SELECT payload_json FROM discovery_continuation WHERE id=1')[0].payload_json);
+ assert.equal(stored.hopId,second.lease.id);
+ assert.equal(stored.startedAt>=openedSecond,true);
+ assert.equal(typeof stored.finishedAt,'string');
+ assert.equal(stored.checked,0);
+ assert.equal(stored.error,firstStatus.error);
+ assert.equal(stored.retryAt,firstStatus.retryAt);
+ const health=context.continuationHealth(keptRunning,{id:second.lease.id,expiresAt:Date.now()-1},stored,Date.now(),RUN);
+ assert.equal(health.chunkCompleted,true,'the next advance recognises the hop whose status was stored');
+ assert.equal(health.failClosed,false);
+ const refusalEnv={...env,DB:d1Standin(refusalFile)};
+ const refusalLease=await Authority.acquireLease(refusalEnv,{programmeRunId:RUN,role:'epg'});
+ refusalEnv.discoveryLease=refusalLease.lease;
+ const before=sql(refusalFile,'SELECT payload_json FROM discovery_status WHERE id=1')[0].payload_json;
+ refuseStatus=true;checkpoints=[];
+ await assert.rejects(context.resolveDiscoveryChunk(refusalEnv,report,24,refusalLease.lease,async summary=>{checkpoints.push(summary);}));
+ assert.deepEqual(checkpoints,[],'a refused status write does not checkpoint the new cursor');
+ assert.equal(sql(refusalFile,'SELECT payload_json FROM discovery_status WHERE id=1')[0].payload_json,before);
+ await Authority.releaseLease(env,second.lease);
+ await Authority.releaseLease(refusalEnv,refusalLease.lease);
 }
 // The deadline moves when coverage starts, after the replay slice has run. The receipt stays pending and the replay cursor is the one that slice wrote.
 {

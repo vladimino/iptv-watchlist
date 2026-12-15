@@ -43,6 +43,7 @@ async function fenced(db,statements){
  if(typeof db.batch!=='function')return 'unavailable';
  try{await db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));return 'ok';}
  catch(error){
+  if(/write_uncertain|outcome is unknown/i.test(String(error?.message||error)))return 'uncertain';
   if(/CHECK constraint failed|UNIQUE constraint failed|FOREIGN KEY|watchlist_discovery_ack_regress|watchlist_discovery_watermark_leap|watchlist_discovery_wake_regress/i.test(String(error?.message||error)))return 'conflict';
   return 'unavailable';
  }
@@ -98,26 +99,42 @@ async function openWatchlist(db,ctx){
 
 const EPOCH="(SELECT COUNT(*) FROM letterboxd_sync_mode WHERE id=1 AND mode='cloudflare' AND epoch=?)=1";
 
-// Opens capture and installs the watermark at the current version in one batch. A promotion that already happened under capture is not baselined over.
+const whole=value=>Number.isInteger(value)&&value>=0;
+// The pins an approved activation binds into the batch. Absent for the historical callers, which keep the values `openWatchlist` just read.
+export function activationExpect(expect){
+ if(expect===undefined)return null;
+ if(!expect||typeof expect!=='object'||expect.wakeMode!=='off'||expect.watermarkRows!==0||expect.handoffRows!==0||expect.ackRows!==0)return false;
+ if(!whole(expect.schema)||!whole(expect.authorityGeneration)||!whole(expect.wakeGeneration)||!whole(expect.pointerVersion)||!whole(expect.epoch))return false;
+ return expect;
+}
+
+// Opens capture and installs the watermark at one version in one batch. With `ctx.expect` that version and every other pin are the approved values, re-checked inside the batch, not the values a later read happened to see. A watermark that already exists was committed by another call: `already_installed`, never this call's success.
 export async function installWatermark(source,ctx={}){
  const db=database(source);
+ const approved=activationExpect(ctx.expect);
+ if(approved===false)return {ok:false,reason:'pin_mismatch'};
  const schema=await readAckSchema(source);
  if(!schema.ok)return schema;
  if(!schema.present)return {ok:true,outcome:'absent'};
  const open=await openWatchlist(db,ctx);
  if(!open.ok)return open;
+ if(approved&&(open.generation!==approved.authorityGeneration||open.wakeGeneration!==approved.wakeGeneration||open.version!==approved.pointerVersion||open.epoch!==approved.epoch||open.mode!=='off'))return {ok:false,reason:'pin_mismatch'};
+ if(typeof ctx.beforeBatch==='function')await ctx.beforeBatch();
  const existing=await one(db,'SELECT version FROM watchlist_discovery_watermark WHERE id=1');
- if(existing)return {ok:true,outcome:'installed',version:Number(existing.version)};
+ if(existing)return {ok:true,outcome:'already_installed',version:Number(existing.version),committed:false};
  const captured=await one(db,"SELECT 1 AS n FROM watchlist_effect WHERE effect='discovery_handoff'");
- if(open.mode==='capture'||captured)return {ok:false,reason:'captured'};
+ if((open.mode==='capture'&&!approved)||captured)return {ok:false,reason:'captured'};
+ const pins=approved||{authorityGeneration:open.generation,wakeGeneration:open.wakeGeneration,pointerVersion:open.version,epoch:open.epoch};
  const stamp=iso(ctx.now??Date.now());
+ const guard="(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1 AND (SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode='off' AND generation=?)=1 AND (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=?)=1 AND (SELECT COUNT(*) FROM watchlist_discovery_watermark)=0 AND (SELECT COUNT(*) FROM watchlist_effect WHERE effect='discovery_handoff')=0 AND (SELECT COUNT(*) FROM watchlist_discovery_ack)=0 AND "+EPOCH+(approved?" AND (SELECT version FROM schema_contract WHERE id=1)=? AND (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='watchlist_discovery_ack_lid' AND tbl_name='watchlist_discovery_ack')=1 AND (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='watchlist_change_lid' AND tbl_name='watchlist_change')=1":"");
  const outcome=await fenced(db,[
-  [GUARD("(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)=1 AND (SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode='off' AND generation=?)=1 AND (SELECT COUNT(*) FROM watchlist_current WHERE id=1 AND version=?)=1 AND (SELECT COUNT(*) FROM watchlist_discovery_watermark)=0 AND (SELECT COUNT(*) FROM watchlist_effect WHERE effect='discovery_handoff')=0 AND "+EPOCH),[open.generation,open.wakeGeneration,open.version,open.epoch]],
+  [GUARD(guard),[pins.authorityGeneration,pins.wakeGeneration,pins.pointerVersion,pins.epoch,...(approved?[approved.schema]:[])]],
   ["UPDATE watchlist_discovery_wake SET mode='capture', generation=generation+1, updated_at=? WHERE id=1 AND mode='off'",[stamp]],
-  ['INSERT INTO watchlist_discovery_watermark (id, version, updated_at) VALUES (1, ?, ?)',[open.version,stamp]],
+  ['INSERT INTO watchlist_discovery_watermark (id, version, updated_at) VALUES (1, ?, ?)',[pins.pointerVersion,stamp]],
  ]);
- if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
- return {ok:true,outcome:'installed',version:open.version};
+ if(outcome==='uncertain')return {ok:false,reason:'uncertain',committed:null};
+ if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable',committed:false};
+ return {ok:true,outcome:'installed',version:pins.pointerVersion,committed:true};
 }
 
 // One exact change becomes a durable receipt. Pending is a receipt. Settlement and a due re-pin both require the identity and programme pin the row already stores.
@@ -150,12 +167,13 @@ export async function acknowledgeChange(source,{snapshotId,kind,lid,version,stat
  const serving=servingGuard?servingClauses({...servingGuard,programmeGeneration}):{sql:'',binds:[]};
  const mutation=existing
   ?["UPDATE watchlist_discovery_ack SET identity=?, programme_generation=?, state=?, due_at=?, reason=?, breach=COALESCE(?, breach), metadata_state=?, serving_state=?, revision=revision+1, updated_at=?, closed_at=COALESCE(closed_at,(SELECT closed_at FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL)), slot_status=CASE WHEN closed_at IS NULL THEN COALESCE((SELECT status FROM letterboxd_slot WHERE slot_key=watchlist_discovery_ack.slot_key AND closed_at IS NOT NULL), slot_status) ELSE slot_status END WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=? AND state='pending' AND programme_generation=? AND identity IS ? AND revision=? AND "+settledOk+(occurrenceLive?OCCURRENCE_LIVE:'')+(identityLive?IDENTITY_LIVE:'')+serving.sql,[identity,programmeGeneration,state,dueAt,reason,breach,metadataState,servingState,stamp,snapshotId,kind,lid,version,expectedProgramme,expectedIdentity,expectedRevision,state,identity,metadataState,servingState,...(identityLive?[identity]:[]),...serving.binds]]
-  :["INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, closed_at, slot_status, identity, programme_generation, state, due_at, reason, breach, metadata_state, serving_state, revision, updated_at) SELECT c.snapshot_id, c.kind, c.lid, s.version, s.slot_key, s.committed_at, slot.closed_at, COALESCE(slot.status,'unclosed'), ?, ?, 'pending', ?, ?, ?, ?, ?, 1, ? FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id AND s.version=? AND s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) JOIN watchlist_effect e ON e.snapshot_id=c.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' LEFT JOIN letterboxd_slot slot ON slot.slot_key=s.slot_key WHERE c.snapshot_id=? AND c.kind=? AND c.lid=?",[identity,programmeGeneration,dueAt,reason,breach,metadataState,servingState,stamp,version,snapshotId,kind,lid]];
+  :["INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, closed_at, slot_status, identity, programme_generation, state, due_at, reason, breach, metadata_state, serving_state, revision, updated_at) SELECT c.snapshot_id, c.kind, c.lid, s.version, s.slot_key, s.committed_at, slot.closed_at, COALESCE(slot.status,'unclosed'), ?, ?, 'pending', ?, ?, ?, ?, ?, 1, ? FROM watchlist_change c JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id AND s.version=? AND s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) JOIN watchlist_effect e ON e.snapshot_id=c.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' LEFT JOIN letterboxd_slot slot ON slot.slot_key=s.slot_key WHERE c.snapshot_id=? AND c.kind=? AND c.lid=? ",[identity,programmeGeneration,dueAt,reason,breach,metadataState,servingState,stamp,version,snapshotId,kind,lid]];
  if(stop())return {ok:false,reason:'stopped'};
  if(typeof ctx.beforeBatch==='function')await ctx.beforeBatch();
  if(stop())return {ok:false,reason:'stopped'};
  const outcome=await timed(()=>fenced(db,[fence,proved,...(serving.proof?[serving.proof]:[]),mutation,[FENCE_SQL,[]]]));
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
+ if(!existing&&!(await one(db,'SELECT 1 AS n FROM watchlist_discovery_ack WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=?',[snapshotId,kind,lid,version])))return {ok:false,reason:'conflict'};
  return {ok:true};
 }
 
@@ -301,31 +319,66 @@ export async function readUnsettledOccurrences(source,{limit=50,after=null}={}){
 
 // A receipt is recorded due now: the same chunk settles it without a deliberate wait. Settlement reschedules an unresolved one with its own due time.
 const PENDING_RECEIPT_DUE_MS=0;
-const UNACKNOWLEDGED="SELECT c.snapshot_id AS snapshot_id, c.kind AS kind, c.lid AS lid, s.version AS version FROM watchlist_snapshot s JOIN watchlist_effect e ON e.snapshot_id=s.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending' JOIN watchlist_change c ON c.snapshot_id=s.snapshot_id WHERE s.version>(SELECT version FROM watchlist_discovery_watermark WHERE id=1) AND NOT EXISTS (SELECT 1 FROM watchlist_discovery_ack a WHERE a.snapshot_id=c.snapshot_id AND a.kind=c.kind AND a.lid=c.lid AND a.watchlist_version=s.version) ORDER BY s.version, c.kind, c.lid LIMIT ?";
+const KEY_BUDGET=25;
+// The next snapshot version is one seek on the unique version index. A version that is not a pending handoff is confirmed in that one read and the cursor moves past it; the seek does not filter by scanning every later version.
+const NEXT_SNAPSHOT="SELECT snapshot_id AS snapshot_id, version AS version FROM watchlist_snapshot WHERE version>? ORDER BY version LIMIT 1";
+const EFFECT_PENDING="SELECT 1 AS n FROM watchlist_effect WHERE snapshot_id=? AND effect='discovery_handoff' AND status='pending'";
+// One seek on the change primary key, strictly after the last key this call has confirmed. Existing receipts are included: a key that already has a receipt is confirmed and the cursor moves past it, and a key that has none is recorded. A later receipt never hides an earlier key, because the scan has not passed that key yet.
+export const UNACKNOWLEDGED_PAGE="SELECT c.kind AS kind, c.lid AS lid FROM watchlist_change c WHERE c.snapshot_id=? AND (c.kind, c.lid)>(?, ?) ORDER BY c.kind, c.lid LIMIT ?";
+const HAS_RECEIPT="SELECT 1 AS n FROM watchlist_discovery_ack WHERE snapshot_id=? AND kind=? AND lid=? AND watchlist_version=?";
 
 // The current lawful Discovery owner records one pending receipt per captured change that has none. Bounded, oldest version first, idempotent: a change that already has a receipt is not read again.
 // A refused or conflicting write stops the batch and is reported; it never throws and never settles anything.
-export async function recordPendingReceipts(source,{leaseId,programmeGeneration,clock=Date.now,limit=25}={}){
+export async function recordPendingReceipts(source,{leaseId,programmeGeneration,clock=Date.now,limit=25,afterVersion=null,afterKind='',afterLid='',shouldStop=()=>false}={}){
  const db=database(source);
  const schema=await readAckSchema(source);
  if(!schema.ok)return schema;
- if(!schema.present)return {ok:true,outcome:'absent',recorded:0};
+ if(!schema.present)return {ok:true,outcome:'absent',recorded:0,resumeAfter:null};
  if(typeof leaseId!=='string'||!leaseId||typeof programmeGeneration!=='string'||!programmeGeneration)return {ok:false,reason:'shape'};
- let wake,rows;
+ const stop=typeof shouldStop==='function'?shouldStop:()=>false;
+ let wake;
  try{
   wake=await one(db,"SELECT mode FROM watchlist_discovery_wake WHERE id=1");
-  if(wake?.mode!=='capture')return {ok:true,outcome:'off',recorded:0};
-  if(!await one(db,'SELECT 1 AS n FROM watchlist_discovery_watermark WHERE id=1'))return {ok:false,reason:'uninstalled'};
-  rows=await many(db,UNACKNOWLEDGED,[Math.max(1,Math.min(100,Number(limit)||25))]);
+  if(wake?.mode!=='capture')return {ok:true,outcome:'off',recorded:0,resumeAfter:null};
+  const mark=await one(db,'SELECT version FROM watchlist_discovery_watermark WHERE id=1');
+  if(!mark)return {ok:false,reason:'uninstalled'};
+  const cap=Math.max(1,Math.min(100,Number(limit)||25));
+  let cursor={version:Number.isInteger(afterVersion)?afterVersion:Number(mark.version),kind:typeof afterKind==='string'?afterKind:'',lid:typeof afterLid==='string'?afterLid:''};
+  let resume={...cursor};
+  let recorded=0,examined=0,finished=false;
+  while(recorded<cap&&examined<KEY_BUDGET&&!stop()){
+   const floor=cursor.kind||cursor.lid?cursor.version-1:cursor.version;
+   const head=await one(db,NEXT_SNAPSHOT,[floor]);
+   if(!head){finished=true;break;}
+   const version=Number(head.version);
+   const pending=await one(db,EFFECT_PENDING,[head.snapshot_id]);
+   if(!pending){cursor={version,kind:'',lid:''};resume={...cursor};examined++;continue;}
+   const keyKind=cursor.version===version?cursor.kind:'';
+   const keyLid=cursor.version===version?cursor.lid:'';
+   const room=KEY_BUDGET-examined;
+   const page=await many(db,UNACKNOWLEDGED_PAGE,[head.snapshot_id,keyKind,keyLid,room]);
+   if(!page.length){cursor={version,kind:'',lid:''};resume={...cursor};examined++;continue;}
+   let halted=false;
+   for(const row of page){
+    if(stop()||examined>=KEY_BUDGET){halted=true;break;}
+    examined++;
+    const have=await one(db,HAS_RECEIPT,[head.snapshot_id,row.kind,row.lid,version]);
+    if(!have&&recorded>=cap){halted=true;break;}
+    if(!have){
+     const now=clock();
+     const result=await acknowledgeChange(source,{snapshotId:head.snapshot_id,kind:row.kind,lid:row.lid,version,state:'pending',dueAt:iso(now+PENDING_RECEIPT_DUE_MS),programmeGeneration,reason:'pending'},{leaseId,now});
+     if(!result.ok)return {ok:false,reason:result.reason,recorded,resumeAfter:resume};
+     recorded++;
+    }
+    cursor={version,kind:row.kind,lid:row.lid};
+    resume={...cursor};
+   }
+   if(halted||stop())break;
+   if(page.length<room){cursor={version,kind:'',lid:''};resume={...cursor};}
+  }
+  const more=!finished&&await one(db,NEXT_SNAPSHOT,[cursor.kind||cursor.lid?cursor.version-1:cursor.version]);
+  return {ok:true,outcome:recorded?'recorded':'none',recorded,resumeAfter:more?resume:null};
  }catch{return {ok:false,reason:'unavailable'};}
- let recorded=0;
- for(const row of rows){
-  const now=clock();
-  const result=await acknowledgeChange(source,{snapshotId:row.snapshot_id,kind:row.kind,lid:row.lid,version:Number(row.version),state:'pending',dueAt:iso(now+PENDING_RECEIPT_DUE_MS),programmeGeneration,reason:'pending'},{leaseId,now});
-  if(!result.ok)return {ok:false,reason:result.reason,recorded};
-  recorded++;
- }
- return {ok:true,outcome:recorded?'recorded':'none',recorded};
 }
 
 // The Watchlist-side post-close step, called by the existing fast, hourly, direct and Sync-close wake path. It advances the contiguous watermark one version at a time while the next

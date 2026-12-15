@@ -8,7 +8,7 @@
 //   (the owner value comes from owner_review_entry, which stays authoritative in its own domain), and re-read the marker generation after
 //   the reads so a result that straddles a marker move is refused (film_person_generation_moved).
 // - Person grouping stays derived (ADR 0058/0059/0062): a Person is the role-specific record person:<role>/<key>; nothing here merges people.
-import {database,failed,many,readAuthority,readSource} from './film-person-authority.js';
+import {database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
 import {FILM_TITLE_POLICY,filmTitlePolicyId} from './film-title-policy.js';
 import {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
 import {catalogReaderGate} from './canonical-catalog-reader.js';
@@ -31,7 +31,7 @@ async function gateD1(env){
  return gate;
 }
 async function confirm(env,gate){
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
 }
 
@@ -213,8 +213,8 @@ export async function readFilms(env,requested){
 // stored localization projection or the search index is stale. The Ratings bridge (src/ratings-film-labels.js) and the Events title presentation call it; the dark search reader injects it. It writes nothing and makes no external call.
 // -> {generation, resolverVersion, titles: Map(filmId -> {value, tier, source, held, rejected, ownerConflict?})}; tier 'owner_conflict' is title_conflict, tier 'none' with no value is title_missing.
 // `resolverVersion` is the wire identity of the shared display-title policy (`filmTitlePolicyId(FILM_TITLE_POLICY)` of src/film-title-policy.js, `fixed_order/v1`), the descriptor AIR-808 owns and shares.
-export async function displayTitles(env,requested){
- const gate=await gateD1(env);
+export async function displayTitles(env,requested,proven){
+ const gate=proven?.state==='open'&&Number.isInteger(proven.generation)?proven:await gateD1(env);
  const db=database(env);
  const list=ids(requested,FILM);
  const titles=await resolved(env,db,'film',list);
