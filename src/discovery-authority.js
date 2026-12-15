@@ -2226,11 +2226,36 @@ const CATALOG_FIELD_NAME=/^[A-Za-z][A-Za-z0-9]{0,31}$/;
 function catalogFieldsOf(options){
  const fields=options?.fields;
  if(!Array.isArray(fields)||!fields.length||fields.length>16||!fields.every(name=>typeof name==='string'&&CATALOG_FIELD_NAME.test(name)))return null;
- return [...new Set([...fields,'canonicalIdentity','tmdbId'])];
+ const names=[...new Set([...fields,'canonicalIdentity','tmdbId'])];
+ const requested=options?.wideFields;
+ if(requested==null)return {names,wide:null,needle:null};
+ // A wide list that is not a subset of the named fields keeps every named field. Dropping it would change the film.
+ if(!Array.isArray(requested)||!requested.every(name=>typeof name==='string'&&names.includes(name)))return {names,wide:null,needle:null};
+ const ids=options?.wideTmdbIds;
+ if(!Array.isArray(ids))return {names,wide:null,needle:null};
+ const clean=[];const seen=new Set();
+ for(const id of ids){
+  const text=String(id);
+  if(!/^[1-9]\d{0,11}$/.test(text)||seen.has(text))continue;
+  seen.add(text);clean.push(text);
+  // Above this the candidate list is no longer a small programme set. Extract every named field so the answer stays the same.
+  if(clean.length>8000)return {names,wide:null,needle:null};
+ }
+ return {names,wide:new Set(requested),needle:','+clean.join(',')+','};
 }
 // `json_valid` (one argument) accepts RFC 8259 text only, never the JSON5 that json_extract would also read; the CASE keeps json_type/json_extract from raising on a row it rejects, so one bad payload is a typed
 // per-row failure below, never a statement error and never a reason to read the whole catalog. Supported invariant: stored payloads are JSON.stringify output (the only writer).
-const catalogFieldColumns=fields=>'json_valid(payload_json) AS ok, '+fields.map((name,index)=>`CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.${name}') END AS t${index}, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.${name}') END AS v${index}`).join(', ');
+// `wide` columns are extracted only when `tmdb_id` sits in the comma-wrapped candidate list. One statement, so the catalog snapshot fence is unchanged. The needle is bound once per wide column.
+function catalogFieldColumns(fields,wide,needle){
+ const params=[];
+ const sql=fields.map((name,index)=>{
+  const gated=wide&&wide.has(name);
+  const gate=gated?"json_valid(payload_json) AND instr(?, ',' || CAST(tmdb_id AS TEXT) || ',')>0":'json_valid(payload_json)';
+  if(gated){params.push(needle,needle);}
+  return `CASE WHEN ${gate} THEN json_type(payload_json,'$.${name}') END AS t${index}, CASE WHEN ${gate} THEN json_extract(payload_json,'$.${name}') END AS v${index}`;
+ }).join(', ');
+ return {sql:'json_valid(payload_json) AS ok, '+sql,params};
+}
 function filmFromFields(row,fields){
  if(row.ok!==1)throw new Error('payload is not strict JSON');
  const film={};
@@ -2246,10 +2271,11 @@ async function readCatalog(env,gate,options=null){
  const started=Date.now();
  // The SQL projection is chosen from plain data properties only (a descriptor read runs no accessor): an over-cap read still does not look at the options (a getter is not run), as before.
  const own=name=>{const descriptor=options&&typeof options==='object'?Object.getOwnPropertyDescriptor(options,name):null;return descriptor&&'value' in descriptor?descriptor.value:undefined;};
- const fields=typeof own('project')==='function'?catalogFieldsOf({fields:own('fields')}):null;
+ const projectedFields=typeof own('project')==='function'?catalogFieldsOf({fields:own('fields'),wideFields:own('wideFields'),wideTmdbIds:own('wideTmdbIds')}):null;
+ const fields=projectedFields?.names||null;
  let rows=null;
  // A failed projected statement (availability, resource or response limit) is a typed failure, never a retry of the whole 32 MB catalog: that would rebuild the allocation this projection removes, during the failure.
- if(fields){try{rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+catalogFieldColumns(fields)+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');}catch(error){throw failed('discovery_unavailable',error);}}
+ if(fields){try{const columns=catalogFieldColumns(fields,projectedFields.wide,projectedFields.needle);rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id',columns.params);}catch(error){throw failed('discovery_unavailable',error);}}
  const projected=rows!==null;
  if(!projected)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
  if(rows.length>READ_CAP){logCatalogRead(rows.length,started,null);throw failed('discovery_bounded');}

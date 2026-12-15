@@ -308,6 +308,17 @@ function catalogBridgeIds({catalog,programme,watchlist,index,film}){
  for(const id of Object.keys(index||{}))ids.push(String(id));
  return ids;
 }
+// Finds metadata is posters, Letterboxd links and the lid bridge of films the response can still offer, plus programme, watchlist and the view index.
+// A non-airing admission stays in the catalog skeleton for the global title checks. Its canonical metadata row is not loaded: the admission itself is the lid witness, and a candidate's own claims still expand through the existing external-id walk.
+function findsMetadataIds(catalog,programme,watchlist,index,airing){
+ const ids=catalogBridgeIds({programme,watchlist,index});
+ for(const film of Object.values(catalog||{})){
+  if(film?.id==null)continue;
+  const offered=airing?film.tmdbId!=null&&(airing.get(String(film.tmdbId))||[]).length>0:Array.isArray(film.shows)&&film.shows.length>0;
+  if(offered)ids.push(String(film.id));
+ }
+ return ids;
+}
 async function catalogMetadataRead(env,ids){
  if(typeof CanonicalCatalogReader==='undefined')return {gate:null,records:(await loadJSON(env,'metadata.json'))||{}};
  const gate=await CanonicalCatalogReader.catalogReaderGate(env);
@@ -1008,9 +1019,13 @@ async function catalogAvailableRoute(env){
   others=Promise.all([watchlistLoad,predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
   others.catch(()=>{});
   programme=await programmeRead;
-  const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,publication.authority==='d1'&&!!pinnedRunId);
+  const completedOnly=publication.authority==='d1'&&!!pinnedRunId;
+  const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,completedOnly);
   [catalog,[watchlist,index,profile,titleExclusion]]=await Promise.all([pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)),others]);
-  const read=await catalogMetadataRead(env,catalogBridgeIds({catalog,programme,watchlist,index}));
+  const airing=completedOnly&&programme?.runId===pinnedRunId?completedShowsByTmdb(programme):completedOnly?new Map():null;
+  const metadataIds=findsMetadataIds(catalog,programme,watchlist,index,airing);
+  try{console.log(JSON.stringify({event:'finds_catalog_shape',films:catalog&&typeof catalog==='object'?Object.keys(catalog).length:0,wide:airing?airing.size:null,metadataIds:metadataIds.length}));}catch{/* a count is not part of the answer */}
+  const read=await catalogMetadataRead(env,metadataIds);
   metadata=read.records;metaGate=read.gate;
  }catch(error){
   const refused=discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error);
@@ -1128,9 +1143,12 @@ const AVAILABLE_SKELETON_FIELDS=['id','tmdbId','canonicalIdentity','title','orig
 // (eligibility, policy exclusion, the title suppressor, posters and the response). On the D1 published path shows come from the programme, so the
 // admission payload's show history is not selected. The R2 copy still projects in process and keeps `shows`.
 const AVAILABLE_CATALOG_FIELDS=['id','title','original','aliases','year','runtime','genres','genreIds','overview','synopsis','normalizedTitle','categories','poster','url','directors','actors'];
+// Wide columns are the ones a non-airing film never reaches: policy exclusion, posters and the response. Title, original, aliases and year stay on every row because the global namesake and alias-year checks read them.
+const AVAILABLE_WIDE_FIELDS=['runtime','genres','genreIds','overview','synopsis','normalizedTitle','categories','poster','url','directors','actors'];
 function availableCatalogProjection(programme,programmeRunId,completedOnly){
  const completed=completedOnly?(programme?.runId===programmeRunId?completedShowsByTmdb(programme):new Map()):null;
- return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS}:{}),project:film=>{
+ const wideTmdbIds=completed?[...completed.keys()]:null;
+ return {...(completedOnly?{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds}:{}),project:film=>{
   if(!film||typeof film!=='object')return film;
   const airs=completed?film.tmdbId!=null&&(completed.get(String(film.tmdbId))||[]).length>0:Array.isArray(film.shows)&&film.shows.length>0;
   if(airs)return film;
