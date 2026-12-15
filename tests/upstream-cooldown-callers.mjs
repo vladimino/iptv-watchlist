@@ -117,6 +117,7 @@ const headers429 = seconds => ({status: 429, headers: {'Retry-After': String(sec
   const watchlist = await import('../src/letterboxd-sync-watchlist.js');
   assert.deepEqual(watchlist.classifyScanFailure(Object.assign(new Error('x'), {code: 'upstream_cooldown'})), {outcome: 'rate_limited', reason: 'upstream_cooldown'});
   assert.deepEqual(watchlist.classifyScanFailure(new Error('Source HTTP 429: /x')), {outcome: 'rate_limited', reason: 'http_429'}, 'today\'s 429 is unchanged');
+  assert.deepEqual(watchlist.classifyScanFailure(Object.assign(new Error('Source HTTP 403: /x'), {code: 'challenge', status: 403})), {outcome: 'unavailable', reason: 'challenge'});
   // without a coordinator (null) the request is today's
   sent = []; answer = () => new Response('<html></html>', {status: 200});
   assert.equal(await run("getHTML('https://letterboxd.com/demo/watchlist/')"), '<html></html>'); assert.equal(sent.length, 1);

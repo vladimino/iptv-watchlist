@@ -29,9 +29,29 @@ const ports=p=>({diary:ratingsSlotPhase({ratings:p.api,fenceGuard:guard,phase:'d
  assert.equal(p.state.run.state,'running','phase 1 left the run for phase 3');
  out=await removal.run(ctx());assert.equal(out.done,false);assert.equal(p.state.run.state,'finished');
  out=await removal.run(ctx());assert.deepEqual([out.done,out.outcome],[true,'done']);
- // every pipeline call carried the Letterboxd epoch guard, hard, in the env
  assert.ok(p.state.envs.every(env=>env.ratingsFence?.hard===true&&env.ratingsFence.guard[1][0]===4),'every pipeline write rides the mode-epoch guard');
  assert.ok(p.state.envs.every(env=>env.producerFence?.kind==='letterboxd'&&env.producerFence.epoch===4),'canonical writes the pipeline makes carry the producer fence too');
+}
+// 1b. A Diary failure that already moved the run to removal is not a finished Ratings phase, and a cooldown skip is not an HTTP 429. Zero pages are not a success.
+{
+ const blocked={runId:'b',state:'running',phase:'removal',slotKey:'2026-11-21T1030',checkpoint:{diaryPagesRead:0,removalChecked:0},diary:{outcome:'blocked',stopReason:'http_403_page_1',counts:{pages:0}}};
+ let out=await ports(pipeline(blocked)).diary.run(ctx());
+ assert.deepEqual([out.done,out.outcome,out.reason],[true,'blocked','http_403']);
+ const challenge={...blocked,diary:{outcome:'blocked',stopReason:'challenge_page_1',counts:{pages:0}}};
+ out=await ports(pipeline(challenge)).diary.run(ctx());
+ assert.deepEqual([out.outcome,out.reason],['blocked','challenge']);
+ const cooled={...blocked,diary:{outcome:'rate_limited',stopReason:'upstream_cooldown_page_1'}};
+ out=await ports(pipeline(cooled)).diary.run(ctx());
+ assert.deepEqual([out.outcome,out.reason],['rate_limited','upstream_cooldown']);
+ const limited={...blocked,diary:{outcome:'rate_limited',stopReason:'http_429_page_1'}};
+ out=await ports(pipeline(limited)).diary.run(ctx());
+ assert.deepEqual([out.outcome,out.reason],['rate_limited','http_429']);
+ const empty={runId:'e',state:'running',phase:'removal',slotKey:'2026-11-21T1030',checkpoint:{diaryPagesRead:0},diary:{outcome:'recent_window',stopReason:'recent_window_only',counts:{pages:0}}};
+ out=await ports(pipeline(empty)).diary.run(ctx());
+ assert.equal(out.outcome,'error');
+ const read={runId:'r',state:'running',phase:'removal',slotKey:'2026-11-21T1030',checkpoint:{diaryPagesRead:1},diary:{outcome:'recent_window',stopReason:'recent_window_only',counts:{pages:1}}};
+ out=await ports(pipeline(read)).diary.run(ctx());
+ assert.equal(out.outcome,'finished','a real Diary read, including no rating changes, is a success');
 }
 // 2. Phase 3 does nothing without this slot's run, and never starts one.
 {
@@ -56,6 +76,10 @@ const ports=p=>({diary:ratingsSlotPhase({ratings:p.api,fenceGuard:guard,phase:'d
  p=errored('blocked');out=await ports(p).diary.run(ctx());assert.deepEqual([out.outcome,out.reason],['blocked','upstream_blocked']);
  out=await ports(p).removal.run(ctx());assert.equal(out.outcome,'deferred','a blocked run defers the reconciliation, it does not fail it');
  p=errored('rate_limited');out=await ports(p).diary.run(ctx());assert.deepEqual([out.outcome,out.reason],['rate_limited','http_429']);assert.equal(out.pausedUntil,T('2026-11-21T16:30:00Z'));
+ p=pipeline({runId:'e',state:'error',phase:'done',cause:'rate_limited',slotKey:'2026-11-21T1030',checkpoint:{},diary:{outcome:'rate_limited',stopReason:'upstream_cooldown_page_1'},removal:{pausedUntil:'2026-11-21T16:30:00.000Z'}});
+ out=await ports(p).diary.run(ctx());assert.deepEqual([out.outcome,out.reason],['rate_limited','upstream_cooldown'],'a terminal cooldown skip is not rewritten as http_429');
+ p=pipeline({runId:'e',state:'error',phase:'done',cause:'blocked',slotKey:'2026-11-21T1030',checkpoint:{},diary:{outcome:'blocked',stopReason:'challenge_page_1'}});
+ out=await ports(p).diary.run(ctx());assert.deepEqual([out.outcome,out.reason],['blocked','challenge']);
  out=await ports(p).removal.run(ctx());assert.equal(out.outcome,'deferred');
  p=errored('failed');out=await ports(p).diary.run(ctx());assert.equal(out.outcome,'error');out=await ports(p).removal.run(ctx());assert.equal(out.outcome,'error');
  for(const reason of ['lease_lost','unknown','run_mismatch','not_running','storage_unsupported']){
