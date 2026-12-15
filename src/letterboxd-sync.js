@@ -936,6 +936,8 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
     else if (!slot && now - current.dueAt > LIMITS.startupGraceMs) health = 'late';
     else if (lastClosed && lastClosed.status === 'error') health = 'failed';
     else if (missedRecent) health = 'missed';
+    // Closing the slot is scheduler liveness. Both sources failing to update is not a healthy data outcome, even when the slot status is `finished` (a Diary block does not cancel the Watchlist attempt, so the slot can still close).
+    else if (lastClosed?.closedAt && !['finished', 'noop'].includes(lastClosed.ratings.outcome) && !['committed', 'no_change'].includes(lastClosed.watchlist.outcome)) health = 'degraded';
     else health = slot?.closedAt ? 'healthy' : 'waiting';
   } else if (mode.mode === 'switching') health = 'switching';
   // AIR-571 M1: the root mirror's own health (`mirror_stale` is independent of the slot health). Read only; a failed read is reported as unreadable.

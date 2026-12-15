@@ -307,6 +307,16 @@ export async function recordMirror(source,{outcome,snapshotId,lastSuccessAt,gene
  return changed>0?{ok:true,applied:true}:{ok:true,applied:false,reason:'not_owed'};
 }
 
+// Footer freshness under an open D1 Watchlist: the snapshot success clock and the last attempt, not the EPG sync time. null unless the marker is d1 and writes are open. `{unreadable:true}` when the read fails. Read only.
+export async function membershipFreshness(source){
+ const db=database(source);
+ if(!db)return null;
+ try{
+  const row=await one(db,"SELECT c.last_success_at AS last_success_at, c.last_attempt_at AS last_attempt_at, c.last_attempt_outcome AS last_attempt_outcome, a.mode AS mode, a.writes AS writes FROM watchlist_current c, watchlist_authority a WHERE c.id=1 AND a.id=1");
+  if(!row||row.mode!=='d1'||row.writes!=='open')return null;
+  return {lastSuccessAt:row.last_success_at??null,lastAttemptAt:row.last_attempt_at??null,lastAttemptOutcome:row.last_attempt_outcome??null};
+ }catch{return {unreadable:true};}
+}
 // The exact pointer a scan started from, and the guard that re-asserts it in the batch of a replay (AIR-571 M1 review): {version, snapshotId, lastSuccessAt, revision, generation} | null.
 export async function pointerPin(source){
  const db=database(source);
