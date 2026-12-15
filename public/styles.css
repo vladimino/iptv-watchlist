@@ -293,9 +293,10 @@ html.events-screen .event-head{display:flex;flex-wrap:wrap;align-items:center;ju
 .catalog-switch{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}.catalog-switch[hidden]{display:none}
 .catalog-switch .search-scope{min-height:32px}
 .search-scope:focus-visible,.catalog-button:focus-visible,.catalog-sort select:focus-visible{outline:2px solid var(--lime);outline-offset:3px}
-.workspace.is-catalog .filters>:not(.activity){display:none}
-.workspace.is-catalog .filter-toggle{display:none}
-.workspace.is-catalog .results>:not(#catalog-search){display:none!important}
+/* Film and Events screens keep the established live sidebar: the catalog presentation only applies on the home screen. */
+html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filters>:not(.activity){display:none}
+html:not(.film-screen):not(.events-screen) .workspace.is-catalog .filter-toggle{display:none}
+html:not(.film-screen):not(.events-screen) .workspace.is-catalog .results>:not(#catalog-search){display:none!important}
 .catalog-search[hidden]{display:none}
 .catalog-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 16px;margin:0 0 8px}
 .catalog-head h2{font-size:18px;margin:0}

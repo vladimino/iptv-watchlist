@@ -471,6 +471,26 @@ const searchOf=h=>h.calls.map(call=>new URL(call.url,'https://x').searchParams);
  }
 }
 
+// 2.12 (review P1.2a) the URL and the return target follow the displayed query even when the programme never became ready
+{
+ const h=harness({href:'https://iptv.example/?catalog=1&q=old&csort=alphabetical',query:'old'});
+ queued(h,200,page(['film:a']));
+ h.controller.bind();h.controller.start();await h.flush();
+ h.controller.sync('новый запрос');
+ const url=new URL(h.location.href);
+ assert.equal(url.searchParams.get('q'),'новый запрос','q in the URL is the displayed query at once (no programme writer involved)');
+ assert.equal(url.searchParams.get('catalog'),'1');assert.equal(url.searchParams.get('csort'),'alphabetical','the order is kept');
+ assert.deepEqual([...url.searchParams.keys()].sort(),['catalog','csort','q'],'only the catalog parameters and q: no programme filter is serialized');
+ h.controller.sync('');
+ assert.equal(new URL(h.location.href).searchParams.has('q'),false,'an emptied query leaves the URL');
+ // closing the surface does not touch q: the programme owns it again
+ h.controller.sync('abc');h.controller.setMode(false);
+ const closed=new URL(h.location.href);
+ assert.equal(closed.searchParams.get('q'),'abc');assert.equal(closed.searchParams.has('catalog'),false);
+}
+// the presentation rules apply to the home screen only: the Film and Events screens keep the established live sidebar
+for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.match(rule,/html:not\(\.film-screen\):not\(\.events-screen\)/,'catalog presentation is scoped to the home screen: '+rule.trim());
+
 // ---- 3. app.js with the controller wired in -------------------------------------------------------------------------------------
 {
  const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n';

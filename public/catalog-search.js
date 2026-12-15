@@ -31,10 +31,15 @@ const CatalogSearch=(()=>{
   const params=new URLSearchParams(String(search||'').replace(/^\?/,''));
   return {on:params.get('catalog')==='1',sort:params.get('csort')==='alphabetical'?'alphabetical':'relevance'};
  }
- function locationFor(href,{on,sort}){
+ // While the surface is open it also owns `q` (the shared search text), so the URL and the `return` target of an opened Film are right even when the
+ // programme has not finished loading and its own URL writer (`syncUrl`) is still refusing to run. Only `q` is written, never a programme filter.
+ function locationFor(href,{on,sort,query}){
   const url=new URL(href,'https://iptv.local');
   url.searchParams.delete('catalog');url.searchParams.delete('csort');
-  if(on){url.searchParams.set('catalog','1');if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');}
+  if(on){
+   url.searchParams.set('catalog','1');if(sort==='alphabetical')url.searchParams.set('csort','alphabetical');
+   if(typeof query==='string'){url.searchParams.delete('q');if(query)url.searchParams.set('q',query);}
+  }
   return url.pathname+url.search+url.hash;
  }
 
@@ -178,7 +183,7 @@ const CatalogSearch=(()=>{
   }
   function writeLocation(){
    if(!deps.href||!deps.replace)return;
-   const target=locationFor(deps.href(),{on:model.on,sort:model.sort});
+   const target=locationFor(deps.href(),{on:model.on,sort:model.sort,query:model.query});
    const here=(()=>{const url=new URL(deps.href(),'https://iptv.local');return url.pathname+url.search+url.hash;})();
    if(target!==here)deps.replace(target);
   }
@@ -241,7 +246,7 @@ const CatalogSearch=(()=>{
     if(next===model.query)return;
     model.query=next;
     if(!model.on){return;}
-    invalidate();paint();schedule();
+    invalidate();writeLocation();paint();schedule();
    },
    setMode(on,{write=true}={}){
     const flag=!!on;
