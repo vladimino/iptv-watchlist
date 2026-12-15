@@ -52,6 +52,7 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const foreign=(observations||[]).filter(item=>item.fact!=='rating'&&item.fact!=='watched'&&item.fact!=='watchlist');
  if(foreign.length)throw refuse('stage_a_unrouted');
  const watchlist=(observations||[]).filter(item=>item.fact==='watchlist');
+ const record={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb!=null?String(links.tmdb):null},identity:identity||null,lidOnly:lidOnly===true,attach:attach||null,rewrite:rewrite===true};
  if(!personal.length&&watchlist.length){
   if(archive)return {handled:true,result:{factKey,filmId:null,record,outcomes:[],relational:true,watchlist:'not_applied'}};
   return {handled:false};
@@ -63,7 +64,6 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const ownerGuard=(scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
  const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
  const guards=[...guardsFromEnv(env),...ownerGuards,...(extra||[])];
- const record={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb!=null?String(links.tmdb):null},identity:identity||null,lidOnly:lidOnly===true,attach:attach||null,rewrite:rewrite===true};
  if(!personal.length){
   if(watchlist.length)return {handled:false};
   if(!record.links.letterboxd&&record.links.tmdb==null)return {handled:false};

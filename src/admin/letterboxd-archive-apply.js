@@ -56,6 +56,16 @@ function lbaWritableFilms(comparison){
   return {...film,facts,effectiveOn,outcomes:(film.outcomes||[]).filter(entry=>entry.fact!=='watchlist')};
  }).filter(film=>Object.keys(film.facts).length);
 }
+async function lbaHistoricalPlan(comparison,chunkIndex,planHash){
+ const batches=LetterboxdArchiveApply.splitBatches(LetterboxdArchiveApply.comparedFilms(comparison.items));
+ const batch=batches.find(item=>item.chunk===chunkIndex);
+ if(!batch)return null;
+ const hash=await adminDigest(LetterboxdArchiveApply.planText(batch.items));
+ if(hash!==planHash)return null;
+ const records=[];
+ for(const film of batch.films)records.push({id:film.lid,version:await adminDigest(LetterboxdArchiveApply.versionText(film))});
+ return {kind:'facts',batch,planHash:hash,records};
+}
 async function lbaChunkPlan(comparison,chunkIndex){
  const batches=LetterboxdArchiveApply.splitBatches(lbaWritableFilms(comparison));
  const batch=batches.find(item=>item.chunk===chunkIndex);
@@ -429,14 +439,18 @@ async function lbaApplyCommit(request,env,url){
   if(stored.record.receipt)return json({mode:'apply',writes:false,replayed:true,receipt:stored.record.receipt,baseline:stored.record.baseline,state:stored.record.state});
   const comparison=await lbaCompare(env,opened.parsed,opened.origin);
   if(comparison.consistency?.status!=='stable')return lbaRefuse('record_changed',409);
-  const plan=await lbaResolvePlan(comparison,stored.record.chunk,stored.record.planHash,opened.origin.sha256);
+  let plan=await lbaResolvePlan(comparison,stored.record.chunk,stored.record.planHash,opened.origin.sha256);
   const pin=plan&&plan.kind==='candidates'?plan.pin:lbaProgrammePin(comparison);
   if(!pin||pin!==stored.record.programmeRunId)return lbaRefuse('stale_pin',409);
-  if(!plan)return lbaRefuse('record_changed',409);
   const now=new Date().toISOString();
   const own=await lbaOwnBaseline(env,opened.origin.sha256,stored.record.chunk,stored.record.planHash);
   if(own.error)return json({error:'storage_error'},500);
   if(own.foreign)return lbaRefuse('idempotency_conflict',409);
+  // A fresh plan omits watchlist once Stage A is open, so its hash differs from a scope issued before the flip. The
+  // issued scope is recovered only when this action's own intent or sealed receipt still names that hash. The writer
+  // then drops watchlist and does not replace the stored hash.
+  if(!plan&&stored.record.state==='running'&&(own.intent||own.receipt))plan=await lbaHistoricalPlan(comparison,stored.record.chunk,stored.record.planHash);
+  if(!plan)return lbaRefuse('record_changed',409);
   // A running action whose own intent or receipt is already stored has written some of the versions a fresh read would
   // hash. Those versions are not a new scope. The issued scope still has to match, and a newer observation is kept by
   // the baseline merge. An action that has not opened an intent still uses the fresh versions.
