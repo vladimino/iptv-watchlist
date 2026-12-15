@@ -30,6 +30,10 @@ export const LOOKUP_PROBE_LIMIT=LOOKUP_ROW_CAP+1;
 // No ORDER BY: film_external_id_by_scheme_value is (scheme, value) on a rowid table, so ordering by film_id would sort every match before LIMIT. The reader sorts the accepted rows itself.
 export const VALUE_LOOKUP_SQL="SELECT film_id, trusted, conflicting FROM film_external_id WHERE scheme = ? AND value = ? LIMIT ?";
 export const INDEX_PRESENT_SQL="SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?";
+export const FILM_COUNT_SQL="SELECT COUNT(*) AS n FROM film";
+// The preflight is these statements and nothing after them. The database id is the wrangler binding, re-checked live; it is not a second copy of authority.
+export const PREFLIGHT_DATABASE_NAME='iptv';
+export const PREFLIGHT_DATABASE_ID='3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb';
 
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
 const TMDB=/^[1-9]\d{0,11}$/;
@@ -235,6 +239,29 @@ export function estimateCost({filmRows,valueLookups}){
 }
 
 // `rows` is the result of VALUE_LOOKUP_SQL with LIMIT LOOKUP_PROBE_LIMIT. One extra row means the cap overflowed; the statement did not read past that limit.
+export function preflightPlan(){
+ return {
+  databaseName:PREFLIGHT_DATABASE_NAME,
+  databaseId:PREFLIGHT_DATABASE_ID,
+  statements:[
+   ...REQUIRED_INDEXES.map(name=>({kind:'index',sql:INDEX_PRESENT_SQL,name})),
+   {kind:'count',sql:FILM_COUNT_SQL},
+  ],
+  statementCap:REQUIRED_INDEXES.length+1,
+  filmRowStop:FILM_ROW_STOP,
+  bodyRead:false,
+ };
+}
+
+// `indexes` is one boolean per REQUIRED_INDEXES, in that order. `rowsRead` is the sum of D1 meta.rows_read. `continue` still does not authorize a body pass.
+export function preflightDecision({indexes,filmCount,rowsRead}){
+ if(!Array.isArray(indexes)||indexes.length!==REQUIRED_INDEXES.length||indexes.some(present=>present!==true))return 'missing_index';
+ if(!Number.isInteger(filmCount)||filmCount<0)return 'count_unreadable';
+ if(filmCount>FILM_ROW_STOP)return 'film_row_stop';
+ if(!Number.isInteger(rowsRead)||rowsRead<0||rowsRead>FILM_ROW_STOP+REQUIRED_INDEXES.length)return 'rows_read_stop';
+ return 'continue';
+}
+
 export function acceptLookup(rows){
  if(!Array.isArray(rows)||rows.length>=LOOKUP_PROBE_LIMIT)return {ok:false,stop:'lookup_row_cap'};
  const sorted=[...rows].sort((left,right)=>String(left.film_id??left.filmId)<String(right.film_id??right.filmId)?-1:String(left.film_id??left.filmId)>String(right.film_id??right.filmId)?1:0);

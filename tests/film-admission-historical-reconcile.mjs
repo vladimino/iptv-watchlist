@@ -6,7 +6,21 @@ import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {claimProvenanceOf} from '../src/historical-inferred-claim.js';
 import {spawnSync} from 'node:child_process';
-import {ALIAS_PAGE_SQL,ALIAS_RANGE_COUNT_SQL,CLAIMS_PAGE_SQL,FILM_PAGE_SQL,LOOKUP_PROBE_LIMIT,REDIRECT_PAGE_SQL,REQUIRED_INDEXES,VALUE_LOOKUP_SQL,acceptLookup,aggregate,classifyCorpus,classifyFilm,comparePasses,estimateCost,privateDigest,reconcilePages} from '../src/film-admission-historical-reconcile.js';
+import {ALIAS_PAGE_SQL,ALIAS_RANGE_COUNT_SQL,CLAIMS_PAGE_SQL,FILM_COUNT_SQL,FILM_PAGE_SQL,FILM_ROW_STOP,INDEX_PRESENT_SQL,LOOKUP_PROBE_LIMIT,PREFLIGHT_DATABASE_ID,REDIRECT_PAGE_SQL,REQUIRED_INDEXES,VALUE_LOOKUP_SQL,acceptLookup,aggregate,classifyCorpus,classifyFilm,comparePasses,estimateCost,preflightDecision,preflightPlan,privateDigest,reconcilePages} from '../src/film-admission-historical-reconcile.js';
+
+const envelope=preflightPlan();
+assert.equal(envelope.databaseId,PREFLIGHT_DATABASE_ID);
+assert.equal(envelope.databaseName,'iptv');
+assert.equal(envelope.statementCap,6);
+assert.equal(envelope.bodyRead,false);
+assert.deepEqual(envelope.statements.map(item=>item.kind),['index','index','index','index','index','count']);
+assert.ok(envelope.statements.slice(0,5).every(item=>item.sql===INDEX_PRESENT_SQL));
+assert.equal(envelope.statements.at(-1).sql,FILM_COUNT_SQL);
+assert.equal(envelope.statements.some(item=>item.sql.includes('film_external_id')||item.sql.includes('film_alias')),false);
+assert.equal(preflightDecision({indexes:[true,true,true,true,true],filmCount:406,rowsRead:411}),'continue');
+assert.equal(preflightDecision({indexes:[true,true,true,true,false],filmCount:1,rowsRead:1}),'missing_index');
+assert.equal(preflightDecision({indexes:[true,true,true,true,true],filmCount:FILM_ROW_STOP+1,rowsRead:10}),'film_row_stop');
+assert.equal(preflightDecision({indexes:[true,true,true,true,true],filmCount:10,rowsRead:FILM_ROW_STOP+6}),'rows_read_stop');
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-s9-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
