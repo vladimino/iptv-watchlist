@@ -10,7 +10,7 @@ The two `INSERT INTO film_person_cas` shapes with the footprint (36 executions /
 
 ## Steady-state probes
 
-`catalogFilmIdentityProofs` and the other catalog reads opened with `readAuthority` and then called it again to compare state and generation. The second call walked `sqlite_master` and `schema_contract` although the fence uses neither. It now calls `readServedMarker`: one fresh read of the marker, fence and baseline rows. A missing table fails that read closed. It is not `readWriterGate` and it does not return a version. The opening `readAuthority`, pins, reports and preflight are unchanged.
+`catalogFilmIdentityProofs` and the other catalog reads opened with `readAuthority` and then called it again to compare state and generation. The second call walked `sqlite_master` and `schema_contract` although the fence uses neither. It now calls `readServedMarker`: one fresh read of the marker, fence and baseline rows. A missing table on the local stand-in repeats the opening classification. It is not `readWriterGate` and it does not return a version. The opening `readAuthority`, pins, reports and preflight are unchanged. Offline statement counts on the sqlite stand-in: a 50-id ratings label page 34 to 32, the events label page 36 to 32, one Started title read 30 to 26, and that read after one route admission 36 to 30. These are statement counts, not billed reads.
 
 `readUniversal` (`CAPABILITY_SQL` in `src/catalog-enrichment-store.js`, the universal capability probe) keeps a positive object-set answer inside an existing `gateReuse`. The control row, including `universal_enabled`, is read on every call. Absent, partial and unreadable answers are not kept.
 
