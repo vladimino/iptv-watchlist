@@ -16,9 +16,10 @@
 
 1. The call runs under a guard that logs one `catalog_enrichment_orchestration_failed` event (fixed `phase`, instance, round, `class` of `d1_overloaded`, `d1_error` or `other`; never the message; no D1 write).
 2. The instance holds on the existing 1, 5, 15, 60 minute tiers with a `hold-N` platform event wait. The wait writes nothing, so it does not depend on a successful park write, and a kick ends it early. The next round reads control and the run record afresh.
-3. Nothing is repeated blindly: no compare-and-swap, create or drain step is retried; committed work is not replayed; a successor, owner or version witness is never overwritten.
+3. Nothing is repeated blindly: no compare-and-swap, create or drain step is retried; committed work is not replayed; a successor, owner or version witness is never overwritten. After a hold the first control read also reads the run record afresh: a record naming another instance ends this instance as `superseded` without moving anything; a refused `settle` (false) ends it the same way; a recovered handover creates the successor only while the control is still `active` (otherwise `handover_held`, the record stays for the standing recovery).
 4. A handover swap with an unknown outcome (committed, reply lost) is decided by a fresh readback of the run record after the hold: if the record names the successor, the successor is created (idempotent by id); if not, the instance decides again; if the readback cannot be read, the instance ends as `handover_unconfirmed` and the standing recovery (reconcile and `kick`) takes over.
-5. An unreadable re-check is unknown: it never seals and never answers `idle`.
+5. The orchestration verdict keeps four values (held / proven idle / runnable / unknown). An unreadable capability or a failed strict future-retry read is `unknown`: it never seals, never answers `idle` and never parks as "nothing runnable"; the instance holds and works on from fresh reads.
+6. Every orchestration decision that can change the control flow (`rec-N`, `ctl-N`, `ho-N`, `hb-N`, `pk-N`, `idl-N`) is made inside a Workflow step whose callback never throws and whose outcome is cached under a round-indexed name, so a body re-entry takes the same branch and never starts a drain, or repeats a handover swap, that the original path did not execute. Cost: a few extra platform steps per round, no extra D1 statements on the healthy path.
 6. No scheduler, queue, permanent pause, schema, tick state or flag is added. The orchestration hold counter resets with every drain step that did not end in `error_backoff`; the 64-round cap bounds a repeated outage.
 
 ## Proof
@@ -29,5 +30,5 @@
 
 - Which call threw in production, and whether the hold on the first tier is enough to clear a 10-second overload window in every case: the log of the next occurrence names the phase.
 - That this removes every orphan tick: an orphan also arises when the drain step's own tick close fails under storage unavailability, which this change deliberately leaves unknown.
-- A replayed instance body (after a platform restart) re-evaluates its non-step reads; as before, a hold taken in the original run is not a recorded step result.
+- Replay stability holds for the decisions listed above through the cached step outcomes; the best-effort `settle` calls around holds are not cached and may run again on a replay (they only ever move a record that names this instance).
 - No production effect is claimed: natural acceptance is the next ordinary instances and, when an overload occurs, the logged phase and a hold instead of an `errored` instance.

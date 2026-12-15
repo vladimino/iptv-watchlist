@@ -243,6 +243,102 @@ for(const mode of ['before','after']){
  assert.equal(events.filter(event=>event.phase==='control').length,64);
 }
 
+// ---- review P1.1: after an orchestration hold the instance resumes only while the record still names it; a newer owner is never touched ----
+{
+ const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
+ const newer=file=>sqlite(file,`UPDATE projection_run SET summary_json='{"phase":"running","instance":"ce-00000007","seq":7,"wakeAt":null,"successor":null,"at":"${T}"}' WHERE projection='${RUN_RECORD}'`);
+ for(const mode of ['before','after']){
+  const w=world({films:6});await W.kick(w.env,{clock});
+  const step=mockStep({wait:async name=>{if(name.startsWith('hold-'))newer(w.file);throw new Error('timeout');}});
+  inject(w,[{when:runRecordWrite,mode,times:1}]);
+  const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{budget:small})));
+  assert.equal(out.stop,'superseded',mode);
+  assert.equal(record(w.file).instance,'ce-00000007',mode+': the newer owner\'s record is untouched (seq '+record(w.file).seq+')');assert.equal(record(w.file).seq,7);
+  assert.deepEqual(w.created,['ce-00000001'],mode+': nothing was created for the superseded instance');
+ }
+ // a pause during the handover hold, swap committed: the record stays, nothing is created
+ {
+  const w=world({films:6});await W.kick(w.env,{clock});
+  const step=mockStep({wait:async name=>{if(name.startsWith('hold-'))sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");throw new Error('timeout');}});
+  inject(w,[{when:runRecordWrite,mode:'after',times:1}]);
+  const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{budget:small})));
+  assert.equal(out.stop,'handover_held');assert.deepEqual(w.created,['ce-00000001']);
+ }
+ // a settle that is refused (the record names another owner) ends the instance on the park path as well
+ {
+  const w=world({films:2});await W.kick(w.env,{clock});
+  const step=mockStep({wait:async name=>{if(name.startsWith('hold-')||name.startsWith('park-'))newer(w.file);throw new Error('timeout');}});
+  inject(w,[{when:controlRead,mode:'before',times:1}]);
+  const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream())));
+  assert.equal(out.stop,'superseded','the first fresh control read after the hold also reads the record');
+  assert.equal(record(w.file).instance,'ce-00000007');
+ }
+}
+
+// ---- review P1.2: an UNKNOWN verdict is neither idle nor a seal nor a proven-no-work park (real swallowed failures) ----
+{
+ const afterRetire=/^UPDATE projection_run SET summary_json/;
+ const cases=[
+  {name:'unreadable capability',universal:false,rule:{when:sql=>/SELECT state,universal_enabled FROM catalog_enrichment_control/.test(sql),mode:'before',times:1,armOn:afterRetire}},
+ ];
+ for(const item of cases){
+  const w=world({films:2,universal:item.universal});await W.kick(w.env,{clock});
+  const step=mockStep();
+  const stats=inject(w,[item.rule]);
+  const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream())));
+  assert.equal(stats.fired,1,item.name);
+  assert.equal(holds(step).length>=1,true,item.name+': the unknown verdict held instead of answering idle');
+  assert.equal(holds(step)[0][0],'hold-0',item.name);
+  assert.ok(step.log.some(entry=>entry[0]==='do'&&entry[1]==='drain-1'),item.name+': the instance worked on');
+  assert.equal(out.stop,'idle',item.name+': and only a later PROVEN verdict ended it');
+ }
+}
+
+// ---- review P1.3: decisions are stable across a body re-entry with cached steps ----
+function cachingStep({abortAfter=null,cache=new Map(),wait}={}){
+ const ran=[];
+ return {cache,ran,
+  do:async(name,fn)=>{if(cache.has(name))return cache.get(name);ran.push(name);const out=await fn();cache.set(name,out);if(name===abortAfter)throw new Error('evicted');return out;},
+  waitForEvent:async(name,options)=>{if(cache.has(name))return;ran.push(name);if(wait)await wait(name,options);cache.set(name,true);},
+ };
+}
+{
+ // failure BEFORE a drain: control read fails in round 0, hold-0, drain-1 completes; the body is re-entered with a healthy store
+ const w=world({films:4});await W.kick(w.env,{clock});
+ const first=cachingStep({abortAfter:'drain-1'});
+ inject(w,[{when:controlRead,mode:'before',times:1}]);
+ await assert.rejects(logged(()=>W.run(w.env,{instance:'ce-00000001'},first,deps(upstream()))),/evicted/);
+ assert.ok(first.ran.includes('drain-1')&&!first.ran.includes('drain-0'));
+ const before=metaCount(w.file);
+ w.env.DB=d1Fresh(w);
+ const second=cachingStep({cache:first.cache});
+ const out=await logged(()=>W.run(w.env,{instance:'ce-00000001'},second,deps(upstream())));
+ assert.ok(!second.ran.includes('drain-0'),'the re-entry never starts a drain the original path never executed: '+second.ran.join(','));
+ assert.ok(!second.ran.includes('drain-1')&&!second.ran.includes('ctl-0')&&!second.ran.includes('hold-0'),'completed steps came from the cache: '+second.ran.join(','));
+ assert.ok(metaCount(w.file)>=before);void out;
+}
+for(const owner of ['same','changed']){
+ // failure AFTER a completed drain and a committed handover swap (reply lost); the re-entry sees a recovered D1 and, in one case, a changed owner
+ const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
+ const w=world({films:6});await W.kick(w.env,{clock});
+ let hoName=null;
+ const first=cachingStep({});
+ const origDo=first.do;first.do=async(name,fn)=>{const out=await origDo(name,fn);if(name.startsWith('ho-')){hoName=name;throw new Error('evicted');}return out;};
+ inject(w,[{when:runRecordWrite,mode:'after',times:1}]);
+ await assert.rejects(logged(()=>W.run(w.env,{instance:'ce-00000001'},first,deps(upstream(),{budget:small}))),/evicted/);
+ assert.ok(hoName,'the handover step ran');
+ w.env.DB=d1Fresh(w);
+ if(owner==='changed')sqlite(w.file,`UPDATE projection_run SET summary_json='{"phase":"running","instance":"ce-00000007","seq":7,"wakeAt":null,"successor":null,"at":"${T}"}' WHERE projection='${RUN_RECORD}'`);
+ const second=cachingStep({cache:first.cache});
+ const stats2=inject(w,[]);
+ const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},second,deps(upstream(),{budget:small})));
+ assert.ok(!second.ran.includes(hoName),'the committed swap step is not run again');
+ assert.equal(stats2.executed.filter(entry=>runRecordWrite(entry.sql,entry.params)).length,0,'no record write on the re-entry');
+ if(owner==='same'){assert.equal(out.stop,'handover');assert.deepEqual(w.created,['ce-00000001','ce-00000002']);}
+ else{assert.equal(out.stop,'superseded');assert.deepEqual(w.created,['ce-00000001']);assert.equal(record(w.file).instance,'ce-00000007');}
+}
+function d1Fresh(w){return d1Standin(w.file);}
+
 // ---- an unknown phase name never reaches the log ----
 assert.deepEqual([...W.ORCHESTRATION_PHASES].sort(),[...new Set(W.ORCHESTRATION_PHASES)].sort());
 
