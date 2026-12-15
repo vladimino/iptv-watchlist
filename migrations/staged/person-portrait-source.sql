@@ -1,8 +1,7 @@
--- STAGED, UNNUMBERED, NOT APPLIED (AIR-757, card S6 of ADR 0236 decision 8; AIR-898 prepares the admission text and reserves no number).
+-- STAGED CARRIER of numbered migration 0079 (AIR-757, card S6 of ADR 0236 decision 8; the owner assigned 0079 to AIR-898 on 15 Dec 2026).
 -- The schema carrier of the Canonical Person primary portrait source rows: one row per (record_id, source), exactly as decision 8 prescribes.
--- This file reserves NO number and writes NO schema_contract row. The refusing predecessor guard and the version bump are built by
--- scripts/person-portrait-source-candidate.mjs from this carrier, with the predecessor passed in; they are not part of this file and they are
--- not a numbered migration. A deploy does not apply it and nothing in the Worker writes the table until that numbered apply has happened; the
+-- This file writes NO schema_contract row. The refusing predecessor guard and the version bump live in migrations/0079_person_portrait_source.sql,
+-- which is not applied. A deploy does not apply either file, and nothing in the Worker writes the table until that numbered apply has happened; the
 -- Person lane's portrait writer fails closed while the table is absent, the canonical reader reports the portrait absent, and merge/split skip
 -- the denormalized copy - the proven inert state before the apply. Offline proof: tests/person-portrait.mjs applies this file explicitly on top
 -- of the numbered chain; tests/person-portrait-source-candidate.mjs applies the guarded candidate.

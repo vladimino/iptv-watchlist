@@ -3332,17 +3332,35 @@ export function chainReportV78(state,{root=ROOT,alternateDecision=V58_ALTERNATE_
  for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
  return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
 }
+async function filmCeilingV78(binding,ceiling){
+ const cap=Number.isInteger(ceiling)?rawNonnegative(ceiling):await countFactV77(binding,'SELECT IFNULL(MAX(rowid),0) AS n FROM film');
+ const cohortCount=await countFactV77(binding,'SELECT COUNT(*) AS n FROM film WHERE rowid <= '+cap);
+ return {maxRowid:cap,cohortCount};
+}
+async function markerFactV78(binding){
+ const rows=await rowsOf(binding,'SELECT mode, cutover, generation FROM film_person_authority WHERE id = 1');
+ if(rows.length!==1)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ const row=rows[0];
+ const generation=rawNonnegative(row.generation);
+ if(typeof row.mode!=='string'||typeof row.cutover!=='string'||!row.mode||!row.cutover)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ return {mode:row.mode,cutover:row.cutover,generation};
+}
 async function windowFactsV78(binding,state,{ceiling}={}){
- const cohort=await cohortV77(binding,ceiling);
+ const cohort=await filmCeilingV78(binding,ceiling);
  const present=PORTRAIT_OBJECTS.filter(name=>state.master.some(row=>row.name===name&&row.sql));
  const table=state.master.find(row=>row.type==='table'&&row.name==='person_portrait_source');
  const portraitRows=table&&table.sql?await countFactV77(binding,'SELECT COUNT(*) AS n FROM person_portrait_source'):null;
- return {tableSql:table&&table.sql?String(table.sql):null,objectCount:present.length,portraitRows,...cohort};
+ const marker=await markerFactV78(binding);
+ const personScopeActive=await countFactV77(binding,"SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE scope = 'person' AND (activated = 1 OR enabled = 1)");
+ return {tableSql:table&&table.sql?String(table.sql):null,objectCount:present.length,portraitRows,marker,personScopeActive,...cohort};
 }
 export function preservedProblemsV78(before,after){
  const problems=[],b=before.windowFacts,a=after&&after.windowFacts;
  if(!b||!a||!Number.isInteger(b.cohortCount)||!Number.isInteger(a.cohortCount)||!Number.isInteger(b.maxRowid)||b.maxRowid!==a.maxRowid)return ['cohort_unreadable'];
+ if(!b.marker||!a.marker)return ['marker_unreadable'];
  if(b.cohortCount!==a.cohortCount)problems.push('existing_rows');
+ if(b.marker.mode!==a.marker.mode||b.marker.cutover!==a.marker.cutover||b.marker.generation!==a.marker.generation)problems.push('marker_drift');
+ if(b.personScopeActive!==a.personScopeActive)problems.push('person_scope');
  if(Number.isInteger(a.portraitRows)&&a.portraitRows!==0)problems.push('portrait_rows');
  if(Number.isInteger(b.portraitRows)&&b.portraitRows!==a.portraitRows)problems.push('portrait_rows');
  return problems;
@@ -3350,6 +3368,7 @@ export function preservedProblemsV78(before,after){
 export function inertProblemsV78(state){
  const problems=[],facts=state.windowFacts,version=state.schemaVersion;
  if(!facts)return ['facts_unreadable'];
+ if(facts.personScopeActive!==0)problems.push('person_scope_active');
  if(version>=V78_END){
   if(!facts.tableSql||facts.objectCount!==PORTRAIT_OBJECTS.length)problems.push('portrait:absent');
   if(facts.portraitRows!==0)problems.push('portrait_rows');
@@ -3385,7 +3404,7 @@ async function readV78(binding,{root=ROOT,ceiling}={}){
  state.chain=chainReportV78(state,{root});
  return state;
 }
-const imageOfV78=state=>({schemaVersion:state.schemaVersion,maxRowid:state.windowFacts?.maxRowid??null,cohortCount:state.windowFacts?.cohortCount??null,portraitRows:state.windowFacts?.portraitRows??null});
+const imageOfV78=state=>({schemaVersion:state.schemaVersion,maxRowid:state.windowFacts?.maxRowid??null,cohortCount:state.windowFacts?.cohortCount??null,portraitRows:state.windowFacts?.portraitRows??null,marker:state.windowFacts?.marker??null,personScopeActive:state.windowFacts?.personScopeActive??null});
 const v78View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v78',chain:state.chain,facts:state.windowFacts,inert:{ok:inertProblemsV78(state).length===0,problems:inertProblemsV78(state)},beforeImage:imageOfV78(state)}:null;
 async function executeV78(command,{binding,ctx,params,clock,root}){
  ctx.window='v78';
@@ -3404,7 +3423,7 @@ async function executeV78(command,{binding,ctx,params,clock,root}){
    treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v78View(current),
    plan:{79:{remaining:current.schemaVersion===null?null:current.schemaVersion<79?[79]:[],...decideV78(current,{through:79})}},
    unobservable:['Workflow instances','Scheduled Tasks','deployed Worker version','a live edit of a pre-existing film column'],
-   externalValidity:'No producer pause. Preservation of film is the pinned rowid ceiling plus COUNT(*) at that ceiling. Portrait rows inside the new table must stay zero. A film inserted after the pin is outside the cohort. The chain fingerprint is the DDL proof.'};
+   externalValidity:'No producer pause and no discovery-column scan. Film preservation is the pinned rowid ceiling plus COUNT(*) at that ceiling. The Film/Person marker is the one authority row, and an active person scope is the count of catalog_enrichment_scope rows with scope person and activated or enabled. Portrait rows inside the new table must stay zero. A film inserted after the pin is outside the cohort. The chain fingerprint is the DDL proof. rows_written is the operator write accounting or unknown.'};
  }
  if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);

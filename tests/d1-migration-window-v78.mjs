@@ -37,6 +37,9 @@ const seed = file => sql(file, `INSERT INTO film (id,contract_version,canonical_
  assert.equal(out.facts.tableSql, null);
  assert.equal(out.facts.portraitRows, null);
  assert.equal(out.facts.objectCount, 0);
+ assert.deepEqual(out.facts.marker, {mode: 'r2', cutover: 'open', generation: 0});
+ assert.equal(out.facts.personScopeActive, 0);
+ assert.equal(out.facts.discoveryNonNull, undefined);
  assert.equal(out.target.uuid, '3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb');
  const done = await status(migrated(79));
  assert.equal(done.plan[79].decision, 'already_at_target');
@@ -59,6 +62,8 @@ const seed = file => sql(file, `INSERT INTO film (id,contract_version,canonical_
  assert.equal(sql(file, 'SELECT COUNT(*) AS n FROM person_portrait_source')[0].n, 0);
  assert.deepEqual(sql(file, 'SELECT id, original_title FROM film ORDER BY id'), before);
  assert.deepEqual(sql(file, 'SELECT mode, cutover, generation FROM film_person_authority WHERE id=1'), marker);
+ assert.deepEqual(out.after.beforeImage.marker, {mode: 'r2', cutover: 'open', generation: 0});
+ assert.equal(out.after.facts.personScopeActive, 0);
 }
 
 {
@@ -101,4 +106,27 @@ const seed = file => sql(file, `INSERT INTO film (id,contract_version,canonical_
  const broken = {prepare: text => db.prepare(text), async batch() { throw new D1Error('statement', 'injected'); }};
  await stop(run(broken), 'statement_failed');
  assert.equal(version(file), 78);
+}
+
+{
+ const file = migrated(78);
+ seed(file);
+ sql(file, "INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('person',1,1,1,'2026-12-15T11:30:00.000Z');");
+ const out = await status(file);
+ assert.equal(out.plan[79].decision, 'baseline_not_inert');
+ await stop(run(d1Standin(file)), 'baseline_not_inert');
+ assert.equal(version(file), 78);
+}
+
+{
+ const file = migrated(78);
+ seed(file);
+ const db = d1Standin(file);
+ const drifted = {prepare: text => db.prepare(text), async batch(statements) {
+  await db.batch(statements);
+  sql(file, "UPDATE film_person_baseline SET state='loading', reference='t', updated_at='2026-12-15T11:30:00.000Z' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1; UPDATE film_person_authority SET mode='prepared', generation=1 WHERE id=1");
+ }};
+ await stop(run(drifted), 'landed_invariant_failed');
+ assert.equal(version(file), 79);
+ assert.equal(sql(file, 'SELECT COUNT(*) AS n FROM person_portrait_source')[0].n, 0);
 }
