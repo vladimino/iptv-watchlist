@@ -266,7 +266,7 @@ fs.unlinkSync(me);`;
       assert.ok(holders.every(list => list.length === 1), `each shard of 2 carries exactly one serial-only file: ${JSON.stringify(holders)}`);
     }
     {
-      // The pre-push hook isolates the non-functional measurement files: every non-mutation file of the nightly suite runs alone after the parallel phase,
+      // The explicit isolation option isolates the non-functional measurement files: every non-mutation file of the nightly suite runs alone after the parallel phase,
       // the mutant-kill files (split parts included) stay parallel, the default serial-only files stay serial, and the plan without the option is unchanged.
       const plain = planTests({directory: 'tests', suite: 'non-functional'});
       const isolated = planTests({directory: 'tests', suite: 'non-functional', isolateMeasurements: true});
