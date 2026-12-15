@@ -104,5 +104,85 @@ const status = file => Op.execute('status', {binding: strict(d1Standin(file)), c
  assert.equal(exit, 0);
  assert.equal(result.landing, 'landed');
  assert.equal(result.bookmarks.before81.bookmark, 'before');
+ assert.equal(result.beforeImage.schemaVersion, 80);
+ assert.equal(result.beforeImage.indexSql, null);
+ assert.equal(result.beforeImage.stageCount, 0);
+ assert.equal(result.after.schemaVersion, 81);
+ assert.equal(result.after.beforeImage.schemaVersion, 81);
+ assert.equal(result.after.facts.stageCount, 0);
  assert.equal(version(file), 81);
+}
+
+function stageRows(file, count) {
+ const T = '2026-12-15T16:10:00.000Z', sha = 'a'.repeat(64);
+ const values = [];
+ for (let i = 1; i <= count; i++) values.push(`('s${i}','s${i}','published','${sha}','loading','tok',NULL,1,${i},1,0,0,0,'${T}','${T}')`);
+ sql(file, 'INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_nonce,claim_generation,claim_expires_at,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ' + values.join(','));
+}
+
+{
+ const file = migrated(80);
+ stageRows(file, 35);
+ const argv = ['node', 'op', '--target', 'iptv', '--window', 'v80', '--apply', '--through', '81', '--start', '80', '--confirm', 'apply', '--manifest-sha256', Op.v80ManifestSha256(), '--operator-sha256', Op.operatorSha256()];
+ const {exit, result} = await Op.runD1MigrationWindowProduction({argv, deps: {binding: strict(d1Standin(file)), bookmark: async () => ({bookmark: 'before'})}, clock: at(NOW)});
+ assert.equal(exit, 0);
+ assert.equal(result.beforeImage.stageCount, 35);
+ assert.equal(result.after.facts.queryPlan.seeks, 1);
+ assert.equal(sql(file, 'SELECT COUNT(*) AS n FROM published_epg_stage')[0].n, 35);
+}
+
+{
+ const file = migrated(80);
+ stageRows(file, 35);
+ let explains = 0;
+ const db = d1Standin(file);
+ const hooked = {prepare(text) {
+  const prepared = db.prepare(text);
+  return {bind() {
+   const bound = prepared.bind();
+   if (!/EXPLAIN QUERY PLAN/i.test(text)) return bound;
+   return {...bound, async all() { explains++; if (explains > 2) return {results: [{detail: 'SCAN published_epg_stage'}]}; return bound.all(); }};
+  }};
+ }, batch: statements => db.batch(statements)};
+ const argv = ['node', 'op', '--target', 'iptv', '--window', 'v80', '--apply', '--through', '81', '--start', '80', '--confirm', 'apply', '--manifest-sha256', Op.v80ManifestSha256(), '--operator-sha256', Op.operatorSha256()];
+ const {exit, result} = await Op.runD1MigrationWindowProduction({argv, deps: {binding: strict(hooked), bookmark: async () => ({bookmark: 'before'})}, clock: at(NOW)});
+ assert.equal(exit, 3);
+ assert.equal(result.reason, 'landed_invariant_failed');
+ assert.equal(result.writeState, 'committed');
+ assert.equal(result.failedFileOutcome, 'landed');
+ assert.equal(result.beforeImage.schemaVersion, 80);
+ assert.equal(result.postState.facts.queryPlan.plans[0], 'SCAN published_epg_stage');
+ assert.equal(version(file), 81);
+}
+
+{
+ const file = migrated(80);
+ const db = d1Standin(file);
+ const lost = {prepare: text => db.prepare(text), async batch(statements) { await db.batch(statements); throw new Error('lost'); }};
+ const argv = ['node', 'op', '--target', 'iptv', '--window', 'v80', '--apply', '--through', '81', '--start', '80', '--confirm', 'apply', '--manifest-sha256', Op.v80ManifestSha256(), '--operator-sha256', Op.operatorSha256()];
+ const {exit, result} = await Op.runD1MigrationWindowProduction({argv, deps: {binding: strict(lost), bookmark: async () => ({bookmark: 'before'})}, clock: at(NOW)});
+ assert.equal(exit, 0);
+ assert.equal(result.writeState, 'committed');
+ assert.equal(result.landing, 'landed');
+ assert.equal(result.failedFileOutcome, undefined);
+ assert.equal(result.beforeImage.schemaVersion, 80);
+ assert.equal(result.after.schemaVersion, 81);
+ assert.equal(version(file), 81);
+}
+
+{
+ const file = migrated(80);
+ let explains = 0;
+ const db = d1Standin(file);
+ const blind = {prepare(text) {
+  if (/EXPLAIN QUERY PLAN/i.test(text) && ++explains > 2) throw new Error('unreadable');
+  return db.prepare(text);
+ }, batch: statements => db.batch(statements)};
+ const argv = ['node', 'op', '--target', 'iptv', '--window', 'v80', '--apply', '--through', '81', '--start', '80', '--confirm', 'apply', '--manifest-sha256', Op.v80ManifestSha256(), '--operator-sha256', Op.operatorSha256()];
+ const {exit, result} = await Op.runD1MigrationWindowProduction({argv, deps: {binding: strict(blind), bookmark: async () => ({bookmark: 'before'})}, clock: at(NOW)});
+ assert.equal(exit, 3);
+ assert.equal(result.reason, 'write_uncertain');
+ assert.equal(result.writeState, 'unknown');
+ assert.equal(result.failedFileOutcome, 'unknown');
+ assert.equal(result.beforeImage.schemaVersion, 80);
 }

@@ -3721,7 +3721,7 @@ export function chainReportV80(state,{root=ROOT,alternateDecision=V58_ALTERNATE_
 const CLAIM_PLAN_SQL="EXPLAIN QUERY PLAN SELECT MAX(claim_expires_at) AS expiresAt FROM published_epg_stage WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL AND claim_expires_at>0";
 function claimPlanFact(rows){
  const plans=rows.map(row=>String(row.detail||'')).filter(Boolean);
- const seeks=plans.filter(detail=>/USING INDEX published_epg_stage_live_claim/.test(detail));
+ const seeks=plans.filter(detail=>/USING (COVERING )?INDEX published_epg_stage_live_claim/.test(detail));
  return {kind:'epg_publication_window',seeks:seeks.length,plans};
 }
 async function windowFactsV80(binding,state,{ceiling}={}){
@@ -3745,11 +3745,14 @@ function preservedProblemsV80(before,after){
 export function classifyV80(before,after,item){
  if(!after||!after.chain)return {landing:'unknown',invariants:'unknown',problems:['readback_unreadable']};
  const facts=after.windowFacts;
- const indexOk=facts&&squash(facts.indexSql)===squash(LIVE_INDEX_SQL)&&facts.queryPlan&&facts.queryPlan.seeks===1;
+ const indexOk=facts&&squash(facts.indexSql)===squash(LIVE_INDEX_SQL);
  const landed=after.schemaVersion===item.to&&after.contract.length===1&&after.chain.verified&&indexOk;
  const notLanded=after.schemaVersion===item.from&&after.contract.length===1&&after.chain.verified&&facts&&!facts.indexSql;
  if(!landed&&!notLanded)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
- const problems=preservedProblemsV80(before,after);
+ const problems=landed?preservedProblemsV80(before,after):[];
+ const plan=facts&&facts.queryPlan;
+ const planOk=plan&&plan.seeks===1&&(plan.plans||[]).some(detail=>/USING (COVERING )?INDEX published_epg_stage_live_claim/.test(detail));
+ if(landed&&!planOk)problems.push('query_plan_unexpected');
  return {landing:landed?'landed':'not_landed',invariants:problems.length?'failed':'hold',problems};
 }
 export function decideV80(state,{through,start=null,apply=false}={}){
@@ -3789,7 +3792,7 @@ export async function executeV80(command,{binding,ctx={track:()=>{},applied:[]},
    target:{name:PRODUCTION_DATABASE_NAME,uuid:PRODUCTION_DATABASE_ID},
    treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v80View(current),
    plan:{81:{remaining:current.schemaVersion===null?null:current.schemaVersion<81?[81]:[],...decideV80(current,{through:81})}},
-   externalValidity:'The plan witness is EXPLAIN QUERY PLAN of the publication-window MAX, not a separate probe. A stage-count difference with version 81 and the exact index is committed and not accepted: it is unexplained, not proof of a legal write, and it is not retried. A marker or pinned-cohort change is the same committed-unaccepted stop. An unreadable landing stays unknown. rows_written is what D1 reports or unknown, and is not billed rows_written.'};
+   externalValidity:'The plan witness is EXPLAIN QUERY PLAN of the publication-window MAX, including a covering index. Structural landing is version 81, one contract row, a verified chain and the exact index. A missing or unexpected seek, a stage-count difference, or a marker or pinned-cohort change is committed and not accepted. It is not retried. An unreadable or partial structural landing stays unknown. rows_written is what D1 reports or unknown, and is not billed rows_written.'};
  }
  if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
@@ -3821,7 +3824,7 @@ export async function executeV80(command,{binding,ctx={track:()=>{},applied:[]},
    ctx.track('committed');
    done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
    ctx.submitted=null;
-   return {operation:'apply',window:'v80',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,transport,landing:'landed',invariants:'hold',applied:[...done],after:v80View(after)};
+   return {operation:'apply',window:'v80',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,transport,landing:'landed',invariants:'hold',applied:[...done],beforeImage:ctx.beforeImage,after:v80View(after)};
   }
   if(outcome.landing==='landed'&&outcome.invariants==='failed'){
    ctx.track('committed');

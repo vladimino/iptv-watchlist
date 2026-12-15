@@ -1,5 +1,5 @@
-// AIR-946 O4c. The unnumbered partial index on published_epg_stage. The numbered chain does not apply it.
-// A throwaway envelope proves the 0080 refusal shape. Nothing here is a production migration.
+// AIR-946 O4c. The partial index on published_epg_stage, admitted as migrations/0081 and not applied.
+// Refusal, preservation and rollback run the pinned 0081 statements. Nothing here writes production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,6 +7,7 @@ import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as D from '../src/catalog-enrichment-drain.js';
+import * as Op from '../scripts/d1-migration-window-production.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-epg-index-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -48,22 +49,8 @@ function copy(){
 const fingerprint=file=>rows(file,'SELECT * FROM published_epg_stage ORDER BY programme_run_id');
 const indexSql=file=>{const found=rows(file,"SELECT sql FROM sqlite_master WHERE type='index' AND name='published_epg_stage_live_claim'");return found.length?found[0].sql:null;};
 const ver=file=>rows(file,'SELECT version FROM schema_contract WHERE id=1')[0].version;
-const guard=(pred)=>`(SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = ${pred})
- AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
- AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'published_epg_stage')
- AND (SELECT COUNT(*) FROM pragma_table_info('published_epg_stage') WHERE name IN ('state','claim_expires_at')) = 2
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'published_epg_stage_live_claim')`;
-const envelope=(pred,tail='COMMIT;')=>`BEGIN;
-INSERT INTO schema_contract (id, version, note)
-SELECT 0, 0, 'refused'
-WHERE NOT (
- ${guard(pred)}
-);
-${CREATE}
-UPDATE schema_contract SET version = ${pred+1}, note = 'staged live-claim index proof' WHERE id = 1 AND version = ${pred};
-${tail}
-`;
+const ADMISSION=Op.stepStatements(Op.V80_MANIFEST[0]).map(sql=>sql+';').join('\n');
+const admit=(tail='COMMIT;')=>`BEGIN;\n${ADMISSION}\n${tail}\n`;
 
 {
  const file=copy();
@@ -122,35 +109,43 @@ ${tail}
 }
 
 {
+ const older=path.join(root,'v79.sqlite');
+ assert.equal(sqlite(older,chain(79)).status,0);
+ assert.notEqual(sqlite(older,admit()).status,0);
+ assert.equal(ver(older),79);
+ assert.equal(indexSql(older),null);
  const file=copy();
- const before=fingerprint(file);
- const wrong=sqlite(file,envelope(HEAD-1));
- assert.notEqual(wrong.status,0);
- assert.equal(ver(file),HEAD);
+ const aheadBefore=fingerprint(file);
+ assert.equal(sqlite(file,'UPDATE schema_contract SET version = 81 WHERE id = 1 AND version = 80').status,0);
+ assert.notEqual(sqlite(file,admit()).status,0);
+ assert.equal(ver(file),81);
  assert.equal(indexSql(file),null);
- assert.deepEqual(fingerprint(file),before);
- assert.equal(sqlite(file,envelope(HEAD)).status,0);
- assert.equal(ver(file),HEAD+1);
- assert.equal(indexSql(file),CREATE.slice(0,-1));
- assert.deepEqual(fingerprint(file),before);
- const dup=sqlite(file,envelope(HEAD+1));
+ assert.deepEqual(fingerprint(file),aheadBefore);
+ const admitted=copy();
+ const admittedBefore=fingerprint(admitted);
+ assert.equal(sqlite(admitted,admit()).status,0);
+ assert.equal(ver(admitted),81);
+ assert.equal(rows(admitted,'SELECT note FROM schema_contract WHERE id=1')[0].note.includes('published_epg_stage_live_claim'),true);
+ assert.equal(indexSql(admitted),CREATE.slice(0,-1));
+ assert.deepEqual(fingerprint(admitted),admittedBefore);
+ const dup=sqlite(admitted,admit());
  assert.notEqual(dup.status,0);
- assert.equal(ver(file),HEAD+1);
- assert.equal(indexSql(file),CREATE.slice(0,-1));
- assert.deepEqual(fingerprint(file),before);
+ assert.equal(ver(admitted),81);
+ assert.equal(indexSql(admitted),CREATE.slice(0,-1));
+ assert.deepEqual(fingerprint(admitted),admittedBefore);
  const dropped=copy();
  assert.equal(sqlite(dropped,'DROP TABLE published_epg_stage').status,0);
- assert.notEqual(sqlite(dropped,envelope(HEAD)).status,0);
+ assert.notEqual(sqlite(dropped,admit()).status,0);
  assert.equal(ver(dropped),HEAD);
  assert.equal(indexSql(dropped),null);
  const narrow=copy();
  assert.equal(sqlite(narrow,"CREATE TABLE published_epg_stage_narrow (programme_run_id TEXT PRIMARY KEY, state TEXT);INSERT INTO published_epg_stage_narrow (programme_run_id,state) SELECT programme_run_id,state FROM published_epg_stage;DROP TABLE published_epg_stage;ALTER TABLE published_epg_stage_narrow RENAME TO published_epg_stage").status,0);
- assert.notEqual(sqlite(narrow,envelope(HEAD)).status,0);
+ assert.notEqual(sqlite(narrow,admit()).status,0);
  assert.equal(ver(narrow),HEAD);
  assert.equal(indexSql(narrow),null);
  const torn=copy();
  const tornBefore=fingerprint(torn);
- assert.notEqual(sqlite(torn,envelope(HEAD,"INSERT INTO schema_contract (id, version, note) VALUES (1, 0, 'injected');\nCOMMIT;\n")).status,0);
+ assert.notEqual(sqlite(torn,admit("INSERT INTO schema_contract (id, version, note) VALUES (1, 0, 'injected');\nCOMMIT;\n")).status,0);
  assert.equal(ver(torn),HEAD);
  assert.equal(indexSql(torn),null);
  assert.deepEqual(fingerprint(torn),tornBefore);

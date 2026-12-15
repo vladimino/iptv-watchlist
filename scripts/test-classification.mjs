@@ -705,7 +705,7 @@ export const FILES={
  },
  "d1-migration-window-v80.mjs": {
   "suite": "core",
-  "note": "AIR-946 O4c. The shared operator window v80 to v81 for published_epg_stage_live_claim: pins, status, one apply, a refused digest, an injected statement failure and a stage-count change that is committed and not accepted."
+  "note": "AIR-946 O4c. The shared operator window v80 to v81 for published_epg_stage_live_claim, numbered and not applied: pins, status, one apply with the pre-batch image, a refused digest, a statement failure, a stage-count change, a plan mismatch that is committed and not accepted, a lost response that still landed, and an unreadable landing."
  },
  "events-d1-http-env.mjs": {
   "suite": "core"
