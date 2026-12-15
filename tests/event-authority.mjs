@@ -145,7 +145,7 @@ assert.equal(await code(Store.publishEvent({}, slot())), 'event_authority_legacy
   assert.equal(count(file, 'event_record'), 2);
   const plan = await Store.planEventInsert(e, slot({id: 'planned-1'}));
   assert.equal(plan.statements.length > 1, true);
-  assert.match(plan.statements[0].text, /^INSERT INTO event_authority_assert \(ok\) SELECT coalesce\(\(EXISTS \(SELECT 1 FROM event_authority WHERE id=1 AND mode='d1' AND generation=1\)\),0\)/, 'the first statement of a caller batch is the d1 fence');
+  assert.match(plan.statements[0].text, /^INSERT INTO event_authority_assert \(ok\) SELECT coalesce\(\(EXISTS \(SELECT 1 FROM event_authority WHERE id=1 AND mode='d1' AND generation=1\)( AND EXISTS \(SELECT 1 FROM event_write_admission WHERE id=1 AND closed=0\))?\),0\)/, 'the first statement of a caller batch is the d1 fence');
   assert.equal((await Reader.readEventFeed(e)).events.length, 2, 'the D1 reader serves at d1');
 }
 
