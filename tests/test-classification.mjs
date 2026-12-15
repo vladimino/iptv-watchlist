@@ -14,6 +14,8 @@ const SCENARIOS={
  'discovery-user-read-fence-slow-catalog':{file:'discovery-user-read-fence.mjs',marker:'Date.now()-started>=80'},
  'film-person-reader-completed-slots-index':{file:'film-person-reader.mjs',marker:'Date.now()-at<8000'},
  'film-prediction-computed-diagnostics-heap':{file:'film-prediction-computed-diagnostics.mjs',marker:'new-path limbo heap delta'},
+ 'historical-inferred-claim-runner-cohort':{file:'historical-inferred-claim-runner.mjs',marker:'HISTORICAL_RUN_CAP+5'},
+ 'historical-inferred-claim-bundle-cohort':{file:'historical-inferred-claim-bundle.mjs',marker:'HISTORICAL_RUN_CAP+3'},
  'footer-memory-production-size':{file:'footer-memory.mjs',marker:'result.cpuMs<8*10000'},
  'footer-resilience-hung-freshness':{file:'footer-resilience.mjs',marker:'Date.now()-started<3000'},
  'footer-resilience-silent-source':{file:'footer-resilience.mjs',marker:'took<3000'},

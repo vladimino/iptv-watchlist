@@ -22,12 +22,26 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/*
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
-const template=path.join(root,'template.sqlite');
-{
- const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
- assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
- sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+function migrationNames(maxVersion){
+ return fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&& (maxVersion==null||Number(name.slice(0,4))<=maxVersion)).sort();
 }
+// One immutable migrated file per chain, shared by every process. Each database is a private copy.
+function migratedTemplate(maxVersion){
+ const names=migrationNames(maxVersion);
+ const digest=crypto.createHash('sha256');
+ for(const name of names){digest.update(name);digest.update(fs.readFileSync('migrations/'+name));}
+ const dir=path.join(os.tmpdir(),'iptv-hist-templates');
+ fs.mkdirSync(dir,{recursive:true});
+ const final=path.join(dir,(maxVersion==null?'head':'v'+maxVersion)+'-'+digest.digest('hex').slice(0,20)+'.sqlite');
+ if(fs.existsSync(final)&&fs.statSync(final).size>0)return final;
+ const tmp=final+'.'+process.pid;
+ assert.equal(sqlite(tmp,names.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ if(maxVersion==null)assert.equal(sqlite(tmp,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
+ try{fs.linkSync(tmp,final);}catch(error){if(error.code!=='EEXIST')throw error;}
+ fs.rmSync(tmp,{force:true});
+ return final;
+}
+const template=migratedTemplate(null);
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
@@ -83,9 +97,9 @@ const freezeOf=async(entries,frozenAt=FROZEN)=>{
 // A world: Films 1..count (tmdb claim, stored title/year), the legacy inference-only restriction, the retained Ratings pair. `n`: the number of pairs.
 function databaseThrough(version){
  const file=path.join(root,'thru-'+version+'-'+(n++)+'.sqlite');
- const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=version).sort();
+ const chain=migrationNames(version);
  assert.equal(chain.length,version,'the fixture is the real chain through '+version);
- assert.equal(sqlite(file,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ fs.copyFileSync(migratedTemplate(version),file);
  assert.equal(sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
  assert.equal(sqlite(file,VERIFY).status,0);
  assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
