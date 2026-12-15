@@ -237,21 +237,21 @@ const covered=fresh();
 assert.equal((await Ack.installWatermark(d1Standin(covered),{now:NOW,epoch:3})).outcome,'installed');
 let coveredSql='';
 const sha='c'.repeat(64);
-for(let version=1;version<=9;version++){
+for(let version=1;version<=129;version++){
  const id='c'+version;
  coveredSql+="INSERT INTO watchlist_staging (snapshot_id, attempt_id, expected_count, expected_sha256, started_at) VALUES ('"+id+"','a',0,'"+sha+"','"+T+"');";
  coveredSql+="INSERT INTO watchlist_snapshot (snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key) VALUES ('"+id+"',"+version+",'scan','"+T+"','"+T+"',0,'"+sha+"',"+(version-1)+",'"+SLOT+"');";
  coveredSql+="INSERT INTO watchlist_effect (snapshot_id, effect, status, attempts) VALUES ('"+id+"','discovery_handoff','pending',0);";
 }
-coveredSql+="INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES ('c9','added','early',0,NULL),('c9','added','late',1,NULL);";
-coveredSql+="INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, slot_status, programme_generation, state, due_at, reason, revision, updated_at) VALUES ('c9','added','late',9,'"+SLOT+"','"+T+"','finished','prog-1','pending','"+DUE+"','pending',1,'"+T+"');";
+coveredSql+="INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES ('c129','added','early',0,NULL),('c129','added','late',1,NULL);";
+coveredSql+="INSERT INTO watchlist_discovery_ack (snapshot_id, kind, lid, watchlist_version, slot_key, committed_at, slot_status, programme_generation, state, due_at, reason, revision, updated_at) VALUES ('c129','added','late',129,'"+SLOT+"','"+T+"','finished','prog-1','pending','"+DUE+"','pending',1,'"+T+"');";
 sqlite(covered,coveredSql);
 const firstPass=await Ack.recordPendingReceipts(d1Standin(covered),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>NOW,limit:25});
-assert.equal(firstPass.recorded,0,'eight zero-change snapshots fill the visit budget before the hole');
-assert.equal(firstPass.resumeAfter,8);
+assert.equal(firstPass.recorded,0,'a covered run fills the visit budget before the hole');
+assert.equal(firstPass.resumeAfter,128);
 const secondPass=await Ack.recordPendingReceipts(d1Standin(covered),{leaseId:'lease-1',programmeGeneration:'prog-1',clock:()=>NOW,limit:25,afterVersion:firstPass.resumeAfter});
 assert.equal(secondPass.recorded,1);
-assert.equal(rows(covered,"SELECT lid FROM watchlist_discovery_ack WHERE snapshot_id='c9' AND lid='early'").length,1);
+assert.equal(rows(covered,"SELECT lid FROM watchlist_discovery_ack WHERE snapshot_id='c129' AND lid='early'").length,1);
 
 const pendingPlan=fresh();
 sqlite(pendingPlan,"UPDATE watchlist_discovery_wake SET mode='capture', generation=1 WHERE id=1; INSERT INTO watchlist_discovery_watermark (id, version, updated_at) VALUES (1,0,'"+T+"');");

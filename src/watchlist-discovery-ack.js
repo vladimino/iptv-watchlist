@@ -319,7 +319,7 @@ export async function readUnsettledOccurrences(source,{limit=50,after=null}={}){
 
 // A receipt is recorded due now: the same chunk settles it without a deliberate wait. Settlement reschedules an unresolved one with its own due time.
 const PENDING_RECEIPT_DUE_MS=0;
-const SNAPSHOT_BUDGET=8;
+const SNAPSHOT_BUDGET=128;
 // The next pending handoff is the next snapshot version. `watchlist_snapshot.version` is unique, so this is a seek, not a sort of every pending effect.
 const NEXT_PENDING="SELECT s.snapshot_id AS snapshot_id, s.version AS version FROM watchlist_snapshot s WHERE s.version>? AND EXISTS (SELECT 1 FROM watchlist_effect e WHERE e.snapshot_id=s.snapshot_id AND e.effect='discovery_handoff' AND e.status='pending') ORDER BY s.version LIMIT 1";
 const LAST_KEY="SELECT kind AS kind, lid AS lid FROM ";
