@@ -47,6 +47,7 @@ function world() {
   assert.equal(Object.values(sql(file, 'SELECT mode FROM canonical_person_authority WHERE id=1')[0])[0], 'legacy');
   const film = await page(file);
   assert.deepEqual(film.actors, [{id: 'tmdb_actor/190', name: 'Клинт (сырой ИИ)'}, {id: 'actor/clint-eastwood', name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', name: 'Gene Hackman'}]);
+  assert.equal(film.personReader.mode,'legacy','legacy carries its own fence and no holder');
   assert.equal(film.creditsPartial, undefined);
   assert.ok(select(file, 10).every(row => row.name_facts === null && row.original === null && Number(row.probe_full) === 0), 'a legacy row carries no canonical name facts');
 
@@ -55,13 +56,14 @@ function world() {
   const canonical = await page(file);
   assert.deepEqual(canonical.actors.map(item => item.id), ['tmdb_actor/190', 'tmdb_actor/191', 'tmdb_actor/192'],
     'the two legacy records of one holder are one credit; the tmdb-source row of ordinal 0 ranks after every legacy contribution');
+  assert.deepEqual(canonical.actors.map(item => item.holder), [H, B, S], 'the credit carries the holder, not a second role id');
   assert.equal(canonical.actors[0].name, 'Клинт Иствуд!', 'a member record\'s owner name outranks the holder\'s raw provisional value and its English alias');
   assert.equal(canonical.actors[1].name, 'Gene Hackman', 'a validated AI name whose scope spans another Person is no name: missing displays the original-alphabet name');
   assert.equal(canonical.actors[2].name, 'Morgan Freeman');
   assert.equal(canonical.creditsPartial, undefined, 'a complete cast is not partial');
   // a split: the member record becomes its own Person; each side is one credit, in its first contribution's place, named by its OWN member facts
   exec(file, `UPDATE person_record SET person_id='${M}' WHERE record_id='${M}';`);
-  assert.deepEqual((await page(file)).actors, [{id: 'tmdb_actor/190', name: 'Clint Eastwood'}, {id: 'actor/clint-eastwood', name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', name: 'Gene Hackman'}, {id: 'tmdb_actor/192', name: 'Morgan Freeman'}],
+  assert.deepEqual((await page(file)).actors, [{id: 'tmdb_actor/190', holder: H, name: 'Clint Eastwood'}, {id: 'actor/clint-eastwood', holder: M, name: 'Клинт Иствуд!'}, {id: 'tmdb_actor/191', holder: B, name: 'Gene Hackman'}, {id: 'tmdb_actor/192', holder: S, name: 'Morgan Freeman'}],
     'after the split the holder keeps no name of the departed record (its raw AI value is no name: the original displays)');
   exec(file, `UPDATE person_record SET person_id='${H}' WHERE record_id='${M}';`);
   // the same AI value scoped to the holder alone is a provisional name: the scope check, not the value, refused it above
@@ -98,7 +100,7 @@ function world() {
   assert.ok(/^\s*SELECT/i.test(CREDIT_SELECTION_SQL));
   const file = world();
   const plan = sqliteSync([file], {input: 'EXPLAIN QUERY PLAN ' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',10,'${FILM}',10`) + ';', encoding: 'utf8'}).stdout.split('\n').map(line => line.replace(/^[\s|`-]+/, '').trim());
-  assert.equal(plan.filter(line => /^SEARCH film_person_credit_record USING INDEX film_person_credit_record_by_film \(film_id=\? AND role=\?\)/.test(line)).length, 4, 'two ranks x two roles, each an indexed range probe\n' + plan.join('\n'));
+  assert.equal(plan.filter(line => /^SEARCH film_person_credit_record USING (COVERING )?INDEX film_person_credit_record_by_rank \(film_id=\? AND role=\? AND <expr>=\?\)/.test(line)).length, 4, 'two ranks x two roles, each a rank-index seek\n' + plan.join('\n'));
   assert.ok(!plan.some(line => /^SCAN (film_person_credit_record|film_person_credit|person_record|person)\b/.test(line)), 'no base table is scanned\n' + plan.join('\n'));
   fs.rmSync(file, {force: true});
 }
@@ -153,7 +155,7 @@ function world() {
   const steps = (file, limit) => { const r = sqliteSync([file], {input: '.stats vmstep\n' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',${limit},'${FILM}',${limit}`) + ';\n', encoding: 'utf8', maxBuffer: 1 << 28}); const m = /VM-steps: (\d+)/.exec(String(r.stdout)); assert.ok(m, 'the sqlite3 shell reports VM steps'); return Number(m[1]); };
   const castOf = (rows, source) => {
     const file = world();
-    exec(file, RANK_INDEX);
+    exec(file, 'DROP INDEX IF EXISTS film_person_credit_record_by_rank;\n' + RANK_INDEX);
     mode(file, 'canonical');
     // one holder's large duplicate group of one source: the other rank's probe finds nothing, the own rank's probe finds a huge group
     exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit_record SELECT '${FILM}','${H}','${H}','actor','${source}',1000+i,NULL,NULL,'${AT}' FROM n;`);
@@ -177,12 +179,18 @@ function world() {
     assert.equal((plan.match(/SEARCH film_person_credit_record USING (COVERING )?INDEX film_person_credit_record_by_rank \(film_id=\? AND role=\? AND <expr>=\?\)/g) || []).length, 4, 'each rank probe seeks its rank\n' + plan);
     fs.rmSync(small, {force: true}); fs.rmSync(large, {force: true});
   }
+  {
+    const sparse = castOf(1, 'tmdb');
+    const plan = sqliteSync([sparse], {input: 'EXPLAIN QUERY PLAN ' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',11,'${FILM}',11`) + ';', encoding: 'utf8'}).stdout;
+    assert.equal((plan.match(/SEARCH film_person_credit_record USING (COVERING )?INDEX film_person_credit_record_by_rank \(film_id=\? AND role=\? AND <expr>=\?\)/g) || []).length, 4, 'a sparse cast still seeks each rank\n' + plan);
+    fs.rmSync(sparse, {force: true});
+  }
 }
 // ---- 9. the inactive representation reads nothing, WITHOUT the staged index: legacy mode over a large shadow cast, canonical mode over a large legacy cast ----
 {
   const steps = (file, limit) => { const r = sqliteSync([file], {input: '.stats vmstep\n' + CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?', `SELECT '${FILM}',${limit},'${FILM}',${limit}`) + ';\n', encoding: 'utf8', maxBuffer: 1 << 28}); const m = /VM-steps: (\d+)/.exec(String(r.stdout)); assert.ok(m); return Number(m[1]); };
-  const shadowCast = rows => { const file = world(); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit_record SELECT '${FILM}','${H}','${H}','actor','legacy',1000+i,NULL,NULL,'${AT}' FROM n;`); return file; };
-  const legacyCast = rows => { const file = world(); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO person (id,role_id,contract_version,updated_at) SELECT 'person:actor/x'||i,'actor/x'||i,1,'${AT}' FROM n;`
+  const shadowCast = rows => { const file = world(); exec(file, 'DROP INDEX IF EXISTS film_person_credit_record_by_rank;'); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit_record SELECT '${FILM}','${H}','${H}','actor','legacy',1000+i,NULL,NULL,'${AT}' FROM n;`); return file; };
+  const legacyCast = rows => { const file = world(); exec(file, 'DROP INDEX IF EXISTS film_person_credit_record_by_rank;'); exec(file, 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO person (id,role_id,contract_version,updated_at) SELECT 'person:actor/x'||i,'actor/x'||i,1,'${AT}' FROM n;`
     + 'WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<' + (rows - 1) + `) INSERT INTO film_person_credit (film_id,person_id,role,ordinal) SELECT '${FILM}','person:actor/x'||i,'actor',1000+i FROM n;`); mode(file, 'canonical'); return file; };
   for (const [name, build] of [['legacy mode, shadow cast', shadowCast], ['canonical mode, legacy cast', legacyCast]]) {
     const small = build(200), large = build(20000);

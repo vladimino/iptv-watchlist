@@ -3,6 +3,11 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import * as WatchlistD1 from '../src/watchlist-d1.js';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import os from 'node:os';
+import path from 'node:path';
 
 const records=new Map(),writes=[];
 const env={BUCKET:{
@@ -87,7 +92,7 @@ assert.equal(sourceOf(blocked,'letterboxd_ratings').state,'healthy','the retired
 assert.equal(sourceOf(blocked,'letterboxd_ratings').code,'ok');
 assert.equal(sourceOf(blocked,'letterboxd_ratings').lastSuccessAt,'2026-10-13T09:10:00.000Z');
 assert.equal(sourceOf(blocked,'letterboxd_ratings').lastFailureAt,null);
-assert.deepEqual(sourceOf(blocked,'letterboxd_ratings').retiredRefresh,{state:'retired',lastOutcome:'failed',code:'ratings_blocked',lastSuccessAt:'2026-10-01T09:00:00.000Z',lastFailureAt:'2026-10-13T08:00:00.000Z'});
+assert.equal(sourceOf(blocked,'letterboxd_ratings').retiredRefresh,undefined);
 assert.equal(sourceOf(blocked,'predictions').state,'healthy');
 assert.equal(sourceOf(blocked,'epg').state,'healthy');
 assert.equal(blocked.integrations.aggregate,'healthy');
@@ -208,7 +213,7 @@ assert.notEqual(ratings.code,'ratings_blocked','pending is not reported as a spe
 assert.equal(ratings.pendingSince,'2026-10-13T09:00:00.000Z');
 assert.equal(ratings.lastSuccessAt,null);
 assert.equal(ratings.lastFailureAt,null);
-assert.deepEqual(ratings.retiredRefresh,{state:'retired',lastOutcome:'failed',code:'ratings_blocked',lastSuccessAt:null,lastFailureAt:'2026-10-13T04:57:00.000Z'});
+assert.equal(ratings.retiredRefresh,undefined);
 assert.equal(ratings.manualRefreshEnabled,false);
 assert.doesNotMatch(JSON.stringify(ratings),/token=secret|letterboxd\.example|HTTP 403/);
 records.delete('enrichment/ratings/status.json');
@@ -217,7 +222,7 @@ ratings=await footer();
 assert.equal(ratings.state,'degraded','pending without any status document still needs attention');
 assert.equal(ratings.code,'ratings_pending');
 assert.equal(ratings.lastSuccessAt,'2026-10-12T05:00:00.000Z','the earlier carried success stays visible');
-assert.equal(ratings.retiredRefresh,null);
+assert.equal(ratings.retiredRefresh,undefined);
 records.set('sync.json',{stage:'metadata',updatedAt:'2026-10-13T09:25:00Z',ratingPending:['public-films-list'],ratingObservedAt:'2026-10-13T05:00:00Z'});
 ratings=await footer();
 assert.equal(ratings.state,'healthy','a running sync has not reached the ratings step yet');
@@ -227,7 +232,7 @@ records.set('sync.json',{runId:'programme-1',stage:'complete',updatedAt:'2026-10
 ratings=await footer();
 assert.equal(ratings.state,'healthy','a committed EPG ratings read is current success despite the frozen blocked status');
 assert.equal(ratings.lastSuccessAt,'2026-10-13T09:01:00.000Z');
-assert.equal(ratings.retiredRefresh.lastOutcome,'failed');
+assert.equal(ratings.retiredRefresh,undefined);
 records.set('sync.json',{runId:'programme-1',stage:'complete',updatedAt:'2026-10-13T09:00:00Z',ratingPending:['public-films-list'],ratingObservedAt:'2026-10-12T05:00:00Z',ratingError:'Letterboxd ratings lookup timed out'});
 ratings=await footer();
 assert.equal(ratings.state,'failed');
@@ -248,12 +253,12 @@ records.set('sync.json',{runId:'programme-1',stage:'complete',updatedAt:'2026-10
 ratings=await footer();
 assert.equal(ratings.state,'unknown','a retired-refresh success is never current health');
 assert.equal(ratings.code,'no_data');
-assert.deepEqual(ratings.retiredRefresh,{state:'retired',lastOutcome:'succeeded',code:null,lastSuccessAt:'2026-10-13T09:20:00.000Z',lastFailureAt:null});
+assert.equal(ratings.retiredRefresh,undefined);
 records.delete('enrichment/ratings/status.json');records.delete('sync.json');
 ratings=await footer();
 assert.equal(ratings.state,'unknown');
 assert.equal(ratings.code,'no_data');
-assert.equal(ratings.retiredRefresh,null);
+assert.equal(ratings.retiredRefresh,undefined);
 assert.equal(writes.length,writesBeforeRatings,'footer status GET writes nothing for any ratings state');
 const writesBeforeStart=writes.length;
 env.LETTERBOXD_USERNAME='member';env.EPG_XML_URL='https://epg.example/guide.xml';context.env=env;
@@ -420,4 +425,125 @@ assert.equal(sourceOf(quota,'resolver').state,'healthy','a stored prediction quo
 assert.notEqual(sourceOf(quota,'epg').state,'failed');
 assert.notEqual(sourceOf(quota,'letterboxd_ratings').code,'resolver_no_recent_progress');
 assert.equal(writes.length,writesBeforeStall,'recognition classification stays read-only');
+{
+ const file=path.join(os.tmpdir(),'iptv-footer-watchlist-'+process.pid+'.sqlite');
+ const sql=`
+  CREATE TABLE schema_contract(id INTEGER PRIMARY KEY, version INTEGER NOT NULL);
+  INSERT INTO schema_contract VALUES (1,31);
+  CREATE TABLE watchlist_authority(id INTEGER PRIMARY KEY, mode TEXT, writes TEXT, generation INTEGER);
+  CREATE TABLE watchlist_cas(id INTEGER PRIMARY KEY, ok INTEGER);
+  CREATE TABLE watchlist_current(id INTEGER PRIMARY KEY, version INTEGER, snapshot_id TEXT, list_sha256 TEXT, film_count INTEGER, last_success_at TEXT, last_attempt_at TEXT, last_attempt_outcome TEXT);
+  CREATE TABLE watchlist_staging(id INTEGER);
+  CREATE TABLE watchlist_snapshot(snapshot_id TEXT, version INTEGER, list_sha256 TEXT, film_count INTEGER);
+  CREATE TABLE watchlist_member(id INTEGER);
+  CREATE TABLE watchlist_change(id INTEGER);
+  CREATE TABLE watchlist_effect(id INTEGER);
+  CREATE TABLE watchlist_admission_pending(id INTEGER);
+  INSERT INTO watchlist_cas VALUES (1,1);
+  INSERT INTO watchlist_authority VALUES (1,'d1','open',1);
+  INSERT INTO watchlist_snapshot (snapshot_id, version, list_sha256, film_count) VALUES ('snap-1', 1, 'sha', 1);
+  INSERT INTO watchlist_current (id, version, snapshot_id, list_sha256, film_count, last_success_at, last_attempt_at, last_attempt_outcome) VALUES (1, 1, 'snap-1', 'sha', 1, '2026-12-14T21:32:49.000Z', '2026-12-15T15:31:09.000Z', 'rate_limited');
+  CREATE TABLE letterboxd_slot_event(at TEXT, payload_json TEXT, type TEXT);
+  INSERT INTO letterboxd_slot_event VALUES ('2026-12-15T15:31:09.000Z', '{"outcome":"rate_limited","reason":"upstream_cooldown"}', 'watchlist');
+ `;
+ const made=sqliteSync(['-bail',file],{input:sql});
+ if(made.status!==0)throw new Error(made.stderr);
+ const db=d1Standin(file);
+ const fresh=await WatchlistD1.membershipFreshness({DB:db});
+ assert.equal(fresh.authority,'d1');
+ assert.equal(fresh.lastAttemptOutcome,'rate_limited');
+ assert.equal(fresh.lastAttemptReason,'upstream_cooldown');
+ sqliteSync(['-bail',file],{input:"UPDATE watchlist_authority SET writes='held'"});
+ assert.equal((await WatchlistD1.membershipFreshness({DB:d1Standin(file)})).authority,'held');
+ sqliteSync(['-bail',file],{input:"UPDATE watchlist_authority SET writes='open', mode='nope'"});
+ assert.equal((await WatchlistD1.membershipFreshness({DB:d1Standin(file)})).authority,'contradictory');
+ context.WatchlistD1=WatchlistD1;
+ sqliteSync(['-bail',file],{input:"UPDATE watchlist_authority SET mode='d1', writes='open'"});
+ records.set('sync.json',{stage:'complete',updatedAt:'2026-12-15T16:03:00.000Z',runId:'epg'});
+ const body=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),{...env,DB:d1Standin(file)})).json();
+ const watch=sourceOf(body,'letterboxd_watchlist');
+ assert.equal(watch.code,'watchlist_cooldown');
+ assert.equal(watch.lastSuccessAt,'2026-12-14T21:32:49.000Z');
+ assert.equal(watch.lastFailureAt,'2026-12-15T15:31:09.000Z');
+ assert.notEqual(watch.lastSuccessAt,'2026-12-15T16:03:00.000Z');
+ delete context.WatchlistD1;
+}
+{
+ records.set('sync.json',{stage:'complete',updatedAt:new Date(now-60000).toISOString(),ratingObservedAt:new Date(now-60000).toISOString(),runId:'programme-1'});
+ const freshClock=new Date(now-60000).toISOString();
+ context.LetterboxdRatings={
+  storageState:async()=>({supported:false,authority:'unavailable',queueV2:false,cursorV2:false}),
+  health(){return {state:'ok',lastSuccessAt:freshClock,code:'ok'};},
+  async readRun(){return {state:'finished'};}
+ };
+ let unavailable=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ let ratings=sourceOf(unavailable,'letterboxd_ratings');
+ assert.equal(ratings.code,'ratings_unreadable');
+ assert.equal(ratings.lastSuccessAt,null);
+ context.LetterboxdRatings.storageState=async()=>{const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;};
+ unavailable=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ ratings=sourceOf(unavailable,'letterboxd_ratings');
+ assert.equal(ratings.code,'ratings_unreadable');
+ assert.equal(ratings.lastSuccessAt,null,'a failed Ratings read does not keep the EPG rating clock');
+ context.LetterboxdRatings.storageState=async()=>({supported:false,authority:'held',queueV2:false,cursorV2:false});
+ const held=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.equal(sourceOf(held,'letterboxd_ratings').code,'ratings_held');
+ context.LetterboxdRatings.storageState=async()=>({supported:false,authority:'open',queueV2:false,cursorV2:true});
+ const unsupported=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.equal(sourceOf(unsupported,'letterboxd_ratings').code,'ratings_storage_unsupported');
+ context.LetterboxdRatings.storageState=async()=>({supported:true,authority:'open',queueV2:true,cursorV2:true});
+ const healthy=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.equal(sourceOf(healthy,'letterboxd_ratings').code,'ok');
+ assert.equal(sourceOf(healthy,'letterboxd_ratings').lastSuccessAt,freshClock);
+ delete context.LetterboxdRatings;
+}
+{
+ const notes=[];
+ const write=console.log;
+ console.log=line=>{try{const parsed=JSON.parse(line);if(parsed?.event==='footer_source_degraded')notes.push(parsed);}catch{}write(line);};
+ context.LetterboxdRatings={async storageState(){return {supported:false,authority:'unavailable',queueV2:false,cursorV2:false};},health(){return {state:'ok'};},async readRun(){return {};}};
+ await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);
+ delete context.LetterboxdRatings;
+ context.CanonicalCatalogReader={async catalogReaderGate(){const error=new Error('film_person_unavailable');error.code='film_person_unavailable';error.temporary=true;throw error;}};
+ await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);
+ context.CanonicalCatalogReader={async catalogReaderGate(){return {mode:'d1',generation:1};},async catalogMetadataFromD1(){return {};},async catalogReaderStill(){const error=new Error('film_person_unavailable');error.code='film_person_unavailable';error.temporary=true;throw error;}};
+ await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env);
+ console.log=write;
+ const opening=notes.find(item=>item.stage==='opening'),closing=notes.find(item=>item.stage==='closing');
+ assert.equal(opening?.source,'film_person');assert.equal(opening?.class,'film_person_unavailable');assert.equal(typeof opening?.elapsedMs,'number');
+ assert.equal(closing?.source,'film_person');assert.equal(closing?.class,'film_person_unavailable');
+ const stored=notes.find(item=>item.source==='ratings');
+ assert.equal(stored?.stage,'storage');assert.equal(stored?.class,'unavailable');assert.equal(typeof stored?.elapsedMs,'number');
+ assert.equal(notes.some(item=>item.message||item.sql||item.filmId),false);
+ delete context.CanonicalCatalogReader;
+ const ranges=[];
+ const previous=env.BUCKET.get.bind(env.BUCKET);
+ env.BUCKET.get=async(key,options)=>{if(String(key).includes('/discovery-latest.json')&&options?.range)ranges.push(options.range.offset);return previous(key,options);};
+ context.DiscoveryAuthority={
+  ownsKey(){return false;},
+  async readAuthority(){return {ready:false};},
+  async streamActiveLedger(){return {handled:true,programmeRunId:'programme-1',itemCount:3,ledgerMode:'unknown',archive:{source:'d1',d1:{archiveOnlyRows:0,unreferencedRows:0,segmentRows:0}}};},
+  async sealSource(){now+=20000;return {programmeRunId:'programme-1',sourceKey:'epg/generations/programme-1/discovery-latest.json',sourceEtag:'e',itemTotal:1,cursorItems:1,cursorBytes:10,phase:'done'};}
+ };
+ const timed=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.ok(timed.degraded.includes('ledger'));
+ assert.equal(timed.epgTmdb.ledgerTotal,null);
+ assert.equal(timed.degraded.includes('programme'),false);
+ assert.equal(timed.degraded.includes('profile'),false);
+ assert.equal(ranges.length,0,'a budget that expires during the seal read does not start the generation range read');
+ now=Date.parse('2026-10-13T09:30:00Z');
+ context.DiscoveryAuthority.sealSource=async()=>({programmeRunId:'programme-1',sourceKey:'epg/generations/programme-1/discovery-latest.json',sourceEtag:'e',itemTotal:1,cursorItems:1,cursorBytes:10,phase:'done'});
+ env.BUCKET.get=async(key,options)=>{
+  if(String(key).includes('/discovery-latest.json')&&options?.range){ranges.push(options.range.offset);now+=20000;return {etag:'e',size:400,async text(){return '],"ledgerMode":"bounded","archive":{"version":"v1","manifestId":"m","segments":1,"items":2,"bytes":3,"alsoArchived":[';}};}
+  return previous(key,options);
+ };
+ const headed=await (await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),env)).json();
+ assert.deepEqual(ranges,[9]);
+ assert.ok(headed.degraded.includes('ledger'));
+ assert.equal(headed.degraded.includes('programme'),false);
+ assert.equal(headed.epgTmdb.ledgerTotal,null);
+ env.BUCKET.get=previous;
+ delete context.DiscoveryAuthority;
+ now=Date.parse('2026-10-13T09:30:00Z');
+}
 console.log('Status footer API: canonical coverage, invariants, duplicate suppression, off-window distinction and read-only behavior passed');

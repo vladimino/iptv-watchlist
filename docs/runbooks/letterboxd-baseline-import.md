@@ -1,6 +1,6 @@
 # Letterboxd baseline import: approved execution plan and receipts
 
-`scripts/letterboxd-baseline-import.mjs` imports the owner's Letterboxd account export as fact observations under [ADR-0023](../adr/0023-letterboxd-user-facts.md). The storage rules, the merge order and the request contract are the [user facts contract](../reference/integrations/letterboxd-user-facts.md). This page is the procedure. The route is a permanent owner-only maintenance tool with no switch of its own ([ADR 0053](../adr/0053-permanent-letterboxd-baseline-import-route.md)). Nothing on this page is authorized by a merge or a deploy: issuing an Access credential, every `validate` and every `commit` against production each need their own owner approval.
+`scripts/letterboxd-baseline-import.mjs` plans the owner's Letterboxd account export as fact observations under [ADR-0023](../adr/0023-letterboxd-user-facts.md). [ADR 0258](../adr/0258-retire-letterboxd-baseline-cli-and-http-api.md) removes the CLI `validate` and `commit` steps and `/api/letterboxd/baseline/*`. Those commands exit 2. The live tool is the verified-only offline `plan` (no `--include-inferred`, no `--tmdb-results`), kept so a Finds exclusion list can be built from a fresh plan. Accepted-film commits go through the Admin ZIP apply, which calls the shared fact writer. The sections below that name `validate`, `commit` or the HTTP prefix describe the retired procedure and are not a live contract. The storage rules and the merge order remain the [user facts contract](../reference/integrations/letterboxd-user-facts.md).
 
 ## Proportionality and existing tooling limits
 
@@ -29,7 +29,14 @@ A future snapshot-free, target-scoped planner would require a separate implement
 | `--endpoint` | The Worker origin over HTTPS (`http://localhost` for local development only) |
 | `LETTERBOXD_IMPORT_ACCESS_CLIENT_ID`, `LETTERBOXD_IMPORT_ACCESS_CLIENT_SECRET` | A Cloudflare Access service token allowed to reach the Worker, in the environment only; sent as `CF-Access-Client-Id`/`CF-Access-Client-Secret`, never printed or written |
 
-## Procedure
+## Live procedure
+
+1. **Plan (offline).** `node scripts/letterboxd-baseline-import.mjs plan --zip <zip> --snapshot <snapshot> --view-index-d1 <D1 export file> --output <new empty dir>`. `validate`, `commit`, `--include-inferred` and `--tmdb-results` exit 2. This plan is what the [Finds exclusion builder](finds-display-exclusion.md) reads.
+2. **Commit accepted films in Admin.** Upload the same ZIP on `/admin/letterboxd`, confirm one compared chunk, then apply. The apply calls `commitBaselineChunk` for accepted films only. A matching open intent finishes that chunk. A matching receipt does not write the facts again. A different intent or receipt is refused and left unchanged. There is no rollback.
+
+## Historical remote procedure (not executable)
+
+The steps below are the retired CLI `validate`/`commit` procedure. Do not run them. The Worker prefix they call is gone.
 
 0. **Preview (optional, no write).** On `/admin/letterboxd` the owner can upload the same ZIP and see its export time, completeness, match counts and what an import would do per fact (`new`, `replaces`, `older`, `unchanged`, `tie`). The page leads with «добавится», «изменится» and «пропущено»; the SHA-256 stays in a closed disclosure. The page says separately that the ZIP was read, that the R2 comparison is partial (that gap alone does not ask for a new ZIP and is not a full check), and «Нужен свежий архив» only when the export is stale or a compared rating in R2 is newer. It also separates a changed value from a same-value observation update: both can be `replaces`, and only the second leaves the rating, watched flag or watchlist membership as stored while still writing a new observation time and source ([admin API](../reference/api/admin.md#letterboxd-archive-preview-post-apiadminletterboxd-archivepreview)). The preview stores nothing, needs no service token and is no substitute for `validate`: it reads live R2 instead of a fenced snapshot, compares at most 300 fact-record GETs (a redirect hop counts) and never imports. Recording a chunk is the [browser apply](#browser-apply), a later pair of requests, not this preview.
 1. **Rehearse.** `node tests/letterboxd-baseline-import.mjs` runs the ZIP reader, the plan, the tamper checks and every route outcome against invented data and an in-memory bucket. `node tests/letterboxd-baseline-chunks.mjs` runs the chunk sizes and boundaries, legacy 200-film plans, network failures and resume from the intents the same way.

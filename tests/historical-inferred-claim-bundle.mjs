@@ -13,6 +13,7 @@ import {readYearWitness} from '../src/historical-inferred-ledger.js';
 import * as R from '../scripts/historical-inferred-runner.mjs';
 import {readAcceptedPairDecision,readHistoricalPairState} from '../src/claim-ledger-veto.js';
 import {database as dbOf} from '../src/film-person-authority.js';
+import {nonFunctional} from './suite-gate.mjs';
 import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,sha,T,FID,seedFilm,evidenceSql,legacyRestrict,REQ,ext,SRC_REF,BASIS,ENTRY,putDoc,getDoc,seedRetained,FROZEN,freezeOf,world,plan,apply,claims,histRows,completeIndex,authorityOf,receipts,snapshot,hookAfterPlan,memProgress,CORR,correct,writeOne} from './historical-inferred-claim-support.mjs';
 
 // --- 8. P1.4: the provider's expression-depth limit. The recursive reduction nested in a fence wrapper is refused at depth 100; the hoisted statement form is accepted and decides the same ---
@@ -30,8 +31,8 @@ import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,s
 }
 
 // --- 9. P1.2b: recomputed items of the SAME year across invocations with the ACTUAL candidate index; applying one claim must not invalidate the approved manifest; a late same-title competitor still must ---
-{
- const N=H.HISTORICAL_RUN_CAP+3;const EXE='d'.repeat(40);
+async function sameYear(N){
+ const EXE='d'.repeat(40);
  const file=database();
  for(let k=1;k<=N;k++){seedFilm(file,k,{title:'Distinct '+k,year:2005});legacyRestrict(file,{lid:'L'+k,tmdb:String(k)});seedRetained(file,k);}
  const fp=await freezeOf(Array.from({length:N},(_,i)=>ENTRY(i+1,{raw:{name:'Distinct '+(i+1),year:2005}})));
@@ -42,6 +43,13 @@ import {U,root,sqlite,rows,one,template,VERIFY,EMPTY,BASELINE,database,envOf,q,s
  const first=await run({limit:5});assert.equal(first.writtenNow,5);assert.equal(first.drift,0);assert.equal(first.state,'partial');
  // a fresh invocation (the cache restarted) sees other Films' claims applied and still matches the approved pins
  const second=await run();assert.equal(second.drift,0,JSON.stringify(second));assert.equal(second.state,'complete');assert.equal(histRows(file),N);
+}
+await sameYear(6);
+await nonFunctional('historical-inferred-claim-bundle-cohort',async()=>{
+ await sameYear(H.HISTORICAL_RUN_CAP+3);
+});
+{
+ const EXE='d'.repeat(40);
  // an empty complete answer is not proof of the target
  const empty=world();const fpE=await freezeOf([ENTRY(1,{raw:{name:'Title 1',year:2001}})]);
  const vE=await H.planHistoricalInferredClaim(envOf(empty),{pair:{letterboxd:'L1',tmdb:'1'},freeze:fpE.freeze,pin:fpE.pin,candidates:async({year})=>({complete:true,ids:[],witness:await readYearWitness(dbOf(envOf(empty)),year)})});

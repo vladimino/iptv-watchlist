@@ -11,6 +11,7 @@ import vm from 'node:vm';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 import {
  readFilmAggregate,readSections,handleFilmAggregateRequest,countedDatabase,ownerEvidenceProof,FILM_AGGREGATE_ROUTE,DISPLAY_SQL,
  LINK_DOCUMENT_MAX_PARTS,LINK_INDEX_MAX_ENTRIES,FACT_RECORDS_MAX,FACT_RECORD_MAX_PARTS,SETTLEMENT_ROWS_MAX,CANDIDATES_MAX,CURRENT_SHOWS_MAX,CREDITS_MAX,OWNER_ANCESTOR_DEPTH,OWNER_ANCESTORS_MAX,OWNER_ENTRIES_MAX,
@@ -1088,22 +1089,25 @@ function rows_(file,text){const r=sqliteSync(['-json',file],{input:text+';',enco
     WITH RECURSIVE c(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM c WHERE i<${length}) INSERT INTO film_redirect (from_id,to_film_id,at) SELECT 'film:lc:'||i,'film:lc:'||(i-1),'${AT}' FROM c;`);
    return f;
   };
-  // A star: the work is the same for 64, 1 000 and 20 000 children (the old step took every child: 3 000, 12 000, 200 000 steps).
+  // A star just past the probe width costs the same work as the width itself. 1,000 and 20,000 children stay nightly.
   const base64=await stepsOf(star(OWNER_ANCESTORS_MAX));
-  for(const count of [1000,20000]){
-   const steps=await stepsOf(star(count));
-   assert.ok(steps<=base64*1.1+500,count+' children: '+steps+' VM steps against '+base64+' for '+OWNER_ANCESTORS_MAX+': the work grows with the fan-out');
-   assert.ok(steps<20000,count+' children: '+steps+' VM steps');
-  }
-  // Fan-out under EVERY dequeued parent: bounded by parents dequeued x children probed, whatever the number of grandchildren.
-  const small=await stepsOf(wideDeep(OWNER_ANCESTORS_MAX+1)),large=await stepsOf(wideDeep(1500));
-  assert.ok(large<=small*1.1+500,'1 500 grandchildren per child: '+large+' VM steps against '+small+' for '+(OWNER_ANCESTORS_MAX+1)+': the work grows with the fan-out');
-  assert.ok(large<150000,'the worst case is a constant: '+large);
-  // A long chain: the walk stops at the depth bound, so 20 and 3 000 ancestors cost the same.
-  const short=await stepsOf(longChain(20)),long=await stepsOf(longChain(3000));
-  assert.ok(long<=short*1.1+200,'a 3 000-long chain: '+long+' VM steps against '+short+' for 20: the work grows with the depth');
-  // The answer is still the bounded, typed overflow, never a partial "complete".
-  assert.deepEqual([(await title(star(20000))).ancestry.status,(await title(wideDeep(1500))).ancestry.status,(await title(longChain(3000))).ancestry.status],['bounded','bounded','bounded']);
+  const modest=await stepsOf(star(OWNER_ANCESTORS_MAX*2));
+  assert.ok(modest<=base64*1.1+500,'128 children: '+modest+' VM steps against '+base64+' for '+OWNER_ANCESTORS_MAX);
+  const short=await stepsOf(longChain(20));
+  assert.equal((await title(longChain(40))).ancestry.status,'bounded','a chain past the depth bound is typed bounded');
+  await nonFunctional('film-aggregate-ancestry-scale',async()=>{
+   for(const count of [1000,20000]){
+    const steps=await stepsOf(star(count));
+    assert.ok(steps<=base64*1.1+500,count+' children: '+steps+' VM steps against '+base64+' for '+OWNER_ANCESTORS_MAX+': the work grows with the fan-out');
+    assert.ok(steps<20000,count+' children: '+steps+' VM steps');
+   }
+   const small=await stepsOf(wideDeep(OWNER_ANCESTORS_MAX+1)),large=await stepsOf(wideDeep(1500));
+   assert.ok(large<=small*1.1+500,'1 500 grandchildren per child: '+large+' VM steps against '+small+' for '+(OWNER_ANCESTORS_MAX+1)+': the work grows with the fan-out');
+   assert.ok(large<150000,'the worst case is a constant: '+large);
+   const long=await stepsOf(longChain(3000));
+   assert.ok(long<=short*1.1+200,'a 3 000-long chain: '+long+' VM steps against '+short+' for 20: the work grows with the depth');
+   assert.deepEqual([(await title(star(20000))).ancestry.status,(await title(wideDeep(1500))).ancestry.status,(await title(longChain(3000))).ancestry.status],['bounded','bounded','bounded']);
+  });
  }
  // The owner-entry cap is separate from the ancestry cap: more entries than OWNER_ENTRIES_MAX over a small tree is typed too.
  const entries=world();

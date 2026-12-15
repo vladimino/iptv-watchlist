@@ -723,11 +723,7 @@ const run=await P0.runCases(p3Adapter,{only:rowCases});
 assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.problems||r.missing).join('; ')),[],'every P3 case passes on the real adapter');
 { const full=await P0.runCases(p3Adapter,{only:c=>c.id.startsWith('input:baseline')});
  assert.ok(full.results.length>0);assert.ok(full.results.every(r=>r.status==='not_delivered'),'baseline cases need baselineDecision (P10), which this node does not provide'); }
-{ const mutate=(name,patch)=>({...p3Adapter,name,...patch});
- const displayInBasis=mutate('display in basis',{evaluateEdit(input){const out=p3Adapter.evaluateEdit(input),touched=Object.keys(input.edit.fields||{});return {...out,basisChanged:out.basisChanged||touched.some(n=>M.classifyField(n)==='display_only'),createsWork:out.createsWork||touched.some(n=>M.classifyField(n)==='display_only')};}});
- const ignoresSynopsis=mutate('ignores synopsis',{evaluateEdit(input){const out=p3Adapter.evaluateEdit(input);return (input.edit.fields||{}).synopsis?{...out,basisChanged:false,createsWork:false}:out;}});
- const epgInInput=mutate('epg in input',{materialInput(film){const r=p3Adapter.materialInput(film);return {...r,basis:r.basis+JSON.stringify(film.availability)};}});
- for(const mutant of [displayInBasis,ignoresSynopsis,epgInInput]){const result=await P0.runCases(mutant,{only:rowCases});assert.ok(result.results.some(r=>r.status==='fail'),mutant.name+' must fail a P0 case');} }
+// The three wrong adapters (display in the basis, ignored synopsis, EPG inside the material input) are killed in tests/prediction-model-input-mutation.mjs.
 
 // Person mode. Legacy stays the film_person_credit signature and does not read the shadow credit table. Canonical signs the current holder, one per role, in decision 1 order.
 {
@@ -782,7 +778,7 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
   const values=['film:tmdb:80','actor',5000,'person:actor/z','legacy',200];
   let at=0;
   const latePlan=w.explain(M.READ_STATEMENTS.nextRecordCredits.replace(/\?/g,()=>q(values[at++])));
-  assert.ok(latePlan.some(line=>/film_person_credit_record_by_film/.test(line)&&/source_ordinal/.test(line)),latePlan.join(' | '));
+  assert.ok(latePlan.some(line=>/film_person_credit_record_by_(film|rank)/.test(line)&&/source_ordinal/.test(line)),latePlan.join(' | '));
  }
  const bulk='person:actor/bulk-80';
  await w.person(bulk,'Много');

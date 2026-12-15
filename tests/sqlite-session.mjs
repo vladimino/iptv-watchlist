@@ -121,6 +121,23 @@ export function quoteToJson(text){
  return out.length?'['+out.join(',\n')+']\n':'';
 }
 const MAX_SESSIONS=12;
+// AIR-948: an explicit, trusted limit tuple for a call (`{expr_depth, compound_select}`, tests only, as the D1 stand-in sets D1's own limits). It is not a dot command in the
+// script: the one-shot rule for every other dot command is unchanged. The tuple names its own session (a limited connection is never reused by an unlimited call or by another
+// tuple) and its `.limit` lines are sent before every call, so each call applies exactly the limits a fresh process was given and prints the same lines.
+const LIMIT_NAMES=['expr_depth','compound_select'];
+function limitScript(limits){
+ if(limits==null)return '';
+ if(typeof limits!=='object'||Array.isArray(limits))throw new Error('sqlite limits must be an object');
+ for(const name of Object.keys(limits))if(!LIMIT_NAMES.includes(name))throw new Error('unknown sqlite limit: '+name);
+ let out='';
+ for(const name of LIMIT_NAMES){
+  const value=limits[name];
+  if(value==null)continue;
+  if(!Number.isInteger(value)||value<0)throw new Error('sqlite limit '+name+' must be a non-negative integer');
+  out+='.limit '+name+' '+value+'\n';
+ }
+ return out;
+}
 
 if(!isMainThread&&workerData?.sqliteSession){
  const {port,flag}=workerData;
@@ -277,7 +294,7 @@ export function sqliteSync(args,options={}){
  checkShell();
  const input=options.input;
  const schema=args.length===2&&args[0]==='-bail'&&!args[1].startsWith(':')&&!args[1].startsWith('file:')&&approvedMigrationChain(input)&&!existsSync(args[1]);
- if(!schema)return sqliteSync1(args,options);
+ if(!schema||options.limits!=null)return sqliteSync1(args,options);
  const key=createHash('sha256').update(input).digest('hex'),template=schemaTemplates.get(key);
  if(template){copyFileSync(template,args[1]);return {status:0,stdout:'',stderr:'',signal:null};}
  const result=sqliteSync1(args,options);
@@ -288,25 +305,27 @@ export function sqliteSync(args,options={}){
  }
  return result;
 }
-function sqliteSync1(args,{input='',timeoutMs=300000,...options}={}){
- const json=args.includes('-json'),shape=json?shapeOf(String(input)):null,quoted=json&&largeShapes.has(shape);
+function sqliteSync1(args,{input='',timeoutMs=300000,limits=null,...options}={}){
+ const limitLines=limitScript(limits),full=limitLines+String(input??'');
+ // A limited call is always answered in JSON mode: its `.limit` lines are printed before the rows and quote mode would read them as a header.
+ const json=args.includes('-json'),shape=json?shapeOf(full):null,quoted=json&&!limitLines&&largeShapes.has(shape);
  if(needsOneShot(args,input)){
   // A script read from standard input (`[-json] [-bail] database`) is framed by the markers, and one on a database file also skips the fsync per statement;
   // any other argument list (SQL given as an argument, other options) is run as given.
   const rest=args.filter(argument=>argument!=='-json'&&argument!=='-bail');
   const framed=rest.length===1&&!!rest[0]&&!rest[0].startsWith('-'),usual=framed&&!rest[0].startsWith(':');
-  const text=framed?'.print '+START+'\n'+(usual?SYNC_OFF:'')+String(input??'')+'\n;\n.print '+MARK+'\n':input;
+  const text=framed?'.print '+START+'\n'+(usual?SYNC_OFF:'')+full+'\n;\n.print '+MARK+'\n':full;
   const result=spawnSync('sqlite3',quoted?cliArgs(args):args,{input:text,encoding:'utf8',maxBuffer:1<<30,...options});
   if(result.error&&result.error.code!=='ETIMEDOUT')throw new Error('sqlite3 could not be run: '+result.error.message);
   // A script whose comment or literal does not end swallows the end marker itself; the shell's answer to it (status 0, nothing run after the opening) is what a process per call always gave.
-  if(framed)unframe(result,codeStatements(String(input??''))!==null);
+  if(framed)unframe(result,codeStatements(full)!==null);
   return json?settleJson(shape,quoted,result):result;
  }
  const file=args.find(argument=>argument!=='-json'&&argument!=='-bail');
  ensure();
- const key=file+'|'+(args.includes('-json')?'json':'text');
+ const key=file+'|'+(args.includes('-json')?'json':'text')+(limitLines?'|'+limitLines:'');
  Atomics.store(flag,0,0);
- port.postMessage({args:[...args.filter(argument=>argument==='-json'),'-bail',file],prefix:json?(quoted?'.mode quote\n.headers on\n':'.mode json\n'):'',key,fileKey:fileKeyOf(file),input:String(input)});
+ port.postMessage({args:[...args.filter(argument=>argument==='-json'),'-bail',file],prefix:(json?(quoted?'.mode quote\n.headers on\n':'.mode json\n'):'')+limitLines,key,fileKey:fileKeyOf(file),input:String(input)});
  if(Atomics.wait(flag,0,0,timeoutMs)==='timed-out')throw new Error('sqlite session timed out after '+timeoutMs+' ms');
  // The wake-up flag can be seen a moment before the message itself is readable on the port; wait for the message, never for the flag again.
  let received=receiveMessageOnPort(port);

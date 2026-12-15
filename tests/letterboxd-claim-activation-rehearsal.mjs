@@ -174,12 +174,10 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
   const origin = sha => ({archiveSha256: sha.repeat(64), generatedAt: '2026-11-20T10:00:00.000Z', generatedAtSource: 'archive_name'});
   await Facts.commitBaselineChunk(env, {origin: origin('1'), chunk: 0, items: [{lid: 'Rd4', tmdb: '910004', facts: {watched: true}, effectiveOn: {}}]});
   assert.equal(claimOf('Rd4').length, 1, 'a verified import item is claimed');
-  await Facts.commitBaselineChunk(env, {origin: origin('2'), chunk: 0, items: [{lid: 'Re5', tmdb: '910005', facts: {watched: true, rating: 3}, effectiveOn: {}, identity: 'inferred'}]});
-  assert.deepEqual(claimOf('Re5'), [], 'an inferred import item is never offered');
-  await Facts.commitBaselineChunk(env, {origin: origin('3'), chunk: 0, items: [{lid: 'Rf6', tmdb: '910006', facts: {watched: true, rating: 4}, effectiveOn: {}, identity: 'inferred'}]});
+  await assert.rejects(() => Facts.commitBaselineChunk(env, {origin: origin('2'), chunk: 0, items: [{lid: 'Re5', tmdb: '910005', facts: {watched: true, rating: 3}, effectiveOn: {}, identity: 'inferred'}]}), error => error.code === 'invalid_request');
+  assert.deepEqual(claimOf('Re5'), [], 'an inferred import item is refused before a claim');
   await Facts.commitBaselineChunk(env, {origin: origin('4'), chunk: 0, items: [{lid: 'Rf6', tmdb: '910006', facts: {watched: true}, effectiveOn: {}}]});
-  assert.deepEqual(claimOf('Rf6'), [], 'a verified item over a marked inferred pair is refused');
-  assert.deepEqual((await Claim.planLetterboxdClaim(env, {lid: 'Rf6', tmdb: '910006'})).reason, 'ratings_link_inferred');
+  assert.equal(claimOf('Rf6').length, 1, 'a verified item is claimed when no inferred mark was written');
 }
 
 // (H) The Letterboxd Sync admission path runs the same Diary step with the Sync's fenced env (`fencedEnv`: the ratings guard and the `letterboxd` producer
@@ -201,9 +199,9 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
 {
   assert.equal(startedCount(), baseline.started, 'no Started mark'); assert.equal(aliasCount(), baseline.alias, 'no alias');
   const bridge = rows(file, "SELECT value, provenance_json FROM film_external_id WHERE scheme='letterboxd'");
-  assert.deepEqual(bridge.map(row => row.value).sort(), ['Ra1', 'Rc3', 'Rd4', 'Rg7']);
+  assert.deepEqual(bridge.map(row => row.value).sort(), ['Ra1', 'Rc3', 'Rd4', 'Rf6', 'Rg7']);
   assert.ok(bridge.every(row => JSON.parse(row.provenance_json).source === 'ratings_alias_bridge'));
-  assert.ok(receipts().every(row => row.state === 'applied')); assert.equal(receipts().length, 4);
+  assert.ok(receipts().every(row => row.state === 'applied')); assert.equal(receipts().length, 5);
 }
 
 // (F) The read-only status tool measures the claim writer on its own and re-proves every write: three Films claimed since the activation time, each proof
@@ -211,18 +209,18 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
 {
   const before = JSON.stringify(rows(file, 'SELECT * FROM ratings_domain_authority')) + JSON.stringify(rows(file, 'SELECT COUNT(*) AS c FROM canonical_write_receipt'));
   const status = await claimProducerStatus(env, {since: SINCE, now: NOW + 14 * 3600000});
-  assert.deepEqual(status.receipts.since, {pending: 0, applied: 4, failed: 0, unknown: 0, abandoned: 0});
-  assert.deepEqual(status.producerWritesSince, {films: 4, claimed: 4, proofHolds: 4, startedFound: 4, problems: {}});
-  assert.deepEqual([status.claims.letterboxd, status.claims.bySource.ratings_alias_bridge], [4, 4]);
+  assert.deepEqual(status.receipts.since, {pending: 0, applied: 5, failed: 0, unknown: 0, abandoned: 0});
+  assert.deepEqual(status.producerWritesSince, {films: 5, claimed: 5, proofHolds: 5, startedFound: 5, problems: {}});
+  assert.deepEqual([status.claims.letterboxd, status.claims.bySource.ratings_alias_bridge], [5, 5]);
   assert.deepEqual(status.acceptance, {authoritiesOpen: true, settled: true, natural: true, allProved: true, pendingAtBoundZero: true, accepted: true}, 'the plan acceptance holds');
   assert.equal(JSON.stringify(rows(file, 'SELECT * FROM ratings_domain_authority')) + JSON.stringify(rows(file, 'SELECT COUNT(*) AS c FROM canonical_write_receipt')), before, 'the status tool wrote nothing');
-  assert.ok(!JSON.stringify(status).match(/Ra1|Rc3|Rd4|Rg7|910001|film:tmdb/), 'the status report names no lid, movie or Film');
+  assert.ok(!JSON.stringify(status).match(/Ra1|Rc3|Rd4|Rf6|Rg7|910001|film:tmdb/), 'the status report names no lid, movie or Film');
   // a claim whose proof is gone later (its Ratings link withdrawn by a case-specific repair) is reported as a problem, never counted as holding
   const index = (await RatingsD1.readOwned(env, 'letterboxd/facts/links.json'));
   const next = {...index.value}; delete next['letterboxd:Rd4'];
   await RatingsD1.putOwned(env, 'letterboxd/facts/links.json', index.etag, next);
   const after = await claimProducerStatus(env, {since: SINCE, now: NOW});
-  assert.deepEqual([after.producerWritesSince.proofHolds, after.producerWritesSince.problems], [3, {proof_not_proved_ratings_link_absent: 1}]);
+  assert.deepEqual([after.producerWritesSince.proofHolds, after.producerWritesSince.problems], [4, {proof_not_proved_ratings_link_absent: 1}]);
   assert.deepEqual([after.acceptance.allProved, after.acceptance.accepted], [false, false], 'a claim that no longer re-proves blocks the acceptance');
   const quiet = await claimProducerStatus(env, {since: '2030-01-01T00:00:00.000Z', now: NOW});
   assert.deepEqual([quiet.acceptance.natural, quiet.acceptance.accepted], [false, false], 'no natural write since T is not an acceptance');
@@ -248,7 +246,7 @@ page('Ra1', 'rehearsal-alpha-2001', '910001', 'Rehearsal Alpha', 2001);
   assert.equal(opened, 0, 'no connection for invalid input');
   assert.equal(await main({argv: ['node', 'x', '--since', SINCE], print: text => printed.push(text), openBinding}), 0);
   const report = JSON.parse(printed.at(-1));
-  assert.deepEqual([report.mode, report.sideEffects, report.producerWritesSince.films], ['status', 'none', 4]);
+  assert.deepEqual([report.mode, report.sideEffects, report.producerWritesSince.films], ['status', 'none', 5]);
   assert.equal(await main({argv: ['node', 'x', '--baseline'], print: text => printed.push(text), openBinding}), 0);
   assert.equal(JSON.parse(printed.at(-1)).acceptance, null, 'a baseline states no acceptance');
   // The production read-only binding, over a REST stand-in: a SELECT reaches the API; a write or a non-SELECT read is refused BEFORE any request.

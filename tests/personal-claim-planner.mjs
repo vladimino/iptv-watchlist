@@ -22,6 +22,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {world,before,obs,clock,sql,rows,plan,claimSql,STAMP} from './personal-facts-support.mjs';
 import {recordLineage,recordSourceObservation,settleSourceObservation} from '../src/personal-facts.js';
 import {planRelationalLetterboxdClaim,relationalLegacyKeys,RELATIONAL_CLAIM_GUARD_CAP} from '../src/personal-claim-planner.js';
+import {planLetterboxdClaim,applyLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
 
 const tick=clock();
 const sha=text=>crypto.createHash('sha256').update(text).digest('hex');
@@ -284,15 +285,37 @@ const guardHolds=async(w,guard)=>{const row=await w.env.DB.prepare('SELECT ('+gu
  // The legacy keys are the lineage spellings, exported for the baseline (I3) contract.
  assert.deepEqual(relationalLegacyKeys({lid:'AAA1',tmdb:'5'}),{lidKey:'lb-AAA1',tmdbKey:'tmdb-5'});
  // Dormancy: nothing imports the module, the build does not name it, the real bundle holds none of it, the live planner is unchanged.
- for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name))){
+ for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&!/^personal-/.test(name)&&name!=='canonical-letterboxd-claim.js')){
   assert.ok(!/personal-claim-planner|planRelationalLetterboxdClaim/.test(fs.readFileSync('src/'+file,'utf8')),file+' does not import the dormant planner');
  }
- for(const file of ['build.mjs','scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-claim-planner|planRelationalLetterboxdClaim/.test(fs.readFileSync(file,'utf8')),file);
+ for(const file of ['scripts/bundle-scope.mjs','src/worker.js'])assert.ok(!/personal-claim-planner|planRelationalLetterboxdClaim/.test(fs.readFileSync(file,'utf8')),file);
+ assert.match(fs.readFileSync('build.mjs','utf8'),/personal-claim-planner\.js/);
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});assert.equal(built.status,0,built.stderr);
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
- for(const name of ['planRelationalLetterboxdClaim','lineage_claim_mismatch','RELATIONAL_CLAIM_VERDICTS'])assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
+ assert.ok(bundle.includes('planRelationalLetterboxdClaim'),'the Stage A claim exit is in the bundle');
  const live=fs.readFileSync('src/canonical-letterboxd-claim.js','utf8');
  assert.ok(live.includes("FROM ratings_view WHERE alias_id=? OR alias_id=? OR fact_key=?"),'the live planner still corroborates on ratings_view (legacy path unchanged)');
  assert.ok(!live.includes('personal_lineage'),'the live planner does not read lineage (no dual authority)');
+}
+{
+ const w=await verified();
+ const open=await planLetterboxdClaim(w.env,{lid:'AAA1',tmdb:'5'});
+ assert.equal(open.verdict,'pass');
+ assert.equal(open.already,false);
+ assert.equal(open.statements.length,1);
+ assert.ok(open.statements[0].sql.includes('INSERT INTO film_person_cas'));
+ sql(w.file,"UPDATE personal_stage SET state='closed' WHERE stage='A' AND flip_generation IS NOT NULL");
+ const held=await planLetterboxdClaim(w.env,{lid:'AAA1',tmdb:'5'});
+ assert.deepEqual([held.verdict,held.reason],['not_proved','stage_a_unavailable']);
+ sql(w.file,"UPDATE personal_stage SET state='open' WHERE stage='A'");
+ sql(w.file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+ const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+ sql(w.file,"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');");
+ const written=await applyLetterboxdClaim(w.env,{event:'stage-a-focus',lid:'AAA1',tmdb:'5',now:()=>STAMP});
+ assert.equal(written.state,'written');
+ const again=await applyLetterboxdClaim(w.env,{event:'stage-a-focus',lid:'AAA1',tmdb:'5',now:()=>STAMP});
+ assert.equal(again.state,'already');
+ const row=rows(w.file,"SELECT film_id FROM film_external_id WHERE scheme='letterboxd' AND value='AAA1' AND trusted=1 AND conflicting=0");
+ assert.equal(row[0].film_id,'film:a');
 }
 console.log('personal-claim-planner: ok');

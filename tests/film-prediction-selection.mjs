@@ -13,6 +13,7 @@ import {d1Standin} from './d1-standin.mjs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as P0 from './prediction-p0/index.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 import {BOUND,GEN,P0Ids,PROVIDERS,T,adapter,back,contextOf,copy,dir,fid,hx,iso,load,pointerSql,q,shape,template,unmap,world} from './film-prediction-selection-lib.mjs';
 
 // ---- focused proofs on the real schema --------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -338,19 +339,19 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
   const selects=w.calls.texts.filter(t=>/^\s*WITH /.test(t));
   return {out,statements:selects.length,vmSteps:steps(w.file,selects),w};
  };
- const small=await measure(catalog(2000,{hot:150,member:100}),100),large=await measure(catalog(8000,{hot:150,member:100}),100);
- assert.equal(small.out.outcome,'filled');assert.equal(large.out.outcome,'filled');assert.deepEqual(unmap(large.out.ids),unmap(small.out.ids),'the same Hot manifest');
- assert.equal(small.out.unclassifiedTail,true);
- console.log('Hot-filled manifest, VM steps at 2,000 / 8,000 Films:',small.vmSteps,'/',large.vmSteps,'statements',small.statements,'/',large.statements);
- assert.ok(large.vmSteps<small.vmSteps*1.2,'a manifest filled by Hot never scans the admitted set: the work does not grow with the catalog');
- // Watchlist after Hot: 60 Hot + members fill the manifest
- const mixedSmall=await measure(catalog(2000,{hot:30,member:200}),100),mixedLarge=await measure(catalog(8000,{hot:30,member:200}),100);
- console.log('Hot + Watchlist-filled manifest, VM steps at 2,000 / 8,000 Films:',mixedSmall.vmSteps,'/',mixedLarge.vmSteps);
- assert.ok(mixedLarge.vmSteps<mixedSmall.vmSteps*1.2,'Watchlist walks its membership relation');
- // the Cold categories: ordered partitions driven by the (labelled stand-in) owner order, so an early fill does not grow with the catalog
- const coldSmall=await measure(catalog(2000,{}),100),coldLarge=await measure(catalog(8000,{}),100);
- console.log('Cold-filled manifest, VM steps at 2,000 / 8,000 Films:',coldSmall.vmSteps,'/',coldLarge.vmSteps);
- assert.ok(coldLarge.vmSteps<coldSmall.vmSteps*1.2,'a Cold manifest filled by the first ordered candidates is an index walk: the work does not grow with the catalog');
+ await nonFunctional('film-prediction-selection-vm-scale', async () => {
+  const small=await measure(catalog(2000,{hot:150,member:100}),100),large=await measure(catalog(8000,{hot:150,member:100}),100);
+  assert.equal(small.out.outcome,'filled');assert.equal(large.out.outcome,'filled');assert.deepEqual(unmap(large.out.ids),unmap(small.out.ids),'the same Hot manifest');
+  assert.equal(small.out.unclassifiedTail,true);
+  console.log('Hot-filled manifest, VM steps at 2,000 / 8,000 Films:',small.vmSteps,'/',large.vmSteps,'statements',small.statements,'/',large.statements);
+  assert.ok(large.vmSteps<small.vmSteps*1.2,'a manifest filled by Hot never scans the admitted set: the work does not grow with the catalog');
+  const mixedSmall=await measure(catalog(2000,{hot:30,member:200}),100),mixedLarge=await measure(catalog(8000,{hot:30,member:200}),100);
+  console.log('Hot + Watchlist-filled manifest, VM steps at 2,000 / 8,000 Films:',mixedSmall.vmSteps,'/',mixedLarge.vmSteps);
+  assert.ok(mixedLarge.vmSteps<mixedSmall.vmSteps*1.2,'Watchlist walks its membership relation');
+  const coldSmall=await measure(catalog(2000,{}),100),coldLarge=await measure(catalog(8000,{}),100);
+  console.log('Cold-filled manifest, VM steps at 2,000 / 8,000 Films:',coldSmall.vmSteps,'/',coldLarge.vmSteps);
+  assert.ok(coldLarge.vmSteps<coldSmall.vmSteps*1.2,'a Cold manifest filled by the first ordered candidates is an index walk: the work does not grow with the catalog');
+ });
  // many pages: the rejected prefix costs one scan per page, and the pages grow geometrically (100, 200, 400, ...), so the scans of the admitted set grow with the logarithm of the prefix
  const rejected=[...Array.from({length:1500},(_,n)=>R('rj'+String(n+1).padStart(4,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR})),
   ...Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'refresh',discoveredAt:T-(3000+n)*HOUR}))];
@@ -414,7 +415,7 @@ async function researchSinglePass(file,rows,size,{budget=Infinity,chunk=2000,fai
 const stepsOf=(file,texts)=>{let total=0;for(const text of texts){const out=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+text+';\n',encoding:'utf8'});if(out.status!==0)throw new Error(out.stderr);total+=Number(/VM-steps:\s*(\d+)/.exec(String(out.stdout))?.[1]);}return total;};
 
 // 21. Round 3 (P1.4b): a Cold prefix far beyond `pageCeiling` (6,000 rejected Films before 20 ready ones), keyset against the research single pass, with VM steps and counts. Measured, not promised.
-{
+await nonFunctional('film-prediction-selection-research-6k', async () => {
  const rejectedPrefix=Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR}));
  const ready=Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'refresh',discoveredAt:T-(9000+n)*HOUR}));
  const rows=[...rejectedPrefix,...ready],want=P0.compose(rows,100,P0.CTX).ids;
@@ -432,7 +433,7 @@ const stepsOf=(file,texts)=>{let total=0;for(const text of texts){const out=sqli
  const fsp=await researchSinglePass(null,filled,100);
  assert.deepEqual(fsp.ids,fo.ids,'same ranked manifest');
  console.log('Cold-filled manifest at 8,000 Films: keyset vmSteps',stepsOf(fw.file,fw.calls.texts.filter(t=>/^\s*WITH /.test(t))),'research single pass vmSteps',stepsOf(fsp.w.file,fsp.w.calls.texts.filter(t=>/^\s*WITH /.test(t))));
-}
+});
 
 // 22. Round 3 residual: the single pass is NOT equivalent under arbitrary constraints. It reads every Cold range before yielding one candidate, so a manifest that keyset fills from its first page can end resource_limited
 // (statement allowance) or unknown (a late range or verdict failure) with ZERO Cold selections. This divergence is asserted, not hidden. A shipped planner has no such mode.
@@ -470,13 +471,19 @@ assert.deepEqual(kf.ids,want,'keyset: the same late failure never happens, the m
  };
  // (a) early fill does not grow with the catalog (the oracle order across the discovery-ordered no-start partition)
  const fill=n=>Array.from({length:n},(_,i)=>R('c'+String(i+1).padStart(5,'0'),{cat:'not_watched',discoveredAt:T-(i+1)*HOUR}));
- const f2=await run('early fill, 2,000 Films',fill(2000),100),f8=await run('early fill, 8,000 Films',fill(8000),100);
- assert.ok(f8.entry.vmSteps<f2.entry.vmSteps*1.2,'early fill is independent of the catalog size');
- // (b) a long rejected prefix beyond pageCeiling, residual-rejected predictions (same workload as the keyset history: 6,000 present predictions with a differing profile and a compatible verdict, then 20 ready)
- const prefix=[...Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR})),
-  ...Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'refresh',discoveredAt:T-(9000+n)*HOUR}))];
- const rp=await run('6,000 residual-rejected predictions then 20 ready (beyond pageCeiling)',prefix,100);
- assert.equal(rp.entry.rejected,6000);
+ await nonFunctional('film-prediction-selection-catalog-scale', async () => {
+  const f2=await run('early fill, 2,000 Films',fill(2000),100),f8=await run('early fill, 8,000 Films',fill(8000),100);
+  assert.ok(f8.entry.vmSteps<f2.entry.vmSteps*1.2,'early fill is independent of the catalog size');
+  const prefix=[...Array.from({length:6000},(_,n)=>R('rj'+String(n+1).padStart(5,'0'),{cat:'not_watched',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR})),
+   ...Array.from({length:20},(_,n)=>R('rd'+String(n+1).padStart(2,'0'),{cat:'not_watched',need:'refresh',discoveredAt:T-(9000+n)*HOUR}))];
+  const rp=await run('6,000 residual-rejected predictions then 20 ready (beyond pageCeiling)',prefix,100);
+  assert.equal(rp.entry.rejected,6000);
+  const sparse=[...Array.from({length:60},(_,n)=>R('wf'+String(n+1).padStart(3,'0'),{cat:'not_watched',watched:'false',discoveredAt:T-(n+1)*HOUR})),...fill(8000)];
+  await run('60 proven-false Films among 8,000 unknown',sparse,50);
+  const knownFill=n=>Array.from({length:n},(_,i)=>R('t'+String(i+1).padStart(5,'0'),{cat:'not_watched',earliestStart:T+(i+1)*HOUR,discoveredAt:T-(i+1)*HOUR}));
+  const k2=await run('known-start early fill, 2,000 Films',knownFill(2000),100),k8=await run('known-start early fill, 8,000 Films',knownFill(8000),100);
+  assert.ok(k8.entry.vmSteps<k2.entry.vmSteps*1.2,'the known-start early fill is independent of the catalog size: '+k2.entry.vmSteps+' vs '+k8.entry.vmSteps);
+ });
  // (c) a migration-only equal group beyond pageCeiling: every Film is migration work in ONE group, so it is traversed to its end to prove that no non-migration Film is behind it, with bounded buffers
  const mg=Array.from({length:2600},(_,n)=>R('mg'+String(n+1).padStart(4,'0'),{cat:'not_watched',migration:true,need:'refresh',discoveredAt:T-(n+1)*HOUR}));
  const mr=await run('migration-only group of 2,600 (beyond pageCeiling)',mg,5);
@@ -484,13 +491,6 @@ assert.deepEqual(kf.ids,want,'keyset: the same late failure never happens, the m
  // (d) a large EQUAL-start group beyond pageCeiling: the start order alone is not the full key, so the group is sorted by discovery inside the partition (measured)
  const eq=Array.from({length:2600},(_,n)=>R('s'+String(n+1).padStart(4,'0'),{cat:'not_watched',earliestStart:T+DAY,discoveredAt:T-(n+1)*HOUR}));
  await run('equal-start group of 2,600 Films, size 5',eq,5);
- // (e) a sparse proven-false partition inside a large unknown catalog: driven by the watched-state relation, not by a scan of the admitted set
- const sparse=[...Array.from({length:60},(_,n)=>R('wf'+String(n+1).padStart(3,'0'),{cat:'not_watched',watched:'false',discoveredAt:T-(n+1)*HOUR})),...fill(8000)];
- await run('60 proven-false Films among 8,000 unknown',sparse,50);
- // (e2) Controller re-review of fbe16bc, P1.4b: the known-start partition is ordered by the DRIVER's raw start (an index range walk), so its early fill does not grow with the catalog either
- const knownFill=n=>Array.from({length:n},(_,i)=>R('t'+String(i+1).padStart(5,'0'),{cat:'not_watched',earliestStart:T+(i+1)*HOUR,discoveredAt:T-(i+1)*HOUR}));
- const k2=await run('known-start early fill, 2,000 Films',knownFill(2000),100),k8=await run('known-start early fill, 8,000 Films',knownFill(8000),100);
- assert.ok(k8.entry.vmSteps<k2.entry.vmSteps*1.2,'the known-start early fill is independent of the catalog size: '+k2.entry.vmSteps+' vs '+k8.entry.vmSteps);
  // (e3) a DENSE proven-false tier beyond pageCeiling: 2,600 residual-rejected proven-false Films (pointer present) then 20 ready ones. The watched-state relation has no discovery order, so after DRIVER_READS full pages the partition
  // continues as the admission-order seek with the keyed state predicate: the whole tier is not scanned and sorted once per page. Counted: the statements by access path and the VM steps.
  const dense=[...Array.from({length:2600},(_,n)=>R('dw'+String(n+1).padStart(4,'0'),{cat:'not_watched',watched:'false',need:null,present:true,pointerOverride:{profileHash:'profile-old'},verdict:'compatible',discoveredAt:T-(n+1)*HOUR})),
@@ -596,6 +596,18 @@ assert.deepEqual(kf.ids,want,'keyset: the same late failure never happens, the m
  assert.deepEqual(got.ids,want,'the ranking over the real availability rows equals the oracle');assert.deepEqual(got.ids.map(id=>String(id).replace('film:','')),['b','a','d','c','e','stale'].map(String),'known start ascending, equal start by discovery descending, then no start by discovery descending');
  const o=sqliteSync(['-bail',w.file],{input:'EXPLAIN QUERY PLAN '+REAL_START.sql.replace('?',"'run:1'")+';\n',encoding:'utf8'});
  console.log('real 0069 start provider plan:',String(o.stdout).split('\n').map(l=>l.replace(/^[\s|`\-]+/,'')).filter(l=>/SEARCH|SCAN/.test(l)).join(' | '));
+}
+
+// Representative no-false-negative sample. The 3,000-Film sweep, one real database per Film, stays in tests/film-prediction-selection-predicate.mjs (nightly).
+{
+ const sample=P0.productionCatalog({films:12,seed:1100});
+ let checked=0;
+ for(const row of sample){
+  const got=await adapter.classify(row,P0.CTX);
+  assert.ok(got.work===null||got.possibly,row.filmId+': needs work but the readiness predicate would exclude it');
+  checked++;
+ }
+ assert.equal(checked,12,'the core sample covers the predicate on twelve production-shaped Films');
 }
 
 fs.rmSync(dir,{recursive:true,force:true});

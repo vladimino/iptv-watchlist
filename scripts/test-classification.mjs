@@ -146,6 +146,7 @@ export const FILES={
  },
  "canonical-catalog-reader-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-catalog-reader.mjs": {
@@ -153,6 +154,7 @@ export const FILES={
  },
  "canonical-catalog-titles-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-catalog-titles.mjs": {
@@ -175,6 +177,7 @@ export const FILES={
  },
  "canonical-dictionary-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-dictionary-producer.mjs": {
@@ -185,6 +188,7 @@ export const FILES={
  },
  "canonical-discovery-admission-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-discovery-admission-producer.mjs": {
@@ -198,10 +202,12 @@ export const FILES={
  },
  "discovery-title-source-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-epg-person-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-epg-person-producer.mjs": {
@@ -209,6 +215,7 @@ export const FILES={
  },
  "canonical-epg-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-epg-producer.mjs": {
@@ -219,6 +226,7 @@ export const FILES={
  },
  "canonical-film-external-ids-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-film-external-ids-producer.mjs": {
@@ -238,7 +246,8 @@ export const FILES={
   "suite": "core"
  },
  "d1-migration-window-v58.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain in core. Later guards copy the canonical proof's images at 60, 64 and 66. Raw migrated() replay of 57..67 is a few seconds and is not that operator setup."
  },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
@@ -349,7 +358,9 @@ export const FILES={
   "suite": "core"
  },
  "historical-inferred-claim-bundle.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3: depth limit, the original bundle cohort and a six-film same-year resume stay in core. The cap-plus-three same-year cohort is nightly."
  },
  "historical-inferred-claim-correction.mjs": {
   "suite": "core"
@@ -361,10 +372,13 @@ export const FILES={
   "suite": "core"
  },
  "historical-inferred-claim-runner.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3: gates, drift, lost response and a cap-plus-one resume stay in core. The cap-plus-five cohort is nightly."
  },
  "historical-inferred-claim-runner-bounds.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The N=12 linear statement bound is the cost contract, not a benchmark. H930_SCALE stays opt-in."
  },
  "historical-inferred-claim-recovery.mjs": {
   "suite": "core"
@@ -384,6 +398,7 @@ export const FILES={
  },
  "canonical-film-writers-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-film-writers.mjs": {
@@ -403,12 +418,16 @@ export const FILES={
  },
  "canonical-person-mutation-producer-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-person-mutation-producer.mjs": {
   "suite": "core"
  },
  "canonical-person-membership.mjs": {
+  "suite": "core"
+ },
+ "canonical-person-film-revision.mjs": {
   "suite": "core"
  },
  "canonical-person-writer-inventory.mjs": {
@@ -434,6 +453,7 @@ export const FILES={
  },
  "canonical-person-state-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-person-state.mjs": {
@@ -442,15 +462,21 @@ export const FILES={
  "canonical-person.mjs": {
   "suite": "core"
  },
+ "canonical-producer-admission-handoff.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-adapters-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-adapters.mjs": {
   "suite": "core"
  },
  "canonical-producer-budget-boundaries.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3. Limit 2100 keeps every boundary kind (sweep end, successor past the last unit, completion end) and the reopen path stays in core. Limit 2300 repeats those three shapes and is nightly."
  },
  "canonical-producer-budget-lib.mjs": {
   "suite": "support",
@@ -496,19 +522,24 @@ export const FILES={
   "suite": "core"
  },
  "canonical-producer-stage3-matrix.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "The streak ladder, Retry-After, one ordinary completion and one credited hand-off of a seeded streak stay in core. The 70-epoch walk and the narrow-limit credit-reset hand-off are nightly."
  },
  "canonical-producer-attempt-prevention.mjs": {
   "suite": "core"
  },
  "canonical-producer-budget.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 CI-3. The representative chain, the production-limit lost-receipt recovery, the infeasible no-write and the fresh and same-memory replay stay in core. The same lost-receipt recovery at the test limit 3200 is nightly."
  },
  "canonical-producer-chain.mjs": {
   "suite": "core"
  },
  "canonical-producer-driver-mutation-b.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-driver-mutation-lib.mjs": {
@@ -517,6 +548,7 @@ export const FILES={
  },
  "canonical-producer-driver-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-driver.mjs": {
@@ -533,6 +565,7 @@ export const FILES={
  },
  "canonical-producer-run-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-run.mjs": {
@@ -540,6 +573,7 @@ export const FILES={
  },
  "canonical-producer-schema-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-schema.mjs": {
@@ -547,6 +581,7 @@ export const FILES={
  },
  "canonical-producer-store-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-producer-store.mjs": {
@@ -559,7 +594,9 @@ export const FILES={
   "suite": "core"
  },
  "film-aggregate.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Ancestry work at 128 children and a short chain stays in core. Stars of 1,000 and 20,000, 1,500 grandchildren and a 3,000-long chain are nightly."
  },
  "migration-0043-film-redirect-index.mjs": {
   "suite": "core"
@@ -604,6 +641,9 @@ export const FILES={
  "person-portrait.mjs": {
   "suite": "core"
  },
+ "person-portrait-source-candidate.mjs": {
+  "suite": "core"
+ },
  "migration-0065-person-enrichment.mjs": {
   "suite": "core"
  },
@@ -617,22 +657,28 @@ export const FILES={
   "suite": "core"
  },
  "canonical-person-v1-parity.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The original nine-person world stays on migrated() and the process-local schema cache."
  },
  "canonical-person-v1-reconcile.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The stops and completeness cases are the contract, not a repeated cohort."
  },
  "canonical-person-v1-proof.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The film proof and movement re-judgement stay in core."
  },
  "canonical-person-v1-diagnostics.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. The original diagnostics contract stays in core."
  },
  "canonical-person-v1-retention.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. PASS-only retention, seals and pin mismatches stay in core."
  },
  "canonical-person-o3-production.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. One reconciled world and the retained PASS artifact with private copies already exist; the 16 s is real O2/V1/O3, CAS and stale-artifact work, not repeated setup."
  },
  "migration-0059-event-record.mjs": {
   "suite": "core"
@@ -644,6 +690,9 @@ export const FILES={
   "suite": "core"
  },
  "event-generation-staging.mjs": {
+  "suite": "core"
+ },
+ "event-d1-statement-limits.mjs": {
   "suite": "core"
  },
  "events-0074-package.mjs": {
@@ -667,8 +716,22 @@ export const FILES={
  "d1-migration-window-v76.mjs": {
   "suite": "core"
  },
- "events-d1-http-env.mjs": {
+ "d1-migration-window-v77.mjs": {
   "suite": "core"
+ },
+ "d1-migration-window-v78.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v79.mjs": {
+  "suite": "core"
+ },
+ "d1-migration-window-v80.mjs": {
+  "suite": "core",
+  "note": "AIR-946 O4c. The shared operator window v80 to v81 for published_epg_stage_live_claim, numbered and not applied: pins, status, one apply with the pre-batch image, a refused digest, a statement failure, a stage-count change, a plan mismatch that is committed and not accepted, a lost response that still landed, and an unreadable landing."
+ },
+ "events-d1-http-env.mjs": {
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
  },
  "event-authority-switch.mjs": {
   "suite": "core"
@@ -713,6 +776,7 @@ export const FILES={
  },
  "prediction-p17e-profile.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "AIR-921. Core: the profiler's --route option reads the bundle's seam line. Scenario prediction-p17e-production-size: whole-endpoint heap, CPU, wall, statement, D1 invocation and row profiles of the footer at 9,300 and 21,000 candidates, admin health, Limbo and identity-work (each under 1,000 D1 invocations), on the legacy and the simulated film_id route of the built Worker. The correctness of both routes is in prediction-p17e-bundle.mjs and prediction-p17e-route-sweep.mjs."
  },
  "prediction-view-reader.mjs": {
@@ -882,8 +946,16 @@ export const FILES={
  "film-external-id-conflict-seek.mjs": {
   "suite": "core"
  },
- "catalog-enrichment-drain.mjs": {
+ "air-946-cas-probes.mjs": {
   "suite": "core"
+ },
+ "discovery-ledger-archive-optout.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-drain.mjs": {
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-946 O4b. Core: the publication-window answers, including several live stages, a null or expired claim, the lease fallback and a failed probe. Scenario epg-publication-window: 2,000 finished stages, the current MAX, ORDER BY LIMIT 1, and the same statements after migrations/staged/published-epg-stage-live-claim.sql on a copy. The nightly suite records those VM steps. Core does not require a cost."
  },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
@@ -918,7 +990,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-g1-admitted-tree.mjs": {
-  "suite": "core"
+  "suite": "non-functional",
+  "kind": "rehearsal",
+  "note": "Re-runs the candidate and window suites on a scratch admitted tree. Core keeps admitted bytes, carrier retirement and the window contract in personal-g1-candidate.mjs and personal-g1-window.mjs."
  },
  "personal-facts-reader.mjs": {
   "suite": "core"
@@ -940,6 +1014,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-baseline-import.mjs": {
+  "suite": "core"
+ },
+ "personal-stage-a-cutover.mjs": {
   "suite": "core"
  },
  "personal-diary.mjs": {
@@ -991,7 +1068,9 @@ export const FILES={
   "suite": "core"
  },
  "availability-source-refs.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Exact cap ends, the statement-limit boundary, resume and rollback stay in core. The step sweeps, the 10-byte statement walk and the 1,665-film payload run nightly."
  },
  "availability-source-refs-apply-candidate.mjs": {
   "suite": "core"
@@ -1009,6 +1088,9 @@ export const FILES={
   "suite": "core"
  },
  "staged-watchlist-discovery-receipts.mjs": {
+  "suite": "core"
+ },
+ "watchlist-discovery-activation.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-events-ui.mjs": {
@@ -1105,7 +1187,9 @@ export const FILES={
   "suite": "core"
  },
  "film-history-work.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Parity, caps, cursor, version and refusal stay in core. The RSS child and the dense history it measures run nightly."
  },
  "film-enrichment-d0-boundary.mjs": {
   "suite": "core"
@@ -1117,7 +1201,8 @@ export const FILES={
   "suite": "core"
  },
  "film-enrichment-d3-measured-writer.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 audit: retain. The 3,000-receipt and 5,000-outcome rows prove the lifetime counts and the additive migration. Timings are logged, not asserted."
  },
  "film-enrichment-d4-gate-flip.mjs": {
   "suite": "core"
@@ -1125,8 +1210,14 @@ export const FILES={
  "canonical-readiness-classes.mjs": {
   "suite": "core"
  },
+ "canonical-readiness-classes-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Fifteen child processes, one per one-rule mutant of canonical-readiness-classes.js. The functional classification stays in canonical-readiness-classes.mjs."
+ },
  "canonical-receipted-writers-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-receipted-writers.mjs": {
@@ -1134,6 +1225,7 @@ export const FILES={
  },
  "canonical-receipts-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "canonical-receipts.mjs": {
@@ -1148,8 +1240,32 @@ export const FILES={
  "catalog-available-title-fence.mjs": {
   "suite": "core"
  },
- "catalog-available-retention.mjs": {
+ "catalog-available-retention-contract.mjs": {
   "suite": "core"
+ },
+ "catalog-available-retention.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "The WeakRef lifetime check re-executes under --expose-gc. Finds route equivalence on a small fixture stays in catalog-available-field-bytes.mjs."
+ },
+ "catalog-available-fields.mjs": {
+  "suite": "core"
+ },
+ "catalog-available-metadata-parity.mjs": {
+  "suite": "core",
+  "note": "Real canonical reader. Full admission metadata and the narrowed identity-plus-rich read answer the same Finds body, including a legacy lid, a non-airing claim, a blocked lid and the scoped branch."
+ },
+ "catalog-available-field-bytes.mjs": {
+  "suite": "core"
+ },
+ "catalog-available-field-bytes-lib.mjs": {
+  "suite": "support",
+  "note": "Shared Finds field-projection fixture. Executing this file runs no check. The four-admission route check and the production measurement import it."
+ },
+ "catalog-available-field-bytes-production.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "14 653 admissions, forced GC, and the serialized-byte and heap comparison. Route equivalence on four admissions stays in catalog-available-field-bytes.mjs."
  },
  "catalog-available-user-facts.mjs": {
   "suite": "core"
@@ -1162,6 +1278,7 @@ export const FILES={
  },
  "catalog-d1.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "The route contract stays in core. Twenty timed identity reads are scenario catalog-d1-identity-read-latency."
  },
  "catalog-film.mjs": {
@@ -1363,6 +1480,7 @@ export const FILES={
  },
  "discovery-chunk-budget.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Same-key reads, fences, the replay slice and the in-flight batch bound stay in core. The concurrent-versus-sequential runner ratio is scenario discovery-chunk-budget-concurrent-walk; the replay page-size duration comparison is scenario discovery-chunk-budget-replay-page."
  },
  "discovery-chunk-memory.mjs": {
@@ -1463,6 +1581,7 @@ export const FILES={
  },
  "discovery-user-read-fence.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Fence, HTTP 503 and R2-fallback refusals are core. The delayed-catalog wait is gated nonFunctional."
  },
  "discovery-workflow-bundle.mjs": {
@@ -1547,7 +1666,9 @@ export const FILES={
   "suite": "core"
  },
  "watchlist-routes.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-946. Core: route refusal, race and the populated Finds holder comparison. Scenario watchlist-cast-cohort: a 1,100-film list built by bounded publish and admission settlement, with mixed stored and canonical cast, Finds, row counts and rank-index VM steps. The nightly suite runs that measurement; core does not."
  },
  "watchlist-worker.mjs": {
   "suite": "core"
@@ -1665,6 +1786,7 @@ export const FILES={
  },
  "epg-producer-dry-run-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "epg-producer-dry-run.mjs": {
@@ -1672,10 +1794,12 @@ export const FILES={
  },
  "epg-producer-m2b-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "epg-producer-m2b-reader-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "epg-producer-m2b-reader.mjs": {
@@ -1691,8 +1815,9 @@ export const FILES={
   "suite": "core"
  },
  "epg-r2-known-length.mjs": {
-  "suite": "core",
-  "note": "Known-length publish at tens of megabytes stays in core. The assertions are sizes, counts and the type error. seedMs and publishMs are only logged."
+  "suite": "split",
+  "kind": "performance",
+  "note": "The plain-stream refusal, FixedLengthStream put and a 4-row ledger stay in core on real R2. The 34,102-active and 23,820-archived publish is nightly."
  },
  "epg-ratings-attempt.mjs": {
   "suite": "core"
@@ -1793,10 +1918,15 @@ export const FILES={
   "suite": "core"
  },
  "film-admission-tmdb-first.mjs": {
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. Template plus private copies already exist; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (33 s to 3 s). Every assertion is unchanged."
+ },
+ "film-admission-historical-reconcile.mjs": {
   "suite": "core"
  },
  "film-admission-unified.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. One migration template is copied per case. The SQL assertions, races, fencing, lost reply and refusal cases stay in core."
  },
  "watchlist-admission-unified.mjs": {
   "suite": "core"
@@ -1823,9 +1953,14 @@ export const FILES={
  "film-search-reader.mjs": {
   "suite": "core"
  },
- "film-search-r2-harness.mjs": {
+ "film-search-serving-harness.mjs": {
   "suite": "core",
-  "note": "The offline R2 operator package (scripts/film-search-r2-harness.mjs): pinned classes+hard digest, PK export closure + owner_review_authority, authority-transition load, index-image consistency, serialized W2 meta bind, terminal shared caps, catalog-fact oracle, code-point gram/token witnesses, prove runs offline v73 lifecycle. No production/shadow D1 call; actual R2 needs a separate scoped owner GO."
+  "note": "AIR-934 Operation B offline invocation: statement buckets, stop before the next send, and EXPLAIN plans on the migration chain. It does not query production."
+ },
+ "film-search-r2-harness.mjs": {
+  "suite": "split",
+  "kind": "performance",
+  "note": "Classes, plan, run, caps, pacing and the catalog oracle stay in core. The full prove lifecycle child is nightly. No production or shadow D1 call."
  },
  "film-search-w2-adapter.mjs": {
   "suite": "core",
@@ -1849,7 +1984,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-index-unit-budget.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Provider statement limits, the exact proof chunks and one owner page stay in core. The joint 480-alias, 1,000-redirect and 1,200-owner profile is nightly."
  },
  "film-search-index-localization-writers.mjs": {
   "suite": "core"
@@ -1881,6 +2018,9 @@ export const FILES={
  "film-discovery-order.mjs": {
   "suite": "core"
  },
+ "film-discovery-order-candidate.mjs": {
+  "suite": "core"
+ },
  "film-history.mjs": {
   "suite": "core"
  },
@@ -1895,6 +2035,7 @@ export const FILES={
  },
  "film-person-0019-preflight-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "film-person-0019-preflight.mjs": {
@@ -1902,6 +2043,7 @@ export const FILES={
  },
  "film-person-0020-preflight-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "film-person-0020-preflight.mjs": {
@@ -1918,6 +2060,7 @@ export const FILES={
  },
  "film-localization-projection-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "film-localization-projection.mjs": {
@@ -1937,11 +2080,20 @@ export const FILES={
  "film-person-backfill.mjs": {
   "suite": "core"
  },
+ "film-person-credit-rank-candidate.mjs": {
+  "suite": "core"
+ },
+ "film-person-credit-rank-profile.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "SQLite VM-step profile of CREATE INDEX on 5000 credits and a dense 20000-row selection. Not a production row count and not a core delivery check."
+ },
  "film-person-diagnostics.mjs": {
   "suite": "core"
  },
  "film-person-e6-measure-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test, or that a neutral edit is not. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "film-person-e6-measure.mjs": {
@@ -1953,7 +2105,8 @@ export const FILES={
  },
  "film-person-reader.mjs": {
   "suite": "split",
-  "note": "The lifecycle contract, including the 2500-film hot result, stays in core. The 8s runner bound is scenario film-person-reader-completed-slots-index."
+  "kind": "performance",
+  "note": "The lifecycle contract stays in core, with a two-film last-catalog hot check. The 2,500-film setup, read and 8s bound are scenario film-person-reader-completed-slots-index."
  },
  "film-person.mjs": {
   "suite": "core"
@@ -1983,7 +2136,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-selection.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Ranking, eligibility, keyset and the long-rejection semantics stay in core. The 2,000/8,000 VM-step scale, the 6,000-Film research prefix and the catalog-scale fills run nightly."
  },
  "film-prediction-selection-lib.mjs": {
   "suite": "support",
@@ -1993,7 +2148,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-selection-predicate.mjs": {
-  "suite": "core"
+  "suite": "non-functional",
+  "kind": "rehearsal",
+  "note": "The 3,000-Film no-false-negative sweep, one real database per Film. Core keeps a twelve-Film sample of the same predicate in film-prediction-selection.mjs."
  },
  "film-prediction-x1-admission-read.mjs": {
   "suite": "core"
@@ -2005,7 +2162,9 @@ export const FILES={
   "suite": "core"
  },
  "film-prediction-computed-diagnostics.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "AIR-948 audit: two films prove the limbo read does not GET the 2 MB object. The 400-film setup and the host heap delta are nightly."
  },
  "film-prediction-consumer-composition.mjs": {
   "suite": "core"
@@ -2085,10 +2244,12 @@ export const FILES={
  },
  "footer-memory.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "AIR-519. Equivalence of the indexed D1 identity claims, the copy-free coverage and the projected footer blocks, and the degraded malformed record stay in core. The production-sized heap and CPU reproduction is scenario footer-memory-production-size; the owner Limbo pair under a heap cap is scenario owner-limbo-memory-production-size."
  },
  "footer-resilience.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Status, degraded names and unknown values stay in core. The measured 3s waits are scenarios footer-resilience-silent-source and footer-resilience-hung-freshness. A real hang still hits the per-file timeout."
  },
  "generation-stage-faults.mjs": {
@@ -2098,10 +2259,14 @@ export const FILES={
   "suite": "core"
  },
  "generation-stage-withheld.mjs": {
-  "suite": "core"
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "The withheld generation at 1.25x. The same equality and unmoved pointer on 12 films stay in generation-stage.mjs."
  },
  "generation-stage.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "A 12-film multi-chunk publish, withheld pointer and the interrupt/resume/replay contract stay in core. The 1.25x cardinality is generation-stage-scaled."
  },
  "get-side-effects.mjs": {
   "suite": "core"
@@ -2179,7 +2344,9 @@ export const FILES={
   "suite": "core"
  },
  "identity-work-archive-evidence.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Evidence completeness, the budget stop at 11,096 entries, cursor and the encoded byte boundary stay in core. The 15,000-row noise and the repeated 2 MiB continuation run nightly."
  },
  "identity-work-route-budget.mjs": {
   "suite": "core"
@@ -2217,6 +2384,12 @@ export const FILES={
  "letterboxd-archive-zip.mjs": {
   "suite": "core"
  },
+ "letterboxd-baseline-admin-recovery.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-baseline-stage-a-readback.mjs": {
+  "suite": "core"
+ },
  "letterboxd-baseline-chunks.mjs": {
   "suite": "core"
  },
@@ -2243,6 +2416,7 @@ export const FILES={
  },
  "letterboxd-diary-identity-mutation.mjs": {
   "suite": "non-functional",
+  "kind": "mutation",
   "note": "Every assertion is that a one-rule mutant is killed by the matching functional test. That measures how effective the tests are. It is not a check of production behaviour."
  },
  "letterboxd-diary-identity.mjs": {
@@ -2273,7 +2447,8 @@ export const FILES={
   "suite": "core"
  },
  "prediction-aux-budget.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 audit: retain. Exact statement and R2 counts on manifests of 5, 7 and 10. Latency is the separate nightly benchmark, not this file."
  },
  "prediction-aux-bench-lib.mjs": {
   "suite": "core"
@@ -2335,7 +2510,9 @@ export const FILES={
   "suite": "core"
  },
  "local-dev-smoke.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "One real Wrangler boot and the fixture endpoint smoke stay in core. The second start, the older migration chain and --refresh run nightly."
  },
  "local-standins.mjs": {
   "suite": "core"
@@ -2511,10 +2688,12 @@ export const FILES={
  },
  "prediction-task-id.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Owner-label, join, fencing and refusal semantics stay in core. The runner-clock bound of the join wait is scenario prediction-task-id-join-bound."
  },
  "prediction-batch-start-keyed.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Join, claim fencing, pending and refusal semantics stay in core. The runner-clock bound of the join wait is scenario prediction-batch-start-keyed-join-bound."
  },
  "prediction-batch-start.mjs": {
@@ -2522,10 +2701,12 @@ export const FILES={
  },
  "prediction-batch-submit.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Settlement, byte cap and the round-trip cap stay in core. Offline wall time is scenario prediction-batch-submit-wall."
  },
  "prediction-batch-validate.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "Verdicts and the request-size cap stay in core. The p95 of 200 calls is scenario prediction-batch-validate-p95."
  },
  "prediction-caller-failure-claim.mjs": {
@@ -2580,11 +2761,21 @@ export const FILES={
  },
  "prediction-p0-harness.mjs": {
   "suite": "core",
-  "note": "AIR-810 offline fixtures and regression harness self-test: determinism, matrix against ADR 0245 section 15, mutants. Statement counts only, no wall-clock bound."
+  "note": "AIR-810 offline fixtures and regression harness self-test: determinism, matrix against ADR 0245 section 15, undelivered capabilities and thrown adapters. Oracle mutants are prediction-p0-harness-mutation.mjs."
+ },
+ "prediction-p0-harness-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Each oracle mutant breaks one harness rule and must fail the matching case. The functional harness contract stays in prediction-p0-harness.mjs."
  },
  "prediction-model-input.mjs": {
   "suite": "core",
   "note": "AIR-833 canonical model-input adapter and material basis on the real schema: field mapping, states, basis comparison, statement set and query plans. Counts and plans only, no wall-clock bound."
+ },
+ "prediction-model-input-mutation.mjs": {
+  "suite": "non-functional",
+  "kind": "mutation",
+  "note": "Three wrong model-input adapters must each fail a P0 case. The passing adapter stays in prediction-model-input.mjs."
  },
  "prediction-p0-existing-facts.mjs": {
   "suite": "core",
@@ -2637,12 +2828,14 @@ export const FILES={
   "suite": "core"
  },
  "prediction-hot-parity.mjs": {
-  "suite": "core",
-  "note": "AIR-536: read-only parity of the actual hot outstanding work against the persisted hot queue on 3,200 films; unknown is never a PASS."
+  "suite": "split",
+  "kind": "performance",
+  "note": "Match, mismatch, degraded, unknown, read-only and the window edge stay in core on 48 films. The same checks on 3,200 films, with the statement measurement, are nightly."
  },
  "prediction-hot-reconcile-same-generation.mjs": {
-  "suite": "core",
-  "note": "AIR-529: new Discovery show assignments in the same published EPG generation move the shows signature and the next batch start rebuilds hot/cold."
+  "suite": "split",
+  "kind": "performance",
+  "note": "Same-generation rebuild, the empty-queue admission, the clock edge and the lease races stay in core on 40 films. The 3,200-film catalog and the 3,600-show signature are nightly."
  },
  "prediction-queue-discovery-independence.mjs": {
   "suite": "core",
@@ -2692,6 +2885,7 @@ export const FILES={
  },
  "prediction-step-timing.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "The logical-clock timer contract stays in core. Real hrtime overhead is scenario prediction-step-timing-overhead."
  },
  "prediction-versions.mjs": {
@@ -2711,11 +2905,11 @@ export const FILES={
  },
  "prediction-coverage-reader.mjs": {
   "suite": "core",
-  "note": "AIR-712 S2c: dormant ratings-link coverage and D6-A write qualification. No runner call or commit fence."
+  "note": "AIR-712 S2c and AIR-948 audit: retain. Coverage and the fat-record chunk bound. Heap is logged, not asserted. No runner call or commit fence."
  },
  "prediction-identity-reader.mjs": {
   "suite": "core",
-  "note": "AIR-712 S2b: dormant identity and holder read binding. No coverage, runner call or commit fence."
+  "note": "AIR-712 S2b and AIR-948 audit: retain. Sixteen films prove the read binding. Heap is logged, not asserted. No runner call or commit fence."
  },
  "profile-compatibility-spec.mjs": {
   "suite": "core"
@@ -2776,6 +2970,10 @@ export const FILES={
  },
  "published-epg-production.mjs": {
   "suite": "core"
+ },
+ "published-epg-stage-live-claim.mjs": {
+  "suite": "core",
+  "note": "AIR-946 O4c. The unnumbered partial index preserves stage rows and the schema version, refuses a second apply and a missing table, and the 0080-shaped envelope on a throwaway copy refuses a wrong predecessor and a duplicate. The publication window is unchanged. No VM-step gate."
  },
  "published-epg.mjs": {
   "suite": "core"
@@ -2871,7 +3069,8 @@ export const FILES={
   "suite": "core"
  },
  "receipt-operation-key.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 audit: retain. The key contract includes the absence of a wall clock, network and R2. No measurement to move."
  },
  "removal-rating-lookup.mjs": {
   "suite": "core"
@@ -2892,7 +3091,9 @@ export const FILES={
   "suite": "core"
  },
  "run-tests-runner.mjs": {
-  "suite": "core"
+  "suite": "split",
+  "kind": "performance",
+  "note": "Partition, timeout, exit, cleanup and the one-byte-past capture report stay in core. The chunking sweep, the 7 MB report and the eight-file concurrency run are nightly."
  },
  "scheduled-task-s8-taskid-candidates.mjs": {
   "suite": "core",
@@ -3032,6 +3233,7 @@ export const FILES={
  },
  "user-read-memory.mjs": {
   "suite": "split",
+  "kind": "performance",
   "note": "AIR-586. Equivalence of the programme, view and Finds answers on the projected Discovery catalog (generated bundle) and the D1 projected read stay in core. The production-sized live heap (forced GC at every read, at most 88 MB) of the four user reads one after the other is scenario user-reads-memory-production-size."
  },
  "view-index-seed-membership.mjs": {
@@ -3063,6 +3265,7 @@ export const FILES={
  }
 };
 export const SUITES=['core','non-functional','split','support','fixture'];
+export const NON_FUNCTIONAL_KINDS=['mutation','performance','rehearsal'];
 const REPO_TESTS=path.resolve(path.dirname(new URL(import.meta.url).pathname),'..','tests');
 
 export function entryOf(file){

@@ -70,7 +70,8 @@ export async function plan({zip,snapshot=null,catalogDir=null,viewIndexFile=null
  // The identity input is either a fenced consistent snapshot (the original contract) or, for matching only, a catalog directory read once from
  // the live authorities (ADR 0105); never both, never neither. TMDB search results only extend an inferred plan.
  if(!!snapshot===!!catalogDir)throw new ImportError('plan needs exactly one of --snapshot and --catalog-dir',2);
- if(tmdbResults&&!includeInferred)throw new ImportError('--tmdb-results needs --include-inferred',2);
+ if(includeInferred)throw new ImportError('--include-inferred is retired',2);
+ if(tmdbResults)throw new ImportError('--tmdb-results is retired',2);
  if(tmdbResults&&!catalogDir)throw new ImportError('--tmdb-results needs --catalog-dir: it is bound to a catalog read',2);
  const zipPath=await assertOutsideRepository(zip,'--zip'),snapshotPath=snapshot?await assertOutsideRepository(snapshot,'--snapshot'):null,catalogPath=catalogDir?await assertOutsideRepository(catalogDir,'--catalog-dir'):null,resultsPath=tmdbResults?await assertOutsideRepository(tmdbResults,'--tmdb-results'):null,outputPath=await assertOutsideRepository(output,'--output');
  const archive=await readArchive(zipPath,generatedAt,now);
@@ -156,57 +157,14 @@ export async function loadVerifiedPlan({zip,output,now=Date.now()}){
  return {origin,chunkSize,chunks,outputPath};
 }
 
-function endpointUrl(endpoint,action){
- let url;try{url=new URL(endpoint);}catch{throw new ImportError('--endpoint must be a URL',2);}
- const local=['localhost','127.0.0.1','[::1]'].includes(url.hostname)||url.hostname.endsWith('.localhost');
- if(url.protocol!=='https:'&&!(url.protocol==='http:'&&local))throw new ImportError('--endpoint must use HTTPS',2);
- return new URL('/api/letterboxd/baseline/'+action,url.origin).toString();
-}
-// Cloudflare Access service-token headers come from the environment only and are never printed or written.
-function accessHeaders(env){
- const id=env.LETTERBOXD_IMPORT_ACCESS_CLIENT_ID,secret=env.LETTERBOXD_IMPORT_ACCESS_CLIENT_SECRET;
- return id&&secret?{'CF-Access-Client-Id':id,'CF-Access-Client-Secret':secret}:{};
-}
-
-export async function remote({mode,zip,output,endpoint,fromChunk=0,toChunk=null,fetchImpl=fetch,env=process.env,now=Date.now()}){
- if(!['validate','commit'].includes(mode))throw new ImportError('Unknown mode',2);
- const {origin,chunkSize,chunks,outputPath}=await loadVerifiedPlan({zip,output,now}),url=endpointUrl(endpoint,mode),last=Math.min(toChunk??chunks.length-1,chunks.length-1);
- const order=[];for(let chunk=fromChunk;chunk<=last;chunk++)order.push(chunk);
- const originBody={archiveSha256:origin.archiveSha256,generatedAt:origin.generatedAt,generatedAtSource:origin.generatedAtSource};
- const results=[],totals={};
- // The result file is rewritten after every chunk, so a run cut short still leaves what it did and where it stopped.
- const report=async()=>{
-  const failed=results.find(result=>result.error),summary={schemaVersion:1,mode,archiveSha256:origin.archiveSha256,chunkSize,chunksRequested:order.length,chunksDone:results.filter(result=>!result.error).length,failed:failed||null,totals};
-  await writeFile(path.join(outputPath,mode+'.json'),JSON.stringify({...summary,results},null,1)+'\n',{mode:0o600});
-  return summary;
- };
- for(const chunk of order){
-  const body={origin:originBody,chunk,items:chunks[chunk]};
-  // A dropped connection or a client timeout leaves the chunk's outcome unknown: the Worker may have written part of it.
-  // It is reported like any failure and the run stops; rerunning the same command completes the chunk from its intent.
-  let response;
-  try{response=await fetchImpl(url,{method:'POST',headers:{'Content-Type':'application/json',...accessHeaders(env)},body:JSON.stringify(body),redirect:'error'});}
-  catch(error){results.push({chunk,status:null,error:'network_error',cause:networkCause(error)});break;}
-  let data=null;try{data=await response.json();}catch(error){if(response.ok){results.push({chunk,status:response.status,error:'response_unreadable',cause:networkCause(error)});break;}}
-  if(!response.ok){results.push({chunk,status:response.status,error:data?.code||data?.error||'http_'+response.status});break;}
-  const outcomes=data?.outcomes||data?.facts||{};for(const [key,value] of Object.entries(outcomes))totals[key]=(totals[key]||0)+value;
-  results.push({chunk,status:response.status,replay:!!data?.replay,conflicts:data?.conflicts??data?.films?.conflict??0,outcomes});
-  await report();
- }
- return report();
-}
-// Only an error code or name leaves the process: messages can quote the URL or headers.
-function networkCause(error){
- const code=[error?.cause?.code,error?.code,error?.name].find(value=>typeof value==='string'&&/^[A-Za-z0-9_]{1,64}$/.test(value));
- return code||'unknown';
-}
-
 function parseArgs(argv){
- const [mode,...rest]=argv,args={mode},names={'--zip':'zip','--snapshot':'snapshot','--output':'output','--generated-at':'generatedAt','--chunk-size':'chunkSize','--endpoint':'endpoint','--from-chunk':'fromChunk','--to-chunk':'toChunk','--catalog-dir':'catalogDir','--tmdb-results':'tmdbResults','--view-index-d1':'viewIndexFile'};
+ const [mode,...rest]=argv,args={mode},names={'--zip':'zip','--snapshot':'snapshot','--output':'output','--generated-at':'generatedAt','--chunk-size':'chunkSize','--endpoint':'endpoint','--from-chunk':'fromChunk','--to-chunk':'toChunk','--catalog-dir':'catalogDir','--view-index-d1':'viewIndexFile'};
+ if(mode!=='plan')throw new ImportError('validate and commit are retired; use plan only',2);
  for(let i=0;i<rest.length;i++){
+  if(rest[i]==='--tmdb-results')throw new ImportError('--tmdb-results is retired',2);
   // A switch, not a value: the AIR-388 policy is never on by default and only a plan can turn it on.
-  if(rest[i]==='--include-inferred'){if(mode!=='plan')throw new ImportError('--include-inferred is a plan option; '+mode+' uses the plan in its directory',2);args.includeInferred=true;continue;}
-  const name=names[rest[i]];if(!name||i+1>=rest.length)throw new ImportError('Usage: letterboxd-baseline-import.mjs plan --zip <abs> --snapshot <abs> --view-index-d1 <abs export file> --output <abs> [--generated-at <UTC>] [--chunk-size 1..'+MAX_CHUNK_SIZE+'] [--include-inferred] | validate|commit --zip <abs> --output <abs> --endpoint <https://…> [--from-chunk n] [--to-chunk n]',2);args[name]=rest[++i];}
+  if(rest[i]==='--include-inferred')throw new ImportError('--include-inferred is retired',2);
+  const name=names[rest[i]];if(!name||i+1>=rest.length)throw new ImportError('Usage: letterboxd-baseline-import.mjs plan --zip <abs> --snapshot <abs> --view-index-d1 <abs export file> --output <abs> [--generated-at <UTC>] [--chunk-size 1..'+MAX_CHUNK_SIZE+']',2);args[name]=rest[++i];}
  for(const key of ['fromChunk','toChunk'])if(args[key]!=null){args[key]=Number(args[key]);if(!Number.isInteger(args[key])||args[key]<0)throw new ImportError('Chunk numbers are non-negative integers',2);}
  // The chunk size belongs to the plan; the remote steps read it from origin.json.
  if(args.chunkSize!=null){if(mode!=='plan')throw new ImportError('--chunk-size is a plan option; '+mode+' uses the chunk size in origin.json',2);args.chunkSize=checkChunkSize(/^\d+$/.test(args.chunkSize)?Number(args.chunkSize):NaN);}
@@ -215,9 +173,8 @@ function parseArgs(argv){
 async function main(){
  try{
   const args=parseArgs(process.argv.slice(2));
-  if(args.mode==='plan'){if(!args.zip||!args.output||(!args.snapshot&&!args.catalogDir))throw new ImportError('plan needs --zip, --output and one of --snapshot and --catalog-dir',2);console.log(JSON.stringify(await plan(args)));return;}
-  if(!args.zip||!args.output||!args.endpoint)throw new ImportError(args.mode+' needs --zip, --output and --endpoint',2);
-  const summary=await remote(args);console.log(JSON.stringify(summary));if(summary.failed)process.exit(1);
+  if(args.mode!=='plan')throw new ImportError('validate and commit are retired; use plan only',2);
+  if(!args.zip||!args.output||(!args.snapshot&&!args.catalogDir))throw new ImportError('plan needs --zip, --output and one of --snapshot and --catalog-dir',2);console.log(JSON.stringify(await plan(args)));return;
  }catch(error){
   const known=error instanceof ImportError||error instanceof ReconcileError||error?.name==='ZipError'||error?.name==='CsvError';
   console.error(known?error.message:'Baseline import failed');process.exit(error.exitCode||1);

@@ -10,7 +10,7 @@
 // - catalogFilmFactsById (AIR-939): year and trusted movie claims addressed only by film.id, with no spelling lookup and no copy onto another id. The caller fences the marker.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
-import {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readSource} from './film-person-authority.js';
+import {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {externalIdProjection,resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
@@ -93,7 +93,7 @@ export async function catalogCanonicalFilmFromD1(env,tmdbId,options={}){
   if(error?.code)throw error;
   throw failed('canonical_read_unavailable',error);
  }
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  return result;
 }
@@ -113,6 +113,10 @@ async function canonicalFilmPage(env,db,owner,tmdbId,options={}){
  if(row.canonical_identity!=null&&row.canonical_identity!==identity)return {state:'conflict'};
  const admission=(await readAdmissions(env,[owner])).get(owner)?.ratedAdmission??null;
  if(admission&&String(admission.tmdb)!==tmdbId)throw failed('canonical_read_unavailable');
+ const personMark=()=>one(db,'SELECT mode,generation FROM canonical_person_authority WHERE id=1');
+ let personBefore;
+ try{personBefore=await personMark();}catch(error){throw failed('canonical_read_unavailable',error);}
+ const canonicalPerson=personBefore?.mode==='canonical';
  const read=await many(db,PAGE_CREDIT_SQL,[owner,CREDIT_READ_CAP+1,owner,CREDIT_READ_CAP+1]);
  const credits=[];let creditsPartial=false;
  for(const role of ['director','actor']){
@@ -124,10 +128,14 @@ async function canonicalFilmPage(env,db,owner,tmdbId,options={}){
  try{const parsed=JSON.parse(row.genres_json||'[]');if(Array.isArray(parsed))genres=parsed.filter(genre=>typeof genre==='string'&&genre);}catch{throw failed('canonical_read_unavailable');}
  const text=value=>typeof value==='string'&&value?value:null,integer=value=>Number.isInteger(value)?value:null;
  // A stored person without a usable name (no localized value, no same-Person name alias) is omitted and counted (creditsUnnamed), never silently; the order is the stored ordinal.
- const people=role=>credits.filter(item=>item.role===role&&text(item.name)).map(item=>({id:String(item.role_id),name:item.name}));
+ const people=role=>credits.filter(item=>item.role===role&&text(item.name)).map(item=>{const person={id:String(item.role_id),name:item.name};if(canonicalPerson)person.holder=String(item.person_id);return person;});
  const creditsUnnamed=credits.filter(item=>!text(item.name)).length;
+ let personAfter;
+ try{personAfter=await personMark();}catch(error){throw failed('canonical_read_unavailable',error);}
+ if((personBefore?.mode??null)!==(personAfter?.mode??null)||(personBefore?.generation??null)!==(personAfter?.generation??null))throw failed('canonical_read_unavailable');
+ const personReader=personBefore&&(personBefore.mode==='legacy'||personBefore.mode==='canonical')?{mode:personBefore.mode,generation:personBefore.generation}:{state:'unavailable'};
  const original=text(row.original_title);
- return {state:'found',...(options?.synopsis===true?{owner}:{}),film:{id:'tmdb_'+tmdbId,tmdbId,canonicalIdentity:identity,title:text(row.title)??text(admission?.title)??original,original,year:integer(row.year)??integer(admission?.year),runtime:integer(row.runtime),genres,poster:text(row.poster),url:typeof row.url==='string'&&row.url.startsWith('https://')?row.url:null,directors:people('director'),actors:people('actor'),shows:[],...(options?.synopsis===true&&text(row.synopsis)?{synopsis:text(row.synopsis)}:{}),...(creditsPartial?{creditsPartial:true}:{}),...(creditsUnnamed?{creditsUnnamed}:{})}};
+ return {state:'found',...(options?.synopsis===true?{owner}:{}),film:{id:'tmdb_'+tmdbId,tmdbId,canonicalIdentity:identity,title:text(row.title)??text(admission?.title)??original,original,year:integer(row.year)??integer(admission?.year),runtime:integer(row.runtime),genres,poster:text(row.poster),url:typeof row.url==='string'&&row.url.startsWith('https://')?row.url:null,directors:people('director'),actors:people('actor'),shows:[],personReader,...(options?.synopsis===true&&text(row.synopsis)?{synopsis:text(row.synopsis)}:{}),...(creditsPartial?{creditsPartial:true}:{}),...(creditsUnnamed?{creditsUnnamed}:{})}};
 }
 
 // AIR-697. The single authoritative owner decision for the Watchlist members whose identity is being established (a stored placeholder or a newly admitted member). Each requested Letterboxd id is decided by the verified
@@ -198,7 +206,7 @@ export async function catalogFilmIdentityBridge(env,id){
   if(error?.code)throw error;
   throw failed('canonical_read_unavailable',error);
  }
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  return found;
 }
@@ -470,7 +478,7 @@ export async function catalogFilmIdentityProofs(env,filmIds,options){
   if(error?.code)throw error;
   throw failed('canonical_read_unavailable',error);
  }
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  return out;
 }
@@ -542,7 +550,7 @@ export async function catalogStartedFilm(env,id,titleReader){
   if(!retired)row=await one(db,STARTED_SQL,[bridge.filmId]);
  }catch(error){throw failed('canonical_read_unavailable',error);}
  if(retired){
-  const again=await readAuthority(env);
+  const again=await readServedMarker(env);
   if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
   return {state:'retired',generation:gate.generation};
  }
@@ -565,7 +573,7 @@ export async function catalogStartedFilm(env,id,titleReader){
    display=startedDisplay(titles.get(bridge.filmId),row.original_title);
   }
  }else display=startedDisplay(null,row.original_title);
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  const originalTitle=typeof row.original_title==='string'&&row.original_title.trim()?row.original_title.trim():null;
  return {state:'found',generation:gate.generation,film:{filmId:bridge.filmId,title:display.title,titleState:display.titleState,originalTitle,year:Number.isInteger(row.year)?row.year:null,tmdb:bridge.tmdb,...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})}};
@@ -588,7 +596,7 @@ export async function catalogStartedTitle(env,admitted,titleReader){
   const reason=typeof error?.code==='string'&&/^[a-z][a-z0-9_]{1,63}$/.test(error.code)?error.code:'title_unavailable';
   display={title:null,titleState:'unavailable',titleReason:reason};
  }
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');
  return {filmId:admitted.filmId,tmdb:admitted.tmdb??null,year:admitted.year??null,originalTitle:admitted.originalTitle??null,title:display.title,titleState:display.titleState,...(display.titleTier!==undefined?{titleTier:display.titleTier,titleSource:display.titleSource??null}:{}),...(display.titleConflict?{titleConflict:display.titleConflict}:{}),...(display.titleFallback?{titleFallback:display.titleFallback}:{}),...(display.titleReason?{titleReason:display.titleReason}:{})};
 }
@@ -633,7 +641,7 @@ export async function verifiedLetterboxdMovies(env,lids){
 }
 
 export async function catalogReaderStill(env,gate){
- const again=await readAuthority(env);
+ const again=await readServedMarker(env);
  if(again.state!==gate.state||again.generation!==gate.generation)throw failed('film_person_generation_moved');
 }
 
@@ -711,7 +719,7 @@ function projectCastRows(rows){
   if(roleRows.length>CAST_CAP||roleRows.some(item=>Number(item.probe_full)===1))creditsPartial=true;
   for(const item of roleRows.slice(0,CAST_CAP)){
    let display;try{display=canonicalCreditName(item,declaredLanguage);}catch{throw failed('canonical_read_unavailable');}
-   const person={id:String(item.role_id),name:display.name??null};
+   const person={id:String(item.role_id),name:display.name??null,holder:String(item.person_id)};
    if(text(display.original))person.original=display.original;
    named.push({role,person,holder:String(item.person_id),name:person.name??null,revision:item.holder_revision==null?null:Number(item.holder_revision)});
   }
@@ -811,16 +819,9 @@ export async function catalogEmbeddedCast(env,films){
   for(const row of rows)map.set(row.id,Number(row.revision));
   return map;
  };
- const creditCount=async ids=>{
-  const map=new Map([...ids].map(id=>[id,0]));
-  if(!map.size)return map;
-  const rows=await chunked(db,[...ids],chunk=>many(db,'SELECT film_id,COUNT(*) AS n FROM film_person_credit_record WHERE film_id IN (SELECT value FROM json_each(?)) GROUP BY film_id',[JSON.stringify(chunk)]));
-  for(const row of rows)map.set(row.film_id,Number(row.n));
-  return map;
- };
  const sameMap=(left,right)=>{if(left.size!==right.size)return false;for(const [key,value] of left)if(right.get(key)!==value)return false;return true;};
- let revisionBefore,creditsBefore;
- try{revisionBefore=await filmRevision(identityIds);creditsBefore=await creditCount(readable);}
+ let revisionBefore;
+ try{revisionBefore=await filmRevision(identityIds);}
  catch(error){throw failed('canonical_read_unavailable',error);}
  const projected=new Map();
  const seenHolder=new Map();
@@ -855,14 +856,13 @@ export async function catalogEmbeddedCast(env,films){
   const now=new Map(nowHops.map(row=>[row.from_id,row.to_film_id]));
   for(const [id,target] of filmProof)if((now.get(id)||null)!==target)throw failed('canonical_read_unavailable');
  }
- let revisionAfter,creditsAfter,proofsAfter;
+ let revisionAfter,proofsAfter;
  try{
   revisionAfter=await filmRevision(identityIds);
-  creditsAfter=await creditCount(readable);
   proofsAfter=readable.length?await catalogFilmIdentityProofs(env,readable,{lids:'many'}):new Map();
  }
  catch(error){if(error?.code)throw error;throw failed('canonical_read_unavailable',error);}
- if(!sameMap(revisionBefore,revisionAfter)||!sameMap(creditsBefore,creditsAfter))throw failed('canonical_read_unavailable');
+ if(!sameMap(revisionBefore,revisionAfter))throw failed('canonical_read_unavailable');
  for(const id of readable)if(proofsAfter.get(id)?.state!=='ok')throw failed('canonical_read_unavailable');
  if(external.size){
   let againClaims=[];
@@ -1036,6 +1036,38 @@ const META_SQL=`SELECT f.id AS film_id,f.original_title AS original_title,m.year
 const IDENTITY_SQL=`SELECT f.id AS film_id FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) LIMIT ?`;
 const EXT_FILM_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))`;
 const EXT_VALUE_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND value IN (SELECT value FROM json_each(?))`;
+// Letterboxd values of every Film that holds a TMDB claim for one of the given movie ids, trusted or not. The lookup is the scheme/value index. It does not scan admissions.
+const CLAIM_SOURCE_SQL=`SELECT tmdb.film_id AS film_id, lid.value AS lid FROM film_external_id tmdb LEFT JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' WHERE tmdb.scheme='tmdb' AND tmdb.value IN (SELECT value FROM json_each(?))`;
+// A physical Film id is an admission id only in the two spellings catalogMetadataFromD1 already resolves: film:tmdb:<n> and film:tmdb_<n>.
+function claimAdmissionId(filmId){
+ if(typeof filmId!=='string'||!filmId.startsWith('film:'))return null;
+ const rest=filmId.slice(5);
+ if(/^tmdb:\d+$/.test(rest))return 'tmdb_'+rest.slice(5);
+ if(/^tmdb_\d+$/.test(rest))return rest;
+ return null;
+}
+// Letterboxd values and physical TMDB admission ids of every Film that holds a TMDB claim for one of the given movie ids, trusted or conflicting. The caller passes the gate it already opened. This read checks that gate before and after the lookup.
+export async function catalogClaimSourceIds(env,tmdbValues,gate){
+ if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
+ await catalogReaderStill(env,gate);
+ const values=[...new Set((tmdbValues||[]).map(String))].filter(id=>/^[1-9]\d{0,11}$/.test(id));
+ if(!values.length)return [];
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const out=[];
+ try{
+  for(let at=0;at<values.length;at+=TITLE_READ_CHUNK){
+   const chunk=values.slice(at,at+TITLE_READ_CHUNK);
+   for(const row of await many(db,CLAIM_SOURCE_SQL,[JSON.stringify(chunk)])){
+    const physical=claimAdmissionId(row?.film_id);
+    if(physical)out.push(physical);
+    if(row?.lid!=null&&row.lid!=='')out.push(String(row.lid));
+   }
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
+ await catalogReaderStill(env,gate);
+ return [...new Set(out)];
+}
 // Same rule as catalogCanonicalFilmFromD1: ALL claims of the scheme (and of the typed value when given) are
 // assessed; any claim that is not the one owner's trusted, non-conflicting row is a conflict. Untrusted or
 // conflicting rows are not ignored.
@@ -1145,8 +1177,34 @@ export async function catalogMetadataFromD1(env,ids,gate,options={}){
   }
   if(tmdbClaim.conflict||lidClaim.conflict)record.identityBlocked=true;
   out[id]=record;
-  if(lidClaim.value&&lidClaim.value!==id)out[lidClaim.value]={...record,id:lidClaim.value};
+  if(options.resolvedFilmIds instanceof Map)options.resolvedFilmIds.set(id,filmId);
+  if(lidClaim.value&&lidClaim.value!==id){
+   out[lidClaim.value]={...record,id:lidClaim.value};
+   if(options.resolvedFilmIds instanceof Map)options.resolvedFilmIds.set(lidClaim.value,filmId);
+  }
  }
+ await catalogReaderStill(env,gate);
+ return out;
+}
+
+// Rich text for Films already chosen by one identity resolution. The film ids are that resolution's physical rows. This SELECT does not read claims and does not decide identity.
+export async function catalogMetadataTextByFilmId(env,filmIds,gate){
+ if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const wanted=[...new Set((filmIds||[]).map(String).filter(Boolean))];
+ if(wanted.length>TITLE_READ_MAX_FILMS)throw failed('canonical_read_unavailable');
+ const out=new Map();
+ try{
+  for(let at=0;at<wanted.length;at+=TITLE_READ_CHUNK){
+   const chunk=wanted.slice(at,at+TITLE_READ_CHUNK);
+   for(const row of await many(db,META_SQL,[JSON.stringify(chunk),chunk.length])){
+    const original=typeof row.original_title==='string'&&row.original_title?row.original_title:null;
+    const title=typeof row.title==='string'&&row.title?row.title:original;
+    out.set(row.film_id,{poster:row.poster??null,year:row.year??null,url:row.url??null,title,original});
+   }
+  }
+ }catch(error){throw failed('canonical_read_unavailable',error);}
  await catalogReaderStill(env,gate);
  return out;
 }

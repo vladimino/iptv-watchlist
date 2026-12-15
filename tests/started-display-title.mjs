@@ -147,7 +147,7 @@ assert.equal(startedSql.includes('localization'),false);
  const count=async()=>{let statements=0;const found=await catalogStartedFilm({DB:d1Standin(file,{onQuery:async()=>{statements++;}})},'counted',ids=>displayTitles({DB:d1Standin(file,{onQuery:async()=>{statements++;}})},ids));assert.equal(found.film.title,'Посчитано');return statements;};
  const first=await count(),second=await count();
  assert.equal(first,second,'the same Film costs the same number of statements twice');
- assert.equal(first,30,'one Started title read is 30 statements (identity, the shared title read, the closing marker), not a per-candidate walk');
+ assert.equal(first,24,'one Started title read is 24 statements (identity, the shared title read, one closing marker statement and no second schema inventory), not a per-candidate walk');
  const clash=database();
  film(clash,'film:tmdb:39',[['tmdb','39'],['letterboxd','many']],'Original many');
  for(let i=0;i<6;i++)owner(clash,'k39'+i,'film:tmdb:39','Имя '+i);
@@ -167,7 +167,7 @@ assert.equal(startedSql.includes('localization'),false);
  };
  const routeOnce=await routeReads(),routeTwice=await routeReads();
  assert.equal(routeOnce,routeTwice,'the route admission plus the title of that filmId costs the same twice');
- assert.equal(routeOnce,36,'one route admission plus the title of that filmId is 36 statements, not a second identity bridge');
+ assert.equal(routeOnce,28,'one route admission plus the title of that filmId is 28 statements, not a second identity bridge');
  console.log('started display title statements: one Film '+first+', six-candidate conflict '+statements+', route admission plus title '+routeOnce);
 }
 {

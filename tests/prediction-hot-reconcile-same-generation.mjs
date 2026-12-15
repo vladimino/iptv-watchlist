@@ -7,6 +7,7 @@ import * as PublishedEpg from '../src/published-epg.js';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import {flowWorld,sql,migrated} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 
 // 1. The signature: exact content, not an aggregate.
 {
@@ -25,7 +26,13 @@ import {d1Standin} from './d1-standin.mjs';
  sql(file,"UPDATE published_epg_show SET channel_id='d' WHERE film_id='tmdb_223456'");const channel=await sig('r1');assert.notEqual(channel,reassigned);
  sql(file,"UPDATE published_epg_show SET start_ms=1001 WHERE film_id='tmdb_223456'");assert.notEqual(await sig('r1'),channel);
  ins('r2','f9',3,'discovery');assert.equal(await sig('r1'),await sig('r1'),'stable');
- // Scale: 3,600 assigned shows of one generation, one read of the run's rows each, and the cost recorded.
+ for(let at=0;at<8;at++)ins('small','tmdb_'+at,at,'discovery');
+ let queries=0;const counted=d1Standin(file,{onQuery:()=>{queries++;}});
+ const small=await PublishedEpg.assignedShowsSignature({DB:counted},'small');
+ assert.match(small,/^8:/);assert.equal(queries,1,'one statement per signature read');
+}
+async function signatureScale(){
+ const made=migrated();const file=made.file||made;
  for(let at=0;at<3600;at+=100){sql(file,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) VALUES "+Array.from({length:100},(_,i)=>"('big','tmdb_"+(at+i)+"','c',"+(at+i)+",NULL,'C',NULL,'discovery','k')").join(','));}
  let queries=0;const counted=d1Standin(file,{onQuery:()=>{queries++;}});
  const t0=performance.now();const big=await PublishedEpg.assignedShowsSignature({DB:counted},'big');const ms=performance.now()-t0;
@@ -36,9 +43,10 @@ import {d1Standin} from './d1-standin.mjs';
  assert.notEqual(await PublishedEpg.assignedShowsSignature({DB:counted},'big'),big,'one swapped film among 3,600 moves it');
 }
 
-// 2. The batch start, on 3,200 catalog films under one fixed generation `p1`.
-const now=Date.now(),TOTAL=3200;
-const w=await flowWorld({films:TOTAL,extra:()=>({shows:[{start:now-10*86400000}]})});
+// 2. The batch start under one fixed generation `p1`. The 3,200-film repetition is nightly.
+const now=Date.now();
+async function batchCatalog(total,assigned,chunks){
+const w=await flowWorld({films:total,extra:()=>({shows:[{start:now-10*86400000}]})});
 const {file,records,ctx}=w;const api=async(...args)=>{const r=await w.api(...args);await reload();return r;};
 let signature='s0',mode='ok',reads=0;
 ctx.PublishedEpg={
@@ -56,13 +64,13 @@ const realStart=async()=>{release();const r=await api('batch/start',body);if(r.d
 const dry=()=>api('batch/start',{...body,dryRun:true});
 const hot=()=>queue().hotPending.length;
 const built=await api('queue/reconcile',{});assert.equal(built.status,200,JSON.stringify(built.data).slice(0,300));
-assert.equal(queue().showsSignature,'s0','the queue stores the signature it was ranked on');assert.equal(hot(),0,'all 3,200 films are cold');assert.equal(queue().coldPending.length,TOTAL);
+assert.equal(queue().showsSignature,'s0','the queue stores the signature it was ranked on');assert.equal(hot(),0,'every catalog film is cold');assert.equal(queue().coldPending.length,total);
 
 // Unchanged signature: a start rebuilds nothing.
 {const before=queue().refreshedAt,r=await realStart();assert.equal(r.status,200);assert.equal(queue().refreshedAt,before,'unchanged signature: no rebuild');}
 
 // Unreadable signature while 3,100 films just got showings: never a silent cold pick. The dry run says why, the real start does not deliver a cold manifest.
-assign(3100,'s1');mode='down';
+assign(assigned,'s1');mode='down';
 {const d=await dry();assert.equal(d.status,200);assert.equal(d.data.priorityDue,true);assert.equal(d.data.priorityCause,'shows_signature_unreadable','degraded, not a false 0');assert.equal(queue().showsSignature,'s0','a dry run never rebuilds');
  release();const r=await api('batch/start',body);
  assert.notEqual(r.data.status,'running','the start does not run a manifest while hot outstanding cannot be verified: '+JSON.stringify(r.data).slice(0,200));
@@ -71,13 +79,13 @@ mode='ok';
 
 // The read is back: the NEXT natural start rebuilds (the stored signature is null) and delivers hot first, on the same generation.
 {const r=await realStart();assert.equal(r.status,200);assert.equal(queue().showsSignature,'s1');assert.equal(queue().programmeRunId,'p1');
- assert.ok(hot()+queue().hotPredicted>=3100-100,'3,100 cold films promoted to hot: '+hot());}
+ assert.ok(hot()+queue().hotPredicted>=assigned-Math.min(100,Math.floor(assigned/10)),'cold films promoted to hot: '+hot());}
 
 // AIR-588 (ADR 0204): incremental Discovery chunks are ordering drift of the same generation. The start delivers from the stored queue without rebuilding it (the accepted lag), and the
 // hourly ordering writer rebuilds once per chunk; none is lost.
 const ordering=async(options={})=>{release();const r=await ctx.reconcilePredictionOrdering(w.env,{sleep:async()=>{},...options});await reload();return r;};
 {let sig=1;const before=hot();
- for(const n of [3150,3200]){
+ for(const n of chunks){
   assign(n,'s'+(++sig+1));const built=queue().refreshedAt;
   const r=await realStart();assert.equal(r.status,200);assert.equal(queue().refreshedAt,built,'the start does not rebuild for ordering drift (chunk '+n+')');assert.notEqual(queue().showsSignature,signature);
   const o=await ordering();assert.equal(o.outcome,'rebuilt',JSON.stringify(o));assert.equal(o.cause,'shows_signature_changed');
@@ -87,7 +95,7 @@ const ordering=async(options={})=>{release();const r=await ctx.reconcilePredicti
  assert.ok(hot()+queue().hotPredicted>=before,'no hot work was lost across chunks');}
 
 // A concurrent writer: an assignment lands between the signature the writer's rebuild read and its write. The queue is ranked on the older signature, so the next tick rebuilds again.
-{assign(3200,'racing-old');let armed=false;
+{assign(total,'racing-old');let armed=false;
  const original=ctx.PublishedEpg.assignedShowsSignature;
  // the assignment lands right after the build's own signature read (armed by the writer's beforeBuild hook)
  ctx.PublishedEpg.assignedShowsSignature=async(...args)=>{const value=await original(...args);if(armed){armed=false;signature='racing-new';}return value;};
@@ -97,6 +105,8 @@ const ordering=async(options={})=>{release();const r=await ctx.reconcilePredicti
 
 // Another run id is the existing rollover path (`priorityRefreshDue`): the same-generation check stays silent about it.
 {records.set('programme.json',{runId:'p2',films:[],catalogFilms:[]});const d=await dry();assert.ok(!String(d.data.priorityCause||'').startsWith('shows_signature'),'rollover is not a shows-signature cause');}
+}
+await batchCatalog(40,36,[38,40]);
 
 // 3. An EMPTY queue (nothing pending, hot or cold) on the fixed generation, then a new eligible Discovery admission and its same-generation assigned show. The preflight is priority-due; the start must
 // reconcile BEFORE it can answer `noop`, and select the new film as hot. The 3,200-film fixture above starts with candidates and cannot reach this branch.
@@ -300,5 +310,8 @@ const ordering=async(options={})=>{release();const r=await ctx.reconcilePredicti
  {const w=await make();w.state.mutate=()=>w.edit(q=>{w.rankHot(q,'tmdb_8');q.fingerprintCompatibility={...q.fingerprintCompatibility,registryDigest:'changed'};});
   const r=await w.start();assert.equal(r.status,409,JSON.stringify(r.data).slice(0,200));assert.equal(r.data.reason,'queue_changed');assert.notEqual(r.data.status,'running','a failed advance gate is never a priority-only drift');}
 }
-console.log('3,200-film same-generation reconcile ok; signature reads',reads);
+await nonFunctional('prediction-hot-reconcile-scale',async()=>{
+ await signatureScale();
+ await batchCatalog(3200,3100,[3150,3200]);
+});
 console.log('prediction hot reconcile same generation ok');

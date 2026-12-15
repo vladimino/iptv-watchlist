@@ -363,8 +363,8 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  for(let i=0;i<50;i++){film(pageFile,'film:p'+i,[['letterboxd','page-'+i]]);dimension(pageFile,'film:p'+i,'Страница '+i);}
  const pageDb=d1Standin(pageFile);
  await R.labelledChanges({DB:pageDb,R2:noR2,BUCKET:bucket},{added:Array.from({length:50},(_,i)=>({id:'page-'+i,rating:4})),updated:[],rated:[],resolved:[]});
- // The identity snapshots of one wave travel as read batches (AIR-921): the statements stay 34, the round trips fall.
- assert.equal(pageDb.calls.queries+pageDb.calls.statements,34,`a 50-id page took ${pageDb.calls.queries+pageDb.calls.statements} D1 statements`);
+ // The identity snapshots of one wave travel as read batches (AIR-921). The close reads marker rows and does not repeat the schema inventory, so the page is 30 statements.
+ assert.equal(pageDb.calls.queries+pageDb.calls.statements,30,`a 50-id page took ${pageDb.calls.queries+pageDb.calls.statements} D1 statements`);
  assert.ok(pageDb.calls.queries+pageDb.calls.batches<34,JSON.stringify(pageDb.calls));
 }
 
@@ -537,7 +537,7 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  assert.equal(personal,0,'the personal-facts link is not read');
  assert.equal(JSON.stringify(bucket.value(key)),before,'the stored event is not rewritten');
  assert.equal(db.calls.batches,0);
- assert.equal(db.calls.queries,36,'this page, measured, not a cap: the receipt path and the shared Events title proof');
+ assert.equal(db.calls.queries,30,'this page, measured, not a cap: the receipt path and the shared Events title proof; the marker fence is one statement and does not repeat the schema inventory');
  const page=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
  vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),page);
  page.details=body.events.find(event=>event.id==='mix').details;

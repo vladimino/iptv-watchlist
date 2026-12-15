@@ -3,7 +3,7 @@ import {spawn} from 'node:child_process';
 import {availableParallelism,tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {selectSuite} from './test-classification.mjs';
+import {FILES,NON_FUNCTIONAL_KINDS,selectSuite} from './test-classification.mjs';
 import {onPath,resolveSqliteCli} from './sqlite-cli.mjs';
 import {appendRecord,contentTree,recordPath} from './test-pass-record.mjs';
 
@@ -55,6 +55,10 @@ const SERIAL_ONLY=new Set([
 // AIR-374 CI recalibration of 14 Nov 2026 (docs/evidence/ci/test-suite-air-374-ci-weights-recalibration-2026-11-14.md): every entry is the mean share of its job's summed file time over 30 shard jobs (ten successful CI runs of 14 Nov 2026, 411 files), scaled to 630, by the method of the recalibration of 12 Nov; the two serial-only files keep their solo-time weights. FIRST_SHARD_OFFSET and FIRST_SHARD_HEAVY_CREDIT were refit on the same data. It replaces the local estimates for the S4-2, S4-4 and later entries.
 // AIR-374 S4-2 (migration 0020): the four new entries (the two schema tests and the two preflight tests) are LOCAL estimates, not CI means: wall time of one `npm test -- --jobs 3` run on a shared machine (7.4 s, 36.8 s, 1.2 s and 9.2 s) scaled by the ratio of the entries of the existing files of the same kind; a CI recalibration replaces them.
 export const WEIGHTS={
+ // AIR-948 CI-1: scheduling only, so the three new mutant-kill files do not pile onto one shard of a suite-all plan. CI-4 refits from measured runs.
+ 'canonical-readiness-classes-mutation.mjs':4,
+ 'prediction-model-input-mutation.mjs':4,
+ 'prediction-p0-harness-mutation.mjs':4,
  'canonical-producer-driver-mutation-b.mjs':98,
  'canonical-producer-driver-mutation.mjs':78,
  'generation-stage.mjs':67,
@@ -266,9 +270,13 @@ export function capture(){
 
 // `shard` is {index, count} (index from 1) or null for the whole suite. AIR-374: the files are ordered heaviest first (WEIGHTS, then name) and dealt one by one to the shard with the least weight so far
 // (ties to the lowest index), so the split is the same whichever shard asks and every file is in exactly one shard, whatever the count.
-export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,serialOnly=SERIAL_ONLY,shard=null,weights,firstShardOffset=FIRST_SHARD_OFFSET,heavyMinWeight=HEAVY_MIN_WEIGHT,heavyCredit,mutationPressure=HEAVY_MUTATION_PRESSURE,suite='core',isolateMeasurements=false}={}){
+export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,serialOnly=SERIAL_ONLY,shard=null,weights,firstShardOffset=FIRST_SHARD_OFFSET,heavyMinWeight=HEAVY_MIN_WEIGHT,heavyCredit,mutationPressure=HEAVY_MUTATION_PRESSURE,suite='core',kind=null,isolateMeasurements=false}={}){
  const listed=readdirSync(directory).filter(file=>file.endsWith('.mjs')&&!fixtureDependent.has(file)).sort();
- const all=selectSuite(listed,directory,suite);
+ let all=selectSuite(listed,directory,suite);
+ if(kind){
+  if(!NON_FUNCTIONAL_KINDS.includes(kind)){const error=new Error('unknown test kind '+kind);error.code='unclassified';throw error;}
+  all=all.filter(file=>FILES[file]?.kind===kind);
+ }
  // For explicit diagnostic runs with --isolate-measurements. A non-functional file that is not a mutant-kill check measures wall time, memory or a latency budget,
  // and beside five CPU-bound mutation files on a laptop those measurements miss their bounds although the file passes alone (25 Nov 2026: film-person-reader's 8 s
  // index bound and discovery-chunk-budget's hop comparison failed in turn on three hooked pushes of an unrelated branch). Such files then run alone, after the
@@ -343,6 +351,10 @@ async function main(){
  if(shard===undefined){console.error(`--shard must be "index/count" with 1 <= index <= count, got "${option(args,'shard','TEST_SHARD',undefined)}"`);process.exit(2);}
  const suite=option(args,'suite','TEST_SUITE','core');
  if(suite!=='core'&&suite!=='non-functional'&&suite!=='all'){console.error(`--suite must be core, non-functional or all, got "${suite}"`);process.exit(2);}
+ const kind=option(args,'kind','TEST_KIND','')||null;
+ if(kind&&!NON_FUNCTIONAL_KINDS.includes(kind)){console.error(`--kind must be ${NON_FUNCTIONAL_KINDS.join(', ')}, got "${kind}"`);process.exit(2);}
+ if(kind&&suite!=='non-functional'){console.error('--kind filters the non-functional suite');process.exit(2);}
+ const continueOnFailure=args.includes('--continue-on-failure')||process.env.TEST_CONTINUE_ON_FAILURE==='1';
  prepareSqlite();
  if(suite==='all'){
   if(shard){console.error('--suite all cannot be combined with --shard');process.exit(2);}
@@ -386,7 +398,7 @@ async function main(){
   return;
  }
  let plan;
- try{plan=planTests({directory,serialOnly:serialOnly.size?serialOnly:SERIAL_ONLY,shard,suite,isolateMeasurements:args.includes('--isolate-measurements')||process.env.TEST_ISOLATE_MEASUREMENTS==='1'});}
+ try{plan=planTests({directory,serialOnly:serialOnly.size?serialOnly:SERIAL_ONLY,shard,suite,kind,isolateMeasurements:args.includes('--isolate-measurements')||process.env.TEST_ISOLATE_MEASUREMENTS==='1'});}
  catch(error){if(error.code==='unclassified'){console.error(error.message);process.exit(2);}throw error;}
  const part=shard?` (shard ${shard.index}/${shard.count} of ${plan.suite} files)`:'';
  // One at a time is the previous behaviour: plain name order, and serial-only files are not moved to the end.
@@ -463,7 +475,7 @@ async function main(){
     const file=queue.shift();
     const record=await runFile(file);
     report(record);
-    if(!record.ok)stopping=true;
+    if(!record.ok&&!continueOnFailure)stopping=true;
    }
   });
   await Promise.all(workers);
@@ -487,7 +499,7 @@ async function main(){
  process.on('SIGINT',()=>onSignal('SIGINT'));
  process.on('SIGTERM',()=>onSignal('SIGTERM'));
 
- console.log(`Running ${plan.total} self-contained test files, suite ${suite}${part} (${jobs===1?'serial':`up to ${jobs} at a time`}${plan.serial.length?`, ${plan.serial.length} serial-only`:''}, ${seconds(timeoutMs)} per file).`);
+ console.log(`Running ${plan.total} self-contained test files, suite ${suite}${kind?` kind ${kind}`:''}${part} (${jobs===1?'serial':`up to ${jobs} at a time`}${plan.serial.length?`, ${plan.serial.length} serial-only`:''}${continueOnFailure?', continue after failure':''}, ${seconds(timeoutMs)} per file).`);
  const notStarted=[...await pool(plan.parallel,jobs)];
  if(!stopping)notStarted.push(...await pool(plan.serial,1));else notStarted.push(...plan.serial);
  const wall=Date.now()-started;
@@ -500,7 +512,7 @@ async function main(){
  process.stdout.write(`\nSlowest files: ${slowest.map(record=>`${record.file} ${seconds(record.ms)}`).join(', ')}\n`);
  process.stdout.write(`Wall ${seconds(wall)}, summed file time ${seconds(busy)}, ${results.length} of ${plan.total} files run${part}, suite ${suite}, jobs ${jobs}.\n${cleanupLine}\n`);
  if(process.env.IPTV_TEST_REPORT){
-  const report={suite,shard:shard?`${shard.index}/${shard.count}`:null,wallMs:wall,summedFileMs:busy,jobs,failed:failures.map(record=>record.file),cleanup:{removed:Boolean(cleaned.removed),files:cleaned.files??null,bytes:cleaned.bytes??null,error:cleaned.error??null},files:results.map(record=>({file:record.file,ms:record.ms,ok:record.ok}))};
+  const report={suite,kind,shard:shard?`${shard.index}/${shard.count}`:null,wallMs:wall,summedFileMs:busy,jobs,notStarted,failed:failures.map(record=>record.file),cleanup:{removed:Boolean(cleaned.removed),files:cleaned.files??null,bytes:cleaned.bytes??null,error:cleaned.error??null},files:results.map(record=>({file:record.file,ms:record.ms,ok:record.ok}))};
   try{writeFileSync(process.env.IPTV_TEST_REPORT,JSON.stringify(report,null,2));}
   catch(error){console.error(`could not write IPTV_TEST_REPORT: ${error.message}`);}
  }

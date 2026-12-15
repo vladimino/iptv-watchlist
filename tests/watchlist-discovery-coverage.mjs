@@ -20,7 +20,7 @@ const db=d1Standin(file);
 // Query-plan evidence. The planner must SEEK discovery_observation by its primary key range and published_epg_show by its primary key prefix; a SCAN of either is a failure.
 const literal=(text,params)=>{let i=0;return text.replace(/\?/g,()=>"'"+String(params[i++]).replaceAll("'","''")+"'");};
 const plan=text=>{const r=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout;};
-const rangePlan=plan(literal(Coverage.rangeSql(2),['film 1|','film 1}',RUN,'film one|','film one}',RUN]));
+const rangePlan=plan(literal(Coverage.rangeSql(Coverage.RANGE_BATCH),Array.from({length:Coverage.RANGE_BATCH},(_,i)=>['title '+i+'|','title '+i+'}',RUN]).flat()));
 assert.match(rangePlan,/SEARCH o USING (COVERING )?INDEX (discovery_observation_residence \(residence=\? AND observation_key>\? AND observation_key<\?\)|sqlite_autoindex_discovery_observation_1 \(source_key=\? AND observation_key>\? AND observation_key<\?\))/,rangePlan);
 assert.doesNotMatch(rangePlan,/SCAN o/,rangePlan);
 assert.match(rangePlan,/SEARCH d USING INDEX sqlite_autoindex_discovery_decision_1 \(observation_key=\?\)/,'the decision of each candidate is a primary key seek');
@@ -81,12 +81,32 @@ assert.equal(capped.complete,false);
 assert.equal(capped.reason,'titles_cap');
 // More than one statement batch of titles is still complete (all titles are looked up).
 sql(`DELETE FROM film_alias WHERE value LIKE 'Alias %'`);
-sql(`INSERT INTO film_alias (film_id, kind, value) VALUES ${Array.from({length:Coverage.RANGE_BATCH*2+3},(_,i)=>`('film:tmdb_1','title','Batch ${i}')`).join(',')}`);
+const batchCount=Coverage.RANGE_BATCH*2+3;
+sql(`INSERT INTO film_alias (film_id, kind, value) VALUES ${Array.from({length:batchCount},(_,i)=>`('film:tmdb_1','title','Batch ${i}')`).join(',')}`);
 const beforeBatch=await look();
-sql("INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','batch 62|2000','active','"+RUN+"','batch 62','x',2000,1,'{}')");
+const lastTitle=normalize('Batch '+(batchCount-1));
+sql("INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','"+lastTitle+"|2000','active','"+RUN+"','"+lastTitle+"','x',2000,1,'{}')");
 const batched=await look();
 assert.equal(batched.complete,true);
 assert.equal(batched.unresolved,beforeBatch.unresolved+1,'a title in the last batch is found');
+assert.equal(Coverage.RANGE_BATCH,5,'one range statement stays inside the D1 compound SELECT limit');
+await assert.rejects(d1Standin(file,{compoundSelect:5}).prepare(Coverage.rangeSql(6)).bind(...Array.from({length:6},()=>['a|','a}',RUN]).flat()).all(),/compound SELECT|too many terms/i);
+// A provider that enforces the 5-term limit still returns every title of a 6-title and a 30-title Film. A truncated first batch would miss the last title.
+const limited=d1Standin(file,{compoundSelect:5});
+for(const count of [6,30]){
+ const id='film:tmdb_limit_'+count;
+ sql(`INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('${id}',1,'tmdb_limit_${count}','Limit ${count}','${T}')`);
+ sql(`INSERT INTO film_metadata (film_id, schema_version, year, runtime, synopsis, poster, url, genres_json, payload_json, updated_at) VALUES ('${id}',1,2000,100,'s','p','u','["Drama"]','{}','${T}')`);
+ if(count>1)sql(`INSERT INTO film_alias (film_id, kind, value) VALUES ${Array.from({length:count-1},(_,i)=>`('${id}','title','Limit ${count} ${i}')`).join(',')}`);
+ for(let i=0;i<count;i++){
+  const title=normalize(i===0?'Limit '+count:'Limit '+count+' '+(i-1));
+  sql(`INSERT INTO discovery_observation (source_key, observation_key, residence, programme_run_id, normalized_title, title, year, seen_in_latest, payload_json) VALUES ('active','${title}|2000','active','${RUN}','${title}','x',2000,1,'{}')`);
+ }
+ const covered=await Coverage.lookupCoverage(limited,{filmId:id,programmeGeneration:RUN,normalize});
+ assert.equal(covered.complete,true,count+' titles stay complete under the provider limit');
+ assert.equal(covered.unresolved,count,'no title of the '+count+'-title Film is dropped');
+ assert.equal(covered.absentProven,false);
+}
 // Identity of a held showing. The typed path counts only a canonical attachment whose typed references are still this Film's claims. A storage-key coincidence and a NULL attachment are not proof.
 sql(`INSERT INTO film_external_id (film_id, scheme, value, trusted, conflicting) VALUES ('film:tmdb_1','tmdb','1',1,0),('film:tmdb_1','letterboxd','lb1',1,0)`);
 sql(`INSERT INTO canonical_revision (kind, id, revision, updated_at) VALUES ('film','film:tmdb_1',1,'${T}')`);
