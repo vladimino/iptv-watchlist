@@ -15,6 +15,7 @@ import {database,failed,many,one,readAuthority} from './film-person-authority.js
 import {applyFilmExternalIds} from './canonical-film-external-ids-producer.js';
 import {readOwned} from './ratings-d1.js';
 import {claimFenceEvidence} from './identity-evidence-writer.js';
+import {planRelationalLetterboxdClaim} from './personal-claim-planner.js';
 
 export const LETTERBOXD_CLAIM_ORIGIN='letterboxd_claim';
 export const LETTERBOXD_CLAIM_SOURCE='ratings_alias_bridge';
@@ -142,6 +143,14 @@ export async function planLetterboxdClaim(env,{lid,tmdb}={}){
   return result;
  };
  try{
+  const stage=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'").catch(error=>{if(/no such table/i.test(String(error?.message||error)))return null;throw error;});
+  if(stage&&stage.flip!=null){
+   if(!(stage.state==='open'&&Number(stage.generation)===Number(stage.flip)))return await done(out('not_proved','stage_a_unavailable'));
+   const relational=await planRelationalLetterboxdClaim(env,{lid:l,tmdb:t});
+   if(relational.verdict!=='pass')return await done(out(relational.verdict,relational.reason,relational.filmId?{filmId:relational.filmId}:undefined));
+   if(relational.already)return await done(out('pass','already',{filmId:relational.filmId,already:true,generation:gate.generation}));
+   return await done(out('pass','proved',{filmId:relational.filmId,already:false,generation:gate.generation,guards:relational.guards||[],statements:relational.statements||[]}));
+  }
   // 1. The Ratings side: a served domain, the authoritative link evidence, and the projection as corroboration only.
   const ratings=await ratingsGate(db);
   if(!ratings.open)return await done(out('not_proved','ratings_not_authoritative'));
@@ -178,8 +187,15 @@ export async function replanLetterboxdClaim(env,{lid,tmdb,filmId,now,extraGuards
 // The one external id a claim adds (AIR-653: also the content an operator recomputes to verify the receipt of a written claim; the same shape the unit's digest and request id are derived from).
 export const claimExternalIds=({lid,tmdb})=>[{scheme:'letterboxd',value:lid,trusted:true,conflicting:false,provenance:{source:LETTERBOXD_CLAIM_SOURCE,tmdb,adr:'0184'}}];
 function claimInput(plan,at,extraGuards=[],root=null,env=null){
- const evidence=env?claimFenceEvidence(env,{filmId:plan.filmId,lid:plan.lid,root:root||undefined,tmdb:plan.tmdb}):undefined;
- return {id:plan.filmId,at,schemes:['letterboxd'],addOnly:true,guards:[...plan.guards,...extraGuards],...(evidence?{evidence}:{}),
+ const bridge=env?claimFenceEvidence(env,{filmId:plan.filmId,lid:plan.lid,root:root||undefined,tmdb:plan.tmdb}):null;
+ const hoisted=(plan.statements||[]).map(statement=>[statement.sql,statement.params]);
+ const evidence=(bridge||hoisted.length)?async ctx=>{
+  const rows=bridge?await bridge(ctx):[];
+  const before=[...hoisted,...(Array.isArray(rows)?rows:(rows?.before||[]))];
+  const after=Array.isArray(rows)?[]:(rows?.after||[]);
+  return {before,after};
+ }:undefined;
+ return {id:plan.filmId,at,schemes:['letterboxd'],addOnly:true,guards:[...(plan.guards||[]),...extraGuards],...(evidence?{evidence}:{}),
   externalIds:claimExternalIds(plan)};
 }
 
