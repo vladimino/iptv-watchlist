@@ -455,6 +455,9 @@ const walk = async (env, rows, admissions, query, {room = 25, budget} = {}) => {
   assert.equal(continued.requests[0].evidence.stoppedBy, 'budget');
   assert.equal(continued.requests.every(page => page.spent.queries <= tightBudget), true);
   assert.equal(continued.incomplete, undefined);
+  assert.equal(continued.served.length, 10);
+  assert.equal(continued.served.every(row => row.reason === 'evidence_conflict'), true);
+  assert.deepEqual(continued.served.map(row => row.shortCode), mini.codes.slice(30));
  }
  await nonFunctional('identity-work-archive-15k-noise', async () => {
   // A first code whose isolated read costs between 400 and 800 queries, with its decisive row last in key order: a fresh page decides it.

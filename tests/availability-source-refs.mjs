@@ -313,15 +313,16 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
 }
 // F7. The extended statements are bounded by the same caps (review P1): the layout and the identity are the legacy ones, and a stage whose extended statements would exceed a cap stays reference-less as a whole.
 {
-  const runOn = async (films, opts, setting = 'on') => { const file = chain(true); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: setting}, {programmeRunId: 'run-b', phase: 'published', expectedProgrammeRunId: null, programme: doc(films, 'run-b'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, ...opts}); return sql(file, 'SELECT source_lid, source_tmdb FROM published_epg_show'); };
+  const runOn = async (films, opts, setting) => { const file = chain(true); openAuthority(file); await PublishedEpg.publishGeneration({DB: d1Standin(file), BUCKET: new MemoryBucket(), AVAILABILITY_SOURCE_REFS: setting}, {programmeRunId: 'run-b', phase: 'published', expectedProgrammeRunId: null, programme: doc(films, 'run-b'), watchlist: {updatedAt: '2026-12-06T12:00:00.000Z', films: []}}, {now: 0, ...opts}); return sql(file, 'SELECT source_lid, source_tmdb FROM published_epg_show'); };
   // (a) per-chunk byte cap: sweep it across the boundary; every run publishes, and is all references or none, with both outcomes occurring.
   const atCap = async cap => {
-    const rows = await runOn(FILMS, {chunkBytes: cap});
+    const rows = await runOn(FILMS, {chunkBytes: cap}, 'on');
     assert.equal(rows.length, 14, 'published at byte cap ' + cap);
     const withRefs = rows.filter(r => r.source_lid !== null || r.source_tmdb !== null).length;
     assert.ok(withRefs === 0 || withRefs === 14, 'never half-filled at byte cap ' + cap);
-    const legacy = await runOn(FILMS, {chunkBytes: cap}, undefined);
+    const legacy = await runOn(FILMS, {chunkBytes: cap}, 'off');
     assert.equal(legacy.length, 14, 'the legacy layout publishes at the same cap');
+    assert.ok(legacy.every(row => row.source_lid === null && row.source_tmdb === null), 'setting off writes no references at byte cap ' + cap);
     return withRefs === 0 ? 'none' : 'all';
   };
   // Exact ends of the cap range. The step-150 sweep that crosses every layout between them is nightly.
@@ -335,7 +336,7 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
   // (b) per-statement cap: a show at the legacy statement limit publishes reference-less instead of failing.
   const big = len => [{id: 'b1', title: 'B', tmdbId: '201', tmdbLink: {status: 'resolved', link: {type: 'movie', id: 201}}, shows: [{channelId: 'c', channel: 'C', start: 1000, end: 2000, epgTitle: 'x'.repeat(len)}]}];
   const statementSized = error => error && error.code === 'published_epg_show';
-  const legacyPublishes = async len => { try { await runOn(big(len), {}, undefined); return true; } catch (error) { if (!statementSized(error)) throw error; return false; } };
+  const legacyPublishes = async len => { try { await runOn(big(len), {}, 'off'); return true; } catch (error) { if (!statementSized(error)) throw error; return false; } };
   let lo = 88000, hi = 91000, good = 0;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
@@ -354,9 +355,11 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
     assert.equal(stepped, grid, 'the 10-byte walk stops on the grid at or just below the exact maximum');
     assert.equal(failed, stepped + 10, 'the next grid probe is the first that the statement cap refuses');
   });
-  const edge = await runOn(big(good), {});
+  const edge = await runOn(big(good), {}, 'on');
   assert.deepEqual(edge, [{source_lid: null, source_tmdb: null}], 'at the legacy limit the stage publishes reference-less rather than failing');
-  const roomy = await runOn(big(good - 2000), {});
+  const offEdge = await runOn(big(good), {}, 'off');
+  assert.deepEqual(offEdge, [{source_lid: null, source_tmdb: null}], 'setting off at the same byte writes no references');
+  const roomy = await runOn(big(good - 2000), {}, 'on');
   assert.deepEqual(roomy, [{source_lid: 'b1', source_tmdb: '201'}], 'with room the references are written');
   // (c) resume at the boundary: no conflict in either layout.
   const {file} = await interrupted('after', 'on', 4);
@@ -383,6 +386,8 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
     assert.equal(rows.tmdb, rows.n, 'every show carries its TMDB id at pad ' + pad);
     const smaller = await publishAt(1665, 300, 'on'), off = await publishAt(1665, 300);
     assert.deepEqual(smaller.chunks, off.chunks, 'the production-sized layout is identical with the setting on and off');
+    assert.equal(off.out.refsReason, undefined, 'setting off is not a fallback');
+    assert.equal(off.rows.lid, 0);
   });
   // The boundary itself: sweep the per-chunk byte cap across every legacy near-fit (same sweep as F7). Before AIR-851 the legacy chunk packed to the cap and the wider statements overflowed it, so about half of the caps
   // fell back to reference-less; now every cap that can hold a statement carries all the references.
@@ -409,6 +414,7 @@ for (const schema of ['before', 'after']) for (const stop of [0]) {
     assert.deepEqual(on.chunks, off.chunks, 'same chunk index and hash with the setting on and off');
     assert.equal(on.out.refsReason, undefined);
     assert.equal(on.rows.lid, on.rows.n, 'every show carries its LID');
+    assert.equal(off.out.refsReason, undefined, 'setting off is not a fallback');
     assert.equal(off.rows.lid, 0);
   }
 }
