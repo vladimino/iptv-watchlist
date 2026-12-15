@@ -366,6 +366,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  if(params.window==='v70')return executeV70(command,{binding,ctx,params,clock,root});
  if(params.window==='v73')return executeV73(command,{binding,ctx,params,clock,root});
  if(params.window==='v74')return executeV74(command,{binding,ctx,params,clock,root});
+ if(params.window==='v78')return executeV78(command,{binding,ctx,params,clock,root});
  if(params.window==='v77')return executeV77(command,{binding,ctx,params,clock,root});
  if(params.window==='v76')return executeV76(command,{binding,ctx,params,clock,root});
  if(params.window==='v75')return executeV75(command,{binding,ctx,params,clock,root});
@@ -439,17 +440,17 @@ export function parseArgs(argv){
   parsed[OPTIONS[arg]]=next;index++;
  }
  const command=commands[0]?commands[0].slice(2):'status';
- if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69'&&parsed.window!=='v70'&&parsed.window!=='v71'&&parsed.window!=='v73'&&parsed.window!=='v74'&&parsed.window!=='v75'&&parsed.window!=='v76'&&parsed.window!=='v77')throw new OperatorStop('usage',2);
+ if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69'&&parsed.window!=='v70'&&parsed.window!=='v71'&&parsed.window!=='v73'&&parsed.window!=='v74'&&parsed.window!=='v75'&&parsed.window!=='v76'&&parsed.window!=='v77'&&parsed.window!=='v78')throw new OperatorStop('usage',2);
  if(parsed.target===undefined){
   if(command!=='status'||parsed.window)throw new OperatorStop('target_required',2);
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69',v70=parsed.window==='v70',v71=parsed.window==='v71',v73=parsed.window==='v73',v74=parsed.window==='v74',v75=parsed.window==='v75',v76=parsed.window==='v76',v77=parsed.window==='v77';
+ const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69',v70=parsed.window==='v70',v71=parsed.window==='v71',v73=parsed.window==='v73',v74=parsed.window==='v74',v75=parsed.window==='v75',v76=parsed.window==='v76',v77=parsed.window==='v77',v78=parsed.window==='v78';
  if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:parsed.window?{window:parsed.window}:{}};}
  if(parsed.confirm!=='apply')throw new OperatorStop('confirm',2);
  const through=Number(parsed.through),start=Number(parsed.start);
- const targets=v77?V77_TARGETS:v76?V76_TARGETS:v75?V75_TARGETS:v74?V74_TARGETS:v73?V73_TARGETS:v71?V71_TARGETS:v70?V70_TARGETS:v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v77?V77_BASE:v76?V76_BASE:v75?V75_BASE:v74?V74_BASE:v73?V73_BASE:v71?V71_BASE:v70?V70_BASE:v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v77?V77_END:v76?V76_END:v75?V75_END:v74?V74_END:v73?V73_END:v71?V71_END:v70?V70_END:v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
+ const targets=v78?V78_TARGETS:v77?V77_TARGETS:v76?V76_TARGETS:v75?V75_TARGETS:v74?V74_TARGETS:v73?V73_TARGETS:v71?V71_TARGETS:v70?V70_TARGETS:v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v78?V78_BASE:v77?V77_BASE:v76?V76_BASE:v75?V75_BASE:v74?V74_BASE:v73?V73_BASE:v71?V71_BASE:v70?V70_BASE:v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v78?V78_END:v77?V77_END:v76?V76_END:v75?V75_END:v74?V74_END:v73?V73_END:v71?V71_END:v70?V70_END:v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
  if(!targets.includes(through)||!/^\d+$/.test(parsed.through))throw new OperatorStop('usage',2);
  // v56 only: the expiry of the external quiet proof the L3 plan supplies for exactly this invocation (UTC, `...Z`). Required there; the historical window does not take it.
  let quietUntilMs=null;
@@ -474,7 +475,7 @@ export function parseArgs(argv){
  }else if(parsed.servingUntil!==undefined)throw new OperatorStop('usage',2);
  if(!/^\d+$/.test(parsed.start||'')||start<base||start>=end)throw new OperatorStop('usage',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.manifestSha256||'')||!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
- return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69||v70||v71||v73||v74||v75||v76||v77?{window:v77?'v77':v76?'v76':v75?'v75':v74?'v74':v73?'v73':v71?'v71':v70?'v70':v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68||v70?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{}),...(v70?{servingUntilMs}:{})}:{})}};
+ return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69||v70||v71||v73||v74||v75||v76||v77||v78?{window:v78?'v78':v77?'v77':v76?'v76':v75?'v75':v74?'v74':v73?'v73':v71?'v71':v70?'v70':v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68||v70?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{}),...(v70?{servingUntilMs}:{})}:{})}};
 }
 
 // The production binding reads through allStrict: a response without a result array is an error, never an empty table. A statement without bound parameters is sent exactly as
@@ -520,7 +521,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
-   try{postState=ctx.window==='v77'?v77View(await readV77(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v76'?v76View(await readV76(binding,{clock,root})):ctx.window==='v75'?v75View(await readV75(binding,{clock,root})):ctx.window==='v74'?v74View(await readV74(binding,{clock,root})):ctx.window==='v73'?v73View(await readV73(binding,{clock,root})):ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
+   try{postState=ctx.window==='v78'?v78View(await readV78(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v77'?v77View(await readV77(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v76'?v76View(await readV76(binding,{clock,root})):ctx.window==='v75'?v75View(await readV75(binding,{clock,root})):ctx.window==='v74'?v74View(await readV74(binding,{clock,root})):ctx.window==='v73'?v73View(await readV73(binding,{clock,root})):ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
   const failedFileOutcome=stop.details?.fileOutcome==='landed'?'landed':ctx.writeState==='unknown'?'unknown':'not_applied';
@@ -3272,6 +3273,207 @@ async function executeV77(command,{binding,ctx,params,clock,root}){
  let after=null;
  try{after=await readV77(binding,{root,ceiling:current.windowFacts.maxRowid});}catch{after=null;}
  return finish(after,'ok',classifyV77(current,after,item));
+}
+
+// ---- AIR-898: one single-file window v78 -> v79 (0079, person_portrait_source). The earlier manifests above are not rewritten. ----
+// PREPARED PACKAGE: merging this section authorizes nothing. `--apply` of this window needs its own owner-approved operation
+// (docs/runbooks/person-portrait-source-apply.md). Additive empty table, one index and six triggers. No existing row is rewritten.
+export const V78_BASE=78;
+export const V78_END=79;
+export const V78_TARGETS=[79];
+export const V78_REFERENCE_FILE='scripts/d1-migration-window-v78-reference.json';
+const PORTRAIT_OBJECTS=['person_portrait_source','person_portrait_source_by_person','person_portrait_source_marker_insert','person_portrait_source_marker_update','person_portrait_source_marker_delete','person_portrait_source_membership_insert','person_portrait_source_membership_update','person_portrait_source_immutable'];
+export const V78_MANIFEST=[
+ step(79,'person_portrait_source','62d53327a9a03102b7972410d19269958bcfa5db','8cf420d48cebee1bd02af85881a43fb8d7741174ea9676ccb71002042f1a8522','AIR-898'),
+];
+export const v78ManifestText=(root=ROOT)=>V78_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv78-reference '+v78ReferenceSha256(root)+'\n';
+export const v78ManifestSha256=(root=ROOT)=>sha256(v78ManifestText(root));
+export const v78ReferenceBytes=(root=ROOT)=>fs.readFileSync(path.join(root,V78_REFERENCE_FILE));
+export const v78ReferenceSha256=(root=ROOT)=>sha256(v78ReferenceBytes(root));
+const v78Cache=new Map();
+export function loadV78Reference(root=ROOT){
+ const bytes=v78ReferenceBytes(root),key=sha256(bytes);
+ if(v78Cache.has(key))return v78Cache.get(key);
+ const data=JSON.parse(bytes.toString('utf8'));
+ if(data.format!==1||data.window!=='v78'||data.baseVersion!==V78_BASE||data.endVersion!==V78_END)throw new OperatorStop('reference_invalid',3);
+ const declared=data.acceptedAlternates||{},names=Object.keys(declared),entry=declared[V58_ALTERNATE.name];
+ if(names.length!==1||!entry||entry.type!==V58_ALTERNATE.type||entry.derivedHash!==V58_ALTERNATE.derivedHash||entry.fromVersion!==V78_BASE||entry.toVersion!==V78_END)throw new OperatorStop('reference_invalid',3);
+ const at=new Map();let current=new Map(Object.entries(data.base));at.set(V78_BASE,current);
+ for(let version=V78_BASE+1;version<=V78_END;version++){
+  const delta=data.steps[String(version)];
+  if(!delta)throw new OperatorStop('reference_invalid',3);
+  current=new Map(current);
+  for(const name of delta.del)current.delete(name);
+  for(const [name,value] of Object.entries(delta.set))current.set(name,value);
+  at.set(version,current);
+ }
+ const loaded={at,sha256:key,transient:new Set(data.transient||[])};
+ v78Cache.set(key,loaded);
+ return loaded;
+}
+export function chainReportV78(state,{root=ROOT,alternateDecision=V58_ALTERNATE_DECISION}={}){
+ const version=state.schemaVersion;
+ const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[],knownAlternateUnapproved:[]};
+ if(version===null||version<V78_BASE||version>V78_END)return empty;
+ const {at,transient:transientNames}=loadV78Reference(root);
+ const reference=at.get(version);
+ const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
+ const later=(name,fingerprint)=>{for(let v=version+1;v<=V78_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
+ const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V78_END;v++)if(at.get(v).has(name)&&!at.get(V78_END).has(name))return true;return false;})();
+ const missing=[],changed=[],extra=[],early=[],accepted=[],pending=[];
+ for(const [name,spec] of reference){
+  const found=actual.get(name);
+  if(!found)missing.push(spec[0]+':'+name);
+  else if(stable(found)!==stable(spec)&&name===V58_ALTERNATE.name&&found[0]===V58_ALTERNATE.type&&spec[0]===V58_ALTERNATE.type&&found[1]===spec[1]&&found[2]===V58_ALTERNATE.derivedHash){
+   if(alternateDecision)accepted.push(spec[0]+':'+name);else{changed.push(spec[0]+':'+name);pending.push(spec[0]+':'+name);}
+  }
+  else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
+ }
+ for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
+}
+async function filmCeilingV78(binding,ceiling){
+ const cap=Number.isInteger(ceiling)?rawNonnegative(ceiling):await countFactV77(binding,'SELECT IFNULL(MAX(rowid),0) AS n FROM film');
+ const cohortCount=await countFactV77(binding,'SELECT COUNT(*) AS n FROM film WHERE rowid <= '+cap);
+ return {maxRowid:cap,cohortCount};
+}
+async function markerFactV78(binding){
+ const rows=await rowsOf(binding,'SELECT mode, cutover, generation FROM film_person_authority WHERE id = 1');
+ if(rows.length!==1)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ const row=rows[0];
+ const generation=rawNonnegative(row.generation);
+ if(typeof row.mode!=='string'||typeof row.cutover!=='string'||!row.mode||!row.cutover)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ return {mode:row.mode,cutover:row.cutover,generation};
+}
+async function windowFactsV78(binding,state,{ceiling}={}){
+ const cohort=await filmCeilingV78(binding,ceiling);
+ const present=PORTRAIT_OBJECTS.filter(name=>state.master.some(row=>row.name===name&&row.sql));
+ const table=state.master.find(row=>row.type==='table'&&row.name==='person_portrait_source');
+ const portraitRows=table&&table.sql?await countFactV77(binding,'SELECT COUNT(*) AS n FROM person_portrait_source'):null;
+ const marker=await markerFactV78(binding);
+ const personScopeActive=await countFactV77(binding,"SELECT COUNT(*) AS n FROM catalog_enrichment_scope WHERE scope = 'person' AND (activated = 1 OR enabled = 1)");
+ return {tableSql:table&&table.sql?String(table.sql):null,objectCount:present.length,portraitRows,marker,personScopeActive,...cohort};
+}
+export function preservedProblemsV78(before,after){
+ const problems=[],b=before.windowFacts,a=after&&after.windowFacts;
+ if(!b||!a||!Number.isInteger(b.cohortCount)||!Number.isInteger(a.cohortCount)||!Number.isInteger(b.maxRowid)||b.maxRowid!==a.maxRowid)return ['cohort_unreadable'];
+ if(!b.marker||!a.marker)return ['marker_unreadable'];
+ if(b.cohortCount!==a.cohortCount)problems.push('existing_rows');
+ if(b.marker.mode!==a.marker.mode||b.marker.cutover!==a.marker.cutover||b.marker.generation!==a.marker.generation)problems.push('marker_drift');
+ if(b.personScopeActive!==a.personScopeActive)problems.push('person_scope');
+ if(Number.isInteger(a.portraitRows)&&a.portraitRows!==0)problems.push('portrait_rows');
+ if(Number.isInteger(b.portraitRows)&&b.portraitRows!==a.portraitRows)problems.push('portrait_rows');
+ return problems;
+}
+export function inertProblemsV78(state){
+ const problems=[],facts=state.windowFacts,version=state.schemaVersion;
+ if(!facts)return ['facts_unreadable'];
+ if(facts.personScopeActive!==0)problems.push('person_scope_active');
+ if(version>=V78_END){
+  if(!facts.tableSql||facts.objectCount!==PORTRAIT_OBJECTS.length)problems.push('portrait:absent');
+  if(facts.portraitRows!==0)problems.push('portrait_rows');
+ }else if(facts.tableSql||facts.objectCount||facts.portraitRows!==null)problems.push('portrait:present_early');
+ return problems;
+}
+export function classifyV78(before,after,item){
+ if(!after)return {landing:'unknown',invariants:'unknown',problems:['readback_unreadable']};
+ const facts=after.windowFacts;
+ const landed=after.schemaVersion===item.to&&after.contract.length===1&&after.chain.verified&&facts&&facts.portraitRows===0&&facts.objectCount===PORTRAIT_OBJECTS.length;
+ const notLanded=after.schemaVersion===item.from&&after.contract.length===1&&after.chain.verified&&facts&&!facts.tableSql&&facts.portraitRows===null&&facts.objectCount===0;
+ if(!landed&&!notLanded)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
+ const problems=[...preservedProblemsV78(before,after),...inertProblemsV78(after).map(name=>'inert:'+name)];
+ return {landing:landed?'landed':'not_landed',invariants:problems.length?'failed':'hold',problems};
+}
+export function decideV78(state,{through,start=null,apply=false}={}){
+ if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
+ const version=state.schemaVersion;
+ if(version<V78_BASE||version>V78_END)return {decision:'schema_unexpected'};
+ if(!state.chain?.verified)return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified',...(state.chain?.knownAlternateUnapproved?.length?{detail:'alternate_decision_missing'}:{})};
+ if(!V78_TARGETS.includes(through))return {decision:'target_invalid'};
+ if(apply&&start!==version)return {decision:'start_mismatch'};
+ if(version===through)return {decision:'already_at_target'};
+ if(version>through)return {decision:'target_behind'};
+ if(!state.windowFacts)return {decision:'state_unreadable'};
+ const inert=inertProblemsV78(state);
+ if(inert.length)return {decision:'baseline_not_inert',detail:inert.join(',')};
+ return {decision:'apply',next:79};
+}
+async function readV78(binding,{root=ROOT,ceiling}={}){
+ const state=await readStateV76(binding);
+ state.windowFacts=await windowFactsV78(binding,state,{ceiling});
+ state.chain=chainReportV78(state,{root});
+ return state;
+}
+const imageOfV78=state=>({schemaVersion:state.schemaVersion,maxRowid:state.windowFacts?.maxRowid??null,cohortCount:state.windowFacts?.cohortCount??null,portraitRows:state.windowFacts?.portraitRows??null,marker:state.windowFacts?.marker??null,personScopeActive:state.windowFacts?.personScopeActive??null});
+const v78View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v78',chain:state.chain,facts:state.windowFacts,inert:{ok:inertProblemsV78(state).length===0,problems:inertProblemsV78(state)},beforeImage:imageOfV78(state)}:null;
+async function executeV78(command,{binding,ctx,params,clock,root}){
+ ctx.window='v78';
+ ctx.applied=ctx.applied||[];
+ const done=ctx.applied;
+ const startedMs=clock();
+ let current=await readV78(binding,{root});
+ const digest=v78ManifestSha256(root),opDigest=operatorSha256();
+ const decidedMs=clock();
+ const pins=V78_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
+ if(command==='status'){
+  const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V78_END).sort();
+  return {operation:'status',window:'v78',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v78ReferenceSha256(root),filesPinned:pins,
+   files:V78_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,scope:item.scope})),
+   target:{name:PRODUCTION_DATABASE_NAME,uuid:PRODUCTION_DATABASE_ID},
+   treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v78View(current),
+   plan:{79:{remaining:current.schemaVersion===null?null:current.schemaVersion<79?[79]:[],...decideV78(current,{through:79})}},
+   unobservable:['Workflow instances','Scheduled Tasks','deployed Worker version','a live edit of a pre-existing film column'],
+   externalValidity:'No producer pause and no discovery-column scan. Film preservation is the pinned rowid ceiling plus COUNT(*) at that ceiling. The Film/Person marker is the one authority row, and an active person scope is the count of catalog_enrichment_scope rows with scope person and activated or enabled. Portrait rows inside the new table must stay zero. A film inserted after the pin is outside the cohort. The chain fingerprint is the DDL proof. rows_written is the operator write accounting or unknown.'};
+ }
+ if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
+ if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
+ if(!pins)throw new OperatorStop('file_not_pinned',3);
+ const {through,start}=params;
+ const item=V78_MANIFEST[0];
+ const verdict=decideV78(current,{through,start,apply:true});
+ if(verdict.decision==='already_at_target')return {operation:'apply',window:'v78',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,through,applied:[],after:v78View(current)};
+ if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[],...(verdict.detail?{detail:verdict.detail}:{}),state:v78View(current)});
+ const fileStatements=stepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
+ const boundaryMs=clock();
+ if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
+ const freshStartMs=clock();
+ if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before79:mark};}
+ const fresh=await readV78(binding,{root,ceiling:current.windowFacts.maxRowid});
+ const sendMs=clock();
+ if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[],state:v78View(fresh),beforeImage:imageOfV78(current)});
+ const again=decideV78(fresh,{through,start:item.from,apply:true});
+ if(again.decision!=='apply')throw new OperatorStop(again.decision,3,{applied:[],...(again.detail?{detail:again.detail}:{}),state:v78View(fresh),beforeImage:imageOfV78(current)});
+ if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:sendMs-freshStartMs});
+ if(preservedProblemsV78(current,fresh).length)throw new OperatorStop('intervening_write',3,{applied:[],state:v78View(fresh),beforeImage:imageOfV78(current)});
+ current=fresh;
+ ctx.beforeImage=imageOfV78(current);
+ ctx.submitted={version:item.version,file:path.basename(item.file)};
+ ctx.track('unknown');
+ const finish=(after,transport,verdict)=>{
+  const base={file:item.file,transport,landing:verdict.landing,invariants:verdict.invariants,applied:[],state:v78View(after),beforeImage:ctx.beforeImage||null};
+  if(verdict.landing==='landed'&&verdict.invariants==='hold'&&transport!=='rejected'){
+   ctx.track('committed');
+   done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
+   ctx.submitted=null;
+   return {operation:'apply',window:'v78',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,transport,landing:'landed',invariants:'hold',applied:[...done],after:v78View(after)};
+  }
+  if(verdict.landing==='landed'&&verdict.invariants==='failed'){ctx.track('committed');throw new OperatorStop('landed_invariant_failed',3,{...base,fileOutcome:'landed',problems:verdict.problems});}
+  if(verdict.landing==='not_landed'){
+   ctx.track('none');
+   throw new OperatorStop(transport==='rejected'?'statement_failed':'lost_response_not_landed',3,{...base,fileOutcome:'not_applied',...(verdict.problems.length?{problems:verdict.problems}:{})});
+  }
+  ctx.track('unknown');
+  throw new OperatorStop('write_uncertain',3,{...base,fileOutcome:'unknown',reason:verdict.problems[0]==='readback_unreadable'?'readback_unreadable':'readback_mismatch',problems:verdict.problems});
+ };
+ try{await binding.batch(fileStatements);}
+ catch(error){
+  if(error instanceof OperatorStop){ctx.track('none');throw error;}
+  let after=null;try{after=await readV78(binding,{root,ceiling:current.windowFacts.maxRowid});}catch{after=null;}
+  return finish(after,error instanceof D1Error&&error.kind==='statement'?'rejected':'lost_response',classifyV78(current,after,item));
+ }
+ let after=null;
+ try{after=await readV78(binding,{root,ceiling:current.windowFacts.maxRowid});}catch{after=null;}
+ return finish(after,'ok',classifyV78(current,after,item));
 }
 
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {readdirSync,readFileSync} from 'node:fs';
 import path from 'node:path';
-import {CORE_REASON,FILES,SUITES,selectSuite} from '../scripts/test-classification.mjs';
+import {CORE_REASON,FILES,NON_FUNCTIONAL_KINDS,SUITES,selectSuite} from '../scripts/test-classification.mjs';
 import {FIXTURE_DEPENDENT,planTests} from '../scripts/run-tests.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 
@@ -100,16 +100,84 @@ for(const [id,spec] of Object.entries(SCENARIOS)){
  assert.ok(!(source.slice(0,span.start)+source.slice(span.end+1)).includes(spec.marker),id+' is not also asserted in the core path');
 }
 
+// Known core-path shapes only. This is not a JavaScript parser and does not detect an arbitrary expensive workload.
+// A line matches when it is a runner wall-clock assertion, a heap comparison assertion, a forced GC call, a self-reexec under --expose-gc, or a mutant child loop.
+// Ordinary data edits, a numeric bound and a timeout that is part of the product contract do not match. Gated callback bodies are not the core path.
+// catalog-available-retention.mjs already re-executes itself under --expose-gc for a WeakRef lifetime check; moving that fixture is CI-2, so this file is the one recorded exception.
 const wall=/assert\.(?:ok|equal|notEqual|deepEqual)\([^;\n]*(?:Date\.now\(\)\s*-|performance\.now\(\)|hrtime|p95\s*<)/;
-for(const file of by('core')){
- readFileSync(path.join('tests',file),'utf8').split('\n').forEach((line,index)=>{
-  assert.ok(!wall.test(line),`${file}:${index+1} is a runner wall-clock assertion in the core suite`);
+const heapAssert=/assert\.(?:ok|equal|notEqual|deepEqual)\([^;\n]*(?:heap[^;\n]{0,40}<[^;\n]{0,40}heap|livePeakHeapMB\s*<=)/;
+const forcedGc=/global\.gc\(\)/;
+const exposeChild=/spawnSync\(process\.execPath,\['--expose-gc'/;
+const mutantLoop=/READINESS_CLASSES_MUTANT|mutant survived|runMutationPart\(|for\(const mutant of/;
+const HEAVY_LINE_EXCEPTION=new Set(['catalog-available-retention.mjs']);
+function heavyReason(line){
+ if(wall.test(line))return 'wall-clock';
+ if(heapAssert.test(line))return 'heap';
+ if(forcedGc.test(line))return 'forced-gc';
+ if(exposeChild.test(line))return 'expose-gc-child';
+ if(mutantLoop.test(line))return 'mutant-loop';
+ return null;
+}
+function withoutGated(source){
+ let rest=source;
+ for(const id of [...source.matchAll(/nonFunctional\('([^']+)'/g)].map(match=>match[1])){
+  const span=callback(source,id);
+  rest=rest.replace(span.body,'');
+ }
+ return rest;
+}
+for(const sample of [
+ 'assert.ok(Date.now()-started<3000)',
+ 'assert.ok(slim.heap<full.heap)',
+ 'global.gc();',
+ "spawnSync(process.execPath,['--expose-gc',process.argv[1]])",
+ "for(const mutant of edits)spawnSync(process.execPath,[file])",
+])assert.ok(heavyReason(sample),sample);
+for(const sample of [
+ "assert.equal(mutated.title,'next')",
+ 'assert.ok(result.d1Queries<=400)',
+ "assert.equal(error.code,'timeout')",
+])assert.equal(heavyReason(sample),null,sample);
+for(const file of [...by('core'),...by('split')]){
+ if(file==='test-classification.mjs'||HEAVY_LINE_EXCEPTION.has(file))continue;
+ const source=readFileSync(path.join('tests',file),'utf8');
+ const visible=FILES[file].suite==='split'?withoutGated(source):source;
+ visible.split('\n').forEach((line,index)=>{
+  const reason=heavyReason(line);
+  assert.equal(reason,null,`${file}:${index+1} is a ${reason} check on the core path`);
  });
 }
-for(const file of by('non-functional')){
- const source=readFileSync(path.join('tests',file),'utf8');
- assert.ok(/mutants that no test kills|runMutationPart\(/.test(source),file+' is a mutant-kill check');
- assert.equal([...source.matchAll(/nonFunctional\('/g)].length,0,file+' is wholly non-functional');
+function kindLegal(suite,kind){
+ if(suite==='split')return kind==='performance';
+ if(suite==='non-functional')return NON_FUNCTIONAL_KINDS.includes(kind);
+ return kind===undefined;
 }
+for(const [suite,kind,ok] of [
+ ['non-functional','mutation',true],
+ ['non-functional','performance',true],
+ ['non-functional','rehearsal',true],
+ ['non-functional',undefined,false],
+ ['non-functional','benchmark',false],
+ ['split','performance',true],
+ ['split','mutation',false],
+ ['core','mutation',false],
+ ['core',undefined,true],
+])assert.equal(kindLegal(suite,kind),ok,suite+' '+kind);
+const registrySource=readFileSync('scripts/test-classification.mjs','utf8');
+for(const [file,entry] of Object.entries(FILES)){
+ assert.equal(kindLegal(entry.suite,entry.kind),true,file+' kind '+entry.kind);
+ if(entry.suite!=='non-functional'&&entry.suite!=='split')continue;
+ const at=registrySource.indexOf('"'+file+'": {');
+ const entryText=registrySource.slice(at,registrySource.indexOf('\n },',at));
+ assert.ok(entryText.includes('"kind": "'+entry.kind+'"'),file+' names its kind in the registry');
+ if(entry.suite==='non-functional')assert.equal([...readFileSync(path.join('tests',file),'utf8').matchAll(/nonFunctional\('/g)].length,0,file+' runs as itself');
+}
+const listed=names.filter(file=>FILES[file].suite!=='support'&&FILES[file].suite!=='fixture');
+const nightFiles=[...new Set([...by('non-functional'),...by('split')])].sort();
+const groups=NON_FUNCTIONAL_KINDS.map(kind=>[...planTests({directory:'tests',suite:'non-functional',kind}).parallel,...planTests({directory:'tests',suite:'non-functional',kind}).serial].sort());
+assert.deepEqual(groups.flat().sort(),nightFiles,'the three kinds are the nightly plan once');
+for(let i=0;i<groups.length;i++)for(let j=i+1;j<groups.length;j++)assert.deepEqual(groups[i].filter(file=>groups[j].includes(file)),[],'kinds are disjoint');
+assert.throws(()=>planTests({directory:'tests',suite:'non-functional',kind:'benchmark'}),/unknown test kind/);
+assert.ok(listed.includes('catalog-available-field-bytes.mjs'));
 
 console.log(`test classification: ${names.length} files, core ${by('core').length}, non-functional ${by('non-functional').length}, split ${split.size}, ${Object.keys(SCENARIOS).length} gated checks`);

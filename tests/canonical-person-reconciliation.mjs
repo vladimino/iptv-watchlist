@@ -691,7 +691,7 @@ assert.equal(Object.values(violations(file)).reduce((sum, n) => sum + n, 0), 0);
   }
   const done = readMembership(f);
   assert.equal(new Set(ids.map(id => done[id])).size, 130, 'every record is its own human again');
-  assert.ok(Math.max(...statementCounts) <= 60, 'one batch per command, within the statement cap, whatever the record count: ' + Math.max(...statementCounts));
+  assert.ok(Math.max(...statementCounts) <= Store.PERSON_STATEMENT_CAP, 'one batch per command, within the statement cap, whatever the record count: ' + Math.max(...statementCounts));
   const v = await R.validateReconciliation(readInput(f), done, {storedClaims: storedClaims(f)});
   assert.equal(v.ok, true, JSON.stringify(v.checks.filter(check => !check.ok)));
 }
