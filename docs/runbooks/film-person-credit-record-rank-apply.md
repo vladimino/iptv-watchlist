@@ -8,7 +8,7 @@ The approved DDL stays [`migrations/staged/film-person-credit-record-rank.sql`](
 
 ## Chain at preparation (15 Dec 2026)
 
-Repository head of this package: numbered chain ends at `0078_film_discovery_order.sql` (version 78). This package did not read production D1. AIR-944 records 0078 as applied at 11:23 Madrid on 15 Dec 2026, with independent acceptance still open; that record is not re-verified here. AIR-898 PR #1572 is a competing unnumbered portrait candidate and reserves no number either. **No number is chosen between them here.** At numbering, the Controller re-reads the live predecessor and any migration that landed after 0078, and the candidate is rebuilt with that predecessor. Version 79 in the offline test is only the successor of repository version 78, not a reserved number.
+Repository head of this package: numbered chain ends at `0078_film_discovery_order.sql` (version 78). This package did not read production D1. AIR-944 records 0078 as applied at 11:23 Madrid on 15 Dec 2026, with independent acceptance still open; that record is not re-verified here. The owner assigned **0079** to the AIR-898 portrait schema (PR #1572). This package does not use 0079 and does not reserve the following number. The offline test's successor is predecessor+1 of the repository head at preparation (78), which is how the builder works, not a claimed migration number. Numbering waits until the live predecessor is applied and independently accepted and the owner assigns the next number. At that point the Controller re-reads the live predecessor and any migration that landed after 0078, and the candidate is rebuilt with that predecessor.
 
 ## What an assigned apply would do
 

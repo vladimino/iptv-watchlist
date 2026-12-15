@@ -31,7 +31,7 @@ const PERSON = 'person:tmdb_actor/62';
 const head = migrated(78);
 assert.equal(version(head), 78);
 const candidate = buildCandidate({predecessor: headInfo.version});
-assert.equal(candidate.next, 79);
+assert.equal(candidate.next, headInfo.version + 1, 'successor of the repository head only; 0079 is assigned to AIR-898 and is not this package');
 assert.equal(candidate.statements.length, 3);
 assert.equal(candidate.statements[0].startsWith('INSERT INTO schema_contract'), true);
 assert.equal(candidate.statements[1] + ';', DDL);
