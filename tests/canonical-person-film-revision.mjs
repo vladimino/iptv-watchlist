@@ -167,6 +167,34 @@ const reader = (file, writer) => {
     return writer();
   }});
 };
+// The credit query has already returned. The writer then commits, and the reader still holds the old rows when it re-reads the Film revision.
+const afterSelection = (file, writer) => {
+  const db = d1Standin(file);
+  const batch = db.batch.bind(db);
+  let fired = false;
+  db.batch = async statements => {
+    const answers = await batch(statements);
+    if (!fired && statements.some(item => /holder_revision/.test(item.text))) {
+      fired = true;
+      await writer();
+    }
+    return answers;
+  };
+  return db;
+};
+
+{
+  const file = copyOf(chain);
+  openReader(file);
+  const before = filmRev(file, OTHER);
+  await assert.rejects(() => catalogEmbeddedCast({DB: afterSelection(file, () => write(file, TA, [creditRow(OTHER, 'actor', 'tmdb')], 0))}, [{id: 'tmdb_2'}]), error => error.code === 'canonical_read_unavailable');
+  assert.equal(filmRev(file, OTHER), before + 1);
+  assert.equal(Number(q(file, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='${OTHER}' AND record_id='${TA}' AND role='actor'`)[0].n), 1);
+  const again = await catalogEmbeddedCast({DB: d1Standin(file)}, [{id: 'tmdb_2'}]);
+  assert.equal(again.cast.get('tmdb_2').creditsUnnamed, 1);
+  assert.deepEqual(again.cast.get('tmdb_2').actors, []);
+  fs.rmSync(file, {force: true});
+}
 
 {
   const file = copyOf(chain);

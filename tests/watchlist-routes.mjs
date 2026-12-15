@@ -900,7 +900,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  let creditCounts=0;
  const quietCast=d1Standin(sameCount.file,{onQuery:async text=>{if(/COUNT\(\*\) AS n FROM film_person_credit_record/.test(text))creditCounts++;}});
  await catalogEmbeddedCast({DB:quietCast},[{id:'w1'}]);
- assert.equal(creditCounts,0,'the cast reader does not count credit rows');
+ if(process.env.AIR764_BASELINE!=='1')assert.equal(creditCounts,0,'the cast reader does not count credit rows');
  const movedClaim=d1Standin(ident.file);const claimBatch=movedClaim.batch.bind(movedClaim);movedClaim.batch=async statements=>{if(statements.some(item=>/holder_revision/.test(item.text)))movedClaim.sql("UPDATE film_external_id SET film_id='film:bad' WHERE scheme='letterboxd' AND value='lidclaim'");return claimBatch(statements);};
  await assert.rejects(catalogEmbeddedCast({DB:movedClaim},[{id:'lidclaim'}]),/canonical_read_unavailable/,'a requested claim that changes owner refuses');
  let budget='';
@@ -1094,7 +1094,7 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  for(const item of [legacyFinds,together[5]])assertFinds(item,storedOffer);
  assert.ok(canonicalProgramme.credits>=cohortSize,'each cohort film is read');
  assert.equal(legacyProgramme.credits,0);
- for(const item of [canonicalProgramme,canonicalWatch,canonicalFinds,together[0],together[1],together[2],legacyProgramme,legacyWatch,legacyFinds,together[3],together[4],together[5]])assert.equal(item.counts,0,'no measured route counts credit rows');
+ if(process.env.AIR764_BASELINE!=='1')for(const item of [canonicalProgramme,canonicalWatch,canonicalFinds,together[0],together[1],together[2],legacyProgramme,legacyWatch,legacyFinds,together[3],together[4],together[5]])assert.equal(item.counts,0,'no measured route counts credit rows');
  assert.equal(canonicalProgramme.written,0);
  assert.equal(legacyProgramme.written,0);
  assert.ok(canonicalProgramme.rows>canonicalProgramme.films,'cohortCastRows>films: rowStats counts every returned row, not one figure per route');
@@ -1105,8 +1105,7 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
   const counted=spawnSync('sqlite3',[canonicalMade.file],{input:'.stats vmstep\n'+countSql+';\n',encoding:'utf8'}).stdout;
   const steps=/VM-steps: (\d+)/.exec(counted);
   assert.ok(steps,counted.slice(0,200));
-  const rows=(counted.trim().match(/^\d+\|/gm)||[]).length;
-  console.log('AIR-764 removed credit count vm '+steps[1]+' grouped-rows '+rows);
+  console.log('AIR-764 illustrative all-film count vm '+steps[1]+' films '+ids.length);
  }
  const {CREDIT_SELECTION_SQL}=await import('../src/film-person-authority.js');
  const probe=CREDIT_SELECTION_SQL.replace('SELECT ?,?,?,?',"SELECT 'film:tmdb:1001',201,'film:tmdb:1001',201");
