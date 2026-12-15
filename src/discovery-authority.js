@@ -1035,7 +1035,7 @@ async function visitActivePage(env,after,limit,visit){
 // page are a two-bind key range, then filtered to the page keys, so a query
 // stays at or under BIND_CAP (D1's 100 bound parameters). READ_CAP stays the
 // bound for a whole-document read; this walk is not that read and does not raise it.
-export async function streamActiveLedger(env,visit){
+export async function streamActiveLedger(env,visit,options={}){
  const opened=await readAuthority(env);
  if(!opened.ready)return {handled:false};
  if(opened.transfer==='loading')throw failed('discovery_incomplete');
@@ -1044,6 +1044,8 @@ export async function streamActiveLedger(env,visit){
  const archive=await ledgerArchive(env);
  let after='';
  for(;;){
+  // A caller that shares the database with other reads (the footer) passes a deadline. Stopping here ends the walk; a timed-out promise that kept paging would keep the later reads waiting on the same database.
+  if(Number.isFinite(options.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
   const page=await visitActivePage(env,after,LEDGER_PAGE,visit);
   if(!page.count)break;
   after=page.after;

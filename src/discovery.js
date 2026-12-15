@@ -204,14 +204,14 @@ async function provenGenerationLedger(env,programmeRunId){
 // unavailable marker fails closed and does not fall back to a stale R2 ledger once D1 is the authority.
 // `confirmed` is every verified tmdbId (String of it, as the pipeline status counts), `recognized` only the truthy ones
 // (as the footer counts). The returned `source` is the ledger's wrapper (programmeRunId, archive, ...) without items.
-async function ledgerStatusAggregates(pinned,decisions,now=Date.now()){
+async function ledgerStatusAggregates(pinned,decisions,now=Date.now(),options={}){
  const counts=emptyDiscoveryCounts(),statuses={},confirmed=new Set(),recognized=new Set(),map=decisions||{};
  const add=(candidate,decision)=>{
   countDiscoveryItem(counts,candidate,decision,now);
   if(decision){statuses[decision.status]=(statuses[decision.status]||0)+1;if(decision.status==='verified'){confirmed.add(String(decision.tmdbId));if(decision.tmdbId)recognized.add(String(decision.tmdbId));}}
  };
  if(typeof DiscoveryAuthority!=='undefined'&&typeof DiscoveryAuthority.streamActiveLedger==='function'){
-  const walked=await DiscoveryAuthority.streamActiveLedger(pinned,(item,decision)=>add(item,decision));
+  const walked=await DiscoveryAuthority.streamActiveLedger(pinned,(item,decision)=>add(item,decision),options);
   if(walked.handled){
    const source={programmeRunId:walked.programmeRunId,itemCount:walked.itemCount,ledgerMode:walked.ledgerMode,archive:walked.archive};
    if(source.ledgerMode&&source.archive?.source==='d1')source.ledger=await provenGenerationLedger(pinned,source.programmeRunId);
