@@ -880,7 +880,10 @@ async function catalogFilmRoute(env,tmdbId){
   try{await routeObservation.legacy.still();}
   catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  }
- return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),film:page});
+ let personReader=null;
+ try{const mark=await personReaderMark(env);personReader=mark.kind==='fenced'?{mode:mark.mode,generation:mark.generation}:mark.kind==='missing'||mark.kind==='standin'?{state:'unavailable'}:null;}
+ catch(error){const refused=titleReadRefusal(error);if(refused)return refused;throw error;}
+ return json({status:'found',programmeRunId:responseRunId,generatedAt:new Date(now).toISOString(),...(degraded.length?{degraded}:{}),...(aggregate?{aggregate}:{}),...(personReader?{personReader}:{}),film:page});
 }
 // The owner's watched mark on a Finds card (ADR-0032): one verified film of the published catalog copy, named by its TMDB id only.
 // It writes the owner's `watched` fact through the fact records and nothing else. It has no switch: the former
@@ -1073,8 +1076,19 @@ async function finishAvailableAnswer(env,answer,predictionClose,finishCompositio
  try{personBefore=await personReaderMark(env);}catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
  if(personBefore.kind==='fenced')answer.personReader={mode:personBefore.mode,generation:personBefore.generation};
  else if(personBefore.kind==='missing')answer.personReader={state:'unavailable'};
+ let castProof=null;
+ if(personBefore.kind==='fenced'&&personBefore.mode==='canonical'){
+  try{castProof=await applyEmbeddedCast(env,answer);}
+  catch(error){
+   const http=titleReadRefusal(error);
+   if(http)return http;
+   if(error?.code!=='canonical_read_unavailable')throw error;
+   castProof=null;
+  }
+  if(castProof&&(castProof.kind!=='fenced'||castProof.mode!==personBefore.mode||castProof.generation!==personBefore.generation)){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';throw moved;}
+ }
  let response;
- try{response=titled.gate?await titleReadFinish(env,titled.gate,json(answer)):json(answer);}
+ try{response=(titled.gate||castProof)?await titleReadFinish(env,titled.gate,json(answer),castProof):json(answer);}
  catch(error){const refusal=titleReadRefusal(error);if(refusal)return refusal;throw error;}
  try{if(!samePersonReader(personBefore,await personReaderMark(env))){const moved=new Error('canonical_read_unavailable');moved.code='canonical_read_unavailable';throw moved;}}
  catch(error){const http=titleReadRefusal(error);if(http)return http;throw error;}
@@ -3447,6 +3461,8 @@ async function routeRequest(request,env,execution){
     const publishedAt=typeof epgUxPublishedAt==='function'?epgUxPublishedAt(sync,data):null;
     if(publishedAt)presented.publishedAt=publishedAt;else delete presented.publishedAt;
     const castProof=await applyEmbeddedCast(env,presented);
+    if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
+    else if(castProof?.kind==='standin')presented.personReader={state:'unavailable'};
     degradedRecovered('programme');
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presented),castProof);
@@ -3468,6 +3484,8 @@ async function routeRequest(request,env,execution){
     data=await watchlistDiscoveryReadout(env,data,pinned);
     const presented=gate?.mode==='d1'?(overlaySurfacePeople(data,reviews.body),data):presentLocalized(data,titles,reviews.body);
     const castProof=await applyEmbeddedCast(env,presented);
+    if(castProof?.kind==='fenced')presented.personReader={mode:castProof.mode,generation:castProof.generation};
+    else if(castProof?.kind==='standin')presented.personReader={state:'unavailable'};
     degradedRecovered('watchlist');
     await watchlistStill(env,wbox);
     return await titleReadFinish(env,gate,json(presented),castProof);

@@ -700,4 +700,37 @@ assert.doesNotMatch(aliasCard,/<strong>5\.0<\/strong>/);
 
 assert.doesNotMatch(app.slice(app.indexOf('function similarPoster'),app.indexOf('function similarScoreBadges')),/fetch\(|image\.tmdb\.org\/t\/p\//,'the card does not invent a poster URL');
 
+// AIR-764. Canonical overlap is the holder in the same role, and only inside one proved generation.
+const holderPerson=(id,holder,name)=>({id,holder,name});
+load({films:[
+ open,
+ watch('split',{title:'Тот же держатель',directors:[holderPerson('tmdb_director/999','person:h/aaaaaaaaaaaaaaaaaaaaaaaa','Другое имя')]}),
+ watch('other-role',{title:'Та же роль нет',actors:[holderPerson('tmdb_actor/999','person:h/aaaaaaaaaaaaaaaaaaaaaaaa','Манн')]}),
+ watch('mechanic-partial',{title:'Механика без состава',directors:[holderPerson('tmdb_director/1','person:h/cccccccccccccccccccccccc','Кто-то')]}),
+],enrichment:{
+ open:{...openStored,fingerprint:{...openStored.fingerprint,plotMechanics:['heist']}},
+ split:stored(),
+ 'other-role':stored(),
+ 'mechanic-partial':stored({mechanics:['heist']}),
+}});
+vm.runInContext(`report.personReader={mode:'canonical',generation:4};
+films.find(film=>film.id==='open').directors=[{id:'tmdb_director/525',holder:'person:h/aaaaaaaaaaaaaaaaaaaaaaaa',name:'Манн'}];
+films.find(film=>film.id==='open').actors=[{id:'tmdb_actor/7',holder:'person:h/dddddddddddddddddddddddd',name:'Де Ниро'}];
+films.find(film=>film.id==='mechanic-partial').creditsPartial=true;`,ui);
+const canonicalRows=rows();
+assert.equal(canonicalRows.find(row=>row.film.id==='split').label,'Общий режиссёр','a split record matches the holder, not the legacy role id');
+assert.equal(canonicalRows.some(row=>row.film.id==='other-role'),false,'the same holder in another role is not a credit');
+assert.equal(canonicalRows.find(row=>row.film.id==='mechanic-partial').label,'Ограбление','a partial cast drops only the credit reason');
+vm.runInContext(`report.personReader={mode:'legacy',generation:4};
+films.find(film=>film.id==='open').directors=[{id:'tmdb_director/525',holder:'person:h/bbbbbbbbbbbbbbbbbbbbbbbb',name:'Манн'}];
+films.find(film=>film.id==='split').directors=[{id:'tmdb_director/525',holder:'person:other',name:'Чужой держатель'}];`,ui);
+assert.equal(rows().find(row=>row.film.id==='split').label,'Общий режиссёр','legacy still matches the stored id and ignores the holder');
+load({films:[open],enrichment:{open:openStored},catalogFilms:[catalog('tmdb_91',91,{title:'Чужое поколение',directors:[holderPerson('tmdb_director/1','person:h/bbbbbbbbbbbbbbbbbbbbbbbb','Манн')],mechanics:['heist'],prediction:strong(4.4,.8)})]});
+vm.runInContext(`report.personReader={mode:'canonical',generation:4};findsSource.personReader={mode:'canonical',generation:5};
+films.find(film=>film.id==='open').directors=[{id:'tmdb_director/525',holder:'person:h/bbbbbbbbbbbbbbbbbbbbbbbb',name:'Манн'}];`,ui);
+const stale=rows().find(row=>row.film.id==='tmdb_91');
+assert.equal(stale.label,'Ограбление','a different generation drops the credit and keeps the mechanic');
+vm.runInContext(`findsSource.personReader={state:'unavailable'}`,ui);
+assert.equal(rows().find(row=>row.film.id==='tmdb_91').label,'Ограбление','an unavailable catalog fence does not borrow the programme credit');
+
 console.log('Similar films: eligibility, ranking, limits, franchise, identity, catalog and watchlist, freshness, links, focus and no fetch passed');

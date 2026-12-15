@@ -812,11 +812,11 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  let response;try{response=await bundle.worker.fetch(new Request(SITE+'/api/programme'),env,{waitUntil(){}});}finally{console.log=log;}
  const body=await response.json();
  assert.equal(response.status,200,JSON.stringify(body).slice(0,300));
- assert.deepEqual(body.films.find(film=>film.id==='w1').directors,[{id:'keep',name:'Анна',original:'Анна'}],'one holder, the redirect target, the shared name');
+ assert.deepEqual(body.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'one holder, the redirect target, the shared name');
  const watch=await bundle.worker.fetch(new Request(SITE+'/api/watchlist'),env,{waitUntil(){}});
  const watchBody=await watch.json();
  assert.equal(watch.status,200);
- assert.deepEqual(watchBody.films.find(film=>film.id==='w1').directors,[{id:'keep',name:'Анна',original:'Анна'}],'the watchlist response uses the same canonical cast');
+ assert.deepEqual(watchBody.films.find(film=>film.id==='w1').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'the watchlist response uses the same canonical cast');
  assert.deepEqual(seen,[2,2],'each response reads the two resolved films once');
  const back=await seed(people+films+credits+canonical+`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
  const rolled=await call('/api/watchlist',back);
@@ -840,7 +840,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const ident=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:other',1,'${AT}'),('film:bad',1,'${AT}'),('film:tmdb:999',1,'${AT}'),('film:cyclea',1,'${AT}'),('film:cycleb',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:other','letterboxd','lidclaim',1,0,NULL),('film:bad','letterboxd','lidbad',1,1,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:other','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}'),('film:tmdb:999','person:tmdb_director/1','person:keep','actor','legacy',0,'${AT}');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:cyclea','film:cycleb','${AT}'),('film:cycleb','film:cyclea','${AT}');`);
  const castDb=d1Standin(ident.file);
  const resolved=await catalogEmbeddedCast({DB:castDb},[{id:'lidclaim',tmdbId:'999',tmdbLink:{status:'resolved',link:{type:'movie',id:'999'}}},{id:'lidtv',tmdbId:'90',tmdbLink:{status:'resolved',link:{type:'tv',id:'90'}}},{id:'lidbad'},{id:'cyclea'},{id:'tmdb_90'}]);
- assert.deepEqual(resolved.cast.get('lidclaim').directors,[{id:'keep',name:'Анна',original:'Анна'}],'the trusted lid claim wins over a different movie id');
+ assert.deepEqual(resolved.cast.get('lidclaim').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'the trusted lid claim wins over a different movie id');
  assert.equal(resolved.cast.get('lidtv').creditsUnavailable,true,'a tv link does not borrow the movie row');
  assert.equal(resolved.cast.get('lidbad').creditsUnavailable,true,'a conflicting claim is withheld');
  assert.equal(resolved.cast.get('cyclea').creditsUnavailable,true,'a redirect cycle is withheld');
@@ -865,7 +865,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  const rev=id=>Number(alias.db.sql("SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id='"+id+"'),0) AS r")[0].r);
  await mergeFilms({DB:d1Standin(alias.file)},{from:'film:lid-a',to:'film:lid-b',expected:{from:rev('film:lid-a'),to:rev('film:lid-b')},at:AT,evidence:{verified:true}});
  const aliasCast=await catalogEmbeddedCast({DB:d1Standin(alias.file)},[{id:'lid-a'},{id:'lid-b'}]);
- assert.deepEqual(aliasCast.cast.get('lid-a').directors,[{id:'keep',name:'Анна',original:'Анна'}],'the retired address follows the merge redirect');
+ assert.deepEqual(aliasCast.cast.get('lid-a').directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'the retired address follows the merge redirect');
  assert.deepEqual(aliasCast.cast.get('lid-b').directors,aliasCast.cast.get('lid-a').directors,'both verified lids serve the survivor cast');
  const contested=await seed(people+films+credits+canonical+`INSERT INTO film (id,contract_version,updated_at) VALUES ('film:clean',1,'${AT}'),('film:rival',1,'${AT}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:clean','letterboxd','cleanlid',1,0,NULL),('film:clean','tmdb','42424244',1,0,NULL),('film:rival','tmdb','42424244',0,1,NULL);INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:clean','person:tmdb_actor/1','person:keep','director','legacy',0,'${AT}');`);
  const contestedCast=await catalogEmbeddedCast({DB:d1Standin(contested.file)},[{id:'cleanlid'}]);
@@ -897,7 +897,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(catalogResponse.status,200,JSON.stringify(catalogResponse.body).slice(0,240));
  const catalogFilm=(catalogResponse.body.catalogFilms||[]).find(film=>film.id==='tmdb_90');
  assert.ok(catalogFilm,JSON.stringify({part:catalogResponse.body.catalogPart,ids:(catalogResponse.body.catalogFilms||[]).map(film=>film.id)}));
- assert.deepEqual(catalogFilm.directors,[{id:'keep',name:'Анна',original:'Анна'}],'canonical mode replaces the catalog film cast');
+ assert.deepEqual(catalogFilm.directors,[{id:'keep',holder:'person:keep',name:'Анна',original:'Анна'}],'canonical mode replaces the catalog film cast');
  assert.equal(catalogFilm.shows[0].channel,'Ch 1','catalog shows stay on the presented film');
  const legacyFlip=await seed(people+films+credits);
  let legacyStamps=0;
