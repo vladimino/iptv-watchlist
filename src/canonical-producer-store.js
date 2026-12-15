@@ -211,6 +211,13 @@ export async function liveRunResults(env,{origin,runKey,after=null,limit=200}={}
  }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
 }
 // S4-4: the number of LIVE membership-affecting results (kind `film_facts`, origin `epg`, any run): the third input of `canonicalFreshness` and the `open_at_completion` of a pass. Read-only.
+export async function liveRunFilmFactsCount(env,{runKey}={}){
+ if(typeof runKey!=='string'||!runKey)throw invalid();
+ try{
+  const row=await one(database(env),"SELECT COUNT(*) AS n FROM canonical_producer_unit_result WHERE origin='epg' AND run_key=? AND kind='film_facts' AND state IN ("+LIVE_IN+')',[runKey,...LIVE_STATES]);
+  return Number(row?.n??0);
+ }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
+}
 export async function liveMembershipCount(env){
  try{
   const row=await one(database(env),"SELECT COUNT(*) AS n FROM canonical_producer_unit_result WHERE origin='epg' AND kind='film_facts' AND state IN ("+LIVE_IN+')',[...LIVE_STATES]);

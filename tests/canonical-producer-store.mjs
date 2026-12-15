@@ -342,7 +342,7 @@ for(const stage of ['legacy','r2','prepared']){
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&entry.name!=='canonical-producer-store.js'&&fs.readFileSync(full,'utf8').includes('canonical-producer-store'))importers.push(full.replace(/\\/g,'/'));}};
  walk('src');
  // AIR-497: the driver and the dormant Producer Workflow import the store; the Worker still does not name it.
- assert.deepEqual(importers.sort(),['src/canonical-producer-driver.js','src/canonical-producer-workflow.js'],'only the driver and the Producer Workflow import the store');
+ assert.deepEqual(importers.sort(),['src/canonical-producer-admission-handoff.js','src/canonical-producer-driver.js','src/canonical-producer-workflow.js'],'only the driver, the Producer Workflow and the inert AIR-949 admission handoff import the store');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('canonical-producer-store'),'the Workflow bundle scopes the store');
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('canonical-producer-store'),'the Worker does not name it');
  assert.deepEqual([...text.matchAll(/from '(\.\/[^']+)'/g)].map(match=>match[1]).sort(),['./canonical-mutations.js','./canonical-producer-chain.js','./canonical-producer-fence.js','./canonical-producer-run.js','./canonical-writer-route.js','./film-person-authority.js']);

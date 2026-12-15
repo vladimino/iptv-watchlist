@@ -12,7 +12,7 @@
 // A pass completes only for its own run, and only while the caller's generation witness still names that run.
 import {database,failed,many,one} from './film-person-authority.js';
 import {movieOf,resolveSourceIdentitiesEach} from './canonical-producer-workflow.js';
-import {commitPassComplete,commitSlice,commitStop,dueResults,liveResult,settleResult} from './canonical-producer-store.js';
+import {commitPassComplete,commitSlice,commitStop,dueResults,liveResult,liveRunFilmFactsCount,settleResult} from './canonical-producer-store.js';
 import {failureWrite} from './canonical-producer-run.js';
 import {digestOf,receiptedWrite,requestIdOf,RETRY_POLICY} from './canonical-receipts.js';
 import {writerRoute} from './canonical-writer-route.js';
@@ -21,7 +21,6 @@ import {applyFilmFacts} from './canonical-producer-adapters.js';
 
 export const OWED_CODE='film_person_precondition';
 export const SETTLED_BY_ADMISSION='settled_by_film_admission';
-const LIVE="'open','refused_permanent','refused_recoverable'";
 const SYSTEMIC=new Set(['film_person_unavailable','film_person_held','film_person_not_open','film_person_fence']);
 export const DISCOVERY_OWED_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.state='current' AND a.canonical_identity='tmdb:'||a.tmdb_id AND a.tmdb_id>? AND NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='tmdb' AND e.value=a.tmdb_id AND e.trusted=1 AND e.conflicting=0) AND NOT EXISTS (SELECT 1 FROM film f WHERE f.id='film:'||'tmdb:'||a.tmdb_id) ORDER BY a.tmdb_id LIMIT ?";
 const RECEIPT_INSERT='INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?,?)';
@@ -162,7 +161,7 @@ export async function resumeOwedFacts(env,{run,now,at}={}){
 export async function completeOwedPass(env,{run,at,witness}={}){
  if(!run||typeof at!=='string'||typeof witness!=='string')throw failed('film_person_invalid');
  if(witness!==run.source_generation)return {state:'superseded',witness,source:run.source_generation};
- const open=Number((await one(database(env),"SELECT COUNT(*) AS n FROM canonical_producer_unit_result WHERE origin='epg' AND run_key=? AND kind='film_facts' AND state IN ("+LIVE+")",[run.run_key]))?.n??0);
+ const open=await liveRunFilmFactsCount(env,{runKey:run.run_key});
  if(open>0)return {state:'owed',open};
  return commitPassComplete(env,{run,openAtCompletion:0,at});
 }
