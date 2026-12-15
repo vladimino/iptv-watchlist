@@ -211,6 +211,28 @@ const keys=result=>result.issues.map(item=>item.key);
  assert.deepEqual([...P.STATES],['healthy','waiting','delayed','degraded'],'four states; needs_owner is retired');
 }
 
+// 5b. AIR-951: under the readable cloudflare Letterboxd authority the legacy Ratings health (17:00 + 2 h, another run key) is no health source and its persisted keys retire silently.
+{
+ const now=T('2026-12-15T22:00:23Z');
+ const base={epg:{authority:'d1',publishedAt:at(T('2026-12-15T16:10:00Z'))},discovery:{executor:'external',continuation:null,queue:{state:'empty',reason:'complete',owed:false,eligible:false}},predictions:{present:true,pendingCount:0}};
+ const legacyStalled={mode:'external',health:'stalled'},blocked={mode:'cloudflare',health:'degraded',slot:{key:'2026-12-15T2230'},recent:{ratings:'blocked'}};
+ // legacy alone still judges (no Letterboxd stream, unreadable, switching): the signal is not hidden without the new authority.
+ for(const letterboxd of [undefined,{error:true},{mode:'switching',health:'switching'}])assert.ok(keys(P.evaluateAll({...base,ratings:legacyStalled,...(letterboxd?{letterboxd}:{})},null,now,helpers)).includes('ratings_stalled'),'legacy kept for '+JSON.stringify(letterboxd));
+ const all=P.evaluateAll({...base,ratings:legacyStalled,letterboxd:blocked},null,now,helpers);
+ assert.ok(!keys(all).includes('ratings_stalled'),'the legacy incident is not raised under cloudflare authority');
+ assert.ok(!all.streams.some(stream=>stream.stream==='ratings'),'the retired daily evaluator is not a current health stream');assert.equal(all.legacy.ratings.authoritative,false);
+ assert.equal(all.overall,'degraded','the authoritative blocked slot still degrades the overall state');
+ assert.deepEqual(all.retiredKeys,P.LEGACY_RATINGS_KEYS);
+ assert.deepEqual(P.evaluateAll({...base,ratings:legacyStalled},null,now,helpers).retiredKeys,[]);
+ // A persisted, already sent ratings_stalled: no recovery message, no lost or duplicated authoritative issue.
+ const sent={severity:'degraded',critical:false,firstSeenAt:'2026-12-15T18:00:00.000Z',seen:3,lastSentAt:'2026-12-15T18:00:00.000Z',sendCount:1,sendDay:'2026-12-15',sendsToday:1,stream:'ratings'};
+ const open={key:'letterboxd_ratings_failed',severity:'degraded',stream:'letterboxd',message:'x'};
+ const plan=P.planAlerts([open],{issues:{ratings_stalled:sent,letterboxd_ratings_failed:{...sent,stream:'letterboxd',sendCount:1,seen:1}}},now,{retiredKeys:all.retiredKeys});
+ assert.ok(!plan.sends.some(item=>item.kind==='recovery'),'no false recovery');assert.equal(plan.state.issues.ratings_stalled,undefined);assert.equal(plan.state.issues.letterboxd_ratings_failed.sendCount,1,'the active failure is kept');
+ // Authority unreadable or switching: the open legacy incident is held, not recovered (the Monitor.run fixture covers the delivery path).
+ for(const letterboxd of [{error:true},{mode:'switching',health:'switching'}])assert.deepEqual(keys(P.evaluateAll({...base,ratings:{mode:'external',health:'healthy'},letterboxd},{alertsOpen:{ratings_stalled:sent}},now,helpers)).filter(key=>key==='ratings_stalled'),['ratings_stalled']);
+}
+
 // 6. Alert planning: confirmation, cooldown, escalation, bounded sends per day, recovery once, no duplicates on repeat.
 {
  const degraded=[{key:'epg_stale',severity:'degraded',stream:'epg',message:'stale'}];
