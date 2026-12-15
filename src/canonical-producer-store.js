@@ -304,8 +304,8 @@ function resultStatements(write){
 }
 // THE SLICE COMMIT (decision 5): one batch. run: the stored run row read for this slice; next: {cursor_kind, cursor_id, strike_kind?, strike_id?, strike_digest?, strike_class?, strike_count?} the new cursor and strike columns (the `run` of the `strikeStep`
 // outcomes, folded over the slice); writes: the outputs of `failureWrite` ({insert}|{update}|{supersede,insert}|{none}); counts: {applied, noop, kept, failed}. A slice with no durable outcome is refused (the cursor only advances).
-export async function commitSlice(env,{run,next,writes=[],counts={},at}={}){
- if(!plain(run)||!plain(next)||typeof next.cursor_kind!=='string'||typeof next.cursor_id!=='string'||!Array.isArray(writes)||typeof at!=='string')throw invalid();
+export async function commitSlice(env,{run,next,writes=[],counts={},at,alongside=[]}={}){
+ if(!plain(run)||!plain(next)||typeof next.cursor_kind!=='string'||typeof next.cursor_id!=='string'||!Array.isArray(writes)||!Array.isArray(alongside)||typeof at!=='string')throw invalid();
  const delta={applied:0,noop:0,kept:0,failed:0,...counts};
  for(const value of Object.values(delta))if(!Number.isInteger(value)||value<0)throw invalid();
  const gate=await routeOf(env);
@@ -314,6 +314,10 @@ export async function commitSlice(env,{run,next,writes=[],counts={},at}={}){
  for(const write of writes){
   if(!plain(write))throw invalid();
   for(const statement of resultStatements(write))statements.push(statement);
+ }
+ for(const statement of alongside){
+  if(!Array.isArray(statement)||typeof statement[0]!=='string'||!Array.isArray(statement[1]))throw invalid();
+  statements.push(statement);
  }
  const strike=next.strike_count===undefined?{...NO_STRIKE}:next;
  statements.push(['UPDATE canonical_producer_run SET cursor_kind=?,cursor_id=?,'+STRIKE_SET+',n_applied=n_applied+?,n_noop=n_noop+?,n_kept=n_kept+?,n_failed=n_failed+?,revision=revision+1,updated_at=? WHERE origin=? AND run_key=? AND revision=?',
