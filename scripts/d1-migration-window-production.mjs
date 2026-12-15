@@ -3719,24 +3719,34 @@ export function chainReportV80(state,{root=ROOT,alternateDecision=V58_ALTERNATE_
  return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
 }
 const CLAIM_PLAN_SQL="EXPLAIN QUERY PLAN SELECT MAX(claim_expires_at) AS expiresAt FROM published_epg_stage WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL AND claim_expires_at>0";
+const CLAIM_SEEK=/SEARCH published_epg_stage USING (COVERING )?INDEX published_epg_stage_live_claim \(claim_expires_at>/;
 function claimPlanFact(rows){
  const plans=rows.map(row=>String(row.detail||'')).filter(Boolean);
- const seeks=plans.filter(detail=>/USING (COVERING )?INDEX published_epg_stage_live_claim/.test(detail));
+ const seeks=plans.filter(detail=>CLAIM_SEEK.test(detail));
  return {kind:'epg_publication_window',seeks:seeks.length,plans};
 }
+async function acceptanceProbe(read){
+ try{return {ok:true,value:await read()};}
+ catch{return {ok:false};}
+}
 async function windowFactsV80(binding,state,{ceiling}={}){
- const cohort=await filmCeilingV78(binding,ceiling);
- const stageCount=await countFactV77(binding,'SELECT COUNT(*) AS n FROM published_epg_stage');
+ const cohort=await acceptanceProbe(()=>filmCeilingV78(binding,ceiling));
+ const counted=await acceptanceProbe(()=>countFactV77(binding,'SELECT COUNT(*) AS n FROM published_epg_stage'));
  const index=state.master.find(row=>row.name===LIVE_INDEX&&row.sql);
- const plan=claimPlanFact(await rowsOf(binding,CLAIM_PLAN_SQL));
- const marker=await markerFactV78(binding);
- return {indexSql:index&&index.sql?String(index.sql):null,stageCount,queryPlan:plan,marker,...cohort};
+ const planned=await acceptanceProbe(()=>rowsOf(binding,CLAIM_PLAN_SQL));
+ const marked=await acceptanceProbe(()=>markerFactV78(binding));
+ return {indexSql:index&&index.sql?String(index.sql):null,
+  stageCount:counted.ok?counted.value:null,stageCountReadable:counted.ok,
+  queryPlan:planned.ok?claimPlanFact(planned.value):{kind:'epg_publication_window',seeks:0,plans:[],error:'plan_unreadable'},planReadable:planned.ok,
+  marker:marked.ok?marked.value:null,markerReadable:marked.ok,
+  cohortCount:cohort.ok?cohort.value.cohortCount:null,maxRowid:cohort.ok?cohort.value.maxRowid:null,cohortReadable:cohort.ok};
 }
 function preservedProblemsV80(before,after){
  const problems=[],b=before.windowFacts,a=after&&after.windowFacts;
  if(!b||!a||!Number.isInteger(b.cohortCount)||!Number.isInteger(a.cohortCount)||!Number.isInteger(b.maxRowid)||b.maxRowid!==a.maxRowid)return ['cohort_unreadable'];
- if(!b.marker||!a.marker)return ['marker_unreadable'];
- if(!Number.isInteger(b.stageCount)||!Number.isInteger(a.stageCount))return ['stage_count_unreadable'];
+ if(!b.markerReadable||!a.markerReadable||!b.marker||!a.marker)return ['marker_unreadable'];
+ if(!b.stageCountReadable||!a.stageCountReadable||!Number.isInteger(b.stageCount)||!Number.isInteger(a.stageCount))return ['stage_count_unreadable'];
+ if(!b.cohortReadable||!a.cohortReadable)return ['cohort_unreadable'];
  if(b.cohortCount!==a.cohortCount)problems.push('existing_rows');
  if(b.marker.mode!==a.marker.mode||b.marker.cutover!==a.marker.cutover||b.marker.generation!==a.marker.generation)problems.push('marker_drift');
  if(b.stageCount!==a.stageCount)problems.push('stage_count_unexplained');
@@ -3751,8 +3761,9 @@ export function classifyV80(before,after,item){
  if(!landed&&!notLanded)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
  const problems=landed?preservedProblemsV80(before,after):[];
  const plan=facts&&facts.queryPlan;
- const planOk=plan&&plan.seeks===1&&(plan.plans||[]).some(detail=>/USING (COVERING )?INDEX published_epg_stage_live_claim/.test(detail));
- if(landed&&!planOk)problems.push('query_plan_unexpected');
+ const planOk=plan&&plan.error!=='plan_unreadable'&&plan.seeks===1&&(plan.plans||[]).some(detail=>CLAIM_SEEK.test(detail));
+ if(landed&&plan&&plan.error==='plan_unreadable')problems.push('query_plan_unreadable');
+ else if(landed&&!planOk)problems.push('query_plan_unexpected');
  return {landing:landed?'landed':'not_landed',invariants:problems.length?'failed':'hold',problems};
 }
 export function decideV80(state,{through,start=null,apply=false}={}){
@@ -3764,13 +3775,14 @@ export function decideV80(state,{through,start=null,apply=false}={}){
  if(apply&&start!==version)return {decision:'start_mismatch'};
  if(version===through)return {decision:'already_at_target'};
  if(version>through)return {decision:'target_behind'};
- if(!state.windowFacts)return {decision:'state_unreadable'};
+ const facts=state.windowFacts;
+ if(!facts||facts.planReadable===false||facts.stageCountReadable===false||facts.markerReadable===false||facts.cohortReadable===false)return {decision:'state_unreadable'};
  return {decision:'apply',next:81};
 }
 export async function readV80(binding,{root=ROOT,ceiling}={}){
  const state=await readStateV76(binding);
- state.windowFacts=await windowFactsV80(binding,state,{ceiling});
  state.chain=chainReportV80(state,{root});
+ state.windowFacts=await windowFactsV80(binding,state,{ceiling});
  return state;
 }
 const imageOfV80=state=>({schemaVersion:state.schemaVersion,maxRowid:state.windowFacts?.maxRowid??null,cohortCount:state.windowFacts?.cohortCount??null,stageCount:state.windowFacts?.stageCount??null,marker:state.windowFacts?.marker??null,indexSql:state.windowFacts?.indexSql??null});
