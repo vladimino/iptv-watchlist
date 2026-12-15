@@ -192,7 +192,6 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
    if(composed.stop) throw failed(composed.stop, filmId + (composed.detail ? ' ' + composed.detail : ''));
    const planned = await planOneFilm({repo, item: composed.item, operation, sourcePin, resolve, assess, spellingsOf});
    if(!planned.ok) throw failed(planned.blocked ? 'plan_blocked' : (planned.code || 'replan_refused'), filmId + (planned.detail ? ' ' + planned.detail : ''));
-   if(events.some(ev => ev.family === 'fingerprint') && planned.statements.length === 0) throw failed('change_unproven', filmId + ' the import plan does not record this generation change');
    plans.push(planned.plan);
    noted.push({filmId, disposition: 'applied', applied: true, statements: planned.statements.length});
   }
@@ -245,10 +244,10 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
   const boundary = resume.boundary;
   const rebuilt = boundary ? L.dryRunCheckpointOf(boundary.loader, boundary.p4) : null;
   if(!rebuilt || rebuilt.digest !== boundary.digest) return {refused: 'checkpoint_invalid'};
-  for(const filmId of resume.films){
-   const current = await ctx.repo.readCurrent([filmId]);
-   const state = expectedFromOutcome(current[filmId]);
-   if(!state || state.state === 'absent') return {refused: 'prefix_not_durable', filmId};
+  for(const row of resume.artifact || []){
+   const current = await ctx.repo.readCurrent([row.filmId]);
+   const state = expectedFromOutcome(current[row.filmId]);
+   if(!state || state.state !== row.state || (row.state === 'present' && state.versionId !== row.versionId)) return {refused: 'prefix_moved', filmId: row.filmId};
   }
   prefix = resume.films; prefixIndex = resume.artifact; loaderResume = boundary.loader; p4Resume = boundary.p4;
  }else if(resume){
@@ -271,7 +270,9 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
   const item = sink.current;
   if(!item || item.film !== film){ stopped = {problem: 'traversal_mismatch', film}; throw failed('traversal_mismatch', String(film)); }
   if(!film || error) return;
-  const records = control?.retry?.mapped?.find(row => row.filmId === film) ? {retry: control.retry.mapped.find(row => row.filmId === film), recovery: control.recovery && control.recovery.facts?.length ? control.recovery : {mapped: [], revision: control.recovery?.revision ?? 0, absenceProven: true, sourceScope: sourcePin.inventoryDigest}} : null;
+  const mapped = control?.retry?.mapped?.find(row => row.filmId === film) || null;
+  const recovery = control?.recovery && control.recovery.complete === true && !(control.recovery.facts || []).length && Number.isInteger(control.recovery.revision) ? {mapped: [], revision: control.recovery.revision, absenceProven: true, sourceScope: sourcePin.inventoryDigest} : undefined;
+  const records = control ? {retry: mapped, ...(recovery ? {recovery} : {})} : null;
   const planned = await planOneFilm({repo: ctx.repo, item, operation, sourcePin, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, controlRecords: records});
   costs.planned++;
   if(!planned.ok){ stopped = planned; costs.refused++; throw failed(planned.code || 'plan_refused', planned.detail || film); }
@@ -283,8 +284,10 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
   costs.bytes += res.accounting?.bytes || 0;
   costs.reads += (res.accounting?.reads || 0) + (planned.accounting?.reads || 0);
   costs.readBytes += res.accounting?.readBytes || 0;
+  const after = await ctx.repo.readCurrent([film]);
+  const state = expectedFromOutcome(after[film]) || {state: 'absent'};
   pageFilms.push(film);
-  pageIndex.push({filmId: film, digest: holderDigest(item)});
+  pageIndex.push({filmId: film, digest: holderDigest(item), state: state.state, versionId: state.versionId || null, generationId: state.currentGenerationId || null});
  } : async ({film}) => { if(sink.current && sink.current.film === film) pageFilms.push(film); };
  let reconcile = null, error = null;
  try{
@@ -314,8 +317,9 @@ export async function runOfflineCycle(ctx){
  if(storedEarly && sourcePin.inventoryDigest !== bound.token.source.inventoryDigest){
   return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
  }
- // A reviewed operation is imported from an import checkpoint only. A read-only checkpoint is refused before any write.
- if(!storedEarly && bound && ctx.commit){
+ if(ctx.commit && !bound) return {phase: 'review', problem: 'operation_required', receipt: null, wrote: false};
+ // Every commit uses the reviewed operation. There is no second import path.
+ if(bound && ctx.commit){
   if(sourcePin.inventoryDigest !== bound.token.source.inventoryDigest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
   const recomputed = SB.operationBinding({token: bound.token, manifestDigest: bound.manifestDigest, counts: bound.counts, limits: ctx.journalLimits});
   if(recomputed.digest !== bound.digest) return {phase: 'review', problem: 'snapshot_moved', receipt: null, wrote: false};
@@ -331,17 +335,21 @@ export async function runOfflineCycle(ctx){
   if(gate.problem) return {...partial, problem: gate.problem, control: gate};
   if(measured.problem || measured.extra?.manifestDigest !== bound.manifestDigest || measured.counts.films !== bound.counts.films) return {...partial, problem: 'import_diverged'};
   const present = await ctx.repo.readCurrent(writePass.films);
-  const durable = writePass.films.every(id => expectedFromOutcome(present[id])?.state === 'present');
-  if(!durable || writePass.films.length !== bound.counts.films) return {...partial, problem: 'import_not_durable', durableFilms: writePass.films.filter(id => expectedFromOutcome(present[id])?.state === 'present').length};
-  const done = completedReceipt(bound, measured.counts);
-  const base = {receipt: done.receipt, review: {ok: true, operation: bound, receipt: done.receipt, go: done.go, counts: measured.counts}, wrote: writePass.costs.committed > 0, artifact: writePass.artifact, films: writePass.films, costs: partial.costs, sourcePin};
+  const moved = writePass.artifact.filter(row => {
+   const state = expectedFromOutcome(present[row.filmId]);
+   return !state || state.state !== row.state || (row.state === 'present' && state.versionId !== row.versionId);
+  });
+  if(moved.length || writePass.films.length !== bound.counts.films) return {...partial, problem: 'import_not_durable', films: moved.map(row => row.filmId)};
+  if(storedEarly && !ctx.consume) return {...partial, phase: 'replay', problem: null, receipt: storedEarly.baselineReceipt};
+  const done = storedEarly ? null : completedReceipt(bound, measured.counts);
+  const base = {receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, review: {ok: true, operation: bound, receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, go: done ? done.go : null, counts: measured.counts}, wrote: writePass.costs.committed > 0, artifact: writePass.artifact, films: writePass.films, costs: partial.costs, sourcePin};
   if(!ctx.consume) return {phase: 'committed', ...base};
   const classified = [];
-  const art = verifyArtifact(ctx.snapshotItems, writePass.artifact, bound);
-  if(art.problem && ctx.consume) return {phase: 'consume', ...base, receipt: null, problem: art.problem};
+  const art = verifyArtifact(ctx.snapshotItems, storedEarly ? ctx.artifactIndex : writePass.artifact);
+  if(art.problem) return {phase: 'consume', ...base, receipt: null, problem: art.problem};
   const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, classified});
   try{
-   const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation: bound, baselineReceipt: done.receipt, now: ctx.now || (() => new Date().toISOString())});
+   const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation: bound, baselineReceipt: storedEarly ? null : done.receipt, now: ctx.now || (() => new Date().toISOString())});
    return {phase: 'consume', ...base, consume: {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified}};
   }catch(error){
    return {phase: 'consume', ...base, receipt: null, problem: error.code || 'consume_failed', detail: String(error.message || error), consume: {status: error.code || 'stopped', classified}};
@@ -360,40 +368,17 @@ export async function runOfflineCycle(ctx){
  const control = await L.loadControlState({db: ctx.legacyDb, resolve: ctx.resolve, pin, limits: ctx.loaderLimits});
  report.control = controlGate(control, new Set(reviewPass.films.map(it => it.film).filter(Boolean)));
  if(report.control.problem) return {...report, problem: report.control.problem, wrote: false};
- if(!ctx.commit && !stored) return report;
- if(!ctx.commit && stored && !ctx.consume) return report;
- const writePass = ctx.commit ? await traverse(ctx, pin, {resume: ctx.resume || null, write: true, operation, sourcePin}) : null;
- if(writePass){
-  report.wrote = writePass.costs.committed > 0;
-  report.costs.import = writePass.costs;
-  report.snapshotItems = writePass.films.length ? writePass.films : report.snapshotItems;
-  report.checkpoint = writePass.checkpoint || report.checkpoint;
-  if(writePass.stopped || writePass.error || writePass.loader?.status !== 'complete'){
-   report.phase = writePass.loader?.status === 'holdpoint' ? 'holdpoint' : 'import';
-   report.problem = writePass.stopped?.code || writePass.stopped?.problem || writePass.loader?.status || 'import_incomplete';
-   report.receipt = null;
-   return report;
-  }
-  const confirmed = L.baselineCountsOf({reconcile: writePass.reconcile, loader: writePass.loader});
-  if(!stored && (confirmed.problem || confirmed.extra?.manifestDigest !== operation.manifestDigest || confirmed.counts.films !== review.counts.films || confirmed.counts.inventoried !== review.counts.inventoried || confirmed.counts.recorded !== review.counts.recorded)){
-   return {...report, phase: 'import', problem: 'import_diverged', receipt: null};
-  }
- }
- if(!ctx.consume && !stored){
-  const done = completedReceipt(operation, review.counts);
-  report.receipt = done.receipt;
-  report.review = {...review, receipt: done.receipt, go: done.go, operation};
-  report.phase = 'committed';
-  return report;
- }
- const done = stored ? null : completedReceipt(operation, review.counts);
+ if(!ctx.consume) return report;
+ const art = verifyArtifact(ctx.snapshotItems, ctx.artifactIndex);
+ if(art.problem) return {...report, problem: art.problem, receipt: stored.baselineReceipt, wrote: false};
  const classified = [];
- const apply = journalApply({operation, snapshotItems: ctx.snapshotItems || report.snapshotItems, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, classified});
+ const apply = journalApply({operation, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, classified});
  try{
-  const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation, baselineReceipt: done ? done.receipt : null, now: ctx.now || (() => new Date().toISOString())});
+  if(!stored) return {...report, problem: 'receipt_required', receipt: null, wrote: false};
+  const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation, baselineReceipt: null, now: ctx.now || (() => new Date().toISOString())});
   report.phase = 'consume';
-  report.receipt = done ? done.receipt : stored.baselineReceipt;
-  report.review = {...review, operation, receipt: report.receipt, go: done ? done.go : null};
+  report.receipt = stored.baselineReceipt;
+  report.review = {...review, operation, receipt: report.receipt, go: null};
   report.consume = {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified};
   return report;
  }catch(error){

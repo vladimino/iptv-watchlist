@@ -157,14 +157,20 @@ assert.equal(finished.artifact.length, 2);
 assert.equal(sha256Hex(canonicalJson(artifact.find(item => item.film === 'film:1').holders)), finished.artifact.find(row => row.filmId === 'film:1').digest);
 
 const versions = sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n;
-const replayed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, snapshotItems: artifact});
+const replayed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, snapshotItems: artifact, artifactIndex: finished.artifact});
+assert.equal(replayed.phase, 'consume', JSON.stringify({problem: replayed.problem, detail: replayed.detail, phase: replayed.phase}));
 assert.equal(replayed.consume.status, 'acknowledged_to_watermark');
 assert.equal(sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n, versions);
 
 const fpRow = sql(legacy.file, "SELECT fingerprint_hash h, generated_at g FROM prediction_fingerprint WHERE film_id='tmdb_1'")[0];
 const invalidatedAt = '2026-12-15T12:00:00.000Z';
 await commit(rel.db, {commitId: 'inv-1', events: [fpEvent('film:1', 'tmdb_1', fpRow.h, fpRow.g, invalidatedAt)]});
-const applied = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, consume: true, snapshotItems: artifact});
+const forged = structuredClone(artifact);
+forged[0].holders = [...forged[0].holders, {key: 'forged'}];
+const tampered = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, consume: true, snapshotItems: forged, artifactIndex: finished.artifact});
+assert.equal(tampered.problem, 'snapshot_artifact_mismatch');
+assert.equal(sql(rel.file, 'SELECT last_commit_id c FROM prediction_shadow_ack')[0].c, null);
+const applied = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, consume: true, snapshotItems: artifact, artifactIndex: finished.artifact});
 assert.equal(applied.consume && applied.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: applied.problem, detail: applied.detail, consume: applied.consume}));
 assert.equal(applied.consume.ack.lastCommitId, 'inv-1');
 const invalidated = sql(rel.file, "SELECT invalidated_at a FROM film_prediction_fingerprint_generation WHERE film_id='film:1'");
@@ -178,7 +184,7 @@ assert.equal(ambiguous.stop, 'change_unproven');
 
 const before = sql(rel.file, 'SELECT applied_seq s, last_commit_id c FROM prediction_shadow_ack')[0];
 await commit(rel.db, {commitId: 'new-film', events: [fpEvent('film:9', 'tmdb_9', fpRow.h, fpRow.g, invalidatedAt)]});
-const unknown = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, consume: true, snapshotItems: artifact});
+const unknown = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, consume: true, snapshotItems: artifact, artifactIndex: finished.artifact});
 assert.equal(unknown.problem, 'change_unproven');
 assert.deepEqual(sql(rel.file, 'SELECT applied_seq s, last_commit_id c FROM prediction_shadow_ack')[0], before);
 async function proveStop(event, code){
