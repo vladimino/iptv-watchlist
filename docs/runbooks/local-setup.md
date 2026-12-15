@@ -96,41 +96,25 @@ The database tests run SQL through the `sqlite3` command-line shell (`tests/sqli
 
 On macOS the shell Apple ships does not qualify (24 Nov 2026: `/usr/bin/sqlite3` 3.54.0 keeps running the rest of an input line after a statement fails under `-bail`, so a refused write could leave rows behind; and sqlite3 3.54 of either origin reads no input at all when `-cmd` and `-bail` are both given). Install Homebrew's: `brew install sqlite`; `npm test` finds it on its own, or put `$(brew --prefix sqlite)/bin` first in `PATH` to run single files. Every call of the harness is framed by a start and an end marker that must come back, so a shell that executes nothing can never pass a test. Ubuntu's sqlite3 on GitHub Actions passes the check as it is.
 
-`npm run test:nonfunctional` (and the pre-push hook, which runs `npm run test:all`) needs Node 22.5 or later for the production-size memory scenarios, which run the built Worker over `node:sqlite`; the nightly workflow pins Node 22. On an older local Node those scenarios print that they were skipped; the rest of both files still runs. On CI an older Node fails them as before.
+`npm run test:nonfunctional` needs Node 22.5 or later for the production-size memory scenarios, which run the built Worker over `node:sqlite`; the nightly workflow pins Node 22. On an older local Node those scenarios print that they were skipped; the rest of both files still runs. On CI an older Node fails them as before.
 
 The three scenarios skipped that way are `footer-memory-production-size` and `owner-limbo-memory-production-size` (`tests/footer-memory.mjs`) and `user-reads-memory-production-size` (`tests/user-read-memory.mjs`); the nightly `Non-functional tests` workflow still runs all three on Node 22.
 
-On a laptop the heaviest mutation files of the non-functional suite (`canonical-producer-driver-mutation*.mjs`: about 110 s on CI, about 280 s each six at a time on the owner's Mac, and up to about 850 s two at a time while other sessions load the machine) pass the runner's default 300 s per-file limit. The pre-push hook therefore runs `npm run test:all` with a 30-minute per-file limit (`TEST_TIMEOUT_MS=1800000`) unless `TEST_TIMEOUT_MS` is already set; the limit only guards against a hung file. The runner reads `TEST_JOBS` and `TEST_TIMEOUT_MS` from the environment and the hook passes them on, so a push can still lower the concurrency on a busy machine:
+The pre-commit hook checks mutation source anchors. The tracked pre-push hook returns immediately and does not run npm, read a pass record, or require the checked-out tree to match pushed refs. After updating a checkout to the new hook, no local full suite is required to push or open a PR. Required GitHub core CI and independent review remain the merge gate; the nightly non-functional suite remains scheduled and non-gating.
+
+For explicit local diagnostic runs on a busy machine, the runner accepts `TEST_JOBS` and `TEST_TIMEOUT_MS` (default 300000 ms per file). Use `--isolate-measurements` to run non-functional measurement files alone after the parallel mutation phase:
 
 ```bash
-TEST_JOBS=2 git push
+TEST_JOBS=2 TEST_TIMEOUT_MS=1800000 npm run test:all -- --isolate-measurements
 ```
 
-The hook also passes `--isolate-measurements`: every non-functional file that is not a mutant-kill `*-mutation*.mjs` file (wall-clock, memory and latency checks such as `film-person-reader.mjs` and `discovery-chunk-budget.mjs`) runs alone after the parallel phase, while the mutation files keep running in parallel. In `discovery-chunk-budget.mjs` the core path keeps the replay-slice and in-flight-batch bounds on a virtual clock; the page-size duration comparison (`discovery-chunk-budget-replay-page`) and the concurrent-walk ratio run only in the non-functional suite. Beside five mutation files those bounds failed in turn on three hooked pushes on 25 Nov 2026 although each file passed alone. CI and the nightly workflow run without the option.
-
-`npm test`, `npm run test:all` run by hand, and CI keep the 300 s default.
-
-The hook does not run the suite again on content that already passed it (AIR-668). A `npm run test:all` that passes in full records the Git tree of the working tree it tested (tracked and untracked files that are not ignored, hashed from disk in a fresh index, so `--assume-unchanged`, `--skip-worktree` or a file-system monitor cannot hide an edit) in `.git/iptv-test-all-passed`, with the Node version, but only when the working tree was the same at the end of the run as at the start. The hook skips the suite when every pushed commit has a recorded tree on the current Node version, or differs from one only in files that need no suite under the documentation-only rule above, and prints which run covers each commit. Both checks list changed paths raw and without rename detection, so moving code out of `src/` into `docs/` or a non-ASCII file name still needs the suite, and any Git error counts as an executable change. So the usual order, `npm run test:all`, then `git commit`, then `git push`, runs the suite once; a retried push of the same commits does not run it again.
-
-When no record covers a pushed commit, the hook runs the suite on the working tree, and so only when the working tree is the content of every such commit (it may differ only in documentation-only paths). Pushing another branch than the one checked out, two branches with different code, or a commit beside uncommitted executable edits stops the push with the commits it cannot vouch for; run `npm run test:all` in a checkout of each and push again. After its own run the hook pushes only if a record now covers every pushed commit, so a run during which files changed stops the push. To force a run (it follows the same working-tree rule):
-
-```bash
-IPTV_PREPUSH_RERUN=1 git push
-```
-
-`IPTV_TEST_PASS_RECORD=0` stops a `test:all` run from recording. The record lives only in the local Git directory; it is a convenience like the hook itself, not evidence for a reviewer, and the PR still reports the commands and results that were run.
-
-Git opens the SSH connection to GitHub before it runs the hook, and the full suite takes about ten minutes when it does run, so an idle connection can be closed under it: the hook passes and the push then dies with exit 141 (SIGPIPE) without updating the remote. Keep the connection alive for a push that runs the suite:
-
-```bash
-GIT_SSH_COMMAND="ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=40" git push
-```
+This is an optional manual command, not part of a push. CI timeouts and suite classification are unchanged. A passing `test:all` on an unchanged working tree may still record its tested Git tree and Node version in `.git/iptv-test-all-passed` for local diagnosis; `IPTV_TEST_PASS_RECORD=0` disables recording. Neither the record nor the former `IPTV_PREPUSH_RERUN` variable affects pushes. Report actual test commands and results in the PR.
 
 The tests of this tooling:
 
 | Test | What it proves |
 | --- | --- |
-| `tests/test-pass-record.mjs` | A passing `test:all` on an unchanged working tree records the tested tree, hashed from disk even under `--assume-unchanged` or `--skip-worktree`, and nothing is recorded for a failure, a changed tree, a `--dir` run or `IPTV_TEST_PASS_RECORD=0`; changed paths are raw and rename-blind (code moved into `docs/`, odd names); the pre-push hook skips the suite only when every pushed commit has a recorded tree (or differs from one only in documentation-only paths) on the same Node version, and otherwise runs it only when the working tree is every pushed commit's content: another branch, two different branches, dirty executable edits or a run that records nothing stop the push |
+| `tests/test-pass-record.mjs` | Optional local pass records still attest only unchanged tested trees; raw paths and coverage checks are exercised in throwaway repositories. The tracked pre-push hook allows executable changes, other refs and dirty worktrees without invoking npm, even with the legacy rerun variable set |
 | `tests/local-d1.mjs` | The migration splitter reads every migration like sqlite3 does; the guarded marker activation; synthetic rows whose R2 bodies match their SHA-256; readiness refusals; the snapshot `d1Sql` input rules |
 | `tests/local-store.mjs` | Fixture and snapshot stores are isolated (R2 and D1), `--refresh` replaces only the selected store, a changed migration chain, a deleted directory, an incomplete D1 or a failed import imports again |
 | `tests/local-api.mjs` | The built Worker answers the programme, started, view, Finds, footer and admin reads from the installed D1 with the fixture data, and refuses an absent, old, not-authoritative or body-mismatched D1 |
