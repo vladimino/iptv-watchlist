@@ -731,7 +731,7 @@ export const FILES={
  },
  "events-d1-http-env.mjs": {
   "suite": "core",
-  "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the time is real HTTP-to-SQL statements through sqlite3, which is the contract."
+  "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
  },
  "event-authority-switch.mjs": {
   "suite": "core"
@@ -1919,7 +1919,7 @@ export const FILES={
  },
  "film-admission-tmdb-first.mjs": {
   "suite": "core",
-  "note": "AIR-948 CI-3: retain. Template plus private copies already exist; the time is the real unified commit, identity proof, writer fence and replay statements per scenario."
+  "note": "AIR-948 CI-3: retain. Template plus private copies already exist; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (33 s to 3 s). Every assertion is unchanged."
  },
  "film-admission-historical-reconcile.mjs": {
   "suite": "core"

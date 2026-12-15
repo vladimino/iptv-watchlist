@@ -15,9 +15,10 @@ export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=n
  // `exprDepth` (tests only, AIR-826): D1 refuses an expression tree deeper than 100 (`Expression tree is too large (maximum depth 100)`, SQLITE_ERROR); the sqlite3 CLI allows 1000. The option sets the CLI's own limit for every statement, so a test sees the production refusal.
  // `compoundSelect` (tests only, AIR-720): D1 allows at most 5 SELECT terms in one compound statement (https://developers.cloudflare.com/d1/platform/limits/); the sqlite3 CLI allows 500. A multi-row VALUES list is not a compound SELECT.
  const limits=[['expr_depth',exprDepth],['compound_select',compoundSelect]].filter(([,value])=>value!=null);
- const LIMIT=limits.map(([name,value])=>'.limit '+name+' '+Number(value)+'\n').join(''),unlimit=text=>limits.reduce((out,[name,value])=>out.replace(new RegExp('^\\s*'+name+' '+Number(value)+'\\r?\\n'),''),String(text));
+ // AIR-948: the limits go to the SQLite helper as an explicit tuple (its own session, `.limit` lines sent before every call), not as dot commands in the script, so these calls use the persistent process.
+ const LIMITS=limits.length?Object.fromEntries(limits.map(([name,value])=>[name,Number(value)])):null,unlimit=text=>limits.reduce((out,[name,value])=>out.replace(new RegExp('^\\s*'+name+' '+Number(value)+'\\r?\\n'),''),String(text));
  const calls={queries:0,batches:0,statements:0};
- const sqlite=(sql,json)=>{const result=sqliteSync([...(json?['-json']:[]),'-bail',file],{input:LIMIT+'PRAGMA foreign_keys=ON;\n'+sql});if(result.status!==0)throw new Error(result.stderr.trim()||'sqlite failed');return unlimit(result.stdout);};
+ const sqlite=(sql,json)=>{const result=sqliteSync([...(json?['-json']:[]),'-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+sql,limits:LIMITS});if(result.status!==0)throw new Error(result.stderr.trim()||'sqlite failed');return unlimit(result.stdout);};
  const rows=text=>{
   if(/^\s*EXPLAIN\s+QUERY\s+PLAN\b/i.test(text)){
    const out=sqlite(text.replace(/;\s*$/,'')+';',false);
@@ -48,7 +49,7 @@ export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=n
    // A write batch that also contains SELECT statements (for example `SELECT changes()` after an UPDATE, as D1 allows) answers with the rows of each SELECT, in order, like D1's per-statement results.
    const selects=statements.map((item,index)=>/^\s*SELECT/i.test(item.text)?index:-1).filter(index=>index>=0);
    if(selects.length){
-    const out=sqliteSync(['-json','-bail',file],{input:LIMIT+'PRAGMA foreign_keys=ON;\nBEGIN;\n'+statements.map(item=>item.text+';').join('\n')+'\nCOMMIT;'});
+    const out=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\nBEGIN;\n'+statements.map(item=>item.text+';').join('\n')+'\nCOMMIT;',limits:LIMITS});
     if(out.status!==0)throw new Error(out.stderr.trim()||'sqlite failed');
     // sqlite prints one JSON array per SELECT that returned rows, in order; a SELECT with no row prints nothing, so every SELECT of these batches must return a row.
     const arrays=[];const text=unlimit(String(out.stdout||'')).trim();

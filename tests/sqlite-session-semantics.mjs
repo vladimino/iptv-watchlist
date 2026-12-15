@@ -123,6 +123,47 @@ const same=(file,input,json=false)=>{
  assert.equal(session(file,'UPDATE parent SET id=id WHERE id IN (51,52);SELECT changes() AS n;',true).stdout.trim(),'[{"n":2}]');
 }
 
+// 3c. AIR-948: an explicit limit tuple runs in the persistent process and answers what a process given the same `.limit` lines gives. Every other dot command stays one-shot.
+{
+ const lim=(limits,lines)=>({limits,lines});
+ const withLimits=(file,input,limits,json=false)=>sqliteSync([...(json?['-json']:[]),'-bail',file],{input,limits,timeoutMs:20000});
+ const viaDot=(file,lines,input,json=false)=>once(file,lines+input,json);
+ const deep=n=>'SELECT '+Array(n).fill('1').join('+')+' AS v;';
+ const wide=n=>Array.from({length:n},(_,i)=>'SELECT '+i).join(' UNION ALL ')+';';
+ const D=lim({expr_depth:100},'.limit expr_depth 100\n'),C=lim({compound_select:5},'.limit compound_select 5\n'),B=lim({expr_depth:100,compound_select:5},'.limit expr_depth 100\n.limit compound_select 5\n');
+ const file=db('limits');session(file,'CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT);');
+ // The tuple is not a dot command of the script: a script with its own dot command is still one-shot, and the script text with a limit tuple is classified as without it.
+ assert.equal(needsOneShot(['-bail',file],'.limit expr_depth 100\nSELECT 1;'),true);
+ assert.equal(needsOneShot(['-bail',file],'PRAGMA foreign_keys=ON;\nSELECT 1;'),false);
+ // Same status, stdout and stderr as the process that was given the dot commands, for allowed and for refused statements, text and JSON.
+ for(const [name,t] of [['depth',D],['compound',C],['both',B]]){
+  for(const json of [false,true]){
+   for(const sqlText of ['PRAGMA foreign_keys=ON;\n'+deep(50),'PRAGMA foreign_keys=ON;\n'+deep(150),'PRAGMA foreign_keys=ON;\n'+wide(5),'PRAGMA foreign_keys=ON;\n'+wide(6)]){
+    const a=viaDot(file,t.lines,sqlText,json),b=withLimits(file,sqlText,t.limits,json);
+    assert.equal(b.status,a.status,name+' '+json+': same status for '+sqlText.slice(24,50));assert.equal(b.stdout,a.stdout,name+' '+json+': same stdout');
+    assert.equal(b.stderr.trim().replace(/near line \d+/g,'N'),a.stderr.trim().replace(/near line \d+/g,'N'),name+' '+json+': same stderr');
+   }
+  }
+ }
+ // The limit is really applied (refusal), and it does not leak: limited then unlimited, unlimited then limited, and a different tuple on the same file.
+ assert.notEqual(withLimits(file,deep(150),D.limits).status,0,'depth 150 is refused under expr_depth 100');
+ assert.equal(session(file,deep(150)).status,0,'the next unlimited call on the same file accepts it');
+ assert.equal(withLimits(file,deep(150),D.limits).status!==0&&withLimits(file,deep(150),{expr_depth:1000}).status===0,true,'a different tuple is its own limit, not the earlier one');
+ assert.notEqual(withLimits(file,wide(6),C.limits).status,0,'six compound terms are refused under compound_select 5');
+ assert.equal(withLimits(file,wide(6),D.limits).status,0,'the depth tuple does not carry the compound limit');
+ assert.equal(session(file,wide(6)).status,0,'and an unlimited call after a limited one is unlimited');
+ // A failed limited call leaves a fresh connection that still has its limits (the tuple is sent before every call).
+ assert.notEqual(withLimits(file,'SELECT * FROM missing_table;',B.limits).status,0);
+ assert.notEqual(withLimits(file,deep(150),B.limits).status,0,'after a failure the next limited call is limited again');
+ // Foreign keys, the per-connection counters and a transaction behave as without a tuple; a batch that fails rolls back whole.
+ assert.equal(withLimits(file,'PRAGMA foreign_keys=ON;\nINSERT INTO t VALUES (1,\'a\');',B.limits).status,0);
+ assert.equal(withLimits(file,'SELECT last_insert_rowid() AS id;',B.limits,true).stdout.replace(/^[^\[]*/,'').trim(),'[{"id":0}]','a limited call does not see the rowid of an earlier call');
+ const batch='BEGIN;\nINSERT INTO t VALUES (2,\'b\');\nINSERT INTO t VALUES (1,\'dup\');\nCOMMIT;';
+ assert.notEqual(withLimits(file,batch,B.limits).status,0,'a duplicate key fails the batch');
+ assert.equal(session(file,'SELECT count(*) AS n FROM t;',true).stdout.trim(),'[{"n":1}]','the failed batch left no row of its own');
+ // A tuple is trusted only when it names the two limits with whole numbers.
+ for(const bad of [{expr_depth:-1},{expr_depth:1.5},{expr_depth:'100'},{max_page:1},[100]])assert.throws(()=>withLimits(file,'SELECT 1;',bad),/sqlite limit|unknown sqlite limit|must be an object/,JSON.stringify(bad));
+}
 // 4. A database file that is deleted or replaced is a new database for the next call, not the old one kept open.
 {
  const file=db('replaced');
