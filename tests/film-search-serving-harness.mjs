@@ -7,7 +7,7 @@ import {renderSql} from '../scripts/d1-adapter.mjs';
 import {searchFilms} from '../src/film-search-reader.js';
 import {R2HarnessError,createBudget} from '../scripts/film-search-r2-harness.mjs';
 import {
- PRODUCTION_DATABASE,SERVING_CAPS,classifySql,collectSamples,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runMeasurement,
+ PRODUCTION_DATABASE,SERVING_CAPS,classifySql,collectSamples,deriveInputs,explainShapes,openServingDb,runAgainstAdapter,runMeasurement,selectDenseGram,selectShortToken,
 } from '../scripts/film-search-serving-harness.mjs';
 import {createW2Adapter} from '../scripts/film-search-w2-adapter.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -313,4 +313,16 @@ const blocked=noToken.classes.find(item=>item.classId==='short_tokens');
 assert.equal(blocked.pages.length,3);
 assert.equal(blocked.pages.every(page=>page.witnesses.includes('token')),false);
 assert.equal(blocked.incomplete,true);
+assert.equal(sqliteSync(['-bail',file],{input:"INSERT INTO film_search_term (kind,term,film_id,name_id,src_mask) VALUES ('token','zz','film:tmdb:1',0,1);",encoding:'utf8'}).status,0);
+const chosen=openServingDb({budget:createBudget(SERVING_CAPS),send});
+const quiet=await selectShortToken(chosen.db,{low:'z',high:'{'});
+assert.equal(quiet.term,'zz');
+assert.ok(quiet.prefixCount<=49);
+assert.ok(quiet.sends<=8);
+const denseGram=await selectDenseGram(chosen.db);
+assert.equal(denseGram.term,'abb');
+assert.equal(denseGram.count,501);
+assert.ok(denseGram.sends<=16);
+const crowded=await selectShortToken(chosen.db);
+assert.equal(crowded.term,null);
 fs.rmSync(root,{recursive:true,force:true});

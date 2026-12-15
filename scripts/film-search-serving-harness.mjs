@@ -30,6 +30,10 @@ export const RANGE_FIRST_SQL="SELECT term FROM film_search_term WHERE kind=? AND
 export const RANGE_NEXT_SQL="SELECT term FROM film_search_term WHERE kind=? AND term>? AND term<? ORDER BY term,film_id,name_id LIMIT 1";
 export const RANGE_TERMS=8;
 export const COUNT_SQL='SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind=? AND term=? LIMIT 501)';
+export const NAME_PREFIX_COUNT_SQL="SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind='name' AND term>? AND term<? LIMIT 51)";
+export const DENSE_SEEKS=16;
+export const SHORT_SEEKS=8;
+export const SHORT_PREFIX_MAX=49;
 
 if(classesDigest()!==CLASSES_DIGEST)throw new Error('CLASSES_DIGEST drift');
 
@@ -47,6 +51,7 @@ const EXACT=new Map([
  [RANGE_FIRST_SQL,{bucket:'selectivity',role:'input'}],
  [RANGE_NEXT_SQL,{bucket:'selectivity',role:'input'}],
  [COUNT_SQL,{bucket:'selectivity',role:'input'}],
+ [NAME_PREFIX_COUNT_SQL,{bucket:'selectivity',role:'input'}],
  ["SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind='gram' AND term=? LIMIT ?)",{bucket:'selectivity',role:'reader'}],
  ["SELECT COUNT(*) AS n FROM (SELECT 1 FROM film_search_term WHERE kind='token' AND term>=? AND term<? LIMIT ?)",{bucket:'selectivity',role:'reader'}],
  ['SELECT COUNT(*) AS n FROM (SELECT 1 FROM watchlist_film LIMIT ?)',{bucket:'selectivity',role:'reader'}],
@@ -337,6 +342,55 @@ export async function collectSamples(db){
   out[kind]=counted;
  }
  return out;
+}
+
+function exclusiveNext(term){
+ const codes=[...term];
+ const last=codes.pop();
+ if(last<'z')return codes.join('')+String.fromCharCode(last.charCodeAt(0)+1);
+ return term+'{';
+}
+
+// Offline completion selector. Not used by `run`. It stays inside one declared range and stops at the first qualifying term or the seek ceiling.
+export async function selectDenseGram(db,{low='a',high='b',seeks=DENSE_SEEKS}={}){
+ let cursor=low;
+ let first=true;
+ let sends=0;
+ while(sends<seeks){
+  const step=await db.prepare(first?RANGE_FIRST_SQL:RANGE_NEXT_SQL).bind('gram',first?low:cursor,high).all();
+  sends+=1;
+  const term=step.results?.[0]?.term;
+  if(!term||(!first&&term===cursor))return {term:null,count:null,sends};
+  first=false;
+  cursor=term;
+  if(sends>=seeks)return {term:null,count:null,sends};
+  const count=await db.prepare(COUNT_SQL).bind('gram',term).all();
+  sends+=1;
+  const n=Number(count.results?.[0]?.n)||0;
+  if(n>=501)return {term,count:n,sends};
+ }
+ return {term:null,count:null,sends};
+}
+
+export async function selectShortToken(db,{low='a',high='b',seeks=SHORT_SEEKS}={}){
+ let cursor=low;
+ let first=true;
+ let sends=0;
+ while(sends<seeks){
+  const step=await db.prepare(first?RANGE_FIRST_SQL:RANGE_NEXT_SQL).bind('token',first?low:cursor,high).all();
+  sends+=1;
+  const term=step.results?.[0]?.term;
+  if(!term||(!first&&term===cursor))return {term:null,prefixCount:null,sends};
+  first=false;
+  cursor=term;
+  if(term.length>=3)continue;
+  if(sends>=seeks)return {term:null,prefixCount:null,sends};
+  const count=await db.prepare(NAME_PREFIX_COUNT_SQL).bind(term,exclusiveNext(term)).all();
+  sends+=1;
+  const n=Number(count.results?.[0]?.n)||0;
+  if(n<=SHORT_PREFIX_MAX)return {term,prefixCount:n,sends};
+ }
+ return {term:null,prefixCount:null,sends};
 }
 
 const EXPECTED_PLAN={
