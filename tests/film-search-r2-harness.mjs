@@ -14,6 +14,7 @@ import * as Index from '../src/domain/film-search-index.js';
 import * as Reader from '../src/film-search-reader.js';
 import * as Search from '../src/domain/film-search.js';
 import * as Harness from '../scripts/film-search-r2-harness.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 
 const SCRIPT=path.resolve('scripts/film-search-r2-harness.mjs');
 const exec=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -105,6 +106,7 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.ok(operator.commands.some(line=>/runShadowLifecycle/.test(line)));
  assert.ok(operator.stickyStop);
 
+ await nonFunctional('film-search-r2-harness-prove',async()=>{
  const prove=spawnSync(process.execPath,[SCRIPT,'prove'],{encoding:'utf8',timeout:300000});
  assert.equal(prove.status,0,prove.stderr+prove.stdout);
  const proved=JSON.parse(prove.stdout);
@@ -136,6 +138,7 @@ assert.equal(Harness.EXPORT_TABLES.find(t=>t.id==='film_localization_source').or
  assert.ok(Number.isFinite(proved.lifecycle.budget.exportMs),'export duration in budget');
  assert.ok(Number.isFinite(proved.lifecycle.budget.loadRowsWritten),'load rows_written in budget');
  assert.ok(proved.lifecycle.phases?.export&&proved.lifecycle.phases?.load);
+ });
 }
 
 // Bounded keyset post-load read (no unbounded SELECT).
