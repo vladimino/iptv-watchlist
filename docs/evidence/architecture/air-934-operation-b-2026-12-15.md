@@ -2,6 +2,8 @@
 
 One owner-authorized production read. Database `iptv`, uuid `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`. Command `node scripts/film-search-serving-harness.mjs run --confirm-go`. Execution checkout `78fcd6d4`. The reader, title model, authority seam, harness, W2 adapter, D1 adapter and `build.mjs` are identical there, in the deployed squash `c5752a1a`, and on `main` `b1c03ac7`. Finished 15 Dec 2026 14:20 Madrid (13:20 UTC). Identity read returned `iptv`. `rows_written` known 0. No retry.
 
+**Preflight, recorded before the only send.** `D1_BACKFILL_ACCOUNT_ID` and `D1_BACKFILL_API_TOKEN` were set. The local credential file was absent. `D1_BACKFILL_DATABASE_ID` matched `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`. A diff of `src/film-search-reader.js`, `src/canonical-read-model.js`, `src/film-person-authority.js`, `scripts/film-search-serving-harness.mjs`, `scripts/film-search-w2-adapter.mjs`, `scripts/d1-adapter.mjs` and `build.mjs` was empty against `c5752a1a` and against `main` `b1c03ac7`. This preflight did not read the live Worker version.
+
 Outcome **INCOMPLETE**, not STOP. Provider `rows_read` 42 642, sends 355, wall 58 247 ms. `substring_dense` had no dense gram in the eight-term sample. `short_tokens` took three pages of exact/prefix results and never reached the token phase, so that class stays incomplete. The other six classes showed the required plan. Control statements account for 28 560 of the 42 642 provider rows, 2 040 on each of the 14 pages. The historical STOP on `19b0d139` was 50 632 provider rows, 260 sends, 40 448 ms, and stopped during browse before a short-token third page. That receipt is unchanged.
 
 The verbatim terminal receipt follows. It contains statement shapes and counts, not titles.
