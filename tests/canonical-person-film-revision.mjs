@@ -44,7 +44,7 @@ const write = (file, personId, credits, expected) => Store.writeRecordEvidence(e
   await assert.rejects(() => Store.writeRecordEvidence({DB: standin}, {
     personId: TA, expectedRevision: personRev(file, TA), at: AT,
     records: [{recordId: TA, source: 'tmdb', externalIds: [], aliases: [], credits: [creditRow(OTHER, 'director', 'tmdb')]}],
-  }), error => /film_person_/.test(error.code || error.message));
+  }), error => error.code === 'film_person_revision_conflict');
   assert.equal(Number(q(file, `SELECT COUNT(*) n FROM film_person_credit_record WHERE film_id='${OTHER}' AND role='director'`)[0].n), 0);
   fs.rmSync(file, {force: true});
 }
@@ -76,6 +76,65 @@ const write = (file, personId, credits, expected) => Store.writeRecordEvidence(e
   await Members.splitPerson(envOf(file), {splitId: 's:bridge', personId: TA, expectedRevision: 0, separate: [LA], reverts: 'm:bridge', at: AT});
   assert.equal(filmRev(file, OTHER), moved + 1, 'replaying the split does not bump');
   assert.equal(filmRev(file, FILM), stayed);
+  fs.rmSync(file, {force: true});
+}
+
+{
+  const file = copyOf(chain);
+  await write(file, TA, [creditRow(FILM, 'actor', 'tmdb')], 0);
+  const filmBefore = filmRev(file, FILM), personBefore = personRev(file, TA);
+  await Store.writeRecordEvidence(envOf(file), {personId: TA, expectedRevision: personBefore, at: AT, records: [{recordId: TA, source: 'tmdb', externalIds: [], aliases: [{kind: 'name', value: 'Alias only', source: 'tmdb', type: 'credit', observedAt: AT}], credits: [creditRow(FILM, 'actor', 'tmdb')]}]});
+  assert.equal(filmRev(file, FILM), filmBefore, 'a stored credit beside a new alias does not bump the film');
+  assert.equal(personRev(file, TA), personBefore + 1);
+  const otherBefore = filmRev(file, OTHER);
+  await write(file, TA, [creditRow(FILM, 'actor', 'tmdb'), creditRow(OTHER, 'actor', 'tmdb')], personRev(file, TA));
+  assert.equal(filmRev(file, FILM), filmBefore, 'the stored credit is not in the effect set');
+  assert.equal(filmRev(file, OTHER), otherBefore + 1, 'only the new credit bumps its film');
+  await Store.writeRecordEvidence(envOf(file), {personId: TA, expectedRevision: personRev(file, TA), at: AT, records: [{recordId: TA, source: 'tmdb', externalIds: [], aliases: [], credits: [{...creditRow(OTHER, 'actor', 'tmdb'), character: 'Ada'}]}]});
+  assert.equal(filmRev(file, OTHER), otherBefore + 2, 'filling a null character is a credit change');
+  const digest = 'a'.repeat(64);
+  const planned = personRev(file, TA);
+  exec(file, `INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'${AT}'); INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'${digest}','${digest}','${AT}'); INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES ('req-film-1','person_evidence','test','person','${TA}','${digest}',${planned},2,'pending',1,'${AT}','${AT}','${AT}');`);
+  const receiptFilm = filmRev(file, OTHER);
+  await Store.writeRecordEvidence(envOf(file), {personId: TA, expectedRevision: planned, at: AT, receiptMark: {requestId: 'req-film-1', attempt: 1, now: AT, target: {kind: 'person', id: TA}}, records: [{recordId: TA, source: 'tmdb', externalIds: [], aliases: [], credits: [creditRow(OTHER, 'actor', 'tmdb')]}]});
+  assert.equal(filmRev(file, OTHER), receiptFilm, 'a receipt on an unchanged credit bumps the person only');
+  assert.equal(Number(q(file, "SELECT applied_revision n FROM canonical_write_receipt WHERE request_id='req-film-1'")[0].n), planned + 1);
+  const drift = d1Standin(file, {onBatch: async () => { exec(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('${FILM}','${TA}','${TA}','director','tmdb',0,'${AT}');`); }});
+  const personAtDrift = personRev(file, TA), filmAtDrift = filmRev(file, FILM);
+  await assert.rejects(() => Store.writeRecordEvidence({DB: drift}, {personId: TA, expectedRevision: personAtDrift, at: AT, records: [{recordId: TA, source: 'tmdb', externalIds: [], aliases: [], credits: [creditRow(FILM, 'director', 'tmdb')]}]}), error => error.code === 'film_person_precondition');
+  assert.equal(personRev(file, TA), personAtDrift);
+  assert.equal(filmRev(file, FILM), filmAtDrift);
+  fs.rmSync(file, {force: true});
+}
+
+{
+  const file = copyOf(chain);
+  await write(file, TA, [creditRow(OTHER, 'actor', 'tmdb')], 0);
+  await write(file, TD, [creditRow(FILM, 'director', 'tmdb')], 0);
+  const filmBefore = filmRev(file, FILM), personBefore = personRev(file, TA);
+  const raced = d1Standin(file, {onBatch: async () => { exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='film' AND id='${FILM}'`); }});
+  await assert.rejects(() => Members.mergePersons({DB: raced}, {mergeId: 'm:race', personIds: [TA, TD], expectedRevisions: {[TA]: personRev(file, TA), [TD]: personRev(file, TD)}, basis: 'same_key', evidence: {note: 'fixture'}, at: AT}), error => error.code === 'film_person_revision_conflict');
+  assert.equal(filmRev(file, FILM), filmBefore + 1, 'the racing bump stays and the merge rolls back');
+  assert.equal(personRev(file, TA), personBefore);
+  assert.equal(Number(q(file, "SELECT COUNT(*) n FROM person_merge")[0].n), 0);
+  const stale = d1Standin(file, {onBatch: async () => { exec(file, `INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','${TA}',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`); }});
+  await assert.rejects(() => Members.mergePersons({DB: stale}, {mergeId: 'm:stale', personIds: [TA, TD], expectedRevisions: {[TA]: personRev(file, TA), [TD]: personRev(file, TD)}, basis: 'same_key', evidence: {note: 'fixture'}, at: AT}), error => error.code === 'film_person_revision_conflict');
+  assert.equal(Number(q(file, "SELECT COUNT(*) n FROM person_merge")[0].n), 0);
+  fs.rmSync(file, {force: true});
+}
+
+{
+  const file = copyOf(chain);
+  const bridge = (id, source) => ({scheme: 'imdb_nm', value: 'nm0000001', trusted: true, source, obtained: 'external_ids', observedAt: AT});
+  await Store.writeRecordEvidence(envOf(file), {personId: TA, expectedRevision: 0, at: AT, records: [{recordId: TA, source: 'tmdb', externalIds: [evidence(TA, 'tmdb_person', '190', 'tmdb'), bridge(TA, 'tmdb')], aliases: [], credits: [creditRow(FILM, 'actor', 'tmdb')]}]});
+  await Store.writeRecordEvidence(envOf(file), {personId: LA, expectedRevision: 0, at: AT, records: [{recordId: LA, source: 'letterboxd', externalIds: [evidence(LA, 'letterboxd_person', 'ada', 'letterboxd'), bridge(LA, 'letterboxd')], aliases: [], credits: [creditRow(OTHER, 'actor', 'letterboxd')]}]});
+  await Members.mergePersons(envOf(file), {mergeId: 'm:bridge', personIds: [TA, LA], expectedRevisions: {[TA]: personRev(file, TA), [LA]: personRev(file, LA)}, basis: 'external_bridge', evidence: {note: 'fixture'}, at: AT});
+  const otherBefore = filmRev(file, OTHER), holder = personRev(file, TA);
+  const raced = d1Standin(file, {onBatch: async () => { exec(file, `UPDATE canonical_revision SET revision=revision+1 WHERE kind='film' AND id='${OTHER}'`); }});
+  await assert.rejects(() => Members.splitPerson({DB: raced}, {splitId: 's:race', personId: TA, expectedRevision: holder, separate: [LA], reverts: 'm:bridge', at: AT}), error => error.code === 'film_person_revision_conflict');
+  assert.equal(filmRev(file, OTHER), otherBefore + 1);
+  assert.equal(personRev(file, TA), holder);
+  assert.equal(q(file, "SELECT record_id FROM person_record WHERE person_id='" + TA + "' ORDER BY record_id").map(row => row.record_id).join(), [LA, TA].sort().join(), 'the split rolled back');
   fs.rmSync(file, {force: true});
 }
 

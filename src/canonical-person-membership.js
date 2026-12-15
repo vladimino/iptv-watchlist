@@ -87,9 +87,9 @@ function errorOf(error) {
   return error;
 }
 
-async function commit(env, gate, statements, entities, tail) {
+async function commit(env, gate, statements, entities, tail, classify = []) {
   if (statements.length > PERSON_STATEMENT_CAP) throw failed('film_person_bounded');
-  try { await fenced.commit(env, gate, statements, entities, tail, [], PERSON_STATEMENT_CAP); } catch (error) { throw errorOf(error); }
+  try { await fenced.commit(env, gate, statements, [...entities, ...classify], tail, [], PERSON_STATEMENT_CAP); } catch (error) { throw errorOf(error); }
 }
 
 const latestMerge = async (db, ids) => {
@@ -397,9 +397,10 @@ export async function mergePersons(env, input) {
   statements.push(['INSERT INTO person_redirect (from_id,to_person_id,at) VALUES ' + losers.map(() => '(?,?,?)').join(','), losers.flatMap(id => [id, survivor, at])]);
   statements.push(...claimsOfKeys(keysOfPersonsSql(1), keyParamsOf([survivor]), ids));
   const movingRecords = moving.map(item => item.recordId);
-  statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: await movingCreditFilms(db, movingRecords), at}));
+  const movedFilms = await movingCreditFilms(db, movingRecords);
+  statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: movedFilms, at}));
   for (const id of ids) statements.push([fenced.BUMP, ['person', id, at]]);
-  await commit(env, gate, statements, entities, tail);
+  await commit(env, gate, statements, entities, tail, movedFilms.map(film => ({kind: 'film', id: film.id, expected: film.revision})));
   return {mergeId, survivor, retired: losers, moved: moving.map(item => item.recordId), links: human.links, revisions: Object.fromEntries(ids.map(id => [id, expected.get(id) + 1])), already: false};
 }
 
@@ -481,9 +482,10 @@ export async function splitPerson(env, input) {
   }
   statements.push(...claimsOfKeys(keysOfPersonsSql(all.length), keyParamsOf(all), all));
   const movingRecords = moving.map(item => item.recordId);
-  statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: await movingCreditFilms(db, movingRecords), at}));
+  const movedFilms = await movingCreditFilms(db, movingRecords);
+  statements.push(...movingCreditFilmStatements(fenced.assertSql, {recordIds: movingRecords, films: movedFilms, at}));
   for (const id of all) statements.push([fenced.BUMP, ['person', id, at]]);
-  await commit(env, gate, statements, entities, tail);
+  await commit(env, gate, statements, entities, tail, movedFilms.map(film => ({kind: 'film', id: film.id, expected: film.revision})));
   const after = [{personId: person, recordIds: plan.staying}, ...groups];
   return {splitId, personId: person, created: groups, staying: plan.staying, scopes: planFactScopes({facts: input.facts, groups: after}), revisions: {[person]: expectedRevision + 1, ...Object.fromEntries(created.map(id => [id, 1]))}, already: false};
 }

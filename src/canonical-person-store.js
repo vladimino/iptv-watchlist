@@ -11,9 +11,9 @@
 // planned_revision + 1 = the revision after the bump. A batch that proves false rolls back whole; there is no partial write.
 import {assertWritable,database,failed,many,one,readWriterGate} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
-import {EVENT_STORED,PERSON_ID,PERSON_STATEMENT_CAP,SOURCES,claimsOfList,creditFilmRevisions,filmRevisionStatements,flag,isNativeRow,json,nativeKeyOf,normalizeShadowRecords,optional,ordinal,personId,readPersonSchema,recordWriteStatements,text,validKey,PERSON_OBJECTS,resolvePersonId} from './canonical-person-key.js';
+import {EVENT_STORED,PERSON_ID,PERSON_STATEMENT_CAP,SOURCES,claimsOfList,creditEffectPlan,creditEffectStatements,flag,isNativeRow,json,nativeKeyOf,normalizeShadowRecords,optional,ordinal,personId,readPersonSchema,recordWriteStatements,text,validKey,PERSON_OBJECTS,resolvePersonId} from './canonical-person-key.js';
 // AIR-755: the key forms, the native-key function, the schema probe, the claim SQL and the statement builder moved to the leaf src/canonical-person-key.js (the Worker bundle carries it); this module re-exports them unchanged.
-export {resolvePersonId,OBTAINED,PERSON_OBJECTS,PERSON_SCHEMA_VERSION,PERSON_STATEMENT_CAP,SCHEMES,claimRevisionSql,claimStatements,claimsOfKeys,claimsOfList,creditFilmRevisions,filmRevisionStatements,holderSql,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeIdsSql,nativeKeyOf,nativeSql,normalizeShadowRecords,readPersonSchema,recordWriteStatements,validKey} from './canonical-person-key.js';
+export {resolvePersonId,OBTAINED,PERSON_OBJECTS,PERSON_SCHEMA_VERSION,PERSON_STATEMENT_CAP,SCHEMES,claimRevisionSql,claimStatements,claimsOfKeys,claimsOfList,creditEffectPlan,creditEffectStatements,creditFilmRevisions,filmRevisionStatements,holderSql,isNativeRow,keyParamsOf,keysOfPersonsSql,movingCreditFilmStatements,movingCreditFilms,nativeIdsSql,nativeKeyOf,nativeSql,normalizeShadowRecords,readPersonSchema,recordWriteStatements,validKey} from './canonical-person-key.js';
 
 // The role-neutral, opaque, never-reused Person id of ADR 0236 decision 1. It is derived from the FIRST TRUSTED EXTERNAL IDENTITY or, with none, from the first source record, never from a name,
 // so a replay mints the same id. `person:h/` plus 24 hex characters of the SHA-256 of a typed input (96 bits).
@@ -93,11 +93,12 @@ export async function writeRecordEvidence(env,input){
   statements=prefix();
   for(const [condition,params] of items)statements.push([fenced.assertSql(condition),params]);
  }else{
+  const effect=await creditEffectPlan(db,records.flatMap(record=>record.credits));
   statements=prefix();
+  statements.push(...creditEffectStatements(fenced.assertSql,{credits:effect.credits,films:effect.films,at}));
   statements.push(...recordWriteStatements({person,records,at,bumped:[person],assertSql:fenced.assertSql}));
-  const films=await creditFilmRevisions(db,[...new Set(records.flatMap(record=>record.credits.map(item=>item.filmId)))]);
-  statements.push(...filmRevisionStatements(fenced.assertSql,{films,at}));
   statements.push([fenced.BUMP,['person',person,at]]);
+  entities.push(...effect.films.map(film=>({kind:'film',id:film.id,expected:film.revision})));
  }
  if(statements.length>PERSON_STATEMENT_CAP)throw failed('film_person_bounded');
  try{await fenced.commit(env,gate,statements,entities,replay?[]:tail);}
