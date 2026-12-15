@@ -1,21 +1,13 @@
-# AIR-934 completion envelope proposal, 15 Dec 2026
+# AIR-934 completion envelope, 15 Dec 2026
 
-Offline only. This note does not authorize a production read.
+Offline. `complete --confirm-go` is a separate command. It is not authorized, and `run --confirm-go` is unchanged.
 
-The 14:20 Madrid invocation on checkout `78fcd6d4` is INCOMPLETE. Six classes are retained and are not repeated: `exact_name`, `prefix_name`, `substring_rare`, `browse`, `alphabetical_text`, `watchlist_filter`. They stay valid only while the reader, authority seam and search work contract remain the ones in `c5752a1a`, and while the AIR-899 ordered parity for those plans still stands. `substring_dense` had no sample. `short_tokens` filled three pages with exact and prefix rows and never reached the token phase. The historical STOP receipt on `19b0d139` stays as it is.
+The 14:20 Madrid invocation kept six classes and missed two. `substring_dense` found no gram of count 501 among the first eight distinct grams in `a`–`b` (16 sends). `short_tokens` took the short token from that same window, and its name prefix filled three pages of 25 with `next` still set. Repeating `a`–`b` would buy the same miss. The completion window is therefore the next finite slice, `n` inclusive through `z` (`term >= 'n' AND term < '{'`). It does not scan before `n`, and it does not continue into another slice when the budget is spent.
 
-Serving acceptance still needs both receipts. This proposal does not waive a missing class, does not raise the 50 000 / 400 / 120 s / 10 s ceilings, and does not treat the remaining schema inventory as work that must be done first.
+Dense uses at most 16 sends in that slice: a keyset seek and a count that stops at 501, and it keeps the first gram whose count is 501. Short tokens use at most 28 sends: at most eight candidates, each with one seek, one exact-name count and one prefix count, then at most four token postings. The prefix bound is the reader's own `term + U+10FFFF`. A candidate is kept only when the exact-name count plus that prefix count is at most 49, and a token posting names a Film that is not in either of those name sets. Otherwise the class is `no_sample` or `budget`, and the run does not invent a cursor.
 
-## Selector
+The two classes then run through `searchFilms` in one shared budget, the standing ceilings of 50 000 provider rows, 400 sends, 120 s and 10 s per call. A worst case is 16 dense input sends, 28 short input sends and six pages. The measured page costs about 20 statements and 2 040 control rows, so six pages are about 120 statements and 12 240 control rows. Sixteen counts charge at most 501 each, 8 016 rows. The sum is about 164 sends and well under 30 000 provider rows, inside the standing caps. A narrower 20 000 / 120 / 60 s ceiling would sit on top of that control cost and is not added.
 
-`run --confirm-go` is unchanged. `selectDenseGram` and `selectShortToken` are not called by it. Both use the existing keyset seek and the bounded `COUNT`, inside one declared range, and stop at the first qualifying term or the seek ceiling.
+`node tests/film-search-serving-harness.mjs` runs this entry on the real schema fixture. A dense gram `nab` produces a relevance page whose witness is `gram`. A token `qn` whose exact and prefix counts are small produces a page whose witness is `token`, on Film `film:tmdb:2`, which has no competing name. An empty range is `no_sample`. A one-send budget is `budget`. A response that crosses the provider-row ceiling is `cap_provider_rows_exceeded`, and that response stays in the shape total. `complete` without `--confirm-go` sends nothing.
 
-Dense, range `a`–`b`, at most 16 sends. The first gram whose bounded count is 501 is the candidate. Rare grams are not kept just because they sort first. On the real-schema fixture this returns `abb` with count 501. If 16 sends find none, the class stays incomplete and the range is not widened in that run.
-
-Short token, same kind of seek, at most 8 sends. A token shorter than three characters is kept only when the bounded count of name terms strictly above it and below the next same-length bound is at most 49, so three pages of 25 cannot be filled by that prefix alone. On the fixture, `zz` qualifies and `ab` does not, because the `ab` name prefix is larger than 49. A run that finds no such token reports incomplete and does not invent a cursor.
-
-## Proposed one-run ceiling, not a GO
-
-Two classes only. Input at most 16 dense sends plus 8 short-token sends. Page rules stay limit 25, three pages, work bound 200, set max 500, including the existing short-token third page. Proposed run ceiling inside the standing caps: 20 000 provider `rows_read`, 120 sends, 60 s wall, 10 s per call, `rows_written` 0. A missing witness or a spent seek budget is INCOMPLETE. A crossed ceiling is STOP. No second budget.
-
-Acceptance links the retained six classes by execution SHA `78fcd6d4` to the new receipt by its own SHA. The new receipt must show a gram witness for the dense class and a token witness for the short class, with attempted and answered shape totals. That pair is the measurement. It is not Main or Admin activation.
+The six retained classes stay tied to execution SHA `78fcd6d4`. A future completion receipt would add its own SHA. That pair is not serving acceptance, and this note is not the GO.
