@@ -118,6 +118,7 @@ assert.equal(await classifyAttempt(db,{items:[{...changed,expect:changed.preimag
 assert.equal(await classifyAttempt(db,{provedNoncommit:true,items:[{...changed,expect:{...changed.expect,value:-1},preimage:changed.expect}]}),'not_applied');
 assert.equal(await classifyAttempt(db,{items:[{table:'personal_fact',key:{film_id:'film:missing',kind:'rating'},expect:{value:1},preimage:null}]}),'unknown');
 assert.equal(await classifyAttempt(db,{provedNoncommit:true,items:[{table:'personal_fact',key:{film_id:'film:missing',kind:'rating'},expect:{value:1},preimage:null}]}),'not_applied');
+assert.equal(await classifyAttempt(db,{items:[{table:'personal_lineage',key:{legacy_key:'letterboxd:aaa'},expect:{film_id:'film:a',manifest_id:'not-the-imported-manifest'},preimage:{film_id:'film:a',manifest_id:'base'}}]}),'unknown');
 const receipt=batches.filter(batch=>batch.phase==='intent').map(batch=>JSON.stringify({at:AT,batch})).join('\n')+'\n';
 const durable=intentFromReceipt(receipt);
 assert.equal(durable?.digest,batches.filter(batch=>batch.phase==='intent').at(-1).digest);

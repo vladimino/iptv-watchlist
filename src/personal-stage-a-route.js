@@ -56,23 +56,10 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  const db=database(env);
  const filmId=await filmOf(db,links||{});
  if(!filmId)throw refuse('stage_a_film_unresolved');
- const claimGuards=[];
- const claimStatements=[];
- let newClaim=false;
- if(links?.letterboxd&&links?.tmdb!=null&&typeof PersonalClaimPlanner!=='undefined'){
-  const claim=await PersonalClaimPlanner.planRelationalLetterboxdClaim(env,{lid:String(links.letterboxd),tmdb:String(links.tmdb)});
-  if(claim.verdict!=='pass')throw refuse(claim.reason||'stage_a_claim_refused');
-  for(const guard of claim.guards||[])claimGuards.push(['UPDATE personal_guard SET ok=CASE WHEN ('+guard.sql+') THEN 1 ELSE 0 END WHERE id=1',guard.params]);
-  for(const statement of claim.statements||[]){
-   if(typeof statement.sql!=='string'||!statement.sql.startsWith('WITH')||!statement.sql.includes('INSERT INTO film_person_cas'))throw refuse('stage_a_claim_statement');
-   claimStatements.push([statement.sql,statement.params]);
-  }
-  newClaim=claim.already!==true;
- }
  const sourceKey=links?.letterboxd?'letterboxd:'+links.letterboxd:'tmdb:'+links.tmdb;
  const ownerGuard=(scheme,value)=>['UPDATE personal_guard SET ok=CASE WHEN EXISTS (SELECT 1 FROM film_external_id WHERE film_id=? AND scheme=? AND value=? AND trusted=1 AND conflicting=0) THEN 1 ELSE 0 END WHERE id=1',[filmId,scheme,String(value)]];
- const ownerGuards=[...(links?.letterboxd&&!newClaim?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
- const guards=[...guardsFromEnv(env),...claimGuards,...ownerGuards,...(extra||[])];
+ const ownerGuards=[...(links?.letterboxd?[ownerGuard('letterboxd',links.letterboxd)]:[]),...(links?.tmdb!=null?[ownerGuard('tmdb',links.tmdb)]:[])];
+ const guards=[...guardsFromEnv(env),...ownerGuards,...(extra||[])];
  const record={links:{letterboxd:links?.letterboxd??null,tmdb:links?.tmdb!=null?String(links.tmdb):null},identity:identity||null,lidOnly:lidOnly===true,attach:attach||null,rewrite:rewrite===true};
  if(!personal.length){
   if(watchlist.length)return {handled:false};
@@ -82,12 +69,12 @@ export async function writeObservations(env,{factKey,links,observations,floors,e
  }
  const outcomes=[];
  for(const item of personal){
-  const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,compatBump:true,guards,prelude:claimStatements});
+  const written=await writeObservation(env,{filmId,kind:item.fact,observation:item.observation,sourceKey,compatBump:true,guards});
   outcomes.push({fact:item.fact,outcome:written.outcome,observationId:item.observation.observationId});
  }
  for(const [kind,floor] of Object.entries(floors||{})){
   if((kind!=='rating'&&kind!=='watched')||!floor)continue;
-  await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards,prelude:claimStatements});
+  await publishFloor(env,{filmId,kind,observation:floor,sourceKey,compatBump:true,guards});
  }
  return {handled:true,result:{factKey,record,outcomes,relational:true}};
 }

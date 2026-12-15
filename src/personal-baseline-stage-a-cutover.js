@@ -284,7 +284,7 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   const payload=o.payload||o;
   evidence.push({statement:['INSERT INTO personal_source_observation (source_key,kind,observation_id,claimed_scheme,claimed_value,status,reason,film_id,manifest_id,value,observed_at,source,source_ref,ingested_at,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
    [o.sourceKey,o.kind,o.observationId,scheme,value,status,o.reason??null,filmId,nextPlan.manifestId,col(o.kind,payload.value),payload.observedAt,payload.source,payload.sourceRef??null,payload.ingestedAt??null,at]],
-   item:{table:'personal_source_observation',key:{source_key:o.sourceKey,kind:o.kind,observation_id:o.observationId},expect:{status,film_id:filmId,value:col(o.kind,payload.value),observed_at:payload.observedAt,source:payload.source,source_ref:payload.sourceRef??null,claimed_scheme:scheme,claimed_value:value,reason:o.reason??null},preimage:null}});
+   item:{table:'personal_source_observation',key:{source_key:o.sourceKey,kind:o.kind,observation_id:o.observationId},expect:{status,film_id:filmId,value:col(o.kind,payload.value),observed_at:payload.observedAt,source:payload.source,source_ref:payload.sourceRef??null,ingested_at:payload.ingestedAt??null,manifest_id:nextPlan.manifestId,claimed_scheme:scheme,claimed_value:value,reason:o.reason??null},preimage:null}});
  }
  const settleOne=async(key,filmId)=>{
   const [sourceKey,kind,observationId]=[key.split('|')[0],key.split('|')[1],key.split('|').slice(2).join('|')];
@@ -312,7 +312,7 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
   const want=lineageBy.get(key);
   if(row){if(row.film_id!==want.filmId)throw refuse('catchup_conflict','lineage '+key);counts.replay++;continue;}
   lineage.push({statement:['INSERT INTO personal_lineage (legacy_key,film_id,manifest_id,created_at) VALUES (?,?,?,?)',[want.legacyKey,want.filmId,want.manifestId,at]],
-   item:{table:'personal_lineage',key:{legacy_key:want.legacyKey},expect:{film_id:want.filmId},preimage:null}});
+   item:{table:'personal_lineage',key:{legacy_key:want.legacyKey},expect:{film_id:want.filmId,manifest_id:want.manifestId},preimage:null}});
  }
  for(let i=0;i<lineage.length;i+=CHUNK)await touch(lineage.slice(i,i+CHUNK).map(row=>row.statement),lineage.slice(i,i+CHUNK).map(row=>row.item));
  return counts;

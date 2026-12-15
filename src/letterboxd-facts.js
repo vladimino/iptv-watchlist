@@ -471,6 +471,11 @@ function recordRatingChange(record,incoming,effective){
  // longer shows becomes watchlist: false. Only changed records are written.
  async function applyWatchlistScan(env,{scanId,observedAt,films}){
   if(!scanId||!Array.isArray(films))throw new FactsError('invalid_scan','Watchlist summary is incomplete');
+  if(typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1'){
+   const mode=await env.DB.prepare('SELECT mode FROM watchlist_authority WHERE id=1').first().catch(()=>null);
+   if(mode?.mode==='d1')return {written:0,conflicts:0,outcomes:{},retired:true};
+   throw new FactsError('watchlist_facts_fenced','Stage A is open and the Watchlist authority is not d1');
+  }
   const given=contextFilms(films.map(film=>typeof film==='object'?film:{id:film})),summary={schemaVersion:1,scanId,observedAt,films:given.map(film=>film.id)};
   return stagedScan(env,FACTS_KEYS.watchlist,summary,{watchlistFilms:given},async(current,previous,context)=>{
    const byLid=watchlistLinks(context.watchlistFilms);
@@ -494,6 +499,15 @@ function recordRatingChange(record,incoming,effective){
  // A single observation for one film by its Letterboxd id (per-film page lookup or owner edit). The scan summary's
  // observation is the floor, so a lookup older than the latest scan never overrides it.
  async function recordFilmFacts(env,lid,facts,{observedAt,source,sourceRef=null}){
+  if(typeof PersonalStageA!=='undefined'&&(await PersonalStageA.stageAMarker(env)).authority==='d1'){
+   const [{value:filmsList},{value:watchlist}]=await Promise.all([readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)]);
+   const floors={...await summaryObservations('films-list',filmsList,lid,lid),...await summaryObservations('watchlist',watchlist,lid,lid)};
+   const observations=[];
+   for(const [fact,value] of Object.entries(facts))observations.push({fact,observation:await observation({factKey:lid,fact,value,observedAt,source,sourceRef})});
+   const result=await recordObservations(env,lid,{letterboxd:lid},observations,{floors});
+   const accepted=result.outcomes.length>0&&result.outcomes.every(item=>item.outcome==='new'||item.outcome==='replaces'||item.outcome==='unchanged');
+   return {...result,conflict:false,accepted};
+  }
   const factKey=await linkOrNote(env,{letterboxd:lid});
   if(!factKey)return {factKey:null,record:null,outcomes:[],conflict:true,accepted:false};
   const [{value:filmsList},{value:watchlist}]=await Promise.all([readJSON(env,FACTS_KEYS.filmsList),readJSON(env,FACTS_KEYS.watchlist)]);
