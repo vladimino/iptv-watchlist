@@ -1,6 +1,6 @@
-# Canonical Person portrait source, migration 0079: applied, acceptance pending
+# Canonical Person portrait source, migration 0079: applied and accepted
 
-**Status:** applied to production D1 `iptv` on 15 Dec 2026 at 12:35:22 UTC. The operator receipt is the [dated evidence](../evidence/d1-migration/air-898-0079-apply-2026-12-15.md). Independent Controller acceptance is pending. Predecessor was a complete version 78. A deploy did not apply it. Code rollback does not drop the table.
+**Status:** applied to production D1 `iptv` on 15 Dec 2026 at 12:35:22 UTC and independently accepted ([Controller PASS](https://trello.com/c/8cr7NpCI#comment-6b213508664a72cefb75c6ff)). The operator receipt and that readback are the [dated evidence](../evidence/d1-migration/air-898-0079-apply-2026-12-15.md). Predecessor was a complete version 78. A deploy did not apply it. Code rollback does not drop the table.
 
 [`migrations/0079_person_portrait_source.sql`](../../migrations/0079_person_portrait_source.sql) guards a complete version 78, applies the staged carrier [`migrations/staged/person-portrait-source.sql`](../../migrations/staged/person-portrait-source.sql) (comments removed, DDL unchanged), and raises the version to 79. Empty STRICT `person_portrait_source`, index `person_portrait_source_by_person`, and six triggers. The guard also requires those eight names to be absent. No portrait row is written. No backfill. No Person Enrichment activation.
 
