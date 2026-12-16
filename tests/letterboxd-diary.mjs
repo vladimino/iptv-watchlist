@@ -309,7 +309,7 @@ assert.equal(records.get('sync.json').ratingAttempt,undefined);
  let w=world('enforce',600);records.clear();etags.clear();requests.length=0;
  let out=await D.syncHistory(w.env);
  assert.equal(diaryRequests().length,0,'an active cooldown reads no page');
- assert.equal(out.lastOutcome,'rate_limited');assert.match(String(out.stopReason),/^upstream_cooldown_page_1/);
+ assert.equal(out.lastOutcome,'rate_limited');assert.match(String(out.stopReason),/^upstream_cooldown@letterboxd@\d+@[a-z_]+@_page_1/);
  {const lines=logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request').slice(-1);assert.deepEqual([lines.length,lines[0].invoked,lines[0].guard,lines[0].code,lines[0].httpStatus,lines[0].latencyMs],[1,false,'cooldown','cooldown_skip',null,null],'a cooldown skip is a receipt that never claims a request');}
  // a 429 of a sent request writes the cooldown, as the Diary reports today
  w=world('enforce');records.clear();etags.clear();requests.length=0;site.set(url(1),()=>respond(429,'',{'Retry-After':'60'}));

@@ -9,9 +9,10 @@ const literal=value=>{
  if(typeof value==='boolean')return value?'1':'0';
  return "'"+String(value).replace(/'/g,"''")+"'";
 };
+const jsonArrays=text=>{const arrays=[];if(text){let depth=0,start=0;for(let i=0;i<text.length;i++){const c=text[i];if(c==='[')depth++;if(c===']'){depth--;if(depth===0){arrays.push(JSON.parse(text.slice(start,i+1)));start=i+1;while(/\s/.test(text[start]||''))start++;i=start-1;}}}}return arrays;};
 // `rewrite(sql)` (tests only) changes the text of every statement before it runs: the way a test makes the database compute something other than the Worker expects.
 // `rowStats` (tests only, AIR-553): an object {read,written}; reads add the rows RETURNED (a lower bound of the rows a D1 query scans) and writes add sqlite's `total_changes()` (rows changed, triggers included).
-export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=null,rewrite=null,rowStats=null,exprDepth=null,compoundSelect=null}={}){
+export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=null,rewrite=null,rowStats=null,exprDepth=null,compoundSelect=null,batchMeta=false}={}){
  // `exprDepth` (tests only, AIR-826): D1 refuses an expression tree deeper than 100 (`Expression tree is too large (maximum depth 100)`, SQLITE_ERROR); the sqlite3 CLI allows 1000. The option sets the CLI's own limit for every statement, so a test sees the production refusal.
  // `compoundSelect` (tests only, AIR-720): D1 allows at most 5 SELECT terms in one compound statement (https://developers.cloudflare.com/d1/platform/limits/); the sqlite3 CLI allows 500. A multi-row VALUES list is not a compound SELECT.
  const limits=[['expr_depth',exprDepth],['compound_select',compoundSelect]].filter(([,value])=>value!=null);
@@ -52,10 +53,17 @@ export function d1Standin(file,{onBatch=null,maxBinds=null,latencyMs=0,onQuery=n
     const out=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\nBEGIN;\n'+statements.map(item=>item.text+';').join('\n')+'\nCOMMIT;',limits:LIMITS});
     if(out.status!==0)throw new Error(out.stderr.trim()||'sqlite failed');
     // sqlite prints one JSON array per SELECT that returned rows, in order; a SELECT with no row prints nothing, so every SELECT of these batches must return a row.
-    const arrays=[];const text=unlimit(String(out.stdout||'')).trim();
-    if(text){let depth=0,start=0;for(let i=0;i<text.length;i++){const c=text[i];if(c==='[')depth++;if(c===']'){depth--;if(depth===0){arrays.push(JSON.parse(text.slice(start,i+1)));start=i+1;while(/\s/.test(text[start]||''))start++;i=start-1;}}}}
+    const arrays=jsonArrays(unlimit(String(out.stdout||'')).trim());
     let next=0;
     return statements.map((item,index)=>selects.includes(index)?{success:true,results:arrays[next++]||[]}:{success:true});
+   }
+   // `batchMeta` (tests only, AIR-951): each statement of a write batch reports `meta.changes` (rows changed by that statement, triggers included, as the sqlite total_changes() delta), like D1's per-statement meta.
+   if(batchMeta){
+    const out=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\nBEGIN;\n'+statements.map(item=>item.text+';\nSELECT total_changes() AS n;').join('\n')+'\nCOMMIT;',limits:LIMITS});
+    if(out.status!==0)throw new Error(out.stderr.trim()||'sqlite failed');
+    const totals=jsonArrays(unlimit(String(out.stdout||'')).trim()).map(list=>Number(list[0]?.n)||0);
+    if(rowStats)rowStats.written+=totals[totals.length-1]||0;
+    return statements.map((item,index)=>({success:true,meta:{changes:(totals[index]||0)-(index?totals[index-1]||0:0)}}));
    }
    changed('BEGIN;\n'+statements.map(item=>item.text+';').join('\n')+'\nCOMMIT;');
    return statements.map(()=>({success:true}));

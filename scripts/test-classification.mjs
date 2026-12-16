@@ -294,25 +294,7 @@ export const FILES={
  "letterboxd-lid-only-proof.mjs": {
   "suite": "core"
  },
- "letterboxd-reverse-resolve.mjs": {
-  "suite": "core"
- },
- "letterboxd-reverse-transport.mjs": {
-  "suite": "core"
- },
- "letterboxd-reverse-verification.mjs": {
-  "suite": "core"
- },
- "letterboxd-reverse-search-diagnostic.mjs": {
-  "suite": "core"
- },
- "admin-reverse-verification-route.mjs": {
-  "suite": "core"
- },
- "admin-reverse-verification-real-composition.mjs": {
-  "suite": "core"
- },
- "admin-reverse-verification-real-ports.mjs": {
+ "letterboxd-reverse-retirement.mjs": {
   "suite": "core"
  },
  "letterboxd-rated-archive-unified.mjs": {
@@ -861,6 +843,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-720 parity-only read guard of the Events history import operator: read-only request proof, bounded retry of transient R2/D1 read failures, retry budget, deadline, permanent errors never retried, unchanged other commands. Offline: scratch D1 and an in-memory R2 behind a fake fetch."
  },
+ "events-history-tail-inventory.mjs": {
+  "suite": "core",
+  "note": "AIR-720 read-only tail inventory of events/items/ and events/pub/ for the post-switch check: complete bounded listing, deterministic digests, baseline comparison (added/removed/changed), tampered baselines refused, private exclusive files. Offline fake R2 list client; no D1."
+ },
  "events-history-removal-queue-fetch.mjs": {
   "suite": "core",
   "note": "AIR-720 G3 fixed-key read-only removal-queue fetch of the Events history import operator: authority probe, identity re-verification, byte cap, strict validation, private exclusive out-file. Offline fake R2 read client and fake D1 reads."
@@ -1147,6 +1133,12 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-sync-cooldown-cascade.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-sync-resource-class.mjs": {
+  "suite": "core"
+ },
+ "upstream-cooldown-resource-class.mjs": {
   "suite": "core"
  },
  "upstream-cooldown-cascade.mjs": {
@@ -2048,6 +2040,9 @@ export const FILES={
   "suite": "core"
  },
  "film-search-writer-inventory.mjs": {
+  "suite": "core"
+ },
+ "film-russian-first-integration.mjs": {
   "suite": "core"
  },
  "migration-0064-film-predictions.mjs": {

@@ -230,5 +230,5 @@ export async function filmSearchIndexReadback(db,input){
  let state='exact';
  if(!stored.length&&!sort)state='missing';
  else if(want.length!==have.length||want.some((item,index)=>item!==have[index])||!sortSame)state='stale';
- return {state,filmId:expected.filmId,terms:have.length,policy:FILM_TITLE_POLICY};
+ return {state,filmId:expected.filmId,terms:have.length,policy:input?.policy??FILM_TITLE_POLICY};
 }
