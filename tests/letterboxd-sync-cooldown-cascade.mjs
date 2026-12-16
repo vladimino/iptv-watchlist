@@ -72,68 +72,77 @@ context.fetch=async(url,init)=>{
  return baseFetch(url,init);
 };
 async function slot(now){
+ FROZEN=now+60000; // the Worker's clock (Date.now in the coordinator) is the slot's own injected clock, so expiries are exact relative to the actual challenge time
  const started=await LetterboxdSync.ensure(env,{now});
  const result=await LetterboxdSync.run(env,{slotKey:started.slot,series:0,epoch:1},step,{now:()=>now+60000,ports});
  return {started,result};
 }
-const slotRow=key=>db.sql("SELECT status, ratings_outcome AS r, watchlist_outcome AS w, failure_code AS f, watchlist_summary AS summary FROM letterboxd_slot WHERE slot_key='"+key+"'")[0];
-const cooldown=()=>db.sql('SELECT scope, until_at, reason, set_by FROM upstream_cooldown');
-const current=()=>db.sql('SELECT version, film_count FROM watchlist_current')[0];
+const slotRow=key=>db.sql("SELECT status, ratings_outcome AS r, watchlist_outcome AS w FROM letterboxd_slot WHERE slot_key='"+key+"'")[0];
+const cooldown=()=>db.sql('SELECT scope, until_at, reason, retry_after_s, set_by, updated_at FROM upstream_cooldown');
+const current=()=>db.sql('SELECT version, film_count, last_success_at, last_attempt_at, last_attempt_outcome FROM watchlist_current')[0];
+const watchlistEvent=key=>JSON.parse(db.sql("SELECT payload_json FROM letterboxd_slot_event WHERE slot_key='"+key+"' AND type='watchlist'")[0].payload_json);
+const WL_URL='https://letterboxd.com/demo-user/watchlist/',DIARY_URL='https://letterboxd.com/demo-user/diary/';
 const wlRequests=()=>fetched.filter(u=>/\/demo-user\/watchlist\//.test(u)).length;
-const diaryRequests=()=>fetched.filter(u=>/\/demo-user\/diary\//.test(u)).length;
+const diaryRequests=()=>fetched.filter(u=>/\/demo-user\/diary\//.test(u));
 run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
 
 // 1. a healthy slot: the last GENUINE Watchlist success (version 1, 4 films) and no cooldown
+const S1=T('2026-11-21T09:41:00Z'),S2=T('2026-11-21T15:41:00Z'),S3=T('2026-11-21T21:41:00Z');
 {
  const r=await slot(T('2026-11-21T09:40:00Z'));
  assert.equal(r.result.reason,'complete'); assert.equal(slotRow('2026-11-21T1030').w,'committed');
  assert.deepEqual([current().version,current().film_count],[1,4]); assert.deepEqual(cooldown(),[]);
+ assert.equal(current().last_success_at,new Date(S1).toISOString());
 }
 const GENUINE='id, version, snapshot_id, list_sha256, film_count, last_success_at, last_success_run, last_success_slot';
 const snapshotBefore=JSON.stringify(db.sql('SELECT '+GENUINE+' FROM watchlist_current'));
 
-
-// 2. the Diary page 1 is challenged (the real Diary entry point, the real URL): the shared row is written by the Diary and the same slot's Watchlist phase is skipped
+// 2. the Diary page 1 is challenged at 15:41 (the real Diary entry point): the shared row is written by the Diary with the exact default window (900 s, no Retry-After) and the same slot's Watchlist phase is skipped
 {
  fetched.length=0; diaryAnswer=challengeAnswer; list=['f0','f1','f2','f9'];
- const r=await slot(T('2026-11-21T15:40:00Z'));
- assert.equal(diaryRequests(),1,'the Diary page 1 was actually requested once and answered with the challenge');
+ await slot(T('2026-11-21T15:40:00Z'));
+ assert.deepEqual(diaryRequests(),[DIARY_URL],'the actual first Diary URL was requested exactly once and answered with the challenge');
  const rows=cooldown(); assert.equal(rows.length,1);
- assert.deepEqual([rows[0].scope,rows[0].reason],['letterboxd','challenge']); assert.match(String(rows[0].set_by),/diary/i,'the Diary wrote the shared row');
- assert.ok(rows[0].until_at>0,'a durable expiry');
+ assert.deepEqual([rows[0].scope,rows[0].reason,rows[0].retry_after_s],['letterboxd','challenge',null]); assert.match(String(rows[0].set_by),/diary/i,'the Diary wrote the shared row');
+ assert.equal(rows[0].until_at,S2+900000,'expiry = the challenge time + the default 15 minute window'); assert.equal(rows[0].updated_at,S2);
  assert.equal(wlRequests(),0,'TODAY the Watchlist phase sends no request of its own while the Diary cooldown is enforced');
- const row=slotRow('2026-11-21T1630');
- assert.deepEqual([row.status,row.r,row.w],['finished','blocked','rate_limited'],'the persisted slot: Diary blocked, Watchlist rate_limited');
+ assert.deepEqual(slotRow('2026-11-21T1630'),{status:'finished',r:'blocked',w:'rate_limited'},'the persisted slot: Diary blocked, Watchlist rate_limited');
  const model=await LetterboxdSync.readModel(env,{now:T('2026-11-21T15:50:00Z')});
  assert.deepEqual([model.sources.ratings.lastOutcome,model.sources.ratings.reason],['blocked','challenge']);
  assert.deepEqual([model.sources.watchlist.lastOutcome,model.sources.watchlist.reason],['rate_limited','upstream_cooldown'],'the reason names the cooldown, not a Watchlist 429');
- assert.equal(model.sources.watchlist.lastSuccessAt,'2026-11-21T09:41:00.000Z','last genuine Watchlist success is the slot 1 commit, not advanced by the skip'); assert.equal(model.sources.ratings.lastSuccessAt,'2026-11-21T09:41:00.000Z');
+ assert.equal(model.sources.watchlist.lastSuccessAt,new Date(S1).toISOString(),'last genuine Watchlist success is the slot 1 commit, not advanced by the skip'); assert.equal(model.sources.ratings.lastSuccessAt,new Date(S1).toISOString());
  assert.equal(model.health,'degraded');
+ // the durable records, read apart from the read model
+ assert.deepEqual([current().last_attempt_at,current().last_attempt_outcome],[new Date(S2).toISOString(),'rate_limited'],'the durable attempt pointer records the skipped attempt');
+ const event=watchlistEvent('2026-11-21T1630'); assert.equal(event.outcome,'rate_limited'); assert.equal(event.reason,'upstream_cooldown','the slot Event payload carries the cooldown reason');
  assert.equal(JSON.stringify(db.sql('SELECT '+GENUINE+' FROM watchlist_current')),snapshotBefore,'the last genuine Watchlist snapshot is unchanged: a skip is not a scan and not a failure of the Watchlist');
- assert.deepEqual([current().version,current().film_count],[1,4]); void r;
-}
-const cooldownRow=cooldown()[0];
-
-// 3. the Diary alone writes again nothing new while it stays cooled: a later slot inside the window sends no Diary and no Watchlist request, and the cooldown is only extended, never shortened
-{
- fetched.length=0;
- await slot(T('2026-11-21T21:40:00Z'));
- assert.equal(diaryRequests()+wlRequests(),0,'no request of either resource while the shared row is active');
- assert.ok(cooldown()[0].until_at>=cooldownRow.until_at,'monotonic expiry');
  assert.deepEqual([current().version,current().film_count],[1,4]);
 }
+const challengeRow=cooldown()[0];
 
-// 4. a REAL Watchlist 429 (no cooldown, Diary healthy) is a different fact: one Watchlist request was sent, the outcome reason is the HTTP 429 and the row is the Watchlist's own
+// 3. INSIDE the real 15 minute window (15:50): a Watchlist request through the Watchlist coordinator is skipped with no request, and a skip neither rewrites nor extends the row
 {
- FROZEN=T('2026-11-22T03:00:00Z'); /* the Worker clock moves past the Diary cooldown: rows are never deleted or shortened, an expired row is inert */ diaryAnswer=null; fetched.length=0;
+ FROZEN=T('2026-11-21T15:50:00Z'); fetched.length=0;
+ const out=await run("getHTML('"+WL_URL+"',upstreamCoordinator(__env,'letterboxd-watchlist-scan')).then(()=>'page',e=>e.code)");
+ assert.equal(out,'upstream_cooldown'); assert.equal(wlRequests(),0);
+ assert.deepEqual(cooldown(),[challengeRow],'no new signal, so the row (expiry, writer, updated_at) is byte for byte the same');
+}
+
+// 4. the next GENUINE slot (21:40, after the 15:56 expiry, natural cadence): the Diary is healthy and its actual invocation is proved; an ACTUAL Watchlist 429 is a different fact with its own writer and expiry
+{
+ assert.ok(challengeRow.until_at<S3,'the Diary cooldown had expired before this slot'); diaryAnswer=null; fetched.length=0;
  watchlistAnswer=()=>new Response('',{status:429,headers:{'Retry-After':'90'}});
- await slot(T('2026-11-22T03:40:00Z'));
- assert.ok(wlRequests()>=1,'the Watchlist request WAS sent'); assert.ok(diaryRequests()>=0);
- const row=slotRow('2026-11-22T0430');
- assert.equal(row.w,'rate_limited');
- const model=await LetterboxdSync.readModel(env,{now:T('2026-11-22T03:50:00Z')});
- assert.equal(model.sources.watchlist.reason,'http_429','an actual 429 is a different reason from a cooldown skip'); assert.equal(model.sources.watchlist.lastSuccessAt,'2026-11-21T09:41:00.000Z');
- const rows=cooldown(); assert.deepEqual([rows[0].scope,rows[0].reason],['letterboxd','rate_limited'],'the Watchlist 429 extends the same row with its own reason'); assert.match(String(rows[0].set_by),/watchlist/i);
+ await slot(T('2026-11-21T21:40:00Z'));
+ assert.equal(diaryRequests()[0],DIARY_URL,'the Diary page 1 was actually invoked'); assert.equal(slotRow('2026-11-21T2230').r,'finished','and it succeeded (the healthy Diary, not the cooldown)');
+ assert.equal(fetched.find(u=>/watchlist/.test(u)),WL_URL,'the Watchlist request WAS sent'); assert.equal(wlRequests(),1,'one request, no retry');
+ assert.equal(slotRow('2026-11-21T2230').w,'rate_limited');
+ const rows=cooldown(); assert.equal(rows.length,1);
+ assert.deepEqual([rows[0].scope,rows[0].reason,rows[0].retry_after_s],['letterboxd','rate_limited',90],'the Watchlist 429 extends the same row with its own reason');
+ assert.match(String(rows[0].set_by),/watchlist/i,'its own writer'); assert.equal(rows[0].until_at,S3+90000,'its own expiry: the 429 time + Retry-After'); assert.equal(rows[0].updated_at,S3);
+ const model=await LetterboxdSync.readModel(env,{now:T('2026-11-21T21:50:00Z')});
+ assert.equal(model.sources.watchlist.reason,'http_429','an actual 429 is a different reason from a cooldown skip'); assert.equal(model.sources.watchlist.lastSuccessAt,new Date(S1).toISOString());
+ assert.deepEqual([current().last_attempt_at,current().last_attempt_outcome],[new Date(S3).toISOString(),'rate_limited']);
+ const event=watchlistEvent('2026-11-21T2230'); assert.equal(event.reason,'http_429');
  assert.deepEqual([current().version,current().film_count],[1,4],'still the last genuine snapshot');
 }
 
