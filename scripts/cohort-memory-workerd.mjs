@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
+import {validateArgs, validSample, validateRoundSamples, validateResults} from './cohort-memory-validation.mjs';
 
 const arg = (name, fallback) => {const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : fallback;};
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -17,6 +18,8 @@ const DUMP = path.resolve(arg('dump', path.join(os.tmpdir(), 'air764-cohort')));
 const mode = arg('mode', 'canonical'), scenario = arg('scenario', 'programme');
 const rounds = Number(arg('rounds', 3)), copies = Number(arg('concurrent', 1));
 const port = Number(arg('port', 8801)), inspector = Number(arg('inspector', 9241));
+const argProblems = validateArgs({rounds, copies, port, inspector});
+if (argProblems.length) {console.error('INVALID ARGUMENTS: ' + argProblems.join('; ')); process.exit(1);}
 const ROUTES = {programme: ['/api/programme'], watchlist: ['/api/watchlist'], finds: ['/api/catalog/available'], 'all-concurrent': ['/api/programme', '/api/watchlist', '/api/catalog/available']};
 if (!ROUTES[scenario] || !['canonical', 'legacy'].includes(mode)) throw new Error('usage: --mode canonical|legacy --scenario ' + Object.keys(ROUTES).join('|'));
 const wrangler = path.join(repo, 'node_modules/.bin/wrangler');
@@ -90,9 +93,12 @@ const ORACLE = {
 }[mode];
 const LIST_IDS = ['w1', ...Array.from({length: 1100}, (_, i) => 'c' + i), 'new1'];
 const castOf = film => film && {directors: film.directors, actors: film.actors};
-const problems = [];
 const check = (route, body, status) => {
-  const bad = message => problems.push(route + ': ' + message);
+  const found = [], bad = message => found.push(route + ': ' + message);
+  checkInto(route, body, status, bad);
+  return found;
+};
+const checkInto = (route, body, status, bad) => {
   if (status !== 200) return bad('status ' + status);
   if (!body) return bad('body is not JSON');
   const films = body.films, byId = id => (films || []).find(f => f.id === id);
@@ -110,37 +116,38 @@ const fresh = await heap();
 if (!fresh) fail('the inspector returned no heap usage for the fresh isolate');
 const base = `http://127.0.0.1:${port}`;
 const ids = {}, answers = [];
+if (!validSample(fresh)) fail('the fresh isolate heap sample is invalid: ' + JSON.stringify(fresh));
 let peakUsed = fresh.used, peakTotal = fresh.total, samples = 0, maxGap = 0, missedSamples = 0;
+const roundSamples = [];
 for (let round = 0; round < rounds; round++) {
   let running = true, last = Date.now();
-  const sampler = (async () => {while (running) {const h = await heap(); const now = Date.now(); if (!h) missedSamples++; if (h) {samples++; maxGap = Math.max(maxGap, now - last); last = now; peakUsed = Math.max(peakUsed, h.used); peakTotal = Math.max(peakTotal, h.total);} await new Promise(r => setTimeout(r, 5));}})();
+  const taken = []; roundSamples.push(taken);
+  const sampler = (async () => {while (running) {const h = await heap(); const now = Date.now(); taken.push(h); if (!h) missedSamples++; if (h) {samples++; maxGap = Math.max(maxGap, now - last); last = now; peakUsed = Math.max(peakUsed, h.used); peakTotal = Math.max(peakTotal, h.total);} await new Promise(r => setTimeout(r, 5));}})();
   const t0 = Date.now();
   const jobs = [];
   for (let c = 0; c < copies; c++) for (const route of ROUTES[scenario]) jobs.push((async () => {
     const t = Date.now(), response = await fetch(base + route), text = await response.text();
     let body = null; try {body = JSON.parse(text);} catch {}
-    check(route, body, response.status);
-    return {route, status: response.status, ms: Date.now() - t, bytes: Buffer.byteLength(text), films: Array.isArray(body?.films) ? body.films.length : null, parsed: body !== null, error: body?.error || null,
+    const found = check(route, body, response.status);
+    return {route, status: response.status, ms: Date.now() - t, bytes: Buffer.byteLength(text), films: Array.isArray(body?.films) ? body.films.length : null, parsed: body !== null, error: body?.error || null, problems: found,
       idsHash: createHash('sha256').update(JSON.stringify((body?.films || []).map(f => f.id))).digest('hex').slice(0, 12),
       castHash: createHash('sha256').update(JSON.stringify((body?.films || []).map(f => [f.id, f.directors, f.actors]))).digest('hex').slice(0, 12)};
-  })().catch(error => ({route, status: 'error', error: String(error)})));
+  })().catch(error => ({route, status: 'error', parsed: false, error: String(error), problems: [route + ': request failed: ' + String(error)]})));
   const done = await Promise.all(jobs);
   running = false; await sampler;
   answers.push({round, wallMs: Date.now() - t0, results: done});
 }
-const expectedResponses = rounds * copies * ROUTES[scenario].length;
-if (answers.flatMap(a => a.results).length !== expectedResponses) problems.push('expected ' + expectedResponses + ' responses');
-if (samples < rounds) problems.push('only ' + samples + ' valid heap samples for ' + rounds + ' rounds');
+const flat = answers.flatMap(a => a.results);
+const problems = [...validateResults(flat, rounds * copies * ROUTES[scenario].length), ...validateRoundSamples(roundSamples, rounds)];
 const afterState = fingerprint(), changed = Object.keys({...before, ...afterState}).filter(key => before[key] !== afterState[key]);
 const after = afterState;
-const flat = answers.flatMap(a => a.results);
 const summary = {mode, scenario, copies, rounds, wrangler: wranglerVersion, compatibilityDate: compat, node: process.version,
   freshUsedMiB: fresh && mb(fresh.used), freshCommittedMiB: fresh && mb(fresh.total), peakUsedMiB: mb(peakUsed), peakCommittedMiB: mb(peakTotal), samples, maxSampleGapMs: maxGap,
-  statuses: flat.map(r => r.status), parsedAll: flat.every(r => r.parsed), wallMs: answers.map(a => a.wallMs),
+  statuses: flat.map(r => r.status), parsedAll: flat.every(r => r.parsed), validSamplesPerRound: roundSamples.map(list => list.filter(validSample).length), wallMs: answers.map(a => a.wallMs),
   perRoute: Object.fromEntries([...new Set(flat.map(r => r.route))].map(route => {const rs = flat.filter(r => r.route === route); return [route, {films: rs[0].films, bytes: rs[0].bytes, idsHash: [...new Set(rs.map(r => r.idsHash))], castHash: [...new Set(rs.map(r => r.castHash))], msMin: Math.min(...rs.map(r => r.ms)), msMax: Math.max(...rs.map(r => r.ms))}];})),
   comparedD1Tables: Object.keys(before).length - 1, r2Index: before['r2:index'], noObservedStateChange: changed.length === 0, changed, missedSamples,
   workerd: workerdVersion, entry: 'dist/server/index.js (not the deployed workflow-entry.js)', bundleSha256: bundleSha, vars: Object.keys(configJson.vars),
-  ok: problems.length === 0 && changed.length === 0, problems: [...new Set(problems)].slice(0, 5),
+  ok: problems.length === 0 && changed.length === 0, problems: [...new Set(problems)].slice(0, 8),
   unobserved: ['external memory', 'ArrayBuffer memory', 'total isolate accounting', 'forced-GC retained heap']};
 console.log(JSON.stringify(summary));
 socket.close(); stop();
