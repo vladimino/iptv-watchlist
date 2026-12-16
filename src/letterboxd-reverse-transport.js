@@ -145,7 +145,8 @@ export function createReverseTransport(options={}){
    try{
     const modeRow=await env.DB.prepare('SELECT mode FROM upstream_coordination WHERE id = 1').first();
     if(!modeRow||modeRow.mode!=='enforce')return stopFailure('cooldown_not_enforced');
-    const row=await env.DB.prepare('SELECT until_at FROM upstream_cooldown WHERE scope = ?').bind('letterboxd').first();
+    // ADR 0260: a general (boxd.it / film) URL is blocked by the general row AND by any active Letterboxd class row, so the strict read covers all three keys in one statement.
+    const row=await env.DB.prepare("SELECT until_at FROM upstream_cooldown WHERE scope IN ('letterboxd', 'letterboxd:diary', 'letterboxd:watchlist') ORDER BY until_at DESC LIMIT 1").first();
     if(row&&Number(row.until_at)>Date.now())return stopFailure('upstream_cooldown',{until:Number(row.until_at)});
    }catch{return stopFailure('cooldown_unreadable');}
    return null;

@@ -1,0 +1,311 @@
+// AIR-951 (ADR 0260, Accepted, option B; DORMANT): the Letterboxd resource-class cooldown. Offline: the real migration chain plus the staged unnumbered package on a scratch sqlite D1 stand-in, injected fetch, no network.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {migrated, sql} from './prediction-d1-flow-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import * as U from '../src/upstream-cooldown.js';
+import * as Op from '../scripts/upstream-cooldown-mode-production.mjs';
+import * as Report from '../scripts/letterboxd-resource-class-evidence-report.mjs';
+
+const H = init => new Headers(init);
+const NOW = Date.parse('2026-12-16T15:41:00Z');
+const STAGED = fs.readFileSync('migrations/staged/upstream-cooldown-resource-class.sql', 'utf8');
+const DIARY = 'https://letterboxd.com/demo-user/diary/', DIARY2 = 'https://letterboxd.com/demo-user/diary/page/2/', WATCH = 'https://letterboxd.com/demo-user/watchlist/', FILM = 'https://letterboxd.com/film/heat/', BOXD = 'https://boxd.it/abc';
+const world = ({mode = 'enforce', isolation = 'off', staged = true, rows = '', onBatch = null} = {}) => {
+  const file = migrated();
+  if (staged) {const r = sqliteSync(['-bail', file], {input: STAGED, encoding: 'utf8'}); assert.equal(r.status, 0, r.stderr);}
+  if (mode) sql(file, `INSERT INTO upstream_coordination (id, mode, revision, updated_at) VALUES (1, '${mode}', 1, ${NOW})`);
+  if (mode && staged && isolation === 'on') sql(file, "UPDATE upstream_coordination SET resource_isolation='on'");
+  if (rows) sql(file, rows);
+  const batches = [];
+  const db = d1Standin(file, {onBatch, batchMeta: true});
+  const spy = {prepare: s => db.prepare(s), batch: async b => {batches.push(b.map(x => x.text)); return db.batch(b);}};
+  return {file, env: {DB: spy}, db, batches};
+};
+const rows = file => sql(file, 'SELECT scope, until_at, reason, retry_after_s, set_by FROM upstream_cooldown ORDER BY scope');
+const iso = file => sql(file, 'SELECT mode, revision, resource_isolation FROM upstream_coordination')[0];
+const answer = (url, status, headers = {}, {finalUrl = url, redirected = false, body = ''} = {}) => ({status, ok: status >= 200 && status < 300, headers: H(headers), url: finalUrl, redirected, text: async () => body});
+const CHALLENGE = {'cf-mitigated': 'challenge'};
+// One request through a fresh coordinator: guard, then the status/header record `after` exactly like the callers do.
+const request = async (env, url, response, caller = 'test') => {
+  const c = U.createCoordinator(env, {caller, now: () => NOW, traffic: false});
+  let skip = null, signal = null;
+  try {const r = await c.guard(async () => response)(url, {}); signal = await c.after(U.scopeOfUrl(url), {status: r.status, headers: r.headers, html: ''});} catch (e) {if (e.code !== 'upstream_cooldown') throw e; skip = e;}
+  return {skip, signal, c};
+};
+const probe = async (env, url) => {try {await U.createCoordinator(env, {caller: 'probe', now: () => NOW, traffic: false}).guard(async () => answer(url, 200))(url, {}); return null;} catch (e) {if (e.code !== 'upstream_cooldown') throw e; return e;}};
+
+// ---- 1. classification of a URL --------------------------------------------------------------------------------------------------------------------
+assert.equal(U.classOfUrl(DIARY), 'letterboxd:diary');
+assert.equal(U.classOfUrl(DIARY2), 'letterboxd:diary');
+assert.equal(U.classOfUrl('https://www.letterboxd.com/demo-user/diary/'), 'letterboxd:diary');
+assert.equal(U.classOfUrl(WATCH), 'letterboxd:watchlist');
+assert.equal(U.classOfUrl('https://letterboxd.com/demo-user/watchlist/page/3/'), 'letterboxd:watchlist');
+for (const general of [FILM, BOXD, 'https://letterboxd.com/demo-user/', 'https://letterboxd.com/demo-user/films/', 'https://letterboxd.com/film/diary/', 'https://letterboxd.com/cdn-cgi/challenge-platform/x', 'https://letterboxd.com/list/diary/', 'https://example.com/demo-user/diary/', 'https://api.themoviedb.org/3/x', 'http://letterboxd.com/demo-user/diary/', 'not a url', 'https://letterboxd.com/demo-user/diaryx/'])
+  assert.equal(U.classOfUrl(general), null, general);
+assert.deepEqual([...U.CLASS_KEYS], ['letterboxd:diary', 'letterboxd:watchlist']);
+assert.deepEqual([...U.WRITABLE_CLASSES], ['letterboxd:diary'], 'the Watchlist class is read-only');
+assert.deepEqual([...U.SCOPES], ['tmdb', 'letterboxd', 'wikidata'], 'the access scopes are unchanged');
+
+// ---- 2. the staged package -------------------------------------------------------------------------------------------------------------------------
+{
+  const w = world({mode: null, staged: false});
+  sql(w.file, `INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at) VALUES ('letterboxd', ${NOW + 5000}, 'challenge', NULL, 'diary', ${NOW}), ('tmdb', ${NOW + 7000}, 'rate_limited', 60, 'x', ${NOW})`);
+  sql(w.file, `INSERT INTO upstream_coordination (id, mode, revision, updated_at) VALUES (1, 'enforce', 4, ${NOW})`);
+  const before = rows(w.file);
+  assert.throws(() => sql(w.file, `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', 1, 'challenge', NULL, 'x', 1)`), /CHECK/, 'before the package a class key is refused');
+  assert.equal(sqliteSync(['-bail', w.file], {input: STAGED, encoding: 'utf8'}).status, 0);
+  assert.deepEqual(rows(w.file), before, 'existing rows are copied unchanged');
+  assert.equal(iso(w.file).resource_isolation, 'off', 'an existing coordination row reads off');
+  assert.deepEqual(sql(w.file, "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'upstream_cooldown%' ORDER BY name").map(r => r.name), ['upstream_cooldown_monotonic', 'upstream_cooldown_no_delete']);
+  sql(w.file, `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 1}, 'challenge', NULL, 'x', 1)`);
+  sql(w.file, `INSERT INTO upstream_cooldown VALUES ('letterboxd:watchlist', ${NOW + 1}, 'challenge', NULL, 'x', 1)`);
+  assert.throws(() => sql(w.file, `INSERT INTO upstream_cooldown VALUES ('letterboxd:other', 1, 'challenge', NULL, 'x', 1)`), /CHECK/);
+  assert.throws(() => sql(w.file, "UPDATE upstream_cooldown SET until_at = 0 WHERE scope = 'letterboxd:diary'"), /shortened/, 'monotonic trigger recreated');
+  assert.throws(() => sql(w.file, "DELETE FROM upstream_cooldown"), /no_delete/, 'no-delete trigger recreated');
+  assert.throws(() => sql(w.file, "UPDATE upstream_coordination SET resource_isolation = 'maybe'"), /CHECK/);
+  assert.equal(sqliteSync(['-bail', w.file], {input: STAGED, encoding: 'utf8'}).status !== 0, true, 'a second apply is refused');
+}
+
+// ---- 3. writing: a plain Diary challenge with the switch on and enforce writes ONLY the class row -----------------------------------------------------
+{
+  const w = world({isolation: 'on'});
+  const r = await request(w.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.equal(r.signal.reason, 'challenge');
+  assert.deepEqual(rows(w.file).map(x => [x.scope, x.until_at, x.reason, x.set_by]), [['letterboxd:diary', NOW + 900000, 'challenge', 'test']], 'class row only, no general row');
+  assert.equal(w.batches.length, 1); assert.ok(w.batches[0].length <= 3, 'at most three statements');
+  // reads: Diary URL and general URLs blocked by the class row; the Watchlist class is NOT blocked
+  assert.equal((await probe(w.env, DIARY2))?.key, 'letterboxd:diary');
+  assert.equal((await probe(w.env, FILM))?.key, 'letterboxd:diary', 'a general URL is blocked by ANY class row');
+  assert.equal((await probe(w.env, BOXD))?.key, 'letterboxd:diary');
+  assert.equal(await probe(w.env, WATCH), null, 'the Watchlist request is sent: the class row does not block it');
+  const e = await probe(w.env, DIARY);
+  assert.equal(e.scope, 'letterboxd'); assert.equal(e.key, 'letterboxd:diary'); assert.equal(e.reason, 'challenge'); assert.equal(e.until, NOW + 900000);
+  const direct = await U.createCoordinator(w.env, {caller: 'd', now: () => NOW}).peek('letterboxd');
+  assert.equal(direct.skip, true, 'a direct peek without a URL is a general read'); assert.equal(direct.key, 'letterboxd:diary');
+  // other scopes are independent
+  const tmdb = await U.createCoordinator(w.env, {caller: 't', now: () => NOW}).peek('tmdb'); assert.equal(tmdb.skip, false);
+}
+
+// ---- 4. everything else writes the GENERAL row ------------------------------------------------------------------------------------------------------
+const generalCases = [
+  ['a Watchlist challenge', WATCH, () => answer(WATCH, 403, CHALLENGE)],
+  ['a 429 with a challenge header', DIARY, () => answer(DIARY, 429, CHALLENGE)],
+  ['a 403 challenge with Retry-After', DIARY, () => answer(DIARY, 403, {...CHALLENGE, 'retry-after': '120'})],
+  ['a plain 429', DIARY, () => answer(DIARY, 429)],
+  ['a 429 with Retry-After', DIARY, () => answer(DIARY, 429, {'retry-after': '90'})],
+  ['a plain 403', DIARY, () => answer(DIARY, 403)],
+  ['a general URL challenge', FILM, () => answer(FILM, 403, CHALLENGE)],
+  ['a boxd.it challenge', BOXD, () => answer(BOXD, 403, CHALLENGE)],
+  ['a redirect to the Watchlist class', DIARY, () => answer(DIARY, 403, CHALLENGE, {finalUrl: WATCH, redirected: true})],
+  ['a redirect to another host', DIARY, () => answer(DIARY, 403, CHALLENGE, {finalUrl: 'https://example.com/diary/', redirected: true})],
+  ['a redirect to /cdn-cgi/', DIARY, () => answer(DIARY, 403, CHALLENGE, {finalUrl: 'https://letterboxd.com/cdn-cgi/challenge-platform/x', redirected: true})],
+  ['an unparseable final URL', DIARY, () => answer(DIARY, 403, CHALLENGE, {finalUrl: 'not a url', redirected: true})],
+  ['a response without a final URL', DIARY, () => answer(DIARY, 403, CHALLENGE, {finalUrl: ''})]
+];
+for (const [name, url, make] of generalCases) {
+  const w = world({isolation: 'on'});
+  await request(w.env, url, make());
+  assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], name + ' writes the general row only');
+  assert.equal(iso(w.file).resource_isolation, 'on', name + ' with no class row active does not revoke');
+}
+{ // no context at all (a caller that did not fetch through the coordinator): general
+  const w = world({isolation: 'on'});
+  const c = U.createCoordinator(w.env, {caller: 'bare', now: () => NOW, traffic: false});
+  await c.after('letterboxd', {status: 403, headers: H(CHALLENGE), html: ''});
+  assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], 'missing request context is general');
+}
+// switch off, observe, off: no class row
+for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column absent', {staged: false}]]) {
+  const w = world(opts);
+  await request(w.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], name + ': general row, today\'s behaviour');
+}
+{
+  const w = world({mode: 'observe', isolation: 'on'});
+  const r = await request(w.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], 'observe writes general as today');
+  assert.equal(w.batches.length, 0, 'observe stays a single statement'); assert.equal(r.skip, null);
+  const again = await request(w.env, DIARY, answer(DIARY, 200)); assert.equal(again.skip, null, 'observe skips nothing');
+}
+{
+  const w = world({mode: null});
+  sql(w.file, "SELECT 1");
+  const log = []; const calls = w.db.calls;
+  const before = calls.queries;
+  await request(w.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.equal(rows(w.file).length, 0, 'off writes nothing'); assert.equal(calls.queries - before, 1, 'off reads only the mode row');
+}
+
+// ---- 5. the live fence: a cached switch cannot write a class row after it went off; general active => general extension --------------------------------
+{
+  let flip = null;
+  const w = world({isolation: 'on', onBatch: () => flip && flip()});
+  flip = () => {flip = null; sql(w.file, "UPDATE upstream_coordination SET resource_isolation='off', revision=revision+1");};
+  const r = await request(w.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.equal(r.signal.reason, 'challenge');
+  assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], 'the cached `on` could not write a class row after the switch went off: the fenced no-op became a general write');
+  assert.equal(w.batches.at(-1).length, 2);
+}
+{ // a same-class late reply while a general row became active meanwhile extends the general row
+  const w = world({isolation: 'on'});
+  const c = U.createCoordinator(w.env, {caller: 'late', now: () => NOW, traffic: false});
+  const r = answer(DIARY, 403, CHALLENGE);
+  await c.guard(async () => {sql(w.file, `INSERT INTO upstream_cooldown VALUES ('letterboxd', ${NOW + 60000}, 'rate_limited', NULL, 'watchlist', ${NOW})`); return r;})(DIARY, {});
+  await c.after('letterboxd', {status: 403, headers: r.headers, html: ''});
+  assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], 'no class row while a general row is active');
+  assert.equal(rows(w.file)[0].until_at, NOW + 900000, 'the general row is extended');
+}
+
+// ---- 6. escalation: a sibling signal folds every active class deadline and revokes the switch --------------------------------------------------------
+{
+  const w = world({isolation: 'on', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 800000}, 'challenge', NULL, 'diary', ${NOW})`});
+  // a Watchlist 429 (Retry-After 60) while only the Diary class row is active: the Watchlist request is sent (R1), its 429 escalates
+  const r = await request(w.env, WATCH, answer(WATCH, 429, {'retry-after': '60'}), 'watchlist');
+  assert.equal(r.skip, null, 'the Watchlist request is sent while only the Diary class row is active');
+  const g = rows(w.file).find(x => x.scope === 'letterboxd');
+  assert.equal(g.until_at, NOW + 800000, 'general until = MAX(signal deadline, active class rows)');
+  assert.deepEqual(iso(w.file), {mode: 'enforce', revision: 2, resource_isolation: 'off'}, 'the switch is revoked durably, revision + 1');
+  assert.ok(w.batches.at(-1).length <= 3);
+  // escalation stands: after the general row expires a class write is not restored
+  const later = world({isolation: 'off'});
+  await request(later.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.deepEqual(rows(later.file).map(x => x.scope), ['letterboxd']);
+}
+{ // a signal on a non-Diary request with the switch already revoked folds but does not revoke again
+  const w = world({isolation: 'off', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 800000}, 'challenge', NULL, 'diary', ${NOW})`});
+  await request(w.env, WATCH, answer(WATCH, 403, CHALLENGE), 'watchlist');
+  assert.equal(rows(w.file).find(x => x.scope === 'letterboxd').until_at, NOW + 900000);
+  assert.equal(iso(w.file).revision, 1, 'no second revocation');
+}
+{ // a Diary 429 while a Diary class row is active: general write folded, the switch stays on
+  const w = world({isolation: 'on', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 800000}, 'challenge', NULL, 'diary', ${NOW})`});
+  await request(w.env, DIARY, answer(DIARY, 429, {'retry-after': '60'}), 'diary-late');
+  assert.equal(iso(w.file).resource_isolation, 'on');
+}
+
+// ---- 7. reads honour an existing class row whatever the switch says ----------------------------------------------------------------------------------
+{
+  const row = `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 500000}, 'challenge', NULL, 'diary', ${NOW})`;
+  for (const [name, opts] of [['switch off', {isolation: 'off'}], ['switch on', {isolation: 'on'}]]) {
+    const w = world({...opts, rows: row});
+    assert.equal((await probe(w.env, DIARY))?.key, 'letterboxd:diary', name);
+    assert.equal((await probe(w.env, FILM))?.key, 'letterboxd:diary', name);
+    assert.equal(await probe(w.env, WATCH), null, name);
+  }
+  // the ONE read statement carries at most three primary keys and returns the latest blocking row
+  const w = world({isolation: 'off', rows: `${row}; INSERT INTO upstream_cooldown VALUES ('letterboxd', ${NOW + 700000}, 'rate_limited', 60, 'w', ${NOW})`});
+  const seen = []; const spy = {prepare: s => {seen.push(s); return w.db.prepare(s);}, batch: b => w.db.batch(b)};
+  const g = await U.readLetterboxdBlock({DB: spy}, null, NOW);
+  assert.equal(g.key, 'letterboxd'); assert.equal(g.until, NOW + 700000);
+  assert.equal(seen.filter(s => /FROM upstream_cooldown/.test(s)).length, 1, 'one statement');
+  assert.equal(await U.readLetterboxdBlock(w.env, 'letterboxd:watchlist', NOW + 800000), null);
+  // an observe coordinator reads the general row only
+  const ow = world({mode: 'observe', rows: row});
+  const peek = await U.createCoordinator(ow.env, {caller: 'o', now: () => NOW}).peek('letterboxd', {url: FILM}); assert.equal(peek.skip, false); assert.equal(peek.wouldSkip, undefined, 'observe: general row only, as today');
+}
+
+// ---- 8. failures: fenced no-op vs a real D1 error ------------------------------------------------------------------------------------------------------
+{
+  const w = world({isolation: 'on'});
+  let failed = 0;
+  const flaky = {prepare: s => w.db.prepare(s), batch: async b => {failed++; throw new Error('D1_ERROR: boom');}};
+  const c = U.createCoordinator({DB: flaky}, {caller: 'flaky', now: () => NOW, traffic: false});
+  const r = answer(DIARY, 403, CHALLENGE);
+  await c.guard(async () => r)(DIARY, {});
+  const signal = await c.after('letterboxd', {status: 403, headers: r.headers, html: ''});
+  assert.equal(signal.reason, 'challenge'); assert.equal(failed, 1);
+  assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], 'one separate general-only attempt after a real D1 error; no class row');
+  assert.equal(iso(w.file).resource_isolation, 'on', 'a general-only fallback is not a revocation');
+  const dead = {prepare: () => ({bind: () => ({run: async () => {throw new Error('down');}}), run: async () => {throw new Error('down');}, first: async () => {throw new Error('down');}}), batch: async () => {throw new Error('down');}};
+  const out = await U.writeLetterboxd({DB: dead}, {reason: 'challenge', seconds: 900, retryAfter: null}, 'x', NOW, {classKey: 'letterboxd:diary', isolation: 'on'});
+  assert.equal(out.ok, false, 'no promised write under an outage');
+}
+
+// ---- 9. old code on the new schema, new code on the old schema ------------------------------------------------------------------------------------------
+{
+  const old = world({staged: false, isolation: 'off'});
+  assert.equal(await U.readIsolation(old.env), 'absent', 'an absent column is isolation off');
+  const mode = await U.readMode(old.env); assert.equal(mode, 'enforce', 'the mode is never changed by an absent column');
+  await request(old.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.deepEqual(rows(old.file).map(x => x.scope), ['letterboxd']);
+  assert.equal((await probe(old.env, DIARY))?.key, 'letterboxd', 'new code on the old schema still skips on the general row');
+  // old code on the new schema: the legacy single-statement write and read of the general row keep working
+  const fresh = world({isolation: 'on'});
+  const legacy = await U.writeCooldown(fresh.env, 'letterboxd', {reason: 'challenge', seconds: 60, retryAfter: null}, 'old', NOW);
+  assert.equal(legacy, true); assert.equal((await U.readCooldown(fresh.env, 'letterboxd', NOW))?.reason, 'challenge');
+  assert.equal(await U.readMode(fresh.env), 'enforce');
+}
+
+// ---- 10. the operator: switch, receipt, fold -----------------------------------------------------------------------------------------------------------
+{
+  const w = world({isolation: 'off'});
+  const run = (cmd, params, now = NOW + 1000) => Op.execute(cmd, {binding: w.db, now, ctx: {track() {}}, params: {operatorSha256: Op.operatorSha256(), ...params}});
+  const status = await Op.execute('status', {binding: w.db, now: NOW});
+  assert.equal(status.isolation, 'off'); assert.equal(status.receipt.maxClassUntil, null);
+  await assert.rejects(() => run('switch', {isolation: 'on', expectRevision: 1}), e => e.reason === 'evidence_report_required');
+  await assert.rejects(() => run('switch', {isolation: 'on', expectRevision: 1, evidenceReport: 'no date here at all'}), e => e.reason === 'evidence_report_required');
+  await assert.rejects(() => run('switch', {isolation: 'on', expectRevision: 9, evidenceReport: 'https://example.invalid/report-2026-12-20'}), e => e.reason === 'revision_moved');
+  const on = await run('switch', {isolation: 'on', expectRevision: 1, evidenceReport: 'https://example.invalid/report-2026-12-20'});
+  assert.equal(on.writeState, 'committed'); assert.deepEqual(iso(w.file), {mode: 'enforce', revision: 2, resource_isolation: 'on'});
+  await assert.rejects(() => run('switch', {isolation: 'on', expectRevision: 2, evidenceReport: 'https://example.invalid/report-2026-12-20'}), e => e.reason === 'already_set');
+  await assert.rejects(() => run('fold', {expectRevision: 2}), e => e.reason === 'isolation_not_off');
+  await request(w.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.equal(rows(w.file)[0].scope, 'letterboxd:diary');
+  const off = await run('switch', {isolation: 'off', expectRevision: 2});
+  assert.equal(off.after.receipt.revision, 3); assert.equal(off.after.receipt.maxClassUntil, new Date(NOW + 900000).toISOString()); assert.equal(off.after.receipt.provenance.key, 'letterboxd:diary');
+  await assert.rejects(() => run('fold', {expectRevision: 2}), e => e.reason === 'revision_moved', 'a stale receipt cannot fold');
+  const folded = await run('fold', {expectRevision: 3});
+  assert.equal(folded.writeState, 'committed');
+  assert.deepEqual(rows(w.file).map(x => [x.scope, x.until_at]), [['letterboxd', NOW + 900000], ['letterboxd:diary', NOW + 900000]], 'general = MAX(general, latest class), the class row untouched');
+  assert.equal(iso(w.file).revision, 3, 'the fold does not move the control row');
+  // a re-enable or a mode change invalidates the receipt (revision moves)
+  await run('switch', {isolation: 'on', expectRevision: 3, evidenceReport: 'https://example.invalid/report-2026-12-21'});
+  await assert.rejects(() => run('fold', {expectRevision: 3}), e => e.reason === 'isolation_not_off', 'a re-enable invalidates the receipt');
+  // the argument forms
+  const A = (...a) => ['node', 'x', ...a], SHA = Op.operatorSha256();
+  assert.deepEqual(Op.parseArgs(A('--switch', '--target', 'iptv', '--confirm', 'set', '--isolation', 'off', '--expect-revision', '3', '--operator-sha256', SHA)).params, {expectRevision: 3, operatorSha256: SHA, isolation: 'off', evidenceReport: null});
+  assert.throws(() => Op.parseArgs(A('--switch', '--target', 'iptv', '--confirm', 'set', '--isolation', 'on', '--expect-revision', '3', '--operator-sha256', SHA)), e => e.reason === 'usage', 'on needs the evidence report');
+  assert.throws(() => Op.parseArgs(A('--fold', '--target', 'iptv', '--confirm', 'set', '--isolation', 'off', '--expect-revision', '3', '--operator-sha256', SHA)), e => e.reason === 'usage');
+  assert.throws(() => Op.parseArgs(A('--set', '--target', 'iptv', '--confirm', 'set', '--mode', 'off', '--isolation', 'off', '--expect-revision', '3', '--operator-sha256', SHA)), e => e.reason === 'usage');
+}
+{ // class rows are legitimate keys for the mode operator; an unknown key is still an anomaly
+  const w = world({isolation: 'off', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 500000}, 'challenge', NULL, 'diary', ${NOW})`});
+  const status = await Op.execute('status', {binding: w.db, now: NOW});
+  assert.equal(status.decisions.off, 'apply'); assert.equal(status.receipt.provenance.key, 'letterboxd:diary');
+}
+
+// ---- 11. the evidence report: observed / contrary / unknown --------------------------------------------------------------------------------------------
+{
+  const slot = (key, due, ratings, watchlist) => ({slotKey: key, dueAt: due, ratings, watchlist});
+  const diary = {outcome: 'blocked', reason: 'challenge_page_1'};
+  const ok = {outcome: 'no_change', reason: ''};
+  const empty = Report.evaluate([]); assert.equal(empty.status, 'no_evidence'); assert.equal(empty.activation, false);
+  const supports = Report.evaluate([slot('a', '2026-12-10T10:30:00Z', diary, ok), slot('b', '2026-12-10T16:30:00Z', diary, {outcome: 'committed', reason: ''})], {enforcementSince: '2026-12-15T16:31:00Z'});
+  assert.equal(supports.status, 'supports'); assert.equal(supports.e1.divergentSlots, 2); assert.equal(supports.coverageComplete, true);
+  const unknown = Report.evaluate([slot('a', '2026-12-10T10:30:00Z', diary, ok), slot('b', '2026-12-10T16:30:00Z', diary, {outcome: 'rate_limited', reason: 'upstream_cooldown'})]);
+  assert.equal(unknown.status, 'insufficient'); assert.equal(unknown.e2.unknown, 1); assert.equal(unknown.coverageComplete, false, 'unknown is never the absence of contrary evidence');
+  const contrary = Report.evaluate([slot('a', '2026-12-10T10:30:00Z', diary, ok), slot('b', '2026-12-10T16:30:00Z', diary, {outcome: 'rate_limited', reason: 'http_429'})]);
+  assert.equal(contrary.status, 'contrary');
+  const postOnly = Report.evaluate([slot('a', '2026-12-16T04:30:00Z', diary, ok)], {enforcementSince: '2026-12-15T16:31:00Z'});
+  assert.equal(postOnly.status, 'insufficient'); assert.ok(postOnly.reasons.includes('e1_unreachable_option_b_stays_inert'), 'E1 comes only from pre-enforcement history');
+  const flat = Report.evaluate([{slot_key: 'a', due_at: '2026-12-10T10:30:00Z', ratings_outcome: 'blocked', ratings_reason: 'challenge', watchlist_outcome: 'committed', watchlist_reason: null}]);
+  assert.equal(flat.status, 'supports', 'the flat L0 export shape');
+  assert.match(Report.markdown(supports), /Activation: false/);
+}
+
+// ---- 12. telemetry: `resourceClass` distinct from the traffic HTTP class ---------------------------------------------------------------------------------
+{
+  const lines = []; const log = console.log; console.log = l => lines.push(String(l));
+  try {
+    const w = world({isolation: 'on'});
+    await request(w.env, DIARY, answer(DIARY, 403, CHALLENGE), 'diary');
+    await probe(w.env, DIARY);
+  } finally {console.log = log;}
+  const events = lines.filter(l => l.includes('"upstream_cooldown"')).map(l => JSON.parse(l));
+  assert.ok(events.some(e => e.decision === 'written' && e.resourceClass === 'letterboxd:diary'), 'the class write is reported with resourceClass');
+  assert.ok(events.some(e => e.decision === 'skipped' && e.resourceClass === 'letterboxd:diary'), 'the class skip is reported with resourceClass');
+  assert.equal(events.every(e => e.class === undefined), true, 'the traffic `class` field is not reused');
+}
+console.log('upstream-cooldown-resource-class: ok');

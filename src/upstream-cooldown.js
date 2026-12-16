@@ -11,6 +11,9 @@
 // Fail-safe (ADR 0211): an absent table, an unreadable mode row or a failed cooldown read means `off` for that call; a failed cooldown write is swallowed and the caller's
 // local backoff still applies. Coordination never blocks production work and never makes a caller more aggressive than today.
 //
+// ADR 0260 (Accepted, option B; DORMANT): a COOLDOWN KEY is an access scope or `letterboxd:diary` / `letterboxd:watchlist`. `letterboxd` stays the GENERAL key. A class row is written only while
+// the owner switch `upstream_coordination.resource_isolation` is `on`, mode is `enforce`, the request and its final URL are the same Diary page and the answer is a plain challenge; every other
+// signal writes the general row. Reads (enforce only) honour every active class row regardless of the switch. See docs/reference/integrations/upstream-cooldown.md.
 // READ-ONLY CALLERS (the TMDB status probe) call `peek`, which never writes; only `after` writes, and only a writer path calls it.
 // The module imports nothing: the Worker bundle scopes it as `UpstreamCooldown` (build.mjs), and a bundled caller cannot import. The challenge test is therefore a
 // COPY of `isChallenge` in src/letterboxd-identity.js; tests/upstream-cooldown.mjs asserts the two agree on every shape.
@@ -27,6 +30,11 @@ export const RETRY_AFTER_MAX_S = 3600;
 export const DEFAULT_429_S = 300;
 export const DEFAULT_BLOCK_S = 900;
 
+export const CLASS_KEYS = Object.freeze(['letterboxd:diary', 'letterboxd:watchlist']);
+export const COOLDOWN_KEYS = Object.freeze(['tmdb', 'letterboxd', ...CLASS_KEYS, 'wikidata']);
+export const WRITABLE_CLASSES = Object.freeze(['letterboxd:diary']); // `letterboxd:watchlist` is a read-only class: a Watchlist challenge stays general (ADR 0260 decision 1)
+export const ISOLATION_VALUES = Object.freeze(['off', 'on']);
+
 const HOSTS = Object.freeze({
   'api.themoviedb.org': 'tmdb',
   'letterboxd.com': 'letterboxd',
@@ -41,6 +49,20 @@ export function scopeOfUrl(input) {
   try {url = input instanceof URL ? input : new URL(String(input));} catch {return null;}
   if (url.protocol !== 'https:') return null;
   return HOSTS[url.hostname] || null;
+}
+
+// The Letterboxd resource class of a URL, or null (= general): only a Letterboxd HTML host and only `/<user>/diary/...` or `/<user>/watchlist/...`. boxd.it, film pages, member pages,
+// lists, `/cdn-cgi/` and anything unparseable are general (ADR 0260 decision 1).
+const RESERVED_FIRST_SEGMENTS = new Set(['film', 'films', 'list', 'lists', 'member', 'members', 'cdn-cgi', 's', 'csi', 'ajax', 'api', 'pro', 'journal', 'settings', 'search', 'actor', 'director']);
+export function classOfUrl(input) {
+  let url;
+  try {url = input instanceof URL ? input : new URL(String(input));} catch {return null;}
+  if (url.protocol !== 'https:' || (url.hostname !== 'letterboxd.com' && url.hostname !== 'www.letterboxd.com')) return null;
+  const parts = url.pathname.split('/');
+  if (parts.length < 3 || parts[0] !== '' || !parts[1] || RESERVED_FIRST_SEGMENTS.has(parts[1].toLowerCase())) return null;
+  if (parts[2] === 'diary' && (parts.length === 3 || parts[3] === '' || parts[3] === 'page' || parts[3] === 'for' || parts[3] === 'film')) return 'letterboxd:diary';
+  if (parts[2] === 'watchlist' && (parts.length === 3 || parts[3] === '' || parts[3] === 'page' || parts[3] === 'by' || parts[3] === 'on')) return 'letterboxd:watchlist';
+  return null;
 }
 
 // Retry-After as seconds: a non-negative integer of seconds or an HTTP date. Anything else is absent.
@@ -120,6 +142,29 @@ export async function readCooldown(env, scope, now = Date.now()) {
   } catch {return null;}
 }
 
+// The owner switch, read in its OWN statement and only when the mode is `enforce` (ADR 0260 decision 7): `on`, `off`, or `absent` (an absent column, an absent row or a failed read: isolation is off and the mode is never changed).
+export async function readIsolation(env) {
+  const db = dbOf(env);
+  if (!db) return 'absent';
+  try {
+    const row = await db.prepare('SELECT resource_isolation FROM upstream_coordination WHERE id = 1').first();
+    return row && ISOLATION_VALUES.includes(row.resource_isolation) ? row.resource_isolation : 'absent';
+  } catch {return 'absent';}
+}
+
+// ENFORCE read of the Letterboxd keys in ONE statement (at most three primary-key rows): a class request is blocked by the general row or its own class row; a general URL (or a read with no URL) by the
+// general row or ANY class row. Returns the blocking row with the latest expiry as {scope:'letterboxd', key, until, reason, retryAfter} or null. Independent of the switch (ADR 0260 decision 4).
+export async function readLetterboxdBlock(env, klass, now = Date.now()) {
+  const db = dbOf(env);
+  if (!db) return null;
+  const keys = klass ? ['letterboxd', klass] : ['letterboxd', ...CLASS_KEYS];
+  try {
+    // One statement, at most three primary-key rows, the latest ACTIVE one first.
+    const row = await db.prepare(`SELECT scope, until_at, reason, retry_after_s FROM upstream_cooldown WHERE scope IN (${keys.map(() => '?').join(', ')}) AND until_at > ? ORDER BY until_at DESC LIMIT 1`).bind(...keys, now).first();
+    return row ? {scope: 'letterboxd', key: row.scope, until: Number(row.until_at), reason: row.reason, retryAfter: row.retry_after_s ?? null} : null;
+  } catch {return null;}
+}
+
 // The monotonic write: commutative, so concurrent writers never shorten a cooldown; the reason and Retry-After follow the latest until_at only.
 export const WRITE_SQL = `INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at) VALUES (?, ?, ?, ?, ?, ?)
  ON CONFLICT(scope) DO UPDATE SET
@@ -138,10 +183,49 @@ export async function writeCooldown(env, scope, signal, setBy, now = Date.now())
   } catch {return false;}
 }
 
+// ADR 0260 decision 5: the ENFORCE write for the Letterboxd scope, one atomic D1 batch of at most three statements. `classKey` is a class to try (the live fence is inside the statement);
+// otherwise the general row is written with `until_at = MAX(signal deadline, every active class row)` and, when `revoke` is set and a class row is active, the switch is revoked in the same batch.
+const CLASS_LIST_SQL = CLASS_KEYS.map(key => `'${key}'`).join(', ');
+const UPSERT_TAIL = ` ON CONFLICT(scope) DO UPDATE SET
+  reason = CASE WHEN excluded.until_at > until_at THEN excluded.reason ELSE reason END,
+  retry_after_s = CASE WHEN excluded.until_at > until_at THEN excluded.retry_after_s ELSE retry_after_s END,
+  set_by = CASE WHEN excluded.until_at > until_at THEN excluded.set_by ELSE set_by END,
+  until_at = MAX(until_at, excluded.until_at),
+  updated_at = MAX(updated_at, excluded.updated_at)`;
+const FENCE_SQL = `EXISTS (SELECT 1 FROM upstream_coordination WHERE id = 1 AND mode = 'enforce' AND resource_isolation = 'on') AND NOT EXISTS (SELECT 1 FROM upstream_cooldown WHERE scope = 'letterboxd' AND until_at > ?)`;
+const GENERAL_FOLD_SQL = `INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at)
+ SELECT 'letterboxd', MAX(?, COALESCE((SELECT MAX(until_at) FROM upstream_cooldown WHERE scope IN (${CLASS_LIST_SQL}) AND until_at > ?), 0)), ?, ?, ?, ? WHERE `;
+const REVOKE_SQL = `UPDATE upstream_coordination SET resource_isolation = 'off', revision = revision + 1, updated_at = ?
+ WHERE id = 1 AND resource_isolation = 'on' AND EXISTS (SELECT 1 FROM upstream_cooldown WHERE scope IN (${CLASS_LIST_SQL}) AND until_at > ?)`;
+
+export async function writeLetterboxd(env, signal, setBy, now, {classKey = null, revoke = false, isolation = 'absent'} = {}) {
+  const db = dbOf(env);
+  if (!db || !signal) return {ok: false, key: null, revoked: false};
+  const until = now + signal.seconds * 1000, by = String(setBy || 'unknown').slice(0, 64);
+  const general = where => db.prepare(GENERAL_FOLD_SQL + where + UPSERT_TAIL);
+  const generalArgs = [until, now, signal.reason, signal.retryAfter, by, now];
+  try {
+    if (classKey && WRITABLE_CLASSES.includes(classKey)) {
+      const klass = db.prepare(`INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at) SELECT ?, ?, ?, ?, ?, ? WHERE ${FENCE_SQL}${UPSERT_TAIL}`).bind(classKey, until, signal.reason, signal.retryAfter, by, now, now);
+      const fallback = general(`NOT (${FENCE_SQL})`).bind(...generalArgs, now);
+      const [first] = await db.batch([klass, fallback]);
+      return first?.meta?.changes > 0 ? {ok: true, key: classKey, revoked: false} : {ok: true, key: 'letterboxd', revoked: false, fenced: true};
+    }
+    const statements = [general('1').bind(...generalArgs)];
+    if (revoke && isolation !== 'absent') statements.push(db.prepare(REVOKE_SQL).bind(now, now));
+    const results = await db.batch(statements);
+    return {ok: true, key: 'letterboxd', revoked: statements.length > 1 && results[1]?.meta?.changes > 0};
+  } catch {
+    // A real D1/SQL error: one separate GENERAL-only attempt (no promise of a write under an outage); a failed fallback is reported as not written.
+    try {await db.prepare(WRITE_SQL).bind('letterboxd', until, signal.reason, signal.retryAfter, by, now).run(); return {ok: true, key: 'letterboxd', revoked: false, fallback: true};} catch {return {ok: false, key: null, revoked: false};}
+  }
+}
+
 // Thrown by `fetch` when an enforced cooldown skips the request. The caller maps it to its own not-now path; it is never a failure of the entity.
 export class UpstreamCooldownSkip extends Error {
-  constructor(scope, until, reason) {
+  constructor(scope, until, reason, key = null) {
     super('upstream_cooldown');
+    this.key = key || scope; // the cooldown key that blocked (an access scope or a class key)
     this.name = 'UpstreamCooldownSkip';
     this.code = 'upstream_cooldown';
     this.scope = scope;
@@ -164,6 +248,21 @@ export function createCoordinator(env, {caller, now = () => Date.now(), traffic:
   const stats = {skipped: 0, wouldSkip: 0, written: 0, writeFailed: 0};
   const counts = new Map();
   const recorded = new WeakMap(); // response headers object -> the signal already recorded for that response: a response is recorded once
+  // ADR 0260 decision 3: the REQUEST-BOUND context of a response, recorded by `guard`/`fetch` (never selected by a caller), keyed by the response headers object like `recorded`. `after` resolves the
+  // class from it; a response without context (a caller that did not fetch through this coordinator) is general.
+  const context = new WeakMap();
+  let isolationPromise = null;
+  const isolation = () => (isolationPromise ||= readIsolation(env)); // read once per coordinator, only in enforce; the live fence of the write statement is the authority
+  const remember = (url, response) => {
+    try {if (response && response.headers && typeof response.headers === 'object') context.set(response.headers, {requestUrl: String(url), finalUrl: response.url ? String(response.url) : '', redirected: response.redirected === true});} catch { /* no context: general */ }
+  };
+  // The class a RESPONSE belongs to: request and final URL must be the same listed class on a Letterboxd host; anything else is general (null).
+  const resolvedClass = key => {
+    const ctx = key ? context.get(key) : null;
+    if (!ctx || !ctx.finalUrl) return null;
+    const asked = classOfUrl(ctx.requestUrl);
+    return asked && asked === classOfUrl(ctx.finalUrl) ? asked : null;
+  };
   const record = (decision, scope, extra = {}) => {
     const key = decision + ':' + scope;
     const n = (counts.get(key) || 0) + 1;
@@ -193,15 +292,17 @@ export function createCoordinator(env, {caller, now = () => Date.now(), traffic:
     // Is coordination on for this run (observe or enforce)? A caller reads a bounded body only when it is.
     async active() {return (await mode()) !== 'off';},
     // Read-only: is the scope cooling? In `off` nothing but the mode row is read. In `observe` the decision is counted and nothing is skipped.
-    async peek(scope) {
+    // `url` (optional, ADR 0260 decision 4): the request about to be sent; without it a Letterboxd read is a GENERAL read (blocked by the general row or any class row).
+    async peek(scope, {url = null} = {}) {
       const m = await mode();
       if (m === 'off') return {mode: m, skip: false, until: null, reason: null};
-      const cooling = await readCooldown(env, scope, now());
+      const cooling = m === 'enforce' && scope === 'letterboxd' ? await readLetterboxdBlock(env, url ? classOfUrl(url) : null, now()) : await readCooldown(env, scope, now());
       if (!cooling) return {mode: m, skip: false, until: null, reason: null};
-      if (m === 'observe') {stats.wouldSkip++; record('would_skip', scope, {reason: cooling.reason}); return {mode: m, skip: false, wouldSkip: true, until: cooling.until, reason: cooling.reason};}
+      const key = cooling.key || scope;
+      if (m === 'observe') {stats.wouldSkip++; record('would_skip', scope, {reason: cooling.reason}); return {mode: m, skip: false, wouldSkip: true, until: cooling.until, reason: cooling.reason, key};}
       stats.skipped++;
-      record('skipped', scope, {reason: cooling.reason});
-      return {mode: m, skip: true, until: cooling.until, reason: cooling.reason};
+      record('skipped', scope, {reason: cooling.reason, ...(key !== scope ? {resourceClass: key} : {})});
+      return {mode: m, skip: true, until: cooling.until, reason: cooling.reason, key};
     },
     // Writer paths only: record the response of a request that WAS sent. A 404, a 5xx and a success write nothing.
     async after(scope, response) {
@@ -213,8 +314,18 @@ export function createCoordinator(env, {caller, now = () => Date.now(), traffic:
       const signal = classifySignal({status: response.status, headers: response.headers, html: response.html || ''}, now());
       if (!signal) return null;
       if (key) recorded.set(key, signal);
-      const ok = await writeCooldown(env, scope, signal, caller, now());
-      if (ok) {stats.written++; record('written', scope, {reason: signal.reason, seconds: signal.seconds});} else {stats.writeFailed++; record('write_failed', scope, {reason: signal.reason});}
+      let written = null, wroteKey = scope, extra = {};
+      if (m === 'enforce' && scope === 'letterboxd') {
+        // ADR 0260 decision 5. A class write needs a plain challenge (not a 429, no valid Retry-After) on a Diary request whose final URL is the same Diary class, and the switch `on`; everything else is general.
+        const iso = await isolation();
+        const asked = key && context.get(key) ? classOfUrl(context.get(key).requestUrl) : null;
+        const plainChallenge = signal.reason === 'challenge' && response.status !== 429 && signal.retryAfter === null;
+        const classKey = iso === 'on' && plainChallenge && resolvedClass(key) === 'letterboxd:diary' ? 'letterboxd:diary' : null;
+        const result = await writeLetterboxd(env, signal, caller, now(), {classKey, revoke: asked !== 'letterboxd:diary', isolation: iso});
+        written = result.ok; wroteKey = result.key || scope;
+        extra = {...(wroteKey !== 'letterboxd' ? {resourceClass: wroteKey} : {}), ...(result.revoked ? {revoked: true} : {}), ...(result.fenced ? {fenced: true} : {}), ...(result.fallback ? {fallback: true} : {})};
+      } else written = await writeCooldown(env, scope, signal, caller, now());
+      if (written) {stats.written++; record('written', scope, {reason: signal.reason, seconds: signal.seconds, ...extra});} else {stats.writeFailed++; record('write_failed', scope, {reason: signal.reason});}
       return signal;
     },
     // For callers that read the body themselves (the bounded Letterboxd/TMDB fetches): a fetch that only PEEKS (a skip throws UpstreamCooldownSkip) and carries the coordinator,
@@ -224,12 +335,13 @@ export function createCoordinator(env, {caller, now = () => Date.now(), traffic:
       const guarded = async (url, init) => {
         const scope = scopeOfUrl(url);
         if (scope) {
-          const gate = await self.peek(scope);
-          if (gate.skip) throw new UpstreamCooldownSkip(scope, gate.until, gate.reason);
+          const gate = await self.peek(scope, {url});
+          if (gate.skip) throw new UpstreamCooldownSkip(scope, gate.until, gate.reason, gate.key);
         }
         if (!scope) return fetchImpl(url, init);
         let response;
         try {response = await fetchImpl(url, init);} catch (error) {traffic(scope, 'transport'); throw error;}
+        remember(url, response);
         traffic(scope, response);
         return response;
       };
@@ -239,10 +351,11 @@ export function createCoordinator(env, {caller, now = () => Date.now(), traffic:
     // A guarded fetch for a writer path. `fetchImpl` is the caller's own (tests inject one). A skip throws UpstreamCooldownSkip; nothing else changes about the response.
     async fetch(fetchImpl, url, init, {scope = scopeOfUrl(url)} = {}) {
       if (!scope) return fetchImpl(url, init);
-      const gate = await this.peek(scope);
-      if (gate.skip) throw new UpstreamCooldownSkip(scope, gate.until, gate.reason);
+      const gate = await this.peek(scope, {url});
+      if (gate.skip) throw new UpstreamCooldownSkip(scope, gate.until, gate.reason, gate.key);
       let response;
       try {response = await fetchImpl(url, init);} catch (error) {traffic(scope, 'transport'); throw error;}
+      remember(url, response);
       traffic(scope, response);
       // The status and the headers are recorded first and on their own (a known signal never waits for a body). A non-ok answer is then read as a bounded prefix of the ORIGINAL response
       // (no clone: a tee's cancellation can depend on the other, unread branch): the callers of `fetch` do not use a non-ok body, so consuming it costs them nothing. An ok answer is the
