@@ -1,116 +1,140 @@
-# ADR 0261: Interrupted Discovery recovery is admitted by atomic lease takeover and pinned, coherent D1 facts, not by a veto on a foreign unfinished status
+# ADR 0261: A same-generation foreign unfinished `cheap_pass` status is no veto on interrupted Discovery recovery; the D1 recovery-proof snapshot and its pinned admission decide
 
 **Status:** Proposed  
 **Original decision date:** unknown (direction recorded 2026-12-16, not yet an accepted ADR)  
-**Recorded at:** 2026-12-16, design pinned to `main` `dd79b61`  
+**Recorded at:** 2026-12-16, design pinned to `main` `b56c54c` and revised after the independent design review of the same day  
 **Approval source:** not documented. Direction only: [owner direction approving concept D on AIR-952](https://trello.com/c/WT9qE01C#comment-6b224b03112cfa5768eb6c7e), after the [independent Concept Review](https://trello.com/c/WT9qE01C#comment-6b22427b195ef8b58f2abebf). This is not a final Accepted ADR and not a production GO; final acceptance needs the independent design review of this PR and a recorded owner decision.  
 **Related work:** [AIR-952](https://trello.com/c/WT9qE01C); [AIR-880](https://trello.com/c/F525Ultr) and [AIR-881](https://trello.com/c/blyeiGNq) (the earlier recovery records); [AIR-946](https://trello.com/c/HMHo39uc) (overlapping failure-classification work, coordinated, not a dependency)  
-**Supersedes:** None as a whole. If Accepted, it amends one clause of [ADR 0250](0250-interrupted-recovery-prior-settled-proof-and-held-reevaluation.md) decision 1 and the equivalent refusal in [ADR 0251](0251-first-generation-interrupted-recovery-proof.md) decision 1.4 (see "What changes and what is kept").  
+**Supersedes:** None as a whole. If Accepted, it amends the clauses listed in "What changes and what is kept".  
 **Superseded by:** None
 
 ## Context
 
-On 15 December 2026 the Discovery series of programme run `e99e4faa…` stopped `paused`/`interrupted` (hop `ec4c5987…`) and the Workflow recovery held it with `owner_investigation`. The recovery gate refused with `status_other_hop`: the stored `discovery_status` is a `cheap_pass` status **without `finishedAt`** written by an earlier hop `415111c6…` of the **same** generation. ADR 0250 accepts a foreign status only when it is finished; an unfinished foreign status is refused as "that hop may have died after its status write with its own commit sequence in flight". The refusal is permanent: the same shape recurs on every later pass, so the series stays held until the next generation. The primary resource failure behind the deaths is a separate, still-open RCA ([evidence](../evidence/discovery/air-952-discovery-resource-failure-2026-12-15.md)); this ADR neither depends on it nor addresses it.
+On 15 December 2026 the Discovery series of programme run `e99e4faa…` stopped `paused`/`interrupted` (hop `ec4c5987…`) and the Workflow recovery held it with `owner_investigation`. The recovery gate refused with `status_other_hop`: the stored `discovery_status` is a `cheap_pass` status **without `finishedAt`** written by an earlier hop `415111c6…` of the **same** generation. [`interruptedCheckpointProof`](../../src/discovery.js) refuses any foreign status that is not finished (ADR 0250 decision 1; the rationale in the code and in ADR 0250 decision 2 is that such a hop "may have died after its status write with its own commit sequence in flight"). The refusal is permanent: it recurs on every later pass, so the series stays held until the next generation. The primary resource failure behind the deaths is a separate, still-open RCA ([evidence](../evidence/discovery/air-952-discovery-resource-failure-2026-12-15.md)); this ADR neither depends on it nor addresses it.
 
-The refusal is stronger than the writers need. Reading the writer paths (`src/discovery.js`, `src/discovery-authority.js`, `src/canonical-discovery-admission-producer.js`) shows that safety does not come from the foreign status being finished:
+Two things about the code today matter for the design:
 
-- Every Discovery D1 writer that matters is fenced by the resolver lease and the authority `generation` in the same batch (`fence()`: a generation compare-and-swap plus `EXISTS` of the exact `lease_id` that is unexpired). A takeover is one `UPDATE` of the single `discovery_lease` row; D1 serializes it, so once a successor holds a lease the previous owner's lease id fails every fenced batch atomically. Expiry alone is not proof; the exact acquired successor lease is.
-- Decisions are written by observation key with a previous-hash compare-and-swap and readback (`writeDecisionDelta`); admissions by `ON CONFLICT(film_id)` with a count fence and readback (`upsertAdmissions`); replay slots by guarded, idempotent `INSERT`; binding is set-based; settlement is a receipt-revision compare-and-swap. A repeat after a dead hop reads committed rows back and does not duplicate facts.
-- Film creation is not under the Discovery lease: `CanonicalDiscoveryAdmission.admitDiscoveryFilms` goes through the canonical gate with ADR 0119 receipts keyed by a stable request id (source event plus digest), and the unified coordinator (ADR 0256: a verified, eligible TMDB movie is sufficient to admit a Film; source-bound current-source witness and operation-key receipt) is idempotent by construction. Sweep and localization obligations are derivable by SQL.
-- A foreign **unfinished** status of the *same* generation therefore carries no information about commit state that the lease, the generation pin, the pointer pin and the revision compare-and-swaps do not already carry.
+1. **The dedicated D1 machinery exists but is not reached for this shape.** ADR 0251 added `readRecoveryProofSnapshot`, `priorGenerationEvidence` (admission kinds `held`, `reconcile`, `gate`, `advance_pre`, `advance_post`, `report`), `recoveryLateVeto`, and atomic pins (`recoveryPinSql`: discovery `generation`, pointer run and generation, exact lease or no live lease, owner identity, plus the record-revision compare-and-swap). They run only when the legacy proof refused with `status_generation` and the authority is D1. A same-generation unfinished foreign status refuses earlier, with `status_other_hop`, so it never reaches them.
+2. **The safety argument must be stated with the actual fences, not a universal one.** The Discovery resolver lease and the discovery `generation` fence the Discovery D1 writers of status, checkpoint, decisions, admissions and slots. They do **not** fence everything the recovery hop can touch: the continuation and the Workflow record are compare-and-swap records (`saveOwnedContinuation` etag/hop, Workflow `revision`), and canonical Film admission is a separate fenced write path (below). The decision rests on these boundaries as they are.
 
 ## Decision
 
-Concept D, as directed by the owner: **a foreign unfinished status in the same generation is not an independent veto and not an independent proof.** Safe recovery is decided by (a) atomic lease takeover, (b) one coherent D1 snapshot, (c) generation, pointer, owner and revision pins in the same fenced write, (d) compare-and-swap and idempotency of the writers, and (e) authoritative readback. Nothing in this decision adds a delay, queue, scheduler, cap, flag, schema, store, executor mode or manual operation.
+Concept D, as directed by the owner: **a same-generation foreign *unfinished* `cheap_pass` status is neither an independent veto nor an independent proof.** Eligibility is decided by the shared D1 evidence predicate on one coherent snapshot, and the action is taken by the pinned write of the admission context it runs at. This ADR does not reopen the concept choice, add a delay, queue, scheduler, cap, flag, schema, store, executor mode or manual operation, and does not rewrite the legacy proof shapes.
 
 ### What changes and what is kept
 
-| Provision | Change |
+| Provision | Disposition |
 | --- | --- |
-| ADR 0250 decision 1 (the proof needs the status to be *finished*, "an unfinished, newer, malformed or unattributed foreign status is refused") | **Changed only for the clause "unfinished foreign status of the same generation".** That shape is no longer a refusal. A newer, malformed, unattributed, unparseable or other-generation status stays refused. |
-| ADR 0251 decision 1.4 (`status settled`, "an unfinished foreign status refuses as it does today") | **Changed in the same way** for the prior-generation shape only where the status names `C` itself; a status naming an earlier generation `P` is still evaluated by ADR 0251 and still has to be finished. |
-| ADR 0250 decision 2 (orphan-resume safety contract) | **Kept and promoted** to the sole safety argument, now stated against the pins below. |
-| ADR 0250 decision 3 and ADR 0251 decisions 2–3 (held re-evaluation, coherent snapshot, admission contexts), decision 4 (atomic pins) | **Kept.** Pins and the late veto become mandatory for every recovery proof, not only `prior_generation_settled` (today `discovery.js` applies them only when `proof === 'prior_generation_settled'`). |
-| ADR 0235 / 0088 (HTTP stop; Workflow-only recovery; four attempts, 1/5/15/60-minute backoff, quarantine as `recovery_exhausted`) | **Kept unchanged.** EPG priority, HTTP stop, generation and authority boundaries unchanged. |
-| ADR 0256 Film admission contract, Discovery decision/admission/slot/binding writers, the Film contract | **Unchanged.** No Film contract change and no general recovery store. |
+| [ADR 0088](0088-guarded-interrupted-discovery-recovery.md) decision 3 ("Another hop's finished status is not proof") and [ADR 0250](0250-interrupted-recovery-prior-settled-proof-and-held-reevaluation.md) decision 1 (the foreign status must be finished) and the unfinished-status rationale of decision 2 | **Amended for one shape only**: under **D1 authority**, through an admission context, a foreign `cheap_pass` status **of the current generation without `finishedAt`** is evaluated by the dedicated evidence below instead of refused as `status_other_hop`. Every other foreign unfinished, newer, malformed or unattributed status keeps its refusal. The legacy R2-authority branch of `assessInterruptedRecovery` and the HTTP stop are unchanged. |
+| ADR 0250 decision 1's finished same-generation `prior_settled` shape and the same-hop shapes (`cheap_pass`, `partial`, `status_finished`) | **Unchanged**, byte for byte. A **same-hop finished** status keeps its distinct `status_finished` refusal and settlement semantics; this ADR adds no new reconciliation operation for it. |
+| [ADR 0251](0251-first-generation-interrupted-recovery-proof.md) decisions 1.3 (`P` differs from `C`, earlier by both columns) and 1.4 (the status is finished), 1.5 (ordering against the current generation) | **Kept and not extended.** They remain the conditions of the prior-generation shape only; this ADR does not apply them to `P = C` and does not copy the ordering conditions to it. An attributed **earlier published settled** `P` stays eligible under ADR 0251; the "other generation refused" wording below means refused unless that shape applies. |
+| ADR 0251 decisions 2–4 (dedicated one-batch snapshot, admission contexts, atomic pins, late veto, transient drift) | **Kept and reused** for the new shape. The snapshot and the pins are limited to the proofs that go through the snapshot (`prior_generation_settled` and the new shape); legacy shapes keep today's writes. |
+| ADR 0250 decision 2 (orphan-resume contract), decision 3 (held re-evaluation) | **Kept.** Decision 2 is restated below against the actual fences. |
+| ADR 0235 / 0088 decision 1: HTTP stop, Workflow-only recovery; four attempts, 1/5/15/60-minute backoff, quarantine; EPG priority; generation and authority boundaries | **Unchanged.** |
+| ADR 0256 Film admission contract and the Film contract | **Unchanged.** |
 
-### 1. One evidence predicate, admission contexts keep their own conditions
+At final disposition the supersession and "Amended by" links of ADR 0088, 0250 and 0251 and the registry are updated together; nothing is changed in those records while this ADR is Proposed.
 
-The predicate remains a pure function of one recovery-proof snapshot (`readRecoveryProofSnapshot`, a single D1 `batch`) and gains one shape, `same_generation_unfinished` (working name; the final code name is an implementation detail): the status names `C`, a hop different from the interrupted record's, is well-formed (parseable `startedAt`, programme run equal to the record's, no `finishedAt`, `checkpoint` of the existing vocabulary) and its row identities agree with its payload. All other facts of ADR 0251 decision 1 apply unchanged (authority D1 `ready`/`open`, transfer idle or committed, pointer equals `C`, status and checkpoint rows agree, continuation `paused`/`interrupted` for `C`, Workflow record names `C`, budget at least one, no future backoff, EPG `complete`). The admission contexts of ADR 0251 decision 3 (`held`, `reconcile`, `gate`, `advance_pre`, `advance_post`, `report`) keep their caller-identity, Workflow-record, lease and continuation conditions; the evidence is never a property of the context. A same-hop finished status is not a refusal: it routes to the existing reconcile/finished branch (the hop completed; there is nothing to recover).
+### 1. The evidence predicate of the new shape (`P = C`)
 
-### 2. Atomic pinned writes and late veto for every proof
+The shape is evaluated by a branch of the shared `priorGenerationEvidence` machinery that reuses its snapshot, its row and payload agreement checks and its admission contexts. It is reached when the authority is D1, the admission names a context, and the legacy proof refused with `status_other_hop` (an unfinished foreign status) as well as, unchanged, `status_generation`. It accepts only when **every** fact holds on the single coherent snapshot (no earlier separate read of the same record):
 
-Every write that acts on an eligible verdict carries the evaluated facts as conditions of the same fenced batch: the discovery `generation`, the exact acquired lease (`lease_id` equal and unexpired; **expiry of the earlier lease is only the precondition for takeover, the exact successor lease is the pin**), the published pointer run and generation, the owner identity, the continuation revision, the status and checkpoint identity (hop, programme run, payload hash) as read, and the existing window and priority guards. The external vetoes (`recoveryLateVeto`: sync stage, programme and source run, diagnostics ring) are re-read immediately before the write; a positively observed claim on the checkpoint vetoes, absence is not evidence.
+1. The authority is D1, `ready`, `open`, transfer idle or committed; the interrupted record's generation `C` equals the authority's published pin and the `published_epg_authority` pointer, and `published_epg_generation` has a row for `C` with `phase` `published`. The existing `generation_mismatch` checks apply.
+2. `discovery_status` and `discovery_checkpoint` agree: one programme run (`C`), one hop id `H′`, the same payload text; payload identities equal their row columns. A disagreement, an unparseable payload or a missing row refuses.
+3. `H′` is a hop id different from the interrupted record's hop `H`. A status naming `H` is a same-hop status and is evaluated only by the legacy same-hop branches.
+4. **Unfinished means the field is absent.** `finishedAt` is `null` or missing. A present but empty, non-string or unparseable `finishedAt` is **malformed (`status_malformed`)**, never "absent"; a present parseable `finishedAt` is a finished status and goes to the existing finished-shape branch.
+5. **Exactly one permitted stage:** `checkpoint` equals `cheap_pass`, the hop-marked status the chunk writes before TMDB work. Any other unfinished checkpoint value refuses as `status_other_hop` until a concrete need and a material extension are approved.
+6. **Chronology without a waiting rule.** `startedAt` is a parseable timestamp; it is not later than the interrupted record's own `at` and not in the future of the admission clock. No minimum age and no wall-clock wait is required or added. The publication stamps of `C` are not used to order the status (the run id equality is the attribution); the existing guard that the record's `at` is not earlier than `C.created_at` (ADR 0251 decision 1.5, last clause) is kept.
+7. The continuation (read in the same snapshot) is `paused`/`interrupted`, names `C`, and carries the hop `H`, `at`, `interruptions` and revision the caller evaluated; the Workflow record names `C` with the instance, series and revision of the context.
+8. Every existing guard: `remainingChunks` at least 1, no future `retryAt`/`nextCatchUpAt`, a well-formed budget, EPG `complete`, no quarantine; the lease condition belongs to the admission context (decision 2), not to the evidence.
 
-### 3. Drift is a retry; evidence refusal is the only hold
+Diagnostics and every external read (`sync.json`, `programme.json`, the source ledger run id, the diagnostics ring) remain **veto-only** (`recoveryLateVeto`); their absence is never positive evidence, a positively observed claim on the hop's checkpoint vetoes.
 
-Stale or drifted state at a pin (`write_conflict`, `record_changed`, a live foreign lease at commit, a new generation, a moved continuation or status) is a transient outcome: the lease is released, the pass takes the existing busy outcome, **no attempt is spent and no hold is installed**, and the next pass re-evaluates from a fresh snapshot. A live lease or a different generation is refused for that pass and never overridden. Only an evidence refusal produces a hold.
+### 2. Admission contexts and pinned writes (as ADR 0251 decisions 3 and 4)
 
-### 4. Fail closed
+| Context | Lease | What the verdict is used for | Pins and guards on the write |
+| --- | --- | --- | --- |
+| Held re-evaluation (`clearHeldInterruptedRecovery`) and completed-instance reconcile (`reconcileInterruptedCompletion`) | **none**: no live lease at the snapshot and at commit (`noLiveLease`, DB clock) | clears the hold or arms/unholds/stops the Workflow record | Workflow `revision` compare-and-swap, discovery `generation`, pointer run **and** generation, no live lease at commit, existing window and priority guards; late veto re-read immediately before |
+| Successor `gate` and `note` (before the lease), including the re-entry after a busy wait | none or expired (pre-lease exclusion) | the gate re-evaluates; the note step only stores the checkpoint identity (bookkeeping, never the evidence) | existing owner compare-and-swap of the note write; a stale verdict (owner, pointer or continuation moved) is transient: no attempt, no hold |
+| `advance_pre` | none or expired | re-evaluates read-only before taking the lease | none (no write) |
+| `advance_post`, the hop opening after takeover | **exactly the lease just acquired, unexpired on the DB clock** | a fresh coherent snapshot is read **after** the lease is held and compared with the original intended identities (status hop and run, checkpoint hop, continuation hop, `at`, `interruptions`, revision, `C`, pointer generation, owner) | continuation revision compare-and-swap, discovery `generation`, exact lease, pointer run and generation, exact owner (no hold, not quarantined), window and priority guards |
+| `report` (read-only status, HTTP stop) | not an admission condition | reports `would_be_eligible` or the cause; the HTTP stop is not admitted for this proof | no write |
 
-Malformed, unknown, unattributed, contradictory or missing evidence refuses with a fixed-vocabulary cause: unparseable payloads, status/checkpoint disagreement, identity disagreement with row columns, a status of a later or foreign generation, unknown transfer or authority state (`loading` included), unreadable ring, and a score or transfer write that has not committed (`discovery_incomplete`, `loading`). An unknown commit outcome (a write whose result was not observed) is resolved only by authoritative readback of the same keys, never by assumption.
+No live lease alone never proves that the old owner cannot write. A delayed fenced batch from the dead hop may have landed **before** the takeover; that is exactly what the post-takeover fresh snapshot and identity comparison observe (a moved status, checkpoint or continuation is a changed fact). After the takeover the old lease id fails every Discovery-fenced batch. Evaluated-record pinning uses generation coverage (every writer of the pinned records advances the discovery `generation` in its own batch; a writer-inventory test proves it) rather than redundant payload-hash SQL, unless a writer is found that escapes it.
 
-### 5. Idempotency and obligations on the actual paths
+### 3. Classification of outcomes
 
-A recovery hop re-enters the ordinary chunk; the following must hold on the actual D1 paths and are the test plan below:
+- **Stable evidence refusal (hold):** malformed or unknown status/checkpoint, disagreement, unparseable `finishedAt`, a stage other than `cheap_pass`, unknown transfer or authority state (including `loading`), unreadable or malformed ring, a checkpoint positively claimed. A hold is persisted only when the refusal was evaluated against the same continuation and Workflow identity the write is compare-and-swapped on; **a fresh evidence refusal is never persisted against a changed continuation.**
+- **Concurrent drift or contention (transient: busy, no attempt spent, no hold):** a lost compare-and-swap, a live or lost lease, a not-yet-due backoff, not-owner, a moved continuation, status, pointer or generation between snapshot and write. The existing vocabulary (`PRIOR_GENERATION_TRANSIENT`, `write_conflict`, `record_changed`) and handling at each context are preserved.
+- **Late veto:** a positively observed checkpoint claim is a stable refusal; moved external facts (sync stage, run ids) follow the classification of `recoveryLateVeto` as it exists today.
+- **Unknown write outcome:** a write whose result was not observed is resolved by authoritative readback of the same keys, not by an unconditional hold and not by assumption. Missing or contradictory admission **evidence** is a different case and refuses.
 
-- **Decisions / history / admissions / slots / binding:** no duplicate durable facts or events; `identity_conflict` and `landed` readback unchanged; replay slots `present`, not duplicated.
-- **Unified Film Admission (ADR 0256):** the current-source witness and the operation-key receipt make a repeated `admitDiscoveryFilms` after an interruption produce one Film, one trusted claim, one receipt; no Letterboxd state is invented.
-- **Localization / sweep:** the localization cursor advances by compare-and-swap and the obligation is derivable from the admission rows, so a lost cursor write re-derives, a repeated one is a no-op; no obligation is lost.
-- **Checkpoint and continuation:** `saveOwnedContinuation` (etag/hop compare-and-swap) and `writeStatus` (lease-fenced) are re-run safely; the successor resumes from the last summarized cursor (lost work, not a lost cursor).
-- **Concurrent old owner:** a still-running old hop after takeover fails every fenced batch with its old lease id; nothing it writes after takeover can commit.
+### 4. Writer safety stated with the actual boundaries
 
-### 6. Bounded recovery is unchanged
+Safety is the orphan-resume contract (ADR 0250 decision 2) argued per writer family, **not** a universal fence:
 
-Four attempts, 1/5/15/60-minute backoff, `recovery_exhausted` quarantine, EPG priority, the HTTP stop and generation/authority boundaries stand. A deterministic poison chunk still dies visibly and quarantines.
+- **Discovery D1 writers** (decisions with previous-hash compare-and-swap and readback, admissions with the count fence and readback, replay slots, binding, status and checkpoint) are fenced by the lease and the `generation`; after takeover the old lease id fails them.
+- **Continuation and Workflow** are compare-and-swap records (etag/hop, `revision`), not lease-fenced; the pins of decision 2 and the revision compare-and-swap protect them, and wake/event writers are part of the writer inventory.
+- **Canonical Film admission** is not under the Discovery lease. The live path is `admitDiscoveryFilms` → `reconcileDiscoveryMovie` → `admitUnified` → `admitTmdbOnly` (ADR 0256), one fenced batch whose in-batch **current-source witness** (`tmdbOnlyStatements`: the `discovery_admission` row is `current` with the same generation, observation key and payload) and operation-key reservation decide the result. Interleavings: an old owner's admission whose source is **still current** may legitimately commit after the Discovery takeover (same idempotent target); one whose source has **moved** fails the witness and does not commit. The invariant is **one canonical Film and one trusted `tmdb` claim for the TMDB id and no duplicate applied effect**; reservations have legitimate attempt and history outcomes and a Film that is already present may need no receipt, so "exactly one receipt" is not claimed. A lost commit response after the applied tail is resolved by readback by operation key; receipt contention retries by the existing rules.
+- **Localization / sweep:** where a durable localization position exists it advances by compare-and-swap, otherwise the isolate fallback applies, and the pending obligations are derived from stored rows. A moved cursor is therefore not a no-op: a repeat re-derives the pending obligations, applies each at most once, and handles the cursor wrap and a lost compare-and-swap. No obligation is lost.
+- **Successor progress:** the successor resumes from the last summarized cursor (lost work, not a lost cursor; the cheap-pass status carries no cursor). A deterministic poison chunk repeats until the interruptions limit and quarantine, unchanged.
+
+### 5. Bounded recovery is unchanged
+
+Four attempts, 1/5/15/60-minute backoff, `recovery_exhausted` quarantine, EPG priority, the HTTP stop, generation and authority boundaries stand. A deterministic poison chunk still dies visibly and quarantines.
 
 ```mermaid
 flowchart TD
-    snap["One coherent D1 snapshot"] --> ev{"Evidence predicate"}
-    ev -->|"missing, malformed, unknown or contradictory"| hold["Refuse with cause: hold"]
-    ev -->|"eligible, including a same-generation unfinished foreign status"| take["Atomic lease takeover"]
-    take --> pin["Pinned fenced write: generation, exact lease, pointer, owner, revision"]
-    pin -->|"pin failed or state drifted"| retry["Release lease: busy, no attempt, no hold"]
-    pin -->|"committed"| chunk["Ordinary idempotent chunk"]
-    chunk --> rb["Authoritative readback on unknown commit"]
+    snap["One coherent D1 snapshot: authority, status, checkpoint, continuation, workflow, lease, pointer"] --> ev{"Evidence predicate"}
+    ev -->|"stable malformed, unknown or contradictory"| hold["Evidence refusal: hold, only against the evaluated identity"]
+    ev -->|"eligible"| ctx{"Admission context"}
+    ctx -->|"held or reconcile, no lease"| wf["Workflow write: revision CAS, generation, pointer, no live lease at commit"]
+    ctx -->|"gate or note"| note["Re-evaluate; note is bookkeeping, stale verdict is transient"]
+    ctx -->|"advance, takes the lease"| fresh["Fresh snapshot after takeover, compare intended identities"]
+    fresh -->|"identity moved or pin failed"| retry["Release lease: busy, no attempt, no hold"]
+    fresh -->|"same identities"| open["Opening write: continuation CAS, generation, exact lease, pointer, owner"]
+    wf -->|"pin failed"| retry
+    open --> chunk["Ordinary chunk with idempotent writers"]
+    chunk --> rb["Unknown commit: authoritative readback"]
 ```
 
 ## Alternatives considered
 
-Discussed on AIR-952 in the Concept Brief and Concept Review; only the Controller's concept D is selected.
+Discussed on AIR-952 in the Concept Brief and Concept Review; only the Controller's concept D is selected, and this revision does not reopen the choice.
 
-- **A (keep the refusal).** Leaves the generation held and the shape recurs on every new generation that dies after its first status write. Not selected.
-- **B′ (a larger 450 s budget for the recovery chunk).** Rejected in the Concept Review: it changes the resource envelope instead of the proof and would not clear the permanent refusal. Not selected.
+- **A (keep the refusal).** Leaves the generation held; the shape recurs on every generation that dies after its first status write. Not selected.
+- **B′ (a larger 450 s budget for the recovery chunk).** Rejected in the Concept Review: it changes the resource envelope instead of the proof. Not selected.
 - **C.** Not selected by the owner.
-- **A synthetic status, a marker or a general recovery store.** More durable state for no stronger guarantee than the lease, generation and pointer pins. Not selected.
+- **Pins and late veto for every legacy proof, or a rewrite of the legacy and R2 shapes.** Not approved by the owner direction and not needed; legacy shapes stay byte for byte unless a concrete need is demonstrated and a material extension approved. Not selected.
+- **A synthetic status, a marker or a general recovery store.** More durable state for no stronger guarantee than the pins. Not selected.
 
 ## Consequences
 
-A same-generation death after a `cheap_pass` status write resumes through the existing attempts instead of holding until the next generation. The cost is one more evidence shape and mandatory pins on every recovery write (the pins already exist for `prior_generation_settled`). The risk is that the argument depends on the idempotency of the writers; the test plan makes that a tested property. The ADR does not heal the primary resource failure, which stays INCONCLUSIVE.
+A same-generation death after a `cheap_pass` status write resumes through the existing attempts instead of holding until the next generation. The cost is one more branch of the shared evidence predicate and the dispatch of `status_other_hop` to the snapshot for D1; the pins reuse the existing writers. The risk is that the argument depends on the idempotency of the canonical-admission and localization paths; the test plan makes that a tested property rather than an assertion. The ADR does not heal the primary resource failure, which stays INCONCLUSIVE.
 
 ## Recovery and migration boundary
 
-Code-only if Accepted: no schema, marker, flag, scheduled task, data or migration change. A code revert restores the refusal and does not undo a chunk that ran under this decision (its writes are ordinary idempotent chunk writes). This record authorizes no production operation. No manual chunk, retry, lease or budget reset, rollover, flag, Task or state edit is authorized; any live recovery of the 15 December series would be the natural, unmodified Workflow path after the implementing delivery, with its own fresh-pin check.
+Code-only if Accepted: no schema, marker, flag, scheduled task, data or migration change. A code revert restores the refusal and does not undo a chunk that ran under this decision (its writes are the ordinary idempotent writes). This record authorizes no production operation: no manual chunk, retry, lease or budget reset, rollover, flag, Task or state edit. Any live recovery of the 15 December series would be the natural, unmodified Workflow path after the implementing delivery, with its own fresh-pin check.
 
 ## Evidence
 
-- **Original decision:** [owner direction on AIR-952](https://trello.com/c/WT9qE01C#comment-6b224b03112cfa5768eb6c7e); [Concept Review](https://trello.com/c/WT9qE01C#comment-6b22427b195ef8b58f2abebf).
+- **Original decision:** [owner direction on AIR-952](https://trello.com/c/WT9qE01C#comment-6b224b03112cfa5768eb6c7e); [Concept Review](https://trello.com/c/WT9qE01C#comment-6b22427b195ef8b58f2abebf); [independent design review of this PR](https://github.com/vladimino/iptv-watchlist/pull/1654#pullrequestreview-6371876239).
 - **Implementation:** none; this record is design only.
-- **Dated verification:** [AIR-952 RCA evidence, 15 December 2026](../evidence/discovery/air-952-discovery-resource-failure-2026-12-15.md); code read at `main` `dd79b61`.
-- **Uncertainty:** the primary resource failure (D1 overload versus a per-invocation budget) is not established; the canonical-admission internals were read for idempotency by their contract, not line by line, and one offline test (below) closes that; whether the foreign unfinished status ever hides a partially committed multi-statement transfer beyond the writers listed is to be checked by the writer-inventory test.
+- **Dated verification:** [AIR-952 RCA evidence, 15 December 2026](../evidence/discovery/air-952-discovery-resource-failure-2026-12-15.md); code read at `main` `b56c54c`.
+- **Uncertainty:** the primary resource failure (D1 overload versus a per-invocation budget) is not established. The exact localization cursor and obligation paths are to be confirmed line by line in the implementing delivery. Whether any writer escapes generation coverage is decided by the writer-inventory test.
 
 ## Test plan (offline, actual D1 paths on the SQLite stand-in over the migration chain)
 
-1. A foreign unfinished `cheap_pass` status of the same generation plus an interrupted continuation: held re-evaluation, successor, takeover, pinned opening, and a settled chunk; no duplicate decisions, history, admissions, slots or Film/receipt rows.
-2. Two interrupted hops in a row; resource failure after partly landed writes; checkpoint write failure; lease renewal failure; unknown commit with readback.
-3. Concurrent old owner after takeover: every write with the old lease id fails; no fact lands.
-4. Repeat `admitDiscoveryFilms` after interruption: one Film, one trusted claim, one receipt; localization cursor loss and repeat: obligation preserved, no double apply.
-5. Refusals: live lease, new generation, moved pointer, malformed or later-generation status, status/checkpoint disagreement, `loading` transfer, unreadable ring, quarantine.
-6. Writer inventory: every writer of the pinned records advances the pinned counter; repeated failure ends in quarantine; useful progress and resource headroom after recovery.
-7. The same cases run for the legacy proofs to show their behaviour is byte for byte unchanged.
+1. **Positive path through the real record:** a same-generation foreign unfinished `cheap_pass` status plus an interrupted continuation and a held Workflow record: held re-evaluation clears the hold with its pins, the due tick creates the successor, `gate` and `note` run, `advanceDiscovery` takes the lease, the fresh snapshot matches, the opening write carries its pins, a chunk settles; no duplicate decisions, history, admissions, slots or Film rows.
+2. **Contexts:** completed-instance reconcile (eligible with its pins and a refusal); busy re-entry in `waiting`; a note that moved because of a further death; report and the HTTP stop write and admit nothing.
+3. **Identity and pin negatives, each transient with no attempt spent and no hold:** pre/post identity change (continuation, status, checkpoint, owner); pointer-only movement; a live foreign lease at commit; an expired successor lease at the opening write; held and reconcile revision compare-and-swap loss; a new generation. A fresh evidence refusal is not persisted against a changed continuation.
+4. **Refusals, each with its own cause:** malformed, empty or non-string `finishedAt` (not treated as absent); future or unattributed foreign status; a stage other than `cheap_pass`; status/checkpoint disagreement; `H′ = H`; status of a later or unpublished generation; unreadable ring or a positively observed checkpoint claim; `loading` transfer; quarantine. The valid existing prior-generation shape (earlier published settled `P`) and every legacy shape are tested separately and unchanged.
+5. **Old-owner interleavings:** a delayed Discovery-fenced batch before takeover that lands (observed by the fresh snapshot) and one after takeover (fails); an old-owner continuation or Workflow write after takeover (compare-and-swap loss); canonical admission with a still-current source committing after takeover and with a moved source failing the witness; a lost commit response after the applied tail resolved by readback by operation key; receipt contention and retry; one canonical Film and claim, no duplicate applied effect.
+6. **Localization:** cursor compare-and-swap loss, wrap, repeat after a moved cursor, derived pending obligations applied at most once, none lost.
+7. **Writer inventory:** every writer of the pinned records (status, checkpoint, continuation, Workflow, including wake and event paths) advances the pinned counter or is a compare-and-swap on the pinned revision; repeated failure ends in quarantine; useful progress and resource headroom after recovery.
 
 ## Follow-ups
 
 - Independent design review and final owner decision on this ADR **before merge** and before any recovery implementation.
-- The implementing delivery updates the Discovery reference contracts, the architecture diagram of [Discovery and resolution](../architecture/discovery-and-resolution.md), and the [rollover runbook](../runbooks/discovery-workflow-rollover.md) with rendered Mermaid QA.
+- The implementing delivery updates the Discovery reference contracts, the architecture diagram of [Discovery and resolution](../architecture/discovery-and-resolution.md), the [rollover runbook](../runbooks/discovery-workflow-rollover.md), and the amendment links of ADR 0088, 0250 and 0251, with rendered Mermaid QA.
 - [AIR-952](https://trello.com/c/WT9qE01C) stays open for the RCA of the primary failure; [AIR-946](https://trello.com/c/HMHo39uc) for any overlapping classification fix.
