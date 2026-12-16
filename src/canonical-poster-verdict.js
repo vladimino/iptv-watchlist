@@ -30,6 +30,8 @@ export const NEGATIVE_KINDS=Object.freeze(['no_poster_on_tmdb','tmdb_id_mismatch
 export const FIELD_TIERS=Object.freeze(['owner','automatic','released']);
 
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
+// The `film` part of `catalog_enrichment_state` accepts only `active` or `identity_disagreement` (migration 0047 CHECK `part <> 'film' OR status IN ('active','identity_disagreement')`); PK (film_id, part, source, slot) = (id, 'film', '*', 0).
+export const FILM_PART_STATUSES=Object.freeze(['active','identity_disagreement']);
 const readable=fact=>plain(fact)&&fact.unavailable!==true;
 // The consumers' display predicate (src/worker.js `storedPoster`, src/discovery.js `catalogPosterPresent`): a string that starts with `https://`. Not URL validation; the legacy predicate is unchanged by this slice.
 export const displayablePosterUrl=value=>typeof value==='string'&&value.startsWith('https://');
@@ -50,16 +52,15 @@ export function protectionOf(field,dimension){
  const reasons=[];let unknown=false;
  if(!readable(field)||!('row' in field)||(field.row!==null&&!plain(field.row)))unknown=true;
  else if(field.row!==null){
-  if(!FIELD_TIERS.includes(field.row.tier))unknown=true;
-  else if(field.row.tier==='owner')reasons.push('owner_pin');
+  if(field.row.tier==='owner')reasons.push('owner_pin');
+  else if(!FIELD_TIERS.includes(field.row.tier)||typeof field.row.value_digest!=='string')unknown=true;
  }
  if(!readable(dimension)||!('row' in dimension)||(dimension.row!==null&&!plain(dimension.row)))unknown=true;
  else if(dimension.row!==null){
-  if(typeof dimension.row.status!=='string')unknown=true;
-  else{
-   if(dimension.row.status==='reviewed')reasons.push('dimension_reviewed');
-   if(dimension.row.authority==='owner')reasons.push('dimension_owner');
-  }
+  // The columns are `status TEXT NOT NULL` and `authority TEXT` (NULL or text): both keys must be present. A lock that IS known wins; otherwise a missing or non-text authority is unknown, never "no lock".
+  if(dimension.row.status==='reviewed')reasons.push('dimension_reviewed');
+  if(dimension.row.authority==='owner')reasons.push('dimension_owner');
+  if(typeof dimension.row.status!=='string'||!('authority' in dimension.row)||(dimension.row.authority!==null&&typeof dimension.row.authority!=='string'))unknown=true;
  }
  if(reasons.length)return {state:'protected',reasons};
  return unknown?{state:'unknown',reasons:['protection_unread']}:{state:'unlocked',reasons:[]};
@@ -88,7 +89,7 @@ function workOf(input,protection){
  if(readable(state)&&'filmPart' in state&&plain(state.filmPart)&&state.filmPart.status==='identity_disagreement')return {kind:'identity_review',reason:'identity_disagreement'};
  if(protection.state==='protected')return {kind:'protected',reason:protection.reasons[0]};
  if(protection.state==='unknown')return {kind:'unreadable',reason:'protection_unavailable'};
- if(!readable(state)||!('filmPart' in state)||(state.filmPart!==null&&!(plain(state.filmPart)&&typeof state.filmPart.status==='string')))return {kind:'unreadable',reason:'state_unavailable'};
+ if(!readable(state)||!('filmPart' in state)||(state.filmPart!==null&&!(plain(state.filmPart)&&FILM_PART_STATUSES.includes(state.filmPart.status))))return {kind:'unreadable',reason:'state_unavailable'};
  return negativeDisposition(negative,nowMs);
 }
 
@@ -96,8 +97,8 @@ function workOf(input,protection){
 //   identity   {verdict} (ADR 0216)
 //   metadata   {unavailable:true} | {row:null} | {row:{poster}}           the `film_metadata` read (`row:null` is a successful read of no row)
 //   field      {unavailable:true} | {row:null} | {row:{tier,value_digest}}   the `film_metadata_field` poster row (PK film_id+field)
-//   dimension  {unavailable:true} | {row:null} | {row:{status,authority}}    the Film's `metadata` `film_dimension` row
-//   state      {unavailable:true} | {filmPart:null} | {filmPart:{status}}    the `film` part of `catalog_enrichment_state`
+//   dimension  {unavailable:true} | {row:null} | {row:{status,authority}}    the Film's `metadata` `film_dimension` row, PK (film_id, dimension); `authority` is NULL or text and must be present
+//   state      {unavailable:true} | {filmPart:null} | {filmPart:{status}}    the `film` part of `catalog_enrichment_state`, status `active` or `identity_disagreement` only
 //   absence    {unavailable:true} | {typed:boolean}                          the caller's typed-source-absence derivation (see GROUNDING)
 //   negative   {unavailable:true} | {record:null} | {record:entry}           the legacy negative evidence for the Film's verified TMDB id
 //   nowMs      the caller's clock
@@ -107,18 +108,21 @@ export function canonicalPosterVerdict(input={}){
  const {metadata,field,absence}=input;
  const protection=protectionOf(field,input.dimension);
  const out=(state,reason,extra={})=>result(state,reason,{protection,...extra});
- if(!readable(metadata)||!('row' in metadata)||(metadata.row!==null&&!plain(metadata.row)))return out('unknown','metadata_unavailable');
+ if(!readable(metadata)||!('row' in metadata)||(metadata.row!==null&&!(plain(metadata.row)&&'poster' in metadata.row)))return out('unknown','metadata_unavailable');
+ // `poster` must be an explicit column of the row: an omitted key is a malformed read, not a NULL.
  const raw=metadata.row?metadata.row.poster:null;
- if(raw!==null&&raw!==undefined&&typeof raw!=='string')return out('unknown','value_wrong_type',{negative:workOf(input,protection)});
- const stored=normalizeValue('poster',raw);
+ if(raw!==null&&typeof raw!=='string')return out('unknown','value_wrong_type',{negative:workOf(input,protection)});
+ const stored=raw===null?null:normalizeValue('poster',raw);
+ // A blank or whitespace string is a STORED value, not a raw NULL, so it is never absence (the drain's `fieldOf` types absence only for a NULL).
+ if(typeof raw==='string'&&stored===null)return out('unknown','blank_value',{proof:'unknown',negative:workOf(input,protection)});
  const row=readable(field)&&'row' in field&&(field.row===null||plain(field.row))?field.row:undefined;
  if(stored!==null&&displayablePosterUrl(stored)){
-  const proof=row===undefined?'unknown':row===null?'unproven':row.value_digest===valueDigest(stored)?'bound':'mismatch';
+  const proof=row===undefined?'unknown':row===null?'unproven':typeof row.value_digest!=='string'?'unknown':row.value_digest===valueDigest(stored)?'bound':'mismatch';
   return out('present','stored',{value:stored,proof,...(readable(input.state)&&input.state.filmPart?.status==='identity_disagreement'?{identityReview:true}:{})});
  }
  const negative=workOf(input,protection);
  if(stored!==null)return out('unknown','value_not_displayable',{proof:'unknown',negative});
- // A NULL or blank: only typed source absence proves anything, and a provenance row next to it contradicts the digest binding.
+ // A raw NULL: only typed source absence proves anything, and a provenance row next to it contradicts the digest binding.
  if(row===undefined)return out('unknown','provenance_unavailable',{negative});
  if(row!==null)return out('unknown','provenance_mismatch',{proof:'mismatch',negative});
  if(!metadata.row)return out('unknown','no_metadata_row',{negative});

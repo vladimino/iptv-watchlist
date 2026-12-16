@@ -31,14 +31,18 @@ const rows=[
  ['field read failed: proof unknown, still displayable',base(URL1,{field:{unavailable:true}}),'present','stored',{proof:'unknown'}],
  ['a redirected identity answers for the survivor',base(URL1,{identity:{verdict:'redirected',survivor:'film:tmdb:9'}}),'present','stored'],
  ['raw NULL with no typed absence is unknown',base(null),'unknown','null_unproved'],
- ['blank is unknown, not missing',base(''),'unknown','null_unproved'],
- ['whitespace is blank',base('   '),'unknown','null_unproved'],
+ ['blank is a stored value, unknown, not absence',base(''),'unknown','blank_value'],
+ ['whitespace is a stored value, unknown, not absence',base('   '),'unknown','blank_value'],
+ ['blank with typed absence true is still not absence',base('',{absence:{typed:true}}),'unknown','blank_value'],
+ ['whitespace with typed absence true is still not absence',base('   ',{absence:{typed:true}}),'unknown','blank_value'],
+ ['an omitted poster column with typed absence true is a malformed read',base(null,{metadata:{row:{}},absence:{typed:true}}),'unknown','metadata_unavailable'],
+ ['an undefined poster column is a malformed read, not a NULL',base(null,{metadata:{row:{poster:undefined}},absence:{typed:true}}),'unknown','value_wrong_type'],
  ['no metadata row is unknown',base(null,{metadata:{row:null}}),'unknown','no_metadata_row'],
  ['typed source absence is missing',base(null,{absence:{typed:true}}),'missing','typed_absence',{proof:'typed'}],
  ['absence read failed is unknown',base(null,{absence:{unavailable:true}}),'unknown','null_unproved'],
  ['absence omitted is unknown',base(null,{absence:undefined}),'unknown','null_unproved'],
  ['a field row next to a NULL value proves nothing (provenance_mismatch)',base(null,{field:bound(),absence:{typed:true}}),'unknown','provenance_mismatch'],
- ['a field row next to a blank value proves nothing',base('',{field:bound()}),'unknown','provenance_mismatch'],
+ ['a field row next to a blank value proves nothing',base('',{field:bound()}),'unknown','blank_value'],
  ['NULL with the field read failed is unknown',base(null,{field:{unavailable:true},absence:{typed:true}}),'unknown','provenance_unavailable'],
  ['NULL with the field read omitted is unknown',base(null,{field:undefined,absence:{typed:true}}),'unknown','provenance_unavailable'],
  ['a stored non-https value is unknown, not missing and not a fallback',base('/abc.jpg'),'unknown','value_not_displayable'],
@@ -70,7 +74,8 @@ assert.equal(POSTER_VERDICT_CONTRACT,'canonical-poster-verdict/v2');
 const P=(field,dimension)=>protectionOf(field,dimension);
 assert.deepEqual(P({row:null},{row:null}),{state:'unlocked',reasons:[]});
 assert.deepEqual(P(bound(URL1,'automatic'),{row:{status:'fresh',authority:null}}),{state:'unlocked',reasons:[]});
-assert.deepEqual(P(bound(URL1,'released'),{row:{status:'fresh'}}),{state:'unlocked',reasons:[]},'a released pin is not a lock');
+assert.deepEqual(P(bound(URL1,'released'),{row:{status:'fresh',authority:null}}),{state:'unlocked',reasons:[]},'a released pin is not a lock');
+assert.deepEqual(P(bound(URL1,'automatic'),{row:{status:'fresh',authority:'dictionary'}}),{state:'unlocked',reasons:[]},'a known non-owner authority text is no lock');
 assert.deepEqual(P(bound(URL1,'owner'),{row:null}),{state:'protected',reasons:['owner_pin']});
 assert.deepEqual(P({row:null},{row:{status:'reviewed'}}),{state:'protected',reasons:['dimension_reviewed']});
 assert.deepEqual(P({row:null},{row:{status:'fresh',authority:'owner'}}),{state:'protected',reasons:['dimension_owner']});
@@ -82,6 +87,16 @@ assert.equal(P({row:null},undefined).state,'unknown');
 assert.equal(P({row:null},{}).state,'unknown','an omitted row key is a malformed read, not an empty one');
 assert.equal(P({row:{tier:'weird'}},{row:null}).state,'unknown','an unknown tier is not a proof of no lock');
 assert.equal(P({unavailable:true},{row:{status:'reviewed'}}).state,'protected','a known lock wins over a failed sibling read');
+assert.equal(P({row:null},{row:{status:'fresh'}}).state,'unknown','an omitted authority column is unknown, not "no lock"');
+assert.equal(P({row:null},{row:{status:'fresh',authority:42}}).state,'unknown','a non-text authority is unknown');
+assert.equal(P({row:null},{row:{status:'fresh',authority:undefined}}).state,'unknown');
+assert.equal(P({row:null},{row:{authority:null}}).state,'unknown','a missing status is malformed');
+assert.deepEqual(P({row:null},{row:{status:'reviewed'}}),{state:'protected',reasons:['dimension_reviewed']},'a known reviewed lock wins over an omitted authority');
+assert.deepEqual(P({row:null},{row:{status:'fresh',authority:'owner'}}).reasons,['dimension_owner']);
+assert.equal(P({unavailable:true},{row:{status:'fresh',authority:'owner'}}).state,'protected','a known owner authority wins over a failed field read');
+assert.equal(P(bound(URL1,'owner'),{unavailable:true}).state,'protected','a known owner pin wins over a failed dimension read');
+assert.equal(P({row:{tier:'automatic'}},{row:null}).state,'unknown','a field row without its digest is malformed');
+assert.equal(P({row:{tier:'owner'}},{row:null}).state,'protected','a known owner pin does not need the digest');
 // The real writer's lock is the same two rules (src/film-metadata-provenance.js `dimLocked`, tier owner): kept in step by this assertion on its source text.
 assert.match(fs.readFileSync('src/film-metadata-provenance.js','utf8'),/dimLocked=!!snapshot\.dimensions\.metadata&&\(snapshot\.dimensions\.metadata\.status==='reviewed'\|\|snapshot\.dimensions\.metadata\.authority==='owner'\)/);
 
@@ -134,6 +149,9 @@ assert.equal(canonicalPosterVerdict(base(URL1,{negative:{record:held}})).negativ
 assert.equal(work(base(null,{field:bound(URL1,'owner')})),'protected','an owner pin: protected, not actionable');
 assert.equal(work(base(null,{field:bound(URL1,'released')})),'actionable','a released row is not a lock (the NULL next to it is reported as a provenance mismatch, a separate fact)');
 assert.equal(work(base(null,{dimension:{row:{status:'reviewed'}}})),'protected','a reviewed metadata dimension: protected');
+assert.equal(work(base(null,{dimension:{row:{status:'fresh'}}})),'unreadable','an omitted authority column grants no work');
+assert.equal(work(base(null,{dimension:{row:{status:'fresh',authority:7}}})),'unreadable','an invalid authority grants no work');
+assert.equal(work(base(null,{dimension:{row:{status:'fresh',authority:null}}})),'actionable','a known NULL authority is no lock');
 assert.equal(work(base(null,{dimension:{row:{status:'fresh',authority:'owner'}}})),'protected','an owner-authority dimension: protected');
 assert.equal(work(base(null,{dimension:{unavailable:true}})),'unreadable','a failed protection read: not actionable');
 assert.equal(work(base(null,{dimension:undefined})),'unreadable','an omitted protection read: not actionable');
@@ -145,7 +163,8 @@ assert.equal(work(base(null,{state:{unavailable:true}})),'unreadable','a failed 
 assert.equal(work(base(null,{state:{}})),'unreadable','an empty state object is a malformed read, not a successful no-row read');
 assert.equal(work(base(null,{state:undefined})),'unreadable');
 assert.equal(work(base(null,{state:{filmPart:{}}})),'unreadable','a part row without a status is malformed');
-assert.equal(work(base(null,{state:{filmPart:{status:'complete'}}})),'actionable','a readable part row with no block');
+assert.equal(work(base(null,{state:{filmPart:{status:'active'}}})),'actionable','an active Film part is no block');
+for(const status of ['complete','complete_with_gaps','due','not_applicable','needs_attention','deferred_repair','unknown_status','',undefined,null,42])assert.equal(work(base(null,{state:{filmPart:{status}}})),'unreadable','a status the Film part cannot hold is unreadable, never work: '+String(status));
 assert.equal(work(base(null,{state:{filmPart:{status:'identity_disagreement'}},negative:{record:held}})),'identity_review','the typed film-part block wins over a TTL negative');
 assert.equal(work(base(null,{state:{filmPart:{status:'identity_disagreement'}},field:bound(URL1,'owner')})),'identity_review');
 assert.equal(work(base('/abc.jpg')),'actionable','a stored non-displayable value with everything known: the same queue rules apply');

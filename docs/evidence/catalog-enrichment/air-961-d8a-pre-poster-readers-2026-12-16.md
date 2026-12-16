@@ -53,25 +53,25 @@ Pure. Every fact is passed in its real row shape; a failed read is `{unavailable
 | Input | Shape |
 | --- | --- |
 | `identity` | `{verdict}` (ADR 0216) |
-| `metadata` | `{row:{poster}}` or `{row:null}` (`film_metadata`) |
+| `metadata` | `{row:{poster}}` (the `poster` column must be present; an omitted key is malformed, not a NULL) or `{row:null}` (`film_metadata`) |
 | `field` | `{row:{tier,value_digest}}` or `{row:null}` (`film_metadata_field`, poster) |
-| `dimension` | `{row:{status,authority}}` or `{row:null}` (`film_dimension`, `metadata`) |
-| `state` | `{filmPart:{status}}` or `{filmPart:null}` (`catalog_enrichment_state`, `part='film'`) |
+| `dimension` | `{row:{status,authority}}` (`authority` is NULL or text and must be present) or `{row:null}` (`film_dimension` metadata row, PK `(film_id, dimension)`) |
+| `state` | `{filmPart:{status}}` with `active` or `identity_disagreement` only, or `{filmPart:null}` (`catalog_enrichment_state`, PK `(film_id, part, source, slot)` = `(id, 'film', '*', 0)`; migration 0047 CHECK `part <> 'film' OR status IN ('active','identity_disagreement')`) |
 | `absence` | `{typed:boolean}` (caller's typed-absence derivation) |
 | `negative` | `{record:entry}` or `{record:null}` (legacy index entry for the verified TMDB id) |
 
 | State | When |
 | --- | --- |
 | `present` | the stored value satisfies the consumers' display predicate (`startsWith('https://')`, **not** URL validation; the legacy predicate is unchanged here). `proof` is `bound` (digest equals the stored value), `unproven` (no row), `mismatch` or `unknown` (row read failed). Display presence is independent of proof and protection. |
-| `missing` | typed source absence only. |
+| `missing` | typed source absence **and** a raw NULL in an explicitly present `poster` column. A blank or whitespace string is a stored value (`blank_value`, unknown), as in the drain's `fieldOf`; an omitted column is a malformed read. |
 | `unknown` | raw NULL, blank, a digest mismatch, a row beside a NULL, a non-displayable or wrong-typed value, any failed or omitted read, identity unavailable or unresolved. Never a fallback. |
 | `conflict` / `not_applicable` | identity `conflict`, `unverified` / `absent`, `retired`, `cycle`. |
 
-`protection` is `unlocked` (both reads succeeded and neither locks), `protected` (pin or reviewed/owner dimension) or `unknown` (a read failed or is malformed). `negative` appears only without a displayable value and returns `actionable` **only** from known unlocked protection, a readable Film state with no identity block and explicit negative evidence; a typed block, protection, unreadable state, missing evidence, a malformed entry or a missing clock each give a non-actionable kind. Entries are validated like `catalogPosterNegativesParse` (string timestamps, not coerced numbers). The TTL is the legacy 90 days; no TTL or cutover decision is made.
+`protection` is `unlocked` (both reads succeeded, well-formed, neither locks), `protected` (pin or reviewed/owner dimension; a known lock wins over a failed or malformed sibling) or `unknown` (a read failed, a column is omitted or invalid, for example a dimension row without `authority`). `negative` appears only without a displayable value and returns `actionable` **only** from known unlocked protection, a readable Film state with no identity block and explicit negative evidence; a typed block, protection, unreadable state, missing evidence, a malformed entry or a missing clock each give a non-actionable kind. Entries are validated like `catalogPosterNegativesParse` (string timestamps, not coerced numbers). The TTL is the legacy 90 days; no TTL or cutover decision is made.
 
 ## Fixtures
 
-`tests/canonical-poster-verdict.mjs` (core suite): (1) 28 verdict rows, including no row, blank, whitespace, digest mismatch, row beside NULL, every failed or omitted read and every identity verdict; (2) protection: unlocked, released, owner pin, reviewed and owner dimension, failed and malformed protection reads; (3) negatives: five valid and thirteen malformed entries compared with the **real** `catalogPosterNegativesParse` and then `catalogPosterVerdict`, plus missing, failed and malformed evidence and clocks; (4) work classification: protected, unknown or unreadable facts never become `actionable`; (5) presence parity with `catalogPosterPresent`; (6) the intended divergence from the Finds cache fallback, recorded as unchanged legacy behaviour; (7) dormancy: not in `bundledModules()`, no `src/`, `public/`, `scripts/`, `build.mjs`, `wrangler.*` or `package.json` reference, one allowed import, no `env`, `fetch`, clock, R2, SQL, timer or `await`. The reference check was shown to fail when a `src` file imports the module.
+`tests/canonical-poster-verdict.mjs` (core suite): (1) 32 verdict rows, including no row, blank and whitespace (also crossed with typed absence true), an omitted poster column, digest mismatch, row beside NULL, every failed or omitted read and every identity verdict; (2) protection: unlocked, released, known NULL and non-owner authority, owner pin, reviewed and owner dimension, omitted or invalid authority, a known lock against a failed sibling read, a field row without its digest; (3) negatives: five valid and thirteen malformed entries compared with the **real** `catalogPosterNegativesParse` and then `catalogPosterVerdict`, plus missing, failed and malformed evidence and clocks; (4) work classification: protected, unknown or unreadable facts never become `actionable`; a Film part is accepted only as no row, `active` or `identity_disagreement` (eleven other statuses, including `complete`, are unreadable); (5) presence parity with `catalogPosterPresent`; (6) the intended divergence from the Finds cache fallback, recorded as unchanged legacy behaviour; (7) dormancy: not in `bundledModules()`, no `src/`, `public/`, `scripts/`, `build.mjs`, `wrangler.*` or `package.json` reference, one allowed import, no `env`, `fetch`, clock, R2, SQL, timer or `await`. The reference check was shown to fail when a `src` file imports the module.
 
 ## Bounded, indexed access plan for the cutover
 
@@ -80,9 +80,9 @@ All reads are primary-key reads by canonical `film.id` and need no new index, ta
 | Fact | Read | Exists today |
 | --- | --- | --- |
 | `metadata` | `film_metadata` by `film_id` (`META_SQL`, `TITLE_READ_CHUNK`) | **yes**, in the readers above |
-| `field` | `film_metadata_field` by `(film_id, field='poster')` | read by `readProvenance` (`src/film-metadata-provenance.js:77`, per Film, writer side) and by the model-input snapshot (`src/prediction-model-input.js:234`, a chunked `json_each` shape); **no consumer-side reader returns it for poster**, so the existing value readers do **not** supply it |
-| `dimension` | `film_dimension` metadata row by `film_id` | read by the writer snapshot; not by the value readers |
-| `state` | `catalog_enrichment_state` `(film_id, part='film')` | read by `readProvenance` (`:93`) and the producer |
+| `field` | `film_metadata_field` by primary key `(film_id, field='poster')` | read by `readProvenance` (`src/film-metadata-provenance.js:77`, per Film, writer side) and by the model-input snapshot (`src/prediction-model-input.js:234`, a chunked `json_each` shape); **no consumer-side reader returns it for poster**, so the existing value readers do **not** supply it |
+| `dimension` | `film_dimension` by primary key `(film_id, dimension='metadata')` | read by the writer snapshot; not by the value readers |
+| `state` | `catalog_enrichment_state` by primary key `(film_id, part='film', source='*', slot=0)` | read by `readProvenance` (`:93`) and the producer |
 | `absence` | the producer's current-anchor coverage over the Film's `core` rows | **derivation not exported** (`typedAbsent`); until it is, the cutover leaves absence as typed `unknown` |
 | `negative` | per-part state (not yet defined) or the R2 index keyed by TMDB id | the R2 index only |
 
