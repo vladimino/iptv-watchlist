@@ -160,6 +160,12 @@ export const FILES={
  "canonical-catalog-titles.mjs": {
   "suite": "core"
  },
+ "catalog-search-ui.mjs": {
+  "suite": "core"
+ },
+ "catalog-search-consumer-contract.mjs": {
+  "suite": "core"
+ },
  "catalog-surface-titles.mjs": {
   "suite": "core"
  },
@@ -677,7 +683,8 @@ export const FILES={
   "note": "AIR-948 CI-3: retain. PASS-only retention, seals and pin mismatches stay in core."
  },
  "canonical-person-o3-production.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. One reconciled world and the retained PASS artifact with private copies already exist; the 16 s is real O2/V1/O3, CAS and stale-artifact work, not repeated setup."
  },
  "migration-0059-event-record.mjs": {
   "suite": "core"
@@ -729,7 +736,8 @@ export const FILES={
   "note": "AIR-946 O4c. The shared operator window v80 to v81 for published_epg_stage_live_claim, numbered and not applied: pins, status, one apply with the pre-batch image, a refused digest, a statement failure, a stage-count change, a plan mismatch that is committed and not accepted, a lost response that still landed, and an unreadable landing."
  },
  "events-d1-http-env.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
  },
  "event-authority-switch.mjs": {
   "suite": "core"
@@ -1916,7 +1924,8 @@ export const FILES={
   "suite": "core"
  },
  "film-admission-tmdb-first.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. Template plus private copies already exist; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (33 s to 3 s). Every assertion is unchanged."
  },
  "film-admission-historical-reconcile.mjs": {
   "suite": "core"
@@ -2029,6 +2038,18 @@ export const FILES={
  },
  "film-discovery-order-candidate.mjs": {
   "suite": "core"
+ },
+ "film-discovery-order-reader.mjs": {
+  "suite": "core"
+ },
+ "film-discovery-order-reader-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-942 library: the real-schema fixture, the independent ordering oracle and the fault binding. Executing this file runs no check; film-discovery-order-reader.mjs and film-discovery-order-reader-scale.mjs import it."
+ },
+ "film-discovery-order-reader-scale.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "AIR-942: VM steps of the statements the reader emits at 2,000 and 8,000 films, deep tie, zero, older, same-then-older and terminal pages. Functional paging, exact error codes and the plan of every emitted statement stay in core (film-discovery-order-reader.mjs)."
  },
  "film-history.mjs": {
   "suite": "core"
@@ -2599,6 +2620,9 @@ export const FILES={
   "suite": "core"
  },
  "monitor-canonical-producer.mjs": {
+  "suite": "core"
+ },
+ "monitor-letterboxd-authority.mjs": {
   "suite": "core"
  },
  "monitor-runtime.mjs": {

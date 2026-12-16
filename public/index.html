@@ -14,6 +14,10 @@
     <section class="page-heading"><div><p class="eyebrow">ЛИЧНАЯ КИНОПРОГРАММА</p><h1>Что посмотреть</h1><p class="intro">Твои фильмы. Все показы в одном месте.</p></div><div class="snapshot" id="snapshot"><span id="snapshot-updated">Загрузка программы…</span><span class="snapshot-coverage" id="snapshot-coverage"></span></div></section>
     <div class="search-panel">
       <label class="search-box"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="search" type="search" placeholder="Найти фильм" aria-label="Найти фильм" autocomplete="off"></label>
+      <div class="catalog-switch" id="catalog-switch" role="group" aria-label="Где искать" hidden>
+        <button type="button" class="search-scope" data-catalog-mode="programme" aria-pressed="true">Моя программа</button>
+        <button type="button" class="search-scope" data-catalog-mode="catalog" aria-pressed="false">Весь каталог</button>
+      </div>
       <div class="search-scopes" role="group" aria-label="Область поиска">
         <button type="button" class="search-scope" data-search-scope="titles" aria-pressed="true" aria-disabled="true" aria-label="Названия: русское, оригинальное и альтернативные">Названия</button>
         <button type="button" class="search-scope" data-search-scope="people" aria-pressed="false" aria-label="Люди: режиссёры и актёры">Люди</button>
@@ -83,6 +87,15 @@
         <section class="activity" aria-labelledby="activity-title"><div class="activity-head"><h2 id="activity-title" tabindex="-1">События</h2><button type="button" class="activity-mode" id="activity-expand">Развернуть</button></div><div class="activity-scroll" role="region" aria-label="История событий" tabindex="0"><ol id="activity-list"></ol><p id="activity-status" role="status">Загружаем события…</p><div class="activity-tail"><div id="activity-sentinel" aria-hidden="true"></div><p id="activity-loading" class="activity-loading" role="status" hidden><span class="activity-spinner" aria-hidden="true"></span>Загружаем более давние события…</p><p id="activity-end" class="activity-end" hidden>Это самое раннее доступное событие.</p><button type="button" id="activity-more" hidden>Повторить</button></div></div></section>
       </aside>
       <section class="results" aria-label="Фильмы и показы">
+        <section class="catalog-search" id="catalog-search" hidden aria-labelledby="catalog-title" aria-busy="false">
+          <div class="catalog-head">
+            <h2 id="catalog-title">Весь каталог</h2>
+            <label class="catalog-sort"><span>Порядок</span><select data-catalog-sort aria-label="Порядок результатов каталога"></select></label>
+          </div>
+          <p class="catalog-status" role="status" aria-live="polite" data-catalog-status></p>
+          <ul class="catalog-list" data-catalog-list></ul>
+          <div class="catalog-actions"><button type="button" class="catalog-button" data-catalog-more hidden>Показать ещё</button><button type="button" class="catalog-button" data-catalog-retry hidden>Повторить</button></div>
+        </section>
         <div class="period-tabs" role="group" aria-label="Период показов"><button data-period="all" aria-pressed="true">Все показы <span id="count-all"></span></button><button data-period="archive" aria-pressed="false">Архив <span id="count-archive"></span></button><button data-period="soon" aria-pressed="false">Скоро <span id="count-soon"></span></button></div>
         <div class="results-caption"><p id="result-count" role="status" aria-live="polite"></p><select id="sort" aria-label="Сортировка фильмов"><option value="personal" selected>Для меня</option><option value="title">Название · А–Я</option><option value="expiring">Сначала исчезающие</option></select></div>
         <p id="degraded-note" class="degraded-note" role="status" hidden></p>
@@ -186,6 +199,7 @@
   </main>
   <script src="/return-home.js"></script>
   <script src="/film-availability.js"></script>
+  <script src="/catalog-search.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
