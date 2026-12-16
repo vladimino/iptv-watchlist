@@ -87,13 +87,30 @@ export async function collectRecoveryCapture(db,{pageSize=READ_PAGE}={}){
  return {pins:{before,after:afterPins},tables:first,rowSets};
 }
 
+// A complete, correctly shaped pin image: nothing is defaulted, so a deleted or malformed field is a typed refusal and never a silent pass or an untyped TypeError.
+// Ratings generation is checked for shape only (legacy writers keep moving it); it is never compared.
+const isInt=v=>Number.isInteger(v)&&v>=0;
+const isAuth=a=>!!a&&typeof a==='object'&&!Array.isArray(a)&&typeof a.mode==='string'&&typeof a.cutover==='string'&&isInt(a.generation);
+export function validatePinImage(pins,side='before'){
+ const bad=what=>refuse('recovery_precondition','pin image '+side+': '+what);
+ if(!pins||typeof pins!=='object'||Array.isArray(pins))throw bad('missing');
+ if(!isAuth(pins.ratings))throw bad('ratings');
+ if(!isAuth(pins.claimAuthority))throw bad('claimAuthority');
+ if(!Array.isArray(pins.guard)||pins.guard.some(r=>!r||typeof r!=='object'))throw bad('guard');
+ if(!Array.isArray(pins.stage)||pins.stage.some(r=>!r||typeof r!=='object'||typeof r.stage!=='string'||typeof r.state!=='string'||!isInt(r.generation)||!(r.flip_generation===null||isInt(r.flip_generation))))throw bad('stage');
+ if(!pins.counts||typeof pins.counts!=='object')throw bad('counts');
+ for(const table of Object.keys(RECOVERY_TABLES))if(!isInt(pins.counts[table]))throw bad('count of '+table);
+ return true;
+}
+
 export function checkRecoveryPreconditions(capture,{counts=ACCEPTED_AIR_902.counts}={}){
  const pins=capture?.pins?.before;
  if(!pins)throw refuse('recovery_precondition','pins');
+ validatePinImage(pins,'before');
  const guard=pins.guard;
  if(!Array.isArray(guard)||guard.length!==1||Number(guard[0].id)!==1||Number(guard[0].ok)!==1)throw refuse('recovery_precondition','guard');
- const a=(pins.stage||[]).filter(r=>r.stage==='A');
- if((pins.stage||[]).length!==a.length||a.some(r=>r.state!=='closed'||r.flip_generation!==null&&r.flip_generation!==undefined))throw refuse('recovery_precondition','stage');
+ const a=pins.stage.filter(r=>r.stage==='A');
+ if(pins.stage.length!==a.length||a.some(r=>r.state!=='closed'||r.flip_generation!==null&&r.flip_generation!==undefined))throw refuse('recovery_precondition','stage');
  if(!pins.ratings||pins.ratings.mode!=='d1'||pins.ratings.cutover!=='open')throw refuse('recovery_precondition','ratings_authority');
  for(const [table,n] of Object.entries(counts))if(pins.counts?.[table]!==n)throw refuse('recovery_precondition','count of '+table);
  return true;

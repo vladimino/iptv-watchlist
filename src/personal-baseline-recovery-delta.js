@@ -13,7 +13,7 @@
 import {rowSetDigest} from './personal-baseline-freeze.js';
 import {deltaAgainst,verifyPlan,PersonalImportError} from './personal-baseline-import.js';
 import {recoverBaselineCommitment,RECOVERY_TABLES} from './personal-baseline-recovery.js';
-import {ACCEPTED_AIR_902,checkRecoveryPreconditions,stable} from './personal-baseline-recovery-capture.js';
+import {ACCEPTED_AIR_902,checkRecoveryPreconditions,validatePinImage,stable} from './personal-baseline-recovery-capture.js';
 
 const refuse=(code,detail)=>new PersonalImportError(code,detail);
 const nul=v=>v===undefined?null:v;
@@ -29,6 +29,7 @@ export async function revalidateSavedCapture(saved,accepted=ACCEPTED_AIR_902){
  if(!file||file.kind!=='recovery_capture'||!file.tables||typeof file.tables!=='object'||!file.evidence||file.evidence.kind!=='recovered_baseline_evidence')throw refuse('capture_invalid','shape');
  const claimed=file.evidence.capture;
  if(!claimed?.pins?.before||!claimed.pins.after||!claimed.rowSets||typeof claimed.rowSets!=='object')throw refuse('capture_invalid','capture pins and row sets');
+ validatePinImage(claimed.pins.after,'after');
  checkRecoveryPreconditions({pins:claimed.pins},{counts:accepted.counts});
  if(JSON.stringify(stable(claimed.pins.before))!==JSON.stringify(stable(claimed.pins.after)))throw refuse('capture_unstable','the saved pins disagree');
  for(const table of Object.keys(RECOVERY_TABLES)){

@@ -1298,6 +1298,16 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  assert.equal(await bad(f=>{f.evidence.capture.pins.before.guard=[{id:1,ok:0}];}),'recovery_precondition');
  assert.equal(await bad(f=>{f.evidence.capture.pins.before.stage=[{stage:'A',state:'open',generation:1,flip_generation:null}];}),'recovery_precondition');
  assert.equal(await bad(f=>{f.evidence.capture.pins.after.counts.personal_lineage+=1;}),'capture_unstable');
+ // incomplete or malformed pin images are typed refusals: a field removed from BOTH sides still equals itself, so presence and shape are checked, not only equality
+ for(const field of ['stage','claimAuthority','ratings','guard','counts'])
+  assert.equal(await bad(f=>{delete f.evidence.capture.pins.before[field];delete f.evidence.capture.pins.after[field];}),'recovery_precondition','removed from both: '+field);
+ assert.equal(await bad(f=>{for(const k of ['before','after'])f.evidence.capture.pins[k].stage=[null];}),'recovery_precondition','malformed stage entry');
+ assert.equal(await bad(f=>{for(const k of ['before','after'])f.evidence.capture.pins[k].stage='A';}),'recovery_precondition','stage not an array');
+ assert.equal(await bad(f=>{for(const k of ['before','after'])f.evidence.capture.pins[k].claimAuthority={mode:'d1'};}),'recovery_precondition','claimAuthority incomplete');
+ assert.equal(await bad(f=>{for(const k of ['before','after'])f.evidence.capture.pins[k].ratings.generation='x';}),'recovery_precondition','ratings generation malformed');
+ assert.equal(await bad(f=>{f.evidence.capture.pins.after.claimAuthority=null;}),'recovery_precondition','after image incomplete only');
+ assert.equal(await bad(f=>{for(const k of ['before','after'])delete f.evidence.capture.pins[k].counts.personal_lineage;}),'recovery_precondition','a count missing');
+ assert.equal(await bad(f=>{f.evidence.capture.pins.after.ratings.generation+=7;f.evidence.capture.pins.before.ratings.generation+=0;}),'no_error','ratings generation movement is allowed');
  {// rows that are consistent with their own digests but do not reproduce the accepted commitment (a recomputed digest set over altered rows)
   const f=saved();f.tables.personal_fact[0].observed_at='2030-01-01T00:00:00.000Z';
   f.evidence.capture.rowSets.personal_fact=await (await import('../src/personal-baseline-freeze.js')).rowSetDigest(f.tables.personal_fact);
