@@ -68,7 +68,7 @@ This is a read of the current source, not evidence that a path caused the measur
 | Capability probe | `src/catalog-enrichment-store.js` `CAPABILITY_SQL` (positive reuse inside `gateReuse`; control row read fresh by design) | Reuse confirmed in code; production share unknown |
 | Archive count | `ledgerArchive` in `src/discovery-authority.js` stays reachable through the default and whole `readLedger` and `streamActiveLedger`; the resolver preflight in `src/discovery.js` passes `archiveCounts:false` | The 187 calls are not attributed to a caller. Not shown to be avoidable |
 | `film_person_cas` guard | The exact footprint scope is an operator guard per the O3b evidence | The truncated statement is not identified with that shape without a fingerprint |
-| Marker read | Prefix shared by `src/film-aggregate-resolver.js` and `src/availability-reader.js` (marker SQL); other callers not enumerated | Unknown. Owner of the read side to be named before any slice |
+| Marker read | Direct SQL owner of the `film_person_authority` marker: `IDENTITY_SNAPSHOT_SQL` in `src/film-aggregate-resolver.js`. `src/availability-reader.js` has its own `MARKER_SQL`, which reads `published_epg_authority`, not `film_person_authority`; it reaches the Film/Person marker only indirectly, through the shared resolver (`resolveFilmIdentityBatch`). Other callers of the resolver were not enumerated | Which caller issued the 2,342 executions is unknown: matching a truncated prefix does not identify the expensive query, and an indirect caller is not the SQL owner. Owner of the read side to be named before any slice |
 | `film_external_id` lookups | Outside the #1560 conflict-seek statement; callers not enumerated | Unknown |
 
 ## Earlier unknowns, preserved
@@ -83,7 +83,7 @@ Not examined by AIR-946 and not claimed fixed: `published_epg_show` full reads a
 | Worker CPU by raw event type | Available, used |
 | Top SQL by statement | One query run on this connector (above); not repeated. The earlier Controller query was refused on a different path |
 | Account-wide Billing | Not available: `GET /accounts/{id}/billing/usage` returned 403, scope `billing:read` not granted. No further Billing or API request is needed. An owner Billing export would supply it |
-| Per-unit cost and throughput | Not collected. Existing read-only sources that could give a denominator, not yet read: the read-only IPTV MCP status tools (EPG, Discovery, enrichment, ratings) and the Worker run summaries in logs. Which fields give completed units per run is unverified. Without top SQL per comparable window, cost per unit is an aggregate, not a statement attribution. No new counters and no production data reads |
+| Per-unit cost and throughput | Not collected, and not established as obtainable. Candidate useful-work denominators, not verified returned fields: completed published EPG generations; durably settled Discovery observations or chunks (progress counted apart from retries); committed Catalog Enrichment parts; successfully committed Letterboxd units. For each, the source and the field are unknown until read from the documented status contracts or retained run-summary evidence; no new live MCP call, no new counters and no production data read were made for this note. Without top SQL per comparable window, cost per unit is an aggregate, not a statement attribution |
 
 ## Next steps
 
