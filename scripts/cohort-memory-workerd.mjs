@@ -75,8 +75,14 @@ for (const [key, text] of Object.entries(objects)) {const file = path.join(objec
 // Wrangler's own bookkeeping files (KV metadata, trace store, blob file names) are not application state and are not compared. A comparison of net state shows "no observed
 // state change"; it cannot exclude a write that was reverted or transient (the stand-in test of tests/watchlist-routes.mjs separately proves zero write calls).
 const fail = message => {console.error('INVALID EVIDENCE: ' + message); process.exit(1);};
+// A read can meet SQLITE_BUSY (status 5) while workerd still holds the database after a heavy run; only that status is retried, a few times, and any other failure still fails the run.
 const sqlite = (file, sql) => {
-  const r = spawnSync('sqlite3', ['-readonly', file, sql], {encoding: 'utf8', maxBuffer: 1 << 29});
+  let r;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    r = spawnSync('sqlite3', ['-readonly', file, sql], {encoding: 'utf8', maxBuffer: 1 << 29});
+    if (!(r.status === 5 || /database is locked/.test(String(r.stderr)))) break;
+    spawnSync('sleep', ['0.5']);
+  }
   if (r.status !== 0 || r.stderr) fail('sqlite3 ' + path.basename(file) + ' failed (status ' + r.status + '): ' + String(r.stderr).slice(0, 300));
   return r.stdout;
 };
