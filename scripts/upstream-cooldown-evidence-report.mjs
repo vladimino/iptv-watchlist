@@ -22,7 +22,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
-export const DECISIONS=['would_skip','written','write_failed','skipped'];
+export const DECISIONS=['would_skip','written','write_failed','fallback_written','skipped'];
 const LINE=/\{"event":"upstream_cooldown".*\}/;
 const isPower=n=>Number.isInteger(n)&&n>=1&&(n&(n-1))===0;
 const valid=event=>Boolean(event)&&event.event==='upstream_cooldown'&&DECISIONS.includes(event.decision)&&typeof event.caller==='string'&&typeof event.scope==='string'&&Number.isInteger(event.count)&&event.count>=1;

@@ -9,12 +9,15 @@
 //      http_429, rate_limited without upstream_cooldown) or `unknown` (a cooldown skip, a missing/partial/unrecognised Watchlist outcome). `unknown` NEVER counts as the absence of contrary evidence:
 //      one unknown slot makes the coverage incomplete and the status `insufficient`; any `contrary` slot makes it `contrary` (the revocation condition of the ADR).
 //
-// Input: a JSON array of {slotKey, dueAt, ratings:{outcome, reason}, watchlist:{outcome, reason}} (ISO `dueAt`). The L0 export (read-only):
-//   SELECT s.slot_key, s.due_at, s.ratings_outcome, s.watchlist_outcome,
-//          (SELECT json_extract(payload_json,'$.reason') FROM letterboxd_slot_event e WHERE e.slot_key=s.slot_key AND e.type='ratings')   AS ratings_reason,
-//          (SELECT json_extract(payload_json,'$.reason') FROM letterboxd_slot_event e WHERE e.slot_key=s.slot_key AND e.type='watchlist') AS watchlist_reason
-//   FROM letterboxd_slot s ORDER BY s.due_at;
-// (`--rows` accepts that flat shape too.) Usage: node scripts/letterboxd-resource-class-evidence-report.mjs [--enforcement-since ISO] [--format json|markdown] file
+// Input: ONE JSON object from an authorized L0 read, never a bare array (an unbounded export cannot be told from a truncated one):
+//   {window:{from,to}, source:{description, exportedAt}, modeHistory:[{mode, from}], rows:[{slotKey, dueAt, ratings:{outcome,reason}, watchlist:{outcome,reason}, watchlistAt?, actual?:{scope,reason,setBy,untilAt}}]}
+// The window is explicit and dated. Every slot the cadence (04:30, 10:30, 16:30, 22:30 Europe/Madrid) puts in it must be present exactly once, with the expected key and due time; a missing,
+// duplicate, malformed or truncated row, a missing source/exportedAt, or a mode history that does not cover the window makes the coverage incomplete and the status `insufficient`
+// (never `supports`). "Pre-enforcement" is derived from the mode history (the mode in force at the due time is not `enforce`), never assumed. A genuine Watchlist outcome (`committed` /
+// `no_change`) counts only with a `watchlistAt` receipt at or after the due time and a non-contrary reason; otherwise the slot is `unknown`. `actual` is the cooldown fact the slot really
+// produced (read from the cooldown rows/writers); a slot without it reports `actual: unknown` next to the hypothetical classification, which is always labelled hypothetical.
+// The L0 export (read-only): see docs/runbooks/letterboxd-sync.md (slot rows + their ratings/watchlist events + the mode history of upstream_coordination evidence).
+// Usage: node scripts/letterboxd-resource-class-evidence-report.mjs [--format json|markdown] file
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
@@ -34,44 +37,98 @@ export function classifySlot(row){
  if(outcome==='blocked'||(outcome==='rate_limited'&&reason!=='upstream_cooldown')||CONTRARY_REASONS.test(reason))return 'contrary';
  return 'unknown';
 }
-export function evaluate(rawRows,{enforcementSince=null}={}){
- const since=enforcementSince?Date.parse(enforcementSince):null;
- const rows=rawRows.map(normalizeRow).filter(row=>row.slotKey);
- const challenged=rows.filter(diaryChallenged);
- const slots=challenged.map(row=>({slotKey:row.slotKey,dueAt:row.dueAt,verdict:classifySlot(row),preEnforcement:since===null||(Date.parse(row.dueAt)<since)}));
+const SLOT_KEY=/^\d{4}-\d{2}-\d{2}T\d{4}$/;
+const SLOT_HOURS=new Set([4,10,16,22]);
+const parts=ms=>Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Madrid',hourCycle:'h23',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).formatToParts(ms).map(p=>[p.type,p.value]));
+// The slots the cadence puts in [from, to): {slotKey, dueAt}.
+export function expectedSlots(from,to){
+ const out=[];
+ for(let t=Math.ceil(from/1800000)*1800000;t<to;t+=1800000){
+  const p=parts(t);
+  if(Number(p.minute)===30&&SLOT_HOURS.has(Number(p.hour)))out.push({slotKey:`${p.year}-${p.month}-${p.day}T${p.hour}${p.minute}`,dueAt:new Date(t).toISOString()});
+ }
+ return out;
+}
+const iso=value=>typeof value==='string'&&Number.isFinite(Date.parse(value));
+function modeAt(history,ms){let mode=null;for(const entry of history)if(Date.parse(entry.from)<=ms)mode=entry.mode;return mode;}
+export function evaluate(input){
+ const gaps=[];
+ const note=gap=>{if(!gaps.includes(gap))gaps.push(gap);};
+ const body=input&&typeof input==='object'&&!Array.isArray(input)?input:{};
+ if(body!==input)note('input_is_not_an_object_with_window_and_rows');
+ const from=Date.parse(body.window?.from||''),to=Date.parse(body.window?.to||'');
+ const windowOk=Number.isFinite(from)&&Number.isFinite(to)&&to>from;
+ if(!windowOk)note('window_missing_or_invalid');
+ if(!(typeof body.source?.description==='string'&&body.source.description&&iso(body.source?.exportedAt)))note('source_or_export_time_missing');
+ const history=Array.isArray(body.modeHistory)?body.modeHistory.filter(e=>e&&['off','observe','enforce'].includes(e.mode)&&iso(e.from)).sort((x,y)=>Date.parse(x.from)-Date.parse(y.from)):[];
+ const historyOk=Array.isArray(body.modeHistory)&&history.length>0&&history.length===body.modeHistory.length&&windowOk&&Date.parse(history[0].from)<=from;
+ if(!historyOk)note('mode_history_missing_or_does_not_cover_the_window');
+ const rawRows=Array.isArray(body.rows)?body.rows:[];
+ if(!Array.isArray(body.rows))note('rows_missing');
+ const expected=windowOk?expectedSlots(from,to):[];
+ const byKey=new Map();
+ for(const raw of rawRows){
+  if(!raw||typeof raw!=='object'){note('malformed_row');continue;}
+  const row=normalizeRow(raw);
+  if(!SLOT_KEY.test(row.slotKey)||!iso(row.dueAt)){note('malformed_row');continue;}
+  if(byKey.has(row.slotKey)){note('duplicate_slot_key');byKey.get(row.slotKey).duplicate=true;continue;}
+  byKey.set(row.slotKey,{row,watchlistAt:text(raw.watchlistAt),actual:raw.actual&&typeof raw.actual==='object'?raw.actual:null,duplicate:false});
+ }
+ const known=new Set(expected.map(slot=>slot.slotKey));
+ for(const key of byKey.keys())if(windowOk&&!known.has(key))note('row_outside_the_expected_cadence_or_window');
+ const missing=expected.filter(slot=>!byKey.has(slot.slotKey));
+ if(missing.length)note('missing_expected_slots');
+ const slots=[];
+ for(const slot of expected){
+  const entry=byKey.get(slot.slotKey);
+  if(!entry)continue;
+  const {row}=entry;
+  if(Date.parse(row.dueAt)!==Date.parse(slot.dueAt)){note('slot_due_time_mismatch');continue;}
+  if(entry.duplicate)continue;
+  if(!diaryChallenged(row))continue;
+  const mode=historyOk?modeAt(history,Date.parse(slot.dueAt)):null;
+  let verdict=classifySlot(row);
+  // a genuine outcome needs its receipt and a reason that does not contradict it
+  if(verdict==='observed'&&!(iso(entry.watchlistAt)&&Date.parse(entry.watchlistAt)>=Date.parse(slot.dueAt)&&!CONTRARY_REASONS.test(row.watchlist.reason)))verdict='unknown';
+  slots.push({slotKey:slot.slotKey,dueAt:slot.dueAt,verdict,mode,preEnforcement:mode!==null&&mode!=='enforce',actual:entry.actual?{scope:text(entry.actual.scope),reason:text(entry.actual.reason),setBy:text(entry.actual.setBy),untilAt:text(entry.actual.untilAt)}:'unknown',
+   hypothetical:'diary class row only; the Watchlist request is not skipped'});
+ }
  const count=verdict=>slots.filter(slot=>slot.verdict===verdict).length;
  const e1=slots.filter(slot=>slot.verdict==='observed'&&slot.preEnforcement);
  const e2={observed:count('observed'),contrary:count('contrary'),unknown:count('unknown')};
- const status=rows.length===0||challenged.length===0?'no_evidence':e2.contrary>0?'contrary':e2.unknown>0?'insufficient':e1.length===0?'insufficient':'supports';
- const reasons=[];
- if(!rows.length)reasons.push('no_slot_rows');else if(!challenged.length)reasons.push('no_diary_challenge_slot');
- if(e1.length===0&&challenged.length)reasons.push('e1_unreachable_option_b_stays_inert');
+ const coverageComplete=gaps.length===0&&expected.length>0;
+ const status=slots.length===0&&gaps.length===0?'no_evidence':e2.contrary>0?'contrary':!coverageComplete||e2.unknown>0||e1.length===0?'insufficient':'supports';
+ const reasons=[...gaps];
+ if(windowOk&&!expected.length)reasons.push('window_holds_no_slot');
+ if(coverageComplete&&slots.length===0)reasons.push('no_diary_challenge_slot');
+ if(coverageComplete&&slots.length&&e1.length===0)reasons.push('e1_unreachable_option_b_stays_inert');
  if(e2.unknown>0)reasons.push('unknown_slots_are_not_absence_of_contrary_evidence');
  if(e2.contrary>0)reasons.push('contrary_evidence_revokes_the_switch');
- return {slotsRead:rows.length,diaryChallengeSlots:challenged.length,e1:{divergentSlots:e1.length,slots:e1.map(slot=>slot.slotKey)},e2,coverageComplete:challenged.length>0&&e2.unknown===0,status,reasons,slots,
+ return {window:windowOk?{from:new Date(from).toISOString(),to:new Date(to).toISOString()}:null,source:body.source?.description||null,exportedAt:body.source?.exportedAt||null,expectedSlots:expected.length,slotsRead:byKey.size,missingSlots:missing.map(slot=>slot.slotKey),
+  diaryChallengeSlots:slots.length,e1:{divergentSlots:e1.length,slots:e1.map(slot=>slot.slotKey)},e2,coverageComplete,status,reasons,slots,
   label:'hypothetical',history:'pre-enforcement slot history; not the current policy and not proof of resource independence',decisionOwner:'owner',activation:false};
 }
 export function markdown(report){
- const out=['## Letterboxd resource-class evidence (passive, ADR 0260)','',`Slots read ${report.slotsRead}; Diary challenge slots ${report.diaryChallengeSlots}. Status: **${report.status}**. Activation: false (owner decision).`,'',
+ const out=['## Letterboxd resource-class evidence (passive, ADR 0260)','',`Window ${report.window?report.window.from+' .. '+report.window.to:'unknown'}; source ${report.source||'unknown'}; slots read ${report.slotsRead} of ${report.expectedSlots} expected; Diary challenge slots ${report.diaryChallengeSlots}. Status: **${report.status}**. Activation: false (owner decision).`,'',
   `E1 divergent slots (pre-enforcement): ${report.e1.divergentSlots}. E2: observed ${report.e2.observed}, contrary ${report.e2.contrary}, unknown ${report.e2.unknown}; coverage complete: ${report.coverageComplete}.`,''];
  if(report.reasons.length)out.push('Reasons: '+report.reasons.join(', ')+'.','');
- out.push('| Slot | Verdict | Pre-enforcement |','| --- | --- | --- |',...report.slots.map(slot=>`| ${slot.slotKey} | ${slot.verdict} | ${slot.preEnforcement} |`),'',`Label: ${report.label}. ${report.history}.`);
+ out.push('| Slot | Verdict (hypothetical) | Mode | Pre-enforcement | Actual |','| --- | --- | --- | --- | --- |',...report.slots.map(slot=>`| ${slot.slotKey} | ${slot.verdict} | ${slot.mode??'unknown'} | ${slot.preEnforcement} | ${slot.actual==='unknown'?'unknown':slot.actual.scope+' '+slot.actual.reason} |`),'',`Label: ${report.label}. ${report.history}.`);
  return out.join('\n')+'\n';
 }
 export function parseArgs(argv){
- const args=argv.slice(2);let format='markdown',enforcementSince=null,file=null;
+ const args=argv.slice(2);let format='markdown',file=null;
  for(let i=0;i<args.length;i++){
   if(args[i]==='--format'){const v=args[++i];if(v!=='json'&&v!=='markdown')throw new Error('usage');format=v;}
-  else if(args[i]==='--enforcement-since'){const v=args[++i];if(!Number.isFinite(Date.parse(v||'')))throw new Error('usage');enforcementSince=v;}
   else if(args[i].startsWith('--')||file)throw new Error('usage');else file=args[i];
  }
  if(!file)throw new Error('usage');
- return {format,enforcementSince,file};
+ return {format,file};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  let parsed;
- try{parsed=parseArgs(process.argv);}catch{process.stderr.write('usage: letterboxd-resource-class-evidence-report.mjs [--enforcement-since ISO] [--format json|markdown] file\n');process.exit(2);}
- const input=JSON.parse(fs.readFileSync(parsed.file,'utf8'));
- const report=evaluate(Array.isArray(input)?input:input.rows||input.results||[],{enforcementSince:parsed.enforcementSince});
+ try{parsed=parseArgs(process.argv);}catch{process.stderr.write('usage: letterboxd-resource-class-evidence-report.mjs [--format json|markdown] file\n');process.exit(2);}
+ let input;
+ try{input=JSON.parse(fs.readFileSync(parsed.file,'utf8'));}catch{input=null;}
+ const report=evaluate(input);
  process.stdout.write(parsed.format==='json'?JSON.stringify(report,null,1)+'\n':markdown(report));
 }

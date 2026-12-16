@@ -280,21 +280,51 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
 
 // ---- 11. the evidence report: observed / contrary / unknown --------------------------------------------------------------------------------------------
 {
-  const slot = (key, due, ratings, watchlist) => ({slotKey: key, dueAt: due, ratings, watchlist});
+  const window = {from: '2026-12-10T00:00:00Z', to: '2026-12-11T00:00:00Z'};
+  const expected = Report.expectedSlots(Date.parse(window.from), Date.parse(window.to));
+  assert.deepEqual(expected.map(e => e.slotKey), ['2026-12-10T0430', '2026-12-10T1030', '2026-12-10T1630', '2026-12-10T2230'], 'cadence in Madrid time');
   const diary = {outcome: 'blocked', reason: 'challenge_page_1'};
-  const ok = {outcome: 'no_change', reason: ''};
-  const empty = Report.evaluate([]); assert.equal(empty.status, 'no_evidence'); assert.equal(empty.activation, false);
-  const supports = Report.evaluate([slot('a', '2026-12-10T10:30:00Z', diary, ok), slot('b', '2026-12-10T16:30:00Z', diary, {outcome: 'committed', reason: ''})], {enforcementSince: '2026-12-15T16:31:00Z'});
-  assert.equal(supports.status, 'supports'); assert.equal(supports.e1.divergentSlots, 2); assert.equal(supports.coverageComplete, true);
-  const unknown = Report.evaluate([slot('a', '2026-12-10T10:30:00Z', diary, ok), slot('b', '2026-12-10T16:30:00Z', diary, {outcome: 'rate_limited', reason: 'upstream_cooldown'})]);
-  assert.equal(unknown.status, 'insufficient'); assert.equal(unknown.e2.unknown, 1); assert.equal(unknown.coverageComplete, false, 'unknown is never the absence of contrary evidence');
-  const contrary = Report.evaluate([slot('a', '2026-12-10T10:30:00Z', diary, ok), slot('b', '2026-12-10T16:30:00Z', diary, {outcome: 'rate_limited', reason: 'http_429'})]);
-  assert.equal(contrary.status, 'contrary');
-  const postOnly = Report.evaluate([slot('a', '2026-12-16T04:30:00Z', diary, ok)], {enforcementSince: '2026-12-15T16:31:00Z'});
-  assert.equal(postOnly.status, 'insufficient'); assert.ok(postOnly.reasons.includes('e1_unreachable_option_b_stays_inert'), 'E1 comes only from pre-enforcement history');
-  const flat = Report.evaluate([{slot_key: 'a', due_at: '2026-12-10T10:30:00Z', ratings_outcome: 'blocked', ratings_reason: 'challenge', watchlist_outcome: 'committed', watchlist_reason: null}]);
-  assert.equal(flat.status, 'supports', 'the flat L0 export shape');
+  const healthy = {outcome: 'finished', reason: ''};
+  const genuine = {outcome: 'no_change', reason: ''};
+  const modes = [{mode: 'observe', from: '2026-12-01T00:00:00Z'}];
+  // a complete export: slot 0 and 2 are Diary challenges with a genuine Watchlist (receipt present), slots 1 and 3 are healthy
+  const full = (over = {}) => ({window, source: {description: 'L0 slot export', exportedAt: '2026-12-16T10:00:00Z'}, modeHistory: modes,
+    rows: expected.map((e, i) => ({slotKey: e.slotKey, dueAt: e.dueAt, ratings: i % 2 === 0 ? diary : healthy, watchlist: genuine, watchlistAt: new Date(Date.parse(e.dueAt) + 60000).toISOString()})), ...over});
+  const supports = Report.evaluate(full());
+  assert.equal(supports.status, 'supports'); assert.equal(supports.e1.divergentSlots, 2); assert.equal(supports.coverageComplete, true); assert.equal(supports.activation, false);
+  assert.equal(supports.slots[0].actual, 'unknown', 'without the cooldown fact the actual side is reported unknown'); assert.match(supports.slots[0].hypothetical, /not skipped/);
   assert.match(Report.markdown(supports), /Activation: false/);
+  // every gap is `insufficient`, never `supports`
+  const insufficient = (label, input, reason) => { const r = Report.evaluate(input); assert.equal(r.status, 'insufficient', label); assert.ok(r.reasons.includes(reason), label + ': ' + r.reasons); assert.equal(r.coverageComplete, false, label); };
+  insufficient('truncated export', full({rows: full().rows.slice(0, 3)}), 'missing_expected_slots');
+  insufficient('missing slot hides nothing', full({rows: full().rows.filter((_, i) => i !== 1)}), 'missing_expected_slots');
+  insufficient('duplicate slot key', full({rows: [...full().rows, full().rows[0]]}), 'duplicate_slot_key');
+  insufficient('malformed row', full({rows: [...full().rows, {slotKey: 'x', dueAt: 'nope'}]}), 'malformed_row');
+  insufficient('row outside cadence', full({rows: [...full().rows, {...full().rows[0], slotKey: '2026-12-10T1100'}]}), 'row_outside_the_expected_cadence_or_window');
+  insufficient('wrong due time', full({rows: full().rows.map((r, i) => i === 0 ? {...r, dueAt: '2026-12-10T03:31:00Z'} : r)}), 'slot_due_time_mismatch');
+  insufficient('no mode history', full({modeHistory: undefined}), 'mode_history_missing_or_does_not_cover_the_window');
+  insufficient('mode history starts inside the window', full({modeHistory: [{mode: 'observe', from: '2026-12-10T05:00:00Z'}]}), 'mode_history_missing_or_does_not_cover_the_window');
+  insufficient('no source', full({source: undefined}), 'source_or_export_time_missing');
+  insufficient('no window', full({window: undefined}), 'window_missing_or_invalid');
+  insufficient('bare array', full().rows, 'input_is_not_an_object_with_window_and_rows');
+  // E1 is derived from the mode history: all slots in `enforce` => no pre-enforcement divergence
+  const enforced = Report.evaluate(full({modeHistory: [{mode: 'enforce', from: '2026-12-01T00:00:00Z'}]}));
+  assert.equal(enforced.status, 'insufficient'); assert.ok(enforced.reasons.includes('e1_unreachable_option_b_stays_inert'));
+  // genuine outcome without a receipt (or with a contrary reason) is unknown, never observed
+  const noReceipt = Report.evaluate(full({rows: full().rows.map(({watchlistAt, ...r}) => r)}));
+  assert.equal(noReceipt.status, 'insufficient'); assert.equal(noReceipt.e2.unknown, 2);
+  const inconsistent = Report.evaluate(full({rows: full().rows.map(r => ({...r, watchlist: {outcome: 'committed', reason: 'http_429'}}))}));
+  assert.equal(inconsistent.e2.observed, 0);
+  // unknown (a cooldown skip) is never the absence of contrary evidence; a real contrary slot revokes
+  const skipped = Report.evaluate(full({rows: full().rows.map((r, i) => i === 2 ? {...r, watchlist: {outcome: 'rate_limited', reason: 'upstream_cooldown'}} : r)}));
+  assert.equal(skipped.status, 'insufficient'); assert.equal(skipped.e2.unknown, 1);
+  const contrary = Report.evaluate(full({rows: full().rows.map((r, i) => i === 2 ? {...r, watchlist: {outcome: 'rate_limited', reason: 'http_429'}} : r)}));
+  assert.equal(contrary.status, 'contrary');
+  // actual facts are carried next to the hypothetical classification
+  const actual = Report.evaluate(full({rows: full().rows.map((r, i) => i === 0 ? {...r, actual: {scope: 'letterboxd', reason: 'challenge', setBy: 'diary', untilAt: 'x'}} : r)}));
+  assert.equal(actual.slots[0].actual.scope, 'letterboxd');
+  const none = Report.evaluate({window, source: {description: 'd', exportedAt: '2026-12-16T10:00:00Z'}, modeHistory: modes, rows: expected.map(e => ({slotKey: e.slotKey, dueAt: e.dueAt, ratings: healthy, watchlist: genuine}))});
+  assert.equal(none.status, 'no_evidence');
 }
 
 // ---- 12. telemetry: `resourceClass` distinct from the traffic HTTP class ---------------------------------------------------------------------------------
