@@ -289,7 +289,7 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
   const modes = [{mode: 'observe', from: '2026-12-01T00:00:00Z'}];
   // a complete export: slot 0 and 2 are Diary challenges with a genuine Watchlist (receipt present), slots 1 and 3 are healthy
   const full = (over = {}) => ({window, source: {description: 'L0 slot export', exportedAt: '2026-12-16T10:00:00Z'}, modeHistory: modes,
-    rows: expected.map((e, i) => ({slotKey: e.slotKey, dueAt: e.dueAt, ratings: i % 2 === 0 ? diary : healthy, watchlist: genuine, receipt: {eventOutcome: 'no_change', successAt: new Date(Date.parse(e.dueAt) + 60000).toISOString()}, evidence: {plainHeaderChallenge: true, effectiveClass: 'letterboxd:diary', retryAfter: false}})), ...over});
+    rows: expected.map((e, i) => ({slotKey: e.slotKey, dueAt: e.dueAt, ratings: i % 2 === 0 ? diary : healthy, watchlist: genuine, receipt: {slotKey: e.slotKey, eventOutcome: 'no_change', successAt: new Date(Date.parse(e.dueAt) + 60000).toISOString()}, evidence: {plainHeaderChallenge: true, effectiveClass: 'letterboxd:diary', retryAfter: false}})), ...over});
   const supports = Report.evaluate(full());
   assert.equal(supports.status, 'supports'); assert.equal(supports.e1.divergentSlots, 2); assert.equal(supports.coverageComplete, true); assert.equal(supports.activation, false);
   assert.equal(supports.slots[0].actual, 'unknown', 'without the cooldown fact the actual side is reported unknown'); assert.equal(supports.slots[0].hypothetical, 'diary_class_row');
@@ -312,7 +312,7 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
   assert.equal(enforced.status, 'insufficient'); assert.ok(enforced.reasons.includes('e1_unreachable_option_b_stays_inert'));
   // genuine outcome without a receipt (or with a contrary reason) is unknown, never observed
   const noReceipt = Report.evaluate(full({rows: full().rows.map(({receipt, ...r}) => r)}));
-  assert.equal(noReceipt.status, 'insufficient'); assert.equal(noReceipt.e2.unknown, 2);
+  assert.equal(noReceipt.status, 'insufficient'); assert.equal(noReceipt.e2.unknown, 4);
   const inconsistent = Report.evaluate(full({rows: full().rows.map(r => ({...r, watchlist: {outcome: 'committed', reason: 'http_429'}}))}));
   assert.equal(inconsistent.e2.observed, 0);
   // Controller delta HOLD P1.4a: an expected row with a missing/unfinished/unrecognised Diary outcome is an explicit unknown slot and keeps coverage incomplete
@@ -322,6 +322,27 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
   }
   insufficient('conflicting mode history', full({modeHistory: [{mode: 'observe', from: '2026-12-01T00:00:00Z'}, {mode: 'enforce', from: '2026-12-01T00:00:00Z'}]}), 'mode_history_conflict');
   insufficient('export before the window end', full({source: {description: 'L0', exportedAt: '2026-12-10T12:00:00Z'}}), 'export_precedes_window_end');
+  // Controller delta review P1.4b: skipped/interrupted/deferred/missing phases cannot establish coverage, whatever other valid E1 rows say
+  for (const [label, patch] of [
+    ['skipped Diary with an empty Watchlist and no receipt', {ratings: {outcome: 'skipped', reason: 'upstream_cooldown'}, watchlist: {}, receipt: undefined}],
+    ['interrupted Diary', {ratings: {outcome: 'interrupted', reason: 'lease_lost'}}],
+    ['deferred Diary', {ratings: {outcome: 'deferred', reason: 'challenge'}}],
+    ['rate-limited Diary by a cooldown skip', {ratings: {outcome: 'rate_limited', reason: 'upstream_cooldown'}}],
+    ['healthy Diary with a missing Watchlist phase', {watchlist: {}, receipt: undefined}],
+    ['healthy Diary with a skipped Watchlist', {watchlist: {outcome: 'rate_limited', reason: 'upstream_cooldown'}}],
+    ['healthy Diary with an interrupted Watchlist', {watchlist: {outcome: 'interrupted', reason: ''}}]]) {
+    const r = Report.evaluate(full({rows: full().rows.map((row, i) => i === 1 ? {...row, ...patch} : row)}));
+    assert.equal(r.coverageComplete, false, label); assert.notEqual(r.status, 'supports', label); assert.equal(r.e2.unknown, 1, label);
+    assert.equal(r.e1.divergentSlots, 2, label + ': the other valid E1 rows stay counted but cannot make the window complete');
+  }
+  // a documented completed non-challenge slot is not applicable, not unknown
+  const na = Report.evaluate(full({rows: full().rows.map((row, i) => i === 1 ? {...row, ratings: {outcome: 'blocked', reason: 'http_403'}, watchlist: {outcome: 'rate_limited', reason: 'http_429'}, receipt: undefined} : row)}));
+  assert.equal(na.status, 'supports'); assert.equal(na.coverageComplete, true);
+  // the receipt is bound to ITS slot: another slot's success, a time after the next due, or one after the export is not a receipt
+  for (const [label, receipt] of [['another slot key', {slotKey: '2026-12-10T2230', eventOutcome: 'no_change', successAt: '2026-12-10T03:31:00Z'}], ['after the next slot due', {slotKey: '2026-12-10T0430', eventOutcome: 'no_change', successAt: '2026-12-10T21:31:00Z'}], ['after the export', {slotKey: '2026-12-10T0430', eventOutcome: 'no_change', successAt: '2026-12-17T03:31:00Z'}]]) {
+    const r = Report.evaluate(full({rows: full().rows.map((row, i) => i === 0 ? {...row, receipt} : row)}));
+    assert.equal(r.coverageComplete, false, label); assert.notEqual(r.status, 'supports', label);
+  }
   // a phase timestamp alone is not a receipt; a wrong event outcome or a non-empty reason is not a genuine commit/no-change
   for (const [label, receipt] of [['event outcome mismatch', {eventOutcome: 'committed', successAt: '2026-12-10T05:00:00Z'}], ['success before the due time', {eventOutcome: 'no_change', successAt: '2026-12-01T00:00:00Z'}], ['commit without a snapshot', {eventOutcome: 'committed', successAt: '2026-12-11T00:00:00Z'}]]) {
     const r = Report.evaluate(full({rows: full().rows.map(row => ({...row, receipt, watchlist: label === 'commit without a snapshot' ? {outcome: 'committed', reason: ''} : row.watchlist}))}));
@@ -340,7 +361,7 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
   // actual facts are carried next to the hypothetical classification
   const actual = Report.evaluate(full({rows: full().rows.map((r, i) => i === 0 ? {...r, actual: {scope: 'letterboxd', reason: 'challenge', setBy: 'diary', untilAt: 'x'}} : r)}));
   assert.equal(actual.slots[0].actual.scope, 'letterboxd');
-  const none = Report.evaluate({window, source: {description: 'd', exportedAt: '2026-12-16T10:00:00Z'}, modeHistory: modes, rows: expected.map(e => ({slotKey: e.slotKey, dueAt: e.dueAt, ratings: healthy, watchlist: genuine}))});
+  const none = Report.evaluate({window, source: {description: 'd', exportedAt: '2026-12-16T10:00:00Z'}, modeHistory: modes, rows: expected.map(e => ({slotKey: e.slotKey, dueAt: e.dueAt, ratings: healthy, watchlist: genuine, receipt: {slotKey: e.slotKey, eventOutcome: 'no_change', successAt: new Date(Date.parse(e.dueAt) + 60000).toISOString()}}))});
   assert.equal(none.status, 'no_evidence');
 }
 
