@@ -118,8 +118,13 @@ const workflowOf=async w=>(await w.context.readWorkflowState(w.env)).record;
 // re-reads one coherent snapshot, opens the hop under the post-lease pins and settles a real chunk of the current generation.
 {
  const w=await world({durations:[90,96],decision:null});await seedSame(w);
- const trace={};
+ const trace={};w.hook.log=[];
  await w.advance_with({recoverInterrupted:true,recoveryOwner:OWNER,trace});
+ // Writer inventory of the real run: every batch that wrote a pinned record (status, checkpoint, continuation, Workflow) advanced the discovery generation in the SAME batch.
+ const writers=w.hook.log.filter(batch=>batch.some(text=>/UPDATE (discovery_status|discovery_checkpoint|discovery_continuation|discovery_workflow)\b/.test(text)));
+ assert.ok(writers.length>0);
+ for(const batch of writers)assert.ok(batch.some(text=>/UPDATE discovery_authority SET generation=generation\+1/.test(text)),'a pinned-record batch without a generation advance: '+batch.map(t=>t.slice(0,60)).join(' | '));
+ w.hook.log=null;
  assert.equal(trace.interruptedRecovery.permit,'eligible',JSON.stringify(trace.interruptedRecovery));
  assert.equal(trace.interruptedRecovery.proof,'same_generation_unfinished');
  assert.equal(trace.branch,'chunk',JSON.stringify(trace));
@@ -239,6 +244,8 @@ const workflowOf=async w=>(await w.context.readWorkflowState(w.env)).record;
  assert.deepEqual(plan({permit:'refused',reason:'owner_investigation'}),{write:true});
  assert.deepEqual(plan({permit:'refused',reason:'lease_live',viaSnapshot:true}),{write:true});
  assert.deepEqual(plan({permit:'refused',reason:'owner_investigation',viaSnapshot:true}),{write:false});
+ assert.deepEqual(plan({permit:'refused',reason:'authority_unavailable',viaSnapshot:true,unproved:true}),{write:false},'an unavailable snapshot is never written');
+ assert.deepEqual(plan({permit:'refused',reason:'backoff',viaSnapshot:true,drift:true}),{write:false},'drift between the two reads is never written');
  const witness={generation:1,pointer:{programmeRunId:RUN,generation:1},workflowRevision:1,continuationRevision:1,noLiveLease:true};
  assert.deepEqual(plan({permit:'refused',reason:'owner_investigation',viaSnapshot:true,witness}),{write:true,pins:{recoveryPins:witness}});
  // A settle bound to a witness whose evaluated revision is stale writes nothing (the owner CAS alone would have succeeded on the freshly read revision).
@@ -249,5 +256,118 @@ const workflowOf=async w=>(await w.context.readWorkflowState(w.env)).record;
  assert.equal(refused.saved,false);assert.equal(JSON.stringify(await workflowOf(w)),before);
  const saved=await w.context.settleWorkflowIfOwner(w.env,ownId,{phase:'stopped',reason:'interrupted',recovery:{hold:'owner_investigation'}},{recoveryPins:{...stale,workflowRevision:snap.workflow.revision}});
  assert.equal(saved.saved,true,JSON.stringify(saved));
+}
+
+// 9. ADR 0261 decision 3a on the REAL Workflow loop (runDiscoveryWorkflow with a recording step): gate, busy-retry and post-chunk refusals. The full Workflow record
+// (payload and revision) is compared, not only the hold.
+const DIAG='epg/resolver-continuation-diagnostics.json';
+const claimedRing={recent:[{phase:'checkpointed',checkpoint:{hopId:DEAD_HOP,owned:true}}]};
+const wfRow=file=>sql(file,'SELECT revision, payload_json FROM discovery_workflow WHERE id=1')[0];
+async function loop(w,{before={}}={}){
+ const names=[];
+ const step={
+  async do(name,fn){names.push(name);for(const key of Object.keys(before))if(name.startsWith(key)&&before[key]){const hook=before[key];before[key]=null;await hook();}return fn();},
+  async sleepUntil(name){names.push(name);throw new Error('stop');}
+ };
+ const result=await w.context.runDiscoveryWorkflow(w.env,{programmeRunId:RUN,series:0,chunkLimit:2},step).catch(error=>({thrown:String(error?.message||error)}));
+ return {names,result};
+}
+const snapshotRead=/published_epg_generation WHERE programme_run_id=\(SELECT/;
+// (a) A stable same-generation refusal of attributable evidence (an unparseable finishedAt) at the owner gate is held against its witness.
+{
+ const w=await world({durations:[90,96],decision:null});await seedSame(w,{status:{finishedAt:'not a date'}});
+ const {names,result}=await loop(w);
+ const after=await workflowOf(w);
+ assert.equal(after.recovery.hold,'owner_investigation',names.join()+JSON.stringify([result,after.recovery]));assert.equal(after.phase,'stopped');assert.equal(decisions(w.file),0);
+ assert.equal(continuationOf(w.file).hopId,DEAD_HOP,'no hop was opened');
+}
+// (b) A successor gate whose evidence is eligible but whose diagnostics positively claim the checkpoint holds with the witness WITHOUT an owner pin (the owner pin would reject the
+// hold the same batch writes); a malformed diagnostics ring is deferred: the full Workflow record and revision are untouched.
+{
+ const w=await world({durations:[90,96],decision:null});await seedSame(w);await w.env.BUCKET.put(DIAG,JSON.stringify(claimedRing));
+ const {names,result}=await loop(w);const after=await workflowOf(w);
+ assert.equal(after.recovery.hold,'owner_investigation',names.join()+JSON.stringify([result,after.recovery]));assert.equal(decisions(w.file),0);
+ const m=await world({durations:[90,96],decision:null});await seedSame(m);await m.env.BUCKET.put(DIAG,JSON.stringify({recent:'not an array'}));
+ const before=wfRow(m.file);const out=await loop(m);
+ assert.deepEqual(wfRow(m.file),before,'malformed diagnostics write nothing: '+out.names.join()+JSON.stringify(out.result));assert.equal(decisions(m.file),0);
+}
+// (c) An unavailable snapshot at the gate: no hold, no wait, no attempt, and the Workflow row (revision and payload) is byte for byte unchanged. Same for an unproved reconcile
+// with an ARMED delay (the armed branch must not write either) and for the unarmed one.
+{
+ const w=await world({durations:[90,96],decision:null});await seedSame(w);
+ const before=wfRow(w.file);
+ w.hook.fn=statements=>{if(statements.some(item=>snapshotRead.test(item.text)))throw new Error('snapshot unavailable');};
+ const out=await loop(w);w.hook.fn=null;
+ assert.deepEqual(wfRow(w.file),before,'gate: '+out.names.join()+JSON.stringify(out.result));assert.equal(decisions(w.file),0);
+ for(const armed of [false,true]){
+  const r=await world({durations:[90,96],decision:null});
+  await seedSame(r,{workflow:{phase:'running',recovery:armed?{attempts:1,reason:'interrupted',at:iso(Date.now()-60000),dueAt:iso(Date.now()+3600000),quarantined:false,checkpoint:{hopId:DEAD_HOP,interruptions:2,at:iso(Date.now()-60000)}}:null}});
+  const state=await r.context.readWorkflowState(r.env),was=wfRow(r.file);
+  r.hook.fn=statements=>{if(statements.some(item=>snapshotRead.test(item.text)))throw new Error('snapshot unavailable');};
+  const done=await r.context.reconcileInterruptedCompletion(r.env,state.record,state,RUN,'complete');r.hook.fn=null;
+  assert.deepEqual(wfRow(r.file),was,'reconcile armed='+armed+' '+JSON.stringify(done));assert.notEqual(done?.reason,'started');
+ }
+}
+// (d) The same owner changes the recovery (attempts) between the gate's first read and its snapshot: the refusal is derived from the evaluated revision, so the newer attempt
+// count survives and is never reset by an older patch; a revision that moves between the snapshot and the write is a lost CAS, never a stale overwrite.
+{
+ const w=await world({durations:[90,96],decision:null});await seedSame(w,{status:{finishedAt:'not a date'}});
+ let moved=false;
+ w.hook.fn=statements=>{if(!moved&&statements.some(item=>snapshotRead.test(item.text))){moved=true;const row=wfRow(w.file),record=JSON.parse(row.payload_json);record.recovery={...record.recovery,attempts:3};sql(w.file,`UPDATE discovery_workflow SET payload_json=${lit(JSON.stringify(record))}, revision=revision+1 WHERE id=1`);}};
+ const out=await loop(w);w.hook.fn=null;
+ const after=await workflowOf(w);
+ assert.equal(moved,true);assert.equal(after.recovery.attempts,3,'the newer recovery survives: '+out.names.join()+JSON.stringify(after.recovery));
+ const race=await world({durations:[90,96],decision:null});await seedSame(race,{status:{finishedAt:'not a date'}});
+ let bumped=false;
+ race.hook.fn=statements=>{if(!bumped&&statements.some(item=>/UPDATE discovery_workflow/.test(item.text))){bumped=true;const row=wfRow(race.file),record=JSON.parse(row.payload_json);record.recovery={...record.recovery,attempts:4};sql(race.file,`UPDATE discovery_workflow SET payload_json=${lit(JSON.stringify(record))}, revision=revision+1 WHERE id=1`);}};
+ await loop(race);race.hook.fn=null;
+ const final=await workflowOf(race);
+ assert.equal(bumped,true);assert.equal(final.recovery.attempts,4,'a lost CAS never resets the newer attempts: '+JSON.stringify(final.recovery));
+}
+// (e) A quarantined record at the evaluated revision is never cleared by a refusal write, and a missing or foreign owner/continuation context yields no witness at all.
+{
+ const w=await world({durations:[90,96],decision:null});
+ await seedSame(w,{status:{finishedAt:'not a date'},workflow:{phase:'stopped',reason:'recovery_exhausted',recovery:{attempts:4,reason:'recovery_exhausted',at:iso(Date.now()-60000),dueAt:null,quarantined:true}}});
+ const before=await workflowOf(w);const out=await loop(w);const kept=await workflowOf(w);
+ assert.deepEqual(kept.recovery,before.recovery,'quarantine untouched: '+out.names.join()+JSON.stringify(out.result));assert.equal(kept.reason,'recovery_exhausted');assert.equal(kept.recovery.hold,undefined);
+ const patch=w.context.refusalPatch(RUN,0,{permit:'refused',reason:'owner_investigation'});
+ assert.deepEqual(JSON.parse(JSON.stringify(patch({recovery:{quarantined:true,attempts:4}}))),{recovery:{quarantined:true,attempts:4}});
+}
+// (f) The post-chunk refusal path: the gate admits, the diagnostics claim the checkpoint before the chunk, and the chunk's own admission refuses with its witness; the loop
+// persists that refusal as a hold against the witness (no owner pin) and the hop is never opened.
+{
+ const w=await world({durations:[90,96],decision:null});await seedSame(w);
+ const {names,result}=await loop(w,{before:{chunk:()=>w.env.BUCKET.put(DIAG,JSON.stringify(claimedRing))}});
+ const after=await workflowOf(w);
+ assert.ok(names.some(n=>n.startsWith('chunk')),names.join());
+ assert.equal(after.recovery.hold,'owner_investigation',names.join()+JSON.stringify([result,after.recovery]));assert.equal(continuationOf(w.file).hopId,DEAD_HOP);assert.equal(decisions(w.file),0);
+}
+
+// 10. The witness rules of the evidence itself, on a real snapshot: a witness exists only for a stable refusal of attributable context, carries no owner pin, and is absent for a
+// missing or foreign owner, a wrong continuation stage, a hold or quarantine, an unproved authority, and for the legacy finished shape.
+{
+ const witnessOf=async({status={},workflow={},continuation={},admission={kind:'gate',owner:OWNER},mutate=null})=>{
+  const w=await world({durations:[90,96],decision:null});const seeded=await seedSame(w,{status,workflow,continuation});if(mutate)mutate(w);
+  const snapshot=await Authority.readRecoveryProofSnapshot(w.env);
+  return w.context.priorGenerationEvidence(snapshot,seeded.cont,{now:Date.now(),...admission});
+ };
+ const ok=await witnessOf({status:{finishedAt:'not a date'}});
+ assert.equal(ok.ok,false);assert.equal(ok.cause,'status_malformed');assert.ok(ok.witness&&!('owner' in ok.witness),JSON.stringify(ok));
+ assert.equal(ok.witness.noLiveLease,true);
+ // Eligible evidence still carries the refusal witness for a later `checkpoint_claimed`, without the owner pin; its eligible pins keep the owner.
+ const eligible=await witnessOf({});assert.equal(eligible.ok,true);assert.ok(eligible.witness&&!('owner' in eligible.witness));assert.ok(eligible.pins.owner);
+ for(const [name,args,cause] of [
+  ['missing owner',{status:{finishedAt:'not a date'},admission:{kind:'gate'}},null],
+  ['foreign owner',{status:{finishedAt:'not a date'},admission:{kind:'gate',owner:{instanceId:'discovery_other_0',series:0}}},null],
+  ['wrong owner series',{status:{finishedAt:'not a date'},admission:{kind:'gate',owner:{instanceId:ownId,series:9}}},null],
+  ['continuation not interrupted',{status:{finishedAt:'not a date'},continuation:{stage:'running',reason:null}},null],
+  ['held workflow at an owner gate',{status:{finishedAt:'not a date'},workflow:{recovery:{attempts:1,reason:'ineligible',at:iso(Date.now()-60000),dueAt:null,quarantined:false,hold:'owner_investigation'}}},null],
+  ['quarantined',{status:{finishedAt:'not a date'},workflow:{recovery:{attempts:4,reason:'recovery_exhausted',at:iso(Date.now()-60000),dueAt:null,quarantined:true}}},null],
+  ['parseable finished status (legacy drift)',{status:{finishedAt:iso(Date.now()-3500000)}},'status_generation'],
+  ['pointer cutover held',{status:{finishedAt:'not a date'},mutate:w=>sql(w.file,"UPDATE published_epg_authority SET cutover='held' WHERE id=1")},null],
+ ]){
+  const evidence=await witnessOf(args);
+  assert.equal(evidence.ok,false,name);if(cause)assert.equal(evidence.cause,cause,name+' '+JSON.stringify(evidence));assert.equal(evidence.witness,undefined,name+' must carry no witness');
+ }
 }
 console.log('discovery-same-generation-e2e: ok');

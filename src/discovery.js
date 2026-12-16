@@ -2041,7 +2041,10 @@ function generationHandoff(record,health,published,report){
 // ADR 0261: the one shape the dedicated D1 evidence additionally evaluates. A status of the record's own generation, written by another hop, with no finished stamp
 // (a present but empty or non-string `finishedAt` counts as not finished here, so the evidence refuses it as malformed instead of treating it as absent).
 function sameGenerationCandidate(record,status){
- return !!record&&!!status&&typeof status.programmeRunId==='string'&&!!status.programmeRunId&&status.programmeRunId===record.programmeRunId&&typeof status.hopId==='string'&&!!status.hopId&&status.hopId!==record.hopId&&!(typeof status.finishedAt==='string'&&!!status.finishedAt);
+ // A finished stamp that parses is the legacy `prior_settled` shape. Absent, empty, non-string or unparseable stamps are malformed same-generation input for the dedicated evidence
+ // (it refuses them, with a validated witness, and never admits them).
+ const parseableFinish=typeof status?.finishedAt==='string'&&!!status.finishedAt&&Number.isFinite(Date.parse(status.finishedAt));
+ return !!record&&!!status&&typeof status.programmeRunId==='string'&&!!status.programmeRunId&&status.programmeRunId===record.programmeRunId&&typeof status.hopId==='string'&&!!status.hopId&&status.hopId!==record.hopId&&!parseableFinish;
 }
 function interruptedCheckpointProof(record,status,diagnostics,priorGeneration){
  if(!status||typeof status!=='object'||Array.isArray(status))return {ok:false,cause:'status_missing'};
@@ -2054,8 +2057,9 @@ function interruptedCheckpointProof(record,status,diagnostics,priorGeneration){
  // ADR 0261: a same-generation foreign UNFINISHED status is no veto of its own. Under D1 authority a caller that has an admission context passes the dedicated evidence
  // (the same coherent snapshot as the prior-generation shape), which decides; without it, or for any other foreign unfinished status, the refusal stands unchanged.
  let sameGenerationUnfinished=false;
- if(!sameHop&&!finished){
-  if(!priorShape&&priorGeneration&&sameGenerationCandidate(record,status)){
+ const sgCandidate=!sameHop&&!priorShape&&!!priorGeneration&&sameGenerationCandidate(record,status);
+ if(!sameHop&&(!finished||sgCandidate)){
+  if(sgCandidate){
    if(!priorGeneration.ok)return {ok:false,cause:priorGeneration.cause};
    if(priorGeneration.shape!=='same_generation_unfinished')return {ok:false,cause:'status_other_hop'};
    sameGenerationUnfinished=true;
@@ -2110,13 +2114,31 @@ const PRIOR_GENERATION_KINDS=new Set(['held','reconcile','gate','advance_pre','a
 function recoveryWitness(snapshot,record,admission){
  if(!snapshot||snapshot.handled!==true||(Array.isArray(snapshot.unreadable)&&snapshot.unreadable.length)||!admission)return null;
  const C=record?.programmeRunId,authority=snapshot.authority,pointer=snapshot.pointer,continuation=snapshot.continuation,workflow=snapshot.workflow,kind=admission.kind;
- if(typeof C!=='string'||!C||kind==='report'||!authority||!pointer||pointer.programmeRunId!==C||!Number.isInteger(authority.generation)||!Number.isInteger(pointer.generation))return null;
+ const now=Number.isFinite(admission.now)?admission.now:Date.now();
+ if(typeof C!=='string'||!C||kind==='report'||!PRIOR_GENERATION_KINDS.has(kind))return null;
+ // Authority and pointer: the evaluated generation, open D1, an idle or committed transfer; never a loading or unknown authority.
+ if(!authority||(authority.transfer!=='idle'&&authority.transfer!=='committed')||!pointer||pointer.mode!=='d1'||pointer.cutover!=='open'||pointer.programmeRunId!==C||authority.publishedProgrammeRunId!==C||authority.programmeRunId!==C||!Number.isInteger(authority.generation)||!Number.isInteger(pointer.generation))return null;
+ // Continuation: the interrupted record itself, by stage, reason, hop, time and interruption count.
  const stored=continuation?.record;
- if(!stored||stored.programmeRunId!==C||continuation.programmeRunId!==C||!Number.isInteger(continuation.revision)||stored.hopId!==record.hopId||stored.at!==record.at||(stored.interruptions??null)!==(record.interruptions??null))return null;
- if(!workflow?.record||workflow.programmeRunId!==C||workflow.record.programmeRunId!==C||!Number.isInteger(workflow.revision)||snapshot.leaseValid!==true)return null;
- const owned=kind==='gate'||kind==='advance_pre'||kind==='advance_post';
- const owner=admission.owner;
- if(owned&&(!owner||typeof owner.instanceId!=='string'||!owner.instanceId||!Number.isInteger(owner.series)))return null;
+ if(!stored||stored.stage!=='paused'||stored.reason!=='interrupted'||stored.programmeRunId!==C||continuation.programmeRunId!==C||!Number.isInteger(continuation.revision)||typeof stored.hopId!=='string'||!stored.hopId||stored.hopId!==record.hopId||stored.at!==record.at||(stored.interruptions??null)!==(record.interruptions??null))return null;
+ // Workflow: row and payload name the same instance and series, the generation, and an admissible hold/quarantine state for the context.
+ if(!workflow?.record||workflow.programmeRunId!==C||workflow.record.programmeRunId!==C||workflow.record.instanceId!==workflow.instanceId||(workflow.record.series??null)!==workflow.series||!Number.isInteger(workflow.revision))return null;
+ const recovery=workflow.record.recovery;
+ if(recovery?.quarantined)return null;
+ const owned=kind==='gate'||kind==='advance_pre'||kind==='advance_post',owner=admission.owner;
+ if(owned){
+  if(!owner||typeof owner.instanceId!=='string'||!owner.instanceId||!Number.isInteger(owner.series))return null;
+  if(workflow.record.instanceId!==owner.instanceId||(workflow.record.series??0)!==owner.series)return null;
+  const phase=workflow.record.phase;
+  if(!(phase==='starting'||phase==='running'||phase==='waiting'&&workflow.record.reason==='busy')||recovery?.hold)return null;
+ }
+ else if(kind==='reconcile'){if(recovery?.hold)return null;}
+ else if(kind==='held'){if(workflow.record.phase!=='stopped'||workflow.record.reason!=='interrupted'||!recovery?.hold)return null;}
+ // Lease: a valid singleton, free for the pre-lease contexts and exactly the acquired lease for the post-lease one.
+ if(snapshot.leaseValid!==true)return null;
+ const lease=snapshot.lease,live=!!lease&&lease.expiresAt>now;
+ if(kind==='advance_post'){if(!lease||lease.id!==admission.leaseId||!(lease.expiresAt>now))return null;}
+ else if(live)return null;
  return {generation:authority.generation,pointer:{programmeRunId:pointer.programmeRunId,generation:pointer.generation},workflowRevision:workflow.revision,continuationRevision:continuation.revision,...(kind==='advance_post'?{leaseId:admission.leaseId}:{noLiveLease:true})};
 }
 function priorGenerationEvidence(snapshot,record,admission){
@@ -2136,7 +2158,7 @@ function priorGenerationEvidence(snapshot,record,admission){
  // ADR 0261: P = C is the same-generation shape. A FINISHED status naming C belongs to the legacy branches (it can only reach this function as drift between the
  // legacy pre-read and this snapshot, which keeps its old, transient `status_generation` answer).
  const sameGeneration=P===C;
- if(sameGeneration){const stamp=status.record.finishedAt;if(typeof stamp==='string'&&stamp)return refuse('status_generation');}
+ if(sameGeneration){const stamp=status.record.finishedAt;if(typeof stamp==='string'&&stamp&&Number.isFinite(Date.parse(stamp)))return refuse('status_generation');}
  if(status.record.programmeRunId!==P||checkpoint.programmeRunId!==P||checkpoint.record.programmeRunId!==P||typeof status.record.hopId!=='string'||!status.record.hopId||checkpoint.hopId!==status.record.hopId||checkpoint.record.hopId!==status.record.hopId||typeof snapshot.statusText!=='string'||snapshot.statusText!==checkpoint.text)return refuse('status_checkpoint_disagree');
  const prior=snapshot.prior,current=snapshot.current;
  if(!current||current.programmeRunId!==C||current.phase!=='published')return refuse('current_unpublished');
@@ -2203,7 +2225,7 @@ function priorGenerationEvidence(snapshot,record,admission){
  if(kind==='advance_post'){if(!lease||lease.id!==admission.leaseId||!(lease.expiresAt>now))return refuse('lease_lost');}
  else if(kind!=='report'&&live)return refuse('lease_live');
  const pins={generation:authority.generation,pointer:{programmeRunId:pointer.programmeRunId,generation:pointer.generation},workflowRevision:workflow.revision,continuationRevision:continuation.revision,...(kind==='advance_post'?{leaseId:admission.leaseId}:{noLiveLease:true}),...(kind==='gate'||kind==='advance_pre'||kind==='advance_post'?{owner:{instanceId:admission.owner.instanceId,series:admission.owner.series}}:{})};
- return {ok:true,shape:sameGeneration?'same_generation_unfinished':'prior_generation_settled',pins,status:status.record,continuation:stored,identity:{statusRun:P,statusHop:status.record.hopId,hopId:stored.hopId,at:stored.at,interruptions:stored.interruptions??null,continuationRevision:continuation.revision,pointerGeneration:pointer.generation,owner:admission.owner?{...admission.owner}:null}};
+ return {ok:true,shape:sameGeneration?'same_generation_unfinished':'prior_generation_settled',pins,...(witness?{witness}:{}),status:status.record,continuation:stored,identity:{statusRun:P,statusHop:status.record.hopId,hopId:stored.hopId,at:stored.at,interruptions:stored.interruptions??null,continuationRevision:continuation.revision,pointerGeneration:pointer.generation,owner:admission.owner?{...admission.owner}:null}};
 }
 function assessInterruptedRecovery({now,epgStage,publishedRunId,programmeRunId,sourceRunId,record,lease,status,diagnostics,authority,priorGeneration}){
  const refused=(reason,cause=null)=>({permit:'refused',reason,cause:cause||reason,budget:null,proof:null});
@@ -2254,7 +2276,7 @@ async function recoveryLateVeto(env,record){
 // beside an R2 ledger), and that difference is the `generation_mismatch` refusal. AIR-344 only changed how: the ledger is
 // streamed and its items are dropped as they are read, so just its wrapper (the run id) is kept.
 // ADR 0261: the legacy proof refused a foreign status of the record's OWN generation that is not finished; the dedicated evidence decides it.
-function snapshotCandidate(verdict,current,status){return verdict?.cause==='status_other_hop'&&sameGenerationCandidate(current,status);}
+function snapshotCandidate(verdict,current,status){return (verdict?.cause==='status_other_hop'||verdict?.cause==='status_malformed')&&sameGenerationCandidate(current,status);}
 async function interruptedRecoveryFacts(env,{now,current,lease,published,programmeRunId,admission}){
  let authority;
  if(typeof DiscoveryAuthority==='undefined')authority={mode:'r2',ready:false,held:false,cutover:null,transfer:'idle'};
@@ -2282,7 +2304,7 @@ async function interruptedRecoveryFacts(env,{now,current,lease,published,program
  if(!(verdict.permit==='refused'&&(verdict.cause==='status_generation'||snapshotCandidate(verdict,current,status))&&admission&&authority?.mode==='d1'&&typeof DiscoveryAuthority!=='undefined'&&typeof DiscoveryAuthority.readRecoveryProofSnapshot==='function'))return verdict;
  let snapshot;
  // ADR 0261 decision 3a: an unavailable snapshot is a retry wait, never a hold, and carries no witness.
- try{snapshot=await DiscoveryAuthority.readRecoveryProofSnapshot(env);}catch{return {permit:'refused',reason:'authority_unavailable',cause:'authority_unavailable',budget:null,proof:null,viaSnapshot:true};}
+ try{snapshot=await DiscoveryAuthority.readRecoveryProofSnapshot(env);}catch{return {permit:'refused',reason:'authority_unavailable',cause:'authority_unavailable',budget:null,proof:null,viaSnapshot:true,unproved:true};}
  const evidence=priorGenerationEvidence(snapshot,current,{...admission,now});
  // A changed or contended admission fact (a live or lost lease, a moved continuation, a workflow not in an admissible state, a not-yet-due backoff) is a
  // retryable refusal in the existing vocabulary, never a permanent evidence hold (ADR 0251 decision 4). Evidence causes stay `owner_investigation`.
@@ -2290,13 +2312,13 @@ async function interruptedRecoveryFacts(env,{now,current,lease,published,program
   const transient=PRIOR_GENERATION_TRANSIENT.get(evidence.cause);
   // The legacy pre-read saw a foreign status of a settled generation; a coherent snapshot that now names the current generation (or a moved pointer)
   // is drift between two reads, not a stable evidence rejection: it is flagged so a writer never persists it as a hold.
-  const drift=evidence.cause==='status_generation'||evidence.cause==='generation_mismatch';
-  return {permit:'refused',reason:transient||'owner_investigation',cause:evidence.cause,budget:null,proof:null,viaSnapshot:true,...(evidence.witness?{witness:evidence.witness}:{}),...(drift?{drift:true}:{})};
+  const drift=evidence.cause==='status_generation'||evidence.cause==='generation_mismatch',unproved=evidence.cause==='snapshot_unreadable'||evidence.cause==='authority_unavailable';
+  return {permit:'refused',reason:transient||'owner_investigation',cause:evidence.cause,budget:null,proof:null,viaSnapshot:true,...(evidence.witness?{witness:evidence.witness}:{}),...(drift?{drift:true}:{}),...(unproved?{unproved:true}:{})};
  }
  // The post-lease admission holds the lease itself, so the lease row is judged from the snapshot (exactly the acquired lease), not by the pre-lease check.
  const verdictOn=assessInterruptedRecovery({...input,record:evidence.continuation,status:evidence.status,lease:admission.kind==='advance_post'||admission.kind==='report'?null:lease,priorGeneration:evidence});
  if(verdictOn.permit==='eligible'&&admission.kind==='report')return {permit:'refused',reason:'report_only',cause:'would_be_eligible',budget:verdictOn.budget,proof:verdictOn.proof};
- return verdictOn.permit==='eligible'?{...verdictOn,identity:evidence.identity}:{...verdictOn,viaSnapshot:true,...(!PRIOR_GENERATION_TRANSIENT.has(verdictOn.cause)?{witness:evidence.pins}:{})};
+ return verdictOn.permit==='eligible'?{...verdictOn,identity:evidence.identity}:{...verdictOn,viaSnapshot:true,...(verdictOn.cause==='checkpoint_claimed'&&evidence.witness?{witness:evidence.witness}:{})};
 }
 // `body.trace`, when a caller passes an object, is filled with the branch taken and every intermediate
 // outcome (AIR-151). The same object is returned as `diagnostic`. It changes no decision.
