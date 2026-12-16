@@ -1601,6 +1601,14 @@ export async function replaceCatalog(env,films,context={}){
 // the lease and generation fence, and it lands only if the stored decision is still the one the chunk read (`previous`,
 // or none): a decision the owner changed in the meantime wins and the chunk skips that key. A batch that fails is
 // diagnosed from the stored rows, so a write that landed and lost its response counts as written, not as a conflict.
+// AIR-952: a settlement read that fails after a rejected commit (the next read after a resource failure, for example) would replace the commit's own exception with the read's. The first exception stays reachable,
+// in memory only and not enumerable, as `firstError`; only the Workflow's failure log reads it (a fixed-vocabulary fingerprint, never its text). Settlement, fence, retry and recovery do not read it.
+export function keepFirstFailure(secondary,first){
+ try{
+  if(secondary&&typeof secondary==='object'&&first&&secondary!==first&&secondary.cause!==first&&!Object.prototype.hasOwnProperty.call(secondary,'firstError'))Object.defineProperty(secondary,'firstError',{value:first,enumerable:false,configurable:true});
+ }catch{}
+ return secondary;
+}
 export const DECISION_DELTA_CAP=64;
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);
@@ -1639,15 +1647,17 @@ export async function writeDecisionDelta(env,changes,context={}){
    gate={...gate,generation};
    written.push(key);
   }catch(error){
-   const after=await readAuthority(env);
-   assertOpen(after);
-   const stored=await one(db,'SELECT decision_hash FROM discovery_decision WHERE observation_key=?',[key]);
-   if(stored?.decision_hash===hash){gate=after;written.push(key);continue;}
-   const observation=await one(db,'SELECT evidence_key FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=?',[key]);
-   if(!observation){gate=after;skipped.push({key,reason:'observation_gone'});continue;}
-   if(evidence!=null&&observation.evidence_key!=null&&observation.evidence_key!==evidence){gate=after;skipped.push({key,reason:'evidence_changed'});continue;}
-   if((stored?.decision_hash??null)!==expected){gate=after;skipped.push({key,reason:'conflict'});continue;}
-   throw error.code?error:failed('discovery_unavailable',error);
+   try{
+     const after=await readAuthority(env);
+     assertOpen(after);
+     const stored=await one(db,'SELECT decision_hash FROM discovery_decision WHERE observation_key=?',[key]);
+     if(stored?.decision_hash===hash){gate=after;written.push(key);continue;}
+     const observation=await one(db,'SELECT evidence_key FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=?',[key]);
+     if(!observation){gate=after;skipped.push({key,reason:'observation_gone'});continue;}
+     if(evidence!=null&&observation.evidence_key!=null&&observation.evidence_key!==evidence){gate=after;skipped.push({key,reason:'evidence_changed'});continue;}
+     if((stored?.decision_hash??null)!==expected){gate=after;skipped.push({key,reason:'conflict'});continue;}
+     throw error.code?error:failed('discovery_unavailable',error);
+   }catch(secondary){throw keepFirstFailure(secondary,error);}
   }
  }
  return {written,skipped};

@@ -472,6 +472,17 @@ function canonicalizeFilmUrl(){
  const carried=typedFilmReads.get(from);
  const completed=carried&&(carried.state==='found'||carried.state==='redirected')&&!carried.refreshing&&!carried.token&&typedGeneration(carried);
  if(!completed)return;
+ // AIR-935: a canonical `film:<id>` route is already the permanent permalink and is never rewritten to a TMDB spelling. A Film that was merged
+ // into another one (`redirected`) is moved in place to the surviving Film's own `film.id` route, same entry and same `return`.
+ if(from.startsWith('film:')){
+  const target=carried.body?.verdict==='redirected'&&typeof carried.body.filmId==='string'&&carried.body.filmId.startsWith('film:')?carried.body.filmId:null;
+  if(!target||target===from||filmIdFromLocation()!==from)return;
+  const known=typedFilmReads.get(target);
+  if(known?.state==='loading'||known?.refreshing)return;
+  try{window.history.replaceState(window.history.state,'',ReturnHome.keep(filmHref(target),new URL(window.location.href).search));filmScreen=target;}catch{return;}
+  typedFilmReads.set(target,carried);
+  return;
+ }
  const movies=[...verifiedClaimValues(carried.body,'tmdb')];
  if(movies.length!==1)return;
  const permalink='tmdb_'+movies[0];
@@ -502,6 +513,7 @@ function showHome(target){
  const sameList=filterStateKey(incoming)===filterStateKey(state);
  if(leavingFilm&&filtersChanged)render();
  else if(!sameList)restoreUrl();
+ catalogSearch?.syncFromLocation();
  if(leavingFilm)focusFilmReturn(returnId);
  else if(sameList)(eventsTrigger||$('#activity-expand'))?.focus?.({preventScroll:true});
 }
@@ -583,7 +595,7 @@ function onHistoryNavigation(){
  if(filmId){if(eventsScreen)applyEventsScreen(false);applyFilmScreen(filmId);return;}
  if(filmScreen)applyFilmScreen(null);
  const onEvents=eventsRequested();
- if(!onEvents){const next=readUrlState(new URL(window.location.href));if(leavingFilm&&filtersChanged)render();else if(filterStateKey(next)!==filterStateKey(state))restoreUrl();}
+ if(!onEvents){const next=readUrlState(new URL(window.location.href));if(leavingFilm&&filtersChanged)render();else if(filterStateKey(next)!==filterStateKey(state))restoreUrl();catalogSearch?.syncFromLocation();}
  if(onEvents!==eventsScreen)applyEventsScreen(onEvents);else if(onEvents)syncEventTypeFromUrl();
  if(eventsScreen)$('#activity-title')?.focus?.({preventScroll:true});
  else if(leavingFilm)focusFilmReturn(returnId);
@@ -2524,6 +2536,8 @@ function render(){
   const sortBox=$('#sort');if(sortBox)sortBox.value=state.sort;
  syncSearchControls();
   syncUrl();
+  // AIR-935: the programme's search box is the catalog's input too; before the first URL restore `state.query` is not yet the URL's, so only the input event feeds it then.
+  if(urlReady&&!filmScreen&&!eventsScreen)catalogSearch?.sync(state.query);
   if(filmScreen)renderFilmShell();
   noteTimeView(valid?visible:[]);
   return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,minActualRating:state.minActualRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
@@ -2755,13 +2769,15 @@ function bindControls(){
  const refreshFilmLink=event=>{const link=event.target.closest?.('a.film-open');if(!link||!onHomeScreen())return;const id=link.dataset?.filmId;if(id)link.setAttribute('href',ReturnHome.withReturn(filmHref(id),homeTarget()));};
  for(const type of ['pointerdown','focusin','contextmenu'])$('#movies').addEventListener(type,refreshFilmLink);
  $('#movies').addEventListener('click',onMovieClick);
+ for(const type of ['pointerdown','focusin','contextmenu'])$('#catalog-search')?.addEventListener(type,refreshFilmLink);
+ $('#catalog-search')?.addEventListener('click',onMovieClick);
  for(const type of ['pointerdown','focusin','contextmenu'])$('#finds')?.addEventListener(type,refreshFilmLink);
  $('#finds')?.addEventListener('click',onFindsClick);
  $('#film-screen')?.addEventListener('click',onMovieClick);
  document.querySelectorAll('[data-shortlist-mode]').forEach(button=>button.addEventListener('click',()=>{state.shortlistMode=normalizeShortlistMode(button.dataset.shortlistMode);render();}));
  $('#shortlist').addEventListener('click',event=>{const button=event.target.closest('[data-shortlist-film]');if(!button)return;const target=[...document.querySelectorAll('.movie-card')].find(card=>card.dataset.filmId===button.dataset.shortlistFilm);if(target){target.scrollIntoView({behavior:'smooth',block:'start'});target.setAttribute('tabindex','-1');target.focus({preventScroll:true});}});
  $('#sort').addEventListener('change',e=>{state.sort=e.target.value;state.sortExplicit=true;render();});
- $('#search').addEventListener('input',e=>{applySearchInput(e.target.value);render();});
+ $('#search').addEventListener('input',e=>{applySearchInput(e.target.value);render();catalogSearch?.sync(e.target.value,{write:true});});
  document.querySelectorAll('[data-search-scope]').forEach(button=>{
   button.addEventListener('mousedown',event=>event.preventDefault());
   button.addEventListener('click',()=>{
@@ -2982,8 +2998,28 @@ function stopLiveRefresh(){
  document.removeEventListener('visibilitychange',liveHandlers.onVisibility);
  liveHandlers=null;
 }
+// AIR-935 (ADR 0243 S7): the Main catalog search. DARK: `CatalogSearch.CONSUMER` is false, so nothing below runs, the switch stays hidden and the programme page is unchanged.
+// A script that is not loaded (older test harnesses, the admin pages) is the same as the switch being off.
+let catalogSearch=null;
+function initCatalogSearch(){
+ if(typeof CatalogSearch==='undefined'||!CatalogSearch.CONSUMER)return;
+ const root=$('#catalog-search'),switcher=$('#catalog-switch'),scopes=document.querySelector('.search-scopes');
+ if(!root||!switcher)return;
+ catalogSearch=CatalogSearch.create({
+  root,searchInput:$('#search'),container:document.querySelector('.workspace'),hideInCatalog:scopes?[scopes]:[],
+  modeButtons:[...document.querySelectorAll('[data-catalog-mode]')],
+  fetch:(url,options)=>fetch(url,options),href:()=>window.location.href,replace:url=>window.history.replaceState(window.history.state,'',url),
+  getQuery:()=>state.query,
+ });
+ switcher.hidden=false;
+ // A deep link `?catalog=1&q=…` opens before the programme is read: the query is taken from the URL now, the programme's own restore later finds the same value.
+ if(CatalogSearch.readLocation(window.location.search).on){applySearchInput(new URL(window.location.href).searchParams.get('q')||'');const input=$('#search');if(input)input.value=state.query;}
+ catalogSearch.bind();
+ catalogSearch.start();
+}
 async function init(){
  bindControls();
+ initCatalogSearch();
  if(eventsRequested()){const here=new URL(window.location.href);if((here.pathname.replace(/\/+$/,'')||'/')!=='/events'){window.history.replaceState(window.history.state,'',ReturnHome.withReturn('/events','/'+filmSearchFrom(here.href)));}applyEventsScreen(true);}
  else{const openingFilm=filmIdFromLocation();if(openingFilm)applyFilmScreen(openingFilm);}
  setYearBounds(true);
