@@ -10,11 +10,13 @@ import {sqliteSync} from './sqlite-session.mjs';
 import * as Authority from '../src/event-authority.js';
 import * as Store from '../src/event-record-store.js';
 import * as Reader from '../src/event-record-reader.js';
+import {installCarrier} from './support/event-carrier.mjs';
 
 const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
-const install=file=>{const r=sqliteSync(['-bail',file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(r.status,0,r.stderr);};
+const install=file=>{const r=installCarrier(file);assert.equal(r.status,0,r.stderr);};
 const setClosed=(file,closed)=>sql(file,`UPDATE event_write_admission SET closed=${closed},changed_at='2026-12-12T10:00:00.000Z',reason='c2' WHERE id=1`);
-const world=({route='d1',carrier=true}={})=>{const file=migrated();if(route==='d1')switchEventsToD1(file);if(carrier)install(file);return {file,env:{DB:d1Standin(file)}};};
+// a world without the carrier is the chain below 0082 (the provisional number of the numbered carrier): from 0082 on the carrier is part of the chain
+const world=({route='d1',carrier=true}={})=>{const file=migrated(carrier?Infinity:81);if(route==='d1')switchEventsToD1(file);if(carrier)install(file);return {file,env:{DB:d1Standin(file)}};};
 const count=(file,table)=>Number(sql(file,`SELECT count(*) AS n FROM ${table}`)[0].n);
 const event=(id='e1')=>({id,type:'epg',occurredAt:'2026-12-12T09:00:00.000Z',details:{films:2},refs:[],sources:[]});
 const fails=async(promise,pattern)=>{try{await promise;}catch(error){assert.match(String(error?.code||error?.message),pattern);return;}assert.fail('expected a refusal');};

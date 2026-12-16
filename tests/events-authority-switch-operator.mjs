@@ -9,6 +9,7 @@ import {operatorSha256,parseArgs,runEventsAuthoritySwitchProduction,pinReport} f
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
+import {installCarrier} from './support/event-carrier.mjs';
 
 const T=minute=>new Date(Date.UTC(2026,10,1,10,minute)).toISOString();
 const GO='https://example.test/owner-go-air720-switch';
@@ -72,7 +73,7 @@ for(const kind of ['baseline','verification'])await drive(importWrite('listing',
 const carry=path.join(tmp,'carry.json');
 for(const command of ['read','apply'])await drive(importWrite(command,['--max-rows','100','--out-file',carry]));
 // H-0: the carrier is installed; H-2: admission CLOSED and drained; H-3: the real, pinned, gated final pass through the import driver (never a direct-library shortcut), then its sweeps.
-const installed=sqliteSync(['-bail',w.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(installed.status,0,installed.stderr);
+const installed=installCarrier(w.file);assert.equal(installed.status,0,installed.stderr);
 await assert.rejects(()=>drive(importWrite('listing',['--kind','final'])),error=>error.reason==='final_pass_requires_drained_admission','admission still open: the final pass is refused');
 w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:30:00.000Z',reason='c2' WHERE id=1");
 await drive(importWrite('listing',['--kind','final']));

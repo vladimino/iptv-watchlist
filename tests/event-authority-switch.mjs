@@ -8,12 +8,13 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as Import from '../src/event-history-import.js';
 import * as Authority from '../src/event-authority.js';
+import {installCarrier} from './support/event-carrier.mjs';
 
 const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
 const AT='2026-12-12T10:00:00.000Z';
 const world=({closed=true,pass=true}={})=>{
  const file=migrated();
- const r=sqliteSync(['-bail',file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(r.status,0,r.stderr);
+ const r=installCarrier(file);assert.equal(r.status,0,r.stderr);
  if(closed)sql(file,`UPDATE event_write_admission SET closed=1,changed_at='${AT}',reason='c2' WHERE id=1`);
  if(pass)sql(file,`INSERT INTO event_import_pass (kind,state,tool_version,pages,listed,new_count,changed_count,unchanged_count,absent_count,started_at,completed_at) VALUES ('final','complete','t',1,0,0,0,0,0,'${AT}','${AT}')`);
  return {file,env:{DB:d1Standin(file)}};
