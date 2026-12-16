@@ -420,6 +420,8 @@ That makes 11 in all.
 
 ### 5. Operational contract and shared upstream coordination (0211-5 = C)
 
+> **Amended by [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md) (Accepted 2026-12-16, dormant):** the single `letterboxd` scope of this decision gains a conservative general guard plus, only under the owner-attested evidence and switch of that ADR, a Diary-only resource-class cooldown. Everything else in this decision stays. Activation, migration apply and mode changes remain separate owner operations.
+
 **Lease.** One `projection_run` row (`projection = 'catalog_enrichment'`) with a fresh random `lease_id` per acquisition. Every write batch asserts that its own `lease_id` is current and that `lease_until` is still ahead (one guard). Overlapping ticks are impossible, and a stale tick cannot write.
 
 **Deadline.** Each tick has an absolute deadline of **25 s** from its start, with a 5 s write reserve. Every fetch timeout is `min(source timeout, deadline − reserve − now)`. The source timeouts are 12 s for TMDB, 15 s for Letterboxd and 15 s for Wikidata. No write starts without the reserve.

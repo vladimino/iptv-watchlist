@@ -1,9 +1,9 @@
 # ADR 0260: One Letterboxd cooldown mechanism with a conservative general guard and resource-class cooldowns for a justified independent failure
 
-**Status:** Proposed  
-**Original decision date:** unknown (Proposed; the Product Owner chose direction B at the Concept Review, 2026-12-16)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-16 (option B, directional Diary-only isolation; Concept Review direction of the same day, then the ADR-specific decision)  
 **Recorded at:** 2026-12-16  
-**Approval source:** direction only, not an ADR decision: [Controller comment recording the owner's «утверждаю» for direction B](https://trello.com/c/8afyVxpR#comment-6b21e1aff1ceeb080ac3ac30). The ADR-specific owner decision is pending.  
+**Approval source:** [Product Owner decision recorded by the Delivery Controller, 2026-12-16: option B Accepted («принимаю»)](https://github.com/vladimino/iptv-watchlist/pull/1640#issuecomment-7763814996)  
 **Related work:** [AIR-951](https://trello.com/c/8afyVxpR); [Concept Brief](https://trello.com/c/8afyVxpR#comment-6b21e0061c706fd8d1879626); offline characterization [PR 1639](https://github.com/vladimino/iptv-watchlist/pull/1639) (independently reviewed and merged; offline fixtures only)  
 **Supersedes:** None. It narrowly amends [ADR 0211](0211-catalog-enrichment-producer.md) decision 5 and [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) decision 7 (one `letterboxd` scope); everything else in both stays.  
 **Superseded by:** None
@@ -20,6 +20,8 @@ ADR 0211 decision 5 and ADR 0207 decision 7 give letterboxd.com and boxd.it **on
 The cascade makes an available resource wait for an unrelated blocked one. It may be removed only if the protection of the blocked resource and every real shared limit stay intact, no challenge is bypassed and the evidence for "independent" is real.
 
 ## Decision
+
+**Accepted as a dormant design.** The decision authorizes dormant implementation, tests, documentation and ordinary reviewed delivery; it does **not** authorize a migration number, a migration apply, switch activation, a mode change, an extra upstream probe or any other production operation, and if evidence is insufficient the general guard stays in effect. It includes the directional Diary-only isolation contract, the automatic durable revocation on contrary evidence, and R1 only under the evidence and activation conditions of decisions 2 and 7.
 
 **One coordinator, one table, one mode. A resource-class cooldown is possible only after an owner-attested, evidence-based activation; without it, and for anything unknown, the general `letterboxd` guard is the only guard.** (Direction B, approved by the owner as direction only.)
 
@@ -101,7 +103,7 @@ Source health and the last genuine success stay per source. A skip never advance
 ## Alternatives considered
 
 - **A. Keep the single scope and improve diagnostics.** Kept as part of AIR-951 regardless; it does not remove the cascade.
-- **B. This ADR.** Approved as direction.
+- **B. This ADR.** Approved as direction and then accepted (see the Approval source).
 - **C. A half-open extra probe during the cooldown.** Rejected: more requests to a blocked domain.
 - **D. Exceptions by caller or `set_by`.** Rejected: a scope is a domain, not a producer.
 - **E. A parallel class table or coordinator.** Rejected: duplicate authority and guards.
@@ -136,7 +138,7 @@ Real Diary / Watchlist / slot on one migrated D1 with the exact clock of the slo
 
 ## Evidence
 
-- **Original decision:** direction only (see Approval source).
+- **Original decision:** the [Concept Review direction](https://trello.com/c/8afyVxpR#comment-6b21e1aff1ceeb080ac3ac30) and the [ADR-specific decision](https://github.com/vladimino/iptv-watchlist/pull/1640#issuecomment-7763814996).
 - **Implementation:** none yet.
 - **Dated verification:** none for the design; the characterization is [PR 1639](https://github.com/vladimino/iptv-watchlist/pull/1639) (merged, offline only); production evidence 15.12 as quoted on the card.
 - **Uncertainty:** the real WAF area, the Worker's current access to the Watchlist, and whether E1 can be reached at all.
