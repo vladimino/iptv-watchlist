@@ -35,7 +35,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Canonical credit rank index, migration 0080: applied (AIR-764)](film-person-credit-record-rank-apply.md)
 - [EPG live-claim index, migration 0081: applied (AIR-946)](published-epg-stage-live-claim-apply.md)
 - [Events write-admission carrier, migration 0082: delivered for review, not applied (AIR-720 E1.2)](events-write-admission-apply.md)
-- [Letterboxd resource-class cooldown carrier, migration 0083: delivered for review, not applied (AIR-951)](upstream-cooldown-resource-class-apply.md)
+- [Letterboxd resource-class cooldown carrier, migration 0083: applied 16 Dec 2026 (AIR-951)](upstream-cooldown-resource-class-apply.md)
 - [Catalog Enrichment repair index, migration 0077: applied 14 Dec 2026 20:13:06 UTC (AIR-946 O2b; no repeat)](catalog-enrichment-repair-index-0077-apply.md)
 - [Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (applied 7 Dec 2026 under AIR-873; ADR 0244), and the node D4 gate flip preparation (AIR-729)](receipt-effect-measurement-apply.md)
 - [Canonical Producer outcome measured-freeze payload schema: admission, exact GO, apply and readback (numbered 0072, AIR-727 against v71, applied 9 Dec 2026; ADR 0244 decision 20)](canonical-producer-outcome-provenance-apply.md)
