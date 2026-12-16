@@ -1079,12 +1079,13 @@ export async function streamActiveLedger(env,visit,options={}){
 }
 // AIR-746. `options.descriptor` is the paged chunk's request: it needs the ledger's size, never its rows. It gets the descriptor the reader gives above READ_CAP
 // whatever the size, so the 13.9k observations and their 25.9k show rows are not materialized (about 28 MB of live heap beside the chunk's own state) only to be dropped.
-// AIR-946 O4a. The archive counts are status facts. The descriptor skips them only when the caller also passes `archiveCounts:false` (the resolver preflight). Any other read, including a descriptor and a ledger above READ_CAP, still counts. A skipped answer is null, never a fabricated zero. A whole-document read counts after the rows, as before.
+// AIR-946 O4a. The archive counts are status facts. A read skips them only when the caller passes `archiveCounts:false`: the resolver preflight, or a caller that does not read `archive`. That holds for a descriptor, a ledger above READ_CAP and a whole-document read alike. Without the option every read still counts, and so does the status walk (`streamActiveLedger`). A skipped answer is null, never a fabricated zero. The gate, the fences, the rows and their parsing, and so their errors, are the same either way; only the three archive statements are left out (an error from one of those statements is deliberately not observed).
 async function readLedger(env,gate,options=null){
  const counted=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\'');
  const itemCount=Number(counted?.n||0);
+ const skipArchive=options?.archiveCounts===false;
  if(itemCount>READ_CAP||options?.descriptor===true){
-  const archive=options?.descriptor===true&&options?.archiveCounts===false?null:await ledgerArchive(env);
+  const archive=skipArchive?null:await ledgerArchive(env);
   return {programmeRunId:gate.programmeRunId,paged:true,itemCount,items:null,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive};
  }
  const rows=await many(database(env),'SELECT observation_key, payload_json, evidence_key, seen_in_latest, last_seen_at, last_airing, confirmed_tmdb_id FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' ORDER BY observation_key');
@@ -1092,7 +1093,7 @@ async function readLedger(env,gate,options=null){
  const shows=new Map();
  for(const show of showRows){const list=shows.get(show.observation_key)||[];list.push({channelId:show.channel_id,channel:show.channel,start:show.start_ms,end:show.end_ms});shows.set(show.observation_key,list);}
  const items=rows.map(row=>observationFromRow(row,shows.get(row.observation_key)||[]));
- return {programmeRunId:gate.programmeRunId,items,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:await ledgerArchive(env)};
+ return {programmeRunId:gate.programmeRunId,items,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:skipArchive?null:await ledgerArchive(env)};
 }
 function observationFromRow(row,shows){
  let payload;try{payload=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
