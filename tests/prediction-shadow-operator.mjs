@@ -76,6 +76,8 @@ function relationalWorld(){
  sql(file, "UPDATE prediction_migration_control SET journal_active=1, main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1), aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1), recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1");
  // the staged, unnumbered G5-A decision history (ADR 0245 Amendment 1): a pointer that moves re-states the decision of its sources by appending
  sql(file, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
+ // the staged, unnumbered durable witness of the snapshot artifact (AIR-925): bound to the acknowledgement it advances with
+ sql(file, fs.readFileSync('migrations/staged/prediction-shadow-artifact-witness.sql', 'utf8'));
  const db = d1Standin(file);
  const repo = R.createFilmPredictionRepository(db, {now: () => T, decisionHistory: true});
  return {file, db, repo};
@@ -157,6 +159,27 @@ const pin = {identity, mappingDigest: MAPPING, readMappingDigest, comparison: co
 const artifact = await OP.collectItems({db: legacy.db, readObject: legacy.readObject, resolve, spellingsOf, compatibility, pin});
 assert.equal(finished.artifact.length, 2);
 assert.equal(sha256Hex(canonicalJson(artifact.find(item => item.film === 'film:1').holders)), finished.artifact.find(row => row.filmId === 'film:1').digest);
+
+// P1.1d: the resumed prefix is verified against the EXACT durable disposition (pointer version AND generation, the lineage set and the retry control row), not the pointer's existence.
+// (A lineage row for the current version is refused by the 0064 trigger, so the lineage dimension of the digest is exercised by the catch-up scenarios below.)
+let prefixChecks = 0;
+for(const [label, mutate] of [
+ ['a moved same-version generation', file => sql(file, "UPDATE film_prediction_pointer SET current_fingerprint_generation_id=NULL WHERE film_id IN (SELECT film_id FROM film_prediction_pointer ORDER BY film_id LIMIT 1)")],
+ ['a retry control record that appeared after the checkpoint', file => sql(file, "INSERT INTO film_prediction_retry (film_id,attempts,retry_at,failed_at,kind,last_run_id,validation_summary_json,updated_at) SELECT film_id,1,NULL,'2026-12-15T09:00:00.000Z','parse_error',NULL,NULL,'2026-12-15T09:00:00.000Z' FROM film_prediction_pointer ORDER BY film_id LIMIT 1")],
+]){
+ const w = relationalWorld(), local = {...ctx, relationalDb: w.db, repo: w.repo};
+ const rev = await OP.runOfflineCycle(local);
+ const first = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, maxPages: 1, loaderLimits: {pageKeys: 1}});
+ assert.equal(first.phase, 'holdpoint', label + ' setup ' + JSON.stringify({problem: first.problem}));
+ let mutated = true;
+ try{ mutate(w.file); }catch(error){ mutated = false; process.stderr.write('mutation refused: ' + label + ' ' + String(error.message).slice(0, 200) + '\n'); }
+ if(!mutated) continue;
+ const moved = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, loaderLimits: {pageKeys: 1}, resume: first.checkpoint});
+ assert.equal(moved.problem, 'prefix_moved', label + ' ' + JSON.stringify({problem: moved.problem}));
+ assert.equal(sql(w.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0, label + ': nothing acknowledged');
+ prefixChecks++;
+ }
+assert.equal(prefixChecks, 2, 'both durable mutations were applicable and refused');
 
 const versions = sql(rel.file, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n;
 const replayed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, snapshotItems: artifact, artifactIndex: finished.artifact});
@@ -347,6 +370,57 @@ await proveStop(stageEvent(), 'outside_scope');
   assert.ok(applied.artifactIndex.some(r => r.filmId === 'film:3') && applied.snapshotItems.some(i => i.film === 'film:3'), 'the admitted Film is part of the evolved artifact');
  }
 
+ // (5) P1.2d: the consuming artifact is bound to the DURABLE witness of the acknowledged baseline and of every acknowledged advancement
+ {
+  const {world, local, rev, done} = await started();
+  const wit = () => rows(world, 'SELECT film_id f, holder_digest d, applied_seq s, evolved_json IS NOT NULL e FROM film_prediction_shadow_artifact ORDER BY film_id');
+  const seeded = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems});
+  assert.equal(seeded.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: seeded.problem}));
+  assert.deepEqual(wit().map(r => r.f), ['film:1', 'film:2'], 'the baseline witness holds one row per Film');
+  const ackBefore = JSON.stringify(rows(world, 'SELECT * FROM prediction_shadow_ack'));
+  const bad = async (items, label) => {
+   const res = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: items});
+   assert.equal(res.problem, 'snapshot_artifact_mismatch', label + ' ' + JSON.stringify({problem: res.problem}));
+   assert.equal(JSON.stringify(rows(world, 'SELECT * FROM prediction_shadow_ack')), ackBefore, label + ': the acknowledgement does not move');
+  };
+  // a modified item WITH a matching modified index cannot pass: the digest is checked against the durable witness
+  const forged = structuredClone(done.snapshotItems);
+  forged[0].holders = [...forged[0].holders, {key: 'forged', versions: [], generations: []}];
+  await bad(forged, 'modified item and its matching index');
+  // a Film dropped from both the items and the index is refused: the witness still names it
+  await bad(done.snapshotItems.filter(it => it.film !== 'film:2'), 'dropped item and index entry');
+  // an item the witness never held is refused
+  await bad([...done.snapshotItems, {film: 'film:9', holders: [], loader: {ownerKey: null, spellings: [], problems: []}}], 'unknown item');
+
+  // an advance rewrites the witness atomically with the ack; a lost response is recoverable from the witness alone
+  const old = legacy.predictionOf('tmdb_1', legacy.fingerprintOf('tmdb_1', 'f1'));
+  const fp2 = legacy.fingerprintOf('tmdb_1', 'f1-strong', 40);
+  legacy.objectsPut(fp2.key, fp2.body);
+  const next = legacy.predictionOf('tmdb_1', fp2);
+  next.payload = {...next.payload, predictedRating: 4.5, probability4Plus: 0.8, generatedAt: '2026-12-15T09:00:00.000Z', runId: 'run-w'};
+  next.digest = H(next.payload); next.key = 'enrichment/films/tmdb_1/predictions/' + next.digest + '.json'; next.at = '2026-12-15T09:00:00.000Z';
+  legacy.objectsPut(next.key, next.payload);
+  await commit(world.db, {commitId: 'wit-1', events: [fingerprintEvent('tmdb_1', fpRowOf('tmdb_1', fp2, '2026-12-15T08:59:00.000Z')), pointerEvent('changed', 'tmdb_1', pointerRowOf('tmdb_1', next)), lineageEvent('tmdb_1', lineageRowOf('tmdb_1', old, '2026-12-15T09:00:00.000Z'))]});
+  const applied = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems});
+  assert.equal(applied.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: applied.problem, detail: applied.detail}));
+  const w1 = wit().find(r => r.f === 'film:1'), w2 = wit().find(r => r.f === 'film:2');
+  const ack = rows(world, 'SELECT applied_seq s FROM prediction_shadow_ack')[0].s;
+  assert.equal(w1.e, 1); assert.equal(w1.s, ack, 'the witness row is stamped with the acknowledged sequence it advanced with');
+  assert.equal(w2.e, 0); assert.equal(w2.s, 0, 'an untouched Film keeps its baseline witness');
+  assert.deepEqual(applied.artifactIndex.map(r => [r.filmId, r.digest]), wit().map(r => [r.f, r.d]), 'the returned index IS the durable witness');
+  // the response is lost: the caller still holds the PRE-advance artifact; the witness restores the evolved Film and nothing is applied twice
+  const versions = rows(world, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n, decisions = rows(world, 'SELECT COUNT(*) n FROM film_prediction_reconciliation_decision')[0].n;
+  const lost = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems});
+  assert.equal(lost.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: lost.problem, detail: lost.detail}));
+  assert.equal(rows(world, 'SELECT COUNT(*) n FROM film_prediction_version')[0].n, versions);
+  assert.equal(rows(world, 'SELECT COUNT(*) n FROM film_prediction_reconciliation_decision')[0].n, decisions);
+  assert.deepEqual(wit(), [w1, w2].map(r => r).sort((a, b) => a.f < b.f ? -1 : 1), 'the witness is unchanged by the replay');
+  // the witness is the authority: tampering with an evolved row is refused before anything is derived from it
+  sql(world.file, "UPDATE film_prediction_shadow_artifact SET evolved_json=json_set(evolved_json,'$.film','film:7') WHERE film_id='film:1'");
+  const tampered = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems});
+  assert.equal(tampered.problem, 'snapshot_artifact_mismatch');
+ }
+
  // (4) retries-only Films (AIR-925 producer repair): the journal carries the EXACT ADR 0152 record; the operator reconstructs, maps and reads it back, and a removal clears it
  {
   const retryRec = {attempts: 2, retryAt: 1765000000000, failedAt: '2026-12-15T09:00:00.000Z', kind: 'parse_error', lastRunId: 'run-9', validationSummary: {errors: ['x']}};
@@ -369,6 +443,19 @@ await proveStop(stageEvent(), 'outside_scope');
   const removed = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: applied.snapshotItems || done.snapshotItems, artifactIndex: applied.artifactIndex || done.artifact});
   assert.equal(removed.consume && removed.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: removed.problem, detail: removed.detail}));
   assert.equal(rows(world, 'SELECT COUNT(*) n FROM film_prediction_retry')[0].n, 0);
+ }
+ // a canonical Film with NO prediction artifact (admitted after the baseline) still receives its retry or hold record: canonical admission, not prediction existence, owns the Film
+ {
+  const rec = {attempts: 3, retryAt: 1765000000000, failedAt: '2026-12-15T09:00:00.000Z', kind: 'parse_error', lastRunId: 'run-3'};
+  const {world, local, rev, done} = await started();
+  sql(world.file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:3',1,'Film 3','" + T + "')");
+  const res = key => key === 'tmdb_3' ? {filmId: 'film:3'} : resolve(key), sp = filmId => filmId === 'film:3' ? ['tmdb_3'] : spellingsOf(filmId);
+  await commit(world.db, {commitId: 'retry-admitted', events: [{family: 'retry_or_hold', kind: 'added', evidence: {filmId: 'tmdb_3', state: 'retry', reason: rec.kind, until: rec.retryAt, row: {film_id: 'tmdb_3', record_json: canonicalJson(rec)}}}]});
+  const applied = await OP.runOfflineCycle({...local, resolve: res, spellingsOf: sp, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems});
+  assert.equal(applied.consume && applied.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: applied.problem, detail: applied.detail}));
+  assert.equal(rows(world, "SELECT attempts a FROM film_prediction_retry WHERE film_id='film:3'")[0].a, 3, 'the retry record of the prediction-less Film is applied');
+  assert.equal(rows(world, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:3'")[0].n, 0, 'no prediction is invented');
+  assert.equal(rows(world, "SELECT COUNT(*) n FROM film_prediction_shadow_artifact WHERE film_id='film:3'")[0].n, 1, 'the admitted Film joins the durable artifact witness');
  }
  // a descriptor that is not the one its record derives, a record-less retry and a Film the artifact does not hold stop before the acknowledgement moves
  {

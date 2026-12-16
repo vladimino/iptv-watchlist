@@ -336,12 +336,12 @@ function retryRecordOf(events, filmId, resolve){
  return {record: results[0]};
 }
 
-export function journalApply({operation, snapshotItems, sourcePin, repo, resolve, assess, spellingsOf, readObject, compatibility, loaderLimits, classified, evolved, baselineFilms}){
+export function journalApply({operation, snapshotItems, sourcePin, repo, resolve, assess, spellingsOf, readObject, compatibility, loaderLimits, classified, evolved, baselineFilms, witness}){
  const noted = classified || [];
  const byFilm = new Map((snapshotItems || []).filter(it => it?.film).map(it => [it.film, it]));
  const loaderCtx = {readObject, compatibility, limits: loaderLimits};
- return async groups => {
-  const plans = [];
+ return async (groups, meta = {}) => {
+  const plans = [], batchItems = [];
   const touched = new Map(), retried = new Map();
   for(const group of groups){
    const assembled = reassemble(group.events || []);
@@ -374,9 +374,9 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
    if(typeof compatibility !== 'function') throw failed('change_unproven', 'the compatibility provider is required to compose journal evidence');
    // a Film of the baseline must be in the artifact the caller passed back; only a Film the baseline never held is built from evidence alone
    if(!byFilm.has(filmId) && baselineFilms && baselineFilms.has(filmId)) throw failed('change_unproven', 'film not in the snapshot artifact: ' + filmId);
-   // a Film touched only by retry or hold evidence must already exist in the artifact: a retry record alone never admits a Film
-   if(!events.length && !byFilm.has(filmId)) throw failed('change_unproven', 'retry evidence for a Film the artifact does not hold: ' + filmId);
-   const composed = events.length ? await evolveItem({item: byFilm.get(filmId) || null, filmId, events, resolve, loaderCtx}) : {item: byFilm.get(filmId)};
+   // Canonical admission, not prediction existence, owns Film identity: the evidence key resolved to a canonical Film above, so a Film with retry or hold evidence and no prediction artifact
+   // is composed from an empty holder set (no version, no generation) and receives only its control record. The prediction writer admits nothing; a Film the baseline held stays guarded above.
+   const composed = await evolveItem({item: byFilm.get(filmId) || null, filmId, events, resolve, loaderCtx});
    if(composed.stop) throw failed(composed.stop, filmId + (composed.detail ? ' ' + composed.detail : ''));
    const retry = retried.has(filmId) ? retryRecordOf(retried.get(filmId), filmId, resolve) : undefined;
    if(retry && retry.stop) throw failed(retry.stop, filmId + ' ' + retry.detail);
@@ -385,12 +385,29 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
    if(!planned.ok) throw failed(planned.blocked ? 'plan_blocked' : (planned.code || 'replan_refused'), filmId + (planned.detail ? ' ' + planned.detail : ''));
    plans.push(planned.plan);
    if(evolved) evolved.set(filmId, composed.item);
+   batchItems.push([filmId, composed.item]);
    noted.push({filmId, disposition: 'applied', applied: true, statements: planned.statements.length});
   }
   if(!plans.length) return [];
   const batch = composeImportPlans(plans, {operation});
   if(batch.recovery?.claimable) throw failed('recovery_claim_refused', 'the composed batch must not claim recovery coverage');
-  return batch.statements;
+  // The witness rows of every Film this batch changed travel in the SAME batch as the acknowledgement they belong to (the keyed durable binding of the artifact to the ack).
+  const stamp = groups[groups.length - 1]?.lastSeq;
+  const rows = [];
+  if(witness){
+   if(typeof meta.passId !== 'string' || !Number.isInteger(stamp)) throw failed('change_unproven', 'the witness binding needs the pass and the group sequence');
+   for(const [film, item] of batchItems){
+    const text = JSON.stringify(item);
+    if(text.length > WITNESS_MAX_JSON) throw failed('artifact_witness_too_large', film);
+    const digest = holderDigest(item), held = witness.get(film);
+    if(held){
+     rows.push(['UPDATE prediction_domain_cas SET ok=CASE WHEN (SELECT COUNT(*) FROM film_prediction_shadow_artifact WHERE pass_id=? AND film_id=? AND holder_digest=?)=1 THEN 1 ELSE 0 END WHERE id=1', [meta.passId, film, held.holder_digest]]);
+     rows.push(['UPDATE film_prediction_shadow_artifact SET holder_digest=?, evolved_json=?, applied_seq=? WHERE pass_id=? AND film_id=? AND holder_digest=?', [digest, text, stamp, meta.passId, film, held.holder_digest]]);
+    }else rows.push(['INSERT INTO film_prediction_shadow_artifact(pass_id,film_id,holder_digest,evolved_json,applied_seq) VALUES (?,?,?,?,?)', [meta.passId, film, digest, text, stamp]]);
+    witness.set(film, {holder_digest: digest, evolved_json: text, applied_seq: stamp});
+   }
+  }
+  return [...batch.statements, ...rows];
  };
 }
 
@@ -419,23 +436,92 @@ function seal(body){
 }
 function holderDigest(item){ return sha256Hex(canonicalJson(item.holders)); }
 // The artifact after a consumed batch: the items of the Films the journal changed replace their snapshot items, a Film the journal admitted is added, and every digest index row follows its item. Nothing else moves.
-function evolveArtifact(items, index, evolved){
+function evolveArtifact(items, witness, evolved){
  if(!evolved.size) return {};
  const byFilm = new Map(items.map(it => [it.film, it]));
  for(const [film, item] of evolved) byFilm.set(film, item);
- const rows = new Map((index || []).map(row => [row.filmId, row]));
- for(const [film, item] of evolved) rows.set(film, {...(rows.get(film) || {filmId: film}), digest: holderDigest(item)});
+ // the digest index is the keyed durable witness itself, as advanced by this very batch
+ const rows = new Map([...(witness || new Map())].map(([film, row]) => [film, {filmId: film, digest: row.holder_digest}]));
+ for(const [film, item] of evolved) rows.set(film, {filmId: film, digest: holderDigest(item)});
  const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
  return {snapshotItems: [...byFilm.values()].sort((a, b) => order(a.film, b.film)), artifactIndex: [...rows.values()].sort((a, b) => order(a.filmId, b.filmId))};
 }
-function verifyArtifact(items, index){
- if(!items) return {items: [], problem: null};
- if(!Array.isArray(items) || !Array.isArray(index)) return {problem: 'snapshot_artifact_required'};
- const byId = new Map(index.map(row => [row.filmId, row.digest]));
- for(const item of items){
-  if(!item?.film || byId.get(item.film) !== holderDigest(item)) return {problem: 'snapshot_artifact_mismatch'};
+// The durable witness of the snapshot artifact (staged film_prediction_shadow_artifact): one keyed row per Film of the pass. The baseline rows carry the digest of the
+// holders the import consumed; a journal advance rewrites the rows of the Films it changed, inside the SAME batch as the acknowledgement it belongs to.
+const WITNESS_PAGE = 200, WITNESS_MAX_JSON = 90000;
+async function witnessRead(db, passId){
+ const out = new Map();
+ let after = '';
+ try{
+  for(;;){
+   const res = await db.prepare('SELECT film_id, holder_digest, evolved_json, applied_seq FROM film_prediction_shadow_artifact WHERE pass_id=? AND film_id>? ORDER BY film_id LIMIT ?').bind(passId, after, WITNESS_PAGE).all();
+   const rows = res.results || [];
+   for(const row of rows) out.set(row.film_id, row);
+   if(rows.length < WITNESS_PAGE) return out;
+   after = rows[rows.length - 1].film_id;
+  }
+ }catch(error){
+  if(/no such table/i.test(String(error?.message || error))) return null;
+  throw error;
  }
- return {items, problem: null};
+}
+// The baseline rows are written once, from the artifact the verified import produced. A pass that already holds rows must hold exactly these digests for its baseline rows.
+async function witnessSeed(db, passId, rows){
+ const held = await witnessRead(db, passId);
+ if(held === null) return {problem: 'artifact_witness_unavailable'};
+ if(held.size){
+  for(const row of rows){
+   const w = held.get(row.filmId);
+   if(!w) return {problem: 'snapshot_artifact_mismatch', filmId: row.filmId};
+   if(w.applied_seq === 0 && w.holder_digest !== row.digest) return {problem: 'snapshot_artifact_mismatch', filmId: row.filmId};
+  }
+  return {problem: null, seeded: false};
+ }
+ for(let i = 0; i < rows.length; i += 50){
+  await db.batch(rows.slice(i, i + 50).map(row => db.prepare('INSERT INTO film_prediction_shadow_artifact(pass_id,film_id,holder_digest,evolved_json,applied_seq) VALUES (?,?,?,NULL,0)').bind(passId, row.filmId, row.digest)));
+ }
+ return {problem: null, seeded: true};
+}
+// The caller's items are verified against the durable witness, never against a caller-supplied index alone: a Film the witness holds must be supplied with exactly its witnessed holders
+// (an evolved Film is restored from the witness itself, which is what makes a lost response recoverable), and an item the witness does not know is refused.
+async function verifyArtifact(db, passId, items){
+ const witness = await witnessRead(db, passId);
+ if(witness === null) return {problem: 'artifact_witness_unavailable'};
+ if(!witness.size) return {problem: 'artifact_witness_missing'};
+ if(items !== undefined && items !== null && !Array.isArray(items)) return {problem: 'snapshot_artifact_required'};
+ const supplied = new Map((items || []).filter(it => it?.film).map(it => [it.film, it]));
+ for(const film of supplied.keys()) if(!witness.has(film)) return {problem: 'snapshot_artifact_mismatch', filmId: film};
+ const verified = [];
+ for(const [film, row] of witness){
+  let item = supplied.get(film);
+  if(row.evolved_json){
+   let held;
+   try{ held = JSON.parse(row.evolved_json); }catch{ return {problem: 'snapshot_artifact_mismatch', filmId: film}; }
+   if(!held || held.film !== film || holderDigest(held) !== row.holder_digest) return {problem: 'snapshot_artifact_mismatch', filmId: film};
+   item = held;
+  }else if(item){
+   if(holderDigest(item) !== row.holder_digest) return {problem: 'snapshot_artifact_mismatch', filmId: film};
+  }else if(items) return {problem: 'snapshot_artifact_mismatch', filmId: film};
+  if(item) verified.push(item);
+ }
+ return {items: verified, witness, problem: null};
+}
+// The exact durable disposition of the addressed Films: pointer (version and generation), the lineage set and the retry control row, as one digest per Film.
+async function durableOf(db, filmIds){
+ const out = new Map(filmIds.map(id => [id, null]));
+ const ids = [...new Set(filmIds)];
+ for(let i = 0; i < ids.length; i += 100){
+  const json = JSON.stringify(ids.slice(i, i + 100));
+  const [pointers, lineage, retries] = (await db.batch([
+   db.prepare('SELECT * FROM film_prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id').bind(json),
+   db.prepare('SELECT * FROM film_prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id, version_id').bind(json),
+   db.prepare('SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id').bind(json),
+  ])).map(res => res.results || []);
+  const by = rows => { const m = new Map(); for(const r of rows){ if(!m.has(r.film_id)) m.set(r.film_id, []); m.get(r.film_id).push(r); } return m; };
+  const P = by(pointers), L2 = by(lineage), R = by(retries);
+  for(const id of ids.slice(i, i + 100)) out.set(id, sha256Hex(canonicalJson({pointer: P.get(id) || [], lineage: L2.get(id) || [], retry: R.get(id) || []})));
+ }
+ return out;
 }
 
 // One bounded loader pass. A write resume accepts only an import checkpoint of this operation, never a read-only review checkpoint.
@@ -446,10 +532,11 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
   const boundary = resume.boundary;
   const rebuilt = boundary ? L.dryRunCheckpointOf(boundary.loader, boundary.p4) : null;
   if(!rebuilt || rebuilt.digest !== boundary.digest) return {refused: 'checkpoint_invalid'};
+  const durable = await durableOf(ctx.relationalDb, (resume.artifact || []).map(row => row.filmId));
   for(const row of resume.artifact || []){
    const current = await ctx.repo.readCurrent([row.filmId]);
    const state = expectedFromOutcome(current[row.filmId]);
-   if(!state || state.state !== row.state || (row.state === 'present' && state.versionId !== row.versionId)) return {refused: 'prefix_moved', filmId: row.filmId};
+   if(!state || state.state !== row.state || (row.state === 'present' && (state.versionId !== row.versionId || (state.currentGenerationId || null) !== (row.generationId || null))) || durable.get(row.filmId) !== (row.durable ?? null)) return {refused: 'prefix_moved', filmId: row.filmId};
   }
   prefix = resume.films; prefixIndex = resume.artifact; loaderResume = boundary.loader; p4Resume = boundary.p4;
  }else if(resume){
@@ -489,7 +576,7 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
   const after = await ctx.repo.readCurrent([film]);
   const state = expectedFromOutcome(after[film]) || {state: 'absent'};
   pageFilms.push(film);
-  pageIndex.push({filmId: film, digest: holderDigest(item), state: state.state, versionId: state.versionId || null, generationId: state.currentGenerationId || null});
+  pageIndex.push({filmId: film, digest: holderDigest(item), state: state.state, versionId: state.versionId || null, generationId: state.currentGenerationId || null, durable: (await durableOf(ctx.relationalDb, [film])).get(film)});
  } : async ({film}) => { if(sink.current && sink.current.film === film) pageFilms.push(film); };
  let reconcile = null, error = null;
  try{
@@ -535,9 +622,10 @@ export async function runOfflineCycle(ctx){
   if(gate.problem) return {...partial, problem: gate.problem, control: gate};
   if(measured.problem || measured.extra?.manifestDigest !== bound.manifestDigest || measured.counts.films !== bound.counts.films) return {...partial, problem: 'import_diverged'};
   const present = await ctx.repo.readCurrent(writePass.films);
+  const durableNow = await durableOf(ctx.relationalDb, writePass.artifact.map(row => row.filmId));
   const moved = writePass.artifact.filter(row => {
    const state = expectedFromOutcome(present[row.filmId]);
-   return !state || state.state !== row.state || (row.state === 'present' && state.versionId !== row.versionId);
+   return !state || state.state !== row.state || (row.state === 'present' && (state.versionId !== row.versionId || (state.currentGenerationId || null) !== (row.generationId || null))) || durableNow.get(row.filmId) !== (row.durable ?? null);
   });
   if(moved.length || writePass.films.length !== bound.counts.films) return {...partial, problem: 'import_not_durable', films: moved.map(row => row.filmId)};
   if(storedEarly && !ctx.consume) return {...partial, phase: 'replay', problem: null, receipt: storedEarly.baselineReceipt};
@@ -545,13 +633,17 @@ export async function runOfflineCycle(ctx){
   const base = {receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, review: {ok: true, operation: bound, receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, go: done ? done.go : null, counts: measured.counts}, wrote: writePass.costs.committed > 0, artifact: writePass.artifact, films: writePass.films, costs: partial.costs, sourcePin};
   if(!ctx.consume) return {phase: 'committed', ...base};
   const classified = [];
-  const art = verifyArtifact(ctx.snapshotItems, storedEarly ? ctx.artifactIndex : writePass.artifact);
-  if(art.problem) return {phase: 'consume', ...base, receipt: null, problem: art.problem};
+  if(!storedEarly){
+   const seeded = await witnessSeed(ctx.relationalDb, bound.token.passId, writePass.artifact);
+   if(seeded.problem) return {phase: 'consume', ...base, receipt: null, problem: seeded.problem, filmId: seeded.filmId || null};
+  }
+  const art = await verifyArtifact(ctx.relationalDb, bound.token.passId, ctx.snapshotItems);
+  if(art.problem) return {phase: 'consume', ...base, receipt: null, problem: art.problem, filmId: art.filmId || null};
   const evolved = new Map();
-  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set((storedEarly ? ctx.artifactIndex : writePass.artifact || []).map(r => r.filmId))});
+  const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set(art.witness.keys()), witness: art.witness});
   try{
    const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation: bound, baselineReceipt: storedEarly ? null : done.receipt, now: ctx.now || (() => new Date().toISOString())});
-   return {phase: 'consume', ...base, ...evolveArtifact(art.items, storedEarly ? ctx.artifactIndex : writePass.artifact, evolved), consume: {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified}};
+   return {phase: 'consume', ...base, ...evolveArtifact(art.items, art.witness, evolved), consume: {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified}};
   }catch(error){
    return {phase: 'consume', ...base, receipt: null, problem: error.code || 'consume_failed', detail: String(error.message || error), consume: {status: error.code || 'stopped', classified}};
   }
@@ -570,18 +662,18 @@ export async function runOfflineCycle(ctx){
  report.control = controlGate(control, new Set(reviewPass.films.map(it => it.film).filter(Boolean)));
  if(report.control.problem) return {...report, problem: report.control.problem, wrote: false};
  if(!ctx.consume) return report;
- const art = verifyArtifact(ctx.snapshotItems, ctx.artifactIndex);
- if(art.problem) return {...report, problem: art.problem, receipt: stored.baselineReceipt, wrote: false};
+ const art = await verifyArtifact(ctx.relationalDb, operation.token.passId, ctx.snapshotItems);
+ if(art.problem) return {...report, problem: art.problem, filmId: art.filmId || null, receipt: stored ? stored.baselineReceipt : null, wrote: false};
  const classified = [];
   const evolved = new Map();
- const apply = journalApply({operation, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set((ctx.artifactIndex || []).map(r => r.filmId))});
+ const apply = journalApply({operation, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set(art.witness.keys()), witness: art.witness});
  try{
   if(!stored) return {...report, problem: 'receipt_required', receipt: null, wrote: false};
   const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation, baselineReceipt: null, now: ctx.now || (() => new Date().toISOString())});
   report.phase = 'consume';
   report.receipt = stored.baselineReceipt;
   report.review = {...review, operation, receipt: report.receipt, go: null};
-  Object.assign(report, evolveArtifact(art.items, ctx.artifactIndex, evolved));
+  Object.assign(report, evolveArtifact(art.items, art.witness, evolved));
   report.consume = {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified};
   return report;
  }catch(error){
