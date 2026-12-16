@@ -375,6 +375,16 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   }
  }
 
+ // AIR-925 (G4-A consumer): the commit-time witness of the recovery coverage proof. The returned statements are composed into the SAME batch as the acknowledgement: the stored revision is not behind the journaled one, and every
+ // journaled cohort and intent row still has its immutable columns in the authoritative family (lifecycle may be at or beyond the journaled state). A family that moved between the read and the ack aborts the whole batch.
+ function recoveryWitnessStatements({revision,cohorts=[],intents=[]}){
+  const out=[];
+  if(Number.isInteger(revision))out.push(cas('SELECT CASE WHEN (SELECT revision FROM prediction_recovery_revision WHERE id=1)>=? THEN 1 ELSE 0 END',[revision]));
+  for(const c of cohorts)out.push(cas('SELECT COUNT(*) FROM prediction_recovery_cohort WHERE cohort_id=? AND idempotency_key=? AND scope_hash=? AND request_digest=? AND mode=? AND film_count=? AND created_at=? AND expires_at=?',[c.cohort_id,c.idempotency_key,c.scope_hash,c.request_digest,c.mode,c.film_count,c.created_at,c.expires_at]));
+  for(const n of intents)out.push(cas('SELECT COUNT(*) FROM prediction_recovery_intent WHERE cohort_id=? AND canonical_film_id=? AND film_id IS ? AND mode=? AND prediction_token=? AND fingerprint_token IS ? AND created_at=? AND expires_at=?',[n.cohort_id,n.canonical_film_id,n.film_id??null,n.mode,n.prediction_token,n.fingerprint_token??null,n.created_at,n.expires_at]));
+  return out;
+ }
+
  async function readCurrent(filmIds){
   const ids=[...new Set(filmIds)];
   const result=Object.create(null);
@@ -1424,7 +1434,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
- return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
 }
 

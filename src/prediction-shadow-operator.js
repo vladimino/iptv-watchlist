@@ -448,7 +448,9 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
    batchItems.push([filmId, composed.item]);
    noted.push({filmId, disposition: 'applied', applied: true, statements: planned.statements.length});
   }
-  if(!plans.length) return [];
+  // the recovery proof read above is bound to the very ack it supports: the same batch re-checks the stored revision and every journaled cohort/intent row
+  const recoveryWitness = recoveryState ? repo.recoveryWitnessStatements({revision: recoveryRevision, cohorts: [...lastCohort.values()], intents: [...lastIntent.values()]}) : [];
+  if(!plans.length) return recoveryWitness;
   const batch = composeImportPlans(plans, {operation});
   // The witness rows of every Film this batch changed travel in the SAME batch as the acknowledgement they belong to (the keyed durable binding of the artifact to the ack).
   const stamp = groups[groups.length - 1]?.lastSeq;
@@ -463,7 +465,7 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
     witness.set(film, {holder_digest: digest, evolved_json: text, applied_seq: stamp});
    }
   }
-  return [...batch.statements, ...rows];
+  return [...batch.statements, ...rows, ...recoveryWitness];
  };
 }
 
