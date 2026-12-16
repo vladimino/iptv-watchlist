@@ -30,6 +30,8 @@ The concrete E2 and E3 boundary packages (scratch identity, limits, exact forms,
 
 ## The envelope, in order
 
+The exact E4 plan (finite bounds, callable controls, fail-closed dispositions) is [events-c2-e4-plan.md](events-c2-e4-plan.md); the rows below stay the ordered summary.
+
 Each row stops at the first failed readback. "GO" means the owner's approval of the boundary the row belongs to (E1, E2, E3 or E4), naming the pins and the checkout commit; it is not a fresh approval per row. Window times are Europe/Madrid with UTC where it matters for logs; plan the window by the quantified model in [H-0 to H-5](events-c2-switch.md).
 
 | Step | Operation | Tool and exact form | Authority | Readback and holdpoint | Stop |
