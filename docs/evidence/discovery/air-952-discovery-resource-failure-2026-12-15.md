@@ -42,7 +42,8 @@ Reading the lines:
 
 - The raw wording was never logged. The failure line now carries `tokens`: fixed-vocabulary hints of the error and its causes (first 200 characters, quoted parts removed), see the [deployment runbook](../../runbooks/deployment.md). They are hints, not a classification: ambiguous wording (`D1_ERROR: resource limit`) gives `database` and `resource`, unknown wording gives an empty list.
 - `writeDecisionDelta` could replace the exception of a rejected decision commit with the exception of its own settlement read (the next read after a resource failure). `keepFirstFailure` now keeps the first exception in memory, and the log line carries its fingerprint as `first`, apart from the secondary. Settlement, fence, retry and recovery are unchanged (offline test `tests/discovery-first-failure-fingerprint.mjs`: real writer, injected commit and read failures).
-- Not covered: a first exception that no code path retains (a platform termination), and settlement paths other than `writeDecisionDelta`; the chunk checkpoint boundary already logs the chunk's own exception before the checkpoint read.
+- The original chunk failure is now logged once where `advanceDiscovery` catches it (frozen meter, before assessment, checkpoint and release), also when the checkpoint then succeeds and the failure is returned as a typed result. Before, it was logged only if the checkpoint threw, so a recovered failure left no line. A failing checkpoint adds a separate secondary line and does not repeat the original (offline test `tests/discovery-chunk-failure-log.mjs`, real Workflow loop and chunk; it fails on the previous code with an empty log).
+- `first` is always present in the line, `null` when no first exception was kept. Not covered: a first exception that no code path keeps (a platform termination, or a settlement path other than `writeDecisionDelta`).
 
 ## Gaps
 

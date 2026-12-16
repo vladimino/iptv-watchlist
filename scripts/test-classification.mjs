@@ -1434,6 +1434,9 @@ export const FILES={
   "suite": "core",
   "note": "AIR-523 batched replay of a new generation's assigned rows. Round-trip and statement counts are asserted, wall time is not."
  },
+ "discovery-chunk-failure-log.mjs": {
+  "suite": "core"
+ },
  "discovery-first-failure-fingerprint.mjs": {
   "suite": "core"
  },
