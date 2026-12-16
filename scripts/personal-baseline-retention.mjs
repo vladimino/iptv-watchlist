@@ -12,9 +12,11 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {createS3Store,InstallError,readInstallCredentials} from './r2-s3-store.mjs';
+import {PRODUCTION_ACCOUNT_ID} from './metadata-cache-production.mjs';
 
 export const RETENTION_KEY='recovery-artifacts/air-903/air-902-baseline-capture.json';
 export const RETENTION_BUCKET='iptv';
+const PRODUCTION_R2_ENDPOINT='https://'+PRODUCTION_ACCOUNT_ID+'.r2.cloudflarestorage.com';
 const MAX_BYTES=64*1024*1024;
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 class Stop extends Error{constructor(reason,exit=3,details={}){super(reason);this.reason=reason;this.exit=exit;this.details=details;}}
@@ -67,6 +69,11 @@ export async function runRetention({argv=process.argv,env=process.env,fetchImpl=
   let credentials;
   try{credentials=readInstallCredentials(env);}catch{throw new Stop('configuration',2);}
   if(credentials.bucket!==RETENTION_BUCKET)throw new Stop('bucket_invalid',2);
+  // the destination is pinned for retain AND verify, before any request: the production account and its canonical endpoint only. An account override, a wrong account or an endpoint override is refused,
+  // so the private capture can never reach, or be 'verified' against, a same-named bucket elsewhere.
+  const accountId=credentials.accountId||env.R2_SNAPSHOT_ACCOUNT_ID;
+  if(accountId!==PRODUCTION_ACCOUNT_ID)throw new Stop('account_invalid',2);
+  if(credentials.endpoint!==PRODUCTION_R2_ENDPOINT||credentials.endpointOverride)throw new Stop('endpoint_refused',2);
   // retries 0: a read is not retried either, and a write never is. The only key a write may name is the reviewed one.
   const store=createS3Store({credentials,fetchImpl,allowedWrites:command==='retain'?new Set([RETENTION_KEY]):null,retries:0});
   const base={command,key:RETENTION_KEY,bucket:RETENTION_BUCKET,bytes:bytes.length,sha256:params.sha256};

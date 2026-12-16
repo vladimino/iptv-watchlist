@@ -6,9 +6,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {runRetention,RETENTION_KEY,RETENTION_BUCKET} from '../scripts/personal-baseline-retention.mjs';
+import {PRODUCTION_ACCOUNT_ID} from '../scripts/metadata-cache-production.mjs';
 
 const sha=b=>createHash('sha256').update(b).digest('hex');
-const ENV={R2_INSTALL_ACCESS_KEY_ID:'AKIA_FAKE',R2_INSTALL_SECRET_ACCESS_KEY:'fake-secret',R2_INSTALL_ACCOUNT_ID:'0123456789abcdef0123456789abcdef'};
+const ENV={R2_INSTALL_ACCESS_KEY_ID:'AKIA_FAKE',R2_INSTALL_SECRET_ACCESS_KEY:'fake-secret',R2_INSTALL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID};
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'personal-retention-'));
 const capture={kind:'recovery_capture',tables:{personal_fact:[{film_id:'film:secret-a',kind:'rating',value:4}]},evidence:{kind:'recovered_baseline_evidence',packageDigest:'x'}};
 const file=path.join(dir,'capture.json');
@@ -62,6 +63,22 @@ const noRequest=()=>{const b=bucket();return {b,deps:{fetchImpl:b.fetchImpl}};};
  assert.equal((await runRetention({argv:argv(...RETAIN),env:{},fetchImpl:b.fetchImpl})).result.reason,'configuration');
  assert.equal((await runRetention({argv:argv(...RETAIN),env:{...ENV,R2_SNAPSHOT_BUCKET:'other'},fetchImpl:b.fetchImpl})).result.reason,'bucket_invalid');
  assert.equal(b.log.length,0,'no local refusal reached the network');
+}
+// the destination is pinned for retain AND verify: wrong account, a missing account and any endpoint override are refused before a single request
+{
+ const b=bucket();
+ const cases={
+  wrong_account:[{R2_INSTALL_ACCOUNT_ID:'0123456789abcdef0123456789abcdef'},'account_invalid'],
+  missing_account:[{R2_INSTALL_ACCOUNT_ID:'',R2_SNAPSHOT_ACCOUNT_ID:''},'configuration'],
+  snapshot_account_wrong:[{R2_INSTALL_ACCOUNT_ID:'',R2_SNAPSHOT_ACCOUNT_ID:'0123456789abcdef0123456789abcdef'},'account_invalid'],
+  endpoint_override:[{R2_SNAPSHOT_ENDPOINT:'https://evil.example.com'},'endpoint_refused'],
+  endpoint_override_same_value:[{R2_SNAPSHOT_ENDPOINT:'https://'+PRODUCTION_ACCOUNT_ID+'.r2.cloudflarestorage.com'},'endpoint_refused'],
+ };
+ for(const [name,[extra,reason]] of Object.entries(cases))for(const list of [RETAIN,VERIFY]){
+  const r=await runRetention({argv:argv(...list),env:{...ENV,...extra},fetchImpl:b.fetchImpl});
+  assert.equal(r.exit,2,name);assert.equal(r.result.reason,reason,name);
+ }
+ assert.equal(b.log.length,0,'a wrong destination never reached the network');
 }
 // success: one conditional create of the one key, one exact readback, nothing else
 {
