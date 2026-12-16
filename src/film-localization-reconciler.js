@@ -34,7 +34,7 @@
 import {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
-import {ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
+import {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
 import {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken} from './film-localization-projection.js';
 import {LOCALIZATION_ROW,readLocalizationSnapshot} from './canonical-film-writers.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
@@ -57,6 +57,11 @@ export const RECONCILE_INTENT_REQUIRED='reconcile_intent_required';
 // legacy behaviour, and an already-applied v1 receipt still replays/recoveries idempotently (no run happens then).
 export const INTENT_V1_SUPERSEDED='localization_intent_superseded';
 export const RESTORE_V1_INDEX_UNPROVEN='localization_restore_index_unproven';
+// AIR-935 stage 3 (S3a): a recorded intent is actionable only under the title policy it was planned under. Commit, resume and restore of an intent of ANOTHER known policy than the running one write nothing and
+// reserve no receipt (typed, `not_applied`/refused): the recorded history stays readable and the Film is re-planned under the running policy by a fresh intent, never replayed. An intent whose receipt is already
+// APPLIED is a historical effect: replaying it stays the idempotent receipt-only replay it always was. A legacy intent with no resolver identity is fixed-order by definition; an unknown identity is left to the existing `localization_invalid`.
+export const INTENT_POLICY_SUPERSEDED='localization_policy_superseded';
+export const RESTORE_POLICY_INCOMPATIBLE='localization_restore_policy_incompatible';
 export const RESTORE_MOVED='localization_restore_moved';
 export const RESTORE_UNBOUND='localization_restore_unbound';
 export const CHECKPOINT_FAILED='localization_checkpoint_failed';
@@ -257,7 +262,8 @@ export function reconcileContent({id,inputs,preImage,postImage,at,plannedRevisio
  if(typeof id!=='string'||!id.startsWith('film:')||!plain(inputs)||typeof at!=='string'||!Number.isInteger(plannedRevision))throw failed('film_person_invalid');
  if((indexPreImage===undefined)!==(indexPostImage===undefined))throw failed('film_person_invalid');
  // The policy is the one the normalized inputs bind (`inputs.resolver`): the content and the inputs can never name two policies. An unknown identity is refused.
- const identity=inputs.resolver===undefined?ACTIVE_FILM_TITLE_POLICY:filmTitlePolicyOfIdentity(inputs.resolver),bound=policy??identity;
+ // A historical resolver-less input is fixed-order by definition: its digest must not move when the active constant moves.
+ const identity=inputs.resolver===undefined?FILM_TITLE_POLICY:filmTitlePolicyOfIdentity(inputs.resolver),bound=policy??identity;
  if(!bound||bound!==identity)throw failed('localization_invalid');
  const content={kind:'film',action:'reconcile',resolver:filmTitleResolverIdentity(bound),inputs,preImage:preImage??null,postImage:postImage??null,at,plannedRevision};
  if(indexPreImage!==undefined){content.indexPreImage=indexPreImage;content.indexPostImage=indexPostImage;}
@@ -478,14 +484,23 @@ export async function proveRecoveryNow(env,{intent: given,runId}={}){
 // Returns {state:'applied'|'not_applied'|'unknown', errorClass, settleError}. `not_applied` is a definite replan refusal (the batch rolled back whole); anything else that is not an applied
 // receipt is `unknown`, never guessed. A failed durable settlement is reported (`settleError`), never swallowed: the caller stops and does not treat the Film as complete.
 const REPLAN=new Set(['localization_inputs_moved','localization_owner_moved','film_person_revision_conflict',INTENT_V1_SUPERSEDED,'film_search_index_schema_inconsistent']);
-async function commitIntent(env,port,intent,{clock,policy,approvedPins}){
+const intentPolicyOf=intent=>intent.inputs?.resolver===undefined?FILM_TITLE_POLICY:filmTitlePolicyOfIdentity(intent.inputs.resolver);
+// True when the intent names a KNOWN policy other than the running one (`titlePolicy`, default the active policy).
+const policySuperseded=(intent,titlePolicy)=>{const planned=intentPolicyOf(intent);return !!planned&&filmTitlePolicyId(planned)!==filmTitlePolicyId(titlePolicy??ACTIVE_FILM_TITLE_POLICY);};
+async function commitIntent(env,port,intent,{clock,policy,approvedPins,titlePolicy}){
  // `ran` / `already` / `waiting` keep what the receipt layer said: a fresh commit by THIS call (ran), the replay of an effect that already existed (already: another caller or an earlier run committed it, so it is NOT this
  // call's write), or nothing ran because the attempt is in flight or backing off (waiting: nonterminal, never a definite no effect).
  let state,errorClass=null,receiptState=null,ran=null,already=false,waiting=false;
  try{
+  const prior=policySuperseded(intent,titlePolicy)?await readReceipt(env,intent.requestId):null;
+  if(policySuperseded(intent,titlePolicy)&&prior?.state!=='applied'){
+   // Nothing is reserved or written: a definite refusal (the intent stays settled `not_applied`; a fresh intent is recorded under the running policy).
+   state='not_applied';errorClass=INTENT_POLICY_SUPERSEDED;receiptState=prior?.state??null;
+  }else{
   const outcome=await writeIntent(env,intent,{clock,policy,approvedPins});
   if(appliedOf(outcome,intent)){state='applied';ran=outcome.ran!==false;already=outcome.already===true||outcome.ran===false;}
   else{state='unknown';errorClass=outcome?.errorClass||outcome?.reason||outcome?.state||'unclassified';receiptState=outcome?.state??null;waiting=outcome?.ran===false;}
+  }
  }catch(error){errorClass=budgetHitOf(error)?'d1_query_budget':error?.code||'unclassified';state=REPLAN.has(errorClass)?'not_applied':'unknown';}
  let settleError=null;
  try{await port.settle(intent,{state,errorClass,receiptState,...(state==='applied'?{revision:intent.postRevision}:{})});}catch(error){settleError=error?.code||'localization_checkpoint_settle_failed';}
@@ -498,12 +513,12 @@ const portOf=checkpoint=>{
 // Resumes a recorded intent that recovery found `not_applied` (or re-issues an applied one harmlessly). It needs the SAME durable checkpoint port as the apply: the exact intent is recorded
 // (idempotently) BEFORE the write is permitted, a refusal writes nothing (`localization_checkpoint_failed`), and the outcome is settled afterwards. The same request id and digest mean a
 // committed effect is never written twice. Returns {state, errorClass, settleError, intent}; a lost reply is `unknown` with the intent, recoverable like any other.
-export async function resumeLocalizationReconcile(env,{intent: given,checkpoint,now,policy,approvedPins}={}){
+export async function resumeLocalizationReconcile(env,{intent: given,checkpoint,now,policy,approvedPins,titlePolicy}={}){
  const port=portOf(checkpoint);
  const intent=await checkIntent(given),clock=clockOf(now);
  try{await port.record(intent);}catch(error){throw failed(CHECKPOINT_FAILED,error);}
  if(approvedPins)fenced.approvedPinsOf(approvedPins);
- return {...await commitIntent(env,port,intent,{clock,policy,approvedPins}),intent};
+ return {...await commitIntent(env,port,intent,{clock,policy,approvedPins,titlePolicy}),intent};
 }
 
 const clampCap=(value,fallback,max)=>{
@@ -793,7 +808,7 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
   }catch(error){stop(id,budgetHitOf(error)?'d1_query_budget':error?.code||'unclassified');break;}
   // Fail closed: nothing is written for this Film unless its intent is durably recorded. The Film was read, so it stays counted as examined.
   try{await port.record(intent);}catch(error){stop(id,CHECKPOINT_FAILED,{cause:error?.code||null});break;}
-  const result=await commitIntent(env,port,intent,{clock,policy,approvedPins});
+  const result=await commitIntent(env,port,intent,{clock,policy,approvedPins,titlePolicy});
   if(result.state==='applied')out.written.push(intent);
   else if(result.state==='not_applied')out.moved.push({id,code:result.errorClass});
   else out.uncertain.push(intent);
@@ -809,10 +824,29 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
  return out;
 }
 
+// AIR-935 S3a: is the pre-image a restore would write compatible with the running policy? Proved from existing evidence only, no schema. The Film as it stands NOW is re-derived under the running policy
+// (projection row and, for a version 2 intent, the index unit); the pre-image is compatible only when it EQUALS that unit. A pre-image equal to another policy's unit, to a historical unit whose evidence has
+// since changed, or to none is unproved and refused, even when every policy agrees today: current neutrality is not proof about a historical image. The only policy-independent images are the ones that carry no
+// policy-derived content by construction, and each is justified explicitly: an ABSENT projection row (the restore deletes the row the reconciler created), a projection row of the `owner` or `reviewed` tier (those tiers
+// precede every automatic policy, so the image is the same under both) and an EMPTY index pre-image (no term, no sort: the unit was never written); none of them can install another policy's title or terms. A Film that is not at the intent's post-revision, or absent, is left to the existing moved/absent refusals. The projection is compared on the columns
+// the resolver decides.
+const POLICY_COLUMNS=['source','value','authority'];
+const unitKey=image=>image?Object.fromEntries(POLICY_COLUMNS.map(name=>[name,image[name]??null])):null;
+async function restorePolicyCompatible(env,intent,titlePolicy){
+ const read=await readReconcilePlan(env,intent.id,{at:intent.at,policy:titlePolicy??ACTIVE_FILM_TITLE_POLICY});
+ if(!read.snapshot||read.snapshot.revision!==intent.postRevision)return true;
+ const row=read.plan.state==='write'?read.plan.postImage:imageOf(read.snapshot.dimensions.localization);
+ const tierOwned=intent.preImage&&(intent.preImage.authority==='owner'||intent.preImage.authority==='reviewed');
+ const projectionOk=intent.preImage===null||intent.preImage===undefined||tierOwned||canonicalJson(unitKey(intent.preImage))===canonicalJson(unitKey(row));
+ if(!projectionOk)return false;
+ if(intent.version!==2)return true;
+ const pre=intent.indexPreImage,empty=!pre||(!pre.terms?.length&&!pre.sort);
+ return empty||(!!read.index&&sameFilmSearchIndexImage(pre,read.index.postImage));
+}
 // RESTORE: one receipted, atomic, fenced restore of ONE Film from its apply intent (the restore token). The token is validated and bound BEFORE any receipt is reserved: it must be a complete,
 // self-consistent intent (explicit pre-image, complete post-image, digest and request id that recompute), its own apply receipt must exist and be `applied` with the same request id, digest,
 // target and applied revision, the marker must be open and the owner-review domain D1-authoritative. A refusal writes nothing and reserves nothing.
-export async function restoreLocalizationReconcile(env,{runId,token,now,policy,approvedPins}={}){
+export async function restoreLocalizationReconcile(env,{runId,token,now,policy,approvedPins,titlePolicy}={}){
  const clock=clockOf(now);
  if(typeof runId!=='string'||!runId.trim()||runId.length>200)throw failed('film_person_invalid');
  const intent=await checkIntent(token);
@@ -823,6 +857,10 @@ export async function restoreLocalizationReconcile(env,{runId,token,now,policy,a
  if(!original||original.operation!==RECONCILE_OPERATION||original.origin!==RECONCILE_ORIGIN||original.target.kind!=='film'||original.target.id!==intent.id||original.state!=='applied'||original.appliedRevision!==intent.postRevision||original.contentDigest!==intent.digest)throw failed(RESTORE_UNBOUND);
  const digest=await restoreDigest(intent);
  const requestId=await reconcileRequestId({runId,action:'restore',id:intent.id,digest});
+ // AIR-935 S3a: an exact-image restore bypasses commit/resume and writes the PRE-image, so the check is on the image it would restore, not on the policy of the apply. Before any receipt is reserved the
+ // pre-image must be proved compatible with the running policy from existing evidence (restorePolicyCompatible), otherwise it is refused typed; an already-applied restore replays idempotently and read-only
+ // recovery (recoverRestoreLocalization, status) is unchanged.
+ {const done=await readReceipt(env,requestId);if(!(done&&done.state==='applied')&&!await restorePolicyCompatible(env,intent,titlePolicy))throw failed(RESTORE_POLICY_INCOMPATIBLE);}
  // AIR-876 review: a version 1 restore under active maintenance is refused before any receipt is reserved, unless THIS restore is
  // already applied (only that idempotent receipt-only replay of a historical effect stays recoverable; any restore that needs an index image proven is refused); absent tables keep the legacy restore.
  if(intent.version===1){

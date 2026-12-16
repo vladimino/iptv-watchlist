@@ -494,7 +494,7 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit,t
   if(disposition==='in_flight')return {status:409,body:{ok:false,mode,reason:'intent_in_flight',writes:null,...brief,nextAttemptAt:apply.nextAttemptAt??null,pins:publicPins(pins),...meter()}};
   if(disposition!=='resumable')return {status:409,body:{ok:false,mode,reason:'intent_unknown',writes:null,...brief,applyState:apply.state,applyReason:apply.reason||null,pins:publicPins(pins),...meter()}};
   let result;
-  try{result=await resumeLocalizationReconcile(meteredEnv,{intent,checkpoint:port,now:clock,approvedPins:approvedOf(pins)});}
+  try{result=await resumeLocalizationReconcile(meteredEnv,{intent,checkpoint:port,now:clock,approvedPins:approvedOf(pins),titlePolicy});}
   catch(error){
    const reason=codeOf(error);
    // A checkpoint record failure permits no write at all (proven no effect); anything else is unproved.
@@ -547,7 +547,7 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit,t
  const eligible=apply.state==='applied'&&apply.revision===intent.postRevision&&apply.rowIsPostImage===true&&apply.indexIsPostImage===true&&restore.state==='not_applied';
  if(!eligible)return {status:409,body:{ok:false,mode,reason:restore.state==='unknown'?'restore_unknown':'localization_restore_moved',writes:0,...brief,applyState:apply.state,restoreState:restore.state,pins:publicPins(pins),...meter()}};
  let outcome=null,errorCode=null;
- try{outcome=await restoreLocalizationReconcile(meteredEnv,{runId:BACKFILL_RESTORE_RUN_ID,token:intent,now:clock,approvedPins:approvedOf(pins)});}
+ try{outcome=await restoreLocalizationReconcile(meteredEnv,{runId:BACKFILL_RESTORE_RUN_ID,token:intent,now:clock,approvedPins:approvedOf(pins),titlePolicy});}
  catch(error){errorCode=codeOf(error);}
  if(outcome?.state==='applied'){
   const settleError=await settleRestored();
