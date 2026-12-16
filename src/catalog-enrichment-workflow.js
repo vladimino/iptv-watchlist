@@ -177,6 +177,86 @@ export async function reconcile(env,{clock}={}){
  return {reconciled:true,...await kick(env,{clock})};
 }
 
+// ---- reconcileFast (ADR 0259): the domain-owned recovery path on the shared two-minute firing ----
+// Cheap, addressed and typed. It runs no runnable check, no outbox delivery, no sealing and no scan, and writes nothing unless it claims. Every outcome is typed (idle | held | refused | recovered | uncertain); an outage or an unreadable
+// authority is `refused`, never a healthy idle. The decision clock is the real execution time taken after the reads.
+const LIVE_STATUSES=new Set(['queued','running','paused','waiting','waitingForPause']);
+const TERMINAL_STATUSES=new Set(['complete','errored','terminated']);
+const CANONICAL_INSTANT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const canonicalMs=value=>{if(typeof value!=='string'||!CANONICAL_INSTANT.test(value))return null;const ms=Date.parse(value);return Number.isFinite(ms)&&new Date(ms).toISOString()===value?ms:null;};
+// The binding's definite not-found answer for an instance id (the Workflows binding throws `instance.not_found`); anything else is unknown.
+const NOT_FOUND=/instance\.not_found|instance not found|does not exist/i;
+export async function platformClass(env,id){
+ const binding=env.CATALOG_ENRICHMENT_WORKFLOW;
+ if(!binding||typeof binding.get!=='function')return 'unknown';
+ try{
+  const instance=await binding.get(id);
+  const status=typeof instance?.status==='function'?await instance.status():instance?.status;
+  const name=typeof status==='string'?status:status?.status;
+  if(TERMINAL_STATUSES.has(name))return 'terminal';
+  if(LIVE_STATUSES.has(name))return 'live';
+  return 'unknown';
+ }catch(error){return NOT_FOUND.test(String(error?.message||error))?'not_found':'unknown';}
+}
+// A strict reading of the stored record text (readRunRecord normalises; this validates). -> {kind:'running',record,raw} | {kind:'held',reason} | {kind:'refused',reason}
+function strictRecord(raw){
+ let record;
+ try{record=JSON.parse(raw);}catch{return {kind:'refused',reason:'record_malformed'};}
+ if(!record||typeof record!=='object'||Array.isArray(record))return {kind:'refused',reason:'record_malformed'};
+ if(record.phase==='parked')return {kind:'held',reason:'parked'};
+ if(record.phase==='retired')return {kind:'held',reason:'retired'};
+ if(record.phase!=='running')return {kind:'refused',reason:'record_phase_unsupported'};
+ if(record.successor!=null)return {kind:'refused',reason:'record_successor_set'};
+ if(!Number.isInteger(record.seq)||record.seq<1||record.instance!==instanceId(record.seq))return {kind:'refused',reason:'record_identity_invalid'};
+ if(typeof record.at!=='string'||!Number.isFinite(Date.parse(record.at)))return {kind:'refused',reason:'record_time_invalid'};
+ return {kind:'running',record,raw};
+}
+export async function reconcileFast(env,{clock=Date.now}={}){
+ const out=(result,reason,extra={})=>{
+  const answer={result,reason,...extra};
+  try{console.warn(JSON.stringify({event:'catalog_enrichment_fast_tick',...answer}));}catch{/* logging never changes the outcome */}
+  return answer;
+ };
+ let control;
+ try{control=await readControl(env);}catch{return out('refused','control_unreadable');}
+ if(control.state!=='active')return out('held','control_not_active');
+ let row;
+ try{row=await env.DB.prepare('SELECT summary_json FROM projection_run WHERE projection=?').bind(RUN_PROJECTION).first();}catch{return out('refused','record_unreadable');}
+ if(!row)return out('held','no_record');
+ const strict=strictRecord(row.summary_json);
+ if(strict.kind!=='running')return out(strict.kind,strict.reason);
+ const {record}=strict;
+ // the decision clock is the real time AFTER the reads that precede it; the lease is read only for a record already past its grace
+ const graceUntil=Date.parse(record.at)+OWNER_GRACE_MS;
+ if(clock()<graceUntil)return out('held','grace');
+ let lease;
+ try{lease=await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();}catch{return out('refused','lease_unreadable');}
+ let leaseUntilMs=null;
+ if(lease&&lease.lease_id!=null){
+  leaseUntilMs=canonicalMs(lease.lease_until);
+  if(leaseUntilMs===null)return out('refused','lease_unknown');
+ }
+ const decidedAt=clock();
+ if(leaseUntilMs!==null&&leaseUntilMs>decidedAt)return out('held','lease_live');
+ const graceAgeMs=decidedAt-graceUntil;
+ const eligibleToCreateMs=leaseUntilMs===null?null:decidedAt-Math.max(graceUntil,leaseUntilMs); // known only when a lease expiry was recorded; the status transition is never recorded
+ const timing={graceAgeMs,eligibleToCreateMs};
+ const platform=await platformClass(env,record.instance);
+ if(platform==='live')return out('held','platform_live',timing);
+ if(platform==='unknown')return out('refused','platform_unknown',timing);
+ // eligible (not found or terminal): the one guarded claim every successor path uses, carrying the occurrence cursor, then the deterministic create
+ const seq=record.seq+1;
+ const claimAt=clock();
+ const next={phase:'running',instance:instanceId(seq),seq,wakeAt:null,successor:null,at:new Date(claimAt).toISOString(),occAfter:record.occAfter??null};
+ let claimed;
+ try{claimed=await casRunRecord(env,{exists:true,text:strict.raw},next,{now:new Date(claimAt).toISOString(),generation:control.generation});}
+ catch{return out('uncertain','claim_unknown',{...timing,platform});}
+ if(!claimed)return out('held','claim_lost',{...timing,platform}); // another writer moved the record or a lease/control changed: nothing to do
+ const created=await createInstance(env,next.instance);
+ if(!created.ok)return out('uncertain','create_'+created.reason,{...timing,platform,instance:next.instance}); // the record names a running instance with no lease: the next tick reads it again by the same rules
+ return out('recovered',created.reason,{...timing,platform,instance:next.instance});
+}
+
 // ---- the instance body ----
 // payload: {instance}. deps: {tools, fetchImpl, coordinator?:()=>coordinator, clock?, budget?}. step: the Workflow step (without one, an offline run executes the callbacks inline).
 export async function run(rawEnv,payload,step,deps={}){
