@@ -250,7 +250,7 @@ const LetterboxdDiary=(()=>{
   const tally={seen:new Set(),added:new Set(),updated:new Set(),conflicts:new Set()};
   const resumePage=Number.isInteger(previous.resumePage)?previous.resumePage:null;
   mark('diary_state_load','exit',{found:previous.lastAttemptAt!=null});
-  let outcome=null,stopReason=null,firstRows=[],halted=false,parsed=null;
+  let outcome=null,stopReason=null,firstRows=[],halted=false,parsed=null,blocked=null;
   const fail=(kind,reason)=>{outcome=kind;stopReason=reason;};
   if(beforePage&&!await beforePage({page,mode:'recent'})){stopReason='step_budget';halted=true;}
   else{
@@ -258,9 +258,12 @@ const LetterboxdDiary=(()=>{
     mark('diary_page_fetch','enter',{page});
     // AIR-604 (ADR 0211 decision 5): the shared Letterboxd cooldown. An enforced cooldown reads no page and reports the existing non-charging `rate_limited` outcome; `off` is today's request.
     const coordinator=typeof UpstreamCooldown==='undefined'?null:UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-diary',traffic:false});
-    let response;const request=[pageUrl(username,page),{headers:HEADERS,redirect:'manual',signal:AbortSignal.timeout(15000)}];const probe=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};try{response=await(coordinator?coordinator.guard(probe):probe)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;}
+    let response;const request=[pageUrl(username,page),{headers:HEADERS,redirect:'manual',signal:AbortSignal.timeout(15000)}];const probe=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};try{response=await(coordinator?coordinator.guard(probe):probe)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;blocked=skip;}
     if(response)seen(response);
-    if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});receipt('cooldown_skip');fail('rate_limited','upstream_cooldown_page_'+page);}
+    if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});receipt('cooldown_skip');
+     // ADR 0260 decision 8: the bounded blocking key and deadline travel in the stop reason (`upstream_cooldown@<key>@<untilMs>_page_N`; the prefix `upstream_cooldown` is what every reader matches), so the slot Event and the read model can tell a general skip from a class skip.
+     const blockKey=/^[a-z]{3,20}(:[a-z]{3,20})?$/.test(String(blocked?.key||''))?blocked.key:null,blockUntil=Number.isSafeInteger(blocked?.until)?blocked.until:null;
+     fail('rate_limited','upstream_cooldown'+(blockKey&&blockUntil!==null?'@'+blockKey+'@'+blockUntil:'')+'_page_'+page);}
     else if(response.status!==200){
      // A known status or header signal is recorded before any body access. The bounded body is read only when that first look finds nothing, so a stalled body cannot delay a 403, a 429 or a header challenge.
      const signal=coordinator?await coordinator.after('letterboxd',{status:response.status,headers:response.headers,html:''}):null;

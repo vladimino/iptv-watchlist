@@ -49,7 +49,11 @@ export async function scanWatchlist({fetchPage, parse, firstUrl, username, maxPa
 export function classifyScanFailure(error) {
   if (error?.code === 'incomplete') return {outcome: 'incomplete', reason: error.reason || 'incomplete'};
   // AIR-604 (ADR 0211 decision 5): an enforced shared Letterboxd cooldown sent no request. The existing non-charging `rate_limited` outcome, reason `upstream_cooldown`.
-  if (error?.code === 'upstream_cooldown') return {outcome: 'rate_limited', reason: 'upstream_cooldown'};
+  if (error?.code === 'upstream_cooldown') {
+    // ADR 0260 decision 8: the blocking key and deadline of the skip (bounded; absent when the error carries none).
+    const key = /^[a-z]{3,20}(:[a-z]{3,20})?$/.test(String(error.key || '')) ? error.key : null, until = Number.isSafeInteger(error.until) ? new Date(error.until).toISOString() : null;
+    return {outcome: 'rate_limited', reason: 'upstream_cooldown', ...(key && until ? {block: {key, until}} : {})};
+  }
   if (error?.code === 'challenge') return {outcome: 'unavailable', reason: 'challenge'};
   // `getHTML` reports the HTTP status in its message ("Source HTTP 429: /path"); a typed `status` wins when present. Only the number is read, the message is never stored.
   const typed = Number.isInteger(error?.status) ? error.status : null;
@@ -106,7 +110,7 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       const ready = repository && typeof repository.ready === 'function' ? await repository.ready(ctx).catch(() => ({ready: false})) : {ready: false};
       if (!ready.ready) return {done: true, outcome: 'disabled', at: at(), reason: 'watchlist_repository_absent'};
       const attempt = async (outcome, code, stamp) => { try { await repository.recordAttempt(ctx, {outcome, at: stamp, slotKey: ctx.slotKey, code: code ?? null}); } catch { /* the slot Event still reports the outcome */ } };
-      const failed = async (outcome, code) => { const stamp = at(); await attempt(outcome, code, stamp); return {done: true, outcome, at: stamp, reason: code}; };
+      const failed = async (outcome, code, block) => { const stamp = at(); await attempt(outcome, code, stamp); return {done: true, outcome, at: stamp, reason: code, ...(block ? {block} : {})}; };
       // Pending causal effects of earlier versions first, oldest first. A persistent failure is a visible outcome, not a silent skip.
       const drain = await repository.drainEffects(ctx, {now: ctx.now()}).catch(() => ({drained: false, code: 'effects_failed'}));
       if (!drain.drained) return failed('error', drain.code || 'effects_pending');
@@ -117,7 +121,7 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       }
       let scanned;
       try { scanned = await scanWatchlist({fetchPage, parse, firstUrl, username}); }
-      catch (error) { const failure = classifyScanFailure(error); return failed(failure.outcome, failure.reason); }
+      catch (error) { const failure = classifyScanFailure(error); return failed(failure.outcome, failure.reason, failure.block); }
       let committed;
       try { committed = await repository.commitScan(ctx, {members: scanned.members, scan: {scanId: ctx.runId + ':watchlist', slotKey: ctx.slotKey, runId: ctx.runId, observedAt: at()}}); }
       catch (error) { return failed('error', String(error?.code || 'commit_failed').slice(0, 60)); }

@@ -268,7 +268,7 @@ const set = (env, to, expectRevision, extra = {}) => Op.execute('set', {binding:
   assert.equal(statements.length, 4);
   const cooldownWriters = statements.filter(s => /INSERT INTO upstream_cooldown/.test(s));
   assert.equal(cooldownWriters.length, 1, 'only the guarded fold writes a cooldown row');
-  assert.match(cooldownWriters[0], /resource_isolation = 'off' AND revision = /, 'the fold is fenced on the switch being off at the receipt revision');
+  assert.match(cooldownWriters[0], /mode = 'enforce' AND resource_isolation = 'off' AND revision = /, 'the fold is fenced on the switch being off at the receipt revision');
   assert.equal(statements.filter(s => !/INSERT INTO upstream_cooldown/.test(s)).every(s => /upstream_coordination/.test(s)), true, 'every other statement writes only the control table');
   assert.equal(/DELETE FROM/.test(statements.join('\n')), false);
   assert.equal(/fetch\(|api\.themoviedb|letterboxd\.com|query\.wikidata/.test(text.replace(/\/\/.*$/gm, '')), false, 'no upstream request');

@@ -218,6 +218,7 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
   assert.equal(signal.reason, 'challenge'); assert.equal(failed, 1);
   assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], 'one separate general-only attempt after a real D1 error; no class row');
   assert.equal(iso(w.file).resource_isolation, 'on', 'a general-only fallback is not a revocation');
+  assert.deepEqual([c.snapshot().written, c.snapshot().writeFailed, c.snapshot().fallbackWritten], [0, 1, 1], 'the atomic failure is reported separately from the fallback that landed');
   const dead = {prepare: () => ({bind: () => ({run: async () => {throw new Error('down');}}), run: async () => {throw new Error('down');}, first: async () => {throw new Error('down');}}), batch: async () => {throw new Error('down');}};
   const out = await U.writeLetterboxd({DB: dead}, {reason: 'challenge', seconds: 900, retryAfter: null}, 'x', NOW, {classKey: 'letterboxd:diary', isolation: 'on'});
   assert.equal(out.ok, false, 'no promised write under an outage');
@@ -226,13 +227,14 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
 // ---- 9. old code on the new schema, new code on the old schema ------------------------------------------------------------------------------------------
 {
   const old = world({staged: false, isolation: 'off'});
-  assert.equal(await U.readIsolation(old.env), 'absent', 'an absent column is isolation off');
+  assert.deepEqual(await U.readIsolation(old.env), {state: 'column_absent', revision: null}, 'an absent column is the genuine old schema: isolation off');
   const mode = await U.readMode(old.env); assert.equal(mode, 'enforce', 'the mode is never changed by an absent column');
   await request(old.env, DIARY, answer(DIARY, 403, CHALLENGE));
   assert.deepEqual(rows(old.file).map(x => x.scope), ['letterboxd']);
   assert.equal((await probe(old.env, DIARY))?.key, 'letterboxd', 'new code on the old schema still skips on the general row');
   // old code on the new schema: the legacy single-statement write and read of the general row keep working
   const fresh = world({isolation: 'on'});
+  assert.deepEqual(await U.readIsolation(fresh.env), {state: 'on', revision: 1});
   const legacy = await U.writeCooldown(fresh.env, 'letterboxd', {reason: 'challenge', seconds: 60, retryAfter: null}, 'old', NOW);
   assert.equal(legacy, true); assert.equal((await U.readCooldown(fresh.env, 'letterboxd', NOW))?.reason, 'challenge');
   assert.equal(await U.readMode(fresh.env), 'enforce');
@@ -307,5 +309,111 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
   assert.ok(events.some(e => e.decision === 'written' && e.resourceClass === 'letterboxd:diary'), 'the class write is reported with resourceClass');
   assert.ok(events.some(e => e.decision === 'skipped' && e.resourceClass === 'letterboxd:diary'), 'the class skip is reported with resourceClass');
   assert.equal(events.every(e => e.class === undefined), true, 'the traffic `class` field is not reused');
+}
+
+// ---- 13. review round 1 (Controller HOLD) --------------------------------------------------------------------------------------------------------------
+const CLASSROW = until => `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${until}, 'challenge', NULL, 'diary-old', ${NOW})`;
+{ // P1.1 ABA: a coordinator of authorization revision N cannot write a class row after off -> on at N+2
+  let flip = null;
+  const w = world({isolation: 'on', onBatch: () => flip && flip()});
+  flip = () => {flip = null; sql(w.file, "UPDATE upstream_coordination SET resource_isolation='off', revision=revision+1"); sql(w.file, "UPDATE upstream_coordination SET resource_isolation='on', revision=revision+1");};
+  await request(w.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.deepEqual(iso(w.file), {mode: 'enforce', revision: 3, resource_isolation: 'on'});
+  assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], 'stale on/off/on: the old authorization wrote the general row, not a class row');
+  // a coordinator that reads AFTER the new authorization belongs to it and may write the class row
+  const w2 = world({isolation: 'on'}); sql(w2.file, "UPDATE upstream_coordination SET resource_isolation='off', revision=revision+1"); sql(w2.file, "UPDATE upstream_coordination SET resource_isolation='on', revision=revision+1");
+  await request(w2.env, DIARY, answer(DIARY, 403, CHALLENGE));
+  assert.deepEqual(rows(w2.file).map(x => x.scope), ['letterboxd:diary'], 'a fresh read of the new authorization may write a class row');
+}
+{ // P1.1 mode cycles never restore isolation; the fold and the receipt are enforce-only
+  const w = world({isolation: 'on'});
+  const run = (cmd, params, now = NOW + 1000) => Op.execute(cmd, {binding: w.db, now, ctx: {track() {}}, params: {operatorSha256: Op.operatorSha256(), ...params}});
+  let rev = 1;
+  for (const to of ['off', 'observe', 'enforce']) {await run('set', {mode: to, expectRevision: rev}); rev++; assert.equal(iso(w.file).resource_isolation, 'off', 'mode transition to ' + to + ' leaves the switch off');}
+  assert.equal(iso(w.file).revision, 4);
+  await assert.rejects(() => run('switch', {isolation: 'on', expectRevision: 4}), e => e.reason === 'evidence_report_required', 'isolation returns only through the switch operation with a report');
+  // fold: not allowed outside enforce, and the SQL itself asserts enforce
+  sql(w.file, `${CLASSROW(NOW + 500000)}`);
+  const foldSql = Op.foldWriteSql({rowRevision: 4}, NOW); assert.match(foldSql, /mode = 'enforce' AND resource_isolation = 'off' AND revision = 4/);
+  await run('set', {mode: 'off', expectRevision: 4});
+  await assert.rejects(() => run('fold', {expectRevision: 5}), e => e.reason === 'mode_not_enforce');
+  const status = await Op.execute('status', {binding: w.db, now: NOW}); assert.equal(status.receipt.valid, false); assert.equal(status.isolationDecisions.fold, 'mode_not_enforce');
+}
+
+{ // P1.2 conservative classification, with a PREEXISTING active Diary class row
+  const WWW = 'https://www.letterboxd.com/demo-user/diary/';
+  const cases = [
+    ['letterboxd.com -> www.letterboxd.com', () => answer(DIARY, 403, CHALLENGE, {finalUrl: WWW, redirected: false})],
+    ['a followed redirect to the same class', () => answer(DIARY, 403, CHALLENGE, {finalUrl: DIARY2, redirected: true})],
+    ['an unknown redirect state', () => { const a = answer(DIARY, 403, CHALLENGE); delete a.redirected; return a; }],
+    ['a body-only challenge on a 200 Diary page', () => answer(DIARY, 200, {}, {body: '<title>Just a moment...</title> cf-chl'})],
+    ['a redirect to another class', () => answer(DIARY, 403, CHALLENGE, {finalUrl: WATCH, redirected: true})],
+    ['a redirect to /cdn-cgi/', () => answer(DIARY, 403, CHALLENGE, {finalUrl: 'https://letterboxd.com/cdn-cgi/challenge-platform/x', redirected: true})]
+  ];
+  for (const [name, make] of cases) {
+    // A Diary request sent BEFORE a class row existed (it is inserted while the request is in flight); its answer must not write a class row and, while that row is active, must revoke.
+    const w = world({isolation: 'on'});
+    const c = U.createCoordinator(w.env, {caller: 'cls', now: () => NOW, traffic: false});
+    const r = make();
+    await c.guard(async () => {sql(w.file, CLASSROW(NOW + 800000)); return r;})(DIARY, {});
+    const first = await c.after('letterboxd', {status: r.status, headers: r.headers, html: ''});
+    if (!first) await c.after('letterboxd', {status: r.status, headers: r.headers, html: '<title>Just a moment...</title> cf-chl'});
+    const classRows = rows(w.file).filter(x => x.scope === 'letterboxd:diary');
+    assert.deepEqual(classRows.map(x => x.set_by), ['diary-old'], name + ': no new class row, the preexisting one is untouched');
+    assert.equal(rows(w.file).find(x => x.scope === 'letterboxd').until_at, NOW + 900000, name + ': a general write folded with the class deadline');
+    // A body-only signal on the same Diary page is a general write (never a class row) but the same resource, so it is not an escalation; every other case has an effective class other than the Diary.
+    assert.equal(iso(w.file).resource_isolation, /body-only/.test(name) ? 'on' : 'off', name + (/body-only/.test(name) ? ': general write, same Diary resource, no revocation' : ': the EFFECTIVE class is not the Diary, so the switch is revoked'));
+  }
+  // the same Diary page on the same host, answered with a header challenge, IS the class write (control)
+  const ok = world({isolation: 'on'});
+  await request(ok.env, DIARY, answer(DIARY, 403, CHALLENGE, {finalUrl: DIARY, redirected: false}));
+  assert.deepEqual(rows(ok.file).map(x => x.scope), ['letterboxd:diary']);
+  const wwwOk = world({isolation: 'on'});
+  await request(wwwOk.env, WWW, answer(WWW, 403, CHALLENGE, {finalUrl: WWW, redirected: false}));
+  assert.deepEqual(rows(wwwOk.file).map(x => x.scope), ['letterboxd:diary'], 'both known hosts classify when request and final URL agree');
+}
+{ // P1.3 provenance: the longest deadline keeps ITS reason, Retry-After and writer
+  const w = world({isolation: 'on', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 900000}, 'challenge', 777, 'diary-old', ${NOW})`});
+  await request(w.env, WATCH, answer(WATCH, 429, {'retry-after': '60'}), 'watchlist-new');
+  const g = rows(w.file).find(x => x.scope === 'letterboxd');
+  assert.deepEqual([g.until_at, g.reason, g.retry_after_s, g.set_by], [NOW + 900000, 'challenge', 777, 'diary-old'], 'the class row is the longest deadline, so its provenance is kept');
+  assert.equal(iso(w.file).resource_isolation, 'off');
+  const w2 = world({isolation: 'on', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 100000}, 'challenge', NULL, 'diary-old', ${NOW})`});
+  await request(w2.env, WATCH, answer(WATCH, 429, {'retry-after': '600'}), 'watchlist-new');
+  const g2 = rows(w2.file).find(x => x.scope === 'letterboxd');
+  assert.deepEqual([g2.until_at, g2.reason, g2.retry_after_s, g2.set_by], [NOW + 600000, 'rate_limited', 600, 'watchlist-new'], 'the new signal wins when its deadline is the longest');
+}
+{ // P1.3 an injected batch failure on the SIBLING path with a longer active class deadline
+  const lines = []; const log = console.log; console.log = l => lines.push(String(l));
+  let c, w;
+  try {
+    w = world({isolation: 'on', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 900000}, 'challenge', 777, 'diary-old', ${NOW})`});
+    const flaky = {prepare: s => w.db.prepare(s), batch: async () => {throw new Error('D1_ERROR: boom');}};
+    c = U.createCoordinator({DB: flaky}, {caller: 'sibling', now: () => NOW, traffic: false});
+    const r = answer(WATCH, 429, {'retry-after': '60'});
+    await c.guard(async () => r)(WATCH, {});
+    await c.after('letterboxd', {status: 429, headers: r.headers, html: ''});
+  } finally {console.log = log;}
+  const g = rows(w.file).find(x => x.scope === 'letterboxd');
+  assert.deepEqual([g.until_at, g.reason, g.set_by], [NOW + 900000, 'challenge', 'diary-old'], 'the safe fallback still keeps the maximum and its provenance');
+  assert.equal(iso(w.file).resource_isolation, 'on', 'a general-only fallback is NOT a durable revocation');
+  assert.deepEqual([c.snapshot().written, c.snapshot().writeFailed, c.snapshot().fallbackWritten], [0, 1, 1]);
+  const events = lines.filter(l => l.includes('"upstream_cooldown"')).map(l => JSON.parse(l));
+  assert.ok(events.some(e => e.decision === 'write_failed' && e.revocation === 'unconfirmed'), 'the failed atomic escalation is reported with an unconfirmed revocation');
+  assert.ok(events.some(e => e.decision === 'fallback_written' && e.fallback === 'fold'));
+  const dead = {prepare: () => ({bind: () => ({run: async () => {throw new Error('down');}}), run: async () => {throw new Error('down');}}), batch: async () => {throw new Error('down');}};
+  const out = await U.writeLetterboxd({DB: dead}, {reason: 'rate_limited', seconds: 60, retryAfter: 60}, 'x', NOW, {revoke: true, isolation: {state: 'on', revision: 1}});
+  assert.deepEqual([out.ok, out.revocation], [false, 'unconfirmed'], 'no promised write under an outage');
+}
+{ // P1.3 a FAILED isolation read on the migrated schema is uncertainty, not the old schema: the revocation is still part of the batch
+  const w = world({isolation: 'on', rows: CLASSROW(NOW + 800000)});
+  const flakyRead = {prepare: s => /resource_isolation, revision FROM upstream_coordination/.test(s) ? {first: async () => {throw new Error('D1_ERROR: network');}} : w.db.prepare(s), batch: b => w.db.batch(b)};
+  const c = U.createCoordinator({DB: flakyRead}, {caller: 'unsure', now: () => NOW, traffic: false});
+  const r = answer(WATCH, 429, {'retry-after': '60'});
+  await c.guard(async () => r)(WATCH, {}); await c.after('letterboxd', {status: 429, headers: r.headers, html: ''});
+  assert.equal(iso(w.file).resource_isolation, 'off', 'revoked although the isolation read failed');
+  const old = world({staged: false});
+  await request(old.env, WATCH, answer(WATCH, 429, {'retry-after': '60'}));
+  assert.equal(old.batches.at(-1).length, 1, 'a genuine old schema sends the general statement only');
 }
 console.log('upstream-cooldown-resource-class: ok');

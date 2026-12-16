@@ -105,14 +105,16 @@ export function writeSql(state,mode,nowMs){
  if(!Number.isSafeInteger(revision)||revision<1)throw new OperatorStop('unknown_state',3);
  const predecessor=effectiveMode(state);
  if(!TRANSITIONS[mode].includes(predecessor))throw new OperatorStop('mode_unexpected',3);
- return `UPDATE upstream_coordination SET mode = '${mode}', revision = revision + 1, updated_at = ${nowMs} WHERE id = 1 AND mode = '${predecessor}' AND revision = ${revision}`;
+ // ADR 0260 (authorization generation): every mode transition also sets the switch `off` when the column exists, so an enforce -> off -> observe -> enforce cycle never restores isolation without a fresh
+ // owner switch operation and report. (An absent column is the old schema: the statement is unchanged.)
+ return `UPDATE upstream_coordination SET mode = '${mode}', ${state.isolationColumn?"resource_isolation = 'off', ":''}revision = revision + 1, updated_at = ${nowMs} WHERE id = 1 AND mode = '${predecessor}' AND revision = ${revision}`;
 }
 
 // The effective switch: an absent column, an absent row or an unknown value is `off` (src/upstream-cooldown.js readIsolation).
 export const effectiveIsolation=state=>state.isolationColumn&&state.rows===1&&state.isolation==='on'?'on':'off';
 const maxClass=state=>state.cooldowns.filter(row=>CLASS_KEYS.includes(row.scope)).reduce((best,row)=>!best||row.untilAt>best.untilAt?row:best,null);
 // The rollback receipt of ADR 0260 decision 10: (switch off, coordination revision, the latest class expiry with its provenance). A re-enable or a mode change invalidates it by moving the revision.
-export const isolationReceipt=state=>{const row=maxClass(state);return {isolation:effectiveIsolation(state),revision:revisionOf(state),maxClassUntil:row?new Date(row.untilAt).toISOString():null,provenance:row?{key:row.scope,reason:row.reason,setBy:row.setBy}:null};};
+export const isolationReceipt=state=>{const row=maxClass(state);return {isolation:effectiveIsolation(state),revision:revisionOf(state),enforceOnly:true,valid:effectiveMode(state)==='enforce'&&effectiveIsolation(state)==='off',maxClassUntil:row?new Date(row.untilAt).toISOString():null,provenance:row?{key:row.scope,reason:row.reason,setBy:row.setBy}:null};};
 // Decision of the switch transition. Turning it on needs mode `enforce`, the exact predecessor revision and a dated evidence report reference; turning it off needs the exact predecessor.
 export function decideIsolation(state,target,{expectRevision=null,evidenceReport=null}={}){
  if(!Object.hasOwn(ISOLATION_TRANSITIONS,target))return 'isolation_unsupported';
@@ -142,6 +144,7 @@ export function decideFold(state,{expectRevision=null}={}){
  if(!state.tables.cooldown||!state.tables.coordination)return 'tables_missing';
  if(!state.isolationColumn)return 'isolation_column_missing';
  if(state.rows!==1)return 'mode_row_missing';
+ if(effectiveMode(state)!=='enforce')return 'mode_not_enforce';
  if(effectiveIsolation(state)!=='off')return 'isolation_not_off';
  if(expectRevision===null||expectRevision!==revisionOf(state))return 'revision_moved';
  if(!maxClass(state))return 'no_class_row';
@@ -150,7 +153,7 @@ export function decideFold(state,{expectRevision=null}={}){
 export function foldWriteSql(state,nowMs){
  const revision=state.rowRevision;
  if(!Number.isSafeInteger(revision)||revision<1||!Number.isSafeInteger(nowMs)||nowMs<0)throw new OperatorStop('usage',2);
- return `INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at) SELECT 'letterboxd', until_at, reason, retry_after_s, 'fold-operator', ${nowMs} FROM upstream_cooldown WHERE scope IN ('letterboxd:diary', 'letterboxd:watchlist') AND EXISTS (SELECT 1 FROM upstream_coordination WHERE id = 1 AND resource_isolation = 'off' AND revision = ${revision}) ORDER BY until_at DESC LIMIT 1 ON CONFLICT(scope) DO UPDATE SET reason = CASE WHEN excluded.until_at > until_at THEN excluded.reason ELSE reason END, retry_after_s = CASE WHEN excluded.until_at > until_at THEN excluded.retry_after_s ELSE retry_after_s END, set_by = CASE WHEN excluded.until_at > until_at THEN excluded.set_by ELSE set_by END, until_at = MAX(until_at, excluded.until_at), updated_at = MAX(updated_at, excluded.updated_at)`;
+ return `INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at) SELECT 'letterboxd', until_at, reason, retry_after_s, 'fold-operator', ${nowMs} FROM upstream_cooldown WHERE scope IN ('letterboxd:diary', 'letterboxd:watchlist') AND EXISTS (SELECT 1 FROM upstream_coordination WHERE id = 1 AND mode = 'enforce' AND resource_isolation = 'off' AND revision = ${revision}) ORDER BY until_at DESC LIMIT 1 ON CONFLICT(scope) DO UPDATE SET reason = CASE WHEN excluded.until_at > until_at THEN excluded.reason ELSE reason END, retry_after_s = CASE WHEN excluded.until_at > until_at THEN excluded.retry_after_s ELSE retry_after_s END, set_by = CASE WHEN excluded.until_at > until_at THEN excluded.set_by ELSE set_by END, until_at = MAX(until_at, excluded.until_at), updated_at = MAX(updated_at, excluded.updated_at)`;
 }
 
 // What the independent readback must show after the write.

@@ -68,7 +68,7 @@ const baseFetch=fakeFetch;
 context.fetch=async(url,init)=>{
  const text=String(url);
  // A real fetch answers with the FINAL url (`Response.url`); the fake sets it the same way, so the request-bound context sees the same URL as the request (ADR 0260 decision 3).
- const answered=response=>{Object.defineProperty(response,'url',{value:text});return response;};
+ const answered=response=>{Object.defineProperty(response,'url',{value:text});Object.defineProperty(response,'redirected',{value:false});return response;};
  if(/\/demo-user\/diary\//.test(text)&&diaryAnswer){fetched.push(text);return answered(diaryAnswer());}
  if(/\/demo-user\/watchlist\//.test(text)&&watchlistAnswer){fetched.push(text);return answered(watchlistAnswer());}
  return answered(await baseFetch(url,init));
@@ -134,7 +134,7 @@ const classRow=cooldown()[0];
  const out=await run("getHTML('"+WL_URL+"',upstreamCoordinator(__env,'letterboxd-watchlist-scan')).then(()=>'page',e=>e.message)");
  assert.match(out,/429/);
  const rows=cooldown(); assert.deepEqual(rows.map(r=>r.scope),['letterboxd','letterboxd:diary']);
- assert.equal(rows[0].until_at,S2+900000,'general = MAX(429 deadline 15:52:30, class deadline 15:56:00)'); assert.equal(rows[0].reason,'rate_limited');
+ assert.equal(rows[0].until_at,S2+900000,'general = MAX(429 deadline 15:52:30, class deadline 15:56:00)'); assert.equal(rows[0].reason,'challenge','the longest deadline (the class row) keeps its reason and provenance');
  assert.deepEqual(control(),{mode:'enforce',revision:2,resource_isolation:'off'},'the switch is revoked durably');
  assert.deepEqual(rows[1],classRow,'the class row is untouched');
 }
