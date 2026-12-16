@@ -379,7 +379,7 @@ export async function idleProof(env,{now,reader=undefined,scheduling=false}){
 }
 
 // One run. opts: {runId, clock:()=>iso, tools, fetchImpl, coordinator, budget, shouldYield?:async()=>boolean, maxFilms?}. -> {stop, wakeAt?, counts}
-export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,personAi=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null}){
+export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),tools,fetchImpl:rawFetch,coordinator=null,budget=BUDGET,shouldYield=null,personAi=null,maxFilms=Infinity,gateReuse=true,handoff=null,occurrenceAfter=null,ownerInstance=null}){
  // every request the sources actually send, a redirect hop included, is counted at the fetch boundary (a cooldown skip sends none)
  const sent={n:0};
  const fetchImpl=rawFetch?(...args)=>{sent.n++;return rawFetch(...args);}:rawFetch;
@@ -399,8 +399,8 @@ export async function drain(rawEnv,{runId,clock=()=>new Date().toISOString(),too
  if(control.state!=='active')return finish(control.state==='paused'?'paused':'not_active');
  const generation=control.generation;
  const leaseId='lease-'+runId;
- const lease=await acquireLease(env,{leaseId,now:clock()});
- if(!lease.acquired)return finish('lease_held');
+ const lease=await acquireLease(env,{leaseId,now:clock(),...(typeof ownerInstance==='string'&&Number.isInteger(generation)?{owner:{instance:ownerInstance,generation}}:{})});
+ if(!lease.acquired)return finish(lease.reason==='not_owner'?'superseded':lease.reason==='generation_moved'?'generation_moved':'lease_held');
  // ADR 0247: the tick id carries the observed generation (`<runId>-g<gen>`) and the row stores it; without a generation (schema absent) the legacy id and row stay.
  const attemptGen=lease.attemptGen??null;
  // In admission mode (an open episode row) a run without an observed generation writes NO tick: a missing observation, never a legacy tick that would owe its own per-tick Event inside an episode.

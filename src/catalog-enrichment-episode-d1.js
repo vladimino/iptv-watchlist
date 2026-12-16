@@ -42,6 +42,10 @@ const runRow=handle=>one(handle,'SELECT attempt_gen,lease_id,lease_until FROM pr
 export async function readAttemptGen(env){
  try{const n=Number((await runRow(database(env)))?.attempt_gen);return Number.isInteger(n)&&n>=1?n:null;}catch{return null;}
 }
+// -> {gen, failed}: `failed` tells an unreadable generation from an absent one (both give gen=null).
+export async function readAttemptGenChecked(env){
+ try{const n=Number((await runRow(database(env)))?.attempt_gen);return {gen:Number.isInteger(n)&&n>=1?n:null,failed:false};}catch(error){return {gen:null,failed:!/no such (column|table)/i.test(String(error?.message||error))};}
+}
 const leaseLive=(run,now)=>!!run?.lease_id&&!!run?.lease_until&&run.lease_until>now;
 const stopOf=json=>{try{const c=JSON.parse(json);return c&&typeof c==='object'?c:null;}catch{return null;}};
 

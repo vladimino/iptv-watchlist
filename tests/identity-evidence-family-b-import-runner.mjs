@@ -54,15 +54,17 @@ const artifact=async(file,{runId='rb-run'}={})=>{
 
 // ---- the fake D1 REST endpoint over sqlite ----
 const ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'token-not-real'};
-function world(file,{hook=null,delayMs=0}={}){
- const counts={requests:0,reads:0,writes:0,statements:0,refused:0};
+// `delayAfterClaim` (AIR-948 CI-3): the artificial delay starts at the claim of the run (the `running` update) and stops after `delayBudgetMs` in total. The lease case needs the staged readback that follows the claim to outlast a 1000 ms lease, not every request of the run to be slow.
+function world(file,{hook=null,delayMs=0,delayAfterClaim=false,delayBudgetMs=Infinity}={}){
+ const counts={requests:0,reads:0,writes:0,statements:0,refused:0};let delayed=0,claimed=!delayAfterClaim;
  const fetchImpl=async(url,init={})=>{
   const method=String(init.method||'GET').toUpperCase();
   if(method==='GET')return new Response(JSON.stringify({success:true,result:{uuid:PRODUCTION_DATABASE_ID,name:PRODUCTION_DATABASE_NAME}}),{status:200});
   counts.requests++;
   const body=JSON.parse(init.body);
   const list=Array.isArray(body.batch)?body.batch.map(item=>item.sql):[body.sql];
-  if(delayMs)await new Promise(resolve=>setTimeout(resolve,delayMs));
+  if(!claimed&&list.some(sql=>/^\s*UPDATE identity_evidence_import_run SET state='running'/.test(sql)))claimed=true;
+  if(delayMs&&claimed&&delayed<delayBudgetMs){delayed+=delayMs;await new Promise(resolve=>setTimeout(resolve,delayMs));}
   const custom=await hook?.(list,counts);if(custom)return custom;
   const isWrite=list.some(sql=>/^\s*(INSERT|UPDATE|DELETE)/i.test(sql));
   if(isWrite){
@@ -290,7 +292,7 @@ assert.throws(()=>parseArgs(argv('readback','--manifest','x','--digest','a'.repe
  // lease the L3 plan names the same import completes. (No change to the ER lease contract, no automatic reset.)
  const slow=async lease=>{
   const file=database();seed(file,120);await activate(file);const art=await artifact(file);
-  const w=world(file,{delayMs:120});
+  const w=world(file,{delayMs:120,delayAfterClaim:true,delayBudgetMs:3000});
   const result=await exec(file,'apply',art,{extra:['--owner','op-1','--lease-ms',String(lease)],w});
   return {result,file,art};
  };
