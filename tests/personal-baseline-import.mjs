@@ -4,6 +4,7 @@
 //  B package: plan verification, accounting, determinism, bounds, tamper evidence
 //  C scratch D1: apply, floor parity zero, replay, stale pins, conflicting rows, partial state, lost reply, atomic abort, stage guard, dormant reader
 //  D delta: concurrent legacy updates, regressions, removals, settlement
+//  E recovery (AIR-903): the package commitment recomputed from readback rows of a scratch import, and every refusal
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
@@ -13,6 +14,7 @@ import {spawnSync} from 'node:child_process';
 import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
 import {FREEZE_READS,isReadOnlyStatement,assembleFreezeBundle,collectFreezeRaw,rowSetDigest,manifestDigest,DOCUMENT_KEYS,RECORD_PREFIX} from '../src/personal-baseline-freeze.js';
 import {buildImportPackage,verifyPackage,verifyPlan,classifyChunk,createImportRun,verifyImported,planBaselineDelta,DEFAULT_CHUNK_STATEMENTS,GUARD_SQL} from '../src/personal-baseline-import.js';
+import {recoverBaselineCommitment,RECOVERY_TABLES} from '../src/personal-baseline-recovery.js';
 import {observe,floorParity,readFilms} from '../src/personal-facts.js';
 import {world,markerSql,sql,rows,filmSql} from './personal-facts-support.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -1076,6 +1078,65 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  // dormancy: only the CLI scripts reference the operator; no Worker source, build or other operator imports it
  const refs=fs.readdirSync('src').filter(f=>f.endsWith('.js')&&/personal-baseline-production/.test(fs.readFileSync('src/'+f,'utf8')));
  assert.deepEqual(refs,[]);assert.ok(!/personal-baseline-production/.test(fs.readFileSync('build.mjs','utf8')));
+}
+// ================= E recovery of the package commitment from readback rows (AIR-903) =================
+{
+ const MD=hex('7');
+ const pkgR=await buildImportPackage(plan0,{at:AT,manifestDigest:MD});
+ const pins={planDigest:pkgR.planDigest,manifestId:pkgR.manifestId,manifestDigest:MD,at:AT,chunkStatements:pkgR.chunkStatements,packageDigest:pkgR.packageDigest,chunks:pkgR.chunks.length,rows:pkgR.accounting.rows};
+ const {file,db}=scratch();
+ await (await createImportRun(pkgR,plan0,{packageDigest:pkgR.packageDigest})).runAll(db);
+ const read=()=>Object.fromEntries(Object.keys(RECOVERY_TABLES).map(t=>[t,rows(file,'SELECT * FROM '+t)]));
+ const clone=o=>JSON.parse(JSON.stringify(o));
+ const code=async(fn)=>{try{await fn();}catch(e){return e.code;}return 'no_error';};
+ // the rows alone reproduce the accepted commitment (several chunk kinds, floors, settled/open evidence, rolled-back history, a Film without floors)
+ const ev=await recoverBaselineCommitment(read(),pins);
+ assert.equal(ev.kind,'recovered_baseline_evidence');assert.equal(ev.packageDigest,pkgR.packageDigest);
+ assert.equal(ev.chunks,pkgR.chunks.length);assert.equal(ev.rows,pkgR.accounting.rows);
+ assert.deepEqual(ev.counts,{facts:plan0.plannedFacts.length,floors:plan0.plannedFloors.length,history:plan0.plannedHistory.length,observations:plan0.sourceObservations.length+pkgR.accounting.counts.settledEvidence,lineage:plan0.lineage.length});
+ assert.ok(ev.doesNotRecover.includes('plan')&&ev.doesNotRecover.includes('import receipts'),'the evidence states what it does not recover');
+ assert.ok(!JSON.stringify(ev.envelope).includes('rawSha'),'no fabricated raw/plan/receipt identity');
+ // the readback order is irrelevant (a SELECT carries no ordering contract)
+ const reversed=Object.fromEntries(Object.entries(read()).map(([t,l])=>[t,[...l].reverse()]));
+ assert.equal((await recoverBaselineCommitment(reversed,pins)).packageDigest,pkgR.packageDigest);
+ // the planner and the recovery order rows identically (the same exported comparators), checked against the plan's own order
+ assert.deepEqual(ev.baselineRows.facts.map(f=>f.filmId+'|'+f.kind),plan0.plannedFacts.map(f=>f.filmId+'|'+f.kind));
+ assert.deepEqual(ev.baselineRows.history.map(h=>h.eventId),plan0.plannedHistory.map(h=>h.eventId));
+ assert.deepEqual(ev.baselineRows.lineage.map(l=>l.legacyKey),plan0.lineage.map(l=>l.legacyKey));
+ // the recovery module is dormant like the rest: no Worker source or build imports it
+ assert.deepEqual(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='personal-baseline-recovery.js'&&/personal-baseline-recovery/.test(fs.readFileSync('src/'+f,'utf8'))),[]);
+ assert.ok(!/personal-baseline-recovery/.test(fs.readFileSync('build.mjs','utf8')));
+
+ // ---- refusals: a changed, missing or extra row, a wrong identity, and every wrong pin ----
+ const mutate=(fn)=>{const r=clone(read());fn(r);return r;};
+ const fact=r=>r.personal_fact[0];
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{const f=r.personal_fact.find(x=>x.kind==='rating');f.value=f.value===5?4.5:5;}),pins)),'recovery_commitment_mismatch','a changed value');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{fact(r).observed_at='2030-01-01T00:00:00.000Z';}),pins)),'recovery_commitment_mismatch','a changed instant');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{fact(r).observation_id=hex('9');}),pins)),'recovery_commitment_mismatch','a changed observation identity');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{const a=r.personal_fact.find(x=>x.kind==='rating'&&x.film_id==='film:a'),b=r.personal_fact.find(x=>x.kind==='rating'&&x.film_id==='film:b');assert.ok(a&&b);[a.film_id,b.film_id]=[b.film_id,a.film_id];}),pins)),'recovery_commitment_mismatch','swapped Film identity');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{r.personal_rating_history.pop();}),pins)),'recovery_accounting_mismatch','a missing history row');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{r.personal_lineage.push({legacy_key:'lb-extra',film_id:'film:a',manifest_id:pins.manifestId,created_at:AT});}),pins)),'recovery_accounting_mismatch','an extra row');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{r.personal_rating_history[0].prev_present=r.personal_rating_history[0].prev_present?0:1;}),pins)),'recovery_commitment_mismatch','a changed previous link');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{fact(r).rev=2;}),pins)),'recovery_row_moved','a later revision');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{fact(r).updated_at='2026-12-11T00:00:00.000Z';}),pins)),'recovery_row_moved','a later write');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{r.personal_lineage[0].manifest_id='other';}),pins)),'recovery_row_moved','another manifest');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{r.personal_fact.push(clone(fact(r)));}),pins)),'recovery_readback_invalid','a duplicate key');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{delete fact(r).source_key;}),pins)),'recovery_readback_invalid','a missing column');
+ assert.equal(await code(()=>recoverBaselineCommitment(mutate(r=>{r.personal_lineage='x';}),pins)),'recovery_readback_invalid','a malformed table');
+ for(const [label,patch,expected] of [
+  ['planDigest',{planDigest:hex('1')},'recovery_commitment_mismatch'],
+  ['manifestDigest',{manifestDigest:hex('2')},'recovery_commitment_mismatch'],
+  ['at',{at:'2026-12-10T09:00:01.000Z'},'recovery_row_moved'],
+  ['manifestId',{manifestId:'other'},'recovery_row_moved'],
+  ['chunkStatements',{chunkStatements:41},'recovery_commitment_mismatch'],
+  ['packageDigest',{packageDigest:hex('3')},'recovery_commitment_mismatch'],
+  ['chunks',{chunks:pins.chunks+1},'recovery_accounting_mismatch'],
+  ['rows',{rows:pins.rows+1},'recovery_accounting_mismatch'],
+  ['unpinned',{manifestDigest:null},'recovery_pin_invalid'],
+ ])assert.equal(await code(()=>recoverBaselineCommitment(read(),{...pins,...patch})),expected,'a wrong pin: '+label);
+ // after the import, a legitimate later write moves a row: the recovery refuses instead of accepting a different state
+ sql(file,"UPDATE personal_fact SET rev=2 WHERE rowid=(SELECT MIN(rowid) FROM personal_fact)");
+ assert.equal(await code(()=>recoverBaselineCommitment(read(),pins)),'recovery_row_moved');
 }
 
 console.log('personal-baseline-import: ok');
