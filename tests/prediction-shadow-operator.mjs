@@ -67,12 +67,13 @@ const domain = vm.runInNewContext(['profile-impact', 'prediction-compatibility',
 const BASE = JSON.parse(fs.readFileSync('src/enrichment.js', 'utf8').split('\n').find(line => line.startsWith('const FINGERPRINT_SCHEMA_BASE=')).replace('const FINGERPRINT_SCHEMA_BASE=', '').replace(/;\s*$/, ''));
 const compatibility = L.ruleCompatibility({evaluate: domain.predictionTransitionCompatibility, registry: [], target: {fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 2}, profile: {version: 3, profileHash: PROFILE, lineage: [{version: 3, profileHash: PROFILE, changeImpact: null}]}, mode: {fingerprint: 'strict', prompt: 'strict', profile: 'strict'}, options: {vocabulary: BASE, digest: () => null}, optionsContract: 'fingerprint-options-v1', evaluatorVersion: 'adr0035-v1', metadataRevision: 'genres-r1', assessorContract: ASSESSOR});
 
-function relationalWorld(){
+function relationalWorld(prepare){
  const file = migrated();
  sql(file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:1',1,'Film 1','" + T + "'),('film:2',1,'Film 2','" + T + "')");
  sql(file, "UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
  sql(file, "UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");
  sql(file, "UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
+ if(prepare) prepare(file); // fixture rows that existed BEFORE the journal was activated
  sql(file, "UPDATE prediction_migration_control SET journal_active=1, main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1), aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1), recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1");
  // the staged, unnumbered G5-A decision history (ADR 0245 Amendment 1): a pointer that moves re-states the decision of its sources by appending
  sql(file, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
@@ -524,5 +525,37 @@ await proveStop(stageEvent(), 'outside_scope');
  for(const dir of ['src', 'scripts', 'public']) if(fs.existsSync(path.join(root, dir))) walk(path.join(root, dir));
  assert.deepEqual(importers.filter(f => f !== 'src/prediction-shadow-operator.js' && !f.startsWith('scripts/test-classification')), [], 'no Worker, runner, route or tool imports the operator');
  assert.ok(!fs.readFileSync('build.mjs', 'utf8').includes('prediction-shadow-operator'));
+}
+
+// ---- G4-A baseline composition: the delivered loader's complete pinned cohort/intent/revision facts, a canonical-only recovery Film, a cohort-only cohort and the typed refusals ---------------------------------------------
+{
+ const canonicalSql = fs.readFileSync('migrations/staged/prediction-recovery-canonical-owner.sql', 'utf8');
+ const cidA = 'pr_' + 'a'.repeat(24), cidB = 'pr_' + 'b'.repeat(24), H64 = 'c'.repeat(64), iso = '2026-12-15T10:00:00.000Z', exp = '2026-12-16T10:00:00.000Z', cancelledAt = '2026-12-15T11:00:00.000Z';
+ let legacyFile = null;
+ const familyRows = file => {
+  sql(file, canonicalSql);
+  if(file === legacyFile) for(const {name} of sql(file, "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'prediction_recovery%_open'")) sql(file, 'DROP TRIGGER ' + name);
+  sql(file, "INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at,cancelled_at) VALUES ('" + cidA + "','" + 'k'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',2,'active','" + iso + "','" + exp + "',NULL),('" + cidB + "','" + 'j'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',1,'active','" + iso + "','" + exp + "',NULL)");
+  sql(file, "UPDATE prediction_recovery_cohort SET state='cancelled', cancelled_at='" + cancelledAt + "' WHERE cohort_id='" + cidB + "'");
+  sql(file, "INSERT INTO prediction_recovery_intent (cohort_id,canonical_film_id,film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at,closed_at) VALUES ('" + cidA + "','film:1','tmdb_1',NULL,NULL,'prediction_only','tok-1',NULL,'active','" + iso + "','" + exp + "',NULL),('" + cidA + "','film:3',NULL,NULL,NULL,'prediction_only','tok-3',NULL,'active','" + iso + "','" + exp + "',NULL)");
+  for(let i = 0; i < 3; i++) sql(file, 'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
+ };
+ const legacyR = legacyWorld();
+ for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){ const fp = legacyR.fingerprintOf(id, label); legacyR.writeFingerprintRow(id, fp); legacyR.writePointer(id, legacyR.predictionOf(id, fp), fp); }
+ legacyFile = legacyR.file;
+ familyRows(legacyR.file);
+ const world = relationalWorld(file => {
+  sql(file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:3',1,'Film 3','" + T + "')");
+  familyRows(file);
+ });
+ const c2 = {...ctx, legacyDb: legacyR.db, readObject: legacyR.readObject, relationalDb: world.db, repo: world.repo};
+ const rev2 = await OP.runOfflineCycle(c2);
+ assert.equal(rev2.review && rev2.review.ok, true, 'review: ' + JSON.stringify({problem: rev2.problem, control: rev2.control}));
+ assert.deepEqual(rev2.control && rev2.control.controlOnly, ['film:3'], 'the canonical-only recovery Film is a control-only member');
+ const done2 = await OP.runOfflineCycle({...c2, operation: rev2.review.operation, commit: true, consume: true});
+ assert.equal(done2.consume && done2.consume.status, 'acknowledged_to_watermark', JSON.stringify({phase: done2.phase, problem: done2.problem, detail: done2.detail, stopped: done2.filmId, consume: done2.consume, control: done2.control}));
+ assert.equal(sql(world.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:3'")[0].n, 0, 'no prediction is invented for the recovery-only Film');
+ assert.equal(sql(world.file, "SELECT COUNT(*) n FROM film_prediction_shadow_artifact WHERE film_id='film:3'")[0].n, 1, 'the recovery-only Film is a baseline witness member');
+ assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM prediction_recovery_intent')[0].n, 2, 'the operator wrote nothing into the recovery family');
 }
 console.log('prediction-shadow-operator: ok');

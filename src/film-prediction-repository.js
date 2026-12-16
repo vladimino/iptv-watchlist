@@ -1552,7 +1552,8 @@ export function historicalImportSetOf({filmId,holders,reconciled,identity=null})
  if(!text(filmId)||!filmId.startsWith('film:'))return bad('invalid_input','film_id');
  if(!Array.isArray(holders)||!plainObject(reconciled)||!plainObject(reconciled.result)||!Array.isArray(reconciled.records))return bad('invalid_input','import_source');
  // the pinned identity is MANDATORY: the historical spellings the trusted resolver proved to be this Film (never derived from the untrusted payloads themselves)
- if(!Array.isArray(identity?.spellings)||!identity.spellings.length)return bad('invalid_input','identity_spellings_required');
+ // spellings prove holder payloads belong to the Film: a Film with NO holders (a canonical-only recovery or retry Film) genuinely has none, and none is invented
+ if(!Array.isArray(identity?.spellings)||(!identity.spellings.length&&holders.length))return bad('invalid_input','identity_spellings_required');
  const result=reconciled.result;
  if(!['chosen','unresolvable','unproven'].includes(result.outcome))return bad('import_unavailable',String(result.reason??result.outcome));
  if(!integer(result.comparatorVersion,1))return bad('invalid_input','comparator_version');
