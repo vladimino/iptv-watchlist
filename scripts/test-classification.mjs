@@ -1141,6 +1141,9 @@ export const FILES={
  "upstream-cooldown-resource-class.mjs": {
   "suite": "core"
  },
+ "upstream-cooldown-resource-class-package.mjs": {
+  "suite": "core"
+ },
  "upstream-cooldown-cascade.mjs": {
   "suite": "core"
  },
