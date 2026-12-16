@@ -160,6 +160,12 @@ export const FILES={
  "canonical-catalog-titles.mjs": {
   "suite": "core"
  },
+ "catalog-search-ui.mjs": {
+  "suite": "core"
+ },
+ "catalog-search-consumer-contract.mjs": {
+  "suite": "core"
+ },
  "catalog-surface-titles.mjs": {
   "suite": "core"
  },
@@ -728,6 +734,10 @@ export const FILES={
  "d1-migration-window-v80.mjs": {
   "suite": "core",
   "note": "AIR-946 O4c. The shared operator window v80 to v81 for published_epg_stage_live_claim, numbered and not applied: pins, status, one apply with the pre-batch image, a refused digest, a statement failure, a stage-count change, a plan mismatch that is committed and not accepted, a lost response that still landed, and an unreadable landing."
+ },
+ "d1-migration-window-v81.mjs": {
+  "suite": "core",
+  "note": "AIR-720 E1.2. The shared operator window v81 to v82 for the Events write-admission carrier (provisional number 0082, not assigned, not applied): pins and byte derivation from the staged carrier, status, one apply on populated Events with exact rows preserved, refusals before any write, the numbered guard run raw, atomicity, a lost response that still landed, an unreadable landing, marker drift committed and not accepted, and the classifier on real reads."
  },
  "events-d1-http-env.mjs": {
   "suite": "core",
@@ -1934,6 +1944,18 @@ export const FILES={
  "film-availability.mjs": {
   "suite": "core"
  },
+ "admin-canonical-search.mjs": {
+  "suite": "core"
+ },
+ "admin-canonical-client.mjs": {
+  "suite": "core"
+ },
+ "admin-canonical-page.mjs": {
+  "suite": "core"
+ },
+ "admin-canonical-actions.mjs": {
+  "suite": "core"
+ },
  "film-detail-route.mjs": {
   "suite": "core"
  },
@@ -2020,6 +2042,18 @@ export const FILES={
  },
  "film-discovery-order-candidate.mjs": {
   "suite": "core"
+ },
+ "film-discovery-order-reader.mjs": {
+  "suite": "core"
+ },
+ "film-discovery-order-reader-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-942 library: the real-schema fixture, the independent ordering oracle and the fault binding. Executing this file runs no check; film-discovery-order-reader.mjs and film-discovery-order-reader-scale.mjs import it."
+ },
+ "film-discovery-order-reader-scale.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "AIR-942: VM steps of the statements the reader emits at 2,000 and 8,000 films, deep tie, zero, older, same-then-older and terminal pages. Functional paging, exact error codes and the plan of every emitted statement stay in core (film-discovery-order-reader.mjs)."
  },
  "film-history.mjs": {
   "suite": "core"

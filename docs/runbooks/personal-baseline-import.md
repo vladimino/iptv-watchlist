@@ -97,6 +97,14 @@ Legacy writers keep running after the freeze. `planBaselineDelta(basePlan, nextP
 
 `safeForCatchUp` is false whenever a blocker is listed. The catch-up writer, parity and the atomic flip are prepared offline by [AIR-903](personal-stage-a-cutover.md) and are not authorized to run.
 
+## 6a. Recovering the baseline commitment when the private package is lost (AIR-903, offline only)
+
+The AIR-902 private raw, bundle, plan, package and receipts are an operator-environment artifact. If they are lost, the imported rows are still the baseline. `recoverBaselineCommitment(readback, pins)` ([`src/personal-baseline-recovery.js`](../../src/personal-baseline-recovery.js)) proves that rows read back from the five target tables are the accepted package: it maps each row back to its plan-shaped form (the inverse of the package item mapping), orders it with the planner's own exported comparators, rebuilds every chunk through the **same** `importSections`/`assembleChunks`/`packageCommitment` code as the builder and compares the recomputed `packageDigest` with the accepted pin under the pinned envelope (`planDigest`, `manifestId`, `manifestDigest`, `at`, `chunkStatements`, chunk and row counts).
+
+- **No mismatch is accepted.** A changed, missing, extra or swapped row, a duplicate key, a missing column or any wrong pin is a typed refusal (`recovery_commitment_mismatch`, `recovery_accounting_mismatch`, `recovery_readback_invalid`, `recovery_pin_invalid`). A row rewritten after the import (`rev` other than 1, another `updated_at`, another manifest) is `recovery_row_moved`: it cannot be rebuilt, so the recovery stops instead of accepting a different state.
+- **What a match proves, and what it does not.** It proves the supplied rows reproduce every chunk digest of the accepted package. It does not recover the raw, bundle, plan, package bytes or the local import receipts, and it claims no plan digest of its own: `verifyPlan`/`verifyPackage` are unchanged and nothing is fabricated. The result is the typed `recovered_baseline_evidence`; its `baselineRows` are plan-shaped rows a later typed delta input can read (`planBaselineDelta` needs only facts, floors, history, lineage and the evidence rows of its base side).
+- **Inputs and gates.** The function reads no database. A readback is a separate pinned two-pass SELECT-only capture of the five target tables, the guard and the authority markers, stored in a private create-only 0600 file (never git or Trello), and runs only under its own reviewed L0 envelope and owner GO. This module authorizes no production operation.
+
 ## 7. Boundaries
 
 - Offline fixtures only: scratch D1 over the real migration chain; no production count, size or latency is claimed.

@@ -257,7 +257,7 @@ const LetterboxdDiary=(()=>{
    try{
     mark('diary_page_fetch','enter',{page});
     // AIR-604 (ADR 0211 decision 5): the shared Letterboxd cooldown. An enforced cooldown reads no page and reports the existing non-charging `rate_limited` outcome; `off` is today's request.
-    const coordinator=typeof UpstreamCooldown==='undefined'?null:UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-diary'});
+    const coordinator=typeof UpstreamCooldown==='undefined'?null:UpstreamCooldown.createCoordinator(env,{caller:'letterboxd-diary',traffic:false});
     let response;const request=[pageUrl(username,page),{headers:HEADERS,redirect:'manual',signal:AbortSignal.timeout(15000)}];const probe=(...args)=>{invoked=true;invokedAt=Date.now();return fetch(...args);};try{response=await(coordinator?coordinator.guard(probe):probe)(...request);}catch(skip){if(skip?.code!=='upstream_cooldown')throw skip;response=null;}
     if(response)seen(response);
     if(!response){mark('diary_page_fetch','exit',{page,status:'cooldown'});receipt('cooldown_skip');fail('rate_limited','upstream_cooldown_page_'+page);}

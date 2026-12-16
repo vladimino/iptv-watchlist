@@ -106,31 +106,28 @@ export async function verifyPlan(plan){
  return true;
 }
 
-// ---- package build ----
-export async function buildImportPackage(plan,{at,chunkStatements=DEFAULT_CHUNK_STATEMENTS,manifestDigest=null}={}){
- await verifyPlan(plan);
- if(typeof at!=='string'||!ISO.test(at)||Number.isNaN(Date.parse(at)))throw refuse('invalid_at','an ISO instant is required (it is part of the package digest)');
- if(!Number.isInteger(chunkStatements)||chunkStatements<6||chunkStatements>MAX_CHUNK_STATEMENTS)throw refuse('invalid_chunk_size',`6..${MAX_CHUNK_STATEMENTS}`);
- if(manifestDigest!==null&&!/^[0-9a-f]{64}$/.test(manifestDigest))throw refuse('invalid_manifest_digest');
- const manifestId=plan.manifestId;
-
+// ---- shared packaging: used by the build from a verified plan AND by the baseline recovery from readback rows ----
+// Plan-shaped rows -> ordered sections of create-only units. Rows arrive in the planner's order (facts, history, lineage); observations are ordered here.
+export function importSections({facts,floors,history,observations,lineage},manifestId){
  // Units never split across batches: a Film's facts come with its floors, in the order the floor trigger needs (fact first).
- const floorsByKey=new Map(plan.plannedFloors.map(f=>[f.filmId+'|'+f.kind,f]));
+ const floorsByKey=new Map(floors.map(f=>[f.filmId+'|'+f.kind,f]));
  const factUnits=[];
  const usedFloors=new Set();
- for(const f of plan.plannedFacts){ // sorted by (film, kind) by the planner
+ for(const f of facts){
   const unit=[factItem(f)];
   const floor=floorsByKey.get(f.filmId+'|'+f.kind);
   if(floor){unit.push(floorItem(floor));usedFloors.add(f.filmId+'|'+f.kind);}
   factUnits.push(unit);
  }
  if(usedFloors.size!==floorsByKey.size)throw refuse('plan_invalid','floor without a planned fact');
- const sections=[
+ return [
   ['facts',factUnits],
-  ['history',plan.plannedHistory.map(h=>[historyItem(h)])],
-  ['source_observations',[...openEvidence(plan),...settledEvidence(plan)].sort((a,b)=>text(a.sourceKey,b.sourceKey)||text(a.kind,b.kind)||text(a.observationId,b.observationId)).map(o=>[observationItem(o,manifestId)])],
-  ['lineage',plan.lineage.map(l=>[lineageItem(l)])],
+  ['history',history.map(h=>[historyItem(h)])],
+  ['source_observations',[...observations].sort((a,b)=>text(a.sourceKey,b.sourceKey)||text(a.kind,b.kind)||text(a.observationId,b.observationId)).map(o=>[observationItem(o,manifestId)])],
+  ['lineage',lineage.map(l=>[lineageItem(l)])],
  ];
+}
+export async function assembleChunks(sections,{at,chunkStatements}){
  const chunks=[];
  for(const [kind,units] of sections){
   let current=null;
@@ -149,6 +146,20 @@ export async function buildImportPackage(plan,{at,chunkStatements=DEFAULT_CHUNK_
   const body={no:index,kind:chunk.kind,statements,items};
   built.push({...body,digest:await sectionDigest(body)});
  }
+ return built;
+}
+export const packageCommitment=({planDigest,manifestId,manifestDigest,at,chunkStatements,chunks})=>
+ sectionDigest({version:IMPORT_PACKAGE_VERSION,planDigest,manifestId,manifestDigest,at,chunkStatements,chunks:chunks.map(c=>({no:c.no,kind:c.kind,digest:c.digest}))});
+
+// ---- package build ----
+export async function buildImportPackage(plan,{at,chunkStatements=DEFAULT_CHUNK_STATEMENTS,manifestDigest=null}={}){
+ await verifyPlan(plan);
+ if(typeof at!=='string'||!ISO.test(at)||Number.isNaN(Date.parse(at)))throw refuse('invalid_at','an ISO instant is required (it is part of the package digest)');
+ if(!Number.isInteger(chunkStatements)||chunkStatements<6||chunkStatements>MAX_CHUNK_STATEMENTS)throw refuse('invalid_chunk_size',`6..${MAX_CHUNK_STATEMENTS}`);
+ if(manifestDigest!==null&&!/^[0-9a-f]{64}$/.test(manifestDigest))throw refuse('invalid_manifest_digest');
+ const manifestId=plan.manifestId;
+ const built=await assembleChunks(importSections({facts:plan.plannedFacts,floors:plan.plannedFloors,history:plan.plannedHistory,
+  observations:[...openEvidence(plan),...settledEvidence(plan)],lineage:plan.lineage},manifestId),{at,chunkStatements});
  const counts={facts:plan.plannedFacts.length,floors:plan.plannedFloors.length,history:plan.plannedHistory.length,
   openObservations:plan.sourceObservations.length,settledEvidence:settledEvidence(plan).length,lineage:plan.lineage.length};
  const rows=built.reduce((n,c)=>n+c.items.length,0);
@@ -161,7 +172,7 @@ export async function buildImportPackage(plan,{at,chunkStatements=DEFAULT_CHUNK_
   accounting:{personalInput:plan.accounting.personal,counts,rows,chunks:built.length,notImported,floorParity:plan.floorParity,
    budget:{maxStatementsPerChunk:Math.max(0,...built.map(c=>c.statements.length)),maxChunkBytes:Math.max(0,...bytes),totalBytes:bytes.reduce((a,b)=>a+b,0)}},
   chunks:built};
- pkg.packageDigest=await sectionDigest({version:IMPORT_PACKAGE_VERSION,planDigest:pkg.planDigest,manifestId,manifestDigest,at,chunkStatements,chunks:built.map(c=>({no:c.no,kind:c.kind,digest:c.digest}))});
+ pkg.packageDigest=await packageCommitment({planDigest:pkg.planDigest,manifestId,manifestDigest,at,chunkStatements,chunks:built});
  return pkg;
 }
 // A package is accepted ONLY against the plan it claims to come from: the package is regenerated from the verified plan with its own
