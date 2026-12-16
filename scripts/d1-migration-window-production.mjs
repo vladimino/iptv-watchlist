@@ -4080,7 +4080,7 @@ export const V82_END=83;
 export const V82_TARGETS=[83];
 export const V82_REFERENCE_FILE='scripts/d1-migration-window-v82-reference.json';
 export const V82_MANIFEST=[
- step(83,'upstream_cooldown_resource_class','810c63031f1b311e6e376fb5759ed79b5f0d0092','dd1987c787b98d6d806365b1d4b357aea68b13f15eda393c2e846f0c7a838439','AIR-951'),
+ step(83,'upstream_cooldown_resource_class','05b7742ce02e4b08f9daf4865c1f67adcf41ecb1','7c3f032b1201f753bc8d083542c79d0768c85272b63d84e8e0dd9224dbfc99a5','AIR-951'),
 ];
 export const v82ManifestText=(root=ROOT)=>V82_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv82-reference '+sha256(fs.readFileSync(path.join(root,V82_REFERENCE_FILE)))+'\n';
 export const v82ManifestSha256=(root=ROOT)=>sha256(v82ManifestText(root));

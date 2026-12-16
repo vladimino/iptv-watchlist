@@ -8,7 +8,7 @@ Executor: Claude Code. Controller: independently verifies the live L0 read and a
 
 [`migrations/staged/upstream-cooldown-resource-class.sql`](../../migrations/staged/upstream-cooldown-resource-class.sql) ([ADR 0260](../adr/0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md)) rebuilds `upstream_cooldown` (SQLite cannot widen a CHECK) so the scope CHECK admits `letterboxd:diary` and `letterboxd:watchlist`, recreates `upstream_cooldown_monotonic` and `upstream_cooldown_no_delete`, and adds `upstream_coordination.resource_isolation` (`off|on`, default `off`). [`migrations/0083_upstream_cooldown_resource_class.sql`](../../migrations/0083_upstream_cooldown_resource_class.sql) admits it:
 
-1. a guard that inserts a `schema_contract` row with id 0 (rejected by the id check) unless the contract is exactly one row at version 82 with the no-downgrade trigger, the stored definitions of `upstream_cooldown`, both triggers and `upstream_coordination` equal the legacy text (whitespace folded), exactly four objects belong to `upstream_cooldown` and one to `upstream_coordination`, no `upstream_cooldown_next` exists and no trigger, view or index on another table refers to either table, no other table has a foreign key to either table (checked from the real `pragma_foreign_key_list` metadata, so quoting, brackets, backticks, line breaks and case do not matter, plus a deliberately conservative text predicate `REFERENCES%upstream_co%`). Any other state stops before an object changes;
+1. a guard that inserts a `schema_contract` row with id 0 (rejected by the id check) unless the contract is exactly one row at version 82 with the no-downgrade trigger, the stored definitions of `upstream_cooldown`, both triggers and `upstream_coordination` equal the legacy text (whitespace folded), exactly four objects belong to `upstream_cooldown` and one to `upstream_coordination`, no `upstream_cooldown_next` exists and no trigger, view or index on another table refers to either table, no other object whose definition contains `REFERENCES` followed anywhere by `upstream_co` exists (a deliberately conservative text predicate: quoting, brackets, backticks, line breaks and case do not matter; `pragma_foreign_key_list` is not used because the Workers/D1 runtime refuses it with SQLITE_AUTH). Any other state stops before an object changes;
 2. the staged statements with comments removed, byte for byte (`tests/upstream-cooldown-resource-class-package.mjs` compares them);
 3. the bump to version 83 with `WHERE id = 1 AND version = 82`.
 
@@ -18,12 +18,12 @@ Applying it creates no class row, leaves every legacy scope row (`tmdb`, `letter
 
 | Item | Value |
 | --- | --- |
-| Numbered file SHA-256 | `dd1987c787b98d6d806365b1d4b357aea68b13f15eda393c2e846f0c7a838439` (6013 bytes) |
-| Git blob | `810c63031f1b311e6e376fb5759ed79b5f0d0092` |
+| Numbered file SHA-256 | `7c3f032b1201f753bc8d083542c79d0768c85272b63d84e8e0dd9224dbfc99a5` (5739 bytes) |
+| Git blob | `05b7742ce02e4b08f9daf4865c1f67adcf41ecb1` |
 | Staged carrier SHA-256 / blob | `74ff41a6fd3b4f6dfcb15b8ecf5e30eb567e41176cb5470b880820feeb8f1aed` / `c72ca7cd8a2a51a95f173f3e68b16cfbf0c800ee` |
 | Window | `--window v82`, reference `scripts/d1-migration-window-v82-reference.json` (`buildV82Reference()` from the real chain 0001..0083 on scratch SQLite) |
 | Reference SHA-256 | `4713e83dcdd3dc1488d489ced6a8376392bb9d32647494fafeeba95e80634b64` |
-| Manifest digest | `v82ManifestSha256()`: `b22b235575badb51c4f8e3902a4211ae596ab90f23898469d10f4425d9aa7edb` (the pinned file line plus the v82 reference digest) |
+| Manifest digest | `v82ManifestSha256()`: `b3c51082ad1b54ef8ab92cf5a79de4d0ad6f4c384742b0f7e9fb86ae027133b2` (the pinned file line plus the v82 reference digest) |
 | Operator digest | SHA-256 of `scripts/d1-migration-window-production.mjs` (`operatorSha256()`), derived at the exact GO checkout |
 
 Final pin derivation, after delivery and at the exact GO checkout (no credential, no network):
