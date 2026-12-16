@@ -1071,6 +1071,14 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
  };
  const canonicalMade=await prepare('canonical');
  const legacyMade=await prepare('legacy');
+ // AIR-764 peak-memory slice: scripts/cohort-memory-workerd.mjs runs this same synthetic cohort in the built bundle under local workerd; it needs the two prepared databases and their R2 objects on disk.
+ if(process.env.AIR764_COHORT_DUMP){
+  fs.mkdirSync(process.env.AIR764_COHORT_DUMP,{recursive:true});
+  for(const [label,made] of [['canonical',canonicalMade],['legacy',legacyMade]]){
+   fs.copyFileSync(made.file,path.join(process.env.AIR764_COHORT_DUMP,label+'.sqlite'));
+   fs.writeFileSync(path.join(process.env.AIR764_COHORT_DUMP,label+'.r2.json'),JSON.stringify(Object.fromEntries([...made.bucket.objects].map(([key,item])=>[key,item.text]))));
+  }
+ }
  const canonicalProgramme=await measureRoute(canonicalMade,'/api/programme');
  const canonicalWatch=await measureRoute(canonicalMade,'/api/watchlist');
  const canonicalFinds=await measureRoute(canonicalMade,'/api/catalog/available');
