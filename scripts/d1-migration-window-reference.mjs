@@ -615,7 +615,7 @@ export function buildV80Reference(root=ROOT){
   return data;
  }finally{fs.rmSync(directory,{recursive:true,force:true});}
 }
-// AIR-720 E1.2: the reference of the single-file window v81 -> v82 (0082, event_write_admission, provisional number), from the real chain 0001..0081 on scratch SQLite.
+// AIR-720 E1.2: the reference of the single-file window v81 -> v82 (0082, event_write_admission, number assigned 16 Dec 2026), from the real chain 0001..0081 on scratch SQLite.
 export function buildV81Reference(root=ROOT){
  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'air720-e12-reference-'));
  try{

@@ -1,6 +1,6 @@
-# Events write-admission carrier, provisional migration 0082: prepared, not applied (AIR-720 E1.2)
+# Events write-admission carrier, migration 0082: delivered for review, not applied (AIR-720 E1.2)
 
-**Status:** prepared offline; **nothing is applied and no number is assigned.** `0082` is a candidate: the owner assigns the number, and this package is not merged before that. If the assigned number differs, the numbered file is renamed, the manifest line, `V81_*` constants and window name are renumbered in the same PR and the pins below are recomputed. A deploy does not apply it. Code rollback does not drop the objects. The exact production apply needs its own owner L3 GO naming the digests below, after the earlier numbered applies are accepted.
+**Status:** the Product Owner assigned the number 0082 on 16 Dec 2026 ([assignment](https://github.com/vladimino/iptv-watchlist/pull/1630#issuecomment-7754109606)); the package is delivered for independent review and CI, and **nothing is applied.** The assignment, a merge and a deploy do not authorize an apply, E4, C2 or any live operation. A deploy does not apply it, and code rollback does not drop the objects. The exact production apply needs its own owner L3 GO naming the digests below, after the earlier numbered applies are accepted.
 
 Predecessor: a complete version 81. Migrations 0079, 0080 and 0081 are recorded as applied and independently accepted in [`migrations/README.md`](../../migrations/README.md) and their evidence; re-read the live predecessor immediately before any apply, never from this page.
 
@@ -14,12 +14,12 @@ Predecessor: a complete version 81. Migrations 0079, 0080 and 0081 are recorded 
 
 Applying it opens admission: `closed` 0, reason `initial`, `changed_at` `1970-01-01T00:00:00.000Z`, zero registrations. It writes no Event row, does not touch the `event_authority` marker and changes no behaviour while open (the Worker probes the table per write). Closing it is a separate, guarded operator action of E4 and is not part of this apply.
 
-## Pins and digests (candidate number 0082)
+## Pins and digests (0082)
 
 | Item | Value |
 | --- | --- |
-| Numbered file SHA-256 | `52c5b5f4bd5d283ffe5a282415c9f900ee2927983d092a0c868d7abb494d94f5` |
-| Git blob | `adbb6a92afdf3b3290533fc946b2860819b055b5` |
+| Numbered file SHA-256 | `7176d0224defc1ccde9d43b66509c76652cd98528efb5b5f6776469b6596efe1` |
+| Git blob | `dfd1d71b85a5fe6fd6bd15338c5c06816e930521` |
 | Window | `--window v81`, reference `scripts/d1-migration-window-v81-reference.json` (`buildV81Reference()` from the real chain 0001..0082 on scratch SQLite) |
 | Manifest digest | `v81ManifestSha256()`: the pinned file lines plus the v81 reference digest |
 | Operator digest | SHA-256 of `scripts/d1-migration-window-production.mjs` (`operatorSha256()`) |

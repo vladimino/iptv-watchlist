@@ -3863,14 +3863,14 @@ export async function executeV80(command,{binding,ctx={track:()=>{},applied:[]},
 }
 
 
-// ---- AIR-720 E1.2: one-file window v81 -> v82 (0082 event_write_admission, PROVISIONAL number). Same operator, not a second one.
+// ---- AIR-720 E1.2: one-file window v81 -> v82 (0082 event_write_admission, number assigned by the Product Owner on 16 Dec 2026). Same operator, not a second one.
 // Readback is the exact index definition, the MAX plan, the stage count and the authority marker. A stage-count change is unexplained, not proof of a legal write.
 export const V81_BASE=81;
 export const V81_END=82;
 export const V81_TARGETS=[82];
 export const V81_REFERENCE_FILE='scripts/d1-migration-window-v81-reference.json';
 export const V81_MANIFEST=[
- step(82,'event_write_admission','adbb6a92afdf3b3290533fc946b2860819b055b5','52c5b5f4bd5d283ffe5a282415c9f900ee2927983d092a0c868d7abb494d94f5','AIR-720'),
+ step(82,'event_write_admission','dfd1d71b85a5fe6fd6bd15338c5c06816e930521','7176d0224defc1ccde9d43b66509c76652cd98528efb5b5f6776469b6596efe1','AIR-720'),
 ];
 export const v81ManifestText=(root=ROOT)=>V81_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv81-reference '+sha256(fs.readFileSync(path.join(root,V81_REFERENCE_FILE)))+'\n';
 export const v81ManifestSha256=(root=ROOT)=>sha256(v81ManifestText(root));
@@ -4014,7 +4014,7 @@ export async function executeV81(command,{binding,ctx={track:()=>{},applied:[]},
    target:{name:PRODUCTION_DATABASE_NAME,uuid:PRODUCTION_DATABASE_ID},
    treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v81View(current),
    plan:{82:{remaining:current.schemaVersion===null?null:current.schemaVersion<82?[82]:[],...decideV81(current,{through:82})}},
-   externalValidity:'Structural landing is version 82, one contract row, a verified chain, both tables and both triggers present, one admission row id 1 with closed 0, reason initial and changed_at 1970-01-01T00:00:00.000Z, and an empty registry. A change of the event_authority marker or of the event_record or event_stage row count is committed and not accepted, not retried. An unreadable or partial landing stays unknown. The carrier install time is the operator readback time, recorded by the owner as control timestamp of H-2 leg 3. rows_written is what D1 reports or unknown, and is not billed rows_written.'};
+   externalValidity:'Structural landing is exactly version 82, one contract row and a verified chain (both tables and both triggers match the reference). Carrier acceptance is separate: one admission row id 1 with closed 0, reason initial and changed_at 1970-01-01T00:00:00.000Z, and an empty registry. A nonempty registry (a normal in-flight legacy registration), a non-initial or unreadable admission row, a change of the event_authority marker or of the event_record or event_stage row count is a known landing that is committed and not accepted, with the specific problem, and is never retried, released, closed or reapplied. Only a schema landing that is not positively observed stays unknown. The carrier install time is the operator readback time, recorded by the owner as control timestamp of H-2 leg 3. rows_written is what D1 reports or unknown, and is not billed rows_written.'};
  }
  if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
  if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);

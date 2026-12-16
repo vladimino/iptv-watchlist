@@ -1,4 +1,4 @@
-// AIR-720 E1.2: the Events write-admission carrier is part of the numbered chain from the provisional 0082 on, so a test that wants it installed on a full chain must not apply it twice
+// AIR-720 E1.2: the Events write-admission carrier is part of the numbered chain from 0082 on, so a test that wants it installed on a full chain must not apply it twice
 // (the second INSERT is refused by the one-row trigger even as INSERT OR IGNORE). On a chain below 0082 it installs the staged carrier byte for byte, as before.
 import fs from 'node:fs';
 import {sqliteSync} from '../sqlite-session.mjs';

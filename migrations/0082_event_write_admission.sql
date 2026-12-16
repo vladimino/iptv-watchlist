@@ -1,5 +1,5 @@
--- Schema v82 (PROVISIONAL NUMBER, AIR-720 E1.2): the Events write-admission carrier (ADR 0240 decision 8).
--- The number 0082 is a candidate only: the owner assigns the number, and this file is not merged before that. It follows a complete version 81.
+-- Schema v82 (AIR-720 E1.2): the Events write-admission carrier (ADR 0240 decision 8).
+-- The Product Owner assigned the number 0082 on 16 Dec 2026 (https://github.com/vladimino/iptv-watchlist/pull/1630#issuecomment-7754109606); assignment authorizes no apply. It follows a complete version 81.
 -- It refuses anything else before it creates an object: the first statement inserts a schema_contract row with id 0, which the id check rejects,
 -- unless the contract is exactly version 81, the no-downgrade trigger, event_authority and event_record exist, and none of the four carrier objects exist yet.
 -- The version becomes 82 and never goes back. A deploy does not apply it. Applying it opens admission (closed 0), registers no token and rewrites no Event row.
