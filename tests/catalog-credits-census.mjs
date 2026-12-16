@@ -374,7 +374,16 @@ const build=async(count=20)=>{const w=World();for(let i=1;i<=count;i++)await w.c
  const guarded=fat.reader()(C.READ_STATEMENTS.state,[JSON.stringify([fid(1)]),100]).find(row=>row.part==='credits');
  assert.equal(guarded.expected_json,null,'the oversized text never leaves the database');assert.ok(Number(guarded.expected_bytes)>C.FIELD_BYTES);
  const big=await stops(C.runCensus({read:fat.reader(),now:()=>T}),'payload_field_too_large');assert.equal(big.details.field,'expected_bytes');
+ // the SQL guard counts UTF-8 BYTES: 40,000 Cyrillic characters are 80,000 bytes and must not pass a 65,536-byte guard that counted characters
+ const cyr=World();await cyr.current(1);const name='я'.repeat(40000);cyr.sql.push(`UPDATE catalog_enrichment_state SET gaps_json=${q(JSON.stringify([{gap:'name_only_credit',name}]))} WHERE film_id=${q(fid(1))} AND part='credits';`);cyr.exec();
+ assert.ok(name.length<C.FIELD_BYTES&&Buffer.byteLength(name)>C.FIELD_BYTES);
+ const cyrRow=cyr.reader()(C.READ_STATEMENTS.state,[JSON.stringify([fid(1)]),100]).find(row=>row.part==='credits');
+ assert.equal(cyrRow.gaps_json,null,'a non-ASCII fact over the byte guard never leaves the database');assert.equal(Number(cyrRow.gaps_bytes),Buffer.byteLength(JSON.stringify([{gap:'name_only_credit',name}])));
+ assert.equal((await stops(C.runCensus({read:cyr.reader(),now:()=>T}),'payload_field_too_large')).details.field,'gaps_bytes');
+ // the response limit counts UTF-8 bytes of the serialized answer, not UTF-16 units
  const lean=World();await lean.current(1);lean.exec();
+ {const probe=lean.reader()(C.READ_STATEMENTS.marker).map(row=>({...row,extra:'я'.repeat(100)})),units=JSON.stringify(probe).length,bytes=Buffer.byteLength(JSON.stringify(probe));assert.ok(bytes>units+50);
+  await stops(C.runCensus({read:async(sql,params)=>sql===C.READ_STATEMENTS.marker?probe:lean.reader()(sql,params),now:()=>T,maxResponseBytes:units+10}),'response_bytes_exceeded');}
  await stops(C.runCensus({read:lean.reader(),now:()=>T,maxResponseBytes:50}),'response_bytes_exceeded');
  await stops(C.runCensus({read:lean.reader(),now:()=>T,maxResponseBytes:0}),'max_response_bytes_invalid');
  const sized=await census(lean);assert.ok(sized.cost.bytesReturned>0);assert.equal(sized.cost.limits.fieldBytes,C.FIELD_BYTES);assert.equal(sized.cost.limits.responseBytesPerStatement,C.MAX_RESPONSE_BYTES);

@@ -35,7 +35,7 @@ export const PAGE_SIZE=100;
 export const PAGE_SIZE_CAP=200;
 export const MAX_PAGE_ATTEMPTS=2;       // a page whose two collects differ is collected again once; still different it is `moved_unresolved`. A bounded retry never turns unproved coverage into proof
 export const FIELD_BYTES=65536;         // a stored expected_json/gaps_json/film_json fact longer than this is NOT transferred (SQL guard) and stops the run: typed stop, never truncation
-export const MAX_RESPONSE_BYTES=4<<20;  // serialized bytes of one statement's answer, checked on receipt; over it the run stops (a client-side bound: it does not stop the database from reading)
+export const MAX_RESPONSE_BYTES=4<<20;  // serialized UTF-8 bytes of one statement's answer, checked on receipt; over it the run stops (a client-side bound: it does not stop the database from reading)
 export const ID_BATCH=500;              // person ids per person_redirect statement
 export const REDIRECT_HOPS=4;           // person_redirect chain hops followed per page; a chain still redirecting after that makes the Film `unknown`
 const ROLES=['director','actor'];
@@ -45,7 +45,8 @@ export class CensusStop extends Error{constructor(reason,details={}){super(reaso
 
 // ---- the pinned statements: the ONLY text this operator sends. Parameters are bound, never interpolated. ----
 const FILM_NOT_REDIRECTED="NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)";
-const GUARD=column=>`CASE WHEN length(${column})>${FIELD_BYTES} THEN NULL ELSE ${column} END`;
+const BYTES=column=>`length(CAST(${column} AS BLOB))`;                    // UTF-8 bytes, not characters: SQLite length(TEXT) counts characters
+const GUARD=column=>`CASE WHEN ${BYTES(column)}>${FIELD_BYTES} THEN NULL ELSE ${column} END`;
 export const READ_STATEMENTS=Object.freeze({
  marker:"SELECT mode,cutover,generation FROM film_person_authority WHERE id=1",
  catchup:"SELECT closed_at,last_residual FROM catalog_enrichment_catchup WHERE id=1",
@@ -53,7 +54,7 @@ export const READ_STATEMENTS=Object.freeze({
  // the cohort: canonical Films (not redirect sources) at or below the pinned high water, counted at the start and again at the end; Films above it are counted apart. No timestamp or revision is used to classify a Film.
  cohort:`SELECT (SELECT COUNT(*) FROM film f WHERE f.id<=? AND ${FILM_NOT_REDIRECTED}) AS cohort,(SELECT COUNT(*) FROM film f WHERE f.id>? AND ${FILM_NOT_REDIRECTED}) AS beyond`,
  keys:`SELECT f.id AS id FROM film f WHERE f.id>? AND f.id<=? AND ${FILM_NOT_REDIRECTED} ORDER BY f.id LIMIT ?`,
- state:`SELECT film_id,part,source,slot,status,reason,source_version,refresh_epoch,plan_epoch,anchor,${GUARD('expected_json')} AS expected_json,length(expected_json) AS expected_bytes,${GUARD('gaps_json')} AS gaps_json,length(gaps_json) AS gaps_bytes,${GUARD("json_extract(film_json,'$.applicable')")} AS applicable_json,length(json_extract(film_json,'$.applicable')) AS applicable_bytes,${GUARD("json_extract(film_json,'$.anchors')")} AS anchors_json,length(json_extract(film_json,'$.anchors')) AS anchors_bytes,json_extract(film_json,'$.anchorDigest') AS anchor_digest FROM catalog_enrichment_state WHERE film_id IN (SELECT value FROM json_each(?)) AND part IN ('film','credits') ORDER BY film_id,part,source,slot LIMIT ?`,
+ state:`SELECT film_id,part,source,slot,status,reason,source_version,refresh_epoch,plan_epoch,anchor,${GUARD('expected_json')} AS expected_json,${BYTES('expected_json')} AS expected_bytes,${GUARD('gaps_json')} AS gaps_json,${BYTES('gaps_json')} AS gaps_bytes,${GUARD("json_extract(film_json,'$.applicable')")} AS applicable_json,${BYTES("json_extract(film_json,'$.applicable')")} AS applicable_bytes,${GUARD("json_extract(film_json,'$.anchors')")} AS anchors_json,${BYTES("json_extract(film_json,'$.anchors')")} AS anchors_bytes,json_extract(film_json,'$.anchorDigest') AS anchor_digest FROM catalog_enrichment_state WHERE film_id IN (SELECT value FROM json_each(?)) AND part IN ('film','credits') ORDER BY film_id,part,source,slot LIMIT ?`,
  credits:"SELECT film_id,person_id,role FROM film_person_credit WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id,role,person_id LIMIT ?",
  // the producer's own anchor facts (catalog-enrichment-producer.js, anchorRows): every trusted tmdb/letterboxd row of the Film with its other-owner and standing-retirement flags, fed to the same pure Plan.computeAnchors
  anchors:"SELECT e.film_id AS film_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id IN (SELECT value FROM json_each(?)) AND e.scheme IN ('letterboxd','tmdb') AND e.trusted=1 ORDER BY e.film_id,e.scheme,e.value LIMIT ?",
@@ -251,7 +252,7 @@ export async function runCensus({read,now=()=>new Date().toISOString(),pageSize=
   const rows=Array.isArray(answer)?answer:answer?.results;
   if(!Array.isArray(rows))throw new CensusStop('read_malformed',{kind});
   counters.rowsReturned+=rows.length;
-  const bytes=JSON.stringify(rows).length;counters.bytesReturned+=bytes;
+  const bytes=Buffer.byteLength(JSON.stringify(rows),'utf8');counters.bytesReturned+=bytes;
   if(bytes>maxResponseBytes)throw new CensusStop('response_bytes_exceeded',{kind,limit:maxResponseBytes});
   const meta=Array.isArray(answer)?null:answer.meta;
   if(meta){

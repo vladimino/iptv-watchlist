@@ -40,14 +40,14 @@ Aggregate only: no Film id, Person id, title or name, no digest value (a test sc
 | Plan identity: current `sourceVersion`, epoch, digest and `total`, superseded slots excluded | `planIdentity` (`filmsWithPlan`, `digestVerified`, `sourceVersionPresent`, `refreshEpochMixed`, `totalSlotsHistogram`, `supersededSlotsExcluded`, `pendingSlotFilms`) |
 | Pair coverage: every expected pair against `film_person_credit`, missing and extra per Film class | `pairs[<class>]` (expected, actual, matched, missing, extra, by role, same and other namespace, exact-parity Films) |
 | Typed gaps and absence apart from "no plan yet" and "plan incomplete" | `classes` (`no_plan`, `pending_no_expected:*`, `no_credit_source:*`, `typed_gap:*`, `plan_incomplete:*`, `plan_unproven:*`, `plan_stale:*`) and `gaps` (once per plan) |
-| Aggregate only, with the snapshot or watermark it was read at | `snapshot` (kind `page_consistent`, `atomic:false`, marker start/end, catch-up, high water pinned), `readAt`, `accounting` (cohort at start and end, classified, additions, retries) |
+| Aggregate only, with the snapshot or watermark it was read at | `snapshot` (`level` `immutable_replica` or `observed`, `atomic`, `coverageIdentity`, `witness`, marker start/end, catch-up, high water pinned, and for the replica CLI its start hash and unchanged flag), `readAt`, `accounting` (cohort at start and end, classified, additions, retries) |
 | Cost | `cost` (`statements`, `statementBudget`, `rowsReturned`, `rowsRead` and `rowsReadAvailable`; `rowsRead` is `null`, never 0, when the reader supplies no `meta.rows_read`) |
 
 ## Statements, caps, bytes and budget
 
 Pinned SELECT texts (`READ_STATEMENTS`; the digest is printed by `--status`), parameters bound, every text checked by `assertReadOnly` before it leaves the process, a reported write is a STOP. Each page statement is `LIMIT cap+1` with caps of `pageSize x 40` state rows, `x 50` credit rows, `x 8` anchor rows and `x 100` person ids; exceeding a cap is `CensusStop('page_row_cap_exceeded')` rather than a truncated answer. Redirect lookups go in batches of 500 with a bounded hop count.
 
-- **Bytes.** `expected_json`, `gaps_json` and the recorded `applicable`/`anchors` facts longer than `FIELD_BYTES` (65536) are not transferred (a SQL `CASE` returns NULL and their length) and stop the run (`payload_field_too_large`); the serialized answer of any statement over `MAX_RESPONSE_BYTES` (4 MiB, `maxResponseBytes`) stops it (`response_bytes_exceeded`). The first guard keeps oversized text off the wire; the second is a client-side bound checked on receipt and does not stop the database from reading. A residual production byte envelope per page is therefore `pageSize x (40 state rows x at most 3 x 64 KiB guarded fields) ` in the worst case, bounded in practice by the 4 MiB per-statement limit; the authorization names both values. Nothing is truncated.
+- **Bytes.** `expected_json`, `gaps_json` and the recorded `applicable`/`anchors` facts longer than `FIELD_BYTES` (65536 UTF-8 bytes, measured with `length(CAST(... AS BLOB))`, never characters) are not transferred (a SQL `CASE` returns NULL and their length) and stop the run (`payload_field_too_large`); the serialized answer of any statement over `MAX_RESPONSE_BYTES` (4 MiB of UTF-8, `Buffer.byteLength`, `maxResponseBytes`) stops it (`response_bytes_exceeded`). The first guard keeps oversized text off the wire; the second is a client-side bound checked on receipt and does not stop the database from reading. A residual production byte envelope per page is therefore, in the worst case, pageSize x 40 state rows x at most four guarded fields of 64 KiB (`expected_json`, `gaps_json`, the recorded `applicable` and `anchors`), bounded in practice by the 4 MiB per-statement limit; the authorization names both values. Nothing is truncated.
 - **Statements.** `statementBudget` (`6 + pages x perPage`, `pages = ceil(cohort/pageSize)+1`, two attempts per page) is enforced, and `--max-statements` sets an absolute lower cap that applies from the first statement (a cap of 1 sends exactly one statement before it refuses). Not a Paid-plan quota gate.
 - **Measured cost.** `rowsRead` is a number only when every statement carried a nonnegative numeric `meta.rows_read`; otherwise it is `null` with `rowsReadAvailable:false`, and a partial measurement is reported as `rowsReadMeasuredLowerBound` with the count of measured statements. `null`, an empty string, a negative number, NaN or a string are not measurements and are never zero.
 
@@ -71,6 +71,14 @@ The digests printed by `--status` pin **this file and these statements only**. T
 | P1.2a snapshot and coverage | no `updated_at` cohort; `immutable_replica` only for a verified standalone non-WAL replica pinned by bytes; every other reader is at most `observed` with the identity gap stated; row ownership and uniqueness validated; the empty-first unstable collect halts typed; no new table or watermark |
 | P2a hard limits and cost | absolute cap from the first statement, strict `rows_read` validation with a partial indication, a per-field SQL guard and a per-statement response limit with a typed stop, residual byte envelope stated |
 | Process | `main` merged again; the evidence states only the guarantees above |
+
+### Third Controller review (P2a.1)
+
+| Finding | Fix |
+| --- | --- |
+| Byte caps counted characters | the SQL guard and its length projections use `length(CAST(... AS BLOB))` (UTF-8 bytes) and the response accounting and limit use `Buffer.byteLength(JSON.stringify(rows), 'utf8')`; non-ASCII fixtures (40,000 Cyrillic characters are 80,000 bytes) cover both boundaries |
+| Stale evidence | the residual byte envelope names four guarded fields; the AIR-897 mapping row states the actual `level`, `atomic` and `coverageIdentity` |
+| Process | `main` merged again with all registry and classification entries preserved |
 
 ## Verification performed (all offline)
 
