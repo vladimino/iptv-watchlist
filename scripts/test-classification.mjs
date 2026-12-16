@@ -433,6 +433,9 @@ export const FILES={
  "canonical-person-credit-reader-mode.mjs": {
   "suite": "core"
  },
+ "air764-cast-flip-race.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reader.mjs": {
   "suite": "core"
  },
