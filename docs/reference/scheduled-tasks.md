@@ -200,6 +200,10 @@ Ratings production is Cloudflare-owned: `orchestration.mode=cloudflare`, epoch `
 
 The Worker's own monitor ([ADR 0095](../adr/0095-cloudflare-native-production-monitor.md)) checks the stored result of each stream independently of ChatGPT and is inert unless `MONITOR` is `on`. The external «IPTV Scheduled Task Drift» checks only the enabled state, schedule, prompt boundaries and recorded execution outcomes of the one producing ChatGPT Task, the hourly Predictions Task. It performs no Worker health check. See the [monitor API](api/monitor.md).
 
+## Worker cron participants on the two-minute firing
+
+The Worker's `1-59/2 * * * *` firing is not a ChatGPT Scheduled Task and adds none. It starts three independent promises, each with its own catch: Discovery recovery ([ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md)), the Producer recovery ([ADR 0238](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md)) and the Catalog Enrichment recovery `reconcileFast` ([ADR 0259](../adr/0259-catalog-enrichment-fast-recovery-on-the-existing-two-minute-tick.md)). A new participant is added only by the existing material-change rule. The Enrichment participant is addressed and typed (`idle`, `held`, `refused`, `recovered`, `uncertain`, one `catalog_enrichment_fast_tick` log line), runs no scan and writes only through its guarded claim; the periodic `11-59/15` reconcile is unchanged. No Scheduled Task, flag, schedule or Access change is part of it.
+
 ## Cloudflare cron and the Letterboxd Sync
 
 No Cloudflare cron or ChatGPT Scheduled Task exists for the Letterboxd Sync. The control plane is in the repository and inert: the cron `30 * * * *` that would call only `LetterboxdOrchestration.ensure` is **not** in `wrangler.jsonc`, there is no Workflow binding, and the existing crons do not call it. Adding the trigger and binding is a separate owner-approved production cutover. The ChatGPT Task registry is unaffected.

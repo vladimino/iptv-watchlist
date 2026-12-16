@@ -1026,6 +1026,9 @@ export const FILES={
  "personal-baseline-import.mjs": {
   "suite": "core"
  },
+ "personal-baseline-retention.mjs": {
+  "suite": "core"
+ },
  "personal-stage-a-cutover.mjs": {
   "suite": "core"
  },
@@ -1054,6 +1057,9 @@ export const FILES={
   "suite": "core"
  },
  "catalog-enrichment-workflow.mjs": {
+  "suite": "core"
+ },
+ "catalog-enrichment-workflow-orchestration-failure.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-letterboxd-credits.mjs": {
@@ -2387,7 +2393,8 @@ export const FILES={
   "suite": "core"
  },
  "identity-evidence-family-b-import-runner.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain in core. The lease case slows the staged readback only after the claim and only until 3 s in total, longer than the 1000 ms lease; the real database clock and every assertion are unchanged (31 s to 11 s)."
  },
  "identity-work-archive-evidence.mjs": {
   "suite": "split",
@@ -2615,6 +2622,9 @@ export const FILES={
   "suite": "core"
  },
  "mirror-fallback-routes.mjs": {
+  "suite": "core"
+ },
+ "cohort-fanout.mjs": {
   "suite": "core"
  },
  "cohort-memory-harness-validation.mjs": {

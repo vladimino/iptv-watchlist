@@ -45,7 +45,7 @@ This is a real local worker on the cohort. It is **not** the deployed entry or c
 - It runs `dist/server/index.js`. `wrangler.jsonc` deploys `dist/server/workflow-entry.js`, which wraps the same fetch handler and adds the Workflow classes; the Workflow code is not loaded here.
 - Vars are only `TMDB_API_READ_ACCESS_TOKEN=t` and `EPG_CHECKPOINT_DB_OPTIONAL=standin`. The production `PREDICTION_DB_REQUIRED` and `RATINGS_DB_REQUIRED` vars are not set, and no production bindings, Access, secrets or cron exist.
 - The fixture is low-cardinality on purpose: four Persons and two credits per Film (a director and an actor), plus twelve extra actor credits on one Film. A production list has many distinct holders per list, so the per-Film cast, name and proof fan-out here is smaller than a production list would produce. The numbers say nothing about a representative fan-out.
-- workerd 1.20261012.1; the bundle digest was not recorded in the matrix runs. The harness now prints `bundleSha256` and `workerd`.
+- workerd 1.20261012.1; the bundle digest was not recorded in the matrix runs. The harness now prints `bundleSha256` and `workerd`. `bundleSha256` is the digest of `dist/server/index.js`, which the `--config standin` entry served in that matrix; the strict entry `dist/server/workflow-entry.js` has its own digest, recorded by the later [attribution slice](air-764-memory-attribution-workerd-2026-12-16.md) as `entryDigest` next to `bundleDigests`.
 
 ## Raw per-case summaries (the ten matrix runs)
 

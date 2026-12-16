@@ -235,7 +235,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  const o=world();
  await W.kick(o.env,{clock});
  const out2=await W.run(o.env,{instance:'ce-00000009'},mockStep(),deps(upstream()));
- assert.ok(['idle','not_active'].includes(out2.stop));
+ assert.ok(['idle','not_active','superseded'].includes(out2.stop));
  assert.equal(record(o.file).instance,'ce-00000001','another instance\'s record is not overwritten');
 }
 
@@ -328,14 +328,14 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
    assert.equal(record(w.file).witness.versionId,V1,'the stored witness is untouched, and the step that did not run under '+String(now)+' is not credited with it');
   }
  }
- // 5. a competing owner: the record names another instance. The older instance is not credited with a witness (nothing is written for it), it still drains as before because the lease is acquired independently, and the other instance's record and witness are never overwritten
+ // 5. a competing owner: the record names another instance. ADR 0259 decision 3: the lease statement itself asserts that the run record names the caller, so the obsolete instance acquires nothing, writes nothing and ends `superseded`; the other instance's record and witness are never overwritten
  {
   const w=await seed(world({films:2}));
   const newer=JSON.stringify({phase:'running',instance:'ce-00000002',seq:2,wakeAt:null,successor:null,at:'2026-11-26T09:00:00.000Z',occAfter:null,witness:{versionId:V1,instance:'ce-00000002',round:0,at:'2026-11-26T09:00:00.000Z'}});
   setRecord(w.file,newer);
   const up2=upstream();
-  await W.run(withVersion(w,V2),{instance:ONE},mockStep(),deps(up2));
-  assert.ok(up2.calls.length>0&&metaCount(w.file)===2,'the ordinary drain is preserved for a non-owner');
+  const stale=await W.run(withVersion(w,V2),{instance:ONE},mockStep(),deps(up2));
+  assert.equal(stale.stop,'superseded');assert.ok(up2.calls.length===0&&metaCount(w.file)===0,'the atomic admission refuses a non-owner: no lease, no upstream request, no write');
   const r=record(w.file);
   assert.deepEqual([r.instance,r.witness.instance,r.witness.versionId],['ce-00000002','ce-00000002',V1],'the newer owner record and its witness are untouched by the stale instance');
   // kick and handover create records without a witness
@@ -370,7 +370,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  {
   const w=await seed(world({films:0}));const up=upstream();
   const cached=[];
-  const step={do:async(name)=>{cached.push(name);return {stop:'idle',wakeAt:null,counts:{statements:0},occurrenceAfter:null};},waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}};
+  const step={do:async(name,fn)=>{if(!name.startsWith('drain-'))return fn();cached.push(name);return {stop:'idle',wakeAt:null,counts:{statements:0},occurrenceAfter:null};},waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}};
   await W.run(withVersion(w,V2),{instance:ONE},step,deps(up));
   assert.deepEqual(cached,['drain-0']);
   assert.equal(record(w.file).witness,undefined,'the callback did not run: no witness for the current body');
@@ -382,7 +382,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
 {
  const w=world({films:12});
  const log=[];
- const step=mockStep({after:async(name,out)=>{log.push([name,out.stop,out.counts.statements]);}});
+ const step=mockStep({after:async(name,out)=>{if(!name.startsWith('drain-'))return;log.push([name,out.stop,out.counts.statements]);}});
  const slice={statements:2200,handoverAt:1500};
  const out=await W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{stepBudget:slice}));
  assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),12);
@@ -442,6 +442,7 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
   await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);retired(w.file);
   const broken={...w.env,DB:{...w.env.DB,prepare:text=>{if(/catalog_enrichment_catchup|universal_enabled/.test(String(text)))throw new Error('capability unreadable');return w.env.DB.prepare(text);},batch:w.env.DB.batch.bind(w.env.DB)}};
   assert.equal((await (await import('../src/catalog-enrichment-drain.js')).idleProof(broken,{now:E_NOW()})),'unknown');
+  assert.equal(await W.recheckVerdict(broken,{clock:E_NOW,requireRetired:false}),'unknown','AIR-814: the orchestration verdict keeps UNKNOWN distinct (never idle, never runnable)');
   await W.reconcile(broken,{clock:E_NOW});
   assert.deepEqual(closed(w.file),[[1,null,null]],'an unreadable capability seals nothing');
  }
@@ -456,7 +457,9 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
   const flaky={...w.env,DB:{...w.env.DB,prepare:text=>{if(failRead&&String(text).includes('s.retry_at IS NOT NULL AND s.retry_at>?'))throw new Error('retry read failed');return w.env.DB.prepare(text);},batch:w.env.DB.batch.bind(w.env.DB)}};
   await W.reconcile(flaky,{clock:E_NOW});
   assert.deepEqual(closed(w.file),[[1,null,null]],'a failed future-retry read is unknown: no premature seal');
+  assert.equal(await W.recheckVerdict(flaky,{clock:E_NOW,requireRetired:false}),'unknown','AIR-814: a failed strict future-retry read is UNKNOWN to the orchestration decision');
   failRead=false;
+  assert.equal(await W.recheckVerdict(flaky,{clock:E_NOW,requireRetired:false}),'held','after recovery the owed signal is held, not idle');
   await W.reconcile(flaky,{clock:E_NOW});
   assert.deepEqual(closed(w.file),[[1,null,null]],'after recovery the backed-off signal is still owed: held, not idle');
   sqlite(w.file,'DELETE FROM enrichment_signal;');
