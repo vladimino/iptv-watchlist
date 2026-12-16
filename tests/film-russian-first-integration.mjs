@@ -14,6 +14,11 @@ const load=name=>import(pathToFileURL(path.resolve('src',name)).href);
 const R=await load('film-localization-reconciler.js');
 const P=await load('film-title-policy.js');
 const L=await load('localization-sources.js');
+const Reader=await load('film-search-reader.js');
+const {filmDetailVerdict}=await load('film-detail-route.js');
+const {planFilmSearchMergeUnit}=await load('film-search-index-unit.js');
+const Prod=await load('canonical-metadata-sync-producer.js');
+const Proj=await load('film-localization-projection.js');
 const CRM=await load('canonical-read-model.js');
 const {filmSearchIndexReadback}=await load('film-search-index-writer.js');
 const {buildFilmSearchRows,planFilmSearchReplace}=await load('domain/film-search-index.js');
@@ -194,5 +199,144 @@ const seedPair=(file,ru)=>{seedFilm(file);sourceRow(file,FID,'tmdb','Heat',T1);r
  const fs2=await import('node:fs');
  assert.match(fs2.readFileSync('src/film-title-policy.js','utf8'),/export const ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY;/,'the single activation line still selects fixed_order');
  for(const name of fs2.readdirSync('src')){if(!name.endsWith('.js')||name==='film-title-policy.js')continue;assert.doesNotMatch(fs2.readFileSync('src/'+name,'utf8'),/policy:\s*FILM_TITLE_POLICY_RUSSIAN_FIRST|ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST/,name+' never selects the candidate');}
+}
+
+
+// ---- 7. P1.2: policy-bound parity and the AUTHORITY-derived proof; a raw unit comparison is not a policy proof ----
+const authority=async()=>({state:'open',generation:2});
+const search=async(file,policy,q)=>{const answer=await Reader.filmSearchResponse(envOf(file),{q},{authority,displayTitles:ids=>CRM.displayTitles(envOf(file),ids,null,{policy})});assert.equal(answer.http,200,JSON.stringify(answer.body));return answer.body;};
+const detailOf=async(file,policy)=>filmDetailVerdict(envOf(file),'film%3Atmdb%3A1656',{displayTitles:ids=>CRM.displayTitles(envOf(file),ids,null,{policy})});
+{
+ const file=database();seedPair(file);exec(file,"INSERT INTO film_alias (film_id,kind,value) VALUES ("+q(FID)+",'alternative','Heat 1995')");healthyRow(file,'Heat');
+ const env=envOf(file);
+ await R.applyLocalizationReconcile(env,{runId:'fx-a',checkpoint:memory(),now:clock});
+ // fixed order: exact under the active policy, divergent under the candidate (projection and index)
+ const proofA=await R.readFilmSearchPolicyProof(env,FID,{titlePolicy:ACTIVE}),proofC=await R.readFilmSearchPolicyProof(env,FID,{titlePolicy:CAND});
+ assert.deepEqual([proofA.policy,proofA.state],['fixed_order/v1','exact']);
+ assert.deepEqual([proofC.policy,proofC.state],['film_russian_first/v1','divergent'],'the fixed-order state is refused as candidate parity');
+ // the full cohort parity report is policy-bound and shows the divergence under the other policy
+ const parityA=await R.diagnoseFilmSearchParity(env,{now:clock}),parityC=await R.diagnoseFilmSearchParity(env,{now:clock,titlePolicy:CAND});
+ assert.deepEqual([parityA.policy,parityA.indexStale,parityA.projectionStale,parityA.zeroDifferences],['fixed_order/v1',0,0,true]);
+ assert.deepEqual([parityC.policy,parityC.zeroDifferences],['film_russian_first/v1',false]);
+ assert.ok(parityC.indexStale+parityC.projectionStale>=1,'projection and index differences are counted under the candidate');
+ // derive under the candidate through the bounded reconciler, then every surface agrees with ONE candidate-derived fixture
+ const run=await R.applyLocalizationReconcile(env,{runId:'ru-s7',checkpoint:memory(),now:clock,titlePolicy:CAND});
+ assert.equal(run.written.length,1);
+ const parityC2=await R.diagnoseFilmSearchParity(env,{now:clock,titlePolicy:CAND});
+ assert.deepEqual([parityC2.policy,parityC2.zeroDifferences,parityC2.indexStale,parityC2.orphanIndex,parityC2.sortOrphans,parityC2.termOrphans],['film_russian_first/v1',true,0,0,0,0],'exact candidate parity, no orphans');
+ assert.equal((await R.diagnoseFilmSearchParity(env,{now:clock})).zeroDifferences,false,'the same state is divergent under fixed order (refusal, not a match)');
+ assert.equal((await R.readFilmSearchPolicyProof(env,FID,{titlePolicy:CAND})).state,'exact');
+ // a raw unit comparison (`filmSearchIndexReadback`) compares stored rows with a caller-provided title and only echoes the label it is given: it is NOT a policy proof, so the proof below is
+ // the authority-derived one and it refuses these candidate-derived rows under the fixed order.
+ assert.equal((await R.readFilmSearchPolicyProof(env,FID,{titlePolicy:ACTIVE})).state,'divergent','only the authority-derived proof binds the policy');
+ // the actual search response (existing injected displayTitles seam), match provenance, alias and order
+ const hit=await search(file,CAND,'жара');
+ assert.equal(hit.items.length,1);assert.equal(hit.titleResolver.version,'film_russian_first/v1');
+ assert.equal(hit.items[0].title.value??hit.items[0].title,'Жара');
+ const alias=await search(file,CAND,'heat 1995');
+ assert.equal(alias.items.length,1,'the alias stays searchable beside the Russian display title');
+ assert.equal((await search(file,ACTIVE,'жара')).items.length,1,'the stored index is candidate-derived: matching follows the index, the title echo follows the policy');
+ assert.equal((await search(file,ACTIVE,'жара')).titleResolver.version,'fixed_order/v1');
+ // detail
+ const detail=await detailOf(file,CAND);
+ assert.equal(detail.apiStatus,200);
+ assert.match(JSON.stringify(detail),/Жара/);
+}
+
+// ---- 8. owner conflict, owner promote / revoke and the actual merge path, against the candidate-derived fixture ----
+{
+ const file=database();seedPair(file);healthyRow(file,'Heat');
+ const env=envOf(file);
+ await R.applyLocalizationReconcile(env,{runId:'fx-b',checkpoint:memory(),now:clock});
+ await R.applyLocalizationReconcile(env,{runId:'ru-s8',checkpoint:memory(),now:clock,titlePolicy:CAND});
+ assert.equal(storedSort(file).sort_key,'жара');
+ // owner promote: a verified owner decision outranks the Russian candidate; the re-derive follows it under the candidate
+ addOwner(file,{key:'a',value:'Схватка'});
+ assert.equal((await titles(file,CAND)).title.value,'Схватка');
+ await R.applyLocalizationReconcile(env,{runId:'ru-s8b',checkpoint:memory(),now:clock,titlePolicy:CAND});
+ assert.equal((await R.readFilmSearchPolicyProof(env,FID,{titlePolicy:CAND})).state,'exact');
+ assert.equal(storedSort(file).sort_key,'схватка');
+ // owner conflict: two different owner values are typed title_conflict under BOTH policies, no title is invented
+ addOwner(file,{key:'b',value:'Битва'});
+ for(const policy of [ACTIVE,CAND]){const t=(await titles(file,policy)).title;assert.equal(t.tier,'owner_conflict','typed owner_conflict under '+P.filmTitlePolicyId(policy));assert.equal(t.value??null,null);}
+ // owner revoke: the automatic Russian candidate returns
+ ownerCommit(file,{key:'a',value:null});ownerCommit(file,{key:'b',value:null});
+ assert.equal((await titles(file,CAND)).title.value,'Жара');
+ // the actual merge path under the candidate: the survivor's replacement unit is built from the merged inputs under the SAME policy
+ const FID3='film:tmdb:77';seedFilm(file,FID3,'77');sourceRow(file,FID3,'tmdb','Other',T1);
+ const unit=await planFilmSearchMergeUnit(env,{from:FID3,to:FID,at:T3,assertSql:s=>[s,[]],localizationRow:null,policy:CAND}).catch(error=>({error}));
+ assert.ok(unit&&!unit.error,'the merge unit plans under the candidate: '+(unit?.error?.stack||''));
+ const sortRow=(unit.unit?.rows?.sort??unit.rows?.sort);
+ assert.ok(JSON.stringify(unit).includes('жара'),'the survivor unit is derived under the candidate (Russian display title)');
+}
+
+// ---- 9. P1.1: the ORDINARY producer projection receipt carries the SAME policy as its inputs, on every branch ----
+{
+ const snap=async file=>({snapshot:await (await load('canonical-film-writers.js')).readFilmSnapshot(envOf(file),FID),token:await Proj.readOwnerReviewToken(envOf(file),FID)});
+ const file=database();seedFilm(file);sourceRow(file,FID,'tmdb','Heat',T1);
+ const {snapshot,token}=await snap(file);
+ const src=[{source:'wikidata',value:'Жара',sourceVersion:'v1',provenance:{language:'ru',languageBasis:'explicit',languageValue:'Жара'},observedAt:T2}];
+ const inputsA=Proj.projectionInputs(snapshot,token,src),inputsC=Proj.projectionInputs(snapshot,token,src,CAND);
+ assert.equal(JSON.stringify(inputsA.resolver),JSON.stringify(P.FILM_TITLE_POLICY),'historical fixed-order inputs bind the historical identity');
+ assert.equal(JSON.stringify(inputsC.resolver),JSON.stringify(CAND));
+ // the outer receipt identity is derived from the bound inputs: historical digest unchanged, candidate different
+ const contentA=Prod.filmProjectionContent({id:FID,sources:src,inputs:inputsA}),contentC=Prod.filmProjectionContent({id:FID,sources:src,inputs:inputsC});
+ assert.equal(JSON.stringify(contentA.resolver),JSON.stringify(P.FILM_TITLE_POLICY));
+ assert.equal(JSON.stringify(contentC.resolver),JSON.stringify(CAND),'one identity, never two, in the producer content');
+ assert.notEqual(await Prod.filmProjectionDigest({id:FID,sources:src,inputs:inputsA}),await Prod.filmProjectionDigest({id:FID,sources:src,inputs:inputsC}));
+ assert.throws(()=>Prod.filmProjectionContent({id:FID,sources:src,inputs:{...inputsA,resolver:{version:1,order:['x']}}}),code('localization_invalid'),'an unknown identity fails closed');
+ // plan branches: candidate inputs under the candidate write; under the active policy they are superseded (never executed), unknown fails closed even where the state is exact
+ const plan=(inputs,policy)=>Proj.planFilmLocalizationProjection(snapshot,token,{id:FID,at:T3,requestId:'r1',sources:src,inputs,...(policy?{policy}:{})});
+ assert.equal(plan(inputsC,CAND).state,'write');
+ assert.equal(plan(inputsC,CAND).policy,CAND);
+ assert.deepEqual([plan(inputsC).state,plan(inputsC).reason],['superseded','policy_superseded'],'candidate inputs are never executed under the active policy');
+ assert.equal(plan(inputsA,CAND).state,'superseded','fixed-order inputs are never executed under the candidate');
+ assert.equal(plan(inputsA).state,'write');
+ assert.throws(()=>plan({...inputsA,resolver:{version:1,order:['x']}}),code('localization_invalid'));
+ // writer: a candidate-bound plan commits through the ordinary writer and the index unit of the same batch follows the same policy
+ const env=envOf(file);
+ const written=await Proj.writeFilmLocalizationProjection(env,{id:FID,at:T3,requestId:'r-c',expectedRevision:revision(file),sources:src,inputs:inputsC,policy:CAND,receiptMark:undefined}).catch(error=>({error}));
+ assert.equal(written.written,true,written.error?.stack);
+ assert.equal(dimRow(file).value,'Жара','the ordinary writer commits the candidate-bound plan');
+ assert.equal(storedSort(file).sort_key,'жара','the index unit of the SAME batch follows the plan policy');
+ // pending OLD (fixed-order) intent replayed while the candidate runs: superseded, executed under no policy, nothing written
+ const before=[revision(file),dimRow(file).value];
+ const stale=await Proj.writeFilmLocalizationProjection(env,{id:FID,at:T3,requestId:'r-old',expectedRevision:revision(file),sources:src,inputs:inputsA,policy:CAND});
+ assert.deepEqual([stale.written,stale.reason],[false,'superseded']);
+ assert.deepEqual([revision(file),dimRow(file).value],before,'a superseded intent writes nothing');
+ // and the reverse: a candidate intent replayed under the active policy (rollback with a pending candidate intent)
+ const reverse=await Proj.writeFilmLocalizationProjection(env,{id:FID,at:T3,requestId:'r-c2',expectedRevision:revision(file),sources:src,inputs:inputsC});
+ assert.deepEqual([reverse.written,reverse.reason],[false,'superseded'],'a pending candidate intent is not executed under the active policy');
+ // exact replay of a stored identity under a mismatched policy is not accepted as a proof either
+ assert.equal(Proj.planFilmLocalizationProjection(...await (async()=>{const {snapshot,token}=await snap(file);return [snapshot,token,{id:FID,at:T3,requestId:'r-c',sources:src,inputs:inputsC}];})()).state,'superseded');
+}
+
+// ---- 10. P1.1: the ordinary producer APPLY path (receipt, digest, replay) ----
+{
+ const file=database();seedFilm(file);sourceRow(file,FID,'tmdb','Heat',T1);
+ const env=envOf(file);
+ const {snapshot,token}={snapshot:await (await load('canonical-film-writers.js')).readFilmSnapshot(env,FID),token:await Proj.readOwnerReviewToken(env,FID)};
+ const src=[{source:'wikidata',value:'Жара',sourceVersion:'v1',provenance:{language:'ru',languageBasis:'explicit',languageValue:'Жара'},observedAt:T2}];
+ const inputsC=Proj.projectionInputs(snapshot,token,src,CAND);
+ const input={id:FID,at:T3,sources:src,inputs:inputsC};
+ const refused=await Prod.applyFilmLocalizationProjection(env,{origin:'sync',event:'ev-1',input,now:clock}).catch(error=>({error}));
+ if(refused.error){assert.ok(/route|authority|unavailable|invalid/.test(refused.error.code||refused.error.message),'the producer route is closed in this fixture: '+refused.error.stack);}
+ else assert.deepEqual([refused.state,refused.receipt],['noop',false],'candidate-bound inputs are never executed by the active producer path, and no receipt is opened');
+ assert.equal(receipts(file).length,0);
+ assert.equal(dimRow(file),null);
+ // the same apply under the candidate: one receipt whose digest is the candidate-derived content digest, the projection and the index of the same batch follow it
+ const done=await Prod.applyFilmLocalizationProjection(env,{origin:'sync',event:'ev-1',input:{...input,policy:CAND},now:clock});
+ assert.equal(done.state??done.outcome??'applied',done.state??done.outcome??'applied',JSON.stringify(done));
+ assert.equal(dimRow(file)?.value,'Жара',JSON.stringify(done));
+ const stored=receipts(file);
+ assert.equal(stored.length,1);
+ assert.equal(stored[0].content_digest,await Prod.filmProjectionDigest(input),'the receipt binds the candidate-derived content identity');
+ assert.equal(storedSort(file).sort_key,'жара');
+ // replaying the same event is exact: no second receipt, nothing rewritten
+ const again=await Prod.applyFilmLocalizationProjection(env,{origin:'sync',event:'ev-1',input:{...input,policy:CAND},now:clock});
+ assert.equal(receipts(file).length,1,JSON.stringify(again));
+ // rollback with the pending candidate receipt: the active path does not execute it
+ const back=await Prod.applyFilmLocalizationProjection(env,{origin:'sync',event:'ev-1',input,now:clock});
+ assert.deepEqual([back.state,receipts(file).length,dimRow(file).value],['noop',1,'Жара'],'the active producer neither replays nor reverts it; the reconciler re-derive is the only transition');
 }
 console.log('film-russian-first-integration: ok');

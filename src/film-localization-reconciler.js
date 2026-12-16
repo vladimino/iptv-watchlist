@@ -34,7 +34,7 @@
 import {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
-import {ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
+import {ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
 import {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken} from './film-localization-projection.js';
 import {LOCALIZATION_ROW,readLocalizationSnapshot} from './canonical-film-writers.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
@@ -236,6 +236,16 @@ export function planLocalizationReconcile(snapshot,token,input){
  statements.push([PROJECTION_UPSERT,projection.params]);changes.push('dimension:localization');
  statements.push(assertImage(postImage,id));
  return {...base,state:'write',statements,changes,postImage,params:projection.params};
+}
+
+// AIR-935 P1.2: the POLICY PROOF of one Film, derived from the AUTHORITY (stored sources, owner evidence, aliases) under the named policy, never from a caller-supplied title: the projection plan
+// and the index unit are both recomputed under that policy and compared with the stored projection row and the stored term and sort rows. `exact` means projection AND index equal what that policy
+// derives; `divergent` names what differs. Read only; the policy is an explicit argument of this offline proof, not a production parameter. A raw unit comparison (`filmSearchIndexReadback`)
+// compares rows against a caller-provided title and is NOT this proof.
+export async function readFilmSearchPolicyProof(env,id,{titlePolicy=ACTIVE_FILM_TITLE_POLICY,at=new Date().toISOString()}={}){
+ const {plan,index}=await readReconcilePlan(env,id,{at,policy:titlePolicy});
+ const outcome=reconcileOutcomeOf(plan,index);
+ return {policy:filmTitlePolicyId(titlePolicy),outcome,state:outcome==='noop'?'exact':outcome==='absent'?'absent':outcome==='held'?'held':'divergent',projection:plan.state,index:index?.state??null,effective:plan.effective??null};
 }
 
 // The content a reconcile receipt binds: the Film, the resolver identity, the normalized resolver inputs (no incoming source), the FULL pre-image and post-write image, the stable write time
@@ -594,14 +604,14 @@ async function readPins(env){
  return {filmPerson:{state:filmPerson.state,generation:filmPerson.generation,version:filmPerson.version,baseline:filmPerson.baseline},ownerReview:{mode:owner.mode,writes:owner.writes,generation:owner.generation}};
 }
 const pinsEqual=(first,second)=>JSON.stringify(first)===JSON.stringify(second);
-export async function diagnoseLocalizationCohort(env,{after,budgetMs,queryBudget,now,clock=Date.now}={}){
+export async function diagnoseLocalizationCohort(env,{after,budgetMs,queryBudget,now,clock=Date.now,titlePolicy}={}){
  if(budgetMs!==undefined&&(!Number.isInteger(budgetMs)||budgetMs<1||budgetMs>DIAGNOSE_BUDGET_MAX_MS))throw failed('film_person_invalid');
  if(queryBudget!==undefined&&(!Number.isInteger(queryBudget)||queryBudget<1||queryBudget>DIAGNOSE_D1_QUERY_LIMIT))throw failed('film_person_invalid');
  const limit=queryBudget??DIAGNOSE_D1_QUERY_LIMIT,budget=budgetMs??DIAGNOSE_BUDGET_DEFAULT_MS,started=clock(),startCursor=cursorOf(after);
  const {env:counted,counter}=countedEnv(env);
  const first=await readPins(counted);
  if(first.filmPerson.state!=='open'||first.ownerReview.mode!=='d1'||!['open','held'].includes(first.ownerReview.writes))throw failed(first.filmPerson.state!=='open'?'localization_authority_not_open':'localization_owner_unavailable');
- const out={fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,stale:0,indexStale:0,noop:0,absent:0,held:0,heldByReason:{},unavailable:0,unavailableByCode:{},staleIds:[],indexStaleIds:[],unavailableIds:[],staleIdsTruncated:false,indexStaleIdsTruncated:false,unavailableIdsTruncated:false,stopped:null,failure:null,pins:{start:first,end:null},pinsStable:false,rangeClean:false,zeroEligible:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
+ const out={policy:filmTitlePolicyId(titlePolicy??ACTIVE_FILM_TITLE_POLICY),fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,stale:0,indexStale:0,noop:0,absent:0,held:0,heldByReason:{},unavailable:0,unavailableByCode:{},staleIds:[],indexStaleIds:[],unavailableIds:[],staleIdsTruncated:false,indexStaleIdsTruncated:false,unavailableIdsTruncated:false,stopped:null,failure:null,pins:{start:first,end:null},pinsStable:false,rangeClean:false,zeroEligible:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
  let cursor=startCursor;
  pages:for(;;){
   let ids,more;
@@ -612,7 +622,7 @@ export async function diagnoseLocalizationCohort(env,{after,budgetMs,queryBudget
    if(clock()-started>=budget){out.stopped='budget';break pages;}
    const before=counter.n;
    let result;
-   try{result=await classifyFilm(counted,id,now);}
+   try{result=await classifyFilm(counted,id,now,titlePolicy);}
    catch(error){out.failure=error?.code||'film_person_unavailable';break pages;}
    out.maxQueriesPerFilm=Math.max(out.maxQueriesPerFilm,counter.n-before);
    out.examined++;cursor=id;out.cursor=id;
@@ -655,12 +665,12 @@ export async function diagnoseLocalizationCohort(env,{after,budgetMs,queryBudget
 // 'd1_query_budget'`, examined 0), distinct from a domain unavailability (counted per Film). The wall-time budget is a soft stop
 // between units (`stopped:'budget'`). Aggregates only: counts, error codes and bounded id lists, never a stored row or a title value.
 const PARITY_FIRST_FILM_ESTIMATE=16,PARITY_PAGE_ESTIMATE=8;
-export async function diagnoseFilmSearchParity(env,{after,sortAfter,termAfter,budgetMs,queryBudget,now,clock=Date.now}={}){
+export async function diagnoseFilmSearchParity(env,{after,sortAfter,termAfter,budgetMs,queryBudget,now,clock=Date.now,titlePolicy}={}){
  if(budgetMs!==undefined&&(!Number.isInteger(budgetMs)||budgetMs<1||budgetMs>DIAGNOSE_BUDGET_MAX_MS))throw failed('film_person_invalid');
  if(queryBudget!==undefined&&(!Number.isInteger(queryBudget)||queryBudget<1||queryBudget>DIAGNOSE_D1_QUERY_LIMIT))throw failed('film_person_invalid');
  const limit=queryBudget??DIAGNOSE_D1_QUERY_LIMIT,budget=budgetMs??DIAGNOSE_BUDGET_DEFAULT_MS,started=clock(),startCursor=cursorOf(after),startSort=cursorOf(sortAfter),startTerm=cursorOf(termAfter);
  const {env:counted,counter}=countedEnv(env,{limit});
- const out={schemaState:'unread',fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,indexExact:0,indexStale:0,projectionStale:0,projectionHeld:0,projectionNoop:0,absent:0,unavailable:0,unavailableByCode:{},orphanIndex:0,indexStaleIds:[],indexStaleIdsTruncated:false,unavailableIds:[],unavailableIdsTruncated:false,sortFromStart:startSort==='',sortReachedEnd:false,sortCursor:startSort,sortExamined:0,sortOrphans:0,sortOrphanIds:[],sortOrphanIdsTruncated:false,termFromStart:startTerm==='',termReachedEnd:false,termCursor:startTerm,termExamined:0,termOrphans:0,termOrphanIds:[],termOrphanIdsTruncated:false,orphansComplete:false,stopped:null,failure:null,pins:{start:null,end:null},pinsStable:false,rangeClean:false,zeroDifferences:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
+ const out={policy:filmTitlePolicyId(titlePolicy??ACTIVE_FILM_TITLE_POLICY),schemaState:'unread',fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,indexExact:0,indexStale:0,projectionStale:0,projectionHeld:0,projectionNoop:0,absent:0,unavailable:0,unavailableByCode:{},orphanIndex:0,indexStaleIds:[],indexStaleIdsTruncated:false,unavailableIds:[],unavailableIdsTruncated:false,sortFromStart:startSort==='',sortReachedEnd:false,sortCursor:startSort,sortExamined:0,sortOrphans:0,sortOrphanIds:[],sortOrphanIdsTruncated:false,termFromStart:startTerm==='',termReachedEnd:false,termCursor:startTerm,termExamined:0,termOrphans:0,termOrphanIds:[],termOrphanIdsTruncated:false,orphansComplete:false,stopped:null,failure:null,pins:{start:null,end:null},pinsStable:false,rangeClean:false,zeroDifferences:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
  const finish=()=>{out.d1Queries=counter.n;out.complete=out.fromStart&&out.reachedEnd&&out.failure===null&&out.schemaState==='present';out.orphansComplete=out.schemaState==='present'&&out.sortFromStart&&out.termFromStart&&out.sortReachedEnd&&out.termReachedEnd&&out.failure===null;out.rangeClean=out.schemaState==='present'&&out.indexStale===0&&out.unavailable===0&&out.orphanIndex===0&&out.sortOrphans===0&&out.termOrphans===0&&out.failure===null&&out.pinsStable;out.zeroDifferences=out.complete&&out.orphansComplete&&out.rangeClean;out.elapsedMs=clock()-started;return out;};
  let first;
  try{first=await readPins(counted);}
@@ -681,7 +691,7 @@ export async function diagnoseFilmSearchParity(env,{after,sortAfter,termAfter,bu
     if(clock()-started>=budget){out.stopped='budget';break pages;}
     const before=counter.n;
     let result;
-    try{result=await classifyFilm(counted,id,now);}
+    try{result=await classifyFilm(counted,id,now,titlePolicy);}
     catch(error){if(budgetHitOf(error))out.stopped='d1_query_budget';else out.failure=error?.code||'film_person_unavailable';break pages;}
     if(result.state==='unavailable'&&result.code==='d1_query_budget'){out.stopped='d1_query_budget';break pages;}
     out.maxQueriesPerFilm=Math.max(out.maxQueriesPerFilm,counter.n-before);

@@ -4,7 +4,7 @@
 // the metadata_sync producer calls it (operation kind film_localization_projection). Nothing here reads R2, writes Person rows, owner rows or a reviewed row.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
-import {FILM_TITLE_POLICY,ACTIVE_FILM_TITLE_POLICY,filmTitleResolverIdentity} from './film-title-policy.js';
+import {FILM_TITLE_POLICY,ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
 import {OWNER_PROJECTION,isOwnerProjection,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
 import {canonicalJson,digestOf} from './canonical-receipts.js';
 import {LOCALIZATION_ROW,readFilmSnapshot} from './canonical-film-writers.js';
@@ -141,12 +141,19 @@ export function planFilmLocalizationProjection(snapshot,token,input){
  const id=fenced.filmId(input?.id),at=fenced.text(input.at),requestId=fenced.text(input.requestId);
  if(!plain(token)||!Array.isArray(token.values)||!plain(input.inputs))throw failed('film_person_invalid');
  if(snapshot.redirect)throw failed('film_person_redirect');
+ // AIR-935 P1.1: the policy this plan runs under is the ONE the stored resolver inputs name (`inputs.resolver`; a historical input without it is fixed order). It is resolved and validated BEFORE the
+ // exact, moved, write and readback branches, so no branch (the exact replay included) can accept an input bound to another policy: an unknown identity fails closed, and a known identity other
+ // than the policy the caller runs under (`input.policy`, else the active policy) is `superseded`: never a proof, never executed under a different policy.
+ const bound=input.inputs.resolver===undefined?FILM_TITLE_POLICY:filmTitlePolicyOfIdentity(input.inputs.resolver);
+ if(!bound)throw failed('localization_invalid');
+ const running=input.policy??ACTIVE_FILM_TITLE_POLICY;
+ if(bound!==running)return {id,changes:[],skipped:[],effective:null,statements:[],state:'superseded',reason:'policy_superseded',policy:bound};
  const {write,skipped,replays,stale}=projectionSources(input.sources,requestId,snapshot.sources);
- const projection=projectionOf(snapshot,token,write,at,id,input.policy);
- const base={id,changes:[],skipped,effective:projection.effective,statements:[]};
+ const projection=projectionOf(snapshot,token,write,at,id,bound);
+ const base={id,changes:[],skipped,effective:projection.effective,statements:[],policy:bound};
  const exact=replays.length===input.sources.length&&projection.kind==='match';
  if(exact)return {...base,state:'exact'};
- if(canonicalJson(projectionInputs(snapshot,token,input.sources,input.policy))!==canonicalJson(input.inputs))return {...base,state:'moved'};
+ if(canonicalJson(projectionInputs(snapshot,token,input.sources,bound))!==canonicalJson(input.inputs))return {...base,state:'moved'};
  // A write always carries at least one source row of THIS request. A superseded source (a newer observation of the same source is stored) or a request with nothing of its own to
  // write is never a license to repair a different projection under this identity: that is a projection-only operation with its own binding (AIR-663).
  if(stale.length||!write.length)return {...base,state:'superseded'};
@@ -204,7 +211,7 @@ export async function writeFilmLocalizationProjection(env,input){
  statements.push(...plan.statements);
  // AIR-808 S3.2c: the effective title can change with the rows written here, so the derived search index unit is replaced in THIS batch. The owner evidence it consumes is the token
  // above, already proved by the predicates of this batch (no second read, no second proof). Inert while the maintenance gate is closed or the index tables are absent.
- const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:plan.localization,policy:input.policy});
+ const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:plan.localization,policy:plan.policy});
  statements.push([fenced.BUMP,['film',id,at]]);
  try{await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);}
  catch(error){

@@ -7,6 +7,7 @@ import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite} from './canonical-receipts.js';
 import {planFilmFacts,readFilmSnapshot,writeFilmFacts} from './canonical-film-writers.js';
+import {filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
 import {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection} from './film-localization-projection.js';
 import {INLINE_RECONCILE_LIMIT,SOURCE_CHANGED,filmFactsContent,producerRequestId,producerRouteOpen,reconcileOwnOrigin} from './canonical-producer-adapters.js';
 import {compareLocalization,loadLocalizationInputs,recordLocalizationSources,resolveLocalization,resolveFilmTitle} from './localization-sources.js';
@@ -278,7 +279,10 @@ function locOperation(operation,{replan,now,plan,write}){
 export function filmProjectionContent(input){
  if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('film:')||!Array.isArray(input.sources)||!input.sources.length||!plain(input.inputs))throw failed('film_person_invalid');
  // AIR-721: a source witness (the committed admission generation of a Discovery observation) is part of the content when present; a historical input has none, so its digest is unchanged.
- return {kind:'film',resolver:PROJECTION_RESOLVER,inputs:input.inputs,sources:input.sources.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenance:item.provenance??null,observedAt:item.observedAt})),...(input.witness?{witness:witnessOf(input.witness)}:{})};
+ // AIR-935 P1.1: the outer resolver identity is DERIVED from the bound inputs (one identity, never two); a fixed-order input yields FILM_TITLE_POLICY itself, so every historical digest is byte-identical.
+ const bound=input.inputs.resolver===undefined?PROJECTION_RESOLVER:filmTitlePolicyOfIdentity(input.inputs.resolver);
+ if(!bound)throw failed('localization_invalid');
+ return {kind:'film',resolver:filmTitleResolverIdentity(bound),inputs:input.inputs,sources:input.sources.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenance:item.provenance??null,observedAt:item.observedAt})),...(input.witness?{witness:witnessOf(input.witness)}:{})};
 }
 export async function filmProjectionDigest(input){
  return digestOf({operation:FILM_LOCALIZATION_PROJECTION_OPERATION,id:input?.id,content:filmProjectionContent(input)});
