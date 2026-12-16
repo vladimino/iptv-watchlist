@@ -1,7 +1,6 @@
 {
  "canonical-person-v1-retention.mjs": 111,
  "canonical-person-v1-parity.mjs": 94,
- "d1-migration-window-v58.mjs": 86,
  "canonical-person-v1-proof.mjs": 68,
  "historical-inferred-claim-scope.mjs": 60,
  "film-aggregate.mjs": 59,
