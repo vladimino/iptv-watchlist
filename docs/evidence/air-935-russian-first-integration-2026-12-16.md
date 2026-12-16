@@ -17,6 +17,11 @@ Film resolver call sites: `canonical-film-writers` (effective localization), `ca
 - P1.2: authority-derived policy proof and policy-bound full parity (zero differences, no orphans under the candidate; refused under fixed order), the real `filmSearchResponse` and `filmDetailVerdict` over the candidate-derived fixture with the injected `displayTitles` seam, aliases, owner promote, owner conflict, owner revoke and the actual merge unit planner. The raw readback is documented as not a policy proof. The operator entrypoint is the existing `film_search_backfill`, which takes no policy argument.
 - P1.3: the transition envelope is replaced by a Concept Brief (switch first, then converge, versus a fenced window that needs a new authority).
 
+## Second review delta (Controller delta HOLD on c92ffc2)
+
+- P1.2a: `diagnoseFilmSearchParity` adds the combined `policyConverged` verdict (existing `zeroDifferences` semantics unchanged); `readFilmSearchPolicyProof` reports `indexless` when no index assessment exists. Isolated real-schema tests: projection-only divergence, missing schema, exact both; candidate aggregate display section; several Films with alphabetical order and match behaviour under the candidate, including the missing and wrong hits of an unconverted Film.
+- P1.3a: the Concept Brief now separates ordinary producer supersession from reconcile recovery (a recorded intent re-proves under its own policy and can still commit, shown by a test), requires a reviewed drain and disposition of old-policy artifacts as a condition, and describes missing and wrong search hits and ordering for Option A.
+
 ## Not shown
 
 Production parity; the cohort size of a re-derive; the real Wikidata evidence coverage. Those belong to the preflight of the operational envelope in the [reconciliation runbook](../runbooks/film-localization-reconciliation.md), a separate GO.

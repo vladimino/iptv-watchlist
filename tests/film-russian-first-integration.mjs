@@ -339,4 +339,76 @@ const detailOf=async(file,policy)=>filmDetailVerdict(envOf(file),'film%3Atmdb%3A
  const back=await Prod.applyFilmLocalizationProjection(env,{origin:'sync',event:'ev-1',input,now:clock});
  assert.deepEqual([back.state,receipts(file).length,dimRow(file).value],['noop',1,'Жара'],'the active producer neither replays nor reverts it; the reconciler re-derive is the only transition');
 }
+
+// ---- 11. candidate aggregate display section ----
+{
+ const A=await load('film-aggregate.js');
+ const file=database();seedPair(file);healthyRow(file,'Heat');
+ const read=async policy=>(await A.readFilmAggregate({DB:d1Standin(file)},'tmdb_1656',policy?{policy}:{}));
+ const a=await read(),c=await read(CAND),a2=await read(ACTIVE);
+ const title=x=>x.body.display.fields.title;
+ assert.deepEqual([title(a).value,title(a).source],['Heat','tmdb'],'default: fixed order');
+ assert.deepEqual([title(a2).value,title(c).value,title(c).source],['Heat','Жара','wikidata'],'the aggregate display title follows the policy it is read under');
+}
+
+// ---- 12. P1.2a: combined convergence verdict (projection AND index), missing schema, exact both ----
+{
+ const file=database();seedPair(file);healthyRow(file,'Heat');const env=envOf(file);
+ await R.applyLocalizationReconcile(env,{runId:'c-fx',checkpoint:memory(),now:clock});
+ await R.applyLocalizationReconcile(env,{runId:'c-ru',checkpoint:memory(),now:clock,titlePolicy:CAND});
+ const both=await R.diagnoseFilmSearchParity(env,{now:clock,titlePolicy:CAND});
+ assert.deepEqual([both.zeroDifferences,both.policyConverged,both.projectionStale,both.indexStale],[true,true,0,0],'exact both');
+ assert.equal((await R.readFilmSearchPolicyProof(env,FID,{titlePolicy:CAND})).state,'exact');
+ // projection-only divergence: the candidate-correct index with a fixed-order stored projection
+ exec(file,"UPDATE film_dimension SET value='Heat',source='tmdb',source_version='v1',provenance_json=NULL WHERE dimension='localization' AND film_id="+q(FID));
+ const only=await R.diagnoseFilmSearchParity(env,{now:clock,titlePolicy:CAND}),proof=await R.readFilmSearchPolicyProof(env,FID,{titlePolicy:CAND});
+ assert.equal(only.zeroDifferences,true,'the index-only (S4) semantics are preserved');
+ assert.deepEqual([only.policyConverged,only.projectionStale,only.indexStale],[false,1,0],'the combined verdict refuses a fixed-order projection under the candidate');
+ assert.deepEqual([proof.state,proof.projection,proof.index],['divergent','write','exact']);
+ // missing schema: no index assessment is not an exact policy proof
+ const legacy=database();seedPair(legacy);healthyRow(legacy,'Heat');
+ exec(legacy,'ALTER TABLE film_search_term RENAME TO hidden_film_search_term;ALTER TABLE film_search_sort RENAME TO hidden_film_search_sort');
+ exec(legacy,"UPDATE film_dimension SET value='Жара',source='wikidata',source_version='v1',provenance_json="+q(JSON.stringify({language:'ru',languageBasis:'explicit',languageValue:'Жара'}))+" WHERE dimension='localization' AND film_id="+q(FID));
+ const noIndex=await R.readFilmSearchPolicyProof(envOf(legacy),FID,{titlePolicy:CAND});
+ assert.equal(noIndex.state,'indexless',JSON.stringify(noIndex));
+ assert.equal(noIndex.index,null);
+}
+
+// ---- 13. several Films: match provenance and alphabetical order follow the candidate-derived index; the fixed order orders differently ----
+{
+ const file=database();const env=envOf(file);
+ const mk=(id,tmdb,en,ru)=>{seedFilm(file,id,tmdb);sourceRow(file,id,'tmdb',en,T1);if(ru)ruSource(file,id,'wikidata',ru,T2);exec(file,"INSERT INTO film_alias (film_id,kind,value) VALUES ("+q(id)+",'alternative','classic')");};
+ mk('film:tmdb:1','1','Heat','Жара');mk('film:tmdb:2','2','Alien','Чужой');mk('film:tmdb:3','3','Zulu',null);
+ for(const [id] of [['film:tmdb:1'],['film:tmdb:2'],['film:tmdb:3']])healthyRow(file,'x',id);
+ const run=async(label,title)=>{const r=await R.applyLocalizationReconcile(env,{runId:label,checkpoint:memory(),now:clock,limit:10,...(title?{titlePolicy:title}:{})});assert.equal(r.stopped,null,JSON.stringify(r));};
+ await run('m-fx');
+ const order=async policy=>{const body=await search(file,policy,'classic');return body.items.map(item=>item.film?.id??item.filmId??item.id);};
+ const sorted=async policy=>{const answer=await Reader.filmSearchResponse(env,{q:'classic',sort:'alphabetical'},{authority,displayTitles:ids=>CRM.displayTitles(env,ids,null,{policy})});assert.equal(answer.http,200,JSON.stringify(answer.body));return answer.body.items.map(item=>({id:item.film?.id??item.filmId??item.id,title:item.title?.value??item.title}));};
+ const fixed=await sorted(ACTIVE);
+ assert.deepEqual(fixed.map(item=>item.title),['Alien','Heat','Zulu'],'fixed order: Latin titles alphabetical');
+ await run('m-ru',CAND);
+ const ru=await sorted(CAND);
+ assert.deepEqual(ru.map(item=>item.title),['Zulu','Жара','Чужой'],'candidate: the derived sort keys put the Russian titles in their own alphabetical order after Latin');
+ assert.equal(ru.length,3,'every Film is still found by its alias');
+ const hit=await search(file,CAND,'жара');
+ assert.deepEqual(hit.items.map(item=>item.title?.value??item.title),['Жара'],'a Russian title is matched only for the Film that carries it');
+ // a not-yet-converted Film: matching and order lag its displayed title (wrong hit / missing hit), the stated consequence of the switch-first option
+ const lagging=database();seedFilm(lagging,'film:tmdb:1','1');sourceRow(lagging,'film:tmdb:1','tmdb','Heat',T1);ruSource(lagging,'film:tmdb:1','wikidata','Жара',T2);healthyRow(lagging,'Heat','film:tmdb:1');
+ await R.applyLocalizationReconcile(envOf(lagging),{runId:'lag-fx',checkpoint:memory(),now:clock});
+ const miss=await search(lagging,CAND,'жара'),wrong=await search(lagging,CAND,'heat');
+ assert.deepEqual([miss.items.length,wrong.items.length,(wrong.items[0].title?.value??wrong.items[0].title)],[0,1,'Жара'],'under the candidate an unconverted Film is MISSING for its Russian title and found by a title it no longer displays');
+}
+
+// ---- 14. P1.3a: ordinary producer supersession is NOT reconcile recovery: a recorded reconcile intent re-proves under the policy ITS OWN inputs name ----
+{
+ const file=database();seedPair(file);healthyRow(file,'Heat');const env=envOf(file);
+ const planned=await R.readReconcileIntent(env,FID,{runId:'p-1',at:T3,titlePolicy:CAND});
+ assert.equal(planned.outcome==='stale'||planned.outcome==='index_stale',true);
+ const intent=planned.intent;
+ assert.equal(JSON.stringify(intent.inputs.resolver),JSON.stringify(CAND));
+ // the constant is (conceptually) back on fixed order: nothing compares the intent with the active policy, so an unsettled candidate intent still lands
+ const landed=await R.resumeLocalizationReconcile(env,{intent,checkpoint:memory(),now:clock});
+ assert.equal(dimRow(file).value,'Жара','an unsettled candidate reconcile intent commits under ITS policy even when the active policy differs: it must be drained or disposed of before any switch or rollback, never assumed superseded');
+ assert.ok(landed,'resumed');
+}
 console.log('film-russian-first-integration: ok');
