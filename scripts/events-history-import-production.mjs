@@ -343,12 +343,16 @@ export async function listPrefixInventory(client,prefix,budget=createTailBudget(
    if(budget.expired())throw new OperatorStop('tail_listing_incomplete',3);
    throw error;
   }
+  // A page that came back (or was processed) after the deadline is not accepted: the budget is checked after EVERY response, not only before the next request.
+  if(budget.expired())throw new OperatorStop('tail_listing_incomplete',3);
   if(!page||!Array.isArray(page.objects)||typeof page.truncated!=='boolean')throw new OperatorStop('tail_listing_invalid',3);
   for(const object of page.objects){
    if(typeof object?.key!=='string'||object.key.length>TAIL_MAX_KEY||!object.key.startsWith(prefix)||typeof object.etag!=='string'||!object.etag||object.etag.length>TAIL_MAX_ETAG||!Number.isSafeInteger(object.size)||object.size<0)throw new OperatorStop('tail_listing_invalid',3);
    if(previous!==null&&object.key<=previous)throw new OperatorStop('tail_listing_order',3);
    if(entries.length>=TAIL_MAX_ENTRIES)throw new OperatorStop('tail_listing_incomplete',3);
    previous=object.key;entries.push([object.key,object.etag,object.size]);bytes+=object.size;
+   // an aggregate the validator itself would reject is never emitted
+   if(!Number.isSafeInteger(bytes))throw new OperatorStop('tail_listing_invalid',3);
   }
   if(!page.truncated)break;
   if(typeof page.nextCursor!=='string'||!page.nextCursor||cursors.has(page.nextCursor))throw new OperatorStop('tail_listing_incomplete',3);
@@ -399,6 +403,8 @@ export async function tailInventory({client,baseline=null,now=()=>new Date(),bud
    compare[prefix]={added,removed,changed};
   }
  }
+ // Digest and comparison spend the same budget: a complete answer that was only finished after the deadline is not accepted.
+ if(spend.expired())throw new OperatorStop('tail_listing_incomplete',3);
  const summary={command:'tail-inventory',capturedAt:now().toISOString(),budget:{maxPages:spend.maxPages,pagesUsed:spend.pagesUsed(),deadlineMs:spend.deadlineMs,elapsedMs:spend.elapsedMs()},prefixes:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,{complete:true,pages:prefixes[prefix].pages,count:prefixes[prefix].count,bytes:prefixes[prefix].bytes,sha256:prefixes[prefix].sha256}]))};
  if(baselineBy){
   summary.comparedToBaseline={baselineSha256:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,baselineBy.get(prefix).sha256])),added:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].added.length])),removed:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].removed.length])),changed:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].changed.length]))};
@@ -609,6 +615,8 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  }
  // The promised deadline is enforced before any evidence is accepted or written.
  if(guard){try{guard.assertWithinDeadline();}catch(error){throw stopOf(error,'result_acceptance');}}
+ // The same for the tail inventory: no evidence is accepted or written once its deadline has passed. The synchronous serialization and file write that follow are bounded local output outside this clock.
+ if(tailBudget&&tailBudget.expired())throw stopOf(new OperatorStop('tail_listing_incomplete',3),'result_acceptance');
  const {summary,detail}=outcome;
  if(args.outFile){
   // A local evidence-file failure after a committed operation is not "no write": preserve the actual writeState on the stop.

@@ -163,6 +163,18 @@ const stops=async(fn,reason)=>assert.rejects(fn,error=>error.reason===reason,rea
   await stops(()=>f('https://x/3',{}),'tail_listing_incomplete');
   assert.deepEqual(asked,[1000,100],'the last request is clamped to the 100 ms that remain, never the 30 s default');
  }finally{AbortSignal.timeout=real;}
+ // a final page of the SECOND prefix that returns (is processed) after the deadline is not accepted, even though every earlier check passed
+ let late=0;const lateFinal={calls:0,async list(cursor,prefix){this.calls++;const page=await client(corpus()).list(cursor,prefix);if(prefix===PUB&&!page.truncated)late=5000;return page;}};
+ await stops(()=>tailInventory({client:lateFinal,budget:createTailBudget({maxPages:100,deadlineMs:1000,now:()=>late})}),'tail_listing_incomplete');
+ assert.equal(lateFinal.calls,5,'all five pages were fetched; the late last one is refused, not accepted');
+ // digest/comparison spend the same budget: a complete listing whose acceptance check lands after the deadline is refused (the clock is read through a counter, so it flips AFTER the last page is accepted)
+ let expiredChecks=0;const lastPageOk=createTailBudget({maxPages:100,deadlineMs:1000,now:()=>0});
+ const pageChecks=5*2;lastPageOk.expired=()=>++expiredChecks>pageChecks;
+ await stops(()=>tailInventory({client:client(corpus()),budget:lastPageOk}),'tail_listing_incomplete');
+ assert.equal(expiredChecks,pageChecks+1,'the final acceptance check is the one that refused');
+ // an aggregate byte sum beyond the safe integer range is refused, never emitted as a baseline the validator would reject
+ const huge={async list(){return {objects:[{key:ITEMS+'a',etag:'e',size:Number.MAX_SAFE_INTEGER},{key:ITEMS+'b',etag:'e',size:Number.MAX_SAFE_INTEGER}],truncated:false,nextCursor:null};}};
+ await stops(()=>tailInventory({client:huge}),'tail_listing_invalid');
  // CLI: lowerable with hard ceilings, distinct from the defaults
  assert.equal(parseArgs(['--tail-inventory','--out-file','x']).maxPages,TAIL_DEFAULT_PAGES);
  assert.equal(parseArgs(['--tail-inventory','--out-file','x','--max-pages','7','--tail-deadline-ms','2000']).tailDeadlineMs,2000);
@@ -209,6 +221,10 @@ const stops=async(fn,reason)=>assert.rejects(fn,error=>error.reason===reason,rea
  let clock=0;const bef=log.requests.length;
  await assert.rejects(()=>runEventsHistoryImportProduction({argv:['--tail-inventory','--out-file',path.join(tmp,'wire-dl.json'),'--tail-deadline-ms','1000'],env:ENV,fetchImpl:s3(wireCorpus,{onRequest:n=>{if(n-bef===2)clock=5000;}}),tailNow:()=>clock,out:()=>{}}),error=>error.reason==='tail_listing_incomplete');
  assert.equal(log.requests.length-bef,2,'nothing is dispatched after the deadline');
+ // CLI: the FINAL request (second prefix, last page) returns after the deadline: terminal incomplete, no evidence file, nothing dispatched after it
+ let clockLate=0;const befLate=log.requests.length;
+ await assert.rejects(()=>runEventsHistoryImportProduction({argv:['--tail-inventory','--out-file',path.join(tmp,'wire-late.json'),'--tail-deadline-ms','1000'],env:ENV,fetchImpl:s3(wireCorpus,{onRequest:n=>{if(n-befLate===5)clockLate=5000;}}),tailNow:()=>clockLate,out:()=>{}}),error=>error.reason==='tail_listing_incomplete');
+ assert.equal(log.requests.length-befLate,5,'the final page was requested; none after it');assert.ok(!fs.existsSync(path.join(tmp,'wire-late.json')),'no successful evidence on expiry');
  // an oversized baseline file is refused before it is parsed
  const hugeFile=path.join(tmp,'huge.json');fs.writeFileSync(hugeFile,'{}');fs.truncateSync(hugeFile,257*1024*1024);
  await assert.rejects(()=>runEventsHistoryImportProduction({argv:['--tail-inventory','--out-file',path.join(tmp,'wire-huge.json'),'--baseline-file',hugeFile],env:ENV,fetchImpl:s3(wireCorpus),out:()=>{}}),error=>error.reason==='tail_baseline_invalid');
