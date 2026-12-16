@@ -48,6 +48,8 @@ Preconditions to verify live, each from an authorized read, never from this page
 - no other executor holds the Producer lease for that programme run;
 - the previous passes are not in `receipt_state_conflict`, and no unrelated pending `film_admission` receipt exists.
 
+**Superseded by the AIR-954 gate package:** the additive-wiring-then-fence ordering below is replaced by one reviewed unit that ships the wiring, the `requireExisting` fence on every EPG path (fresh, replay, retry) and the ordinary-plan-to-owed handoff together.
+
 Wiring is one change in `src/canonical-producer-workflow.js`: pass `beforePassComplete` composed of the existing receipt drain and `owedAdmissionGate(scoped, {listed, now, order: generationOrder, admit, clock, deadlineAt, leaseGate})`, and `retainOwn: retainOwedUnit(scoped, {admit})`; the composition must run the receipt drain first and the gate second, as the tests do, and `admit`, `clock`/`deadlineAt` and `leaseGate` must be bound to the instance meter, where `listed` is the raw Watchlist id list of the sealed snapshot. The same retry owner for these units is the existing `retryEpgProducerResultsFenced`; a stage call from the retry entrypoint is part of the same switch.
 
 Compatibility: no schema, flag, Scheduled Task or queue is added. The old live writer (the EPG `film_facts` plan, which creates a Film when it is absent, and the Discovery sweep's direct admission) is not removed by wiring the stage; its retirement is a separate step with its own proof that ordinary runtime no longer depends on it.

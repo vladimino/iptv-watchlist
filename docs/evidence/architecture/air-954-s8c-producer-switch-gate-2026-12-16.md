@@ -54,8 +54,8 @@ Tests required in the eventual PR, on the real offline schema through production
 | Holdpoint | Condition to pass | Read-only evidence |
 | --- | --- | --- |
 | H0 | `producer_identity_unresolved` cause proven, failure fixed, a Producer chain completes a pass for a published run **naturally** | chain status, epoch-end telemetry; no forced run, lease reset, supersede or hold change |
-| H1 | Code of items 1–4 merged and deployed together as one reviewed unit (the fence must not precede the handoff), exact-head CI 4/4 | deployed artifact version equals the merge head |
-| H2 | Version boundary known: read the **deployed artifact** and the actual Producer Workflow instance and lease state. Distinguish an old version that can still write from one that cannot under the existing fences; do not assume old code ends with the published run's lease | instance and lease readback at the operation |
+| H1 | Pre-activation boundary, before the live deploy and read back afterward: read the **deployed artifact** and the actual Producer Workflow instance and lease state. Distinguish an old version that can still write from one that cannot under the existing fences; do not assume old code ends with the published run's lease, and an older instance already fenced from writing need not be artificially drained | instance and lease readback at the operation |
+| H2 | Code of items 1–4 merged and deployed together as one reviewed unit (the fence must not precede the handoff), exact-head CI 4/4 | deployed artifact version equals the merge head |
 | H3 | Natural work only: published run completes; owed units settle once with original facts; no false `current`; no `film_admission` receipt; sibling isolation; a systemic stop, if it occurs naturally, is durable and resumes | authorized reads; no artificial generation, no induced fault (offline fixtures cover faults) |
 
 Stale chains are not terminalized to tidy the ledger; the owner `supersede` operation is used only if the diagnosis proves it necessary, under its own gate.
