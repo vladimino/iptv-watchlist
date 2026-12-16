@@ -156,11 +156,24 @@ export async function assertBound(cutover){
   if(await sectionDigest(cutover.nextFreeze.manifest)!==plan.freezeManifestDigest)throw refuse('freeze_substituted');
   const regenerated=await planPersonalBaseline(cutover.nextFreeze);
   if(regenerated.digest!==nextPlan.digest)throw refuse('plan_not_from_freeze');
-  if(Number(cutover.nextFreeze.manifest?.freeze?.authority?.ratings?.generation)!==Number(plan.freezeGeneration))throw refuse('freeze_generation_mismatch');
+  const authority=cutover.nextFreeze.manifest?.freeze?.authority;
+  if(Number(authority?.ratings?.generation)!==Number(plan.freezeGeneration))throw refuse('freeze_generation_mismatch');
+  // Mandatory fences are derived from the verified freeze, never trusted from the (re-signable) plan.
+  const claims=authority?.claims;
+  const wantClaims=claims?{mode:claims.mode,cutover:claims.cutover,generation:Number(claims.generation)}:null;
+  if(!wantClaims||same(plan.freezeClaims)!==same(wantClaims))throw refuse('freeze_claims_unbound');
+  const wantVersion=Number(authority?.watchlist?.version);
+  if(!Number.isInteger(wantVersion)||plan.freezeWatchlistVersion!==wantVersion)throw refuse('freeze_watchlist_unbound');
+  const stages=plan.approved?.stages;
+  for(const key of ['B','C']){const row=stages?.[key];if(!row||typeof row.state!=='string'||![row.n,row.generation].every(Number.isInteger))throw refuse('stage_pins_required');}
+  if(!cutover.approved?.stages)throw refuse('stage_pins_required');
+  if(Number(plan.approved.ratingsGeneration)!==Number(plan.freezeGeneration))throw refuse('generation_unpinned');
+  if(!cutover.delta?.safeForCatchUp)throw refuse('delta_blocked');
  }
  if(Number(cutover.approved?.ratingsGeneration)!==Number(plan.approved.ratingsGeneration))throw refuse('generation_unpinned');
  const legacyDigest=await sectionDigest({legacyFacts:cutover.approved?.listing?.legacyFacts});
  if(legacyDigest!==plan.approved.listing.legacyDigest)throw refuse('listing_inventory_required');
+ if(plan.synthetic!==true&&same(await pinsOf(cutover.approved))!==same(plan.approved))throw refuse('approved_image_mismatch');
  return view;
 }
 

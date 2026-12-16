@@ -19,6 +19,7 @@ import {applyCatchUp,assertBound,classifyAttempt,flipStageA} from '../src/person
 import {verifyPackage} from '../src/personal-baseline-import.js';
 import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
 import {createD1Adapter} from './d1-adapter.mjs';
+import {readPrivateFile} from './private-file-read.mjs';
 import {createPublishedBinding,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark} from './published-epg-production.mjs';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
@@ -80,12 +81,8 @@ export async function acceptCutover(cutover,{expectDigest,closureDigest,captureS
  await assertBound(cutover);
  return true;
 }
-// The retained capture is a separate private regular file: not a symlink, no group/other permission bits, bounded size. Its bytes are never read from the cutover JSON.
-export function readPrivate(file){
- const link=fs.lstatSync(file);
- if(!link.isFile()||link.isSymbolicLink()||(link.mode&0o077)!==0||link.size>64*1024*1024)throw new Error('retained_unreadable');
- return new Uint8Array(fs.readFileSync(file));
-}
+// The retained capture is a separate private regular file, read by the shared descriptor-based reader (scripts/private-file-read.mjs): check and read address the same object.
+export const readPrivate=readPrivateFile;
 const invoked=process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
 const args=process.argv.slice(2);
 if(invoked){

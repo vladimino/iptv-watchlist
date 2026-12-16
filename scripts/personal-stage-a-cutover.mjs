@@ -4,6 +4,7 @@
 // There is no synthetic switch: a boolean or a copied digest constant is not proof, and this script never supplies one.
 // Catch-up and the flip are the owner-gated operator in scripts/personal-stage-a-production.mjs, not this planner.
 import fs from 'node:fs';
+import {readPrivateFile} from './private-file-read.mjs';
 import {planStageACutover} from '../src/personal-baseline-stage-a-cutover.js';
 
 const args=process.argv.slice(2);
@@ -16,9 +17,8 @@ if(args[0]==='plan-recovered'){
   console.error('usage: node scripts/personal-stage-a-cutover.mjs plan-recovered <next-plan.json> --retained <capture file> --capture-sha256 <hex> --pins <pins.json> --freeze <freeze.json>');
   process.exit(2);
  }
- const stat=fs.lstatSync(flag('--retained'));
- if(!stat.isFile()||stat.isSymbolicLink()||(stat.mode&0o077)!==0||stat.size>64*1024*1024){console.error('retained_unreadable');process.exit(2);}
- const bytes=new Uint8Array(fs.readFileSync(flag('--retained')));
+ let bytes;
+ try{bytes=readPrivateFile(flag('--retained'));}catch{console.error('retained_unreadable');process.exit(2);}
  const artifact=await planStageACutover(null,JSON.parse(fs.readFileSync(args[1],'utf8')),{approved:JSON.parse(fs.readFileSync(flag('--pins'),'utf8')),nextFreeze:JSON.parse(fs.readFileSync(flag('--freeze'),'utf8')),recovered:{bytes,captureSha256:flag('--capture-sha256')}});
  delete artifact.recovered;
  process.stdout.write(JSON.stringify(artifact)+'\n');

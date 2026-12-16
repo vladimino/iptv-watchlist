@@ -12,6 +12,7 @@ import {collectRecoveryCapture,recoverFromCapture} from '../src/personal-baselin
 import {observe} from '../src/personal-facts.js';
 import {planStageACutover,applyCatchUp,proveParity,flipStageA,assertBound,SYNTHETIC,RECOVERED_TEST,PersonalCutoverError} from '../src/personal-baseline-stage-a-cutover.js';
 import {executionClosure,acceptCutover,readPrivate} from '../scripts/personal-stage-a-production.mjs';
+import {readPrivateFile} from '../scripts/private-file-read.mjs';
 import {spawnSync} from 'node:child_process';
 import {world,sql,rows} from './personal-facts-support.mjs';
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
@@ -148,6 +149,25 @@ assert.equal(view.kind,'recovered');assert.equal(view.facts.length,base.plannedF
  assert.equal(await code(async()=>assertBound(await resigned(c=>{c.plan.basePlanDigest=hex('7');}))),'base_variant_mixed');
  assert.equal(await code(async()=>assertBound(await resigned(c=>{c.plan.synthetic=true;}))),'recovered_synthetic_refused');
  assert.equal(await code(async()=>assertBound(await resigned(c=>{c.plan.nextPlanDigest=hex('8');}))),'plan_substituted');
+
+ // mandatory fences are derived from the verified freeze and checked at the shared boundary, for BOTH variants, before any database access
+ for(const [name,source,fresh] of [['recovered',cutover,()=>({recovered:recoveredOf()})],['original',originalCutover,()=>({})]]){
+  const sign=async mutate=>{const c={...source,...fresh(),plan:JSON.parse(JSON.stringify(source.plan)),approved:JSON.parse(JSON.stringify(source.approved))};mutate(c);const {digest:_,...r}=c.plan;c.plan.digest=await sectionDigest(r);return c;};
+  const cases=[
+   ['freeze_claims_unbound',c=>{c.plan.freezeClaims=null;}],
+   ['freeze_claims_unbound',c=>{c.plan.freezeClaims={...c.plan.freezeClaims,generation:99};}],
+   ['freeze_watchlist_unbound',c=>{c.plan.freezeWatchlistVersion=null;}],
+   ['stage_pins_required',c=>{delete c.plan.approved.stages;}],
+   ['stage_pins_required',c=>{delete c.plan.approved.stages.C;}],
+   ['generation_unpinned',c=>{c.approved.ratingsGeneration=c.plan.approved.ratingsGeneration=c.plan.freezeGeneration+1;}],
+  ];
+  for(const [want,mutate] of cases){
+   assert.equal(await code(async()=>assertBound(await sign(mutate))),want,name+' '+want);
+   assert.equal(await code(async()=>applyCatchUp(noDb,await sign(mutate),{at:AT})),want,name+' catch-up refuses before the database');
+   assert.equal(await code(async()=>flipStageA(noDb,await sign(mutate),{at:AT})),want,name+' flip refuses before the database');
+  }
+  assert.equal(await code(async()=>assertBound(await sign(c=>{c.approved.stages.B={...c.approved.stages.B,generation:42};}))),'approved_image_mismatch',name+' approved image');
+ }
  assert.equal(await code(()=>applyCatchUp(noDb,tamper(c=>{c.recovered.bytes=new Uint8Array(bytes).fill(0);}),{at:AT})),'capture_provenance','catch-up refuses before touching the database');
  assert.equal(await code(()=>flipStageA(noDb,tamper(c=>{c.recovered=null;}),{at:AT})),'recovered_input_required','the flip refuses before touching the database');
  assert.equal(await code(()=>proveParity(noDb,tamper(c=>{c.recovered=null;}))),'recovered_input_required');
@@ -203,6 +223,19 @@ assert.equal(view.kind,'recovered');assert.equal(view.facts.length,base.plannedF
  assert.throws(()=>readPrivate(open),/retained_unreadable/);
  const link=path.join(dir,'link.json');fs.symlinkSync(good,link);
  assert.throws(()=>readPrivate(link),/retained_unreadable/);
+  const dirLike=path.join(dir,'sub');fs.mkdirSync(dirLike,{mode:0o700});
+ assert.throws(()=>readPrivate(dirLike),/retained_unreadable/,'a directory is not a regular file');
+ assert.throws(()=>readPrivate(path.join(dir,'missing.json')),/retained_unreadable/);
+ const fifo=path.join(dir,'fifo');if(spawnSync('mkfifo',[fifo]).status===0)assert.throws(()=>readPrivate(fifo),/retained_unreadable/,'a FIFO is refused without blocking');
+ assert.throws(()=>readPrivateFile(good,{maxBytes:bytes.length-1}),/retained_unreadable/,'a file over the bound is refused');
+ assert.equal(readPrivateFile(good,{maxBytes:bytes.length}).length,bytes.length);
+ // growth after the descriptor check is still bounded: the read loop itself enforces the limit
+ const growing={...fs,fstatSync:fd=>({...fs.fstatSync(fd),size:1,isFile:()=>true,mode:0o100600})};
+ assert.throws(()=>readPrivateFile(good,{maxBytes:10,fsImpl:growing}),/retained_unreadable/,'a file larger than its stat says is bounded by the loop');
+ // the descriptor, not the pathname, is validated: a swap after open cannot change the object that was checked
+ let closed=0;const spy={...fs,closeSync:fd=>{closed++;return fs.closeSync(fd);}};
+ readPrivateFile(good,{fsImpl:spy});assert.equal(closed,1);
+ assert.throws(()=>readPrivateFile(open,{fsImpl:spy}),/retained_unreadable/);assert.equal(closed,2,'the descriptor is closed on every path');
  // the planner CLI emits no bytes and no synthetic switch
  fs.writeFileSync(path.join(dir,'next.json'),JSON.stringify(next));fs.writeFileSync(path.join(dir,'pins.json'),JSON.stringify(approved));fs.writeFileSync(path.join(dir,'freeze.json'),JSON.stringify(nextFreeze));
  const cli=(...extra)=>spawnSync(process.execPath,['scripts/personal-stage-a-cutover.mjs','plan-recovered',path.join(dir,'next.json'),'--retained',good,'--capture-sha256',captureSha256,'--pins',path.join(dir,'pins.json'),'--freeze',path.join(dir,'freeze.json'),...extra],{encoding:'utf8'});
