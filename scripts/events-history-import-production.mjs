@@ -215,7 +215,7 @@ export function pinReport(){
 
 // ---- argument parsing: exact, one command, write gates before anything is opened ----
 const COMMAND_FLAGS=Object.freeze({'--status':'status','--pins':'pins','--measure':'measure','--decisions':'decisions','--listing':'listing','--read':'read','--apply':'apply','--record-conflict':'record-conflict','--record-exception':'record-exception','--exceptions-apply':'exceptions-apply','--parity':'parity','--legacy-link':'legacy-link','--readiness':'readiness','--tail-inventory':'tail-inventory'});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile','--parity-deadline-ms':'parityDeadlineMs'});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile','--tail-deadline-ms':'tailDeadlineMs','--parity-deadline-ms':'parityDeadlineMs'});
 const usage=()=>new OperatorStop('usage',2);
 const boundedInt=(value,fallback,hard,name)=>{
  if(value===undefined)return fallback;
@@ -247,7 +247,7 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
  const args={command,...seen};
  args.maxRows=boundedInt(seen.maxRows,DEFAULT_MAX_ROWS,HARD_MAX_ROWS,'max_rows');
  args.pageSize=boundedInt(seen.pageSize,DEFAULT_PAGE_SIZE,HARD_PAGE_SIZE,'page_size');
- args.maxPages=seen.maxPages===undefined?null:boundedInt(seen.maxPages,null,1000,'max_pages');
+ args.maxPages=seen.maxPages===undefined||command==='tail-inventory'?null:boundedInt(seen.maxPages,null,1000,'max_pages');
  if(seen.after!==undefined&&!seen.after.startsWith(KEY_PREFIX))throw new OperatorStop('after_invalid',2);
  if(seen.target!==undefined&&seen.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
  const isWrite=WRITE_COMMANDS.includes(command);
@@ -276,7 +276,12 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
   }
  }else if(seen.key!==undefined||seen.etag!==undefined||seen.decision!==undefined||seen.registerAlias!==undefined||seen.approvalSource!==undefined)throw usage();
  if(command==='tail-inventory'&&!seen.outFile)throw new OperatorStop('out_file_required',2);
- if(seen.baselineFile!==undefined&&command!=='tail-inventory')throw usage();
+ if((seen.baselineFile!==undefined||seen.tailDeadlineMs!==undefined)&&command!=='tail-inventory')throw usage();
+ if(command==='tail-inventory'){
+  // caller-LOWERABLE budgets with hard ceilings: the defaults are the command's own safety bounds, never the L3 window budget
+  args.maxPages=boundedInt(seen.maxPages,TAIL_DEFAULT_PAGES,TAIL_HARD_PAGES,'max_pages');
+  args.tailDeadlineMs=boundedInt(seen.tailDeadlineMs,TAIL_DEFAULT_DEADLINE_MS,TAIL_HARD_DEADLINE_MS,'tail_deadline_ms');
+ }
  if(seen.parityDeadlineMs!==undefined){
   if(command!=='parity')throw usage();
   // LOWER-ONLY: the delivered PARITY_POLICY.deadlineMs is the ceiling; the flag can only shorten the budget of one read-only run.
@@ -287,7 +292,7 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
  if(!['read','apply'].includes(command)&&(seen.after!==undefined||seen.carryFile!==undefined))throw usage();
  if(seen.maxRows!==undefined&&!['read','apply'].includes(command))throw usage();
  if(seen.pageSize!==undefined&&!['read','apply'].includes(command))throw usage();
- if(seen.maxPages!==undefined&&command!=='listing')throw usage();
+ if(seen.maxPages!==undefined&&command!=='listing'&&command!=='tail-inventory')throw usage();
  return args;
 }
 
@@ -299,47 +304,88 @@ const byKind=list=>{
 };
 // ---- the read-only TAIL INVENTORY (AIR-720) --------------------------------------------------------------------------------------------------------
 // The post-switch tail check is NOT a verification import pass (that is a write command and refuses after the switch). This is a genuinely read-only listing of BOTH legacy prefixes
-// (`events/items/` and `events/pub/`): a strict, zero-retry R2 list, explicit completeness (a page cap that is reached, a repeated cursor, an out-of-prefix, duplicate or unordered key is a stop,
-// never a partial answer), and a deterministic digest per prefix. Captured once before the switch (after the final pass, under the closed fence) and run again after it with `--baseline-file`, it
-// proves that no legacy key was added, removed or changed. It touches no D1 table and no import manifest. Evidence stays in a private exclusive file.
+// (`events/items/` and `events/pub/`): a strict, zero-retry R2 list under an enforceable BUDGET (a total page cap across both prefixes and a total deadline that also clamps the last request; reaching
+// either is a terminal `tail_listing_incomplete` refusal, never a partial answer and never a retry), explicit completeness, and a deterministic digest per prefix over an unambiguous canonical encoding.
+// Captured once before the switch under the accepted final fenced pass and run again after it with `--baseline-file`, it reports whether any legacy key was added, removed or changed under either prefix.
+// It is EVIDENCE of a key/etag/size difference, never proof of quiescence (the carrier and the positive drain are the fence). It touches no D1 table and no import manifest. The defaults below are the
+// command's own safety bounds and are explicitly NOT the L3 window budget: the E4 plan passes lower values derived from its own end-to-end clock.
 export const TAIL_PREFIXES=Object.freeze(['events/items/','events/pub/']);
-export const TAIL_MAX_PAGES=5000;
-export async function listPrefixInventory(client,prefix){
- const entries=[];let cursor=null,pages=0,previous=null;const cursors=new Set();
+export const TAIL_DEFAULT_PAGES=100,TAIL_HARD_PAGES=5000,TAIL_DEFAULT_DEADLINE_MS=10*60*1000,TAIL_HARD_DEADLINE_MS=30*60*1000;
+export const TAIL_MAX_ENTRIES=1000000,TAIL_MAX_KEY=1024,TAIL_MAX_ETAG=512,TAIL_MAX_BASELINE_BYTES=256*1024*1024;
+const tailPlain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const tailLine=([key,etag,size])=>JSON.stringify([key,etag,size])+'\n';
+const tailDigest=entries=>{const digest=createHash('sha256');for(const entry of entries)digest.update(tailLine(entry));return digest.digest('hex');};
+export function createTailBudget({maxPages=TAIL_DEFAULT_PAGES,deadlineMs=TAIL_DEFAULT_DEADLINE_MS,now=Date.now}={}){
+ const started=now();let pages=0;
+ return {maxPages,deadlineMs,
+  pagesUsed:()=>pages,
+  remainingMs:()=>deadlineMs-(now()-started),
+  expired(){return this.remainingMs()<=0;},
+  takePage(){if(pages>=maxPages||this.expired())throw new OperatorStop('tail_listing_incomplete',3);pages++;},
+  elapsedMs:()=>now()-started};
+}
+// The R2 transport of this command only: every request gets a fresh signal clamped to the REMAINING budget (the last request cannot outlive the deadline) and nothing is dispatched after it.
+export function createTailDeadlineFetch(fetchImpl,budget,attemptTimeoutMs=R2_TIMEOUT_MS){
+ return async(url,init={})=>{
+  const remaining=budget.remainingMs();
+  if(remaining<=0)throw new OperatorStop('tail_listing_incomplete',3);
+  return fetchImpl(url,{...init,signal:AbortSignal.timeout(Math.max(1,Math.min(attemptTimeoutMs,remaining)))});
+ };
+}
+export async function listPrefixInventory(client,prefix,budget=createTailBudget()){
+ const entries=[];let cursor=null,pages=0,previous=null,bytes=0;const cursors=new Set();
  for(;;){
-  if(++pages>TAIL_MAX_PAGES)throw new OperatorStop('tail_listing_incomplete',3);
-  const page=await client.list(cursor,prefix);
-  if(!page||!Array.isArray(page.objects))throw new OperatorStop('tail_listing_invalid',3);
+  budget.takePage();pages++;
+  let page;
+  try{page=await client.list(cursor,prefix);}
+  catch(error){
+   // a request that the clamped deadline aborted is the terminal incomplete refusal, not a generic network stop
+   if(budget.expired())throw new OperatorStop('tail_listing_incomplete',3);
+   throw error;
+  }
+  if(!page||!Array.isArray(page.objects)||typeof page.truncated!=='boolean')throw new OperatorStop('tail_listing_invalid',3);
   for(const object of page.objects){
-   if(typeof object.key!=='string'||!object.key.startsWith(prefix)||!object.etag||!Number.isSafeInteger(object.size)||object.size<0)throw new OperatorStop('tail_listing_invalid',3);
+   if(typeof object?.key!=='string'||object.key.length>TAIL_MAX_KEY||!object.key.startsWith(prefix)||typeof object.etag!=='string'||!object.etag||object.etag.length>TAIL_MAX_ETAG||!Number.isSafeInteger(object.size)||object.size<0)throw new OperatorStop('tail_listing_invalid',3);
    if(previous!==null&&object.key<=previous)throw new OperatorStop('tail_listing_order',3);
-   previous=object.key;entries.push([object.key,object.etag,object.size]);
+   if(entries.length>=TAIL_MAX_ENTRIES)throw new OperatorStop('tail_listing_incomplete',3);
+   previous=object.key;entries.push([object.key,object.etag,object.size]);bytes+=object.size;
   }
   if(!page.truncated)break;
-  if(!page.nextCursor||cursors.has(page.nextCursor))throw new OperatorStop('tail_listing_incomplete',3);
+  if(typeof page.nextCursor!=='string'||!page.nextCursor||cursors.has(page.nextCursor))throw new OperatorStop('tail_listing_incomplete',3);
   cursors.add(page.nextCursor);cursor=page.nextCursor;
  }
- const digest=createHash('sha256');
- for(const [key,etag,size] of entries)digest.update(key+'\t'+etag+'\t'+size+'\n');
- return {prefix,complete:true,pages,count:entries.length,bytes:entries.reduce((sum,entry)=>sum+entry[2],0),sha256:digest.digest('hex'),entries};
+ return {prefix,complete:true,pages,count:entries.length,bytes,sha256:tailDigest(entries),entries};
 }
-const inventoryDigest=entries=>{const digest=createHash('sha256');for(const [key,etag,size] of entries)digest.update(key+'\t'+etag+'\t'+size+'\n');return digest.digest('hex');};
+// STRICT baseline validation: the file is hostile input until proven. Exact shape, only the two prefixes, every tuple exactly [key,etag,size], keys within their prefix and STRICTLY increasing (so unique),
+// typed non-empty bounded etag, safe integer size, an explicit boolean `complete:true`, and `pages`, `count`, `bytes` consistent with the entries; the digest is recomputed over the canonical encoding.
 function validateBaseline(baseline){
- if(!baseline||baseline.command!=='tail-inventory'||!baseline.detail||typeof baseline.detail!=='object'||baseline.detail.differences!==undefined)throw new OperatorStop('tail_baseline_invalid',2);
+ const bad=()=>new OperatorStop('tail_baseline_invalid',2);
+ if(!tailPlain(baseline)||baseline.command!=='tail-inventory'||!tailPlain(baseline.detail)||baseline.detail.differences!==undefined||!tailPlain(baseline.detail.prefixes))throw bad();
+ const keys=Object.keys(baseline.detail.prefixes);
+ if(keys.length!==TAIL_PREFIXES.length||!TAIL_PREFIXES.every(prefix=>keys.includes(prefix)))throw bad();
  const byPrefix=new Map();
  for(const prefix of TAIL_PREFIXES){
-  const item=baseline.detail.prefixes?.[prefix];
-  if(!item||item.complete!==true||!Array.isArray(item.entries)||item.count!==item.entries.length||inventoryDigest(item.entries)!==item.sha256)throw new OperatorStop('tail_baseline_invalid',2);
+  const item=baseline.detail.prefixes[prefix];
+  if(!tailPlain(item)||item.prefix!==prefix||item.complete!==true||!Array.isArray(item.entries)||item.entries.length>TAIL_MAX_ENTRIES)throw bad();
+  if(!Number.isSafeInteger(item.pages)||item.pages<1||!Number.isSafeInteger(item.count)||item.count!==item.entries.length||!Number.isSafeInteger(item.bytes)||item.bytes<0)throw bad();
+  let previous=null,bytes=0;
+  for(const entry of item.entries){
+   if(!Array.isArray(entry)||entry.length!==3||typeof entry[0]!=='string'||entry[0].length>TAIL_MAX_KEY||!entry[0].startsWith(prefix)||typeof entry[1]!=='string'||!entry[1]||entry[1].length>TAIL_MAX_ETAG||!Number.isSafeInteger(entry[2])||entry[2]<0)throw bad();
+   if(previous!==null&&entry[0]<=previous)throw bad();
+   previous=entry[0];bytes+=entry[2];
+  }
+  if(bytes!==item.bytes||typeof item.sha256!=='string'||tailDigest(item.entries)!==item.sha256)throw bad();
   byPrefix.set(prefix,item);
  }
  return byPrefix;
 }
-export async function tailInventory({client,baseline=null,now=()=>new Date()}={}){
+export async function tailInventory({client,baseline=null,now=()=>new Date(),budget=null}={}){
  if(!client||typeof client.list!=='function')throw new OperatorStop('tail_inventory_wiring',3);
  const baselineBy=baseline?validateBaseline(baseline):null;
+ const spend=budget??createTailBudget();
  const prefixes={},compare={};
  for(const prefix of TAIL_PREFIXES){
-  const current=await listPrefixInventory(client,prefix);
+  const current=await listPrefixInventory(client,prefix,spend);
   prefixes[prefix]=current;
   if(baselineBy){
    const old=new Map(baselineBy.get(prefix).entries.map(([key,etag,size])=>[key,[etag,size]]));
@@ -353,14 +399,14 @@ export async function tailInventory({client,baseline=null,now=()=>new Date()}={}
    compare[prefix]={added,removed,changed};
   }
  }
- const summary={command:'tail-inventory',capturedAt:now().toISOString(),prefixes:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,{complete:true,pages:prefixes[prefix].pages,count:prefixes[prefix].count,bytes:prefixes[prefix].bytes,sha256:prefixes[prefix].sha256}]))};
+ const summary={command:'tail-inventory',capturedAt:now().toISOString(),budget:{maxPages:spend.maxPages,pagesUsed:spend.pagesUsed(),deadlineMs:spend.deadlineMs,elapsedMs:spend.elapsedMs()},prefixes:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,{complete:true,pages:prefixes[prefix].pages,count:prefixes[prefix].count,bytes:prefixes[prefix].bytes,sha256:prefixes[prefix].sha256}]))};
  if(baselineBy){
   summary.comparedToBaseline={baselineSha256:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,baselineBy.get(prefix).sha256])),added:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].added.length])),removed:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].removed.length])),changed:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].changed.length]))};
   summary.ok=TAIL_PREFIXES.every(prefix=>compare[prefix].added.length===0&&compare[prefix].removed.length===0&&compare[prefix].changed.length===0);
  }
  return {summary,detail:{prefixes,...(baselineBy?{differences:compare}:{})}};
 }
-export async function executeImportCommand({args,env,source,queue=null,carry=null,legacyLink=null,parity=null,baseline=null}={}){
+export async function executeImportCommand({args,env,source,queue=null,carry=null,legacyLink=null,parity=null,baseline=null,budget=null}={}){
  const command=args?.command;
  switch(command){
   case 'pins':{
@@ -442,7 +488,7 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
    const summary={command,ok:full.ok,pass:full.pass,checked:full.checked,mismatchCount:full.mismatches.length,mismatchesByKind:byKind(full.mismatches),order:full.order};
    return {summary,detail:full};
   }
-  case 'tail-inventory':return tailInventory({client:source,baseline});
+  case 'tail-inventory':return tailInventory({client:source,baseline,budget});
   case 'legacy-link':{
    const full=await legacyLinkDisposition(env,queue);
    const summary={command,candidates:full.candidates,noMatch:full.noMatch,match:full.match,settled:full.settled};
@@ -466,6 +512,12 @@ function readJsonFile(file){
  try{parsed=JSON.parse(fs.readFileSync(file,'utf8'));}
  catch{throw new OperatorStop('input_file_unreadable',2);}
  return parsed?.detail??parsed;
+}
+function unwrapBaseline(file){
+ // proportionate input bound BEFORE the file is read or parsed
+ try{if(fs.statSync(file).size>TAIL_MAX_BASELINE_BYTES)throw new OperatorStop('tail_baseline_invalid',2);}
+ catch(error){if(error instanceof OperatorStop)throw error;throw new OperatorStop('input_file_unreadable',2);}
+ return unwrapWhole(file);
 }
 function unwrapWhole(file){
  let parsed;
@@ -512,14 +564,16 @@ function openProductionSource(env,fetchImpl,command=null){
   const client=createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS});
  return command==='tail-inventory'?client:r2Source(client);
 }
-export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs}={}){
+export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,tailNow=Date.now,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs}={}){
  const args=parseArgs(argv);
  const needsBinding=['status','decisions','listing','read','apply','record-conflict','record-exception','exceptions-apply','parity','legacy-link','readiness'].includes(args.command);
  const needsSource=['measure','listing','read','apply','parity','tail-inventory'].includes(args.command);
  const ctx={writeState:'none'};
  // `--parity` only: bounded read retry, a read-only proof for every request, a retry budget and a deadline, and sanitized diagnostics. Every other command keeps zero retries.
  const guard=args.command==='parity'?createParityGuard({policy:args.parityDeadlineMs?{...parityPolicy,deadlineMs:Math.min(parityPolicy.deadlineMs,args.parityDeadlineMs)}:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
- const wireFetch=guard?guard.wrapFetch(fetchImpl):fetchImpl;
+ // `--tail-inventory` only: the budget (total pages, total deadline) and the R2 transport that clamps every request to what is left of it.
+ const tailBudget=args.command==='tail-inventory'?createTailBudget({maxPages:args.maxPages,deadlineMs:args.tailDeadlineMs,now:tailNow}):null;
+ const wireFetch=guard?guard.wrapFetch(fetchImpl):tailBudget?createTailDeadlineFetch(fetchImpl,tailBudget):fetchImpl;
  // A stop raised INSIDE the guarded transport (budget, deadline, accounting, read-only proof) is masked by the adapters as `network`: the guard's own terminal stop wins.
  const stopOf=(error,phase)=>{
   const stop=(guard&&guard.stopFor(error))||stopFor(error);
@@ -544,10 +598,10 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  const queue=args.command==='legacy-link'?readJsonFile(args.queueFile):null;
  const legacyLink=args.command==='readiness'?unwrapResultFile(args.legacyLinkFile):null;
  const parity=args.command==='readiness'?unwrapResultFile(args.parityFile):null;
- const baseline=args.command==='tail-inventory'&&args.baselineFile?unwrapWhole(args.baselineFile):null;
+ const baseline=args.command==='tail-inventory'&&args.baselineFile?unwrapBaseline(args.baselineFile):null;
  let outcome;
  try{
-  outcome=await executeImportCommand({args,env:resolvedBinding?{DB:resolvedBinding.DB??resolvedBinding}:null,source:resolvedSource,queue,carry,legacyLink,parity,baseline});
+  outcome=await executeImportCommand({args,env:resolvedBinding?{DB:resolvedBinding.DB??resolvedBinding}:null,source:resolvedSource,queue,carry,legacyLink,parity,baseline,budget:tailBudget});
  }catch(error){
   const stop=stopOf(error,'command');
   if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
