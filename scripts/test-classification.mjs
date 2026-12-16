@@ -1026,6 +1026,9 @@ export const FILES={
  "personal-baseline-import.mjs": {
   "suite": "core"
  },
+ "personal-baseline-retention.mjs": {
+  "suite": "core"
+ },
  "personal-stage-a-cutover.mjs": {
   "suite": "core"
  },
