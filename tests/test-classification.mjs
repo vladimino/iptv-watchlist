@@ -21,8 +21,8 @@ const SCENARIOS={
  'footer-resilience-silent-source':{file:'footer-resilience.mjs',marker:'took<3000'},
  'owner-limbo-memory-production-size':{file:'footer-memory.mjs',marker:'result.d1Queries<=400'},
  'prediction-p17e-production-size':{file:'prediction-p17e-profile.mjs',marker:"under 1,000 D1 queries per invocation: '+result.d1Invocations"},
- 'canonical-producer-budget-narrow-3200':{file:'canonical-producer-budget.mjs',marker:'3200 repeats the lost-receipt recovery'},
- 'canonical-producer-budget-boundary-2300':{file:'canonical-producer-budget-boundaries.mjs',marker:'limit 2300 repeats the three boundary shapes'},
+ 'canonical-producer-budget-narrow-3200':{file:'canonical-producer-budget.mjs',marker:'await lostReceipts(3200)'},
+ 'canonical-producer-budget-boundary-2300':{file:'canonical-producer-budget-boundaries.mjs',marker:'boundaryShapes(await boundaryAt(2300))'},
  'canonical-producer-stage3-long-walk':{file:'canonical-producer-stage3-matrix.mjs',marker:'more than 70 healthy hand-offs'},
  'canonical-producer-stage3-credit-reset':{file:'canonical-producer-stage3-matrix.mjs',marker:'more than three hand-offs'},
  'film-aggregate-ancestry-scale':{file:'film-aggregate.mjs',marker:'the work grows with the fan-out'},
@@ -128,6 +128,18 @@ for(const [id,spec] of Object.entries(SCENARIOS)){
  const span=callback(source,id);
  assert.ok(span.body.includes(spec.marker),id+' keeps its check');
  assert.ok(!(source.slice(0,span.start)+source.slice(span.end+1)).includes(spec.marker),id+' is not also asserted in the core path');
+}
+
+// #1622 cleanup: a marker names the real gated call, so removing that call (leaving the callback body otherwise intact) must be caught by the same check the loop above applies.
+for(const id of ['canonical-producer-budget-narrow-3200','canonical-producer-budget-boundary-2300']){
+ const spec=SCENARIOS[id];
+ assert.ok(!/assert\.ok\(true/.test(spec.marker),id+' marker is a call, not a placeholder assertion');
+ const source=readFileSync(path.join('tests',spec.file),'utf8');
+ const span=callback(source,id);
+ const mutated=source.slice(0,span.start)+'{}'+source.slice(span.end+1);
+ const mutatedSpan=callback(mutated,id);
+ assert.ok(!mutatedSpan.body.includes(spec.marker),id+' mutant: the real call is gone');
+ assert.ok(span.body.includes(spec.marker),id+' original keeps the real call');
 }
 
 // Known core-path shapes only. This is not a JavaScript parser and does not detect an arbitrary expensive workload.
