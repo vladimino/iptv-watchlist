@@ -34,7 +34,7 @@
 import {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
-import {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICIES,FILM_TITLE_POLICY,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
+import {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
 import {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken} from './film-localization-projection.js';
 import {LOCALIZATION_ROW,readLocalizationSnapshot} from './canonical-film-writers.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
@@ -824,33 +824,24 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
  return out;
 }
 
-// AIR-935 S3a: is the pre-image a restore would write compatible with the running policy? Proved from existing evidence only, no schema: re-derive the unit (projection row and, for a version 2 intent, the
-// index unit) of the Film as it stands NOW under the running policy and under each other known policy. (1) If every known policy derives the same unit, the Film is policy-neutral and any restore stays the
-// policy-neutral exact-image restore it always was. (2) Otherwise the pre-image must EQUAL the unit the running policy derives; a pre-image equal to another policy's unit (cross-policy) or to neither
-// (unproven) is refused. A Film that is not at the intent's post-revision, or absent, is left to the existing moved/absent refusals. The projection is compared on the columns the resolver decides.
+// AIR-935 S3a: is the pre-image a restore would write compatible with the running policy? Proved from existing evidence only, no schema. The Film as it stands NOW is re-derived under the running policy
+// (projection row and, for a version 2 intent, the index unit); the pre-image is compatible only when it EQUALS that unit. A pre-image equal to another policy's unit, to a historical unit whose evidence has
+// since changed, or to none is unproved and refused, even when every policy agrees today: current neutrality is not proof about a historical image. The only policy-independent images are the ones that carry no
+// policy-derived content by construction, and each is justified explicitly: an ABSENT projection row (the restore deletes the row the reconciler created), a projection row of the `owner` or `reviewed` tier (those tiers
+// precede every automatic policy, so the image is the same under both) and an EMPTY index pre-image (no term, no sort: the unit was never written); none of them can install another policy's title or terms. A Film that is not at the intent's post-revision, or absent, is left to the existing moved/absent refusals. The projection is compared on the columns
+// the resolver decides.
 const POLICY_COLUMNS=['source','value','authority'];
 const unitKey=image=>image?Object.fromEntries(POLICY_COLUMNS.map(name=>[name,image[name]??null])):null;
-const sameUnit=(a,b)=>canonicalJson(a.projection)===canonicalJson(b.projection)&&(a.index===null||b.index===null||sameFilmSearchIndexImage(a.index,b.index));
 async function restorePolicyCompatible(env,intent,titlePolicy){
- const running=titlePolicy??ACTIVE_FILM_TITLE_POLICY;
- const unitUnder=async policy=>{
-  const read=await readReconcilePlan(env,intent.id,{at:intent.at,policy});
-  if(!read.snapshot||read.snapshot.revision!==intent.postRevision)return null;
-  const row=read.plan.state==='write'?read.plan.postImage:imageOf(read.snapshot.dimensions.localization);
-  return {projection:unitKey(row),index:read.index?read.index.postImage:null};
- };
- const mine=await unitUnder(running);
- if(!mine)return true;
- let neutral=true;
- for(const other of FILM_TITLE_POLICIES){
-  if(filmTitlePolicyId(other)===filmTitlePolicyId(running))continue;
-  const theirs=await unitUnder(other);
-  if(theirs&&!sameUnit(mine,theirs))neutral=false;
- }
- if(neutral)return true;
- // An EMPTY index pre-image (no terms, no sort: the unit was never written) carries no policy and is not compared; any written pre-image index must equal the running policy's unit.
- const preIndex=intent.version===2&&intent.indexPreImage&&(intent.indexPreImage.terms?.length||intent.indexPreImage.sort)?intent.indexPreImage:null;
- return sameUnit(mine,{projection:unitKey(intent.preImage),index:preIndex});
+ const read=await readReconcilePlan(env,intent.id,{at:intent.at,policy:titlePolicy??ACTIVE_FILM_TITLE_POLICY});
+ if(!read.snapshot||read.snapshot.revision!==intent.postRevision)return true;
+ const row=read.plan.state==='write'?read.plan.postImage:imageOf(read.snapshot.dimensions.localization);
+ const tierOwned=intent.preImage&&(intent.preImage.authority==='owner'||intent.preImage.authority==='reviewed');
+ const projectionOk=intent.preImage===null||intent.preImage===undefined||tierOwned||canonicalJson(unitKey(intent.preImage))===canonicalJson(unitKey(row));
+ if(!projectionOk)return false;
+ if(intent.version!==2)return true;
+ const pre=intent.indexPreImage,empty=!pre||(!pre.terms?.length&&!pre.sort);
+ return empty||(!!read.index&&sameFilmSearchIndexImage(pre,read.index.postImage));
 }
 // RESTORE: one receipted, atomic, fenced restore of ONE Film from its apply intent (the restore token). The token is validated and bound BEFORE any receipt is reserved: it must be a complete,
 // self-consistent intent (explicit pre-image, complete post-image, digest and request id that recompute), its own apply receipt must exist and be `applied` with the same request id, digest,

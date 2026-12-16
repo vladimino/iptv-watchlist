@@ -462,12 +462,21 @@ const detailOf=async(file,policy)=>filmDetailVerdict(envOf(file),'film%3Atmdb%3A
  assert.equal(stateOf(f2),s2);
  await R.restoreLocalizationReconcile(envOf(f2),{runId:'undo-2',token:w2.written[0],now:clock,titlePolicy:CAND});
  assert.equal(dimRow(f2).value,'Жара','proven compatible under the candidate');
- // 14k. a policy-neutral Film (no value-bound ru): the exact-image restore stays policy-neutral under either policy
+ // 14k. P1.1a: current policy neutrality is NOT proof of the historical pre-image. A Film whose policies now derive the same unit, but whose pre-image is not that unit, is refused under either policy
  const neutral=database();seedFilm(neutral);sourceRow(neutral,FID,'tmdb','Heat',T1);healthyRow(neutral,'Old');
  const wn=await R.applyLocalizationReconcile(envOf(neutral),{runId:'wave-n',checkpoint:memory(),now:clock});
  assert.equal(wn.written.length,1);
- await R.restoreLocalizationReconcile(envOf(neutral),{runId:'undo-n',token:wn.written[0],now:clock,titlePolicy:CAND});
- assert.equal(dimRow(neutral).value,'Old','a neutral Film restores under the other policy too');
+ const sn=stateOf(neutral);
+ for(const policy of [CAND,undefined])await assert.rejects(()=>R.restoreLocalizationReconcile(envOf(neutral),{runId:'undo-n',token:wn.written[0],now:clock,...(policy?{titlePolicy:policy}:{})}),code(R.RESTORE_POLICY_INCOMPATIBLE),'an unproved pre-image on a neutral Film is refused');
+ assert.equal(stateOf(neutral),sn,'nothing changes on refusal');
+ // 14l. formerly policy-sensitive pre-image: the Russian-first image was written, then its ru evidence disappeared; both policies now derive the same unit, the old image is unproved
+ const former=cohortFilm('Жара');
+ const wf=await R.applyLocalizationReconcile(envOf(former),{runId:'wave-f',checkpoint:memory(),now:clock});
+ assert.equal(wf.written.length,1);assert.equal(dimRow(former).value,'Heat');
+ exec(former,"DELETE FROM film_localization_source WHERE film_id="+q(FID)+" AND source='wikidata'");
+ const sf=stateOf(former);
+ for(const policy of [CAND,undefined])await assert.rejects(()=>R.restoreLocalizationReconcile(envOf(former),{runId:'undo-f',token:wf.written[0],now:clock,...(policy?{titlePolicy:policy}:{})}),code(R.RESTORE_POLICY_INCOMPATIBLE),'a formerly Russian-first image with vanished evidence is refused');
+ assert.equal(stateOf(former),sf);
 }
 
 // ---- 15. S3a: a legacy resolver-less intent is fixed-order by definition; its digest and history survive the ACTUAL one-constant switch ----
