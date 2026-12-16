@@ -32,3 +32,33 @@ assert.ok(validateResults([good(), good('/api/programme', {castHash: 'c2'})], 2)
 // Different routes may differ from each other; stability is per route.
 assert.deepEqual(validateResults([good(), good('/api/catalog/available', {idsHash: 'f', castHash: 'o'})], 2), []);
 console.log('cohort-memory-harness-validation: ok');
+
+// AIR-764 attribution slice: the oracle, fixture counts, profile and CDP answers.
+{
+  const {validateOracle, validateFixtureCounts, validateProfile, cdpFailure} = await import('../scripts/cohort-memory-validation.mjs');
+  const credit = n => ({id: 'p' + n, name: 'N' + n, holder: 'person:p' + n, original: 'N' + n});
+  const canonical = Object.fromEntries(Array.from({length: 1100}, (_, i) => ['c' + i, {directors: [credit('d' + i)], actors: [credit('a' + i)]}]));
+  const good = {kind: 'e6', stats: {kind: 'e6', films: 1100, creditRows: 2200, directorCredits: 1100, actorCredits: 1100, uniqueHolders: 2200}, canonical};
+  assert.deepEqual(validateOracle(good), []);
+  assert.deepEqual(validateOracle({kind: 'control'}), []);
+  assert.ok(validateOracle(null).length && validateOracle({}).length && validateOracle({kind: 'x'}).length, 'missing or unknown kind');
+  assert.ok(validateOracle({kind: 'control', canonical}).length, 'control must not carry a cast');
+  assert.ok(validateOracle({kind: 'e6', stats: good.stats}).length, 'a fan-out kind without a cast');
+  const truncated = {...good, canonical: Object.fromEntries(Object.entries(canonical).slice(0, 1099))};
+  assert.ok(validateOracle(truncated).some(p => /1099|missing or malformed/.test(p)), 'truncated oracle');
+  const hole = {...good, canonical: {...canonical, c500: {directors: [], actors: []}}};
+  assert.ok(validateOracle(hole).some(p => /c500/.test(p)), 'an empty director list is malformed');
+  const emptyName = {...good, canonical: {...canonical, c7: {directors: [{...credit('x'), name: ''}], actors: []}}};
+  assert.ok(validateOracle(emptyName).some(p => /c7/.test(p)));
+  assert.ok(validateOracle({...good, stats: {...good.stats, uniqueHolders: 5}}).some(p => /disagrees/.test(p)), 'stats that contradict the cast');
+  assert.ok(validateOracle({...good, stats: {...good.stats, kind: 'dense50'}}).length, 'stats of another kind');
+  assert.deepEqual(validateFixtureCounts(good, {credits: 2200, directors: 1100, actors: 1100, holders: 2200}), []);
+  assert.ok(validateFixtureCounts(good, {credits: 2199, directors: 1100, actors: 1099, holders: 2200}).length);
+  assert.ok(validateFixtureCounts(good, null).length && validateFixtureCounts(good, {credits: 2200, directors: 1100, actors: 1100, holders: 2199}).length);
+  assert.deepEqual(validateFixtureCounts({kind: 'control'}, null), []);
+  const profile = {sampledAllocatedMiB: 69.9, byPhase: [{}], byOrigin: [{}], topSelfFunctions: [{}]};
+  assert.deepEqual(validateProfile(profile), []);
+  for (const bad of [null, {...profile, sampledAllocatedMiB: 0}, {...profile, sampledAllocatedMiB: NaN}, {...profile, byOrigin: []}, {...profile, byPhase: undefined}]) assert.ok(validateProfile(bad).length);
+  assert.deepEqual(cdpFailure('m', {}), []);
+  assert.ok(cdpFailure('HeapProfiler.enable', null).length && cdpFailure('HeapProfiler.startSampling', {__cdpError: {code: -32601, message: 'not found'}}).length);
+}

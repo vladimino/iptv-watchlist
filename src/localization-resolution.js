@@ -11,7 +11,7 @@
 // - resolveLocalization is pure. The loaders only read. compareLocalization classifies what the existing R2 path produced against the
 //   resolved value (compare-only: it changes nothing and has no caller yet). AIR-372 consumes resolveLocalization/readLocalization.
 import {assertWritable,database,failed,many,readAuthority,readSource} from './film-person-authority.js';
-import {FILM_TITLE_POLICY} from './film-title-policy.js';
+import {FILM_TITLE_POLICY,ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyName,knownFilmTitlePolicy} from './film-title-policy.js';
 
 export const LOCALIZATION_SOURCE_CAP=10;
 export const LOCALIZATION_READ_CHUNK=80;
@@ -98,6 +98,13 @@ export function resolveLocalization({owner=null,reviewed=null,automatic=[]}={},{
   for(const item of candidates)if(item.value!==effective.value)held.push({value:item.value,source:item.source,tier:'automatic',reason});
  }
  return {...effective,held,rejected};
+}
+
+// AIR-935: the ONE entry every FILM title consumer calls (read model, aggregate, index unit, writers, parity). It resolves under the descriptor of src/film-title-policy.js: the active one
+// (`fixed_order/v1`) unless the caller passes a known candidate. A policy that is not a registered descriptor is refused, never guessed. Person resolution keeps calling resolveLocalization.
+export function resolveFilmTitle(input,policy=ACTIVE_FILM_TITLE_POLICY){
+ if(!knownFilmTitlePolicy(policy))throw failed('localization_invalid');
+ return resolveLocalization(input,{policy:filmTitlePolicyName(policy)});
 }
 
 // Owner values, read from owner_review_entry (verified links only; the owner-review store is never written here). A missing table or a read error

@@ -14,6 +14,7 @@ import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 import {catalogEmbeddedCast} from '../src/canonical-catalog-reader.js';
 import {mergeFilms, mutateFilm} from '../src/canonical-mutations.js';
+import {plan as fanoutPlan, fanoutSql, oracle as fanoutOracle, stats as fanoutStats} from './support/cohort-fanout.mjs';
 
 const bundle=await loadBundle(),scenario=await buildScenario('d1');
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
@@ -1014,15 +1015,21 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
 }
 await nonFunctional('watchlist-cast-cohort',async()=>{
  const cohortSize=1100;
+ if(process.env.AIR764_FANOUT&&process.env.AIR764_FANOUT!=='control'&&!process.env.AIR764_COHORT_DUMP)throw new Error('AIR764_FANOUT='+process.env.AIR764_FANOUT+' only prepares a dump: set AIR764_COHORT_DUMP too, the control assertions do not hold for a fan-out fixture');
+ const fanout=fanoutPlan(process.env.AIR764_FANOUT||'control',cohortSize);
  const roster=[['person:d0','d0','Режиссёр 0'],['person:d1','d1','Режиссёр 1'],['person:a0','a0','Актёр 0'],['person:a1','a1','Актёр 1']];
  const castSql=mode=>{
   let sql='';
   for(const [id,role,name] of roster)sql+="INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('"+id+"','"+role+"',1,'"+PAST+"');INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES ('"+id+"','"+id+"','tmdb','"+PAST+"','"+PAST+"');INSERT INTO person_record_alias (record_id,person_id,kind,value,source,type,observed_at) VALUES ('"+id+"','"+id+"','name','"+name+"','tmdb','original','"+PAST+"');";
+  // AIR-764 attribution slice: AIR764_FANOUT=e6|dense50 replaces the four-person control credits with a distinct-holder fan-out (tests/support/cohort-fanout.mjs); default is the control.
+  if(fanout)sql+=fanoutSql(fanout,PAST);
+  else{
   for(let i=0;i<cohortSize;i++){
    const d=roster[i%2],a=roster[2+(i%2)];
    sql+="INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:"+(1000+i)+"','"+d[0]+"','"+d[0]+"','director','legacy',0,'"+PAST+"'),('film:tmdb:"+(1000+i)+"','"+a[0]+"','"+a[0]+"','actor','legacy',1,'"+PAST+"');";
   }
   for(let n=2;n<14;n++)sql+="INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,observed_at) VALUES ('film:tmdb:1001','"+roster[n%4][0]+"','"+roster[n%4][0]+"','actor','tmdb',"+n+",'"+PAST+"');";
+  }
   if(mode==='canonical')sql+="UPDATE canonical_person_authority SET mode='canonical',generation=1 WHERE id=1;";
   return sql;
  };
@@ -1078,6 +1085,10 @@ await nonFunctional('watchlist-cast-cohort',async()=>{
    fs.copyFileSync(made.file,path.join(process.env.AIR764_COHORT_DUMP,label+'.sqlite'));
    fs.writeFileSync(path.join(process.env.AIR764_COHORT_DUMP,label+'.r2.json'),JSON.stringify(Object.fromEntries([...made.bucket.objects].map(([key,item])=>[key,item.text]))));
   }
+  const named=fanout?{kind:fanout.kind,stats:fanoutStats(fanout),canonical:fanoutOracle(fanout)}:{kind:'control'};
+  fs.writeFileSync(path.join(process.env.AIR764_COHORT_DUMP,'oracle.json'),JSON.stringify(named));
+  // The assertions below are the control case's own; a fan-out variant is only prepared for the workerd harness.
+  if(fanout){console.log('AIR-764 fan-out dump '+JSON.stringify(named.stats));return;}
  }
  const canonicalProgramme=await measureRoute(canonicalMade,'/api/programme');
  const canonicalWatch=await measureRoute(canonicalMade,'/api/watchlist');

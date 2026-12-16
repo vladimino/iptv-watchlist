@@ -18,7 +18,7 @@
 import {assertWritable,database,failed,many,one,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,metadataLocked,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
-import {resolveLocalization} from './localization-sources.js';
+import {resolveFilmTitle} from './localization-sources.js';
 import {planMetadataClear,planMetadataProvenance,readProvenance,emptyCounts} from './film-metadata-provenance.js';
 import {attemptGenCapability,bumpFor,epgLineageOf,isMeasuredScope,measuredColumns,measuredTail,unmeasuredColumns} from './canonical-receipt-measure.js';
 import {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier} from './title-source-carrier.js';
@@ -108,7 +108,7 @@ const SYNC_UPSERT='INSERT INTO film_sync_state (film_id,metadata_at,synopsis_fet
 const SOURCE_UPSERT='INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(film_id,source) DO UPDATE SET value=excluded.value,source_version=excluded.source_version,provenance_json=excluded.provenance_json,request_id=excluded.request_id,observed_at=excluded.observed_at,updated_at=excluded.updated_at WHERE excluded.observed_at>film_localization_source.observed_at';
 // ADR 0218 decision 3 (D1): the localization-row pieces the projection writer (src/film-localization-projection.js) reuses, so the effective row, its guard and the
 // source upsert are ONE implementation: the same resolver inputs, the same strong() guard and SQL WHERE, the same row equality.
-export const LOCALIZATION_ROW=Object.freeze({effective:(snapshot,written)=>effectiveLocalization(snapshot,written),params:(id,state)=>dimensionParams(id,state),row:params=>dimensionRowOf(params),upsert:()=>dimensionUpsert(),same:(stored,params)=>sameDimension(stored,params),strong:row=>strong(row),sourceUpsert:SOURCE_UPSERT,legacySourceInsert:SOURCE_UPSERT.replace(/ ON CONFLICT.*$/,' ON CONFLICT(film_id,source) DO NOTHING'),sourceCap:FILM_FACTS_SOURCE_CAP});
+export const LOCALIZATION_ROW=Object.freeze({effective:(snapshot,written,policy)=>effectiveLocalization(snapshot,written,policy),params:(id,state)=>dimensionParams(id,state),row:params=>dimensionRowOf(params),upsert:()=>dimensionUpsert(),same:(stored,params)=>sameDimension(stored,params),strong:row=>strong(row),sourceUpsert:SOURCE_UPSERT,legacySourceInsert:SOURCE_UPSERT.replace(/ ON CONFLICT.*$/,' ON CONFLICT(film_id,source) DO NOTHING'),sourceCap:FILM_FACTS_SOURCE_CAP});
 
 
 // Reads the stored rows of ONE Film (read-only, no gate). The planner is pure over this snapshot.
@@ -167,14 +167,14 @@ export async function readLocalizationSnapshot(env,id){
 
 // The effective localization from the stored rows plus the sources of this write. owner/reviewed come from the dimension row, automatic from the source rows
 // (a provisional legacy row of a source with no source row counts as that source's candidate, as loadLocalizationInputs does).
-function effectiveLocalization(snapshot,written){
+function effectiveLocalization(snapshot,written,policy){
  const row=snapshot.dimensions.localization,input={owner:null,reviewed:null,automatic:[]};
  const bySource=new Map(snapshot.sources.map(item=>[item.source,{source:item.source,value:item.value,sourceVersion:item.source_version,provenance:parse(item.provenance_json),observedAt:item.observed_at}]));
  for(const item of written)bySource.set(item.source,{source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenance:item.provenance,observedAt:item.observedAt});
  input.automatic=[...bySource.values()];
  if(row?.status==='reviewed'&&row.value){if(row.authority==='owner')input.owner={value:row.value,at:row.updated_at};else input.reviewed={value:row.value,source:row.source||'dictionary',at:row.updated_at};}
  else if(row?.status==='provisional'&&row.value&&row.source&&!RESERVED.has(row.source)&&!bySource.has(row.source))input.automatic.push({source:row.source,value:row.value,sourceVersion:row.source_version,provenance:parse(row.provenance_json),observedAt:row.updated_at});
- return resolveLocalization(input);
+ return resolveFilmTitle(input,policy);
 }
 
 function normaliseSources(list,requestId,stored){
