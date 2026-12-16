@@ -682,10 +682,9 @@ function refusalWritePlan(verdict){
  if(verdict.witness)return {write:true,pins:{recoveryPins:verdict.witness}};
  // An unproved snapshot (unavailable, unreadable, or drifted between the two reads) writes nothing: no hold, no wait, no attempt.
  if(verdict.drift||verdict.unproved)return {write:false,pins:undefined};
- // Only a genuinely coherent contention keeps the legacy wait record, derived from the fresh Workflow record (see refusalPatch): a live foreign lease, which the evidence checks after the
- // continuation, the Workflow identity and the owner were attributed in the same snapshot. A moved continuation, Workflow state, owner or note, a not-yet-due delay and every unproved
- // or malformed verdict defer without any write.
- if(verdict.cause==='lease_live'||verdict.cause==='lease_lost')return {write:true,pins:undefined};
+ // Every other dedicated verdict defers without any write: a live foreign lease, a moved continuation, Workflow state, owner or note, a not-yet-due delay and every unproved or
+ // malformed verdict. Attribution in the snapshot is not a guard at the later write: a same-instance writer may install a hold or move the continuation in between, and a wait record
+ // derived from the older verdict would erase it. The later tick (or the hourly reconcile) evaluates afresh.
  return {write:false,pins:undefined};
 }
 // The refusal patch is derived from the Workflow record the write compare-and-swaps, never from an older read: a record that is quarantined at that revision keeps its recovery
