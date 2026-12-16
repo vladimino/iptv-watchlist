@@ -2230,6 +2230,14 @@ export const FILES={
   "kind": "performance",
   "note": "AIR-896: VM steps of every generated no-start admission-walk continuation statement of a full traversal on the real v78 schema at 2,000 and 8,000 films (two seeks: flat). Functional order, plans, read-only and typed failures stay in core (film-prediction-bounded-admission-order.mjs)."
  },
+ "film-prediction-x1-ordered-provider.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-x1-ordered-provider-scale.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "AIR-896: VM steps at 2,000 and 8,000 films of the owner two-seek (flat) against the P5 provider-shaped disjunction (grows with the equal-key and zero classes) on the real v78 index. Functional order, read-only and typed unavailable stay in core (film-prediction-x1-ordered-provider.mjs)."
+ },
  "film-prediction-footer-facts.mjs": {
   "suite": "core"
  },
