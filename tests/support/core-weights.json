@@ -507,6 +507,7 @@
  "discovery-bounded-fence.mjs": 2,
  "discovery-catalog-read-log.mjs": 2,
  "discovery-catalog-sql-projection.mjs": 2,
+ "discovery-fault-census.mjs": 2,
  "discovery-events.mjs": 2,
  "discovery-fast-recovery.mjs": 2,
  "discovery-identity-revoke.mjs": 2,

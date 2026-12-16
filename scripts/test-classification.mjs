@@ -1517,6 +1517,9 @@ export const FILES={
  "discovery-events-d1.mjs": {
   "suite": "core"
  },
+ "discovery-fault-census.mjs": {
+  "suite": "core"
+ },
  "discovery-events.mjs": {
   "suite": "core"
  },
