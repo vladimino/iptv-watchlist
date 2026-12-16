@@ -533,6 +533,7 @@
  "film-prediction-film-state.mjs": 2,
  "prediction-lid-only-exclusion.mjs": 2,
  "film-prediction-view-facts.mjs": 2,
+ "discovery-fault-census.mjs": 2,
  "discovery-events.mjs": 2,
  "epg-commit-durable-enqueue.mjs": 2,
  "producer-outcome-0038-production.mjs": 2,
