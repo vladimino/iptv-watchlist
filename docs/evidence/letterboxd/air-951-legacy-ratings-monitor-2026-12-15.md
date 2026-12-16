@@ -23,3 +23,7 @@
 ## Stage 1 observability
 
 The RCA of the repeated challenge is INCONCLUSIVE: existing telemetry counts cooldown decisions only. The receipt is the bounded evidence to read at the next natural slot (16 Dec 04:30 Madrid) via the existing Observability read. Catalog Enrichment and Watchlist traffic are not instrumented and are not excluded as contributors.
+
+## Follow-up (16 Dec 2026): central traffic counters
+
+The coordinator now logs `upstream_traffic` for every sent request of every caller (answer class, caller, scope, count, retry-after presence; skips excluded), closing the Watchlist/Catalog instrumentation gap with bounded evidence. Test: `node tests/upstream-cooldown.mjs`. Contributors to the challenge are still not identified; the evidence is read at the next natural slot via the existing Observability read.

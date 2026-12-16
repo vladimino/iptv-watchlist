@@ -170,6 +170,17 @@ export function createCoordinator(env, {caller, now = () => Date.now()} = {}) {
     counts.set(key, n);
     if ((n & (n - 1)) === 0) emitEvidence({decision, caller: String(caller || 'unknown').slice(0, 64), scope, count: n, ...extra});
   };
+  // AIR-951: bounded traffic evidence for requests that WERE sent through this coordinator, by caller x scope x answer class (2xx, 3xx, 403, 429, 4xx, 5xx, transport, other), at the 1st, 2nd, 4th, 8th ... occurrence
+  // like the decisions above. A skip is never counted here (it is the `skipped` decision), so a guard and an actual fetch stay distinct. `retryAfter` is only the presence of the header. No URL, header value, body or
+  // identity; nothing is stored, and a failing log never changes the request.
+  const traffic = (scope, answer) => {
+    try {
+      const status = answer?.status, klass = answer === 'transport' ? 'transport' : !Number.isInteger(status) ? 'other' : status === 403 || status === 429 ? String(status) : status >= 500 ? '5xx' : status >= 400 ? '4xx' : status >= 300 ? '3xx' : status >= 200 ? '2xx' : 'other';
+      const key = 'traffic:' + scope + ':' + klass, n = (counts.get(key) || 0) + 1;
+      counts.set(key, n);
+      if ((n & (n - 1)) === 0) console.log(JSON.stringify({event: 'upstream_traffic', caller: String(caller || 'unknown').slice(0, 64), scope, class: klass, count: n, retryAfter: answer?.headers?.get?.('retry-after') != null}));
+    } catch { /* traffic evidence never fails a caller */ }
+  };
   return {
     stats,
     mode,
@@ -212,7 +223,11 @@ export function createCoordinator(env, {caller, now = () => Date.now()} = {}) {
           const gate = await self.peek(scope);
           if (gate.skip) throw new UpstreamCooldownSkip(scope, gate.until, gate.reason);
         }
-        return fetchImpl(url, init);
+        if (!scope) return fetchImpl(url, init);
+        let response;
+        try {response = await fetchImpl(url, init);} catch (error) {traffic(scope, 'transport'); throw error;}
+        traffic(scope, response);
+        return response;
       };
       guarded.coordinator = self;
       return guarded;
@@ -222,7 +237,9 @@ export function createCoordinator(env, {caller, now = () => Date.now()} = {}) {
       if (!scope) return fetchImpl(url, init);
       const gate = await this.peek(scope);
       if (gate.skip) throw new UpstreamCooldownSkip(scope, gate.until, gate.reason);
-      const response = await fetchImpl(url, init);
+      let response;
+      try {response = await fetchImpl(url, init);} catch (error) {traffic(scope, 'transport'); throw error;}
+      traffic(scope, response);
       // The status and the headers are recorded first and on their own (a known signal never waits for a body). A non-ok answer is then read as a bounded prefix of the ORIGINAL response
       // (no clone: a tee's cancellation can depend on the other, unread branch): the callers of `fetch` do not use a non-ok body, so consuming it costs them nothing. An ok answer is the
       // caller's: it reads the body once and calls `after` with it (a second call for the same response never writes twice).

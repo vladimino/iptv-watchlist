@@ -174,4 +174,31 @@ assert.equal(await U.readMode(world('enforce').env), 'enforce');
   assert.equal(JSON.stringify(cooldowns(w.file)), before);
 }
 
+// ---- AIR-951: bounded traffic evidence of requests that WERE sent (never a skip), by caller x scope x answer class, at the 1st, 2nd, 4th ... occurrence; no URL, header value or body ----
+{
+  const lines = [], original = console.log;
+  console.log = line => {try {const parsed = JSON.parse(line); if (parsed.event === 'upstream_traffic') lines.push(parsed);} catch { /* other log lines */ }};
+  try {
+    const w = world('enforce');
+    const answers = [new Response('x', {status: 200}), new Response('x', {status: 200}), new Response('x', {status: 200}), new Response('', {status: 403}), new Response('', {status: 429, headers: {'retry-after': '60'}}), new Response('', {status: 503}), new Response('', {status: 404})];
+    const net = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW}).guard(async () => answers.shift());
+    for (let i = 0; i < 7; i++) await net('https://letterboxd.com/secret-user/diary/page/1/?token=abc', {});
+    const failing = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW}).guard(async () => {throw new Error('socket closed');});
+    await failing('https://letterboxd.com/x/', {}).catch(() => null);
+    assert.deepEqual(lines.map(l => [l.class, l.count]), [['2xx', 1], ['2xx', 2], ['403', 1], ['429', 1], ['5xx', 1], ['4xx', 1], ['transport', 1]], '2xx at 1 and 2 only (the 3rd is not a power of two), each other class at its first');
+    assert.equal(lines.find(l => l.class === '429').retryAfter, true);assert.equal(lines.find(l => l.class === '403').retryAfter, false);
+    assert.ok(lines.every(l => l.caller === 'traffic-test' && l.scope === 'letterboxd'));
+    assert.doesNotMatch(JSON.stringify(lines), /secret-user|token|https?:|retry-after|socket/i, 'no URL, query, header or error text');
+    // an enforced cooldown SKIP is the `skipped` decision, never traffic
+    lines.length = 0;
+    sql(w.file, `INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at) VALUES ('letterboxd', ${NOW + 600000}, 'challenge', NULL, 't', ${NOW})`);
+    const skipping = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW}).guard(async () => new Response('x', {status: 200}));
+    await skipping('https://letterboxd.com/x/', {}).catch(error => assert.equal(error.code, 'upstream_cooldown'));
+    assert.deepEqual(lines, [], 'a guard skip is not a sent request');
+    // an out-of-scope URL is neither guarded nor counted
+    const other = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW}).guard(async () => new Response('x', {status: 200}));
+    await other('https://example.com/', {});assert.deepEqual(lines, []);
+  } finally {console.log = original;}
+}
+
 console.log('upstream-cooldown: ok');
