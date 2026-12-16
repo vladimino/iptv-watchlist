@@ -317,9 +317,102 @@ async function adminLoadSnapshot(env,hasPin,passedGate){
  return {error:'programme_unavailable'};
 }
 function adminError(error,status){return json({error},status);}
+// AIR-936 (ADR 0243 slice S8): Admin free-text and id Film search and detail by film.id over the shared canonical read contract. Both routes are
+// separate from the snapshot routes above: they never call adminLoadSnapshot for search, add no resolver, index or cache, and write nothing. The
+// legacy `/films?q=` path is unchanged until the consumer switch (its own owner GO); the page opts in explicitly.
+// SEARCH: the reader's own answer, body and status unchanged (`film-search/1`), so Admin and Main receive one contract for one request.
+async function adminCanonicalSearch(env,url){
+ if(typeof FilmSearchReader==='undefined'||typeof FilmSearchReader.filmSearchResponse!=='function')return json({contract:'film-search/1',error:{code:'unavailable',reason:'reader_unloaded'}},503);
+ const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
+ return json(answered.body,answered.http);
+}
+// The snapshot record (review overlay and review actions) of one canonical Film. The overlay is attached only when the exact review subject is proven:
+//  - candidates are the snapshot records whose stored id is one of the verdict's trusted, non-conflicting claims (a snapshot record id is derived from document data and proves nothing);
+//  - none is `not_in_snapshot`, several is `ambiguous_review_subject`: no action target is ever chosen among candidates;
+//  - the record's own external ids must not contradict those claims (an inconsistent Letterboxd/TMDB pair is refused);
+//  - the record's own stored id is resolved through the existing typed identity read and must name the same canonical Film (a stale or reassigned record fails here);
+//  - a held pin must equal the snapshot read now, and the Film/Person marker is re-checked after the reads, as every snapshot answer does.
+// Any failed proof leaves the canonical verdict untouched with a typed `unavailable` review and no record, so no owner action is exposed.
+function adminStoredInput(storedId){return typeof storedId==='string'&&storedId?storedId:null;}
+async function adminCanonicalReview(env,verdict,heldPin,witness){
+ const trusted={letterboxd:new Set(),tmdb:new Set()};
+ const stored=new Set();
+ for(const claim of Array.isArray(verdict.claims)?verdict.claims:[]){
+  if(claim.scheme==='letterboxd'){trusted.letterboxd.add(claim.value);stored.add(claim.value);}
+  else if(claim.scheme==='tmdb'){trusted.tmdb.add(claim.value);stored.add('tmdb_'+claim.value);}
+ }
+ const refuse=reason=>({state:'unavailable',reason});
+ try{
+  const snapshot=await adminLoadSnapshot(env,heldPin!==null&&heldPin!==undefined);
+  if(snapshot.error)return refuse(snapshot.error);
+  if(heldPin&&!adminSameTuple(heldPin,snapshot.tuple))return refuse('stale_pin');
+  const candidates=snapshot.records.films.filter(item=>stored.has(item.storedId));
+  if(candidates.length===0)return {state:'not_in_snapshot'};
+  if(candidates.length>1)return refuse('ambiguous_review_subject');
+  const record=candidates[0];
+  for(const external of Array.isArray(record.externalIds)?record.externalIds:[]){
+   if(external.scheme==='letterboxd'&&!trusted.letterboxd.has(external.value))return refuse('review_identity_mismatch');
+   if(external.scheme==='tmdb'&&external.trusted&&!external.conflicting&&!trusted.tmdb.has(external.value))return refuse('review_identity_mismatch');
+  }
+  const input=adminStoredInput(record.storedId);
+  if(!input||typeof FilmAggregateResolver==='undefined')return refuse('review_identity_unproven');
+  const proof=await FilmAggregateResolver.resolveFilmIdentity(env,input,{budget:FilmAggregateResolver.createStatementBudget()});
+  if(!proof||(proof.verdict!=='found'&&proof.verdict!=='redirected')||proof.filmId!==verdict.filmId)return refuse('review_identity_mismatch');
+  // Closing boundary of the whole read-set: the identity witness the detail verdict was built on and the one that proved the review subject are both re-read
+  // under the existing resolver fence (same keys, digest and generation), so a claim moved after either read, or a generation change before the snapshot was taken, withdraws the overlay.
+  if(!witness||typeof FilmAggregateResolver.fenceFilmIdentity!=='function')return refuse('review_identity_unproven');
+  const closing=FilmAggregateResolver.createStatementBudget();
+  if(!closing.reserve(2*FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS))return refuse('budget_exceeded');
+  for(const resolution of [witness,proof]){
+   const fenced=await FilmAggregateResolver.fenceFilmIdentity(env,resolution,closing);
+   if(!fenced.ok)return refuse(fenced.reason==='identity_moved'?'identity_moved':'review_identity_unproven');
+  }
+  if(snapshot.filmPersonGate&&typeof CanonicalCatalogReader!=='undefined')await CanonicalCatalogReader.catalogReaderStill(env,snapshot.filmPersonGate);
+  return {state:'member',pin:adminEncodePin(snapshot.tuple),item:{...record,titleReview:adminTitleReview(record)}};
+ }catch(error){
+  return refuse(typeof error?.code==='string'?error.code:'snapshot_unavailable');
+ }
+}
+// DETAIL: the shared identity verdict and display title (`film-detail/1`) plus the Film's aliases from the same canonical read the verdict's
+// sections make (captured, not read twice). A conflict or unverified verdict carries only the resolver's reason code, never a competing id.
+async function adminCanonicalDetail(env,segment,heldPin){
+ if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return json({contract:'admin-film-detail/1',verdict:{verdict:'unavailable',reason:'route_unloaded'}},503);
+ let captured=null;
+ const deps=typeof CanonicalReadModel!=='undefined'&&typeof CanonicalReadModel.readFilms==='function'
+  ?{readFilms:async(readEnv,ids)=>{const read=await CanonicalReadModel.readFilms(readEnv,ids);captured=read?.items?.get?.(ids[0])||null;return read;}}
+  :{};
+ // The detail resolution is kept internally (never on the public body) so the overlay can fence it again at its closing boundary.
+ let witness=null;
+ if(typeof FilmAggregateResolver!=='undefined'&&typeof FilmAggregateResolver.resolveFilmIdentity==='function'&&typeof FilmAggregateResolver.createStatementBudget==='function'){
+  const budget=FilmAggregateResolver.createStatementBudget();
+  if(budget.reserve(FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS)){
+   deps.budget=budget;
+   deps.identity=async input=>{witness=await FilmAggregateResolver.resolveFilmIdentity(env,input,{budget});return witness;};
+  }
+ }
+ const verdict=await FilmDetailRoute.filmDetailVerdict(env,segment,deps);
+ const body={contract:'admin-film-detail/1',verdict};
+ if(verdict.verdict==='found'||verdict.verdict==='redirected'){
+  body.aliases=captured&&captured.id===verdict.filmId&&Array.isArray(captured.aliases)?captured.aliases:null;
+  body.review=heldPin===false?{state:'unavailable',reason:'invalid_pin'}:await adminCanonicalReview(env,verdict,heldPin,witness);
+ }
+ return json(body,verdict.apiStatus);
+}
 async function adminReadRoute(request,env,url){
  if(request.method!=='GET')return adminError('method_not_allowed',405);
  const rest=url.pathname.slice('/api/admin/'.length);
+ if(rest==='film-search'){
+  try{return await adminCanonicalSearch(env,url);}
+  catch(error){return json({contract:'film-search/1',error:{code:'unavailable',reason:'film_search_unavailable'}},503);}
+ }
+ if(rest.startsWith('film-id/')){
+  const segment=rest.slice('film-id/'.length);
+  if(!segment||segment.includes('/'))return adminError('not_found',404);
+  let heldPin=null;
+  if(url.searchParams.has('pin')){heldPin=adminDecodePin(url.searchParams.get('pin'));if(!heldPin)heldPin=false;}
+  try{return await adminCanonicalDetail(env,segment,heldPin);}
+  catch(error){return json({contract:'admin-film-detail/1',verdict:{verdict:'unavailable',reason:'canonical_read_unavailable'}},503);}
+ }
  let kind=null,id=null,overview=false;
  if(rest==='overview')overview=true;
  else if(rest==='films')kind='film';
