@@ -17,7 +17,7 @@
 //   --record-conflict --key K --etag E --decision canonical|evidence --register-alias true|false --approval-source URL   one exact-etag owner decision (conflict scope).
 //   --record-exception --key K --etag E --approval-source URL   one exact-etag evidence_only decision (exception scope).
 //   --exceptions-apply   applyExceptionDispositions: close evidence_only exceptions for exactly their key+etag.
-//   --parity [--out-file F]   read-only verifyParity; stdout is aggregates by mismatch kind, the full detail goes only to --out-file.
+//   --parity [--parity-deadline-ms N] [--out-file F]   read-only verifyParity (N only lowers the 90-minute ceiling, hard budget incl. last attempt and backoff); stdout is aggregates by mismatch kind, the full detail goes only to --out-file.
 //   --tail-inventory --out-file F [--baseline-file B]   read-only, bounded, complete key/etag/size inventory of BOTH events/items/ and events/pub/ (no D1, no import manifest); with a baseline it compares and reports new/removed/changed keys.
 //   --legacy-link --queue-file F   read-only legacyLinkDisposition over the operator-read queue document; stdout is counts, entries go only to --out-file.
 //   --readiness --legacy-link-file F --parity-file F   read-only switchReadiness from the two --out-file results (ready is progress evidence only; accepted needs AIR-720's final pass).
@@ -141,7 +141,9 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
    counters.attempts++;
    let kind=null,phase='headers',response=null,bytes=null;
    // The adapters create ONE AbortSignal.timeout per call, which a retry would reuse after it fired: every admitted attempt gets its own fresh bounded signal instead.
-   const attemptInit={...init,signal:AbortSignal.timeout(policy.attemptTimeoutMs)};
+   const remaining=policy.deadlineMs-(now()-started);
+   if(remaining<=0)throw deadlineStop();
+   const attemptInit={...init,signal:AbortSignal.timeout(Math.max(1,Math.min(policy.attemptTimeoutMs,remaining)))};
    try{
     response=await fetchImpl(url,attemptInit);
     if(!response||typeof response.arrayBuffer!=='function')throw stopWith('guard_untyped_error',3,'untyped_error','terminal');
@@ -184,7 +186,10 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
    if(attempt>=policy.retries)throw stopWith('network',1,'request_attempts','request');
    if(retriesUsed>=policy.maxRetries)throw stopWith('network',1,'retry_budget','global');
    retriesUsed++;counters.retries++;
-   await sleep(100*2**attempt*policy.backoffUnitMs);
+   // The backoff is part of the hard budget: a sleep that would cross the deadline is a deadline stop, never an overshoot.
+   const backoff=100*2**attempt*policy.backoffUnitMs;
+   if(backoff>=policy.deadlineMs-(now()-started))throw deadlineStop();
+   await sleep(backoff);
   }
  };
  // The result of the command is accepted only if the promised deadline was kept (a request in flight when it expired is not accepted either).
@@ -210,7 +215,7 @@ export function pinReport(){
 
 // ---- argument parsing: exact, one command, write gates before anything is opened ----
 const COMMAND_FLAGS=Object.freeze({'--status':'status','--pins':'pins','--measure':'measure','--decisions':'decisions','--listing':'listing','--read':'read','--apply':'apply','--record-conflict':'record-conflict','--record-exception':'record-exception','--exceptions-apply':'exceptions-apply','--parity':'parity','--legacy-link':'legacy-link','--readiness':'readiness','--tail-inventory':'tail-inventory'});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile'});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile','--parity-deadline-ms':'parityDeadlineMs'});
 const usage=()=>new OperatorStop('usage',2);
 const boundedInt=(value,fallback,hard,name)=>{
  if(value===undefined)return fallback;
@@ -272,6 +277,11 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
  }else if(seen.key!==undefined||seen.etag!==undefined||seen.decision!==undefined||seen.registerAlias!==undefined||seen.approvalSource!==undefined)throw usage();
  if(command==='tail-inventory'&&!seen.outFile)throw new OperatorStop('out_file_required',2);
  if(seen.baselineFile!==undefined&&command!=='tail-inventory')throw usage();
+ if(seen.parityDeadlineMs!==undefined){
+  if(command!=='parity')throw usage();
+  // LOWER-ONLY: the delivered PARITY_POLICY.deadlineMs is the ceiling; the flag can only shorten the budget of one read-only run.
+  args.parityDeadlineMs=boundedInt(seen.parityDeadlineMs,null,PARITY_POLICY.deadlineMs,'parity_deadline_ms');
+ }
  if(command==='legacy-link'&&!seen.queueFile)throw new OperatorStop('queue_file_required',2);
  if(command==='readiness'&&(!seen.legacyLinkFile||!seen.parityFile))throw new OperatorStop('readiness_files_required',2);
  if(!['read','apply'].includes(command)&&(seen.after!==undefined||seen.carryFile!==undefined))throw usage();
@@ -508,7 +518,7 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  const needsSource=['measure','listing','read','apply','parity','tail-inventory'].includes(args.command);
  const ctx={writeState:'none'};
  // `--parity` only: bounded read retry, a read-only proof for every request, a retry budget and a deadline, and sanitized diagnostics. Every other command keeps zero retries.
- const guard=args.command==='parity'?createParityGuard({policy:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
+ const guard=args.command==='parity'?createParityGuard({policy:args.parityDeadlineMs?{...parityPolicy,deadlineMs:Math.min(parityPolicy.deadlineMs,args.parityDeadlineMs)}:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
  const wireFetch=guard?guard.wrapFetch(fetchImpl):fetchImpl;
  // A stop raised INSIDE the guarded transport (budget, deadline, accounting, read-only proof) is masked by the adapters as `network`: the guard's own terminal stop wins.
  const stopOf=(error,phase)=>{
