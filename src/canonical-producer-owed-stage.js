@@ -59,12 +59,14 @@ export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(
     if(page.length<OWED_LIVE_PAGE)break;
    }
    // 2. select, hand off, recover. The population is exhausted only when a selection read did not fill its pages.
+   // A page of raw keys that yields nothing owed (already owned, unresolved, ineligible) still advances the keyset in this call; only a page that recorded work counts against `maxPages`.
    let watchAfter='',discoveryAfter='',exhausted=false;
-   for(let page=0;page<maxPages&&!exhausted;page++){
+   for(let productive=0;productive<maxPages&&!exhausted;){
     if(expired())return answer({yield:true,deadline:true});
     if(!budget('sweep_read'))return answer({yield:true});
     const picked=await selectOwedAdmission(env,{listed,limit,afterListed:watchAfter,afterDiscovery:discoveryAfter,runKey:current.run_key,liveTargets});
     watchAfter=picked.watchAfter;discoveryAfter=picked.discoveryAfter;exhausted=picked.exhausted;
+    if(picked.items.length)productive++;
     for(let i=0;i<picked.items.length;i+=OWED_HANDOFF_CHUNK){
      if(expired())return answer({yield:true,deadline:true});
      const chunk=[];
@@ -75,6 +77,9 @@ export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(
      current=done.run;changed=true;
      for(const item of chunk){liveTargets.add(item.target);handed.push(item.target);}
      for(const item of chunk){
+      // Recovery can write a Film: it is admitted like any other effect, and a refusal leaves the recorded unit open for the next call's resume.
+      if(expired())return answer({yield:true,deadline:true});
+      if(!budget('recover'))return answer({yield:true});
       try{await recoverOwedAdmission(env,item,{now:now()});}
       catch(error){if(SYSTEMIC.has(error?.code))return answer({stop:true,code:error.code});/* a movie-scoped refusal leaves this unit open */}
      }

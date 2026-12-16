@@ -16,6 +16,12 @@ First delivery (handoff keeps the cursor; `retainOwn` for the same-run `left_pla
 2. **The synthetic `film_admission` receipt was unsound.** It was dated through a year-ahead horizon, closed only after the unit settled (a crash left a pending receipt beside a settled unit), and the ordinary `drainEpgReceipts` throws `receipt_state_conflict` for any pending Producer receipt, so a pending synthetic receipt would block every later pass before the stage ran. Earlier tests replaced `beforePassComplete` without the drain and missed it. The receipt is **removed**: the open `film_facts` unit is the single durable owed state (compute first). This deviates from the S8a receipt design on purpose. Tests now compose the real exported drain with the gate.
 3. **A stop was committed on a stale revision.** The driver checked `gate.stop` before adopting `gate.run`; a chunk could commit and then fail without returning the acknowledged run. The driver now adopts the run first, the stage reads the run back after any failure, and route-systemic errors propagate.
 
+Second Controller review (delta on the head above), both residuals confirmed and fixed:
+
+4. **A non-owed Watchlist prefix could starve the tail.** Raw keys were cut before the owned/unresolved filter and every call restarted at the beginning. Pages that yield nothing now advance the keyset inside the call and do not count as productive.
+5. **Admission recovery ran outside the operation gate** (after the handoff and inside resume, before the expired/admit checks). Both are now admitted first; a refusal writes no admission.
+6. **Mutable provenance dropped the obligation.** A year-bound digest was recognised only against the current source year, so a changed or vanished source let the same-run `left_plan` sweep supersede the unit. Provenance now recovers the bound year from the digest (bounded year range, only after the cheap checks miss), independent of the current source; the writer validates the current source.
+
 Found while rewriting the tests: units handed off but never admitted (a stop or lost reply between handoff and recovery) were skipped forever on resume. Resume now recovers the admission through the same owner first.
 
 ## Scenarios (all pass)
@@ -36,6 +42,9 @@ Found while rewriting the tests: units handed off but never admitted (a stop or 
 | Page cap with an eligible tail (5 movies, 2 per page, 1 page per call) | Every non-final call is `partial`; all five settle. |
 | Unresolved prefix | Three never-owned Watchlist movies do not starve three Discovery movies. |
 | Budget and deadline loss inside a chunk and in resume | No call completes while unfinished; continuations finish. |
+| Non-owed Watchlist prefix over the whole page allowance | The eligible key behind two owned keys is recorded in the first call; the second call completes. |
+| Refusal between handoff and recovery, in resume, lease loss | `partial`, no admission and no facts written; a later call finishes. |
+| Source year changed or source vanished after committed admission, same-run restart | The unit stays open (no `left_plan`), no facts, never `current`, no receipt; restoring the source writes the original year and the pass is `current`. |
 | 25 movies | Chunked within the cap; all settle; no stranded receipt. |
 | Chain fence | Chain completes in the same commit; a moved nonce writes nothing. |
 | Stage disabled after owed units were recorded | Ordinary pass and drain run; the unit is superseded `left_plan`; nothing pending. |
@@ -49,6 +58,7 @@ Found while rewriting the tests: units handed off but never admitted (a stop or 
 
 ## Limits
 
+- An owed unit whose source never returns survives its own generation but, like every live unit, is superseded `left_plan` by the cross-run sweep when a later generation completes; the movie is then selected again only if it is still unowned. A Film admitted for it and left without facts is not re-selected by the stage (an owned Film is never an owed admission). Closing that gap needs an owner decision on whether an admitted-but-factless Film becomes selectable, and is not part of this delivery.
 - A movie that stays owed across generations keeps the pass off `current`; the exit is the owner appearing or the unit leaving the eligible population.
 - The stage is exercised through `runEpgProducerPass` only. The retry entrypoint (`retryEpgProducerResultsFenced`) and the workflow are not wired; that belongs to the switch. The stage's budget/deadline/lease inputs are exercised with synthetic meters; binding them to the real Workflow instance meter is part of the switch.
 - Real wall time, statement and sub-request cost is not measured here.

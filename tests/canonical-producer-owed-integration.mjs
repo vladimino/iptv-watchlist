@@ -343,6 +343,77 @@ async function untilDone(run,{max=12,progress}={}){
  assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata"),4);
 }
 
+// 10e. P1.1a: a non-owed Watchlist prefix spanning the whole page allowance (two already-owned keys, limit 2, one productive page) cannot starve the eligible key behind it.
+{
+ const file=fresh();
+ for(const movie of ['1','2'])sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:"+movie+"',1,'"+AT+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:"+movie+"','tmdb','"+movie+"',1,0);");
+ const listed=['tmdb_1','tmdb_2','tmdb_3','unresolved-lid'];
+ const first=await pass(file,{listed,stage:{limit:2,maxPages:1}});
+ assert.equal(first.state,'partial',JSON.stringify(first));
+ assert.equal(unit(file,'film:tmdb:3')[0].state,'open','the eligible key behind the non-owed prefix is recorded in the first call');
+ const result=await pass(file,{listed,stage:{limit:2,maxPages:1}});
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE unit_id IN ('film:tmdb:1','film:tmdb:2')"),0);
+}
+
+// 10f. P1.1b: every effect is admitted first. A refusal between the durable handoff and the recovery writes no admission; a refusal during resume writes none either; later calls finish.
+{
+ const file=fresh();
+ store(file,'44',{year:1944});
+ const refusedRecovery=await pass(file,{stage:{admit:op=>op!=='recover'}});
+ assert.equal(refusedRecovery.state,'partial',JSON.stringify(refusedRecovery));
+ assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:44'"),0,'no admission write after the refusal');
+ assert.equal(unit(file,'film:tmdb:44')[0].state,'open');
+ const refusedResume=await pass(file,{stage:{admit:op=>op!=='unit'&&op!=='recover'}});
+ assert.equal(refusedResume.state,'partial',JSON.stringify(refusedResume));
+ assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:44'"),0,'resume refusal writes no admission and no facts');
+ const expiredLease=await pass(file,{stage:{leaseGate:()=>false}});
+ assert.equal(expiredLease.state,'partial',JSON.stringify(expiredLease));
+ assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:44'"),0);
+ const done=await pass(file,{});
+ assert.equal(done.state,'complete',JSON.stringify(done));
+ assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1944);
+}
+
+// 10g. P1.2a: committed admission, then the source year changes or the source vanishes before the facts. The same-run restart (with the destructive left_plan sweep) keeps the obligation:
+// no left_plan, no wrong facts, never current; restoring the source finishes it with the ORIGINAL year; no synthetic receipt.
+for(const mutation of ['changed','missing']){
+ const file=fresh();
+ store(file,'44',{year:1986});
+ const env=envOf(file);
+ const picked=await H.selectOwedAdmission(env,{listed:[],limit:5});
+ await pass(file,{extra:{beforePassComplete:async ({run})=>{
+  const handed=await H.handoffOwed(env,{run,fingerprint:run.fingerprint,items:picked.items,at:real()});
+  assert.equal((await H.recoverOwedAdmission(env,picked.items[0],{now:real()})).outcome,'admitted');
+  return {stop:true,code:'producer_storage',run:handed.run};
+ }}});
+ const original=rows(file,"SELECT payload_json FROM discovery_admission WHERE tmdb_id='44'")[0].payload_json;
+ if(mutation==='changed')sqlite(file,"UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.year',2002) WHERE tmdb_id='44'");
+ else sqlite(file,"DELETE FROM discovery_admission WHERE tmdb_id='44'");
+ // Same-run restart with the destructive left_plan sweep, the pass not yet complete: the obligation is retained.
+ const held=await pass(file,{stage:{admit:op=>op!=='unit'}});
+ assert.equal(held.state,'partial',JSON.stringify(held));
+ assert.equal(unit(file,'film:tmdb:44')[0].state,'open',mutation+': not superseded left_plan');
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE state='superseded'"),0);
+ assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata WHERE film_id='film:tmdb:44'"),0,mutation+': no facts from a source that no longer matches');
+ if(mutation==='missing'){
+  sqlite(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,programme_run_id,generation,state,payload_json) VALUES ('tmdb_44','44','movie','tmdb:44','run-1',1,'current','"+original.replace(/'/g,"''")+"')");
+  const healed=await pass(file,{});
+  assert.equal(healed.state,'complete',JSON.stringify(healed));
+  assert.equal(healed.openAtCompletion,0);
+  assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1986);
+  assert.equal((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN1})).freshness,'current');
+ }else{
+  const restart=await pass(file,{});
+  assert.equal(restart.state,'complete',JSON.stringify(restart));
+  assert.equal(restart.openAtCompletion,1,'a changed source stays owed: complete with open coverage, never current');
+  assert.equal(unit(file,'film:tmdb:44')[0].state,'open');
+  assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata WHERE film_id='film:tmdb:44'"),0);
+  assert.notEqual((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN1})).freshness,'current');
+ }
+ noReceipts(file);
+}
+
 // 11. More movies than one slice holds: handed off in chunks within the store's statement cap, and every unit settles once.
 {
  const file=fresh();

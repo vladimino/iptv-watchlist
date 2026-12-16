@@ -23,6 +23,7 @@ import {snapshotLabel} from './canonical-producer-fence.js';
 
 export const OWED_CODE='film_person_precondition';
 export const OWED_LIVE_PAGE=50;
+const OWED_YEAR_MIN=1850,OWED_YEAR_MAX=2200;
 // A held, not-open, fenced or unavailable route is systemic for every operation. `producer_cas_lost` and `producer_not_owner` are systemic for the run-level commits of the stage;
 // on a unit settlement a failed `cas` is also how a failed source/owner witness reads, which is unit-scoped, so the resume does not take it as systemic.
 const ROUTE_SYSTEMIC=new Set(['film_person_unavailable','film_person_held','film_person_not_open','film_person_fence']);
@@ -152,7 +153,13 @@ export async function isOwedUnit(env,row){
  const year=yearOf((await discoveryPayload(env,movie))?.payload_json);
  if(year!==null&&row.unit_digest===await ownerDigests(row.unit_id,movie,'discovery',year))return true;
  const rated=await one(database(env),'SELECT year FROM film_rated_admission WHERE film_id=? AND tmdb=?',[row.unit_id,movie]);
- return Number.isInteger(rated?.year)&&row.unit_digest===await ownerDigests(row.unit_id,movie,'watchlist',rated.year);
+ if(Number.isInteger(rated?.year)&&row.unit_digest===await ownerDigests(row.unit_id,movie,'watchlist',rated.year))return true;
+ // The source may have changed or vanished since the unit was opened: the obligation must not depend on it. The bound year is recovered from the digest itself
+ // (a bounded year range per source), so provenance stays exact and immutable; the writer and the settlement then validate the CURRENT source against this unit.
+ for(const source of ['discovery','watchlist'])for(let candidate=OWED_YEAR_MIN;candidate<=OWED_YEAR_MAX;candidate++){
+  if(row.unit_digest===await ownerDigests(row.unit_id,movie,source,candidate))return true;
+ }
+ return false;
 }
 
 function factsInput(id,at,planned,fence,ownerGuards=[],fenced=false){
@@ -233,14 +240,15 @@ export async function resumeOwedFacts(env,{run,at,commitStops=true,admit,expired
    if(!(await isOwedUnit(env,row)))continue;
    seen.push(row.unit_id);
    const movie=row.unit_id.split(':').pop();
+   // Every effect of this unit (admission recovery included) is admitted against the deadline, lease and budget BEFORE it starts.
+   if(typeof expired==='function'&&expired()){partial='deadline';break scan;}
+   if(typeof admit==='function'&&admit('unit',{kind:'film_facts',credits:0})===false){partial='budget';break scan;}
    if((await trustedOwner(env,movie))!==row.unit_id){
     // A unit recorded by an earlier call whose admission never ran (stop, crash, lost reply) is recovered here, through the same admission owner.
     try{await recoverOwedAdmission(env,{movie,target:row.unit_id,sources:['discovery']},{now:stamp()});}
     catch(error){if(ROUTE_SYSTEMIC.has(error?.code))return stop(error.code);}
     if((await trustedOwner(env,movie))!==row.unit_id){skipped.push(row.unit_id);continue;}
    }
-   if(typeof expired==='function'&&expired()){partial='deadline';break scan;}
-   if(typeof admit==='function'&&admit('unit',{kind:'film_facts',credits:0})===false){partial='budget';break scan;}
    let written;
    try{written=await writeOwedFacts(env,{run,row,at:stamp()});}
    catch(error){
