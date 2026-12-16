@@ -14,7 +14,8 @@ const D=await load('canonical-producer-driver.js');
 const G=await load('canonical-producer-owed-stage.js');
 const H=await load('canonical-producer-admission-handoff.js');
 const {generationOrder}=await load('canonical-producer-fence.js');
-const {runEpgProducerPass,readCanonicalFreshness}=D;
+const {runEpgProducerPass,readCanonicalFreshness,buildEpgPlan}=D;
+const {drainEpgReceipts}=await load('canonical-producer-workflow.js');
 const {owedAdmissionGate,retainOwedUnit}=G;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air953-'));
@@ -47,24 +48,39 @@ const store=(file,tmdb,{state='current',kind='movie',year=1999}={})=>{
  const payload=JSON.stringify({id:'tmdb_'+tmdb,tmdbId:String(tmdb),canonicalIdentity:(kind==='tv'?'tmdb_tv:':'tmdb:')+tmdb,title:'Title '+tmdb,...(year===null?{}:{year})});
  sqlite(file,'INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,programme_run_id,generation,state,payload_json) VALUES ('+[q('tmdb_'+tmdb),q(String(tmdb)),q(kind),q((kind==='tv'?'tmdb_tv:':'tmdb:')+tmdb),q('run-1'),'1',q(state),q(payload)].join(',')+')');
 };
-const tick=(start=AT)=>{let i=0;return ()=>new Date(Date.parse(start)+(i++)*1000).toISOString();};
+const real=()=>new Date().toISOString();
 const GEN1='p1:1',GEN2='p1:2';
-// The pass exactly as the workflow builds it, plus the stage. `env` carries what the pass env carries.
-function pass(file,{env=envOf(file),runId=GEN1,generation=GEN1,listed=[],films=[],gate=true,extra={}}={}){
- const now=tick();
- const at=AT;
- const stage=owedAdmissionGate(env,{listed,at});
+const STAGE=Symbol('stage');
+// The pass exactly as the workflow builds it: the ORDINARY receipt drain first, then the stage, in one `beforePassComplete`; plus retainOwn. `stage` options go to the gate.
+function pass(file,{env=envOf(file),runId=GEN1,generation=GEN1,listed=[],films=[],gate=true,stage={},extra={}}={}){
+ const at=new Date(Date.now()).toISOString();
+ const params={runId,sourceGeneration:generation,at,films,departed:[],persons:[],credits:[],personRows:[]};
+ const owed=owedAdmissionGate(env,{listed,now:real,...stage});
+ const composed=async args=>{
+  const plan=await buildEpgPlan(env,params);
+  const drained=await drainEpgReceipts(env,plan,env.producerFence,()=>true);
+  if(drained?.yield)return {yield:true};
+  return owed(args);
+ };
  return runEpgProducerPass(env,{
-  runId,sourceGeneration:generation,at,films,departed:[],persons:[],credits:[],personRows:[],
-  sliceSize:5,maxSlicesPerRun:4,sliceDeadlineMs:60000,now,prerequisites:async()=>({}),generationOrder,
+  ...params,sliceSize:5,maxSlicesPerRun:4,sliceDeadlineMs:60000,now:real,prerequisites:async()=>({}),generationOrder,
   inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:generation},
-  ...(gate?{beforePassComplete:stage,retainOwn:retainOwedUnit(env)}:{}),...extra,
+  ...(gate?{beforePassComplete:composed,retainOwn:retainOwedUnit(env)}:{}),...extra,
  });
 }
-const runOf=(file,key)=>rows(file,"SELECT * FROM canonical_producer_run WHERE run_key="+q('epg:'+key))[0]||rows(file,"SELECT * FROM canonical_producer_run ORDER BY created_at DESC")[0];
 const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical_producer_unit_result WHERE unit_id="+q(id)+" ORDER BY pass_no DESC");
+const noReceipts=file=>assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_admission' AND state IN ('pending','failed','unknown')"),0,'no owed receipt for the ordinary drain to block on');
+// Repeat a pass of the SAME run until it stops answering partial; every non-final answer must be partial, never complete.
+async function untilDone(run,{max=12,progress}={}){
+ for(let i=0;i<max;i++){
+  const result=await run(i);
+  if(progress)progress(result,i);
+  if(result.state!=='partial')return {result,attempts:i+1};
+ }
+ throw new Error('AIR-953: the stage did not finish within '+max+' continuations');
+}
 
-// 1. Missing owner, Discovery source: durable owed -> unified admission -> original facts -> settled once. The pass completes with nothing open.
+// 1. Missing owner, Discovery source: durable owed -> unified admission -> original facts -> settled once, composed with the ordinary receipt drain.
 {
  const file=fresh();
  store(file,'44',{year:1944});
@@ -73,24 +89,24 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
  const result=await pass(file,{listed:['tmdb_22','unresolved-lid']});
  assert.equal(result.state,'complete',JSON.stringify(result));
  assert.equal(result.openAtCompletion,0);
- assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:44'"),1);
  assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1944);
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied' AND target_id='film:tmdb:44'"),1);
- assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_admission' AND state='pending'"),0);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_admission' AND (operation_key IS NULL)"),0);
+ noReceipts(file);
  assert.deepEqual(unit(file,'film:tmdb:44').map(r=>r.state+':'+r.settled_by),['settled:applied']);
- // existing owner, TV, pending and an unresolved raw lid are not handed off, and no Film is created for them.
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE unit_id IN ('film:tmdb:22','film:tmdb:55','film:tmdb:66')"),0);
  assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id IN ('film:tmdb:55','film:tmdb:66')"),0);
- assert.equal(rows(file,"SELECT pass_state,open_at_completion FROM canonical_producer_run")[0].open_at_completion,0);
- const freshness=await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN1});
- assert.equal(freshness.freshness,'current');
- // the same pass again settles nothing twice.
- const again=await pass(file,{listed:['tmdb_22']});
- assert.equal(again.state,'already_complete');
+ assert.equal((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN1})).freshness,'current');
+ assert.equal((await pass(file,{listed:['tmdb_22']})).state,'already_complete');
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'"),1);
+ // timestamps are real: nothing written by the stage is dated after now.
+ const future=n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE updated_at>'"+new Date(Date.now()+1000).toISOString()+"'")+n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE updated_at>'"+new Date(Date.now()+1000).toISOString()+"'");
+ assert.equal(future,0);
+ // owed provenance is exact: a plain plan unit with the same code is not an owed unit.
+ assert.equal(await H.isOwedUnit(envOf(file),{kind:'film_facts',code:'film_person_precondition',retry_owner:'unit',unit_id:'film:tmdb:900',unit_digest:'a'.repeat(64)}),false);
 }
 
-// 2. No false completion: a Watchlist movie whose Watchlist writer has not produced an owner stays owed. The pass records it open and is NOT current.
+// 2. No false completion: a Watchlist movie whose Watchlist writer has not produced an owner stays owed and open; the next generation's pass still runs through the drain.
 {
  const file=fresh();
  const result=await pass(file,{listed:['tmdb_10750']});
@@ -98,46 +114,82 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
  assert.equal(result.openAtCompletion,1);
  assert.equal(unit(file,'film:tmdb:10750')[0].state,'open');
  assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:10750'"),0);
- const freshness=await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN1});
- assert.notEqual(freshness.freshness,'current');
- assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_admission' AND state='pending'"),1);
+ assert.notEqual((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN1})).freshness,'current');
+ noReceipts(file);
+ sqlite(file,"UPDATE published_epg_authority SET generation=2 WHERE id=1");
+ const next=await pass(file,{runId:GEN2,generation:GEN2,listed:['tmdb_10750']});
+ assert.equal(next.state,'complete',JSON.stringify(next));
+ assert.equal(next.openAtCompletion,1,'the movie is still owed under the new generation: its own unit, the old one superseded');
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE run_key='epg:p1:1' AND state='superseded'"),1);
 }
 
-// 3. Crash after the durable handoff and the admission, before the facts: the next pass (same run) resumes from the open unit and settles it once.
+// 3. Crash after the durable handoff and the admission, before the facts: the stop is DURABLE (acknowledged run adopted), and the next pass resumes the open unit once.
 {
  const file=fresh();
  store(file,'44',{year:1933});
  const env=envOf(file);
  const picked=await H.selectOwedAdmission(env,{listed:[],limit:5});
- // first pass is cut after the handoff slice and the admission: no facts yet.
  let crashed=false;
  const result=await pass(file,{extra:{beforePassComplete:async ({run})=>{
-  const handed=await H.handoffOwed(env,{run,fingerprint:run.fingerprint,items:picked.items,at:AT});
-  assert.equal((await H.recoverOwedAdmission(env,picked.items[0],{now:AT})).outcome,'admitted');
+  const handed=await H.handoffOwed(env,{run,fingerprint:run.fingerprint,items:picked.items,at:real()});
+  assert.equal((await H.recoverOwedAdmission(env,picked.items[0],{now:real()})).outcome,'admitted');
   crashed=true;
   return {stop:true,code:'producer_storage',run:handed.run};
  }}});
  assert.equal(crashed,true);
  assert.equal(result.state,'stopped');
+ assert.equal(result.recorded,true,'the stop was committed on the acknowledged revision');
+ assert.equal(rows(file,"SELECT pass_state,stopped_by FROM canonical_producer_run")[0].pass_state,'stopped');
  assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata WHERE film_id='film:tmdb:44'"),0);
  assert.equal(unit(file,'film:tmdb:44')[0].state,'open');
- // the retry pass of the same run: the unit is open, the Film exists, so it is no longer selected, yet its facts are still resumed.
  const next=await pass(file,{});
  assert.equal(next.state,'complete',JSON.stringify(next));
  assert.equal(next.openAtCompletion,0);
  assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1933);
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'"),1);
- assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_admission' AND state='pending'"),0);
+ noReceipts(file);
 }
 
-// 4. Stale generation: the published generation moves before the stage. Nothing is written and nothing passes.
+// 3b. Lost reply on the settlement commit: the unit is read back settled, once.
+{
+ const file=fresh();
+ store(file,'44',{year:1966});
+ let lost=false;
+ const env={DB:d1Standin(file,{onBatch:async statements=>{const hit=statements.some(item=>/canonical_producer_unit_result/.test(item.text)&&/settled_by/.test(item.text)&&/SET state=/.test(item.text));if(hit&&!lost){lost=true;sqlite(file,statements.map(item=>item.text).join(';\n'));throw new Error('reply lost after the settle');}}})};
+ const result=await pass(file,{env});
+ assert.equal(lost,true);
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.equal(result.openAtCompletion,0);
+ assert.deepEqual(unit(file,'film:tmdb:44').map(r=>r.state+':'+r.settled_by),['settled:applied']);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'"),1);
+}
+
+// 3c. Lost reply on the HANDOFF slice after it committed: the stage reads the run back, the stop is committed on the live revision, the next pass finishes.
+{
+ const file=fresh();
+ store(file,'44',{year:1977});
+ let lost=false;
+ const env={DB:d1Standin(file,{onBatch:async statements=>{const hit=statements.some(item=>/INSERT INTO canonical_producer_unit_result/.test(item.text))&&statements.some(item=>/UPDATE canonical_producer_run SET cursor_kind/.test(item.text));if(hit&&!lost&&!statements.some(item=>/canonical_producer_run \(/.test(item.text))){lost=true;sqlite(file,statements.map(item=>item.text).join(';\n'));throw new Error('reply lost after the handoff');}}})};
+ const result=await pass(file,{env});
+ assert.equal(lost,true);
+ assert.equal(result.state,'stopped',JSON.stringify(result));
+ assert.equal(result.recorded,true);
+ assert.equal(rows(file,"SELECT pass_state FROM canonical_producer_run")[0].pass_state,'stopped');
+ assert.equal(unit(file,'film:tmdb:44')[0].state,'open');
+ const next=await pass(file,{stage:{}});
+ assert.equal(next.state,'complete',JSON.stringify(next));
+ assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1977);
+ assert.equal(unit(file,'film:tmdb:44').length,1,'one unit, never two');
+}
+
+// 4. Stale generation: the published generation moves before the stage. Nothing is written, nothing passes, the stop is recorded.
 {
  const file=fresh();
  store(file,'44');
  const env=envOf(file);
  const result=await pass(file,{extra:{beforePassComplete:async args=>{
   sqlite(file,"UPDATE published_epg_authority SET generation=2 WHERE id=1");
-  return owedAdmissionGate(env,{listed:[],at:AT})(args);
+  return owedAdmissionGate(env,{listed:[],now:real})(args);
  }}});
  assert.notEqual(result.state,'complete');
  assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata"),0);
@@ -158,22 +210,25 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
  assert.equal((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN2})).freshness,'current');
 }
 
-// 6. Sibling isolation: a Discovery movie without a verified year is not recorded and never blocks its siblings.
+// 6. Sibling isolation: a Discovery movie with no verified year is recorded as owed (open coverage), and never blocks its sibling.
 {
  const file=fresh();
  store(file,'44',{year:null});store(file,'88',{year:2001});
  const result=await pass(file,{});
  assert.equal(result.state,'complete',JSON.stringify(result));
- assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:44'"),0);
+ assert.equal(result.openAtCompletion,1);
+ assert.deepEqual(unit(file,'film:tmdb:44').map(r=>r.state),['open']);
+ assert.deepEqual(unit(file,'film:tmdb:88').map(r=>r.state),['settled']);
  assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:88'")[0].year,2001);
- assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:44'"),0);
+ assert.notEqual((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN1})).freshness,'current');
 }
 
-// 7. Systemic failure: a storage outage on the second Film stops the pass (no false complete), the first stays settled, the second stays open.
+// 7. Systemic failure: a storage outage on the second Film stops the pass (durably, not passed); the first stays settled, the second open; the next pass finishes.
 {
  const file=fresh();
  store(file,'44',{year:1944});store(file,'88',{year:2001});
  const base=d1Standin(file);
+ let broken=true;
  const env={DB:new Proxy(base,{get(target,prop){
   if(prop!=='prepare')return target[prop];
   return sql=>{
@@ -181,7 +236,7 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
    return new Proxy(prepared,{get(statement,key){
     if(key!=='bind')return statement[key];
     return (...params)=>{
-     if(params.includes('film:tmdb:88')&&String(sql).includes('film_metadata')){const error=new Error('unavailable');error.code='film_person_unavailable';throw error;}
+     if(broken&&params.includes('film:tmdb:88')&&String(sql).includes('film_metadata')){const error=new Error('unavailable');error.code='film_person_unavailable';throw error;}
      return statement.bind(...params);
     };
    }});
@@ -189,17 +244,19 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
  }})};
  const result=await pass(file,{env});
  assert.equal(result.state,'stopped',JSON.stringify(result));
+ assert.equal(result.recorded,true);
+ assert.equal(rows(file,"SELECT pass_state FROM canonical_producer_run")[0].pass_state,'stopped');
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_run WHERE pass_state='passed'"),0);
  assert.deepEqual(unit(file,'film:tmdb:44').map(r=>r.state),['settled']);
  assert.deepEqual(unit(file,'film:tmdb:88').map(r=>r.state),['open']);
- // recovery: the next pass finishes the sibling.
- const next=await pass(file,{});
+ broken=false;
+ const next=await pass(file,{env});
  assert.equal(next.state,'complete',JSON.stringify(next));
  assert.equal(next.openAtCompletion,0);
  assert.deepEqual(unit(file,'film:tmdb:88').map(r=>r.state),['settled']);
 }
 
-// 8. A pending owed unit behind more than one full due page of ANOTHER run is still settled, and the other run's units stay open.
+// 8. A pending owed unit behind more than one full page of ANOTHER run is still settled, and the other run's units are never read or changed.
 {
  const file=fresh();
  store(file,'44',{year:1944});
@@ -215,7 +272,7 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
  const fingerprint=await R.planFingerprint({origin:'epg',event:'old-run',units});
  const opened=await S.openEpgRun(env,{runKey:'old-run',sourceGeneration:GEN1,fingerprint,units,at:AT});
  let run=opened.run;
- for(let i=0;i<old.length;i+=10){const handed=await H.handoffOwed(env,{run,fingerprint,items:old.slice(i,i+10),at:AT});run=handed.run;}
+ for(let i=0;i<old.length;i+=10){const handed=await H.handoffOwed(env,{run,fingerprint,items:old.slice(i,i+10),at:real()});run=handed.run;}
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE run_key='old-run' AND state='open'"),260);
  const result=await pass(file,{});
  assert.equal(result.state,'complete',JSON.stringify(result));
@@ -224,19 +281,69 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
  assert.equal(result.openAtCompletion,260);
 }
 
-// 9. The plan's own cursor survives the handoff (a plan unit exists and the owed unit sorts before it).
+// 9. The plan's own cursor survives the handoff.
 {
  const file=fresh();
  store(file,'44',{year:1944});
  const result=await pass(file,{films:[{id:'film:tmdb:900',facts:{film:{contractVersion:1,originalTitle:'Plan film'}}}]});
  assert.equal(result.state,'complete',JSON.stringify(result));
- const run=rows(file,"SELECT cursor_kind,cursor_id FROM canonical_producer_run")[0];
- assert.equal(run.cursor_id,'film:tmdb:900');
+ assert.equal(rows(file,"SELECT cursor_id FROM canonical_producer_run")[0].cursor_id,'film:tmdb:900');
  assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:900'"),1);
  assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata WHERE film_id='film:tmdb:44'"),1);
 }
 
-// 11. More movies than one slice holds: a page of 25 is handed off in several slices, each within the store's statement cap, and every unit settles once.
+// 10. P1.1: the page cap is NOT completion. Five eligible movies, two per page, one page per call: every call but the last answers partial, never complete, and the unscanned tail is reached by the continuations.
+{
+ const file=fresh();
+ for(let i=0;i<5;i++)store(file,String(300+i),{year:1990+i});
+ const seen=[];
+ const {result,attempts}=await untilDone(()=>pass(file,{stage:{limit:2,maxPages:1}}),{progress:r=>seen.push(r.state)});
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.ok(attempts>1,'one page per call cannot cover five movies');
+ assert.ok(seen.slice(0,-1).every(state=>state==='partial'),JSON.stringify(seen));
+ assert.equal(result.openAtCompletion,0);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE state='settled' AND settled_by='applied'"),5);
+ assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata"),5);
+}
+
+// 10b. An unresolved prefix cannot starve the tail: three Watchlist movies that never get an owner come first in the order, three Discovery movies follow; two per page, one page per call.
+{
+ const file=fresh();
+ for(const id of ['301','302','303'])store(file,'5'+id,{year:2000});
+ const listed=['tmdb_1','tmdb_2','tmdb_3'];
+ const {result}=await untilDone(()=>pass(file,{listed,stage:{limit:2,maxPages:1}}),{max:16});
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.equal(result.openAtCompletion,3);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE state='settled'"),3);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE state='open'"),3);
+ assert.notEqual((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN1})).freshness,'current');
+}
+
+// 10c. Budget loss inside a chunk and inside the resume: the meter admits only a few operations per call. No call completes while work is unfinished; the continuations finish it.
+{
+ const file=fresh();
+ for(let i=0;i<4;i++)store(file,String(400+i),{year:1970+i});
+ let calls=0;
+ const states=[];
+ const {result}=await untilDone(()=>{let spent=0;return pass(file,{stage:{admit:op=>{calls++;spent++;return spent<=5;}}});},{max:20,progress:r=>states.push(r.state)});
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.ok(states.length>1&&states.slice(0,-1).every(state=>state==='partial'),JSON.stringify(states));
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE state='settled' AND settled_by='applied'"),4);
+ assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata"),4);
+}
+
+// 10d. A deadline inside the stage: the call yields at a durable boundary, never completes, and a later call finishes.
+{
+ const file=fresh();
+ for(let i=0;i<4;i++)store(file,String(450+i),{year:1960+i});
+ const states=[];
+ const {result}=await untilDone(()=>{const base=Date.now();let ticks=0;return pass(file,{stage:{clock:()=>base+(ticks++),deadlineAt:base+7}});},{max:20,progress:r=>states.push(r.state)});
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.ok(states.length>1&&states.slice(0,-1).every(state=>state==='partial'),JSON.stringify(states));
+ assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata"),4);
+}
+
+// 11. More movies than one slice holds: handed off in chunks within the store's statement cap, and every unit settles once.
 {
  const file=fresh();
  for(let i=0;i<25;i++)store(file,String(200+i),{year:1980+i});
@@ -245,7 +352,7 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
  assert.equal(result.openAtCompletion,0);
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE state='settled' AND settled_by='applied'"),25);
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'"),25);
- assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_admission' AND state='pending'"),0);
+ noReceipts(file);
 }
 
 // 12. Inside the Producer chain: the chain fence travels with env, is asserted in every batch of the stage, and the pass completes the chain in the same commit.
@@ -263,7 +370,6 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
  assert.equal(result.openAtCompletion,0);
  assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1944);
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_chain WHERE owner_state='complete'"),1);
- // a moved owner nonce writes nothing: the facts batch carries the chain gate.
  const file2=fresh();
  store(file2,'44',{year:1944});
  const env2=envOf(file2);
@@ -276,11 +382,30 @@ const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical
  assert.equal(n(file2,"SELECT COUNT(*) FROM film"),0);
 }
 
-// 10. Inert: the Worker, the workflow and the Discovery sweep do not import the stage or the handoff; the pass without the gate is unchanged.
-for(const name of ['worker.js','canonical-producer-workflow.js','canonical-discovery-admission-producer.js','canonical-producer-driver.js']){
+// 13. Stage disabled after owed units were recorded: nothing is stranded. The ordinary pass (no gate, no retainOwn) and the ordinary drain run; the unit of the earlier run is
+// superseded `left_plan` by the existing cross-run sweep and the owed movie is, as before the switch, simply not covered.
+{
+ const file=fresh();
+ const first=await pass(file,{listed:['tmdb_10750']});
+ assert.equal(first.openAtCompletion,1);
+ sqlite(file,"UPDATE published_epg_authority SET generation=2 WHERE id=1");
+ const off=await pass(file,{runId:GEN2,generation:GEN2,gate:false,extra:{beforePassComplete:async()=>{const plan=await buildEpgPlan(envOf(file),{runId:GEN2,at:AT,films:[],departed:[],persons:[],credits:[],personRows:[]});const drained=await drainEpgReceipts(envOf(file),plan,undefined,()=>true);return drained?.yield?{yield:true}:undefined;}}});
+ assert.equal(off.state,'complete',JSON.stringify(off));
+ assert.equal(off.openAtCompletion,0);
+ assert.equal(unit(file,'film:tmdb:10750')[0].state,'superseded');
+ noReceipts(file);
+}
+
+// 14. Inert: the Worker, the workflow and the Discovery sweep do not import the stage or the handoff; the pass without the gate is unchanged.
+for(const name of ['worker.js','canonical-discovery-admission-producer.js','canonical-producer-driver.js']){
  const text=fs.readFileSync('src/'+name,'utf8');
  assert.equal(text.includes('canonical-producer-owed-stage'),false,name);
  assert.equal(text.includes('canonical-producer-admission-handoff'),false,name);
+}
+{
+ const text=fs.readFileSync('src/canonical-producer-workflow.js','utf8');
+ assert.equal(text.includes('canonical-producer-owed-stage'),false);
+ assert.equal(text.includes('owedAdmissionGate'),false);
 }
 {
  const file=fresh();

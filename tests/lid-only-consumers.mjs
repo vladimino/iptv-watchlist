@@ -69,6 +69,7 @@ const OWNER=['INSERT INTO film_person_cas (id,ok) VALUES (1,1)',['lo1']];
 // None of them may infer a CLAIM for a `film:lb:` Film. Each entry is one reader with its disposition; a new spelling-derived reader fails this guard until it is classified in docs/reference/domain/film-person.md.
 const SPELLING=[/startsWith\('film:tmdb:/,/'film:tmdb:'\s*\+/,/\^film:tmdb:/,/slice\(['"]film:tmdb:/];
 const KNOWN={
+ 'src/canonical-producer-admission-handoff.js':'inert owed-admission provenance (AIR-953): the movie of an owed `film_facts` unit is read back from the unit id the handoff itself recorded as the resolver\'s minting target; it only selects which digest to check, and a Film owned under another spelling is never matched as owed',
  'src/canonical-producer-workflow.js':'resolves the movie from claim rows first (AIR-671); the spelling is only the target of a genuinely unclaimed movie',
  'src/owner-review-d1.js':'filmMatches: an identity link first; a spelling fallback that can only under-match a film:lb: Film, never assert a claim',
  'src/worker.js':'rated label hand-off: `tmdb_<n>` -> `film:tmdb:<n>` for a LABEL lookup only; a Film attached after minting as film:lb: loses the label, never gains a wrong one',

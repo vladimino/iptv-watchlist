@@ -477,11 +477,13 @@ async function runSlices(env,ctx){
     let gate;
     try{gate=await params.beforePassComplete({run,openAtCompletion:open});}
     catch(error){diagnoseFailure(error,{phase:'receipt',passNo:run?.pass_no,recorder:params.cause});return await stop(codeOf(error)||'receipt_state_conflict');}
+    // AIR-953: a gate that committed run slices of its own (the owed-admission stage) hands back the acknowledged run row. It is adopted BEFORE any stop or yield, so a stop commits on the live revision, never a stale one.
+    if(gate&&plain(gate.run))run=gate.run;
     if(gate&&gate.stop===true)return await stop(gate.code||'receipt_state_conflict');
-    // AIR-953: a gate that committed run slices of its own (the owed-admission stage) hands back the acknowledged run row and the coverage is read again, so the completion claim names the live revision and the live open count.
-    if(gate&&plain(gate.run)){run=gate.run;open=await timed(params,'coverage',()=>liveCoverageObligations(env));}
     // The caller's receipt reconcile ran out of budget before it finished: no claim, the next step resumes at the cursor (past the last unit).
     if(gate&&gate.yield===true)return {...base(),state:'partial',reason:gate.deadline===true?'deadline':'budget',supersededEarlier:sweep.superseded};
+    // The completion claim names the live open count after what the gate committed.
+    if(gate&&plain(gate.run))open=await timed(params,'coverage',()=>liveCoverageObligations(env));
    }
    // The completion claim is a NEW operation: the absolute deadline (with its operation allowance and flush reserve) is asked once more, after the last receipt page and the gate above.
    if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded,beforeClaim:true};

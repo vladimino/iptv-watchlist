@@ -20,6 +20,8 @@ import {LIVE_STATES,NO_STRIKE,ORIGINS,PRODUCER_PLAN_VERSION,TERMINAL_STATES,canT
 import {fenceStatements,recordLeaseRenewal} from './canonical-producer-fence.js';
 import {completeChainStatements,leaseRenewStatements,passedOutcomeStatements,readChain} from './canonical-producer-chain.js';
 
+// A selection that already holds a live film_facts unit of the run (alias `a` carries tmdb_id; binds the run key).
+export const LIVE_FILM_FACTS_UNIT_CLAUSE=" AND NOT EXISTS (SELECT 1 FROM canonical_producer_unit_result u WHERE u.origin='epg' AND u.run_key=? AND u.kind='film_facts' AND u.unit_id='film:'||'tmdb:'||a.tmdb_id AND u.state IN ('open','refused_permanent','refused_recoverable'))";
 export const SLICE_STATEMENT_CAP=48;
 export const DUE_LIMIT_MAX=50;
 const {assertSql,FENCE}=fenced;

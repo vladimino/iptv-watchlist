@@ -10,30 +10,36 @@ Card: https://trello.com/c/jhctRppx. Builds on [AIR-949 S8a](air-949-s8a-owed-ad
 
 ## Findings that changed the S8a module or the driver
 
-1. **The handoff moved the run cursor onto an owed Film id.** `resumeIndex` skips plan units at or below the cursor, so a resumed pass could skip or redo plan units. The handoff now keeps the run's cursor and uses the owed target only for a run with no cursor (an empty plan).
-2. **The same-run `left_plan` sweep dropped owed units.** The sweep runs before `beforePassComplete` and settles a live unit that the plan does not hold. After any stop, crash or partial pass the owed unit was superseded and the owed work was lost, and the next pass could complete as if nothing were owed. `params.retainOwn` now lets the caller keep named units; `retainOwedUnit` names a `film_facts` unit with the owed code and a pending synthetic `film_admission` receipt. Without the parameter the sweep is unchanged.
-3. **A gate that commits slices made the completion claim stale.** The completion claim used the run revision and open count read before the gate. A gate that returns `{run}` now has that row adopted and the coverage re-read.
-4. **The S8a generation guard contradicts a chain.** Its `NOT EXISTS active chain` clause is false inside a chain pass. When `env.producerFence` is present, the batch already carries the fence and the module no longer adds its own guard or replaces the fence.
-5. **The store caps a slice at 48 statements.** A selection page of 50 movies in one slice fails with `film_person_bounded`. The stage hands off in chunks of 10 (four fixed statements plus at most three per movie).
-6. **The synthetic receipt has an in-flight window.** `receiptedWrite` closes a receipt only when it is due, and a fresh one owns 120 s (`attemptWindowMs`). It has no executor, so the settlement is stamped after the window. A pending synthetic receipt would otherwise stay in the receipt drain.
+First delivery (handoff keeps the cursor; `retainOwn` for the same-run `left_plan` sweep; adopt the gate's run and re-read coverage; no S8a generation guard inside a chain; chunks of 10 for the 48-statement slice cap) stands. The Controller review of that head found three blocking defects, all confirmed and fixed:
+
+1. **A page cap was treated as completion; there was no budget.** The gate reset its keysets each call and completed after `maxPages`, so an unscanned tail could be lost, and a deadline yield restarted the same prefix. Now selection excludes movies the run already holds, reports an exhausted witness, and the stage yields `partial` (never complete) until selection is exhausted; every read, chunk and unit is admitted against budget, deadline and lease.
+2. **The synthetic `film_admission` receipt was unsound.** It was dated through a year-ahead horizon, closed only after the unit settled (a crash left a pending receipt beside a settled unit), and the ordinary `drainEpgReceipts` throws `receipt_state_conflict` for any pending Producer receipt, so a pending synthetic receipt would block every later pass before the stage ran. Earlier tests replaced `beforePassComplete` without the drain and missed it. The receipt is **removed**: the open `film_facts` unit is the single durable owed state (compute first). This deviates from the S8a receipt design on purpose. Tests now compose the real exported drain with the gate.
+3. **A stop was committed on a stale revision.** The driver checked `gate.stop` before adopting `gate.run`; a chunk could commit and then fail without returning the acknowledged run. The driver now adopts the run first, the stage reads the run back after any failure, and route-systemic errors propagate.
+
+Found while rewriting the tests: units handed off but never admitted (a stop or lost reply between handoff and recovery) were skipped forever on resume. Resume now recovers the admission through the same owner first.
 
 ## Scenarios (all pass)
 
 | Scenario | Observed |
 | --- | --- |
-| Missing owner, Discovery | Durable owed unit, admitted through `reconcileDiscoveryMovie`, original year written, `film_facts` receipt applied once, unit `settled`/`applied`, synthetic receipt not pending, `open_at_completion` 0, freshness `current`. A second pass is `already_complete`. |
-| Existing owner, TV, pending, unresolved raw lid | No unit, no receipt, no Film. |
-| No false completion | A Watchlist movie with no owner stays `open`; the pass reports `open_at_completion` 1 and freshness is not `current`. |
-| Crash and lost reply | Handoff and admission committed, stop before the facts. The next pass finds the open unit (the Film now exists, so it is no longer selected), writes the facts and settles once. One admitted Film, one applied facts receipt. |
-| Stale generation | Published generation moved before the stage: no facts, no Film, no passed run. |
-| Rollover | The earlier generation's owed unit is `superseded` once the owner exists and the new generation completes with nothing open; freshness `current`. |
-| Sibling isolation | A Discovery movie with no verified year is not recorded; its sibling is admitted and settled. |
-| Systemic failure | A storage failure on the second Film stops the pass (not passed); the first unit is settled, the second open; the next pass settles it. |
-| Pending unit behind a full due page | 260 open units of another run; this run's unit is settled and the other run's units stay open. |
-| Plan cursor | With a plan unit present the cursor stays on it after the handoff. |
-| Many movies | 25 movies are handed off in several slices within the cap; all settle. |
-| Chain fence | Inside a chain pass the chain completes in the same commit; a moved owner nonce writes no Film and no facts. |
-| Inertness | `worker.js`, `canonical-producer-workflow.js`, `canonical-discovery-admission-producer.js` and `canonical-producer-driver.js` do not name the stage or the handoff. A pass without the gate admits nothing and records no unit. |
+| Missing owner, Discovery, with the real receipt drain | Unit admitted, original year written, one applied `film_facts` receipt, unit `settled`/`applied`, no `film_admission` receipt, nothing dated in the future, `open_at_completion` 0, freshness `current`, second pass `already_complete`. Exact provenance: a plain unit with the owed code is not owed. |
+| Existing owner, TV, pending, unresolved raw lid | No unit, no Film. |
+| No false completion, next generation | A Watchlist movie with no owner stays open and the freshness is not `current`; the next generation holds its own unit and supersedes the old. |
+| Stop after committed handoff and admission | The stop is recorded on the acknowledged revision; the next pass settles once. |
+| Lost reply on the settlement and on the handoff slice | Read back; one unit, one applied receipt. |
+| Stale generation | No write, no passed run. |
+| Rollover | Earlier unit superseded, completes with nothing open, `current`. |
+| Discovery movie without a year | Recorded open; sibling settled. |
+| Systemic failure | Durable stopped run, first unit settled, second open, next pass finishes. |
+| 260 open units of another run | This run's unit settled; the other run untouched. |
+| Plan cursor | Stays on the plan unit. |
+| Page cap with an eligible tail (5 movies, 2 per page, 1 page per call) | Every non-final call is `partial`; all five settle. |
+| Unresolved prefix | Three never-owned Watchlist movies do not starve three Discovery movies. |
+| Budget and deadline loss inside a chunk and in resume | No call completes while unfinished; continuations finish. |
+| 25 movies | Chunked within the cap; all settle; no stranded receipt. |
+| Chain fence | Chain completes in the same commit; a moved nonce writes nothing. |
+| Stage disabled after owed units were recorded | Ordinary pass and drain run; the unit is superseded `left_plan`; nothing pending. |
+| Inertness | The Worker, workflow, Discovery sweep and driver do not name the stage or the handoff (the workflow only exports `drainEpgReceipts` so a test can compose it). |
 
 ## Callsite trace
 
@@ -43,9 +49,8 @@ Card: https://trello.com/c/jhctRppx. Builds on [AIR-949 S8a](air-949-s8a-owed-ad
 
 ## Limits
 
-- A Discovery movie whose payload has no verified year is not recorded as owed. It is selected again on every pass at the cost of one bounded read, and it does not count as open coverage. Its admission belongs to the Discovery source.
-- A movie that stays owed across generations keeps the pass off `current`; the exit is the owner appearing or the unit leaving the eligible population, after which the next generation supersedes it.
-- The stage is exercised through `runEpgProducerPass` only. The retry entrypoint (`retryEpgProducerResultsFenced`) is not wired and not tested with the stage; that is part of the switch.
-- Wall time, statement and sub-request budgets of the real Workflow instance are not measured here; the stage does not call `admit`, and the switch must do so against the instance meter.
+- A movie that stays owed across generations keeps the pass off `current`; the exit is the owner appearing or the unit leaving the eligible population.
+- The stage is exercised through `runEpgProducerPass` only. The retry entrypoint (`retryEpgProducerResultsFenced`) and the workflow are not wired; that belongs to the switch. The stage's budget/deadline/lease inputs are exercised with synthetic meters; binding them to the real Workflow instance meter is part of the switch.
+- Real wall time, statement and sub-request cost is not measured here.
 
 Switching the Producer remains a separate card and a separate owner GO.
