@@ -34,7 +34,7 @@
 import {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
-import {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
+import {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICIES,FILM_TITLE_POLICY,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
 import {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken} from './film-localization-projection.js';
 import {LOCALIZATION_ROW,readLocalizationSnapshot} from './canonical-film-writers.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
@@ -61,7 +61,7 @@ export const RESTORE_V1_INDEX_UNPROVEN='localization_restore_index_unproven';
 // reserve no receipt (typed, `not_applied`/refused): the recorded history stays readable and the Film is re-planned under the running policy by a fresh intent, never replayed. An intent whose receipt is already
 // APPLIED is a historical effect: replaying it stays the idempotent receipt-only replay it always was. A legacy intent with no resolver identity is fixed-order by definition; an unknown identity is left to the existing `localization_invalid`.
 export const INTENT_POLICY_SUPERSEDED='localization_policy_superseded';
-export const RESTORE_POLICY_SUPERSEDED='localization_restore_policy_superseded';
+export const RESTORE_POLICY_INCOMPATIBLE='localization_restore_policy_incompatible';
 export const RESTORE_MOVED='localization_restore_moved';
 export const RESTORE_UNBOUND='localization_restore_unbound';
 export const CHECKPOINT_FAILED='localization_checkpoint_failed';
@@ -262,7 +262,8 @@ export function reconcileContent({id,inputs,preImage,postImage,at,plannedRevisio
  if(typeof id!=='string'||!id.startsWith('film:')||!plain(inputs)||typeof at!=='string'||!Number.isInteger(plannedRevision))throw failed('film_person_invalid');
  if((indexPreImage===undefined)!==(indexPostImage===undefined))throw failed('film_person_invalid');
  // The policy is the one the normalized inputs bind (`inputs.resolver`): the content and the inputs can never name two policies. An unknown identity is refused.
- const identity=inputs.resolver===undefined?ACTIVE_FILM_TITLE_POLICY:filmTitlePolicyOfIdentity(inputs.resolver),bound=policy??identity;
+ // A historical resolver-less input is fixed-order by definition: its digest must not move when the active constant moves.
+ const identity=inputs.resolver===undefined?FILM_TITLE_POLICY:filmTitlePolicyOfIdentity(inputs.resolver),bound=policy??identity;
  if(!bound||bound!==identity)throw failed('localization_invalid');
  const content={kind:'film',action:'reconcile',resolver:filmTitleResolverIdentity(bound),inputs,preImage:preImage??null,postImage:postImage??null,at,plannedRevision};
  if(indexPreImage!==undefined){content.indexPreImage=indexPreImage;content.indexPostImage=indexPostImage;}
@@ -823,6 +824,34 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
  return out;
 }
 
+// AIR-935 S3a: is the pre-image a restore would write compatible with the running policy? Proved from existing evidence only, no schema: re-derive the unit (projection row and, for a version 2 intent, the
+// index unit) of the Film as it stands NOW under the running policy and under each other known policy. (1) If every known policy derives the same unit, the Film is policy-neutral and any restore stays the
+// policy-neutral exact-image restore it always was. (2) Otherwise the pre-image must EQUAL the unit the running policy derives; a pre-image equal to another policy's unit (cross-policy) or to neither
+// (unproven) is refused. A Film that is not at the intent's post-revision, or absent, is left to the existing moved/absent refusals. The projection is compared on the columns the resolver decides.
+const POLICY_COLUMNS=['source','value','authority'];
+const unitKey=image=>image?Object.fromEntries(POLICY_COLUMNS.map(name=>[name,image[name]??null])):null;
+const sameUnit=(a,b)=>canonicalJson(a.projection)===canonicalJson(b.projection)&&(a.index===null||b.index===null||sameFilmSearchIndexImage(a.index,b.index));
+async function restorePolicyCompatible(env,intent,titlePolicy){
+ const running=titlePolicy??ACTIVE_FILM_TITLE_POLICY;
+ const unitUnder=async policy=>{
+  const read=await readReconcilePlan(env,intent.id,{at:intent.at,policy});
+  if(!read.snapshot||read.snapshot.revision!==intent.postRevision)return null;
+  const row=read.plan.state==='write'?read.plan.postImage:imageOf(read.snapshot.dimensions.localization);
+  return {projection:unitKey(row),index:read.index?read.index.postImage:null};
+ };
+ const mine=await unitUnder(running);
+ if(!mine)return true;
+ let neutral=true;
+ for(const other of FILM_TITLE_POLICIES){
+  if(filmTitlePolicyId(other)===filmTitlePolicyId(running))continue;
+  const theirs=await unitUnder(other);
+  if(theirs&&!sameUnit(mine,theirs))neutral=false;
+ }
+ if(neutral)return true;
+ // An EMPTY index pre-image (no terms, no sort: the unit was never written) carries no policy and is not compared; any written pre-image index must equal the running policy's unit.
+ const preIndex=intent.version===2&&intent.indexPreImage&&(intent.indexPreImage.terms?.length||intent.indexPreImage.sort)?intent.indexPreImage:null;
+ return sameUnit(mine,{projection:unitKey(intent.preImage),index:preIndex});
+}
 // RESTORE: one receipted, atomic, fenced restore of ONE Film from its apply intent (the restore token). The token is validated and bound BEFORE any receipt is reserved: it must be a complete,
 // self-consistent intent (explicit pre-image, complete post-image, digest and request id that recompute), its own apply receipt must exist and be `applied` with the same request id, digest,
 // target and applied revision, the marker must be open and the owner-review domain D1-authoritative. A refusal writes nothing and reserves nothing.
@@ -837,9 +866,10 @@ export async function restoreLocalizationReconcile(env,{runId,token,now,policy,a
  if(!original||original.operation!==RECONCILE_OPERATION||original.origin!==RECONCILE_ORIGIN||original.target.kind!=='film'||original.target.id!==intent.id||original.state!=='applied'||original.appliedRevision!==intent.postRevision||original.contentDigest!==intent.digest)throw failed(RESTORE_UNBOUND);
  const digest=await restoreDigest(intent);
  const requestId=await reconcileRequestId({runId,action:'restore',id:intent.id,digest});
- // AIR-935 S3a: an exact-image restore bypasses commit/resume, so it carries the same rule: an intent of another known policy than the running one is refused before any receipt is reserved, unless THIS restore
- // is already applied (the idempotent replay of a historical effect). Read-only recovery (recoverRestoreLocalization, status) is unchanged.
- if(policySuperseded(intent,titlePolicy)){const done=await readReceipt(env,requestId);if(!(done&&done.state==='applied'))throw failed(RESTORE_POLICY_SUPERSEDED);}
+ // AIR-935 S3a: an exact-image restore bypasses commit/resume and writes the PRE-image, so the check is on the image it would restore, not on the policy of the apply. Before any receipt is reserved the
+ // pre-image must be proved compatible with the running policy from existing evidence (restorePolicyCompatible), otherwise it is refused typed; an already-applied restore replays idempotently and read-only
+ // recovery (recoverRestoreLocalization, status) is unchanged.
+ {const done=await readReceipt(env,requestId);if(!(done&&done.state==='applied')&&!await restorePolicyCompatible(env,intent,titlePolicy))throw failed(RESTORE_POLICY_INCOMPATIBLE);}
  // AIR-876 review: a version 1 restore under active maintenance is refused before any receipt is reserved, unless THIS restore is
  // already applied (only that idempotent receipt-only replay of a historical effect stays recoverable; any restore that needs an index image proven is refused); absent tables keep the legacy restore.
  if(intent.version===1){
