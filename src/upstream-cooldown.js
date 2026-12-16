@@ -158,7 +158,7 @@ function emitEvidence(entry) {
   try {console.log(JSON.stringify({event: 'upstream_cooldown', ...entry}));} catch { /* logging never fails a caller */ }
 }
 
-export function createCoordinator(env, {caller, now = () => Date.now()} = {}) {
+export function createCoordinator(env, {caller, now = () => Date.now(), traffic: trafficEvidence = true} = {}) {
   let modePromise = null;
   const mode = () => (modePromise ||= readMode(env));
   const stats = {skipped: 0, wouldSkip: 0, written: 0, writeFailed: 0};
@@ -170,15 +170,19 @@ export function createCoordinator(env, {caller, now = () => Date.now()} = {}) {
     counts.set(key, n);
     if ((n & (n - 1)) === 0) emitEvidence({decision, caller: String(caller || 'unknown').slice(0, 64), scope, count: n, ...extra});
   };
-  // AIR-951: bounded traffic evidence for requests that WERE sent through this coordinator, by caller x scope x answer class (2xx, 3xx, 403, 429, 4xx, 5xx, transport, other), at the 1st, 2nd, 4th, 8th ... occurrence
-  // like the decisions above. A skip is never counted here (it is the `skipped` decision), so a guard and an actual fetch stay distinct. `retryAfter` is only the presence of the header. No URL, header value, body or
-  // identity; nothing is stored, and a failing log never changes the request.
+  // AIR-951: traffic evidence for requests that WERE invoked through this coordinator's `guard` or `fetch`, for the LETTERBOXD scope only (the RCA of the repeated challenge needs no other scope, and a TMDB caller builds a coordinator
+  // per request). It counts an INVOCATION and the HTTP class of its answer (2xx, 3xx, 403, 429, 4xx, 5xx, transport, other): it does not prove wire transmission, and `2xx` is an HTTP class, not a validated page or the absence of a
+  // challenge. The unit is ONE COORDINATOR (`unit:'coordinator'`, `coordinator` is a short random label of it); `count` is that coordinator's own occurrence number, logged at the 1st, 2nd, 4th, 8th ..., so a caller that builds
+  // a coordinator per request or per round logs one line per class per coordinator and its lines are NOT a total: a missing line is an unknown or truncated export, never zero traffic. A caller with its own exact receipt (the Diary
+  // page) passes `traffic: false`. A skip is never counted (it is the `skipped` decision). No URL, query, header value, body, identity or error text; nothing is stored; a failing log never changes the request.
+  const label = Math.random().toString(36).slice(2, 8);
   const traffic = (scope, answer) => {
+    if (!trafficEvidence || scope !== 'letterboxd') return;
     try {
       const status = answer?.status, klass = answer === 'transport' ? 'transport' : !Number.isInteger(status) ? 'other' : status === 403 || status === 429 ? String(status) : status >= 500 ? '5xx' : status >= 400 ? '4xx' : status >= 300 ? '3xx' : status >= 200 ? '2xx' : 'other';
       const key = 'traffic:' + scope + ':' + klass, n = (counts.get(key) || 0) + 1;
       counts.set(key, n);
-      if ((n & (n - 1)) === 0) console.log(JSON.stringify({event: 'upstream_traffic', caller: String(caller || 'unknown').slice(0, 64), scope, class: klass, count: n, retryAfter: answer?.headers?.get?.('retry-after') != null}));
+      if ((n & (n - 1)) === 0) console.log(JSON.stringify({event: 'upstream_traffic', unit: 'coordinator', coordinator: label, caller: String(caller || 'unknown').slice(0, 64), scope, class: klass, count: n, retryAfter: answer?.headers?.get?.('retry-after') != null}));
     } catch { /* traffic evidence never fails a caller */ }
   };
   return {

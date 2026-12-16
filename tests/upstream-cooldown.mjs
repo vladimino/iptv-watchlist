@@ -174,30 +174,72 @@ assert.equal(await U.readMode(world('enforce').env), 'enforce');
   assert.equal(JSON.stringify(cooldowns(w.file)), before);
 }
 
-// ---- AIR-951: bounded traffic evidence of requests that WERE sent (never a skip), by caller x scope x answer class, at the 1st, 2nd, 4th ... occurrence; no URL, header value or body ----
+// ---- AIR-951: traffic evidence of INVOCATIONS through a coordinator, Letterboxd scope only, one unit per coordinator; guard AND fetch; off/observe/enforce; no behavior change ----
 {
   const lines = [], original = console.log;
   console.log = line => {try {const parsed = JSON.parse(line); if (parsed.event === 'upstream_traffic') lines.push(parsed);} catch { /* other log lines */ }};
+  const LB = 'https://letterboxd.com/secret-user/diary/page/1/?token=abc';
+  const run = async (mode, make, fn, options = {}) => {
+    const w = world(mode), calls = [];
+    const impl = async (...args) => {calls.push(args); return make(calls.length);};
+    const c = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW, ...options});
+    const out = await fn(c, impl);
+    return {w, calls, out, c};
+  };
   try {
-    const w = world('enforce');
-    const answers = [new Response('x', {status: 200}), new Response('x', {status: 200}), new Response('x', {status: 200}), new Response('', {status: 403}), new Response('', {status: 429, headers: {'retry-after': '60'}}), new Response('', {status: 503}), new Response('', {status: 404})];
-    const net = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW}).guard(async () => answers.shift());
-    for (let i = 0; i < 7; i++) await net('https://letterboxd.com/secret-user/diary/page/1/?token=abc', {});
-    const failing = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW}).guard(async () => {throw new Error('socket closed');});
-    await failing('https://letterboxd.com/x/', {}).catch(() => null);
-    assert.deepEqual(lines.map(l => [l.class, l.count]), [['2xx', 1], ['2xx', 2], ['403', 1], ['429', 1], ['5xx', 1], ['4xx', 1], ['transport', 1]], '2xx at 1 and 2 only (the 3rd is not a power of two), each other class at its first');
-    assert.equal(lines.find(l => l.class === '429').retryAfter, true);assert.equal(lines.find(l => l.class === '403').retryAfter, false);
-    assert.ok(lines.every(l => l.caller === 'traffic-test' && l.scope === 'letterboxd'));
-    assert.doesNotMatch(JSON.stringify(lines), /secret-user|token|https?:|retry-after|socket/i, 'no URL, query, header or error text');
-    // an enforced cooldown SKIP is the `skipped` decision, never traffic
-    lines.length = 0;
-    sql(w.file, `INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at) VALUES ('letterboxd', ${NOW + 600000}, 'challenge', NULL, 't', ${NOW})`);
-    const skipping = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW}).guard(async () => new Response('x', {status: 200}));
-    await skipping('https://letterboxd.com/x/', {}).catch(error => assert.equal(error.code, 'upstream_cooldown'));
-    assert.deepEqual(lines, [], 'a guard skip is not a sent request');
-    // an out-of-scope URL is neither guarded nor counted
-    const other = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW}).guard(async () => new Response('x', {status: 200}));
-    await other('https://example.com/', {});assert.deepEqual(lines, []);
+    // fetch boundary: success, 3xx (shortlink redirect), non-ok, transport rejection; the SAME response/error object comes back and nothing extra is fetched.
+    for (const mode of [null, 'off', 'observe', 'enforce']) {
+      lines.length = 0;
+      const responses = [new Response('x', {status: 200}), new Response('', {status: 301, headers: {location: '/x'}}), new Response('', {status: 404}), new Response('', {status: 503}), new Response('', {status: 429, headers: {'retry-after': '60'}})];
+      const made = [...responses];
+      const {calls, out} = await run(mode, () => made.shift(), async (c, impl) => {const got = []; for (let i = 0; i < 5; i++) got.push(await c.fetch(impl, LB, {})); return got;});
+      assert.equal(calls.length, 5, mode + ': exactly one fetch per request, none added');
+      out.forEach((response, i) => assert.equal(response, responses[i], mode + ': the same response object'));
+      assert.deepEqual(lines.map(l => [l.class, l.count]), [['2xx', 1], ['3xx', 1], ['4xx', 1], ['5xx', 1], ['429', 1]], mode + ': first occurrence of each class');
+      assert.ok(lines.every(l => l.unit === 'coordinator' && l.caller === 'traffic-test' && l.scope === 'letterboxd' && typeof l.coordinator === 'string'));
+      assert.equal(lines.find(l => l.class === '429').retryAfter, true);assert.equal(lines.find(l => l.class === '2xx').retryAfter, false);
+      assert.doesNotMatch(JSON.stringify(lines), /secret-user|token|https?:|retry-after|location/i, mode + ': no URL, query or header text');
+    }
+    // transport rejection keeps the original error
+    {
+      lines.length = 0;const failure = new Error('socket closed');
+      const {out} = await run('enforce', () => {throw failure;}, async (c, impl) => c.fetch(impl, LB, {}).catch(error => error));
+      assert.equal(out, failure);assert.deepEqual(lines.map(l => l.class), ['transport']);assert.doesNotMatch(JSON.stringify(lines), /socket/);
+    }
+    // cadence through the 4th occurrence on ONE coordinator: logged at 1, 2, 4 (guard path)
+    {
+      lines.length = 0;
+      await run(null, () => new Response('x', {status: 200}), async (c, impl) => {const net = c.guard(impl); for (let i = 0; i < 4; i++) await net(LB, {});});
+      assert.deepEqual(lines.map(l => l.count), [1, 2, 4]);
+    }
+    // an enforced cooldown SKIP invokes nothing and logs no traffic, on guard AND fetch
+    {
+      const w = world('enforce');sql(w.file, `INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at) VALUES ('letterboxd', ${NOW + 600000}, 'challenge', NULL, 't', ${NOW})`);
+      lines.length = 0;let invoked = 0;const impl = async () => {invoked++; return new Response('x', {status: 200});};
+      const c = U.createCoordinator(w.env, {caller: 'traffic-test', now: () => NOW});
+      await c.guard(impl)(LB, {}).catch(error => assert.equal(error.code, 'upstream_cooldown'));
+      await c.fetch(impl, LB, {}).catch(error => assert.equal(error.code, 'upstream_cooldown'));
+      assert.deepEqual([invoked, lines.length], [0, 0], 'a skip is neither an invocation nor traffic');
+    }
+    // the instrumentation changes neither the requests nor the cooldown rows: the same run with it disabled gives the same fetch count and rows
+    {
+      const answer = () => new Response('<title>Just a moment...</title>', {status: 403, headers: {'cf-mitigated': 'challenge'}});
+      const on = await run('enforce', answer, async (c, impl) => {await c.fetch(impl, LB, {}).catch(() => null);});
+      const off = await run('enforce', answer, async (c, impl) => {await c.fetch(impl, LB, {}).catch(() => null);}, {traffic: false});
+      assert.equal(on.calls.length, off.calls.length);assert.deepEqual(cooldowns(on.w.file).map(r => [r.scope, r.reason]), cooldowns(off.w.file).map(r => [r.scope, r.reason]));
+    }
+    // production-shaped caller lifetimes: a TMDB caller (a coordinator per request) logs nothing, a per-round Letterboxd caller logs one line per class PER COORDINATOR with distinguishable units, the Diary (own receipt) opts out
+    {
+      lines.length = 0;const w = world('enforce'), ok = async () => new Response('x', {status: 200});
+      for (let i = 0; i < 5; i++) await U.createCoordinator(w.env, {caller: 'discovery', now: () => NOW}).guard(ok)('https://api.themoviedb.org/3/movie/1', {});
+      assert.deepEqual(lines, [], 'no TMDB traffic evidence (linear log volume outside the Letterboxd RCA)');
+      for (let i = 0; i < 3; i++) await U.createCoordinator(w.env, {caller: 'catalog-round', now: () => NOW}).fetch(ok, LB, {});
+      assert.deepEqual(lines.map(l => [l.class, l.count]), [['2xx', 1], ['2xx', 1], ['2xx', 1]], 'three coordinators are three units, not one series');
+      assert.equal(new Set(lines.map(l => l.coordinator)).size, 3, 'the units are distinguishable');
+      lines.length = 0;
+      await U.createCoordinator(w.env, {caller: 'letterboxd-diary', traffic: false, now: () => NOW}).guard(ok)(LB, {});assert.deepEqual(lines, []);
+      await U.createCoordinator(w.env, {caller: 'other', now: () => NOW}).guard(ok)('https://example.com/', {});assert.deepEqual(lines, [], 'out of scope');
+    }
   } finally {console.log = original;}
 }
 

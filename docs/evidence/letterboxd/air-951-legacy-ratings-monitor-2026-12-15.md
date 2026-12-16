@@ -26,4 +26,4 @@ The RCA of the repeated challenge is INCONCLUSIVE: existing telemetry counts coo
 
 ## Follow-up (16 Dec 2026): central traffic counters
 
-The coordinator now logs `upstream_traffic` for every sent request of every caller (answer class, caller, scope, count, retry-after presence; skips excluded), closing the Watchlist/Catalog instrumentation gap with bounded evidence. Test: `node tests/upstream-cooldown.mjs`. Contributors to the challenge are still not identified; the evidence is read at the next natural slot via the existing Observability read.
+The coordinator now logs `upstream_traffic` for Letterboxd-scope invocations of callers other than the Diary (which has its exact `upstream_request` receipt); the unit is one coordinator (callers create them per request or round), so lines are per-coordinator evidence, not run totals; a missing line is unknown or truncated, not zero; it records an invocation, not wire transmission, and `2xx` is an HTTP class, not a validated page. This narrows the Watchlist/Catalog instrumentation gap. Test: `node tests/upstream-cooldown.mjs`. Contributors to the challenge are still not identified; the RCA remains INCONCLUSIVE.
