@@ -555,6 +555,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-948 CI-3 (person O3, events HTTP, TMDB-first): O3 stays; the D1 stand-in's limited calls use the persistent SQLite helper through an explicit limit tuple | [ci/air-948-ci-3-person-events-admission-2026-12-15.md](ci/air-948-ci-3-person-events-admission-2026-12-15.md) |
 | AIR-948 CI-4 (first step): `CORE_WEIGHTS` refit on 11 green runs after the helper change; modelled shard maximum 1981 s to 1728 s on the fit set | [ci/air-948-ci-4-core-weights-2026-12-16.md](ci/air-948-ci-4-core-weights-2026-12-16.md) |
 | AIR-948 CI-3 (identity evidence import runner): the lease case no longer delays every request of the run; the artificial delay is bounded after the claim | [ci/air-948-ci-3-import-runner-lease-2026-12-16.md](ci/air-948-ci-3-import-runner-lease-2026-12-16.md) |
+| AIR-948 P1 incident (16 Dec 2026): `canonical-metadata-sync-producer.mjs` read the calendar date and failed from 12:00 UTC; the worker VM now has a controlled clock | [ci/air-948-p1-metadata-sync-clock-2026-12-16.md](ci/air-948-p1-metadata-sync-clock-2026-12-16.md) |
 | AIR-490 first nightly `schedule` at 04:00 UTC 16 Nov 2026 created no run; workflow `active`, zero runs; cron moved off `:00` | [ci/air-490-scheduled-run-missed-2026-11-16.md](ci/air-490-scheduled-run-missed-2026-11-16.md) |
 | AIR-490 manual `workflow_dispatch` 17 Nov 2026: stale producer mutant after AIR-497; route-gate harness updated | [ci/air-490-stale-producer-mutant-2026-11-17.md](ci/air-490-stale-producer-mutant-2026-11-17.md) |
 | Current core shard quality target, owner decision 15 Nov 2026: 180 seconds per `Run tests` step, non-blocking; eight recent GitHub runs and explicit historical boundary | [ci/core-shard-180s-quality-threshold-2026-11-15.md](ci/core-shard-180s-quality-threshold-2026-11-15.md) |
@@ -600,5 +601,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-950 S9 read-only preflight: index set and film count on production D1 (no body pass) | [d1-migration/air-950-s9-preflight-2026-12-15.md](d1-migration/air-950-s9-preflight-2026-12-15.md) |
 | AIR-950 S9 body pass: one read-only corpus walk, aggregates only (no S10) | [d1-migration/air-950-s9-body-2026-12-15.md](d1-migration/air-950-s9-body-2026-12-15.md) |
 | AIR-955 S10 disposition of the S9 residuals: 4 conflicts, 6 leads, zero apply recommended (offline, no production read) | [d1-migration/air-955-s10-disposition-2026-12-16.md](d1-migration/air-955-s10-disposition-2026-12-16.md) |
+| AIR-948 CI-3 marker cleanup: classification markers name the real gated calls, with a guard negative test | [ci/air-948-ci-3-marker-cleanup-2026-12-16.md](ci/air-948-ci-3-marker-cleanup-2026-12-16.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
