@@ -26,9 +26,9 @@ Two statements in an earlier comment are corrected: the 50 to 10 statements and 
 | 13 Dec | 549,617 (436) | 647,124 (293) | 26,770 (859) | 1,223,512 |
 | 14 Dec | 174,774 (398) | 804,262 (475) | 27,665 (859) | 1,006,703 |
 | 15 Dec | 828,418 (912) | 876,736 (665) | 124,580 (875) | 1,829,734 |
-| 16 Dec, to about 07:49 UTC (partial) | 19,407 (136) | 296,064 (232) | 197,968 (484) | 494,202 (incl. rounding) |
+| 16 Dec, partial, later query than the 494,202 ms daily figure quoted earlier, so more hours | 19,407 (136) | 296,064 (232) | 197,968 (484) | 513,439 |
 
-`rpc` is the Worker-to-Worker/Workflow entrypoint class; this slice does not split it further. Cron CPU per invocation: 12–14 Dec about 31–32 ms, 15 Dec about 142 ms, 16 Dec partial about 409 ms. That rise is real in this sample and is not explained here; it overlaps the Discovery stall (AIR-952) and the 0081 apply, so it is neither credited nor blamed on a slice.
+`rpc` is the Worker-to-Worker/Workflow entrypoint class; this slice does not split it further. Cron CPU per invocation: 12–14 Dec about 31–32 ms, 15 Dec about 142 ms, 16 Dec partial about 409 ms. The 16 Dec row is a partial day whose end time was not recorded; it is not comparable with a full day. That rise is real in this sample and is not explained here; it overlaps the Discovery stall (AIR-952) and the 0081 apply, so it is neither credited nor blamed on a slice.
 
 Units agree with Billing (43.43M ms over 18 Nov–14 Dec is about 1.61M ms/day). 12–15 Dec average about 1.34M ms/day against about 1.0M ms/day implied by 30M ms/30d. 15 Dec x30 is about 54.9M ms, illustrative, not a forecast. Windows, composition and source differ from Billing, so no causal claim is made that O2–O4 did or did not change CPU. Population, sampling and coverage of the GraphQL series (HTTP, cron, Workflow/RPC, script and account scope) are not documented by the provider to this session; the series is a sample, not Billing.
 
