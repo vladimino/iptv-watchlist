@@ -65,6 +65,17 @@ export function holdSql(){
 export function releaseSql(){
  return "UPDATE started_authority SET writes='open' WHERE id=1 AND mode='r2' AND writes='held' AND generation IN (0,1);\nUPDATE started_cas SET ok=changes() WHERE id=1;\n";
 }
+// The d1-state hold/release of the C2 window (ADR 0240 decision 8, S-started). Unlike the r2-only pair above they are guarded on the exact prior state INCLUDING the generation, which the caller passes explicitly (an integer read from the marker beforehand): a different generation, mode or writes value makes the UPDATE a no-op and `started_cas` aborts the file, so neither command can ever act on an unexpected state. A lost reply is recognised by reading the marker back, never by re-running.
+function generationOf(generation){
+ if(!Number.isInteger(generation)||generation<1)throw blocker('an explicit d1 generation (integer >= 1) is required');
+ return generation;
+}
+export function holdD1Sql(generation){
+ return "UPDATE started_authority SET writes='held' WHERE id=1 AND mode='d1' AND writes='open' AND generation="+generationOf(generation)+";\nUPDATE started_cas SET ok=changes() WHERE id=1;\n";
+}
+export function releaseD1Sql(generation){
+ return "UPDATE started_authority SET writes='open' WHERE id=1 AND mode='d1' AND writes='held' AND generation="+generationOf(generation)+";\nUPDATE started_cas SET ok=changes() WHERE id=1;\n";
+}
 function checked(lines){
  for(const line of lines)if(Buffer.byteLength(line)>90000)throw blocker('one statement would exceed the D1 statement limit');
  return lines.join('\n')+'\n';
@@ -90,6 +101,10 @@ function main(argv){
  const [command,file]=argv;
  if(command==='hold'){process.stdout.write(holdSql());return 0;}
  if(command==='release'){process.stdout.write(releaseSql());return 0;}
+ if(command==='hold-d1'||command==='release-d1'){
+  try{process.stdout.write(command==='hold-d1'?holdD1Sql(Number(file)):releaseD1Sql(Number(file)));}catch(error){if(!error.blocker)throw error;process.stderr.write('BLOCKER: '+error.message+'\n');return 2;}
+  return 0;
+ }
  if(!['import','activate','digest'].includes(command)||!file){process.stderr.write('usage: started-d1-sql.mjs hold|release | import|activate|digest <started-export.json>\n');return 1;}
  let marks;
  try{marks=readSource(file);}catch(error){process.stderr.write('BLOCKER: '+error.message+'\n');return 2;}

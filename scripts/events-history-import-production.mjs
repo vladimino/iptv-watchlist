@@ -603,7 +603,7 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
    return {summary,detail:full};
   }
   case 'readiness':{
-   const full=await switchReadiness(env,{legacyLink,parity});
+   const full=await switchReadiness(env,{legacyLink,parity,requireClosure:true});
    const summary={command,...full};
    return {summary,detail:full};
   }
