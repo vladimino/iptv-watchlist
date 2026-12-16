@@ -248,7 +248,7 @@ const Store=await import('../src/catalog-enrichment-store.js');
  const b=await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:own});
  assert.equal(b.acquired,false,'frozen clock: the same id and expiry hit the live-lease predicate, zero rows changed, readback matches but is not evidence');
 }
-for(const [label,expiry] of [['NULL','NULL'],['malformed',"'not-a-date'"],['non-text',"12345"]]){
+for(const [label,expiry] of [['NULL','NULL'],['malformed',"'not-a-date'"],['non-text',"12345"],['impossible month',"'2020-99-99T99:99:99.000Z'"],['impossible day',"'2020-02-30T12:00:00.000Z'"]]){
  const w=world({films:2});await W.kick(w.env,{clock});const old=record(w.file);const far=()=>new Date(Date.parse(T)+3600000).toISOString();
  sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-x-00000001',${expiry},'${T}') ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until`);
  const out=await W.kick(w.env,{clock:far});
@@ -269,6 +269,22 @@ for(const [label,expiry] of [['NULL','NULL'],['malformed',"'not-a-date'"],['non-
  await assert.rejects(()=>Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:g}}),/film_person_unavailable/);
  assert.equal(rows(w.file,"SELECT lease_id AS l FROM projection_run WHERE projection='catalog_enrichment'")[0]?.l,'lease-ce-00000001-0','the batch committed its lease before the reply was lost; the caller took nothing and it expires');
 }
+{
+ // owner-aware lease acquisition holds the same known-expired rule: a lexically earlier but invalid expiry text is not a free lease
+ for(const expiry of ["'not-a-date'","'2020-99-99T99:99:99.000Z'","'2020-02-30T12:00:00.000Z'"]){
+  const w=world({films:1});await W.kick(w.env,{clock});const g=(await Store.readControl(w.env)).generation;
+  sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-x-00000001',${expiry},'${T}') ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until`);
+  const r=await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:'2026-11-26T11:00:00.000Z',owner:{instance:'ce-00000001',generation:g}});
+  assert.equal(r.acquired,false,expiry);
+  assert.equal(rows(w.file,"SELECT lease_id AS l FROM projection_run WHERE projection='catalog_enrichment'")[0].l,'lease-x-00000001',expiry+': untouched');
+ }
+ // a canonical expired lease is taken
+ const w=world({films:1});await W.kick(w.env,{clock});const g=(await Store.readControl(w.env)).generation;
+ sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-x-00000001','2020-02-29T12:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until`);
+ assert.equal((await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:'2026-11-26T11:00:00.000Z',owner:{instance:'ce-00000001',generation:g}})).acquired,true);
+}
+// the park_resume phase is in the logged vocabulary
+assert.ok(W.ORCHESTRATION_PHASES.includes('park_resume'));
 // ---- required retire/resume writes end the instance with the typed phase error, in both fault orders ----
 const retireWrite=(sql,params)=>runRecordWrite(sql,params);
 for(const mode of ['before','after']){
