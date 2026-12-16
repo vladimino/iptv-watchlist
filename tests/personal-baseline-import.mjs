@@ -1308,6 +1308,10 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  assert.equal(await bad(f=>{f.evidence.capture.pins.after.claimAuthority=null;}),'recovery_precondition','after image incomplete only');
  assert.equal(await bad(f=>{for(const k of ['before','after'])delete f.evidence.capture.pins[k].counts.personal_lineage;}),'recovery_precondition','a count missing');
  assert.equal(await bad(f=>{f.evidence.capture.pins.after.ratings.generation+=7;f.evidence.capture.pins.before.ratings.generation+=0;}),'no_error','ratings generation movement is allowed');
+ // canonical pin comparison: the same values with a different key order are the same pin image; a genuinely moved stable field is refused
+ assert.equal(await bad(f=>{const b=f.evidence.capture.pins.before;const rev=o=>Object.fromEntries(Object.entries(o).reverse());f.evidence.capture.pins.after={...rev(f.evidence.capture.pins.after),ratings:rev(b.ratings),claimAuthority:rev(b.claimAuthority),counts:rev(b.counts),stage:b.stage.map(rev),guard:b.guard.map(rev)};}),'no_error','key order alone is not a change');
+ assert.equal(await bad(f=>{f.evidence.capture.pins.after.claimAuthority={...f.evidence.capture.pins.after.claimAuthority,mode:'moved'};}),'capture_unstable','a moved authority is refused');
+ assert.equal(await bad(f=>{f.evidence.capture.pins.after.ratings={...f.evidence.capture.pins.after.ratings,cutover:'closed'};}),'capture_unstable','a moved ratings cutover is refused');
  {// rows that are consistent with their own digests but do not reproduce the accepted commitment (a recomputed digest set over altered rows)
   const f=saved();f.tables.personal_fact[0].observed_at='2030-01-01T00:00:00.000Z';
   f.evidence.capture.rowSets.personal_fact=await (await import('../src/personal-baseline-freeze.js')).rowSetDigest(f.tables.personal_fact);
