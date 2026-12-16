@@ -2611,6 +2611,9 @@ export const FILES={
  "mirror-fallback-routes.mjs": {
   "suite": "core"
  },
+ "cohort-memory-harness-validation.mjs": {
+  "suite": "core"
+ },
  "mirror-fault-classifier.mjs": {
   "suite": "core"
  },

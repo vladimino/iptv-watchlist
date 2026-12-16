@@ -1,0 +1,154 @@
+// AIR-764 peak-memory slice (evidence: docs/evidence/film-person/air-764-peak-memory-workerd-2026-12-16.md). The synthetic AIR-946 cohort of tests/watchlist-routes.mjs (1100 populated Watchlist members + the new one, a programme offer, a non-empty Finds list,
+// real cast/name facts and caps) runs through the built bundle (dist/server/index.js) under `wrangler dev --local`; the isolate heap is read through the inspector
+// (Runtime.getHeapUsage). Nothing remote: no production binding, credential or route; synthetic data only.
+//   AIR764_COHORT_DUMP=DIR IPTV_TEST_SUITE=non-functional node tests/watchlist-routes.mjs      (writes DIR/{canonical,legacy}.{sqlite,r2.json})
+//   node scripts/cohort-memory-workerd.mjs --dump DIR --mode canonical|legacy --scenario programme|watchlist|finds|all-concurrent [--rounds 3] [--concurrent 1] [--port 8801] [--inspector 9241]
+// One invocation = one fresh isolate for one mode and one scenario. Prints one JSON line. Limits: local workerd enforces no memory cap, the inspector cannot force a GC,
+// getHeapUsage is the sampled V8 heap, not total isolate accounting (no external/ArrayBuffer figure), samples are ~10 ms apart (sampleGapMs is reported).
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createHash} from 'node:crypto';
+import {spawn, spawnSync} from 'node:child_process';
+import {validateArgs, validSample, validateRoundSamples, validateResults} from './cohort-memory-validation.mjs';
+
+const arg = (name, fallback) => {const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : fallback;};
+const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const DUMP = path.resolve(arg('dump', path.join(os.tmpdir(), 'air764-cohort')));
+const mode = arg('mode', 'canonical'), scenario = arg('scenario', 'programme');
+const rounds = Number(arg('rounds', 3)), copies = Number(arg('concurrent', 1));
+const port = Number(arg('port', 8801)), inspector = Number(arg('inspector', 9241));
+const argProblems = validateArgs({rounds, copies, port, inspector});
+if (argProblems.length) {console.error('INVALID ARGUMENTS: ' + argProblems.join('; ')); process.exit(1);}
+const ROUTES = {programme: ['/api/programme'], watchlist: ['/api/watchlist'], finds: ['/api/catalog/available'], 'all-concurrent': ['/api/programme', '/api/watchlist', '/api/catalog/available']};
+if (!ROUTES[scenario] || !['canonical', 'legacy'].includes(mode)) throw new Error('usage: --mode canonical|legacy --scenario ' + Object.keys(ROUTES).join('|'));
+const wrangler = path.join(repo, 'node_modules/.bin/wrangler');
+const state = fs.mkdtempSync(path.join(os.tmpdir(), 'air764-workerd-')), persist = path.join(state, 'persist'), config = path.join(state, 'wrangler.json');
+const env = {...process.env, WRANGLER_SEND_METRICS: 'false', CLOUDFLARE_API_TOKEN: '', CLOUDFLARE_ACCOUNT_ID: ''};
+const wranglerVersion = spawnSync(wrangler, ['--version'], {encoding: 'utf8', env}).stdout.trim().split('\n').pop();
+const compat = '2026-10-18';
+const configJson = {name: 'iptv-cohort-memory', main: path.join(repo, 'dist/server/index.js'), compatibility_date: compat, vars: {TMDB_API_READ_ACCESS_TOKEN: 't', EPG_CHECKPOINT_DB_OPTIONAL: 'standin'}, d1_databases: [{binding: 'DB', database_name: 'iptv', database_id: '00000000-0000-4000-8000-000000000764'}], r2_buckets: [{binding: 'BUCKET', bucket_name: 'iptv'}]};
+fs.writeFileSync(config, JSON.stringify(configJson));
+const workerdVersion = JSON.parse(fs.readFileSync(path.join(repo, 'node_modules/workerd/package.json'), 'utf8')).version;
+const bundleSha = createHash('sha256').update(fs.readFileSync(path.join(repo, 'dist/server/index.js'))).digest('hex').slice(0, 16);
+const run = (args, label) => {const r = spawnSync(wrangler, args, {cwd: state, env, encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(label + ': ' + (r.stderr || r.stdout).slice(-800)); return r.stdout;};
+
+const dumped = spawnSync('sqlite3', [path.join(DUMP, mode + '.sqlite'), '.dump'], {encoding: 'utf8', maxBuffer: 1 << 29});
+if (dumped.status !== 0 || !dumped.stdout) throw new Error('cannot dump the fixture database: ' + String(dumped.stderr).slice(0, 300));
+const dump = dumped.stdout
+  .split('\n').filter(line => !/^(BEGIN TRANSACTION|COMMIT|PRAGMA)/.test(line) && !/sqlite_sequence/.test(line)).join('\n');
+fs.writeFileSync(path.join(state, 'd1.sql'), 'PRAGMA defer_foreign_keys=on;\n' + dump);
+run(['d1', 'execute', 'iptv', '--local', '--persist-to', persist, '--config', config, '--file', path.join(state, 'd1.sql'), '--yes'], 'd1 load');
+const objects = JSON.parse(fs.readFileSync(path.join(DUMP, mode + '.r2.json'), 'utf8')), objectDir = path.join(state, 'objects');
+fs.mkdirSync(objectDir);
+for (const [key, text] of Object.entries(objects)) {const file = path.join(objectDir, encodeURIComponent(key)); fs.writeFileSync(file, text); run(['r2', 'object', 'put', 'iptv/' + key, '--file', file, '--local', '--persist-to', persist, '--config', config], 'r2 put ' + key);}
+
+// What a GET may not change: every user table of the local D1 database (per-table row count and content hash) and the R2 object index (key, etag, size, version).
+// Wrangler's own bookkeeping files (KV metadata, trace store, blob file names) are not application state and are not compared. A comparison of net state shows "no observed
+// state change"; it cannot exclude a write that was reverted or transient (the stand-in test of tests/watchlist-routes.mjs separately proves zero write calls).
+const fail = message => {console.error('INVALID EVIDENCE: ' + message); process.exit(1);};
+const sqlite = (file, sql) => {
+  const r = spawnSync('sqlite3', ['-readonly', file, sql], {encoding: 'utf8', maxBuffer: 1 << 29});
+  if (r.status !== 0 || r.stderr) fail('sqlite3 ' + path.basename(file) + ' failed (status ' + r.status + '): ' + String(r.stderr).slice(0, 300));
+  return r.stdout;
+};
+const find = (dir, test) => fs.existsSync(dir) ? fs.readdirSync(dir).filter(test).map(name => path.join(dir, name)) : [];
+const REQUIRED_TABLES = ['film', 'film_person_credit_record', 'canonical_person_authority', 'canonical_revision', 'watchlist_member', 'published_epg_show'];
+const fingerprint = () => {
+  const out = {};
+  const d1 = find(path.join(persist, 'v3/d1/miniflare-D1DatabaseObject'), n => /^[0-9a-f]{64}\.sqlite$/.test(n));
+  if (d1.length !== 1) fail('expected exactly one local D1 database file, found ' + d1.length);
+  const tables = sqlite(d1[0], "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").split('\n').filter(Boolean);
+  for (const need of REQUIRED_TABLES) if (!tables.includes(need)) fail('local D1 lacks the table ' + need + ' (' + tables.length + ' tables found)');
+  for (const table of tables) out['d1:' + table] = createHash('sha256').update(sqlite(d1[0], `SELECT * FROM "${table}"`)).digest('hex').slice(0, 10) + ':' + sqlite(d1[0], `SELECT COUNT(*) FROM "${table}"`).trim();
+  if (Number(out['d1:film_person_credit_record'].split(':')[1]) < 2000) fail('the credit table is not the cohort: ' + out['d1:film_person_credit_record']);
+  const r2 = find(path.join(persist, 'v3/r2/miniflare-R2BucketObject'), n => /^[0-9a-f]{64}\.sqlite$/.test(n));
+  if (r2.length !== 1) fail('expected exactly one local R2 index file, found ' + r2.length);
+  const count = Number(sqlite(r2[0], 'SELECT COUNT(*) FROM _mf_objects').trim());
+  if (count !== Object.keys(objects).length) fail('local R2 index holds ' + count + ' objects, the dump has ' + Object.keys(objects).length);
+  out['r2:index'] = createHash('sha256').update(sqlite(r2[0], 'SELECT key,etag,size,version FROM _mf_objects ORDER BY key')).digest('hex').slice(0, 12) + ':' + count;
+  return out;
+};
+const before = fingerprint();
+if (JSON.stringify(fingerprint()) !== JSON.stringify(before)) fail('the local state changes with no request: the fingerprint is not stable');
+
+const dev = spawn(wrangler, ['dev', '--config', config, '--local', '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', String(inspector), '--persist-to', persist, '--show-interactive-dev-session', 'false'], {cwd: state, env, stdio: ['ignore', 'pipe', 'pipe']});
+let log = ''; dev.stdout.on('data', d => {log += d;}); dev.stderr.on('data', d => {log += d;});
+const stop = () => {try {dev.kill('SIGINT');} catch {} };
+process.on('exit', () => {stop(); fs.rmSync(state, {recursive: true, force: true});});
+for (let i = 0; i < 900 && !/Ready on/.test(log); i++) await new Promise(r => setTimeout(r, 200));
+if (!/Ready on/.test(log)) {console.error(log.slice(-2000)); process.exit(1);}
+const targets = await (await fetch(`http://127.0.0.1:${inspector}/json`)).json();
+const socket = new WebSocket(targets[0].webSocketDebuggerUrl, {headers: {Origin: 'https://devtools.devprod.cloudflare.dev'}});
+await new Promise((resolve, reject) => {socket.onopen = resolve; socket.onerror = event => reject(new Error('inspector: ' + (event?.message || 'connection failed')));});
+let id = 0; const waiting = new Map();
+socket.onmessage = event => {const message = JSON.parse(event.data); if (message.id && waiting.has(message.id)) {waiting.get(message.id)(message.result || message.error); waiting.delete(message.id);}};
+const call = (method, params = {}) => new Promise(resolve => {const n = ++id; const timer = setTimeout(() => {waiting.delete(n); resolve(null);}, 5000); waiting.set(n, value => {clearTimeout(timer); resolve(value);}); socket.send(JSON.stringify({id: n, method, params}));});
+const heap = async () => {const r = await call('Runtime.getHeapUsage'); return r && r.usedSize ? {used: r.usedSize, total: r.totalSize} : null;};
+// The oracle of the cohort case in tests/watchlist-routes.mjs, per mode: the exact id list and the cast of c0, c1001 (lists) and of the Finds offer tmdb_91.
+const person = (id, name, holder) => ({id, name, holder, original: name});
+const ORACLE = {
+  canonical: {early: {directors: [person('d0', 'Режиссёр 0', 'person:d0')], actors: [person('a0', 'Актёр 0', 'person:a0')]}, late: {directors: [person('d1', 'Режиссёр 1', 'person:d1')], actors: [person('a1', 'Актёр 1', 'person:a1')]}, offer: {directors: [person('d0', 'Режиссёр 0', 'person:d0')], actors: [person('a0', 'Актёр 0', 'person:a0')]}},
+  legacy: {early: {directors: [{id: 'stored-d0', name: 'Stored director 0'}], actors: [{id: 'stored-a0', name: 'Stored actor 0'}]}, late: {directors: [{id: 'stored-d1', name: 'Stored director 1'}], actors: [{id: 'stored-a1', name: 'Stored actor 1'}]}, offer: {directors: [{id: 'actor/old', name: 'Legacy'}], actors: [{id: 'actor/old2', name: 'Stored'}]}}
+}[mode];
+const LIST_IDS = ['w1', ...Array.from({length: 1100}, (_, i) => 'c' + i), 'new1'];
+const castOf = film => film && {directors: film.directors, actors: film.actors};
+const check = (route, body, status) => {
+  const found = [], bad = message => found.push(route + ': ' + message);
+  checkInto(route, body, status, bad);
+  return found;
+};
+const checkInto = (route, body, status, bad) => {
+  if (status !== 200) return bad('status ' + status);
+  if (!body) return bad('body is not JSON');
+  const films = body.films, byId = id => (films || []).find(f => f.id === id);
+  if (route === '/api/catalog/available') {
+    if (JSON.stringify((films || []).map(f => f.id)) !== JSON.stringify(['tmdb_91'])) bad('ids ' + JSON.stringify((films || []).map(f => f.id)));
+    else if (JSON.stringify(castOf(byId('tmdb_91'))) !== JSON.stringify(ORACLE.offer)) bad('offer cast differs from the oracle');
+    return;
+  }
+  if (JSON.stringify((films || []).map(f => f.id)) !== JSON.stringify(LIST_IDS)) return bad('the id list differs from the oracle (' + (films || []).length + ' films)');
+  if (JSON.stringify(castOf(byId('c0'))) !== JSON.stringify(ORACLE.early)) bad('c0 cast differs from the oracle');
+  if (JSON.stringify(castOf(byId('c1001'))) !== JSON.stringify(ORACLE.late)) bad('c1001 cast differs from the oracle');
+};
+const mb = bytes => +(bytes / 1048576).toFixed(1);
+const fresh = await heap();
+if (!fresh) fail('the inspector returned no heap usage for the fresh isolate');
+const base = `http://127.0.0.1:${port}`;
+const ids = {}, answers = [];
+if (!validSample(fresh)) fail('the fresh isolate heap sample is invalid: ' + JSON.stringify(fresh));
+let peakUsed = fresh.used, peakTotal = fresh.total, samples = 0, maxGap = 0, missedSamples = 0;
+const roundSamples = [];
+for (let round = 0; round < rounds; round++) {
+  let running = true, last = Date.now();
+  const taken = []; roundSamples.push(taken);
+  const sampler = (async () => {while (running) {const h = await heap(); const now = Date.now(); taken.push(h); if (!h) missedSamples++; if (h) {samples++; maxGap = Math.max(maxGap, now - last); last = now; peakUsed = Math.max(peakUsed, h.used); peakTotal = Math.max(peakTotal, h.total);} await new Promise(r => setTimeout(r, 5));}})();
+  const t0 = Date.now();
+  const jobs = [];
+  for (let c = 0; c < copies; c++) for (const route of ROUTES[scenario]) jobs.push((async () => {
+    const t = Date.now(), response = await fetch(base + route), text = await response.text();
+    let body = null; try {body = JSON.parse(text);} catch {}
+    const found = check(route, body, response.status);
+    return {route, status: response.status, ms: Date.now() - t, bytes: Buffer.byteLength(text), films: Array.isArray(body?.films) ? body.films.length : null, parsed: body !== null, error: body?.error || null, problems: found,
+      idsHash: createHash('sha256').update(JSON.stringify((body?.films || []).map(f => f.id))).digest('hex').slice(0, 12),
+      castHash: createHash('sha256').update(JSON.stringify((body?.films || []).map(f => [f.id, f.directors, f.actors]))).digest('hex').slice(0, 12)};
+  })().catch(error => ({route, status: 'error', parsed: false, error: String(error), problems: [route + ': request failed: ' + String(error)]})));
+  const done = await Promise.all(jobs);
+  running = false; await sampler;
+  answers.push({round, wallMs: Date.now() - t0, results: done});
+}
+const flat = answers.flatMap(a => a.results);
+const problems = [...validateResults(flat, rounds * copies * ROUTES[scenario].length), ...validateRoundSamples(roundSamples, rounds)];
+const afterState = fingerprint(), changed = Object.keys({...before, ...afterState}).filter(key => before[key] !== afterState[key]);
+const after = afterState;
+const summary = {mode, scenario, copies, rounds, wrangler: wranglerVersion, compatibilityDate: compat, node: process.version,
+  freshUsedMiB: fresh && mb(fresh.used), freshCommittedMiB: fresh && mb(fresh.total), peakUsedMiB: mb(peakUsed), peakCommittedMiB: mb(peakTotal), samples, maxSampleGapMs: maxGap,
+  statuses: flat.map(r => r.status), parsedAll: flat.every(r => r.parsed), validSamplesPerRound: roundSamples.map(list => list.filter(validSample).length), wallMs: answers.map(a => a.wallMs),
+  perRoute: Object.fromEntries([...new Set(flat.map(r => r.route))].map(route => {const rs = flat.filter(r => r.route === route); return [route, {films: rs[0].films, bytes: rs[0].bytes, idsHash: [...new Set(rs.map(r => r.idsHash))], castHash: [...new Set(rs.map(r => r.castHash))], msMin: Math.min(...rs.map(r => r.ms)), msMax: Math.max(...rs.map(r => r.ms))}];})),
+  comparedD1Tables: Object.keys(before).length - 1, r2Index: before['r2:index'], noObservedStateChange: changed.length === 0, changed, missedSamples,
+  workerd: workerdVersion, entry: 'dist/server/index.js (not the deployed workflow-entry.js)', bundleSha256: bundleSha, vars: Object.keys(configJson.vars),
+  ok: problems.length === 0 && changed.length === 0, problems: [...new Set(problems)].slice(0, 8),
+  unobserved: ['external memory', 'ArrayBuffer memory', 'total isolate accounting', 'forced-GC retained heap']};
+console.log(JSON.stringify(summary));
+socket.close(); stop();
+setTimeout(() => process.exit(summary.ok ? 0 : 1), 500);
