@@ -158,7 +158,7 @@ function emitEvidence(entry) {
   try {console.log(JSON.stringify({event: 'upstream_cooldown', ...entry}));} catch { /* logging never fails a caller */ }
 }
 
-export function createCoordinator(env, {caller, now = () => Date.now()} = {}) {
+export function createCoordinator(env, {caller, now = () => Date.now(), traffic: trafficEvidence = true} = {}) {
   let modePromise = null;
   const mode = () => (modePromise ||= readMode(env));
   const stats = {skipped: 0, wouldSkip: 0, written: 0, writeFailed: 0};
@@ -169,6 +169,21 @@ export function createCoordinator(env, {caller, now = () => Date.now()} = {}) {
     const n = (counts.get(key) || 0) + 1;
     counts.set(key, n);
     if ((n & (n - 1)) === 0) emitEvidence({decision, caller: String(caller || 'unknown').slice(0, 64), scope, count: n, ...extra});
+  };
+  // AIR-951: traffic evidence for requests that WERE invoked through this coordinator's `guard` or `fetch`, for the LETTERBOXD scope only (the RCA of the repeated challenge needs no other scope, and a TMDB caller builds a coordinator
+  // per request). It counts an INVOCATION and the HTTP class of its answer (2xx, 3xx, 403, 429, 4xx, 5xx, transport, other): it does not prove wire transmission, and `2xx` is an HTTP class, not a validated page or the absence of a
+  // challenge. The unit is ONE COORDINATOR (`unit:'coordinator'`, `coordinator` is a short random label of it); `count` is that coordinator's own occurrence number, logged at the 1st, 2nd, 4th, 8th ..., so a caller that builds
+  // a coordinator per request or per round logs one line per class per coordinator and its lines are NOT a total: a missing line is an unknown or truncated export, never zero traffic. A caller with its own exact receipt (the Diary
+  // page) passes `traffic: false`. A skip is never counted (it is the `skipped` decision). No URL, query, header value, body, identity or error text; nothing is stored; a failing log never changes the request.
+  const label = Math.random().toString(36).slice(2, 8);
+  const traffic = (scope, answer) => {
+    if (!trafficEvidence || scope !== 'letterboxd') return;
+    try {
+      const status = answer?.status, klass = answer === 'transport' ? 'transport' : !Number.isInteger(status) ? 'other' : status === 403 || status === 429 ? String(status) : status >= 500 ? '5xx' : status >= 400 ? '4xx' : status >= 300 ? '3xx' : status >= 200 ? '2xx' : 'other';
+      const key = 'traffic:' + scope + ':' + klass, n = (counts.get(key) || 0) + 1;
+      counts.set(key, n);
+      if ((n & (n - 1)) === 0) console.log(JSON.stringify({event: 'upstream_traffic', unit: 'coordinator', coordinator: label, caller: String(caller || 'unknown').slice(0, 64), scope, class: klass, count: n, retryAfter: answer?.headers?.get?.('retry-after') != null}));
+    } catch { /* traffic evidence never fails a caller */ }
   };
   return {
     stats,
@@ -212,7 +227,11 @@ export function createCoordinator(env, {caller, now = () => Date.now()} = {}) {
           const gate = await self.peek(scope);
           if (gate.skip) throw new UpstreamCooldownSkip(scope, gate.until, gate.reason);
         }
-        return fetchImpl(url, init);
+        if (!scope) return fetchImpl(url, init);
+        let response;
+        try {response = await fetchImpl(url, init);} catch (error) {traffic(scope, 'transport'); throw error;}
+        traffic(scope, response);
+        return response;
       };
       guarded.coordinator = self;
       return guarded;
@@ -222,7 +241,9 @@ export function createCoordinator(env, {caller, now = () => Date.now()} = {}) {
       if (!scope) return fetchImpl(url, init);
       const gate = await this.peek(scope);
       if (gate.skip) throw new UpstreamCooldownSkip(scope, gate.until, gate.reason);
-      const response = await fetchImpl(url, init);
+      let response;
+      try {response = await fetchImpl(url, init);} catch (error) {traffic(scope, 'transport'); throw error;}
+      traffic(scope, response);
       // The status and the headers are recorded first and on their own (a known signal never waits for a body). A non-ok answer is then read as a bounded prefix of the ORIGINAL response
       // (no clone: a tee's cancellation can depend on the other, unread branch): the callers of `fetch` do not use a non-ok body, so consuming it costs them nothing. An ok answer is the
       // caller's: it reads the body once and calls `after` with it (a second call for the same response never writes twice).

@@ -8,6 +8,7 @@ import {isWriteUncertain,latchWriteUncertain,operatorSha256,parseArgs,runEventsH
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {keyOf,legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
+import {installCarrier} from './support/event-carrier.mjs';
 
 const T=minute=>new Date(Date.UTC(2026,10,1,10,minute)).toISOString();
 const SHA=operatorSha256();
@@ -304,7 +305,7 @@ const writeBatchesOf=calls=>calls.filter(call=>call.body&&JSON.parse(call.body).
  const refused=async()=>{try{await run(w,writeArgs('listing',['--kind','final']));return null;}catch(error){return error.reason;}};
  assert.equal(await refused(),'final_pass_requires_drained_admission','carrier absent: refused before any write');
  assert.equal(count(w,'event_import_pass'),0);
- const installed=sqliteSync(['-bail',w.file],{input:CARRIER,encoding:'utf8',maxBuffer:1<<24});assert.equal(installed.status,0,installed.stderr);
+ const installed=installCarrier(w.file);assert.equal(installed.status,0,installed.stderr);
  assert.equal(await refused(),'final_pass_requires_drained_admission','admission open: refused');
  w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:00:00.000Z',reason='c2' WHERE id=1");
  w.sql("INSERT INTO event_write_inflight (token,writer,registered_at) VALUES ('t1','discovery','2026-12-12T09:59:00.000Z')");

@@ -50,6 +50,10 @@ const refuse=(code,detail)=>new PersonalBaselineError(code,detail);
 const text=(a,b)=>(a<b?-1:a>b?1:0);
 const isObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const byKeys=list=>list.sort((x,y)=>text(x.key,y.key));
+// The planner's row orders, exported so that the import package and the baseline recovery (readback rows -> package commitment) order rows identically.
+export const FACT_ORDER=(a,b)=>text(a.filmId,b.filmId)||text(a.kind,b.kind);
+export const HISTORY_ORDER=(a,b)=>text(a.filmId,b.filmId)||text(a.recordedAt,b.recordedAt)||text(a.eventId,b.eventId);
+export const LINEAGE_ORDER=(a,b)=>text(a.legacyKey,b.legacyKey);
 
 // Canonical JSON: object keys sorted at every depth, arrays in order. The digest of a frozen section and the plan
 // digest are both taken over this form, so input ordering inside maps never changes a digest (replay property).
@@ -355,7 +359,7 @@ export async function planPersonalBaseline(bundle,{legacyInventory=false}={}){
   const key=c.attribution.filmId+'|'+c.kind,current=plannedFactsByKey.get(key);
   if(!current||compareObservations(c.obs,current.obs)>0)plannedFactsByKey.set(key,c);
  }
- const plannedFacts=[...plannedFactsByKey.values()].sort((a,b)=>text(a.attribution.filmId,b.attribution.filmId)||text(a.kind,b.kind)).map(c=>({
+ const plannedFacts=[...plannedFactsByKey.values()].sort((a,b)=>FACT_ORDER({filmId:a.attribution.filmId,kind:a.kind},{filmId:b.attribution.filmId,kind:b.kind})).map(c=>({
   filmId:c.attribution.filmId,kind:c.kind,value:c.obs.value,observedAt:c.obs.observedAt,source:c.obs.source,sourceRef:c.obs.sourceRef??null,
   sourceKey:c.sourceKey,ingestedAt:c.obs.ingestedAt??null,observationId:c.obs.observationId,effectiveOn:c.obs.effectiveOn??null,origin:c.origin}));
  const plannedFactObs=new Map([...plannedFactsByKey.entries()].map(([k,c])=>[k,c.obs]));
@@ -447,7 +451,7 @@ export async function planPersonalBaseline(bundle,{legacyInventory=false}={}){
   if(info.attribution.status==='attributed')continue;
   if(Array.isArray(info.record.ratingHistory))historyPending+=info.record.ratingHistory.length;
  }
- plannedHistory.sort((a,b)=>text(a.filmId,b.filmId)||text(a.recordedAt,b.recordedAt)||text(a.eventId,b.eventId));
+ plannedHistory.sort(HISTORY_ORDER);
  const historyStats={planned:plannedHistory.length,duplicate:historyDuplicate,conflict:historyConflict,pending:historyPending,excluded:historyExcluded.length};
  for(const bad of historyExcluded)exclude('history',bad.reason,bad.factKey);
  for(const held of historyConflictHeld)exclude('history',held.reason,held.factKey+':'+held.identity);

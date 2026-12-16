@@ -10,6 +10,7 @@ import * as EventAuthority from '../src/event-authority.js';
 import * as EventRecordReader from '../src/event-record-reader.js';
 import * as EventLegacyShape from '../src/event-legacy-shape.js';
 import * as EventRecordStore from '../src/event-record-store.js';
+import {installCarrier} from './support/event-carrier.mjs';
 
 const context=loadWorker();
 context.EventAuthority=EventAuthority;
@@ -98,7 +99,7 @@ const guard=async env=>{context.__env=env;try{await call("legacyJournalEffect(__
  const {sqliteSync}=await import('./sqlite-session.mjs');
  const file=migrated(Infinity);
  const carrier=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
- const installed=sqliteSync(['-bail',file],{input:carrier,encoding:'utf8',maxBuffer:1<<24});assert.equal(installed.status,0,installed.stderr);
+ const installed=installCarrier(file);assert.equal(installed.status,0,installed.stderr);
  const env={DB:d1Standin(file),BUCKET:bucket()};
  const saved={commit:context.commitPublishedPayload,mode:context.discoveryNewMode};
  context.discoveryNewMode=()=>true;

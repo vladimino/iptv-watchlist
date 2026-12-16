@@ -2400,7 +2400,7 @@ async function advanceDiscovery(env,body={}){
  // for an end between the status write and the checkpoint write. A failure after the checkpoint is a trailing
  // failure: the step stays committed and the error is classified in `trailingError`. The lease is released after
  // the checkpoint; a failed release cannot undo it and only makes the next hop wait until the lease expires.
- let result,committed=null,chunkError=null,chunkMeter=null;trace.leaseReleased=null;trace.trailingError=null;
+ let result,committed=null,chunkMeter=null;trace.leaseReleased=null;trace.trailingError=null;
  const checkpoint=async summary=>{const record=continuationAfterChunk(summary,budget,hopId,new Date().toISOString(),programmeRunId);committed={summary,record,outcome:await saveOwnedContinuation(env,hopId,record)};if(body.onCheckpoint)await body.onCheckpoint(committed);};
  const release=async()=>{try{await releaseDiscoveryLease(env,acquired);trace.leaseReleased=true;}catch{trace.leaseReleased=false;}};
  try{
@@ -2408,7 +2408,10 @@ async function advanceDiscovery(env,body={}){
  }catch(e){
   if(committed){result=committed.summary;trace.trailingError=diagnosticErrorCode(e);}
   else{
-   chunkError=e;chunkMeter=meterSnapshot(env);   // the invocation totals AT the original failure, before assessment, checkpoint and release spend more
+   chunkMeter=meterSnapshot(env);   // the invocation totals AT the original failure, before assessment, checkpoint and release spend more
+   // AIR-952: the original failure is logged ONCE here, before the fallible assessment, checkpoint and release, whether or not the checkpoint then succeeds (a recovered failure returns a typed result and no exception reaches the Workflow step).
+   // A checkpoint that fails afterwards is a separate, secondary line written by the Workflow step that sees that exception.
+   try{if(typeof logWorkflowFailure==='function')logWorkflowFailure('chunk',e,chunkMeter,null);}catch{}
    const failure=discoveryFailureFields(e,e?.timings);
    const typed=TYPED_DISCOVERY_CODES.has(failure.error);
    // AIR-687: any `discovery_fence` thrown outside `guarded` (a status, checkpoint or assignment write, a read-side generation compare, a direct refusal) is re-evaluated: `assessFenceRefusal` decides only whether the series
@@ -2433,7 +2436,7 @@ async function advanceDiscovery(env,body={}){
   }
  }
  trace.chunk=chunkSummary(result);
- if(!committed){try{await checkpoint(result);}catch(e){await release();if(chunkError){try{if(typeof logWorkflowFailure==='function')logWorkflowFailure('chunk',chunkError,chunkMeter,null);}catch{}}throw e;}}
+ if(!committed){try{await checkpoint(result);}catch(e){await release();throw e;}}
  await release();
  const {record,outcome}=committed,kept=outcome.saved?record:outcome.record;
  trace.saved={...continuationSummary(kept),owned:outcome.saved,write:outcome.saved?'saved':outcome.reason};
