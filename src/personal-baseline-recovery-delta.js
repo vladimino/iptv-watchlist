@@ -11,6 +11,7 @@
 // cannot carry them and must not be compared on them. Both sides are projected through the same field lists (the columns the package writes); nothing that was not imported is invented.
 // The result carries `baseCommitment` (the recovered package commitment) in place of a base plan digest; no plan digest is claimed for the recovered side.
 import {rowSetDigest} from './personal-baseline-freeze.js';
+import {canonicalJson} from './personal-baseline.js';
 import {deltaAgainst,verifyPlan,PersonalImportError} from './personal-baseline-import.js';
 import {recoverBaselineCommitment,RECOVERY_TABLES} from './personal-baseline-recovery.js';
 import {ACCEPTED_AIR_902,checkRecoveryPreconditions,validatePinImage,stable} from './personal-baseline-recovery-capture.js';
@@ -31,7 +32,7 @@ export async function revalidateSavedCapture(saved,accepted=ACCEPTED_AIR_902){
  if(!claimed?.pins?.before||!claimed.pins.after||!claimed.rowSets||typeof claimed.rowSets!=='object')throw refuse('capture_invalid','capture pins and row sets');
  validatePinImage(claimed.pins.after,'after');
  checkRecoveryPreconditions({pins:claimed.pins},{counts:accepted.counts});
- if(JSON.stringify(stable(claimed.pins.before))!==JSON.stringify(stable(claimed.pins.after)))throw refuse('capture_unstable','the saved pins disagree');
+ if(canonicalJson(stable(claimed.pins.before))!==canonicalJson(stable(claimed.pins.after)))throw refuse('capture_unstable','the saved pins disagree');
  for(const table of Object.keys(RECOVERY_TABLES)){
   if(!Array.isArray(file.tables[table]))throw refuse('capture_invalid',table);
   if(await rowSetDigest(file.tables[table])!==claimed.rowSets[table])throw refuse('capture_rowset_mismatch',table);
@@ -40,6 +41,18 @@ export async function revalidateSavedCapture(saved,accepted=ACCEPTED_AIR_902){
  const s=file.evidence;
  if(s.packageDigest!==evidence.packageDigest||s.chunks!==evidence.chunks||s.rows!==evidence.rows||JSON.stringify(s.counts)!==JSON.stringify(evidence.counts))throw refuse('capture_summary_mismatch');
  return evidence;
+}
+
+// Provenance: self-consistent metadata proves nothing about WHICH capture this is. The retained file's exact bytes are bound to the capture SHA-256 recorded OUTSIDE the file (the
+// operator's report and the Trello record), and only then revalidated from the rows. A different, edited or re-serialized file is refused before anything is parsed.
+const hex=async buffer=>[...new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256',buffer))].map(b=>b.toString(16).padStart(2,'0')).join('');
+export async function loadRetainedCapture(bytes,captureSha256,accepted=ACCEPTED_AIR_902){
+ if(typeof bytes!=='string'&&!(bytes instanceof Uint8Array))throw refuse('capture_invalid','retained bytes');
+ if(typeof captureSha256!=='string'||!/^[0-9a-f]{64}$/.test(captureSha256))throw refuse('capture_provenance','the external capture sha256 is required');
+ const buffer=typeof bytes==='string'?new TextEncoder().encode(bytes):new Uint8Array(bytes);
+ if(await hex(buffer)!==captureSha256)throw refuse('capture_provenance','retained bytes do not match the externally recorded sha256');
+ const evidence=await revalidateSavedCapture(new TextDecoder().decode(buffer),accepted);
+ return {captureSha256,bytes:buffer.byteLength,evidence};
 }
 
 export async function planRecoveredBaselineDelta(saved,nextPlan,accepted=ACCEPTED_AIR_902){
