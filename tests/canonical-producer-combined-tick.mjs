@@ -180,6 +180,9 @@ const seedDiscovery=async w=>{
  assert.deepEqual(w.enrichmentCreated,['ce-00000002'],'the Enrichment recovery claimed the next seq and created the deterministic instance in the same firing');
  assert.equal(w.created.producer.length,1,'the Producer recovered its own due chain in the same firing');
  assert.equal(w.created.discovery.length,base.created.discovery.length,'the Discovery recovery is unchanged by the Enrichment participant');
+ assert.ok(w.created.discovery.length>=1,'the Discovery participant ACTUALLY recovered (not only equal to a base that also recovered nothing)');
+ assert.deepEqual(discoveryTicks(run.logs),discoveryTicks(baseRun.logs),'the Discovery tick outcome is unchanged');
+ assert.ok(discoveryTicks(run.logs).length>=1,'the Discovery tick outcome was logged');
  const entry=note('all three eligible: discovery recovery + producer recover+create + enrichment claim+create',w,run);
  entry.enrichmentShare={d1Statements:w.meter.statements-base.meter.statements,d1Batches:w.meter.batches-base.meter.batches,r2Operations:w.meter.r2-base.meter.r2,platformCalls:'one status read and one create'};
  assert.ok(entry.enrichmentShare.d1Statements<=6,'the Enrichment dispatch adds a handful of statements to the combined firing: '+JSON.stringify(entry.enrichmentShare));

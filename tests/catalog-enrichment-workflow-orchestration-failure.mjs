@@ -307,7 +307,7 @@ for(const mode of ['before','after']){
 }
 // ---- ADR 0259: reconcileFast, the addressed two-minute recovery path ----
 const fastSetup=(films=2)=>{const w=world({films});return w;};
-const setStatus=(w,answer)=>{w.statusCalls=0;w.env.CATALOG_ENRICHMENT_WORKFLOW.get=async id=>{w.statusCalls++;if(answer==='not_found')throw new Error('instance.not_found');if(answer==='throws')throw new Error('network down');return {sendEvent:async()=>{},status:async()=>({status:answer})};};};
+const setStatus=(w,answer)=>{w.statusCalls=0;w.env.CATALOG_ENRICHMENT_WORKFLOW.get=async id=>{w.statusCalls++;if(answer==='not_found')throw new Error('instance.not_found');if(answer==='throws')throw new Error('network down');if(answer==='generic_missing')throw new Error('workflow binding does not exist');if(answer==='status_throws')return {sendEvent:async()=>{},status:async()=>{throw new Error('instance.not_found');}};return {sendEvent:async()=>{},status:async()=>({status:answer})};};};
 const putRecord=(file,value)=>sqlite(file,`UPDATE projection_run SET summary_json='${typeof value==='string'?value.replace(/'/g,"''"):JSON.stringify(value)}' WHERE projection='${RUN_RECORD}'`);
 const atOf=file=>Date.parse(record(file).at);
 const GRACE=W.OWNER_GRACE_MS;
@@ -325,6 +325,8 @@ const fast=(w,at)=>quiet(()=>W.reconcileFast(w.env,{clock:()=>at}));
   ['record_phase_unsupported',w=>putRecord(w.file,{...record(w.file),phase:'weird'}),w=>w.at0+GRACE+1000,'refused'],
   ['record_successor_set',w=>putRecord(w.file,{...record(w.file),successor:'ce-00000009'}),w=>w.at0+GRACE+1000,'refused'],
   ['record_identity_invalid',w=>putRecord(w.file,{...record(w.file),instance:'ce-00000077'}),w=>w.at0+GRACE+1000,'refused'],
+  ['record_identity_invalid',w=>putRecord(w.file,{...record(w.file),seq:Number.MAX_SAFE_INTEGER,instance:'ce-'+String(Number.MAX_SAFE_INTEGER).padStart(8,'0')}),w=>w.at0+GRACE+1000,'refused'],
+  ['record_identity_invalid',w=>putRecord(w.file,{...record(w.file),seq:1.5}),w=>w.at0+GRACE+1000,'refused'],
   ['record_time_invalid',w=>putRecord(w.file,{...record(w.file),at:'yesterday'}),w=>Date.parse(T)+9e9,'refused'],
   ['lease_unknown',w=>sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-x-00000001','2020-02-30T12:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until`),w=>w.at0+GRACE+1000,'refused'],
  ];
@@ -349,22 +351,28 @@ const fast=(w,at)=>quiet(()=>W.reconcileFast(w.env,{clock:()=>at}));
 }
 {
  // the platform classification, positively: live is held, unknown/failed is refused, terminal and not-found are eligible
- for(const [answer,result,reason] of [['queued','held','platform_live'],['running','held','platform_live'],['paused','held','platform_live'],['waiting','held','platform_live'],['waitingForPause','held','platform_live'],['mystery','refused','platform_unknown'],['throws','refused','platform_unknown'],['unknown','refused','platform_unknown']]){
+ for(const [answer,result,reason] of [['queued','held','platform_live'],['running','held','platform_live'],['paused','held','platform_live'],['waiting','held','platform_live'],['waitingForPause','held','platform_live'],['mystery','refused','platform_unknown'],['throws','refused','platform_unknown'],['unknown','refused','platform_unknown'],['not_found','refused','platform_unknown'],['generic_missing','refused','platform_unknown'],['status_throws','refused','platform_unknown']]){
   const w=fastSetup();await W.kick(w.env,{clock});setStatus(w,answer);const old=record(w.file);
   const {out}=await fast(w,atOf(w.file)+GRACE+1000);
-  assert.deepEqual([out.result,out.reason,w.statusCalls],[result,reason,1],answer);assert.deepEqual(record(w.file),old,answer);assert.equal(w.created.length,1,answer);assert.ok(Number.isFinite(out.graceAgeMs)&&out.eligibleToCreateMs===null,answer+': timing facts: grace age known, eligibility unknown without a recorded lease expiry');
+  assert.deepEqual([out.result,out.reason,w.statusCalls],[result,reason,1],answer);assert.deepEqual(record(w.file),old,answer);assert.equal(w.created.length,1,answer);assert.ok(Number.isFinite(out.graceAgeMs)&&out.eligibleToCreateMs===null,answer+': timing facts: grace age known, eligibility never fabricated');
  }
- for(const answer of ['errored','terminated','complete','not_found']){
+ for(const answer of ['errored','terminated','complete']){
   const w=fastSetup();await W.kick(w.env,{clock});putRecord(w.file,{...record(w.file),occAfter:'cursor-7'});setStatus(w,answer);
   const {out,lines}=await fast(w,atOf(w.file)+GRACE+1000);
   assert.deepEqual([out.result,out.instance],['recovered','ce-00000002'],answer);
   assert.equal(record(w.file).instance,'ce-00000002');assert.equal(record(w.file).seq,2);assert.equal(record(w.file).occAfter,'cursor-7','the occurrence cursor is carried exactly as a handover does');assert.deepEqual(w.created,['ce-00000001','ce-00000002'],answer);
   assert.equal(lines.at(-1).result,'recovered');
  }
- // an expired lease makes the eligibility instant known; a released lease does not
- const w=fastSetup();await W.kick(w.env,{clock});setStatus(w,'errored');
- liveLease(w.file,'lease-ce-00000001-0','2020-01-01T00:00:00.000Z');
- const {out}=await fast(w,atOf(w.file)+GRACE+5000);assert.equal(out.result,'recovered');assert.equal(out.eligibleToCreateMs,5000);
+ // the eligibility instant is NEVER known: an expired lease does not say when the status changed, and a delayed create completes later
+ {
+  const w=fastSetup();await W.kick(w.env,{clock});setStatus(w,'errored');
+  liveLease(w.file,'lease-ce-00000001-0','2020-01-01T00:00:00.000Z');
+  const create=w.env.CATALOG_ENRICHMENT_WORKFLOW.create;w.env.CATALOG_ENRICHMENT_WORKFLOW.create=async a=>{await new Promise(res=>setTimeout(res,30));return create(a);};
+  const decided=atOf(w.file)+GRACE+5000;
+  const {out}=await fast(w,decided);assert.equal(out.result,'recovered');
+  assert.equal(out.eligibleToCreateMs,null,'a status transition observed only at this read and a delayed create: no eligibility latency is claimed');
+  assert.equal(out.leaseExpiredAgeMs,decided-Date.parse('2020-01-01T00:00:00.000Z'),'the explicitly named lease-relative age is not eligibility latency');
+ }
 }
 {
  // races: the lease is taken by the old instance AFTER the fast tick read it free and BEFORE its claim; and the record moves under a stale read
@@ -383,11 +391,11 @@ const fast=(w,at)=>quiet(()=>W.reconcileFast(w.env,{clock:()=>at}));
  const y=fastSetup();await W.kick(y.env,{clock});setStatus(y,'errored');
  inject(y,[{when:claimStatement,mode:'after',times:1}]);
  const t0=atOf(y.file)+GRACE+1000;const u=await fast(y,t0);assert.deepEqual([u.out.result,u.out.reason],['uncertain','claim_unknown']);assert.equal(y.created.length,1);assert.equal(record(y.file).instance,'ce-00000002');
- setStatus(y,'not_found');const held=await fast(y,t0+1000);assert.equal(held.out.reason,'grace','the new record is inside its own grace');
+ setStatus(y,'errored');const held=await fast(y,t0+1000);assert.equal(held.out.reason,'grace','the new record is inside its own grace');
  const later=await fast(y,t0+GRACE+5000);assert.deepEqual([later.out.result,later.out.instance],['recovered','ce-00000003']);
  // unknown create: the record names a running instance with no lease; the next tick recovers it
  const z=fastSetup();await W.kick(z.env,{clock});setStatus(z,'errored');
- z.env.CATALOG_ENRICHMENT_WORKFLOW.create=async({id})=>{throw new Error('boom');};
+ z.env.CATALOG_ENRICHMENT_WORKFLOW.create=async({id})=>{throw new Error('instance already exists');};
  const c=await fast(z,atOf(z.file)+GRACE+1000);assert.deepEqual([c.out.result],['uncertain']);assert.equal(record(z.file).instance,'ce-00000002');
  z.env.CATALOG_ENRICHMENT_WORKFLOW.create=async({id})=>{z.created.push(id);};
  const d=await fast(z,atOf(z.file)+GRACE+1000);assert.deepEqual([d.out.result,d.out.instance],['recovered','ce-00000003']);
@@ -524,4 +532,25 @@ function cachingStep({abortAfter=null,cache=new Map()}={}){
 // ---- an unknown phase name never reaches the log ----
 assert.deepEqual([...W.ORCHESTRATION_PHASES].sort(),[...new Set(W.ORCHESTRATION_PHASES)].sort());
 
+// overlap through the REAL claim paths (no row substitutions): the fast tick, the causal kick and the periodic reconcile racing for one dead owner: exactly one claim wins and exactly one successor exists
+for(const [name,other] of [['kick',(w,at)=>W.kick(w.env,{clock:()=>new Date(at).toISOString()})],['reconcile',(w,at)=>W.reconcile(w.env,{clock:()=>new Date(at).toISOString()})]]){
+ for(const order of ['fast-first','other-first']){
+  const w=fastSetup();await W.kick(w.env,{clock});
+  // realistic platform: only the first instance is dead (its sendEvent throws, status errored); any successor is running
+  w.env.CATALOG_ENRICHMENT_WORKFLOW.get=async id=>({sendEvent:async()=>{if(id==='ce-00000001')throw new Error('instance not running');},status:async()=>({status:id==='ce-00000001'?'errored':'running'})});
+  const at=atOf(w.file)+GRACE+1000;
+  const jobs=order==='fast-first'?[fast(w,at),Promise.resolve().then(()=>other(w,at))]:[Promise.resolve().then(()=>other(w,at)),fast(w,at)];
+  const res=await Promise.all(jobs);
+  const rec=record(w.file);
+  assert.equal(rec.seq,2,name+' '+order+': exactly one claim advanced the record (one successor, never two)');
+  assert.equal(new Set(w.created).size,w.created.length,name+' '+order+': no instance id was created twice');
+  assert.ok(w.created.filter(id=>id!=='ce-00000001').every(id=>id==='ce-00000002'),name+' '+order+': only the single successor was created');
+ }
+}
+// the admitted instance's own first normal drain (idle fixture) is a separate, unchanged cost from the dispatch above
+{
+ const w=world({films:0});let n=0;inject(w,[{when:()=>{n++;return false;}}]);
+ await W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream()));
+ console.log('admitted instance first drain (idle fixture, no films) physical statements: '+n);
+}
 console.log('catalog enrichment workflow orchestration failure: ok');

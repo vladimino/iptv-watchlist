@@ -183,8 +183,8 @@ const LIVE_STATUSES=new Set(['queued','running','paused','waiting','waitingForPa
 const TERMINAL_STATUSES=new Set(['complete','errored','terminated']);
 const CANONICAL_INSTANT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const canonicalMs=value=>{if(typeof value!=='string'||!CANONICAL_INSTANT.test(value))return null;const ms=Date.parse(value);return Number.isFinite(ms)&&new Date(ms).toISOString()===value?ms:null;};
-// The binding's definite not-found answer for an instance id (the Workflows binding throws `instance.not_found`); anything else is unknown.
-const NOT_FOUND=/instance\.not_found|instance not found|does not exist/i;
+// Positive classification only. The Workflows binding documents that `get(id)` throws when the id does not exist OR is invalid, without a contractual error shape, and no authoritative evidence of the exact not-found response is
+// recorded here, so EVERY exception of `get` or `status()` is unknown (refused, never eligible): an unreadable authority is never a dead owner. A record whose instance was never created keeps the periodic reconcile / `kick` fallback.
 export async function platformClass(env,id){
  const binding=env.CATALOG_ENRICHMENT_WORKFLOW;
  if(!binding||typeof binding.get!=='function')return 'unknown';
@@ -195,7 +195,7 @@ export async function platformClass(env,id){
   if(TERMINAL_STATUSES.has(name))return 'terminal';
   if(LIVE_STATUSES.has(name))return 'live';
   return 'unknown';
- }catch(error){return NOT_FOUND.test(String(error?.message||error))?'not_found':'unknown';}
+ }catch{return 'unknown';}
 }
 // A strict reading of the stored record text (readRunRecord normalises; this validates). -> {kind:'running',record,raw} | {kind:'held',reason} | {kind:'refused',reason}
 function strictRecord(raw){
@@ -206,7 +206,7 @@ function strictRecord(raw){
  if(record.phase==='retired')return {kind:'held',reason:'retired'};
  if(record.phase!=='running')return {kind:'refused',reason:'record_phase_unsupported'};
  if(record.successor!=null)return {kind:'refused',reason:'record_successor_set'};
- if(!Number.isInteger(record.seq)||record.seq<1||record.instance!==instanceId(record.seq))return {kind:'refused',reason:'record_identity_invalid'};
+ if(!Number.isSafeInteger(record.seq)||record.seq<1||!Number.isSafeInteger(record.seq+1)||record.instance!==instanceId(record.seq))return {kind:'refused',reason:'record_identity_invalid'};
  if(typeof record.at!=='string'||!Number.isFinite(Date.parse(record.at)))return {kind:'refused',reason:'record_time_invalid'};
  return {kind:'running',record,raw};
 }
@@ -238,8 +238,9 @@ export async function reconcileFast(env,{clock=Date.now}={}){
  const decidedAt=clock();
  if(leaseUntilMs!==null&&leaseUntilMs>decidedAt)return out('held','lease_live');
  const graceAgeMs=decidedAt-graceUntil;
- const eligibleToCreateMs=leaseUntilMs===null?null:decidedAt-Math.max(graceUntil,leaseUntilMs); // known only when a lease expiry was recorded; the status transition is never recorded
- const timing={graceAgeMs,eligibleToCreateMs};
+ // `eligibleToCreateMs` is ALWAYS null: the instant the owner became terminal is never recorded (an expired lease does not say when the status changed) and a create may complete later; no timing is manufactured. The explicitly named ages below are
+ // relative to the grace expiry and to the recorded lease expiry only, and are not eligibility latency.
+ const timing={graceAgeMs,eligibleToCreateMs:null,leaseExpiredAgeMs:leaseUntilMs===null?null:decidedAt-leaseUntilMs};
  const platform=await platformClass(env,record.instance);
  if(platform==='live')return out('held','platform_live',timing);
  if(platform==='unknown')return out('refused','platform_unknown',timing);
@@ -251,9 +252,14 @@ export async function reconcileFast(env,{clock=Date.now}={}){
  try{claimed=await casRunRecord(env,{exists:true,text:strict.raw},next,{now:new Date(claimAt).toISOString(),generation:control.generation});}
  catch{return out('uncertain','claim_unknown',{...timing,platform});}
  if(!claimed)return out('held','claim_lost',{...timing,platform}); // another writer moved the record or a lease/control changed: nothing to do
- const created=await createInstance(env,next.instance);
- if(!created.ok)return out('uncertain','create_'+created.reason,{...timing,platform,instance:next.instance}); // the record names a running instance with no lease: the next tick reads it again by the same rules
- return out('recovered',created.reason,{...timing,platform,instance:next.instance});
+ // The fast path creates with the binding directly: success is `recovered`; ANY exception (including an already-exists answer, whose shape is not pinned here) is `uncertain`, because the record already names the instance and the next tick
+ // reads its status again by the same rules. The legacy `createInstance` helper (broad exists matching) is not used here.
+ const binding=env.CATALOG_ENRICHMENT_WORKFLOW;
+ try{
+  if(!binding||typeof binding.create!=='function')return out('uncertain','create_workflow_unavailable',{...timing,platform,instance:next.instance});
+  await binding.create({id:next.instance,params:{instance:next.instance}});
+ }catch{return out('uncertain','create_failed',{...timing,platform,instance:next.instance});}
+ return out('recovered','started',{...timing,platform,instance:next.instance});
 }
 
 // ---- the instance body ----
