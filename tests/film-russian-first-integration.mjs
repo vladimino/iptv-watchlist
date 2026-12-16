@@ -514,27 +514,63 @@ const detailOf=async(file,policy)=>filmDetailVerdict(envOf(file),'film%3Atmdb%3A
  assert.throws(()=>Flipped.reconcileContent({...base,inputs:{resolver:{version:1,order:['tmdb']}}}),code('localization_invalid'));
  fs.rmSync(tmp,{recursive:true,force:true});
 }
-// ---- 16. Film merge path (S3a): the retired Film's localization row and sources move onto the survivor; the survivor's projection is then correctable by the SAME reconciliation, never a one-off ----
+// ---- 16. Film merge path (S3a): merge derives the survivor's index unit under the RUNNING policy in the same commit and removes the retired Film's rows; the moved projection is correctable by the same reconciliation ----
 {
- const CM=await load('canonical-mutations.js');
  const RET='film:tmdb:2';
- const merged=()=>{
+ const flipped=async()=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'ru-merge-'));
+  fs.cpSync('src',path.join(tmp,'src'),{recursive:true});
+  const policyFile=path.join(tmp,'src','film-title-policy.js');
+  fs.writeFileSync(policyFile,fs.readFileSync(policyFile,'utf8').replace('export const ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY;','export const ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST;'));
+  const at=name=>import(pathToFileURL(path.join(tmp,'src',name)).href+'?merge');
+  const out={R:await at('film-localization-reconciler.js'),CM:await at('canonical-mutations.js'),P:await at('film-title-policy.js')};
+  assert.equal(out.P.filmTitlePolicyId(out.P.ACTIVE_FILM_TITLE_POLICY),'film_russian_first/v1');
+  return {...out,tmp};
+ };
+ // two Films that each already carry a real fixed-order projection AND index unit (the accepted old-policy state)
+ const scenario=async()=>{
   const f=database();seedFilm(f);seedFilm(f,RET,'2');
-  sourceRow(f,RET,'tmdb','Heat',T1);ruSource(f,RET,'wikidata','Жара',T2);healthyRow(f,'Heat',RET);
+  sourceRow(f,FID,'tmdb','Heat',T1);sourceRow(f,RET,'tmdb','Heat',T1);ruSource(f,RET,'wikidata','Жара',T2);
+  healthyRow(f,'Heat');healthyRow(f,'Heat',RET);
+  for(const id of [FID,RET]){
+   const w=await R.applyLocalizationReconcile(envOf(f),{runId:'seed-'+id,checkpoint:memory(),now:clock,filmIds:[id]});
+   assert.ok(w.written.length>=0&&Array.isArray(w.written));
+  }
+  assert.ok(storedTerms(f).length>0&&storedTerms(f,RET).length>0,'fixture: both Films carry a real index unit');
   return f;
  };
- const f=merged();
- await CM.mergeFilms(envOf(f),{from:RET,to:FID,expected:{from:revision(f,RET),to:revision(f)},at:T3,evidence:{verified:true}});
- assert.equal(dimRow(f).value,'Heat','the retired Film\'s fixed-order row moved onto the survivor');
- assert.equal(rows(f,"SELECT COUNT(*) AS n FROM film_localization_source WHERE film_id="+q(FID))[0].n,2,'its automatic sources moved with it');
- // under the running (fixed) policy the moved row is already the derived unit
- assert.equal((await R.readReconcilePlan(envOf(f),FID,{at:T3})).plan.state==='write',false,'running policy: nothing to correct');
- // under the candidate the moved row is a correctable stale unit, planned by the existing reconciler
- const cand=await R.readReconcilePlan(envOf(f),FID,{at:T3,policy:CAND});
- assert.equal(cand.plan.state,'write');assert.equal(cand.plan.postImage.value,'Жара');
- const wave=await R.applyLocalizationReconcile(envOf(f),{runId:'wave-m',checkpoint:memory(),now:clock,titlePolicy:CAND});
- assert.equal(wave.written.length,1,'the same wave corrects the merged survivor');
- assert.equal(dimRow(f).value,'Жара');
- assert.equal((await R.readReconcilePlan(envOf(f),FID,{at:T3,policy:CAND})).plan.state==='write',false,'converged under the candidate');
+ const verdict=async(Rm,f,policy)=>{const d=await Rm.diagnoseFilmSearchParity(envOf(f),{now:clock,...(policy?{titlePolicy:policy}:{})});return {d,line:[d.policyConverged,d.projectionStale,d.indexStale,d.orphanIndex,d.sortOrphans,d.termOrphans]};};
+ const mergeArgs=f=>({from:RET,to:FID,expected:{from:revision(f,RET),to:revision(f)},at:T3,evidence:{verified:true}});
+
+ // 16a. merge under the running FIXED order
+ {
+  const CM=await load('canonical-mutations.js');
+  const f=await scenario();
+  await CM.mergeFilms(envOf(f),mergeArgs(f));
+  assert.equal(dimRow(f).value,'Heat','the retired Film\'s fixed-order row moved onto the survivor');
+  assert.equal(rows(f,"SELECT COUNT(*) AS n FROM film_localization_source WHERE film_id="+q(FID))[0].n,2,'its automatic sources moved with it');
+  assert.deepEqual([storedTerms(f,RET).length,storedSort(f,RET)],[0,null],'the retired Film\'s term and sort rows are removed in the same commit');
+  assert.ok(storedTerms(f).length>0&&storedSort(f),'the survivor index unit is present');
+  assert.deepEqual((await verdict(R,f)).line,[true,0,0,0,0,0],'running policy: projection, index and orphans exactly converged');
+  // the candidate sees the accepted old-policy unit as correctable, and the same wave converges it
+  assert.equal((await verdict(R,f,CAND)).d.policyConverged,false);
+  await R.applyLocalizationReconcile(envOf(f),{runId:'merge-cand',checkpoint:memory(),now:clock,titlePolicy:CAND});
+  assert.deepEqual((await verdict(R,f,CAND)).line,[true,0,0,0,0,0],'converged under the candidate by the existing reconciliation');
+ }
+ // 16b. the REAL merge under the flipped active constant: the survivor index is derived under the running (Russian-first) policy; the accepted old-policy projection is then correctable
+ {
+  const F=await flipped();
+  const f=await scenario();
+  await F.CM.mergeFilms(envOf(f),mergeArgs(f));
+  assert.deepEqual([storedTerms(f,RET).length,storedSort(f,RET)],[0,null],'retired rows removed under the flipped constant too');
+  assert.equal(dimRow(f).value,'Heat','the accepted old-policy projection moved as it was');
+  assert.ok(storedTerms(f).some(row=>row.term==='жара'),'the merge index unit is derived under the running policy (Russian-first title indexed)');
+  const before=await verdict(F.R,f);
+  assert.deepEqual([before.d.policyConverged,before.d.projectionStale,before.d.indexStale,before.d.orphanIndex],[false,1,0,0],'only the moved projection diverges; the index is already the running policy\'s');
+  await F.R.applyLocalizationReconcile(envOf(f),{runId:'merge-flip',checkpoint:memory(),now:clock});
+  assert.deepEqual((await verdict(F.R,f)).line,[true,0,0,0,0,0],'converged under the flipped constant by the same reconciliation');
+  assert.equal(dimRow(f).value,'Жара');
+  fs.rmSync(F.tmp,{recursive:true,force:true});
+ }
 }
 console.log('film-russian-first-integration: ok');
