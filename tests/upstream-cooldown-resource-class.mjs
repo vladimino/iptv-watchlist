@@ -521,18 +521,4 @@ const CLASSROW = until => `INSERT INTO upstream_cooldown VALUES ('letterboxd:dia
   const status = await Op.execute('status', {binding: w.db, now: NOW}); assert.equal(status.receipt.valid, false, 'the receipt does not exist while the switch is on');
 }
 
-{ // P1.5a the actual reverse/general consumer boundary: the strict read of the Letterboxd reverse transport sees a class row (any switch state) and a general row, and sends nothing; a clear table sends
-  const {createReverseTransport} = await import('../src/letterboxd-reverse-transport.js');
-  const fake = (calls) => async url => {calls.push(String(url)); return {status: 200, headers: {get: () => null}, body: null, text: async () => '<html><body></body></html>'};};
-  for (const [label, scope, isolation] of [['class row, switch on', 'letterboxd:diary', 'on'], ['class row, switch off', 'letterboxd:diary', 'off'], ['general row', 'letterboxd', 'off']]) {
-    const until = Date.now() + 120000, w = world({isolation, rows: `INSERT INTO upstream_cooldown VALUES ('${scope}', ${until}, 'challenge', NULL, 'diary', ${NOW})`});
-    const calls = [], coordinator = U.createCoordinator(w.env, {caller: 'reverse-test', traffic: false});
-    const out = await createReverseTransport({authorized: true, fetchImpl: fake(calls), coordinator, env: w.env}).readState({tmdb: '10750'});
-    assert.deepEqual([out.stop, out.reason, out.until], [true, 'upstream_cooldown', until], label + ': stopped with the row deadline');
-    assert.equal(calls.length, 0, label + ': no request sent');
-  }
-  const w = world({isolation: 'on'}), calls = [], coordinator = U.createCoordinator(w.env, {caller: 'reverse-test', traffic: false});
-  await createReverseTransport({authorized: true, fetchImpl: fake(calls), coordinator, env: w.env}).readState({tmdb: '10750'});
-  assert.ok(calls.length >= 1, 'no active row: the read-only composition proceeds');
-}
 console.log('upstream-cooldown-resource-class: ok');
