@@ -10,10 +10,10 @@ import {fileURLToPath} from 'node:url';
 export const REPO=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const SOURCES=['src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js','src/enrichment.js','src/continuation.js','src/worker.js'];
 
-export function loadWorker(){
+export function loadWorker(transform=text=>text){
  const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,setTimeout,ASSETS:{},console:{...console,log:()=>{}},fetch:async()=>new Response('unavailable',{status:599})});
  vm.runInContext(fs.readFileSync(path.join(REPO,'src/domain/film-person.js'),'utf8'),context);
- for(const file of SOURCES)vm.runInContext(fs.readFileSync(path.join(REPO,file),'utf8').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
+ for(const file of SOURCES)vm.runInContext(transform(fs.readFileSync(path.join(REPO,file),'utf8'),file).replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
  return context;
 }
 

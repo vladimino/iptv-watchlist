@@ -965,6 +965,9 @@ export const FILES={
  "discovery-ledger-archive-optout.mjs": {
   "suite": "core"
  },
+ "discovery-recovery-archive-optout.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-drain.mjs": {
   "suite": "split",
   "kind": "performance",

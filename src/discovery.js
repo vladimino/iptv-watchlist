@@ -2267,7 +2267,7 @@ async function recoveryLateVeto(env,record){
  let sync,programme,diagnostics,generation,source;
  try{
   [sync,programme,diagnostics,generation]=await Promise.all([loadJSON(env,'sync.json'),loadJSON(env,'programme.json'),loadJSON(env,CONTINUATION_DIAGNOSTICS_KEY),loadJSON(env,EPG_GENERATION_KEY)]);
-  source=await loadJSON(env,'epg/discovery-latest.json',{item:()=>null});
+  source=await loadJSON(env,'epg/discovery-latest.json',{archiveCounts:false,item:()=>null});
  }catch{return {cause:'authority_unavailable',transient:true};}
  if(sync?.stage!=='complete')return {cause:'epg_not_complete',transient:true};
  const published=generation?.phase==='published'?generation.programmeRunId||null:null;
@@ -2292,7 +2292,7 @@ async function interruptedRecoveryFacts(env,{now,current,lease,published,program
  if(!blocked){
   try{
    [status,sync,diagnostics]=await Promise.all([loadJSON(env,'epg/discovery-status.json'),loadJSON(env,'sync.json'),loadJSON(env,CONTINUATION_DIAGNOSTICS_KEY)]);
-   source=await loadJSON(env,'epg/discovery-latest.json',{item:()=>null});
+   source=await loadJSON(env,'epg/discovery-latest.json',{archiveCounts:false,item:()=>null});
   }
   catch{authority={unavailable:true};}
  }
