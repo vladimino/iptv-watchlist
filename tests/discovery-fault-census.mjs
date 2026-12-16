@@ -33,28 +33,37 @@ for(const file of ['src/domain/scored-resolution.js','src/domain/resolution-acce
  vm.runInContext(fs.readFileSync(file,'utf8').replace(/export \{[^}]+\};/g,'').replace('export default','globalThis.worker=').replace('export const DiscoveryContinuation','const DiscoveryContinuation'),context);
 }
 const worker=context.worker,call=code=>vm.runInContext(code,context),realAdvance=context.advanceDiscovery;
-// ---- AIR-720 S-count: inspectDiscoveryReportFaults never reports an unreadable ledger as zero ----
-const inspect=()=>call('inspectDiscoveryReportFaults')(env);
+// ---- AIR-720 S-count: inspectDiscoveryReportFaults never reports an unreadable ledger as zero, and never types an unknown total as 0 ----
+const inspect=(environment=env)=>call('inspectDiscoveryReportFaults')(environment);
 const K1='events/discovery-report-faults.json',K2='events/discovery-report-faults-v2.json',K3='events/discovery-report-faults-v3.json';
-const stateOf=async key=>(await inspect()).keys.find(item=>item.key===key).state;
-assert.equal(JSON.stringify((await inspect()).keys.map(item=>item.state)),JSON.stringify(['absent','absent','absent']));
-assert.equal((await inspect()).zero,true,'all absent is a proven zero');
+const states=r=>JSON.stringify(r.keys.map(item=>item.state));
+const clear=()=>{for(const key of [K1,K2,K3]){records.delete(key);etags.delete(key);}};
+// real tuples through the delivery code's own encoder, so the fixtures cannot drift from the decoder
+const tuple=(generation,hourKey,reason,status,fault=null)=>call('encodeDiscoveryReportFault')(call('discoveryReportFailedEvent')({at:'2026-12-16T10:00:00.000Z',hourKey,generation,reason,status,fault}));
+const T1=tuple('gen000000001','20261216T10','no_record','failed');
+const T1b=tuple('gen000000001','20261216T11','outbox_full','waiting');
+const T2=tuple('gen000000001','20261216T12','epg_priority','blocked','queue_unreadable');
+const T3=tuple('gen000000001','20261216T13','no_record','interrupted');
+assert.equal(T1.length,4);assert.equal(T2.length,5);assert.equal(T3.length,6,'the three versions are exercised with the real encoder');
+clear();
+{const r=await inspect();assert.equal(states(r),JSON.stringify(['absent','absent','absent']));assert.equal(r.zero,true);assert.equal(r.total,0);assert.equal(r.decodableLowerBound,0);assert.equal(r.consistency,'per_object_observations');}
 set(K1,{schemaVersion:2,faults:[]});
-assert.equal(await stateOf(K1),'empty');assert.equal((await inspect()).zero,true);
-// malformed: not an array, and not JSON at all
-set(K2,{schemaVersion:2,faults:'x'});
-assert.equal(await stateOf(K2),'malformed');assert.equal((await inspect()).zero,false,'a malformed ledger is unknown, never zero');
-records.delete(K2);etags.delete(K2);
-records.set(K3,null);etags.set(K3,'9');
-const brokenBucket={async get(key){if(key===K3)return {etag:'9',json:async()=>{throw new SyntaxError('bad');}};return bucket.get(key);}};
-assert.equal((await call('inspectDiscoveryReportFaults')({BUCKET:brokenBucket})).keys[2].state,'malformed');
-records.delete(K3);etags.delete(K3);
-// filtered: an entry the decoder refuses stays owed content of unknown meaning
-set(K1,{schemaVersion:2,faults:[['not','a','valid','tuple']]});
-{const r=await inspect();assert.equal(r.keys[0].state,'filtered');assert.equal(r.keys[0].dropped,1);assert.equal(r.zero,false);}
-set(K1,{schemaVersion:2,faults:[]});
-// an unreadable store is unknown, never zero
-const failing={async get(){throw new Error('r2_down');}};
-{const r=await call('inspectDiscoveryReportFaults')({BUCKET:failing});assert.equal(JSON.stringify(r.keys.map(item=>item.state)),JSON.stringify(['unknown','unknown','unknown']));assert.equal(r.zero,false);assert.equal(r.owed,0);}
+{const r=await inspect();assert.equal(r.keys[0].state,'empty');assert.equal(r.zero,true);assert.ok(r.keys[0].etag,'the observed ETag is carried');}
+// valid holdings across all three versions
+set(K1,{schemaVersion:2,faults:[T1,T1b]});set(K2,{schemaVersion:2,faults:[T2]});set(K3,{schemaVersion:2,faults:[T3]});
+{const r=await inspect();assert.equal(states(r),JSON.stringify(['holds','holds','holds']));assert.equal(r.zero,false);assert.equal(r.total,4);assert.equal(r.decodableLowerBound,4);assert.equal(r.knownDropped,0);assert.equal(JSON.stringify(r.keys.map(item=>item.entries)),JSON.stringify([2,1,1]));}
+// mixed valid + undecodable + a tuple that belongs to another key (a 5-tuple in the 4-tuple ledger)
+set(K1,{schemaVersion:2,faults:[T1,['bad','tuple'],T2]});
+{const r=await inspect();assert.equal(r.keys[0].state,'filtered');assert.equal(r.keys[0].entries,1);assert.equal(r.keys[0].dropped,2,'undecodable and foreign tuples are counted as dropped, not as zero');assert.equal(r.zero,false);assert.equal(r.knownDropped,2);assert.equal(r.total,5,'raw tuple count: 1+2 in K1, 1 in K2, 1 in K3');}
+// malformed beside valid holdings: the total is unknown (null), the lower bound is what was read
+set(K1,{schemaVersion:2,faults:[T1]});set(K2,{schemaVersion:2,faults:'x'});
+{const r=await inspect();assert.equal(r.keys[1].state,'malformed');assert.equal(r.total,null,'an unreadable ledger makes the total unknown, never 0');assert.equal(r.zero,false);assert.equal(r.decodableLowerBound,2);}
+// not JSON at all
+{const broken={async get(key){if(key===K3)return {etag:'9',json:async()=>{throw new SyntaxError('bad');}};return bucket.get(key);}};
+ const r=await inspect({BUCKET:broken});assert.equal(r.keys[2].state,'malformed');assert.equal(r.total,null);}
+// unreadable store: unknown everywhere, total null, lower bound 0, zero false
+{const r=await inspect({BUCKET:{async get(){throw new Error('r2_down');}}});assert.equal(states(r),JSON.stringify(['unknown','unknown','unknown']));assert.equal(r.zero,false);assert.equal(r.total,null);assert.equal(r.decodableLowerBound,0);}
+// unknown beside valid holdings
+{const mixed={async get(key){if(key===K2)throw new Error('r2_down');return bucket.get(key);}};const r=await inspect({BUCKET:mixed});assert.equal(r.keys[1].state,'unknown');assert.equal(r.total,null);assert.ok(r.decodableLowerBound>=1);assert.equal(r.zero,false);}
 assert.equal(puts.length,0,'the census writes nothing');
-console.log('discovery fault census: absent/empty/holds/malformed/filtered/unknown are distinguished; only absent or empty is zero');
+console.log('discovery fault census: typed per-key states, nullable total, lower bound and drops, per-object observations only');

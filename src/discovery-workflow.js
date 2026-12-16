@@ -397,21 +397,26 @@ async function readDiscoveryReportFaults(env,key=DISCOVERY_REPORT_FAULT_KEY){
  return {key,etag:object.etag,faults:Array.isArray(doc?.faults)?doc.faults.filter(tuple=>discoveryReportFaultKey(tuple)===key&&decodeDiscoveryReportFault(tuple)!==null):[]};
 }
 // AIR-720 S-count: a READ-ONLY census of the three fault ledgers that never turns an unreadable ledger into zero. `readDiscoveryReportFaults` above filters malformed entries to an empty list (right for delivery, wrong for a proof of absence), so this reports per key one of
-// `absent` (no object), `empty` (an object with a faults array of length 0), `holds` (n decodable entries), `malformed` (the body is not JSON, or `faults` is not an array: the content is UNKNOWN), `filtered` (some entries are not decodable or belong to another key: they are owed content of unknown meaning)
-// and `unknown` (the read itself failed). `zero` is true only when every key is `absent` or `empty`. Writes nothing.
+// `absent` (no object), `empty` (an object with a faults array of length 0), `holds` (n decodable entries, none dropped), `malformed` (the body is not JSON, or `faults` is not an array: the content is UNKNOWN), `filtered` (some entries are not decodable or belong to another key: owed tuples of unknown meaning)
+// and `unknown` (the read itself failed). Each key carries the ETag it was observed at. The decoder and key mapping are the delivery code's own (`decodeDiscoveryReportFault`, `discoveryReportFaultKey`), not a copy.
+// Aggregates are typed, never zero by default: `zero` is true only when every key is `absent` or `empty`; `total` is the raw tuple count and is `null` whenever any key is `malformed` or `unknown`; `decodableLowerBound` and `knownDropped` are only what was actually read.
+// The three reads are SEQUENTIAL per-object observations (`consistency`), not a stable snapshot: even a `zero` is not proof that no writer enqueued between the reads. Only the S-ledger drain/exclusion proof can supply that. Writes nothing.
 async function inspectDiscoveryReportFaults(env){
  const keys=[];
  for(const key of DISCOVERY_REPORT_FAULT_KEYS){
   let object;
-  try{object=await env.BUCKET.get(key);}catch{keys.push({key,state:'unknown',entries:null,dropped:null});continue;}
-  if(!object){keys.push({key,state:'absent',entries:0,dropped:0});continue;}
+  try{object=await env.BUCKET.get(key);}catch{keys.push({key,state:'unknown',etag:null,entries:null,dropped:null});continue;}
+  if(!object){keys.push({key,state:'absent',etag:null,entries:0,dropped:0});continue;}
+  const etag=object.etag??null;
   let doc=null,parsed=true;try{doc=await object.json();}catch{parsed=false;}
-  if(!parsed||!Array.isArray(doc?.faults)){keys.push({key,state:'malformed',entries:null,dropped:null});continue;}
+  if(!parsed||!Array.isArray(doc?.faults)){keys.push({key,state:'malformed',etag,entries:null,dropped:null});continue;}
   const entries=doc.faults.filter(tuple=>discoveryReportFaultKey(tuple)===key&&decodeDiscoveryReportFault(tuple)!==null).length;
   const dropped=doc.faults.length-entries;
-  keys.push({key,state:dropped>0?'filtered':entries>0?'holds':'empty',entries,dropped});
+  keys.push({key,state:dropped>0?'filtered':entries>0?'holds':'empty',etag,entries,dropped});
  }
- return {keys,zero:keys.every(item=>item.state==='absent'||item.state==='empty'),owed:keys.reduce((total,item)=>total+(item.entries||0),0)};
+ const known=keys.filter(item=>item.entries!==null);
+ const decodableLowerBound=known.reduce((total,item)=>total+item.entries,0),knownDropped=known.reduce((total,item)=>total+item.dropped,0);
+ return {keys,zero:keys.every(item=>item.state==='absent'||item.state==='empty'),total:known.length===keys.length?decodableLowerBound+knownDropped:null,decodableLowerBound,knownDropped,consistency:'per_object_observations'};
 }
 async function writeDiscoveryReportFaults(env,state,faults){
  const saved=await env.BUCKET.put(state.key||DISCOVERY_REPORT_FAULT_KEY,JSON.stringify({schemaVersion:2,faults}),{httpMetadata:{contentType:'application/json'},onlyIf:state.etag?{etagMatches:state.etag}:{etagDoesNotMatch:'*'}});
