@@ -1,0 +1,80 @@
+// AIR-764 (cast implementation of the A3 candidate): CANONICAL_CREDIT_SELECTION_SQL is the canonical-mode statement of catalogEmbeddedCast. Against the shared
+// CREDIT_SELECTION_SQL in canonical mode it returns the same consumed rows (rank, ties, limit, partial probe, name facts, original, holders) in the same order; in any
+// other mode it returns exactly one guard row (rank -1) instead of the legacy rows; name facts are computed once over the union of both role arms; a malformed fact list
+// is an unusable read through the real reader. Offline: scratch sqlite only.
+import assert from 'node:assert/strict';
+import {migrated, sql} from './prediction-d1-flow-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {sqliteSync} from './sqlite-session.mjs';
+import {CANONICAL_CREDIT_SELECTION_SQL, CREDIT_RAW_FACTOR, CREDIT_SELECTION_SQL, PERSON_NAME_FACTS_SQL, PERSON_ORIGINAL_SQL} from '../src/film-person-authority.js';
+import {catalogEmbeddedCast} from '../src/canonical-catalog-reader.js';
+
+const AT = '2026-12-05T10:00:00.000Z';
+const FILM = 'film:tmdb:400';
+const H = 'person:tmdb_actor/190', M = 'person:actor/clint-eastwood', B = 'person:tmdb_actor/191', S = 'person:tmdb_actor/192';
+const q = value => value == null ? 'NULL' : "'" + String(value).replace(/'/g, "''") + "'";
+const exec = (file, text) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + text, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
+const aiProof = (value, scope) => JSON.stringify({validated: true, kind: 'ru_translation', model: '@cf/test/model', promptVersion: '2026-12-05', inputDigest: 'in:1', acceptedValue: value, confidence: 'high', quality: 'shape_only', scope});
+const mode = (file, value) => exec(file, `UPDATE canonical_person_authority SET mode='${value}',generation=generation+1 WHERE id=1;`);
+
+function world() {
+  const file = migrated();
+  const person = id => `INSERT INTO person (id,role_id,contract_version,updated_at) VALUES (${q(id)},${q(id.slice(7))},1,'${AT}');`;
+  const record = (id, holder, source) => `INSERT INTO person_record (record_id,person_id,source,created_at,updated_at) VALUES (${q(id)},${q(holder)},'${source}','${AT}','${AT}');`;
+  const original = (id, holder, value) => `INSERT INTO person_record_alias (record_id,person_id,kind,value,source,language,type,observed_at,provenance_json) VALUES (${q(id)},${q(holder)},'name',${q(value)},'legacy',NULL,'original','${AT}',NULL);INSERT INTO person_alias VALUES (${q(id)},'name',${q(value)},NULL);`;
+  const shadow = (id, holder, source, ordinal) => `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${FILM}',${q(id)},${q(holder)},'actor','${source}',${ordinal},NULL,NULL,'${AT}');`;
+  exec(file, `UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1; UPDATE film_person_baseline SET state='verified' WHERE id=1;
+    UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1; UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;
+    INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${FILM}',1,'tmdb:400','Cast','${AT}');
+    INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${FILM}','tmdb','400',1,0,NULL);
+    ${[H, M, B, S].map(person).join('')}
+    ${record(H, H, 'tmdb')}${record(M, H, 'letterboxd')}${record(B, B, 'tmdb')}${record(S, S, 'tmdb')}
+    ${original(H, H, 'Clint Eastwood')}${original(B, B, 'Gene Hackman')}${original(S, S, 'Morgan Freeman')}
+    INSERT INTO person_dimension (person_id,dimension,status,source,value,authority,updated_at) VALUES ('${H}','localization','provisional','ai','Клинт (сырой ИИ)',NULL,'${AT}'),('${M}','localization','reviewed','owner','Клинт Иствуд!','owner','${AT}');
+    INSERT INTO person_localization_source (person_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${B}','ai','Джин Хэкмен','m@p',${q(aiProof('Джин Хэкмен', [B, S]))},'r1','${AT}','${AT}');
+    INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('${FILM}','${H}','actor',0),('${FILM}','${M}','actor',1),('${FILM}','${B}','actor',2);
+    ${shadow(H, H, 'legacy', 0)}${shadow(M, H, 'legacy', 1)}${shadow(B, B, 'legacy', 2)}${shadow(S, S, 'tmdb', 0)}${shadow(H, H, 'tmdb', 5)}`);
+  return file;
+}
+const select = (file, text, limit) => sql(file, text.replace('SELECT ?,?,?,?', `SELECT '${FILM}',${limit},'${FILM}',${limit}`));
+const consumed = rows => rows.map(row => [row.rank, row.role, row.ordinal, row.person_id, row.role_id, row.name, row.probe_full, row.name_facts, row.original]);
+
+const file = world();
+// a director too, so that both arms of the union contribute and rank ties between roles stay ordered
+exec(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${FILM}','${M}','${H}','director','legacy',0,NULL,NULL,'${AT}'),('${FILM}','${S}','${S}','director','tmdb',1,NULL,NULL,'${AT}');`);
+mode(file, 'canonical');
+for (const limit of [1, 2, 3, 10, 201]) {
+  const shared = select(file, CREDIT_SELECTION_SQL, limit), candidate = select(file, CANONICAL_CREDIT_SELECTION_SQL, limit);
+  assert.ok(shared.length > 0 && candidate.length === shared.length, `limit ${limit}: same row count`);
+  assert.deepEqual(consumed(candidate), consumed(shared), `limit ${limit}: same consumed rows in the same order`);
+  assert.ok(candidate.every(row => Number(row.rank) >= 0), 'canonical mode has no guard row');
+}
+// a probe at its bound stays partial in the candidate too
+exec(file, `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${FILM}','${S}','${S}','actor','legacy',3,NULL,NULL,'${AT}');`);
+assert.deepEqual(consumed(select(file, CANONICAL_CREDIT_SELECTION_SQL, 1)), consumed(select(file, CREDIT_SELECTION_SQL, 1)));
+assert.ok(select(file, CANONICAL_CREDIT_SELECTION_SQL, 1).some(row => Number(row.probe_full) === 1), 'the bound is still reported');
+const many = Array.from({length: 200 * CREDIT_RAW_FACTOR + CREDIT_RAW_FACTOR}, (_, i) => `INSERT INTO film_person_credit_record (film_id,record_id,person_id,role,source,source_ordinal,character,source_value,observed_at) VALUES ('${FILM}','${H}','${H}','actor','tmdb',${100 + i},NULL,NULL,'${AT}');`).join('');
+exec(file, many);
+assert.deepEqual(consumed(select(file, CANONICAL_CREDIT_SELECTION_SQL, 201)), consumed(select(file, CREDIT_SELECTION_SQL, 201)), 'hundreds of contributions of one holder: same rows and partial flag');
+
+// the generator option: name facts and original appear once over the union, not once per role arm
+const facts = PERSON_NAME_FACTS_SQL('u.person_id'), original = PERSON_ORIGINAL_SQL('u.person_id');
+assert.equal(CANONICAL_CREDIT_SELECTION_SQL.split(facts).length - 1, 1);
+assert.equal(CANONICAL_CREDIT_SELECTION_SQL.split(original).length - 1, 1);
+assert.equal(CANONICAL_CREDIT_SELECTION_SQL.includes(PERSON_NAME_FACTS_SQL('g.holder')), false);
+assert.equal(CANONICAL_CREDIT_SELECTION_SQL.includes('film_person_credit WHERE'), false, 'no legacy probe is sent');
+assert.ok(CANONICAL_CREDIT_SELECTION_SQL.length < CREDIT_SELECTION_SQL.length);
+
+// legacy mode: one guard row, never the legacy rows or nothing
+for (const value of ['legacy']) {
+  mode(file, value);
+  const rows = select(file, CANONICAL_CREDIT_SELECTION_SQL, 10);
+  assert.equal(rows.length, 1, `${value}: exactly the guard row`);
+  assert.deepEqual([rows[0].rank, rows[0].role], [-1, 'guard']);
+}
+mode(file, 'canonical');
+
+// a malformed fact list is an unusable read through the real reader, never a guessed name
+const broken = {DB: d1Standin(file, {rewrite: text => text.split(facts + ' AS name_facts').join("'{bad' AS name_facts")})};
+await assert.rejects(() => catalogEmbeddedCast(broken, [{id: 'tmdb_400'}]), error => error.code === 'canonical_read_unavailable');
+console.log('air764-cast-credit-selection: ok');
