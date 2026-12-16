@@ -732,6 +732,9 @@ export const FILES={
  "event-authority-switch.mjs": {
   "suite": "core"
  },
+ "event-final-pass-closure.mjs": {
+  "suite": "core"
+ },
  "events-authority-switch-operator.mjs": {
   "suite": "core"
  },
@@ -1525,6 +1528,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-events-d1.mjs": {
+  "suite": "core"
+ },
+ "discovery-fault-census.mjs": {
   "suite": "core"
  },
  "discovery-events.mjs": {
@@ -3226,6 +3232,9 @@ export const FILES={
  "sqlite-session.mjs": {
   "suite": "core",
   "note": "LARGE_ANSWER selects quote mode so large values stay correct. It is not a suite speed gate."
+ },
+ "started-d1-hold-d1.mjs": {
+  "suite": "core"
  },
  "started-d1.mjs": {
   "suite": "core"
