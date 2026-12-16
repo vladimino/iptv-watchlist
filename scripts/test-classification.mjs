@@ -864,6 +864,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-720 parity-only read guard of the Events history import operator: read-only request proof, bounded retry of transient R2/D1 read failures, retry budget, deadline, permanent errors never retried, unchanged other commands. Offline: scratch D1 and an in-memory R2 behind a fake fetch."
  },
+ "events-history-tail-inventory.mjs": {
+  "suite": "core",
+  "note": "AIR-720 read-only tail inventory of events/items/ and events/pub/ for the post-switch check: complete bounded listing, deterministic digests, baseline comparison (added/removed/changed), tampered baselines refused, private exclusive files. Offline fake R2 list client; no D1."
+ },
+ "events-history-removal-queue-fetch.mjs": {
+  "suite": "core",
+  "note": "AIR-720 G3 fixed-key read-only removal-queue fetch of the Events history import operator: authority probe, identity re-verification, byte cap, strict validation, private exclusive out-file. Offline fake R2 read client and fake D1 reads."
+ },
  "events-history-import-driver.mjs": {
   "suite": "core",
   "note": "AIR-795 driver: the dormant events-history-import-production operator over the delivered library on a scratch D1 and the in-memory R2 stand-in (argument gates, partial/resume sweeps, owner decisions, late object, parity/readiness). No production read or write."
@@ -1029,6 +1037,9 @@ export const FILES={
  "personal-baseline-import.mjs": {
   "suite": "core"
  },
+ "personal-baseline-retention.mjs": {
+  "suite": "core"
+ },
  "personal-stage-a-cutover.mjs": {
   "suite": "core"
  },
@@ -1143,6 +1154,12 @@ export const FILES={
   "suite": "core"
  },
  "letterboxd-sync-cooldown-cascade.mjs": {
+  "suite": "core"
+ },
+ "letterboxd-sync-resource-class.mjs": {
+  "suite": "core"
+ },
+ "upstream-cooldown-resource-class.mjs": {
   "suite": "core"
  },
  "upstream-cooldown-cascade.mjs": {
@@ -2393,7 +2410,8 @@ export const FILES={
   "suite": "core"
  },
  "identity-evidence-family-b-import-runner.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain in core. The lease case slows the staged readback only after the claim and only until 3 s in total, longer than the 1000 ms lease; the real database clock and every assertion are unchanged (31 s to 11 s)."
  },
  "identity-work-archive-evidence.mjs": {
   "suite": "split",
@@ -2621,6 +2639,9 @@ export const FILES={
   "suite": "core"
  },
  "mirror-fallback-routes.mjs": {
+  "suite": "core"
+ },
+ "cohort-fanout.mjs": {
   "suite": "core"
  },
  "cohort-memory-harness-validation.mjs": {

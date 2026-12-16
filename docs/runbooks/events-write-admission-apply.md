@@ -1,6 +1,6 @@
-# Events write-admission carrier, migration 0082: delivered for review, not applied (AIR-720 E1.2)
+# Events write-admission carrier, migration 0082: applied 16 Dec 2026 (AIR-720 E1.2)
 
-**Status:** the Product Owner assigned the number 0082 on 16 Dec 2026 ([assignment](https://github.com/vladimino/iptv-watchlist/pull/1630#issuecomment-7754109606)); the package is delivered for independent review and CI, and **nothing is applied.** The assignment, a merge and a deploy do not authorize an apply, E4, C2 or any live operation. A deploy does not apply it, and code rollback does not drop the objects. The exact production apply needs its own owner L3 GO naming the digests below, after the earlier numbered applies are accepted.
+**Status:** the Product Owner assigned the number 0082 on 16 Dec 2026 ([assignment](https://github.com/vladimino/iptv-watchlist/pull/1630#issuecomment-7754109606)); the package was delivered (#1630) and **applied to production D1 `iptv` on 16 Dec 2026 at 07:43:58.828 UTC** under the owner L3 GO on AIR-720; see the [apply evidence](../evidence/d1-migration/air-720-0082-apply-2026-12-16.md). The apply, a merge and a deploy authorize no E4, C2 or other live operation, no repeat apply is authorized, and code rollback does not drop the objects. The rest of this page is the plan the apply followed.
 
 Predecessor: a complete version 81. Migrations 0079, 0080 and 0081 are recorded as applied and independently accepted in [`migrations/README.md`](../../migrations/README.md) and their evidence; re-read the live predecessor immediately before any apply, never from this page.
 
@@ -58,4 +58,4 @@ Target database name `iptv`, id `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`. One batc
 
 ## Boundaries
 
-Prepared offline only: no provider call, no production read or write, no flag, Task, Access or R2 change. E4 and C2 stay gated by this carrier's apply and acceptance, P3, and the final fenced E4.3 pass; the dated E3 pass is not a substitute.
+Historical (before the apply): the package was prepared offline only, with no provider call and no production read or write. Current state: the apply of 16 Dec 2026 is technically accepted ([acceptance](https://trello.com/c/yO6f8omz#comment-6b2242686d007edcf339b384)) and no repeat is authorized. E4 and C2 stay gated by the exact E4 L3 GO and the mandatory final fenced E4.3 pass; the dated E3 pass is not a substitute. No flag, Task, Access or R2 change is part of this carrier.

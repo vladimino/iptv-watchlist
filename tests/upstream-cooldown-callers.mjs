@@ -264,7 +264,7 @@ const headers429 = seconds => ({status: 429, headers: {'Retry-After': String(sec
   context.c = run("upstreamCoordinator(env,'discovery')");
   for (let i = 0; i < 5; i++) assert.equal((await run('c.peek("tmdb")')).skip, false, 'observe skips nothing');
   assert.equal(context.c.stats.wouldSkip, 5);
-  assert.deepEqual(plain(context.c.snapshot()), {skipped: 0, wouldSkip: 5, written: 0, writeFailed: 0});
+  assert.deepEqual(plain(context.c.snapshot()), {skipped: 0, wouldSkip: 5, written: 0, writeFailed: 0, fallbackWritten: 0});
   const wouldSkip = logs.filter(l => l.decision === 'would_skip');
   assert.deepEqual(wouldSkip.map(l => l.count), [1, 2, 4], 'logged at the 1st, 2nd and 4th occurrence: logarithmic volume');
   assert.ok(wouldSkip.every(l => l.caller === 'discovery' && l.scope === 'tmdb'), 'per caller and scope, bounded cardinality');
