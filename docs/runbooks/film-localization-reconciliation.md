@@ -236,6 +236,25 @@ The restore token is the recorded apply intent, valid only while the Film is sti
 
 **Affected documents when code exists:** this runbook, the [MCP reference](../reference/api/mcp.md), the persistence diagram and the ADR for the chosen store (R2 or D1), the [deployment runbook](deployment.md). Offline evidence of this step: [AIR-664 operation plan](../evidence/film-person/air-664-localization-reconcile-operation-plan-2026-11-25.md).
 
+## Russian-first policy re-derive (operational envelope, AIR-935 stage 2; not authorized, not run)
+
+The integration is delivered **inert**: `ACTIVE_FILM_TITLE_POLICY` is `fixed_order/v1` and nothing in a deployment passes the candidate `film_russian_first/v1`. This section describes the operation that a later, separate owner GO would run. Nothing here is a step to take now.
+
+**Why a re-derive.** The policy identity is bound into projection inputs, reconcile receipts and the index readback. Changing the constant alone changes no stored row: the stored projections and `film_search_term` / `film_search_sort` rows still hold fixed-order titles, so reads would disagree with them. The bounded reconciler (`dryRunLocalizationReconcile`, `applyLocalizationReconcile` with `titlePolicy`) classifies the real pre- and post-image differences under the candidate and writes them as version 2 intents (projection plus exact index pre/post-image) under new receipts.
+
+**GO sequence (each its own owner GO, in this order).**
+1. *Preflight, read only.* Dry run under the candidate over the whole cohort (`titlePolicy: film_russian_first`) and under the active policy; record `stale`, `indexStale`, `held`, `absent`, `unavailable` counts, the pins (marker generation, writer gate) and which Films would change title. Expected: the changed set is exactly the Films with value-bound explicit `ru` evidence whose fixed-order winner differs; everything else is `noop`. Any other class is a stop.
+2. *Pilot wave* (a small `limit`/`writeCap` window) applying under `titlePolicy`, then readback: dimension row, term and sort rows equal the intent post-images, `displayTitles` under the candidate returns the projected title, owner and reviewed rows unchanged.
+3. *Full bounded waves* with the existing caps, the same readback per wave, and the parity report (`diagnoseFilmSearchParity`) after each; a repeated dry run under the candidate lists nothing stale.
+4. *Policy switch.* Only after the re-derive reaches exact parity: the one-line change of `ACTIVE_FILM_TITLE_POLICY` in `src/film-title-policy.js` (code review, exact-head CI, deploy). Read, write, receipt and index then default to the candidate together; `titleResolver.version` becomes `film_russian_first/v1`.
+5. *Consumer switch* of the Main surface (`CatalogSearch.CONSUMER`) is a different, later GO and is not part of this envelope.
+
+**Stop conditions.** An unexpected class in the preflight; any `unavailable`, `held` or `absent` Film outside the known set; a pin or marker-generation change; a readback that is not exact; a revision conflict wave-wide; any Film whose title changes without value-bound Russian evidence. Stop means: no further wave, no switch, report to the Controller.
+
+**Rollback and data consequences.** Before the switch (steps 2 to 3): run the reconciler under the **active** policy (`titlePolicy` omitted); it re-derives the projection and the index back to the fixed-order state as **new** receipts. The candidate receipts remain as history and are never rewritten or replayed (a different digest), the Film revisions only move forward, and a Film whose candidate intent was recorded but not committed is recovered by the existing `recover`/`resume` under the policy that intent binds. The offline fixture proves this round trip on one Film; it is not production parity. After the switch (step 4) a rollback is the reverse constant change plus the same re-derive, with the same data consequences, so the constant must not be reverted without the re-derive. Historical Event payloads are never rewritten, and the owner and reviewed tiers are not touched by either direction.
+
+**Mixed policy guard.** An intent whose `inputs.resolver` is unknown or does not match the content digest fails closed with `localization_invalid`; stored rows derived under the other policy are classified as divergent (stale) by a dry run, never accepted as a match.
+
 ## Not authorized here
 
 Running the reconciler or `film_localization_repair` `apply` or `restore` against production, choosing a different cohort, a cap or a window, storing tokens, any manual sync, model, TMDB or Discovery call, flag, Scheduled Task, Access change, migration, R2/D1 write, retry or lease reset. [AIR-664](https://trello.com/c/Og9XxXfy) prepares the exact preflight, cohort, stop conditions and restore plan and asks for the operation-specific GO.

@@ -34,6 +34,7 @@
 import {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
+import {ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
 import {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken} from './film-localization-projection.js';
 import {LOCALIZATION_ROW,readLocalizationSnapshot} from './canonical-film-writers.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
@@ -168,7 +169,7 @@ function indexOverlay(snapshot,plan){
 // Read only. The index assessment of one Film against its projection plan: null while the index
 // tables are absent (the legacy reconciler), else the shared unit planner's expected unit against the stored unit. A partial schema
 // and an unavailable owner proof keep their typed refusals; nothing is read as a lower tier.
-async function readIndexAssessment(env,id,{snapshot,token,plan}){
+async function readIndexAssessment(env,id,{snapshot,token,plan,policy=ACTIVE_FILM_TITLE_POLICY}){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  // One schema statement, then ONE batch round trip for the stored alias rows and both stored index tables of this Film (AIR-877 S4: the localization dimension, the source rows and the original
@@ -184,7 +185,7 @@ async function readIndexAssessment(env,id,{snapshot,token,plan}){
  catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
  const dimension=snapshot.dimensions.localization;
  const facts={originalTitle:snapshot.film?.original_title??null,aliases,dimensions:dimension?[{id,...dimension}]:[],sources:snapshot.sources.map(row=>({id,...row}))};
- const unit=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:indexOverlay(snapshot,plan),facts,schemaState:state});
+ const unit=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:indexOverlay(snapshot,plan),facts,schemaState:state,policy});
  if(!unit)return null;
  const stored=storedIndexImage(terms,sort),expected=indexImageFromRows(unit.rows);
  return {state:sameFilmSearchIndexImage(stored,expected)?'exact':'stale',preImage:stored,postImage:expected,tier:unit.tier,statements:unit.statements,rows:unit.rows};
@@ -222,7 +223,7 @@ export function planLocalizationReconcile(snapshot,token,input){
  const id=fenced.filmId(input?.id),at=fenced.text(input.at);
  if(!plain(token)||!Array.isArray(token.values))throw failed('film_person_invalid');
  if(snapshot.redirect||!snapshot.film)return {state:'absent',id,statements:[],changes:[]};
- const projection=projectionOf(snapshot,token,[],at,id);
+ const projection=projectionOf(snapshot,token,[],at,id,input.policy??ACTIVE_FILM_TITLE_POLICY);
  const preImage=imageOf(snapshot.dimensions.localization);
  const base={id,effective:projection.effective,preImage,statements:[],changes:[]};
  if(projection.kind==='match')return {...base,state:'noop'};
@@ -240,10 +241,13 @@ export function planLocalizationReconcile(snapshot,token,input){
 // The content a reconcile receipt binds: the Film, the resolver identity, the normalized resolver inputs (no incoming source), the FULL pre-image and post-write image, the stable write time
 // and the planned revision. Any other input, image, time or revision is another digest and request identity: a moved state is replanned as a NEW intent, never replayed under the old one.
 // AIR-876: a version 2 intent additionally binds the exact index pre/post-image. Both index fields absent is the version 1 content, byte for byte (existing digests recompute identically).
-export function reconcileContent({id,inputs,preImage,postImage,at,plannedRevision,indexPreImage,indexPostImage}={}){
+export function reconcileContent({id,inputs,preImage,postImage,at,plannedRevision,indexPreImage,indexPostImage,policy}={}){
  if(typeof id!=='string'||!id.startsWith('film:')||!plain(inputs)||typeof at!=='string'||!Number.isInteger(plannedRevision))throw failed('film_person_invalid');
  if((indexPreImage===undefined)!==(indexPostImage===undefined))throw failed('film_person_invalid');
- const content={kind:'film',action:'reconcile',resolver:PROJECTION_RESOLVER,inputs,preImage:preImage??null,postImage:postImage??null,at,plannedRevision};
+ // The policy is the one the normalized inputs bind (`inputs.resolver`): the content and the inputs can never name two policies. An unknown identity is refused.
+ const identity=inputs.resolver===undefined?ACTIVE_FILM_TITLE_POLICY:filmTitlePolicyOfIdentity(inputs.resolver),bound=policy??identity;
+ if(!bound||bound!==identity)throw failed('localization_invalid');
+ const content={kind:'film',action:'reconcile',resolver:filmTitleResolverIdentity(bound),inputs,preImage:preImage??null,postImage:postImage??null,at,plannedRevision};
  if(indexPreImage!==undefined){content.indexPreImage=indexPreImage;content.indexPostImage=indexPostImage;}
  return content;
 }
@@ -289,20 +293,20 @@ export async function checkIntent(value){
 
 // Read only. The plan of ONE Film against D1 NOW: {plan, inputs, token, revision, index}. `at` is the stable time the plan (and a resulting intent) will carry.
 // `index` is the index assessment (null while the 0060 tables are absent: the legacy path).
-export async function readReconcilePlan(env,id,{at=new Date().toISOString(),requestId}={}){
+export async function readReconcilePlan(env,id,{at=new Date().toISOString(),requestId,policy=ACTIVE_FILM_TITLE_POLICY}={}){
  const snapshot=await readLocalizationSnapshot(env,id);
  if(snapshot.redirect||!snapshot.film)return {plan:{state:'absent',id,statements:[],changes:[]},inputs:null,revision:snapshot.revision,index:null};
  const token=await readOwnerReviewToken(env,id);
- const plan=planLocalizationReconcile(snapshot,token,{id,at,requestId});
- const index=await readIndexAssessment(env,id,{snapshot,token,plan});
- return {plan,inputs:projectionInputs(snapshot,token,[]),token,snapshot,revision:snapshot.revision,index};
+ const plan=planLocalizationReconcile(snapshot,token,{id,at,requestId,policy});
+ const index=await readIndexAssessment(env,id,{snapshot,token,plan,policy});
+ return {plan,inputs:projectionInputs(snapshot,token,[],policy),token,snapshot,revision:snapshot.revision,index};
 }
 
 // Read only. The immutable intent of ONE Film against D1 NOW, or null when nothing is to be written ({plan} says why, together with the
 // combined outcome in {outcome}). The apply builds its intents this way. A projection write with the index assessed is a combined
 // version 2 intent; a healthy or held projection with a stale index is an index-only version 2 intent.
-export async function readReconcileIntent(env,id,{runId,at=new Date().toISOString()}={}){
- const {plan,inputs,revision,index}=await readReconcilePlan(env,id,{at});
+export async function readReconcileIntent(env,id,{runId,at=new Date().toISOString(),titlePolicy}={}){
+ const {plan,inputs,revision,index}=await readReconcilePlan(env,id,{at,policy:titlePolicy});
  const outcome=reconcileOutcomeOf(plan,index);
  if(outcome!=='stale'&&outcome!=='index_stale')return {intent:null,plan,index,outcome};
  return {intent:await intentOf({runId,at,revision,inputs,plan,index}),plan,index,outcome};
@@ -329,14 +333,16 @@ async function writeFilmLocalizationReconcile(env,{intent: given,receiptMark,app
  if(!snapshot.film)throw failed('film_person_precondition');
  if(snapshot.revision!==expected)throw failed('film_person_revision_conflict');
  const token=await readOwnerReviewToken(env,id);
- if(canonicalJson(projectionInputs(snapshot,token,[]))!==canonicalJson(intent.inputs)||!sameImage(imageOf(snapshot.dimensions.localization),intent.preImage))throw failed('localization_inputs_moved');
- const plan=planLocalizationReconcile(snapshot,token,{id,at:intent.at,requestId:intent.requestId});
+ const policy=filmTitlePolicyOfIdentity(intent.inputs?.resolver);
+ if(!policy)throw failed('localization_invalid');
+ if(canonicalJson(projectionInputs(snapshot,token,[],policy))!==canonicalJson(intent.inputs)||!sameImage(imageOf(snapshot.dimensions.localization),intent.preImage))throw failed('localization_inputs_moved');
+ const plan=planLocalizationReconcile(snapshot,token,{id,at:intent.at,requestId:intent.requestId,policy});
  // AIR-876: a version 2 intent also re-proves the index: the stored unit must still equal its index pre-image and the unit recomputed
  // from the current authority (with this plan's overlay) its index post-image. A held projection under a version 2 intent is the
  // index-only outcome (the projection images are equal by construction); a version 1 intent keeps the exact legacy held behaviour.
  let index=null;
  if(intent.version===2){
-  index=await readIndexAssessment(env,id,{snapshot,token,plan});
+  index=await readIndexAssessment(env,id,{snapshot,token,plan,policy});
   if(!index||!sameFilmSearchIndexImage(index.preImage,intent.indexPreImage)||!sameFilmSearchIndexImage(index.postImage,intent.indexPostImage))throw failed('localization_inputs_moved');
   if(plan.state==='write'&&!sameImage(plan.postImage,intent.postImage))throw failed('localization_inputs_moved');
   if(plan.state!=='write'&&!sameImage(intent.postImage,intent.preImage))throw failed('localization_inputs_moved');
@@ -443,7 +449,7 @@ export async function proveAppliedLocalizationNow(env,{intent: given,at}={}){
  const index=intent.version===2?{indexIsPostImage:recovery.indexIsPostImage,indexIsPreImage:recovery.indexIsPreImage}:null;
  if(snapshot.redirect||!snapshot.film)return {recovery,resolver:{state:'absent',reason:null},index};
  const token=await readOwnerReviewToken(env,intent.id);
- const plan=planLocalizationReconcile(snapshot,token,{id:intent.id,at});
+ const plan=planLocalizationReconcile(snapshot,token,{id:intent.id,at,policy:filmTitlePolicyOfIdentity(intent.inputs?.resolver)||undefined});
  return {recovery,resolver:{state:plan.state==='write'?'stale':plan.state==='held'?'held':plan.state==='absent'?'absent':'noop',reason:plan.reason||null},index};
 }
 // AIR-664 (D1 budget): the apply and the restore classification of one intent from ONE Film snapshot.
@@ -507,10 +513,10 @@ const budgetHitOf=error=>{for(let item=error;item;item=item.cause)if(item?.code=
 // The ONE read-only classification of a Film, shared by the dry run and the diagnosis: {state:'stale'|'index_stale'|'held'|'absent'|'noop'|'unavailable', plan, index, revision, reason, code}.
 // `index_stale` (AIR-876) is a healthy or held projection whose stored index unit differs from the authority-derived unit. `unavailable` is an owner-evidence or
 // storage failure of THIS Film; any other failure (no code, or an unavailable database) is not a classification and propagates.
-async function classifyFilm(env,id,now){
+async function classifyFilm(env,id,now,policy){
  const clock=clockOf(now);
  try{
-  const {plan,revision,index}=await readReconcilePlan(env,id,{at:clock()});
+  const {plan,revision,index}=await readReconcilePlan(env,id,{at:clock(),policy});
   const state=reconcileOutcomeOf(plan,index);
   if(state==='stale')return {state,plan,index,revision};
   if(state==='index_stale')return {state,plan,index,revision,reason:plan.state==='held'?plan.reason:null};
@@ -527,7 +533,7 @@ async function classifyFilm(env,id,now){
 // DRY RUN: read only. No receipt, no statement, no write; it never reads a state it cannot prove (a Film whose owner evidence is unavailable is `unavailable` with the code). Returns
 // {examined, cursor, hasMore, stale:[{id,revision,effective,preImage,postImage,changes,indexState,indexTier}], indexStale:[{id,revision,projectionState,reason,indexTier,indexPreImage,indexPostImage}], held:[{id,reason,indexState}], noop, absent, unavailable:[{id,code}], wouldWrite}. `cursor` is the last examined id: pass it as
 // `after` for the next page. `wouldWrite` is capped by `writeCap` and counts projection and index-only writes. A dry-run entry is a report, NOT a pre-image: only an apply intent is.
-export async function dryRunLocalizationReconcile(env,{after,limit,writeCap,now}={}){
+export async function dryRunLocalizationReconcile(env,{after,limit,writeCap,now,titlePolicy}={}){
  const examineCap=clampCap(limit,RECONCILE_EXAMINE_DEFAULT,RECONCILE_EXAMINE_MAX),writes=clampCap(writeCap,RECONCILE_WRITE_DEFAULT,RECONCILE_WRITE_MAX);
  const clock=clockOf(now),start=cursorOf(after);
  await readAuthority(env);
@@ -535,7 +541,7 @@ export async function dryRunLocalizationReconcile(env,{after,limit,writeCap,now}
  const ids=page.slice(0,examineCap),out={examined:0,cursor:ids.length?ids.at(-1):start,hasMore:page.length>examineCap,stale:[],indexStale:[],held:[],noop:0,absent:0,unavailable:[],wouldWrite:0};
  for(const id of ids){
   out.examined++;
-  const result=await classifyFilm(env,id,clock);
+  const result=await classifyFilm(env,id,clock,titlePolicy);
   if(result.state==='stale'){out.stale.push({id,revision:result.revision,effective:result.plan.effective,preImage:result.plan.preImage,postImage:result.plan.postImage,changes:result.plan.changes,indexState:result.index?.state??null,indexTier:result.index?.tier??null});if(out.wouldWrite<writes)out.wouldWrite++;}
   else if(result.state==='index_stale'){out.indexStale.push({id,revision:result.revision,projectionState:result.plan.state,reason:result.reason,indexTier:result.index.tier,indexPreImage:result.index.preImage,indexPostImage:result.index.postImage});if(out.wouldWrite<writes)out.wouldWrite++;}
   else if(result.state==='held')out.held.push({id,reason:result.reason,indexState:result.index?.state??null});
@@ -745,7 +751,7 @@ export async function diagnoseFilmSearchParity(env,{after,sortAfter,termAfter,bu
 // `localization_owner_moved`, `film_person_revision_conflict`: definite not-applied) leaves the Film `moved` for the next run; any other error stops the pass.
 // EVERY exit returns what it did and never throws after the first Film is touched: {examined, cursor (the last Film FULLY settled, the resume point), written:[intent], uncertain:[intent], moved, held,
 // noop, absent, stopped, error?:{id,code}, failedId?}. A Film whose write may have committed is in `uncertain` with its intent (recover it with recoverLocalizationReconcile).
-export async function applyLocalizationReconcile(env,{runId,checkpoint,after,limit,writeCap,now,policy,approvedPins}={}){
+export async function applyLocalizationReconcile(env,{runId,checkpoint,after,limit,writeCap,now,policy,approvedPins,titlePolicy}={}){
  if(typeof runId!=='string'||!runId.trim()||runId.length>200)throw failed('film_person_invalid');
  const port=portOf(checkpoint);
  const examineCap=clampCap(limit,RECONCILE_EXAMINE_DEFAULT,RECONCILE_EXAMINE_MAX),writes=clampCap(writeCap,RECONCILE_WRITE_DEFAULT,RECONCILE_WRITE_MAX);
@@ -762,7 +768,7 @@ export async function applyLocalizationReconcile(env,{runId,checkpoint,after,lim
   let intent=null;
   try{
    const at=clock();
-   const {plan,inputs,revision,index}=await readReconcilePlan(env,id,{at});
+   const {plan,inputs,revision,index}=await readReconcilePlan(env,id,{at,policy:titlePolicy});
    const outcome=reconcileOutcomeOf(plan,index);
    if(outcome==='index_stale')out.indexStale++;
    if(outcome==='held'){out.held.push({id,reason:plan.reason,...(index?{indexState:index.state}:{})});out.cursor=id;continue;}

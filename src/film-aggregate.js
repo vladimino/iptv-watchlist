@@ -22,7 +22,7 @@
 // malformed row or a refused marker makes the section `unavailable`, never a negative.
 import {sha256Hex} from './sha256-sync.js';
 import {CREDIT_SELECTION_SQL,database} from './film-person-authority.js';
-import {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
+import {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT} from './film-aggregate-resolver.js';
 import {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility} from './prediction-lid-only-exclusion.js';
@@ -588,7 +588,7 @@ export function ownerEvidenceProof(marker,entries){
  return {proven:true,generation,writes:marker.writes};
 }
 const METADATA_FIELDS=['year','runtime','synopsis','poster','url','genres'];
-async function displaySection(db,fence,resolution){
+async function displaySection(db,fence,resolution,policy){
  const filmId=resolution.filmId;
  const params=[filmId,OWNER_ANCESTORS_MAX+1,OWNER_ANCESTOR_DEPTH,OWNER_ANCESTORS_MAX+2,filmId,filmId,OWNER_ENTRIES_MAX+1,filmId,LOCALIZATION_SOURCES_MAX+1,filmId,filmId,CREDITS_MAX+1,filmId,CREDITS_MAX+1];
  const read=x=>({film:json(x.film),metadata:json(x.metadata),ancestors:list(x.ancestors).map(a=>({id:String(a[0]),parent:a[1]==null?null:String(a[1]),depth:Number(a[2])})).sort((l,r)=>l.depth-r.depth||(l.id<r.id?-1:l.id>r.id?1:0)),ownerMarker:json(x.ownerMarker),owner:list(x.owner).sort((l,r)=>JSON.stringify(l)<JSON.stringify(r)?-1:JSON.stringify(l)>JSON.stringify(r)?1:0),sources:list(x.sources),dimension:list(x.dimension),credits:list(x.credits)});
@@ -623,7 +623,7 @@ async function displaySection(db,fence,resolution){
    const sources=s.sources.map(x=>({id:filmId,source:x[0],value:x[1],source_version:x[2],provenance_json:x[3],observed_at:x[4]}));
    const input=localizationInputsFromRows([filmId],dimensions,sources,{ownerRead:proof.proven}).get(filmId);
    if(owned.length)input.owner={value:owned[0].value,at:owned.map(item=>item.at).filter(Boolean).sort().at(-1)??null};
-   const resolved=resolveLocalization(input);
+   const resolved=resolveFilmTitle(input,policy);
    if(resolved.value&&resolved.tier!=='owner'&&!proof.proven)fields.title={status:'unknown',reason:proof.reason};
    else fields.title=resolved.value?{status:'present',value:resolved.value,provenance:resolved.tier,source:resolved.source??null}:{status:'unknown'};
   }
@@ -660,7 +660,7 @@ function historySection(resolution,set,coverage){
 
 // The sections of one found identity. Called by readFilmAggregateIdentity between the resolution and the final fence, with the shared budget. Never throws:
 // every section answers for itself.
-export async function readSections(env,resolution,budget,{predictionRead=null,expectedRoute=null}={}){
+export async function readSections(env,resolution,budget,{predictionRead=null,expectedRoute=null,policy}={}){
  const db=countedDatabase(database(env),budget);
  const set=aliases(resolution);
  const out={},afters=[];
@@ -726,7 +726,7 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
  const watchlist=await guarded(budget,'watchlist_unavailable',fence=>watchlistSection(db,fence,set,resolution.filmId));
  out.watchlist=watchlist.section;
  if(watchlist.after)afters.push(['watchlist',watchlist.after]);
- const display=await guarded(budget,'display_unavailable',fence=>displaySection(db,fence,resolution));
+ const display=await guarded(budget,'display_unavailable',fence=>displaySection(db,fence,resolution,policy));
  out.display=display.section;
  if(display.after)afters.push(['display',display.after]);
  // The after-reads of every section (E1). A ratings movement degrades both ratings-dependent sections and the history link (G1: ratings evidence is not identity).
@@ -747,8 +747,8 @@ export async function readSections(env,resolution,budget,{predictionRead=null,ex
 }
 
 // FilmAggregateV1 for one typed id. -> {http, body}. 400/404/409/410/503 carry the identity only; 200 carries every section.
-export async function readFilmAggregate(env,input,{budgetLimit=REQUEST_STATEMENT_BUDGET,predictionRead=null}={}){
- return readFilmAggregateIdentity(env,input,{budgetLimit,sections:(resolution,budget)=>readSections(env,resolution,budget,{predictionRead})});
+export async function readFilmAggregate(env,input,{budgetLimit=REQUEST_STATEMENT_BUDGET,predictionRead=null,policy}={}){
+ return readFilmAggregateIdentity(env,input,{budgetLimit,sections:(resolution,budget)=>readSections(env,resolution,budget,{predictionRead,policy})});
 }
 
 // The internal GET route of AIR-648, NOT registered in the Worker (dormant). GET and HEAD only; the typed id is the `id` query parameter. Pure read (ADR 0107).

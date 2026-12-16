@@ -4,7 +4,7 @@
 // the metadata_sync producer calls it (operation kind film_localization_projection). Nothing here reads R2, writes Person rows, owner rows or a reviewed row.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
-import {FILM_TITLE_POLICY} from './film-title-policy.js';
+import {FILM_TITLE_POLICY,ACTIVE_FILM_TITLE_POLICY,filmTitleResolverIdentity} from './film-title-policy.js';
 import {OWNER_PROJECTION,isOwnerProjection,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
 import {canonicalJson,digestOf} from './canonical-receipts.js';
 import {LOCALIZATION_ROW,readFilmSnapshot} from './canonical-film-writers.js';
@@ -62,7 +62,7 @@ function projectionSources(list,requestId,stored){
 // written under this identity); every other stored automatic source row; and the legacy provisional candidate with its version and provenance. PURE and deterministic; the
 // same function binds the proof at plan time and checks it again at write and readback time, so an input that moved changes the proof and never replays an old effect under
 // the old identity.
-export function projectionInputs(snapshot,token,incoming){
+export function projectionInputs(snapshot,token,incoming,policy=ACTIVE_FILM_TITLE_POLICY){
  const names=new Set((incoming||[]).map(item=>item?.source));
  const row=snapshot.dimensions.localization;
  const sourceOf=item=>({source:item.source,value:item.value,sourceVersion:item.source_version??null,provenance:item.provenance_json??null,observedAt:item.observed_at,requestId:item.request_id??null});
@@ -71,13 +71,13 @@ export function projectionInputs(snapshot,token,incoming){
  const same=snapshot.sources.filter(item=>names.has(item.source)).map(sourceOf).sort(byName);
  const others=snapshot.sources.filter(item=>!names.has(item.source)).map(sourceOf).sort(byName);
  const legacy=row&&row.status==='provisional'&&row.value&&row.source&&!RESERVED.has(row.source)&&!snapshot.sources.some(item=>item.source===row.source)&&!names.has(row.source)?{source:row.source,value:row.value,sourceVersion:row.source_version??null,provenance:row.provenance_json??null,observedAt:row.updated_at}:null;
- return {resolver:PROJECTION_RESOLVER,owner:token.digest,stored,same,others,legacy};
+ return {resolver:filmTitleResolverIdentity(policy),owner:token.digest,stored,same,others,legacy};
 }
 // Read only. The proof of ONE Film for the sources a producer is about to hand over.
-export async function readProjectionInputs(env,id,incoming){
+export async function readProjectionInputs(env,id,incoming,policy){
  const snapshot=await readFilmSnapshot(env,id);
  const token=await readOwnerReviewToken(env,id);
- return projectionInputs(snapshot,token,incoming);
+ return projectionInputs(snapshot,token,incoming,policy);
 }
 
 // An owner projection row (see isOwnerProjection of localization-sources.js, the one definition shared with the resolver input construction and the parity reader): the row this
@@ -104,7 +104,7 @@ export function legacyCandidate(snapshot,names){
 // The projection decision. `match`: the stored row already is the resolver output (an owner or reviewed row equal in value, or an automatic row equal in every column but its clock).
 // `write`: the row is absent, not protected, or a stale owner projection, and differs. `held`: the resolver output cannot be produced under the strong() guard without replacing
 // a protected row that differs (a conflicting owner input, a reviewed or owner row of another value, a reviewed row without a value): nothing is written, no review decision is manufactured.
-export function projectionOf(snapshot,token,write,at,id){
+export function projectionOf(snapshot,token,write,at,id,policy){
  const stored=snapshot.dimensions.localization;
  const projected=isOwnerProjection(stored);
  // The stored owner projection is never an input and never protected: the resolver sees the row as absent.
@@ -121,7 +121,7 @@ export function projectionOf(snapshot,token,write,at,id){
   const entries=token.rows.map(item=>item.sourceKey).sort();
   return wanted({dimension:'localization',status:'reviewed',source:'owner',sourceVersion:'owner_review',provenance:{authority:'owner',projection:OWNER_PROJECTION,entries},value,updatedAt:latest,attempts:0,nextAction:'keep_reviewed'},effective);
  }
- const resolved=ROW.effective(view,write),effective={value:resolved.value??null,tier:resolved.tier,source:resolved.source??null};
+ const resolved=ROW.effective(view,write,policy),effective={value:resolved.value??null,tier:resolved.tier,source:resolved.source??null};
  if(resolved.tier==='owner'||resolved.tier==='reviewed')return {kind:'match',effective};
  if(resolved.tier==='none')return projected?{kind:'held',reason:'owner_projection_without_input',effective}:{kind:'match',effective};
  if(ROW.strong(row))return {kind:'held',reason:'protected_row_differs',effective};
@@ -142,11 +142,11 @@ export function planFilmLocalizationProjection(snapshot,token,input){
  if(!plain(token)||!Array.isArray(token.values)||!plain(input.inputs))throw failed('film_person_invalid');
  if(snapshot.redirect)throw failed('film_person_redirect');
  const {write,skipped,replays,stale}=projectionSources(input.sources,requestId,snapshot.sources);
- const projection=projectionOf(snapshot,token,write,at,id);
+ const projection=projectionOf(snapshot,token,write,at,id,input.policy);
  const base={id,changes:[],skipped,effective:projection.effective,statements:[]};
  const exact=replays.length===input.sources.length&&projection.kind==='match';
  if(exact)return {...base,state:'exact'};
- if(canonicalJson(projectionInputs(snapshot,token,input.sources))!==canonicalJson(input.inputs))return {...base,state:'moved'};
+ if(canonicalJson(projectionInputs(snapshot,token,input.sources,input.policy))!==canonicalJson(input.inputs))return {...base,state:'moved'};
  // A write always carries at least one source row of THIS request. A superseded source (a newer observation of the same source is stored) or a request with nothing of its own to
  // write is never a license to repair a different projection under this identity: that is a projection-only operation with its own binding (AIR-663).
  if(stale.length||!write.length)return {...base,state:'superseded'};
@@ -204,7 +204,7 @@ export async function writeFilmLocalizationProjection(env,input){
  statements.push(...plan.statements);
  // AIR-808 S3.2c: the effective title can change with the rows written here, so the derived search index unit is replaced in THIS batch. The owner evidence it consumes is the token
  // above, already proved by the predicates of this batch (no second read, no second proof). Inert while the maintenance gate is closed or the index tables are absent.
- const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:plan.localization});
+ const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:plan.localization,policy:input.policy});
  statements.push([fenced.BUMP,['film',id,at]]);
  try{await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);}
  catch(error){

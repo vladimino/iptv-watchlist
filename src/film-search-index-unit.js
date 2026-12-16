@@ -18,7 +18,7 @@
 // rows THIS write adds (`localization`: the written automatic sources and the written dimension row) go through the same `resolveLocalization` the projection and the writers use.
 import {database,failed,many,readAuthority} from './film-person-authority.js';
 import {filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,planFilmIndexUnitsPacked,readFilmNameInputs} from './film-search-index-writer.js';
-import {localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization} from './localization-resolution.js';
+import {localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle} from './localization-resolution.js';
 import {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS,EVIDENCE_READ_IDS,EVIDENCE_READ_PAGE,ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
 
 const DIMENSION_SQL="SELECT film_id AS id,status,source,source_version,provenance_json,value,authority,updated_at FROM film_dimension WHERE dimension='localization' AND film_id=?";
@@ -39,12 +39,12 @@ function rowsAfter(id,stored,localization){
 }
 
 // PURE. The authoritative display title from the rows and the owner evidence, or null (no title, or an owner conflict).
-export function displayTitleOf(id,rows,token){
+export function displayTitleOf(id,rows,token,policy){
  const owners=[...new Set(token.values.map(item=>item.value))];
  if(owners.length>1)return {title:null,tier:'owner_conflict'};
  const ownerValues=owners.length?{[id]:{value:owners[0],at:token.values.map(item=>item.at).filter(Boolean).sort().at(-1)??null}}:null;
  const input=localizationInputsFromRows([id],rows.dimensions,rows.sources,{ownerValues,ownerRead:true}).get(id);
- const resolved=resolveLocalization(input);
+ const resolved=resolveFilmTitle(input,policy);
  return {title:typeof resolved.value==='string'&&resolved.value.trim()?resolved.value:null,tier:resolved.tier};
 }
 
@@ -55,7 +55,7 @@ export function displayTitleOf(id,rows,token){
 // Returns null when the index is absent, else {statements, rows, tier, token}: `statements` are the owner-review predicates followed by the unit replacement, to be appended to the
 // writer's fenced batch. Read only. Throws typed `failed` codes: `film_search_index_schema_inconsistent`, `localization_owner_unavailable`, `film_person_bounded` (only a redirect CYCLE in the
 // evidence read: the evidence itself is unbounded), `film_search_index_unplannable` (a unit the seam cannot plan within the provider limits).
-export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null,token:proven=null,facts=null,schemaState=null}){
+export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},localization=null,token:proven=null,facts=null,schemaState=null,policy}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
@@ -78,7 +78,7 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  const after=pending.keepOriginalTitle===true?{...nameInputsAfter(names,{aliases:pending.aliases}),originalTitle:names.originalTitle??(typeof pending.originalTitle==='string'?pending.originalTitle:null)}:nameInputsAfter(names,pending);
  // `film.original_title=COALESCE(excluded,stored)` replaces the stored title by ANY non-null incoming value, an empty string included (nameInputsAfter keeps only non-empty ones).
  if(pending.keepOriginalTitle!==true&&pending.originalTitle==='')after.originalTitle='';
- const {title,tier}=displayTitleOf(id,rowsAfter(id,{dimensions,sources},localization),token);
+ const {title,tier}=displayTitleOf(id,rowsAfter(id,{dimensions,sources},localization),token,policy);
  let unit;
  try{unit=planFilmIndexUnit({filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases});}
  catch(error){throw failed('film_search_index_unplannable',error);}
@@ -116,7 +116,7 @@ export function mergedSourceRows(to,fromSources,toSources){
 //   unit      the survivor's replacement, built from the actual post-merge inputs: its own original title, ALL aliases (its own, the source's copied ones and the preserved names), the merged localization
 //             sources and the localization dimension row the merge leaves, and the owner evidence over the UNION of both closures. An owner conflict (more than one distinct value) indexes no title.
 // `localizationRow` is the raw film_dimension row of the source that the merge moves to the survivor (or null when the survivor keeps its own): the caller's reconcile decision, not re-derived here.
-export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow=null}){
+export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localizationRow=null,policy}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
@@ -129,11 +129,11 @@ export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localiza
  try{
   [namesFrom,namesTo,dimensionsFrom,dimensionsTo,sourcesFrom,sourcesTo]=await Promise.all([readFilmNameInputs(db,from),readFilmNameInputs(db,to),many(db,DIMENSION_SQL,[from]),many(db,DIMENSION_SQL,[to]),many(db,SOURCE_SQL,[from]),many(db,SOURCE_SQL,[to])]);
  }catch(error){throw failed('film_person_unavailable',error);}
- const source=displayTitleOf(from,{dimensions:dimensionsFrom,sources:sourcesFrom},tokenFrom);
+ const source=displayTitleOf(from,{dimensions:dimensionsFrom,sources:sourcesFrom},tokenFrom,policy);
  const preserved=mergedNameStatements({from,to,at,originalTitle:namesFrom.originalTitle,displayTitle:source.title,ownerCandidates:source.tier==='owner_conflict'?tokenFrom.values:[],copiedAliases:namesFrom.aliases,assertSql});
  const dimensions=localizationRow?[{id:to,status:localizationRow.status,source:localizationRow.source??null,source_version:localizationRow.source_version??null,provenance_json:localizationRow.provenance_json??null,value:localizationRow.value??null,authority:localizationRow.authority??null,updated_at:localizationRow.updated_at}]:dimensionsTo;
  const union={...tokenTo,values:[...tokenTo.values,...tokenFrom.values]};
- const {title,tier}=displayTitleOf(to,{dimensions,sources:mergedSourceRows(to,sourcesFrom,sourcesTo)},union);
+ const {title,tier}=displayTitleOf(to,{dimensions,sources:mergedSourceRows(to,sourcesFrom,sourcesTo)},union,policy);
  const aliases=[...namesTo.aliases,...namesFrom.aliases].map(item=>item.value).concat(preserved.aliases.map(item=>item.value));
  let unit;
  try{unit=planFilmIndexUnit({filmId:to,displayTitle:title,originalTitle:namesTo.originalTitle,aliases});}
@@ -243,7 +243,7 @@ export function classificationProofs(rows,assertSql){
  return proofs;
 }
 
-export async function planOwnerIndexUnits(env,{assertSql,rows,generation}){
+export async function planOwnerIndexUnits(env,{assertSql,rows,generation,policy}){
  if(typeof assertSql!=='function')throw new TypeError('film_search_index_unit_assert_sql');
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
@@ -275,7 +275,7 @@ export async function planOwnerIndexUnits(env,{assertSql,rows,generation}){
   const rowsAfter=after.filter(row=>inClosure.has(row.identity_link)).sort((x,y)=>x.source_key<y.source_key?-1:x.source_key>y.source_key?1:0);
   const byLink=ownerCandidatesFromEntries(rowsAfter);
   const token={generation,links:current.links,rows:rowsAfter.map(row=>({sourceKey:row.source_key,link:row.identity_link,payload:row.payload_json})),values:current.links.flatMap(link=>byLink.get(link)||[]),edges:current.edges};
-  const planned=await planFilmSearchIndexUnit(env,{id,assertSql,token});
+  const planned=await planFilmSearchIndexUnit(env,{id,assertSql,token,policy});
   unitRows.push(planned.rows);
   links.push(...current.links);
   edges.push(...current.edges);

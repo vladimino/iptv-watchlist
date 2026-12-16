@@ -9,7 +9,7 @@ import {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite} 
 import {planFilmFacts,readFilmSnapshot,writeFilmFacts} from './canonical-film-writers.js';
 import {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection} from './film-localization-projection.js';
 import {INLINE_RECONCILE_LIMIT,SOURCE_CHANGED,filmFactsContent,producerRequestId,producerRouteOpen,reconcileOwnOrigin} from './canonical-producer-adapters.js';
-import {compareLocalization,loadLocalizationInputs,recordLocalizationSources,resolveLocalization} from './localization-sources.js';
+import {compareLocalization,loadLocalizationInputs,recordLocalizationSources,resolveLocalization,resolveFilmTitle} from './localization-sources.js';
 import {planConflicts,recordLocalizationConflicts} from './canonical-person-state.js';
 
 export const METADATA_SYNC_ORIGIN='metadata_sync';
@@ -414,7 +414,8 @@ export const applyLocalizationConflict=(env,options)=>applyLoc(LOCALIZATION_CONF
 async function conflictsFor(env,kind,id,incoming,at){
  if(!incoming)return [];
  const map=await loadLocalizationInputs(env,kind,[id],{});
- const resolved=resolveLocalization(map.get(id)||{owner:null,reviewed:null,automatic:[]});
+ const empty={owner:null,reviewed:null,automatic:[]};
+ const resolved=kind==='film'?resolveFilmTitle(map.get(id)||empty):resolveLocalization(map.get(id)||empty);
  const compared=compareLocalization(resolved,{status:'provisional',value:incoming.value,source:incoming.source,sourceVersion:incoming.sourceVersion,provenance:incoming.provenance,updatedAt:incoming.observedAt});
  if(compared.outcome!=='held_by_owner'&&compared.outcome!=='held_by_reviewed')return [];
  return [{value:incoming.value,source:incoming.source,reason:compared.outcome,at,provenance:incoming.provenance||{}}];
