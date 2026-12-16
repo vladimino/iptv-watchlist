@@ -293,8 +293,8 @@ console.log('posters ok');
 
 // ---- taste profile: PUT /api/enrichment/profile writes the version record with the mode frozen, ensureTasteProfileEvent owes the event until the index row reads back ----
 // The R2 context has no PredictionD1 (the profile pointer is the R2 object); the D1 context is the deployed D1-owned profile path (ADR 0194).
-function makeTasteCtx(withD1){
- const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console,...(withD1?{PredictionD1,PredictionAux}:{})});
+function makeTasteCtx(withD1,Authority=null){
+ const ctx=vm.createContext({...(Authority?{EventAuthority:Authority}:{}),Response,Request,URL,URLSearchParams,AbortSignal,Date,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console,...(withD1?{PredictionD1,PredictionAux}:{})});
  vm.runInContext(['src/domain/film-person.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n'),ctx);
  vm.runInContext(fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),ctx);
  for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
@@ -316,6 +316,23 @@ function tasteWorld(flag,{d1=false}={}){
  return {file,env};
 }
 const versionRecord=()=>objects.get('enrichment/profile/versions/1.json')?.body;
+// AIR-720 S-taste: the pub=2 taste-profile commit is a bracketed legacy journal effect. With the write admission CLOSED it is refused before the R2 effect (nothing written, event owed); with it open the same call records the event.
+{
+ const {installCarrier}=await import('./support/event-carrier.mjs');
+ const EventAuthority=await import('../src/event-authority.js');
+ const ctxA=makeTasteCtx(false,EventAuthority);
+ const {file,env}=tasteWorld('on');
+ const installed=installCarrier(file);assert.equal(installed.status,0,installed.stderr);
+ sqlite(file,"UPDATE event_write_admission SET closed=1,changed_at='2026-12-16T10:00:00.000Z',reason='s-taste' WHERE id=1");
+ const refused=await putProfile(env,1,ctxA);
+ assert.equal(refused.status,200);assert.equal(refused.data.publicationEvent?.recorded,false,'a closed admission leaves the event owed');
+ assert.equal(pubObject(TASTE_ID),undefined,'no legacy publication object was written under a closed admission');
+ assert.equal(pubRow(file,TASTE_ID),undefined);
+ sqlite(file,"UPDATE event_write_admission SET closed=0,changed_at='2026-12-16T10:01:00.000Z',reason='s-taste-open' WHERE id=1");
+ const replay=await putProfile(env,1,ctxA);
+ assert.equal(replay.status,409);assert.equal(replay.data.code,'version_not_increasing','the replay of the committed version re-owns the event, as in the failure-recovery blocks below');
+ assert.ok(pubObject(TASTE_ID),'the event is written once the admission is open');
+}
 {
  const {file,env}=tasteWorld('on');
  // R2 put failure on the event: current.json moves, the response says the event is not recorded, nothing is indexed.
