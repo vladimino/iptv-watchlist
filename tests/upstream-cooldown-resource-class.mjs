@@ -13,8 +13,8 @@ const NOW = Date.parse('2026-12-16T15:41:00Z');
 const STAGED = fs.readFileSync('migrations/staged/upstream-cooldown-resource-class.sql', 'utf8');
 const DIARY = 'https://letterboxd.com/demo-user/diary/', DIARY2 = 'https://letterboxd.com/demo-user/diary/page/2/', WATCH = 'https://letterboxd.com/demo-user/watchlist/', FILM = 'https://letterboxd.com/film/heat/', BOXD = 'https://boxd.it/abc';
 const world = ({mode = 'enforce', isolation = 'off', staged = true, rows = '', onBatch = null} = {}) => {
-  const file = migrated();
-  if (staged) {const r = sqliteSync(['-bail', file], {input: STAGED, encoding: 'utf8'}); assert.equal(r.status, 0, r.stderr);}
+  // the carrier is migration 0083 (AIR-951): the new schema is the full real chain, the old schema is the chain through 0082
+  const file = migrated(staged ? Infinity : 82);
   if (mode) sql(file, `INSERT INTO upstream_coordination (id, mode, revision, updated_at) VALUES (1, '${mode}', 1, ${NOW})`);
   if (mode && staged && isolation === 'on') sql(file, "UPDATE upstream_coordination SET resource_isolation='on'");
   if (rows) sql(file, rows);
