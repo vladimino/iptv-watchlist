@@ -312,6 +312,52 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
 
  // ------------------------------------------------------------------ reads
  // One keyed read of N Films: for every chunk the Film rows, the redirect rows and the pointers (with the pointed version). One batch, no scan.
+ // AIR-925 (P8 consumer): one digest per Film over the EXACT durable disposition the shadow import owns (pointer row, the lineage set, the retry control row). A bounded keyed read (100 Films per batch),
+ // used to prove a resumed import prefix and the final readback are the rows the checkpoint recorded, not merely a pointer that exists.
+ async function readDurableDigests(filmIds){
+  const ids=[...new Set(filmIds)],out=new Map(ids.map(id=>[id,null]));
+  for(let i=0;i<ids.length;i+=100){
+   const json=JSON.stringify(ids.slice(i,i+100));
+   const [pointers,lineage,retries]=(await db.batch([
+    db.prepare('SELECT * FROM film_prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id').bind(json),
+    db.prepare('SELECT * FROM film_prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id, version_id').bind(json),
+    db.prepare('SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id').bind(json),
+   ])).map(rowsOf);
+   const by=rows=>{const m=new Map();for(const row of rows){if(!m.has(row.film_id))m.set(row.film_id,[]);m.get(row.film_id).push(row);}return m;};
+   const P=by(pointers),L=by(lineage),R=by(retries);
+   for(const id of ids.slice(i,i+100))out.set(id,sha256Hex(canonicalJson({pointer:P.get(id)||[],lineage:L.get(id)||[],retry:R.get(id)||[]})));
+  }
+  return out;
+ }
+
+ // AIR-925 (P8 consumer): the durable keyed witness of the offline snapshot artifact (staged `film_prediction_shadow_artifact`, one row per Film of a shadow pass). Reads are bounded pages; the
+ // advance statements are returned to be composed into the SAME batch as the acknowledgement they belong to (a CAS on the previous digest, an insert for an admitted Film).
+ const WITNESS_PAGE=200;
+ async function readArtifactWitness(passId){
+  const out=new Map();let after='';
+  try{
+   for(;;){
+    const rows=rowsOf(await db.prepare('SELECT film_id, holder_digest, evolved_json, applied_seq FROM film_prediction_shadow_artifact WHERE pass_id=? AND film_id>? ORDER BY film_id LIMIT ?').bind(passId,after,WITNESS_PAGE).all());
+    for(const row of rows)out.set(row.film_id,row);
+    if(rows.length<WITNESS_PAGE)return out;
+    after=rows[rows.length-1].film_id;
+   }
+  }catch(error){
+   if(/no such table/i.test(String(error?.message||error)))return null;
+   throw error;
+  }
+ }
+ async function seedArtifactWitness(passId,rows){
+  for(let i=0;i<rows.length;i+=50)await db.batch(rows.slice(i,i+50).map(row=>db.prepare('INSERT INTO film_prediction_shadow_artifact(pass_id,film_id,holder_digest,evolved_json,applied_seq) VALUES (?,?,?,NULL,0)').bind(passId,row.filmId,row.digest)));
+ }
+ function artifactWitnessAdvance(passId,filmId,digest,json,seq,held){
+  if(held)return [
+   ['UPDATE prediction_domain_cas SET ok=CASE WHEN (SELECT COUNT(*) FROM film_prediction_shadow_artifact WHERE pass_id=? AND film_id=? AND holder_digest=?)=1 THEN 1 ELSE 0 END WHERE id=1',[passId,filmId,held]],
+   ['UPDATE film_prediction_shadow_artifact SET holder_digest=?, evolved_json=?, applied_seq=? WHERE pass_id=? AND film_id=? AND holder_digest=?',[digest,json,seq,passId,filmId,held]],
+  ];
+  return [['INSERT INTO film_prediction_shadow_artifact(pass_id,film_id,holder_digest,evolved_json,applied_seq) VALUES (?,?,?,?,?)',[passId,filmId,digest,json,seq]]];
+ }
+
  async function readCurrent(filmIds){
   const ids=[...new Set(filmIds)];
   const result=Object.create(null);
@@ -1350,7 +1396,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
- return {readVersionPairs,versionPairsCountGuard,readCurrent,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readVersionPairs,versionPairsCountGuard,readCurrent,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
 }
 
