@@ -305,6 +305,132 @@ for(const mode of ['before','after']){
  const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream())));
  assert.equal(stats.fired,2,mode);assert.deepEqual([out.stop,out.phase],['orchestration_failed','idle_resume'],mode);assert.equal(events[0]?.phase,'idle_resume',mode);
 }
+// ---- ADR 0259: reconcileFast, the addressed two-minute recovery path ----
+const fastSetup=(films=2)=>{const w=world({films});return w;};
+const setStatus=(w,answer)=>{w.statusCalls=0;w.env.CATALOG_ENRICHMENT_WORKFLOW.get=async id=>{w.statusCalls++;if(answer==='not_found')throw new Error('instance.not_found');if(answer==='throws')throw new Error('network down');if(answer==='generic_missing')throw new Error('workflow binding does not exist');if(answer==='status_throws')return {sendEvent:async()=>{},status:async()=>{throw new Error('instance.not_found');}};return {sendEvent:async()=>{},status:async()=>({status:answer})};};};
+const putRecord=(file,value)=>sqlite(file,`UPDATE projection_run SET summary_json='${typeof value==='string'?value.replace(/'/g,"''"):JSON.stringify(value)}' WHERE projection='${RUN_RECORD}'`);
+const atOf=file=>Date.parse(record(file).at);
+const GRACE=W.OWNER_GRACE_MS;
+const quiet=async fn=>{const original=console.warn;const lines=[];console.warn=m=>{try{lines.push(JSON.parse(m));}catch{/* */}};try{return {out:await fn(),lines};}finally{console.warn=original;}};
+const fast=(w,at)=>quiet(()=>W.reconcileFast(w.env,{clock:()=>at}));
+{
+ // idle and held outcomes write NOTHING and never reach the platform status read
+ const cases=[
+  ['control_not_active',w=>sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1"),w=>w.at0+GRACE+1000,'held'],
+  ['grace',()=>{},w=>w.at0+GRACE-1,'held'],
+  ['parked',w=>putRecord(w.file,{...record(w.file),phase:'parked'}),w=>w.at0+GRACE+9999,'held'],
+  ['retired',w=>putRecord(w.file,{...record(w.file),phase:'retired',instance:null}),w=>w.at0+GRACE+9999,'held'],
+  ['lease_live',w=>liveLease(w.file,'lease-ce-00000001-0',new Date(Date.parse(T)+7200000).toISOString()),w=>w.at0+GRACE+1000,'held'],
+  ['record_malformed',w=>putRecord(w.file,'{not json'),w=>w.at0+GRACE+1000,'refused'],
+  ['record_phase_unsupported',w=>putRecord(w.file,{...record(w.file),phase:'weird'}),w=>w.at0+GRACE+1000,'refused'],
+  ['record_successor_set',w=>putRecord(w.file,{...record(w.file),successor:'ce-00000009'}),w=>w.at0+GRACE+1000,'refused'],
+  ['record_identity_invalid',w=>putRecord(w.file,{...record(w.file),instance:'ce-00000077'}),w=>w.at0+GRACE+1000,'refused'],
+  ['record_identity_invalid',w=>putRecord(w.file,{...record(w.file),seq:Number.MAX_SAFE_INTEGER,instance:'ce-'+String(Number.MAX_SAFE_INTEGER).padStart(8,'0')}),w=>w.at0+GRACE+1000,'refused'],
+  ['record_identity_invalid',w=>putRecord(w.file,{...record(w.file),seq:1.5}),w=>w.at0+GRACE+1000,'refused'],
+  ['record_time_invalid',w=>putRecord(w.file,{...record(w.file),at:'yesterday'}),w=>Date.parse(T)+9e9,'refused'],
+  ['lease_unknown',w=>sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-x-00000001','2020-02-30T12:00:00.000Z','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until`),w=>w.at0+GRACE+1000,'refused'],
+ ];
+ for(const [reason,setup,when,result] of cases){
+  const w=fastSetup();await W.kick(w.env,{clock});w.at0=atOf(w.file);setStatus(w,'errored');setup(w);
+  const before=rows(w.file,"SELECT projection,summary_json,lease_id,lease_until FROM projection_run ORDER BY projection");
+  const stats=inject(w,[]);
+  const {out,lines}=await fast(w,when(w));
+  assert.equal(out.result,result,reason);assert.equal(out.reason,reason,reason);assert.equal(w.statusCalls,0,reason+': no status read');
+  assert.equal(stats.executed.filter(e=>!/^\s*SELECT/i.test(e.sql)).length,0,reason+': zero writes');assert.equal(w.created.length,1,reason);
+  assert.deepEqual(rows(w.file,"SELECT projection,summary_json,lease_id,lease_until FROM projection_run ORDER BY projection"),before,reason);
+  assert.equal(lines.filter(l=>l.event==='catalog_enrichment_fast_tick').length,1,reason);
+ }
+ // no record at all
+ const w=fastSetup();sqlite(w.file,`DELETE FROM projection_run WHERE projection='${RUN_RECORD}'`);setStatus(w,'errored');
+ assert.deepEqual([(await fast(w,Date.parse(T)+1e8)).out.result,w.statusCalls],['held',0]);
+ // unreadable control and unreadable record/lease are refused, never a healthy idle
+ for(const [reason,when] of [['control_unreadable',sql=>/catalog_enrichment_control/.test(sql)],['record_unreadable',sql=>/SELECT summary_json FROM projection_run/.test(sql)],['lease_unreadable',sql=>/SELECT lease_id,lease_until FROM projection_run/.test(sql)]]){
+  const x=fastSetup();await W.kick(x.env,{clock});setStatus(x,'errored');inject(x,[{when,mode:'before',times:1}]);
+  const {out}=await fast(x,atOf(x.file)+GRACE+1000);assert.deepEqual([out.result,out.reason],['refused',reason]);assert.equal(x.statusCalls,0);
+ }
+}
+{
+ // the platform classification, positively: live is held, unknown/failed is refused, terminal and not-found are eligible
+ for(const [answer,result,reason] of [['queued','held','platform_live'],['running','held','platform_live'],['paused','held','platform_live'],['waiting','held','platform_live'],['waitingForPause','held','platform_live'],['mystery','refused','platform_unknown'],['throws','refused','platform_unknown'],['unknown','refused','platform_unknown'],['not_found','refused','platform_unknown'],['generic_missing','refused','platform_unknown'],['status_throws','refused','platform_unknown']]){
+  const w=fastSetup();await W.kick(w.env,{clock});setStatus(w,answer);const old=record(w.file);
+  const {out}=await fast(w,atOf(w.file)+GRACE+1000);
+  assert.deepEqual([out.result,out.reason,w.statusCalls],[result,reason,1],answer);assert.deepEqual(record(w.file),old,answer);assert.equal(w.created.length,1,answer);assert.ok(Number.isFinite(out.graceAgeMs)&&out.eligibleToCreateMs===null,answer+': timing facts: grace age known, eligibility never fabricated');
+ }
+ for(const answer of ['errored','terminated','complete']){
+  const w=fastSetup();await W.kick(w.env,{clock});putRecord(w.file,{...record(w.file),occAfter:'cursor-7'});setStatus(w,answer);
+  const {out,lines}=await fast(w,atOf(w.file)+GRACE+1000);
+  assert.deepEqual([out.result,out.instance],['recovered','ce-00000002'],answer);
+  assert.equal(record(w.file).instance,'ce-00000002');assert.equal(record(w.file).seq,2);assert.equal(record(w.file).occAfter,'cursor-7','the occurrence cursor is carried exactly as a handover does');assert.deepEqual(w.created,['ce-00000001','ce-00000002'],answer);
+  assert.equal(lines.at(-1).result,'recovered');
+ }
+ // the eligibility instant is NEVER known: an expired lease does not say when the status changed, and a delayed create completes later
+ {
+  const w=fastSetup();await W.kick(w.env,{clock});setStatus(w,'errored');
+  liveLease(w.file,'lease-ce-00000001-0','2020-01-01T00:00:00.000Z');
+  const create=w.env.CATALOG_ENRICHMENT_WORKFLOW.create;w.env.CATALOG_ENRICHMENT_WORKFLOW.create=async a=>{await new Promise(res=>setTimeout(res,30));return create(a);};
+  const decided=atOf(w.file)+GRACE+5000;
+  const {out}=await fast(w,decided);assert.equal(out.result,'recovered');
+  assert.equal(out.eligibleToCreateMs,null,'a status transition observed only at this read and a delayed create: no eligibility latency is claimed');
+  assert.equal(out.leaseExpiredAgeMs,decided-Date.parse('2020-01-01T00:00:00.000Z'),'the explicitly named lease-relative age is not eligibility latency');
+ }
+}
+{
+ // races: the lease is taken by the old instance AFTER the fast tick read it free and BEFORE its claim; and the record moves under a stale read
+ const w=fastSetup();await W.kick(w.env,{clock});setStatus(w,'errored');const old=record(w.file);
+ inject(w,[{when:claimStatement,mode:'hook',times:1,hook:async()=>liveLease(w.file,'lease-ce-00000001-0',new Date(Date.parse(T)+7200000).toISOString())}]);
+ const {out}=await fast(w,atOf(w.file)+GRACE+1000);assert.deepEqual([out.result,out.reason],['held','claim_lost']);assert.deepEqual(record(w.file),old);assert.equal(w.created.length,1);
+ const v=fastSetup();await W.kick(v.env,{clock});setStatus(v,'errored');
+ inject(v,[{when:claimStatement,mode:'hook',times:1,hook:async()=>newer(v.file)}]);
+ const r2=await fast(v,atOf(v.file)+GRACE+1000);assert.deepEqual([r2.out.result,r2.out.reason],['held','claim_lost']);assert.equal(record(v.file).instance,'ce-00000007','a stale observation only loses the CAS');assert.equal(v.created.length,1);
+ // the converse: the fast claim commits first; the old instance is refused at its lease statement
+ const x=fastSetup();await W.kick(x.env,{clock});setStatus(x,'errored');
+ assert.equal((await fast(x,atOf(x.file)+GRACE+1000)).out.result,'recovered');
+ const g=(await Store.readControl(x.env)).generation;
+ assert.deepEqual(await Store.acquireLease(x.env,{leaseId:'lease-ce-00000001-0',now:new Date(atOf(x.file)+GRACE+2000).toISOString(),owner:{instance:'ce-00000001',generation:g}}),{acquired:false,reason:'not_owner'});
+ // unknown CAS outcome (committed, reply lost): uncertain, no create on a guess; the next tick reads the record again by the same rules and burns the unstarted seq
+ const y=fastSetup();await W.kick(y.env,{clock});setStatus(y,'errored');
+ inject(y,[{when:claimStatement,mode:'after',times:1}]);
+ const t0=atOf(y.file)+GRACE+1000;const u=await fast(y,t0);assert.deepEqual([u.out.result,u.out.reason],['uncertain','claim_unknown']);assert.equal(y.created.length,1);assert.equal(record(y.file).instance,'ce-00000002');
+ setStatus(y,'errored');const held=await fast(y,t0+1000);assert.equal(held.out.reason,'grace','the new record is inside its own grace');
+ const later=await fast(y,t0+GRACE+5000);assert.deepEqual([later.out.result,later.out.instance],['recovered','ce-00000003']);
+ // unknown create: the record names a running instance with no lease; the next tick recovers it
+ const z=fastSetup();await W.kick(z.env,{clock});setStatus(z,'errored');
+ z.env.CATALOG_ENRICHMENT_WORKFLOW.create=async({id})=>{throw new Error('instance already exists');};
+ const c=await fast(z,atOf(z.file)+GRACE+1000);assert.deepEqual([c.out.result],['uncertain']);assert.equal(record(z.file).instance,'ce-00000002');
+ z.env.CATALOG_ENRICHMENT_WORKFLOW.create=async({id})=>{z.created.push(id);};
+ const d=await fast(z,atOf(z.file)+GRACE+1000);assert.deepEqual([d.out.result,d.out.instance],['recovered','ce-00000003']);
+ // a delayed create after supersession: the created id is the deterministic successor, and the stale instance ends without a write
+ const up=upstream();const stale=await W.run(z.env,{instance:'ce-00000002'},mockStep(),deps(up));assert.equal(stale.stop,'superseded');assert.equal(up.calls.length,0);
+}
+{
+ // pause and resume: a fast tick at a paused control holds; after the resume the generation moved and the claim carries the new generation
+ const w=fastSetup();await W.kick(w.env,{clock});setStatus(w,'errored');
+ sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
+ assert.equal((await fast(w,atOf(w.file)+GRACE+1000)).out.reason,'control_not_active');
+ sqlite(w.file,"UPDATE catalog_enrichment_control SET state='active',generation=generation+1,revision=revision+1");
+ assert.equal((await fast(w,atOf(w.file)+GRACE+1000)).out.result,'recovered');
+}
+{
+ // the dispatch is registered on the SAME firing as an independent promise with its own catch, and the periodic reconcile is unchanged
+ const src=fs.readFileSync('src/worker.js','utf8');
+ assert.match(src,/CatalogEnrichmentRunner\.reconcileFast\(env,\{\}\):undefined\)\.catch\(\(\)=>\{\}\)/);
+ assert.match(src,/controller\.cron===CatalogEnrichmentRunner\.CRON\)\{execution\.waitUntil\(Promise\.resolve\(\)\.then\(\(\)=>CatalogEnrichmentRunner\.reconcile\(env,\{\}\)\)/);
+ assert.equal(W.CRON,'11-59/15 * * * *');
+}
+
+{
+ // ADR 0259 decision 4: the PHYSICAL statements of one dispatch on the real migrated schema (the instance work of an admitted instance is not counted here)
+ const measure=async(setup,answer,when)=>{const w=fastSetup();await W.kick(w.env,{clock});w.at0=atOf(w.file);setStatus(w,answer);setup(w);const stats=inject(w,[]);await fast(w,when(w));return stats.executed.map(e=>e.sql.trim().split(/\s+/).slice(0,4).join(' '));};
+ const idleControl=await measure(w=>sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1"),'errored',w=>w.at0+GRACE+1000);
+ const idleGrace=await measure(()=>{},'errored',w=>w.at0+1000);
+ const idleLease=await measure(w=>liveLease(w.file,'lease-x-00000001',new Date(Date.parse(T)+7200000).toISOString()),'errored',w=>w.at0+GRACE+1000);
+ const liveOwner=await measure(()=>{},'running',w=>w.at0+GRACE+1000);
+ const eligible=await measure(()=>{},'errored',w=>w.at0+GRACE+1000);
+ console.log('fast dispatch physical statements: idle(control)',idleControl.length,'idle(grace)',idleGrace.length,'idle(live lease)',idleLease.length,'live owner (no claim)',liveOwner.length,'eligible (claim)',eligible.length);
+ assert.ok(idleControl.length<=1&&idleGrace.length<=2&&idleLease.length<=3&&liveOwner.length<=3,'an idle or held dispatch is at most the control, the record and the lease reads');
+ assert.ok(eligible.length<=5,'an eligible dispatch adds only the claim and its readback');
+ assert.equal(idleGrace.filter(sql=>!/^SELECT/i.test(sql)).length+eligible.filter(sql=>/^(INSERT|DELETE)/i.test(sql)).length,0);
+}
 // ---- review P1.2: an UNKNOWN verdict is neither idle nor a seal (swallowed capability failure, and a FAILED attempt-generation read) ----
 {
  const afterRetire=/^UPDATE projection_run SET summary_json/;
@@ -406,4 +532,43 @@ function cachingStep({abortAfter=null,cache=new Map()}={}){
 // ---- an unknown phase name never reaches the log ----
 assert.deepEqual([...W.ORCHESTRATION_PHASES].sort(),[...new Set(W.ORCHESTRATION_PHASES)].sort());
 
+// identical-claim race: two fast dispatches observe the SAME record and status under the SAME fixed clock, so both compute a byte-identical claim body. Only the statement that changes the row may win.
+{
+ const w=fastSetup();await W.kick(w.env,{clock});setStatus(w,'errored');
+ const at=atOf(w.file)+GRACE+1000;let arrived=0;let release;const gate=new Promise(res=>{release=res;});
+ inject(w,[{when:claimStatement,mode:'hook',times:2,hook:async()=>{arrived++;if(arrived===2)release();await gate;}}]);
+ const before=w.created.length;
+ const [a,b]=await Promise.all([fast(w,at),fast(w,at)]);
+ const results=[a.out,b.out].map(o=>o.result).sort();
+ assert.deepEqual(results,['held','recovered'],'exactly one of two identical claims wins; the loser is held');
+ assert.equal([a.out,b.out].find(o=>o.result==='held').reason,'claim_lost');
+ assert.equal(w.created.length-before,1,'one create attempt only');
+ assert.equal(record(w.file).seq,2);
+}
+const overlapReport=[];
+// overlap through the REAL claim paths (no row substitutions): the fast tick, the causal kick and the periodic reconcile racing for one dead owner: exactly one claim wins and exactly one successor exists
+for(const [name,other] of [['kick',(w,at)=>W.kick(w.env,{clock:()=>new Date(at).toISOString()})],['reconcile',(w,at)=>W.reconcile(w.env,{clock:()=>new Date(at).toISOString()})]]){
+ for(const order of ['fast-first','other-first']){
+  const w=fastSetup();await W.kick(w.env,{clock});
+  // realistic platform: only the first instance is dead (its sendEvent throws, status errored); any successor is running
+  w.env.CATALOG_ENRICHMENT_WORKFLOW.get=async id=>({sendEvent:async()=>{if(id==='ce-00000001')throw new Error('instance not running');},status:async()=>({status:id==='ce-00000001'?'errored':'running'})});
+  const at=atOf(w.file)+GRACE+1000;
+  const meter=inject(w,[]);const calls={get:0,sendEvent:0,status:0,create:0};
+  {const g=w.env.CATALOG_ENRICHMENT_WORKFLOW.get;w.env.CATALOG_ENRICHMENT_WORKFLOW.get=async id=>{calls.get++;const inst=await g(id);return {sendEvent:async(...x)=>{calls.sendEvent++;return inst.sendEvent(...x);},status:async()=>{calls.status++;return inst.status();}};};const c=w.env.CATALOG_ENRICHMENT_WORKFLOW.create;if(c)w.env.CATALOG_ENRICHMENT_WORKFLOW.create=async x=>{calls.create++;return c(x);};}
+  const jobs=order==='fast-first'?[fast(w,at),Promise.resolve().then(()=>other(w,at))]:[Promise.resolve().then(()=>other(w,at)),fast(w,at)];
+  const res=await Promise.all(jobs);
+  overlapReport.push({pair:name+' '+order,d1Statements:meter.executed.length,rowsWritten:'not exposed by the stand-in',bindingCalls:calls,providerSubrequestMetrics:'unsupported by the offline stand-in (statement and binding-call counts are exact)'});assert.ok(meter.executed.length>0&&calls.create===1,name+' '+order+': metered, exactly one create call');
+  const rec=record(w.file);
+  assert.equal(rec.seq,2,name+' '+order+': exactly one claim advanced the record (one successor, never two)');
+  assert.equal(new Set(w.created).size,w.created.length,name+' '+order+': no instance id was created twice');
+  assert.deepEqual(w.created.filter(id=>id!=='ce-00000001'),['ce-00000002'],name+' '+order+': exactly one successor create');
+ }
+}
+console.log('overlap metering: '+JSON.stringify(overlapReport));
+// the admitted instance's own first normal drain (idle fixture) is a separate, unchanged cost from the dispatch above
+{
+ const w=world({films:0});let n=0;inject(w,[{when:()=>{n++;return false;}}]);
+ await W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream()));
+ console.log('admitted instance first drain (idle fixture, no films) physical statements: '+n);
+}
 console.log('catalog enrichment workflow orchestration failure: ok');

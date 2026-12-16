@@ -427,6 +427,34 @@ flowchart TD
 
 The streak is accounted **inside the epoch-creating CAS** (restart adds one without credit; credit needs progress of the same generation and pass; a handoff only resets on credit), so no path skips it and `owner_epoch` is a fencing identity, not a budget. Details and the contract: [Canonical Producer chain and recovery](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) and the [Scheduled Task contract](../reference/scheduled-tasks.md), which is **unchanged** (this path is Worker cron, not a Scheduled Task).
 
+### Catalog Enrichment fast recovery on the existing two-minute tick ([ADR 0259](../adr/0259-catalog-enrichment-fast-recovery-on-the-existing-two-minute-tick.md), AIR-814)
+
+The existing `1-59/2 * * * *` firing additionally starts `CatalogEnrichmentRunner.reconcileFast` as a **third independent promise with its own catch**, next to `reconcileDiscoveryRecovery` and `reconcileProducerRecovery`. There is no new cron, Scheduled Task, flag, schema or checkpoint protocol, and the periodic `11-59/15` reconcile (runnable check, outbox delivery, episode sealing) is unchanged and not run more often. Only an **eligible `running` record** (a dead or unstarted owner behind a running record) is recovered earlier; a parked or retired record, an absent or malformed one and an unknown authority keep the existing fallback and its latency. Every outcome is typed (`idle`, `held`, `refused`, `recovered`, `uncertain`) and logged as one `catalog_enrichment_fast_tick` line; an outage is `refused`, never a healthy idle.
+
+```mermaid
+flowchart TD
+    tick["Cron 1-59/2: one firing"] --> disc["Discovery recovery (unchanged)"]
+    tick --> prod["Producer recovery (ADR 0238)"]
+    tick --> fast["Enrichment reconcileFast<br/>independent promise, own catch"]
+    fast --> ctl{"control active?"}
+    ctl -->|"no"| held["held"]
+    ctl -->|"unreadable"| refused["refused (logged)"]
+    ctl -->|"yes"| rec{"run record valid, running,<br/>older than the 120 s grace?"}
+    rec -->|"absent, parked, retired,<br/>younger than grace"| held
+    rec -->|"malformed or unreadable"| refused
+    rec -->|"yes"| lease{"drainer lease known<br/>absent or expired?"}
+    lease -->|"live"| held
+    lease -->|"unreadable or malformed"| refused
+    lease -->|"yes"| st{"platform status of record.instance"}
+    st -->|"terminal (complete, errored, terminated)"| cas["one conditional statement: exact record text,<br/>no live lease, control active at the generation;<br/>claim next seq, then create"]
+    st -->|"live"| held
+    st -->|"unknown"| refused
+    cas --> gate["new instance: its lease statement asserts<br/>the record names it, else superseded"]
+    periodic["Cron 11-59/15: full reconcile<br/>runnable check, outbox, sealing (unchanged)"] --> cas
+```
+
+The run record says whom to wake; the drainer lease and the control generation stay the authority to write, so the guarantee is one fenced writer, not one platform instance. Both the recovery claim and the Workflow lease acquisition are single conditional statements (the claim asserts the exact record text, a proven free or expired lease and the active control generation; the lease statement asserts that the record names the caller and the control generation), so neither commit order can overtake the other. Reference: [Catalog Enrichment](../reference/domain/catalog-enrichment.md); runbook: [producer runbook](../runbooks/catalog-enrichment-producer.md).
+
 ## Timing and authority
 
 The timetable and enabled status belong to the external automation registry. The Worker does not store that recurrence and does not display a next Task time; it keeps its own discovery wait gate apart from registry clocks; see [Scheduled Task timing](../reference/scheduled-tasks.md#timing-nominal-trigger-versus-server-gate). Historical records of successful scheduling are not a live status check; production task changes or manual invocations require separate owner approval. A GitHub deployment does not trigger any of these workflows.
