@@ -33,6 +33,10 @@ Fourth Controller review (delta on the head above):
 10. **`source_exit` removed.** A missing current Discovery row is not an authoritative departure witness (a temporary absence or a concurrent reappearance would retire the only obligation of an admitted Film). The stage now always transfers, and the old unit is retired `transferred` in a batch asserting the durable successor (`successorCoverageGuard`). A vanished source stays visible as open coverage and finishes if the source returns. **Missing contract:** a sealed, source-specific Discovery departure witness; until it exists such units stay open by design.
 11. The sweep predicate, transfer and resume share one memoized, metered classifier. The spend test compares real D1 statements counted at the stand-in against the cost the real meter admitted; it is a stand-in ceiling, not a production measurement.
 
+Fifth Controller review (delta on the head above):
+
+12. **Source identity of a transferred obligation.** The successor digest's source was chosen by current Discovery row existence, so a vanished Discovery-only movie became a Watchlist unit and could be settled from a persisted Ratings admission, and a Discovery row returning in the same generation was refused. The classifier now returns the source kind recovered from the unit's immutable digest (the one shared, metered classification) and the successor keeps it. Regressions: vanished Discovery plus a matching rated admission, not listed, stays owed with no facts; Discovery restored inside the same successor generation finishes without another rollover.
+
 Found while rewriting the tests: units handed off but never admitted (a stop or lost reply between handoff and recovery) were skipped forever on resume. Resume now recovers the admission through the same owner first.
 
 ## Scenarios (all pass)

@@ -649,6 +649,32 @@ async function rolled({year=1986,mutate=null,films=[],hook=null}={}){
  assert.equal(rows(file,"SELECT state FROM canonical_producer_unit_result WHERE run_key='epg:p1:1'")[0].state,'open');
 }
 
+// 20. P1.2d: a transferred obligation keeps its ORIGINAL source kind. (a) Discovery vanishes and a matching persisted Ratings admission exists, but the movie is not listed: no alternate
+// source is accepted, no facts, still owed. (b) The Discovery row reappears inside the SAME successor generation: the obligation finishes without another rollover.
+{
+ const {file}=await rolled({mutate:"DELETE FROM discovery_admission WHERE tmdb_id='44'; INSERT INTO film_rated_admission (film_id,tmdb,source_code,archive_sha256,title,year,receipt_key,receipt_film_key,verified_at,request_id,updated_at) VALUES ('film:tmdb:44','44','lb','"+'a'.repeat(64)+"','Title 44',1999,'rk44','tmdb_44','"+AT+"','rq44','"+AT+"')"});
+ const next=await pass(file,{runId:GEN2,generation:GEN2});
+ assert.equal(next.state,'complete',JSON.stringify(next));
+ assert.equal(next.openAtCompletion,1,'a persisted Ratings admission is not the original source');
+ assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata WHERE film_id='film:tmdb:44'"),0);
+ assert.notEqual((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN2})).freshness,'current');
+}
+{
+ const {file}=await rolled({mutate:"DELETE FROM discovery_admission WHERE tmdb_id='44'"});
+ const original=JSON.stringify({id:'tmdb_44',tmdbId:'44',canonicalIdentity:'tmdb:44',title:'Title 44',year:1986});
+ let units=0;
+ // the successor generation's first pass transfers (one admitted unit) and then runs out of budget: the run stays open, in the SAME generation.
+ const held=await pass(file,{runId:GEN2,generation:GEN2,stage:{admit:op=>op!=='unit'||++units<2}});
+ assert.equal(held.state,'partial',JSON.stringify(held));
+ assert.equal(unit(file,'film:tmdb:44').filter(r=>r.state==='open').length,1);
+ sqlite(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,programme_run_id,generation,state,payload_json) VALUES ('tmdb_44','44','movie','tmdb:44','run-1',1,'current','"+original+"')");
+ const done=await pass(file,{runId:GEN2,generation:GEN2});
+ assert.equal(done.state,'complete',JSON.stringify(done));
+ assert.equal(done.openAtCompletion,0);
+ assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1986);
+ assert.equal((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN2})).freshness,'current');
+}
+
 // 14. Inert: the Worker, the workflow and the Discovery sweep do not import the stage or the handoff; the pass without the gate is unchanged.
 for(const name of ['worker.js','canonical-discovery-admission-producer.js','canonical-producer-driver.js']){
  const text=fs.readFileSync('src/'+name,'utf8');

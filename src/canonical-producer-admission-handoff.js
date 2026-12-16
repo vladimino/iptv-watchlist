@@ -168,23 +168,26 @@ async function owedDigest(env,item){
 // target (opened with no year, or bound to the Discovery payload year / the verified rated year as read now). A plain EPG plan unit has the filmFactsDigest shape and never matches.
 const OWED_SHAPE=row=>Boolean(row)&&row.kind==='film_facts'&&row.code===OWED_CODE&&row.retry_owner==='unit'&&/^film:tmdb:\d+$/.test(String(row.unit_id));
 export const owedShape=OWED_SHAPE;
-export async function isOwedUnit(env,row){
- if(!row||row.kind!=='film_facts'||row.code!==OWED_CODE||row.retry_owner!=='unit')return false;
+// The source family a unit's digest binds ('discovery' | 'watchlist'), or null when it is not an owed unit. It comes from the IMMUTABLE digest, never from whether a source row exists now.
+export async function owedSourceOf(env,row){
+ if(!row||row.kind!=='film_facts'||row.code!==OWED_CODE||row.retry_owner!=='unit')return null;
  const match=/^film:tmdb:(\d+)$/.exec(String(row.unit_id));
- if(!match)return false;
+ if(!match)return null;
  const movie=match[1];
- if(row.unit_digest===await ownerDigests(row.unit_id,movie,'discovery',null)||row.unit_digest===await ownerDigests(row.unit_id,movie,'watchlist',null))return true;
+ if(row.unit_digest===await ownerDigests(row.unit_id,movie,'discovery',null))return 'discovery';
+ if(row.unit_digest===await ownerDigests(row.unit_id,movie,'watchlist',null))return 'watchlist';
  const year=yearOf((await discoveryPayload(env,movie))?.payload_json);
- if(year!==null&&row.unit_digest===await ownerDigests(row.unit_id,movie,'discovery',year))return true;
+ if(year!==null&&row.unit_digest===await ownerDigests(row.unit_id,movie,'discovery',year))return 'discovery';
  const rated=await one(database(env),'SELECT year FROM film_rated_admission WHERE film_id=? AND tmdb=?',[row.unit_id,movie]);
- if(boundYear(rated?.year)&&row.unit_digest===await ownerDigests(row.unit_id,movie,'watchlist',rated.year))return true;
+ if(boundYear(rated?.year)&&row.unit_digest===await ownerDigests(row.unit_id,movie,'watchlist',rated.year))return 'watchlist';
  // The source may have changed or vanished since the unit was opened: the obligation must not depend on it. The bound year is recovered from the digest itself
  // (a bounded year range per source), so provenance stays exact and immutable; the writer and the settlement then validate the CURRENT source against this unit.
  for(const source of ['discovery','watchlist'])for(let candidate=OWED_YEAR_MIN;candidate<=OWED_YEAR_MAX;candidate++){
-  if(row.unit_digest===await ownerDigests(row.unit_id,movie,source,candidate))return true;
+  if(row.unit_digest===await ownerDigests(row.unit_id,movie,source,candidate))return source;
  }
- return false;
+ return null;
 }
+export async function isOwedUnit(env,row){return (await owedSourceOf(env,row))!==null;}
 
 function factsInput(id,at,planned,fence,ownerGuards=[],fenced=false){
  const guard=planned.source==='discovery'

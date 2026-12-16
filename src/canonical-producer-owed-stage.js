@@ -14,7 +14,7 @@
 import {database,failed,one} from './film-person-authority.js';
 import {earlierLiveResults,liveRunResults,readRun,settleResult,successorCoverageGuard} from './canonical-producer-store.js';
 import {movieOf} from './canonical-producer-workflow.js';
-import {SYSTEMIC,OWED_LIVE_PAGE,isOwedUnit,owedShape,selectOwedAdmission,watchCandidates,handoffOwed,recoverOwedAdmission,resumeOwedFacts} from './canonical-producer-admission-handoff.js';
+import {SYSTEMIC,OWED_LIVE_PAGE,isOwedUnit,owedShape,owedSourceOf,selectOwedAdmission,watchCandidates,handoffOwed,recoverOwedAdmission,resumeOwedFacts} from './canonical-producer-admission-handoff.js';
 
 export const OWED_PAGE_LIMIT=50;
 export const OWED_MAX_PAGES=40;
@@ -25,7 +25,7 @@ const UNIT_COST={kind:'film_facts',credits:0};
 
 // The driver's `left_plan` sweeps (same run and earlier runs), the transfer of earlier-generation units and the resume all classify a unit with ONE shared classifier. A cheap shape
 // check rejects every ordinary unit without a read or a hash; only a unit of the owed shape is classified, once per pass (memoized), and each classification is admitted against the
-// caller's meter. Returns true, false, or null when the meter refused (the caller then yields or keeps the unit): a failed or refused classification never authorizes disposal.
+// caller's meter. Returns the source kind ('discovery'|'watchlist') of an owed unit, false, or null when the meter refused (the caller then yields or keeps the unit): a failed or refused classification never authorizes disposal.
 export function owedClassifier(env,{admit}={}){
  const memo=new Map();
  return async row=>{
@@ -33,7 +33,7 @@ export function owedClassifier(env,{admit}={}){
   const key=row.unit_id+'|'+row.unit_digest;
   if(memo.has(key))return memo.get(key);
   if(typeof admit==='function'&&admit('sweep_read')===false)return null;
-  const answer=await isOwedUnit(env,row);
+  const answer=(await owedSourceOf(env,row))??false;
   memo.set(key,answer);
   return answer;
  };
@@ -44,7 +44,7 @@ export function retainOwedUnit(env,{admit,classify}={}){
  return async row=>{
   const answer=await classifier(row);
   if(answer===null)throw failed('film_person_unavailable');
-  return answer;
+  return answer!==false;
  };
 }
 
@@ -71,6 +71,8 @@ async function transferEarlier({env,run,liveTargets,order,classify,expired,budge
    const owed=await classify(row);
    if(owed===null)return {yield:true};
    if(!owed)continue;
+   // The successor keeps the ORIGINAL source kind: the classifier derives it from the unit's immutable digest, never from whether a source row exists now.
+   const source=owed;
    let verdict=null;
    try{verdict=await order(row.run_source_generation,current.source_generation);}catch{verdict=null;}
    if(verdict!==-1)continue;
@@ -78,7 +80,7 @@ async function transferEarlier({env,run,liveTargets,order,classify,expired,budge
    if(!liveTargets.has(row.unit_id)){
     if(expired())return {yield:true,deadline:true};
     if(!budget('unit',UNIT_COST))return {yield:true};
-    const done=await handoffOwed(env,{run:current,fingerprint:current.fingerprint,items:[{target:row.unit_id,movie,source:'discovery',sources:await sourcesOf(env,movie)}],at:now()});
+    const done=await handoffOwed(env,{run:current,fingerprint:current.fingerprint,items:[{target:row.unit_id,movie,source,sources:[source]}],at:now()});
     if(done.state==='skipped')return {stop:'film_person_not_open'};
     current=done.run;commit(current);liveTargets.add(row.unit_id);
    }
@@ -90,12 +92,6 @@ async function transferEarlier({env,run,liveTargets,order,classify,expired,budge
   if(rows.length<OWED_LIVE_PAGE)return {};
  }
 }
-// The source kind recorded for the successor: Discovery when a Discovery row of the movie exists (any state read succeeds), else Watchlist. It only selects which digest the writer later checks.
-async function sourcesOf(env,movie){
- const row=await one(database(env),"SELECT 1 AS present FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state IN ('current','pending')",[movie]);
- return [row?'discovery':'watchlist'];
-}
-
 // env must carry the pass fence (`producerFence`), exactly as the pass itself does. params: {listed (raw Watchlist ids of the snapshot), now (real clock, ISO),
 // limit?, maxPages?, clock?, deadlineAt?, admit? (the instance meter), leaseGate?, observe?}.
 // Returns the gate answer of `beforePassComplete`: undefined (nothing owed, nothing changed), {run}, {yield:true,deadline?,run?} or {stop:true,code,run?}.
@@ -120,8 +116,8 @@ export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(
     for(const row of page){if(row.kind==='film_facts')liveTargets.add(row.unit_id);after={pass_no:row.pass_no,kind:row.kind,unit_id:row.unit_id};}
     if(page.length<OWED_LIVE_PAGE)break;
    }
-   // 1b. owed units of EARLIER generations that no plan covers (the plan's own coverage already superseded the covered ones): transferred into this run under the current
-   // fence while their source is still eligible, or superseded `source_exit` once the source authoritatively left. Without a generation order nothing is touched.
+   // 1b. owed units of EARLIER generations that no plan covers (the "plan covers" case is superseded `newer_run` by the ordinary sweep): transferred into this run under the current
+   // fence with their ORIGINAL source kind. There is no departure retirement (no authoritative witness exists). Without a generation order nothing is touched.
    if(typeof order==='function'){
     const moved=await transferEarlier({env,run:current,liveTargets,order,classify,expired,budget,now,commit:r=>{current=r;changed=true;}});
     if(moved.stop)return answer({stop:true,code:moved.stop});
