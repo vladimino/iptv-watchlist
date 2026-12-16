@@ -11,7 +11,7 @@
 //   `unknown_legacy`. Both are retained by every later stage; only `stale_copy` can ever be a retirement candidate, and stage 6 narrows it further.
 // - A missing dimension row is never a negative, and a missing metadata provenance is never an explicit null: without film_metadata_field
 //   (ADR 0214 PV1, not live) no metadata field is ever `absent`.
-import {isOwnerProjection,resolveLocalization} from '../localization-sources.js';
+import {isOwnerProjection,resolveFilmTitle} from '../localization-sources.js';
 
 export const PARITY_CLASSES=Object.freeze(['agree','stale_copy','control','unknown_legacy']);
 export const PARITY_DIMENSIONS=Object.freeze(['identity','metadata','localization','fingerprint','prediction']);
@@ -135,7 +135,7 @@ export function predictionFacts({available=true,reason=null,storageIds=[],finger
 // Decision 3: the effective localization the existing resolver gives over the authorities (owner_review_entry, the applied reviewed row, the
 // source rows), plus the stored provisional row as the legacy candidate of its own source exactly as loadLocalizationInputs feeds it at runtime.
 // ownerValues: the distinct verified owner values of the Film and its redirect ancestors; more than one is an owner conflict.
-export function localizationFacts({row=null,sources=[],ownerValues=[],ownerAvailable=true}={}){
+export function localizationFacts({row=null,sources=[],ownerValues=[],ownerAvailable=true,policy}={}){
  if(!ownerAvailable)return {status:'unavailable',reason:'owner_review_unavailable',resolved:null};
  const distinct=[...new Set(ownerValues.map(item=>item.value))];
  if(distinct.length>1)return {status:'conflict',reason:'owner_conflict',resolved:null};
@@ -149,7 +149,7 @@ export function localizationFacts({row=null,sources=[],ownerValues=[],ownerAvail
   if(row.authority==='owner'&&!input.owner)input.owner={value:row.value,at:row.updated_at??null};
   else if(row.authority!=='owner')input.reviewed={value:row.value,source:row.source||'dictionary',at:row.updated_at??null};
  }else if(sole)input.automatic.push({source:row.source,value:row.value,sourceVersion:row.source_version??null,provenance:parseJson(row.provenance_json).value,observedAt:row.updated_at??null});
- const resolved=resolveLocalization(input);
+ const resolved=resolveFilmTitle(input,policy);
  return {status:resolved.tier==='none'?'unknown':'present',resolved:{value:resolved.value,tier:resolved.tier,source:resolved.source},soleRecord:sole};
 }
 

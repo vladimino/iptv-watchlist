@@ -10,8 +10,8 @@
 import {assertWritable,database,failed,many,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
-import {LOCALIZATION_SOURCE_CAP,LOCALIZATION_READ_CHUNK,AUTOMATIC_SOURCE_ORDER,POLICY_FIXED_ORDER,POLICY_FILM_RUSSIAN_FIRST,declaredLanguage,OWNER_PROJECTION,isOwnerProjection,resolveLocalization,ownerCandidatesFromEntries,localizationInputsFromRows,loadLocalizationInputs,readLocalization,compareLocalization,TABLE,checkAutomatic,instant,parse,present,stable} from './localization-resolution.js';
-export {LOCALIZATION_SOURCE_CAP,LOCALIZATION_READ_CHUNK,AUTOMATIC_SOURCE_ORDER,POLICY_FIXED_ORDER,POLICY_FILM_RUSSIAN_FIRST,declaredLanguage,OWNER_PROJECTION,isOwnerProjection,resolveLocalization,ownerCandidatesFromEntries,localizationInputsFromRows,loadLocalizationInputs,readLocalization,compareLocalization};
+import {LOCALIZATION_SOURCE_CAP,LOCALIZATION_READ_CHUNK,AUTOMATIC_SOURCE_ORDER,POLICY_FIXED_ORDER,POLICY_FILM_RUSSIAN_FIRST,declaredLanguage,OWNER_PROJECTION,isOwnerProjection,resolveLocalization,resolveFilmTitle,ownerCandidatesFromEntries,localizationInputsFromRows,loadLocalizationInputs,readLocalization,compareLocalization,TABLE,checkAutomatic,instant,parse,present,stable} from './localization-resolution.js';
+export {LOCALIZATION_SOURCE_CAP,LOCALIZATION_READ_CHUNK,AUTOMATIC_SOURCE_ORDER,POLICY_FIXED_ORDER,POLICY_FILM_RUSSIAN_FIRST,declaredLanguage,OWNER_PROJECTION,isOwnerProjection,resolveLocalization,resolveFilmTitle,ownerCandidatesFromEntries,localizationInputsFromRows,loadLocalizationInputs,readLocalization,compareLocalization};
 
 // The fenced write of automatic source values for ONE entity (a later card calls it; nothing does today). One batch proves the marker
 // generation and the entity revision, requires the entity to exist and (for a Film) not to be a redirect, upserts each source only when
