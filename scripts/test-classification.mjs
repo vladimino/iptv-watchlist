@@ -1198,6 +1198,9 @@ export const FILES={
  "film-readiness.mjs": {
   "suite": "core"
  },
+ "canonical-poster-verdict.mjs": {
+  "suite": "core"
+ },
  "film-history-aggregate.mjs": {
   "suite": "core"
  },
