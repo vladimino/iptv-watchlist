@@ -60,5 +60,17 @@ for(const [text,expected] of [['D1_ERROR: string or blob too big','sql_size_limi
 }
 // The previously unclassified wording stays non-transient for recovery; classifying it did not make it recoverable.
 for(const text of ['D1_ERROR: string or blob too big','statement too long','D1 DB: result too large'])assert.equal(recoverable(new Error(text),false),false,'still not recoverable: '+text);
+// AIR-952: the failure log keeps a fixed-vocabulary fingerprint of the original wording (error and each cause), never its text, and it changes no recovery verdict.
+const tokens=vm.runInContext('workflowFailureTokens',context);
+{
+ const wrapped=new Error('discovery_unavailable',{cause:new Error('D1_ERROR: Worker exceeded CPU time limit for SELECT secret_col FROM film WHERE id=tt0111161')});
+ const fingerprint=tokens(wrapped);
+ assert.equal(JSON.stringify(fingerprint[0]),'[]','wrapper wording has no token');
+ assert.equal(JSON.stringify(fingerprint[1]),JSON.stringify(['cpu','database','exceeded']),'cause wording is named by tokens');
+ assert.ok(!JSON.stringify(fingerprint).match(/secret_col|tt0111161|SELECT/),'no text, SQL or identifier reaches the fingerprint');
+ assert.equal(JSON.stringify(tokens('too many requests')),'[["requests","too_many"]]');
+ assert.equal(JSON.stringify(tokens(null)),'[]');
+ assert.equal(recoverable(wrapped,false),oldRecoverable(wrapped,false),'tokens do not change the recovery verdict');
+}
 console.log(JSON.stringify({checked,named}));
 console.log('discovery recovery classification parity ok');

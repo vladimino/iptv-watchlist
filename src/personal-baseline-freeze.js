@@ -225,3 +225,5 @@ export async function assembleFreezeBundle(raw,{manifestId,frozenAt}){
 // AIR-901 planner carries (`sectionDigest(manifest)`), so the same generated bundle yields one digest for both cards.
 export const manifestDigest=bundle=>manifestDigestOf(bundle.manifest);
 export {canonicalJson};
+// The read helpers (SELECT-only guard, shape checks, keyset paging) are shared with the baseline recovery capture.
+export {one,all,pages};
