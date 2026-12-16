@@ -91,3 +91,11 @@ Not examined by AIR-946 and not claimed fixed: `published_epg_show` full reads a
 2. Separately, natural comparable-window acceptance after Discovery recovers: useful work against aggregate rows read and CPU, excluding the outage, catch-up and migration effects.
 
 O5 stays open. This document makes no causal CPU-savings claim and no quota acceptance.
+
+## Archive-count opt-out for readers that ignore `archive` (offline, inert)
+
+16 Dec 2026, Controller decision variant A on the card. `readLedger` in `src/discovery-authority.js` now honours an explicit `archiveCounts:false` on every branch: the descriptor, a ledger above `READ_CAP` without a descriptor, and the whole-document read at or under `READ_CAP`. Before, the opt-out applied only with `descriptor:true`. The gate, fences, rows, their parsing, errors, writes and the R2 item stream are unchanged. A skipped answer is `archive:null`, not zero. `streamActiveLedger` (the status walk) is unchanged and keeps the exact counts.
+
+No caller is switched in this change, so runtime behaviour is unchanged: the resolver preflight already passed the option, and every other caller passes none. The recovery callers (`:2189`, `:2212` read only `programmeRunId`) and `ledgerDescription` are not touched. They sit in the area that PR #1663 changes; integration waits for it and needs proof of semantic parity, and no caller is shown to be a hot D1 path. The 38.51M of 15 Dec is a hypothetical allocation of a mixed-day sample, not a measured or forecast saving.
+
+Offline test `tests/discovery-ledger-archive-optout.mjs` (Worker `loadJSON`, D1 stand-in, migrations through the chain): with the option, 0 of the three archive statements on the resolver chunk, on a whole-document read (1 active row) and on a 20,001-row ledger above `READ_CAP`; without it, 3 of 3 on each, with the exact counts; the same rows and shape with and without the option; a malformed active payload is refused the same way with and without it; `streamActiveLedger` still issues all three. The new assertions fail on the previous code. Statement counts are on fixtures, not billed reads.
