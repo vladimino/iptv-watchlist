@@ -453,6 +453,9 @@ export const FILES={
  "canonical-producer-admission-handoff.mjs": {
   "suite": "core"
  },
+ "canonical-producer-owed-integration.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-adapters-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",
@@ -721,11 +724,18 @@ export const FILES={
   "suite": "core",
   "note": "AIR-720 E1.2. The shared operator window v81 to v82 for the Events write-admission carrier (provisional number 0082, not assigned, not applied): pins and byte derivation from the staged carrier, status, one apply on populated Events with exact rows preserved, refusals before any write, the numbered guard run raw, atomicity, a lost response that still landed, an unreadable landing, marker drift committed and not accepted, and the classifier on real reads."
  },
+ "d1-migration-window-v82.mjs": {
+  "suite": "core",
+  "note": "AIR-951. The shared operator window v82 to v83 for the Letterboxd resource-class cooldown carrier (number 0083 assigned, not applied): pins and reference, status, one apply on populated cooldown and control rows with every row preserved, refusals before any write, changed or extra dependent objects refused whole, atomicity, a lost response that still landed, a concurrent legal extension accepted, control drift committed and not accepted, and the classifier on real reads."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
  },
  "event-authority-switch.mjs": {
+  "suite": "core"
+ },
+ "event-final-pass-closure.mjs": {
   "suite": "core"
  },
  "events-authority-switch-operator.mjs": {
@@ -957,6 +967,9 @@ export const FILES={
   "kind": "performance",
   "note": "AIR-946 O4b. Core: the publication-window answers, including several live stages, a null or expired claim, the lease fallback and a failed probe. Scenario epg-publication-window: 2,000 finished stages, the current MAX, ORDER BY LIMIT 1, and the same statements after migrations/staged/published-epg-stage-live-claim.sql on a copy. The nightly suite records those VM steps. Core does not require a cost."
  },
+ "catalog-credits-census.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
  },
@@ -1020,6 +1033,9 @@ export const FILES={
   "suite": "core"
  },
  "personal-stage-a-cutover.mjs": {
+  "suite": "core"
+ },
+ "personal-stage-a-recovered-cutover.mjs": {
   "suite": "core"
  },
  "personal-diary.mjs": {
@@ -1139,6 +1155,9 @@ export const FILES={
   "suite": "core"
  },
  "upstream-cooldown-resource-class.mjs": {
+  "suite": "core"
+ },
+ "upstream-cooldown-resource-class-package.mjs": {
   "suite": "core"
  },
  "upstream-cooldown-cascade.mjs": {
@@ -1518,6 +1537,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-events-d1.mjs": {
+  "suite": "core"
+ },
+ "discovery-fault-census.mjs": {
   "suite": "core"
  },
  "discovery-events.mjs": {
@@ -2208,6 +2230,22 @@ export const FILES={
  },
  "film-prediction-x1-admission-read.mjs": {
   "suite": "core"
+ },
+ "film-prediction-bounded-admission-order.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-bounded-admission-order-scale.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "AIR-896: VM steps of every generated no-start admission-walk continuation statement of a full traversal on the real v78 schema at 2,000 and 8,000 films (two seeks: flat). Functional order, plans, read-only and typed failures stay in core (film-prediction-bounded-admission-order.mjs)."
+ },
+ "film-prediction-x1-ordered-provider.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-x1-ordered-provider-scale.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "AIR-896: VM steps at 2,000 and 8,000 films of the owner two-seek (flat) against the P5 provider-shaped disjunction (grows with the equal-key and zero classes) on the real v78 index. Functional order, read-only and typed unavailable stay in core (film-prediction-x1-ordered-provider.mjs)."
  },
  "film-prediction-footer-facts.mjs": {
   "suite": "core"
@@ -3223,6 +3261,9 @@ export const FILES={
  "sqlite-session.mjs": {
   "suite": "core",
   "note": "LARGE_ANSWER selects quote mode so large values stay correct. It is not a suite speed gate."
+ },
+ "started-d1-hold-d1.mjs": {
+  "suite": "core"
  },
  "started-d1.mjs": {
   "suite": "core"
