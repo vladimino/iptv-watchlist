@@ -55,7 +55,8 @@ WHERE NOT (
  AND (SELECT COUNT(*) FROM sqlite_master WHERE tbl_name = 'upstream_cooldown') = 4
  AND (SELECT COUNT(*) FROM sqlite_master WHERE tbl_name = 'upstream_coordination') = 1
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'upstream_cooldown_next')
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE tbl_name NOT IN ('upstream_cooldown', 'upstream_coordination') AND (type IN ('trigger', 'view', 'index') OR sql LIKE '%REFERENCES upstream_co%') AND (sql LIKE '%upstream_cooldown%' OR sql LIKE '%upstream_coordination%'))
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE tbl_name NOT IN ('upstream_cooldown', 'upstream_coordination') AND (type IN ('trigger', 'view', 'index') OR sql LIKE '%REFERENCES%upstream_co%') AND (sql LIKE '%upstream_cooldown%' OR sql LIKE '%upstream_coordination%'))
+ AND NOT EXISTS (SELECT 1 FROM sqlite_master m WHERE m.type = 'table' AND m.tbl_name NOT IN ('upstream_cooldown', 'upstream_coordination') AND EXISTS (SELECT 1 FROM pragma_foreign_key_list(m.name) f WHERE lower(f."table") IN ('upstream_cooldown', 'upstream_coordination')))
  AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'view' AND (sql LIKE '%upstream_cooldown%' OR sql LIKE '%upstream_coordination%'))
 );
 `;

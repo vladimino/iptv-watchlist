@@ -4080,7 +4080,7 @@ export const V82_END=83;
 export const V82_TARGETS=[83];
 export const V82_REFERENCE_FILE='scripts/d1-migration-window-v82-reference.json';
 export const V82_MANIFEST=[
- step(83,'upstream_cooldown_resource_class','d61c47c3368bca3ad76f29090079dd261fa44046','2dffccbc4b97cf88146dd0736e8d9b159ed918a74f9684e09a6c3a3664157c36','AIR-951'),
+ step(83,'upstream_cooldown_resource_class','810c63031f1b311e6e376fb5759ed79b5f0d0092','dd1987c787b98d6d806365b1d4b357aea68b13f15eda393c2e846f0c7a838439','AIR-951'),
 ];
 export const v82ManifestText=(root=ROOT)=>V82_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv82-reference '+sha256(fs.readFileSync(path.join(root,V82_REFERENCE_FILE)))+'\n';
 export const v82ManifestSha256=(root=ROOT)=>sha256(v82ManifestText(root));
@@ -4150,7 +4150,7 @@ async function windowFactsV82(binding,state){
  const carrier=await acceptanceProbe(()=>carrierFactV82(binding,state));
  return {carrier:carrier.ok?carrier.value:null,carrierReadable:carrier.ok};
 }
-// Every legacy scope row survives. A concurrent legal extension may only raise until_at (the monotonic trigger forbids lowering); an equal until_at means the provenance columns must be identical.
+// Every legacy scope row survives. The real writer (src/upstream-cooldown.js UPSERT_TAIL) keeps the longer deadline and its provenance and advances updated_at = MAX(updated_at, incoming) even for an equal or shorter incoming deadline. So: until_at never lower; at an equal until_at reason, retry_after_s and set_by are identical while updated_at may advance; updated_at never regresses; a higher until_at is a legal extension.
 function preservedProblemsV82(before,after){
  const b=before.windowFacts&&before.windowFacts.carrier,a=after&&after.windowFacts&&after.windowFacts.carrier;
  if(!b||!a)return ['carrier_unreadable'];
@@ -4158,8 +4158,10 @@ function preservedProblemsV82(before,after){
  for(const old of b.cooldown){
   const now=a.cooldown.find(item=>item.scope===old.scope);
   if(!now){problems.push('cooldown_row_lost');continue;}
+  if([now.scope,now.untilAt,now.reason,now.setBy,now.updatedAt,old.untilAt,old.reason,old.setBy,old.updatedAt].some(value=>value===undefined||value===null)||now.retryAfterS===undefined||old.retryAfterS===undefined){problems.push('cooldown_malformed');continue;}
   if(now.untilAt<old.untilAt)problems.push('cooldown_shortened');
-  else if(now.untilAt===old.untilAt&&(now.reason!==old.reason||now.retryAfterS!==old.retryAfterS||now.setBy!==old.setBy||now.updatedAt!==old.updatedAt))problems.push('cooldown_provenance_changed');
+  else if(now.untilAt===old.untilAt&&(now.reason!==old.reason||now.retryAfterS!==old.retryAfterS||now.setBy!==old.setBy))problems.push('cooldown_provenance_changed');
+  if(now.updatedAt<old.updatedAt)problems.push('cooldown_timestamp_regressed');
  }
  if(b.coordination.rows!==undefined||a.coordination.rows!==undefined||b.coordination.mode!==a.coordination.mode||b.coordination.revision!==a.coordination.revision)problems.push('coordination_drift');
  return [...new Set(problems)];

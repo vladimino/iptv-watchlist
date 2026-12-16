@@ -172,6 +172,28 @@ for (const [label, setup] of [
  assert.equal(db.calls.batches, 1);
 }
 
+// the REAL writer (writeLetterboxd, UPSERT_TAIL) runs between the plan read and the batch, and again after the batch: an equal or shorter incoming deadline keeps provenance and only advances updated_at, which is ordinary traffic and never a failed landing
+{
+ const {writeLetterboxd} = await import('../src/upstream-cooldown.js');
+ const signal = seconds => ({seconds, reason: 'challenge', retryAfter: null});
+ for (const phase of ['before', 'after']) {
+  const file = populatedV82(), rows = cooldown(file);
+  const letterboxd = rows.find(row => row.scope === 'letterboxd');
+  const shorter = {seconds: 1, reason: 'rate_limited', retryAfter: 5};
+  const db = d1Standin(file);
+  const write = () => writeLetterboxd({DB: d1Standin(file)}, shorter, 'racer', letterboxd.updated_at + 7000);
+  const racing = {prepare: text => db.prepare(text), async batch(statements) { if (phase === 'before') await write(); const r = await db.batch(statements); if (phase === 'after') await write(); return r; }};
+  const out = await run(racing);
+  assert.equal(out.invariants, 'hold', phase);
+  const now = cooldown(file).find(row => row.scope === 'letterboxd');
+  assert.equal(now.until_at, letterboxd.until_at, phase + ': the longer deadline is kept');
+  assert.equal(now.reason, letterboxd.reason, phase + ': provenance kept');
+  assert.equal(now.set_by, letterboxd.set_by, phase + ': provenance kept');
+  assert.ok(now.updated_at > letterboxd.updated_at, phase + ': updated_at advanced monotonically');
+ }
+ void signal;
+}
+
 // ---- the real entry point, with the bookmark ----
 {
  const file = populatedV82(), rows = cooldown(file);
@@ -201,6 +223,12 @@ for (const [label, setup] of [
  assert.deepEqual(Op.classifyV82(before, shorter, item).problems, ['cooldown_shortened']);
  const provenance = clone(after); provenance.windowFacts.carrier.cooldown[0].setBy = 'other';
  assert.deepEqual(Op.classifyV82(before, provenance, item).problems, ['cooldown_provenance_changed']);
+ const regressed = clone(after); regressed.windowFacts.carrier.cooldown[0].updatedAt -= 1;
+ assert.deepEqual(Op.classifyV82(before, regressed, item).problems, ['cooldown_timestamp_regressed']);
+ const advanced = clone(after); advanced.windowFacts.carrier.cooldown[0].updatedAt += 1000;
+ assert.deepEqual(Op.classifyV82(before, advanced, item).problems, []);
+ const malformed = clone(after); malformed.windowFacts.carrier.cooldown[0].reason = undefined; delete malformed.windowFacts.carrier.cooldown[0].reason;
+ assert.deepEqual(Op.classifyV82(before, malformed, item).problems, ['cooldown_malformed']);
  const drift = clone(after); drift.windowFacts.carrier.coordination.revision += 1;
  assert.deepEqual(Op.classifyV82(before, drift, item).problems, ['coordination_drift']);
  for (const [mutate, expected] of [

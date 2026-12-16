@@ -36,7 +36,7 @@ assert.match(numbered, /pull\/1662#issuecomment-7776531359/, 'the owner number a
 assert.match(numbered, /version = 82\)/); assert.match(numbered, /WHERE id = 1 AND version = 82;\s*$/);
 assert.equal(pins(83).draft.sha256, pins(83).draft.sha256);
 assert.throws(() => buildNumbered(82), /number_must_follow_the_applied_chain/);
-assert.equal(chain.at(-1), '0083_upstream_cooldown_resource_class.sql', 'the carrier is the end of the active chain');
+assert.deepEqual(numbers.filter(n => n <= 83), Array.from({length: 83}, (_, i) => i + 1), 'the chain is contiguous through 0083 (later migrations are legitimate; the last-file admission check is Controller preflight)');
 
 // 1. populated apply on the real predecessor: all three legacy rows with provenance, the control row, triggers, switch off, version raised once
 {
@@ -53,7 +53,7 @@ assert.equal(chain.at(-1), '0083_upstream_cooldown_resource_class.sql', 'the car
   assert.equal(exec(file, "INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', 1800000300000, 'challenge', NULL, 'd', 1)").status, 0, 'a class key is now admitted');
   assert.notEqual(exec(file, "INSERT INTO upstream_cooldown VALUES ('letterboxd:other', 1, 'challenge', NULL, 'd', 1)").status, 0, 'an unlisted key stays refused');
   // 1b. the real full chain equals predecessor plus the numbered file
-  const full = migrated(); assert.equal(version(full), 83);
+  const full = migrated(83); assert.equal(version(full), 83);
   assert.deepEqual(objects(full), objects(file), 'the full chain carries exactly the objects of the applied carrier');
   // 1c. a second apply is refused before any change
   const snapshot = objects(file), rows = rowsOf(file);
@@ -95,6 +95,23 @@ for (const [label, setup] of cases) {
   const r = exec(file, numbered); assert.notEqual(r.status, 0, label + ' must fail closed');
   assert.deepEqual(objects(file), snapshot, label + ': no object changed'); assert.deepEqual(sql(file, 'SELECT * FROM upstream_cooldown ORDER BY scope'), rows, label); assert.equal(version(file), v, label);
   assert.deepEqual(sql(file, 'SELECT * FROM upstream_coordination'), coord, label);
+}
+
+// 3b. a dependent foreign key in ANY spelling (quoted identifier, line breaks, backticks, brackets, table-level, either carrier table) is refused by the raw numbered file, with the child rows, all objects and the version unchanged (ON DELETE CASCADE would otherwise delete the child on the rebuild)
+for (const [label, ddl, child] of [
+  ['a quoted parent identifier with cascade', 'CREATE TABLE child (scope TEXT REFERENCES "upstream_cooldown"(scope) ON DELETE CASCADE)', "INSERT INTO child VALUES ('tmdb')"],
+  ['a multiline reference', 'CREATE TABLE child (scope TEXT\n  REFERENCES\n    upstream_cooldown\n  (scope) ON DELETE CASCADE)', "INSERT INTO child VALUES ('tmdb')"],
+  ['a backtick identifier', 'CREATE TABLE child (scope TEXT REFERENCES `upstream_cooldown`(scope) ON DELETE CASCADE)', "INSERT INTO child VALUES ('tmdb')"],
+  ['a bracket identifier', 'CREATE TABLE child (scope TEXT REFERENCES [upstream_cooldown](scope) ON DELETE CASCADE)', "INSERT INTO child VALUES ('tmdb')"],
+  ['a table-level constraint in upper case', 'CREATE TABLE child (scope TEXT, FOREIGN KEY (scope) REFERENCES UPSTREAM_COOLDOWN (scope) ON DELETE CASCADE)', "INSERT INTO child VALUES ('tmdb')"],
+  ['a reference to the control table', 'CREATE TABLE child (id INTEGER REFERENCES "upstream_coordination"(id) ON DELETE CASCADE)', 'INSERT INTO child VALUES (1)'],
+]) {
+  const file = populated(); sql(file, ddl); sql(file, child);
+  const snapshot = objects(file), rows = rowsOf(file), kids = sql(file, 'SELECT * FROM child'), coord = sql(file, 'SELECT * FROM upstream_coordination');
+  assert.equal(kids.length, 1, label + ': the child row exists');
+  assert.notEqual(exec(file, numbered).status, 0, label + ' must fail closed');
+  assert.deepEqual(sql(file, 'SELECT * FROM child'), kids, label + ': the child row is not cascaded away');
+  assert.deepEqual(objects(file), snapshot, label); assert.deepEqual(rowsOf(file), rows, label); assert.deepEqual(sql(file, 'SELECT * FROM upstream_coordination'), coord, label); assert.equal(version(file), PREDECESSOR, label);
 }
 
 // 4. an injected failure AFTER the rebuild inside one transaction leaves the predecessor exactly as it was (the D1 batch is one transaction; a session without COMMIT rolls back)
