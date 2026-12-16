@@ -60,7 +60,8 @@ const Monitor=(()=>{
  const letterboxdFacts=(env,now)=>guarded(async()=>{
   if(typeof LetterboxdSync==='undefined'||!env?.DB)return null;
   const model=await LetterboxdSync.readModel(env,{now});
-  return model.mode==='external'?null:{...model,identityCheck:await identityCheckFacts(env,now)};
+  // A CONFIRMED external selection is a fact of its own (`{mode:'external'}`), distinct from absent facts (null: no reader or no database) and from an unreadable model (an error).
+  return model.mode==='external'?{mode:'external'}:{...model,identityCheck:await identityCheckFacts(env,now)};
  });
  // AIR-599 / ADR 0207 decision 4b: ONE fact reader of the shared Letterboxd check (both callers), read only: the newest real check that got an answer, the due Diary entries, the backlog (a cap refusal only when the document has no free place for it: `capFull`; at its bound: `backlog_full`), the due ledger rows and the ledger rows pending longer than 14 days. A missing `lastCheckAt` falls back to the newest charged
  // check of the entries; with neither, the age is unknown and not reported as stale.
@@ -178,7 +179,7 @@ const Monitor=(()=>{
   const epg=await epgFacts(env,now,state?.epgSeen||null);
   const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env,now,state),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
   const eventPublication=await eventPublicationFacts(env,catalogEnrichment);
-  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication})};
+  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication})};
  }
 
  // ---- delivery: one transport chosen by deliberate configuration. `MONITOR_TRANSPORT` absent or `webhook` is the generic JSON webhook
@@ -249,10 +250,11 @@ const Monitor=(()=>{
    const discoveryKey=['discovery_stalled','discovery_unconfirmed'].find(key=>doc?.alerts?.issues?.[key])||null;
    const openDiscovery=discoveryKey?{key:discoveryKey,...doc.alerts.issues[discoveryKey]}:null;
    const evaluation=policy().evaluateAll(facts,{predictions:{...(doc?.predictions||{}),noProgressOpenSince:openPrediction?.firstSeenAt||null,openMetrics:openPrediction?.metrics||null,openMetricsAt:openPrediction?.metricsAt||null},
+    alertsOpen:doc?.alerts?.issues||{},legacy:doc?.legacy||null,
     discovery:{open:openDiscovery,unknownSince:doc?.discovery?.unknownSince||null},
     // AIR-692: the open canonical Producer no-progress incident is carried through an unready/unreadable tick or a stop without newer progress (no spurious recovery).
     canonicalProducer:{open:doc?.alerts?.issues?.canonical_producer_no_progress?{key:'canonical_producer_no_progress',...doc.alerts.issues.canonical_producer_no_progress}:null}},now,{dailyDue:OrchestrationPolicy.dailyDue});
-   const plan=policy().planAlerts(evaluation.issues,doc?.alerts||{issues:{}},now);
+   const plan=policy().planAlerts(evaluation.issues,doc?.alerts||{issues:{}},now,{retiredKeys:evaluation.retiredKeys});
    // Claim before delivery. The planned messages are committed to `monitor/state.json` (as the plan's alert state and an outbox with stable
    // ids) with a compare-and-swap first; only the tick that wins that commit sends them, so ticks reading the same snapshot never both
    // send. A message that is not delivered stays in the outbox and is retried with the same id. Delivery is at-least-once: a crash after
@@ -269,6 +271,8 @@ const Monitor=(()=>{
    // that is active again is superseded (the new alert replaces it), so an obsolete "Recovered" is never sent.
    for(let index=outbox.length-1;index>=0;index--){
     const item=outbox[index];
+    // AIR-951: a message of a key retired by a confirmed authority (the legacy daily Ratings issues) is dropped from the queue without delivery: neither its alert nor its recovery is evidence about the data.
+    if((evaluation.retiredKeys||[]).includes(item.key)||(evaluation.retiredKeyPrefixes||[]).some(prefix=>String(item.key).startsWith(prefix))){outbox.splice(index,1);continue;}
     if(item.kind==='recovery'){if(alerts.issues[item.key])outbox.splice(index,1);}
     else if(!alerts.issues[item.key]){outbox.splice(index,1);cancelled++;}
    }
@@ -292,6 +296,7 @@ const Monitor=(()=>{
    const queued=outbox;
    const publishedRunId=facts.epg?.publishedRunId||null,predictions=facts.predictions?.present?{pendingCount:facts.predictions.pendingCount,processedTotal:facts.predictions.processedTotal,progressAt:facts.predictions.lastProgressAt,progressBasis:'evidence',unknownSince:facts.predictions.unknownSince}:doc?.predictions||null;
    const next={schemaVersion:SCHEMA_VERSION,updatedAt:iso(now),heartbeatAt:iso(now),mode:current,overall:evaluation.overall,
+    ...(evaluation.legacy?{legacy:evaluation.legacy}:{}),
     streams:evaluation.streams.map(stream=>({stream:stream.stream,state:stream.state,facts:stream.facts,issues:stream.issues.map(item=>({key:item.key,severity:item.severity,critical:item.critical===true}))})),
     alerts,outbox:queued,cancelledUndelivered:cancelled,holdUntil:doc?.holdUntil||null,lastDeliveryFailure:doc?.lastDeliveryFailure||null,predictions,
     discovery:{unknownSince:evaluation.streams.find(stream=>stream.stream==='discovery')?.facts?.unknownSince??null},

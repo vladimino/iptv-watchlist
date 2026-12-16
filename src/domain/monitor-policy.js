@@ -184,7 +184,11 @@ export function evaluateDiscovery(facts, now, previous = null) {
 }
 
 // ---- Ratings: the orchestration read model already derives health from the run record and the Madrid 17:00 schedule.
-export function evaluateRatings(model, now) {
+// AIR-951 / ADR 0186: while Letterboxd Sync is the readable `cloudflare` authority, the legacy Ratings orchestration (daily 17:00 due time, two-hour grace, another run key) is not a
+// health source: its `healthy` could contradict a blocked Diary slot, and its absence of an incident is no recovery. The legacy keys it could have opened are listed so a persisted one is retired silently.
+export const LEGACY_RATINGS_KEYS = ['ratings_stalled', 'ratings_quarantined', 'ratings_failed_permanent', 'ratings_unreadable', 'ratings_switch_open', 'ratings_resource_limit'];
+export const ratingsSuperseded = letterboxd => !!letterboxd && !letterboxd.error && letterboxd.mode === 'cloudflare';
+export function evaluateRatings(model, now, opts = {}) {
   if (!model || model.error) return unreadable('ratings', 'Ratings');
   const issues = [];
   const health = model.health;
@@ -206,7 +210,34 @@ export function evaluateRatings(model, now) {
 
 // ---- Letterboxd Sync (ADR 0186): the slot read model derives health; the stream exists only while the executor is `switching` or `cloudflare` (facts are supplied by the monitor then), so a dormant
 // executor adds nothing. A slot or Watchlist problem is actionable; a pending Event backlog is actionable only when it has grown past one day of slots.
-export function evaluateLetterboxd(model, now) {
+// AIR-951: an open Letterboxd SOURCE incident is carried through every snapshot that is not affirmative evidence: a read error, `switching`, an unknown, `rate_limited` or incomplete outcome, a slot that failed for both sources
+// (which suppresses the per-source issue) or a stale success. It recovers only on a validated success of its own source newer than the incident's first observation (Ratings `finished`/`noop`, Watchlist `committed`/`no_change`)
+// in the readable `cloudflare` mode. `open` is the existing alert state of those keys (`firstSeenAt`, `critical`); no new store.
+const LETTERBOXD_CARRIED = [
+  {key: 'letterboxd_ratings_failed', source: 'ratings', label: 'Ratings', ok: ['finished', 'noop']},
+  {key: 'letterboxd_ratings_unvalidated', source: 'ratings', label: 'Ratings', ok: ['finished', 'noop']},
+  {key: 'letterboxd_watchlist_failed', source: 'watchlist', label: 'the Watchlist', ok: ['committed', 'no_change']},
+  // The 24 h Watchlist freshness incident clears only on a PROVEN fresh success: `stale: false` alone is not proof (the read model sets it when the Watchlist evidence is unreadable).
+  {key: 'letterboxd_watchlist_stale', source: 'watchlist', label: 'the Watchlist', fresh: true},
+];
+export const LETTERBOXD_CARRIED_KEYS = LETTERBOXD_CARRIED.map(rule => rule.key);
+export function evaluateLetterboxd(model, now, open = {}) {
+  return carryOpenLetterboxd(evaluateLetterboxdNow(model, now), model, open);
+}
+function carryOpenLetterboxd(result, model, open = {}) {
+  for (const rule of LETTERBOXD_CARRIED) {
+    const was = open?.[rule.key];
+    if (!was || result.issues.some(item => item.key === rule.key)) continue;
+    const source = model && !model.error && model.mode === 'cloudflare' ? model.sources?.[rule.source] : null;
+    const since = time(was.firstSeenAt), success = time(source?.lastSuccessAt);
+    const proven = success !== null && (since === null || success > since);
+    if (source && proven && (rule.fresh ? source.stale === false && source.evidence === 'snapshot' : rule.ok.includes(source.lastOutcome))) continue;
+    result.issues.push(issue(rule.key, 'degraded', 'letterboxd', 'Letterboxd ' + rule.label + (rule.fresh ? ' has not been confirmed fresh since the last stale reading' : ' has not been confirmed recovered since the last failure'), metrics({held: 'recovery_unconfirmed', outcome: source?.lastOutcome ?? null})));
+    if (STATE_RANK[result.state] < STATE_RANK.degraded) result.state = 'degraded';
+  }
+  return result;
+}
+function evaluateLetterboxdNow(model, now) {
   if (!model || model.error) return unreadable('letterboxd', 'Letterboxd Sync');
   const issues = [];
   const health = model.health;
@@ -576,19 +607,45 @@ export function evaluateCatalogEnrichment(facts, now) {
 
 // All four streams (plus catalog posters, Letterboxd Sync and the canonical Producer when their facts are supplied) and the overall state. A stream that is `delayed` or `waiting` is recorded but never alerts.
 export function evaluateAll(facts, previous, now, helpers) {
+  // The last CONFIRMED selection is kept through uncertainty (absent facts, an unreadable model, `switching`): the persisted monitor document says the daily evaluator was superseded, and only a confirmed `external` ends that.
+  const lastConfirmed = previous?.legacy?.ratings?.supersededBy === 'letterboxd_sync';
+  const confirmedNow = ratingsSuperseded(facts.letterboxd);
+  const externalNow = facts.letterboxdExternal === true || facts.letterboxd?.mode === 'external';
+  const superseded = confirmedNow || (lastConfirmed && !externalNow);
+  // A CONFIRMED `external` selection (the collector hands `letterboxdExternal: true`, and no `letterboxd` stream fact) differs from missing or unreadable facts (undefined, an error, `switching`): only the first retires the Letterboxd incidents.
+  const external = facts.letterboxdExternal === true || facts.letterboxd?.mode === 'external';
+  const authorityUnconfirmed = facts.letterboxd !== undefined && facts.letterboxd !== null && !superseded && !external && !lastConfirmed;
+  const openAlerts = previous?.alertsOpen || {};
+  const openLetterboxd = Object.keys(openAlerts).filter(key => key.startsWith('letterboxd_'));
+  const letterboxdStream = external ? [] : facts.letterboxd === undefined || facts.letterboxd === null
+    ? (openLetterboxd.some(key => LETTERBOXD_CARRIED_KEYS.includes(key)) ? [carryOpenLetterboxd({stream: 'letterboxd', state: 'waiting', issues: [], facts: {mode: null, unavailable: true}}, null, openAlerts)] : [])
+    : [evaluateLetterboxd(facts.letterboxd, now, openAlerts)];
   const streams = [
     evaluateEpg(facts.epg, now, helpers),
     evaluateDiscovery(facts.discovery, now, previous?.discovery ?? null),
-    evaluateRatings(facts.ratings, now),
+    ...(superseded ? [] : [evaluateRatings(facts.ratings, now)]),
     evaluatePredictions(facts.predictions, previous?.predictions ?? null, now),
     ...(facts.catalogPosters === undefined ? [] : [evaluateCatalogPosters(facts.catalogPosters)]),
-    ...(facts.letterboxd === undefined ? [] : [evaluateLetterboxd(facts.letterboxd, now)]),
+    ...letterboxdStream,
     ...(facts.canonicalProducer === undefined ? [] : [evaluateCanonicalProducer(facts.canonicalProducer, now, previous?.canonicalProducer?.open ?? null)]),
     ...(facts.catalogEnrichment === undefined ? [] : [evaluateCatalogEnrichment(facts.catalogEnrichment, now)]),
   ];
+  // The legacy Ratings issue is held, never inferred healthy, while the authoritative mode cannot be established (unreadable or switching): a vanished legacy key is not a recovery.
+  if (authorityUnconfirmed) {
+    const ratings = streams.find(stream => stream.stream === 'ratings');
+    for (const key of LEGACY_RATINGS_KEYS) {
+      const was = openAlerts[key];
+      if (!was || !ratings || ratings.issues.some(item => item.key === key)) continue;
+      ratings.issues.push(issue(key, 'degraded', 'ratings', 'The legacy Ratings incident is held until the Letterboxd authority is established', {...(isCritical(was) ? {critical: true} : {}), ...metrics({held: 'authority_unconfirmed'})}));
+      ratings.state = 'degraded';
+    }
+  }
   const issues = streams.flatMap(stream => stream.issues);
   const overall = streams.reduce((state, stream) => STATE_RANK[stream.state] > STATE_RANK[state] ? stream.state : state, 'healthy');
-  return {overall, streams, issues};
+  // A superseded daily evaluator is not a current health: it is exposed only as non-authoritative legacy evidence.
+  // Confirmed change of authority: the superseded incidents of the other executor retire without a recovery (no claim that data recovered).
+  const retiredKeys = superseded ? LEGACY_RATINGS_KEYS : external ? [...new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd])] : [];
+  return {overall, streams, issues, retiredKeys, ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null, ...(confirmedNow ? {} : {retained: 'authority_unconfirmed'})}}} : {}), ...(external ? {retiredKeyPrefixes: ['letterboxd_']} : {})};
 }
 
 // ---- Alert planning: single issue key, confirmation, one reminder interval, escalation, bounded sends, recovery once.
@@ -597,7 +654,8 @@ export function evaluateAll(facts, previous, now, helpers) {
 // snapshot, an ordinary one after `confirmSnapshots` (or its per-key count). Both remind every `reminderMs`. An issue that turns from ordinary to
 // critical escalates once inside the interval; critical to ordinary sends nothing. An entry stored before ADR 0206 with `severity: needs_owner`
 // reads as critical: its history, counters and key are kept, it does not escalate or recover, and its next reminder is `lastSentAt + reminderMs`.
-export function planAlerts(issues, state, now) {
+export function planAlerts(issues, state, now, opts = {}) {
+  const retired = new Set(opts.retiredKeys || []);
   const previous = state?.issues || {};
   const next = {}, sends = [];
   const day = new Date(now).toISOString().slice(0, 10);
@@ -622,6 +680,8 @@ export function planAlerts(issues, state, now) {
   }
   for (const [key, old] of Object.entries(previous)) {
     if (next[key]) continue;
+    // A key retired by a new authority is dropped without a recovery message: its disappearance is not evidence that the domain recovered (the authority's own issue carries the state).
+    if (retired.has(key)) continue;
     // The recovery is frozen at its detection (`endedAt`): a late delivery never lengthens the incident it reports. The stream comes from the entry (an
     // entry stored before ADR 0206 has none, so the key prefix stays the fallback), and the last metrics, dated by `metricsAt`, are what the issue last showed.
     if (old.sendCount > 0) sends.push({kind: 'recovery', key, severity: 'healthy', stream: typeof old.stream === 'string' && old.stream ? old.stream : key.split('_')[0], message: 'Recovered', firstSeenAt: old.firstSeenAt, endedAt: new Date(now).toISOString(), ...(isCritical(old) ? {wasCritical: true} : {}), ...(old.metrics ? {metrics: old.metrics, ...(old.metricsAt ? {metricsAt: old.metricsAt} : {})} : {})});

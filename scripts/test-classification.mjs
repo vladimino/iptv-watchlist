@@ -677,7 +677,8 @@ export const FILES={
   "note": "AIR-948 CI-3: retain. PASS-only retention, seals and pin mismatches stay in core."
  },
  "canonical-person-o3-production.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. One reconciled world and the retained PASS artifact with private copies already exist; the 16 s is real O2/V1/O3, CAS and stale-artifact work, not repeated setup."
  },
  "migration-0059-event-record.mjs": {
   "suite": "core"
@@ -733,7 +734,8 @@ export const FILES={
   "note": "AIR-720 E1.2. The shared operator window v81 to v82 for the Events write-admission carrier (provisional number 0082, not assigned, not applied): pins and byte derivation from the staged carrier, status, one apply on populated Events with exact rows preserved, refusals before any write, the numbered guard run raw, atomicity, a lost response that still landed, an unreadable landing, marker drift committed and not accepted, and the classifier on real reads."
  },
  "events-d1-http-env.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
  },
  "event-authority-switch.mjs": {
   "suite": "core"
@@ -1920,7 +1922,8 @@ export const FILES={
   "suite": "core"
  },
  "film-admission-tmdb-first.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain. Template plus private copies already exist; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (33 s to 3 s). Every assertion is unchanged."
  },
  "film-admission-historical-reconcile.mjs": {
   "suite": "core"
@@ -2591,6 +2594,9 @@ export const FILES={
   "suite": "core"
  },
  "monitor-canonical-producer.mjs": {
+  "suite": "core"
+ },
+ "monitor-letterboxd-authority.mjs": {
   "suite": "core"
  },
  "monitor-runtime.mjs": {

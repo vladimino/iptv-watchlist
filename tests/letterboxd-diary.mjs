@@ -7,6 +7,7 @@ import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 const USER='fixture';
+const logs=[];
 const records=new Map(),etags=new Map(),writes=[],requests=[];let revision=0,failState=false;
 const bucket={
  async get(key){return records.has(key)?{etag:etags.get(key),json:async()=>structuredClone(records.get(key))}:null;},
@@ -21,7 +22,7 @@ const bucket={
 // Diary pages served by URL; a function value decides per request.
 const site=new Map();
 const respond=(status,html,headers={})=>({ok:status===200,status,headers:new Headers(headers),text:async()=>html});
-const ctx=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console:{...console,log:()=>{}},setTimeout:fn=>fn(),
+const ctx=vm.createContext({Response,Request,Headers,URL,Date,Map,Set,JSON,TextEncoder,Uint8Array,AbortSignal,crypto:webcrypto,console:{...console,log:line=>{logs.push(String(line));}},setTimeout:fn=>fn(),
  fetch:async(url,init={})=>{
   url=String(url);requests.push({url,redirect:init.redirect});
   const page=site.get(url);if(typeof page==='function')return page();if(page!=null)return respond(200,page);
@@ -197,8 +198,34 @@ for(const [status,outcome] of [[403,'blocked'],[429,'rate_limited'],[500,'failed
 site.set(url(1),()=>({ok:false,status:403,headers:new Headers(),text:async()=>{throw new Error('body stalled');}}));
 result=await D.syncHistory(env);
 assert.equal(result.stopReason,'http_403_page_1','a known 403 is recorded before the body, so a stalled body cannot hide it');
-site.set(url(1),()=>respond(403,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}));requests.length=0;
+logs.length=0;site.set(url(1),()=>respond(403,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}));requests.length=0;
 result=await D.syncHistory(env);
+// AIR-951: exactly ONE sanitized receipt per page decision, taken at the fetch boundary (invoked, HTTP answer, fixed code, header presence, timing from the invocation); never a URL, user, header or body.
+{
+
+ const keepRecords=new Map([...records].map(([k,v])=>[k,structuredClone(v)])),keepEtags=new Map(etags),keepSite=new Map(site);
+ const receipts=()=>logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request');
+ const cases=[
+  ['success',()=>respond(200,page([{lid:'R1',slug:'r-1',date:'2026-10-29',stars:5}],false)),{code:'page_ok',httpStatus:200,invoked:true,challenge:false,retryAfter:false}],
+  ['403 header challenge',()=>respond(403,'<title>Just a moment...</title>',{'cf-mitigated':'challenge'}),{code:'status_challenge',httpStatus:403,invoked:true,challenge:true,origin:'header'}],
+  ['plain 403',()=>respond(403,'forbidden'),{code:'http_error',httpStatus:403,invoked:true,challenge:false}],
+  ['429 with retry-after',()=>respond(429,'',{'retry-after':'120'}),{code:'http_error',httpStatus:429,invoked:true,retryAfter:true}],
+  ['200 body challenge (page parser)',()=>respond(200,'<html><head><title>Just a moment...</title></head><body>cf-chl</body></html>'),{code:'parser_challenge',httpStatus:200,challenge:true,origin:'parser'}],
+  ['200 unrecognized page',()=>respond(200,'<html><body>nothing</body></html>'),{code:'unrecognized_page',httpStatus:200,challenge:false}],
+  ['network failure',()=>{throw new Error('socket closed');},{code:'transport_error',httpStatus:null,invoked:true,retryAfter:null,headersMs:null}],
+  ['timeout',()=>{const e=new Error('aborted');e.name='TimeoutError';throw e;},{code:'timeout',httpStatus:null,invoked:true}],
+  ['body read failure',()=>({ok:true,status:200,headers:new Headers({'retry-after':'5'}),text:async()=>{throw new Error('body stalled');}}),{code:'body_read_error',httpStatus:200,invoked:true,retryAfter:true}],
+ ];
+ for(const [name,serve,expected] of cases){
+  site.set(url(1),serve);logs.length=0;await D.syncHistory(env);
+  const lines=receipts();assert.equal(lines.length,1,name+': exactly one receipt');
+  const line=lines[0];for(const [key,value] of Object.entries(expected))assert.equal(line[key],value,name+': '+key);
+  assert.deepEqual([line.caller,line.endpoint,line.page],['letterboxd-diary','diary_page',1],name);
+  if(line.invoked)assert.ok(Number.isFinite(line.latencyMs)&&line.latencyMs>=0,name+': timing measured from the invocation');
+  assert.ok(!logs.join('\n').includes(USER)&&!/https?:|cf-mitigated|Just a moment|forbidden|socket|stalled/i.test(JSON.stringify(line)),name+': no URL, user, header name, body or error text');
+ }
+ records.clear();etags.clear();for(const [k,v] of keepRecords)records.set(k,v);for(const [k,v] of keepEtags)etags.set(k,v);site.clear();for(const [k,v] of keepSite)site.set(k,v);
+}
 assert.deepEqual([result.lastOutcome,result.stopReason],['blocked','challenge_page_1'],'a 403 the classifier calls a challenge is not stored as a plain http_403');
 assert.equal(state().coverage.reachedEnd,false,'a recent window never claims the last page');
 site.set(url(1),()=>respond(200,'<html><head><title>Just a moment...</title></head></html>'));result=await D.syncHistory(env);
@@ -283,6 +310,7 @@ assert.equal(records.get('sync.json').ratingAttempt,undefined);
  let out=await D.syncHistory(w.env);
  assert.equal(diaryRequests().length,0,'an active cooldown reads no page');
  assert.equal(out.lastOutcome,'rate_limited');assert.match(String(out.stopReason),/^upstream_cooldown_page_1/);
+ {const lines=logs.map(line=>{try{return JSON.parse(line);}catch{return null;}}).filter(line=>line?.event==='upstream_request').slice(-1);assert.deepEqual([lines.length,lines[0].invoked,lines[0].guard,lines[0].code,lines[0].httpStatus,lines[0].latencyMs],[1,false,'cooldown','cooldown_skip',null,null],'a cooldown skip is a receipt that never claims a request');}
  // a 429 of a sent request writes the cooldown, as the Diary reports today
  w=world('enforce');records.clear();etags.clear();requests.length=0;site.set(url(1),()=>respond(429,'',{'Retry-After':'60'}));
  out=await D.syncHistory(w.env);
@@ -294,6 +322,7 @@ assert.equal(records.get('sync.json').ratingAttempt,undefined);
   w=world('enforce');records.clear();etags.clear();requests.length=0;site.set(url(1),reply);
   out=await D.syncHistory(w.env);
   assert.equal(plain(cool(w.file)).length,expected?1:0,label);
+  {const line=logs.map(l=>{try{return JSON.parse(l);}catch{return null;}}).filter(l=>l?.event==='upstream_request').slice(-1)[0];if(label==='200 header challenge')assert.deepEqual([line.code,line.origin,line.httpStatus,line.invoked],['challenge_200_header','header',200,true],label+': receipt');if(label==='200 body challenge')assert.deepEqual([line.code,line.origin],['challenge_200_body','body'],label+': receipt');if(label==='503 body challenge')assert.deepEqual([line.code,line.httpStatus,line.origin],['status_challenge',503,'body'],label+': receipt');}
   if(expected&&label.startsWith('200'))assert.equal(out.lastOutcome,'blocked',label+': a challenge behind a 200 is a blocked answer, never a Diary page');
   if(expected&&label.startsWith('200'))assert.equal(out.counts.pages,0,label+': no page was counted');
   if(expected)assert.equal(plain(cool(w.file))[0].reason,expected,label);
