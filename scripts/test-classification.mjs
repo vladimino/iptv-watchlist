@@ -1136,6 +1136,12 @@ export const FILES={
  "upstream-cooldown.mjs": {
   "suite": "core"
  },
+ "letterboxd-sync-cooldown-cascade.mjs": {
+  "suite": "core"
+ },
+ "upstream-cooldown-cascade.mjs": {
+  "suite": "core"
+ },
  "upstream-cooldown-callers.mjs": {
   "suite": "core"
  },
