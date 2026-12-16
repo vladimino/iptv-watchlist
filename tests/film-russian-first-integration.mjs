@@ -399,16 +399,48 @@ const detailOf=async(file,policy)=>filmDetailVerdict(envOf(file),'film%3Atmdb%3A
  assert.deepEqual([miss.items.length,wrong.items.length,(wrong.items[0].title?.value??wrong.items[0].title)],[0,1,'Жара'],'under the candidate an unconverted Film is MISSING for its Russian title and found by a title it no longer displays');
 }
 
-// ---- 14. P1.3a: ordinary producer supersession is NOT reconcile recovery: a recorded reconcile intent re-proves under the policy ITS OWN inputs name ----
+// ---- 14. S3a (AIR-935 stage 3): a recorded reconcile intent is actionable only under the policy it was planned under (commit, resume, restore); history stays readable ----
 {
+ const code=expected=>error=>error?.code===expected;
+ // 14a. a candidate intent under the ACTIVE (fixed-order) policy: resume writes nothing, reserves no receipt, settles definite not_applied
  const file=database();seedPair(file);healthyRow(file,'Heat');const env=envOf(file);
  const planned=await R.readReconcileIntent(env,FID,{runId:'p-1',at:T3,titlePolicy:CAND});
  assert.equal(planned.outcome==='stale'||planned.outcome==='index_stale',true);
  const intent=planned.intent;
  assert.equal(JSON.stringify(intent.inputs.resolver),JSON.stringify(CAND));
- // the constant is (conceptually) back on fixed order: nothing compares the intent with the active policy, so an unsettled candidate intent still lands
- const landed=await R.resumeLocalizationReconcile(env,{intent,checkpoint:memory(),now:clock});
- assert.equal(dimRow(file).value,'Жара','an unsettled candidate reconcile intent commits under ITS policy even when the active policy differs: it must be drained or disposed of before any switch or rollback, never assumed superseded');
- assert.ok(landed,'resumed');
+ const before=dimRow(file);
+ const port=memory();
+ const refused=await R.resumeLocalizationReconcile(env,{intent,checkpoint:port,now:clock});
+ assert.deepEqual([refused.state,refused.errorClass],['not_applied',R.INTENT_POLICY_SUPERSEDED],'a candidate intent is superseded under the fixed-order policy');
+ assert.deepEqual(dimRow(file),before,'nothing written');
+ assert.equal((await R.recoverLocalizationReconcile(env,{intent})).receiptState??null,null,'no receipt was reserved');
+ // 14b. the same intent under its OWN policy (the switch has happened) lands
+ const landed=await R.resumeLocalizationReconcile(env,{intent,checkpoint:memory(),now:clock,titlePolicy:CAND});
+ assert.equal(landed.state,'applied');assert.equal(dimRow(file).value,'Жара','synthetic fixture value');
+ // 14c. the reverse direction: a fixed-order intent under the candidate policy is superseded
+ const f2=database();seedPair(f2);healthyRow(f2,'Heat');const e2=envOf(f2);
+ const fixed=(await R.readReconcileIntent(e2,FID,{runId:'p-2',at:T3,titlePolicy:ACTIVE}));
+ if(fixed.intent){
+  const b2=dimRow(f2);
+  const r2=await R.resumeLocalizationReconcile(e2,{intent:fixed.intent,checkpoint:memory(),now:clock,titlePolicy:CAND});
+  assert.deepEqual([r2.state,r2.errorClass],['not_applied',R.INTENT_POLICY_SUPERSEDED]);
+  assert.deepEqual(dimRow(f2),b2);
+ }
+ // 14d. the apply wave path takes the same rule: a wave run under the candidate policy records and commits candidate intents (running = planned), never superseded
+ const f3=database();seedPair(f3);healthyRow(f3,'Heat');
+ const wave=await R.applyLocalizationReconcile(envOf(f3),{runId:'wave-1',checkpoint:memory(),now:clock,titlePolicy:CAND});
+ assert.equal(wave.written.length,1);assert.equal(wave.moved.length,0);assert.equal(dimRow(f3).value,'Жара');
+ // 14e. replay of an APPLIED intent after the policy changed stays the idempotent receipt-only replay (history is not erased or re-refused)
+ const replay=await R.resumeLocalizationReconcile(envOf(f3),{intent:wave.written[0],checkpoint:memory(),now:clock});
+ assert.equal(replay.state,'applied','an applied intent replays as applied even under another running policy');
+ assert.equal(dimRow(f3).value,'Жара');
+ // 14f. restore: another policy than the running one is refused before any receipt (typed); under its own policy it restores exactly; recovery stays read-only and readable
+ await assert.rejects(()=>R.restoreLocalizationReconcile(envOf(f3),{runId:'undo-1',token:wave.written[0],now:clock}),code(R.RESTORE_POLICY_SUPERSEDED),'restore of a candidate intent under the fixed-order policy is refused');
+ assert.equal(dimRow(f3).value,'Жара','refused restore wrote nothing');
+ const proof=await R.recoverRestoreLocalization(envOf(f3),{intent:wave.written[0],runId:'undo-1'});
+ assert.equal(proof.state,'not_applied','read-only restore recovery is unchanged by the refusal');
+ const back=await R.restoreLocalizationReconcile(envOf(f3),{runId:'undo-1',token:wave.written[0],now:clock,titlePolicy:CAND});
+ assert.ok(back.requestId,'under its own policy the exact-image restore runs');
+ assert.notEqual(dimRow(f3).value,'Жара');
 }
 console.log('film-russian-first-integration: ok');
