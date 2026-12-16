@@ -2021,6 +2021,18 @@ export const FILES={
  "film-discovery-order-candidate.mjs": {
   "suite": "core"
  },
+ "film-discovery-order-reader.mjs": {
+  "suite": "core"
+ },
+ "film-discovery-order-reader-lib.mjs": {
+  "suite": "support",
+  "note": "AIR-942 library: the real-schema fixture, the independent ordering oracle and the fault binding. Executing this file runs no check; film-discovery-order-reader.mjs and film-discovery-order-reader-scale.mjs import it."
+ },
+ "film-discovery-order-reader-scale.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "AIR-942: VM steps of the statements the reader emits at 2,000 and 8,000 films, deep tie, zero, older, same-then-older and terminal pages. Functional paging, exact error codes and the plan of every emitted statement stay in core (film-discovery-order-reader.mjs)."
+ },
  "film-history.mjs": {
   "suite": "core"
  },
