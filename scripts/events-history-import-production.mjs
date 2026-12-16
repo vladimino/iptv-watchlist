@@ -11,6 +11,7 @@
 //   --status     strictly read-only: target identity, schema version, import-schema presence, the r2 authority proof, manifest counts, latest pass, open exceptions by code. Never writes.
 //   --measure    read-only R2 aggregate measurement (the real mapper over events/items/): counts/sizes/exceptions only, never a key, id, etag or body. Touches no D1. Run only under its read authority.
 //   --listing --kind baseline|verification [--max-pages N]   one listingPass (resumable: an interrupted pass continues; --max-pages bounds one invocation).
+//   (listing, read and apply all take [--deadline-ms N]: a lower-only total deadline of one invocation, default 10 min, hard ceiling 30 min; no request is dispatched after it and every R2 request is clamped to what is left, so one invocation ends within the deadline plus at most one 30 s D1 request.)
 //   --read    --max-rows N [--after KEY] [--carry-file F] [--out-file F]   one bounded readSweep; act on verdict (continue/done/relist/stop_absent).
 //   --apply   --max-rows N [--after KEY] [--carry-file F] [--out-file F]   one bounded applySweep; act on verdict (continue/done/relist/owner_decision/stop).
 //   --decisions    strictly read-only: every open exception with its exact key, etag, event id and evidence field names — the owner decision points, nothing decided here.
@@ -55,6 +56,25 @@ export const LISTING_KINDS=Object.freeze(['baseline','verification','final']);
 // Per-invocation bounds (a measurement-scale control, not a product cap: resumable sweeps continue past them). Defaults are the plan's; the hard caps refuse larger asks.
 export const DEFAULT_MAX_ROWS=250,HARD_MAX_ROWS=1000,DEFAULT_PAGE_SIZE=200,HARD_PAGE_SIZE=500;
 const R2_TIMEOUT_MS=30000,D1_TIMEOUT_MS=30000;
+// ---- the TOTAL deadline of one listing, read or apply invocation (AIR-720 budget slice) ----------------------------------------------------------------
+// Before this, those three commands were bounded only per request (30 s) and per row/page count, so the hard bound of one invocation was requests x 30 s (up to 250 rows x 30 s for one read). The window budget
+// needs a bound that holds whatever the transport does: no request of the invocation is DISPATCHED after the deadline (a typed `command_deadline` stop before any I/O), every R2 request is clamped to what is
+// left, and a D1 request is never aborted early (aborting a write would manufacture an unknown outcome); the last D1 request is bounded by its own 30 s. The hard bound of one invocation is therefore
+// deadline + one D1 request (30 s). A stop before dispatch is a certain non-write; a write in flight keeps the existing write-uncertainty latch.
+export const COMMAND_DEADLINE_DEFAULT_MS=10*60*1000,COMMAND_DEADLINE_HARD_MS=30*60*1000;
+export function createCommandDeadline({deadlineMs=COMMAND_DEADLINE_DEFAULT_MS,now=Date.now}={}){
+ const started=now();let refused=false;
+ const remainingMs=()=>deadlineMs-(now()-started);
+ const isD1=url=>/\/d1\/database\//.test(String(url?.url??url));
+ const wrapFetch=fetchImpl=>async(url,init={})=>{
+  const remaining=remainingMs();
+  if(remaining<=0){refused=true;throw new OperatorStop('command_deadline',3);}
+  return fetchImpl(url,isD1(url)?init:{...init,signal:AbortSignal.timeout(Math.max(1,Math.min(R2_TIMEOUT_MS,remaining)))});
+ };
+ // A request the clamped deadline aborted surfaces as a generic network error: the deadline stop wins whenever the budget is spent.
+ const stopFor=()=>refused||remainingMs()<=0?new OperatorStop('command_deadline',3):null;
+ return {wrapFetch,stopFor,remainingMs,report:()=>({deadlineMs,elapsedMs:now()-started,refused})};
+}
 
 // ---- the PARITY-ONLY read guard (AIR-720) -------------------------------------------------------------------------------------------------------------
 // `--parity` re-reads every retained manifest object from R2 and the matching D1 facts: thousands of sequential read requests with, before this guard, zero retries and a generic `network`
@@ -217,7 +237,7 @@ export function pinReport(){
 
 // ---- argument parsing: exact, one command, write gates before anything is opened ----
 const COMMAND_FLAGS=Object.freeze({'--status':'status','--pins':'pins','--measure':'measure','--decisions':'decisions','--listing':'listing','--read':'read','--apply':'apply','--record-conflict':'record-conflict','--record-exception':'record-exception','--exceptions-apply':'exceptions-apply','--parity':'parity','--legacy-link':'legacy-link','--readiness':'readiness','--tail-inventory':'tail-inventory','--fetch-removal-queue':'fetch-removal-queue'});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile','--tail-deadline-ms':'tailDeadlineMs','--parity-deadline-ms':'parityDeadlineMs'});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile','--tail-deadline-ms':'tailDeadlineMs','--parity-deadline-ms':'parityDeadlineMs','--deadline-ms':'deadlineMs'});
 const usage=()=>new OperatorStop('usage',2);
 const boundedInt=(value,fallback,hard,name)=>{
  if(value===undefined)return fallback;
@@ -285,6 +305,8 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
   args.tailDeadlineMs=boundedInt(seen.tailDeadlineMs,TAIL_DEFAULT_DEADLINE_MS,TAIL_HARD_DEADLINE_MS,'tail_deadline_ms');
  }
  if(command==='fetch-removal-queue'&&!seen.outFile)throw new OperatorStop('out_file_required',2);
+ if(seen.deadlineMs!==undefined&&!['listing','read','apply'].includes(command))throw usage();
+ if(['listing','read','apply'].includes(command))args.deadlineMs=boundedInt(seen.deadlineMs,COMMAND_DEADLINE_DEFAULT_MS,COMMAND_DEADLINE_HARD_MS,'deadline_ms');
  if(seen.parityDeadlineMs!==undefined){
   if(command!=='parity')throw usage();
   // LOWER-ONLY: the delivered PARITY_POLICY.deadlineMs is the ceiling; the flag can only shorten the budget of one read-only run.
@@ -672,7 +694,7 @@ function openProductionSource(env,fetchImpl,command=null){
   const client=createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS});
  return command==='tail-inventory'?client:r2Source(client);
 }
-export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,tailNow=Date.now,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs}={}){
+export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,tailNow=Date.now,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs,commandNow=Date.now}={}){
  const args=parseArgs(argv);
  const needsBinding=['status','decisions','listing','read','apply','record-conflict','record-exception','exceptions-apply','parity','legacy-link','readiness','fetch-removal-queue'].includes(args.command);
  const needsSource=['measure','listing','read','apply','parity','tail-inventory'].includes(args.command);
@@ -681,10 +703,11 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  const guard=args.command==='parity'?createParityGuard({policy:args.parityDeadlineMs?{...parityPolicy,deadlineMs:Math.min(parityPolicy.deadlineMs,args.parityDeadlineMs)}:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
  // `--tail-inventory` only: the budget (total pages, total deadline) and the R2 transport that clamps every request to what is left of it.
  const tailBudget=args.command==='tail-inventory'?createTailBudget({maxPages:args.maxPages,deadlineMs:args.tailDeadlineMs,now:tailNow}):null;
- const wireFetch=guard?guard.wrapFetch(fetchImpl):tailBudget?createTailDeadlineFetch(fetchImpl,tailBudget):fetchImpl;
+ const commandDeadline=['listing','read','apply'].includes(args.command)?createCommandDeadline({deadlineMs:args.deadlineMs,now:commandNow}):null;
+ const wireFetch=guard?guard.wrapFetch(fetchImpl):tailBudget?createTailDeadlineFetch(fetchImpl,tailBudget):commandDeadline?commandDeadline.wrapFetch(fetchImpl):fetchImpl;
  // A stop raised INSIDE the guarded transport (budget, deadline, accounting, read-only proof) is masked by the adapters as `network`: the guard's own terminal stop wins.
  const stopOf=(error,phase)=>{
-  const stop=(guard&&guard.stopFor(error))||stopFor(error);
+  const stop=(guard&&guard.stopFor(error))||(commandDeadline&&commandDeadline.stopFor(error))||stopFor(error);
   // A read whose accounting is not proven zero is never reported as a zero-write run: conservative `unknown` write state, authoritative reconciliation required, no retry.
   if(guard&&guard.writeUnknown()){ctx.writeState='unknown';stop.details={...stop.details,writeState:'unknown',writes:null,reconciliationRequired:true};}
   if(guard)stop.details={...stop.details,diagnostics:guard.report(phase)};
@@ -730,7 +753,7 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
   }
  }
  // The parity DIAGNOSTICS accompany the printed summary only: the --out-file detail that `--readiness` consumes is unchanged.
- out(JSON.stringify(guard?{...summary,diagnostics:guard.report()}:summary,null,1));
+ out(JSON.stringify(guard?{...summary,diagnostics:guard.report()}:commandDeadline?{...summary,deadline:commandDeadline.report()}:summary,null,1));
  return summary;
 }
 // The CLI stop report: `writes` is three-valued (true committed, null unknown, false no write) and an explicit null is never rounded to false.

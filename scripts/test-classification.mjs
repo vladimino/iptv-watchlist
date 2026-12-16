@@ -744,6 +744,9 @@ export const FILES={
  "events-authority-switch-operator.mjs": {
   "suite": "core"
  },
+ "events-history-command-deadline.mjs": {
+  "suite": "core"
+ },
  "events-admission-operator.mjs": {
   "suite": "core"
  },
