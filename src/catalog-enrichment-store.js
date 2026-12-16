@@ -196,7 +196,9 @@ export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS,owner=nul
  let row;
  try{row=await one(db(env),'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);}
  catch(error){throw ambiguous||error;}
- if(row?.lease_id!==leaseId){
+ // With an owner the readback accepts only THIS statement's row: the same deterministic lease id left by an earlier (expired or released-and-retaken) acquisition, whose admission was refused now, has another `lease_until` and is never taken for ours.
+ const mine=row?.lease_id===leaseId&&(!owner||(row.lease_until===until&&row.lease_until>now));
+ if(!mine){
   if(ambiguous)throw ambiguous;
   if(owner){
    // the refusal is classified on this failure path only (a held lease is the ordinary refusal): a record that no longer names the caller, or a control that moved

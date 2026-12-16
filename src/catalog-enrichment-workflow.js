@@ -95,12 +95,16 @@ export async function readRunRecord(env){
  return {exists:true,text:row.summary_json??null,record:record&&typeof record==='object'?{phase:record.phase||'retired',instance:record.instance||null,seq:Number(record.seq)||0,wakeAt:record.wakeAt||null,successor:record.successor||null,at:record.at||null,occAfter:record.occAfter??null,...(witnessOf(record.witness)?{witness:witnessOf(record.witness)}:{})}:{phase:'retired',instance:null,seq:0,wakeAt:null,successor:null,at:null,occAfter:null}};
 }
 // Compare-and-swap on the stored text; an absent row is inserted. -> boolean (this caller moved it).
-export async function casRunRecord(env,before,next){
+// `claim` ({generation, now}) makes the swap an atomic RECOVERY CLAIM (ADR 0259 decision 3): the one statement also asserts that no drainer lease is live at `now` and that the control is `active` at `generation`. The ordinary handover, park and wake swaps pass no claim and
+// are unchanged.
+const CLAIM_GUARD=" AND NOT EXISTS (SELECT 1 FROM projection_run l WHERE l.projection='catalog_enrichment' AND l.lease_id IS NOT NULL AND l.lease_until>?) AND EXISTS (SELECT 1 FROM catalog_enrichment_control c WHERE c.id=1 AND c.state='active' AND c.generation=?)";
+export async function casRunRecord(env,before,next,claim=null){
  const body=text(next);
  if(!before.exists){
-  await env.DB.prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO NOTHING').bind(RUN_PROJECTION,body).run();
+  if(claim)await env.DB.prepare("INSERT INTO projection_run (projection,summary_json) SELECT ?,? WHERE 1=1"+CLAIM_GUARD+" ON CONFLICT(projection) DO NOTHING").bind(RUN_PROJECTION,body,claim.now,claim.generation).run();
+  else await env.DB.prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO NOTHING').bind(RUN_PROJECTION,body).run();
  }else{
-  await env.DB.prepare('UPDATE projection_run SET summary_json=? WHERE projection=? AND summary_json IS ?').bind(body,RUN_PROJECTION,before.text).run();
+  await env.DB.prepare('UPDATE projection_run SET summary_json=? WHERE projection=? AND summary_json IS ?'+(claim?CLAIM_GUARD:'')).bind(body,RUN_PROJECTION,before.text,...(claim?[claim.now,claim.generation]:[])).run();
  }
  const after=await env.DB.prepare('SELECT summary_json FROM projection_run WHERE projection=?').bind(RUN_PROJECTION).first();
  return after?.summary_json===body;
@@ -153,7 +157,7 @@ export async function kick(env,{clock}={}){
   // retired, or no live owner: claim the next instance id by compare-and-swap, then create it (idempotent by id)
   const seq=record.seq+1;
   const next={phase:'running',instance:instanceId(seq),seq,wakeAt:null,successor:null,at:now};
-  if(!await casRunRecord(env,run,next))continue;
+  if(!await casRunRecord(env,run,next,{now,generation:control.generation}))continue; // atomic recovery claim: exact record, no live lease, active control at the generation read above
   const created=await createInstance(env,next.instance);
   if(!created.ok){await casRunRecord(env,{exists:true,text:text(next)},{...next,phase:'retired',instance:null,at:now}).catch(()=>{});return {kicked:false,reason:created.reason};}
   return {kicked:true,mode:'created',instance:next.instance};

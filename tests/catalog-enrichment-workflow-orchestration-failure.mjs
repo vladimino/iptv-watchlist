@@ -188,6 +188,58 @@ const leaseStatement=sql=>/pragma_table_info\('projection_run'\) WHERE name='att
  assert.equal((await Store.acquireLease(n.env,{leaseId:'lease-offline-0001',now:T})).acquired,true);
 }
 
+// ---- the RECOVERY CLAIM of kick/reconcile is atomic too (record text, no live lease, control active at the generation), exercised through the real claim statement in both commit orders ----
+const claimStatement=sql=>/^UPDATE projection_run SET summary_json=\? WHERE projection=\? AND summary_json IS \?/.test(sql.trim())&&/NOT EXISTS/.test(sql);
+const liveLease=(file,id,until)=>sqlite(file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','${id}','${until}','${T}') ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until`);
+const Store=await import('../src/catalog-enrichment-store.js');
+{
+ // order A: an old Workflow takes the lease AFTER kick read the lease as free and BEFORE its claim commits: the claim refuses and the record is untouched
+ const w=world({films:2});await W.kick(w.env,{clock});
+ const old=record(w.file);const far=()=>new Date(Date.parse(T)+3600000).toISOString();
+ const stats=inject(w,[{when:claimStatement,mode:'hook',times:1,hook:async()=>liveLease(w.file,'lease-ce-00000001-0',new Date(Date.parse(T)+7200000).toISOString())}]);
+ const out=await W.kick(w.env,{clock:far});
+ assert.equal(stats.fired,1);assert.notEqual(out.mode,'created');assert.deepEqual(record(w.file),old,'the takeover did not overwrite the run record');assert.equal(w.created.length,1,'no second instance');
+}
+{
+ // order A2: the control generation moves between the read and the claim
+ const w=world({films:2});await W.kick(w.env,{clock});const old=record(w.file);const far=()=>new Date(Date.parse(T)+3600000).toISOString();
+ inject(w,[{when:claimStatement,mode:'hook',times:1,hook:async()=>sqlite(w.file,'UPDATE catalog_enrichment_control SET generation=generation+1,revision=revision+1')}]);
+ const out=await W.kick(w.env,{clock:far});
+ assert.notEqual(out.mode,'created');assert.deepEqual(record(w.file),old);
+}
+{
+ // order B: the claim commits first; the old instance's lease acquisition (owner-aware) is then refused and takes nothing
+ const w=world({films:2});await W.kick(w.env,{clock});const far=()=>new Date(Date.parse(T)+3600000).toISOString();
+ const out=await W.kick(w.env,{clock:far});assert.equal(out.mode,'created');assert.equal(out.instance,'ce-00000002');
+ const g=(await Store.readControl(w.env)).generation;
+ const refused=await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:far(),owner:{instance:'ce-00000001',generation:g}});
+ assert.deepEqual(refused,{acquired:false,reason:'not_owner'});
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL")[0].n,0);
+}
+{
+ // ordinary handover/park/wake swaps and an owner-less claim are unchanged (no claim guard): the unguarded swap succeeds over a live lease
+ const w=world({films:1});await W.kick(w.env,{clock});const run=await W.readRunRecord(w.env);
+ liveLease(w.file,'lease-x-00000001',new Date(Date.parse(T)+7200000).toISOString());
+ assert.equal(await W.casRunRecord(w.env,run,{...run.record,at:'2026-11-26T10:30:00.000Z'}),true);
+}
+{
+ // a STALE deterministic lease id (expired, left by an earlier acquisition) is never taken for a refused admission, even at expiry
+ const w=world({films:1});await W.kick(w.env,{clock});newer(w.file);
+ const g=(await Store.readControl(w.env)).generation;
+ liveLease(w.file,'lease-ce-00000001-0',new Date(Date.parse(T)-1000).toISOString());
+ const r=await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:g}});
+ assert.equal(r.acquired,false,'the stale row with the same id is not our acquisition');
+ // and the same id with a LIVE stale row of another until
+ liveLease(w.file,'lease-ce-00000001-0',new Date(Date.parse(T)+5).toISOString());
+ assert.equal((await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:g}})).acquired,false);
+}
+{
+ // legacy schema: a committed batch whose reply is lost makes acquireLease THROW (safe refusal: the caller does nothing; the unused lease expires), never a silent acquisition on a guess
+ const w=world({films:1});await W.kick(w.env,{clock});const g=(await Store.readControl(w.env)).generation;
+ const db=w.env.DB;w.env.DB=new Proxy(db,{get(t,prop){if(prop==='batch')return async(...a)=>{await t.batch(...a);throw new Error(OVERLOAD);};const v=t[prop];return typeof v==='function'?v.bind(t):v;}});
+ await assert.rejects(()=>Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:g}}),/film_person_unavailable/);
+}
+
 // ---- review P1.2: an UNKNOWN verdict is neither idle nor a seal (swallowed capability failure, and a FAILED attempt-generation read) ----
 {
  const afterRetire=/^UPDATE projection_run SET summary_json/;
