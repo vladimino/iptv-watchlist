@@ -64,7 +64,7 @@ async function readPins(db){
  }
  return {ratings,claimAuthority:await one(db,RECOVERY_READS.claimAuthority()),guard:await all(db,RECOVERY_READS.guard()),stage:await all(db,RECOVERY_READS.stage()),counts};
 }
-const stable=pins=>({ratings:pins.ratings&&{mode:pins.ratings.mode,cutover:pins.ratings.cutover},claimAuthority:pins.claimAuthority,guard:pins.guard,stage:pins.stage,counts:pins.counts});
+export const stable=pins=>({ratings:pins.ratings&&{mode:pins.ratings.mode,cutover:pins.ratings.cutover},claimAuthority:pins.claimAuthority,guard:pins.guard,stage:pins.stage,counts:pins.counts});
 async function readTables(db,pageSize){
  const out={};
  for(const table of Object.keys(RECOVERY_TABLES)){

@@ -4,6 +4,7 @@
 //  B package: plan verification, accounting, determinism, bounds, tamper evidence
 //  C scratch D1: apply, floor parity zero, replay, stale pins, conflicting rows, partial state, lost reply, atomic abort, stage guard, dormant reader
 //  D delta: concurrent legacy updates, regressions, removals, settlement
+//  H recovered-baseline delta (AIR-903): a saved capture is revalidated, then the accepted delta core runs on imported-row projections
 //  E recovery (AIR-903): the package commitment recomputed from readback rows of a scratch import, and every refusal
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
@@ -15,6 +16,7 @@ import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
 import {FREEZE_READS,isReadOnlyStatement,assembleFreezeBundle,collectFreezeRaw,rowSetDigest,manifestDigest,DOCUMENT_KEYS,RECORD_PREFIX} from '../src/personal-baseline-freeze.js';
 import {buildImportPackage,verifyPackage,verifyPlan,classifyChunk,createImportRun,verifyImported,planBaselineDelta,DEFAULT_CHUNK_STATEMENTS,GUARD_SQL} from '../src/personal-baseline-import.js';
 import {recoverBaselineCommitment,RECOVERY_TABLES} from '../src/personal-baseline-recovery.js';
+import {planRecoveredBaselineDelta,revalidateSavedCapture,projectFact} from '../src/personal-baseline-recovery-delta.js';
 import {collectRecoveryCapture,recoverFromCapture,checkRecoveryPreconditions,RECOVERY_READS,ACCEPTED_AIR_902} from '../src/personal-baseline-recovery-capture.js';
 import {observe,floorParity,readFilms} from '../src/personal-facts.js';
 import {world,markerSql,sql,rows,filmSql} from './personal-facts-support.mjs';
@@ -1105,9 +1107,9 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  assert.deepEqual(ev.baselineRows.history.map(h=>h.eventId),plan0.plannedHistory.map(h=>h.eventId));
  assert.deepEqual(ev.baselineRows.lineage.map(l=>l.legacyKey),plan0.lineage.map(l=>l.legacyKey));
  // the recovery module is dormant like the rest: no Worker source or build imports it
- assert.deepEqual(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!/^personal-baseline-recovery(-capture)?\.js$/.test(f)&&/personal-baseline-recovery/.test(fs.readFileSync('src/'+f,'utf8'))),[]);
+ assert.deepEqual(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!/^personal-baseline-recovery(-capture|-delta)?\.js$/.test(f)&&/personal-baseline-recovery/.test(fs.readFileSync('src/'+f,'utf8'))),[]);
  assert.ok(!/personal-baseline-recovery/.test(fs.readFileSync('build.mjs','utf8')));
- assert.ok(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&/personal-baseline-recovery-capture/.test(fs.readFileSync('src/'+f,'utf8'))).every(f=>f==='personal-baseline-recovery-capture.js'),'the capture is imported by no Worker source');
+ assert.ok(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&/personal-baseline-recovery-capture/.test(fs.readFileSync('src/'+f,'utf8'))).every(f=>/^personal-baseline-recovery-(capture|delta)\.js$/.test(f)),'the capture is imported by no Worker source');
 
  // ---- refusals: a changed, missing or extra row, a wrong identity, and every wrong pin ----
  const mutate=(fn)=>{const r=clone(read());fn(r);return r;};
@@ -1233,6 +1235,79 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
    assert.equal(un.result.reason,'capture_unstable');assert.equal(fs.existsSync(m3),false);
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
  }
+}
+
+// ================= H delta from a SAVED recovery capture (AIR-903) =================
+{
+ const MD=hex('7');
+ const pkgR=await buildImportPackage(plan0,{at:AT,manifestDigest:MD});
+ const accepted={pins:{planDigest:pkgR.planDigest,manifestId:pkgR.manifestId,manifestDigest:MD,at:AT,chunkStatements:pkgR.chunkStatements,packageDigest:pkgR.packageDigest,chunks:pkgR.chunks.length,rows:pkgR.accounting.rows},
+  counts:{personal_fact:plan0.plannedFacts.length,personal_floor:plan0.plannedFloors.length,personal_rating_history:plan0.plannedHistory.length,
+   personal_source_observation:plan0.sourceObservations.length+pkgR.accounting.counts.settledEvidence,personal_lineage:plan0.lineage.length}};
+ const w=scratch();await (await createImportRun(pkgR,plan0,{packageDigest:pkgR.packageDigest})).runAll(w.db);
+ const capture=await collectRecoveryCapture(w.db);
+ const {baselineRows,...summary}=await recoverFromCapture(capture,accepted);
+ // the file exactly as the operator writes it, parsed back from text (what the consumer really receives)
+ const text=JSON.stringify({kind:'recovery_capture',tables:capture.tables,evidence:summary})+'\n';
+ const saved=()=>JSON.parse(text);
+ const code=async fn=>{try{await fn();}catch(e){return e.code;}return 'no_error';};
+ const nextOf=async(mutate,id='freeze-902b')=>{const r=await rawLegacy();await mutate(r);return planOf(r,id);};
+
+ // the recovered base and the plan base give the SAME delta rules: identical row accounting, blockers and detail, with the recovered commitment in place of a plan digest
+ const nextSame=await nextOf(()=>{});
+ const viaPlan=await planBaselineDelta(plan0,nextSame),viaCapture=await planRecoveredBaselineDelta(text,nextSame,accepted);
+ assert.deepEqual(viaCapture.rows,viaPlan.rows);assert.deepEqual(viaCapture.blockers,viaPlan.blockers);assert.deepEqual(viaCapture.detail,viaPlan.detail);
+ assert.equal(viaCapture.safeForCatchUp,true);assert.equal(viaCapture.basePlanDigest,null);assert.equal(viaCapture.baseCommitment.packageDigest,pkgR.packageDigest);
+ assert.equal(viaCapture.baseCommitment.kind,'recovered_baseline');assert.equal(viaCapture.manifests.base,pkgR.manifestId);
+ assert.ok(Object.values(viaCapture.rows).every(r=>!r.added&&!r.removed&&!r.changed&&!r.regressed&&!r.immutableChanged),'planner-only fields (origin) never read as a change');
+ assert.ok('origin' in plan0.plannedFacts[0]&&!('origin' in projectFact(plan0.plannedFacts[0])),'the projection drops what was never imported');
+ assert.equal((await planRecoveredBaselineDelta(saved(),nextSame,accepted)).digest,viaCapture.digest,'deterministic, and a parsed object equals its text');
+
+ // a concurrent legacy re-rating and a superseded effective rating behave exactly as against the plan
+ const rerated=await nextOf(async r=>{
+  const key=RECORD_PREFIX+'tmdb-101.json';
+  const body=JSON.parse(r.documents.filter(d=>d.key===key).map(d=>d.body).join(''));
+  const o=await obs('tmdb-101','rating',5,T(9),'owner');body.rating=o;
+  body.ratingHistory.push({kind:'changed',recordedAt:T(9),value:5,observedAt:T(9),source:'owner',sourceRef:null,observationId:o.observationId,previous:{value:4,observedAt:SCAN_AT,source:'letterboxd_films_list',observationId:body.ratingHistory[0].observationId}});
+  r.documents=r.documents.filter(d=>d.key!==key).concat(docRows(key,body,'r2-new'));
+ });
+ const rp=await planBaselineDelta(plan0,rerated),rc=await planRecoveredBaselineDelta(text,rerated,accepted);
+ assert.deepEqual(rc.rows,rp.rows);assert.deepEqual(rc.detail,rp.detail);assert.deepEqual(rc.detail.facts.changed,['film:a|rating']);assert.equal(rc.safeForCatchUp,true);
+ // a row that vanished, moved backwards or was rewritten under the same identity blocks, as it does against a plan
+ const older=JSON.parse(JSON.stringify(plan0));
+ const fb=older.plannedFacts.find(f=>f.filmId==='film:b'&&f.kind==='rating');fb.observedAt=T(1);fb.observationId=hex('7');
+ {const {digest:_,...r}=older;older.digest=await sectionDigest(r);}
+ const back=await planRecoveredBaselineDelta(text,older,accepted);
+ assert.equal(back.safeForCatchUp,false);assert.ok(back.blockers.some(b=>b.reason==='moved_backwards'&&b.table==='facts'));
+ const dropped=JSON.parse(JSON.stringify(plan0));dropped.plannedHistory.pop();{const {digest:_,...r}=dropped;dropped.digest=await sectionDigest(r);}
+ const gone=await planRecoveredBaselineDelta(text,dropped,accepted);
+ assert.equal(gone.safeForCatchUp,false);assert.ok(gone.blockers.some(b=>b.table==='history'&&b.reason==='removed_since_baseline'));
+ // a later plan that does not verify is refused before anything is compared
+ const forged=JSON.parse(JSON.stringify(nextSame));forged.plannedFacts.pop();
+ assert.equal(await code(()=>planRecoveredBaselineDelta(text,forged,accepted)),'plan_digest_mismatch');
+
+ // the saved file is revalidated, never trusted: every kind of tampering is a typed refusal and nothing is compared
+ const bad=(fn)=>{const f=saved();fn(f);return code(()=>planRecoveredBaselineDelta(f,nextSame,accepted));};
+ assert.equal(await bad(f=>{f.kind='other';}),'capture_invalid');
+ assert.equal(await bad(f=>{delete f.evidence.capture;}),'capture_invalid');
+ assert.equal(await bad(f=>{f.tables.personal_fact.pop();}),'capture_rowset_mismatch','a dropped row');
+ assert.equal(await bad(f=>{f.tables.personal_fact[0].value=f.tables.personal_fact[0].value===5?4.5:5;}),'capture_rowset_mismatch','a changed row');
+ assert.equal(await bad(f=>{const t=f.tables.personal_fact;f.evidence.capture.rowSets.personal_fact='0'.repeat(64);}),'capture_rowset_mismatch','a wrong recorded row-set digest');
+ assert.equal(await bad(f=>{f.evidence.packageDigest=hex('5');}),'capture_summary_mismatch','a summary that does not match the rows');
+ assert.equal(await bad(f=>{f.evidence.rows+=1;}),'capture_summary_mismatch');
+ assert.equal(await bad(f=>{f.evidence.capture.pins.before.guard=[{id:1,ok:0}];}),'recovery_precondition');
+ assert.equal(await bad(f=>{f.evidence.capture.pins.before.stage=[{stage:'A',state:'open',generation:1,flip_generation:null}];}),'recovery_precondition');
+ assert.equal(await bad(f=>{f.evidence.capture.pins.after.counts.personal_lineage+=1;}),'capture_unstable');
+ {// rows that are consistent with their own digests but do not reproduce the accepted commitment (a recomputed digest set over altered rows)
+  const f=saved();f.tables.personal_fact[0].observed_at='2030-01-01T00:00:00.000Z';
+  f.evidence.capture.rowSets.personal_fact=await (await import('../src/personal-baseline-freeze.js')).rowSetDigest(f.tables.personal_fact);
+  assert.equal(await code(()=>revalidateSavedCapture(f,accepted)),'recovery_commitment_mismatch');
+ }
+ assert.equal(await code(()=>revalidateSavedCapture(text,{...accepted,pins:{...accepted.pins,packageDigest:hex('4')}})),'recovery_commitment_mismatch','the reviewed envelope decides, not the file');
+ assert.equal(await code(()=>revalidateSavedCapture('{not json',accepted)),'capture_invalid');
+ // dormant: no Worker source or build imports the delta consumer
+ assert.ok(!/personal-baseline-recovery-delta/.test(fs.readFileSync('build.mjs','utf8')));
+ assert.deepEqual(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='personal-baseline-recovery-delta.js'&&/personal-baseline-recovery-delta/.test(fs.readFileSync('src/'+f,'utf8'))),[]);
 }
 
 console.log('personal-baseline-import: ok');
