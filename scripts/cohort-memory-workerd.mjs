@@ -27,13 +27,28 @@ const state = fs.mkdtempSync(path.join(os.tmpdir(), 'air764-workerd-')), persist
 const env = {...process.env, WRANGLER_SEND_METRICS: 'false', CLOUDFLARE_API_TOKEN: '', CLOUDFLARE_ACCOUNT_ID: ''};
 const wranglerVersion = spawnSync(wrangler, ['--version'], {encoding: 'utf8', env}).stdout.trim().split('\n').pop();
 const compat = '2026-10-18';
-const configJson = {name: 'iptv-cohort-memory', main: path.join(repo, 'dist/server/index.js'), compatibility_date: compat, vars: {TMDB_API_READ_ACCESS_TOKEN: 't', EPG_CHECKPOINT_DB_OPTIONAL: 'standin'}, d1_databases: [{binding: 'DB', database_name: 'iptv', database_id: '00000000-0000-4000-8000-000000000764'}], r2_buckets: [{binding: 'BUCKET', bucket_name: 'iptv'}]};
+// --config standin (the #1638 matrix): dist/server/index.js with the EPG stand-in var. --config strict: the checked-in wrangler.jsonc entry (dist/server/workflow-entry.js), its vars
+// (PREDICTION_DB_REQUIRED and RATINGS_DB_REQUIRED on) and its Workflow bindings, with no stand-in var. Only what cannot run offline is replaced: the D1 and R2 ids point at local
+// state, the `ai` binding (remote only), the cron triggers and the version-metadata binding are dropped, and a dummy TMDB token is set (no outbound call is made).
+const configKind = arg('config', 'strict');
+if (!['strict', 'standin'].includes(configKind)) throw new Error('--config must be strict or standin');
+const prod = JSON.parse(fs.readFileSync(path.join(repo, 'wrangler.jsonc'), 'utf8'));
+const configJson = configKind === 'standin'
+  ? {name: 'iptv-cohort-memory', main: path.join(repo, 'dist/server/index.js'), compatibility_date: compat, vars: {TMDB_API_READ_ACCESS_TOKEN: 't', EPG_CHECKPOINT_DB_OPTIONAL: 'standin'}, d1_databases: [{binding: 'DB', database_name: 'iptv', database_id: '00000000-0000-4000-8000-000000000764'}], r2_buckets: [{binding: 'BUCKET', bucket_name: 'iptv'}]}
+  : {name: 'iptv-cohort-memory', main: path.join(repo, prod.main), compatibility_date: prod.compatibility_date, vars: {...prod.vars, TMDB_API_READ_ACCESS_TOKEN: 't'}, limits: prod.limits,
+     d1_databases: prod.d1_databases.map(item => ({...item, database_id: '00000000-0000-4000-8000-000000000764'})), r2_buckets: prod.r2_buckets, workflows: prod.workflows};
 fs.writeFileSync(config, JSON.stringify(configJson));
 const workerdVersion = JSON.parse(fs.readFileSync(path.join(repo, 'node_modules/workerd/package.json'), 'utf8')).version;
 const bundleSha = createHash('sha256').update(fs.readFileSync(path.join(repo, 'dist/server/index.js'))).digest('hex').slice(0, 16);
 const run = (args, label) => {const r = spawnSync(wrangler, args, {cwd: state, env, encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(label + ': ' + (r.stderr || r.stdout).slice(-800)); return r.stdout;};
 
-const dumped = spawnSync('sqlite3', [path.join(DUMP, mode + '.sqlite'), '.dump'], {encoding: 'utf8', maxBuffer: 1 << 29});
+// Strict mode only: the EPG checkpoint marker is `r2` in the cohort database (the retired arm that only the stand-in serves). Production has it at `d1`, so the copy of the
+// fixture is moved to `d1` generation 1, the state tests/epg-lifecycle-d1-route.mjs prepares; the other authority markers are left as the cohort case built them.
+const prepared = path.join(os.tmpdir(), 'air764-prepared-' + process.pid + '.sqlite');
+fs.copyFileSync(path.join(DUMP, mode + '.sqlite'), prepared);
+if (configKind === 'strict') {const r = spawnSync('sqlite3', [prepared, "UPDATE epg_checkpoint_authority SET mode='d1',generation=1 WHERE id=1; SELECT changes();"], {encoding: 'utf8'}); if (r.status !== 0 || r.stdout.trim() !== '1') throw new Error('cannot prepare the EPG checkpoint marker: ' + r.stderr + r.stdout);}
+process.on('exit', () => fs.rmSync(prepared, {force: true}));
+const dumped = spawnSync('sqlite3', [prepared, '.dump'], {encoding: 'utf8', maxBuffer: 1 << 29});
 if (dumped.status !== 0 || !dumped.stdout) throw new Error('cannot dump the fixture database: ' + String(dumped.stderr).slice(0, 300));
 const dump = dumped.stdout
   .split('\n').filter(line => !/^(BEGIN TRANSACTION|COMMIT|PRAGMA)/.test(line) && !/sqlite_sequence/.test(line)).join('\n');
@@ -83,14 +98,19 @@ const socket = new WebSocket(targets[0].webSocketDebuggerUrl, {headers: {Origin:
 await new Promise((resolve, reject) => {socket.onopen = resolve; socket.onerror = event => reject(new Error('inspector: ' + (event?.message || 'connection failed')));});
 let id = 0; const waiting = new Map();
 socket.onmessage = event => {const message = JSON.parse(event.data); if (message.id && waiting.has(message.id)) {waiting.get(message.id)(message.result || message.error); waiting.delete(message.id);}};
-const call = (method, params = {}) => new Promise(resolve => {const n = ++id; const timer = setTimeout(() => {waiting.delete(n); resolve(null);}, 5000); waiting.set(n, value => {clearTimeout(timer); resolve(value);}); socket.send(JSON.stringify({id: n, method, params}));});
+const call = (method, params = {}, limit = 5000) => new Promise(resolve => {const n = ++id; const timer = setTimeout(() => {waiting.delete(n); resolve(null);}, limit); waiting.set(n, value => {clearTimeout(timer); resolve(value);}); socket.send(JSON.stringify({id: n, method, params}));});
 const heap = async () => {const r = await call('Runtime.getHeapUsage'); return r && r.usedSize ? {used: r.usedSize, total: r.totalSize} : null;};
-// The oracle of the cohort case in tests/watchlist-routes.mjs, per mode: the exact id list and the cast of c0, c1001 (lists) and of the Finds offer tmdb_91.
+// The oracle, per mode and per Film. Control fixture (the `watchlist-cast-cohort` case of tests/watchlist-routes.mjs): Film c<i> has director d<i%2> and actor a<i%2>, except c1, which the case gives twelve
+// more actor credits and which is therefore left out of the exact cast comparison (its id and the hash stability are still checked). Fan-out fixtures (AIR764_FANOUT=e6|dense50) write the exact
+// canonical cast of every Film to oracle.json. Legacy mode serves the stored cast of the Watchlist snapshot, `stored-d<i%2>` and `stored-a<i%2>`, on every fixture. The Finds offer tmdb_91 has
+// the roster credits d0 and a0 on every fixture.
 const person = (id, name, holder) => ({id, name, holder, original: name});
-const ORACLE = {
-  canonical: {early: {directors: [person('d0', 'Режиссёр 0', 'person:d0')], actors: [person('a0', 'Актёр 0', 'person:a0')]}, late: {directors: [person('d1', 'Режиссёр 1', 'person:d1')], actors: [person('a1', 'Актёр 1', 'person:a1')]}, offer: {directors: [person('d0', 'Режиссёр 0', 'person:d0')], actors: [person('a0', 'Актёр 0', 'person:a0')]}},
-  legacy: {early: {directors: [{id: 'stored-d0', name: 'Stored director 0'}], actors: [{id: 'stored-a0', name: 'Stored actor 0'}]}, late: {directors: [{id: 'stored-d1', name: 'Stored director 1'}], actors: [{id: 'stored-a1', name: 'Stored actor 1'}]}, offer: {directors: [{id: 'actor/old', name: 'Legacy'}], actors: [{id: 'actor/old2', name: 'Stored'}]}}
-}[mode];
+const fixture = fs.existsSync(path.join(DUMP, 'oracle.json')) ? JSON.parse(fs.readFileSync(path.join(DUMP, 'oracle.json'), 'utf8')) : {kind: 'control'};
+const castFor = i => mode === 'legacy'
+  ? {directors: [{id: 'stored-d' + (i % 2), name: 'Stored director ' + (i % 2)}], actors: [{id: 'stored-a' + (i % 2), name: 'Stored actor ' + (i % 2)}]}
+  : fixture.canonical ? fixture.canonical['c' + i]
+  : i === 1 ? null : {directors: [person('d' + (i % 2), 'Режиссёр ' + (i % 2), 'person:d' + (i % 2))], actors: [person('a' + (i % 2), 'Актёр ' + (i % 2), 'person:a' + (i % 2))]};
+const OFFER = mode === 'legacy' ? {directors: [{id: 'actor/old', name: 'Legacy'}], actors: [{id: 'actor/old2', name: 'Stored'}]} : {directors: [person('d0', 'Режиссёр 0', 'person:d0')], actors: [person('a0', 'Актёр 0', 'person:a0')]};
 const LIST_IDS = ['w1', ...Array.from({length: 1100}, (_, i) => 'c' + i), 'new1'];
 const castOf = film => film && {directors: film.directors, actors: film.actors};
 const check = (route, body, status) => {
@@ -101,20 +121,65 @@ const check = (route, body, status) => {
 const checkInto = (route, body, status, bad) => {
   if (status !== 200) return bad('status ' + status);
   if (!body) return bad('body is not JSON');
-  const films = body.films, byId = id => (films || []).find(f => f.id === id);
+  const films = body.films;
   if (route === '/api/catalog/available') {
     if (JSON.stringify((films || []).map(f => f.id)) !== JSON.stringify(['tmdb_91'])) bad('ids ' + JSON.stringify((films || []).map(f => f.id)));
-    else if (JSON.stringify(castOf(byId('tmdb_91'))) !== JSON.stringify(ORACLE.offer)) bad('offer cast differs from the oracle');
+    else if (JSON.stringify(castOf(films[0])) !== JSON.stringify(OFFER)) bad('offer cast differs from the oracle');
     return;
   }
   if (JSON.stringify((films || []).map(f => f.id)) !== JSON.stringify(LIST_IDS)) return bad('the id list differs from the oracle (' + (films || []).length + ' films)');
-  if (JSON.stringify(castOf(byId('c0'))) !== JSON.stringify(ORACLE.early)) bad('c0 cast differs from the oracle');
-  if (JSON.stringify(castOf(byId('c1001'))) !== JSON.stringify(ORACLE.late)) bad('c1001 cast differs from the oracle');
+  let wrong = 0, first = null;
+  for (let i = 0; i < 1100; i++) {
+    const want = castFor(i);
+    if (!want) continue;
+    if (JSON.stringify(castOf(films[i + 1])) !== JSON.stringify(want)) {wrong++; first ??= 'c' + i;}
+  }
+  if (wrong) bad(wrong + ' cohort Films differ from the oracle cast, the first is ' + first);
 };
+// Allocation volume by phase of the cast read. Each profile node is counted once, in the first matching phase of its call path.
+const PHASES = [
+  ['catalogFilmIdentityProofs', 'identity proofs (catalogFilmIdentityProofs, run twice)'],
+  ['projectCastRows', 'cast projection (names, per-film view)'],
+  ['readBatch', 'credit batches (D1 result rows of CREDIT_SELECTION_SQL)'],
+  ['catalogEmbeddedCast', 'other cast phases (maps, claims, redirects, rechecks)'],
+  ['catalogMemberProjectionsFromD1', 'member projection'],
+];
+const frame = node => (node.callFrame.functionName || '(anonymous)') + ' ' + (node.callFrame.url || '').split('/').pop() + ':' + node.callFrame.lineNumber;
+function attribute(head) {
+  const byPhase = new Map(), byFunction = new Map(), byOrigin = new Map(); let total = 0, nodes = 0;
+  const walk = (node, path) => {
+    nodes++;
+    const names = path.concat(node.callFrame.functionName || '');
+    const own = node.selfSize || 0;
+    if (own) {
+      total += own;
+      const leaf = node.callFrame.functionName || '(anonymous)';
+      let phase = (PHASES.find(([name]) => names.includes(name)) || [])[1];
+      if (!phase) phase = /stringify|JSON|toJSON|json/i.test(names.join('|')) ? 'serialization and response (JSON)' : 'rest of the route (not under the cast read)';
+      byPhase.set(phase, (byPhase.get(phase) || 0) + own);
+      const url = node.callFrame.url || '';
+      const origin = /d1-api/.test(url) ? 'D1 binding result decoding (workerd d1-api)' : /workflow-entry|index\.js/.test(url) ? 'application code (bundle)' : 'runtime and builtins (V8, join, JSON, native)';
+      byOrigin.set(origin, (byOrigin.get(origin) || 0) + own);
+      const key = frame(node); byFunction.set(key, (byFunction.get(key) || 0) + own);
+    }
+    for (const child of node.children || []) walk(child, names);
+  };
+  walk(head, []);
+  const top = map => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name, bytes]) => ({name, MiB: +(bytes / 1048576).toFixed(2), share: +(bytes / total).toFixed(3)}));
+  return {sampledAllocatedMiB: +(total / 1048576).toFixed(1), nodes, byPhase: top(byPhase), byOrigin: top(byOrigin), topSelfFunctions: top(byFunction), samplingIntervalBytes: 4096, caveat: 'allocation volume incl. collected objects, sampled; not retained heap; profiler overhead included'};
+}
 const mb = bytes => +(bytes / 1048576).toFixed(1);
 const fresh = await heap();
 if (!fresh) fail('the inspector returned no heap usage for the fresh isolate');
 const base = `http://127.0.0.1:${port}`;
+// --profile: V8 sampling heap profiler through the inspector over all rounds (allocation VOLUME by call path, including objects the GC already collected; it is not retained memory and not
+// isolate accounting). The sampler costs time and memory itself, so a profiled run is never the source of a heap figure: the sampled used/committed figures come from unprofiled runs.
+const profiling = process.argv.includes('--profile');
+if (profiling) {
+  await call('HeapProfiler.enable');
+  const started = await call('HeapProfiler.startSampling', {samplingInterval: 4096, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true});
+  if (started === null) fail('HeapProfiler.startSampling did not answer');
+}
 const ids = {}, answers = [];
 if (!validSample(fresh)) fail('the fresh isolate heap sample is invalid: ' + JSON.stringify(fresh));
 let peakUsed = fresh.used, peakTotal = fresh.total, samples = 0, maxGap = 0, missedSamples = 0;
@@ -137,8 +202,23 @@ for (let round = 0; round < rounds; round++) {
   running = false; await sampler;
   answers.push({round, wallMs: Date.now() - t0, results: done});
 }
+let attribution = null;
+if (profiling) {
+  const stopped = await call('HeapProfiler.stopSampling', {}, 60000);
+  if (!stopped?.profile?.head) fail('HeapProfiler.stopSampling returned no profile');
+  attribution = attribute(stopped.profile.head);
+}
 const flat = answers.flatMap(a => a.results);
 const problems = [...validateResults(flat, rounds * copies * ROUTES[scenario].length), ...validateRoundSamples(roundSamples, rounds)];
+// --settle: after the last round, no request is sent and the heap is read every 250 ms for 5 s. A value below the peak shows that V8 collected between requests; it is not a forced GC and not
+// a retained-set measurement (the inspector cannot force one here), and a flat value shows only that no collection happened in that window.
+let settle = null;
+if (process.argv.includes('--settle')) {
+  const series = [];
+  for (let i = 0; i < 20; i++) {await new Promise(r => setTimeout(r, 250)); const h = await heap(); if (validSample(h)) series.push(h);}
+  if (series.length < 10) fail('the settle window produced only ' + series.length + ' valid samples');
+  settle = {samples: series.length, firstUsedMiB: mb(series[0].used), minUsedMiB: mb(Math.min(...series.map(h => h.used))), lastUsedMiB: mb(series.at(-1).used), lastCommittedMiB: mb(series.at(-1).total)};
+}
 const afterState = fingerprint(), changed = Object.keys({...before, ...afterState}).filter(key => before[key] !== afterState[key]);
 const after = afterState;
 const summary = {mode, scenario, copies, rounds, wrangler: wranglerVersion, compatibilityDate: compat, node: process.version,
@@ -146,8 +226,8 @@ const summary = {mode, scenario, copies, rounds, wrangler: wranglerVersion, comp
   statuses: flat.map(r => r.status), parsedAll: flat.every(r => r.parsed), validSamplesPerRound: roundSamples.map(list => list.filter(validSample).length), wallMs: answers.map(a => a.wallMs),
   perRoute: Object.fromEntries([...new Set(flat.map(r => r.route))].map(route => {const rs = flat.filter(r => r.route === route); return [route, {films: rs[0].films, bytes: rs[0].bytes, idsHash: [...new Set(rs.map(r => r.idsHash))], castHash: [...new Set(rs.map(r => r.castHash))], msMin: Math.min(...rs.map(r => r.ms)), msMax: Math.max(...rs.map(r => r.ms))}];})),
   comparedD1Tables: Object.keys(before).length - 1, r2Index: before['r2:index'], noObservedStateChange: changed.length === 0, changed, missedSamples,
-  workerd: workerdVersion, entry: 'dist/server/index.js (not the deployed workflow-entry.js)', bundleSha256: bundleSha, vars: Object.keys(configJson.vars),
-  ok: problems.length === 0 && changed.length === 0, problems: [...new Set(problems)].slice(0, 8),
+  workerd: workerdVersion, fixture: {kind: fixture.kind, ...(fixture.stats || {})}, config: configKind, entry: path.relative(repo, configJson.main), compatibilityDate: configJson.compatibility_date, bundleSha256: bundleSha, workflows: (configJson.workflows || []).length, vars: Object.keys(configJson.vars),
+  attribution, settle, ok: problems.length === 0 && changed.length === 0, problems: [...new Set(problems)].slice(0, 8),
   unobserved: ['external memory', 'ArrayBuffer memory', 'total isolate accounting', 'forced-GC retained heap']};
 console.log(JSON.stringify(summary));
 socket.close(); stop();
