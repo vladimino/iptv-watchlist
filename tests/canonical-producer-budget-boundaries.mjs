@@ -29,7 +29,6 @@ const boundaryShapes=traces=>{
 boundaryShapes(await boundaryAt(2100));
 await nonFunctional('canonical-producer-budget-boundary-2300',async()=>{
  boundaryShapes(await boundaryAt(2300));
- assert.ok(true,'limit 2300 repeats the three boundary shapes');
 });
 // ADR 0238 decision 4: a REOPEN keeps counting epochs, and under a proven new schema no recoverable path is bounded by the epoch: the re-published run completes at the narrow limit.
 {
