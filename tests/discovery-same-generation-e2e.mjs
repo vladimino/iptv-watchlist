@@ -12,6 +12,8 @@ import * as PublishedEpg from '../src/published-epg.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {admitDiscoveryFilms,discoveryAdmissionRegistry,DISCOVERY_ORIGIN} from '../src/canonical-discovery-admission-producer.js';
+import {reconcileReceipts} from '../src/canonical-receipts.js';
 
 const verified=extra=>({status:'verified',filmId:'member-1',tmdbId:'101',identitySource:'tmdb_detail',anchor:[90],evidenceKey:'film r|2001|90|c:1',...extra});
 
@@ -242,7 +244,8 @@ const workflowOf=async w=>(await w.context.readWorkflowState(w.env)).record;
  const w=await world({durations:[90,96],decision:null});await seedSame(w,{workflow:{phase:'running',recovery:null}});
  const plan=value=>JSON.parse(JSON.stringify(w.context.refusalWritePlan(value)));
  assert.deepEqual(plan({permit:'refused',reason:'owner_investigation'}),{write:true});
- assert.deepEqual(plan({permit:'refused',reason:'lease_live',viaSnapshot:true}),{write:true});
+ assert.deepEqual(plan({permit:'refused',reason:'lease_live',cause:'lease_live',viaSnapshot:true}),{write:true},'a live foreign lease of a coherent snapshot keeps the legacy wait');
+ for(const cause of ['continuation_changed','workflow_state','not_owner','backoff'])assert.deepEqual(plan({permit:'refused',reason:'backoff',cause,viaSnapshot:true}),{write:false},cause+' is changed context: no write');
  assert.deepEqual(plan({permit:'refused',reason:'owner_investigation',viaSnapshot:true}),{write:false});
  assert.deepEqual(plan({permit:'refused',reason:'authority_unavailable',viaSnapshot:true,unproved:true}),{write:false},'an unavailable snapshot is never written');
  assert.deepEqual(plan({permit:'refused',reason:'backoff',viaSnapshot:true,drift:true}),{write:false},'drift between the two reads is never written');
@@ -369,5 +372,237 @@ const snapshotRead=/published_epg_generation WHERE programme_run_id=\(SELECT/;
   const evidence=await witnessOf(args);
   assert.equal(evidence.ok,false,name);if(cause)assert.equal(evidence.cause,cause,name+' '+JSON.stringify(evidence));assert.equal(evidence.witness,undefined,name+' must carry no witness');
  }
+}
+
+// 11. P1.1a / P1.2a: a refusal never writes an unpinned or stale state, armed or not, and a stable refusal is never written over a context that moved since the caller's read.
+// Every assertion compares the FULL Workflow row (revision and payload), not only the hold.
+{
+ const rowEquals=(file,before,note)=>assert.deepEqual(wfRow(file),before,note);
+ const bumpWorkflow=(file,patch)=>{const row=wfRow(file),record=JSON.parse(row.payload_json);Object.assign(record,patch(record));sql(file,`UPDATE discovery_workflow SET payload_json=${lit(JSON.stringify(record))}, revision=revision+1 WHERE id=1`);};
+ const failSnapshotMutation=(w,mutate)=>{let fired=false;w.hook.fn=statements=>{if(!fired&&statements.some(item=>snapshotRead.test(item.text))){fired=true;mutate(w);}};return ()=>{w.hook.fn=null;return fired;};};
+ // (a) The continuation moves between the pre-read and the snapshot: continuation_changed is context contention. The verdict is `backoff`/`continuation_changed`, the plan writes
+ // nothing, and the real loop re-evaluates afresh (the retry sees the moved continuation coherently) instead of persisting a wait from the stale refusal.
+ { const w=await world({durations:[90,96],decision:null});const seeded=await seedSame(w);const before=wfRow(w.file);
+   const done=failSnapshotMutation(w,x=>{const row=continuationOf(x.file);row.at=iso(Date.now()-30000);sql(x.file,`UPDATE discovery_continuation SET payload_json=${lit(JSON.stringify(row))}, revision=revision+1 WHERE id=1`);sql(x.file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');});
+   const verdict=await w.context.interruptedRecoveryFacts(w.env,{now:Date.now(),current:seeded.cont,lease:await w.env.BUCKET.get('epg/resolver-lease.json').then(()=>null).catch(()=>null),published:RUN,programmeRunId:RUN,admission:{kind:'gate',owner:OWNER}});
+   assert.equal(done(),true);assert.equal(verdict.permit,'refused',JSON.stringify(verdict));assert.equal(verdict.cause,'continuation_changed');
+   assert.deepEqual(JSON.parse(JSON.stringify(w.context.refusalWritePlan(verdict))),{write:false},'changed context is never written');
+   rowEquals(w.file,before,'the evaluation itself wrote nothing');
+ }
+ // (b) The same owner arms a future delay between the gate's read and the snapshot, and the status is malformed: the context moved, so no hold replaces the scheduled recovery.
+ { const w=await world({durations:[90,96],decision:null});await seedSame(w,{status:{finishedAt:'not a date'}});
+   const done=failSnapshotMutation(w,x=>bumpWorkflow(x.file,record=>({recovery:{...record.recovery,dueAt:iso(Date.now()+3600000)}})));
+   const out=await loop(w);assert.equal(done(),true);const after=await workflowOf(w);
+   assert.equal(after.recovery.hold,undefined,'no hold over a newly armed delay: '+out.names.join()+JSON.stringify(after.recovery));assert.ok(Date.parse(after.recovery.dueAt)>Date.now(),'the scheduled recovery is kept');
+ }
+ // (c) A moved noted checkpoint at the completed-instance reconcile: no witness, no hold, row unchanged.
+ { const w=await world({durations:[90,96],decision:null});
+   await seedSame(w,{status:{finishedAt:'not a date'},workflow:{phase:'running',recovery:{attempts:1,reason:'interrupted',at:iso(Date.now()-60000),dueAt:iso(Date.now()-1000),quarantined:false,checkpoint:{hopId:'older-hop',interruptions:1,at:iso(Date.now()-90000)}}}});
+   const state=await w.context.readWorkflowState(w.env),before=wfRow(w.file);
+   const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');
+   rowEquals(w.file,before,'a mismatched note defers: '+JSON.stringify(out));
+ }
+ // (d) The armed reconcile on every dedicated verdict kind. A stable refusal with its witness keeps the delay and is written against the witness (pointer movement at commit loses the
+ // write); a malformed ring and a drifted continuation write nothing.
+ const armed=()=>({attempts:1,reason:'interrupted',at:iso(Date.now()-60000),dueAt:iso(Date.now()+3600000),quarantined:false,checkpoint:{hopId:DEAD_HOP,interruptions:2,at:iso(Date.now()-60000)}});
+ const armedWorld=async(status={},workflowExtra={})=>{const w=await world({durations:[90,96],decision:null});await seedSame(w,{status,workflow:{phase:'running',recovery:armed(),...workflowExtra}});return w;};
+ { const w=await armedWorld({finishedAt:'not a date'});const state=await w.context.readWorkflowState(w.env);
+   const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');
+   const after=await workflowOf(w);assert.equal(out?.reason,'recovery_waiting',JSON.stringify(out));assert.equal(after.recovery.hold,undefined);assert.equal(after.recovery.dueAt,state.record.recovery.dueAt,'the armed delay is kept');assert.equal(after.phase,'stopped');
+ }
+ { const w=await armedWorld({finishedAt:'not a date'});const state=await w.context.readWorkflowState(w.env),before=wfRow(w.file);let fired=false;
+   w.hook.fn=statements=>{if(!fired&&statements.some(item=>/UPDATE discovery_workflow/.test(item.text))){fired=true;sql(w.file,'UPDATE published_epg_authority SET generation=generation+1 WHERE id=1');}};
+   const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');w.hook.fn=null;
+   assert.equal(fired,true);assert.equal(out?.reason,'write_conflict',JSON.stringify(out));rowEquals(w.file,before,'the armed stable refusal is bound to its witness (pointer moved at commit)');
+ }
+ { const w=await armedWorld({});await w.env.BUCKET.put(DIAG,JSON.stringify({recent:'not an array'}));const state=await w.context.readWorkflowState(w.env),before=wfRow(w.file);
+   const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');
+   rowEquals(w.file,before,'the armed malformed ring writes nothing: '+JSON.stringify(out));
+ }
+ { const w=await armedWorld({});const state=await w.context.readWorkflowState(w.env),before=wfRow(w.file);
+   const done=failSnapshotMutation(w,x=>{const row=continuationOf(x.file);row.hopId='other-dead-hop';sql(x.file,`UPDATE discovery_continuation SET payload_json=${lit(JSON.stringify(row))}, revision=revision+1 WHERE id=1`);sql(x.file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');});
+   const out=await w.context.reconcileInterruptedCompletion(w.env,state.record,state,RUN,'complete');assert.equal(done(),true);
+   rowEquals(w.file,before,'the armed continuation drift writes nothing: '+JSON.stringify(out));
+ }
+}
+
+const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
+const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
+const ADMISSION_D1="UPDATE letterboxd_admission_authority SET mode='closed',generation=1 WHERE id=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-11-25T10:00:00.000Z' WHERE id=1;";
+const canonicalOpen=file=>{
+ sql(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+ sql(file,VERIFY);
+ sql(file,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1");
+ sql(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+ sql(file,BASELINE+ADMISSION_D1);
+};
+const count=(file,table,where='1=1')=>Number(sql(file,`SELECT COUNT(*) AS n FROM ${table} WHERE ${where}`)[0].n);
+const admissionPayload=(id,tmdb,title)=>JSON.stringify({id,tmdbId:String(tmdb),canonicalIdentity:'tmdb:'+tmdb,title,original:title,originalTitle:title});
+const canonicalCounts=file=>JSON.stringify(['film','film_external_id','canonical_revision','canonical_write_receipt'].map(table=>count(file,table)));
+
+// 12. ADR 0261 test item 6 (old owner), on the REAL writers: a delayed Discovery-fenced write of the previous owner (its lease, the real routeWrite/writeStatus) lands only while its lease is
+// live (before the takeover), where the fresh snapshot of the recovery observes it; once its lease expired, or after the takeover, the fence refuses it; a non-lease compare-and-swap
+// write with a stale revision after the opening is refused by its own revision; and the recovery makes no duplicate durable effect.
+{
+ const w=await world({durations:[90,96],decision:null});await seedSame(w);
+ const old={DB:d1Standin(w.file),BUCKET:w.env.BUCKET,discoveryLease:null};
+ const L1=(await Authority.acquireLease(old,{programmeRunId:RUN})).lease;old.discoveryLease=L1;
+ // While the old owner's lease is live the recovery is refused (transient), never a hold: nothing runs.
+ const live={};await w.advance_with({recoverInterrupted:true,recoveryOwner:OWNER,trace:live});
+ assert.equal(live.interruptedRecovery.permit,'refused');assert.equal(decisions(w.file),0);assert.equal(continuationOf(w.file).hopId,DEAD_HOP);
+ // The delayed batch lands while its lease is live: the status of the old owner becomes the same-generation unfinished status the recovery then evaluates.
+ const record={programmeRunId:RUN,hopId:'old-owner-hop',startedAt:iso(Date.now()-3600000),at:iso(Date.now()-3000000),stage:'partial',checkpoint:'cheap_pass'};
+ await Authority.routeWrite(old,'epg/discovery-status.json',record,{lease:L1});
+ assert.equal(statusRun(w.file),RUN);
+ // Its lease expires (still named by the row): the same real writer is now refused by the fence and the status is unchanged.
+ sql(w.file,'UPDATE discovery_lease SET expires_at=0 WHERE id=1');
+ const before=JSON.stringify(sql(w.file,'SELECT payload_json FROM discovery_status WHERE id=1'));
+ await assert.rejects(Authority.routeWrite(old,'epg/discovery-status.json',{...record,hopId:'delayed-after-expiry'},{lease:L1}));
+ assert.equal(JSON.stringify(sql(w.file,'SELECT payload_json FROM discovery_status WHERE id=1')),before,'an expired lease cannot write');
+ // The recovery takes over on the facts the landed write produced (the old owner hop's unfinished status), opens the hop and settles a chunk.
+ const trace={};w.hook.log=[];await w.advance_with({recoverInterrupted:true,recoveryOwner:OWNER,trace});w.hook.log=null;
+ assert.equal(trace.interruptedRecovery.proof,'same_generation_unfinished',JSON.stringify(trace.interruptedRecovery));assert.ok(decisions(w.file)>0);
+ // After the takeover the old owner's delayed batch fails (the lease row names the successor and the generation moved).
+ const afterTakeover=JSON.stringify(sql(w.file,'SELECT payload_json FROM discovery_status WHERE id=1'));
+ await assert.rejects(Authority.routeWrite(old,'epg/discovery-status.json',{...record,hopId:'delayed-after-takeover'},{lease:L1}));
+ assert.equal(JSON.stringify(sql(w.file,'SELECT payload_json FROM discovery_status WHERE id=1')),afterTakeover);
+ // A non-lease CAS write (the continuation) of the old owner with a revision older than the opening is refused by its own revision.
+ const revision=Number(sql(w.file,'SELECT revision FROM discovery_continuation WHERE id=1')[0].revision);
+ const stale=await Authority.writeContinuation(old,{...continuationOf(w.file),remainingChunks:99},'d1:'+(revision-1));
+ assert.equal(stale.saved,false,'a stale revision after the opening loses its own compare-and-swap');assert.notEqual(continuationOf(w.file).remainingChunks,99);
+ // No duplicate durable effects of the recovery run: one decision per observation key, one admission per film.
+ assert.equal(count(w.file,'discovery_decision'),Number(sql(w.file,'SELECT COUNT(DISTINCT observation_key) AS n FROM discovery_decision')[0].n));
+ assert.equal(count(w.file,'discovery_admission'),Number(sql(w.file,'SELECT COUNT(DISTINCT film_id) AS n FROM discovery_admission')[0].n));
+}
+
+// 13. ADR 0261 test items 6-7 (canonical Film admission and its localization catch-up), on the SAME database after a real recovery chunk: the successor admits one Film and one claim; the
+// delayed replay of the previous hop (same operation key) adds nothing; a moved source fails the in-batch current-source witness; a lost commit response is resolved by readback by operation key,
+// never by a second Film; two concurrent callers (receipt contention) leave one Film and one claim.
+{
+ const w=await world({durations:[90,96],decision:null});await seedSame(w);
+ const trace={};await w.advance_with({recoverInterrupted:true,recoveryOwner:OWNER,trace});
+ assert.equal(trace.interruptedRecovery.proof,'same_generation_unfinished');
+ // The recovered database holds the dying hop's observation; the verified admission of the film is what the canonical writer consumes.
+ if(!sql(w.file,"SELECT film_id FROM discovery_admission WHERE media_kind='movie' AND tmdb_id='101'").length)sql(w.file,`INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES ('tmdb_101','101','movie','tmdb:101','film r|2001',${lit(RUN)},1,'current',${lit(admissionPayload('tmdb_101',101,'Film R'))})`);
+ const admission=sql(w.file,"SELECT film_id, tmdb_id, payload_json FROM discovery_admission WHERE state='current' AND media_kind='movie' AND tmdb_id='101'")[0];
+ assert.ok(admission,'the verified admission exists');
+ canonicalOpen(w.file);
+ const payload=JSON.parse(admission.payload_json);
+ const entry={id:admission.film_id,tmdbId:String(admission.tmdb_id),canonicalIdentity:'tmdb:'+admission.tmdb_id,title:payload.title||'Film R'};
+ const SOON=()=>new Date(Date.now()+120000).toISOString();
+ const envFor=(options)=>({DB:d1Standin(w.file,options)});
+ const call=(env,extra={})=>admitDiscoveryFilms(env,{films:{[entry.id]:entry},written:[entry.id],now:SOON,routeSkipMs:0,sweepLimit:0,localizationLimit:0,...extra});
+ const first=await call(envFor());assert.equal(first.state,'done',JSON.stringify(first));assert.equal(first.applied,1,JSON.stringify(first));
+ assert.equal(count(w.file,'film','id='+lit('film:tmdb:'+admission.tmdb_id)),1);const once=canonicalCounts(w.file);
+ // The delayed replay of the previous hop and a second successor call: nothing is added (idempotent by operation key, no duplicate Film, claim or receipt).
+ for(let i=0;i<2;i++){const replay=await call(envFor());assert.equal(replay.applied,0,JSON.stringify(replay));assert.equal(canonicalCounts(w.file),once,'replay '+i+' adds no durable effect');}
+ // A moved source: a second observation whose admission row is superseded between the plan and the batch is never written.
+ sql(w.file,`INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES ('tmdb_202','202','movie','tmdb:202','film x|2002',${lit(RUN)},1,'current',${lit(admissionPayload('tmdb_202',202,'Film Two'))})`);
+ const e2={id:'tmdb_202',tmdbId:'202',canonicalIdentity:'tmdb:202',title:'Film Two'};
+ let moved=false;
+ const out=await admitDiscoveryFilms(envFor({onBatch:async statements=>{if(!moved&&statements.some(item=>/INSERT INTO film \(/.test(item.text))){moved=true;sql(w.file,"UPDATE discovery_admission SET state='superseded' WHERE tmdb_id='202'");}}}),{films:{tmdb_202:e2},written:['tmdb_202'],now:SOON,routeSkipMs:0,sweepLimit:0,localizationLimit:0});
+ assert.equal(moved,true,JSON.stringify(out));assert.equal(count(w.file,'film','id='+lit('film:tmdb:202')),0,'a moved source never creates the Film');
+ // A lost commit response: the batch is applied but the caller sees an error; the retry resolves by readback by operation key and never creates a second Film or claim.
+ sql(w.file,"UPDATE discovery_admission SET state='current' WHERE tmdb_id='202'");
+ const real=d1Standin(w.file);let lose=true;
+ const lossy={DB:{...real,batch:async(...args)=>{const result=await real.batch(...args);if(lose&&JSON.stringify(args).includes('INSERT INTO film (')){lose=false;throw new Error('commit response lost');}return result;}}};
+ await admitDiscoveryFilms(lossy,{films:{tmdb_202:e2},written:['tmdb_202'],now:SOON,routeSkipMs:0,sweepLimit:0,localizationLimit:0}).catch(()=>null);
+ assert.equal(lose,false,'the lossy commit ran');
+ const settled=canonicalCounts(w.file);
+ await admitDiscoveryFilms(envFor(),{films:{tmdb_202:e2},written:['tmdb_202'],now:SOON,routeSkipMs:0,sweepLimit:5,localizationLimit:0});
+ await reconcileReceipts(envFor(),{operations:discoveryAdmissionRegistry(envFor(),SOON),origin:DISCOVERY_ORIGIN,limit:5,now:SOON}).catch(()=>null);
+ assert.equal(count(w.file,'film','id='+lit('film:tmdb:202')),1,'exactly one Film after the lost response');
+ assert.equal(count(w.file,'film_external_id','film_id='+lit('film:tmdb:202')+" AND scheme='tmdb'"),1,'exactly one claim');
+ assert.ok(count(w.file,'canonical_write_receipt',"state='applied'")>=2);void settled;
+ // Receipt contention: two concurrent callers for a third film leave one Film and one claim; the localization catch-up of the first film is still applied at most once.
+ sql(w.file,`INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES ('tmdb_303','303','movie','tmdb:303','film y|2003',${lit(RUN)},1,'current',${lit(admissionPayload('tmdb_303',303,'Film Three'))})`);
+ const e3={id:'tmdb_303',tmdbId:'303',canonicalIdentity:'tmdb:303',title:'Film Three'};
+ await Promise.all([admitDiscoveryFilms(envFor(),{films:{tmdb_303:e3},written:['tmdb_303'],now:SOON,routeSkipMs:0,sweepLimit:0,localizationLimit:5}).catch(()=>null),admitDiscoveryFilms(envFor(),{films:{tmdb_303:e3},written:['tmdb_303'],now:SOON,routeSkipMs:0,sweepLimit:0,localizationLimit:5}).catch(()=>null)]);
+ await admitDiscoveryFilms(envFor(),{films:{tmdb_303:e3},written:['tmdb_303'],now:SOON,routeSkipMs:0,sweepLimit:5,localizationLimit:5});
+ assert.equal(count(w.file,'film','id='+lit('film:tmdb:303')),1,'one Film under receipt contention');
+ assert.equal(count(w.file,'film_external_id','film_id='+lit('film:tmdb:303')+" AND scheme='tmdb'"),1,'one claim under receipt contention');
+ assert.equal(sql(w.file,"SELECT film_id FROM film_localization_source WHERE source='discovery' GROUP BY film_id HAVING COUNT(*)>1").length,0,'a derived localization obligation is applied at most once per film');
+}
+
+// 14. ADR 0261 test item 8, writer inventory. Static: every statement of the source that writes a pinned record (status, checkpoint, continuation, Workflow) lives in a function whose batch also
+// advances the discovery generation (or is the rearm batch, which does), and no module outside the authority writes those tables; the callers that reach the writers (the Workflow state
+// writer, the continuation writer, the rearm, and the wake/event visibility path) are exactly the known set, so a new writer path fails here and needs review. Dynamic: the wake/event path's
+// writer (`writeWorkflow`, called by src/discovery-event-visibility-d1.js) advances the pinned counter, so a recovery pinned on the earlier snapshot loses its write.
+{
+ const authoritySource=fs.readFileSync('src/discovery-authority.js','utf8');
+ const functions=authoritySource.split(/\n(?=(?:export )?(?:async )?function )/);
+ const writers=functions.filter(text=>/UPDATE discovery_(status|checkpoint|continuation|workflow)\b/.test(text));
+ assert.ok(writers.length>=4,'the writers were found: '+writers.length);
+ for(const text of writers)assert.ok(/generation=generation\+1/.test(text)||/generation=\?/.test(text.split('\n')[0]+text),'a pinned-record writer without a generation advance: '+text.slice(0,80));
+ const outside=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='discovery-authority.js').filter(name=>/(UPDATE|INSERT INTO|DELETE FROM) discovery_(status|checkpoint|continuation|workflow)\b/.test(fs.readFileSync('src/'+name,'utf8')));
+ assert.deepEqual(outside,[],'no module outside the authority writes a pinned record');
+ const callers=fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='discovery-authority.js').filter(name=>/(DiscoveryAuthority|Authority)\.(writeWorkflow|writeContinuation|rearmWatchlistDiscovery)\(|\bwriteWorkflow\(env/.test(fs.readFileSync('src/'+name,'utf8'))).sort();
+ assert.deepEqual(callers,['discovery-event-visibility-d1.js','discovery-workflow.js','discovery.js','watchlist-discovery-intent.js'],'the writer callers are the reviewed set: '+callers.join());
+ // Dynamic: the wake/event writer moves the generation.
+ const w=await world({durations:[90,96],decision:null});await seedSame(w);
+ const snapshot=await Authority.readRecoveryProofSnapshot(w.env);
+ const pins={generation:snapshot.authority.generation,pointer:{programmeRunId:snapshot.pointer.programmeRunId,generation:snapshot.pointer.generation},workflowRevision:snapshot.workflow.revision,continuationRevision:snapshot.continuation.revision,noLiveLease:true};
+ const state=await w.context.readWorkflowState(w.env);
+ const woke=await Authority.writeWorkflow(w.env,{...state.record,updatedAt:new Date().toISOString()},state.etag);
+ assert.equal(woke.saved,true,JSON.stringify(woke));
+ const after=await Authority.readRecoveryProofSnapshot(w.env);
+ assert.equal(after.authority.generation,snapshot.authority.generation+1,'the wake/event writer advanced the pinned counter');
+ const lost=await Authority.writeContinuation(w.env,{...continuationOf(w.file),at:iso(Date.now())},'d1:'+snapshot.continuation.revision,{recoveryPins:pins});
+ assert.equal(lost.saved,false);assert.equal(lost.pinConflict,true,'a recovery write pinned on the earlier snapshot loses after a wake/event write');
+}
+
+// 15. ADR 0261 test item 1 and the remaining refusal races on the real loop: a real held record -> held re-evaluation -> due tick -> successor creation carrying the recovery state -> the
+// actual Workflow loop (gate, note, pre/post lease) -> a settled useful chunk of the current generation, with a pointer move or a moved status identity between the pre- and post-lease
+// reads that must take the BUSY loop (no hold, attempts unchanged, lease released) before the lawful second admission. No duplicate durable effect.
+async function acceptanceSame({race}){
+ const w=await world({durations:[90,96],decision:null});
+ const creates=[];
+ w.env.DISCOVERY_WORKFLOW={async create(request){creates.push(JSON.parse(JSON.stringify(request)));return {id:request.id};},async get(){return {status:'running'};}};
+ const seeded=await seedSame(w,{workflow:{phase:'stopped',reason:'interrupted',recovery:null}});
+ const held={attempts:1,reason:'ineligible',at:seeded.cont.at,dueAt:null,quarantined:false,hold:'owner_investigation',checkpoint:{hopId:DEAD_HOP,interruptions:2,at:seeded.cont.at}};
+ const first=await w.context.readWorkflowState(w.env);
+ assert.equal((await Authority.writeWorkflow(w.env,{...seeded.wf,phase:'stopped',reason:'interrupted',recovery:held},first.etag)).saved,true);
+ const attemptsOf=async()=>(await w.context.readWorkflowState(w.env)).record?.recovery?.attempts??null;
+ w.hook.log=[];
+ const armed=await w.context.ensureDiscoveryWorkflow(w.env);
+ assert.equal(armed.reason,'recovery_waiting',JSON.stringify(armed));
+ const afterArm=(await w.context.readWorkflowState(w.env)).record;
+ assert.equal(afterArm.recovery.hold,undefined);assert.equal(afterArm.recovery.attempts,1);assert.equal(creates.length,0);
+ sql(w.file,`UPDATE discovery_workflow SET payload_json=json_set(payload_json,'$.recovery.dueAt',${lit(iso(Date.now()-1000))},'$.waitingUntil',${lit(iso(Date.now()-1000))}) WHERE id=1`);
+ const ticked=await w.context.ensureDiscoveryWorkflow(w.env);
+ assert.equal(ticked.started,true,JSON.stringify(ticked));assert.equal(creates.length,1);
+ const successor=creates[0].params;assert.equal(successor.series,1);
+ const startedRecord=(await w.context.readWorkflowState(w.env)).record;
+ assert.equal(startedRecord.instanceId,creates[0].id);assert.equal(startedRecord.recovery.attempts,1);assert.equal(startedRecord.recovery.hold,undefined);assert.equal(startedRecord.recovery.quarantined,false);
+ let fired=0;
+ const bump={
+  same_run:()=>sql(w.file,'UPDATE published_epg_authority SET generation=generation+1 WHERE id=1'),
+  status_hop:()=>{const record={programmeRunId:RUN,hopId:'moved-status-hop',startedAt:iso(Date.now()-3600000),at:iso(Date.now()-3000000),stage:'partial',checkpoint:'cheap_pass'};const text=JSON.stringify(record);sql(w.file,`UPDATE discovery_status SET payload_json=${lit(text)} WHERE id=1`);sql(w.file,`UPDATE discovery_checkpoint SET hop_id='moved-status-hop', payload_json=${lit(text)} WHERE id=1`);sql(w.file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');},
+ }[race];
+ if(race)w.hook.fn=statements=>{if(fired===0&&statements.some(item=>/UPDATE discovery_lease/.test(item.text))){fired++;bump();}};
+ const names=[],attempts=[];
+ const step={
+  async do(name,fn){names.push(name);return fn();},
+  async sleepUntil(name){
+   names.push(name);attempts.push(await attemptsOf());
+   const record=(await w.context.readWorkflowState(w.env)).record;
+   assert.equal(record.recovery?.hold,undefined,'no hold after a conflict');
+   assert.ok(Number(sql(w.file,'SELECT expires_at AS e FROM discovery_lease WHERE id=1')[0].e)<=Date.now(),'the lease is released');
+   assert.equal(continuationOf(w.file).hopId,DEAD_HOP,'no hop was opened by the conflicting pass');
+   assert.equal(decisions(w.file),0,'no write of the conflicting pass');
+  }
+ };
+ const result=await w.context.runDiscoveryWorkflow(w.env,{programmeRunId:RUN,series:1,chunkLimit:2},step).catch(e=>e);
+ return {w,names,attempts,result,hooklog:w.hook.log};
+}
+for(const race of [null,'same_run','status_hop']){
+ const r=await acceptanceSame({race});
+ assert.ok(r.names.some(n=>n.startsWith('interrupted-gate'))&&r.names.some(n=>n.startsWith('chunk')),String(race)+': '+r.names.join());
+ if(race){assert.ok(r.names.some(n=>n.startsWith('busy-sleep')),race+': the conflict took the busy loop: '+r.names.join()+JSON.stringify(r.result));assert.ok(!r.names.some(n=>n.startsWith('interrupted-refusal')),race+': '+r.names.join());assert.ok(r.attempts.every(a=>a===1),race+': '+JSON.stringify(r.attempts));}
+ assert.ok(decisions(r.w.file)>0,String(race)+': the lawful admission settled a useful chunk: '+r.names.join()+JSON.stringify(r.result));assert.equal(statusRun(r.w.file),RUN);assert.notEqual(continuationOf(r.w.file).hopId,DEAD_HOP);
+ assert.equal(count(r.w.file,'discovery_decision'),Number(sql(r.w.file,'SELECT COUNT(DISTINCT observation_key) AS n FROM discovery_decision')[0].n),'no duplicate decision');
+ const writers=r.hooklog.filter(batch=>batch.some(text=>/UPDATE (discovery_status|discovery_checkpoint|discovery_continuation|discovery_workflow)\b/.test(text)));
+ assert.ok(writers.length>0);for(const batch of writers)assert.ok(batch.some(text=>/UPDATE discovery_authority SET generation=generation\+1/.test(text)),String(race)+': a pinned-record batch without a generation advance');
 }
 console.log('discovery-same-generation-e2e: ok');

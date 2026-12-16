@@ -682,8 +682,10 @@ function refusalWritePlan(verdict){
  if(verdict.witness)return {write:true,pins:{recoveryPins:verdict.witness}};
  // An unproved snapshot (unavailable, unreadable, or drifted between the two reads) writes nothing: no hold, no wait, no attempt.
  if(verdict.drift||verdict.unproved)return {write:false,pins:undefined};
- // A retry-type refusal of a coherently read snapshot (live lease, backoff, ...) is a wait record derived from the fresh Workflow record (see refusalPatch).
- if(interruptedRetry(verdict.reason))return {write:true,pins:undefined};
+ // Only a genuinely coherent contention keeps the legacy wait record, derived from the fresh Workflow record (see refusalPatch): a live foreign lease, which the evidence checks after the
+ // continuation, the Workflow identity and the owner were attributed in the same snapshot. A moved continuation, Workflow state, owner or note, a not-yet-due delay and every unproved
+ // or malformed verdict defer without any write.
+ if(verdict.cause==='lease_live'||verdict.cause==='lease_lost')return {write:true,pins:undefined};
  return {write:false,pins:undefined};
 }
 // The refusal patch is derived from the Workflow record the write compare-and-swaps, never from an older read: a record that is quarantined at that revision keeps its recovery
@@ -1271,8 +1273,13 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  if(pins){const veto=await recoveryLateVeto(env,continuation);if(veto)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
  // Drift between the legacy pre-read and the coherent snapshot is never persisted as a hold: no write, a later tick evaluates afresh.
  if(verdict?.drift)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
- // An unproved dedicated snapshot (unavailable, unreadable or drifted) is deferred before any write, armed or not.
- if(verdict?.viaSnapshot&&(verdict.unproved||verdict.drift))return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ // The dedicated refusal plan is evaluated before EVERY write, armed or not: a stable refusal is written only against its witness (the existing delay is kept, bound to the evaluated
+ // revision), and an unproved, drifted, malformed or contended verdict defers without writing.
+ if(verdict?.viaSnapshot&&verdict.permit!=='eligible'){
+  const armedPlan=refusalWritePlan(verdict);
+  if(!armedPlan.write||!armedPlan.pins)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+  if(armedPlan.pins)pins=armedPlan.pins;
+ }
  const armedUntil=Date.parse(current.recovery?.dueAt||'');
  const armed=Number.isFinite(armedUntil)&&armedUntil>Date.now();
  // The hop did not change, or was never noted. A future delay already stored by a counted interruption is kept and

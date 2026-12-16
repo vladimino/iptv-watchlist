@@ -2126,6 +2126,12 @@ function recoveryWitness(snapshot,record,admission){
  const recovery=workflow.record.recovery;
  if(recovery?.quarantined)return null;
  const owned=kind==='gate'||kind==='advance_pre'||kind==='advance_post',owner=admission.owner;
+ // The context's checkpoint note and, for the owned contexts, the recovery delay are validated here too, before any stable refusal can be witnessed: a moved note or a delay armed by
+ // a same-owner writer since the caller's read is context contention, never a malformed status to hold.
+ const noted=recovery?.checkpoint,matchesNote=!!noted&&noted.hopId===stored.hopId&&(Number.isInteger(noted.interruptions)?noted.interruptions:0)===(stored.interruptions??0)&&noted.at===stored.at;
+ if(owned){const due=Date.parse(recovery?.dueAt||'');if(Number.isFinite(due)&&due>now)return null;}
+ if(kind==='held'&&!matchesNote)return null;
+ if(kind==='reconcile'&&noted&&!matchesNote)return null;
  if(owned){
   if(!owner||typeof owner.instanceId!=='string'||!owner.instanceId||!Number.isInteger(owner.series))return null;
   if(workflow.record.instanceId!==owner.instanceId||(workflow.record.series??0)!==owner.series)return null;
