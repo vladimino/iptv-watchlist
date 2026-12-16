@@ -19,10 +19,16 @@ function diaryHandoff(own, now) {
   if (diaryOutcome === 'rate_limited') {
     const paused = Date.parse(own.removal?.pausedUntil || '');
     const reason = stop.startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429';
-    return {outcome: 'rate_limited', reason, ...(Number.isFinite(paused) && paused > now ? {pausedUntil: paused} : {})};
+    const block = reason === 'upstream_cooldown' ? blockOfStop(stop) : null;
+    return {outcome: 'rate_limited', reason, ...(block ? {block} : {}), ...(Number.isFinite(paused) && paused > now ? {pausedUntil: paused} : {})};
   }
   return {outcome: 'error', reason: diaryOutcome === 'failed' ? 'diary_failed' : 'diary_unconfirmed'};
 }
+// ADR 0260 decision 8: the bounded blocking key and deadline of an `upstream_cooldown` skip, parsed from a Diary stop reason (`upstream_cooldown@<key>@<untilMs>@<reason>@_page_N`). Absent when the stop reason carries none.
+const blockOfStop = stop => {
+  const match = /^upstream_cooldown@([a-z]{3,20}(?::[a-z]{3,20})?)@(\d{10,15})@([a-z][a-z0-9_]{1,31})@/.exec(String(stop || ''));
+  return match ? {key: match[1], reason: match[3], until: new Date(Number(match[2])).toISOString()} : null;
+};
 function outcomeOfError(run, now) {
   const stop = String(run?.diary?.stopReason || '');
   const paused = Date.parse(run?.removal?.pausedUntil || '');
@@ -33,7 +39,8 @@ function outcomeOfError(run, now) {
   }
   if (run?.cause === 'rate_limited' || run?.diary?.outcome === 'rate_limited') {
     const reason = stop.startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429';
-    return {outcome: 'rate_limited', reason, ...pause};
+    const block = reason === 'upstream_cooldown' ? blockOfStop(stop) : null;
+    return {outcome: 'rate_limited', reason, ...(block ? {block} : {}), ...pause};
   }
   return {outcome: 'error', reason: 'network_error'};
 }

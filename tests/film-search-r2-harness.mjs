@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {migrated} from './prediction-d1-flow-lib.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -749,6 +750,19 @@ assert.equal(Harness.classifyIndexFollowUp({affectedFilms:0}).classification,'no
  for(const name of ['0016_tmdb_retirement_decision.sql','0019_canonical_write_receipt.sql','0039_receipt_operation_key.sql','0058_canonical_person.sql']){
   assert.equal(dry.questionMarkFiles.includes(name),true,name);
  }
+}
+{
+ // AIR-948: the local adapter runs one batch in one sqlite3 process, in order; a refused statement still stops the batch and nothing after it runs.
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'air948-batch-'));
+ try{
+  const file=path.join(root,'t.sqlite');
+  const adapter=Harness.createLocalSchemaAdapter(file,{uuid:'u',name:'n'});
+  await adapter.rawBatch(['CREATE TABLE t (a INTEGER)','INSERT INTO t VALUES (1)','INSERT INTO t VALUES (2)']);
+  await assert.rejects(()=>adapter.rawBatch(['INSERT INTO t VALUES (3)','INSERT INTO missing VALUES (4)','INSERT INTO t VALUES (5)']),error=>error.code==='batch_refused');
+  const count=spawnSync('sqlite3',[file],{input:'SELECT group_concat(a) FROM t ORDER BY a;\n',encoding:'utf8'}).stdout.trim();
+  assert.equal(count,'1,2,3','statements before the refused one ran, the one after did not');
+  assert.equal(adapter.sends,2);
+ }finally{fs.rmSync(root,{recursive:true,force:true});}
 }
 {
  const digest=Harness.migrationChainDigest('migrations',Harness.SCHEMA_PIN);
