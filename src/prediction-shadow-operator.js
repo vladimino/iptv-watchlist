@@ -510,12 +510,22 @@ async function witnessSeed(repo, passId, rows){
  const held = await repo.readArtifactWitness(passId);
  if(held === null) return {problem: 'artifact_witness_unavailable'};
  if(held.size){
-  for(const row of rows){
-   const w = held.get(row.filmId);
-   if(!w) return {problem: 'snapshot_artifact_mismatch', filmId: row.filmId};
-   if(w.applied_seq === 0 && w.holder_digest !== row.digest) return {problem: 'snapshot_artifact_mismatch', filmId: row.filmId};
+  // exact membership: a partially committed seed is completed (idempotently, only the missing rows), a baseline row the witness lacks is never guessed, and a baseline-stamped (applied_seq 0) row that is not in the artifact is extra
+  const wanted = new Map(rows.map(row => [row.filmId, row]));
+  for(const [film, w] of held){
+   const row = wanted.get(film);
+   if(!row){
+    if(w.applied_seq === 0) return {problem: 'snapshot_artifact_mismatch', filmId: film, reason: 'extra_witness_row'};
+    continue; // a Film the journal admitted after the baseline
+   }
+   if(w.applied_seq === 0 && w.holder_digest !== row.digest) return {problem: 'snapshot_artifact_mismatch', filmId: film};
   }
-  return {problem: null, seeded: false};
+  const missing = rows.filter(row => !held.has(row.filmId));
+  if(!missing.length) return {problem: null, seeded: false};
+  // a witness that already advanced past the baseline cannot be completed from the baseline artifact
+  if([...held.values()].some(w => w.applied_seq > 0)) return {problem: 'snapshot_artifact_mismatch', filmId: missing[0].filmId, reason: 'missing_witness_row'};
+  await repo.seedArtifactWitness(passId, missing);
+  return {problem: null, seeded: true, completed: missing.length};
  }
  await repo.seedArtifactWitness(passId, rows);
  return {problem: null, seeded: true};
@@ -539,10 +549,17 @@ async function verifyArtifact(repo, passId, items){
    item = held;
   }else if(item){
    if(holderDigest(item) !== row.holder_digest) return {problem: 'snapshot_artifact_mismatch', filmId: film};
-  }else if(items) return {problem: 'snapshot_artifact_mismatch', filmId: film};
+  }else return {problem: 'snapshot_artifact_mismatch', filmId: film, reason: 'baseline_holders_required'};
   if(item) verified.push(item);
  }
  return {items: verified, witness, problem: null};
+}
+// The baseline holders: the caller's retained artifact, or, when it is omitted, the exact retained source (the pinned legacy snapshot) re-collected under the same pin. Either way every item is verified against the durable witness
+// digest below before any evidence is applied, so an omitted or stale artifact can never skip a witness row.
+async function retainedItems(ctx, pin){
+ if(Array.isArray(ctx.snapshotItems)) return ctx.snapshotItems;
+ if(ctx.snapshotItems !== undefined && ctx.snapshotItems !== null) return ctx.snapshotItems;
+ return collectItems({db: ctx.legacyDb, readObject: ctx.readObject, resolve: ctx.resolve, spellingsOf: ctx.spellingsOf, compatibility: ctx.compatibility, pin});
 }
 // One bounded loader pass. A write resume accepts only an import checkpoint of this operation, never a read-only review checkpoint.
 async function traverse(ctx, pin, {resume = null, write = false, operation = null, sourcePin = null, maxPages = ctx.maxPages, control = null} = {}){
@@ -657,7 +674,7 @@ export async function runOfflineCycle(ctx){
    const seeded = await witnessSeed(ctx.repo, bound.token.passId, writePass.artifact);
    if(seeded.problem) return {phase: 'consume', ...base, receipt: null, problem: seeded.problem, filmId: seeded.filmId || null};
   }
-  const art = await verifyArtifact(ctx.repo, bound.token.passId, ctx.snapshotItems);
+  const art = await verifyArtifact(ctx.repo, bound.token.passId, await retainedItems(ctx, pin));
   if(art.problem) return {phase: 'consume', ...base, receipt: null, problem: art.problem, filmId: art.filmId || null};
   const evolved = new Map();
   const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set(art.witness.keys()), witness: art.witness});
@@ -682,7 +699,7 @@ export async function runOfflineCycle(ctx){
  report.control = controlGate(control, new Set(reviewPass.films.map(it => it.film).filter(Boolean)));
  if(report.control.problem) return {...report, problem: report.control.problem, wrote: false};
  if(!ctx.consume) return report;
- const art = await verifyArtifact(ctx.repo, operation.token.passId, ctx.snapshotItems);
+ const art = await verifyArtifact(ctx.repo, operation.token.passId, await retainedItems(ctx, pin));
  if(art.problem) return {...report, problem: art.problem, filmId: art.filmId || null, receipt: stored ? stored.baselineReceipt : null, wrote: false};
  const classified = [];
   const evolved = new Map();

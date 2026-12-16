@@ -147,15 +147,17 @@ assert.equal(committed.phase, 'holdpoint', JSON.stringify({problem: committed.pr
 assert.equal(committed.receipt, null);
 assert.equal(ackCount(), 0);
 assert.equal(pointers(), 1, 'one page writes one Film and does not certify the corpus');
-const finished = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, loaderLimits: {pageKeys: 1}, resume: committed.checkpoint});
+const identity = await L.readInventoryIdentity(legacy.db);
+const pin = {identity, mappingDigest: MAPPING, readMappingDigest, comparison: compatibility.pin};
+const omitted = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, loaderLimits: {pageKeys: 1}, resume: committed.checkpoint});
+assert.equal(omitted.consume && omitted.consume.status, 'acknowledged_to_watermark', 'omitted baseline holders are restored from the exact retained source and verified, never skipped: ' + JSON.stringify({problem: omitted.problem}));
+const finished = omitted;
 assert.equal(finished.phase, 'consume', JSON.stringify({problem: finished.problem, detail: finished.detail, consume: finished.consume}));
 assert.equal(finished.consume.status, 'acknowledged_to_watermark');
 assert.equal(pointers(), 2);
 assert.equal(ackCount(), 1);
 const go = finished.review.go;
 assert.equal(go.notAuthorizedByThisTemplate.includes('ENABLE'), true);
-const identity = await L.readInventoryIdentity(legacy.db);
-const pin = {identity, mappingDigest: MAPPING, readMappingDigest, comparison: compatibility.pin};
 const artifact = await OP.collectItems({db: legacy.db, readObject: legacy.readObject, resolve, spellingsOf, compatibility, pin});
 assert.equal(finished.artifact.length, 2);
 assert.equal(sha256Hex(canonicalJson(artifact.find(item => item.film === 'film:1').holders)), finished.artifact.find(row => row.filmId === 'film:1').digest);
@@ -421,6 +423,20 @@ await proveStop(stageEvent(), 'outside_scope');
   assert.equal(tampered.problem, 'snapshot_artifact_mismatch');
  }
 
+ // P1.2e: exact witness membership. A lost baseline witness row and an extra baseline-stamped row are refused before anything is applied; the acknowledgement does not move
+ {
+  for(const [label, mutate] of [
+   ['missing witness row', file => sql(file, "DELETE FROM film_prediction_shadow_artifact WHERE film_id='film:2'")],
+   ['extra witness row', file => sql(file, "INSERT INTO film_prediction_shadow_artifact(pass_id,film_id,holder_digest,evolved_json,applied_seq) SELECT pass_id,'film:9',holder_digest,NULL,0 FROM film_prediction_shadow_artifact LIMIT 1")],
+   ['drifted baseline digest', file => sql(file, "UPDATE film_prediction_shadow_artifact SET holder_digest='" + 'f'.repeat(64) + "' WHERE film_id='film:1'")]]){
+   const {world, local, rev, done} = await started();
+   mutate(world.file);
+   await commit(world.db, {commitId: 'witness-' + label.replace(/ /g, '-'), events: [fpEvent('tmdb_1', 'tmdb_1', 'fp-new', '2026-12-15T12:00:00.000Z', null)]});
+   const stopped = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true});
+   assert.equal(stopped.problem, 'snapshot_artifact_mismatch', label + ': ' + JSON.stringify({problem: stopped.problem}));
+   assert.equal(rows(world, 'SELECT last_commit_id c FROM prediction_shadow_ack')[0].c, null, label + ': the acknowledgement does not move');
+  }
+ }
  // (4) retries-only Films (AIR-925 producer repair): the journal carries the EXACT ADR 0152 record; the operator reconstructs, maps and reads it back, and a removal clears it
  {
   const retryRec = {attempts: 2, retryAt: 1765000000000, failedAt: '2026-12-15T09:00:00.000Z', kind: 'parse_error', lastRunId: 'run-9', validationSummary: {errors: ['x']}};

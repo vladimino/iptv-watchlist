@@ -481,7 +481,17 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.equal(R.composeImportPlans([aliased.ok?aliased:aliased],{operation:w.op}).recovery.claimable,false,'a fenced family is never a coverage claim');
  const ws=world();seedFamily(ws);
  sql(ws.file,"UPDATE prediction_recovery_intent SET state='settled',closed_at='2026-12-12T00:00:00.000Z'");
- assert.equal((await ws.repo.planHistoricalImport(await input(ws,[h],{control}))).recovery.status,'moved_forward');
+ // a lifecycle move at the SAME revision proves no intervening history: fenced; the stored revision strictly ahead of the pinned one makes the legal active->settled move `moved_forward`
+ const sameRev=(await ws.repo.planHistoricalImport(await input(ws,[h],{control}))).recovery;
+ assert.deepEqual([sameRev.status,sameRev.blocker],['conflict_fenced','recovery_lifecycle_conflict']);
+ assert.equal((await ws.repo.planHistoricalImport(await input(ws,[h],{control:{...control,recovery:{...control.recovery,revision:6}}}))).recovery.status,'moved_forward');
+ // a REVERSED lifecycle (the journal says settled, the family says active) and a changed closed_at are never a move
+ const closedRecord={...recoveryRecord,intent:{...n,state:'settled',closedAt:'2026-12-12T00:00:00.000Z'}};
+ const closedControl={...control,recovery:{...control.recovery,revision:6,mapped:[{...control.recovery.mapped[0],record:closedRecord}]}};
+ const wr=world();seedFamily(wr);
+ assert.equal((await wr.repo.planHistoricalImport(await input(wr,[h],{control:closedControl}))).recovery.status,'conflict_fenced','a journal-closed intent that the family still holds active is fenced, never moved back');
+ const otherClose={...closedControl,recovery:{...closedControl.recovery,mapped:[{...closedControl.recovery.mapped[0],record:{...closedRecord,intent:{...closedRecord.intent,closedAt:'2026-12-13T00:00:00.000Z'}}}]}};
+ assert.equal((await ws.repo.planHistoricalImport(await input(ws,[h],{control:otherClose}))).recovery.blocker,'recovery_lifecycle_conflict','a changed closed_at of a closed intent is a conflict');
  sql(ws.file,'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
 
  const row=sql(w.file,'SELECT * FROM film_prediction_retry')[0];

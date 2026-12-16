@@ -318,14 +318,17 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const ids=[...new Set(filmIds)],out=new Map(ids.map(id=>[id,null]));
   for(let i=0;i<ids.length;i+=100){
    const json=JSON.stringify(ids.slice(i,i+100));
-   const [pointers,lineage,retries]=(await db.batch([
+   const [pointers,lineage,retries,reconciliations,decisions]=(await db.batch([
     db.prepare('SELECT * FROM film_prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id').bind(json),
     db.prepare('SELECT * FROM film_prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id, version_id').bind(json),
     db.prepare('SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id').bind(json),
+    db.prepare('SELECT * FROM film_prediction_reconciliation WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id, historical_key, version_ref').bind(json),
+    // the G5 decision history (staged table): owned by the import exactly like the observation rows; absent only in a world that has not installed the staged candidate
+    decisionHistory?db.prepare('SELECT * FROM film_prediction_reconciliation_decision WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id, historical_key, version_ref, decision_seq').bind(json):db.prepare('SELECT 1 WHERE 0'),
    ])).map(rowsOf);
    const by=rows=>{const m=new Map();for(const row of rows){if(!m.has(row.film_id))m.set(row.film_id,[]);m.get(row.film_id).push(row);}return m;};
-   const P=by(pointers),L=by(lineage),R=by(retries);
-   for(const id of ids.slice(i,i+100))out.set(id,sha256Hex(canonicalJson({pointer:P.get(id)||[],lineage:L.get(id)||[],retry:R.get(id)||[]})));
+   const P=by(pointers),L=by(lineage),R=by(retries),O=by(reconciliations),D=by(decisions);
+   for(const id of ids.slice(i,i+100))out.set(id,sha256Hex(canonicalJson({pointer:P.get(id)||[],lineage:L.get(id)||[],retry:R.get(id)||[],reconciliation:O.get(id)||[],decisions:D.get(id)||[]})));
   }
   return out;
  }
@@ -1113,19 +1116,30 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   // an active intent of this canonical Film that the source mapping does not carry, or two active spellings of it: fenced as evidence
   const mappedActive=new Set(recovery.records.filter(({record})=>record.intent.state==='active').map(({record})=>record.intent.cohortId));
   const aliases=active.filter(row=>!mappedActive.has(row.cohort_id)||active.length>1&&new Set(active.map(r=>r.film_id)).size>1);
-  const mismatch=[],missing=[],moved=[];
+  const mismatch=[],missing=[],moved=[],illegal=[];
   recovery.records.forEach(({record},i)=>{
    const cohort=cohorts[i],intent=intents[i];
    if(!cohort||!intent){missing.push(record.intent.cohortId);return;}
    const bad=[...COHORT_FIELDS.filter(([a,b])=>(record.cohort[a]??null)!==(cohort[b]??null)).map(([a])=>'cohort.'+a),...INTENT_FIELDS.filter(([a,b])=>(record.intent[a]??null)!==(intent[b]??null)).map(([a])=>'intent.'+a)];
    if(bad.length)mismatch.push({cohortId:record.intent.cohortId,fields:bad});
-   else if(record.cohort.state!==cohort.state||(record.cohort.cancelledAt??null)!==(cohort.cancelled_at??null)||record.intent.state!==intent.state||(record.intent.closedAt??null)!==(intent.closed_at??null))moved.push(record.intent.cohortId);
+   else{
+    // only a LEGAL forward transition is a move: an active row may have closed (cohort: active->cancelled; intent: active->settled|cancelled, closed_at set). A closed row is final: a reversed lifecycle or a changed
+    // closed_at/cancelled_at is a conflict, never a move.
+    const cohortSame=record.cohort.state===cohort.state&&(record.cohort.cancelledAt??null)===(cohort.cancelled_at??null);
+    const intentSame=record.intent.state===intent.state&&(record.intent.closedAt??null)===(intent.closed_at??null);
+    const cohortLegal=cohortSame||(record.cohort.state==='active'&&cohort.state==='cancelled'&&cohort.cancelled_at!=null);
+    const intentLegal=intentSame||(record.intent.state==='active'&&(intent.state==='settled'||intent.state==='cancelled')&&intent.closed_at!=null);
+    if(!cohortLegal||!intentLegal)illegal.push({cohortId:record.intent.cohortId,cohort:cohortSame?'same':cohortLegal?'forward':'illegal',intent:intentSame?'same':intentLegal?'forward':'illegal'});
+    else if(!cohortSame||!intentSame)moved.push(record.intent.cohortId);
+   }
   });
   const facts={storedRevision:revision,sourceRevision:recovery.revision};
   if(aliases.length)return typed('conflict_fenced','recovery_active_alias_conflict',{...facts,aliases:aliases.map(r=>({cohortId:r.cohort_id,filmId:r.film_id}))});
   if(mismatch.length)return typed('conflict_fenced','recovery_row_conflict',{...facts,mismatch});
+  if(illegal.length)return typed('conflict_fenced','recovery_lifecycle_conflict',{...facts,illegal});
   if(missing.length)return typed('row_missing','recovery_row_missing',{...facts,missing});
   if(revision<recovery.revision)return typed('revision_unproven','recovery_revision_behind',facts);
+  if(moved.length&&revision<=recovery.revision)return typed('conflict_fenced','recovery_lifecycle_conflict',{...facts,illegal:moved.map(cohortId=>({cohortId,reason:'moved_without_newer_revision'}))});
   if(moved.length||revision>recovery.revision)return typed('moved_forward','recovery_family_moved',{...facts,moved});
   return typed('covered_in_place',null,facts);
  }
