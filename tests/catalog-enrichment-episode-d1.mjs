@@ -30,6 +30,30 @@ const events=file=>sql(file,'SELECT id,occurred_at,details FROM event_record ORD
 const NOW=iso(T0+5*HOUR);
 const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tick(file,gen,{counts,stop,state}));return env;};
 
+// ---- owner-aware admission on the STAGED attempt_gen schema (the changed branch of acquireLease): a known no-op never acquires, an unknown reply fails closed ----
+{
+ const file=migratedEpisode();const env=run(file);
+ sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'active',3,1,'${iso(T0)}','owner')`);
+ const own={instance:'ce-00000001',generation:3};
+ const first=await S.acquireLease(env,{leaseId:'lease-ce-00000001-0',now:iso(T0),owner:own});
+ assert.deepEqual([first.acquired,first.attemptGen],[true,1],'absent record admits; the RETURNING row is the mutation evidence');
+ const repeat=await S.acquireLease(env,{leaseId:'lease-ce-00000001-0',now:iso(T0),owner:own});
+ assert.equal(repeat.acquired,false,'the exact same id and expiry at the same instant is a known no-op: never acquired by a readback match');
+ assert.equal(sql(file,"SELECT attempt_gen AS g FROM projection_run WHERE projection='catalog_enrichment'")[0].g,1);
+ // a changed owner or control with the matching row left in place
+ sql(file,`UPDATE projection_run SET lease_id=NULL,lease_until=NULL WHERE projection='catalog_enrichment'`);
+ sql(file,`INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','{"phase":"running","instance":"ce-00000009","seq":9,"at":"${iso(T0)}"}')`);
+ const moved=await S.acquireLease(env,{leaseId:'lease-ce-00000001-1',now:iso(T0+1000),owner:own});
+ assert.deepEqual(moved,{acquired:false,reason:'not_owner'});
+ sql(file,`UPDATE projection_run SET summary_json='{"phase":"running","instance":"ce-00000001","seq":1,"at":"${iso(T0)}"}' WHERE projection='catalog_enrichment_run'`);
+ const gen=await S.acquireLease(env,{leaseId:'lease-ce-00000001-1',now:iso(T0+1000),owner:{...own,generation:2}}); // the control is at 3: the generation the caller read is stale
+ assert.deepEqual(gen,{acquired:false,reason:'generation_moved'});
+ // an unknown reply (the RETURNING response is lost after the commit) fails closed
+ const lost=new Proxy(env.DB,{get(t,prop){if(prop!=='prepare')return typeof t[prop]==='function'?t[prop].bind(t):t[prop];return text=>{const st=t.prepare(text);if(!/RETURNING attempt_gen/.test(text))return st;return {bind:(...a)=>{const b=st.bind(...a);return {...b,first:async()=>{await b.first();throw new Error('D1_ERROR: D1 DB is overloaded');}};}};};}});
+ await assert.rejects(()=>S.acquireLease({DB:lost},{leaseId:'lease-ce-00000001-2',now:iso(T0+2000),owner:own}),/overloaded/);
+ assert.equal(sql(file,"SELECT lease_id AS l FROM projection_run WHERE projection='catalog_enrichment'")[0].l,'lease-ce-00000001-2','the statement did commit; the caller took nothing and the lease expires');
+}
+
 // ---- acquire: the generation comes from the acquiring statement's own RETURNING row ----
 {
  const file=migratedEpisode();const env=run(file);
