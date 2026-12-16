@@ -721,6 +721,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-720 E1.2. The shared operator window v81 to v82 for the Events write-admission carrier (provisional number 0082, not assigned, not applied): pins and byte derivation from the staged carrier, status, one apply on populated Events with exact rows preserved, refusals before any write, the numbered guard run raw, atomicity, a lost response that still landed, an unreadable landing, marker drift committed and not accepted, and the classifier on real reads."
  },
+ "d1-migration-window-v82.mjs": {
+  "suite": "core",
+  "note": "AIR-951. The shared operator window v82 to v83 for the Letterboxd resource-class cooldown carrier (number 0083 assigned, not applied): pins and reference, status, one apply on populated cooldown and control rows with every row preserved, refusals before any write, changed or extra dependent objects refused whole, atomicity, a lost response that still landed, a concurrent legal extension accepted, control drift committed and not accepted, and the classifier on real reads."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
@@ -1139,6 +1143,9 @@ export const FILES={
   "suite": "core"
  },
  "upstream-cooldown-resource-class.mjs": {
+  "suite": "core"
+ },
+ "upstream-cooldown-resource-class-package.mjs": {
   "suite": "core"
  },
  "upstream-cooldown-cascade.mjs": {
