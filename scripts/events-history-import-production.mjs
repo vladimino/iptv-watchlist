@@ -18,6 +18,7 @@
 //   --record-exception --key K --etag E --approval-source URL   one exact-etag evidence_only decision (exception scope).
 //   --exceptions-apply   applyExceptionDispositions: close evidence_only exceptions for exactly their key+etag.
 //   --parity [--parity-deadline-ms N] [--out-file F]   read-only verifyParity (N only lowers the 90-minute ceiling, hard budget incl. last attempt and backoff); stdout is aggregates by mismatch kind, the full detail goes only to --out-file.
+//   --tail-inventory --out-file F [--baseline-file B]   read-only, bounded, complete key/etag/size inventory of BOTH events/items/ and events/pub/ (no D1, no import manifest); with a baseline it compares and reports new/removed/changed keys.
 //   --fetch-removal-queue --out-file F   read-only SELECTs of the D1-owned removal queue document (Ratings authority d1/open pinned before and after, stage B probe, bounded, strict shape); private exclusive out-file for --legacy-link --queue-file.
 //   --legacy-link --queue-file F   read-only legacyLinkDisposition over the operator-read queue document; stdout is counts, entries go only to --out-file.
 //   --readiness --legacy-link-file F --parity-file F   read-only switchReadiness from the two --out-file results (ready is progress evidence only; accepted needs AIR-720's final pass).
@@ -48,7 +49,7 @@ const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 // The bytes a GO pins: this driver, the library it drives, the read-only source and its client, the strict D1 wiring it reuses, and the applied manifest migration.
 export const PINNED_FILES=Object.freeze(['scripts/events-history-import-production.mjs','src/event-history-import.js','src/ratings-d1.js','src/event-record-store.js','src/event-authority.js','src/events-per-tick-cohort.js','scripts/events-history-map.mjs','scripts/r2-snapshot-export.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0070_event_history_import.sql']);
 export const WRITE_COMMANDS=Object.freeze(['listing','read','apply','record-conflict','record-exception','exceptions-apply']);
-export const READ_COMMANDS=Object.freeze(['status','measure','decisions','parity','legacy-link','readiness','pins','fetch-removal-queue']);
+export const READ_COMMANDS=Object.freeze(['status','measure','decisions','parity','legacy-link','readiness','pins','tail-inventory','fetch-removal-queue']);
 // `final` is the H-3 fenced pass of the C2 window: it is accepted by the argument gates like the others (same pin, GO and write gates) but EXECUTES only while the temporary write admission is installed, CLOSED and drained (zero unresolved registrations).
 export const LISTING_KINDS=Object.freeze(['baseline','verification','final']);
 // Per-invocation bounds (a measurement-scale control, not a product cap: resumable sweeps continue past them). Defaults are the plan's; the hard caps refuse larger asks.
@@ -215,8 +216,8 @@ export function pinReport(){
 }
 
 // ---- argument parsing: exact, one command, write gates before anything is opened ----
-const COMMAND_FLAGS=Object.freeze({'--status':'status','--pins':'pins','--measure':'measure','--decisions':'decisions','--listing':'listing','--read':'read','--apply':'apply','--record-conflict':'record-conflict','--record-exception':'record-exception','--exceptions-apply':'exceptions-apply','--parity':'parity','--legacy-link':'legacy-link','--readiness':'readiness','--fetch-removal-queue':'fetch-removal-queue'});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--parity-deadline-ms':'parityDeadlineMs'});
+const COMMAND_FLAGS=Object.freeze({'--status':'status','--pins':'pins','--measure':'measure','--decisions':'decisions','--listing':'listing','--read':'read','--apply':'apply','--record-conflict':'record-conflict','--record-exception':'record-exception','--exceptions-apply':'exceptions-apply','--parity':'parity','--legacy-link':'legacy-link','--readiness':'readiness','--tail-inventory':'tail-inventory','--fetch-removal-queue':'fetch-removal-queue'});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile','--tail-deadline-ms':'tailDeadlineMs','--parity-deadline-ms':'parityDeadlineMs'});
 const usage=()=>new OperatorStop('usage',2);
 const boundedInt=(value,fallback,hard,name)=>{
  if(value===undefined)return fallback;
@@ -248,7 +249,7 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
  const args={command,...seen};
  args.maxRows=boundedInt(seen.maxRows,DEFAULT_MAX_ROWS,HARD_MAX_ROWS,'max_rows');
  args.pageSize=boundedInt(seen.pageSize,DEFAULT_PAGE_SIZE,HARD_PAGE_SIZE,'page_size');
- args.maxPages=seen.maxPages===undefined?null:boundedInt(seen.maxPages,null,1000,'max_pages');
+ args.maxPages=seen.maxPages===undefined||command==='tail-inventory'?null:boundedInt(seen.maxPages,null,1000,'max_pages');
  if(seen.after!==undefined&&!seen.after.startsWith(KEY_PREFIX))throw new OperatorStop('after_invalid',2);
  if(seen.target!==undefined&&seen.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
  const isWrite=WRITE_COMMANDS.includes(command);
@@ -276,6 +277,13 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
    args.decision='evidence_only';args.registerAlias=false;
   }
  }else if(seen.key!==undefined||seen.etag!==undefined||seen.decision!==undefined||seen.registerAlias!==undefined||seen.approvalSource!==undefined)throw usage();
+ if(command==='tail-inventory'&&!seen.outFile)throw new OperatorStop('out_file_required',2);
+ if((seen.baselineFile!==undefined||seen.tailDeadlineMs!==undefined)&&command!=='tail-inventory')throw usage();
+ if(command==='tail-inventory'){
+  // caller-LOWERABLE budgets with hard ceilings: the defaults are the command's own safety bounds, never the L3 window budget
+  args.maxPages=boundedInt(seen.maxPages,TAIL_DEFAULT_PAGES,TAIL_HARD_PAGES,'max_pages');
+  args.tailDeadlineMs=boundedInt(seen.tailDeadlineMs,TAIL_DEFAULT_DEADLINE_MS,TAIL_HARD_DEADLINE_MS,'tail_deadline_ms');
+ }
  if(command==='fetch-removal-queue'&&!seen.outFile)throw new OperatorStop('out_file_required',2);
  if(seen.parityDeadlineMs!==undefined){
   if(command!=='parity')throw usage();
@@ -287,7 +295,7 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
  if(!['read','apply'].includes(command)&&(seen.after!==undefined||seen.carryFile!==undefined))throw usage();
  if(seen.maxRows!==undefined&&!['read','apply'].includes(command))throw usage();
  if(seen.pageSize!==undefined&&!['read','apply'].includes(command))throw usage();
- if(seen.maxPages!==undefined&&command!=='listing')throw usage();
+ if(seen.maxPages!==undefined&&command!=='listing'&&command!=='tail-inventory')throw usage();
  return args;
 }
 
@@ -297,6 +305,116 @@ const byKind=list=>{
  for(const item of list)out[item.kind||item.reason||'unknown']=(out[item.kind||item.reason||'unknown']||0)+1;
  return out;
 };
+// ---- the read-only TAIL INVENTORY (AIR-720) --------------------------------------------------------------------------------------------------------
+// The post-switch tail check is NOT a verification import pass (that is a write command and refuses after the switch). This is a genuinely read-only listing of BOTH legacy prefixes
+// (`events/items/` and `events/pub/`): a strict, zero-retry R2 list under an enforceable BUDGET (a total page cap across both prefixes and a total deadline that also clamps the last request; reaching
+// either is a terminal `tail_listing_incomplete` refusal, never a partial answer and never a retry), explicit completeness, and a deterministic digest per prefix over an unambiguous canonical encoding.
+// Captured once before the switch under the accepted final fenced pass and run again after it with `--baseline-file`, it reports whether any legacy key was added, removed or changed under either prefix.
+// It is EVIDENCE of a key/etag/size difference, never proof of quiescence (the carrier and the positive drain are the fence). It touches no D1 table and no import manifest. The defaults below are the
+// command's own safety bounds and are explicitly NOT the L3 window budget: the E4 plan passes lower values derived from its own end-to-end clock.
+export const TAIL_PREFIXES=Object.freeze(['events/items/','events/pub/']);
+export const TAIL_DEFAULT_PAGES=100,TAIL_HARD_PAGES=5000,TAIL_DEFAULT_DEADLINE_MS=10*60*1000,TAIL_HARD_DEADLINE_MS=30*60*1000;
+export const TAIL_MAX_ENTRIES=1000000,TAIL_MAX_KEY=1024,TAIL_MAX_ETAG=512,TAIL_MAX_BASELINE_BYTES=256*1024*1024;
+const tailPlain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+const tailLine=([key,etag,size])=>JSON.stringify([key,etag,size])+'\n';
+const tailDigest=entries=>{const digest=createHash('sha256');for(const entry of entries)digest.update(tailLine(entry));return digest.digest('hex');};
+export function createTailBudget({maxPages=TAIL_DEFAULT_PAGES,deadlineMs=TAIL_DEFAULT_DEADLINE_MS,now=Date.now}={}){
+ const started=now();let pages=0;
+ return {maxPages,deadlineMs,
+  pagesUsed:()=>pages,
+  remainingMs:()=>deadlineMs-(now()-started),
+  expired(){return this.remainingMs()<=0;},
+  takePage(){if(pages>=maxPages||this.expired())throw new OperatorStop('tail_listing_incomplete',3);pages++;},
+  elapsedMs:()=>now()-started};
+}
+// The R2 transport of this command only: every request gets a fresh signal clamped to the REMAINING budget (the last request cannot outlive the deadline) and nothing is dispatched after it.
+export function createTailDeadlineFetch(fetchImpl,budget,attemptTimeoutMs=R2_TIMEOUT_MS){
+ return async(url,init={})=>{
+  const remaining=budget.remainingMs();
+  if(remaining<=0)throw new OperatorStop('tail_listing_incomplete',3);
+  return fetchImpl(url,{...init,signal:AbortSignal.timeout(Math.max(1,Math.min(attemptTimeoutMs,remaining)))});
+ };
+}
+export async function listPrefixInventory(client,prefix,budget=createTailBudget()){
+ const entries=[];let cursor=null,pages=0,previous=null,bytes=0;const cursors=new Set();
+ for(;;){
+  budget.takePage();pages++;
+  let page;
+  try{page=await client.list(cursor,prefix);}
+  catch(error){
+   // a request that the clamped deadline aborted is the terminal incomplete refusal, not a generic network stop
+   if(budget.expired())throw new OperatorStop('tail_listing_incomplete',3);
+   throw error;
+  }
+  // A page that came back (or was processed) after the deadline is not accepted: the budget is checked after EVERY response, not only before the next request.
+  if(budget.expired())throw new OperatorStop('tail_listing_incomplete',3);
+  if(!page||!Array.isArray(page.objects)||typeof page.truncated!=='boolean')throw new OperatorStop('tail_listing_invalid',3);
+  for(const object of page.objects){
+   if(typeof object?.key!=='string'||object.key.length>TAIL_MAX_KEY||!object.key.startsWith(prefix)||typeof object.etag!=='string'||!object.etag||object.etag.length>TAIL_MAX_ETAG||!Number.isSafeInteger(object.size)||object.size<0)throw new OperatorStop('tail_listing_invalid',3);
+   if(previous!==null&&object.key<=previous)throw new OperatorStop('tail_listing_order',3);
+   if(entries.length>=TAIL_MAX_ENTRIES)throw new OperatorStop('tail_listing_incomplete',3);
+   previous=object.key;entries.push([object.key,object.etag,object.size]);bytes+=object.size;
+   // an aggregate the validator itself would reject is never emitted
+   if(!Number.isSafeInteger(bytes))throw new OperatorStop('tail_listing_invalid',3);
+  }
+  if(!page.truncated)break;
+  if(typeof page.nextCursor!=='string'||!page.nextCursor||cursors.has(page.nextCursor))throw new OperatorStop('tail_listing_incomplete',3);
+  cursors.add(page.nextCursor);cursor=page.nextCursor;
+ }
+ return {prefix,complete:true,pages,count:entries.length,bytes,sha256:tailDigest(entries),entries};
+}
+// STRICT baseline validation: the file is hostile input until proven. Exact shape, only the two prefixes, every tuple exactly [key,etag,size], keys within their prefix and STRICTLY increasing (so unique),
+// typed non-empty bounded etag, safe integer size, an explicit boolean `complete:true`, and `pages`, `count`, `bytes` consistent with the entries; the digest is recomputed over the canonical encoding.
+function validateBaseline(baseline){
+ const bad=()=>new OperatorStop('tail_baseline_invalid',2);
+ if(!tailPlain(baseline)||baseline.command!=='tail-inventory'||!tailPlain(baseline.detail)||baseline.detail.differences!==undefined||!tailPlain(baseline.detail.prefixes))throw bad();
+ const keys=Object.keys(baseline.detail.prefixes);
+ if(keys.length!==TAIL_PREFIXES.length||!TAIL_PREFIXES.every(prefix=>keys.includes(prefix)))throw bad();
+ const byPrefix=new Map();
+ for(const prefix of TAIL_PREFIXES){
+  const item=baseline.detail.prefixes[prefix];
+  if(!tailPlain(item)||item.prefix!==prefix||item.complete!==true||!Array.isArray(item.entries)||item.entries.length>TAIL_MAX_ENTRIES)throw bad();
+  if(!Number.isSafeInteger(item.pages)||item.pages<1||!Number.isSafeInteger(item.count)||item.count!==item.entries.length||!Number.isSafeInteger(item.bytes)||item.bytes<0)throw bad();
+  let previous=null,bytes=0;
+  for(const entry of item.entries){
+   if(!Array.isArray(entry)||entry.length!==3||typeof entry[0]!=='string'||entry[0].length>TAIL_MAX_KEY||!entry[0].startsWith(prefix)||typeof entry[1]!=='string'||!entry[1]||entry[1].length>TAIL_MAX_ETAG||!Number.isSafeInteger(entry[2])||entry[2]<0)throw bad();
+   if(previous!==null&&entry[0]<=previous)throw bad();
+   previous=entry[0];bytes+=entry[2];
+  }
+  if(bytes!==item.bytes||typeof item.sha256!=='string'||tailDigest(item.entries)!==item.sha256)throw bad();
+  byPrefix.set(prefix,item);
+ }
+ return byPrefix;
+}
+export async function tailInventory({client,baseline=null,now=()=>new Date(),budget=null}={}){
+ if(!client||typeof client.list!=='function')throw new OperatorStop('tail_inventory_wiring',3);
+ const baselineBy=baseline?validateBaseline(baseline):null;
+ const spend=budget??createTailBudget();
+ const prefixes={},compare={};
+ for(const prefix of TAIL_PREFIXES){
+  const current=await listPrefixInventory(client,prefix,spend);
+  prefixes[prefix]=current;
+  if(baselineBy){
+   const old=new Map(baselineBy.get(prefix).entries.map(([key,etag,size])=>[key,[etag,size]]));
+   const seen=new Set(),added=[],changed=[];
+   for(const [key,etag,size] of current.entries){
+    seen.add(key);
+    const before=old.get(key);
+    if(!before)added.push(key);else if(before[0]!==etag||before[1]!==size)changed.push(key);
+   }
+   const removed=[...old.keys()].filter(key=>!seen.has(key));
+   compare[prefix]={added,removed,changed};
+  }
+ }
+ // Digest and comparison spend the same budget: a complete answer that was only finished after the deadline is not accepted.
+ if(spend.expired())throw new OperatorStop('tail_listing_incomplete',3);
+ const summary={command:'tail-inventory',capturedAt:now().toISOString(),budget:{maxPages:spend.maxPages,pagesUsed:spend.pagesUsed(),deadlineMs:spend.deadlineMs,elapsedMs:spend.elapsedMs()},prefixes:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,{complete:true,pages:prefixes[prefix].pages,count:prefixes[prefix].count,bytes:prefixes[prefix].bytes,sha256:prefixes[prefix].sha256}]))};
+ if(baselineBy){
+  summary.comparedToBaseline={baselineSha256:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,baselineBy.get(prefix).sha256])),added:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].added.length])),removed:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].removed.length])),changed:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].changed.length]))};
+  summary.ok=TAIL_PREFIXES.every(prefix=>compare[prefix].added.length===0&&compare[prefix].removed.length===0&&compare[prefix].changed.length===0);
+ }
+ return {summary,detail:{prefixes,...(baselineBy?{differences:compare}:{})}};
+}
 // ---- G3: the fixed-key, read-only removal-queue fetch (AIR-720) -------------------------------------------------------------------------------------
 // The legacy removal-link obligation needs the removal queue `enrichment/removal-rating-lookups.json`. Its AUTHORITY is the Ratings domain (ADR 0084, ADR 0162; src/ratings-d1.js): once
 // the Ratings domain authority marker is mode `d1` with cutover `open` the document is the D1-owned `ratings_document` row, an R2 copy is retired and stale, a HELD or broken marker is not authority and is
@@ -395,7 +513,7 @@ export async function fetchRemovalQueue({env,now=()=>new Date()}={}){
  const summary={command:'fetch-removal-queue',key:REMOVAL_QUEUE_KEY,source:'d1_ratings_document',authority:{mode:after.mode,cutover:after.cutover,generationBefore:before.generation,generationAfter:after.generation,stageBFlipped:false},documentSha256:observed.fence.etag,parts:observed.fence.parts,bytes:observed.fence.bytes,fetchedAt:now().toISOString(),schemaVersion:observed.value.schemaVersion,films,legacyLinkCandidates:candidates,identityVerifiedAfterRead:true};
  return {summary,detail:observed.value};
 }
-export async function executeImportCommand({args,env,source,queue=null,carry=null,legacyLink=null,parity=null}={}){
+export async function executeImportCommand({args,env,source,queue=null,carry=null,legacyLink=null,parity=null,baseline=null,budget=null}={}){
  const command=args?.command;
  switch(command){
   case 'pins':{
@@ -477,6 +595,7 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
    const summary={command,ok:full.ok,pass:full.pass,checked:full.checked,mismatchCount:full.mismatches.length,mismatchesByKind:byKind(full.mismatches),order:full.order};
    return {summary,detail:full};
   }
+  case 'tail-inventory':return tailInventory({client:source,baseline,budget});
   case 'fetch-removal-queue':return fetchRemovalQueue({env});
   case 'legacy-link':{
    const full=await legacyLinkDisposition(env,queue);
@@ -501,6 +620,19 @@ function readJsonFile(file){
  try{parsed=JSON.parse(fs.readFileSync(file,'utf8'));}
  catch{throw new OperatorStop('input_file_unreadable',2);}
  return parsed?.detail??parsed;
+}
+function unwrapBaseline(file){
+ // proportionate input bound BEFORE the file is read or parsed
+ try{if(fs.statSync(file).size>TAIL_MAX_BASELINE_BYTES)throw new OperatorStop('tail_baseline_invalid',2);}
+ catch(error){if(error instanceof OperatorStop)throw error;throw new OperatorStop('input_file_unreadable',2);}
+ return unwrapWhole(file);
+}
+function unwrapWhole(file){
+ let parsed;
+ try{parsed=JSON.parse(fs.readFileSync(file,'utf8'));}
+ catch{throw new OperatorStop('input_file_unreadable',2);}
+ if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new OperatorStop('input_file_unreadable',2);
+ return parsed;
 }
 function unwrapResultFile(file){
  const parsed=readJsonFile(file);
@@ -533,20 +665,23 @@ export function openProductionBinding(env,fetchImpl,ctx){
   return exactBinding(createPublishedBinding(adapter,{boundStatements:BOUND_STATEMENTS}),adapter);
  }};
 }
-function openProductionSource(env,fetchImpl){
+function openProductionSource(env,fetchImpl,command=null){
  const credentials=readCredentials(env);
  if(credentials.accountId!==PRODUCTION_ACCOUNT_ID)throw new OperatorStop('account_mismatch',3);
  if(credentials.bucket!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('bucket_identity',3);
- return r2Source(createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS}));
+  const client=createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS});
+ return command==='tail-inventory'?client:r2Source(client);
 }
-export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs}={}){
+export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,tailNow=Date.now,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs}={}){
  const args=parseArgs(argv);
  const needsBinding=['status','decisions','listing','read','apply','record-conflict','record-exception','exceptions-apply','parity','legacy-link','readiness','fetch-removal-queue'].includes(args.command);
- const needsSource=['measure','listing','read','apply','parity'].includes(args.command);
+ const needsSource=['measure','listing','read','apply','parity','tail-inventory'].includes(args.command);
  const ctx={writeState:'none'};
  // `--parity` only: bounded read retry, a read-only proof for every request, a retry budget and a deadline, and sanitized diagnostics. Every other command keeps zero retries.
  const guard=args.command==='parity'?createParityGuard({policy:args.parityDeadlineMs?{...parityPolicy,deadlineMs:Math.min(parityPolicy.deadlineMs,args.parityDeadlineMs)}:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
- const wireFetch=guard?guard.wrapFetch(fetchImpl):fetchImpl;
+ // `--tail-inventory` only: the budget (total pages, total deadline) and the R2 transport that clamps every request to what is left of it.
+ const tailBudget=args.command==='tail-inventory'?createTailBudget({maxPages:args.maxPages,deadlineMs:args.tailDeadlineMs,now:tailNow}):null;
+ const wireFetch=guard?guard.wrapFetch(fetchImpl):tailBudget?createTailDeadlineFetch(fetchImpl,tailBudget):fetchImpl;
  // A stop raised INSIDE the guarded transport (budget, deadline, accounting, read-only proof) is masked by the adapters as `network`: the guard's own terminal stop wins.
  const stopOf=(error,phase)=>{
   const stop=(guard&&guard.stopFor(error))||stopFor(error);
@@ -562,7 +697,7 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
    resolvedBinding={DB:await opened.binding()};
   }
   if(needsSource&&!resolvedSource){
-   resolvedSource=openProductionSource(env,wireFetch);
+   resolvedSource=openProductionSource(env,wireFetch,args.command);
   }
  }catch(error){
   throw stopOf(error,'binding_open');
@@ -571,9 +706,10 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  const queue=args.command==='legacy-link'?readJsonFile(args.queueFile):null;
  const legacyLink=args.command==='readiness'?unwrapResultFile(args.legacyLinkFile):null;
  const parity=args.command==='readiness'?unwrapResultFile(args.parityFile):null;
+ const baseline=args.command==='tail-inventory'&&args.baselineFile?unwrapBaseline(args.baselineFile):null;
  let outcome;
  try{
-  outcome=await executeImportCommand({args,env:resolvedBinding?{DB:resolvedBinding.DB??resolvedBinding}:null,source:resolvedSource,queue,carry,legacyLink,parity});
+  outcome=await executeImportCommand({args,env:resolvedBinding?{DB:resolvedBinding.DB??resolvedBinding}:null,source:resolvedSource,queue,carry,legacyLink,parity,baseline,budget:tailBudget});
  }catch(error){
   const stop=stopOf(error,'command');
   if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
@@ -581,10 +717,12 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  }
  // The promised deadline is enforced before any evidence is accepted or written.
  if(guard){try{guard.assertWithinDeadline();}catch(error){throw stopOf(error,'result_acceptance');}}
+ // The same for the tail inventory: no evidence is accepted or written once its deadline has passed. The synchronous serialization and file write that follow are bounded local output outside this clock.
+ if(tailBudget&&tailBudget.expired())throw stopOf(new OperatorStop('tail_listing_incomplete',3),'result_acceptance');
  const {summary,detail}=outcome;
  if(args.outFile){
   // A local evidence-file failure after a committed operation is not "no write": preserve the actual writeState on the stop.
-  try{fs.writeFileSync(args.outFile,JSON.stringify({command:args.command,summary,detail},null,1)+'\n',args.command==='fetch-removal-queue'?{flag:'wx',mode:0o600}:undefined);}
+  try{fs.writeFileSync(args.outFile,JSON.stringify({command:args.command,summary,detail},null,1)+'\n',args.command==='tail-inventory'||args.command==='fetch-removal-queue'?{flag:'wx',mode:0o600}:undefined);}
   catch(error){
    const stop=stopOf(error,'local_output');
    if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
