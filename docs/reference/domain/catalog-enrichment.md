@@ -189,6 +189,17 @@ Code is merged and **inert**: nothing here changes behaviour while `universal_en
 
 Offline proof: `tests/catalog-enrichment-universal.mjs`; evidence: [AIR-811](../../evidence/catalog-enrichment/air-811-universal-consumer-offline-2026-12-05.md). The D6 operator boundary (the flag CAS `setUniversalEnabled`, its thin production operator and the ADR-order enforcement at the catch-up open) is proven offline by `tests/catalog-enrichment-universal-production.mjs` ([preparation evidence](../../evidence/catalog-enrichment/air-814-d6-operation-plan-2026-12-08.md)).
 
+## Offline credits parity census (D8b-pre, AIR-962; not runtime)
+
+`scripts/catalog-credits-census.mjs` is the one census of the current C1 credits plan against the stored canonical credits that [ADR 0244](../../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) D8b requires before the EPG credits input retires, and the source of the credits evidence [AIR-897](https://trello.com/c/vdnOqIlv) consumes. It is an operator, not part of the Worker: nothing under `src/` imports it, it adds no route, producer, table, flag, queue or mirror, and it changes no writer. It sends only the nine pinned SELECT texts of `READ_STATEMENTS` through a reader it is given; the reader delivered with it opens a local sqlite replica read-only, and a production run needs its own operation-specific authorization naming the operator and statement digests printed by `--status`.
+
+- **Plan.** The current plan of a Film is its non-superseded `credits` rows: one source, slots exactly `0..total-1`, one `digest` and `total`, chunks of `CHUNK_SIZE`, unique supported `(person_id, role)` pairs of the source's namespace, a digest that recomputes, one `source_version`. Otherwise `plan_incomplete` with a reason.
+- **Classes** (mutually exclusive): `no_plan`, `no_credit_source`, `typed_gap`, `plan_incomplete`, `plan_stale` (valid plan, a slot not `complete`), `plan_current`, `identity_conflict`, `unknown`. Only valid plans are compared, as the full supported pair set after `person_redirect` resolution (a chain beyond the hop cap is `unknown`): expected, actual, matched, missing, extra (by role, in the plan's namespace or another), exact-parity Films.
+- **Consistency.** Page-consistent and dated, never atomic: a per-Film witness brackets each page, a moved Film is re-read once within a bounded allowance, the authority marker is read at the start and end. The verdict is `consistent`, `unknown` (read failure, unresolved movement, unknown Films, population drift beyond the allowance) or `stop` (marker changed); a closed authority or a missing marker stops before any page. An unread Film is never counted as missing.
+- **Output.** Aggregate counts only (no Film id, Person id, name or digest value), with `claims.liveParity:false` and `claims.retirementReady:false`.
+
+Offline proof: `tests/catalog-credits-census.mjs`; evidence and the AIR-897 mapping: [AIR-962](../../evidence/catalog-enrichment/air-962-credits-parity-census-offline-2026-12-16.md).
+
 ## Person Enrichment (AIR-756 names, AIR-757 portrait; inert)
 
 Person names are enriched inside this orchestrator, never by a separate Workflow, Task or authority ([ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) sections 5-7 as refined by ADR 0242, schema in the [D1 schema contract](../data/d1-schema.md#person-enrichment-inert-schema-schema-v65-applied-7-dec-2026-under-air-873)). This page records exactly what the delivered code does and what it does not.
