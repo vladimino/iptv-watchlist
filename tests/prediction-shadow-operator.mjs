@@ -83,8 +83,8 @@ function relationalWorld(){
  return {file, db, repo};
 }
 
-const STEP = {main: 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1'};
-const COUNTER = {main: 'prediction_domain_authority WHERE id=1 AND generation=?'};
+const STEP = {main: 'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1', recovery: 'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1'};
+const COUNTER = {main: 'prediction_domain_authority WHERE id=1 AND generation=?', recovery: 'prediction_recovery_revision WHERE id=1 AND revision=?'};
 let clock = 0;
 async function commit(db, {commitId, events, stream = 'main'}){
  const control = await MC.readControl(db);
@@ -94,7 +94,7 @@ async function commit(db, {commitId, events, stream = 'main'}){
  return db.batch(statements.map(([s, p]) => db.prepare(s).bind(...p)));
 }
 const fpEvent = (filmId, key, hash, generatedAt, invalidatedAt) => ({family: 'fingerprint', kind: 'changed', evidence: {filmId, generatedAt, producedBy: 'legacy-writer', binding: {filmId, key, fingerprintHash: hash}, row: {film_id: key, fingerprint_hash: hash, generated_at: generatedAt, invalidated_at: invalidatedAt}}});
-const recoveryEvent = filmId => ({family: 'recovery_intent', kind: 'changed', evidence: {cohortId: 'c1', filmId, state: 'open', tokens: ['t']}});
+const recoveryEvent = filmId => ({family: 'recovery_intent', kind: 'changed', evidence: {cohortId: 'c1', filmId, state: 'active', tokens: ['t'], row: {cohort_id: 'c1', film_id: null, canonical_film_id: filmId, tmdb: null, lid: null, mode: 'x', prediction_token: 't', fingerprint_token: null, state: 'active', created_at: '2026-12-15T00:00:00.000Z', expires_at: '2026-12-16T00:00:00.000Z', closed_at: null}}});
 const deletionEvent = filmId => ({family: 'deletion', kind: 'changed', evidence: {family: 'fingerprint', key: filmId, reason: 'removed'}});
 const stageEvent = () => ({family: 'stage', kind: 'changed', evidence: {filmId: 'film:1', itemDigest: 'd', heldByRunId: 'run', drained: false}});
 
@@ -242,7 +242,7 @@ async function proveStop(event, code){
  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
 }
-await proveStop(recoveryEvent('film:1'), 'unresolved_family');
+await proveStop(recoveryEvent('film:1'), 'change_unproven'); // recovery rows with no authoritative cohort are never accepted
 await proveStop(deletionEvent('film:1'), 'unresolved_family');
 await proveStop(stageEvent(), 'outside_scope');
 
@@ -456,6 +456,31 @@ await proveStop(stageEvent(), 'outside_scope');
   assert.equal(rows(world, "SELECT attempts a FROM film_prediction_retry WHERE film_id='film:3'")[0].a, 3, 'the retry record of the prediction-less Film is applied');
   assert.equal(rows(world, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:3'")[0].n, 0, 'no prediction is invented');
   assert.equal(rows(world, "SELECT COUNT(*) n FROM film_prediction_shadow_artifact WHERE film_id='film:3'")[0].n, 1, 'the admitted Film joins the durable artifact witness');
+ }
+ // G4-A consumer: a canonical-only Film (no legacy key, no prediction) with a cohort and an active intent already authoritative in the 0024 family is covered in place and acknowledged; no recovery row is written by the operator
+ {
+  const cid = 'pr_' + 'a'.repeat(24), H = 'b'.repeat(64), iso = '2026-12-15T10:00:00.000Z', exp = '2026-12-16T10:00:00.000Z';
+  const cohortRow = {cohort_id: cid, idempotency_key: 'k'.repeat(20), scope_hash: H, request_digest: H, mode: 'prediction_only', film_count: 1, state: 'active', created_at: iso, expires_at: exp, cancelled_at: null};
+  const intentRow = {cohort_id: cid, film_id: 'tmdb_3', canonical_film_id: 'film:3', tmdb: null, lid: null, mode: 'prediction_only', prediction_token: 'tok-3', fingerprint_token: null, state: 'active', created_at: iso, expires_at: exp, closed_at: null};
+  const events = [
+   {family: 'recovery_intent', kind: 'changed', evidence: {cohortId: cid, filmId: null, state: 'cohort:active', tokens: null, row: {scope: 'cohort', ...cohortRow}}},
+   {family: 'recovery_intent', kind: 'changed', evidence: {cohortId: cid, filmId: 'tmdb_3', state: 'active', tokens: ['tok-3'], row: intentRow}}];
+  const {world, local, rev, done} = await started();
+  sql(world.file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:3',1,'Film 3','" + T + "')");
+  const res = key => key === 'tmdb_3' ? {filmId: 'film:3'} : resolve(key), sp = filmId => filmId === 'film:3' ? ['tmdb_3'] : spellingsOf(filmId);
+  local.resolve = res; local.spellingsOf = sp;
+  await commit(world.db, {commitId: 'p18:recovery:1', stream: 'recovery', events});
+  // the authoritative family has NOT got the rows yet: nothing is accepted
+  const missing = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems});
+  assert.ok(missing.problem, 'recovery evidence without its authoritative rows stops: ' + JSON.stringify(missing.consume));
+  assert.equal(rows(world, 'SELECT last_commit_id c FROM prediction_shadow_ack')[0].c, null);
+  // the authoritative rows exist (written by the lifecycle that journaled them): covered in place, acknowledged, nothing written into the family by the operator
+  sql(world.file, "INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at,cancelled_at) VALUES ('" + cid + "','" + cohortRow.idempotency_key + "','" + H + "','" + H + "','prediction_only',1,'active','" + iso + "','" + exp + "',NULL)");
+  sql(world.file, "INSERT INTO prediction_recovery_intent (cohort_id,canonical_film_id,film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at,closed_at) VALUES ('" + cid + "','film:3','tmdb_3',NULL,NULL,'prediction_only','tok-3',NULL,'active','" + iso + "','" + exp + "',NULL)");
+  const before = rows(world, 'SELECT COUNT(*) n FROM prediction_recovery_intent')[0].n;
+  const ok = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems});
+  assert.equal(ok.consume && ok.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: ok.problem, detail: ok.detail}));
+  assert.equal(rows(world, 'SELECT COUNT(*) n FROM prediction_recovery_intent')[0].n, before, 'no duplicate recovery writer');
  }
  // a descriptor that is not the one its record derives, a record-less retry and a Film the artifact does not hold stop before the acknowledgement moves
  {

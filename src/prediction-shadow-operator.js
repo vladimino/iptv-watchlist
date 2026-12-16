@@ -35,7 +35,7 @@ const failed = (code, detail) => new ShadowOperatorError(code, detail);
 export const FAMILY_DISPOSITION = Object.freeze({
  fingerprint: 'applied', pointer: 'applied', lineage: 'applied', retry_or_hold: 'applied',
  stage: 'outside_scope', manifest: 'outside_scope', run_record: 'outside_scope', source_revision: 'outside_scope', outbox_event: 'outside_scope', profile: 'outside_scope',
- recovery_intent: 'unresolved', deletion: 'unresolved',
+ recovery_intent: 'applied', deletion: 'unresolved',
 });
 const APPLIED_FAMILIES = new Set(Object.entries(FAMILY_DISPOSITION).filter(([, d]) => d === 'applied').map(([k]) => k));
 const OUTSIDE_FAMILIES = new Set(Object.entries(FAMILY_DISPOSITION).filter(([, d]) => d === 'outside_scope').map(([k]) => k));
@@ -336,14 +336,39 @@ function retryRecordOf(events, filmId, resolve){
  return {record: results[0]};
 }
 
+// Recovery intent and cohort evidence (AIR-925, G4-A consumer). The recovery family keeps its OWN authority: the existing 0024 tables are authoritative for the canonical Film's reads, reservations and
+// active uniqueness, and the producer journals exact rows of them (#1632). The consumer therefore writes NOTHING into that family: it proves the journaled rows are covered in place by the authoritative rows
+// (immutable columns equal, lifecycle never behind, revision never behind) and hands each Film's record to the import plan, whose typed coverage proof must be `covered_in_place` or `moved_forward`.
+const COHORT_IMMUTABLE = ['idempotency_key', 'scope_hash', 'request_digest', 'mode', 'film_count', 'created_at', 'expires_at'];
+const cohortRecordOf = row => ({cohortId: row.cohort_id, idempotencyKey: row.idempotency_key, scopeHash: row.scope_hash, requestDigest: row.request_digest, mode: row.mode, filmCount: row.film_count, state: row.state, createdAt: row.created_at, expiresAt: row.expires_at, cancelledAt: row.cancelled_at ?? null});
+const intentRecordOf = row => ({cohortId: row.cohort_id, filmId: row.film_id ?? null, canonicalFilmId: row.canonical_film_id, tmdb: row.tmdb ?? null, lid: row.lid ?? null, mode: row.mode, predictionToken: row.prediction_token, fingerprintToken: row.fingerprint_token ?? null, state: row.state, createdAt: row.created_at, expiresAt: row.expires_at, closedAt: row.closed_at ?? null});
+function recoveryEventOf(ev, resolve){
+ const d = ev.evidence || {}, row = d.row;
+ if(!row || typeof row !== 'object' || typeof row.cohort_id !== 'string' || row.cohort_id !== d.cohortId) return {stop: 'change_unproven', detail: 'recovery evidence carries no exact row of its cohort'};
+ if(typeof d.state === 'string' && d.state.startsWith('cohort:')){
+  if(row.scope !== 'cohort' || d.filmId != null) return {stop: 'change_unproven', detail: 'recovery cohort evidence is malformed'};
+  const {scope, ...cohort} = row;
+  return {scope: 'cohort', row: cohort};
+ }
+ if(typeof row.canonical_film_id !== 'string' || !row.canonical_film_id.startsWith('film:')) return {stop: 'change_unproven', detail: 'recovery intent evidence names no canonical Film'};
+ if(row.film_id != null){
+  const found = typeof resolve === 'function' ? resolve(row.film_id) : null;
+  if(!found || found.filmId !== row.canonical_film_id) return {stop: 'change_unproven', detail: 'recovery intent key does not resolve to its canonical Film: ' + row.film_id};
+ }
+ return {scope: 'intent', row, canonical: row.canonical_film_id};
+}
+
 export function journalApply({operation, snapshotItems, sourcePin, repo, resolve, assess, spellingsOf, readObject, compatibility, loaderLimits, classified, evolved, baselineFilms, witness}){
  const noted = classified || [];
  const byFilm = new Map((snapshotItems || []).filter(it => it?.film).map(it => [it.film, it]));
  const loaderCtx = {readObject, compatibility, limits: loaderLimits};
  return async (groups, meta = {}) => {
   const plans = [], batchItems = [];
-  const touched = new Map(), retried = new Map();
+  const touched = new Map(), retried = new Map(), recoveryEvents = [];
+  let recoveryRevision = null;
   for(const group of groups){
+   const revMatch = /^p18:recovery:(\d+)$/.exec(String(group.commitId));
+   if(revMatch) recoveryRevision = Math.max(recoveryRevision ?? 0, Number(revMatch[1]));
    const assembled = reassemble(group.events || []);
    if(assembled.stop) throw failed(assembled.stop, group.commitId);
    for(const ev of assembled.events){
@@ -363,13 +388,43 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
      try{ digest = got && typeof got.text === 'string' ? sha256Hex(canonicalJson(JSON.parse(got.text))) : null; }catch{ digest = null; }
      if(digest !== row.content_sha256) throw failed('change_unproven', 'retained object digest ' + row.r2_key);
     }
+    if(ev.family === 'recovery_intent'){
+     const rec = recoveryEventOf(ev, resolve);
+     if(rec.stop) throw failed(rec.stop, rec.detail);
+     recoveryEvents.push(rec);
+     continue;
+    }
     if(typeof filmId !== 'string') throw failed('change_unproven', 'identity unproven for the evidence of ' + ev.family);
     const bucket = ev.family === 'retry_or_hold' ? retried : touched;
     if(!bucket.has(filmId)) bucket.set(filmId, []);
     bucket.get(filmId).push(ev);
    }
   }
-  for(const filmId of [...new Set([...touched.keys(), ...retried.keys()])].sort()){
+  // recovery: cohort and intent rows (last journaled row per identity) must be covered in place by the authoritative family
+  const lastCohort = new Map(), lastIntent = new Map(), recoveredBy = new Map();
+  for(const rec of recoveryEvents){
+   if(rec.scope === 'cohort') lastCohort.set(rec.row.cohort_id, rec.row);
+   else lastIntent.set(rec.row.cohort_id + '|' + (rec.row.film_id ?? rec.canonical), rec.row);
+  }
+  let recoveryState = null;
+  if(recoveryEvents.length || recoveryRevision !== null){
+   recoveryState = await repo.readRecoveryState([...lastCohort.keys(), ...[...lastIntent.values()].map(row => row.cohort_id)]);
+   if(recoveryState.unavailable) throw failed('change_unproven', recoveryState.unavailable);
+   if(!Number.isInteger(recoveryState.revision) || (recoveryRevision !== null && recoveryState.revision < recoveryRevision)) throw failed('change_unproven', 'recovery_revision_unproven: stored ' + recoveryState.revision + ' behind journaled ' + recoveryRevision);
+   for(const [cohortId, row] of lastCohort){
+    const stored = recoveryState.cohorts.get(cohortId);
+    if(!stored) throw failed('change_unproven', 'recovery_row_missing: cohort ' + cohortId);
+    if(COHORT_IMMUTABLE.some(col => (row[col] ?? null) !== (stored[col] ?? null))) throw failed('change_unproven', 'recovery_row_conflict: cohort ' + cohortId);
+    if(row.state === 'cancelled' && (stored.state !== 'cancelled' || (row.cancelled_at ?? null) !== (stored.cancelled_at ?? null))) throw failed('change_unproven', 'recovery_row_conflict: cohort ' + cohortId + ' lifecycle');
+   }
+   for(const row of lastIntent.values()){
+    const cohort = lastCohort.get(row.cohort_id) || recoveryState.cohorts.get(row.cohort_id);
+    if(!cohort) throw failed('change_unproven', 'recovery_row_missing: cohort ' + row.cohort_id);
+    if(!recoveredBy.has(row.canonical_film_id)) recoveredBy.set(row.canonical_film_id, []);
+    recoveredBy.get(row.canonical_film_id).push({filmId: row.canonical_film_id, sourceKeys: [row.film_id ?? row.canonical_film_id], record: {cohort: cohortRecordOf(cohort), intent: intentRecordOf(row)}});
+   }
+  }
+  for(const filmId of [...new Set([...touched.keys(), ...retried.keys(), ...recoveredBy.keys()])].sort()){
    const events = touched.get(filmId) || [];
    if(typeof compatibility !== 'function') throw failed('change_unproven', 'the compatibility provider is required to compose journal evidence');
    // a Film of the baseline must be in the artifact the caller passed back; only a Film the baseline never held is built from evidence alone
@@ -380,9 +435,14 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
    if(composed.stop) throw failed(composed.stop, filmId + (composed.detail ? ' ' + composed.detail : ''));
    const retry = retried.has(filmId) ? retryRecordOf(retried.get(filmId), filmId, resolve) : undefined;
    if(retry && retry.stop) throw failed(retry.stop, filmId + ' ' + retry.detail);
-   const controlRecords = retry ? {retry: retry.record} : null;
+   const recoveryRecords = recoveredBy.get(filmId);
+   const controlRecords = retry || recoveryRecords ? {...(retry ? {retry: retry.record} : {}), ...(recoveryRecords ? {recovery: {mapped: recoveryRecords, revision: recoveryRevision ?? recoveryState.revision, sourceScope: sourcePin.inventoryDigest, complete: true}} : {})} : null;
    const planned = await planOneFilm({repo, item: composed.item, operation, sourcePin, resolve, assess, spellingsOf, controlRecords});
    if(!planned.ok) throw failed(planned.blocked ? 'plan_blocked' : (planned.code || 'replan_refused'), filmId + (planned.detail ? ' ' + planned.detail : ''));
+   if(recoveryRecords){
+    const status = planned.plan.recovery?.status;
+    if(status !== 'covered_in_place' && status !== 'moved_forward') throw failed('change_unproven', 'recovery_not_covered: ' + filmId + ' ' + status + ' ' + (planned.plan.recovery?.blocker || ''));
+   }
    plans.push(planned.plan);
    if(evolved) evolved.set(filmId, composed.item);
    batchItems.push([filmId, composed.item]);
@@ -390,7 +450,6 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
   }
   if(!plans.length) return [];
   const batch = composeImportPlans(plans, {operation});
-  if(batch.recovery?.claimable) throw failed('recovery_claim_refused', 'the composed batch must not claim recovery coverage');
   // The witness rows of every Film this batch changed travel in the SAME batch as the acknowledgement they belong to (the keyed durable binding of the artifact to the ack).
   const stamp = groups[groups.length - 1]?.lastSeq;
   const rows = [];

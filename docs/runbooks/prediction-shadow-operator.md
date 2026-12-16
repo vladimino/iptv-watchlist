@@ -36,3 +36,13 @@ G4-A: recovery records are proven against the existing 0024 family in place (`co
 
 **Artifact witness and exact prefix proof (AIR-925, P1.1d / P1.2d).** The offline snapshot artifact is bound to the acknowledged pass by the staged `film_prediction_shadow_artifact` witness: the baseline rows are written once from the verified import, and every journal advance rewrites the rows of the Films it changed in the SAME batch as the acknowledgement (a CAS on the previous digest, an insert for an admitted Film). A consuming call verifies the supplied items against these rows: a modified item (with or without a matching modified index), a Film dropped together with its index entry and an item the witness never held stop with `snapshot_artifact_mismatch` before anything is derived; an evolved Film is restored from its witness row, so a lost response replays without applying twice and the returned index is the witness itself. Evolved holders larger than 90 KB stop with `artifact_witness_too_large`. The resumed import prefix and the final readback compare, per Film, the pointer state, version AND generation and one digest over the exact pointer, lineage and retry rows (`prefix_moved` / `import_not_durable` otherwise). A Film with retry or hold evidence and no prediction artifact is composed from an empty holder set: canonical admission owns the Film, the writer admits nothing and invents no prediction.
 
+
+## Recovery intent and cohort evidence (G4-A consumer)
+
+The recovery family keeps its own authority: the existing 0024 tables decide reads, reservations and active uniqueness for the canonical Film, and the producer (#1632) journals the exact cohort and intent rows. The operator therefore writes nothing into that family. For every journaled `recovery_intent` group it:
+
+- takes the last journaled row per cohort and per `cohort_id|film_id`, requires the intent's `canonical_film_id` to agree with `resolve(film_id)` when a historical key is present, and supports canonical-only Films;
+- reads the authoritative family (`readRecoveryState`, read-only, at most 50 cohorts) and stops with `change_unproven` when the stored revision is behind the journaled `p18:recovery:<n>` revision, a cohort row is missing, or an immutable column differs (`recovery_row_conflict`); lifecycle columns may be at or beyond the journaled state;
+- hands the record to the import plan and accepts it only when the plan's recovery proof is `covered_in_place` or `moved_forward`, otherwise stops (`recovery_not_covered`) before the acknowledgement moves.
+
+Known limit: the baseline `controlGate` still refuses non-empty recovery facts (`recovery_not_applied`), so a baseline that already holds active intents is not yet passed through; only journaled changes are consumed.

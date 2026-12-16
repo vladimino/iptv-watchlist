@@ -358,6 +358,20 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return [['INSERT INTO film_prediction_shadow_artifact(pass_id,film_id,holder_digest,evolved_json,applied_seq) VALUES (?,?,?,?,?)',[passId,filmId,digest,json,seq]]];
  }
 
+ // AIR-925 (G4-A consumer): the revision and the cohort rows of the EXISTING 0024 recovery family for the cohorts a journal batch names (one keyed batch, at most RECOVERY_READ_MAX cohorts). Read only; the family keeps its
+ // own writer and authority, the shadow consumer proves coverage against these rows and never writes them.
+ async function readRecoveryState(cohortIds){
+  const ids=[...new Set(cohortIds)];
+  if(ids.length>RECOVERY_READ_MAX)return {unavailable:'recovery_coverage_too_large'};
+  try{
+   const [revision,cohorts]=await batchRead([['SELECT revision FROM prediction_recovery_revision WHERE id=1',[]],['SELECT * FROM prediction_recovery_cohort WHERE cohort_id IN (SELECT value FROM json_each(?)) ORDER BY cohort_id',[JSON.stringify(ids)]]]);
+   return {revision:revision[0]?.revision??null,cohorts:new Map(cohorts.map(row=>[row.cohort_id,row]))};
+  }catch(error){
+   if(isBudgetError(error))throw error;
+   return {unavailable:'recovery_family_unreadable'};
+  }
+ }
+
  async function readCurrent(filmIds){
   const ids=[...new Set(filmIds)];
   const result=Object.create(null);
@@ -1396,7 +1410,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
- return {readVersionPairs,versionPairsCountGuard,readCurrent,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
 }
 
