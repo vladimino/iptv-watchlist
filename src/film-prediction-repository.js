@@ -1353,7 +1353,9 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   // ---- lineage (after the pointer move: the schema refuses a lineage row for the current version)
   for(const [versionId,item] of [...lineage].sort((a,b)=>cmp(a[0],b[0]))){
    const detailJson=canon(item.detail),stored=read.lineage.get(versionId);
-   if(stored){if(stored.reason!==item.reason||evidenceKey(stored.detail_json)!==evidenceKey(detailJson))return refuse('idempotency_collision','lineage');reused.lineage++;continue;}
+   // G5-A: with the decision history installed the lineage row is the immutable FIRST statement of why the version stopped being current; a later, different relation (it is displaced again, by another winner) is a later
+   // append-only DECISION, never a collision and never a rewrite of this row. Without the history table the original strictness stays.
+   if(stored){if(!decisionHistory&&(stored.reason!==item.reason||evidenceKey(stored.detail_json)!==evidenceKey(detailJson)))return refuse('idempotency_collision','lineage');reused.lineage++;continue;}
    body.push(['INSERT INTO film_prediction_lineage (film_id,version_id,replaced_at,reason,detail_json) VALUES (?,?,?,?,?)',[filmId,versionId,at,item.reason,detailJson]]);rows.lineage++;
   }
   // ---- retry or hold control state

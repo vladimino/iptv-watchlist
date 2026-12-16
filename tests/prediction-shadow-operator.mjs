@@ -329,6 +329,46 @@ await proveStop(stageEvent(), 'outside_scope');
   assert.equal(JSON.stringify(rows(world, 'SELECT * FROM film_prediction_version ORDER BY film_id, version_id')), stable);
  }
 
+ // (2b) G5-A through the operator: repeated displacement A -> B -> C under stronger occurrences. Each step appends its decision, the displaced versions stay immutable lineage, replay writes nothing, the ack and the witness move atomically. (A -> B -> A, where a displaced version wins again, needs a holder to LEAVE the evidence set; the journal never removes lineage, so that path is the import path proven in the import tests and composed by the same planner.)
+ {
+  const {world, local, rev, done} = await started();
+  const fpA = legacy.fingerprintOf('tmdb_1', 'f1');
+  const A = legacy.predictionOf('tmdb_1', fpA);
+  const fpB = legacy.fingerprintOf('tmdb_1', 'f1-strong', 40);
+  legacy.objectsPut(fpB.key, fpB.body);
+  const B = legacy.predictionOf('tmdb_1', fpB);
+  B.payload = {...B.payload, predictedRating: 4.5, probability4Plus: 0.8, generatedAt: '2026-12-15T09:00:00.000Z', runId: 'run-b'};
+  B.digest = H(B.payload); B.key = 'enrichment/films/tmdb_1/predictions/' + B.digest + '.json'; B.at = '2026-12-15T09:00:00.000Z';
+  legacy.objectsPut(B.key, B.payload);
+  const versionA = rows(world, "SELECT version_id v FROM film_prediction_pointer WHERE film_id='film:1'")[0].v;
+  await commit(world.db, {commitId: 'aba-1', events: [fingerprintEvent('tmdb_1', fpRowOf('tmdb_1', fpB, '2026-12-15T08:59:00.000Z')), pointerEvent('changed', 'tmdb_1', pointerRowOf('tmdb_1', B)), lineageEvent('tmdb_1', lineageRowOf('tmdb_1', A, '2026-12-15T09:00:00.000Z'))]});
+  const toB = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: done.snapshotItems, artifactIndex: done.artifact});
+  assert.equal(toB.consume && toB.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: toB.problem, detail: toB.detail}));
+  const versionB = rows(world, "SELECT version_id v FROM film_prediction_pointer WHERE film_id='film:1'")[0].v;
+  assert.notEqual(versionB, versionA);
+  const decisionsB = rows(world, 'SELECT COUNT(*) n FROM film_prediction_reconciliation_decision')[0].n;
+  // a still stronger occurrence C displaces B in turn (repeated displacement): lineage keeps A and B, each decision is appended
+  const fpC = legacy.fingerprintOf('tmdb_1', 'f1-stronger', 80);
+  legacy.objectsPut(fpC.key, fpC.body);
+  const C = legacy.predictionOf('tmdb_1', fpC);
+  C.payload = {...C.payload, predictedRating: 4.8, probability4Plus: 0.9, generatedAt: '2026-12-15T10:00:00.000Z', runId: 'run-c'};
+  C.digest = H(C.payload); C.key = 'enrichment/films/tmdb_1/predictions/' + C.digest + '.json'; C.at = '2026-12-15T10:00:00.000Z';
+  legacy.objectsPut(C.key, C.payload);
+  await commit(world.db, {commitId: 'aba-2', events: [fingerprintEvent('tmdb_1', fpRowOf('tmdb_1', fpC, '2026-12-15T09:59:00.000Z')), pointerEvent('changed', 'tmdb_1', pointerRowOf('tmdb_1', C)), lineageEvent('tmdb_1', lineageRowOf('tmdb_1', B, '2026-12-15T10:00:00.000Z'))]});
+  const toA = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: toB.snapshotItems, artifactIndex: toB.artifactIndex});
+  assert.equal(toA.consume && toA.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: toA.problem, detail: toA.detail}));
+  const back = rows(world, "SELECT version_id v, state s FROM film_prediction_pointer WHERE film_id='film:1'")[0];
+  assert.notEqual(back.v, versionB, 'the pointer moved on again');
+  assert.ok(rows(world, 'SELECT COUNT(*) n FROM film_prediction_reconciliation_decision')[0].n > decisionsB, 'the second displacement appends its decision, nothing is overwritten');
+  assert.equal(rows(world, "SELECT COUNT(*) n FROM film_prediction_version WHERE film_id='film:1' AND version_id IN ('" + versionA + "','" + versionB + "')")[0].n, 2, 'both displaced versions stay immutable');
+  assert.ok(rows(world, "SELECT version_id v FROM film_prediction_lineage WHERE film_id='film:1'").map(r => r.v).includes(versionA) && rows(world, "SELECT version_id v FROM film_prediction_lineage WHERE film_id='film:1'").map(r => r.v).includes(versionB), 'lineage holds A and B');
+  // replay of the whole history writes nothing and the ack is stable
+  const stable = JSON.stringify([rows(world, 'SELECT * FROM film_prediction_reconciliation_decision ORDER BY film_id, historical_key, version_ref, decision_seq'), rows(world, 'SELECT * FROM film_prediction_pointer ORDER BY film_id')]);
+  const replayed = await OP.runOfflineCycle({...local, operation: rev.review.operation, consume: true, snapshotItems: toA.snapshotItems, artifactIndex: toA.artifactIndex});
+  assert.equal(replayed.consume && replayed.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: replayed.problem, detail: replayed.detail}));
+  assert.equal(JSON.stringify([rows(world, 'SELECT * FROM film_prediction_reconciliation_decision ORDER BY film_id, historical_key, version_ref, decision_seq'), rows(world, 'SELECT * FROM film_prediction_pointer ORDER BY film_id')]), stable);
+ }
+
  // a replaced pointer without its lineage rotation is a typed stop, the acknowledgement does not move
  {
   const {world, local, rev, done} = await started();

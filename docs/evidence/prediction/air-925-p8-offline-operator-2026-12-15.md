@@ -25,3 +25,13 @@ Not a corpus dry-run, not a live binding, not ENABLE, not a shadow write against
 ## Amendment 1 delivery (offline, 15 December 2026)
 
 Tests (offline, injected sqlite handles, no production read or write): `tests/film-prediction-import.mjs` (4b: A to B to A, repeated displacement, replay, true conflict, append-only decision log; 6: recovery coverage in place, fenced alias, moved forward; 6b: staged canonical-owner schema), `tests/film-prediction-repository.mjs` (query plans of the new keyed reads over both staged schemas), `tests/prediction-shadow-operator.mjs` (journal-proven same-occurrence conflict, new stronger occurrence with pointer and lineage rotation, a Film admitted after the baseline, a missing rotation, a tampered object, replay). Staged, unnumbered schema candidates: `migrations/staged/film-prediction-reconciliation-decision.sql`, `migrations/staged/prediction-recovery-canonical-owner.sql`. Not done here: the separate producer repair PR (retry records, recovery intent, cohort and revision evidence), production apply of either candidate, ENABLE and any live operation.
+
+## Update 2026-12-16 (Controller delta review of b8f60a9a)
+
+Offline fixtures only; no production read or write, no flag, Task, migration number or apply.
+
+- Recovery baseline composition: loader pages on the canonical id; a canonical-only intent (no historical key), a cohort-only cohort and a historical intent are composed from the pinned complete inventory; a recovery-only Film is an empty-holder baseline member with a witness row and no invented prediction.
+- Recovery journal consumer with the real #1632 producer: confirm, a second still-active cohort outside the touched group, cancel, replay, cohort-only group (bound to the ack by `recoveryWitnessStatements`), an unjournaled revision move (never acknowledged) and a journaled cohort the family lacks (never acknowledged).
+- Lifecycle legality in `recoveryCoverage`: only legal forward transitions at a strictly newer stored revision are `moved_forward`; reversed lifecycle, changed `closed_at`, or a same-revision move is `recovery_lifecycle_conflict`.
+- Durable prefix digest now includes reconciliation observation and G5 decision rows; the witness seed is exact (partial seed completed, extra or drifted rows refused); omitted baseline holders are restored from the pinned retained source and verified.
+- G5-A through the operator: repeated displacement A, B, C; with the decision history a lineage row is the immutable first statement and a later relation is an appended decision. A displaced version winning again is proven at the import level only.
