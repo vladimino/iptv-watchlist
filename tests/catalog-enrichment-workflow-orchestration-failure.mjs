@@ -532,6 +532,20 @@ function cachingStep({abortAfter=null,cache=new Map()}={}){
 // ---- an unknown phase name never reaches the log ----
 assert.deepEqual([...W.ORCHESTRATION_PHASES].sort(),[...new Set(W.ORCHESTRATION_PHASES)].sort());
 
+// identical-claim race: two fast dispatches observe the SAME record and status under the SAME fixed clock, so both compute a byte-identical claim body. Only the statement that changes the row may win.
+{
+ const w=fastSetup();await W.kick(w.env,{clock});setStatus(w,'errored');
+ const at=atOf(w.file)+GRACE+1000;let arrived=0;let release;const gate=new Promise(res=>{release=res;});
+ inject(w,[{when:claimStatement,mode:'hook',times:2,hook:async()=>{arrived++;if(arrived===2)release();await gate;}}]);
+ const before=w.created.length;
+ const [a,b]=await Promise.all([fast(w,at),fast(w,at)]);
+ const results=[a.out,b.out].map(o=>o.result).sort();
+ assert.deepEqual(results,['held','recovered'],'exactly one of two identical claims wins; the loser is held');
+ assert.equal([a.out,b.out].find(o=>o.result==='held').reason,'claim_lost');
+ assert.equal(w.created.length-before,1,'one create attempt only');
+ assert.equal(record(w.file).seq,2);
+}
+const overlapReport=[];
 // overlap through the REAL claim paths (no row substitutions): the fast tick, the causal kick and the periodic reconcile racing for one dead owner: exactly one claim wins and exactly one successor exists
 for(const [name,other] of [['kick',(w,at)=>W.kick(w.env,{clock:()=>new Date(at).toISOString()})],['reconcile',(w,at)=>W.reconcile(w.env,{clock:()=>new Date(at).toISOString()})]]){
  for(const order of ['fast-first','other-first']){
@@ -539,14 +553,18 @@ for(const [name,other] of [['kick',(w,at)=>W.kick(w.env,{clock:()=>new Date(at).
   // realistic platform: only the first instance is dead (its sendEvent throws, status errored); any successor is running
   w.env.CATALOG_ENRICHMENT_WORKFLOW.get=async id=>({sendEvent:async()=>{if(id==='ce-00000001')throw new Error('instance not running');},status:async()=>({status:id==='ce-00000001'?'errored':'running'})});
   const at=atOf(w.file)+GRACE+1000;
+  const meter=inject(w,[]);const calls={get:0,sendEvent:0,status:0,create:0};
+  {const g=w.env.CATALOG_ENRICHMENT_WORKFLOW.get;w.env.CATALOG_ENRICHMENT_WORKFLOW.get=async id=>{calls.get++;const inst=await g(id);return {sendEvent:async(...x)=>{calls.sendEvent++;return inst.sendEvent(...x);},status:async()=>{calls.status++;return inst.status();}};};const c=w.env.CATALOG_ENRICHMENT_WORKFLOW.create;if(c)w.env.CATALOG_ENRICHMENT_WORKFLOW.create=async x=>{calls.create++;return c(x);};}
   const jobs=order==='fast-first'?[fast(w,at),Promise.resolve().then(()=>other(w,at))]:[Promise.resolve().then(()=>other(w,at)),fast(w,at)];
   const res=await Promise.all(jobs);
+  overlapReport.push({pair:name+' '+order,d1Statements:meter.executed.length,rowsWritten:'not exposed by the stand-in',bindingCalls:calls,providerSubrequestMetrics:'unsupported by the offline stand-in (statement and binding-call counts are exact)'});assert.ok(meter.executed.length>0&&calls.create===1,name+' '+order+': metered, exactly one create call');
   const rec=record(w.file);
   assert.equal(rec.seq,2,name+' '+order+': exactly one claim advanced the record (one successor, never two)');
   assert.equal(new Set(w.created).size,w.created.length,name+' '+order+': no instance id was created twice');
-  assert.ok(w.created.filter(id=>id!=='ce-00000001').every(id=>id==='ce-00000002'),name+' '+order+': only the single successor was created');
+  assert.deepEqual(w.created.filter(id=>id!=='ce-00000001'),['ce-00000002'],name+' '+order+': exactly one successor create');
  }
 }
+console.log('overlap metering: '+JSON.stringify(overlapReport));
 // the admitted instance's own first normal drain (idle fixture) is a separate, unchanged cost from the dispatch above
 {
  const w=world({films:0});let n=0;inject(w,[{when:()=>{n++;return false;}}]);

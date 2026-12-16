@@ -446,7 +446,7 @@ flowchart TD
     lease -->|"live"| held
     lease -->|"unreadable or malformed"| refused
     lease -->|"yes"| st{"platform status of record.instance"}
-    st -->|"not found or terminal"| cas["one conditional statement: exact record text,<br/>no live lease, control active at the generation;<br/>claim next seq, then create"]
+    st -->|"terminal (complete, errored, terminated)"| cas["one conditional statement: exact record text,<br/>no live lease, control active at the generation;<br/>claim next seq, then create"]
     st -->|"live"| held
     st -->|"unknown"| refused
     cas --> gate["new instance: its lease statement asserts<br/>the record names it, else superseded"]

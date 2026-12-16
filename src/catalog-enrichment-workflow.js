@@ -97,13 +97,24 @@ export async function readRunRecord(env){
 // `claim` ({generation, now}) makes the swap an atomic RECOVERY CLAIM (ADR 0259 decision 3): the one statement also asserts that no drainer lease is live at `now` and that the control is `active` at `generation`. The ordinary handover, park and wake swaps pass no claim and
 // are unchanged.
 const CLAIM_GUARD=" AND NOT EXISTS (SELECT 1 FROM projection_run l WHERE l.projection='catalog_enrichment' AND l.lease_id IS NOT NULL AND NOT COALESCE((typeof(l.lease_until)='text' AND strftime('%Y-%m-%dT%H:%M:%fZ',l.lease_until)=l.lease_until AND l.lease_until<=?),0)) AND EXISTS (SELECT 1 FROM catalog_enrichment_control c WHERE c.id=1 AND c.state='active' AND c.generation=?)";
+// A GUARDED claim (recovery) needs POSITIVE mutation evidence: its own RETURNING row. Reading the body back is not enough, because two claimants that compute the same body (same millisecond, same cursor) would both read the winner's row and both
+// believe they won. A known no-op (a successful reply with no returned row) loses; a reply that carries no readable rows is unknown and throws, so the caller treats it as uncertain and never retries the claim on a guess.
+async function claimRunRecord(env,before,next,claim){
+ const body=text(next);
+ const stmt=before.exists
+  ?env.DB.prepare('UPDATE projection_run SET summary_json=? WHERE projection=? AND summary_json IS ?'+CLAIM_GUARD+' RETURNING summary_json').bind(body,RUN_PROJECTION,before.text,claim.now,claim.generation)
+  :env.DB.prepare("INSERT INTO projection_run (projection,summary_json) SELECT ?,? WHERE 1=1"+CLAIM_GUARD+" ON CONFLICT(projection) DO NOTHING RETURNING summary_json").bind(RUN_PROJECTION,body,claim.now,claim.generation);
+ const reply=await stmt.all();
+ if(!reply||reply.success===false||!Array.isArray(reply.results))throw new Error('catalog_enrichment_claim_reply_unknown');
+ return reply.results.length===1&&reply.results[0]?.summary_json===body;
+}
 export async function casRunRecord(env,before,next,claim=null){
+ if(claim)return claimRunRecord(env,before,next,claim);
  const body=text(next);
  if(!before.exists){
-  if(claim)await env.DB.prepare("INSERT INTO projection_run (projection,summary_json) SELECT ?,? WHERE 1=1"+CLAIM_GUARD+" ON CONFLICT(projection) DO NOTHING").bind(RUN_PROJECTION,body,claim.now,claim.generation).run();
-  else await env.DB.prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO NOTHING').bind(RUN_PROJECTION,body).run();
+  await env.DB.prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO NOTHING').bind(RUN_PROJECTION,body).run();
  }else{
-  await env.DB.prepare('UPDATE projection_run SET summary_json=? WHERE projection=? AND summary_json IS ?'+(claim?CLAIM_GUARD:'')).bind(body,RUN_PROJECTION,before.text,...(claim?[claim.now,claim.generation]:[])).run();
+  await env.DB.prepare('UPDATE projection_run SET summary_json=? WHERE projection=? AND summary_json IS ?').bind(body,RUN_PROJECTION,before.text).run();
  }
  const after=await env.DB.prepare('SELECT summary_json FROM projection_run WHERE projection=?').bind(RUN_PROJECTION).first();
  return after?.summary_json===body;
