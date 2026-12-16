@@ -25,7 +25,7 @@ export const EVENT_TYPES=Object.freeze({
  pointer:{identity:['filmId','binding'],content:true},
  lineage:{identity:['filmId','replacedAt','binding','rotatedOut'],content:true},
  retry_or_hold:{identity:['filmId','state','reason','until'],content:true},
- recovery_intent:{identity:['cohortId','filmId','state','tokens'],content:false},
+ recovery_intent:{identity:['cohortId','filmId','state','tokens'],content:true},
  stage:{identity:['filmId','itemDigest','heldByRunId','drained'],content:false},
  manifest:{identity:['runId'],content:true},
  run_record:{identity:['runId','state'],content:true},

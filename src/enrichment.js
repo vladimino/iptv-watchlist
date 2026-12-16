@@ -93,6 +93,8 @@ async function readLiveProfile(env){
  const stored=await env.BUCKET.get(profileKey);
  return stored?await stored.json():null;
 }
+// AIR-720 S-taste: the legacy taste-profile journal effects (the pub=2 publication commit and its index repair) run inside the same in-flight bracket as every other legacy Event writer, so a closed write admission refuses them before the R2 effect and the drain proof counts them. Without the shared seam (a bundle that has none) the effect runs unbracketed, as before.
+const tasteJournalEffect=(env,effect)=>typeof legacyJournalEffect==='function'?legacyJournalEffect(env,'taste',effect):effect();
 async function ensureTasteProfileEvent(env,current){
  const event=tasteProfileEventFromCurrent(current);
  if(!event)return {recorded:false};
@@ -104,11 +106,11 @@ async function ensureTasteProfileEvent(env,current){
  }
  if(Number(current?.publicationMode)===2)event.pub=2;
  try{
-  if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')return {recorded:false};await commitPublishedPayload(env,event);return {recorded:true};}
+  if(Number(event.pub)===2){if(typeof commitPublishedPayload!=='function')return {recorded:false};await tasteJournalEffect(env,()=>commitPublishedPayload(env,event));return {recorded:true};}
   const existing=await loadJSON(env,removalEventKey(event));
   if(existing){
    if(existing.type!=='taste_profile'||existing.id!==event.id||existing.toVersion!==event.toVersion)return {recorded:false};
-   if(Number(event.pub)===2&&typeof indexPublishedEvent==='function')await indexPublishedEvent(env,event);
+   if(Number(event.pub)===2&&typeof indexPublishedEvent==='function')await tasteJournalEffect(env,()=>indexPublishedEvent(env,event));
    return {recorded:true};
   }
   await writeEvent(env,event);
