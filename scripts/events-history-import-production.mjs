@@ -18,6 +18,7 @@
 //   --record-exception --key K --etag E --approval-source URL   one exact-etag evidence_only decision (exception scope).
 //   --exceptions-apply   applyExceptionDispositions: close evidence_only exceptions for exactly their key+etag.
 //   --parity [--out-file F]   read-only verifyParity; stdout is aggregates by mismatch kind, the full detail goes only to --out-file.
+//   --tail-inventory --out-file F [--baseline-file B]   read-only, bounded, complete key/etag/size inventory of BOTH events/items/ and events/pub/ (no D1, no import manifest); with a baseline it compares and reports new/removed/changed keys.
 //   --legacy-link --queue-file F   read-only legacyLinkDisposition over the operator-read queue document; stdout is counts, entries go only to --out-file.
 //   --readiness --legacy-link-file F --parity-file F   read-only switchReadiness from the two --out-file results (ready is progress evidence only; accepted needs AIR-720's final pass).
 //
@@ -46,7 +47,7 @@ const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 // The bytes a GO pins: this driver, the library it drives, the read-only source and its client, the strict D1 wiring it reuses, and the applied manifest migration.
 export const PINNED_FILES=Object.freeze(['scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-record-store.js','src/event-authority.js','src/events-per-tick-cohort.js','scripts/events-history-map.mjs','scripts/r2-snapshot-export.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0070_event_history_import.sql']);
 export const WRITE_COMMANDS=Object.freeze(['listing','read','apply','record-conflict','record-exception','exceptions-apply']);
-export const READ_COMMANDS=Object.freeze(['status','measure','decisions','parity','legacy-link','readiness','pins']);
+export const READ_COMMANDS=Object.freeze(['status','measure','decisions','parity','legacy-link','readiness','pins','tail-inventory']);
 // `final` is the H-3 fenced pass of the C2 window: it is accepted by the argument gates like the others (same pin, GO and write gates) but EXECUTES only while the temporary write admission is installed, CLOSED and drained (zero unresolved registrations).
 export const LISTING_KINDS=Object.freeze(['baseline','verification','final']);
 // Per-invocation bounds (a measurement-scale control, not a product cap: resumable sweeps continue past them). Defaults are the plan's; the hard caps refuse larger asks.
@@ -208,8 +209,8 @@ export function pinReport(){
 }
 
 // ---- argument parsing: exact, one command, write gates before anything is opened ----
-const COMMAND_FLAGS=Object.freeze({'--status':'status','--pins':'pins','--measure':'measure','--decisions':'decisions','--listing':'listing','--read':'read','--apply':'apply','--record-conflict':'record-conflict','--record-exception':'record-exception','--exceptions-apply':'exceptions-apply','--parity':'parity','--legacy-link':'legacy-link','--readiness':'readiness'});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile'});
+const COMMAND_FLAGS=Object.freeze({'--status':'status','--pins':'pins','--measure':'measure','--decisions':'decisions','--listing':'listing','--read':'read','--apply':'apply','--record-conflict':'record-conflict','--record-exception':'record-exception','--exceptions-apply':'exceptions-apply','--parity':'parity','--legacy-link':'legacy-link','--readiness':'readiness','--tail-inventory':'tail-inventory'});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile'});
 const usage=()=>new OperatorStop('usage',2);
 const boundedInt=(value,fallback,hard,name)=>{
  if(value===undefined)return fallback;
@@ -269,6 +270,8 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
    args.decision='evidence_only';args.registerAlias=false;
   }
  }else if(seen.key!==undefined||seen.etag!==undefined||seen.decision!==undefined||seen.registerAlias!==undefined||seen.approvalSource!==undefined)throw usage();
+ if(command==='tail-inventory'&&!seen.outFile)throw new OperatorStop('out_file_required',2);
+ if(seen.baselineFile!==undefined&&command!=='tail-inventory')throw usage();
  if(command==='legacy-link'&&!seen.queueFile)throw new OperatorStop('queue_file_required',2);
  if(command==='readiness'&&(!seen.legacyLinkFile||!seen.parityFile))throw new OperatorStop('readiness_files_required',2);
  if(!['read','apply'].includes(command)&&(seen.after!==undefined||seen.carryFile!==undefined))throw usage();
@@ -284,7 +287,70 @@ const byKind=list=>{
  for(const item of list)out[item.kind||item.reason||'unknown']=(out[item.kind||item.reason||'unknown']||0)+1;
  return out;
 };
-export async function executeImportCommand({args,env,source,queue=null,carry=null,legacyLink=null,parity=null}={}){
+// ---- the read-only TAIL INVENTORY (AIR-720) --------------------------------------------------------------------------------------------------------
+// The post-switch tail check is NOT a verification import pass (that is a write command and refuses after the switch). This is a genuinely read-only listing of BOTH legacy prefixes
+// (`events/items/` and `events/pub/`): a strict, zero-retry R2 list, explicit completeness (a page cap that is reached, a repeated cursor, an out-of-prefix, duplicate or unordered key is a stop,
+// never a partial answer), and a deterministic digest per prefix. Captured once before the switch (after the final pass, under the closed fence) and run again after it with `--baseline-file`, it
+// proves that no legacy key was added, removed or changed. It touches no D1 table and no import manifest. Evidence stays in a private exclusive file.
+export const TAIL_PREFIXES=Object.freeze(['events/items/','events/pub/']);
+export const TAIL_MAX_PAGES=5000;
+export async function listPrefixInventory(client,prefix){
+ const entries=[];let cursor=null,pages=0,previous=null;const cursors=new Set();
+ for(;;){
+  if(++pages>TAIL_MAX_PAGES)throw new OperatorStop('tail_listing_incomplete',3);
+  const page=await client.list(cursor,prefix);
+  if(!page||!Array.isArray(page.objects))throw new OperatorStop('tail_listing_invalid',3);
+  for(const object of page.objects){
+   if(typeof object.key!=='string'||!object.key.startsWith(prefix)||!object.etag||!Number.isSafeInteger(object.size)||object.size<0)throw new OperatorStop('tail_listing_invalid',3);
+   if(previous!==null&&object.key<=previous)throw new OperatorStop('tail_listing_order',3);
+   previous=object.key;entries.push([object.key,object.etag,object.size]);
+  }
+  if(!page.truncated)break;
+  if(!page.nextCursor||cursors.has(page.nextCursor))throw new OperatorStop('tail_listing_incomplete',3);
+  cursors.add(page.nextCursor);cursor=page.nextCursor;
+ }
+ const digest=createHash('sha256');
+ for(const [key,etag,size] of entries)digest.update(key+'\t'+etag+'\t'+size+'\n');
+ return {prefix,complete:true,pages,count:entries.length,bytes:entries.reduce((sum,entry)=>sum+entry[2],0),sha256:digest.digest('hex'),entries};
+}
+const inventoryDigest=entries=>{const digest=createHash('sha256');for(const [key,etag,size] of entries)digest.update(key+'\t'+etag+'\t'+size+'\n');return digest.digest('hex');};
+function validateBaseline(baseline){
+ if(!baseline||baseline.command!=='tail-inventory'||!baseline.detail||typeof baseline.detail!=='object'||baseline.detail.differences!==undefined)throw new OperatorStop('tail_baseline_invalid',2);
+ const byPrefix=new Map();
+ for(const prefix of TAIL_PREFIXES){
+  const item=baseline.detail.prefixes?.[prefix];
+  if(!item||item.complete!==true||!Array.isArray(item.entries)||item.count!==item.entries.length||inventoryDigest(item.entries)!==item.sha256)throw new OperatorStop('tail_baseline_invalid',2);
+  byPrefix.set(prefix,item);
+ }
+ return byPrefix;
+}
+export async function tailInventory({client,baseline=null,now=()=>new Date()}={}){
+ if(!client||typeof client.list!=='function')throw new OperatorStop('tail_inventory_wiring',3);
+ const baselineBy=baseline?validateBaseline(baseline):null;
+ const prefixes={},compare={};
+ for(const prefix of TAIL_PREFIXES){
+  const current=await listPrefixInventory(client,prefix);
+  prefixes[prefix]=current;
+  if(baselineBy){
+   const old=new Map(baselineBy.get(prefix).entries.map(([key,etag,size])=>[key,[etag,size]]));
+   const seen=new Set(),added=[],changed=[];
+   for(const [key,etag,size] of current.entries){
+    seen.add(key);
+    const before=old.get(key);
+    if(!before)added.push(key);else if(before[0]!==etag||before[1]!==size)changed.push(key);
+   }
+   const removed=[...old.keys()].filter(key=>!seen.has(key));
+   compare[prefix]={added,removed,changed};
+  }
+ }
+ const summary={command:'tail-inventory',capturedAt:now().toISOString(),prefixes:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,{complete:true,pages:prefixes[prefix].pages,count:prefixes[prefix].count,bytes:prefixes[prefix].bytes,sha256:prefixes[prefix].sha256}]))};
+ if(baselineBy){
+  summary.comparedToBaseline={baselineSha256:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,baselineBy.get(prefix).sha256])),added:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].added.length])),removed:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].removed.length])),changed:Object.fromEntries(TAIL_PREFIXES.map(prefix=>[prefix,compare[prefix].changed.length]))};
+  summary.ok=TAIL_PREFIXES.every(prefix=>compare[prefix].added.length===0&&compare[prefix].removed.length===0&&compare[prefix].changed.length===0);
+ }
+ return {summary,detail:{prefixes,...(baselineBy?{differences:compare}:{})}};
+}
+export async function executeImportCommand({args,env,source,queue=null,carry=null,legacyLink=null,parity=null,baseline=null}={}){
  const command=args?.command;
  switch(command){
   case 'pins':{
@@ -366,6 +432,7 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
    const summary={command,ok:full.ok,pass:full.pass,checked:full.checked,mismatchCount:full.mismatches.length,mismatchesByKind:byKind(full.mismatches),order:full.order};
    return {summary,detail:full};
   }
+  case 'tail-inventory':return tailInventory({client:source,baseline});
   case 'legacy-link':{
    const full=await legacyLinkDisposition(env,queue);
    const summary={command,candidates:full.candidates,noMatch:full.noMatch,match:full.match,settled:full.settled};
@@ -389,6 +456,13 @@ function readJsonFile(file){
  try{parsed=JSON.parse(fs.readFileSync(file,'utf8'));}
  catch{throw new OperatorStop('input_file_unreadable',2);}
  return parsed?.detail??parsed;
+}
+function unwrapWhole(file){
+ let parsed;
+ try{parsed=JSON.parse(fs.readFileSync(file,'utf8'));}
+ catch{throw new OperatorStop('input_file_unreadable',2);}
+ if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new OperatorStop('input_file_unreadable',2);
+ return parsed;
 }
 function unwrapResultFile(file){
  const parsed=readJsonFile(file);
@@ -421,16 +495,17 @@ export function openProductionBinding(env,fetchImpl,ctx){
   return exactBinding(createPublishedBinding(adapter,{boundStatements:BOUND_STATEMENTS}),adapter);
  }};
 }
-function openProductionSource(env,fetchImpl){
+function openProductionSource(env,fetchImpl,command=null){
  const credentials=readCredentials(env);
  if(credentials.accountId!==PRODUCTION_ACCOUNT_ID)throw new OperatorStop('account_mismatch',3);
  if(credentials.bucket!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('bucket_identity',3);
- return r2Source(createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS}));
+  const client=createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS});
+ return command==='tail-inventory'?client:r2Source(client);
 }
 export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs}={}){
  const args=parseArgs(argv);
  const needsBinding=['status','decisions','listing','read','apply','record-conflict','record-exception','exceptions-apply','parity','legacy-link','readiness'].includes(args.command);
- const needsSource=['measure','listing','read','apply','parity'].includes(args.command);
+ const needsSource=['measure','listing','read','apply','parity','tail-inventory'].includes(args.command);
  const ctx={writeState:'none'};
  // `--parity` only: bounded read retry, a read-only proof for every request, a retry budget and a deadline, and sanitized diagnostics. Every other command keeps zero retries.
  const guard=args.command==='parity'?createParityGuard({policy:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
@@ -450,7 +525,7 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
    resolvedBinding={DB:await opened.binding()};
   }
   if(needsSource&&!resolvedSource){
-   resolvedSource=openProductionSource(env,wireFetch);
+   resolvedSource=openProductionSource(env,wireFetch,args.command);
   }
  }catch(error){
   throw stopOf(error,'binding_open');
@@ -459,9 +534,10 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  const queue=args.command==='legacy-link'?readJsonFile(args.queueFile):null;
  const legacyLink=args.command==='readiness'?unwrapResultFile(args.legacyLinkFile):null;
  const parity=args.command==='readiness'?unwrapResultFile(args.parityFile):null;
+ const baseline=args.command==='tail-inventory'&&args.baselineFile?unwrapWhole(args.baselineFile):null;
  let outcome;
  try{
-  outcome=await executeImportCommand({args,env:resolvedBinding?{DB:resolvedBinding.DB??resolvedBinding}:null,source:resolvedSource,queue,carry,legacyLink,parity});
+  outcome=await executeImportCommand({args,env:resolvedBinding?{DB:resolvedBinding.DB??resolvedBinding}:null,source:resolvedSource,queue,carry,legacyLink,parity,baseline});
  }catch(error){
   const stop=stopOf(error,'command');
   if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};
@@ -472,7 +548,7 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  const {summary,detail}=outcome;
  if(args.outFile){
   // A local evidence-file failure after a committed operation is not "no write": preserve the actual writeState on the stop.
-  try{fs.writeFileSync(args.outFile,JSON.stringify({command:args.command,summary,detail},null,1)+'\n');}
+  try{fs.writeFileSync(args.outFile,JSON.stringify({command:args.command,summary,detail},null,1)+'\n',args.command==='tail-inventory'?{flag:'wx',mode:0o600}:undefined);}
   catch(error){
    const stop=stopOf(error,'local_output');
    if(ctx.writeState!=='none')stop.details={...stop.details,writeState:ctx.writeState,writes:ctx.writeState==='committed'?true:null};

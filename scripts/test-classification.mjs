@@ -861,6 +861,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-720 parity-only read guard of the Events history import operator: read-only request proof, bounded retry of transient R2/D1 read failures, retry budget, deadline, permanent errors never retried, unchanged other commands. Offline: scratch D1 and an in-memory R2 behind a fake fetch."
  },
+ "events-history-tail-inventory.mjs": {
+  "suite": "core",
+  "note": "AIR-720 read-only tail inventory of events/items/ and events/pub/ for the post-switch check: complete bounded listing, deterministic digests, baseline comparison (added/removed/changed), tampered baselines refused, private exclusive files. Offline fake R2 list client; no D1."
+ },
  "events-history-import-driver.mjs": {
   "suite": "core",
   "note": "AIR-795 driver: the dormant events-history-import-production operator over the delivered library on a scratch D1 and the in-memory R2 stand-in (argument gates, partial/resume sweeps, owner decisions, late object, parity/readiness). No production read or write."
