@@ -1,5 +1,5 @@
 // AIR-772 stage 3 (ADR 0238 6.1, PR review P1-5): the COMBINED firing of the existing `1-59/2 * * * *` cron through the BUNDLED Worker (`scheduled`, the actual shared implementation): the unchanged Discovery path and the
-// Producer fast path as two independent promises on one metered D1 and one metered R2 stand-in. It measures (does not assume) the physical D1 statements, the R2 operations, the wall time and the heap growth of the whole
+// Producer fast path (and, from ADR 0259, the Catalog Enrichment fast path) as independent promises on one metered D1 and one metered R2 stand-in. It measures (does not assume) the physical D1 statements, the R2 operations, the wall time and the heap growth of the whole
 // firing for the Producer idle path, the largest real Producer action (a due recover with its create) and a losing-CAS pair, and proves failure isolation in BOTH directions. Reuses the existing offline fixtures; no arbitrary wall-time gate and
 // no platform limit is assumed: the measured counts are compared with the instance subrequest limit the Producer already budgets against (`CHAIN_SUBREQUEST_LIMIT`) and reported.
 import assert from 'node:assert/strict';
@@ -85,7 +85,7 @@ const note=(label,w,run)=>{const entry={label,d1Statements:w.meter.statements,d1
 {
  const w=worldOf();
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled']);
  note('producer idle + discovery',w,run);
  assert.equal(w.created.producer.length,0);
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM canonical_producer_chain")[0].n,0,'the idle Producer path writes nothing');
@@ -95,7 +95,7 @@ const note=(label,w,run)=>{const entry={label,d1Statements:w.meter.statements,d1
  const w=worldOf();await stopDue(w);
  const base=w.meter.statements;w.meter.statements=0;w.meter.batches=0;
  const run=await fire(w,{when:Date.now()});
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled']);
  assert.equal(w.created.producer.length,1,'the recover created the deterministic successor');
  note('producer recover+create + discovery',w,run);void base;
 }
@@ -137,7 +137,7 @@ const seedDiscovery=async w=>{
  const w=worldOf();await seedDiscovery(w);await stopDue(w);
  w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled']);
  assert.deepEqual(discoveryTicks(run.logs),soloTicks,'the Discovery outcome of the combined firing equals its standalone outcome');
  assert.equal(w.created.producer.length,1,'the Producer recovered its own due chain in the same firing');
  const entry=note('eligible discovery recovery + producer recover+create',w,run);
@@ -153,13 +153,36 @@ const seedDiscovery=async w=>{
  w.env.PRODUCER_WORKFLOW={create:async({id})=>{attempts++;if(attempts===1)throw new Error('Network connection lost.');w.created.producer.push(id);}};
  w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled']);
  assert.equal(attempts,2,'one lost create answer and one revalidated retry of the same id');
  assert.equal(new Set(w.created.producer).size,1);
  assert.deepEqual(discoveryTicks(run.logs),soloTicks,'the Discovery outcome is unchanged next to the uncertain-create series');
  assert.equal(w.created.discovery.length,1,'the Discovery recovery created its instance in the same firing');
  const entry=note('uncertain create + revalidated retry + eligible discovery recovery',w,run);
  entry.platformCreateAttempts=attempts;
+}
+// (f) ADR 0259 decision 4: ALL THREE participants eligible in the same firing (Discovery recovery due, a due Producer chain, and an Enrichment `running` record whose owner is terminal, past its grace, with no live lease). The Enrichment dispatch is
+// measured separately by the same meter (the difference against the same firing with the Enrichment control inactive), and its claim and create are asserted.
+{
+ const seedEnrichment=w=>{
+  const old=new Date(Date.now()-10*60000).toISOString();
+  sqlite(w.file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${old}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','{"phase":"running","instance":"ce-00000001","seq":1,"wakeAt":null,"successor":null,"at":"${old}"}')`);
+  w.enrichmentCreated=[];
+  w.env.CATALOG_ENRICHMENT_WORKFLOW={create:async({id})=>{w.enrichmentCreated.push(id);},get:async()=>({status:async()=>({status:'errored'})})};
+ };
+ const base=worldOf();await seedDiscovery(base);await stopDue(base);
+ base.meter.statements=0;base.meter.batches=0;base.meter.r2=0;
+ const baseRun=await fire(base);
+ const w=worldOf();await seedDiscovery(w);await stopDue(w);seedEnrichment(w);
+ w.meter.statements=0;w.meter.batches=0;w.meter.r2=0;
+ const run=await fire(w);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled']);
+ assert.deepEqual(w.enrichmentCreated,['ce-00000002'],'the Enrichment recovery claimed the next seq and created the deterministic instance in the same firing');
+ assert.equal(w.created.producer.length,1,'the Producer recovered its own due chain in the same firing');
+ assert.equal(w.created.discovery.length,base.created.discovery.length,'the Discovery recovery is unchanged by the Enrichment participant');
+ const entry=note('all three eligible: discovery recovery + producer recover+create + enrichment claim+create',w,run);
+ entry.enrichmentShare={d1Statements:w.meter.statements-base.meter.statements,d1Batches:w.meter.batches-base.meter.batches,r2Operations:w.meter.r2-base.meter.r2,platformCalls:'one status read and one create'};
+ assert.ok(entry.enrichmentShare.d1Statements<=6,'the Enrichment dispatch adds a handful of statements to the combined firing: '+JSON.stringify(entry.enrichmentShare));
 }
 // failure isolation in BOTH directions through the real firing
 {
@@ -168,7 +191,7 @@ const seedDiscovery=async w=>{
  w.env.BUCKET={get:async()=>{throw new Error('r2 down');},put:async()=>{throw new Error('r2 down');},list:async()=>{throw new Error('r2 down');}};
  w.env.DISCOVERY_WORKFLOW={create:async()=>{throw new Error('discovery workflow down');},get:async()=>{throw new Error('down');}};
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled'],'neither promise rejects the firing');
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled'],'neither promise rejects the firing');
  assert.equal(w.created.producer.length,1,'a failing Discovery path never prevents the Producer recovery');
  assert.ok(discoveryTicks(run.logs).every(t=>t.state==='failed'||t.state==='refused'||t.reason==='fast_tick_error'||t.reason==='workflow_unavailable')||discoveryTicks(run.logs).length===0,'the Discovery failure is its own typed outcome');
 }
@@ -177,7 +200,7 @@ const seedDiscovery=async w=>{
  const w=worldOf();await seedDiscovery(w);await stopDue(w);
  w.env.PRODUCER_WORKFLOW={create:()=>{throw new Error('producer workflow down');}};
  const run=await fire(w);
- assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled']);
+ assert.deepEqual(run.settled.map(s=>s.status),['fulfilled','fulfilled','fulfilled']);
  assert.deepEqual(discoveryTicks(run.logs),soloTicks,'the Discovery outcome equals its standalone outcome although the Producer path failed');
  assert.equal(w.created.discovery.length,1,'the Discovery recovery created its instance: the Producer failure stayed inside its own promise');
  assert.ok(rows(w.file,"SELECT COUNT(*) AS n FROM canonical_producer_chain")[0].n===1,'the chain row exists: the Producer failure stayed inside its own promise');
