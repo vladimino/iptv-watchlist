@@ -1,11 +1,11 @@
 # ADR 0261: A same-generation foreign unfinished `cheap_pass` status is no veto on interrupted Discovery recovery; the D1 recovery-proof snapshot and its pinned admission decide
 
-**Status:** Proposed  
-**Original decision date:** unknown (direction recorded 2026-12-16, not yet an accepted ADR)  
-**Recorded at:** 2026-12-16, design pinned to `main` `b56c54c` and revised after the independent design review of the same day  
-**Approval source:** not documented. Direction only: [owner direction approving concept D on AIR-952](https://trello.com/c/WT9qE01C#comment-6b224b03112cfa5768eb6c7e), after the [independent Concept Review](https://trello.com/c/WT9qE01C#comment-6b22427b195ef8b58f2abebf). This is not a final Accepted ADR and not a production GO; final acceptance needs the independent design review of this PR and a recorded owner decision.  
+**Status:** Accepted  
+**Original decision date:** 2026-12-16 (option D)  
+**Recorded at:** 2026-12-16, design pinned to `main` `b56c54c`, revised after two independent design reviews of the same day and accepted at reviewed HEAD `066497866d1c`  
+**Approval source:** [Final Product Owner decision recorded by the Delivery Controller, ADR 0261 Accepted, option D, 2026-12-16](https://github.com/vladimino/iptv-watchlist/pull/1654#pullrequestreview-6372183639) (the owner replied «принимаем» to the final disposition at reviewed HEAD `066497866d1c6ae5ac269fe54076951c50d80f2c`), after the [independent design delta PASS](https://github.com/vladimino/iptv-watchlist/pull/1654#pullrequestreview-6372146004). Direction: [owner direction approving concept D on AIR-952](https://trello.com/c/WT9qE01C#comment-6b224b03112cfa5768eb6c7e) and the [Concept Review](https://trello.com/c/WT9qE01C#comment-6b22427b195ef8b58f2abebf). Acceptance authorizes the agreed implementation without a separate Implementation GO and authorizes no manual production operation.
 **Related work:** [AIR-952](https://trello.com/c/WT9qE01C); [AIR-880](https://trello.com/c/F525Ultr) and [AIR-881](https://trello.com/c/blyeiGNq) (the earlier recovery records); [AIR-946](https://trello.com/c/HMHo39uc) (overlapping failure-classification work, coordinated, not a dependency)  
-**Supersedes:** None as a whole. If Accepted, it amends the clauses listed in "What changes and what is kept".  
+**Supersedes:** None as a whole. Amends the clauses listed in "What changes and what is kept": [ADR 0088](0088-guarded-interrupted-discovery-recovery.md) decision 3, [ADR 0250](0250-interrupted-recovery-prior-settled-proof-and-held-reevaluation.md) decisions 1 and 2, and [ADR 0251](0251-first-generation-interrupted-recovery-proof.md) (adds the same-generation shape to the dedicated D1 snapshot proofs and the refusal write contract of decision 3a to both of them; its prior-generation conditions are unchanged).  
 **Superseded by:** None
 
 ## Context
@@ -33,7 +33,7 @@ Concept D, as directed by the owner: **a same-generation foreign *unfinished* `c
 | ADR 0235 / 0088 decision 1: HTTP stop, Workflow-only recovery; four attempts, 1/5/15/60-minute backoff, quarantine; EPG priority; generation and authority boundaries | **Unchanged.** |
 | ADR 0256 Film admission contract and the Film contract | **Unchanged.** |
 
-At final disposition the supersession and "Amended by" links of ADR 0088, 0250 and 0251 and the registry are updated together; nothing is changed in those records while this ADR is Proposed.
+The amendment links in ADR 0088, 0250 and 0251 and the registry were recorded together with this ADR's acceptance; the original decisions and approval provenance of those records are preserved.
 
 ### 1. The evidence predicate of the new shape (`P = C`)
 
@@ -124,7 +124,7 @@ A same-generation death after a `cheap_pass` status write resumes through the ex
 
 ## Recovery and migration boundary
 
-Code-only if Accepted: no schema, marker, flag, scheduled task, data or migration change. A code revert restores the refusal and does not undo a chunk that ran under this decision (its writes are the ordinary idempotent writes). This record authorizes no production operation: no manual chunk, retry, lease or budget reset, rollover, flag, Task or state edit. Any live recovery of the 15 December series would be the natural, unmodified Workflow path after the implementing delivery, with its own fresh-pin check.
+Code-only: no schema, marker, flag, scheduled task, data or migration change. A code revert restores the refusal and does not undo a chunk that ran under this decision (its writes are the ordinary idempotent writes). This record authorizes no production operation: no manual chunk, retry, lease or budget reset, rollover, flag, Task or state edit. Any live recovery of the 15 December series would be the natural, unmodified Workflow path after the implementing delivery, with its own fresh-pin check.
 
 ## Evidence
 
@@ -146,6 +146,6 @@ Code-only if Accepted: no schema, marker, flag, scheduled task, data or migratio
 
 ## Follow-ups
 
-- Independent design review and final owner decision on this ADR **before merge** and before any recovery implementation.
+- The agreed implementation (the new shape on the existing D1 snapshot, the refusal write contract of decision 3a for both dedicated D1 snapshot proofs, and the test matrix) is delivered in its own PR(s) with independent exact-head review and CI; the owner's acceptance is its authorization.
 - The implementing delivery updates the Discovery reference contracts, the architecture diagram of [Discovery and resolution](../architecture/discovery-and-resolution.md) and the [rollover runbook](../runbooks/discovery-workflow-rollover.md), with rendered Mermaid QA. The amendment links of ADR 0088, 0250 and 0251 and the registry change together at this ADR's final disposition (see the amendment table), not earlier.
 - [AIR-952](https://trello.com/c/WT9qE01C) stays open for the RCA of the primary failure; [AIR-946](https://trello.com/c/HMHo39uc) for any overlapping classification fix.
