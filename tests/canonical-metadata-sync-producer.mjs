@@ -222,9 +222,14 @@ assert.equal(personSourcesOf(film(),people)[0].id,PID);
  assert.ok(/scopedImports\('src\/canonical-metadata-sync-producer\.js','CanonicalMetadataSync'/.test(build));
 }
 
-function workerCtx(CanonicalMetadataSync,files){
+// AIR-948 P1 (16 Dec 2026): the production step compares `metadataAt` with the wall clock (a record younger than 30 days is fresh: 24 films per step, otherwise 12), and the fixtures date
+// their records at T. Run against the real clock the file started failing on 16 Dec 2026 12:00 UTC, 30 days after T. The VM now sees a Date fixed at `now`, relative to T: `new Date()` and
+// `Date.now()` answer `now`, and every other form (`new Date(value)`, `Date.parse`, `Date.UTC`) is the real Date. Only this VM is affected: the SQLite stand-in and the imported modules keep the real clock.
+const DAY=86400000,AT_T=Date.parse(T);
+const fixedDate=now=>class FixedDate extends Date{constructor(...args){if(args.length===0)super(now);else super(...args);}static now(){return now;}};
+function workerCtx(CanonicalMetadataSync,files,{now=AT_T+3600000,fetchImpl=async()=>{throw new Error('unexpected fetch');}}={}){
  const env={METADATA_CACHE_DB_OPTIONAL:'standin',BUCKET:{get:async key=>files.has(key)?{json:async()=>structuredClone(files.get(key))}:null,put:async(key,body)=>{files.set(key,JSON.parse(body));}}};
- const ctx=vm.createContext({env,Response,URL,URLSearchParams,AbortSignal,Date,Map,Set,JSON,CanonicalMetadataSync,fetch:async()=>{throw new Error('unexpected fetch');}});
+ const ctx=vm.createContext({env,Response,URL,URLSearchParams,AbortSignal,Date:fixedDate(now),Map,Set,JSON,CanonicalMetadataSync,fetch:fetchImpl});
  vm.runInContext(scoped('src/metadata-cache.js','MetadataCache')+'\n'+fs.readFileSync('src/domain/film-person.js','utf8')+'\n'+fs.readFileSync('src/sources.js','utf8')+'\n'+fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
  return ctx;
 }
@@ -363,6 +368,31 @@ const filmRow=id=>({id,url:'https://letterboxd.com/film/heat-1995/',title:'Heat'
   assert.deepEqual(Object.keys(line).sort(),['at','canonicalMs','edge','event','fetchMs','films','loadMs','localizeMs','outcome','phase','runId','tailMs','totalMs'].sort(),'sanitized: outcome, counts and milliseconds only');
   for(const field of ['films','loadMs','fetchMs','localizeMs','canonicalMs','tailMs','totalMs'])assert.ok(Number.isFinite(line[field])&&line[field]>=0,field);
  }
+}
+
+// AIR-948 P1: the 30-day freshness boundary of the metadata step, on a controlled clock. Strictly younger than 30 days is fresh (the step takes 24 films and fetches nothing); exactly 30 days is stale
+// (12 films, and each is fetched). The stale case fetches through a recording stub that refuses with a named error, so its 12 failures are the intended branch and not an unexpected fetch swallowed.
+for(const [label,now,cursor,fetches] of [['one millisecond under 30 days',AT_T+30*DAY-1,24,0],['exactly 30 days',AT_T+30*DAY,12,12],['a year later',AT_T+365*DAY,12,12]]){
+ const files=new Map(),calls=[];
+ const CanonicalMetadataSync={
+  applyMetadataSync:async()=>({state:'complete',applied:0,failed:0,unknown:0,preflightFailed:0,refused:0,intent:[]}),
+  metadataSyncSettled:out=>M.metadataSyncSettled(out),
+  metadataSyncRecord:out=>M.metadataSyncRecord(out),
+  carryMetadataSyncIntent:out=>M.carryMetadataSyncIntent(out),
+ };
+ const ctx=workerCtx(CanonicalMetadataSync,files,{now,fetchImpl:async url=>{calls.push(String(url));throw new Error('stale-stub');}});
+ const rows=Array.from({length:25},(_,i)=>filmRow(String(i).padStart(4,'0')));
+ files.set('metadata.json',Object.fromEntries(rows.map(row=>[row.id,row])));
+ const run={runId:'boundary',stage:'metadata',watchlist:rows.map(row=>structuredClone(row)),pending:rows.map(row=>row.id),cursor:0,remaining:25,failures:[]};
+ ctx.run=run;
+ await vm.runInContext('metadataSync(env,run)',ctx);
+ assert.equal(run.cursor,cursor,label+': films taken in the first step');
+ const pages=calls.filter(url=>url.startsWith('https://letterboxd.com/')),others=calls.filter(url=>!url.startsWith('https://letterboxd.com/'));
+ // The step also asks Wikidata for the Russian title after the film pages, on both sides of the boundary, as before; it is best effort and refused by the same stub. Nothing else may be fetched.
+ assert.ok(others.every(url=>url.startsWith('https://query.wikidata.org/sparql?')),label+': no fetch other than the film pages and the Wikidata title query: '+JSON.stringify(others.slice(0,3)));
+ assert.equal(pages.length,fetches,label+': Letterboxd film page fetches');
+ assert.equal(run.failures.length,fetches,label+': each stale film failed through the stub');
+ assert.ok(run.failures.every(failure=>failure.error==='stale-stub'),label+': the failures are the stub, never an unexpected fetch');
 }
 
 console.log('canonical-metadata-sync-producer: ok');

@@ -71,8 +71,7 @@ const text=value=>JSON.stringify(value);
 // ---- the orchestration failure boundary (AIR-814; ADR 0219 decision 2, ADR 0244 decision 3, ADR 0247 D2) ----
 // A storage error thrown by an ORCHESTRATION call of the instance body (the control and run-record reads, the park, retire and resume moves, the handover compare-and-swap, the runnable re-checks) used to escape `run`: the platform
 // ended the instance as `errored` 100-240 ms after its last successful step (D1 "overloaded", six of six instances inspected), leaving the tick it had just worked unfinished. These calls are now guarded: the failure is logged
-// by PHASE (a fixed vocabulary and a failure class, never the message) and the instance ENDS as `orchestration_failed`. It adds no wait, no branch and no step after a failure, so a body re-entry can never take another path
-// than the original one (no skipped drain can start, no committed swap can repeat), and nothing is written by the ending. The standing recovery (the reconcile cron and `kick`, which read the run record, the lease and its
+// by PHASE (a fixed vocabulary and a failure class, never the message) and the instance ENDS with a typed phase error. It adds no wait, no branch and no step after a failure; no replay equivalence of the non-step body is claimed, only that a failure leaves no later branch of this body to diverge on. The ending writes nothing. The standing recovery (the reconcile cron and `kick`, which read the run record, the lease and its
 // grace window) yields to a fresh instance; the drain step's own failures keep their `error_backoff` tiers. The handover swap is made only over a record naming this instance, and an unknown swap outcome never creates a
 // successor on a guess. An UNKNOWN runnable verdict never answers idle, seals or parks. No tick is closed or rewritten here: an unfinished tick stays `started` and its totals stay UNKNOWN (ADR 0247).
 export const ORCHESTRATION_PHASES=Object.freeze(['run_record_read','control','retire','park','park_recheck','hold_park','hold_resume','handover_read','handover_cas','handover_readback','idle_retire','idle_recheck','idle_resume','park_resume']);const failureClass=error=>{let message='';try{message=String(error&&typeof error==='object'?error.message??'':'')+' '+String(error&&typeof error==='object'&&error.cause&&typeof error.cause==='object'?error.cause.message??'':'');}catch{message='';}return /overloaded/i.test(message)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database/i.test(message)?'d1_error':'other';};
@@ -98,13 +97,24 @@ export async function readRunRecord(env){
 // `claim` ({generation, now}) makes the swap an atomic RECOVERY CLAIM (ADR 0259 decision 3): the one statement also asserts that no drainer lease is live at `now` and that the control is `active` at `generation`. The ordinary handover, park and wake swaps pass no claim and
 // are unchanged.
 const CLAIM_GUARD=" AND NOT EXISTS (SELECT 1 FROM projection_run l WHERE l.projection='catalog_enrichment' AND l.lease_id IS NOT NULL AND NOT COALESCE((typeof(l.lease_until)='text' AND strftime('%Y-%m-%dT%H:%M:%fZ',l.lease_until)=l.lease_until AND l.lease_until<=?),0)) AND EXISTS (SELECT 1 FROM catalog_enrichment_control c WHERE c.id=1 AND c.state='active' AND c.generation=?)";
+// A GUARDED claim (recovery) needs POSITIVE mutation evidence: its own RETURNING row. Reading the body back is not enough, because two claimants that compute the same body (same millisecond, same cursor) would both read the winner's row and both
+// believe they won. A known no-op (a successful reply with no returned row) loses; a reply that carries no readable rows is unknown and throws, so the caller treats it as uncertain and never retries the claim on a guess.
+async function claimRunRecord(env,before,next,claim){
+ const body=text(next);
+ const stmt=before.exists
+  ?env.DB.prepare('UPDATE projection_run SET summary_json=? WHERE projection=? AND summary_json IS ?'+CLAIM_GUARD+' RETURNING summary_json').bind(body,RUN_PROJECTION,before.text,claim.now,claim.generation)
+  :env.DB.prepare("INSERT INTO projection_run (projection,summary_json) SELECT ?,? WHERE 1=1"+CLAIM_GUARD+" ON CONFLICT(projection) DO NOTHING RETURNING summary_json").bind(RUN_PROJECTION,body,claim.now,claim.generation);
+ const reply=await stmt.all();
+ if(!reply||reply.success===false||!Array.isArray(reply.results))throw new Error('catalog_enrichment_claim_reply_unknown');
+ return reply.results.length===1&&reply.results[0]?.summary_json===body;
+}
 export async function casRunRecord(env,before,next,claim=null){
+ if(claim)return claimRunRecord(env,before,next,claim);
  const body=text(next);
  if(!before.exists){
-  if(claim)await env.DB.prepare("INSERT INTO projection_run (projection,summary_json) SELECT ?,? WHERE 1=1"+CLAIM_GUARD+" ON CONFLICT(projection) DO NOTHING").bind(RUN_PROJECTION,body,claim.now,claim.generation).run();
-  else await env.DB.prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO NOTHING').bind(RUN_PROJECTION,body).run();
+  await env.DB.prepare('INSERT INTO projection_run (projection,summary_json) VALUES (?,?) ON CONFLICT(projection) DO NOTHING').bind(RUN_PROJECTION,body).run();
  }else{
-  await env.DB.prepare('UPDATE projection_run SET summary_json=? WHERE projection=? AND summary_json IS ?'+(claim?CLAIM_GUARD:'')).bind(body,RUN_PROJECTION,before.text,...(claim?[claim.now,claim.generation]:[])).run();
+  await env.DB.prepare('UPDATE projection_run SET summary_json=? WHERE projection=? AND summary_json IS ?').bind(body,RUN_PROJECTION,before.text).run();
  }
  const after=await env.DB.prepare('SELECT summary_json FROM projection_run WHERE projection=?').bind(RUN_PROJECTION).first();
  return after?.summary_json===body;
@@ -177,6 +187,92 @@ export async function reconcile(env,{clock}={}){
  return {reconciled:true,...await kick(env,{clock})};
 }
 
+// ---- reconcileFast (ADR 0259): the domain-owned recovery path on the shared two-minute firing ----
+// Cheap, addressed and typed. It runs no runnable check, no outbox delivery, no sealing and no scan, and writes nothing unless it claims. Every outcome is typed (idle | held | refused | recovered | uncertain); an outage or an unreadable
+// authority is `refused`, never a healthy idle. The decision clock is the real execution time taken after the reads.
+const LIVE_STATUSES=new Set(['queued','running','paused','waiting','waitingForPause']);
+const TERMINAL_STATUSES=new Set(['complete','errored','terminated']);
+const CANONICAL_INSTANT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const canonicalMs=value=>{if(typeof value!=='string'||!CANONICAL_INSTANT.test(value))return null;const ms=Date.parse(value);return Number.isFinite(ms)&&new Date(ms).toISOString()===value?ms:null;};
+// Positive classification only. The Workflows binding documents that `get(id)` throws when the id does not exist OR is invalid, without a contractual error shape, and no authoritative evidence of the exact not-found response is
+// recorded here, so EVERY exception of `get` or `status()` is unknown (refused, never eligible): an unreadable authority is never a dead owner. A record whose instance was never created keeps the periodic reconcile / `kick` fallback.
+export async function platformClass(env,id){
+ const binding=env.CATALOG_ENRICHMENT_WORKFLOW;
+ if(!binding||typeof binding.get!=='function')return 'unknown';
+ try{
+  const instance=await binding.get(id);
+  const status=typeof instance?.status==='function'?await instance.status():instance?.status;
+  const name=typeof status==='string'?status:status?.status;
+  if(TERMINAL_STATUSES.has(name))return 'terminal';
+  if(LIVE_STATUSES.has(name))return 'live';
+  return 'unknown';
+ }catch{return 'unknown';}
+}
+// A strict reading of the stored record text (readRunRecord normalises; this validates). -> {kind:'running',record,raw} | {kind:'held',reason} | {kind:'refused',reason}
+function strictRecord(raw){
+ let record;
+ try{record=JSON.parse(raw);}catch{return {kind:'refused',reason:'record_malformed'};}
+ if(!record||typeof record!=='object'||Array.isArray(record))return {kind:'refused',reason:'record_malformed'};
+ if(record.phase==='parked')return {kind:'held',reason:'parked'};
+ if(record.phase==='retired')return {kind:'held',reason:'retired'};
+ if(record.phase!=='running')return {kind:'refused',reason:'record_phase_unsupported'};
+ if(record.successor!=null)return {kind:'refused',reason:'record_successor_set'};
+ if(!Number.isSafeInteger(record.seq)||record.seq<1||!Number.isSafeInteger(record.seq+1)||record.instance!==instanceId(record.seq))return {kind:'refused',reason:'record_identity_invalid'};
+ if(typeof record.at!=='string'||!Number.isFinite(Date.parse(record.at)))return {kind:'refused',reason:'record_time_invalid'};
+ return {kind:'running',record,raw};
+}
+export async function reconcileFast(env,{clock=Date.now}={}){
+ const out=(result,reason,extra={})=>{
+  const answer={result,reason,...extra};
+  try{console.warn(JSON.stringify({event:'catalog_enrichment_fast_tick',...answer}));}catch{/* logging never changes the outcome */}
+  return answer;
+ };
+ let control;
+ try{control=await readControl(env);}catch{return out('refused','control_unreadable');}
+ if(control.state!=='active')return out('held','control_not_active');
+ let row;
+ try{row=await env.DB.prepare('SELECT summary_json FROM projection_run WHERE projection=?').bind(RUN_PROJECTION).first();}catch{return out('refused','record_unreadable');}
+ if(!row)return out('held','no_record');
+ const strict=strictRecord(row.summary_json);
+ if(strict.kind!=='running')return out(strict.kind,strict.reason);
+ const {record}=strict;
+ // the decision clock is the real time AFTER the reads that precede it; the lease is read only for a record already past its grace
+ const graceUntil=Date.parse(record.at)+OWNER_GRACE_MS;
+ if(clock()<graceUntil)return out('held','grace');
+ let lease;
+ try{lease=await env.DB.prepare("SELECT lease_id,lease_until FROM projection_run WHERE projection='catalog_enrichment'").first();}catch{return out('refused','lease_unreadable');}
+ let leaseUntilMs=null;
+ if(lease&&lease.lease_id!=null){
+  leaseUntilMs=canonicalMs(lease.lease_until);
+  if(leaseUntilMs===null)return out('refused','lease_unknown');
+ }
+ const decidedAt=clock();
+ if(leaseUntilMs!==null&&leaseUntilMs>decidedAt)return out('held','lease_live');
+ const graceAgeMs=decidedAt-graceUntil;
+ // `eligibleToCreateMs` is ALWAYS null: the instant the owner became terminal is never recorded (an expired lease does not say when the status changed) and a create may complete later; no timing is manufactured. The explicitly named ages below are
+ // relative to the grace expiry and to the recorded lease expiry only, and are not eligibility latency.
+ const timing={graceAgeMs,eligibleToCreateMs:null,leaseExpiredAgeMs:leaseUntilMs===null?null:decidedAt-leaseUntilMs};
+ const platform=await platformClass(env,record.instance);
+ if(platform==='live')return out('held','platform_live',timing);
+ if(platform==='unknown')return out('refused','platform_unknown',timing);
+ // eligible (not found or terminal): the one guarded claim every successor path uses, carrying the occurrence cursor, then the deterministic create
+ const seq=record.seq+1;
+ const claimAt=clock();
+ const next={phase:'running',instance:instanceId(seq),seq,wakeAt:null,successor:null,at:new Date(claimAt).toISOString(),occAfter:record.occAfter??null};
+ let claimed;
+ try{claimed=await casRunRecord(env,{exists:true,text:strict.raw},next,{now:new Date(claimAt).toISOString(),generation:control.generation});}
+ catch{return out('uncertain','claim_unknown',{...timing,platform});}
+ if(!claimed)return out('held','claim_lost',{...timing,platform}); // another writer moved the record or a lease/control changed: nothing to do
+ // The fast path creates with the binding directly: success is `recovered`; ANY exception (including an already-exists answer, whose shape is not pinned here) is `uncertain`, because the record already names the instance and the next tick
+ // reads its status again by the same rules. The legacy `createInstance` helper (broad exists matching) is not used here.
+ const binding=env.CATALOG_ENRICHMENT_WORKFLOW;
+ try{
+  if(!binding||typeof binding.create!=='function')return out('uncertain','create_workflow_unavailable',{...timing,platform,instance:next.instance});
+  await binding.create({id:next.instance,params:{instance:next.instance}});
+ }catch{return out('uncertain','create_failed',{...timing,platform,instance:next.instance});}
+ return out('recovered','started',{...timing,platform,instance:next.instance});
+}
+
 // ---- the instance body ----
 // payload: {instance}. deps: {tools, fetchImpl, coordinator?:()=>coordinator, clock?, budget?}. step: the Workflow step (without one, an offline run executes the callbacks inline).
 export async function run(rawEnv,payload,step,deps={}){
@@ -203,7 +299,7 @@ export async function run(rawEnv,payload,step,deps={}){
  const base=deps.budget||BUDGET;
  // One orchestration call under the failure boundary: -> {ok:true,value} | {ok:false,error}. It never throws and issues nothing of its own.
  const guarded=async(phase,round,call)=>{try{return {ok:true,value:await call()};}catch(error){logOrchestrationFailure(phase,id,round,error);return {ok:false,error};}};
- // A failed orchestration call ENDS the instance (logged by phase): no wait, no branch and no step is added after a failure, so a body re-entry can never take another path than the original one, and the standing recovery
+ // A failed orchestration call ENDS the instance (logged by phase): no wait, no branch and no step is added after a failure (no replay equivalence of the non-step body is claimed), and the standing recovery
  // (the reconcile cron and `kick`: the run record, the lease, the grace window) yields to a fresh instance. Nothing is written by the ending itself.
  const ended=(round,phase)=>{const error=new Error('catalog_enrichment_orchestration_failed:'+phase);error.phase=phase;error.round=round;throw error;};
  // A REQUIRED orchestration write (a retire or a resume of the durable intent): a failure ends the instance with the typed phase error, and `false` (the record names another owner) is `superseded`, never permission to continue.

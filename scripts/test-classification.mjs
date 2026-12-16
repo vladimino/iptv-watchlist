@@ -2396,7 +2396,8 @@ export const FILES={
   "suite": "core"
  },
  "identity-evidence-family-b-import-runner.mjs": {
-  "suite": "core"
+  "suite": "core",
+  "note": "AIR-948 CI-3: retain in core. The lease case slows the staged readback only after the claim and only until 3 s in total, longer than the 1000 ms lease; the real database clock and every assertion are unchanged (31 s to 11 s)."
  },
  "identity-work-archive-evidence.mjs": {
   "suite": "split",
