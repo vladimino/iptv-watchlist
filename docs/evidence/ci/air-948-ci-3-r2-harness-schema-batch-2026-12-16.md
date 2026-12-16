@@ -4,7 +4,7 @@
 
 ## Finding
 
-[Audit 7](air-948-ci-3-audit-7-2026-12-16.md) ranked `film-search-r2-harness.mjs` fourth (81.9 s in CI, about 50 s direct, 1278 sqlite3 spawns). The persistent session serves only about 4 s of the 9528 `sqliteSync` calls. The 20 s of spawns are `schemaDryRun()`: `createLocalSchemaAdapter.rawBatch` started one `sqlite3` process per statement (1269 statements in 7 batches of the real `applyMigrationChain`), at about 13 ms each. One dry run took 18.0 s directly.
+Audit 7 ([PR #1659](https://github.com/vladimino/iptv-watchlist/pull/1659)) ranked `film-search-r2-harness.mjs` fourth (81.9 s in CI, about 50 s direct, 1278 sqlite3 spawns). The persistent session serves only about 4 s of the 9528 `sqliteSync` calls. The 20 s of spawns are `schemaDryRun()`: `createLocalSchemaAdapter.rawBatch` started one `sqlite3` process per statement (1269 statements in 7 batches of the real `applyMigrationChain`), at about 13 ms each. One dry run took 18.0 s directly.
 
 ## Change
 
