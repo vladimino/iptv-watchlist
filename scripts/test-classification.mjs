@@ -1032,6 +1032,9 @@ export const FILES={
  "personal-stage-a-cutover.mjs": {
   "suite": "core"
  },
+ "personal-stage-a-recovered-cutover.mjs": {
+  "suite": "core"
+ },
  "personal-diary.mjs": {
   "suite": "core"
  },
@@ -2224,6 +2227,14 @@ export const FILES={
  },
  "film-prediction-x1-admission-read.mjs": {
   "suite": "core"
+ },
+ "film-prediction-x1-ordered-provider.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-x1-ordered-provider-scale.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "AIR-896: VM steps at 2,000 and 8,000 films of the owner two-seek (flat) against the P5 provider-shaped disjunction (grows with the equal-key and zero classes) on the real v78 index. Functional order, read-only and typed unavailable stay in core (film-prediction-x1-ordered-provider.mjs)."
  },
  "film-prediction-footer-facts.mjs": {
   "suite": "core"

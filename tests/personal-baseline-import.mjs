@@ -1107,9 +1107,9 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  assert.deepEqual(ev.baselineRows.history.map(h=>h.eventId),plan0.plannedHistory.map(h=>h.eventId));
  assert.deepEqual(ev.baselineRows.lineage.map(l=>l.legacyKey),plan0.lineage.map(l=>l.legacyKey));
  // the recovery module is dormant like the rest: no Worker source or build imports it
- assert.deepEqual(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!/^personal-baseline-recovery(-capture|-delta)?\.js$/.test(f)&&/personal-baseline-recovery/.test(fs.readFileSync('src/'+f,'utf8'))),[]);
+ assert.deepEqual(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!/^(personal-baseline-recovery(-capture|-delta)?|personal-baseline-stage-a-cutover)\.js$/.test(f)&&/personal-baseline-recovery/.test(fs.readFileSync('src/'+f,'utf8'))),[]);
  assert.ok(!/personal-baseline-recovery/.test(fs.readFileSync('build.mjs','utf8')));
- assert.ok(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&/personal-baseline-recovery-capture/.test(fs.readFileSync('src/'+f,'utf8'))).every(f=>/^personal-baseline-recovery-(capture|delta)\.js$/.test(f)),'the capture is imported by no Worker source');
+ assert.ok(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&/personal-baseline-recovery-capture/.test(fs.readFileSync('src/'+f,'utf8'))).every(f=>/^(personal-baseline-recovery-(capture|delta)|personal-baseline-stage-a-cutover)\.js$/.test(f)),'the capture is imported by no Worker source (the dormant Stage A cutover module is the one consumer; the Worker and build never import it)');
 
  // ---- refusals: a changed, missing or extra row, a wrong identity, and every wrong pin ----
  const mutate=(fn)=>{const r=clone(read());fn(r);return r;};
@@ -1337,7 +1337,7 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  }
  // dormant: no Worker source or build imports the delta consumer
  assert.ok(!/personal-baseline-recovery-delta/.test(fs.readFileSync('build.mjs','utf8')));
- assert.deepEqual(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='personal-baseline-recovery-delta.js'&&/personal-baseline-recovery-delta/.test(fs.readFileSync('src/'+f,'utf8'))),[]);
+ assert.deepEqual(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&!/^(personal-baseline-recovery-delta|personal-baseline-stage-a-cutover)\.js$/.test(f)&&/personal-baseline-recovery-delta/.test(fs.readFileSync('src/'+f,'utf8'))),[]);
 }
 
 console.log('personal-baseline-import: ok');
