@@ -386,13 +386,16 @@ const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity']
  // a backoff within the budget still retries
  clock=0;const u=scripted([netErr(),okR2],{policy:{...PARITY_POLICY,deadlineMs:5000,backoffUnitMs:8},now:()=>clock});
  assert.equal((await u.fetchImpl(R2URL,{method:'GET'})).status,200);assert.deepEqual(u.sleeps,[800]);
- // the attempt timeout is clamped to the remaining budget: with 10 ms left the attempt aborts in ~10 ms (not 30 s), and its backoff then crosses the deadline
- clock=0;const g=createParityGuard({policy:{...PARITY_POLICY,deadlineMs:2000},now:()=>clock,sleep:async()=>{throw new Error('must not sleep');}});clock=1990;
- const hang=g.wrapFetch((url,init)=>new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason))));
- const began=Date.now();
- await assert.rejects(()=>hang(R2URL,{method:'GET'}),error=>error.reason==='network');
- assert.ok(Date.now()-began<5000,'the clamped attempt timeout, not the 30 s default');
- assert.deepEqual(g.report().stoppedBy,{by:'deadline',scope:'global'});
+ // the attempt timeout is clamped to the remaining budget: with 10 ms left the guard asks for a 10 ms signal (observed by spying AbortSignal.timeout, no wall clock), and its backoff then crosses the deadline
+ const realTimeout=AbortSignal.timeout;const asked=[];
+ AbortSignal.timeout=ms=>{asked.push(ms);return realTimeout.call(AbortSignal,ms);};
+ try{
+  clock=0;const g=createParityGuard({policy:{...PARITY_POLICY,deadlineMs:2000},now:()=>clock,sleep:async()=>{throw new Error('must not sleep');}});clock=1990;
+  const hang=g.wrapFetch((url,init)=>new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason))));
+  await assert.rejects(()=>hang(R2URL,{method:'GET'}),error=>error.reason==='network');
+  assert.deepEqual(asked,[10],'the attempt signal is the remaining budget, not the 30 s default');
+  assert.deepEqual(g.report().stoppedBy,{by:'deadline',scope:'global'});
+ }finally{AbortSignal.timeout=realTimeout;}
  clock=0;
  // the real wiring: the flag lowers the deadline and a late result is refused, with the diagnostics stating the lowered deadline
  const w=world4();await importAll(w);let c2=0;
