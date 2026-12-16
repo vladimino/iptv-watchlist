@@ -127,6 +127,7 @@
  "events-per-tick-retirement.mjs": 12,
  "migration-0068-prediction-control.mjs": 12,
  "catalog-enrichment-workflow-orchestration-failure.mjs": 12,
+ "started-d1-hold-d1.mjs": 2,
  "started-d1.mjs": 12,
  "prediction-hot-reconcile-same-generation.mjs": 11,
  "identity-evidence-claim-bridge.mjs": 11,
