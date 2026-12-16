@@ -1136,6 +1136,12 @@ export const FILES={
  "upstream-cooldown.mjs": {
   "suite": "core"
  },
+ "letterboxd-sync-cooldown-cascade.mjs": {
+  "suite": "core"
+ },
+ "upstream-cooldown-cascade.mjs": {
+  "suite": "core"
+ },
  "upstream-cooldown-callers.mjs": {
   "suite": "core"
  },
@@ -2609,6 +2615,9 @@ export const FILES={
   "suite": "core"
  },
  "mirror-fallback-routes.mjs": {
+  "suite": "core"
+ },
+ "cohort-memory-harness-validation.mjs": {
   "suite": "core"
  },
  "mirror-fault-classifier.mjs": {
