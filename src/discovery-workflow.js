@@ -671,6 +671,14 @@ function workflowFailure(previous,reason,now){
 }
 function interruptedRetry(reason){return INTERRUPTED_RETRY_REASONS.has(reason);}
 // The attempt count is whatever the record already has. A refused proof does not call workflowFailure.
+// ADR 0261 decision 3a: where a refusal written to the Workflow record may be bound. A D1-snapshot refusal that would become a durable HOLD is written only against the
+// evaluated witness (the evaluated Workflow revision, discovery generation, pointer run and generation, owner or no-live-lease context and continuation revision, all
+// in the same fenced batch). Without a witness (the continuation or another identity could not be attributed) nothing is written and the pass defers: no hold on unproved
+// identity, no attempt. A retry-type reason is a wait record, not a hold, and every legacy verdict is unchanged.
+function refusalWritePlan(verdict){
+ if(!verdict?.viaSnapshot||interruptedRetry(verdict.reason))return {write:true,pins:undefined};
+ return verdict.witness?{write:true,pins:{recoveryPins:verdict.witness}}:{write:false,pins:undefined};
+}
 function interruptedRefusalRecord(recovery,verdict,now){
  const attempts=recovery?.attempts||0,at=new Date(now).toISOString(),reason=verdict?.reason||'refused';
  if(interruptedRetry(reason)){
@@ -782,13 +790,13 @@ async function workflowPlanInput(env,pinned,chunks,chunkLimit,uncertainWrites,us
  const last=await loadJSON(env,'epg/discovery-status.json');
  return {published,publicationRun,pinned,record:stored.record,lease,now:Date.now(),chunks,chunkLimit,last,uncertainWrites,used};
 }
-async function settleWorkflowIfOwner(env,ownId,patch){
+async function settleWorkflowIfOwner(env,ownId,patch,pins){
  let state=await readWorkflowState(env);
  if(state.record?.instanceId&&state.record.instanceId!==ownId)return {saved:false,reason:'other_instance',record:state.record};
  const next={schemaVersion:1,...(state.record||{}),...(typeof patch==='function'?patch(state.record||{}):patch),instanceId:ownId,updatedAt:new Date().toISOString()};
  // ADR 0103: a held projector window refuses this state write inside its own statement. That is a soft, typed refusal with an
  // expiry, not a step failure: nothing is written, no stall or recovery budget is charged, and the caller carries on to its sleep.
- try{if(await writeWorkflowState(env,next,state.etag))return {saved:true,reason:null,record:next};}
+ try{if(await writeWorkflowState(env,next,state.etag,pins))return {saved:true,reason:null,record:next};}
  catch(error){if(error?.code==='discovery_window')return {saved:false,reason:'projector_window',window:error.window||null,record:state.record};if(error?.code==='discovery_epg_priority')return {saved:false,reason:'epg_priority',window:priorityWindow(error),record:state.record};throw error;}
  state=await readWorkflowState(env);
  if(state.record?.instanceId&&state.record.instanceId!==ownId)return {saved:false,reason:'other_instance',record:state.record};
@@ -1013,7 +1021,7 @@ async function clearHeldInterruptedRecovery(env,current,state,programmeRunId){
  try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'held'}});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
  if(verdict?.permit!=='eligible')return null;
- const pins=verdict.proof==='prior_generation_settled'?{recoveryPins:verdict.pins}:undefined;
+ const pins=verdict.pins?{recoveryPins:verdict.pins}:undefined;
  // The external vetoes are re-read immediately before the pinned write (ADR 0251 decision 1.7); a veto leaves the hold exactly as stored.
  if(pins&&await recoveryLateVeto(env,continuation))return null;
  const dueAt=new Date(Date.now()+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString();
@@ -1243,7 +1251,7 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  let verdict;
  try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'reconcile'}});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
- let pins=verdict?.permit==='eligible'&&verdict.proof==='prior_generation_settled'?{recoveryPins:verdict.pins}:undefined;
+ let pins=verdict?.permit==='eligible'&&verdict.pins?{recoveryPins:verdict.pins}:undefined;
  if(pins){const veto=await recoveryLateVeto(env,continuation);if(veto)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
  // Drift between the legacy pre-read and the coherent snapshot is never persisted as a hold: no write, a later tick evaluates afresh.
  if(verdict?.drift)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1279,9 +1287,11 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
   return ensureDiscoveryWorkflow(env);
  }
+ const plan=refusalWritePlan(verdict);
+ if(!plan.write)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  const recovery=interruptedRefusalRecord(current.recovery,verdict,Date.now());
  const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:recovery.dueAt||null,updatedAt:new Date().toISOString()};
- const written=await writeWorkflowStateSoft(env,next,state.etag);
+ const written=await writeWorkflowStateSoft(env,next,state.etag,plan.pins);
  if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1691,7 +1701,9 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
       try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'gate',owner:{instanceId:ownId,series}}});}
       catch{verdict={permit:'refused',reason:'authority_unavailable'};}
       if(verdict.permit==='eligible')return {run:true};
-      const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
+      const plan=refusalWritePlan(verdict);
+      if(!plan.write)return {unsaved:true,cause:'write_conflict',notOwner:false};
+      const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())},plan.pins);
       return settled.saved===true?{exit:'interrupted'}:{unsaved:true,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
      });
      if(gate.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
@@ -1706,7 +1718,9 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
        try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'gate',owner:{instanceId:ownId,series}}});}
        catch{verdict={permit:'refused',reason:'authority_unavailable'};}
        if(verdict.permit==='eligible')return {saved:true,run:true};
-       const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
+       const plan=refusalWritePlan(verdict);
+       if(!plan.write)return {saved:false,cause:'write_conflict',notOwner:false};
+       const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())},plan.pins);
        return settled.saved===true?{saved:true,exit:'interrupted'}:{saved:false,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
       },result=>result?.notOwner?'lost':result?.saved===true?'saved':isWindowBusy(result?.cause)?'window':'conflict');
       if(retried.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
@@ -1762,7 +1776,9 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
       if(!owned.owned)return {notOwner:true};
       const state=await readWorkflowState(env);
       if(successorBlock(state.record?.recovery))return {saved:true};
-      const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(state.record?.recovery,outcome.refusal,Date.now())});
+      const plan=refusalWritePlan(outcome.refusal);
+      if(!plan.write)return {saved:false,cause:'write_conflict',notOwner:false};
+      const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(state.record?.recovery,outcome.refusal,Date.now())},plan.pins);
       return settled.saved===true?{saved:true}:{saved:false,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
      },result=>result?.notOwner?'lost':result?.saved===true?'saved':isWindowBusy(result?.cause)?'window':'conflict');
      if(persisted.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
