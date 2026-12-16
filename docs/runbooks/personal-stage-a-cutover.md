@@ -27,11 +27,11 @@ The imported baseline this preparation is for (AIR-902, 15 Dec 2026; private bun
 | manifestDigest | `dba0be548e54766e83bb5f5297114ff924442749377b3bc516900ff138142fb9` |
 | rows / chunks | 8091 / 209 |
 
-Those digests are operator input. The domain module does not embed them and does not treat a matching constant as proof. `planStageACutover` binds the two plan digests, the delta digest and the approved ratings generation plus the sealed listing pins (`generation`, `captured_through`, pointer version, and the legacy fact inventory passed to `listingParity`). A live generation or listing pin that differs is `ratings_generation_moved` or `listing_not_sealed`; the flip does not adopt the live value. Tests pass a symbol the CLI cannot construct. This checkout does not hold the private freeze; do not rebuild that baseline to satisfy a pin.
+**Original v2 (needs the AIR-902 plan and package):** those digests are operator input; the domain module does not embed them and does not treat a matching constant as proof. **Recovered v3 (the AIR-902 plan and package are lost):** the accepted AIR-902 commitment is the one fixed, reviewed `ACCEPTED_AIR_902` envelope compiled into the planner, never read from JSON, flags or the CLI; the plan binds `captureSha256`, the accepted-envelope digest and the commitment into `plan.digest`, and the real retained bytes are re-hashed and revalidated against them at every boundary. `planStageACutover` binds the two plan digests, the delta digest and the approved ratings generation plus the sealed listing pins (`generation`, `captured_through`, pointer version, and the legacy fact inventory passed to `listingParity`). A live generation or listing pin that differs is `ratings_generation_moved` or `listing_not_sealed`; the flip does not adopt the live value. Tests pass a symbol the CLI cannot construct. This checkout does not hold the private freeze; do not rebuild that baseline to satisfy a pin.
 
 ## Sequence (not authorized)
 
-1. A new scoped read-only freeze of the live legacy documents, planned with the existing dry run. The base plan is the plan of the imported package, not a new import.
+1. A new scoped read-only freeze of the live legacy documents, planned with the existing dry run. Original v2: the base plan is the plan of the imported package, not a new import. Recovered v3: there is no base plan; the base is the retained read-back capture (private `--retained` file plus an independent `--capture-sha256`), and the lost original plan is not needed.
 2. `planStageACutover`. Any blocker (`safeForCatchUp: false`) stops the operation. No second planner and no producer stop outside the existing slice fence.
 3. Catch-up while Stage A is absent or `closed` with `flip_generation` null. Statements are guarded by the G2 import guard. A replay of a row that already matches the later plan writes nothing. A row that matches neither the baseline nor the later plan is `catchup_conflict`.
 4. Parity compares fact, floor, history and lineage content (not only keys), observation payload where a row exists, and `floorParity`. A fact or floor update is conditional on the baseline observation and, for a fact, its rev. A mutated plan or delta after planning is `plan_substituted` or `delta_substituted`.
@@ -41,7 +41,7 @@ Those digests are operator input. The domain module does not embed them and does
 ## Holdpoints (owner)
 
 - The new freeze is its own L0 read GO.
-- Catch-up and the flip are one L3 GO naming the baseline pins above, the later plan digest, the ratings generation, the listing generation and `captured_through`, and the B/C image.
+- Catch-up and the flip are one L3 GO naming the baseline pins above (for a recovered base also the independent capture SHA-256, the exact cutover `--expect` digest and the Stage A `closureDigest` from `--print-pins` on the delivered checkout), the later plan digest, the ratings generation, the listing generation and `captured_through`, and the B/C image.
 - Before the flip, a failed catch-up leaves the legacy documents authoritative. After a recorded flip the marker is roll-forward only: a held or mismatched generation is `unavailable`, not a return to the documents. Code revert does not undo the row.
 - G4 (AIR-904) observes a natural writer on the new authority. This page does not.
 

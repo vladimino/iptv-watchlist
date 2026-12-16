@@ -51,6 +51,29 @@ const refuse=(code,detail)=>new PersonalCutoverError(code,detail);
 const col=(kind,value)=>kind==='watched'?(value?1:0):value;
 const same=a=>JSON.stringify(a);
 
+
+// Raw pins are validated BEFORE any coercion: a missing, null, boolean, empty or non-integer field is refused, never turned into 0 or null.
+const isNat=v=>typeof v==='number'&&Number.isInteger(v)&&v>=0;
+function strictApproved(approved){
+ const bad=()=>{throw refuse('approved_pins_malformed');};
+ if(!approved||typeof approved!=='object')bad();
+ if(!isNat(approved.ratingsGeneration))bad();
+ const l=approved.listing;
+ if(!l||typeof l!=='object'||!isNat(l.generation)||!isNat(l.capturedThrough)||!isNat(l.pointerVersion)||!Array.isArray(l.legacyFacts))bad();
+ const st=approved.stages;
+ if(!st||typeof st!=='object')throw refuse('stage_pins_required');
+ for(const key of ['B','C']){
+  const r=st[key];
+  if(!r||typeof r!=='object'||(r.n!==0&&r.n!==1)||typeof r.state!=='string'||!r.state||!isNat(r.generation)||!('flip' in r)||!(r.flip===null||isNat(r.flip)))bad();
+ }
+}
+function strictFreezeAuthority(authority){
+ const bad=()=>{throw refuse('freeze_pins_malformed');};
+ const c=authority?.claims;
+ if(!c||typeof c.mode!=='string'||!c.mode||typeof c.cutover!=='string'||!c.cutover||!isNat(c.generation))bad();
+ if(!isNat(authority?.watchlist?.version)||!isNat(authority?.ratings?.generation))bad();
+}
+
 async function pinsOf(approved){
  if(!approved||typeof approved!=='object')throw refuse('generation_unpinned');
  const generation=Number(approved.ratingsGeneration);
@@ -157,6 +180,8 @@ export async function assertBound(cutover){
   const regenerated=await planPersonalBaseline(cutover.nextFreeze);
   if(regenerated.digest!==nextPlan.digest)throw refuse('plan_not_from_freeze');
   const authority=cutover.nextFreeze.manifest?.freeze?.authority;
+  strictFreezeAuthority(authority);
+  strictApproved(cutover.approved);
   if(Number(authority?.ratings?.generation)!==Number(plan.freezeGeneration))throw refuse('freeze_generation_mismatch');
   // Mandatory fences are derived from the verified freeze, never trusted from the (re-signable) plan.
   const claims=authority?.claims;

@@ -167,6 +167,25 @@ assert.equal(view.kind,'recovered');assert.equal(view.facts.length,base.plannedF
    assert.equal(await code(async()=>flipStageA(noDb,await sign(mutate),{at:AT})),want,name+' flip refuses before the database');
   }
   assert.equal(await code(async()=>assertBound(await sign(c=>{c.approved.stages.B={...c.approved.stages.B,generation:42};}))),'approved_image_mismatch',name+' approved image');
+  // malformed RAW pins with the plan and its digest untouched: nothing is coerced into a valid-looking image
+  const raw=[
+   ['approved_pins_malformed',c=>{c.approved.stages.C={n:null,state:'closed',generation:null};}],
+   ['approved_pins_malformed',c=>{c.approved.stages.C={...c.approved.stages.C,flip:undefined};delete c.approved.stages.C.flip;}],
+   ['approved_pins_malformed',c=>{c.approved.stages.B={...c.approved.stages.B,flip:'x'};}],
+   ['approved_pins_malformed',c=>{c.approved.stages.B={...c.approved.stages.B,n:2};}],
+   ['approved_pins_malformed',c=>{c.approved.listing={...c.approved.listing,generation:null};}],
+   ['approved_pins_malformed',c=>{c.approved.listing={...c.approved.listing,capturedThrough:false};}],
+   ['approved_pins_malformed',c=>{c.approved.ratingsGeneration='7';}],
+  ];
+  const keep=async mutate=>{const c={...source,...fresh(),approved:JSON.parse(JSON.stringify(source.approved))};mutate(c);return c;};
+  for(const [want,mutate] of raw){
+   assert.equal(await code(async()=>assertBound(await keep(mutate))),want,name+' raw '+want);
+   assert.equal(await code(async()=>applyCatchUp(noDb,await keep(mutate),{at:AT})),want,name+' raw catch-up before the database');
+  }
+  for(const mutate of [c=>{c.nextFreeze=JSON.parse(JSON.stringify(c.nextFreeze));c.nextFreeze.manifest.freeze.authority.watchlist.version=null;},c=>{c.nextFreeze=JSON.parse(JSON.stringify(c.nextFreeze));c.nextFreeze.manifest.freeze.authority.claims.mode='';}]){
+   const code2=await code(async()=>assertBound(await keep(mutate)));
+   assert.ok(['freeze_pins_malformed','freeze_substituted'].includes(code2),name+' raw freeze authority '+code2);
+  }
  }
  assert.equal(await code(()=>applyCatchUp(noDb,tamper(c=>{c.recovered.bytes=new Uint8Array(bytes).fill(0);}),{at:AT})),'capture_provenance','catch-up refuses before touching the database');
  assert.equal(await code(()=>flipStageA(noDb,tamper(c=>{c.recovered=null;}),{at:AT})),'recovered_input_required','the flip refuses before touching the database');
