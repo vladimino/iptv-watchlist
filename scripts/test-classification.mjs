@@ -294,27 +294,6 @@ export const FILES={
  "letterboxd-lid-only-proof.mjs": {
   "suite": "core"
  },
- "letterboxd-reverse-resolve.mjs": {
-  "suite": "core"
- },
- "letterboxd-reverse-transport.mjs": {
-  "suite": "core"
- },
- "letterboxd-reverse-verification.mjs": {
-  "suite": "core"
- },
- "letterboxd-reverse-search-diagnostic.mjs": {
-  "suite": "core"
- },
- "admin-reverse-verification-route.mjs": {
-  "suite": "core"
- },
- "admin-reverse-verification-real-composition.mjs": {
-  "suite": "core"
- },
- "admin-reverse-verification-real-ports.mjs": {
-  "suite": "core"
- },
  "letterboxd-rated-archive-unified.mjs": {
   "suite": "core"
  },
