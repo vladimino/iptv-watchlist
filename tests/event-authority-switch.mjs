@@ -179,19 +179,41 @@ for(const [name,mutate] of [
 }
 console.log('event-authority-switch: ok');
 
-// 7. the switch is bound to the approved closure revision: missing, stale or reclosed fences are refused and change nothing
+// 7. the switch is bound to the approved closure revision AND the acceptance is bound to the same revision
 {
  const w=world();
  const readiness=await accepted(w.env);
+ assert.deepEqual({...readiness.closure},{changedAt:AT,reason:'c2'},'the accepted readiness carries the closure witness it was computed under');
  await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_fence_required');
  await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:{changedAt:'2026-12-12T09:00:00.000Z',reason:'c2'}}),'event_switch_fence_mismatch');
  await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:{changedAt:AT,reason:'other'}}),'event_switch_fence_mismatch');
- // reopen then reclose: a NEW closure revision; the old approval no longer switches
+ // reopen then reclose: a NEW closure revision. The OLD readiness with the NEW fence is refused (the acceptance belongs to the old revision)
  sql(w.file,"UPDATE event_write_admission SET closed=0,changed_at='2026-12-12T10:05:00.000Z',reason='reopen' WHERE id=1");
  sql(w.file,"UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:06:00.000Z',reason='c2' WHERE id=1");
+ const NEW={changedAt:'2026-12-12T10:06:00.000Z',reason:'c2'};
  await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE}),'event_switch_fence_mismatch');
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:NEW}),'event_switch_fence_mismatch');
+ // a FRESH readiness under the new closure still cannot switch: the final pass it rests on was started before the new closure, so it is not a pass of THIS closure
+ const fresh=await accepted(w.env);
+ assert.deepEqual({...fresh.closure},NEW);
+ await refuses(Import.switchAuthority(w.env,{readiness:fresh,switchedAt:AT,fence:NEW}),'event_switch_refused');
  assert.deepEqual(marker(w.file),{mode:'r2',generation:0});
- // the SQL condition itself (not only the pre-read) carries the revision: a reclose landing between read and batch is refused by the fence
- assert.match(Import.SWITCH_CONDITION,/changed_at=\? AND reason IS \?/);
- assert.deepEqual(await Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:{changedAt:'2026-12-12T10:06:00.000Z',reason:'c2'}}),{switched:true,lostReply:false});
+ assert.match(Import.SWITCH_CONDITION,/started_at>=\(SELECT changed_at FROM event_write_admission/);
+}
+// 7b. a genuine reopen+reclose interleaving BETWEEN the pre-read and the batch (the fence matches at pre-read, the batch condition refuses it)
+await raced(file=>{sql(file,"UPDATE event_write_admission SET closed=0,changed_at='2026-12-12T10:05:00.000Z',reason='reopen' WHERE id=1");sql(file,"UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:06:00.000Z',reason='c2' WHERE id=1");});
+// 7c. late switch vs abort, both directions. (i) the abort lands first: the switch is refused as open and the marker stays r2. (ii) the switch lands first: a later abort is refused and the marker stays d1.
+{
+ const w=world();const readiness=await accepted(w.env);
+ const aborted=await Import.setWriteAdmission(w.env,{action:'abort-open',reason:'abort',changedAt:'2026-12-12T10:10:00.000Z',expectChangedAt:AT,expectReason:'c2'});
+ assert.equal(aborted.closed,false);
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE}),'event_switch_admission_open');
+ assert.deepEqual(marker(w.file),{mode:'r2',generation:0});
+}
+{
+ const w=world();const readiness=await accepted(w.env);
+ await Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE});
+ await refuses(Import.setWriteAdmission(w.env,{action:'abort-open',reason:'abort',changedAt:'2026-12-12T10:10:00.000Z',expectChangedAt:AT,expectReason:'c2'}),'event_admission_marker_mismatch');
+ assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
+ assert.equal(sql(w.file,'SELECT closed FROM event_write_admission WHERE id=1')[0].closed,1,'after the switch the carrier stays closed (d1/closed)');
 }

@@ -677,7 +677,9 @@ export async function switchReadiness(env,{legacyLink,parity}={}){
  const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest,
   parityCountsMissing:parity!==undefined&&parityCounts===null,parityCountsMoved:parityCounts!==null&&(parityCounts.manifest!==live.manifest||parityCounts.archive!==live.archive)};
  const accepted=ready&&!Object.values(acceptance).some(Boolean);
- return {ready,accepted,latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance,...(accepted?{acceptedCounts:{...live}}:{})};
+ // The closure revision this acceptance was computed under (the carrier row's own changed_at and reason). The switch refuses a readiness whose witness is not the approved fence, so an acceptance taken before a reopen/reclose can never authorize a different closure. `null` when the carrier is absent or unreadable (such a readiness cannot switch).
+ const closure=accepted?await readAdmissionState(env).then(state=>state.closed?{changedAt:state.changedAt,reason:state.reason}:null,()=>null):null;
+ return {ready,accepted,latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance,...(accepted?{acceptedCounts:{...live},closure}:{})};
 }
 // ---- the guarded marker switch (H-4) -------------------------------------------------------------------------------------------------
 // ONE batch, committed atomically: the commit-time condition binds the switch to the facts that make it safe (the marker still `r2` at generation 0, the temporary write admission CLOSED, ZERO unresolved legacy
@@ -797,7 +799,7 @@ export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 
  +" AND NOT EXISTS (SELECT 1 FROM event_write_inflight)"
  +" AND (SELECT pass_id FROM event_import_pass WHERE state='complete' ORDER BY pass_id DESC LIMIT 1)=?"
  +" AND NOT EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id>?)"
- +" AND EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id=? AND kind='final' AND new_count=0 AND changed_count=0 AND absent_count=0)"
+ +" AND EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id=? AND kind='final' AND new_count=0 AND changed_count=0 AND absent_count=0 AND started_at>=(SELECT changed_at FROM event_write_admission WHERE id=1))"
  +" AND NOT EXISTS (SELECT 1 FROM event_import_exception WHERE state='open')"
  +" AND NOT EXISTS (SELECT 1 FROM event_import_manifest WHERE state IN ('listed','changed','held') OR last_pass<?)"
  +" AND (SELECT count(*) FROM event_import_manifest)=?"
@@ -819,6 +821,7 @@ export async function switchAuthority(env,{readiness,switchedAt,fence}={}){
  // The counts of the ACCEPTED parity and state, carried by the readiness that accepted them; nothing is sampled here, so a mutation after readiness can never become the accepted baseline.
  const counts=readiness.acceptedCounts;
  if(!counts||!['manifest','archive','dispositions','exceptions'].every(key=>Number.isInteger(counts[key])))throw switchError('event_switch_not_accepted','counts_missing');
+ if(!readiness.closure||readiness.closure.changedAt!==fence.changedAt||readiness.closure.reason!==fence.reason)throw switchError('event_switch_fence_mismatch','readiness_closure');
  const continuity=await seqContinuity(env);
  if(continuity.behind)throw switchError('event_switch_seq_behind',{served:continuity.served,counter:continuity.counter});
  const statements=[

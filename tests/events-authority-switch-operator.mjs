@@ -16,7 +16,7 @@ const GO='https://example.test/owner-go-air720-switch';
 const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'air720-switch-'));
 const SHA=operatorSha256();
-const switchArgs=(file,at='2026-12-12T10:50:00.000Z')=>['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO,'--readiness-file',file,'--expect-changed-at',at,'--expect-reason','c2'];
+const switchArgs=(file,at='2026-12-12T10:30:00.000Z')=>['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO,'--readiness-file',file,'--expect-changed-at',at,'--expect-reason','c2'];
 const importWrite=(command,extra=[])=>['--'+command,'--target','iptv','--confirm',command,'--operator-sha256',importSha(),'--go',GO,...extra];
 const REST_ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'SECRET-TOKEN-VALUE'};
 function restFetch(file,{loseBatchAt=null}={}){
@@ -99,7 +99,13 @@ assert.equal(writeBatchesOf(mock.calls).length,0,'a refusal before the batch dis
 const bad=path.join(tmp,'bad.json');fs.writeFileSync(bad,JSON.stringify({detail:{...accepted,accepted:false}}));
 await assert.rejects(()=>runEventsAuthoritySwitchProduction({argv:switchArgs(bad),env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}}),error=>error.reason==='event_switch_not_accepted');
 // close admission, then the ONE switch through the production transport
+// a reclose is a NEW closure revision: the readiness taken under the 10:30 closure cannot switch under it, even with the new revision supplied
 w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:50:00.000Z',reason='c2' WHERE id=1");
+await assert.rejects(sw,error=>error.reason==='event_switch_fence_mismatch','the acceptance belongs to the old closure revision');
+assert.deepEqual(marker(w),{mode:'r2',generation:0});
+assert.equal(writeBatchesOf(mock.calls).length,0);
+// the same revision the acceptance was computed under is restored, and the one switch goes through
+w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:30:00.000Z',reason='c2' WHERE id=1");
 const status=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
 assert.equal(status.mode,'r2');assert.equal(status.admission.closed,true);
 const done=await sw();
