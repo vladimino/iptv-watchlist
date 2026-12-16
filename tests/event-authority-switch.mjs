@@ -17,7 +17,7 @@ const world=({closed=true,pass=true}={})=>{
  const file=migrated();
  const r=installCarrier(file);assert.equal(r.status,0,r.stderr);
  if(closed)sql(file,`UPDATE event_write_admission SET closed=1,changed_at='${AT}',reason='c2' WHERE id=1`);
- if(pass)sql(file,`INSERT INTO event_import_pass (kind,state,tool_version,pages,listed,new_count,changed_count,unchanged_count,absent_count,started_at,completed_at) VALUES ('final','complete','t',1,0,0,0,0,0,'${AT}','${AT}')`);
+ if(pass)sql(file,`INSERT INTO event_import_pass (kind,state,tool_version,pages,listed,new_count,changed_count,unchanged_count,absent_count,started_at,completed_at) VALUES ('final','complete','${Import.CLOSURE_STAMP}${AT}',1,0,0,0,0,0,'${AT}','${AT}')`);
  return {file,env:{DB:d1Standin(file)}};
 };
 const marker=file=>sql(file,'SELECT mode,generation FROM event_authority WHERE id=1')[0];
@@ -194,11 +194,14 @@ console.log('event-authority-switch: ok');
  await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE}),'event_switch_fence_mismatch');
  await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:NEW}),'event_switch_fence_mismatch');
  // a FRESH readiness under the new closure still cannot switch: the final pass it rests on was started before the new closure, so it is not a pass of THIS closure
- const fresh=await accepted(w.env);
+ const fresh=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{ok:true,pass:1,checked:0,order:{feed:0}}});
+ assert.equal(fresh.accepted,true,'without requireClosure the library keeps its old behaviour');
  assert.deepEqual({...fresh.closure},NEW);
  await refuses(Import.switchAuthority(w.env,{readiness:fresh,switchedAt:AT,fence:NEW}),'event_switch_refused');
+ const strict=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{ok:true,pass:1,checked:0,order:{feed:0}},requireClosure:true});
+ assert.equal(strict.accepted,false);assert.equal(strict.acceptance.passClosureMismatch,true,'a stale complete final pass of an earlier closure is not accepted under a later closed and drained state');
  assert.deepEqual(marker(w.file),{mode:'r2',generation:0});
- assert.match(Import.SWITCH_CONDITION,/started_at>=\(SELECT changed_at FROM event_write_admission/);
+ assert.match(Import.SWITCH_CONDITION,/tool_version=\?\|\|\(SELECT changed_at FROM event_write_admission/);
 }
 // 7b. a genuine reopen+reclose interleaving BETWEEN the pre-read and the batch (the fence matches at pre-read, the batch condition refuses it)
 await raced(file=>{sql(file,"UPDATE event_write_admission SET closed=0,changed_at='2026-12-12T10:05:00.000Z',reason='reopen' WHERE id=1");sql(file,"UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:06:00.000Z',reason='c2' WHERE id=1");});

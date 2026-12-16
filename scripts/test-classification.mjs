@@ -728,6 +728,9 @@ export const FILES={
  "event-authority-switch.mjs": {
   "suite": "core"
  },
+ "event-final-pass-closure.mjs": {
+  "suite": "core"
+ },
  "events-authority-switch-operator.mjs": {
   "suite": "core"
  },

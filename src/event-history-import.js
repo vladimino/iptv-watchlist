@@ -240,16 +240,23 @@ const UPSERT="INSERT INTO event_import_manifest (legacy_key,event_id,etag,size,u
  +"ON CONFLICT (legacy_key) DO UPDATE SET last_pass=excluded.last_pass,uploaded_at=excluded.uploaded_at,"
  +"etag=excluded.etag,size=excluded.size,"
  +"state=CASE WHEN event_import_manifest.etag=excluded.etag THEN event_import_manifest.state WHEN event_import_manifest.state='listed' THEN 'listed' ELSE 'changed' END";
+// A FINAL pass carries the exact closure it was listed under in its durable `tool_version` (`<tool>@<carrier changed_at>`, 49 of the 80 allowed characters; no schema change): `changed_at` strictly advances on every admission transition, so it identifies a closure revision with no clock comparison.
+// The stamp is written at creation, re-verified by every page batch and by the finalizing batch (`closure_moved` aborts the batch and abandons the pass), required to be the SAME on resumption (else the open listing is abandoned and restarted), and required by the switch condition and by acceptance.
+// A pass taken with the carrier absent or open has the plain tool version and can never be accepted or switched.
+export const CLOSURE_STAMP=TOOL_VERSION+'@';
+export const passStamp=(kind,admission)=>kind==='final'&&admission&&admission.closed===true?CLOSURE_STAMP+admission.changedAt:TOOL_VERSION;
+const closureAssert=env=>env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT EXISTS (SELECT 1 FROM event_write_admission WHERE id=1 AND closed=1 AND ?||changed_at=?), 'moved'");
 export async function listingPass(env,source,{kind='baseline',clock=nowIso,maxPages=Infinity}={}){
  const authority=await importAuthority(env);
  await requireImportSchema(env);
+ const stamp=passStamp(kind,kind==='final'?await readAdmissionState(env).catch(()=>null):null);
  let pass=await first(env,"SELECT * FROM event_import_pass WHERE state='listing' ORDER BY pass_id DESC LIMIT 1");
- if(pass&&(pass.tool_version!==TOOL_VERSION||pass.kind!==kind)){
+ if(pass&&(pass.tool_version!==stamp||pass.kind!==kind)){
   await fenced(env,authority,[env.DB.prepare("UPDATE event_import_pass SET state='abandoned', cursor=NULL WHERE pass_id=? AND state='listing'").bind(pass.pass_id)]);
   pass=null;
  }
  if(!pass){
-  await fenced(env,authority,[env.DB.prepare("INSERT INTO event_import_pass (kind,state,tool_version,started_at) VALUES (?,'listing',?,?)").bind(kind,TOOL_VERSION,clock())]);
+  await fenced(env,authority,[env.DB.prepare("INSERT INTO event_import_pass (kind,state,tool_version,started_at) VALUES (?,'listing',?,?)").bind(kind,stamp,clock())]);
   pass=await first(env,"SELECT * FROM event_import_pass WHERE state='listing' ORDER BY pass_id DESC LIMIT 1");
  }
  const passId=Number(pass.pass_id);
@@ -285,6 +292,7 @@ export async function listingPass(env,source,{kind='baseline',clock=nowIso,maxPa
     :"UPDATE event_import_pass SET cursor=?, pages=pages+1, listed=listed+?, new_count=new_count+?, changed_count=changed_count+?, unchanged_count=unchanged_count+? WHERE pass_id=? AND state='listing'")
     .bind(...(end?[objects.length,added,changed,unchanged,passId,clock(),passId]:[page.next,objects.length,added,changed,unchanged,passId])));
    statements.push(env.DB.prepare("INSERT INTO event_assert (ok,code) SELECT changes()=1, 'moved'").bind());
+   if(stamp!==TOOL_VERSION)statements.push(closureAssert(env).bind(CLOSURE_STAMP,stamp));
    await fenced(env,authority,statements);
    cursor=page.next;
    if(end)break;
@@ -651,7 +659,7 @@ export async function legacyLinkDisposition(env,queue){
 export async function switchReadiness(env,{legacyLink,parity,requireClosure=false}={}){
  await requireImportSchema(env);
  const latest=await latestCompletePass(env);
- const pass=latest===null?null:await first(env,"SELECT pass_id,kind,new_count,changed_count,absent_count FROM event_import_pass WHERE pass_id=?",latest);
+ const pass=latest===null?null:await first(env,"SELECT pass_id,kind,tool_version,new_count,changed_count,absent_count FROM event_import_pass WHERE pass_id=?",latest);
  const count=async(sql,...binds)=>Number((await first(env,sql,...binds)).n);
  const stable=!!pass&&pass.kind!=='baseline'&&Number(pass.new_count)===0&&Number(pass.changed_count)===0&&Number(pass.absent_count)===0;
  const blockers={
@@ -676,11 +684,17 @@ export async function switchReadiness(env,{legacyLink,parity,requireClosure=fals
  const parityCounts=parity!==undefined&&Number.isInteger(parity.checked)&&Number.isInteger(parity.order?.feed)?{manifest:parity.checked,archive:parity.order.feed}:null;
  const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest,
   parityCountsMissing:parity!==undefined&&parityCounts===null,parityCountsMoved:parityCounts!==null&&(parityCounts.manifest!==live.manifest||parityCounts.archive!==live.archive)};
- // Executable acceptance (the operator's --readiness) fails closed: it needs the carrier installed, CLOSED and DRAINED, so a readiness taken with the admission absent or open can never be `accepted`.
- if(requireClosure){const state=await readAdmissionState(env).catch(()=>null);acceptance.closureMissing=!state||state.closed!==true;acceptance.undrained=!state||state.drained!==true;}
+ // ONE carrier read gives the closed/drained state, the closure witness and the pass check, so no two reads can disagree. Executable acceptance (the operator's --readiness, `requireClosure`) fails closed: the carrier must be installed, CLOSED and DRAINED
+ // and the final pass must carry the stamp of exactly this closure revision (a stale complete final pass of an earlier closure is never accepted under a later closed and drained state).
+ const state=await readAdmissionState(env).catch(()=>null);
+ if(requireClosure){
+  acceptance.closureMissing=!state||state.closed!==true;
+  acceptance.undrained=!state||state.drained!==true;
+  acceptance.passClosureMismatch=!state||state.closed!==true||pass?.tool_version!==passStamp('final',state);
+ }
  const accepted=ready&&!Object.values(acceptance).some(Boolean);
- // The closure revision this acceptance was computed under (the carrier row's own changed_at and reason). The switch refuses a readiness whose witness is not the approved fence, so an acceptance taken before a reopen/reclose can never authorize a different closure. `null` when the carrier is absent or unreadable (such a readiness cannot switch).
- const closure=accepted?await readAdmissionState(env).then(state=>state.closed?{changedAt:state.changedAt,reason:state.reason}:null,()=>null):null;
+ // The closure revision this acceptance was computed under (the carrier row's own changed_at and reason, from the same read). The switch refuses a readiness whose witness is not the approved fence. `null` when the carrier is absent, unreadable or open (such a readiness cannot switch).
+ const closure=accepted&&state&&state.closed===true?{changedAt:state.changedAt,reason:state.reason}:null;
  return {ready,accepted,latestCompletePass:latest,passKind:pass?.kind??null,blockers,acceptance,...(accepted?{acceptedCounts:{...live},closure}:{})};
 }
 // ---- the guarded marker switch (H-4) -------------------------------------------------------------------------------------------------
@@ -801,7 +815,7 @@ export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 
  +" AND NOT EXISTS (SELECT 1 FROM event_write_inflight)"
  +" AND (SELECT pass_id FROM event_import_pass WHERE state='complete' ORDER BY pass_id DESC LIMIT 1)=?"
  +" AND NOT EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id>?)"
- +" AND EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id=? AND kind='final' AND new_count=0 AND changed_count=0 AND absent_count=0 AND started_at>=(SELECT changed_at FROM event_write_admission WHERE id=1))"
+ +" AND EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id=? AND kind='final' AND new_count=0 AND changed_count=0 AND absent_count=0 AND tool_version=?||(SELECT changed_at FROM event_write_admission WHERE id=1))"
  +" AND NOT EXISTS (SELECT 1 FROM event_import_exception WHERE state='open')"
  +" AND NOT EXISTS (SELECT 1 FROM event_import_manifest WHERE state IN ('listed','changed','held') OR last_pass<?)"
  +" AND (SELECT count(*) FROM event_import_manifest)=?"
@@ -827,7 +841,7 @@ export async function switchAuthority(env,{readiness,switchedAt,fence}={}){
  const continuity=await seqContinuity(env);
  if(continuity.behind)throw switchError('event_switch_seq_behind',{served:continuity.served,counter:continuity.counter});
  const statements=[
-  fenceStatement(env,{sql:SWITCH_CONDITION,params:[fence.changedAt,fence.reason,pass,pass,pass,pass,counts.manifest,counts.archive,counts.dispositions,counts.exceptions]}),
+  fenceStatement(env,{sql:SWITCH_CONDITION,params:[fence.changedAt,fence.reason,pass,pass,pass,CLOSURE_STAMP,pass,counts.manifest,counts.archive,counts.dispositions,counts.exceptions]}),
   env.DB.prepare("UPDATE event_authority SET mode='d1', generation=1, switched_at=? WHERE id=1 AND mode='r2' AND generation=0").bind(switchedAt),
   fenceStatement(env,{sql:'changes() = 1',params:[]}),
  ];
