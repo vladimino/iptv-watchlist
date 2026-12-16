@@ -101,7 +101,11 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
    return {summary:{command:args.command,...done}};
   }
   case 'switch':{
-   const done=await switchAuthority(env,{readiness,switchedAt:now(),fence:{changedAt:args.expectChangedAt,reason:args.expectReason==='none'?null:args.expectReason}});
+   // The attempted switch identity (proposed switchedAt and the closure revision it is bound to) is fixed BEFORE dispatch and travels with any failure, so an unknown outcome is reconciled against the marker's persisted `switched_at`: the marker equals this attempt only if this invocation committed.
+   const attempt={action:'switch',switchedAt:now(),fence:{changedAt:args.expectChangedAt,reason:args.expectReason==='none'?null:args.expectReason}};
+   let done;
+   try{done=await switchAuthority(env,{readiness,switchedAt:attempt.switchedAt,fence:attempt.fence});}
+   catch(error){if(error&&typeof error==='object'){try{error.attempt=attempt;}catch{}}throw error;}
    return {summary:{command:'switch',...done}};
   }
   default:throw usage();

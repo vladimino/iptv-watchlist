@@ -648,7 +648,7 @@ export async function legacyLinkDisposition(env,queue){
 // the legacy removal-link obligations (unassessed until the operator supplies the queue document, open while any candidate has a matching imported Event). A newer ABANDONED pass counts for nothing:
 // it is neither evidence nor a blocker of its own for READINESS (the rows it touched are caught by `unread`), but it voids ACCEPTANCE (below). FINAL ACCEPTANCE (`accepted`) is a separate, stricter fact: the latest complete pass is a `final` pass
 // that is stable, and the supplied `verifyParity` result is ok and was computed against exactly that pass. Neither runs or authorizes the switch; the final fenced pass is the L3 operation.
-export async function switchReadiness(env,{legacyLink,parity}={}){
+export async function switchReadiness(env,{legacyLink,parity,requireClosure=false}={}){
  await requireImportSchema(env);
  const latest=await latestCompletePass(env);
  const pass=latest===null?null:await first(env,"SELECT pass_id,kind,new_count,changed_count,absent_count FROM event_import_pass WHERE pass_id=?",latest);
@@ -676,6 +676,8 @@ export async function switchReadiness(env,{legacyLink,parity}={}){
  const parityCounts=parity!==undefined&&Number.isInteger(parity.checked)&&Number.isInteger(parity.order?.feed)?{manifest:parity.checked,archive:parity.order.feed}:null;
  const acceptance={newerAttempt,finalPassMissing:!(stable&&pass?.kind==='final'),parityMissing:parity===undefined,parityFailed:parity!==undefined&&parity.ok!==true,parityStale:parity!==undefined&&parity.pass!==latest,
   parityCountsMissing:parity!==undefined&&parityCounts===null,parityCountsMoved:parityCounts!==null&&(parityCounts.manifest!==live.manifest||parityCounts.archive!==live.archive)};
+ // Executable acceptance (the operator's --readiness) fails closed: it needs the carrier installed, CLOSED and DRAINED, so a readiness taken with the admission absent or open can never be `accepted`.
+ if(requireClosure){const state=await readAdmissionState(env).catch(()=>null);acceptance.closureMissing=!state||state.closed!==true;acceptance.undrained=!state||state.drained!==true;}
  const accepted=ready&&!Object.values(acceptance).some(Boolean);
  // The closure revision this acceptance was computed under (the carrier row's own changed_at and reason). The switch refuses a readiness whose witness is not the approved fence, so an acceptance taken before a reopen/reclose can never authorize a different closure. `null` when the carrier is absent or unreadable (such a readiness cannot switch).
  const closure=accepted?await readAdmissionState(env).then(state=>state.closed?{changedAt:state.changedAt,reason:state.reason}:null,()=>null):null;
@@ -829,16 +831,27 @@ export async function switchAuthority(env,{readiness,switchedAt,fence}={}){
   env.DB.prepare("UPDATE event_authority SET mode='d1', generation=1, switched_at=? WHERE id=1 AND mode='r2' AND generation=0").bind(switchedAt),
   fenceStatement(env,{sql:'changes() = 1',params:[]}),
  ];
+ // The identity of THIS attempt is the `switched_at` it proposes plus the closure revision it is bound to. A marker at d1 generation 1 proves only that SOME switch landed; it is reported as this attempt's success only when its persisted `switched_at` equals ours AND the carrier still holds the approved closed revision.
+ // Any other d1 marker is a positively observed terminal state of unknown attribution (`event_switch_other_winner`), never claimed as this invocation's commit and never re-run.
+ const observed=async()=>{
+  const marker=await readEventAuthority(env).catch(()=>null);
+  if(!marker||!(eventRoute(marker)==='d1'&&marker.generation===1))return {state:'not_switched',marker};
+  const closure=await readAdmissionState(env).catch(()=>null);
+  const ours=marker.switchedAt===switchedAt&&!!closure&&closure.closed===true&&closure.changedAt===fence.changedAt&&closure.reason===fence.reason;
+  return {state:ours?'ours':'other',marker,closure};
+ };
  try{await env.DB.batch(statements);}
  catch(error){
-  // A lost reply is read back, never re-run: the marker at `d1` generation 1 means the switch happened.
-  const after=await readEventAuthority(env).catch(()=>null);
-  if(after&&eventRoute(after)==='d1'&&after.generation===1)return {switched:true,lostReply:true};
+  // A lost reply is read back, never re-run.
+  const seen=await observed();
+  if(seen.state==='ours')return {switched:true,lostReply:true};
+  if(seen.state==='other')throw switchError('event_switch_other_winner',{switchedAt:seen.marker.switchedAt??null,attempted:switchedAt,attribution:'unknown'});
   if(FENCE_VIOLATION.test(String(error?.message??error)))throw switchError('event_switch_refused','condition_false');
   throw switchError('event_switch_unavailable');
  }
- const after=await readEventAuthority(env);
- if(!(eventRoute(after)==='d1'&&after.generation===1))throw switchError('event_switch_unavailable','not_read_back');
+ const seen=await observed();
+ if(seen.state==='other')throw switchError('event_switch_other_winner',{switchedAt:seen.marker.switchedAt??null,attempted:switchedAt,attribution:'unknown'});
+ if(seen.state!=='ours')throw switchError('event_switch_unavailable','not_read_back');
  return {switched:true,lostReply:false};
 }
 export async function manifestCounts(env){

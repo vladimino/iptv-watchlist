@@ -217,3 +217,57 @@ await raced(file=>{sql(file,"UPDATE event_write_admission SET closed=0,changed_a
  assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
  assert.equal(sql(w.file,'SELECT closed FROM event_write_admission WHERE id=1')[0].closed,1,'after the switch the carrier stays closed (d1/closed)');
 }
+
+// 8. attempt identity: a d1/1 marker is THIS attempt's success only when its persisted switched_at is ours and the approved closed revision still holds
+{
+ // another switch wins the race with a DIFFERENT timestamp: our batch is refused by the guard and the readback must not claim it
+ const w=world();const readiness=await accepted(w.env);
+ const OTHER='2026-12-12T10:30:00.000Z';
+ const db=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{sql(w.file,`UPDATE event_authority SET mode='d1',generation=1,switched_at='${OTHER}' WHERE id=1`);return target.batch(list);};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ try{await Import.switchAuthority({DB:db},{readiness,switchedAt:AT,fence:FENCE});assert.fail('expected event_switch_other_winner');}
+ catch(error){assert.equal(error.code,'event_switch_other_winner');assert.equal(error.detail.switchedAt,OTHER);assert.equal(error.detail.attempted,AT);assert.equal(error.detail.attribution,'unknown');}
+ assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
+}
+{
+ // a lost reply of OUR committed switch (same switched_at, closed revision intact) is still recognised as ours
+ const w=world();const readiness=await accepted(w.env);
+ const db=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{await target.batch(list);throw new Error('network lost the reply');};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ assert.deepEqual(await Import.switchAuthority({DB:db},{readiness,switchedAt:AT,fence:FENCE}),{switched:true,lostReply:true});
+}
+{
+ // a delayed batch against a guarded abort, BOTH orders. (i) the abort commits first: the delayed batch is refused by its closure condition, the marker stays r2 and the carrier is open.
+ const w=world();const readiness=await accepted(w.env);
+ const db=new Proxy(w.env.DB,{get(target,key){
+  if(key==='batch')return async list=>{await Import.setWriteAdmission(w.env,{action:'abort-open',reason:'abort',changedAt:'2026-12-12T10:10:00.000Z',expectChangedAt:AT,expectReason:'c2'});return target.batch(list);};
+  const value=target[key];return typeof value==='function'?value.bind(target):value;
+ }});
+ await refuses(Import.switchAuthority({DB:db},{readiness,switchedAt:AT,fence:FENCE}),'event_switch_refused');
+ assert.deepEqual(marker(w.file),{mode:'r2',generation:0});
+ assert.equal(sql(w.file,'SELECT closed FROM event_write_admission WHERE id=1')[0].closed,0);
+}
+{
+ // (ii) the switch commits first: the later guarded abort is refused with the actual state and the marker stays d1 with the carrier closed
+ const w=world();const readiness=await accepted(w.env);
+ await Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE});
+ try{await Import.setWriteAdmission(w.env,{action:'abort-open',reason:'abort',changedAt:'2026-12-12T10:10:00.000Z',expectChangedAt:AT,expectReason:'c2'});assert.fail('expected a refusal');}
+ catch(error){assert.equal(error.code,'event_admission_marker_mismatch');}
+ assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
+ assert.equal(sql(w.file,'SELECT closed FROM event_write_admission WHERE id=1')[0].closed,1);
+}
+// 9. executable acceptance fails closed: with requireClosure the readiness is not accepted while the carrier is open
+{
+ const w=world();
+ sql(w.file,`UPDATE event_write_admission SET closed=0,changed_at='2026-12-12T10:05:00.000Z',reason='reopen' WHERE id=1`);
+ const r=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{ok:true,pass:1,checked:0,order:{feed:0}},requireClosure:true});
+ assert.equal(r.accepted,false);assert.equal(r.acceptance.closureMissing,true);
+ sql(w.file,`UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:06:00.000Z',reason='c2' WHERE id=1`);
+ sql(w.file,"INSERT INTO event_write_inflight (token,writer,registered_at) VALUES ('t1','journal','2026-12-12T10:06:30.000Z')");
+ const u=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{ok:true,pass:1,checked:0,order:{feed:0}},requireClosure:true});
+ assert.equal(u.accepted,false);assert.equal(u.acceptance.undrained,true);
+}

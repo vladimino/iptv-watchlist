@@ -101,18 +101,27 @@ await assert.rejects(()=>runEventsAuthoritySwitchProduction({argv:switchArgs(bad
 // close admission, then the ONE switch through the production transport
 // a reclose is a NEW closure revision: the readiness taken under the 10:30 closure cannot switch under it, even with the new revision supplied
 w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:50:00.000Z',reason='c2' WHERE id=1");
-await assert.rejects(sw,error=>error.reason==='event_switch_fence_mismatch','the acceptance belongs to the old closure revision');
+await assert.rejects(sw,error=>error.reason==='event_switch_fence_mismatch'&&error.details?.attempt?.action==='switch'&&error.details.attempt.switchedAt==='2026-12-12T11:00:00.000Z'&&error.details.attempt.fence.changedAt==='2026-12-12T10:30:00.000Z','the acceptance belongs to the old closure revision, and the attempted switch identity travels with the stop');
 assert.deepEqual(marker(w),{mode:'r2',generation:0});
 assert.equal(writeBatchesOf(mock.calls).length,0);
-// the same revision the acceptance was computed under is restored, and the one switch goes through
-w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:30:00.000Z',reason='c2' WHERE id=1");
+// a genuinely NEW final pass, parity and readiness are taken under the new closure (the carrier's own revision is never restored: setWriteAdmission only advances it)
+await drive(importWrite('listing',['--kind','final']));
+for(const command of ['read','apply'])await drive(importWrite(command,['--max-rows','100','--out-file',carry]));
+const parity2=await drive(['--parity','--out-file',path.join(tmp,'parity2.json')]);
+assert.equal(parity2.ok,true,JSON.stringify(parity2));
+await drive(['--readiness','--legacy-link-file',path.join(tmp,'link.json'),'--parity-file',path.join(tmp,'parity2.json'),'--out-file',path.join(tmp,'readiness2.json')]);
+const readinessFile2=path.join(tmp,'readiness2.json');
+const accepted2=JSON.parse(fs.readFileSync(readinessFile2,'utf8')).detail;
+assert.equal(accepted2.accepted,true,JSON.stringify(accepted2.blockers)+JSON.stringify(accepted2.acceptance));
+assert.equal(accepted2.closure.changedAt,'2026-12-12T10:50:00.000Z');assert.equal(accepted2.closure.reason,'c2');
+const sw2=()=>runEventsAuthoritySwitchProduction({argv:switchArgs(readinessFile2,'2026-12-12T10:50:00.000Z'),env:REST_ENV,fetchImpl:mock.fetchImpl,now:()=>'2026-12-12T11:00:00.000Z',out:()=>{}});
 const status=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
 assert.equal(status.mode,'r2');assert.equal(status.admission.closed,true);
-const done=await sw();
+const done=await sw2();
 assert.deepEqual({switched:done.switched,lostReply:done.lostReply},{switched:true,lostReply:false});
 assert.deepEqual(marker(w),{mode:'d1',generation:1});
 assert.equal(writeBatchesOf(mock.calls).length,1,'exactly one write batch');
-await assert.rejects(sw,error=>error.reason==='event_switch_marker_not_r2','a re-run is refused');
+await assert.rejects(sw2,error=>error.reason==='event_switch_marker_not_r2','a re-run is refused');
 assert.equal(writeBatchesOf(mock.calls).length,1);
 
 // ---- a lost reply is read back, never re-run ----
