@@ -1,6 +1,6 @@
-# Events write-admission carrier, migration 0082: delivered for review, not applied (AIR-720 E1.2)
+# Events write-admission carrier, migration 0082: applied 16 Dec 2026 (AIR-720 E1.2)
 
-**Status:** the Product Owner assigned the number 0082 on 16 Dec 2026 ([assignment](https://github.com/vladimino/iptv-watchlist/pull/1630#issuecomment-7754109606)); the package is delivered for independent review and CI, and **nothing is applied.** The assignment, a merge and a deploy do not authorize an apply, E4, C2 or any live operation. A deploy does not apply it, and code rollback does not drop the objects. The exact production apply needs its own owner L3 GO naming the digests below, after the earlier numbered applies are accepted.
+**Status:** the Product Owner assigned the number 0082 on 16 Dec 2026 ([assignment](https://github.com/vladimino/iptv-watchlist/pull/1630#issuecomment-7754109606)); the package was delivered (#1630) and **applied to production D1 `iptv` on 16 Dec 2026 at 07:43:58.828 UTC** under the owner L3 GO on AIR-720; see the [apply evidence](../evidence/d1-migration/air-720-0082-apply-2026-12-16.md). The apply, a merge and a deploy authorize no E4, C2 or other live operation, no repeat apply is authorized, and code rollback does not drop the objects. The rest of this page is the plan the apply followed.
 
 Predecessor: a complete version 81. Migrations 0079, 0080 and 0081 are recorded as applied and independently accepted in [`migrations/README.md`](../../migrations/README.md) and their evidence; re-read the live predecessor immediately before any apply, never from this page.
 
