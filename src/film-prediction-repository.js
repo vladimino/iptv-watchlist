@@ -388,8 +388,10 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    const out=await batchRead([[READ_STATEMENTS.recoveryRevision,[]],['SELECT COUNT(*) n FROM prediction_recovery_cohort',[]],['SELECT COUNT(*) n FROM prediction_recovery_intent',[]]]);
    const stored=out[0][0]?.revision;
    if(!Number.isInteger(stored))return {problem:'recovery_revision_unreadable'};
+   // the baseline is taken at EXACTLY the pinned revision: a destination ahead is refused and the snapshot re-reviewed (a larger revision alone proves no history); one behind is unproven
    if(stored<revision)return {problem:'recovery_revision_behind',stored,pinned:revision};
-   if(stored===revision&&(out[1][0].n!==cohorts.length||out[2][0].n!==intentCount))return {problem:'recovery_membership_mismatch',stored:{cohorts:out[1][0].n,intents:out[2][0].n},pinned:{cohorts:cohorts.length,intents:intentCount}};
+   if(stored>revision)return {problem:'recovery_revision_ahead',stored,pinned:revision};
+   if(out[1][0].n!==cohorts.length||out[2][0].n!==intentCount)return {problem:'recovery_membership_mismatch',stored:{cohorts:out[1][0].n,intents:out[2][0].n},pinned:{cohorts:cohorts.length,intents:intentCount}};
    for(let i=0;i<cohorts.length;i+=RECOVERY_READ_MAX){
     const chunk=cohorts.slice(i,i+RECOVERY_READ_MAX);
     const rows=(await batchRead([['SELECT * FROM prediction_recovery_cohort WHERE cohort_id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk.map(c=>c.cohortId))]]]))[0];
@@ -399,8 +401,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
      if(!row)return {problem:'recovery_row_missing',cohortId:c.cohortId};
      if(COHORT_FIELDS.some(([a,b])=>(c[a]??null)!==(row[b]??null)))return {problem:'recovery_row_conflict',cohortId:c.cohortId};
      const same=c.state===row.state&&(c.cancelledAt??null)===(row.cancelled_at??null);
-     const legal=same||(stored>revision&&c.state==='active'&&row.state==='cancelled'&&row.cancelled_at!=null);
-     if(!legal)return {problem:'recovery_lifecycle_conflict',cohortId:c.cohortId};
+     if(!same)return {problem:'recovery_lifecycle_conflict',cohortId:c.cohortId};
     }
    }
    return {problem:null,revision:stored};
@@ -422,6 +423,9 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   for(const film of observed.films)out.push(cas("SELECT CASE WHEN (SELECT COUNT(*) FROM prediction_recovery_intent WHERE state='active' AND canonical_film_id=?)=? THEN 1 ELSE 0 END",[film,observed.active.get(film)??0]));
   return out;
  }
+
+ // The exact revision fence of the baseline: composed into the initial acknowledgement transaction. Every recovery write bumps the revision (enforced by the family's own triggers), so a cohort or intent that moved after the proof fails this guard.
+ function recoveryRevisionFence(revision){return Number.isInteger(revision)?[cas('SELECT COUNT(*) FROM prediction_recovery_revision WHERE id=1 AND revision=?',[revision])]:[];}
 
  async function readCurrent(filmIds){
   const ids=[...new Set(filmIds)];
@@ -1482,7 +1486,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
- return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,recoveryBaselineProof,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,recoveryBaselineProof,recoveryRevisionFence,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
 }
 

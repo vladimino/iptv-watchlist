@@ -666,6 +666,11 @@ async function importOneFilm(ctx, {film, item, operation, sourcePin, control, co
   }
   const res = await ctx.repo.importHistorical(historicalInput({filmId: film, item, operation, sourcePin, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, expected: planned.plan.expected, controlRecords: records}));
   if(!res.ok){ onStop({filmId: film, code: res.refusal || res.code, detail: res.detail}); costs.refused++; throw failed(res.refusal || 'import_refused', film); }
+  // the FRESH import result carries its own recovery proof: it is checked again, never assumed from the first plan
+  if(recovery && !['covered_in_place', 'moved_forward', 'none_proven'].includes(res.recovery?.status)){
+   onStop({filmId: film, code: 'recovery_not_covered', detail: String(res.recovery?.status)}); costs.refused++;
+   throw failed('recovery_not_covered', film + ' ' + res.recovery?.status);
+  }
   costs.committed += res.wrote ? 1 : 0;
   costs.replay += res.wrote ? 0 : 1;
   costs.statements += res.accounting?.statements || planned.statements.length;
@@ -731,6 +736,13 @@ export async function runOfflineCycle(ctx){
    return !state || state.state !== row.state || (row.state === 'present' && (state.versionId !== row.versionId || (state.currentGenerationId || null) !== (row.generationId || null))) || durableNow.get(row.filmId) !== (row.durable ?? null);
   });
   if(moved.length || writePass.films.length - controlOnlyCount !== bound.counts.films) return {...partial, problem: 'import_not_durable', films: moved.map(row => row.filmId)};
+  // the final coherent baseline recovery inventory (resumed prefix and cohort-only rows included) at exactly the pinned revision; the same revision is fenced inside the initial acknowledgement transaction
+  let initialGuard = [];
+  if(control.recovery && control.recovery.complete === true && !storedEarly){
+   const finalProof = await ctx.repo.recoveryBaselineProof({revision: control.recovery.revision, cohorts: control.recovery.cohorts || [], intentCount: (control.recovery.facts || []).length});
+   if(finalProof.problem) return {...partial, problem: finalProof.problem, control: finalProof};
+   initialGuard = ctx.repo.recoveryRevisionFence(control.recovery.revision);
+  }
   if(storedEarly && !ctx.consume) return {...partial, phase: 'replay', problem: null, receipt: storedEarly.baselineReceipt};
   const done = storedEarly ? null : completedReceipt(bound, measured.counts);
   const base = {receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, review: {ok: true, operation: bound, receipt: storedEarly ? storedEarly.baselineReceipt : done.receipt, go: done ? done.go : null, counts: measured.counts}, wrote: writePass.costs.committed > 0, artifact: writePass.artifact, films: writePass.films, costs: partial.costs, sourcePin};
@@ -745,7 +757,7 @@ export async function runOfflineCycle(ctx){
   const evolved = new Map();
   const apply = journalApply({operation: bound, snapshotItems: art.items, sourcePin, repo: ctx.repo, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, readObject: ctx.readObject, compatibility: ctx.compatibility, loaderLimits: ctx.loaderLimits, classified, evolved, baselineFilms: new Set(art.witness.keys()), witness: art.witness});
   try{
-   const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation: bound, baselineReceipt: storedEarly ? null : done.receipt, now: ctx.now || (() => new Date().toISOString())});
+   const consumed = await SB.consumeJournal({db: ctx.relationalDb, ledger: ackLedger(ctx.relationalDb), apply, operation: bound, baselineReceipt: storedEarly ? null : done.receipt, initialGuard, now: ctx.now || (() => new Date().toISOString())});
    return {phase: 'consume', ...base, ...evolveArtifact(art.items, art.witness, evolved), consume: {status: consumed.status, acknowledgedToWatermark: consumed.acknowledgedToWatermark, cutoverReady: consumed.cutoverReady, ack: consumed.ack, report: consumed.report, classified}};
   }catch(error){
    return {phase: 'consume', ...base, receipt: null, problem: error.code || 'consume_failed', detail: String(error.message || error), consume: {status: error.code || 'stopped', classified}};

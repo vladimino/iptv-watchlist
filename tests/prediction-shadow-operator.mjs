@@ -595,7 +595,8 @@ await proveStop(stageEvent(), 'outside_scope');
   const intentRow = (film, key, token) => "('" + cidA + "','" + film + "'," + (key ? "'" + key + "'" : 'NULL') + ",NULL,NULL,'prediction_only','" + token + "',NULL,'active','" + iso + "','" + exp + "',NULL)";
   const intentRows = [intentRow('film:1', 'tmdb_1', o.token1 || 'tok-1'), ...(o.noFilm3 ? [] : [intentRow('film:3', null, 'tok-3')]), ...(o.extraActive ? [intentRow('film:2', 'tmdb_2', 'tok-2')] : [])];
   sql(file, "INSERT INTO prediction_recovery_intent (cohort_id,canonical_film_id,film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at,closed_at) VALUES " + intentRows.join(','));
-  for(let i = 0; i < 3; i++) sql(file, 'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
+  if(o.extraCohort) sql(file, "INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at,cancelled_at) VALUES ('pr_" + 'f'.repeat(24) + "','" + 'x'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',1,'active','" + iso + "','" + exp + "',NULL)");
+  for(let i = 0; i < 3 + (o.extraCohort ? 1 : 0); i++) sql(file, 'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
  };
  const legacyR = legacyWorld();
  for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){ const fp = legacyR.fingerprintOf(id, label); legacyR.writeFingerprintRow(id, fp); legacyR.writePointer(id, legacyR.predictionOf(id, fp), fp); }
@@ -627,6 +628,41 @@ await proveStop(stageEvent(), 'outside_scope');
   assert.ok(d.problem, label + ' is refused: ' + JSON.stringify({phase: d.phase, consume: d.consume && d.consume.status}));
   assert.equal(d.receipt ?? null, null, label + ': no receipt');
   assert.equal(sql(bad.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0, label + ': no acknowledgement');
+ }
+ // initial-ack race: a cohort-only change lands AFTER the baseline proof and BEFORE the initial acknowledgement transaction: the guard fails, no receipt and no acknowledgement exist; a restart under a new valid proof succeeds
+ {
+  const cidC = 'pr_' + 'f'.repeat(24);
+  const addCohort = file => {
+   sql(file, "INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at,cancelled_at) VALUES ('" + cidC + "','" + 'x'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',1,'active','" + iso + "','" + exp + "',NULL)");
+   sql(file, 'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
+  };
+  const w = relationalWorld(file => { sql(file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:3',1,'Film 3','" + T + "')"); familyRows(file); });
+  const lw = legacyWorld();
+  for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){ const fp = lw.fingerprintOf(id, label); lw.writeFingerprintRow(id, fp); lw.writePointer(id, lw.predictionOf(id, fp), fp); }
+  legacyFile = lw.file; familyRows(lw.file);
+  const base = {...ctx, legacyDb: lw.db, readObject: lw.readObject, relationalDb: w.db, repo: w.repo};
+  const rv = await OP.runOfflineCycle(base);
+  assert.equal(rv.review && rv.review.ok, true, JSON.stringify({problem: rv.problem}));
+  let raced = false;
+  const racing = {...w.repo, recoveryRevisionFence: revision => { const fence = w.repo.recoveryRevisionFence(revision); if(!raced){ raced = true; addCohort(w.file); } return fence; }};
+  const lost = await OP.runOfflineCycle({...base, repo: racing, operation: rv.review.operation, commit: true, consume: true});
+  assert.equal(raced, true, 'the cohort-only change landed between the proof and the initial ack');
+  assert.notEqual(lost.consume && lost.consume.status, 'acknowledged_to_watermark');
+  assert.equal(sql(w.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0, 'no acknowledgement');
+  // restart: with the destination ahead of the pinned baseline the pass is refused (a larger revision alone proves no history)
+  const ahead = await OP.runOfflineCycle({...base, operation: rv.review.operation, commit: true, consume: true});
+  assert.ok(ahead.problem, 'a destination ahead of the pinned baseline is refused');
+  assert.equal(sql(w.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
+  // restart under a NEW valid proof: a snapshot whose pinned baseline already contains the extra cohort is reviewed, imported and acknowledged
+  const w2 = relationalWorld(file => { sql(file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:3',1,'Film 3','" + T + "')"); familyRows(file, {extraCohort: true}); });
+  const lw2 = legacyWorld();
+  for(const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]){ const fp = lw2.fingerprintOf(id, label); lw2.writeFingerprintRow(id, fp); lw2.writePointer(id, lw2.predictionOf(id, fp), fp); }
+  legacyFile = lw2.file; familyRows(lw2.file, {extraCohort: true});
+  const base2 = {...ctx, legacyDb: lw2.db, readObject: lw2.readObject, relationalDb: w2.db, repo: w2.repo};
+  const again = await OP.runOfflineCycle(base2);
+  assert.equal(again.review && again.review.ok, true, JSON.stringify({problem: again.problem, control: again.control}));
+  const ok = await OP.runOfflineCycle({...base2, operation: again.review.operation, commit: true, consume: true});
+  assert.equal(ok.consume && ok.consume.status, 'acknowledged_to_watermark', JSON.stringify({phase: ok.phase, problem: ok.problem, detail: ok.detail, control: ok.control}));
  }
 }
 
