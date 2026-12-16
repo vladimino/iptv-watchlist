@@ -28,47 +28,66 @@ Two statements in an earlier comment are corrected: the 50 to 10 statements and 
 | 15 Dec | 828,418 (912) | 876,736 (665) | 124,580 (875) | 1,829,734 |
 | 16 Dec, partial, later query than the 494,202 ms daily figure quoted earlier, so more hours | 19,407 (136) | 296,064 (232) | 197,968 (484) | 513,439 |
 
-`rpc` is the Worker-to-Worker/Workflow entrypoint class; this slice does not split it further. Cron CPU per invocation: 12–14 Dec about 31–32 ms, 15 Dec about 142 ms, 16 Dec partial about 409 ms. The 16 Dec row is a partial day whose end time was not recorded; it is not comparable with a full day. That rise is real in this sample and is not explained here; it overlaps the Discovery stall (AIR-952) and the 0081 apply, so it is neither credited nor blamed on a slice.
+Columns are the provider's raw `eventType` labels: `fetch`, `rpc`, `cron`. Which invocation or Workflow an `rpc` row belongs to is unverified, and this slice does not split it further. Cron CPU per invocation: 12–14 Dec about 31–32 ms, 15 Dec about 142 ms, 16 Dec partial about 409 ms. The 16 Dec row is a partial day whose end time was not recorded; it is not comparable with a full day. That rise is real in this sample and is not explained here; it overlaps the Discovery stall (AIR-952) and the 0081 apply, so it is neither credited nor blamed on a slice.
 
 Units agree with Billing (43.43M ms over 18 Nov–14 Dec is about 1.61M ms/day). 12–15 Dec average about 1.34M ms/day against about 1.0M ms/day implied by 30M ms/30d. 15 Dec x30 is about 54.9M ms, illustrative, not a forecast. Windows, composition and source differ from Billing, so no causal claim is made that O2–O4 did or did not change CPU. Population, sampling and coverage of the GraphQL series (HTTP, cron, Workflow/RPC, script and account scope) are not documented by the provider to this session; the series is a sample, not Billing.
 
-## Top SQL on 15 Dec (UTC day, one bounded query)
+## Top SQL on 15 Dec: query metadata
 
-Dataset `d1QueriesAdaptiveGroups`, top 12 by `rowsRead`, statement text truncated to 160 characters, so grouping by shape is approximate. These 12 statements are about 328.6M of the day's 547.3M rows read (60%).
+One query, `d1QueriesAdaptiveGroups` on database `iptv`, filter `date: "2026-12-15"` (one UTC day), grouped by the `query` dimension, ordered by `sum_rowsRead_DESC`, limit 12, fields `count`, `sum{rowsRead rowsWritten queryDurationMs}`. It ran on 16 Dec after the 07:49 UTC CPU read; the exact end timestamp was not recorded. Figures are the provider's sampled aggregates, shown to two decimals in millions. Statement text was cut to 160 characters when read, so families are grouped by visible prefix, not by a fingerprint. The query was not repeated and no older window was fetched.
 
-| Executions | Rows read | Statement family |
+**The day straddles the fixes it is used to judge.** #1570 merged at 09:25:59 UTC and #1571 at 10:04:47 UTC on 15 Dec (deployment is later than merge and was not read here); Discovery stalled at 17:46 UTC and 0081 applied at 19:12 UTC. The counts below are therefore observed mixed-window cost, not a post-delivery residual. Residual attribution after delivery is unknown. A statement missing from a top-12 list is not proof that O1 or O2 is accepted in production.
+
+| Executions | Rows read | Statement family (visible prefix) |
 |---:|---:|---|
-| 2,342 | 59.64M | `film_person_authority` marker read (about 25k reads per execution) |
+| 2,342 | 59.64M | `film_person_authority` marker read |
 | 187 | 38.51M | `discovery_observation` archive `NOT IN` count |
-| 361 | 32.72M | `INSERT INTO film_person_cas` footprint guard |
-| 29,718 | 29.80M | `sqlite_master` probe, Film/Person tables |
+| 361 | 32.72M | `INSERT INTO film_person_cas` guard |
+| 29,718 | 29.80M | `sqlite_master`, Film/Person table inventory |
 | 9,658 | 28.99M | `schema_contract` plus `sqlite_master` check |
-| 26,189 | 26.32M | `catalog_enrichment_control` pragma and `sqlite_master` capability probe |
+| 26,189 | 26.32M | `catalog_enrichment_control` pragma and `sqlite_master` |
 | 5,770 | 21.53M | `film_external_id` by `film_id IN json_each` |
-| 10,578 | 21.29M | `sqlite_master` discovery table probe |
-| 18,520 | 18.49M | `sqlite_master` watchlist wake triggers |
-| 17,256 | 17.23M | `sqlite_master` eight-name probe |
+| 10,578 | 21.29M | `sqlite_master`, discovery tables |
+| 18,520 | 18.49M | `sqlite_master`, watchlist wake objects |
+| 17,256 | 17.23M | `sqlite_master`, eight-name probe |
 | 2,904 | 17.10M | `film_external_id` by `value IN json_each` |
-| 76 | 16.95M | `film_person_authority` and `schema_contract` marker |
+| 76 | 16.95M | marker and `schema_contract` |
 
-Reading this against the delivered slices (statement shape, not a fingerprint match):
+The twelve are about 328.57M of the day's 547.3M rows read (60%). The six `sqlite_master` shapes are 111,919 executions and 142.12M reads (26%).
 
-- Schema probes: the six `sqlite_master` families total about 111,900 executions and 142.1M reads (26% of the day). Residual, not fixed. #1570 removed the repeated walk on some paths; these callers remain.
-- Archive count: 187 executions on 15 Dec still run. #1571 skips it only on the resolver preflight, so another caller remains (not identified here).
-- `film_person_cas` footprint: 361 executions on 15 Dec. #1570 attributed this to the historical operator; that attribution is now unproven and needs a caller check.
-- `film_external_id` lookups: two other shapes, 38.6M reads, outside the #1560 conflict seek. Unknown.
-- Not in the top 12: `person_key_claim` and the repair-wake statements. Consistent with O1–O2 having worked on 15 Dec. A later window may differ.
+## Current code paths (offline check, `origin/main` cbeb031)
+
+This is a read of the current source, not evidence that a path caused the measured calls or that it is avoidable. No SQL was run.
+
+| Family | Current callers | Disposition |
+|---|---|---|
+| Film/Person table inventory | `src/film-person-authority.js` (positive answer reused inside an operation-scoped `env.gateReuse`, marker, fence and baseline rows always read fresh); `scripts/film-search-serving-harness.mjs` is a harness | Whether the production callers of the 15 Dec executions ran inside a reuse scope is unknown. Owner: Person stream (AIR-764), not duplicated here |
+| `canonical_write_receipt` check | `src/canonical-receipts.js` (`keyedColumn` reuses a positive answer; the version-plus-count read is separate) | Reuse on the second shape not verified. Unknown |
+| Discovery table probe | `src/discovery-authority.js` | Unknown, not examined for reuse |
+| Watchlist wake objects | `src/watchlist-d1.js`, `src/watchlist-discovery-ack.js` | Unknown, not examined |
+| Capability probe | `src/catalog-enrichment-store.js` `CAPABILITY_SQL` (positive reuse inside `gateReuse`; control row read fresh by design) | Reuse confirmed in code; production share unknown |
+| Archive count | `ledgerArchive` in `src/discovery-authority.js` stays reachable through the default and whole `readLedger` and `streamActiveLedger`; the resolver preflight in `src/discovery.js` passes `archiveCounts:false` | The 187 calls are not attributed to a caller. Not shown to be avoidable |
+| `film_person_cas` guard | The exact footprint scope is an operator guard per the O3b evidence | The truncated statement is not identified with that shape without a fingerprint |
+| Marker read | Prefix shared by `src/film-aggregate-resolver.js` and `src/availability-reader.js` (marker SQL); other callers not enumerated | Unknown. Owner of the read side to be named before any slice |
+| `film_external_id` lookups | Outside the #1560 conflict-seek statement; callers not enumerated | Unknown |
+
+## Earlier unknowns, preserved
+
+Not examined by AIR-946 and not claimed fixed: `published_epg_show` full reads and deletes (existing indexes from migration 0036 cover the by-match delete and the scheme/value lookup, see [AIR-579 evidence](../d1-migration/air-579-0036-apply-2026-11-23.md); current production cost unknown), runnable counts, bulk `film_external_id` lookups, the random admission pick, health and monitor polls. Disposition for all: unknown.
 
 ## Availability
 
 | Observation | Status |
 |---|---|
 | D1 daily rows read/written | Available, used |
-| Worker CPU by event type | Available, used |
-| Top SQL by statement | Available through `d1QueriesAdaptiveGroups` on this connector; one query run, not repeated. The earlier Controller query was refused on a different path and was not retried |
-| Account-wide Billing | Not available: `GET /accounts/{id}/billing/usage` returned 403, scope `billing:read` not granted. Permissions were not changed. An owner Billing export would supply it |
-| Per-unit cost and throughput | Not collected here; needs natural counters over comparable windows |
+| Worker CPU by raw event type | Available, used |
+| Top SQL by statement | One query run on this connector (above); not repeated. The earlier Controller query was refused on a different path |
+| Account-wide Billing | Not available: `GET /accounts/{id}/billing/usage` returned 403, scope `billing:read` not granted. No further Billing or API request is needed. An owner Billing export would supply it |
+| Per-unit cost and throughput | Not collected. Existing read-only sources that could give a denominator, not yet read: the read-only IPTV MCP status tools (EPG, Discovery, enrichment, ratings) and the Worker run summaries in logs. Which fields give completed units per run is unverified. Without top SQL per comparable window, cost per unit is an aggregate, not a statement attribution. No new counters and no production data reads |
 
-## Next step
+## Next steps
 
-Wait for natural Discovery recovery, then compare comparable intervals of useful work against aggregate rows read and CPU, excluding the outage, catch-up and migration effects. The next evidence slice follows a material new result. Candidates for a narrow slice, each needing a caller check and a measured opportunity first: the residual schema-probe callers, the remaining archive-count caller, and the `film_person_authority` marker read.
+1. Bounded offline caller and disposition check of the named candidates (schema probes, the archive count caller, the marker read), coordinated with the owning streams. The table above is the first pass. Person AIR-764 A/B work is not duplicated. No broad audit, no SQL against D1, no implementation authorization.
+2. Separately, natural comparable-window acceptance after Discovery recovers: useful work against aggregate rows read and CPU, excluding the outage, catch-up and migration effects.
+
+O5 stays open. This document makes no causal CPU-savings claim and no quota acceptance.
