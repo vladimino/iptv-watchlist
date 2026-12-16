@@ -330,10 +330,21 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
     ['rate-limited Diary by a cooldown skip', {ratings: {outcome: 'rate_limited', reason: 'upstream_cooldown'}}],
     ['healthy Diary with a missing Watchlist phase', {watchlist: {}, receipt: undefined}],
     ['healthy Diary with a skipped Watchlist', {watchlist: {outcome: 'rate_limited', reason: 'upstream_cooldown'}}],
+    ['healthy Diary with rate_limited and no reason', {watchlist: {outcome: 'rate_limited', reason: ''}, receipt: undefined}],
+    ['healthy Diary with an interrupted Watchlist and a stale http_429', {watchlist: {outcome: 'interrupted', reason: 'http_429'}, receipt: undefined}],
+    ['healthy Diary with a missing Watchlist outcome and a stale http_429', {watchlist: {outcome: '', reason: 'http_429'}, receipt: undefined}],
+    ['healthy Diary with an unpaired blocked/challenge', {watchlist: {outcome: 'blocked', reason: 'challenge'}, receipt: undefined}],
     ['healthy Diary with an interrupted Watchlist', {watchlist: {outcome: 'interrupted', reason: ''}}]]) {
     const r = Report.evaluate(full({rows: full().rows.map((row, i) => i === 1 ? {...row, ...patch} : row)}));
     assert.equal(r.coverageComplete, false, label); assert.notEqual(r.status, 'supports', label); assert.equal(r.e2.unknown, 1, label);
     assert.equal(r.e1.divergentSlots, 2, label + ': the other valid E1 rows stay counted but cannot make the window complete');
+  }
+  // the closed contrary pairs are real positive controls (also for a healthy Diary: known, not applicable)
+  for (const pair of [{outcome: 'rate_limited', reason: 'http_429'}, {outcome: 'unavailable', reason: 'challenge'}, {outcome: 'unavailable', reason: 'http_403'}]) {
+    const r = Report.evaluate(full({rows: full().rows.map((row, i) => i === 1 ? {...row, watchlist: pair, receipt: undefined} : row)}));
+    assert.equal(r.status, 'supports', pair.reason); assert.equal(r.coverageComplete, true);
+    const c = Report.evaluate(full({rows: full().rows.map((row, i) => i === 2 ? {...row, watchlist: pair, receipt: undefined} : row)}));
+    assert.equal(c.status, 'contrary', pair.outcome + '/' + pair.reason + ' on a Diary challenge slot');
   }
   // a documented completed non-challenge slot is not applicable, not unknown
   const na = Report.evaluate(full({rows: full().rows.map((row, i) => i === 1 ? {...row, ratings: {outcome: 'blocked', reason: 'http_403'}, watchlist: {outcome: 'rate_limited', reason: 'http_429'}, receipt: undefined} : row)}));

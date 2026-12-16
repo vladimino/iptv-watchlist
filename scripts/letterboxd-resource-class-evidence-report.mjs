@@ -23,7 +23,6 @@ import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
 const GENUINE=new Set(['committed','no_change']);
-const CONTRARY_REASONS=/^(challenge|http_403|http_429|forbidden|rate_limited|upstream_blocked)/;
 const text=value=>typeof value==='string'?value:'';
 export function normalizeRow(row){
  const ratings=row.ratings||{outcome:row.ratings_outcome,reason:row.ratings_reason},watchlist=row.watchlist||{outcome:row.watchlist_outcome,reason:row.watchlist_reason};
@@ -40,11 +39,13 @@ export function diaryKind(row){
 }
 export const diaryChallenged=row=>row.ratings.outcome==='blocked'&&/^challenge/.test(row.ratings.reason);
 // One challenged slot: observed | contrary | unknown (E2).
+// Contrary Watchlist evidence is a CLOSED outcome/reason pair of the actual Watchlist phase: rate_limited/http_429, unavailable/challenge, unavailable/http_403. Any other pair (a missing reason, an
+// interrupted or missing outcome with a stale reason, a cooldown skip) is `unknown`; a further historical pair is added only once verified, never inferred from a reason prefix.
+const CONTRARY_PAIRS=new Set(['rate_limited/http_429','unavailable/challenge','unavailable/http_403']);
 export function classifySlot(row){
  const {outcome,reason}=row.watchlist;
- if(GENUINE.has(outcome)&&reason!=='upstream_cooldown')return 'observed';
- if(reason==='upstream_cooldown')return 'unknown';
- if(outcome==='blocked'||(outcome==='rate_limited'&&reason!=='upstream_cooldown')||CONTRARY_REASONS.test(reason))return 'contrary';
+ if(GENUINE.has(outcome)&&reason==='')return 'observed';
+ if(CONTRARY_PAIRS.has(outcome+'/'+reason))return 'contrary';
  return 'unknown';
 }
 const SLOT_KEY=/^\d{4}-\d{2}-\d{2}T\d{4}$/;
