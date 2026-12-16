@@ -615,5 +615,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-948 CI-3 marker cleanup: classification markers name the real gated calls, with a guard negative test | [ci/air-948-ci-3-marker-cleanup-2026-12-16.md](ci/air-948-ci-3-marker-cleanup-2026-12-16.md) |
 | AIR-948 CI-3 slice 7: one sqlite3 process per batch in the R2 harness schema dry run (18 s to 4 s) | [ci/air-948-ci-3-r2-harness-schema-batch-2026-12-16.md](ci/air-948-ci-3-r2-harness-schema-batch-2026-12-16.md) |
 | AIR-948 CI-4 second core-weights refit with hold-out (modelled max shard -6.7 % on hold-out, spread 346 to 73 s) | [ci/air-948-ci-4-core-weights-refit-2-2026-12-16.md](ci/air-948-ci-4-core-weights-refit-2-2026-12-16.md) |
+| AIR-948 CI-3 / CI-4 final: baseline, all run links, coverage map, retained weights, 180 s unmet, deferred nightly failures | [ci/air-948-ci-3-ci-4-final-2026-12-16.md](ci/air-948-ci-3-ci-4-final-2026-12-16.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
