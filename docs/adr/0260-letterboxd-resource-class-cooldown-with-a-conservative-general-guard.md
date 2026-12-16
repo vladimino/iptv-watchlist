@@ -64,7 +64,7 @@ The writes are one D1 **batch** (atomic): (1) the fenced class upsert, **or** th
 
 ### 6. Modes
 
-Isolation applies **only in `enforce`**. `off` and `observe` ignore the switch: every write is the general row exactly as today and `observe` keeps its current meaning. No class write happens outside `enforce`.
+Isolation applies **only in `enforce`**. `off` and `observe` ignore the switch and keep their current contract: `off` reads and writes nothing but the mode row; `observe` writes the general row exactly as today and skips nothing. No class write happens outside `enforce`.
 
 ### 7. The switch and its live write fence
 
@@ -74,7 +74,7 @@ One column `resource_isolation TEXT NOT NULL DEFAULT 'off' CHECK (resource_isola
 
 One numbered migration (number assigned by the owner; **not applied by this ADR or a deploy**) rebuilds `upstream_cooldown` with the key CHECK widened to `tmdb, letterboxd, letterboxd:diary, letterboxd:watchlist, wikidata`, copies every row, recreates both triggers, and adds `resource_isolation` (`off`). Old code on the new schema keeps working (it reads only the three scopes it knows; the new rows are inert for it, see decision 9). New code on the old schema: the isolation read fails ⇒ `off`, class writes fenced off ⇒ general.
 
-Concrete adaptations (the previous "a string passes through" claim is withdrawn): `src/upstream-cooldown.js` (`readMode` split, `classOfUrl`, the headers-keyed context, `peek`/`after` rules, the batch), `scripts/upstream-cooldown-mode-production.mjs` (`decide` validates rows against the cooldown keys, not only `SCOPES`; adds the exact-predecessor `isolation off → on` (requires the evidence report reference), `on → off` and the fold, as separate owner operations), `src/admin/settings.js` (cooldown list shows key = scope + class), `LetterboxdSync.readModel` (the reason stays `upstream_cooldown`/`http_429`; a skip adds the key and `until` from the decision), `getHTML` and the Watchlist/Diary skip errors (carry `{key, reason, until}` from the decision), telemetry (`upstream_cooldown` and `upstream_request` lines keep `scope`, add `class`; `upstream_traffic` keeps `scope === 'letterboxd'` and adds `class`), `scripts/upstream-cooldown-evidence-report.mjs` (an optional class column), and the tests below.
+Concrete adaptations (the previous "a string passes through" claim is withdrawn): `src/upstream-cooldown.js` (`readMode` split, `classOfUrl`, the headers-keyed context, `peek`/`after` rules, the batch), `scripts/upstream-cooldown-mode-production.mjs` (`decide` validates rows against the cooldown keys, not only `SCOPES`; adds the exact-predecessor `isolation off → on` (requires the evidence report reference), `on → off` and the fold, as separate owner operations), `src/admin/settings.js` (cooldown list shows key = scope + class), `LetterboxdSync.readModel` (the reason stays `upstream_cooldown`/`http_429`; a skip adds the key and `until` from the decision), `getHTML` and the Watchlist/Diary skip errors (carry `{key, reason, until}` from the decision), telemetry (`upstream_cooldown` and `upstream_request` lines keep `scope` and add a **`resourceClass`** field; `upstream_traffic` keeps `scope === 'letterboxd'` and its existing HTTP-answer `class` field, and adds `resourceClass` beside it, so the two are never confused), `scripts/upstream-cooldown-evidence-report.mjs` (an optional `resourceClass` column), and the tests below.
 
 ### 9. The evidence report (passive, no extra request, no mode change)
 
@@ -95,7 +95,7 @@ Source health and the last genuine success stay per source. A skip never advance
 
 ## Risk disposition for the owner (R1, R2)
 
-- **R1.** With isolation on and a class row active, the sibling class **sends requests that today's `enforce` would skip**. Against the current `enforce` that is **additional fetches into a possibly restricted domain**; against the original pre-coordination behaviour it is not an increase. Each such request still ends in the general guard on any signal (decision 5). This is a behaviour change that needs the owner's explicit disposition, together with the evidence of decision 2; it is not a technical default.
+- **R1.** With isolation on and a class row active, the sibling class **sends requests that today's `enforce` would skip**. Against the current `enforce` that is **additional fetches into a possibly restricted domain**; these are scheduled Watchlist requests that the current self-imposed guard would skip, never a bypass of a known general restriction; "no extra scheduled work" is **not** "zero additional actual fetches against current `enforce`". Each such request still ends in the general guard on any signal (decision 5). This is a behaviour change that needs the owner's explicit disposition, together with the evidence of decision 2; it is not a technical default.
 - **R2.** No Worker-side evidence of independence exists today, and history is not current provider policy. Activation conditions, all required: the migration applied (owner operation), the directional evidence report reviewed with E1/E2 accepted at a threshold the owner sets, the owner's explicit R1 disposition (no bypass of a known general restriction, no forced upstream probe), then the switch operation. Delivery of the offline implementation does not depend on any of them or on production recovery. If E1 cannot be met, the outcome is the documented external blocker.
 
 ## Alternatives considered
@@ -112,7 +112,7 @@ Source health and the last genuine success stay per source. A skip never advance
 ## Consequences
 
 - The cascade between the two named classes can end **only** after the owner attests the evidence; every other consumer is unaffected by the benefit and still blocked by a class row.
-- Complexity: one closed class list and classifier, one headers-keyed context, one read statement of at most three primary-key rows, a two-statement write batch instead of one on a class or escalation write, a second small statement per coordinator in `enforce` for the switch, one column, one table rebuild. Quantified against today: reads 1 row → ≤3 rows per Letterboxd decision; one extra statement per coordinator; writes 1 → 2 statements. No new table, mode value, scheduler, cap or delay.
+- Complexity: one closed class list and classifier, one headers-keyed context, one read statement of at most three primary-key rows, a write batch of up to three statements on a class or escalation write (the class or general upsert, the conditional fold, the switch revocation) instead of one, a second small statement per coordinator in `enforce` for the switch, one column, one table rebuild. Quantified against today: reads 1 row → ≤3 rows per Letterboxd decision; one extra statement per coordinator; writes 1 → up to 3 statements on an escalation (2 on a plain class write, 1 on every other write). No new table, mode value, scheduler, cap or delay.
 - Compatibility: old code is safe on the new schema; rollback needs the ordered steps of decision 10.
 
 ## Recovery and migration boundary
