@@ -1,28 +1,51 @@
 # AIR-952: Discovery resource failure of 15 Dec 2026
 
-Read-only (L0) evidence: Workers Logs of Worker `iptv` and the `iptv-discovery` Workflow instance list. No chunk, retry, reset, lease change or other production write was made. All times UTC.
+Read-only (L0) evidence: Workers Logs of Worker `iptv` (line `discovery_workflow_step_failed`) and the `iptv-discovery` Workflow instance list. No chunk, retry, reset, lease change or other production write was made. All times UTC. Version pins and request ids are **not** recorded here (see Gaps).
 
 ## Observed
 
-`discovery_workflow_step_failed` lines of 15 Dec 2026 (`causeClass` is `limit_exceeded` in every case; step meters are `statements` / `requests` / `d1Queries`):
+Each burst is the lines of one Workflow step attempt, oldest first. `class` / `causeClass` are the diagnostic classes of the thrown error and of its cause (`limit_exceeded` is the generic fallback `/too many|exceed|limit/`; `unclassified` means text that matched nothing). The counters are the cumulative meter of the invocation up to that line (see Counter scope).
 
-| Time | Step | Failing phase | statements | requests | d1Queries |
-| --- | --- | --- | --- | --- | --- |
-| 16:33:55 | chunk | n/a | 2667 | 2022 | 2116 |
-| 16:39:29 | chunk | preflight | 5255 | 3994 | 4198 |
-| 17:38:43 | chunk | final_checkpoint | 2195 | 1670 | 1759 |
-| 17:48:06 | chunk | candidate_decision | 528 | 406 | 427 |
-| 17:49:31 | chunk | replay_assignment | 721 | 591 | 615 |
-| 17:51:03 | chunk | n/a | 844 | 711 | 736 |
+| Time | Step | Failing phase | code / class | causeClass | statements | requests | d1Queries |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 16:33:55 | chunk | not logged | code | limit_exceeded | 2664 | 2019 | 2113 |
+| 16:33:55 | chunk | not logged | code | limit_exceeded | 2667 | 2022 | 2116 |
+| 16:33:56 | owner | n/a | code | limit_exceeded | 2669 | 2024 | 2118 |
+| 16:39:29 | chunk | not logged | code | limit_exceeded | 5257 | 3996 | 4200 |
+| 16:39:29 | chunk | preflight | limit_exceeded | limit_exceeded | 5255 | 3994 | 4198 |
+| 17:38:43 | chunk | final_checkpoint | code | limit_exceeded | 2195 | 1670 | 1759 |
+| 17:38:43 | chunk | not logged | code | limit_exceeded | 2198 | 1673 | 1762 |
+| 17:38:44 | owner | n/a | code | limit_exceeded | 2200 | 1675 | 1764 |
+| 17:48:06 | chunk | candidate_decision | code (`discovery_unavailable`) | **unclassified** | 528 | 406 | 427 |
+| 17:48:06 | chunk | not logged | code (`discovery_unavailable`) | limit_exceeded | 531 | 409 | 430 |
+| 17:48:07 | owner | n/a | code | limit_exceeded | 533 | 411 | 432 |
+| 17:49:31 | chunk | replay_assignment | limit_exceeded | limit_exceeded | 721 | 591 | 615 |
+| 17:49:31 | chunk | not logged | code (`discovery_unavailable`) | limit_exceeded | 723 | 593 | 617 |
+| 17:49:32 | owner | n/a | code | limit_exceeded | 725 | 595 | 619 |
+| 17:51:03 | chunk | not logged | other / unclassified | limit_exceeded | 844 | 711 | 736 |
+| 17:51:03 | stall | n/a | code | limit_exceeded | 846 | 713 | 738 |
 
-In each burst the `owner` or `stall` step failed within the same second with `instanceStatements` equal to the chunk total plus about two: a secondary failure, not a cause. Workflow instances 8 (17:34:47 to 17:47:03), 9 (17:47:02 to 17:51:15), 10 and 11 ended `complete`.
+Reading the lines:
 
-## Conclusions
+- The first line of the 17:48:06 burst, the one with the failing phase `candidate_decision`, has an **unclassified** cause; `limit_exceeded` appears only on the later outer line of the same burst, at +3 statements. The two lines are different exceptions. Which of them is the provider's primary failure is not established; a temporal association is not a cause.
+- At 17:49:31 the phase usage at the failure (`replay_assignment`) was 5 prepares and 5 requests, in an invocation that had counted 591 requests before it.
+- `owner` / `stall` lines follow within a second of the `chunk` line with `instanceStatements` about equal to the chunk's total plus two. They are secondary to the chunk line.
+- Workflow instances 8 (17:34:47 to 17:47:03), 9 (17:47:02 to 17:51:15), 10 and 11 ended `complete` (Workflow API, status only).
 
-- `limit_exceeded` is the generic fallback pattern `/too many|exceed|limit/`. None of the documented D1 wordings of AIR-881 (`api_request_limit`, `bind_limit`, `sql_size_limit`, `result_size_limit`) matched, so the text is not the documented `Too many API requests` message.
-- The failures occurred at 427 and at 4198 D1 queries. No single statement, request or D1-query count explains them, so the 736 of the last line is not evidence of a 1000 limit. The exact limit (and whether it is per invocation, per instance or another platform limit) is **INCONCLUSIVE**; Discovery's own code throws no message that matches the pattern, so the wording comes from the platform.
-- The raw message was never logged, which is the gap. AIR-952 adds `tokens` to the line (fixed vocabulary per error and cause, see [deployment runbook](../../runbooks/deployment.md)); the next occurrence names the limit without logging text, SQL or identifiers.
+## What this does and does not establish
 
-## Not established
+- `limit_exceeded` is a fallback class on wording that matched `/too many|exceed|limit/` and none of the documented D1 wordings of AIR-881 (`api_request_limit`, `bind_limit`, `sql_size_limit`, `result_size_limit`). The primary exception of the 17:48:06 burst matched no class at all.
+- **No threshold is established by these counters.** The lines carry cumulative values at different points of different invocations, so their different totals neither exclude an invocation-level limit nor show another limit. The meter is created before the accounted step callback, logs its cumulative value on failure, while a successful step reports a delta. The data that would compare invocations (per-invocation or per-step start and end meter, step attempt and instance ids) is not in these lines.
+- The exact provider limit, and which exception is primary in each burst, are **INCONCLUSIVE**. Discovery's own code throws no message that matches the fallback pattern, so the wording of at least the outer lines comes from the platform or from a wrapped read.
 
-The production Worker version at the incident, the AIR-946 overlap, and the safe replay of a foreign unfinished status (recovery concept, owner decision pending). A fix of the resource mechanism follows its identification.
+## Gap closed by this change (hints only)
+
+- The raw wording was never logged. The failure line now carries `tokens`: fixed-vocabulary hints of the error and its causes (first 200 characters, quoted parts removed), see the [deployment runbook](../../runbooks/deployment.md). They are hints, not a classification: ambiguous wording (`D1_ERROR: resource limit`) gives `database` and `resource`, unknown wording gives an empty list.
+- `writeDecisionDelta` could replace the exception of a rejected decision commit with the exception of its own settlement read (the next read after a resource failure). `keepFirstFailure` now keeps the first exception in memory, and the log line carries its fingerprint as `first`, apart from the secondary. Settlement, fence, retry and recovery are unchanged (offline test `tests/discovery-first-failure-fingerprint.mjs`: real writer, injected commit and read failures).
+- Not covered: a first exception that no code path retains (a platform termination), and settlement paths other than `writeDecisionDelta`; the chunk checkpoint boundary already logs the chunk's own exception before the checkpoint read.
+
+## Gaps
+
+- The production Worker version (and Workflow version) of each burst, and the platform request ids, were not read in this session.
+- The reconciliation with AIR-946 (O3/O4/O5) and with its open PRs was not done; no causal link to any change is claimed.
+- The recovery contract (a foreign unfinished status) is a separate Concept Brief on the card; nothing here changes it.

@@ -530,8 +530,10 @@ function workflowFailureDiagnosticClass(error){
  for(const [name,pattern] of WORKFLOW_DIAGNOSTIC_CLASSES)if(pattern.test(text))return name;
  return base;
 }
-// AIR-952: the original platform wording of a resource failure was never kept (only the generic `limit_exceeded` fallback class), so the exact limit stayed unknown. This is a DIAGNOSTIC fingerprint of the error
-// message made ONLY of tokens from a fixed vocabulary (never the text, SQL, identifiers or numbers), for the error and each cause down the chain. Recovery eligibility reads `workflowFailureClass` only.
+// AIR-952: the raw wording of a resource failure was never kept (only the generic `limit_exceeded` fallback class), so the limit stayed unknown. This is a DIAGNOSTIC HINT, not a classification: tokens of a fixed vocabulary
+// found in the start of the message of the error and each cause (the message is cut, and quoted or backticked parts, which can hold SQL or identifiers, are removed first), never the text, numbers or ids. An empty list
+// means no vocabulary word matched (the wording is unknown or ambiguous), not that nothing is wrong. Recovery eligibility reads `workflowFailureClass` only. `firstError` (set by `keepFirstFailure` where a settlement
+// read can replace the exception of a rejected commit) is fingerprinted separately as `firstTokens` / `firstClass`, so the first and the secondary exception stay distinguishable.
 const WORKFLOW_FAILURE_TOKENS=[['cpu',/\bcpu\b/i],['memory',/memory/i],['wall',/wall[- ]?(clock|time)|duration/i],['subrequest',/subrequest/i],['requests',/\brequests?\b/i],['statements',/statements?/i],['bindings',/variables|bindings?|parameters?/i],['rows',/\brows?\b/i],['result',/\bresults?\b|response/i],['size',/too (big|large|long)|size/i],['database',/database|\bd1(?![a-z0-9])/i],['overloaded',/overload|too busy/i],['daily',/daily|quota/i],['storage',/storage|\br2\b/i],['resource',/resource/i],['exceeded',/exceed/i],['too_many',/too many/i],['reset',/reset|restart|code was updated/i],['retryable',/retry/i]];
 function workflowFailureTokens(error){
  const out=[];
@@ -539,6 +541,7 @@ function workflowFailureTokens(error){
   let node=error,depth=0;
   while(node!=null&&depth<4){
    let text='';try{text=String(typeof node==='string'?node:node?.message??'');}catch{}
+   text=text.slice(0,200).replace(/"[^"]*"|'[^']*'|`[^`]*`/g,' ');
    const found=[];for(const [token,pattern] of WORKFLOW_FAILURE_TOKENS)if(pattern.test(text))found.push(token);
    out.push(found);
    node=typeof node==='object'?node.cause:null;depth++;
@@ -546,6 +549,7 @@ function workflowFailureTokens(error){
  }catch{}
  return out;
 }
+function workflowFirstFailure(error){try{const first=error&&typeof error==='object'?error.firstError:null;return first==null?null:{tokens:workflowFailureTokens(first),class:workflowFailureDiagnosticClass(first),name:workflowFailureName(first)};}catch{return null;}}
 function workflowFailureName(error){let name='';try{name=typeof error==='object'&&error?String(error.name??''):'';}catch{}return WORKFLOW_FAILURE_NAMES.has(name)?name:(name?'other':'none');}
 function workflowFailureCode(error){let code='';try{code=error&&typeof error==='object'?String(error.code??''):'';}catch{}return WORKFLOW_FAILURE_CODES.has(code)?code:(code?'other':null);}
 // AIR-364 (ADR 0098). A step that fails after the platform's own retries may be handled by the instance itself, but only
@@ -575,7 +579,7 @@ function logWorkflowFailure(step,error,meter,total){
  // one extra fact that separates a deterministic same-cursor death from a transient one; the raw message
  // stays out of the log. A checkpoint write that threw after the chunk error was caught carries no phase
  // of its own, so the cause's phase is read when the top error has none.
- try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureDiagnosticClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureDiagnosticClass(error?.cause),tokens:workflowFailureTokens(error),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,requests:meterRequests(meter),d1Queries:meterD1Queries(meter),op:workflowFailureOp(error),opSize:workflowFailureOpSize(error),phaseUsage:workflowFailureUsage(error,'phaseUsage',DIAGNOSTIC_FAILED_AT),opUsage:workflowFailureUsage(error,'opUsage',DIAGNOSTIC_OPS),instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+ try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureDiagnosticClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureDiagnosticClass(error?.cause),tokens:workflowFailureTokens(error),first:workflowFirstFailure(error),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,requests:meterRequests(meter),d1Queries:meterD1Queries(meter),op:workflowFailureOp(error),opSize:workflowFailureOpSize(error),phaseUsage:workflowFailureUsage(error,'phaseUsage',DIAGNOSTIC_FAILED_AT),opUsage:workflowFailureUsage(error,'opUsage',DIAGNOSTIC_OPS),instanceStatements:Number.isFinite(total)?total:null}));}catch{}
 }
 // AIR-881: executed standalone requests and D1 queries (requests + batch calls) of the step, null while any statement could not be instrumented.
 function meterRequests(meter){return meter&&!meter.uncounted&&Number.isInteger(meter.requests||0)?(meter.requests||0):null;}
