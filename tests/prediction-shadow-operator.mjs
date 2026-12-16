@@ -480,6 +480,19 @@ await proveStop(stageEvent(), 'outside_scope');
    assert.equal(rows(world, 'SELECT last_commit_id c FROM prediction_shadow_ack')[0].c, null, label + ': the acknowledgement does not move');
   }
  }
+ // P1.2e: a seed interrupted after its first row leaves a partial witness; the restart completes it idempotently and acknowledges, never treating the partial rows as a finished seed
+ {
+  const world = relationalWorld(), local = {...ctx, relationalDb: world.db, repo: world.repo};
+  const rev = await OP.runOfflineCycle(local);
+  const flaky = {...world.repo, seedArtifactWitness: async (passId, rows) => { await world.repo.seedArtifactWitness(passId, rows.slice(0, 1)); throw new Error('interrupted'); }};
+  const broken = await OP.runOfflineCycle({...local, repo: flaky, operation: rev.review.operation, commit: true, consume: true}).catch(error => ({thrown: String(error.message)}));
+  assert.equal(broken.thrown, 'interrupted');
+  assert.equal(rows(world, 'SELECT COUNT(*) n FROM film_prediction_shadow_artifact')[0].n, 1, 'a partial seed is durable');
+  assert.equal(rows(world, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0, 'nothing is acknowledged');
+  const resumed = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true});
+  assert.equal(resumed.consume && resumed.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: resumed.problem, detail: resumed.detail}));
+  assert.equal(rows(world, 'SELECT COUNT(*) n FROM film_prediction_shadow_artifact')[0].n, 2, 'the missing baseline rows are completed');
+ }
  // (4) retries-only Films (AIR-925 producer repair): the journal carries the EXACT ADR 0152 record; the operator reconstructs, maps and reads it back, and a removal clears it
  {
   const retryRec = {attempts: 2, retryAt: 1765000000000, failedAt: '2026-12-15T09:00:00.000Z', kind: 'parse_error', lastRunId: 'run-9', validationSummary: {errors: ['x']}};
@@ -574,12 +587,14 @@ await proveStop(stageEvent(), 'outside_scope');
  const canonicalSql = fs.readFileSync('migrations/staged/prediction-recovery-canonical-owner.sql', 'utf8');
  const cidA = 'pr_' + 'a'.repeat(24), cidB = 'pr_' + 'b'.repeat(24), H64 = 'c'.repeat(64), iso = '2026-12-15T10:00:00.000Z', exp = '2026-12-16T10:00:00.000Z', cancelledAt = '2026-12-15T11:00:00.000Z';
  let legacyFile = null;
- const familyRows = file => {
+ const familyRows = (file, o = {}) => {
   sql(file, canonicalSql);
   if(file === legacyFile) for(const {name} of sql(file, "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'prediction_recovery%_open'")) sql(file, 'DROP TRIGGER ' + name);
-  sql(file, "INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at,cancelled_at) VALUES ('" + cidA + "','" + 'k'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',2,'active','" + iso + "','" + exp + "',NULL),('" + cidB + "','" + 'j'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',1,'active','" + iso + "','" + exp + "',NULL)");
-  sql(file, "UPDATE prediction_recovery_cohort SET state='cancelled', cancelled_at='" + cancelledAt + "' WHERE cohort_id='" + cidB + "'");
-  sql(file, "INSERT INTO prediction_recovery_intent (cohort_id,canonical_film_id,film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at,closed_at) VALUES ('" + cidA + "','film:1','tmdb_1',NULL,NULL,'prediction_only','tok-1',NULL,'active','" + iso + "','" + exp + "',NULL),('" + cidA + "','film:3',NULL,NULL,NULL,'prediction_only','tok-3',NULL,'active','" + iso + "','" + exp + "',NULL)");
+  sql(file, "INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at,cancelled_at) VALUES ('" + cidA + "','" + 'k'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',2,'active','" + iso + "','" + exp + "',NULL)" + (o.skipCohortB ? '' : ",('" + cidB + "','" + 'j'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',1,'active','" + iso + "','" + exp + "',NULL)"));
+  if(!o.skipCohortB) sql(file, "UPDATE prediction_recovery_cohort SET state='cancelled', cancelled_at='" + cancelledAt + "' WHERE cohort_id='" + cidB + "'");
+  const intentRow = (film, key, token) => "('" + cidA + "','" + film + "'," + (key ? "'" + key + "'" : 'NULL') + ",NULL,NULL,'prediction_only','" + token + "',NULL,'active','" + iso + "','" + exp + "',NULL)";
+  const intentRows = [intentRow('film:1', 'tmdb_1', o.token1 || 'tok-1'), ...(o.noFilm3 ? [] : [intentRow('film:3', null, 'tok-3')]), ...(o.extraActive ? [intentRow('film:2', 'tmdb_2', 'tok-2')] : [])];
+  sql(file, "INSERT INTO prediction_recovery_intent (cohort_id,canonical_film_id,film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at,closed_at) VALUES " + intentRows.join(','));
   for(let i = 0; i < 3; i++) sql(file, 'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');
  };
  const legacyR = legacyWorld();
@@ -599,6 +614,20 @@ await proveStop(stageEvent(), 'outside_scope');
  assert.equal(sql(world.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:3'")[0].n, 0, 'no prediction is invented for the recovery-only Film');
  assert.equal(sql(world.file, "SELECT COUNT(*) n FROM film_prediction_shadow_artifact WHERE film_id='film:3'")[0].n, 1, 'the recovery-only Film is a baseline witness member');
  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM prediction_recovery_intent')[0].n, 2, 'the operator wrote nothing into the recovery family');
+
+ // negative baselines: a missing or mismatched destination row, a missing cohort-only cohort, a missing canonical-only intent and an unexpected active intent under an absence proof never mint a receipt or an acknowledgement
+ for(const [label, opts] of [['missing cohort-only cohort', {skipCohortB: true}], ['mismatched destination intent', {token1: 'tok-other'}], ['missing canonical-only intent', {noFilm3: true}], ['unexpected active intent', {extraActive: true}]]){
+  const bad = relationalWorld(file => {
+   sql(file, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:3',1,'Film 3','" + T + "')");
+   familyRows(file, opts);
+  });
+  const cb = {...c2, relationalDb: bad.db, repo: bad.repo};
+  const r = await OP.runOfflineCycle(cb);
+  const d = r.review && r.review.ok ? await OP.runOfflineCycle({...cb, operation: r.review.operation, commit: true, consume: true}) : r;
+  assert.ok(d.problem, label + ' is refused: ' + JSON.stringify({phase: d.phase, consume: d.consume && d.consume.status}));
+  assert.equal(d.receipt ?? null, null, label + ': no receipt');
+  assert.equal(sql(bad.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0, label + ': no acknowledgement');
+ }
 }
 
 // ---- G4-A journal consumer with the REAL #1632 producer: confirm, cancel, zero-active cancel, another active cohort, replay, mismatch, revision race, rollback ---------------------------------------------------------
@@ -609,7 +638,7 @@ await proveStop(stageEvent(), 'outside_scope');
   sql(file, "UPDATE film_person_baseline SET state='verified' WHERE id=1");
   sql(file, "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1");
   sql(file, "UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
-  for(const n of [7, 8]){
+  for(const n of [7, 8, 9]){
    sql(file, "INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:" + n + "',1,'tmdb:" + n + "','Orig " + n + "','" + T + "')");
    sql(file, "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:" + n + "','tmdb','" + n + "',1,0,NULL)");
    // the producer reserves a recovery intent only for a live legacy pointer whose token is the intent's token
@@ -617,8 +646,8 @@ await proveStop(stageEvent(), 'outside_scope');
   }
  });
  const env = {DB: world.db, PREDICTION_DB_REQUIRED: 'on'};
- const res = key => /^tmdb_[78]$/.test(key) ? {filmId: 'film:tmdb:' + key.slice(5)} : resolve(key);
- const sp = filmId => /^film:tmdb:[78]$/.test(filmId) ? ['tmdb_' + filmId.slice(10)] : spellingsOf(filmId);
+ const res = key => /^tmdb_[789]$/.test(key) ? {filmId: 'film:tmdb:' + key.slice(5)} : resolve(key);
+ const sp = filmId => /^film:tmdb:[789]$/.test(filmId) ? ['tmdb_' + filmId.slice(10)] : spellingsOf(filmId);
  const local = {...ctx, relationalDb: world.db, repo: world.repo, resolve: res, spellingsOf: sp};
  const rev = await OP.runOfflineCycle(local);
  const base = await OP.runOfflineCycle({...local, operation: rev.review.operation, commit: true, consume: true});
@@ -636,14 +665,27 @@ await proveStop(stageEvent(), 'outside_scope');
  assert.deepEqual(family(), before, 'the operator wrote nothing into the recovery family');
  assert.equal(sql(world.file, "SELECT COUNT(*) n FROM film_prediction_pointer WHERE film_id='film:tmdb:7'")[0].n, 0, 'a recovery-only Film receives no invented prediction');
  // replay: the same pass again applies nothing new
+ const priorAck = ackOf();
  const replay = await consume();
  assert.equal(replay.consume && replay.consume.status, 'acknowledged_to_watermark');
- assert.deepEqual([family(), ackOf().s], [before, ackOf().s]);
+ assert.deepEqual([family(), ackOf()], [before, priorAck], 'replay writes nothing and the acknowledgement is unchanged');
  // another still-active cohort OUTSIDE the touched group stays untouched while a second cohort is confirmed
  await Intent.confirmCohort(env, mk(8, 'm', 'b'), nowMs + 1000);
  const second = await consume();
  assert.equal(second.consume && second.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: second.problem, detail: second.detail}));
  assert.equal(sql(world.file, "SELECT state s FROM prediction_recovery_intent WHERE canonical_film_id='film:tmdb:7'")[0].s, 'active', 'the other cohort is still active');
+ // zero-active cancellation of a still-active cohort: the producer SETTLES the only active intent of cohort b (a new confirmation of the same Film under a new prediction), then cancels the cohort
+ {
+  sql(world.file, "UPDATE prediction_pointer SET display_json='{\"generatedAt\":\"2026-12-01T10:00:00.000Z\",\"fingerprintHash\":\"fh\",\"tasteProfileHash\":\"ph\"}' WHERE film_id='tmdb_8'");
+  const next = mk(8, 'n', 'c'); next.films[0].predictionToken = Intent.predictionToken({generatedAt: '2026-12-01T10:00:00.000Z', fingerprintHash: 'fh', tasteProfileHash: 'ph'});
+  await Intent.confirmCohort(env, next, nowMs + 1500);
+  const settled = await consume();
+  assert.equal(settled.consume && settled.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: settled.problem, detail: settled.detail}));
+  assert.equal(sql(world.file, "SELECT COUNT(*) n FROM prediction_recovery_intent WHERE cohort_id='pr_" + 'b'.repeat(24) + "' AND state='active'")[0].n, 0, 'cohort b has no active intent left');
+  await Intent.cancelCohort(env, 'pr_' + 'b'.repeat(24), nowMs + 1700);
+  const zeroActive = await consume();
+  assert.equal(zeroActive.consume && zeroActive.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: zeroActive.problem, detail: zeroActive.detail}));
+ }
  // cancel: the cohort and intent events of the cancellation are covered by the lifecycle that journaled them
  await Intent.cancelCohort(env, 'pr_' + 'a'.repeat(24), nowMs + 2000);
  const cancelled = await consume();
@@ -659,6 +701,25 @@ await proveStop(stageEvent(), 'outside_scope');
   await commit(world.db, {commitId: 'p18:recovery:' + (family().r + 1), stream: 'recovery', events: [cohortEvent(stored)]});
   const only = await consume();
   assert.equal(only.consume && only.consume.status, 'acknowledged_to_watermark', JSON.stringify({problem: only.problem, detail: only.detail, consume: only.consume}));
+  // a REAL mutation between the coverage read and the acknowledgement batch (a legal later cancellation of the cohort being proven): the guard fails and the whole batch rolls back
+  {
+   await Intent.confirmCohort(env, mk(9, 'p', 'd'), nowMs + 1800);
+   const priorAck2 = ackOf(), priorFamily = family();
+   let mutated = false;
+   const racing = {...world.repo, recoveryWitnessStatements: observed => {
+    const statements = world.repo.recoveryWitnessStatements(observed);
+    if(!mutated){ mutated = true; sql(world.file, "UPDATE prediction_recovery_cohort SET state='cancelled', cancelled_at='2026-12-03T00:00:05.000Z' WHERE cohort_id='pr_" + 'd'.repeat(24) + "'"); }
+    return statements;
+   }};
+   const lost = await OP.runOfflineCycle({...local, repo: racing, operation: rev.review.operation, consume: true});
+   assert.equal(mutated, true, 'the mutation happened between the coverage read and the ack batch');
+   assert.notEqual(lost.consume && lost.consume.status, 'acknowledged_to_watermark', 'a family that moved after the read is never acknowledged');
+   assert.deepEqual(ackOf(), priorAck2, 'the acknowledgement did not move');
+   assert.equal(sql(world.file, "SELECT COUNT(*) n FROM prediction_recovery_cohort")[0].n, priorFamily.c, 'nothing else was written');
+   // the cancellation is a real producer-side lifecycle the journal does not hold yet: the family stays unacknowledged (never proven by a larger revision alone)
+   const still = await consume();
+   assert.notEqual(still.consume && still.consume.status, 'acknowledged_to_watermark', 'an unjournaled lifecycle is not proven');
+  }
   // revision race: the family moved with NO journaled commit (not a legal producer path): the coverage vector refuses to reach the watermark
   const before2 = ackOf();
   sql(world.file, 'UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1');

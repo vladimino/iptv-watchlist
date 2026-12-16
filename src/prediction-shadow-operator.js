@@ -408,14 +408,15 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
   }
   let recoveryState = null;
   if(recoveryEvents.length || recoveryRevision !== null){
-   recoveryState = await repo.readRecoveryState([...lastCohort.keys(), ...[...lastIntent.values()].map(row => row.cohort_id)]);
+   recoveryState = await repo.readRecoveryState([...lastCohort.keys(), ...[...lastIntent.values()].map(row => row.cohort_id)], [...lastIntent.values()].map(row => row.canonical_film_id));
    if(recoveryState.unavailable) throw failed('change_unproven', recoveryState.unavailable);
    if(!Number.isInteger(recoveryState.revision) || (recoveryRevision !== null && recoveryState.revision < recoveryRevision)) throw failed('change_unproven', 'recovery_revision_unproven: stored ' + recoveryState.revision + ' behind journaled ' + recoveryRevision);
    for(const [cohortId, row] of lastCohort){
     const stored = recoveryState.cohorts.get(cohortId);
     if(!stored) throw failed('change_unproven', 'recovery_row_missing: cohort ' + cohortId);
     if(COHORT_IMMUTABLE.some(col => (row[col] ?? null) !== (stored[col] ?? null))) throw failed('change_unproven', 'recovery_row_conflict: cohort ' + cohortId);
-    if(row.state === 'cancelled' && (stored.state !== 'cancelled' || (row.cancelled_at ?? null) !== (stored.cancelled_at ?? null))) throw failed('change_unproven', 'recovery_row_conflict: cohort ' + cohortId + ' lifecycle');
+    // the journal is the only proof of a lifecycle: the stored cohort must be exactly the last journaled state. A stored state AHEAD of the journaled one is not proven by a larger revision; the group carrying that history must be in the pass
+    if(row.state !== stored.state || (row.cancelled_at ?? null) !== (stored.cancelled_at ?? null)) throw failed('change_unproven', 'recovery_lifecycle_unproven: cohort ' + cohortId);
    }
    for(const row of lastIntent.values()){
     const cohort = lastCohort.get(row.cohort_id) || recoveryState.cohorts.get(row.cohort_id);
@@ -441,7 +442,7 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
    if(!planned.ok) throw failed(planned.blocked ? 'plan_blocked' : (planned.code || 'replan_refused'), filmId + (planned.detail ? ' ' + planned.detail : ''));
    if(recoveryRecords){
     const status = planned.plan.recovery?.status;
-    if(status !== 'covered_in_place' && status !== 'moved_forward') throw failed('change_unproven', 'recovery_not_covered: ' + filmId + ' ' + status + ' ' + (planned.plan.recovery?.blocker || ''));
+    if(status !== 'covered_in_place') throw failed('change_unproven', 'recovery_not_covered: ' + filmId + ' ' + status + ' ' + (planned.plan.recovery?.blocker || ''));
    }
    plans.push(planned.plan);
    if(evolved) evolved.set(filmId, composed.item);
@@ -449,7 +450,7 @@ export function journalApply({operation, snapshotItems, sourcePin, repo, resolve
    noted.push({filmId, disposition: 'applied', applied: true, statements: planned.statements.length});
   }
   // the recovery proof read above is bound to the very ack it supports: the same batch re-checks the stored revision and every journaled cohort/intent row
-  const recoveryWitness = recoveryState ? repo.recoveryWitnessStatements({revision: recoveryRevision, cohorts: [...lastCohort.values()], intents: [...lastIntent.values()]}) : [];
+  const recoveryWitness = recoveryState ? repo.recoveryWitnessStatements({observed: {revision: recoveryState.revision, cohorts: recoveryState.cohorts, intents: recoveryState.intents, films: recoveryState.films, active: recoveryState.active}}) : [];
   if(!plans.length) return recoveryWitness;
   const batch = composeImportPlans(plans, {operation});
   // The witness rows of every Film this batch changed travel in the SAME batch as the acknowledgement they belong to (the keyed durable binding of the artifact to the ack).
@@ -650,11 +651,19 @@ async function traverse(ctx, pin, {resume = null, write = false, operation = nul
 async function importOneFilm(ctx, {film, item, operation, sourcePin, control, costs, onStop}){
   const mapped = control?.retry?.mapped?.find(row => row.filmId === film) || null;
   const recoveryMap = control?.recovery ? recoveryByFilm(control.recovery, sourcePin) : null;
-  const recovery = recoveryMap ? (recoveryMap.get(film) || {mapped: [], revision: control.recovery.revision, absenceProven: true, sourceScope: sourcePin.inventoryDigest}) : undefined;
+  const recovery = recoveryMap ? (recoveryMap.get(film) || {mapped: [], revision: control.recovery.revision, absenceProven: true, complete: control.recovery.complete === true, sourceScope: sourcePin.inventoryDigest}) : undefined;
   const records = control ? {retry: mapped, ...(recovery ? {recovery} : {})} : null;
   const planned = await planOneFilm({repo: ctx.repo, item, operation, sourcePin, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, controlRecords: records});
   costs.planned++;
   if(!planned.ok){ onStop(planned); costs.refused++; throw failed(planned.code || 'plan_refused', planned.detail || film); }
+  // `ok: true` does not mean the recovery proof holds: a missing, conflicting or unproven authoritative recovery row (or an unexpected active intent under an absence proof) is a typed stop BEFORE any receipt or acknowledgement
+  if(recovery){
+   const status = planned.plan.recovery?.status;
+   if(status !== 'covered_in_place' && status !== 'moved_forward' && status !== 'none_proven'){
+    onStop({filmId: film, code: 'recovery_not_covered', detail: status + ' ' + (planned.plan.recovery?.blocker || '')}); costs.refused++;
+    throw failed('recovery_not_covered', film + ' ' + status + ' ' + (planned.plan.recovery?.blocker || ''));
+   }
+  }
   const res = await ctx.repo.importHistorical(historicalInput({filmId: film, item, operation, sourcePin, resolve: ctx.resolve, assess: ctx.assess, spellingsOf: ctx.spellingsOf, expected: planned.plan.expected, controlRecords: records}));
   if(!res.ok){ onStop({filmId: film, code: res.refusal || res.code, detail: res.detail}); costs.refused++; throw failed(res.refusal || 'import_refused', film); }
   costs.committed += res.wrote ? 1 : 0;
@@ -692,6 +701,11 @@ export async function runOfflineCycle(ctx){
   const control = await L.loadControlState({db: ctx.legacyDb, resolve: ctx.resolve, pin, limits: ctx.loaderLimits});
   const openedGate = controlGate(control, null);
   if(openedGate.problem && openedGate.problem !== 'control_film_uninventoried') return {phase: 'review', problem: openedGate.problem, receipt: null, wrote: false, control: openedGate};
+  // the destination family must hold exactly the pinned recovery inventory BEFORE anything is imported or any receipt exists (cohort-only cohorts included); nothing is written into the family
+  if(control.recovery && control.recovery.complete === true && !storedEarly){
+   const proof = await ctx.repo.recoveryBaselineProof({revision: control.recovery.revision, cohorts: control.recovery.cohorts || [], intentCount: (control.recovery.facts || []).length});
+   if(proof.problem) return {phase: 'review', problem: proof.problem, receipt: null, wrote: false, control: proof};
+  }
   const writePass = await traverse(ctx, pin, {resume: ctx.resume || null, write: true, operation: bound, sourcePin, control});
   if(writePass.refused) return {phase: 'review', problem: writePass.refused, filmId: writePass.filmId || null, receipt: null, wrote: false};
   const measured = L.baselineCountsOf({reconcile: writePass.reconcile, loader: writePass.loader});

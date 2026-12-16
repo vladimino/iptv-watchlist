@@ -363,25 +363,63 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
 
  // AIR-925 (G4-A consumer): the revision and the cohort rows of the EXISTING 0024 recovery family for the cohorts a journal batch names (one keyed batch, at most RECOVERY_READ_MAX cohorts). Read only; the family keeps its
  // own writer and authority, the shadow consumer proves coverage against these rows and never writes them.
- async function readRecoveryState(cohortIds){
-  const ids=[...new Set(cohortIds)];
-  if(ids.length>RECOVERY_READ_MAX)return {unavailable:'recovery_coverage_too_large'};
+ async function readRecoveryState(cohortIds,filmIds=[]){
+  const ids=[...new Set(cohortIds)],films=[...new Set(filmIds)];
+  if(ids.length>RECOVERY_READ_MAX||films.length>RECOVERY_READ_MAX)return {unavailable:'recovery_coverage_too_large'};
   try{
-   const [revision,cohorts]=await batchRead([['SELECT revision FROM prediction_recovery_revision WHERE id=1',[]],['SELECT * FROM prediction_recovery_cohort WHERE cohort_id IN (SELECT value FROM json_each(?)) ORDER BY cohort_id',[JSON.stringify(ids)]]]);
-   return {revision:revision[0]?.revision??null,cohorts:new Map(cohorts.map(row=>[row.cohort_id,row]))};
+   const [revision,cohorts,intents,active]=await batchRead([
+    ['SELECT revision FROM prediction_recovery_revision WHERE id=1',[]],
+    ['SELECT * FROM prediction_recovery_cohort WHERE cohort_id IN (SELECT value FROM json_each(?)) ORDER BY cohort_id',[JSON.stringify(ids)]],
+    ['SELECT * FROM prediction_recovery_intent WHERE cohort_id IN (SELECT value FROM json_each(?)) ORDER BY cohort_id, canonical_film_id',[JSON.stringify(ids)]],
+    ["SELECT canonical_film_id, COUNT(*) n FROM prediction_recovery_intent WHERE state='active' AND canonical_film_id IN (SELECT value FROM json_each(?)) GROUP BY canonical_film_id",[JSON.stringify(films)]],
+   ]);
+   return {revision:revision[0]?.revision??null,cohorts:new Map(cohorts.map(row=>[row.cohort_id,row])),intents:new Map(intents.map(row=>[row.cohort_id+'|'+row.canonical_film_id,row])),active:new Map(active.map(row=>[row.canonical_film_id,row.n])),films};
   }catch(error){
    if(isBudgetError(error))throw error;
    return {unavailable:'recovery_family_unreadable'};
   }
  }
 
- // AIR-925 (G4-A consumer): the commit-time witness of the recovery coverage proof. The returned statements are composed into the SAME batch as the acknowledgement: the stored revision is not behind the journaled one, and every
- // journaled cohort and intent row still has its immutable columns in the authoritative family (lifecycle may be at or beyond the journaled state). A family that moved between the read and the ack aborts the whole batch.
- function recoveryWitnessStatements({revision,cohorts=[],intents=[]}){
+ // AIR-925 (G4-A baseline): the destination family must hold exactly the pinned inventory before a receipt exists. Every pinned cohort (cohort-only ones included) is read in bounded chunks and compared on its immutable
+ // columns; the stored revision is never behind the pinned one; at the SAME revision the cohort and intent COUNTS must equal the inventory (no unexpected member), and a lifecycle that differs is only legal when the stored
+ // revision is strictly ahead (the journal then proves the intervening history). Read only: nothing is written into the family.
+ async function recoveryBaselineProof({revision,cohorts=[],intentCount=0}){
+  try{
+   const out=await batchRead([[READ_STATEMENTS.recoveryRevision,[]],['SELECT COUNT(*) n FROM prediction_recovery_cohort',[]],['SELECT COUNT(*) n FROM prediction_recovery_intent',[]]]);
+   const stored=out[0][0]?.revision;
+   if(!Number.isInteger(stored))return {problem:'recovery_revision_unreadable'};
+   if(stored<revision)return {problem:'recovery_revision_behind',stored,pinned:revision};
+   if(stored===revision&&(out[1][0].n!==cohorts.length||out[2][0].n!==intentCount))return {problem:'recovery_membership_mismatch',stored:{cohorts:out[1][0].n,intents:out[2][0].n},pinned:{cohorts:cohorts.length,intents:intentCount}};
+   for(let i=0;i<cohorts.length;i+=RECOVERY_READ_MAX){
+    const chunk=cohorts.slice(i,i+RECOVERY_READ_MAX);
+    const rows=(await batchRead([['SELECT * FROM prediction_recovery_cohort WHERE cohort_id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk.map(c=>c.cohortId))]]]))[0];
+    const by=new Map(rows.map(row=>[row.cohort_id,row]));
+    for(const c of chunk){
+     const row=by.get(c.cohortId);
+     if(!row)return {problem:'recovery_row_missing',cohortId:c.cohortId};
+     if(COHORT_FIELDS.some(([a,b])=>(c[a]??null)!==(row[b]??null)))return {problem:'recovery_row_conflict',cohortId:c.cohortId};
+     const same=c.state===row.state&&(c.cancelledAt??null)===(row.cancelled_at??null);
+     const legal=same||(stored>revision&&c.state==='active'&&row.state==='cancelled'&&row.cancelled_at!=null);
+     if(!legal)return {problem:'recovery_lifecycle_conflict',cohortId:c.cohortId};
+    }
+   }
+   return {problem:null,revision:stored};
+  }catch(error){
+   if(isBudgetError(error))throw error;
+   return {problem:'recovery_family_unreadable'};
+  }
+ }
+
+ // AIR-925 (G4-A consumer): the commit-time witness of the recovery coverage proof. The returned statements are composed into the SAME batch as the acknowledgement they support.
+ // The proof is EXACT: the revision is the one observed with the rows, every observed cohort and intent row must still be identical in every column (lifecycle, cancelled_at/closed_at, tmdb, lid included) and the
+ // active-intent count of each touched canonical Film must be the observed one. A change after the coverage read (a legal later lifecycle included) fails the guard and rolls the whole batch back: the next pass reads again.
+ function recoveryWitnessStatements({observed}){
   const out=[];
-  if(Number.isInteger(revision))out.push(cas('SELECT CASE WHEN (SELECT revision FROM prediction_recovery_revision WHERE id=1)>=? THEN 1 ELSE 0 END',[revision]));
-  for(const c of cohorts)out.push(cas('SELECT COUNT(*) FROM prediction_recovery_cohort WHERE cohort_id=? AND idempotency_key=? AND scope_hash=? AND request_digest=? AND mode=? AND film_count=? AND created_at=? AND expires_at=?',[c.cohort_id,c.idempotency_key,c.scope_hash,c.request_digest,c.mode,c.film_count,c.created_at,c.expires_at]));
-  for(const n of intents)out.push(cas('SELECT COUNT(*) FROM prediction_recovery_intent WHERE cohort_id=? AND canonical_film_id=? AND film_id IS ? AND mode=? AND prediction_token=? AND fingerprint_token IS ? AND created_at=? AND expires_at=?',[n.cohort_id,n.canonical_film_id,n.film_id??null,n.mode,n.prediction_token,n.fingerprint_token??null,n.created_at,n.expires_at]));
+  if(!observed||!Number.isInteger(observed.revision))return out;
+  out.push(cas('SELECT COUNT(*) FROM prediction_recovery_revision WHERE id=1 AND revision=?',[observed.revision]));
+  for(const c of observed.cohorts.values())out.push(cas('SELECT COUNT(*) FROM prediction_recovery_cohort WHERE cohort_id=? AND idempotency_key=? AND scope_hash=? AND request_digest=? AND mode=? AND film_count=? AND state=? AND created_at=? AND expires_at=? AND cancelled_at IS ?',[c.cohort_id,c.idempotency_key,c.scope_hash,c.request_digest,c.mode,c.film_count,c.state,c.created_at,c.expires_at,c.cancelled_at??null]));
+  for(const n of observed.intents.values())out.push(cas('SELECT COUNT(*) FROM prediction_recovery_intent WHERE cohort_id=? AND canonical_film_id=? AND film_id IS ? AND tmdb IS ? AND lid IS ? AND mode=? AND prediction_token=? AND fingerprint_token IS ? AND state=? AND created_at=? AND expires_at=? AND closed_at IS ?',[n.cohort_id,n.canonical_film_id,n.film_id??null,n.tmdb??null,n.lid??null,n.mode,n.prediction_token,n.fingerprint_token??null,n.state,n.created_at,n.expires_at,n.closed_at??null]));
+  for(const film of observed.films)out.push(cas("SELECT CASE WHEN (SELECT COUNT(*) FROM prediction_recovery_intent WHERE state='active' AND canonical_film_id=?)=? THEN 1 ELSE 0 END",[film,observed.active.get(film)??0]));
   return out;
  }
 
@@ -1112,6 +1150,14 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
  const COHORT_FIELDS=[['cohortId','cohort_id'],['idempotencyKey','idempotency_key'],['scopeHash','scope_hash'],['requestDigest','request_digest'],['mode','mode'],['filmCount','film_count'],['createdAt','created_at'],['expiresAt','expires_at']];
  const INTENT_FIELDS=[['cohortId','cohort_id'],['filmId','film_id'],['canonicalFilmId','canonical_film_id'],['tmdb','tmdb'],['lid','lid'],['mode','mode'],['predictionToken','prediction_token'],['fingerprintToken','fingerprint_token'],['createdAt','created_at'],['expiresAt','expires_at']];
  async function recoveryCoverage(filmId,recovery){
+  if(recovery.status==='none_proven'){
+   // an absence proof must not silently pass an unexpected active intent of this canonical Film in the destination family
+   try{
+    const active=(await batchRead([[READ_STATEMENTS.recoveryActiveOf,[filmId]]]))[0];
+    if(active.length)return {...recovery,status:'conflict_fenced',blocker:'recovery_unexpected_active_intent',receipt:false,coverage:{inPlace:false,aliases:active.map(r=>({cohortId:r.cohort_id,filmId:r.film_id}))}};
+   }catch(error){if(isBudgetError(error))throw error;return {...recovery,status:'unavailable',blocker:'recovery_family_unreadable',receipt:false};}
+   return recovery;
+  }
   if(recovery.status!=='deferred_not_applied')return recovery;
   const typed=(status,blocker,extra={})=>({...recovery,status,blocker,receipt:false,coverage:{inPlace:status==='covered_in_place',...extra}});
   if(recovery.records.length>RECOVERY_READ_MAX)return typed('unavailable','recovery_coverage_too_large',{records:recovery.records.length});
@@ -1436,7 +1482,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
- return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,recoveryBaselineProof,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
 }
 
