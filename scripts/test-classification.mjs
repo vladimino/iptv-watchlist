@@ -2234,6 +2234,9 @@ export const FILES={
  "film-prediction-x1-admission-read.mjs": {
   "suite": "core"
  },
+ "film-prediction-admission-facts-inventory.mjs": {
+  "suite": "core"
+ },
  "film-prediction-bounded-admission-order.mjs": {
   "suite": "core"
  },
