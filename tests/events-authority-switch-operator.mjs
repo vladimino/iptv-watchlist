@@ -16,7 +16,7 @@ const GO='https://example.test/owner-go-air720-switch';
 const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
 const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'air720-switch-'));
 const SHA=operatorSha256();
-const switchArgs=file=>['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO,'--readiness-file',file];
+const switchArgs=(file,at='2026-12-12T10:30:00.000Z')=>['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO,'--readiness-file',file,'--expect-changed-at',at,'--expect-reason','c2'];
 const importWrite=(command,extra=[])=>['--'+command,'--target','iptv','--confirm',command,'--operator-sha256',importSha(),'--go',GO,...extra];
 const REST_ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'SECRET-TOKEN-VALUE'};
 function restFetch(file,{loseBatchAt=null}={}){
@@ -61,6 +61,7 @@ assert.equal(reason(['--switch','--target','iptv']),'confirm_required');
 assert.equal(reason(['--switch','--target','iptv','--confirm','switch','--operator-sha256','0'.repeat(64),'--go',GO,'--readiness-file','x']),'operator_sha256_mismatch');
 assert.equal(reason(['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go','http://x/y','--readiness-file','x']),'go_required');
 assert.equal(reason(['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO]),'readiness_file_required');
+assert.equal(reason(['--switch','--target','iptv','--confirm','switch','--operator-sha256',SHA,'--go',GO,'--readiness-file','x']),'expected_fence_revision_required');
 assert.equal(reason(['--status','--go',GO]),'usage','a read command takes no write gate');
 assert.equal(reason(['--pins']),null);
 assert.ok(pinReport().files.some(item=>item.file==='scripts/events-authority-switch-production.mjs'));
@@ -98,14 +99,29 @@ assert.equal(writeBatchesOf(mock.calls).length,0,'a refusal before the batch dis
 const bad=path.join(tmp,'bad.json');fs.writeFileSync(bad,JSON.stringify({detail:{...accepted,accepted:false}}));
 await assert.rejects(()=>runEventsAuthoritySwitchProduction({argv:switchArgs(bad),env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}}),error=>error.reason==='event_switch_not_accepted');
 // close admission, then the ONE switch through the production transport
+// a reclose is a NEW closure revision: the readiness taken under the 10:30 closure cannot switch under it, even with the new revision supplied
 w.sql("UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:50:00.000Z',reason='c2' WHERE id=1");
+await assert.rejects(sw,error=>error.reason==='event_switch_fence_mismatch'&&error.details?.attempt?.action==='switch'&&error.details.attempt.switchedAt==='2026-12-12T11:00:00.000Z'&&error.details.attempt.fence.changedAt==='2026-12-12T10:30:00.000Z','the acceptance belongs to the old closure revision, and the attempted switch identity travels with the stop');
+assert.deepEqual(marker(w),{mode:'r2',generation:0});
+assert.equal(writeBatchesOf(mock.calls).length,0);
+// a genuinely NEW final pass, parity and readiness are taken under the new closure (the carrier's own revision is never restored: setWriteAdmission only advances it)
+await drive(importWrite('listing',['--kind','final']));
+for(const command of ['read','apply'])await drive(importWrite(command,['--max-rows','100','--out-file',carry]));
+const parity2=await drive(['--parity','--out-file',path.join(tmp,'parity2.json')]);
+assert.equal(parity2.ok,true,JSON.stringify(parity2));
+await drive(['--readiness','--legacy-link-file',path.join(tmp,'link.json'),'--parity-file',path.join(tmp,'parity2.json'),'--out-file',path.join(tmp,'readiness2.json')]);
+const readinessFile2=path.join(tmp,'readiness2.json');
+const accepted2=JSON.parse(fs.readFileSync(readinessFile2,'utf8')).detail;
+assert.equal(accepted2.accepted,true,JSON.stringify(accepted2.blockers)+JSON.stringify(accepted2.acceptance));
+assert.equal(accepted2.closure.changedAt,'2026-12-12T10:50:00.000Z');assert.equal(accepted2.closure.reason,'c2');
+const sw2=()=>runEventsAuthoritySwitchProduction({argv:switchArgs(readinessFile2,'2026-12-12T10:50:00.000Z'),env:REST_ENV,fetchImpl:mock.fetchImpl,now:()=>'2026-12-12T11:00:00.000Z',out:()=>{}});
 const status=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
 assert.equal(status.mode,'r2');assert.equal(status.admission.closed,true);
-const done=await sw();
+const done=await sw2();
 assert.deepEqual({switched:done.switched,lostReply:done.lostReply},{switched:true,lostReply:false});
 assert.deepEqual(marker(w),{mode:'d1',generation:1});
 assert.equal(writeBatchesOf(mock.calls).length,1,'exactly one write batch');
-await assert.rejects(sw,error=>error.reason==='event_switch_marker_not_r2','a re-run is refused');
+await assert.rejects(sw2,error=>error.reason==='event_switch_marker_not_r2','a re-run is refused');
 assert.equal(writeBatchesOf(mock.calls).length,1);
 
 // ---- a lost reply is read back, never re-run ----
@@ -121,7 +137,7 @@ assert.equal(writeBatchesOf(mock.calls).length,1);
  await runEventsHistoryImportProduction({argv:['--parity','--out-file',path.join(tmp,'vp.json')],binding:v.env,source:v.source,out:()=>{}});
  await runEventsHistoryImportProduction({argv:['--readiness','--legacy-link-file',path.join(tmp,'link.json'),'--parity-file',path.join(tmp,'vp.json'),'--out-file',path.join(tmp,'vr.json')],binding:v.env,out:()=>{}});
  const lost=restFetch(v.file,{loseBatchAt:1});
- const out=await runEventsAuthoritySwitchProduction({argv:switchArgs(path.join(tmp,'vr.json')),env:REST_ENV,fetchImpl:lost.fetchImpl,now:()=>'2026-12-12T11:00:00.000Z',out:()=>{}}).catch(error=>error);
+ const out=await runEventsAuthoritySwitchProduction({argv:switchArgs(path.join(tmp,'vr.json'),'2026-12-12T10:30:00.000Z'),env:REST_ENV,fetchImpl:lost.fetchImpl,now:()=>'2026-12-12T11:00:00.000Z',out:()=>{}}).catch(error=>error);
  assert.deepEqual(marker(v),{mode:'d1',generation:1},'the switch committed before the reply was lost');
  assert.equal(writeBatchesOf(lost.calls).length,1,'no write retry after the lost reply');
  assert.ok(out&&(out.lostReply===true||out.reason),'the operator reports the lost reply or stops with a reason');

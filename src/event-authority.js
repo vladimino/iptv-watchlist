@@ -95,7 +95,7 @@ export async function readEventAuthority(env){
  const valid=(row.mode==='r2'&&generation===0&&row.switched_at==null)||(row.mode==='d1'&&generation===1&&typeof row.switched_at==='string');
  if(!valid)throw unavailable(new Error('event_authority_row_invalid'),'invalid_row');
  const admission=await readWriteAdmission(db);
- return {mode:row.mode,proof:row.mode==='r2'?'explicit_r2':'d1',generation,installed:true,version,admission};
+ return {mode:row.mode,proof:row.mode==='r2'?'explicit_r2':'d1',generation,installed:true,version,admission,switchedAt:row.switched_at??null};
 }
 
 // The TEMPORARY write-admission control of the C2 window (staged carrier migrations/staged/event-write-admission.sql). It is NOT part of the routing contract: `eventRoute` and every reader ignore it, so closing
