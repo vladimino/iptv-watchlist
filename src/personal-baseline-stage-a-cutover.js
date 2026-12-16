@@ -15,10 +15,30 @@ import {planPersonalBaseline,sectionDigest} from './personal-baseline.js';
 import {GUARD_SQL,planBaselineDelta,verifyPackage} from './personal-baseline-import.js';
 import {floorParity} from './personal-facts.js';
 import {listingParity} from './watchlist-listing-evidence.js';
+import {deltaFromVerifiedEvidence,loadRetainedCapture} from './personal-baseline-recovery-delta.js';
+import {ACCEPTED_AIR_902} from './personal-baseline-recovery-capture.js';
 
 // Tests pass this symbol. JSON, the CLI and the production operator cannot construct it, so a production
 // execution cannot opt into the synthetic path by setting a field.
 export const SYNTHETIC=Symbol('stage-a-cutover-synthetic');
+
+// Recovered base (AIR-903): the baseline is the RETAINED capture of the imported rows, never a plan or package that was lost. Production uses the one reviewed ACCEPTED_AIR_902 envelope.
+// Only a test may substitute another, through this symbol; JSON, the CLI and the production operator cannot construct it.
+export const RECOVERED_TEST=Symbol('stage-a-cutover-recovered-test-envelope');
+const acceptedFor=recovered=>{
+ const accepted=recovered?.accepted;
+ if(accepted===undefined)return ACCEPTED_AIR_902;
+ if(accepted?.[RECOVERED_TEST]!==true)throw refuse('recovered_envelope_refused');
+ return accepted;
+};
+const acceptedDigestOf=accepted=>sectionDigest({pins:accepted.pins,counts:accepted.counts});
+// Revalidate the ACTUAL retained bytes (never a parsed capture or a summary) against the externally pinned SHA-256 and the accepted commitment, at every execution boundary.
+async function verifiedRecovered(recovered,captureSha256){
+ if(!recovered||!(recovered.bytes instanceof Uint8Array))throw refuse('recovered_input_required');
+ const accepted=acceptedFor(recovered);
+ const loaded=await loadRetainedCapture(recovered.bytes,captureSha256,accepted);
+ return {accepted,loaded};
+}
 
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
 const COMPAT="UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=?";
@@ -42,11 +62,16 @@ async function pinsOf(approved){
  return {ratingsGeneration:generation,listing:{generation:Number(listing.generation),capturedThrough:Number(listing.capturedThrough),pointerVersion:Number(listing.pointerVersion),legacyDigest:await sectionDigest({legacyFacts:listing.legacyFacts})},...(stages?{stages}:{})};
 }
 
-export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,baselinePackage,nextFreeze}={}){
- if(!basePlan?.digest||!nextPlan?.digest)throw refuse('plan_unverified');
+export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,baselinePackage,nextFreeze,recovered}={}){
+ const isRecovered=recovered!==undefined&&recovered!==null;
+ if(isRecovered){
+  if(basePlan||baselinePackage)throw refuse('base_variant_mixed');
+  if(synthetic!==undefined)throw refuse('recovered_synthetic_refused');
+  if(!nextPlan?.digest)throw refuse('plan_unverified');
+ }else if(!basePlan?.digest||!nextPlan?.digest)throw refuse('plan_unverified');
  const pins=await pinsOf(approved);
  if(synthetic!==undefined&&synthetic!==SYNTHETIC)throw refuse('synthetic_refused');
- if(synthetic!==SYNTHETIC&&!baselinePackage)throw refuse('package_required');
+ if(!isRecovered&&synthetic!==SYNTHETIC&&!baselinePackage)throw refuse('package_required');
  if(baselinePackage)await verifyPackage(baselinePackage,basePlan);
  if(synthetic!==SYNTHETIC){
   const frozen=Number(nextFreeze?.manifest?.freeze?.authority?.ratings?.generation);
@@ -59,12 +84,20 @@ export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,ba
   const watchlist=nextFreeze.manifest.freeze.authority.watchlist;
   if(!claims||claims.mode==null||claims.cutover==null||claims.generation==null||!watchlist||watchlist.version==null)throw refuse('freeze_claims_required');
  }
- const delta=await planBaselineDelta(basePlan,nextPlan);
+ let recoveredBase=null,delta;
+ if(isRecovered){
+  const captureSha256=recovered.captureSha256;
+  const {accepted,loaded}=await verifiedRecovered(recovered,captureSha256);
+  delta=await deltaFromVerifiedEvidence(loaded.evidence,nextPlan,accepted);
+  const p=accepted.pins;
+  recoveredBase={kind:'recovered',captureSha256,acceptedDigest:await acceptedDigestOf(accepted),packageDigest:loaded.evidence.packageDigest,planDigest:p.planDigest,manifestId:p.manifestId,manifestDigest:p.manifestDigest,at:p.at,chunks:loaded.evidence.chunks,rows:loaded.evidence.rows};
+ }else delta=await planBaselineDelta(basePlan,nextPlan);
  if(!delta.safeForCatchUp)throw refuse('delta_blocked',JSON.stringify(delta.blockers.slice(0,8)));
  const plan={
-  tool:'personal-stage-a-cutover',version:2,readOnly:true,liveExecution:false,synthetic:synthetic===SYNTHETIC,
-  stage:'A',basePlanDigest:basePlan.digest,nextPlanDigest:nextPlan.digest,deltaDigest:delta.digest,
-  packageDigest:baselinePackage?.packageDigest??null,manifestDigest:baselinePackage?.manifestDigest??null,
+  tool:'personal-stage-a-cutover',version:isRecovered?3:2,readOnly:true,liveExecution:false,synthetic:synthetic===SYNTHETIC,
+  stage:'A',basePlanDigest:isRecovered?null:basePlan.digest,nextPlanDigest:nextPlan.digest,deltaDigest:delta.digest,
+  packageDigest:isRecovered?recoveredBase.packageDigest:(baselinePackage?.packageDigest??null),manifestDigest:isRecovered?recoveredBase.manifestDigest:(baselinePackage?.manifestDigest??null),
+  ...(isRecovered?{base:recoveredBase}:{}),
   freezeGeneration:synthetic===SYNTHETIC?null:Number(nextFreeze.manifest.freeze.authority.ratings.generation),
   freezeManifestDigest:synthetic===SYNTHETIC?null:await sectionDigest(nextFreeze.manifest),
   freezeClaims:synthetic===SYNTHETIC?null:{mode:nextFreeze.manifest.freeze.authority.claims.mode,cutover:nextFreeze.manifest.freeze.authority.claims.cutover,generation:Number(nextFreeze.manifest.freeze.authority.claims.generation)},
@@ -73,22 +106,52 @@ export async function planStageACutover(basePlan,nextPlan,{approved,synthetic,ba
   rows:delta.rows,holdpoints:['scoped_freeze','quiet_generation','l3_flip'],
  };
  plan.digest=await sectionDigest(plan);
- return {plan,delta,basePlan,nextPlan,approved,baselinePackage:baselinePackage??null,nextFreeze:nextFreeze??null};
+ return {plan,delta,basePlan:basePlan??null,nextPlan,approved,baselinePackage:baselinePackage??null,nextFreeze:nextFreeze??null,recovered:isRecovered?{bytes:recovered.bytes,captureSha256:recovered.captureSha256,...(recovered.accepted!==undefined?{accepted:recovered.accepted}:{})}:null};
 }
 
-async function assertBound(cutover){
- const {plan,delta,basePlan,nextPlan}=cutover||{};
- if(!plan?.digest||basePlan?.digest!==plan.basePlanDigest||nextPlan?.digest!==plan.nextPlanDigest)throw refuse('plan_substituted');
- const again=await planBaselineDelta(basePlan,nextPlan);
- if(again.digest!==plan.deltaDigest)throw refuse('delta_substituted');
- cutover.delta=again;
- const copy={...plan};delete copy.digest;
- if(await sectionDigest(copy)!==plan.digest)throw refuse('cutover_digest_mismatch');
+const originalView=basePlan=>({kind:'original',manifestId:basePlan.manifestId,facts:basePlan.plannedFacts,floors:basePlan.plannedFloors,evidence:[...(basePlan.sourceObservations||[]),...(basePlan.dispositions||[])]});
+
+// Verifies the cutover against its own digest and base BEFORE any database or bookmark access, and returns the verified base view every later step reads.
+// original: the plan and package the run was planned from. recovered: the retained bytes, re-verified here from the externally pinned SHA-256 and the accepted commitment.
+// The two variants never mix.
+export async function assertBound(cutover){
+ const {plan,nextPlan}=cutover||{};
+ if(!plan?.digest)throw refuse('plan_substituted');
+ const recoveredPlan=plan.base!==undefined;
+ let view;
+ if(recoveredPlan){
+  if(plan.base?.kind!=='recovered'||plan.version!==3||cutover.basePlan||cutover.baselinePackage||plan.basePlanDigest!==null)throw refuse('base_variant_mixed');
+  if(plan.synthetic!==false)throw refuse('recovered_synthetic_refused');
+  const copy={...plan};delete copy.digest;
+  if(await sectionDigest(copy)!==plan.digest)throw refuse('cutover_digest_mismatch');
+  if(!nextPlan?.digest||nextPlan.digest!==plan.nextPlanDigest)throw refuse('plan_substituted');
+  const {accepted,loaded}=await verifiedRecovered(cutover.recovered,plan.base.captureSha256);
+  const ev=loaded.evidence,p=accepted.pins;
+  if(await acceptedDigestOf(accepted)!==plan.base.acceptedDigest)throw refuse('envelope_substituted');
+  if(ev.packageDigest!==plan.base.packageDigest||ev.packageDigest!==plan.packageDigest||p.manifestDigest!==plan.base.manifestDigest||p.manifestDigest!==plan.manifestDigest||p.planDigest!==plan.base.planDigest||p.manifestId!==plan.base.manifestId||p.at!==plan.base.at||ev.chunks!==plan.base.chunks||ev.rows!==plan.base.rows)throw refuse('base_substituted');
+  const again=await deltaFromVerifiedEvidence(ev,nextPlan,accepted);
+  if(again.digest!==plan.deltaDigest)throw refuse('delta_substituted');
+  cutover.delta=again;
+  const rows=ev.baselineRows;
+  view={kind:'recovered',manifestId:p.manifestId,facts:rows.facts,floors:rows.floors,evidence:rows.observations};
+ }else{
+  if(cutover.recovered)throw refuse('base_variant_mixed');
+  const {basePlan}=cutover;
+  if(basePlan?.digest!==plan.basePlanDigest||nextPlan?.digest!==plan.nextPlanDigest)throw refuse('plan_substituted');
+  const again=await planBaselineDelta(basePlan,nextPlan);
+  if(again.digest!==plan.deltaDigest)throw refuse('delta_substituted');
+  cutover.delta=again;
+  const copy={...plan};delete copy.digest;
+  if(await sectionDigest(copy)!==plan.digest)throw refuse('cutover_digest_mismatch');
+  view=originalView(basePlan);
+ }
  if(plan.synthetic!==true&&plan.synthetic!==false)throw refuse('synthetic_refused');
  if(plan.synthetic!==true){
-  if(!cutover.baselinePackage)throw refuse('package_required');
-  await verifyPackage(cutover.baselinePackage,basePlan);
-  if(cutover.baselinePackage.packageDigest!==plan.packageDigest||cutover.baselinePackage.manifestDigest!==plan.manifestDigest)throw refuse('package_substituted');
+  if(!recoveredPlan){
+   if(!cutover.baselinePackage)throw refuse('package_required');
+   await verifyPackage(cutover.baselinePackage,cutover.basePlan);
+   if(cutover.baselinePackage.packageDigest!==plan.packageDigest||cutover.baselinePackage.manifestDigest!==plan.manifestDigest)throw refuse('package_substituted');
+  }
   if(!cutover.nextFreeze)throw refuse('freeze_required');
   if(await sectionDigest(cutover.nextFreeze.manifest)!==plan.freezeManifestDigest)throw refuse('freeze_substituted');
   const regenerated=await planPersonalBaseline(cutover.nextFreeze);
@@ -98,6 +161,7 @@ async function assertBound(cutover){
  if(Number(cutover.approved?.ratingsGeneration)!==Number(plan.approved.ratingsGeneration))throw refuse('generation_unpinned');
  const legacyDigest=await sectionDigest({legacyFacts:cutover.approved?.listing?.legacyFacts});
  if(legacyDigest!==plan.approved.listing.legacyDigest)throw refuse('listing_inventory_required');
+ return view;
 }
 
 async function assertGeneration(db,approved){
@@ -164,14 +228,14 @@ export async function classifyAttempt(db,intent){
 
 export async function applyCatchUp(db,cutover,{at,onBatch}={}){
  if(typeof at!=='string'||!ISO.test(at))throw refuse('invalid_at');
- await assertBound(cutover);
- const {delta,basePlan,nextPlan,approved}=cutover;
+ const view=await assertBound(cutover);
+ const {delta,nextPlan,approved}=cutover;
  if(!delta?.safeForCatchUp)throw refuse('delta_blocked');
  await assertPreFlip(db);
  await assertGeneration(db,approved);
- const baseFacts=new Map(basePlan.plannedFacts.map(f=>[f.filmId+'|'+f.kind,f]));
+ const baseFacts=new Map(view.facts.map(f=>[f.filmId+'|'+f.kind,f]));
  const nextFacts=new Map(nextPlan.plannedFacts.map(f=>[f.filmId+'|'+f.kind,f]));
- const baseFloors=new Map(basePlan.plannedFloors.map(f=>[f.filmId+'|'+f.kind,f]));
+ const baseFloors=new Map(view.floors.map(f=>[f.filmId+'|'+f.kind,f]));
  const nextFloors=new Map(nextPlan.plannedFloors.map(f=>[f.filmId+'|'+f.kind,f]));
  const counts={written:0,replay:0};
  const touch=async(statements,items)=>{
@@ -332,7 +396,7 @@ async function page(db,sql,params=[]){
 }
 
 export async function proveParity(db,cutover){
- await assertBound(cutover);
+ const view=await assertBound(cutover);
  await assertGeneration(db,cutover.approved);
  const {nextPlan}=cutover;
  const facts=await page(db,'SELECT film_id||\'|\'||kind AS cursor, kind, value, observed_at, source, source_ref, source_key, ingested_at, observation_id, effective_on FROM personal_fact WHERE film_id||\'|\'||kind > ? ORDER BY 1 LIMIT ?');
@@ -371,7 +435,7 @@ export async function proveParity(db,cutover){
  const addedObs=new Set(cutover.delta?.detail?.sourceObservations?.added||[]);
  const obsShape=(row,payload,status,filmId)=>{
   const key=row.sourceKey+'|'+row.kind+'|'+row.observationId;
-  return {status,filmId:filmId??null,value:col(row.kind,payload.value),observedAt:payload.observedAt,source:payload.source,sourceRef:payload.sourceRef??null,ingestedAt:payload.ingestedAt??null,claimedScheme:row.claimedScheme||row.sourceKey.slice(0,row.sourceKey.indexOf(':')),claimedValue:row.claimedValue||row.sourceKey.slice(row.sourceKey.indexOf(':')+1),reason:row.reason??null,manifestId:row.manifestId??(addedObs.has(key)?nextPlan.manifestId:cutover.basePlan.manifestId)??null};
+  return {status,filmId:filmId??null,value:col(row.kind,payload.value),observedAt:payload.observedAt,source:payload.source,sourceRef:payload.sourceRef??null,ingestedAt:payload.ingestedAt??null,claimedScheme:row.claimedScheme||row.sourceKey.slice(0,row.sourceKey.indexOf(':')),claimedValue:row.claimedValue||row.sourceKey.slice(row.sourceKey.indexOf(':')+1),reason:row.reason??null,manifestId:row.manifestId??(addedObs.has(key)?nextPlan.manifestId:view.manifestId)??null};
  };
  const expectedObs=new Map();
  for(const o of nextPlan.sourceObservations)expectedObs.set(o.sourceKey+'|'+o.kind+'|'+o.observationId,obsShape(o,o,o.status||'pending',null));
@@ -381,7 +445,7 @@ export async function proveParity(db,cutover){
   expectedObs.set(d.sourceKey+'|'+d.kind+'|'+d.observationId,obsShape(d,d.payload||{},'attributed',d.filmId));
  }
  const baseEvidence=new Map();
- for(const row of [...(cutover.basePlan.sourceObservations||[]),...(cutover.basePlan.dispositions||[])])baseEvidence.set(row.sourceKey+'|'+row.kind+'|'+row.observationId,row);
+ for(const row of view.evidence)baseEvidence.set(row.sourceKey+'|'+row.kind+'|'+row.observationId,row);
  for(const key of cutover.delta?.detail?.sourceObservations?.promoted||[]){
   const old=baseEvidence.get(key);
   if(!old){mismatches.push('observation:'+key);continue;}

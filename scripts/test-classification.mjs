@@ -1022,6 +1022,9 @@ export const FILES={
  "personal-stage-a-cutover.mjs": {
   "suite": "core"
  },
+ "personal-stage-a-recovered-cutover.mjs": {
+  "suite": "core"
+ },
  "personal-diary.mjs": {
   "suite": "core"
  },

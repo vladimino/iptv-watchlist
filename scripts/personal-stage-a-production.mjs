@@ -7,6 +7,7 @@
 //   --status --target iptv
 //   --catch-up --target iptv --cutover <file> --at <ISO> --confirm catch-up --receipts <file>
 //   --flip --target iptv --cutover <file> --at <ISO> --confirm flip --receipts <file>
+//   a recovered-base cutover (plan.base.kind 'recovered') also needs --retained <private capture file> --capture-sha256 <externally recorded pin>; the JSON never carries the bytes.
 // A lost batch answer stays outcome_unknown. The operator stops and does not retry. Readback of the intended rows then
 // records applied_after_error, not_applied, or unknown. Before the flip, recovery is the pre-flip rollback floor.
 // After a recorded flip, recovery is roll-forward only.
@@ -14,7 +15,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {applyCatchUp,classifyAttempt,flipStageA} from '../src/personal-baseline-stage-a-cutover.js';
+import {applyCatchUp,assertBound,classifyAttempt,flipStageA} from '../src/personal-baseline-stage-a-cutover.js';
 import {verifyPackage} from '../src/personal-baseline-import.js';
 import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
 import {createD1Adapter} from './d1-adapter.mjs';
@@ -23,17 +24,20 @@ import {createPublishedBinding,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,p
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 const importsOf=text=>[...text.matchAll(/from\s*['"](\.[^'"]+)['"]/g)].map(match=>match[1]);
-export function executionClosure(root=ROOT){
+// The closure is the pin of what runs. It FAILS CLOSED: a transitive closure that outgrows the bound is an error, never a silently truncated (and so partly unpinned) set.
+export const CLOSURE_LIMIT=60;
+export function executionClosure(root=ROOT,{limit=CLOSURE_LIMIT,entry='scripts/personal-stage-a-production.mjs'}={}){
  const seen=new Map();
  const visit=file=>{
   const relative=path.relative(root,file).split(path.sep).join('/');
-  if(seen.has(relative)||seen.size>40)return;
+  if(seen.has(relative))return;
+  if(seen.size>=limit)throw new Error('closure_too_large');
   const bytes=fs.readFileSync(file);
   seen.set(relative,sha256(bytes));
   if(!file.endsWith('.mjs')&&!file.endsWith('.js'))return;
   for(const spec of importsOf(bytes.toString('utf8')))visit(path.resolve(path.dirname(file),spec));
  };
- visit(path.join(root,'scripts/personal-stage-a-production.mjs'));
+ visit(path.join(root,entry));
  return [...seen].sort(([a],[b])=>a<b?-1:1).map(([file,digest])=>file+' '+digest);
 }
 export function intentFromReceipt(text){
@@ -52,17 +56,35 @@ export function flipReadback({stage,ratings,expected}={}){
  if(expected?.provedNoncommit&&samePre)return 'not_applied';
  return 'unknown';
 }
-export async function acceptCutover(cutover,{expectDigest,closureDigest}={}){
+// `captureSha256` and `retainedBytes` come from the operator's own flags (an independent pin and a separate private file), never from the cutover JSON: for a recovered base the JSON
+// is not allowed to carry the bytes, and whatever it carries under `recovered` is discarded. The same bytes then back every execution boundary, each of which re-verifies them.
+export async function acceptCutover(cutover,{expectDigest,closureDigest,captureSha256,retainedBytes}={}){
  if(cutover?.plan?.synthetic===true)throw new Error('synthetic_refused');
  if(expectDigest!==cutover?.plan?.digest)throw new Error('digest_mismatch');
  if(closureDigest!==sha256(executionClosure().join('\n')))throw new Error('closure_mismatch');
- await verifyPackage(cutover.baselinePackage,cutover.basePlan);
- if(cutover.baselinePackage.packageDigest!==cutover.plan.packageDigest||cutover.baselinePackage.manifestDigest!==cutover.plan.manifestDigest)throw new Error('package_substituted');
+ if(cutover.plan.base!==undefined){
+  if(!(retainedBytes instanceof Uint8Array))throw new Error('retained_required');
+  if(typeof captureSha256!=='string'||captureSha256!==cutover.plan.base.captureSha256)throw new Error('capture_pin_mismatch');
+  if(cutover.basePlan||cutover.baselinePackage)throw new Error('base_variant_mixed');
+  cutover.recovered={bytes:retainedBytes,captureSha256};
+ }else{
+  if(retainedBytes!==undefined||captureSha256!==undefined||cutover.recovered)throw new Error('base_variant_mixed');
+  await verifyPackage(cutover.baselinePackage,cutover.basePlan);
+  if(cutover.baselinePackage.packageDigest!==cutover.plan.packageDigest||cutover.baselinePackage.manifestDigest!==cutover.plan.manifestDigest)throw new Error('package_substituted');
+ }
  if(!cutover.nextFreeze)throw new Error('freeze_required');
  if(await sectionDigest(cutover.nextFreeze.manifest)!==cutover.plan.freezeManifestDigest)throw new Error('freeze_substituted');
  const regenerated=await planPersonalBaseline(cutover.nextFreeze);
  if(regenerated.digest!==cutover.nextPlan.digest)throw new Error('plan_not_from_freeze');
+ // The full digest, the base (original package or the retained bytes) and the delta are bound here, before any bookmark or database access.
+ await assertBound(cutover);
  return true;
+}
+// The retained capture is a separate private regular file: not a symlink, no group/other permission bits, bounded size. Its bytes are never read from the cutover JSON.
+export function readPrivate(file){
+ const link=fs.lstatSync(file);
+ if(!link.isFile()||link.isSymbolicLink()||(link.mode&0o077)!==0||link.size>64*1024*1024)throw new Error('retained_unreadable');
+ return new Uint8Array(fs.readFileSync(file));
 }
 const invoked=process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
 const args=process.argv.slice(2);
@@ -86,7 +108,12 @@ if(command==='--status'){
 const expected=command==='--catch-up'?'catch-up':'flip';
 if(flag('--confirm')!==expected){console.error('confirm_required');process.exit(2);}
 const cutover=JSON.parse(fs.readFileSync(flag('--cutover'),'utf8'));
-try{await acceptCutover(cutover,{expectDigest:flag('--expect'),closureDigest:flag('--closure')});}
+let retainedBytes;
+if(flag('--retained')!==null){
+ try{retainedBytes=readPrivate(flag('--retained'));}
+ catch{console.error('retained_unreadable');process.exit(2);}
+}
+try{await acceptCutover(cutover,{expectDigest:flag('--expect'),closureDigest:flag('--closure'),captureSha256:flag('--capture-sha256')??undefined,retainedBytes});}
 catch(error){console.error(error?.code||error?.message||'cutover_refused');process.exit(3);}
 const at=flag('--at');
 const receipts=flag('--receipts');
