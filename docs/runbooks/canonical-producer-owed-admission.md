@@ -37,6 +37,8 @@ All stage writes use the real clock; no future-dated rows are written. The pass 
 
 ## Activation envelope (for the separate switch card)
 
+The switch order, live readbacks and the open precondition are in the [AIR-954 gate package](../evidence/architecture/air-954-s8c-producer-switch-gate-2026-12-16.md).
+
 Carry into the activation gate as an explicit limitation: there is no sealed, source-specific Discovery departure witness, so an owed unit whose source never returns stays open as visible coverage (never `current`) until such a witness exists. No departure policy is invented here.
 
 Preconditions to verify live, each from an authorized read, never from this page:
