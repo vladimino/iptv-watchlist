@@ -58,4 +58,4 @@ Target database name `iptv`, id `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`. One batc
 
 ## Boundaries
 
-Prepared offline only: no provider call, no production read or write, no flag, Task, Access or R2 change. E4 and C2 stay gated by this carrier's apply and acceptance, P3, and the final fenced E4.3 pass; the dated E3 pass is not a substitute.
+Historical (before the apply): the package was prepared offline only, with no provider call and no production read or write. Current state: the apply of 16 Dec 2026 is technically accepted ([acceptance](https://trello.com/c/yO6f8omz#comment-6b2242686d007edcf339b384)) and no repeat is authorized. E4 and C2 stay gated by the exact E4 L3 GO and the mandatory final fenced E4.3 pass; the dated E3 pass is not a substitute. No flag, Task, Access or R2 change is part of this carrier.
