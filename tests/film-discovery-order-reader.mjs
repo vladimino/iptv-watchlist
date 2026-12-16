@@ -41,6 +41,17 @@ const FACTS = 'SELECT id, discovered_at_ms, discovery_source, discovery_generati
     assert.equal(await code(readDiscoveryOrder({DB: faulty(dbOf(ok), page, fault)}, {limit: 5})), 'film_discovery_unavailable', 'first page: ' + name);
   }
   assert.equal((await readDiscoveryOrder({DB: faulty(dbOf(ok), columns, boom)}, {limit: 5}).catch(error => error)).cause?.message, 'D1_ERROR: Network connection lost', 'the cause is kept');
+  // One page row at a time, otherwise valid: lossy or inconsistent rows are malformed; the valid zero/unknown and positive/proven controls pass.
+  const rowOf = (discovered_ms, state, film_id = 'film:x') => async () => ({success: true, results: [{film_id, discovered_ms, state}]});
+  const read = fault => readDiscoveryOrder({DB: faulty(dbOf(ok), page, fault)}, {limit: 5});
+  for (const [name, fault] of Object.entries({
+    nullKey: rowOf(null, 'proven'), falseKey: rowOf(false, 'unknown'), emptyKey: rowOf('', 'unknown'), stringKey: rowOf('5', 'proven'), numericStringZero: rowOf('0', 'unknown'),
+    fractional: rowOf(1.5, 'proven'), negative: rowOf(-1, 'proven'), unsafe: rowOf(2 ** 53, 'proven'), nan: rowOf(NaN, 'unknown'), infinite: rowOf(Infinity, 'proven'),
+    oneUnknown: rowOf(1, 'unknown'), zeroProven: rowOf(0, 'proven'), badState: rowOf(1, 'PROVEN'), noState: rowOf(1, undefined),
+    badId: rowOf(0, 'unknown', 'x'), numericId: rowOf(0, 'unknown', 7), longId: rowOf(0, 'unknown', 'film:' + 'x'.repeat(200))
+  })) assert.equal(await code(read(fault)), 'film_discovery_unavailable', 'malformed row: ' + name);
+  assert.deepEqual((await read(rowOf(0, 'unknown'))).rows, [{filmId: 'film:x', discoveredMs: 0, state: 'unknown'}], 'valid zero/unknown');
+  assert.deepEqual((await read(rowOf(5_000_000_000_000, 'proven'))).rows, [{filmId: 'film:x', discoveredMs: 5_000_000_000_000, state: 'proven'}], 'valid positive/proven');
   // A genuinely empty successful page stays empty.
   assert.deepEqual((await readDiscoveryOrder(envOf(ok), {limit: 5})).rows, []);
 

@@ -258,9 +258,16 @@ export async function attributeHistoricalDiscovery(env,input){
 }
 
 function pageRow(row){
- // A row that does not have the reader's shape is a malformed answer, not a page.
- if(!row||typeof row!=='object'||typeof row.film_id!=='string'||!FILM_ID.test(row.film_id)||!Number.isSafeInteger(Number(row.discovered_ms))||Number(row.discovered_ms)<0||(row.state!=='proven'&&row.state!=='unknown'))throw failed('film_discovery_unavailable');
- return {filmId:row.film_id,discoveredMs:Number(row.discovered_ms),state:row.state};
+ // A row that does not have the reader's exact shape is a malformed answer, not a page. No coercion: the key is a real safe integer,
+ // the id is one the reader's own cursor validator accepts, and the state agrees with the key (unknown iff 0, proven iff above 0).
+ const malformed=()=>failed('film_discovery_unavailable');
+ if(!row||typeof row!=='object')throw malformed();
+ const {film_id:id,discovered_ms:key,state}=row;
+ if(typeof id!=='string'||!FILM_ID.test(id)||id.length>200)throw malformed();
+ if(typeof key!=='number'||!Number.isSafeInteger(key)||key<0)throw malformed();
+ if(state!=='proven'&&state!=='unknown')throw malformed();
+ if((state==='unknown')!==(key===0))throw malformed();
+ return {filmId:id,discoveredMs:key,state};
 }
 
 // The reader's own storage boundary (AIR-942). A missing binding, a thrown read, a failed envelope or a result that is not an array is
