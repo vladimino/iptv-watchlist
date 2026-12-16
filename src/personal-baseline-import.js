@@ -385,18 +385,24 @@ function diffRows(base,next,keyOf,{ordered=null,identity=null}={}){
 // whole imported source-evidence set (open AND settled evidence) is still present with its immutable payload.
 export async function planBaselineDelta(basePlan,nextPlan){
  await verifyPlan(basePlan);await verifyPlan(nextPlan);
+ return deltaAgainst({facts:basePlan.plannedFacts,floors:basePlan.plannedFloors,history:basePlan.plannedHistory,lineage:basePlan.lineage,evidence:[...openEvidence(basePlan),...settledEvidence(basePlan)]},nextPlan,
+  {basePlanDigest:basePlan.digest,baseManifest:basePlan.manifestId});
+}
+// The delta core. `base` is the imported side as plain rows ({facts, floors, history, lineage, evidence}); `nextPlan` is a later frozen plan that THE CALLER has verified (`verifyPlan`).
+// A plan is one source of `base` (`planBaselineDelta`); rows recovered from the target tables are another (the recovered-baseline delta consumer). `extra` is merged into the delta header.
+export async function deltaAgainst(base,nextPlan,{basePlanDigest,baseManifest,extra={}}){
  const order=(o,n)=>(o.observationId!==n.observationId&&compareObservations(obsOf(n),obsOf(o))<0?1:0);
  const factId=r=>r.observationId;
  const blockers=[];
  const rows={
-  facts:diffRows(basePlan.plannedFacts,nextPlan.plannedFacts,f=>f.filmId+'|'+f.kind,{ordered:order,identity:factId}),
-  floors:diffRows(basePlan.plannedFloors,nextPlan.plannedFloors,f=>f.filmId+'|'+f.kind,{ordered:order,identity:factId}),
-  history:diffRows(basePlan.plannedHistory,nextPlan.plannedHistory,h=>h.eventId),
+  facts:diffRows(base.facts,nextPlan.plannedFacts,f=>f.filmId+'|'+f.kind,{ordered:order,identity:factId}),
+  floors:diffRows(base.floors,nextPlan.plannedFloors,f=>f.filmId+'|'+f.kind,{ordered:order,identity:factId}),
+  history:diffRows(base.history,nextPlan.plannedHistory,h=>h.eventId),
   // the manifest id is the freeze's provenance, not the row's content: a later freeze names itself
-  lineage:diffRows(basePlan.lineage.map(l=>({legacyKey:l.legacyKey,filmId:l.filmId})),nextPlan.lineage.map(l=>({legacyKey:l.legacyKey,filmId:l.filmId})),l=>l.legacyKey),
+  lineage:diffRows(base.lineage.map(l=>({legacyKey:l.legacyKey,filmId:l.filmId})),nextPlan.lineage.map(l=>({legacyKey:l.legacyKey,filmId:l.filmId})),l=>l.legacyKey),
  };
  // The full imported source-evidence set: open observations and the settled evidence rows of attributed, non-effective observations.
- const baseEvidence=keyed([...openEvidence(basePlan),...settledEvidence(basePlan)],evKey);
+ const baseEvidence=keyed(base.evidence,evKey);
  const nextEvidence=keyed([...openEvidence(nextPlan),...settledEvidence(nextPlan)],evKey);
  const payloadKey=o=>canonicalJson({value:o.value,observedAt:o.observedAt,source:o.source,sourceRef:o.sourceRef??null,ingestedAt:o.ingestedAt??null});
  const nextRowsById=new Map();
@@ -430,7 +436,7 @@ export async function planBaselineDelta(basePlan,nextPlan){
   ||(old.kind==='rating'&&nextPlan.plannedHistory.some(h=>h.filmId===old.filmId&&((h.observationId===old.observationId&&histEq(h,old))||(h.previous&&h.previous.observationId===old.observationId&&histEq(h.previous,old)))));
  const evidenceLost=[];
  for(const name of ['facts','floors']){
-  const baseRows=keyed(name==='facts'?basePlan.plannedFacts:basePlan.plannedFloors,f=>f.filmId+'|'+f.kind);
+  const baseRows=keyed(name==='facts'?base.facts:base.floors,f=>f.filmId+'|'+f.kind);
   const nextRows=keyed(name==='facts'?nextPlan.plannedFacts:nextPlan.plannedFloors,f=>f.filmId+'|'+f.kind);
   for(const [key,old] of baseRows){
    const now=nextRows.get(key);
@@ -451,8 +457,8 @@ export async function planBaselineDelta(basePlan,nextPlan){
  if(evidenceLost.length)blockers.push({table:'evidence',reason:'superseded_without_evidence',keys:evidenceLost.slice(0,20)});
  const summary=Object.fromEntries(Object.entries(rows).map(([k,v])=>[k,{unchanged:v.unchanged,added:v.added.length,changed:v.changed.length,regressed:v.regressed.length,removed:v.removed.length,immutableChanged:v.immutableChanged.length}]));
  summary.sourceObservations={unchanged:evidence.unchanged,added:evidence.added.length,settled:evidence.settled.length,promoted:evidence.promoted.length,removed:evidence.removed.length,promotionMismatch:evidence.promotionMismatch.length,immutableChanged:evidence.immutableChanged.length,attributionChanged:evidence.attributionChanged.length};
- const delta={tool:'personal-baseline-delta',version:2,readOnly:true,liveExecution:false,basePlanDigest:basePlan.digest,nextPlanDigest:nextPlan.digest,
-  manifests:{base:basePlan.manifestId,next:nextPlan.manifestId},rows:summary,detail:{...rows,sourceObservations:evidence},blockers,safeForCatchUp:blockers.length===0};
+ const delta={tool:'personal-baseline-delta',version:2,readOnly:true,liveExecution:false,basePlanDigest,nextPlanDigest:nextPlan.digest,
+  manifests:{base:baseManifest,next:nextPlan.manifestId},rows:summary,detail:{...rows,sourceObservations:evidence},blockers,safeForCatchUp:blockers.length===0,...extra};
  delta.digest=await sectionDigest(delta);
  return delta;
 }
