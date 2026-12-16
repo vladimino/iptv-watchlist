@@ -1593,6 +1593,9 @@ export const FILES={
  "discovery-prior-generation-proof.mjs": {
   "suite": "core"
  },
+ "discovery-same-generation-e2e.mjs": {
+  "suite": "core"
+ },
  "discovery-fence-collision.mjs": {
   "suite": "core"
  },
