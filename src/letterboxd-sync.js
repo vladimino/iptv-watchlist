@@ -920,10 +920,10 @@ function watchlistBinding() {
 }
 // ADR 0260 decision 8: the bounded blocking key and deadline of an `upstream_cooldown` skip, carried in the slot Event payload and the read model. Only a key shaped like a cooldown key and a parseable deadline survive;
 // it never changes the last success, an outcome or a reason, and an absent block means "not recorded", never "general".
-const boundedBlock = value => (value && typeof value === 'object' && /^[a-z]{3,20}(:[a-z]{3,20})?$/.test(String(value.key || '')) && Number.isFinite(Date.parse(value.until || ''))) ? {key: value.key, until: new Date(Date.parse(value.until)).toISOString()} : null;
+const boundedBlock = value => (value && typeof value === 'object' && /^[a-z]{3,20}(:[a-z]{3,20})?$/.test(String(value.key || '')) && Number.isFinite(Date.parse(value.until || ''))) ? {key: value.key, reason: /^[a-z][a-z0-9_]{1,31}$/.test(String(value.reason || '')) ? value.reason : 'unknown', until: new Date(Date.parse(value.until)).toISOString()} : null;
 const blockOfStop = stop => {
-  const match = /^upstream_cooldown@([a-z]{3,20}(?::[a-z]{3,20})?)@(\d{10,15})/.exec(String(stop || ''));
-  return match ? boundedBlock({key: match[1], until: new Date(Number(match[2])).toISOString()}) : null;
+  const match = /^upstream_cooldown@([a-z]{3,20}(?::[a-z]{3,20})?)@(\d{10,15})@([a-z][a-z0-9_]{1,31})@/.exec(String(stop || ''));
+  return match ? boundedBlock({key: match[1], reason: match[3], until: new Date(Number(match[2])).toISOString()}) : null;
 };
 function namedReason(reason, kinds) {
   const text = String(reason || '');
@@ -945,10 +945,15 @@ function ratingsReceiptOf(payload) {
   if (stated === 'deferred') return {outcome: 'deferred', reason: namedReason(payload.reason, ['challenge', 'http_403', 'upstream_cooldown', 'http_429', 'upstream_blocked'])};
   return {outcome: 'unknown', reason: 'unvalidated'};
 }
-async function watchlistBlock(env, slotKey) {
+// The block is evidence only for THE attempt the read model reports: the closed slot's own Watchlist Event must be a `rate_limited` / `upstream_cooldown` event stamped at that exact attempt time. Any other
+// pairing (a newer open slot, a stale or foreign event) leaves the block unknown (null).
+async function watchlistBlock(env, slotKey, attemptAt) {
   try {
     const row = await first(env, "SELECT payload_json FROM letterboxd_slot_event WHERE slot_key = ? AND type = 'watchlist'", slotKey);
-    return row?.payload_json ? boundedBlock(JSON.parse(row.payload_json).block) : null;
+    if (!row?.payload_json) return null;
+    const payload = JSON.parse(row.payload_json);
+    if (payload.outcome !== 'rate_limited' || payload.reason !== 'upstream_cooldown' || !Number.isFinite(attemptAt) || Date.parse(payload.at || '') !== attemptAt) return null;
+    return boundedBlock(payload.block);
   } catch { return null; }
 }
 async function ratingsReceipt(env, slotKey) {
@@ -1011,7 +1016,7 @@ async function liveSources(env, {slots, lastClosed, ratingsAt, watchlistAt, now 
         const failed = fresh.lastAttemptOutcome && !['committed', 'no_change'].includes(fresh.lastAttemptOutcome) && Number.isFinite(attemptAt) && (!Number.isFinite(successAt) || attemptAt >= successAt);
         if (failed || ['committed', 'no_change'].includes(fresh.lastAttemptOutcome)) { watchlist.lastOutcome = fresh.lastAttemptOutcome; watchlist.reason = fresh.lastAttemptReason || null;
           // The blocking key of a cooldown skip is read from the closed slot's own Event (a bounded, optional field); it is evidence for the reason, never a success and never fabricated.
-          if (watchlist.reason === 'upstream_cooldown' && lastClosed) watchlist.block = await watchlistBlock(env, lastClosed.key); }
+          if (watchlist.reason === 'upstream_cooldown' && lastClosed) watchlist.block = await watchlistBlock(env, lastClosed.key, attemptAt); }
       } else if (fresh.authority === 'epg' || fresh.authority === 'legacy') watchlist.evidence = fresh.authority;
       else { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = fresh.authority || 'unknown'; }
     } catch { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = 'unreadable'; }
@@ -1063,8 +1068,8 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
     slot: {key: current.key, dueAt: iso(current.dueAt), windowEndsAt: iso(current.windowEndsAt), status: slot?.status ?? null, phase: slot?.phase ?? null, instanceId: slot?.instanceId ?? null, closedAt: slot?.closedAt ?? null},
     nextSlot: {key: nextSlot(current.key).key, dueAt: iso(nextSlot(current.key).dueAt)},
     sources: {
-      ratings: {lastSuccessAt: live.ratings.lastSuccessAt, lastOutcome: live.ratings.lastOutcome, ...(live.ratings.reason ? {reason: live.ratings.reason} : {}), ...(live.ratings.evidence ? {evidence: live.ratings.evidence} : {})},
-      watchlist: {lastSuccessAt: live.watchlist.lastSuccessAt, lastOutcome: live.watchlist.lastOutcome, ...(live.watchlist.reason ? {reason: live.watchlist.reason} : {}), ...(live.watchlist.evidence ? {evidence: live.watchlist.evidence} : {}), stale: live.watchlist.evidence === 'unreadable' ? false : !!stale(live.watchlist.lastSuccessAt), warning: live.watchlist.evidence === 'unreadable' ? null : (stale(live.watchlist.lastSuccessAt) ? (live.watchlist.lastSuccessAt ? 'watchlist_stale' : 'watchlist_never_succeeded') : null)}
+      ratings: {lastSuccessAt: live.ratings.lastSuccessAt, lastOutcome: live.ratings.lastOutcome, ...(live.ratings.reason ? {reason: live.ratings.reason} : {}), ...(live.ratings.block ? {block: live.ratings.block} : {}), ...(live.ratings.evidence ? {evidence: live.ratings.evidence} : {})},
+      watchlist: {lastSuccessAt: live.watchlist.lastSuccessAt, lastOutcome: live.watchlist.lastOutcome, ...(live.watchlist.reason ? {reason: live.watchlist.reason} : {}), ...(live.watchlist.block ? {block: live.watchlist.block} : {}), ...(live.watchlist.evidence ? {evidence: live.watchlist.evidence} : {}), stale: live.watchlist.evidence === 'unreadable' ? false : !!stale(live.watchlist.lastSuccessAt), warning: live.watchlist.evidence === 'unreadable' ? null : (stale(live.watchlist.lastSuccessAt) ? (live.watchlist.lastSuccessAt ? 'watchlist_stale' : 'watchlist_never_succeeded') : null)}
     },
     reconciliation: {lastOutcome: lastClosed?.reconciliation ?? null},
     mirror,

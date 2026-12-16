@@ -51,8 +51,8 @@ export function classifyScanFailure(error) {
   // AIR-604 (ADR 0211 decision 5): an enforced shared Letterboxd cooldown sent no request. The existing non-charging `rate_limited` outcome, reason `upstream_cooldown`.
   if (error?.code === 'upstream_cooldown') {
     // ADR 0260 decision 8: the blocking key and deadline of the skip (bounded; absent when the error carries none).
-    const key = /^[a-z]{3,20}(:[a-z]{3,20})?$/.test(String(error.key || '')) ? error.key : null, until = Number.isSafeInteger(error.until) ? new Date(error.until).toISOString() : null;
-    return {outcome: 'rate_limited', reason: 'upstream_cooldown', ...(key && until ? {block: {key, until}} : {})};
+    const key = /^[a-z]{3,20}(:[a-z]{3,20})?$/.test(String(error.key || '')) ? error.key : null, until = Number.isSafeInteger(error.until) ? new Date(error.until).toISOString() : null, reason = /^[a-z][a-z0-9_]{1,31}$/.test(String(error.reason || '')) ? error.reason : 'unknown';
+    return {outcome: 'rate_limited', reason: 'upstream_cooldown', ...(key && until ? {block: {key, reason, until}} : {})};
   }
   if (error?.code === 'challenge') return {outcome: 'unavailable', reason: 'challenge'};
   // `getHTML` reports the HTTP status in its message ("Source HTTP 429: /path"); a typed `status` wins when present. Only the number is read, the message is never stored.

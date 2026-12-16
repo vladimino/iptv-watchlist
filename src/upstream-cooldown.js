@@ -226,12 +226,11 @@ export async function writeLetterboxd(env, signal, setBy, now, {classKey = null,
     const results = await db.batch(statements);
     return {ok: true, key: 'letterboxd', revoked: willRevoke && results[1]?.meta?.changes > 0};
   } catch {
-    // The ATOMIC write failed (a real D1/SQL error). Nothing here is a durable revocation and no write is promised under an outage: first one separate general-only statement that still keeps the longest
-    // deadline and its provenance, then (if that fails too) the incoming signal alone. The caller reports the atomic failure separately from a fallback that landed, and `revocation: 'unconfirmed'` whenever a
-    // revocation was due.
+    // The ATOMIC write failed (a real D1/SQL error). Nothing here is a durable revocation and no write is promised under an outage: exactly ONE separate general-only attempt that keeps the longest
+    // deadline and its provenance. If it fails too nothing else is tried (no shorter incoming-only guard). The caller reports the atomic failure separately from a fallback that landed, and
+    // `revocation: 'unconfirmed'` whenever a revocation was due.
     const unresolved = willRevoke ? {revocation: 'unconfirmed'} : {};
-    try {await db.prepare(generalSql('1')).bind(...generalArgs).run(); return {ok: true, key: 'letterboxd', revoked: false, fallback: 'fold', ...unresolved};} catch { /* the incoming signal alone */ }
-    try {await db.prepare(WRITE_SQL).bind('letterboxd', until, signal.reason, signal.retryAfter, by, now).run(); return {ok: true, key: 'letterboxd', revoked: false, fallback: 'incoming', ...unresolved};} catch {return {ok: false, key: null, revoked: false, ...unresolved};}
+    try {await db.prepare(generalSql('1')).bind(...generalArgs).run(); return {ok: true, key: 'letterboxd', revoked: false, fallback: 'fold', ...unresolved};} catch {return {ok: false, key: null, revoked: false, ...unresolved};}
   }
 }
 
@@ -268,13 +267,13 @@ export function createCoordinator(env, {caller, now = () => Date.now(), traffic:
   let isolationPromise = null;
   const isolation = () => (isolationPromise ||= readIsolation(env)); // read once per coordinator, only in enforce; the live fence of the write statement is the authority
   const remember = (url, response) => {
-    try {if (response && response.headers && typeof response.headers === 'object') context.set(response.headers, {requestUrl: String(url), finalUrl: response.url ? String(response.url) : '', redirected: response.redirected === true ? true : response.redirected === false ? false : null});} catch { /* no context: general */ }
+    try {if (response && response.headers && typeof response.headers === 'object') context.set(response.headers, {requestUrl: String(url), finalUrl: response.url ? String(response.url) : '', redirected: response.redirected === true ? true : response.redirected === false ? false : null, status: Number(response.status)});} catch { /* no context: general */ }
   };
   // The class a RESPONSE belongs to: ONLY when the request and its final URL are the same listed class on the SAME Letterboxd host (letterboxd.com to www.letterboxd.com is not the same), the response was
   // not redirected (`redirected === false`, so a manual-redirect or unknown redirect state is general) and the final URL is present. Anything else is general (null).
   const resolvedClass = key => {
     const ctx = key ? context.get(key) : null;
-    if (!ctx || !ctx.finalUrl || ctx.redirected !== false) return null;
+    if (!ctx || !ctx.finalUrl || ctx.redirected !== false || !(ctx.status >= 200 && ctx.status < 300 || ctx.status >= 400)) return null; // a raw 3xx (manual redirect) never establishes its destination
     try {if (new URL(ctx.requestUrl).hostname !== new URL(ctx.finalUrl).hostname) return null;} catch {return null;}
     const asked = classOfUrl(ctx.requestUrl);
     return asked && asked === classOfUrl(ctx.finalUrl) ? asked : null;

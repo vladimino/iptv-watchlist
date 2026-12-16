@@ -289,10 +289,10 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
   const modes = [{mode: 'observe', from: '2026-12-01T00:00:00Z'}];
   // a complete export: slot 0 and 2 are Diary challenges with a genuine Watchlist (receipt present), slots 1 and 3 are healthy
   const full = (over = {}) => ({window, source: {description: 'L0 slot export', exportedAt: '2026-12-16T10:00:00Z'}, modeHistory: modes,
-    rows: expected.map((e, i) => ({slotKey: e.slotKey, dueAt: e.dueAt, ratings: i % 2 === 0 ? diary : healthy, watchlist: genuine, watchlistAt: new Date(Date.parse(e.dueAt) + 60000).toISOString()})), ...over});
+    rows: expected.map((e, i) => ({slotKey: e.slotKey, dueAt: e.dueAt, ratings: i % 2 === 0 ? diary : healthy, watchlist: genuine, receipt: {eventOutcome: 'no_change', successAt: new Date(Date.parse(e.dueAt) + 60000).toISOString()}, evidence: {plainHeaderChallenge: true, effectiveClass: 'letterboxd:diary', retryAfter: false}})), ...over});
   const supports = Report.evaluate(full());
   assert.equal(supports.status, 'supports'); assert.equal(supports.e1.divergentSlots, 2); assert.equal(supports.coverageComplete, true); assert.equal(supports.activation, false);
-  assert.equal(supports.slots[0].actual, 'unknown', 'without the cooldown fact the actual side is reported unknown'); assert.match(supports.slots[0].hypothetical, /not skipped/);
+  assert.equal(supports.slots[0].actual, 'unknown', 'without the cooldown fact the actual side is reported unknown'); assert.equal(supports.slots[0].hypothetical, 'diary_class_row');
   assert.match(Report.markdown(supports), /Activation: false/);
   // every gap is `insufficient`, never `supports`
   const insufficient = (label, input, reason) => { const r = Report.evaluate(input); assert.equal(r.status, 'insufficient', label); assert.ok(r.reasons.includes(reason), label + ': ' + r.reasons); assert.equal(r.coverageComplete, false, label); };
@@ -311,10 +311,27 @@ for (const [name, opts] of [['the switch off', {isolation: 'off'}], ['the column
   const enforced = Report.evaluate(full({modeHistory: [{mode: 'enforce', from: '2026-12-01T00:00:00Z'}]}));
   assert.equal(enforced.status, 'insufficient'); assert.ok(enforced.reasons.includes('e1_unreachable_option_b_stays_inert'));
   // genuine outcome without a receipt (or with a contrary reason) is unknown, never observed
-  const noReceipt = Report.evaluate(full({rows: full().rows.map(({watchlistAt, ...r}) => r)}));
+  const noReceipt = Report.evaluate(full({rows: full().rows.map(({receipt, ...r}) => r)}));
   assert.equal(noReceipt.status, 'insufficient'); assert.equal(noReceipt.e2.unknown, 2);
   const inconsistent = Report.evaluate(full({rows: full().rows.map(r => ({...r, watchlist: {outcome: 'committed', reason: 'http_429'}}))}));
   assert.equal(inconsistent.e2.observed, 0);
+  // Controller delta HOLD P1.4a: an expected row with a missing/unfinished/unrecognised Diary outcome is an explicit unknown slot and keeps coverage incomplete
+  for (const [label, ratings] of [['missing ratings', {}], ['blocked without a reason', {outcome: 'blocked', reason: ''}], ['unfinished', {outcome: 'running', reason: ''}], ['unknown outcome', {outcome: 'weird', reason: 'x'}]]) {
+    const r = Report.evaluate(full({rows: full().rows.map((row, i) => i === 1 ? {...row, ratings} : row)}));
+    assert.notEqual(r.status, 'supports', label); assert.equal(r.coverageComplete, false, label); assert.equal(r.e2.unknown, 1, label);
+  }
+  insufficient('conflicting mode history', full({modeHistory: [{mode: 'observe', from: '2026-12-01T00:00:00Z'}, {mode: 'enforce', from: '2026-12-01T00:00:00Z'}]}), 'mode_history_conflict');
+  insufficient('export before the window end', full({source: {description: 'L0', exportedAt: '2026-12-10T12:00:00Z'}}), 'export_precedes_window_end');
+  // a phase timestamp alone is not a receipt; a wrong event outcome or a non-empty reason is not a genuine commit/no-change
+  for (const [label, receipt] of [['event outcome mismatch', {eventOutcome: 'committed', successAt: '2026-12-10T05:00:00Z'}], ['success before the due time', {eventOutcome: 'no_change', successAt: '2026-12-01T00:00:00Z'}], ['commit without a snapshot', {eventOutcome: 'committed', successAt: '2026-12-11T00:00:00Z'}]]) {
+    const r = Report.evaluate(full({rows: full().rows.map(row => ({...row, receipt, watchlist: label === 'commit without a snapshot' ? {outcome: 'committed', reason: ''} : row.watchlist}))}));
+    assert.equal(r.e2.observed, 0, label); assert.notEqual(r.status, 'supports', label);
+  }
+  // the hypothetical class is derived from the decision-5 facts, never from the slot reason alone
+  for (const [label, evidence, expectation] of [['no facts', undefined, 'unknown'], ['combined 429/Retry-After', {plainHeaderChallenge: true, effectiveClass: 'letterboxd:diary', retryAfter: true}, 'general_row'], ['body-only', {plainHeaderChallenge: false, effectiveClass: 'letterboxd:diary', retryAfter: false}, 'general_row'], ['redirected', {plainHeaderChallenge: true, effectiveClass: 'general', retryAfter: false}, 'general_row']]) {
+    const r = Report.evaluate(full({rows: full().rows.map(row => ({...row, evidence}))}));
+    assert.equal(r.slots[0].hypothetical, expectation, label); assert.notEqual(r.status, 'supports', label + ': E1 needs the established class');
+  }
   // unknown (a cooldown skip) is never the absence of contrary evidence; a real contrary slot revokes
   const skipped = Report.evaluate(full({rows: full().rows.map((r, i) => i === 2 ? {...r, watchlist: {outcome: 'rate_limited', reason: 'upstream_cooldown'}} : r)}));
   assert.equal(skipped.status, 'insufficient'); assert.equal(skipped.e2.unknown, 1);
@@ -445,5 +462,45 @@ const CLASSROW = until => `INSERT INTO upstream_cooldown VALUES ('letterboxd:dia
   const old = world({staged: false});
   await request(old.env, WATCH, answer(WATCH, 429, {'retry-after': '60'}));
   assert.equal(old.batches.at(-1).length, 1, 'a genuine old schema sends the general statement only');
+}
+// ---- 14. review round 2 (Controller delta HOLD) --------------------------------------------------------------------------------------------------------
+{ // P1.2a a raw manual-redirect response (status 3xx, redirected=false, response.url equal to the ORIGINAL url, a Location header) never establishes its destination: general, and it revokes
+  for (const status of [301, 302, 307, 308]) {
+    const w = world({isolation: 'on'});
+    await request(w.env, DIARY, answer(DIARY, status, {...CHALLENGE, location: 'https://letterboxd.com/demo-user/'}, {redirected: false}));
+    assert.deepEqual(rows(w.file).map(x => x.scope), ['letterboxd'], status + ': a raw redirect with a header challenge writes the general row only');
+  }
+  const w = world({isolation: 'on', rows: CLASSROW(NOW + 800000)});
+  await request(w.env, DIARY, answer(DIARY, 302, {location: '/x/', 'retry-after': '90'}, {redirected: false}));
+  assert.equal(iso(w.file).resource_isolation, 'on', 'a raw redirect carries no signal by itself (no revocation without a cooldown signal)');
+  const w3 = world({isolation: 'on', rows: CLASSROW(NOW + 800000)});
+  await request(w3.env, WATCH, answer(WATCH, 302, {...CHALLENGE, location: '/login/'}, {redirected: false}));
+  assert.equal(iso(w3.file).resource_isolation, 'off', 'escalation by an unresolved (raw redirect) signal with an active class row revokes');
+}
+{ // P1.3a the atomic batch AND the single fold both fail: exactly one fold attempt, no incoming-only substitute, the class deadline and the actual rows survive, revocation unconfirmed
+  const w = world({isolation: 'on', rows: CLASSROW(NOW + 900000)});
+  const before = rows(w.file), statements = [];
+  const d = {prepare: s => ({bind: (...a) => ({text: s, args: a, run: async () => {statements.push('run:' + s.slice(0, 40)); throw new Error('D1_ERROR: down');}}), run: async () => {throw new Error('down');}}), batch: async b => {statements.push('batch:' + b.length); throw new Error('D1_ERROR: down');}};
+  const out = await U.writeLetterboxd({DB: d}, {reason: 'rate_limited', seconds: 60, retryAfter: 60}, 'sib', NOW, {revoke: true, isolation: {state: 'on', revision: 1}});
+  assert.deepEqual([out.ok, out.revocation, out.fallback], [false, 'unconfirmed', undefined]);
+  assert.deepEqual(statements.map(x => x.split(':')[0]), ['batch', 'run'], 'one atomic batch, then exactly one general-only fold attempt: no incoming-only third write');
+  assert.deepEqual(rows(w.file), before, 'the actual historical rows are untouched');
+  assert.deepEqual(iso(w.file), {mode: 'enforce', revision: 1, resource_isolation: 'on'}, 'no durable revocation was made');
+  const status = await Op.execute('status', {binding: w.db, now: NOW}); assert.equal(status.receipt.valid, false, 'the receipt does not exist while the switch is on');
+}
+
+{ // P1.5a the actual reverse/general consumer boundary: the strict read of the Letterboxd reverse transport sees a class row (any switch state) and a general row, and sends nothing; a clear table sends
+  const {createReverseTransport} = await import('../src/letterboxd-reverse-transport.js');
+  const fake = (calls) => async url => {calls.push(String(url)); return {status: 200, headers: {get: () => null}, body: null, text: async () => '<html><body></body></html>'};};
+  for (const [label, scope, isolation] of [['class row, switch on', 'letterboxd:diary', 'on'], ['class row, switch off', 'letterboxd:diary', 'off'], ['general row', 'letterboxd', 'off']]) {
+    const until = Date.now() + 120000, w = world({isolation, rows: `INSERT INTO upstream_cooldown VALUES ('${scope}', ${until}, 'challenge', NULL, 'diary', ${NOW})`});
+    const calls = [], coordinator = U.createCoordinator(w.env, {caller: 'reverse-test', traffic: false});
+    const out = await createReverseTransport({authorized: true, fetchImpl: fake(calls), coordinator, env: w.env}).readState({tmdb: '10750'});
+    assert.deepEqual([out.stop, out.reason, out.until], [true, 'upstream_cooldown', until], label + ': stopped with the row deadline');
+    assert.equal(calls.length, 0, label + ': no request sent');
+  }
+  const w = world({isolation: 'on'}), calls = [], coordinator = U.createCoordinator(w.env, {caller: 'reverse-test', traffic: false});
+  await createReverseTransport({authorized: true, fetchImpl: fake(calls), coordinator, env: w.env}).readState({tmdb: '10750'});
+  assert.ok(calls.length >= 1, 'no active row: the read-only composition proceeds');
 }
 console.log('upstream-cooldown-resource-class: ok');

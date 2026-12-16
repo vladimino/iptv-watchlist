@@ -24,10 +24,10 @@ function diaryHandoff(own, now) {
   }
   return {outcome: 'error', reason: diaryOutcome === 'failed' ? 'diary_failed' : 'diary_unconfirmed'};
 }
-// ADR 0260 decision 8: the bounded blocking key and deadline of an `upstream_cooldown` skip, parsed from a Diary stop reason (`upstream_cooldown@<key>@<untilMs>_page_N`). Absent when the stop reason carries none.
+// ADR 0260 decision 8: the bounded blocking key and deadline of an `upstream_cooldown` skip, parsed from a Diary stop reason (`upstream_cooldown@<key>@<untilMs>@<reason>@_page_N`). Absent when the stop reason carries none.
 const blockOfStop = stop => {
-  const match = /^upstream_cooldown@([a-z]{3,20}(?::[a-z]{3,20})?)@(\d{10,15})/.exec(String(stop || ''));
-  return match ? {key: match[1], until: new Date(Number(match[2])).toISOString()} : null;
+  const match = /^upstream_cooldown@([a-z]{3,20}(?::[a-z]{3,20})?)@(\d{10,15})@([a-z][a-z0-9_]{1,31})@/.exec(String(stop || ''));
+  return match ? {key: match[1], reason: match[3], until: new Date(Number(match[2])).toISOString()} : null;
 };
 function outcomeOfError(run, now) {
   const stop = String(run?.diary?.stopReason || '');

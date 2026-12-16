@@ -10,11 +10,12 @@
 //      one unknown slot makes the coverage incomplete and the status `insufficient`; any `contrary` slot makes it `contrary` (the revocation condition of the ADR).
 //
 // Input: ONE JSON object from an authorized L0 read, never a bare array (an unbounded export cannot be told from a truncated one):
-//   {window:{from,to}, source:{description, exportedAt}, modeHistory:[{mode, from}], rows:[{slotKey, dueAt, ratings:{outcome,reason}, watchlist:{outcome,reason}, watchlistAt?, actual?:{scope,reason,setBy,untilAt}}]}
+//   {window:{from,to}, source:{description, exportedAt}, modeHistory:[{mode, from}], rows:[{slotKey, dueAt, ratings:{outcome,reason}, watchlist:{outcome,reason}, receipt?:{eventOutcome, successAt, snapshotVersion?}, evidence?:{plainHeaderChallenge, effectiveClass, retryAfter}, actual?:{scope,reason,setBy,untilAt}}]}
 // The window is explicit and dated. Every slot the cadence (04:30, 10:30, 16:30, 22:30 Europe/Madrid) puts in it must be present exactly once, with the expected key and due time; a missing,
 // duplicate, malformed or truncated row, a missing source/exportedAt, or a mode history that does not cover the window makes the coverage incomplete and the status `insufficient`
 // (never `supports`). "Pre-enforcement" is derived from the mode history (the mode in force at the due time is not `enforce`), never assumed. A genuine Watchlist outcome (`committed` /
-// `no_change`) counts only with a `watchlistAt` receipt at or after the due time and a non-contrary reason; otherwise the slot is `unknown`. `actual` is the cooldown fact the slot really
+// `no_change`) counts only with its receipt (`receipt`: the slot Event outcome, the snapshot version for a commit and the last success, at or after the due time) and an empty reason; otherwise the slot is `unknown`.
+// A Diary outcome that is missing, unfinished or unrecognised is an explicit `unknown` slot. The hypothetical class comes from the decision-5 facts of the slot (`evidence`); without them it is `unknown`. `actual` is the cooldown fact the slot really
 // produced (read from the cooldown rows/writers); a slot without it reports `actual: unknown` next to the hypothetical classification, which is always labelled hypothetical.
 // The L0 export (read-only): see docs/runbooks/letterboxd-sync.md (slot rows + their ratings/watchlist events + the mode history of upstream_coordination evidence).
 // Usage: node scripts/letterboxd-resource-class-evidence-report.mjs [--format json|markdown] file
@@ -27,6 +28,16 @@ const text=value=>typeof value==='string'?value:'';
 export function normalizeRow(row){
  const ratings=row.ratings||{outcome:row.ratings_outcome,reason:row.ratings_reason},watchlist=row.watchlist||{outcome:row.watchlist_outcome,reason:row.watchlist_reason};
  return {slotKey:text(row.slotKey||row.slot_key),dueAt:text(row.dueAt||row.due_at),ratings:{outcome:text(ratings?.outcome),reason:text(ratings?.reason)},watchlist:{outcome:text(watchlist?.outcome),reason:text(watchlist?.reason)}};
+}
+const KNOWN_DIARY=new Set(['rate_limited','error','interrupted','deferred','skipped']);
+// healthy (a completed Diary run), challenge, other (a known non-challenge outcome) or unknown (missing, unfinished or unrecognised).
+export function diaryKind(row){
+ const {outcome,reason}=row.ratings;
+ if(outcome==='finished'&&reason==='')return 'healthy';
+ if(outcome==='blocked'&&/^challenge/.test(reason))return 'challenge';
+ if(outcome==='blocked'&&/^(http_403|upstream_blocked)/.test(reason))return 'other';
+ if(KNOWN_DIARY.has(outcome)&&reason!=='')return 'other';
+ return 'unknown';
 }
 export const diaryChallenged=row=>row.ratings.outcome==='blocked'&&/^challenge/.test(row.ratings.reason);
 // One challenged slot: observed | contrary | unknown (E2).
@@ -63,6 +74,8 @@ export function evaluate(input){
  const history=Array.isArray(body.modeHistory)?body.modeHistory.filter(e=>e&&['off','observe','enforce'].includes(e.mode)&&iso(e.from)).sort((x,y)=>Date.parse(x.from)-Date.parse(y.from)):[];
  const historyOk=Array.isArray(body.modeHistory)&&history.length>0&&history.length===body.modeHistory.length&&windowOk&&Date.parse(history[0].from)<=from;
  if(!historyOk)note('mode_history_missing_or_does_not_cover_the_window');
+ if(new Set(history.map(e=>Date.parse(e.from))).size!==history.length)note('mode_history_conflict');
+ if(windowOk&&iso(body.source?.exportedAt)&&Date.parse(body.source.exportedAt)<to)note('export_precedes_window_end');
  const rawRows=Array.isArray(body.rows)?body.rows:[];
  if(!Array.isArray(body.rows))note('rows_missing');
  const expected=windowOk?expectedSlots(from,to):[];
@@ -72,7 +85,7 @@ export function evaluate(input){
   const row=normalizeRow(raw);
   if(!SLOT_KEY.test(row.slotKey)||!iso(row.dueAt)){note('malformed_row');continue;}
   if(byKey.has(row.slotKey)){note('duplicate_slot_key');byKey.get(row.slotKey).duplicate=true;continue;}
-  byKey.set(row.slotKey,{row,watchlistAt:text(raw.watchlistAt),actual:raw.actual&&typeof raw.actual==='object'?raw.actual:null,duplicate:false});
+  byKey.set(row.slotKey,{row,receipt:raw.receipt&&typeof raw.receipt==='object'?raw.receipt:null,evidence:raw.evidence&&typeof raw.evidence==='object'?raw.evidence:null,actual:raw.actual&&typeof raw.actual==='object'?raw.actual:null,duplicate:false});
  }
  const known=new Set(expected.map(slot=>slot.slotKey));
  for(const key of byKey.keys())if(windowOk&&!known.has(key))note('row_outside_the_expected_cadence_or_window');
@@ -85,18 +98,23 @@ export function evaluate(input){
   const {row}=entry;
   if(Date.parse(row.dueAt)!==Date.parse(slot.dueAt)){note('slot_due_time_mismatch');continue;}
   if(entry.duplicate)continue;
-  if(!diaryChallenged(row))continue;
+  const diary=diaryKind(row);
+  if(diary==='healthy'||diary==='other')continue;
   const mode=historyOk?modeAt(history,Date.parse(slot.dueAt)):null;
-  let verdict=classifySlot(row);
-  // a genuine outcome needs its receipt and a reason that does not contradict it
-  if(verdict==='observed'&&!(iso(entry.watchlistAt)&&Date.parse(entry.watchlistAt)>=Date.parse(slot.dueAt)&&!CONTRARY_REASONS.test(row.watchlist.reason)))verdict='unknown';
-  slots.push({slotKey:slot.slotKey,dueAt:slot.dueAt,verdict,mode,preEnforcement:mode!==null&&mode!=='enforce',actual:entry.actual?{scope:text(entry.actual.scope),reason:text(entry.actual.reason),setBy:text(entry.actual.setBy),untilAt:text(entry.actual.untilAt)}:'unknown',
-   hypothetical:'diary class row only; the Watchlist request is not skipped'});
+  // an unrecognised or missing Diary outcome is an explicit unknown slot, never a silent healthy one
+  let verdict=diary==='challenge'?classifySlot(row):'unknown';
+  // a genuine Watchlist outcome counts only with its real receipt (the slot Event of that outcome and the snapshot/last-success it produced, at or after the due time) and an empty reason
+  const receipt=entry.receipt;
+  const proven=receipt&&receipt.eventOutcome===row.watchlist.outcome&&iso(receipt.successAt)&&Date.parse(receipt.successAt)>=Date.parse(slot.dueAt)&&(row.watchlist.outcome!=='committed'||Number.isInteger(receipt.snapshotVersion))&&row.watchlist.reason==='';
+  if(verdict==='observed'&&!proven)verdict='unknown';
+  const ev=entry.evidence;
+  const hypothetical=!ev?'unknown':(ev.plainHeaderChallenge===true&&ev.effectiveClass==='letterboxd:diary'&&ev.retryAfter===false)?'diary_class_row':'general_row';
+  slots.push({slotKey:slot.slotKey,dueAt:slot.dueAt,verdict,mode,preEnforcement:mode!==null&&mode!=='enforce',hypothetical,actual:entry.actual?{scope:text(entry.actual.scope),reason:text(entry.actual.reason),setBy:text(entry.actual.setBy),untilAt:text(entry.actual.untilAt)}:'unknown'});
  }
  const count=verdict=>slots.filter(slot=>slot.verdict===verdict).length;
- const e1=slots.filter(slot=>slot.verdict==='observed'&&slot.preEnforcement);
+ const e1=slots.filter(slot=>slot.verdict==='observed'&&slot.preEnforcement&&slot.hypothetical==='diary_class_row');
  const e2={observed:count('observed'),contrary:count('contrary'),unknown:count('unknown')};
- const coverageComplete=gaps.length===0&&expected.length>0;
+ const coverageComplete=gaps.length===0&&expected.length>0&&e2.unknown===0;
  const status=slots.length===0&&gaps.length===0?'no_evidence':e2.contrary>0?'contrary':!coverageComplete||e2.unknown>0||e1.length===0?'insufficient':'supports';
  const reasons=[...gaps];
  if(windowOk&&!expected.length)reasons.push('window_holds_no_slot');
@@ -112,7 +130,7 @@ export function markdown(report){
  const out=['## Letterboxd resource-class evidence (passive, ADR 0260)','',`Window ${report.window?report.window.from+' .. '+report.window.to:'unknown'}; source ${report.source||'unknown'}; slots read ${report.slotsRead} of ${report.expectedSlots} expected; Diary challenge slots ${report.diaryChallengeSlots}. Status: **${report.status}**. Activation: false (owner decision).`,'',
   `E1 divergent slots (pre-enforcement): ${report.e1.divergentSlots}. E2: observed ${report.e2.observed}, contrary ${report.e2.contrary}, unknown ${report.e2.unknown}; coverage complete: ${report.coverageComplete}.`,''];
  if(report.reasons.length)out.push('Reasons: '+report.reasons.join(', ')+'.','');
- out.push('| Slot | Verdict (hypothetical) | Mode | Pre-enforcement | Actual |','| --- | --- | --- | --- | --- |',...report.slots.map(slot=>`| ${slot.slotKey} | ${slot.verdict} | ${slot.mode??'unknown'} | ${slot.preEnforcement} | ${slot.actual==='unknown'?'unknown':slot.actual.scope+' '+slot.actual.reason} |`),'',`Label: ${report.label}. ${report.history}.`);
+ out.push('| Slot | Verdict | Hypothetical class | Mode | Pre-enforcement | Actual |','| --- | --- | --- | --- | --- | --- |',...report.slots.map(slot=>`| ${slot.slotKey} | ${slot.verdict} | ${slot.hypothetical} | ${slot.mode??'unknown'} | ${slot.preEnforcement} | ${slot.actual==='unknown'?'unknown':slot.actual.scope+' '+slot.actual.reason} |`),'',`Label: ${report.label}. ${report.history}.`);
  return out.join('\n')+'\n';
 }
 export function parseArgs(argv){

@@ -84,6 +84,7 @@ const cooldown=()=>db.sql('SELECT scope, until_at, reason, retry_after_s, set_by
 const control=()=>db.sql('SELECT mode, revision, resource_isolation FROM upstream_coordination')[0];
 const current=()=>db.sql('SELECT version, film_count, last_success_at, last_attempt_at, last_attempt_outcome FROM watchlist_current')[0];
 const watchlistEvent=key=>JSON.parse(db.sql("SELECT payload_json FROM letterboxd_slot_event WHERE slot_key='"+key+"' AND type='watchlist'")[0].payload_json);
+const plain=value=>JSON.parse(JSON.stringify(value??null)); // the model comes from the bundle's realm
 const WL_URL='https://letterboxd.com/demo-user/watchlist/',DIARY_URL='https://letterboxd.com/demo-user/diary/';
 const wlRequests=()=>fetched.filter(u=>/\/demo-user\/watchlist\//.test(u)).length;
 const diaryRequests=()=>fetched.filter(u=>/\/demo-user\/diary\//.test(u));
@@ -149,5 +150,37 @@ const classRow=cooldown()[0];
  const rows=cooldown(); assert.deepEqual(rows.map(r=>r.scope),['letterboxd','letterboxd:diary'],'no new class row');
  assert.equal(rows[0].reason,'challenge'); assert.equal(rows[0].until_at,T('2026-11-22T03:41:00Z')+900000);
  assert.equal(wlRequests(),0,'with the switch off and a general row the Watchlist is skipped again: today\'s behaviour is the fallback');
+}
+
+// 6. block metadata {key, reason, until} on the real slot Event and the read model: the GENERAL skip of the slot above
+const GENERAL_UNTIL=new Date(T('2026-11-22T03:41:00Z')+900000).toISOString();
+{
+ const event=watchlistEvent('2026-11-22T0430');
+ assert.deepEqual([event.outcome,event.reason],['rate_limited','upstream_cooldown'],'the outcome reason stays the skip category');
+ assert.deepEqual(plain(event.block),{key:'letterboxd',reason:'challenge',until:GENERAL_UNTIL},'the actual guard row: key, its own reason, its deadline');
+ const model=await LetterboxdSync.readModel(env,{now:T('2026-11-22T03:50:00Z')});
+ assert.equal(model.sources.watchlist.reason,'upstream_cooldown');
+ assert.deepEqual(plain(model.sources.watchlist.block),{key:'letterboxd',reason:'challenge',until:GENERAL_UNTIL},'the read model pairs the block with the same attempt');
+ // an Event stamped at another time than the reported attempt (a stale or foreign pairing) must NOT supply the block
+ db.sql("UPDATE letterboxd_slot_event SET payload_json=json_set(payload_json,'$.at','2026-11-22T03:30:00.000Z') WHERE slot_key='2026-11-22T0430' AND type='watchlist'");
+ const newer=await LetterboxdSync.readModel(env,{now:T('2026-11-22T03:50:00Z')});
+ assert.equal(newer.sources.watchlist.block??null,null,'a mismatched attempt leaves the block unknown');
+}
+
+// 7. the LOCAL (class) skip: an active class row skips only the Diary page, with its own key and reason; the Watchlist is sent and the Event carries no Watchlist block
+{
+ const until=T('2026-11-22T09:30:00Z')+3600000;
+ db.sql("INSERT INTO upstream_cooldown (scope, until_at, reason, retry_after_s, set_by, updated_at) VALUES ('letterboxd:diary', "+until+", 'challenge', NULL, 'diary-old', "+T('2026-11-22T09:00:00Z')+") ON CONFLICT(scope) DO UPDATE SET until_at=excluded.until_at, reason=excluded.reason, set_by=excluded.set_by, updated_at=excluded.updated_at");
+ diaryAnswer=null; watchlistAnswer=null; fetched.length=0;
+ await slot(T('2026-11-22T09:40:00Z'));
+ assert.equal(diaryRequests().length,0,'the class row skipped the Diary page: no request');
+ const ratings=JSON.parse(db.sql("SELECT payload_json FROM letterboxd_slot_event WHERE slot_key='2026-11-22T1030' AND type='ratings'")[0].payload_json);
+ assert.deepEqual([ratings.outcome,ratings.reason],['rate_limited','upstream_cooldown']);
+ assert.deepEqual(plain(ratings.block),{key:'letterboxd:diary',reason:'challenge',until:new Date(until).toISOString()},'exact key, reason and expiry of the local row');
+ assert.equal(watchlistEvent('2026-11-22T1030').block??null,null,'a committed/no_change Watchlist carries no block');
+ assert.ok(wlRequests()>=1,'the Watchlist was sent (the class row does not block it)');
+ const model=await LetterboxdSync.readModel(env,{now:T('2026-11-22T09:50:00Z')});
+ assert.deepEqual(plain(model.sources.ratings.block),{key:'letterboxd:diary',reason:'challenge',until:new Date(until).toISOString()});
+ assert.equal(model.sources.watchlist.block??null,null);
 }
 console.log('letterboxd-sync-resource-class: ok');

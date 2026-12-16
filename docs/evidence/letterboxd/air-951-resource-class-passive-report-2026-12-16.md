@@ -1,6 +1,6 @@
 # AIR-951 resource-class passive evidence report — 16 December 2026
 
-[AIR-951](https://trello.com/c/8afyVxpR) · [ADR 0260](../../adr/0260-letterboxd-resource-class-cooldown.md) · dated 16 Dec 2026, passive and read-only. No upstream request, production write, mode change or Scheduled Task was made for it.
+[AIR-951](https://trello.com/c/8afyVxpR) · [ADR 0260](../../adr/0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md) · dated 16 Dec 2026, passive and read-only. No upstream request, production write, mode change or Scheduled Task was made for it.
 
 ## Result: INSUFFICIENT EVIDENCE (no `supports`, no activation)
 
@@ -16,4 +16,4 @@ Status: `insufficient`; `coverageComplete: false`; E1 and E2 unknown. Unknown is
 
 ## Closing the gap
 
-The Controller (or an owner-authorized L0 read) exports the slot rows with their ratings/watchlist events, receipts and the mode history for a dated window into the input shape documented in the script header, and runs the script. Until such a report returns `supports` and the owner accepts it, the staged migration stays unnumbered and unapplied and the switch stays off. This document is the report artifact; the script is the evidence tool.
+The Controller (or an owner-authorized L0 read) can export the slot rows with their ratings/watchlist events, receipts, decision-5 facts and the mode history for a dated window into the input shape documented in the script header, and run the script. This does not gate schema delivery: numbering and applying the staged package stay separate owner-gated steps that need no E1 result, and the switch-on is a further, separately gated activation that the owner decides after reading a report. This document is the report artifact; the script is the evidence tool.
