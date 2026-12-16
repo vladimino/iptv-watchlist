@@ -377,7 +377,8 @@ function adminDetail(view) {
   const other = kind === 'film'
     ? adminStatus('метаданные', record.metadata?.status) + (record.metadata?.nextAction && record.metadata.nextAction !== 'none' ? `<span class="admin-status admin-status-plain">следующий шаг: ${adminEscape(record.metadata.nextAction)}</span>` : '') + adminOutsideStatus('отпечаток') + adminOutsideStatus('прогноз')
     : '';
-  const filmForm = kind === 'film' ? adminTitleForm(record) : '';
+  const navigation = kind === 'film' ? adminNavigation(view) : null;
+  const filmForm = kind === 'film' ? adminTitleForm(record, navigation) : '';
   const aliasBlock = adminAliases(record, kind);
   const conflictBlock = `<details class="admin-conflicts"><summary>Конфликты локализации</summary>${conflicts ? `<ul>${conflicts}</ul>` : '<p class="muted">Конфликтов локализации нет. Неоднозначная идентичность и конфликт внешнего id показаны отдельно.</p>'}</details>`;
   const diagnostics = kind === 'person'
@@ -385,7 +386,7 @@ function adminDetail(view) {
     : `${aliasBlock}${conflictBlock}${adminFilmTechnical(record)}`;
   const filmTail = kind === 'film' ? `<h3>Другие статусы</h3><div class="admin-badges">${other}</div><p class="muted admin-outside-note">Отпечаток и прогноз хранятся вне опубликованной программы и этим чтением не читаются.</p>` : '';
   const filmJournal = kind === 'film' ? adminTitleJournal(record) : '';
-  const filmMetadata = kind === 'film' ? adminFilmMetadataSection(record) : '';
+  const filmMetadata = kind === 'film' ? adminFilmMetadataSection(record, navigation && navigation.canonicalId) : '';
   const personForm = kind === 'person' ? adminNameForm(record) : '';
   const provenance = kind === 'film'
     ? `<p class="admin-provenance">Происхождение локализации: ${adminEscape(record.localization?.source || record.localization?.provenance?.authority || 'не указано')}. Происхождение идентичности: ${adminEscape(record.identity?.source || 'не указано')}.</p>`
@@ -520,7 +521,16 @@ function adminChoiceSource(review, value) {
   return provenance.source || provenance.authority || '';
 }
 
-function adminTitleForm(record) {
+// The verified canonical navigation identity of the card on screen (canonical Film, the id the URL asked for, redirect lineage). It is kept apart from the command subject:
+// the title command still targets the snapshot record, while readback correlation also recognises the canonical URL of that same card.
+function adminNavigation(view) {
+  const detail = view && view.canonicalDetail;
+  if (!detail || (detail.verdict !== 'found' && detail.verdict !== 'redirected') || typeof detail.filmId !== 'string') return null;
+  const ids = [view.id, detail.filmId].concat(Array.isArray(detail.redirectedFrom) ? detail.redirectedFrom : []).filter(item => typeof item === 'string' && item);
+  return {canonicalId: detail.filmId, ids: Array.from(new Set(ids))};
+}
+
+function adminTitleForm(record, navigation) {
   const review = record.titleReview;
   if (!review || !review.version || !record.storedId) return '';
   const current = adminFilmCurrentTitle(review);
@@ -534,7 +544,7 @@ function adminTitleForm(record) {
   const picker = options
     ? `<fieldset><legend>Варианты</legend><div class="title-review-options">${options}</div></fieldset>`
     : '<p class="muted">Нет варианта с подтверждённым русским происхождением. Введите название.</p>';
-  return `<section class="title-review" aria-labelledby="title-review-title"><h3 id="title-review-title">Название</h3><form data-title-review data-film-id="${adminEscape(review.filmId || '')}" data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}"><p class="title-review-current">Сейчас: <b>${adminEscape(current || 'нет')}</b></p><p class="muted">«Добавить вариант» не меняет предпочтительное название. «Сделать предпочтительным» меняет его в карточках и поиске.</p>${picker}<label>Название <input type="text" name="manual" maxlength="200" autocomplete="off" data-title-manual></label><p class="title-review-preview" data-title-preview aria-live="polite" hidden></p><label>Основание, необязательно <textarea name="basis" maxlength="500" rows="2"></textarea></label><div class="title-review-actions"><button type="submit" data-title-add data-title-effect="add_alias">Добавить вариант</button><button type="submit" data-title-promote data-title-effect="promote">Сделать предпочтительным</button></div><p class="title-review-result" data-title-result role="status" tabindex="-1"></p></form></section>`;
+  return `<section class="title-review" aria-labelledby="title-review-title"><h3 id="title-review-title">Название</h3><form data-title-review data-film-id="${adminEscape(review.filmId || '')}"${navigation ? ` data-canonical-id="${adminEscape(navigation.canonicalId)}" data-nav-ids="${adminEscape(navigation.ids.join(' '))}"` : ''} data-stored-id="${adminEscape(record.storedId)}" data-version="${adminEscape(review.version)}" data-current="${adminEscape(current)}"><p class="title-review-current">Сейчас: <b>${adminEscape(current || 'нет')}</b></p><p class="muted">«Добавить вариант» не меняет предпочтительное название. «Сделать предпочтительным» меняет его в карточках и поиске.</p>${picker}<label>Название <input type="text" name="manual" maxlength="200" autocomplete="off" data-title-manual></label><p class="title-review-preview" data-title-preview aria-live="polite" hidden></p><label>Основание, необязательно <textarea name="basis" maxlength="500" rows="2"></textarea></label><div class="title-review-actions"><button type="submit" data-title-add data-title-effect="add_alias">Добавить вариант</button><button type="submit" data-title-promote data-title-effect="promote">Сделать предпочтительным</button></div><p class="title-review-result" data-title-result role="status" tabindex="-1"></p></form></section>`;
 }
 
 // The command that was posted and whose outcome is still unknown. A refresh replaces the card and
@@ -752,6 +762,11 @@ function adminViewMatchesRecord(view, kind, ids) {
 
 // A readback that returns after the owner has opened another record must not paint this command
 // onto that record. The command stays until its own card is on screen.
+function adminFormNavIds(form) {
+  const raw = form && form.dataset && form.dataset.navIds;
+  return raw ? raw.split(' ').filter(Boolean) : [];
+}
+
 function adminTitleSurface(kept) {
   const pending = adminTitlePending;
   if (!pending || !kept || pending.command.requestId !== kept.requestId || pending.storedId !== (kept.storedId || pending.storedId)) return null;
@@ -759,7 +774,7 @@ function adminTitleSurface(kept) {
   const form = detail && detail.querySelector('[data-title-review]');
   if (!form || form.dataset.storedId !== pending.storedId) return null;
   if (kept.filmId && form.dataset.filmId && form.dataset.filmId !== kept.filmId) return null;
-  const ids = [pending.storedId, form.dataset.filmId, kept.filmId].filter(Boolean);
+  const ids = [pending.storedId, form.dataset.filmId, kept.filmId].concat(adminFormNavIds(form)).filter(Boolean);
   if (!adminUrlMatches('film', ids)) return null;
   return form;
 }
@@ -767,8 +782,10 @@ function adminTitleSurface(kept) {
 function adminFinishUnknownTitle(kept, view) {
   const form = adminTitleSurface(kept);
   if (!form) return;
-  const ids = [form.dataset.storedId, form.dataset.filmId, kept.filmId].filter(Boolean);
+  const ids = [form.dataset.storedId, form.dataset.filmId, kept.filmId].concat(adminFormNavIds(form)).filter(Boolean);
   if (!adminViewMatchesRecord(view, 'film', ids)) return;
+  // A canonical card is only the same card when the read now proves the same canonical Film; another Film's detail never paints this command's result.
+  if (form.dataset.canonicalId && !(view.canonicalDetail && view.canonicalDetail.filmId === form.dataset.canonicalId)) return;
   const result = form.querySelector('[data-title-result]');
   if (adminTitleReviewLanded(kept, view)) {
     adminTitleDrop();

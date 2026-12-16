@@ -1940,6 +1940,9 @@ export const FILES={
  "admin-canonical-page.mjs": {
   "suite": "core"
  },
+ "admin-canonical-actions.mjs": {
+  "suite": "core"
+ },
  "film-detail-route.mjs": {
   "suite": "core"
  },
