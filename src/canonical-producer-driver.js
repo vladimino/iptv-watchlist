@@ -227,7 +227,7 @@ async function stampFor(env,ctx,entry,code){
 // Only a run PROVEN earlier is touched: `order(earlierGeneration, laterGeneration)` is the caller's authoritative ordering of published generations (-1 earlier, 1 later); a row of a later run (a delayed older pass) is left alone, and a COVERED row whose order
 // cannot be proven (no ordering, a throw, an equal or unordered answer) fails the sweep closed (no claim); an uncovered one is simply not settled. One keyset page at a time, one terminal settle per row (compare-and-set on state and attempts), at most `maxPages`
 // pages, and the remaining deadline is checked before EVERY read and EVERY write. The same-run left-plan cleanup (the live rows an earlier pass of THIS run left for a unit the new plan no longer holds) runs last, once provenance holds.
-async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expired,provenance,ownPage,admit,settled}){
+async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expired,provenance,ownPage,admit,settled,retainOwn}){
  const covered=new Set(entries.map(keyOf));
  // ADR 0141 D5 (AIR-572): `admit(op)` false = the caller's instance budget has no room for this read or write; the sweep ends resumable (`budget`), nothing claimed.
  const out=op=>typeof admit==='function'&&admit(op)===false;
@@ -273,6 +273,8 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
    for(const row of own){
     if(row.kind==='film_identity')continue;
     if(row.retry_owner!=='unit'||covered.has(keyOf({kind:row.kind,id:row.unit_id})))continue;
+    // AIR-953: a caller that owns units outside the plan (the owed-admission stage) names them; they are not `left_plan` of their own run. Absent, nothing changes.
+    if(typeof retainOwn==='function'&&await retainOwn(row)===true)continue;
     if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
     if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
     await settle(row,'left_plan');
@@ -466,16 +468,18 @@ async function runSlices(env,ctx){
    // result of a unit this plan does not cover stays live: it keeps blocking `current` and is never discarded silently (bounded: a sweep that cannot finish does not claim).
    // The remaining deadline holds through the whole sweep and before the claim: no write and no claim after it; the next step resumes (the cursor is already past the last unit).
    if(expired())return {...base(),state:'partial',reason:'deadline'};
-   const sweep=await timed(params,'sweep',()=>supersedeEarlierResults(env,{run,entries,now,order:params.generationOrder,expired,admit:op=>admitted(op),settled:durable,provenance:inputProvenanceOk(params.inputProvenance,ctx.sourceGeneration),ownPage:sameRunPageBound(params.sameRunPage),maxPages:supersedeBound(params.supersedeMaxPages)}));
+   const sweep=await timed(params,'sweep',()=>supersedeEarlierResults(env,{run,entries,now,order:params.generationOrder,expired,admit:op=>admitted(op),settled:durable,provenance:inputProvenanceOk(params.inputProvenance,ctx.sourceGeneration),ownPage:sameRunPageBound(params.sameRunPage),retainOwn:params.retainOwn,maxPages:supersedeBound(params.supersedeMaxPages)}));
    if(!sweep.complete)return {...base(),state:'partial',reason:'supersession_pending',detail:sweep.reason,supersededEarlier:sweep.superseded,leftPlan:sweep.leftPlan};
    if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded};
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};
-   const open=await timed(params,'coverage',()=>liveCoverageObligations(env));
+   let open=await timed(params,'coverage',()=>liveCoverageObligations(env));
    if(typeof params.beforePassComplete==='function'){
     let gate;
     try{gate=await params.beforePassComplete({run,openAtCompletion:open});}
     catch(error){diagnoseFailure(error,{phase:'receipt',passNo:run?.pass_no,recorder:params.cause});return await stop(codeOf(error)||'receipt_state_conflict');}
     if(gate&&gate.stop===true)return await stop(gate.code||'receipt_state_conflict');
+    // AIR-953: a gate that committed run slices of its own (the owed-admission stage) hands back the acknowledged run row and the coverage is read again, so the completion claim names the live revision and the live open count.
+    if(gate&&plain(gate.run)){run=gate.run;open=await timed(params,'coverage',()=>liveCoverageObligations(env));}
     // The caller's receipt reconcile ran out of budget before it finished: no claim, the next step resumes at the cursor (past the last unit).
     if(gate&&gate.yield===true)return {...base(),state:'partial',reason:gate.deadline===true?'deadline':'budget',supersededEarlier:sweep.superseded};
    }

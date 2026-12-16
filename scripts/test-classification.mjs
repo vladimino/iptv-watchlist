@@ -471,6 +471,9 @@ export const FILES={
  "canonical-producer-admission-handoff.mjs": {
   "suite": "core"
  },
+ "canonical-producer-owed-integration.mjs": {
+  "suite": "core"
+ },
  "canonical-producer-adapters-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",

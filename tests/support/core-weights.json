@@ -299,6 +299,7 @@
  "canonical-person-state.mjs": 4,
  "canonical-producer-adapters.mjs": 4,
  "canonical-producer-admission-handoff.mjs": 4,
+ "canonical-producer-owed-integration.mjs": 4,
  "canonical-producer-fast-path.mjs": 4,
  "canonical-producer-outcome-d1-events.mjs": 4,
  "canonical-producer-store.mjs": 4,

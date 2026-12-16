@@ -22,6 +22,8 @@ import {readAuthority as readPublished} from './published-epg.js';
 import {snapshotLabel} from './canonical-producer-fence.js';
 
 export const OWED_CODE='film_person_precondition';
+// The in-flight window a fresh synthetic receipt owns; it has no executor, so a settlement is stamped after it.
+export const SYNTHETIC_RECEIPT_WINDOW_MS=RETRY_POLICY.attemptWindowMs;
 export const SETTLED_BY_ADMISSION='settled_by_film_admission';
 const SYSTEMIC=new Set(['film_person_unavailable','film_person_held','film_person_not_open','film_person_fence']);
 export const DISCOVERY_OWED_SQL="SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.state='current' AND a.canonical_identity='tmdb:'||a.tmdb_id AND a.tmdb_id>? AND NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='tmdb' AND e.value=a.tmdb_id AND e.trusted=1 AND e.conflicting=0) AND NOT EXISTS (SELECT 1 FROM film f WHERE f.id='film:'||'tmdb:'||a.tmdb_id) ORDER BY a.tmdb_id LIMIT ?";
@@ -97,7 +99,10 @@ export async function handoffOwed(env,{run,fingerprint,items,at}={}){
   const live=await liveResult(env,{origin:'epg',runKey:run.run_key,kind:'film_facts',unitId:item.target});
   writes.push(failureWrite(live,{origin:'epg',runKey:run.run_key,passNo:run.pass_no,fingerprint,unit:{kind:'film_facts',id:item.target,digest:item.unitDigest},state:'open',code:OWED_CODE,at}));
  }
- const slice=await commitSlice(fencedEnv(env,run),{run,next:{cursor_kind:'film_facts',cursor_id:recorded[recorded.length-1].target},writes,counts:{failed:recorded.length},at,alongside});
+ // AIR-953: the pass cursor is the plan's own position. An owed unit is not a plan entry, so a run that already has a cursor keeps it; only a run with no
+ // cursor (an empty plan) is given the owed target, which `resumeIndex` ignores for an empty plan.
+ const kept=typeof run.cursor_kind==='string'&&typeof run.cursor_id==='string'?{cursor_kind:run.cursor_kind,cursor_id:run.cursor_id}:{cursor_kind:'film_facts',cursor_id:recorded[recorded.length-1].target};
+ const slice=await commitSlice(fencedEnv(env,run),{run,next:kept,writes,counts:{failed:recorded.length},at,alongside});
  return {receipts:recorded,run:slice.run};
 }
 
@@ -139,7 +144,8 @@ function fenceOf(run){
  if(!programmeRunId||!Number.isInteger(inputGeneration)||inputGeneration<0)throw failed('film_person_invalid');
  return {kind:'retry',programmeRunId,inputGeneration};
 }
-function fencedEnv(env,run){return {...env,producerFence:fenceOf(run)};}
+// AIR-953: inside a Producer pass the caller's chain (or retry) fence already travels with env and is asserted in every batch; it is never replaced.
+function fencedEnv(env,run){return env?.producerFence?env:{...env,producerFence:fenceOf(run)};}
 
 async function owedDigest(env,item){
  const sources=Array.isArray(item.sources)?item.sources:[item.source];
@@ -157,11 +163,12 @@ async function discoveryYear(env,movie){
  return year;
 }
 
-function factsInput(id,at,planned,fence,ownerGuards=[]){
+function factsInput(id,at,planned,fence,ownerGuards=[],fenced=false){
  const guard=planned.source==='discovery'
   ?{sql:"EXISTS (SELECT 1 FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current' AND json_extract(payload_json,'$.year')=?)",params:[planned.movie,planned.year]}
   :{sql:'EXISTS (SELECT 1 FROM film_rated_admission WHERE film_id=? AND tmdb=? AND year=?)',params:[id,planned.movie,planned.year]};
- const guards=[{sql:PUBLISHED_STILL,params:[fence.programmeRunId,fence.inputGeneration,fence.programmeRunId]},guard,...ownerGuards];
+ // Without a caller fence the retry-shaped generation guard is this module's own; with one, the batch already asserts it (a chain gate would be contradicted by PUBLISHED_STILL's no-active-chain clause).
+ const guards=[...(fenced?[]:[{sql:PUBLISHED_STILL,params:[fence.programmeRunId,fence.inputGeneration,fence.programmeRunId]}]),guard,...ownerGuards];
  return {id,at,requireExisting:true,film:{contractVersion:1},metadata:{year:planned.year,updatedAt:at},guards};
 }
 
@@ -194,8 +201,9 @@ export async function writeOwedFacts(env,{run,row,at}){
  if(!identity.ok)return {state:'owed',reason:'source_unavailable'};
  const answer=identity.byId.get('tmdb_'+movie);
  if(!answer||answer.refused||answer.target!==row.unit_id)return {state:'owed',reason:'owner'};
- const input=factsInput(row.unit_id,at,planned,fence,answer.guards||[]);
- const written=await applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(row.unit_id,at,planned,fence,answer.guards||[]),now:()=>at});
+ const fenced=Boolean(env.producerFence);
+ const input=factsInput(row.unit_id,at,planned,fence,answer.guards||[],fenced);
+ const written=await applyFilmFacts(env,{origin:'epg',event:run.run_key+':'+row.unit_id,input,replan:async()=>factsInput(row.unit_id,at,planned,fence,answer.guards||[],fenced),now:()=>at});
  const fact={sql:'EXISTS (SELECT 1 FROM film_metadata WHERE film_id=? AND year=?)',params:[row.unit_id,planned.year]};
  return {...written,plannedYear:planned.year,witness:[...input.guards,fact]};
 }
@@ -206,7 +214,7 @@ async function publishedLabel(env){
  return snapshotLabel(published.programmeRunId,published.generation);
 }
 
-export async function resumeOwedFacts(env,{run,now,at}={}){
+export async function resumeOwedFacts(env,{run,now,at,commitStops=true}={}){
  if(!run||typeof now!=='string'||typeof at!=='string')throw failed('film_person_invalid');
  if((await publishedLabel(env))!==run.source_generation)return {state:'superseded',due:[],resumed:[],skipped:[],stopped:null};
  const due=[];
@@ -228,6 +236,7 @@ export async function resumeOwedFacts(env,{run,now,at}={}){
   try{written=await writeOwedFacts(env,{run,row,at});}
   catch(error){
    if(SYSTEMIC.has(error?.code)){
+    if(!commitStops)return {due:due.map(item=>item.unit_id),resumed,skipped,stopped:'systemic',code:error.code};
     const stopped=await commitStop(fencedEnv(env,run),{run,stoppedBy:'producer_storage',at});
     return {due:due.map(item=>item.unit_id),resumed,skipped,stopped:stopped.run?.pass_state??'stopped',code:error.code};
    }
@@ -247,6 +256,7 @@ export async function resumeOwedFacts(env,{run,now,at}={}){
    if(again?.state==='settled'&&again.settled_by==='applied'){resumed.push(row.unit_id);continue;}
    if(error?.code==='film_person_held'||error?.code==='film_person_not_open'||error?.code==='film_person_fence'){skipped.push(row.unit_id);continue;}
    if(SYSTEMIC.has(error?.code)){
+    if(!commitStops)return {due:due.map(item=>item.unit_id),resumed,skipped,stopped:'systemic',code:error.code};
     const stopped=await commitStop(fencedEnv(env,run),{run,stoppedBy:'producer_storage',at});
     return {due:due.map(item=>item.unit_id),resumed,skipped,stopped:stopped.run?.pass_state??'stopped',code:error.code};
    }
