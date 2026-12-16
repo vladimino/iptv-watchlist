@@ -370,7 +370,7 @@ async function walkIntents(env,{runId,after,mode,clock,counter,limit}){
 // runId?, after?, requestCursor?, sortAfter?, termAfter?, limit?, writeCap?, requestId? (restore),
 // expectedFilmPersonGeneration?, expectedSchemaVersion?, expectedOwnerReviewGeneration?, expectedOwnerReviewWrites?
 // (apply_page and restore)}. options: {now?, queryLimit? (tests)}. Returns {status, body}.
-export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}={}){
+export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit,titlePolicy}={}){
  if(!args||typeof args!=='object'||Array.isArray(args))return {status:400,body:{ok:false,reason:'invalid'}};
  const mode=args.mode===undefined?'parity':args.mode;
  if(!BACKFILL_MODES.includes(mode))return {status:400,body:{ok:false,reason:'invalid_mode'}};
@@ -383,7 +383,7 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
   if(args.confirmGo!==undefined||args.runId!==undefined||args.requestId!==undefined||args.requestCursor!==undefined||args.limit!==undefined||args.writeCap!==undefined||Object.keys(args).some(name=>name.startsWith('expected')))return invalidReadOnly();
   if(!validCursor(args.after)||!validCursor(args.sortAfter)||!validCursor(args.termAfter))return {status:400,body:{ok:false,reason:'invalid_cursor'}};
   try{
-   const report=await diagnoseFilmSearchParity(env,{after:args.after,sortAfter:args.sortAfter,termAfter:args.termAfter,now:clock});
+   const report=await diagnoseFilmSearchParity(env,{after:args.after,sortAfter:args.sortAfter,termAfter:args.termAfter,now:clock,titlePolicy});
    return {status:200,body:{ok:true,mode,sideEffects:'none',...report}};
   }catch(error){return {status:503,body:{ok:false,mode,reason:codeOf(error)}};}
  }
@@ -427,7 +427,7 @@ export async function handleFilmSearchBackfillTool(env,args={},{now,queryLimit}=
   let port;
   try{port=backfillCheckpoint(meteredEnv,{runId:args.runId});}catch(error){return {status:503,body:{ok:false,mode,reason:codeOf(error),writes:0,...meter()}};}
   let run;
-  try{run=await applyLocalizationReconcile(meteredEnv,{runId:args.runId,checkpoint:port,after:args.after,limit:pageLimit,writeCap:pageWriteCap,now:clock,approvedPins:approvedOf(pins)});}
+  try{run=await applyLocalizationReconcile(meteredEnv,{runId:args.runId,checkpoint:port,after:args.after,limit:pageLimit,writeCap:pageWriteCap,now:clock,approvedPins:approvedOf(pins),titlePolicy});}
   catch(error){return {status:503,body:{ok:false,mode,reason:codeOf(error),writes:null,...meter()}};}
   const brief=intent=>({filmId:intent.id,requestId:intent.requestId,digest:intent.digest,version:intent.version});
   return {status:200,body:{ok:run.stopped===null,mode,runId:args.runId,examined:run.examined,cursor:run.cursor,hasMore:run.hasMore,stopped:run.stopped,error:run.error||null,failedId:run.failedId||null,written:run.written.map(brief),uncertain:run.uncertain.map(brief),moved:run.moved,held:run.held,noop:run.noop,indexStale:run.indexStale,absent:run.absent,pins:publicPins(pins),...meter()}};

@@ -334,7 +334,7 @@ const GENRE_MAP={Action:'Боевик',Thriller:'Триллер',Crime:'Крим
 async function getHTML(url,coordination=null){
  let r;
  try{r=await(coordination?coordination.guard(fetch):fetch)(url,{signal:AbortSignal.timeout(25000)});}
- catch(error){if(error?.code==='upstream_cooldown')throw Object.assign(new Error(`Upstream cooldown: ${new URL(url).pathname}`),{code:'upstream_cooldown',until:error.until});throw error;}
+ catch(error){if(error?.code==='upstream_cooldown')throw Object.assign(new Error(`Upstream cooldown: ${new URL(url).pathname}`),{code:'upstream_cooldown',until:error.until,key:error.key||error.scope||null,reason:error.reason||null});throw error;}
  const scope=coordination?UpstreamCooldown.scopeOfUrl(url):null,path=new URL(url).pathname;
  // The status and the headers are recorded FIRST and on their own: a known signal never waits for the body, and a failed body read cannot hide it. A header or status signal is a blocked answer and
  // the body is not read at all.
