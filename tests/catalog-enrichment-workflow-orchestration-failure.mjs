@@ -240,6 +240,55 @@ const Store=await import('../src/catalog-enrichment-store.js');
  await assert.rejects(()=>Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:g}}),/film_person_unavailable/);
 }
 
+// ---- review of e31056f: legacy chain exact-match refusal, unknown lease expiry is not a free lease ----
+{
+ const w=world({films:1});await W.kick(w.env,{clock});const g=(await Store.readControl(w.env)).generation;
+ const own={instance:'ce-00000001',generation:g};
+ const a=await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:own});assert.equal(a.acquired,true);
+ const b=await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:own});
+ assert.equal(b.acquired,false,'frozen clock: the same id and expiry hit the live-lease predicate, zero rows changed, readback matches but is not evidence');
+}
+for(const [label,expiry] of [['NULL','NULL'],['malformed',"'not-a-date'"],['non-text',"12345"]]){
+ const w=world({films:2});await W.kick(w.env,{clock});const old=record(w.file);const far=()=>new Date(Date.parse(T)+3600000).toISOString();
+ sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment','lease-x-00000001',${expiry},'${T}') ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until`);
+ const out=await W.kick(w.env,{clock:far});
+ assert.notEqual(out.mode,'created',label);assert.deepEqual(record(w.file),old,label+': unknown expiry is not a proven free lease; the record is untouched');assert.equal(w.created.length,1,label);
+}
+{
+ // a proven expired and a released lease still admit the claim
+ for(const lease of ["'lease-x-00000001','2020-01-01T00:00:00.000Z'","NULL,NULL"]){
+  const w=world({films:2});await W.kick(w.env,{clock});
+  sqlite(w.file,`INSERT INTO projection_run (projection,lease_id,lease_until,started_at) VALUES ('catalog_enrichment',${lease},'${T}') ON CONFLICT(projection) DO UPDATE SET lease_id=excluded.lease_id,lease_until=excluded.lease_until`);
+  const out=await W.kick(w.env,{clock:()=>new Date(Date.parse(T)+3600000).toISOString()});assert.equal(out.mode,'created',lease);
+ }
+}
+// the legacy lost-batch test above must have COMMITTED its lease, not merely thrown
+{
+ const w=world({films:1});await W.kick(w.env,{clock});const g=(await Store.readControl(w.env)).generation;
+ const db=w.env.DB;w.env.DB=new Proxy(db,{get(t,prop){if(prop==='batch')return async(...a)=>{await t.batch(...a);throw new Error(OVERLOAD);};const v=t[prop];return typeof v==='function'?v.bind(t):v;}});
+ await assert.rejects(()=>Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:g}}),/film_person_unavailable/);
+ assert.equal(rows(w.file,"SELECT lease_id AS l FROM projection_run WHERE projection='catalog_enrichment'")[0]?.l,'lease-ce-00000001-0','the batch committed its lease before the reply was lost; the caller took nothing and it expires');
+}
+// ---- required retire/resume writes end the instance with the typed phase error, in both fault orders ----
+const retireWrite=(sql,params)=>runRecordWrite(sql,params);
+for(const mode of ['before','after']){
+ // paused control, then the retire write fails
+ const w=world({films:1});await W.kick(w.env,{clock});sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
+ const stats=inject(w,[{when:retireWrite,mode,times:1}]);
+ const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream())));
+ assert.equal(stats.fired,1,mode);assert.deepEqual([out.stop,out.phase],['orchestration_failed','retire'],mode);assert.equal(events[0]?.phase,'retire',mode);
+}
+for(const mode of ['before','after']){
+ // the idle re-check proves runnable work (a Film arrives after the retire), then the resume write fails: no durable running intent, the instance ends with the typed phase error
+ const w=world({films:1});await W.kick(w.env,{clock});let retired=false;
+ const body=params=>String(params?.[0]||'');
+ const stats=inject(w,[
+  {when:(sql,params)=>!retired&&runRecordWrite(sql,params)&&/"phase":"retired"/.test(body(params)),hook:async()=>{retired=true;w.addFilms([900]);},times:1},
+  {when:(sql,params)=>retired&&runRecordWrite(sql,params)&&/"phase":"running"/.test(body(params)),mode,times:1},
+ ]);
+ const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream())));
+ assert.equal(stats.fired,2,mode);assert.deepEqual([out.stop,out.phase],['orchestration_failed','idle_resume'],mode);assert.equal(events[0]?.phase,'idle_resume',mode);
+}
 // ---- review P1.2: an UNKNOWN verdict is neither idle nor a seal (swallowed capability failure, and a FAILED attempt-generation read) ----
 {
  const afterRetire=/^UPDATE projection_run SET summary_json/;

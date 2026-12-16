@@ -185,19 +185,24 @@ export async function acquireLease(env,{leaseId,now,ttlMs=LEASE_TTL_MS,owner=nul
  let gen=null,ambiguous=null;
  const handle=db(env);
  const hasGen=Number((await one(handle,"SELECT COUNT(*) AS n FROM pragma_table_info('projection_run') WHERE name='attempt_gen'",[]))?.n)>0;
- if(!hasGen)await batch(env,[legacy]);
+ let mutated=null; // owner-aware callers only: POSITIVE evidence that THIS statement took the lease (legacy: `changes()` of the batch; advancing: its own RETURNING row). A known no-op never acquires, whatever a readback shows.
+ if(!hasGen){
+  if(owner){const out=await batch(env,[legacy,['SELECT changes() AS n',[]]]);mutated=Number(out?.[1]?.results?.[0]?.n)>=1;}
+  else await batch(env,[legacy]);
+ }
  else{
   try{
    const row0=await handle.prepare(advancing[0]).bind(...advancing[1]).first();
    const value=row0?.attempt_gen;
    gen=Number.isInteger(value)&&value>=1?value:null;
   }catch(error){ambiguous=error;} // the reply may be lost after a commit: the lease read-back below decides, and a lost reply is a missing generation, never a guess
+  if(owner){if(ambiguous)throw ambiguous;mutated=gen!==null;} // owner-aware: an unknown reply fails closed (refusal, the lease expires), no reply row means a known no-op
  }
  let row;
  try{row=await one(db(env),'SELECT lease_id,lease_until FROM projection_run WHERE projection=?',[LEASE_PROJECTION]);}
  catch(error){throw ambiguous||error;}
  // With an owner the readback accepts only THIS statement's row: the same deterministic lease id left by an earlier (expired or released-and-retaken) acquisition, whose admission was refused now, has another `lease_until` and is never taken for ours.
- const mine=row?.lease_id===leaseId&&(!owner||(row.lease_until===until&&row.lease_until>now));
+ const mine=row?.lease_id===leaseId&&(!owner||(mutated===true&&row.lease_until===until&&row.lease_until>now));
  if(!mine){
   if(ambiguous)throw ambiguous;
   if(owner){
