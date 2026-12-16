@@ -514,4 +514,27 @@ const detailOf=async(file,policy)=>filmDetailVerdict(envOf(file),'film%3Atmdb%3A
  assert.throws(()=>Flipped.reconcileContent({...base,inputs:{resolver:{version:1,order:['tmdb']}}}),code('localization_invalid'));
  fs.rmSync(tmp,{recursive:true,force:true});
 }
+// ---- 16. Film merge path (S3a): the retired Film's localization row and sources move onto the survivor; the survivor's projection is then correctable by the SAME reconciliation, never a one-off ----
+{
+ const CM=await load('canonical-mutations.js');
+ const RET='film:tmdb:2';
+ const merged=()=>{
+  const f=database();seedFilm(f);seedFilm(f,RET,'2');
+  sourceRow(f,RET,'tmdb','Heat',T1);ruSource(f,RET,'wikidata','Жара',T2);healthyRow(f,'Heat',RET);
+  return f;
+ };
+ const f=merged();
+ await CM.mergeFilms(envOf(f),{from:RET,to:FID,expected:{from:revision(f,RET),to:revision(f)},at:T3,evidence:{verified:true}});
+ assert.equal(dimRow(f).value,'Heat','the retired Film\'s fixed-order row moved onto the survivor');
+ assert.equal(rows(f,"SELECT COUNT(*) AS n FROM film_localization_source WHERE film_id="+q(FID))[0].n,2,'its automatic sources moved with it');
+ // under the running (fixed) policy the moved row is already the derived unit
+ assert.equal((await R.readReconcilePlan(envOf(f),FID,{at:T3})).plan.state==='write',false,'running policy: nothing to correct');
+ // under the candidate the moved row is a correctable stale unit, planned by the existing reconciler
+ const cand=await R.readReconcilePlan(envOf(f),FID,{at:T3,policy:CAND});
+ assert.equal(cand.plan.state,'write');assert.equal(cand.plan.postImage.value,'Жара');
+ const wave=await R.applyLocalizationReconcile(envOf(f),{runId:'wave-m',checkpoint:memory(),now:clock,titlePolicy:CAND});
+ assert.equal(wave.written.length,1,'the same wave corrects the merged survivor');
+ assert.equal(dimRow(f).value,'Жара');
+ assert.equal((await R.readReconcilePlan(envOf(f),FID,{at:T3,policy:CAND})).plan.state==='write',false,'converged under the candidate');
+}
 console.log('film-russian-first-integration: ok');
