@@ -246,6 +246,12 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
    if(row.kind==='film_identity')continue;
    const isCovered=covered.has(keyOf({kind:row.kind,id:row.unit_id}));
    if(!isCovered&&!provenance)continue;
+   // AIR-953: an uncovered earlier-run unit the caller owns outside the plan (the owed-admission stage) is not `left_plan`; the caller transfers or retires it. An unreadable or refused classification keeps it (never disposal).
+   if(!isCovered&&typeof retainOwn==='function'){
+    let keep=true;
+    try{keep=(await retainOwn(row))===true;}catch{keep=true;}
+    if(keep)continue;
+   }
    let verdict=null;
    try{verdict=typeof order==='function'?await order(row.run_source_generation,run.source_generation):null;}catch{verdict=null;}
    if(verdict===1)continue;
@@ -274,7 +280,7 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
     if(row.kind==='film_identity')continue;
     if(row.retry_owner!=='unit'||covered.has(keyOf({kind:row.kind,id:row.unit_id})))continue;
     // AIR-953: a caller that owns units outside the plan (the owed-admission stage) names them; they are not `left_plan` of their own run. Absent, nothing changes.
-    if(typeof retainOwn==='function'&&await retainOwn(row)===true)continue;
+    if(typeof retainOwn==='function'){let keep=true;try{keep=(await retainOwn(row))===true;}catch{keep=true;}if(keep)continue;}
     if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
     if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
     await settle(row,'left_plan');

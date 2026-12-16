@@ -22,6 +22,11 @@ Second Controller review (delta on the head above), both residuals confirmed and
 5. **Admission recovery ran outside the operation gate** (after the handoff and inside resume, before the expired/admit checks). Both are now admitted first; a refusal writes no admission.
 6. **Mutable provenance dropped the obligation.** A year-bound digest was recognised only against the current source year, so a changed or vanished source let the same-run `left_plan` sweep supersede the unit. Provenance now recovers the bound year from the digest (bounded year range, only after the cheap checks miss), independent of the current source; the writer validates the current source.
 
+Third Controller review (delta on the head above):
+
+7. **Continuation and the real meter.** Ownership of the Watchlist keys is now filtered by one read, so an owned or unresolved prefix costs no page; admission recovery and resume ask the real meter for recognised operations only (`sweep_read`, `unit`, `sweep_settle`; the old `recover` operation was unknown and would always have been refused). The integration test composes the real `operationCost`/`admitOperation` calculation and fails on an unrecognised operation. Provenance is memoized per pass, restricted to the owed shape, admitted as a `sweep_read`, and a refused or failed classification keeps the unit.
+8. **Cross-generation no-loss.** The earlier-run sweep treated an uncovered owed unit as `left_plan`. It now keeps it; the stage transfers it into the current run while its source is eligible (or retires it `source_exit` when the source left), reusing the existing ledger, handoff and guarded facts writer. No broad scan, queue or authority is added.
+
 Found while rewriting the tests: units handed off but never admitted (a stop or lost reply between handoff and recovery) were skipped forever on resume. Resume now recovers the admission through the same owner first.
 
 ## Scenarios (all pass)
@@ -45,6 +50,8 @@ Found while rewriting the tests: units handed off but never admitted (a stop or 
 | Non-owed Watchlist prefix over the whole page allowance | The eligible key behind two owned keys is recorded in the first call; the second call completes. |
 | Refusal between handoff and recovery, in resume, lease loss | `partial`, no admission and no facts written; a later call finishes. |
 | Source year changed or source vanished after committed admission, same-run restart | The unit stays open (no `left_plan`), no facts, never `current`, no receipt; restoring the source writes the original year and the pass is `current`. |
+| Real meter | 60 owned keys before two eligible ones: bounded progress with the documented costs; four Discovery movies finish across instances; every asked operation is recognised. |
+| Rollover, admission committed without facts | Discovery-only: old unit `transferred`, one facts write under the new fence, `current`. Changed year: the successor binds the current year. Source departed: `source_exit`, nothing written. Plan covers the movie: `newer_run`, no duplicate write. Lost reply on the transfer commit: old unit not retired early, one successor. Stale fence: nothing moves. Refused classification: the unit is kept. |
 | 25 movies | Chunked within the cap; all settle; no stranded receipt. |
 | Chain fence | Chain completes in the same commit; a moved nonce writes nothing. |
 | Stage disabled after owed units were recorded | Ordinary pass and drain run; the unit is superseded `left_plan`; nothing pending. |
@@ -58,7 +65,7 @@ Found while rewriting the tests: units handed off but never admitted (a stop or 
 
 ## Limits
 
-- An owed unit whose source never returns survives its own generation but, like every live unit, is superseded `left_plan` by the cross-run sweep when a later generation completes; the movie is then selected again only if it is still unowned. A Film admitted for it and left without facts is not re-selected by the stage (an owned Film is never an owed admission). Closing that gap needs an owner decision on whether an admitted-but-factless Film becomes selectable, and is not part of this delivery.
+- A refusal-prone prefix (keys whose identity resolves to a refusal) still consumes selection pages inside one call; only keys that are non-movie, held or owned are filtered by the single ownership read.
 - A movie that stays owed across generations keeps the pass off `current`; the exit is the owner appearing or the unit leaving the eligible population.
 - The stage is exercised through `runEpgProducerPass` only. The retry entrypoint (`retryEpgProducerResultsFenced`) and the workflow are not wired; that belongs to the switch. The stage's budget/deadline/lease inputs are exercised with synthetic meters; binding them to the real Workflow instance meter is part of the switch.
 - Real wall time, statement and sub-request cost is not measured here.

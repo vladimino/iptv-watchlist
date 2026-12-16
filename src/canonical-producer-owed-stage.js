@@ -11,9 +11,10 @@
 // It returns `{yield:true}` (budget or deadline) unless the eligible population was EXHAUSTED by a selection read that did not fill its pages and every live
 // owed unit was visited. The pass therefore never claims completion past an unscanned tail; an owed unit that stays open is counted as open coverage.
 // Every write is stamped with the caller's real clock. Whatever the stage committed is returned as the acknowledged run, also on stop and yield.
-import {failed} from './film-person-authority.js';
-import {liveRunResults,readRun} from './canonical-producer-store.js';
-import {SYSTEMIC,OWED_LIVE_PAGE,isOwedUnit,selectOwedAdmission,handoffOwed,recoverOwedAdmission,resumeOwedFacts} from './canonical-producer-admission-handoff.js';
+import {database,failed,one} from './film-person-authority.js';
+import {earlierLiveResults,liveRunResults,readRun,settleResult} from './canonical-producer-store.js';
+import {movieOf} from './canonical-producer-workflow.js';
+import {SYSTEMIC,OWED_LIVE_PAGE,isOwedUnit,owedShape,selectOwedAdmission,watchCandidates,handoffOwed,recoverOwedAdmission,resumeOwedFacts} from './canonical-producer-admission-handoff.js';
 
 export const OWED_PAGE_LIMIT=50;
 export const OWED_MAX_PAGES=40;
@@ -22,10 +23,21 @@ export const OWED_MAX_PAGES=40;
 export const OWED_HANDOFF_CHUNK=10;
 const UNIT_COST={kind:'film_facts',credits:0};
 
-// The driver's same-run `left_plan` sweep settles a live unit that the current plan does not hold. An owed unit is deliberately not a plan entry, so the pass
-// names it by its exact provenance (see `isOwedUnit`: a film_facts unit of a TMDB movie target bound by this module's digests). Everything else is swept as before.
-export function retainOwedUnit(env){
- return async row=>isOwedUnit(env,row);
+// The driver's `left_plan` sweeps (same run and earlier runs) settle a live unit that the current plan does not hold. An owed unit is deliberately not a plan entry, so the pass
+// names it by its exact provenance (see `isOwedUnit`). A cheap shape check rejects every ordinary unit without a read or a hash; only a unit of the owed shape is classified,
+// once per pass (memoized), and the classification is admitted against the caller's meter. A refused admission or an unreadable classification THROWS: the driver then keeps
+// the unit, so a failed classification never authorizes disposal.
+export function retainOwedUnit(env,{admit}={}){
+ const memo=new Map();
+ return async row=>{
+  if(!owedShape(row))return false;
+  const key=row.unit_id+'|'+row.unit_digest;
+  if(memo.has(key))return memo.get(key);
+  if(typeof admit==='function'&&admit('sweep_read')===false)throw failed('film_person_unavailable');
+  const answer=await isOwedUnit(env,row);
+  memo.set(key,answer);
+  return answer;
+ };
 }
 
 async function latest(env,run){
@@ -35,10 +47,47 @@ async function latest(env,run){
  }catch{return run;}
 }
 
+
+// Moves earlier-generation owed units that the current plan does not cover. Only a run PROVEN earlier by `order` is touched; a later or unordered run is left alone.
+// Eligibility is the source's own: a current Discovery movie row, or a listed Watchlist key. An unreadable answer never disposes of a unit.
+async function transferEarlier({env,run,listed,liveTargets,order,expired,budget,now,commit}){
+ const listedMovies=new Set();
+ for(const id of listed){const movie=movieOf(id);if(movie!==null)listedMovies.add(movie);}
+ let after=null,current=run;
+ for(;;){
+  if(expired())return {yield:true,deadline:true};
+  if(!budget('sweep_read'))return {yield:true};
+  const rows=await earlierLiveResults(env,{runKey:current.run_key,after,limit:OWED_LIVE_PAGE});
+  for(const row of rows){
+   after={run_key:row.run_key,pass_no:row.pass_no,kind:row.kind,unit_id:row.unit_id};
+   if(!owedShape(row)||!(await isOwedUnit(env,row)))continue;
+   let verdict=null;
+   try{verdict=await order(row.run_source_generation,current.source_generation);}catch{verdict=null;}
+   if(verdict!==-1)continue;
+   const movie=row.unit_id.split(':').pop();
+   const discovery=await one(database(env),"SELECT 1 AS present FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[movie]).catch(()=>undefined);
+   if(discovery===undefined)continue;
+   const eligible=Boolean(discovery)||listedMovies.has(movie);
+   if(eligible&&!liveTargets.has(row.unit_id)){
+    if(expired())return {yield:true,deadline:true};
+    if(!budget('unit',UNIT_COST))return {yield:true};
+    const done=await handoffOwed(env,{run:current,fingerprint:current.fingerprint,items:[{target:row.unit_id,movie,source:discovery?'discovery':'watchlist',sources:[discovery?'discovery':'watchlist']}],at:now()});
+    if(done.state==='skipped')return {stop:'film_person_not_open'};
+    current=done.run;commit(current);liveTargets.add(row.unit_id);
+   }
+   if(expired())return {yield:true,deadline:true};
+   if(!budget('sweep_settle'))return {yield:true};
+   const settled=await settleResult(env,{row,state:'superseded',settledBy:eligible?'transferred':'source_exit',at:now()});
+   if(settled.state==='skipped')return {stop:'film_person_not_open'};
+  }
+  if(rows.length<OWED_LIVE_PAGE)return {};
+ }
+}
+
 // env must carry the pass fence (`producerFence`), exactly as the pass itself does. params: {listed (raw Watchlist ids of the snapshot), now (real clock, ISO),
 // limit?, maxPages?, clock?, deadlineAt?, admit? (the instance meter), leaseGate?, observe?}.
 // Returns the gate answer of `beforePassComplete`: undefined (nothing owed, nothing changed), {run}, {yield:true,deadline?,run?} or {stop:true,code,run?}.
-export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(),limit=OWED_PAGE_LIMIT,maxPages=OWED_MAX_PAGES,clock=Date.now,deadlineAt=Infinity,admit,leaseGate,observe}={}){
+export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(),limit=OWED_PAGE_LIMIT,maxPages=OWED_MAX_PAGES,clock=Date.now,deadlineAt=Infinity,admit,leaseGate,observe,order}={}){
  if(typeof now!=='function'||!Array.isArray(listed)||!Number.isInteger(limit)||limit<1||limit>200)throw failed('film_person_invalid');
  return async ({run}={}) => {
   if(!run)throw failed('film_person_invalid');
@@ -58,13 +107,24 @@ export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(
     for(const row of page){if(row.kind==='film_facts')liveTargets.add(row.unit_id);after={pass_no:row.pass_no,kind:row.kind,unit_id:row.unit_id};}
     if(page.length<OWED_LIVE_PAGE)break;
    }
+   // 1b. owed units of EARLIER generations that no plan covers (the plan's own coverage already superseded the covered ones): transferred into this run under the current
+   // fence while their source is still eligible, or superseded `source_exit` once the source authoritatively left. Without a generation order nothing is touched.
+   if(typeof order==='function'){
+    const moved=await transferEarlier({env,run:current,listed,liveTargets,order,expired,budget,now,commit:r=>{current=r;changed=true;}});
+    if(moved.stop)return answer({stop:true,code:moved.stop});
+    if(moved.yield)return answer({yield:true,...(moved.deadline?{deadline:true}:{})});
+   }
+   // The Watchlist candidates: ONE read drops non-movie keys, held keys and owned movies, so an owned or unresolved prefix never consumes a page.
+   if(expired())return answer({yield:true,deadline:true});
+   if(!budget('sweep_read'))return answer({yield:true});
+   const candidates=await watchCandidates(env,{listed,liveTargets});
    // 2. select, hand off, recover. The population is exhausted only when a selection read did not fill its pages.
    // A page of raw keys that yields nothing owed (already owned, unresolved, ineligible) still advances the keyset in this call; only a page that recorded work counts against `maxPages`.
    let watchAfter='',discoveryAfter='',exhausted=false;
    for(let productive=0;productive<maxPages&&!exhausted;){
     if(expired())return answer({yield:true,deadline:true});
     if(!budget('sweep_read'))return answer({yield:true});
-    const picked=await selectOwedAdmission(env,{listed,limit,afterListed:watchAfter,afterDiscovery:discoveryAfter,runKey:current.run_key,liveTargets});
+    const picked=await selectOwedAdmission(env,{listed:candidates,limit,afterListed:watchAfter,afterDiscovery:discoveryAfter,runKey:current.run_key,liveTargets});
     watchAfter=picked.watchAfter;discoveryAfter=picked.discoveryAfter;exhausted=picked.exhausted;
     if(picked.items.length)productive++;
     for(let i=0;i<picked.items.length;i+=OWED_HANDOFF_CHUNK){
@@ -79,7 +139,7 @@ export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(
      for(const item of chunk){
       // Recovery can write a Film: it is admitted like any other effect, and a refusal leaves the recorded unit open for the next call's resume.
       if(expired())return answer({yield:true,deadline:true});
-      if(!budget('recover'))return answer({yield:true});
+      if(!budget('unit',UNIT_COST))return answer({yield:true});
       try{await recoverOwedAdmission(env,item,{now:now()});}
       catch(error){if(SYSTEMIC.has(error?.code))return answer({stop:true,code:error.code});/* a movie-scoped refusal leaves this unit open */}
      }

@@ -24,6 +24,7 @@ import {snapshotLabel} from './canonical-producer-fence.js';
 export const OWED_CODE='film_person_precondition';
 export const OWED_LIVE_PAGE=50;
 const OWED_YEAR_MIN=1850,OWED_YEAR_MAX=2200;
+const boundYear=year=>Number.isInteger(year)&&year>=OWED_YEAR_MIN&&year<=OWED_YEAR_MAX;
 // A held, not-open, fenced or unavailable route is systemic for every operation. `producer_cas_lost` and `producer_not_owner` are systemic for the run-level commits of the stage;
 // on a unit settlement a failed `cas` is also how a failed source/owner witness reads, which is unit-scoped, so the resume does not take it as systemic.
 const ROUTE_SYSTEMIC=new Set(['film_person_unavailable','film_person_held','film_person_not_open','film_person_fence']);
@@ -37,6 +38,23 @@ function targetOf(movie){return 'film:'+'tmdb:'+movie;}
 async function trustedOwner(env,movie){
  const row=await one(database(env),"SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value=? AND trusted=1 AND conflicting=0",[movie]);
  return row?.film_id??null;
+}
+
+// The Watchlist keys that can still be owed, computed once per stage call with ONE read: keys that are not movie references, keys the run already holds a unit for and movies
+// that already have an owner or a Film are dropped here, so an owned or unresolved prefix costs no page of its own.
+export async function watchCandidates(env,{listed=[],liveTargets=null}={}){
+ if(!Array.isArray(listed))throw failed('film_person_invalid');
+ const ordered=[...new Set(listed.map(id=>String(id)))].sort();
+ const live=liveTargets instanceof Set?liveTargets:null;
+ const movies=[];
+ for(const id of ordered){const movie=movieOf(id);if(movie!==null&&!(live&&live.has(targetOf(movie))))movies.push(movie);}
+ const owned=new Set();
+ if(movies.length){
+  const json=JSON.stringify([...new Set(movies)]);
+  for(const row of await many(database(env),"SELECT value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND value IN (SELECT value FROM json_each(?))",[json]))owned.add(String(row.value));
+  for(const row of await many(database(env),"SELECT id FROM film WHERE id IN (SELECT 'film:'||'tmdb:'||value FROM json_each(?))",[json]))owned.add(String(row.id).split(':').pop());
+ }
+ return ordered.filter(id=>{const movie=movieOf(id);return movie!==null&&!owned.has(movie)&&!(live&&live.has(targetOf(movie)));});
 }
 
 // Returns {items, watchAfter, discoveryAfter, exhausted}. `exhausted` is true only when neither source filled its page, so no eligible, still-unowned
@@ -129,8 +147,9 @@ function fenceOf(run){
 function fencedEnv(env,run){return env?.producerFence?env:{...env,producerFence:fenceOf(run)};}
 
 const discoveryPayload=async(env,movie)=>one(database(env),"SELECT payload_json FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? AND state='current'",[movie]);
+// A year outside the recoverable range is not a verified year: it is recorded as no year (owed, source_unavailable) and never bound, so every bound value is recognisable.
 function yearOf(payload){
- try{const year=JSON.parse(payload||'null').year;return Number.isInteger(year)?year:null;}catch{return null;}
+ try{const year=JSON.parse(payload||'null').year;return Number.isInteger(year)&&year>=OWED_YEAR_MIN&&year<=OWED_YEAR_MAX?year:null;}catch{return null;}
 }
 async function ownerDigests(id,movie,source,year){
  return digestOf({kind:'film_facts',id,movie,source,year});
@@ -144,6 +163,8 @@ async function owedDigest(env,item){
 
 // Exact owed provenance, without a code or table of its own: a film_facts unit of a TMDB movie target whose digest is one that THIS module binds for that
 // target (opened with no year, or bound to the Discovery payload year / the verified rated year as read now). A plain EPG plan unit has the filmFactsDigest shape and never matches.
+const OWED_SHAPE=row=>Boolean(row)&&row.kind==='film_facts'&&row.code===OWED_CODE&&row.retry_owner==='unit'&&/^film:tmdb:\d+$/.test(String(row.unit_id));
+export const owedShape=OWED_SHAPE;
 export async function isOwedUnit(env,row){
  if(!row||row.kind!=='film_facts'||row.code!==OWED_CODE||row.retry_owner!=='unit')return false;
  const match=/^film:tmdb:(\d+)$/.exec(String(row.unit_id));
@@ -153,7 +174,7 @@ export async function isOwedUnit(env,row){
  const year=yearOf((await discoveryPayload(env,movie))?.payload_json);
  if(year!==null&&row.unit_digest===await ownerDigests(row.unit_id,movie,'discovery',year))return true;
  const rated=await one(database(env),'SELECT year FROM film_rated_admission WHERE film_id=? AND tmdb=?',[row.unit_id,movie]);
- if(Number.isInteger(rated?.year)&&row.unit_digest===await ownerDigests(row.unit_id,movie,'watchlist',rated.year))return true;
+ if(boundYear(rated?.year)&&row.unit_digest===await ownerDigests(row.unit_id,movie,'watchlist',rated.year))return true;
  // The source may have changed or vanished since the unit was opened: the obligation must not depend on it. The bound year is recovered from the digest itself
  // (a bounded year range per source), so provenance stays exact and immutable; the writer and the settlement then validate the CURRENT source against this unit.
  for(const source of ['discovery','watchlist'])for(let candidate=OWED_YEAR_MIN;candidate<=OWED_YEAR_MAX;candidate++){
@@ -191,9 +212,9 @@ export async function writeOwedFacts(env,{run,row,at}){
   const rated=await one(database(env),'SELECT year FROM film_rated_admission WHERE film_id=? AND tmdb=?',[row.unit_id,movie]);
   const year=rated?.year;
   const opened=await ownerDigests(row.unit_id,movie,'watchlist',null);
-  const bound=Number.isInteger(year)?await ownerDigests(row.unit_id,movie,'watchlist',year):null;
+  const bound=boundYear(year)?await ownerDigests(row.unit_id,movie,'watchlist',year):null;
   if(row.unit_digest!==opened&&row.unit_digest!==bound)return {state:'owed',reason:'source_unavailable'};
-  if(!Number.isInteger(year))return {state:'owed',reason:'source_unavailable'};
+  if(!boundYear(year))return {state:'owed',reason:'source_unavailable'};
   planned={source:'watchlist',year,movie};
  }
  const identity=await resolveSourceIdentitiesEach(env,['tmdb_'+movie]);
