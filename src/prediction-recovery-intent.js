@@ -378,7 +378,7 @@ export async function cancelCohort(env,cohortId,nowMs=Date.now()){
  if(row.state==='cancelled')return {status:'already_cancelled',cohortId};
  const now=new Date(nowMs).toISOString();
  // AIR-864: the cohort's active intents as read now (bounded by the cohort's film cap); the revision CAS below refuses
- // the batch if the set moved meanwhile. A cohort with none active still journals its revision step (zero events).
+ // the batch if the set moved meanwhile. The cohort event is always journaled, so a cohort with none active still names itself in its revision group.
  let actives=[];
  const journaled=await journalActiveOf(db);
  if(journaled)try{actives=await many(db,"SELECT cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,created_at,expires_at FROM prediction_recovery_intent WHERE cohort_id=? AND state='active' ORDER BY film_id",[cohortId]);}catch(error){rethrow(error);}

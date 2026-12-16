@@ -196,46 +196,75 @@ const W=await world();
  assert.equal(cancelled.status,'cancelled');
  intents=await W.eventsOf('recovery_intent');
  assert.ok(intents.some(e=>e.kind==='changed'&&e.evidence.state==='cancelled'&&e.evidence.cohortId===cohortId),'the cancel is journaled per intent');
+
  // AIR-925 producer repair: the events carry the EXACT committed rows, so recovery history is reconstructible without the mutable tables.
+ // Every persisted digest is the digest of the persisted row (no fallback); the last journaled row per identity equals the authoritative row in EVERY column.
+ const recoveryEvents=async()=>(await W.eventsOf('recovery_intent'));
+ const cohortKey=e=>e.evidence.cohortId,intentKey=e=>e.evidence.cohortId+'|'+e.evidence.filmId;
+ const reconstruct=async()=>{
+  const cohorts=new Map(),intents=new Map();
+  for(const e of await recoveryEvents()){
+   assert.equal(e.digest,MC.digestOf(e.evidence.row),'the persisted evidence digest is the digest of the persisted row');
+   if(e.evidence.state.startsWith('cohort:')){const {scope,...row}=e.evidence.row;assert.equal(scope,'cohort');cohorts.set(cohortKey(e),row);}
+   else intents.set(intentKey(e),e.evidence.row);
+  }
+  return {cohorts,intents};
+ };
+ const authoritative=()=>({
+  cohorts:new Map(sql(W.file,'SELECT * FROM prediction_recovery_cohort ORDER BY cohort_id').map(r=>[r.cohort_id,{...r}])),
+  intents:new Map(sql(W.file,'SELECT * FROM prediction_recovery_intent ORDER BY cohort_id,film_id').map(r=>[r.cohort_id+'|'+r.film_id,{...r}])),
+ });
+ const assertReconstructible=async(label)=>{
+  const j=await reconstruct(),t=authoritative();
+  assert.deepEqual([...j.cohorts.keys()].sort(),[...t.cohorts.keys()].sort(),label+': every cohort is journaled');
+  assert.deepEqual([...j.intents.keys()].sort(),[...t.intents.keys()].sort(),label+': every intent is journaled');
+  for(const [k,row] of t.cohorts)assert.deepEqual(j.cohorts.get(k),row,label+': cohort '+k+' equals its last journaled row in every column');
+  for(const [k,row] of t.intents)assert.deepEqual(j.intents.get(k),row,label+': intent '+k+' equals its last journaled row in every column');
+ };
+ await assertReconstructible('after confirm and cancel');
  {
-  const rowsOf=async()=>(await W.eventsOf('recovery_intent')).map(e=>e);
-  const ev=await rowsOf();
-  const cohortAdded=ev.find(e=>e.kind==='added'&&e.evidence.state==='cohort:active'&&e.evidence.cohortId===cohortId);
-  assert.ok(cohortAdded,'the confirmation journals the cohort');
-  assert.deepEqual(cohortAdded.evidence.row,{scope:'cohort',cohort_id:cohortId,idempotency_key:plan.idempotencyKey,scope_hash:plan.scopeHash,request_digest:plan.requestDigest,mode:'prediction_only',film_count:1,state:'active',created_at:confirmed.createdAt,expires_at:confirmed.expiresAt,cancelled_at:null});
-  const added=ev.find(e=>e.kind==='added'&&e.evidence.filmId==='tmdb_7'&&e.evidence.state==='active'&&e.evidence.cohortId===cohortId);
-  assert.deepEqual(added.evidence.row,{cohort_id:cohortId,film_id:'tmdb_7',canonical_film_id:'film:tmdb:7',tmdb:'7',lid:null,mode:'prediction_only',prediction_token:planToken,fingerprint_token:plan.films[0].fingerprintToken??null,state:'active',created_at:confirmed.createdAt,expires_at:confirmed.expiresAt,closed_at:null});
-  assert.equal(added.evidenceDigest??MC.digestOf(added.evidence.row),MC.digestOf(added.evidence.row),'the digest binds the exact row');
-  const cohortCancel=ev.find(e=>e.kind==='changed'&&e.evidence.state==='cohort:cancelled'&&e.evidence.cohortId===cohortId);
-  assert.equal(cohortCancel.evidence.row.cancelled_at,cancelled.cancelledAt);
-  assert.equal(cohortCancel.evidence.row.state,'cancelled');
-  const cancelledIntent=ev.find(e=>e.kind==='changed'&&e.evidence.state==='cancelled'&&e.evidence.filmId==='tmdb_7');
-  assert.equal(cancelledIntent.evidence.row.closed_at,cancelled.cancelledAt);
-  assert.equal(cancelledIntent.evidence.row.created_at,confirmed.createdAt,'the cancelled intent keeps its original creation and expiry');
-  // The stored tables equal the last journaled rows (cohort and intent).
-  const stored=sql(W.file,`SELECT state,cancelled_at FROM prediction_recovery_cohort WHERE cohort_id='${cohortId}'`)[0];
-  assert.deepEqual([stored.state,stored.cancelled_at],['cancelled',cancelled.cancelledAt]);
+  const ev=await recoveryEvents();
+  assert.ok(ev.some(e=>e.kind==='added'&&e.evidence.state==='cohort:active'&&e.evidence.cohortId===cohortId));
+  assert.ok(ev.some(e=>e.kind==='changed'&&e.evidence.state==='cohort:cancelled'&&e.evidence.cohortId===cohortId));
   // zero-active cancellation: cohort B's only intent expires and is settled by cohort C; cancelling B still names B and its revision step.
   const planB={...plan,cohortId:'pr_'+'b'.repeat(24),idempotencyKey:'m'.repeat(20),ttlHours:1,revision:W.counts().rec};
   await Intent.confirmCohort(W.env,planB,nowMs+10000);
   const planC={...plan,cohortId:'pr_'+'c'.repeat(24),idempotencyKey:'n'.repeat(20),ttlHours:1,revision:W.counts().rec};
   await Intent.confirmCohort(W.env,planC,nowMs+10000+2*3600000);
+  assert.equal(sql(W.file,`SELECT state FROM prediction_recovery_intent WHERE cohort_id='${planB.cohortId}'`)[0].state,'settled','the intent of B was settled by C');
+  await assertReconstructible('after settle');
   const before=W.counts();
   const zero=await Intent.cancelCohort(W.env,planB.cohortId,nowMs+10000+3*3600000);
   assert.equal(zero.status,'cancelled');
-  assert.equal(W.counts().rec,before.rec+1,'the zero-active cancellation still moves the revision exactly once');
-  const zev=(await W.eventsOf('recovery_intent')).filter(e=>e.commitId==='p18:recovery:'+zero.revision);
-  assert.equal(zev.length,1,'exactly one event: the cohort');
-  assert.equal(zev[0].evidence.state,'cohort:cancelled');
-  assert.equal(zev[0].evidence.cohortId,planB.cohortId,'the zero-event group identifies the cohort it closed');
-  assert.equal(zev[0].evidence.row.request_digest,plan.requestDigest);
-  const settled=(await W.eventsOf('recovery_intent')).find(e=>e.kind==='changed'&&e.evidence.state==='settled'&&e.evidence.cohortId===planB.cohortId);
-  assert.ok(settled&&settled.evidence.row.state==='settled'&&settled.evidence.row.closed_at,'the settled intent carries its exact closure');
+  assert.equal(zero.revision,before.rec+1);
+  assert.equal(W.counts().rec,before.rec+1,'the zero-active cancellation moves the revision exactly once');
+  assert.equal(sql(W.file,`SELECT count(*) AS n FROM prediction_recovery_intent WHERE cohort_id='${planB.cohortId}' AND state='active'`)[0].n,0,'no intent of B was active');
+  const group=(await recoveryEvents()).filter(e=>e.commitId==='p18:recovery:'+zero.revision);
+  assert.equal(group.length,1,'exactly one event in the group: the cohort');
+  assert.equal(group[0].evidence.state,'cohort:cancelled');
+  assert.equal(group[0].evidence.cohortId,planB.cohortId,'the group identifies the cohort it closed');
+  assert.equal(group[0].digest,MC.digestOf(group[0].evidence.row));
+  assert.equal(group[0].evidence.row.cancelled_at,zero.cancelledAt);
+  await assertReconstructible('after zero-active cancel');
  }
+
  // Exact coverage: every counter step since activation has exactly its commit group, in all three streams.
  const control=await MC.readControl(W.db);
  const coverage=await MC.verifyCoverage(W.db,control);
  assert.ok(coverage.ok&&coverage.complete,'coverage complete over main/aux/recovery: '+JSON.stringify(coverage.problems)+' counters='+JSON.stringify(control.counters)+' baselines='+JSON.stringify(control.baselines));
+
+ // Atomicity: a colliding recovery commit head aborts the whole confirmation (no cohort, no intent, no journal row, revision unchanged).
+ {
+  const c0=W.counts(),tables=()=>JSON.stringify([sql(W.file,'SELECT * FROM prediction_recovery_cohort ORDER BY cohort_id'),sql(W.file,'SELECT * FROM prediction_recovery_intent ORDER BY cohort_id,film_id')]);
+  const frozen=tables();
+  sql(W.file,`INSERT INTO prediction_change_commit VALUES ('p18:recovery:${c0.rec+1}','recovery',${c0.rec+1},'deadbeef',0,'conflicting-writer','2026-12-02T00:00:00.000Z')`);
+  const planD={...plan,cohortId:'pr_'+'d'.repeat(24),idempotencyKey:'p'.repeat(20),ttlHours:1,revision:c0.rec};
+  await assert.rejects(()=>Intent.confirmCohort(W.env,planD,nowMs+20*3600000),'the colliding confirmation is refused');
+  assert.equal(W.counts().rec,c0.rec,'the revision did not move');
+  assert.equal(W.counts().journal,c0.journal,'no journal row of the refused write');
+  assert.equal(tables(),frozen,'no cohort or intent row of the refused write');
+  // the commit table is append-only: the colliding row stays, so this is the LAST use of this world's recovery stream
+ }
 }
 
 // ---- 5. Fence: every writer refuses in its own batch; nothing is journaled; reopen restores service. ----
@@ -506,6 +535,23 @@ const W=await world();
   const confirmed=await Intent.confirmCohort(wr.env,plan,nowMs);
   assert.equal(confirmed.revision,plan.revision+1,'the retry through the CAS path confirms and journals');
   assert.ok((await wr.eventsOf('recovery_intent')).some(e=>e.kind==='added'),'the recovery intent is journalled after the flip retry');
+ }
+ // AIR-925: while the activation bit is off the recovery writers write exactly as before and build no event: confirm, a settle by expiry and a zero-active cancel journal nothing.
+ {
+  const wn=await world();
+  await PredictionD1.saveMutable(wn.env,'enrichment/films/tmdb_7/predictions.json',{current:await wn.record(wn.v2,wn.k2),history:[]});
+  const T='2026-11-17T10:00:00.000Z';
+  for(const text of ["UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1","UPDATE film_person_baseline SET state='verified' WHERE id=1","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:7',1,'tmdb:7','Orig','${T}')`,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:7','tmdb','7',1,0,NULL)"])sql(wn.file,text);
+  const token=Intent.predictionToken({generatedAt:wn.v2.generatedAt,fingerprintHash:'h1',tasteProfileHash:'ph2'});
+  const base={scopeHash:'b'.repeat(64),requestDigest:'c'.repeat(64),mode:'prediction_only',ttlHours:1,filmPersonGeneration:2,films:[{filmId:'tmdb_7',canonicalFilmId:'film:tmdb:7',tmdb:'7',lid:null,predictionToken:token,fingerprintToken:null}]};
+  const t0=Date.parse('2026-12-03T00:00:00.000Z'),before=wn.counts();
+  const a=await Intent.confirmCohort(wn.env,{...base,cohortId:'pr_'+'e'.repeat(24),idempotencyKey:'q'.repeat(20),revision:before.rec},t0);
+  const b=await Intent.confirmCohort(wn.env,{...base,cohortId:'pr_'+'f'.repeat(24),idempotencyKey:'r'.repeat(20),revision:a.revision},t0+2*3600000);
+  const z=await Intent.cancelCohort(wn.env,'pr_'+'e'.repeat(24),t0+3*3600000);
+  assert.equal(z.status,'cancelled');
+  assert.equal(wn.counts().rec,before.rec+3,'the three inactive recovery writes still move the revision');
+  assert.equal(wn.counts().journal,0,'inactive: no journal row');assert.equal(wn.counts().commits,0,'inactive: no commit head');
+  assert.deepEqual(sql(wn.file,"SELECT cohort_id,state FROM prediction_recovery_cohort ORDER BY cohort_id").map(r=>r.state),['cancelled','active'],'inactive writes keep their authoritative rows');
  }
  // Chunked active run evidence: a document whose nested evidence would double past the statement budget.
  const wc=await world();
