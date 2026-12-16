@@ -1,55 +1,74 @@
 # AIR-954 S8c: Producer switch and old-writer fence — gate package (no activation)
 
-16 Dec 2026. Read-only. This page presents the exact safe order to switch the Producer to owed Film admission and to fence the old Film-creating `film_facts` path, with live readbacks, stop and rollback criteria. **Nothing was activated, run, reset or written.** Every step marked *GO* needs its own owner-approved operation; this page and its merge authorize none of them.
+16 Dec 2026. Read-only. This page separates **observed facts** (live reads and static code reading) from **proposed** implementation and acceptance steps. **Nothing was activated, run, reset, superseded or written.** This page and its merge authorize no production operation; the switch is one bounded owner-approved plan with the holdpoints below, and each production operation inside it keeps its existing authorization boundary.
 
-Card: https://trello.com/c/SiHxLAFZ. Builds on [AIR-949 S8a](air-949-s8a-owed-admission-handoff-2026-12-15.md) and [AIR-953 S8b](air-953-s8b-owed-admission-producer-integration-2026-12-16.md); the integrated path and its inert envelope are in the [owed admission runbook](../../runbooks/canonical-producer-owed-admission.md).
+Card: https://trello.com/c/SiHxLAFZ. Builds on [AIR-949 S8a](air-949-s8a-owed-admission-handoff-2026-12-15.md) and [AIR-953 S8b](air-953-s8b-owed-admission-producer-integration-2026-12-16.md); the inert envelope is in the [owed admission runbook](../../runbooks/canonical-producer-owed-admission.md).
 
-## Live readbacks (L0, 16 Dec 2026 about 17:48–17:50 UTC, 18:48–18:50 Madrid)
+## Part 1 — Observed facts
+
+### Live reads (L0, 16 Dec 2026 about 17:48–18:10 UTC)
 
 | Read | Observed |
 | --- | --- |
-| `feature_flags` | No registered flag governs the owed stage or the EPG `film_facts` writer. 24 of 27 flags absent; `MONITOR=off`, `MONITOR_TRANSPORT=telegram`, `AVAILABILITY_SOURCE_REFS=on`. There is no flag to flip for this switch: it is a code change (below). |
-| `epg_status` | Mode `cloudflare`, run `aa4b0601-…` published and `complete`, health `healthy`, 0 consecutive failures. |
-| `epg_pipeline_status` (operational) | Authority `d1` / `open`, generation 442431. Discovery workflow instance `…_3` is **running** (3 chunks remaining, lease live until 17:50:27 UTC). |
-| `producer_chain_operator` status | Film/Person route open, generation 2. Published run generation 540. Delivery hold **off**. Seven chains (generations 534–540, one per day) all `stopped`, `recoveryClass fail_closed`, `claimed: true`, `runLinked: false`. Six are eligible for the owner supersede; the 540 chain is the current published run. |
-| `watchlist_membership_operator` status | Marker `sync` generation 1, baseline version 4; Watchlist version 29, drained; seven non-terminal Producer chains. |
-| Deployed version | Not re-read here. The Controller's AIR-953 acceptance comment records main `707dcafc`, deployed `88d28c32` (ahead 1), Cloudflare version `1193ef7b-cc6d-490f-b658-7b975a2a7e2d` at 18:33 Madrid. Main has moved since (#1675, #1678); the activation operation must read the version again. |
-| Chain `stopped_by` code | **Unread.** A direct read of `canonical_producer_chain` was refused by the session's permission classifier, and was not worked around. |
+| `feature_flags` | No registered flag governs the owed stage or the EPG `film_facts` writer. There is nothing to flip: the switch is a code change. |
+| `epg_status`, `epg_pipeline_status` (operational) | Published run `aa4b0601-…` `complete`, health `healthy`; authority `d1` / `open`. A Discovery workflow instance was running with a live lease. |
+| `producer_chain_operator` status | Film/Person route open, generation 2. Published run generation 540, delivery hold **off**. Seven chains (generations 534–540, one per day) `stopped`, `fail_closed`, `claimed`, `runLinked: false`. |
+| `watchlist_membership_operator` status | Marker `sync` generation 1; Watchlist version 29, drained. |
+| Worker telemetry (`canonical_producer_epoch_end`, Cloudflare API telemetry read, last 3 days) | Three events found (14, 15 and 16 Dec, 17:00 UTC), each `transition: stopped`, `class: fail_closed`, **`stoppedBy: producer_identity_unresolved`**, about 1.5 s after the claim. Events of 10–13 Dec were not queried; a first, wider query timed out (HTTP 504). The telemetry carries no film or LID. |
+| Deployed version | Not re-read here. The Controller's AIR-953 acceptance comment records main `707dcafc`, deployed `88d28c32`, Cloudflare version `1193ef7b-…`. Main has moved since; the switch preflight reads it again. |
+| Direct D1 read of the chain table | Refused by the session's permission classifier and not worked around. |
 
-S5, S7, S13 and fast recovery are taken as accepted through the AIR-949 checklist (card prerequisite, complete); they were not re-proved here.
+### Operational precondition (observed, not a confirmed RCA)
 
-## Finding that blocks a GO today
+The last three observed daily chains stopped on the same named snapshot refusal, `producer_identity_unresolved`, before any pass run was linked. That is consistent with the code, which stops `producer_identity_*` snapshot refusals before creating the pass run (`src/canonical-producer-workflow.js`, `src/canonical-producer-chain.js`). It is a focused hypothesis: which LIDs are unresolved, whether the Watchlist snapshot gate is working as designed for a genuinely unresolved raw ID or has regressed, and why four earlier chains stopped, are **not established**. Until the cause is proven and the failure fixed, no pass reaches the owed stage and the card's natural-work acceptance has no sample.
 
-Seven consecutive daily Producer chains stopped `fail_closed` without ever linking a pass run. Whatever stops them happens before `runEpgProducerPass`, so the owed stage could not run even if it were wired, and the natural-work acceptance the card requires (no loss, no false complete, durable resumption) would have no sample. This is a precondition gap, not a verdict on S8b: the cause (`stopped_by`) is unknown. Per the RCA rule, it needs a read-only RCA (the stop code per chain, the matching Worker logs through the Cloudflare observability read skill) **and a fix of the proven mechanism** before the switch can be accepted. Opening that RCA is a recommendation, not something this card performs.
+### Callsite trace of the old Film-creating `film_facts` path (main `37a4481`)
 
-## Old Film-creating paths (callsite trace on main `37a4481`)
+The old writer is one logical operation reached by several execution paths, all through `applyFilmFacts` without `requireExisting`:
 
-| Path | Creates a Film? | Fence |
+| Execution path | Where |
+| --- | --- |
+| Fresh execution of the ordinary plan | `applyEpgUnits` (`src/canonical-epg-producer.js`), driven by the pass in `src/canonical-producer-driver.js` |
+| Replan and replay of EPG receipts | `epgReplan` returns the unit input to `reconcileEpg` and `reconcileEpgRun` (`src/canonical-epg-person-producer.js`, called by the driver) |
+| Retry | `retryEpgProducerResultsFenced` → `retryEpgProducerResults`, whose due decision can dispose of a unit |
+
+Other `film_facts` producers (dictionary, external ids, metadata sync, catalog enrichment) already pass `requireExisting: true`. `reconcileDiscoveryMovie` and `admitWatchlistItem` are admission owners, not `film_facts` writers; the latter is already fail-closed on `fenceOldWriter`. No flag, control row or `requireExisting` default exists for the EPG path.
+
+### Static finding: the S8b stage does not yet compose with a fenced ordinary plan
+
+`owedAdmissionGate` adds every live `film_facts` target of the run to `liveTargets` (`src/canonical-producer-owed-stage.js`, around lines 111–116) and excludes them from both selections; the resume classifier recognizes only the owed digest. The driver executes the ordinary plan units first, writes durable failures with the ordinary plan digest, and only then calls `beforePassComplete`; `film_person_precondition` is strike-eligible. Once the old writer cannot mint (`requireExisting: true`), a listed Watchlist movie with no Film leaves a live **ordinary** `film_facts` result, which the stage would neither select nor resume. The S8b scenarios exercised an empty or covered plan and so did not reach this path. This is an integration gap to fix in AIR-954 within the reviewed S8b mechanism; no new queue or authority.
+
+## Part 2 — Proposed implementation and acceptance (not done)
+
+### Code changes (reviewed PRs inside the one switch plan)
+
+1. **Fence at the writer.** Enforce the no-mint guard where all three paths meet: `requireExisting: true` on the EPG unit input *and* on the input built by `epgReplan`, so fresh execution, replay and retry all refuse an absent Film (`film_person_precondition`) before any receipt. Test each path separately, including receipt compatibility (a receipt written under the old digest must replay without minting).
+2. **Ordinary-plan-to-owed handoff.** Reuse the existing ledger: an ordinary `film_facts` unit refused `film_person_precondition` for a listed, eligible, ownerless movie becomes the durable owed unit (same target, same ledger, no duplicate ownership), then original plan facts and settlement. The stage must stop excluding such a target as merely "live", and the resume classifier must recognize it. LID-first: an unresolved raw ID stays out and remains the admission source's work.
+3. **Retry dispatch.** `retryEpgProducerResultsFenced` must call the stage, and the retry driver must preserve and dispatch owed units before its ordinary due disposition, so a retry can never supersede an owed unit that is outside its plan.
+4. **Wiring.** `beforePassComplete` = receipt drain then `owedAdmissionGate`, plus `retainOwn`, with budget, deadline and lease bound to the instance meter (runbook).
+
+Tests required in the eventual PR, on the real offline schema through production-shaped entrypoints: the actual listed missing-owner plan with `requireExisting` → ordinary refusal → durable owed → original plan facts → settle once; restart and lost reply; an existing-owner sibling unaffected; unresolved raw ID kept out; replay and retry cannot mint; no `film_admission` receipt.
+
+### Switch plan with holdpoints (one bounded owner-approved plan)
+
+| Holdpoint | Condition to pass | Read-only evidence |
 | --- | --- | --- |
-| `applyEpgUnits` → `applyFilmFacts` (`src/canonical-epg-producer.js`), the live EPG `film_facts` plan | **Yes**, when the Film is absent: its input does not set `requireExisting` | None exists. The fence is a code change: set `requireExisting: true` on the EPG unit input, so an absent Film is refused `film_person_precondition` before any receipt and never created. There is no flag or control row, and none is proposed. |
-| `canonical-dictionary-producer.js`, `canonical-film-external-ids-producer.js`, `canonical-metadata-sync-producer.js`, `catalog-enrichment-producer.js` | No: `requireExisting: true` already | none needed |
-| `reconcileDiscoveryMovie` (Discovery sweep, `canonical-discovery-admission-producer.js`) | Admission owner, not a `film_facts` write; same unified admission the owed stage reuses | none needed |
-| `admitWatchlistItem` (Diary, rated candidates, batch admitter) | Admission owner | already fail-closed on `fenceOldWriter` |
+| H0 | `producer_identity_unresolved` cause proven, failure fixed, a Producer chain completes a pass for a published run **naturally** | chain status, epoch-end telemetry; no forced run, lease reset, supersede or hold change |
+| H1 | Code of items 1–4 merged and deployed together as one reviewed unit (the fence must not precede the handoff), exact-head CI 4/4 | deployed artifact version equals the merge head |
+| H2 | Version boundary known: read the **deployed artifact** and the actual Producer Workflow instance and lease state. Distinguish an old version that can still write from one that cannot under the existing fences; do not assume old code ends with the published run's lease | instance and lease readback at the operation |
+| H3 | Natural work only: published run completes; owed units settle once with original facts; no false `current`; no `film_admission` receipt; sibling isolation; a systemic stop, if it occurs naturally, is durable and resumes | authorized reads; no artificial generation, no induced fault (offline fixtures cover faults) |
 
-So the set of old `film_facts` writers to fence is exactly one: the EPG plan unit.
+Stale chains are not terminalized to tidy the ledger; the owner `supersede` operation is used only if the diagnosis proves it necessary, under its own gate.
 
-## Proposed order (each step is a separate GO and a separate PR or operation)
+### Stop and rollback criteria
 
-0. **Resolve the precondition.** Read-only RCA of the seven `fail_closed` stops and a delivered fix; a chain that completes a pass for the published run. Stale chains of unpublished runs are terminalized only through the existing owner operator (`producer_chain_operator supersede`) with its own GO, and only while the hold is on; do not reset leases.
-1. **Wire the stage (additive).** One reviewed code PR, change in `src/canonical-producer-workflow.js` as the runbook describes (`beforePassComplete` = receipt drain, then `owedAdmissionGate`; `retainOwn`; budget, deadline and lease bound to the instance meter; the retry entrypoint `retryEpgProducerResultsFenced` calls the same stage). It is compatible with the old EPG writer: a Film the EPG plan minted already has an owner, so the stage selects nothing for it. Deploy only with CI 4/4. Read back: deployed version equals the merge head; no `film_admission` receipt; no `receipt_state_conflict`.
-2. **Let Producer instances on the old code finish.** A Workflow instance started on the previous version keeps running that code. Do not fence while any chain holds a live lease of the old version (read `producer_chain_operator status`: no non-terminal chain of the published run with a live lease; wait for the natural drain, never reset).
-3. **Fence the old writer.** One reviewed code PR: `requireExisting: true` on the EPG unit input and a test that an absent Film is refused with no receipt and no Film. Ordering note: this must come after step 1 is live and observed, because from this deploy on a movie with no owner can only be admitted by the owed stage; shipping it first would refuse such facts with no one owing them.
-4. **Observe natural work only.** Required evidence, from authorized reads: a published run completes; owed units (if any exist naturally) settle once with original facts; `open_at_completion` is 0 or visibly open coverage; no false `current`; no `film_admission` receipt; sibling movies unaffected; a systemic stop, if it happens naturally, is durable and the next pass resumes. No artificial generation, no forced run, no induced fault (the offline fixtures cover fault cases). If no natural sample appears, the card moves to `Верификация` with the unproven criterion named, not to Done.
+Stop and hold (no retry, reset or supersede): `receipt_state_conflict`; any `film_admission` receipt; `film_person_precondition` for a Film that exists; open `film_facts` results growing after the first full pass; an owed unit whose digest no longer matches its source across two generations; a new `fail_closed` stop; deployed version differing from the approved pin.
 
-## Stop and rollback criteria
+Rollback: a code revert does not revert data. The stage must not be unwired while owed units are live (the sweeps would supersede them `left_plan` and drop the obligation); drain first. Reverting the fence alone is acceptable only when no wrong-state result remains. Admitted Films, applied receipts and settled units stay as history. If no natural sample appears, the card goes to `Верификация` with the unproven criterion named, not to Done.
 
-Stop and hold (no retry, no reset): any `receipt_state_conflict`; any `film_admission` receipt; `film_person_precondition` for a Film that exists; open `film_facts` results growing after the first full pass; an owed unit whose digest no longer matches its source across two generations; a new chain `fail_closed` stop; deploy version differing from the approved pin.
+### Limits carried forward
 
-Rollback: code revert does not revert data. Step 3 may be reverted only after confirming no wrong-state result remains; step 1 must **not** be unwired while owed units are live (the sweeps would supersede them `left_plan` and silently drop the obligation). Drain first: passes until no live owed unit remains. Admitted Films, applied receipts and settled units stay as history.
-
-## Limits carried into the gate
-
-- No sealed Discovery departure witness: an owed unit whose source never returns stays open and keeps the pass off `current`. No departure policy is invented here.
-- Real budget, wall time and sub-request cost of the stage inside the Workflow instance meter are unmeasured; step 1 must bind and observe them.
-- The chain stop cause and the current deployed version are the two facts this package could not establish itself.
-- Schema, flag, Task and queue: none required; if the RCA proves a new control is needed it is a separate card and gate, with no number reserved.
+- No sealed Discovery departure witness: an owed unit whose source never returns stays open and keeps the pass off `current`; no departure policy is invented.
+- Real budget, wall time and sub-request cost of the stage inside the Workflow meter is unmeasured.
+- S5, S7, S13 and fast recovery are accepted history through the AIR-949 checklist; the relevant present pins are verified at the actual operation, not re-proved from scratch.
+- No schema, flag, Task or queue is proposed; if the diagnosis proves a new control is needed, it is a separate gated card and no number is reserved.
