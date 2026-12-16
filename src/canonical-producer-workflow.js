@@ -597,7 +597,7 @@ async function drainStop(gate){
  if(answer===true||answer==='ok')return null;
  return answer==='budget'?{yield:true}:{yield:true,deadline:true};
 }
-async function drainEpgReceipts(env,plan,fence,admit=()=>true,progress=()=>{},timeOk=()=>true,time=(kind,fn)=>fn()){
+export async function drainEpgReceipts(env,plan,fence,admit=()=>true,progress=()=>{},timeOk=()=>true,time=(kind,fn)=>fn()){
  if(!plan?.personPlan||!plan?.filmPlan)throw Object.assign(new Error('receipt_state_conflict'),{code:'receipt_state_conflict'});
  const scoped={...env,producerFence:fence};
  for(let page=0;page<RECEIPT_PAGES;page++){

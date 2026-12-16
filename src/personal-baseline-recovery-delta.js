@@ -55,8 +55,9 @@ export async function loadRetainedCapture(bytes,captureSha256,accepted=ACCEPTED_
  return {captureSha256,bytes:buffer.byteLength,evidence};
 }
 
-export async function planRecoveredBaselineDelta(saved,nextPlan,accepted=ACCEPTED_AIR_902){
- const evidence=await revalidateSavedCapture(saved,accepted);
+// The delta from an ALREADY VERIFIED recovered image (the evidence `revalidateSavedCapture` / `loadRetainedCapture` returned). Both planRecoveredBaselineDelta and the Stage A cutover
+// derive their delta through here, so the cutover never compares against an independently supplied parsed capture or a mutable summary.
+export async function deltaFromVerifiedEvidence(evidence,nextPlan,accepted=ACCEPTED_AIR_902){
  await verifyPlan(nextPlan);
  const rows=evidence.baselineRows;
  const base={facts:rows.facts.map(projectFact),floors:rows.floors.map(projectFloor),history:rows.history.map(projectHistory),lineage:rows.lineage.map(l=>({legacyKey:l.legacyKey,filmId:l.filmId})),evidence:rows.observations};
@@ -64,4 +65,8 @@ export async function planRecoveredBaselineDelta(saved,nextPlan,accepted=ACCEPTE
  const p=accepted.pins;
  return deltaAgainst(base,next,{basePlanDigest:null,baseManifest:p.manifestId,
   extra:{baseCommitment:{kind:'recovered_baseline',packageDigest:evidence.packageDigest,planDigest:p.planDigest,manifestDigest:p.manifestDigest,at:p.at,chunks:evidence.chunks,rows:evidence.rows,counts:evidence.counts}}});
+}
+
+export async function planRecoveredBaselineDelta(saved,nextPlan,accepted=ACCEPTED_AIR_902){
+ return deltaFromVerifiedEvidence(await revalidateSavedCapture(saved,accepted),nextPlan,accepted);
 }
