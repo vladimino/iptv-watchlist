@@ -1153,6 +1153,12 @@ export const FILES={
  "letterboxd-sync-cooldown-cascade.mjs": {
   "suite": "core"
  },
+ "letterboxd-sync-resource-class.mjs": {
+  "suite": "core"
+ },
+ "upstream-cooldown-resource-class.mjs": {
+  "suite": "core"
+ },
  "upstream-cooldown-cascade.mjs": {
   "suite": "core"
  },
