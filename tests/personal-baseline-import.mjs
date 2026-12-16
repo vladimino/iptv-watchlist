@@ -16,7 +16,7 @@ import {planPersonalBaseline,sectionDigest} from '../src/personal-baseline.js';
 import {FREEZE_READS,isReadOnlyStatement,assembleFreezeBundle,collectFreezeRaw,rowSetDigest,manifestDigest,DOCUMENT_KEYS,RECORD_PREFIX} from '../src/personal-baseline-freeze.js';
 import {buildImportPackage,verifyPackage,verifyPlan,classifyChunk,createImportRun,verifyImported,planBaselineDelta,DEFAULT_CHUNK_STATEMENTS,GUARD_SQL} from '../src/personal-baseline-import.js';
 import {recoverBaselineCommitment,RECOVERY_TABLES} from '../src/personal-baseline-recovery.js';
-import {planRecoveredBaselineDelta,revalidateSavedCapture,projectFact} from '../src/personal-baseline-recovery-delta.js';
+import {planRecoveredBaselineDelta,revalidateSavedCapture,loadRetainedCapture,projectFact} from '../src/personal-baseline-recovery-delta.js';
 import {collectRecoveryCapture,recoverFromCapture,checkRecoveryPreconditions,RECOVERY_READS,ACCEPTED_AIR_902} from '../src/personal-baseline-recovery-capture.js';
 import {observe,floorParity,readFilms} from '../src/personal-facts.js';
 import {world,markerSql,sql,rows,filmSql} from './personal-facts-support.mjs';
@@ -1308,6 +1308,10 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  assert.equal(await bad(f=>{f.evidence.capture.pins.after.claimAuthority=null;}),'recovery_precondition','after image incomplete only');
  assert.equal(await bad(f=>{for(const k of ['before','after'])delete f.evidence.capture.pins[k].counts.personal_lineage;}),'recovery_precondition','a count missing');
  assert.equal(await bad(f=>{f.evidence.capture.pins.after.ratings.generation+=7;f.evidence.capture.pins.before.ratings.generation+=0;}),'no_error','ratings generation movement is allowed');
+ // canonical pin comparison: the same values with a different key order are the same pin image; a genuinely moved stable field is refused
+ assert.equal(await bad(f=>{const b=f.evidence.capture.pins.before;const rev=o=>Object.fromEntries(Object.entries(o).reverse());f.evidence.capture.pins.after={...rev(f.evidence.capture.pins.after),ratings:rev(b.ratings),claimAuthority:rev(b.claimAuthority),counts:rev(b.counts),stage:b.stage.map(rev),guard:b.guard.map(rev)};}),'no_error','key order alone is not a change');
+ assert.equal(await bad(f=>{f.evidence.capture.pins.after.claimAuthority={...f.evidence.capture.pins.after.claimAuthority,mode:'moved'};}),'capture_unstable','a moved authority is refused');
+ assert.equal(await bad(f=>{f.evidence.capture.pins.after.ratings={...f.evidence.capture.pins.after.ratings,cutover:'closed'};}),'capture_unstable','a moved ratings cutover is refused');
  {// rows that are consistent with their own digests but do not reproduce the accepted commitment (a recomputed digest set over altered rows)
   const f=saved();f.tables.personal_fact[0].observed_at='2030-01-01T00:00:00.000Z';
   f.evidence.capture.rowSets.personal_fact=await (await import('../src/personal-baseline-freeze.js')).rowSetDigest(f.tables.personal_fact);
@@ -1315,6 +1319,22 @@ const countOf=(file,t)=>rows(file,`SELECT COUNT(*) AS n FROM ${t}`)[0].n;
  }
  assert.equal(await code(()=>revalidateSavedCapture(text,{...accepted,pins:{...accepted.pins,packageDigest:hex('4')}})),'recovery_commitment_mismatch','the reviewed envelope decides, not the file');
  assert.equal(await code(()=>revalidateSavedCapture('{not json',accepted)),'capture_invalid');
+ // provenance: the retained bytes are bound to the externally recorded SHA-256 before anything is parsed
+ {
+  const bytes=Buffer.from(text,'utf8'),sha=(await import('node:crypto')).createHash('sha256').update(bytes).digest('hex');
+  const ok=await loadRetainedCapture(bytes,sha,accepted);
+  assert.equal(ok.captureSha256,sha);assert.equal(ok.evidence.packageDigest,pkgR.packageDigest);assert.equal(ok.bytes,bytes.length);
+  assert.equal((await loadRetainedCapture(text,sha,accepted)).captureSha256,sha,'text input is the same bytes');
+  assert.equal(await code(()=>loadRetainedCapture(bytes,hex('1'),accepted)),'capture_provenance','a different recorded hash');
+  assert.equal(await code(()=>loadRetainedCapture(bytes,undefined,accepted)),'capture_provenance','no external hash');
+  assert.equal(await code(()=>loadRetainedCapture(bytes,sha.toUpperCase(),accepted)),'capture_provenance','not canonical hex');
+  assert.equal(await code(()=>loadRetainedCapture(Buffer.from(JSON.stringify(JSON.parse(text),null,1)),sha,accepted)),'capture_provenance','a re-serialized file is a different file');
+  assert.equal(await code(()=>loadRetainedCapture(42,sha,accepted)),'capture_invalid');
+  // a self-consistent file with the wrong recorded hash never reaches revalidation; the right hash over tampered content still fails revalidation
+  const tampered=saved();tampered.tables.personal_fact.pop();const tb=Buffer.from(JSON.stringify(tampered)+'\n');
+  const tsha=(await import('node:crypto')).createHash('sha256').update(tb).digest('hex');
+  assert.equal(await code(()=>loadRetainedCapture(tb,tsha,accepted)),'capture_rowset_mismatch');
+ }
  // dormant: no Worker source or build imports the delta consumer
  assert.ok(!/personal-baseline-recovery-delta/.test(fs.readFileSync('build.mjs','utf8')));
  assert.deepEqual(fs.readdirSync('src').filter(f=>f.endsWith('.js')&&f!=='personal-baseline-recovery-delta.js'&&/personal-baseline-recovery-delta/.test(fs.readFileSync('src/'+f,'utf8'))),[]);

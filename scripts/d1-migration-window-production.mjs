@@ -369,6 +369,7 @@ export async function execute(command,{binding,ctx={track:()=>{}},params={},cloc
  if(params.window==='v74')return executeV74(command,{binding,ctx,params,clock,root});
  if(params.window==='v80')return executeV80(command,{binding,ctx,params,clock,root});
  if(params.window==='v81')return executeV81(command,{binding,ctx,params,clock,root});
+ if(params.window==='v82')return executeV82(command,{binding,ctx,params,clock,root});
  if(params.window==='v79')return executeV79(command,{binding,ctx,params,clock,root});
  if(params.window==='v78')return executeV78(command,{binding,ctx,params,clock,root});
  if(params.window==='v77')return executeV77(command,{binding,ctx,params,clock,root});
@@ -444,17 +445,17 @@ export function parseArgs(argv){
   parsed[OPTIONS[arg]]=next;index++;
  }
  const command=commands[0]?commands[0].slice(2):'status';
- if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69'&&parsed.window!=='v70'&&parsed.window!=='v71'&&parsed.window!=='v73'&&parsed.window!=='v74'&&parsed.window!=='v75'&&parsed.window!=='v76'&&parsed.window!=='v77'&&parsed.window!=='v78'&&parsed.window!=='v79'&&parsed.window!=='v80'&&parsed.window!=='v81')throw new OperatorStop('usage',2);
+ if(parsed.window!==undefined&&parsed.window!=='v56'&&parsed.window!=='v58'&&parsed.window!=='v67'&&parsed.window!=='v68'&&parsed.window!=='v69'&&parsed.window!=='v70'&&parsed.window!=='v71'&&parsed.window!=='v73'&&parsed.window!=='v74'&&parsed.window!=='v75'&&parsed.window!=='v76'&&parsed.window!=='v77'&&parsed.window!=='v78'&&parsed.window!=='v79'&&parsed.window!=='v80'&&parsed.window!=='v81'&&parsed.window!=='v82')throw new OperatorStop('usage',2);
  if(parsed.target===undefined){
   if(command!=='status'||parsed.window)throw new OperatorStop('target_required',2);
   return {report:{configured:false,writes:false,writeState:'none'}};
  }
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
- const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69',v70=parsed.window==='v70',v71=parsed.window==='v71',v73=parsed.window==='v73',v74=parsed.window==='v74',v75=parsed.window==='v75',v76=parsed.window==='v76',v77=parsed.window==='v77',v78=parsed.window==='v78',v79=parsed.window==='v79',v80=parsed.window==='v80',v81=parsed.window==='v81';
+ const v56=parsed.window==='v56',v58=parsed.window==='v58',v67=parsed.window==='v67',v68=parsed.window==='v68',v69=parsed.window==='v69',v70=parsed.window==='v70',v71=parsed.window==='v71',v73=parsed.window==='v73',v74=parsed.window==='v74',v75=parsed.window==='v75',v76=parsed.window==='v76',v77=parsed.window==='v77',v78=parsed.window==='v78',v79=parsed.window==='v79',v80=parsed.window==='v80',v81=parsed.window==='v81',v82=parsed.window==='v82';
  if(command==='status'){if(Object.keys(parsed).some(key=>key!=='target'&&key!=='window'))throw new OperatorStop('usage',2);return {command,params:parsed.window?{window:parsed.window}:{}};}
  if(parsed.confirm!=='apply')throw new OperatorStop('confirm',2);
  const through=Number(parsed.through),start=Number(parsed.start);
- const targets=v81?V81_TARGETS:v80?V80_TARGETS:v79?V79_TARGETS:v78?V78_TARGETS:v77?V77_TARGETS:v76?V76_TARGETS:v75?V75_TARGETS:v74?V74_TARGETS:v73?V73_TARGETS:v71?V71_TARGETS:v70?V70_TARGETS:v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v81?V81_BASE:v80?V80_BASE:v79?V79_BASE:v78?V78_BASE:v77?V77_BASE:v76?V76_BASE:v75?V75_BASE:v74?V74_BASE:v73?V73_BASE:v71?V71_BASE:v70?V70_BASE:v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v81?V81_END:v80?V80_END:v79?V79_END:v78?V78_END:v77?V77_END:v76?V76_END:v75?V75_END:v74?V74_END:v73?V73_END:v71?V71_END:v70?V70_END:v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
+ const targets=v82?V82_TARGETS:v81?V81_TARGETS:v80?V80_TARGETS:v79?V79_TARGETS:v78?V78_TARGETS:v77?V77_TARGETS:v76?V76_TARGETS:v75?V75_TARGETS:v74?V74_TARGETS:v73?V73_TARGETS:v71?V71_TARGETS:v70?V70_TARGETS:v69?V69_TARGETS:v68?V68_TARGETS:v67?V67_TARGETS:v58?V58_TARGETS:v56?V56_TARGETS:TARGETS,base=v82?V82_BASE:v81?V81_BASE:v80?V80_BASE:v79?V79_BASE:v78?V78_BASE:v77?V77_BASE:v76?V76_BASE:v75?V75_BASE:v74?V74_BASE:v73?V73_BASE:v71?V71_BASE:v70?V70_BASE:v69?V69_BASE:v68?V68_BASE:v67?V67_BASE:v58?V58_BASE:v56?V56_BASE:BASE_VERSION,end=v82?V82_END:v81?V81_END:v80?V80_END:v79?V79_END:v78?V78_END:v77?V77_END:v76?V76_END:v75?V75_END:v74?V74_END:v73?V73_END:v71?V71_END:v70?V70_END:v69?V69_END:v68?V68_END:v67?V67_END:v58?V58_END:v56?V56_END:CHECKPOINT_B;
  if(!targets.includes(through)||!/^\d+$/.test(parsed.through))throw new OperatorStop('usage',2);
  // v56 only: the expiry of the external quiet proof the L3 plan supplies for exactly this invocation (UTC, `...Z`). Required there; the historical window does not take it.
  let quietUntilMs=null;
@@ -479,7 +480,7 @@ export function parseArgs(argv){
  }else if(parsed.servingUntil!==undefined)throw new OperatorStop('usage',2);
  if(!/^\d+$/.test(parsed.start||'')||start<base||start>=end)throw new OperatorStop('usage',2);
  if(!/^[0-9a-f]{64}$/.test(parsed.manifestSha256||'')||!/^[0-9a-f]{64}$/.test(parsed.operatorSha256||''))throw new OperatorStop('usage',2);
- return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69||v70||v71||v73||v74||v75||v76||v77||v78||v79||v80||v81?{window:v81?'v81':v80?'v80':v79?'v79':v78?'v78':v77?'v77':v76?'v76':v75?'v75':v74?'v74':v73?'v73':v71?'v71':v70?'v70':v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68||v70?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{}),...(v70?{servingUntilMs}:{})}:{})}};
+ return {command,params:{through,start,manifestSha256:parsed.manifestSha256,operatorSha256:parsed.operatorSha256,...(v56||v58||v67||v68||v69||v70||v71||v73||v74||v75||v76||v77||v78||v79||v80||v81||v82?{window:v82?'v82':v81?'v81':v80?'v80':v79?'v79':v78?'v78':v77?'v77':v76?'v76':v75?'v75':v74?'v74':v73?'v73':v71?'v71':v70?'v70':v69?'v69':v68?'v68':v67?'v67':v58?'v58':'v56',...(v56||v58||v67||v68||v70?{quietUntilMs}:{}),...(v68?{flagOffUntilMs}:{}),...(v70?{servingUntilMs}:{})}:{})}};
 }
 
 // The production binding reads through allStrict: a response without a result array is an error, never an empty table. A statement without bound parameters is sent exactly as
@@ -525,7 +526,7 @@ export async function runD1MigrationWindowProduction({argv=process.argv,env=proc
   const any=writeState!=='none';
   let postState,bookmarkAfter=null;
   if(any){
-   try{postState=ctx.window==='v81'?(stop.details?.state||{readable:false}):ctx.window==='v80'?(stop.details?.state||{readable:false}):ctx.window==='v79'?(stop.details?.state||{readable:false}):ctx.window==='v78'?v78View(await readV78(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v77'?v77View(await readV77(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v76'?v76View(await readV76(binding,{clock,root})):ctx.window==='v75'?v75View(await readV75(binding,{clock,root})):ctx.window==='v74'?v74View(await readV74(binding,{clock,root})):ctx.window==='v73'?v73View(await readV73(binding,{clock,root})):ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
+   try{postState=ctx.window==='v82'?(stop.details?.state||{readable:false}):ctx.window==='v81'?(stop.details?.state||{readable:false}):ctx.window==='v80'?(stop.details?.state||{readable:false}):ctx.window==='v79'?(stop.details?.state||{readable:false}):ctx.window==='v78'?v78View(await readV78(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v77'?v77View(await readV77(binding,{clock,root,ceiling:ctx.beforeImage?.maxRowid})):ctx.window==='v76'?v76View(await readV76(binding,{clock,root})):ctx.window==='v75'?v75View(await readV75(binding,{clock,root})):ctx.window==='v74'?v74View(await readV74(binding,{clock,root})):ctx.window==='v73'?v73View(await readV73(binding,{clock,root})):ctx.window==='v71'?v71View(await readV71(binding,{clock,root,sampleMaxRowid:ctx.beforeImage?.facts?.sampleMaxRowid})):ctx.window==='v70'?v70View(await readV70(binding,{clock,root})):ctx.window==='v69'?v69View(await readV69(binding,{clock,root})):ctx.window==='v68'?v68View(await readV68(binding,{clock,root})):ctx.window==='v67'?v67View(await readV67(binding,{clock,root})):ctx.window==='v58'?v58View(await readV58(binding,{clock,root})):ctx.window==='v56'?v56View(await readV56(binding,{clock,root})):view(await readState(binding,{clock,root}));}catch{postState={readable:false};}
    if(readBookmarkAfter)try{bookmarkAfter=await readBookmarkAfter();}catch{bookmarkAfter=null;}
   }
   const failedFileOutcome=stop.details?.fileOutcome==='landed'?'landed':ctx.writeState==='unknown'?'unknown':'not_applied';
@@ -4069,6 +4070,215 @@ export async function executeV81(command,{binding,ctx={track:()=>{},applied:[]},
  let after=null;
  try{after=await readV81(binding,{root});}catch{after=null;}
  return finish(after,'ok',classifyV81(current,after,item));
+}
+
+
+// ---- AIR-951: one-file window v82 -> v83 (0083 upstream_cooldown_resource_class, number assigned by the Product Owner on 16 Dec 2026). Same operator, not a second one.
+// Readback is the exact chain objects (the widened table and both triggers), the unchanged cooldown rows and the unchanged coordination mode and revision; the isolation switch must read off.
+export const V82_BASE=82;
+export const V82_END=83;
+export const V82_TARGETS=[83];
+export const V82_REFERENCE_FILE='scripts/d1-migration-window-v82-reference.json';
+export const V82_MANIFEST=[
+ step(83,'upstream_cooldown_resource_class','05b7742ce02e4b08f9daf4865c1f67adcf41ecb1','7c3f032b1201f753bc8d083542c79d0768c85272b63d84e8e0dd9224dbfc99a5','AIR-951'),
+];
+export const v82ManifestText=(root=ROOT)=>V82_MANIFEST.map(item=>item.version+' '+item.file+' '+item.sha256+' '+item.blob).join('\n')+'\nv82-reference '+sha256(fs.readFileSync(path.join(root,V82_REFERENCE_FILE)))+'\n';
+export const v82ManifestSha256=(root=ROOT)=>sha256(v82ManifestText(root));
+const v82Cache=new Map();
+export function loadV82Reference(root=ROOT){
+ const bytes=fs.readFileSync(path.join(root,V82_REFERENCE_FILE)),key=sha256(bytes);
+ if(v82Cache.has(key))return v82Cache.get(key);
+ const data=JSON.parse(bytes.toString('utf8'));
+ if(data.format!==1||data.window!=='v82'||data.baseVersion!==V82_BASE||data.endVersion!==V82_END)throw new OperatorStop('reference_invalid',3);
+ const declared=data.acceptedAlternates||{},names=Object.keys(declared),entry=declared[V58_ALTERNATE.name];
+ if(names.length!==1||!entry||entry.type!==V58_ALTERNATE.type||entry.derivedHash!==V58_ALTERNATE.derivedHash||entry.fromVersion!==V82_BASE||entry.toVersion!==V82_END)throw new OperatorStop('reference_invalid',3);
+ const at=new Map();let current=new Map(Object.entries(data.base));at.set(V82_BASE,current);
+ for(let version=V82_BASE+1;version<=V82_END;version++){
+  const delta=data.steps[String(version)];
+  if(!delta)throw new OperatorStop('reference_invalid',3);
+  current=new Map(current);
+  for(const name of delta.del)current.delete(name);
+  for(const [name,value] of Object.entries(delta.set))current.set(name,value);
+  at.set(version,current);
+ }
+ const loaded={at,sha256:key,transient:new Set(data.transient||[])};
+ v82Cache.set(key,loaded);
+ return loaded;
+}
+export function chainReportV82(state,{root=ROOT,alternateDecision=V58_ALTERNATE_DECISION}={}){
+ const version=state.schemaVersion;
+ const empty={verified:false,missing:[],changed:[],extra:[],early:[],acceptedAlternates:[],knownAlternateUnapproved:[]};
+ if(version===null||version<V82_BASE||version>V82_END)return empty;
+ const {at,transient:transientNames}=loadV82Reference(root);
+ const reference=at.get(version);
+ const actual=new Map(state.master.filter(row=>row.sql!==null&&row.sql!==undefined&&!ownedName(row.name)).map(row=>[row.name,objectFingerprint(row)]));
+ const later=(name,fingerprint)=>{for(let v=version+1;v<=V82_END;v++){const spec=at.get(v).get(name);if(spec&&stable(spec)===stable(fingerprint))return true;}return false;};
+ const transient=name=>transientNames.has(name)||(()=>{for(let v=version+1;v<=V82_END;v++)if(at.get(v).has(name)&&!at.get(V82_END).has(name))return true;return false;})();
+ const missing=[],changed=[],extra=[],early=[],accepted=[],pending=[];
+ for(const [name,spec] of reference){
+  const found=actual.get(name);
+  if(!found)missing.push(spec[0]+':'+name);
+  else if(stable(found)!==stable(spec)&&name===V58_ALTERNATE.name&&found[0]===V58_ALTERNATE.type&&spec[0]===V58_ALTERNATE.type&&found[1]===spec[1]&&found[2]===V58_ALTERNATE.derivedHash){
+   if(alternateDecision)accepted.push(spec[0]+':'+name);else{changed.push(spec[0]+':'+name);pending.push(spec[0]+':'+name);}
+  }
+  else if(stable(found)!==stable(spec)){changed.push(spec[0]+':'+name);if(later(name,found))early.push(spec[0]+':'+name);}
+ }
+ for(const [name,found] of actual)if(!reference.has(name)){extra.push(found[0]+':'+name);if(later(name,found)||transient(name))early.push(found[0]+':'+name);}
+ return {verified:!missing.length&&!changed.length&&!extra.length,missing:missing.sort(),changed:changed.sort(),extra:extra.sort(),early:[...new Set(early)].sort(),acceptedAlternates:accepted.sort(),knownAlternateUnapproved:pending.sort()};
+}
+const RESOURCE_CLASS_SCOPES=['letterboxd:diary','letterboxd:watchlist'];
+const cooldownText=value=>value===null?null:typeof value==='string'?value:undefined;
+// The cooldown table is bounded by its scope CHECK (at most the legal scopes), so the whole table is the before-image.
+async function cooldownRowsV82(binding){
+ const rows=await rowsOf(binding,'SELECT scope, until_at, reason, retry_after_s, set_by, updated_at FROM upstream_cooldown ORDER BY scope');
+ if(rows.length>5)throw new OperatorStop('unknown_state',3,{reason:'malformed_fact'});
+ return rows.map(row=>({scope:typeof row.scope==='string'?row.scope:undefined,untilAt:rawNonnegative(row.until_at),reason:cooldownText(row.reason),retryAfterS:row.retry_after_s===null?null:rawNonnegative(row.retry_after_s),setBy:cooldownText(row.set_by),updatedAt:rawNonnegative(row.updated_at)}));
+}
+async function carrierFactV82(binding,state){
+ const sqlOf=name=>{const row=state.master.find(r=>r.name===name&&r.sql);return row?String(row.sql):null;};
+ const table=sqlOf('upstream_cooldown'),control=sqlOf('upstream_coordination');
+ const widened=table!==null&&RESOURCE_CLASS_SCOPES.every(scope=>table.includes("'"+scope+"'"));
+ const hasColumn=control!==null&&/resource_isolation/.test(control);
+ const cooldown=await cooldownRowsV82(binding);
+ const rows=await rowsOf(binding,'SELECT id, mode, revision, updated_at'+(hasColumn?', resource_isolation':'')+' FROM upstream_coordination');
+ const row=rows.length===1?rows[0]:null;
+ const coordination=row?{id:rawNonnegative(row.id),mode:typeof row.mode==='string'?row.mode:undefined,revision:rawNonnegative(row.revision),updatedAt:rawNonnegative(row.updated_at),isolation:hasColumn?(typeof row.resource_isolation==='string'?row.resource_isolation:undefined):null}:{rows:rows.length};
+ return {widened,hasColumn,coordination,cooldown,classRows:cooldown.filter(item=>RESOURCE_CLASS_SCOPES.includes(item.scope)).length};
+}
+// Readback of v82: the exact objects (chain), the cooldown rows and the coordination row. An unexplained change is a problem, not proof of a legal write.
+async function windowFactsV82(binding,state){
+ const carrier=await acceptanceProbe(()=>carrierFactV82(binding,state));
+ return {carrier:carrier.ok?carrier.value:null,carrierReadable:carrier.ok};
+}
+// Every legacy scope row survives. The real writer (src/upstream-cooldown.js UPSERT_TAIL) keeps the longer deadline and its provenance and advances updated_at = MAX(updated_at, incoming) even for an equal or shorter incoming deadline. So: until_at never lower; at an equal until_at reason, retry_after_s and set_by are identical while updated_at may advance; updated_at never regresses; a higher until_at is a legal extension.
+function preservedProblemsV82(before,after){
+ const b=before.windowFacts&&before.windowFacts.carrier,a=after&&after.windowFacts&&after.windowFacts.carrier;
+ if(!b||!a)return ['carrier_unreadable'];
+ const problems=[];
+ for(const old of b.cooldown){
+  const now=a.cooldown.find(item=>item.scope===old.scope);
+  if(!now){problems.push('cooldown_row_lost');continue;}
+  if([now.scope,now.untilAt,now.reason,now.setBy,now.updatedAt,old.untilAt,old.reason,old.setBy,old.updatedAt].some(value=>value===undefined||value===null)||now.retryAfterS===undefined||old.retryAfterS===undefined){problems.push('cooldown_malformed');continue;}
+  if(now.untilAt<old.untilAt)problems.push('cooldown_shortened');
+  else if(now.untilAt===old.untilAt&&(now.reason!==old.reason||now.retryAfterS!==old.retryAfterS||now.setBy!==old.setBy))problems.push('cooldown_provenance_changed');
+  if(now.updatedAt<old.updatedAt)problems.push('cooldown_timestamp_regressed');
+ }
+ if(b.coordination.rows!==undefined||a.coordination.rows!==undefined||b.coordination.mode!==a.coordination.mode||b.coordination.revision!==a.coordination.revision)problems.push('coordination_drift');
+ return [...new Set(problems)];
+}
+// Structural landing (exact v83, one contract row, the verified chain that fixes both tables and both triggers) is separate from the carrier facts. A widened table without the switch column, a switch that is not off or any class row is a KNOWN landing that is not accepted, with the specific problem and no repeat; only a schema landing that is not positively observed stays unknown.
+function carrierProblemsV82(carrier,readable){
+ if(!readable||!carrier)return ['carrier_unreadable'];
+ const problems=[];
+ if(!carrier.widened)problems.push('table_not_widened');
+ if(!carrier.hasColumn)problems.push('isolation_column_missing');
+ else if(carrier.coordination.rows!==undefined||carrier.coordination.isolation!=='off')problems.push('isolation_not_off');
+ if(carrier.classRows!==0)problems.push('class_rows_present');
+ return problems;
+}
+export function classifyV82(before,after,item){
+ if(!after||!after.chain)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
+ const facts=after.windowFacts,carrier=facts&&facts.carrier;
+ const landed=after.schemaVersion===item.to&&after.contract.length===1&&after.chain.verified;
+ const notLanded=after.schemaVersion===item.from&&after.contract.length===1&&after.chain.verified&&carrier&&!carrier.widened&&!carrier.hasColumn;
+ if(!landed&&!notLanded)return {landing:'unknown',invariants:'unknown',problems:['readback_partial_or_unexpected']};
+ const problems=landed?[...carrierProblemsV82(carrier,facts&&facts.carrierReadable),...preservedProblemsV82(before,after)]:[];
+ return {landing:landed?'landed':'not_landed',invariants:problems.length?'failed':'hold',problems};
+}
+export function decideV82(state,{through,start=null,apply=false}={}){
+ if(state.schemaVersion===null)return {decision:'schema_contract_unexpected'};
+ const version=state.schemaVersion;
+ if(version<V82_BASE||version>V82_END)return {decision:'schema_unexpected'};
+ if(!state.chain?.verified)return {decision:state.chain?.early?.length?'partial_schema':'predecessor_unverified'};
+ if(!V82_TARGETS.includes(through))return {decision:'target_invalid'};
+ if(apply&&start!==version)return {decision:'start_mismatch'};
+ if(version===through)return {decision:'already_at_target'};
+ if(version>through)return {decision:'target_behind'};
+ const facts=state.windowFacts;
+ if(!facts||!facts.carrierReadable||!facts.carrier)return {decision:'state_unreadable'};
+ if(facts.carrier.widened||facts.carrier.hasColumn)return {decision:'partial_schema'};
+ return {decision:'apply',next:83};
+}
+export async function readV82(binding,{root=ROOT}={}){
+ const state=await readStateV76(binding);
+ state.chain=chainReportV82(state,{root});
+ state.windowFacts=await windowFactsV82(binding,state);
+ return state;
+}
+const imageOfV82=state=>({schemaVersion:state.schemaVersion,carrier:state.windowFacts?.carrier??null});
+const v82View=state=>state?{schemaVersion:state.schemaVersion,schemaContractRows:state.contract.length,window:'v82',chain:state.chain,facts:state.windowFacts,beforeImage:imageOfV82(state)}:null;
+export const v82ReferenceSha256=(root=ROOT)=>sha256(fs.readFileSync(path.join(root,V82_REFERENCE_FILE)));
+export async function executeV82(command,{binding,ctx={track:()=>{},applied:[]},params={},clock=Date.now,root=ROOT}={}){
+ ctx.window='v82';
+ ctx.applied=ctx.applied||[];
+ const done=ctx.applied;
+ const startedMs=clock();
+ let current=await readV82(binding,{root});
+ const digest=v82ManifestSha256(root),opDigest=operatorSha256();
+ const decidedMs=clock();
+ const pins=V82_MANIFEST.every(item=>filePinned(item,fileBytes(item,root)));
+ if(command==='status'){
+  const beyond=fs.readdirSync(path.join(root,'migrations')).filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))>V82_END).sort();
+  return {operation:'status',window:'v82',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,referenceSha256:v82ReferenceSha256(root),filesPinned:pins,
+   files:V82_MANIFEST.map(item=>({version:item.version,file:path.basename(item.file),sha256:item.sha256,gitBlob:item.blob,scope:item.scope})),
+   target:{name:PRODUCTION_DATABASE_NAME,uuid:PRODUCTION_DATABASE_ID},
+   treeBeyondManifest:beyond,at:new Date(decidedMs).toISOString(),...v82View(current),
+   plan:{83:{remaining:current.schemaVersion===null?null:current.schemaVersion<83?[83]:[],...decideV82(current,{through:83})}},
+   externalValidity:'Structural landing is exactly version 83, one contract row and a verified chain (the widened upstream_cooldown table, both triggers and upstream_coordination match the reference). Carrier acceptance is separate: every legacy scope row is kept (until_at not lower, identical provenance when equal), the coordination mode and revision are unchanged, resource_isolation exists and reads off, and no class row exists. Any other readback is a known landing that is committed and not accepted, with the specific problem, and is never retried, reapplied or compensated by the operator. Only a schema landing that is not positively observed stays unknown. The apply is one atomic batch; the isolation switch stays off and activation is a separate owner decision. rows_written is what D1 reports or unknown, and is not billed rows_written.'};
+ }
+ if(params.manifestSha256!==digest)throw new OperatorStop('manifest_sha256_mismatch',3);
+ if(params.operatorSha256!==opDigest)throw new OperatorStop('operator_sha256_mismatch',3);
+ if(!pins)throw new OperatorStop('file_not_pinned',3);
+ const {through,start}=params;
+ const item=V82_MANIFEST[0];
+ const verdict=decideV82(current,{through,start,apply:true});
+ if(verdict.decision==='already_at_target')return {operation:'apply',window:'v82',writes:false,writeState:'none',manifestSha256:digest,operatorSha256:opDigest,through,applied:[],after:v82View(current)};
+ if(verdict.decision!=='apply')throw new OperatorStop(verdict.decision,3,{applied:[],...(verdict.detail?{detail:verdict.detail}:{}),state:v82View(current)});
+ const fileStatements=stepStatements(item,fileBytes(item,root)).map(sql=>binding.prepare(sql).bind());
+ const boundaryMs=clock();
+ if(boundaryMs-startedMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:boundaryMs-startedMs});
+ const freshStartMs=clock();
+ if(ctx.readBookmark){const mark=await ctx.readBookmark();ctx.bookmarks={...(ctx.bookmarks||{}),before83:mark};}
+ const fresh=await readV82(binding,{root});
+ const sendMs=clock();
+ if(fresh.schemaVersion!==item.from)throw new OperatorStop('start_mismatch',3,{applied:[],state:v82View(fresh),beforeImage:imageOfV82(current)});
+ const again=decideV82(fresh,{through,start:item.from,apply:true});
+ if(again.decision!=='apply')throw new OperatorStop(again.decision,3,{applied:[],...(again.detail?{detail:again.detail}:{}),state:v82View(fresh),beforeImage:imageOfV82(current)});
+ if(sendMs-freshStartMs>PREFLIGHT_MAX_MS)throw new OperatorStop('preflight_stale',3,{applied:[],elapsedMs:sendMs-freshStartMs});
+ if(preservedProblemsV82(current,fresh).length)throw new OperatorStop('intervening_write',3,{applied:[],state:v82View(fresh),beforeImage:imageOfV82(current)});
+ current=fresh;
+ ctx.beforeImage=imageOfV82(current);
+ ctx.submitted={version:item.version,file:path.basename(item.file)};
+ ctx.track('unknown');
+ const finish=(after,transport,outcome)=>{
+  const base={file:item.file,transport,landing:outcome.landing,invariants:outcome.invariants,applied:[],state:v82View(after),beforeImage:ctx.beforeImage||null,problems:outcome.problems,retry:false};
+  if(outcome.landing==='landed'&&outcome.invariants==='hold'&&transport!=='rejected'){
+   ctx.track('committed');
+   done.push({version:item.version,file:path.basename(item.file),sha256:item.sha256,at:new Date(clock()).toISOString()});
+   ctx.submitted=null;
+   return {operation:'apply',window:'v82',writes:true,writeState:'committed',manifestSha256:digest,operatorSha256:opDigest,through,transport,landing:'landed',invariants:'hold',applied:[...done],beforeImage:ctx.beforeImage,after:v82View(after)};
+  }
+  if(outcome.landing==='landed'&&outcome.invariants==='failed'){
+   ctx.track('committed');
+   const reason='landed_invariant_failed';
+   throw new OperatorStop(reason,3,{...base,fileOutcome:'landed'});
+  }
+  if(outcome.landing==='not_landed'){
+   ctx.track('none');
+   throw new OperatorStop(transport==='rejected'?'statement_failed':'lost_response_not_landed',3,{...base,fileOutcome:'not_applied'});
+  }
+  ctx.track('unknown');
+  throw new OperatorStop('write_uncertain',3,{...base,fileOutcome:'unknown'});
+ };
+ try{await binding.batch(fileStatements);}
+ catch(error){
+  if(error instanceof OperatorStop){ctx.track('none');throw error;}
+  let after=null;try{after=await readV82(binding,{root});}catch{after=null;}
+  return finish(after,error instanceof D1Error&&error.kind==='statement'?'rejected':'lost_response',classifyV82(current,after,item));
+ }
+ let after=null;
+ try{after=await readV82(binding,{root});}catch{after=null;}
+ return finish(after,'ok',classifyV82(current,after,item));
 }
 
 
