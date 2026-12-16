@@ -51,8 +51,11 @@ export async function watchCandidates(env,{listed=[],liveTargets=null}={}){
  const owned=new Set();
  if(movies.length){
   const json=JSON.stringify([...new Set(movies)]);
-  for(const row of await many(database(env),"SELECT value FROM film_external_id WHERE scheme='tmdb' AND trusted=1 AND conflicting=0 AND value IN (SELECT value FROM json_each(?))",[json]))owned.add(String(row.value));
+  // Every class the identity resolution would refuse or skip is excluded here by SQL, so a refused prefix cannot consume selection pages: any tmdb claim row of any trust (an owner, or an
+  // untrusted/conflicting claim), an existing minting Film, and a redirected minting spelling.
+  for(const row of await many(database(env),"SELECT value FROM film_external_id WHERE scheme='tmdb' AND value IN (SELECT value FROM json_each(?))",[json]))owned.add(String(row.value));
   for(const row of await many(database(env),"SELECT id FROM film WHERE id IN (SELECT 'film:'||'tmdb:'||value FROM json_each(?))",[json]))owned.add(String(row.id).split(':').pop());
+  for(const row of await many(database(env),"SELECT from_id FROM film_redirect WHERE from_id IN (SELECT 'film:'||'tmdb:'||value FROM json_each(?))",[json]))owned.add(String(row.from_id).split(':').pop());
  }
  return ordered.filter(id=>{const movie=movieOf(id);return movie!==null&&!owned.has(movie)&&!(live&&live.has(targetOf(movie)));});
 }
@@ -239,7 +242,7 @@ export {publishedLabel};
 // `at` is a string or a function that returns the real time of each write. `admit(op,detail)` and `expired()` are the caller's meter and deadline: when either
 // says no, the call ends `partial` at a durable boundary (nothing is half-written) and the next call resumes from the same live units.
 // A systemic code (including a held, not-open or fenced route during settlement) is never a per-film skip: it stops the pass (or, with commitStops false, is returned).
-export async function resumeOwedFacts(env,{run,at,commitStops=true,admit,expired}={}){
+export async function resumeOwedFacts(env,{run,at,commitStops=true,admit,expired,classify}={}){
  if(!run||(typeof at!=='string'&&typeof at!=='function'))throw failed('film_person_invalid');
  const stamp=()=>typeof at==='function'?at():at;
  if((await publishedLabel(env))!==run.source_generation)return {state:'superseded',due:[],resumed:[],skipped:[],stopped:null,partial:false};
@@ -258,7 +261,9 @@ export async function resumeOwedFacts(env,{run,at,commitStops=true,admit,expired
   const page=await liveRunResults(env,{origin:'epg',runKey:run.run_key,after,limit:OWED_LIVE_PAGE});
   for(const row of page){
    after={pass_no:row.pass_no,kind:row.kind,unit_id:row.unit_id};
-   if(!(await isOwedUnit(env,row)))continue;
+   const owedAnswer=typeof classify==='function'?await classify(row):await isOwedUnit(env,row);
+   if(owedAnswer===null){partial='budget';break scan;}
+   if(!owedAnswer)continue;
    seen.push(row.unit_id);
    const movie=row.unit_id.split(':').pop();
    // Every effect of this unit (admission recovery included) is admitted against the deadline, lease and budget BEFORE it starts.

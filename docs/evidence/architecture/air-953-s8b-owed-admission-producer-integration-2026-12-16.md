@@ -25,7 +25,13 @@ Second Controller review (delta on the head above), both residuals confirmed and
 Third Controller review (delta on the head above):
 
 7. **Continuation and the real meter.** Ownership of the Watchlist keys is now filtered by one read, so an owned or unresolved prefix costs no page; admission recovery and resume ask the real meter for recognised operations only (`sweep_read`, `unit`, `sweep_settle`; the old `recover` operation was unknown and would always have been refused). The integration test composes the real `operationCost`/`admitOperation` calculation and fails on an unrecognised operation. Provenance is memoized per pass, restricted to the owed shape, admitted as a `sweep_read`, and a refused or failed classification keeps the unit.
-8. **Cross-generation no-loss.** The earlier-run sweep treated an uncovered owed unit as `left_plan`. It now keeps it; the stage transfers it into the current run while its source is eligible (or retires it `source_exit` when the source left), reusing the existing ledger, handoff and guarded facts writer. No broad scan, queue or authority is added.
+8. **Cross-generation no-loss.** The earlier-run sweep treated an uncovered owed unit as `left_plan`. It now keeps it; the stage transfers it into the current run (a later review removed the `source_exit` retirement, see item 10), reusing the existing ledger, handoff and guarded facts writer. No broad scan, queue or authority is added.
+
+Fourth Controller review (delta on the head above):
+
+9. **Refused-identity prefix.** The candidate read now also excludes any tmdb claim of any trust, an existing minting Film and a redirected spelling, so every class the identity resolution refuses is dropped by SQL and cannot consume pages. A 80-key refused prefix (untrusted claims and redirects) before two eligible keys finishes across finite-allowance instances without a bogus owed unit.
+10. **`source_exit` removed.** A missing current Discovery row is not an authoritative departure witness (a temporary absence or a concurrent reappearance would retire the only obligation of an admitted Film). The stage now always transfers, and the old unit is retired `transferred` in a batch asserting the durable successor (`successorCoverageGuard`). A vanished source stays visible as open coverage and finishes if the source returns. **Missing contract:** a sealed, source-specific Discovery departure witness; until it exists such units stay open by design.
+11. The sweep predicate, transfer and resume share one memoized, metered classifier. The spend test compares real D1 statements counted at the stand-in against the cost the real meter admitted; it is a stand-in ceiling, not a production measurement.
 
 Found while rewriting the tests: units handed off but never admitted (a stop or lost reply between handoff and recovery) were skipped forever on resume. Resume now recovers the admission through the same owner first.
 
@@ -51,7 +57,7 @@ Found while rewriting the tests: units handed off but never admitted (a stop or 
 | Refusal between handoff and recovery, in resume, lease loss | `partial`, no admission and no facts written; a later call finishes. |
 | Source year changed or source vanished after committed admission, same-run restart | The unit stays open (no `left_plan`), no facts, never `current`, no receipt; restoring the source writes the original year and the pass is `current`. |
 | Real meter | 60 owned keys before two eligible ones: bounded progress with the documented costs; four Discovery movies finish across instances; every asked operation is recognised. |
-| Rollover, admission committed without facts | Discovery-only: old unit `transferred`, one facts write under the new fence, `current`. Changed year: the successor binds the current year. Source departed: `source_exit`, nothing written. Plan covers the movie: `newer_run`, no duplicate write. Lost reply on the transfer commit: old unit not retired early, one successor. Stale fence: nothing moves. Refused classification: the unit is kept. |
+| Rollover, admission committed without facts | Discovery-only: old unit `transferred`, one facts write under the new fence, `current`. Changed year: the successor binds the current year. Source vanished: transferred, open, nothing written, finishes when the source returns. Plan covers the movie: `newer_run`, no duplicate write. Lost reply on the transfer commit: old unit not retired early, one successor. Stale fence: nothing moves. Refused classification: the unit is kept. |
 | 25 movies | Chunked within the cap; all settle; no stranded receipt. |
 | Chain fence | Chain completes in the same commit; a moved nonce writes nothing. |
 | Stage disabled after owed units were recorded | Ordinary pass and drain run; the unit is superseded `left_plan`; nothing pending. |
@@ -65,7 +71,7 @@ Found while rewriting the tests: units handed off but never admitted (a stop or 
 
 ## Limits
 
-- A refusal-prone prefix (keys whose identity resolves to a refusal) still consumes selection pages inside one call; only keys that are non-movie, held or owned are filtered by the single ownership read.
+- No authoritative Discovery departure witness exists, so an owed unit whose source never returns stays open indefinitely.
 - A movie that stays owed across generations keeps the pass off `current`; the exit is the owner appearing or the unit leaving the eligible population.
 - The stage is exercised through `runEpgProducerPass` only. The retry entrypoint (`retryEpgProducerResultsFenced`) and the workflow are not wired; that belongs to the switch. The stage's budget/deadline/lease inputs are exercised with synthetic meters; binding them to the real Workflow instance meter is part of the switch.
 - Real wall time, statement and sub-request cost is not measured here.

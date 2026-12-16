@@ -16,7 +16,7 @@ const H=await load('canonical-producer-admission-handoff.js');
 const {generationOrder}=await load('canonical-producer-fence.js');
 const {runEpgProducerPass,readCanonicalFreshness,buildEpgPlan}=D;
 const {drainEpgReceipts}=await load('canonical-producer-workflow.js');
-const {owedAdmissionGate,retainOwedUnit}=G;
+const {owedAdmissionGate,retainOwedUnit,owedClassifier}=G;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air953-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -55,7 +55,9 @@ const STAGE=Symbol('stage');
 function pass(file,{env=envOf(file),runId=GEN1,generation=GEN1,listed=[],films=[],gate=true,stage={},extra={}}={}){
  const at=new Date(Date.now()).toISOString();
  const params={runId,sourceGeneration:generation,at,films,departed:[],persons:[],credits:[],personRows:[]};
- const owed=owedAdmissionGate(env,{listed,now:real,order:generationOrder,...stage});
+ // ONE classifier is shared by the sweep predicate, the transfer and the resume, as the workflow wires them.
+ const classify=owedClassifier(env,{admit:stage.admit});
+ const owed=owedAdmissionGate(env,{listed,now:real,order:generationOrder,classify,...stage});
  const composed=async args=>{
   const plan=await buildEpgPlan(env,params);
   const drained=await drainEpgReceipts(env,plan,env.producerFence,()=>true);
@@ -65,7 +67,7 @@ function pass(file,{env=envOf(file),runId=GEN1,generation=GEN1,listed=[],films=[
  return runEpgProducerPass(env,{
   ...params,sliceSize:5,maxSlicesPerRun:4,sliceDeadlineMs:60000,now:real,prerequisites:async()=>({}),generationOrder,
   inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:generation},
-  ...(gate?{beforePassComplete:composed,retainOwn:retainOwedUnit(env,{admit:stage.admit})}:{}),...extra,
+  ...(gate?{beforePassComplete:composed,retainOwn:retainOwedUnit(env,{classify})}:{}),...extra,
  });
 }
 const unit=(file,id)=>rows(file,"SELECT state,settled_by,attempts FROM canonical_producer_unit_result WHERE unit_id="+q(id)+" ORDER BY pass_no DESC");
@@ -530,11 +532,23 @@ async function rolled({year=1986,mutate=null,films=[],hook=null}={}){
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied'"),1);
 }
 {
+ // No authoritative departure witness exists: a vanished source never retires the obligation. It is carried into the current run as visible open coverage, writes nothing,
+ // and keeps the pass off `current`; a source that REAPPEARS (a race, a temporary absence) then finishes the original work.
  const {file}=await rolled({mutate:"DELETE FROM discovery_admission WHERE tmdb_id='44'"});
+ const original=JSON.stringify({id:'tmdb_44',tmdbId:'44',canonicalIdentity:'tmdb:44',title:'Title 44',year:1986});
  const next=await pass(file,{runId:GEN2,generation:GEN2});
  assert.equal(next.state,'complete',JSON.stringify(next));
- assert.equal(rows(file,"SELECT settled_by FROM canonical_producer_unit_result WHERE run_key='epg:p1:1'")[0].settled_by,'source_exit');
- assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata WHERE film_id='film:tmdb:44'"),0,'a genuine departure writes nothing');
+ assert.equal(next.openAtCompletion,1);
+ assert.equal(rows(file,"SELECT settled_by FROM canonical_producer_unit_result WHERE run_key='epg:p1:1'")[0].settled_by,'transferred');
+ assert.equal(unit(file,'film:tmdb:44').filter(r=>r.state==='open').length,1);
+ assert.equal(n(file,"SELECT COUNT(*) FROM film_metadata WHERE film_id='film:tmdb:44'"),0,'nothing is written for a vanished source');
+ assert.notEqual((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN2})).freshness,'current');
+ sqlite(file,"UPDATE published_epg_authority SET generation=3 WHERE id=1");
+ sqlite(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,programme_run_id,generation,state,payload_json) VALUES ('tmdb_44','44','movie','tmdb:44','run-1',1,'current','"+original+"')");
+ const again=await pass(file,{runId:'p1:3',generation:'p1:3'});
+ assert.equal(again.state,'complete',JSON.stringify(again));
+ assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1986);
+ assert.equal(again.openAtCompletion,0);
 }
 {
  const {file}=await rolled();
@@ -577,6 +591,62 @@ async function rolled({year=1986,mutate=null,films=[],hook=null}={}){
  const refused=await pass(file,{runId:GEN2,generation:GEN2,stage:{admit:()=>false}});
  assert.notEqual(refused.state,'complete',JSON.stringify(refused));
  assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE run_key='epg:p1:1' AND state='open'"),1);
+}
+
+// 17. P1.1c: a refused movie-shaped prefix (untrusted claims, redirects) longer than the finite read allowance cannot starve an eligible Watchlist key behind it.
+{
+ const file=fresh();
+ const listed=[];
+ for(let i=1;i<=60;i++){
+  const movie=String(8000+i);listed.push('tmdb_'+movie);
+  sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:other-"+movie+"',1,'"+AT+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:other-"+movie+"','tmdb','"+movie+"',0,0);");
+ }
+ for(let i=61;i<=80;i++){
+  const movie=String(8000+i);listed.push('tmdb_'+movie);
+  sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:redir-"+movie+"',1,'"+AT+"');INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:"+movie+"','film:redir-"+movie+"','"+AT+"');");
+ }
+ listed.push('tmdb_9101','tmdb_9102');
+ const {result}=await untilDone(()=>{const meter=realMeter({base:3500});return pass(file,{listed,stage:{limit:2,maxPages:1,admit:meter.admit}});},{max:8});
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.equal(result.openAtCompletion,2);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE unit_id IN ('film:tmdb:9101','film:tmdb:9102')"),2);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE unit_id LIKE 'film:tmdb:80%'"),0,'a refused identity is isolated, never a bogus owed unit');
+}
+
+// 18. Observed spend. The stage's real D1 statements per call (counted at the stand-in) stay below the cost the real meter admitted for it; this is the ceiling the stand-in measures,
+// not a production measurement.
+{
+ const file=fresh();
+ for(let i=0;i<6;i++)store(file,String(700+i),{year:1960+i});
+ const base=d1Standin(file);
+ let statements=0;
+ const counted={DB:new Proxy(base,{get(target,prop){
+  if(prop==='prepare')return sql=>{statements++;return target.prepare(sql);};
+  return target[prop];
+ }})};
+ const meter=realMeter({base:3500});
+ let admittedCost=0;
+ const admit=(op,detail)=>{const ok=meter.admit(op,detail);if(ok)admittedCost+=operationCost(op,detail);return ok;};
+ let measured=null;
+ await pass(file,{env:counted,stage:{admit},extra:{beforePassComplete:async args=>{
+  const before=statements;
+  const answer=await owedAdmissionGate(counted,{listed:[],now:real,order:generationOrder,admit})(args);
+  measured={statements:statements-before,admittedCost};
+  return answer;
+ }}});
+ assert.ok(measured&&measured.statements>0);
+ assert.ok(measured.statements<=measured.admittedCost,'observed statements '+measured.statements+' exceed the admitted cost '+measured.admittedCost);
+}
+
+// 19. The retirement of a transferred unit asserts the durable successor in the same CAS batch: without it the old unit stays live.
+{
+ const {file,env}=await rolled();
+ const S=await load('canonical-producer-store.js');
+ const old=rows(file,"SELECT * FROM canonical_producer_unit_result WHERE run_key='epg:p1:1'")[0];
+ let refused=false;
+ try{await S.settleResult(env,{row:old,state:'superseded',settledBy:'transferred',at:real(),asserts:[S.successorCoverageGuard('epg:p1:2','film:tmdb:44')]});}catch{refused=true;}
+ assert.equal(refused,true,'no successor held: the retirement batch is refused');
+ assert.equal(rows(file,"SELECT state FROM canonical_producer_unit_result WHERE run_key='epg:p1:1'")[0].state,'open');
 }
 
 // 14. Inert: the Worker, the workflow and the Discovery sweep do not import the stage or the handoff; the pass without the gate is unchanged.
