@@ -38,17 +38,20 @@ const compat = '2026-10-18';
 // state, the `ai` binding (remote only), the cron triggers and the version-metadata binding are dropped, and a dummy TMDB token is set (no outbound call is made).
 const configKind = arg('config', 'strict');
 if (!['strict', 'standin'].includes(configKind)) throw new Error('--config must be strict or standin');
+// --root DIR: a built tree to serve (default: this checkout). The A/B arms of the cast experiment are built trees of their own; the entry and both digests come from it.
+const root = path.resolve(arg('root', repo));
+if (!fs.existsSync(path.join(root, 'dist/server/workflow-entry.js'))) throw new Error('--root has no built dist/server/workflow-entry.js: ' + root);
 const prod = JSON.parse(fs.readFileSync(path.join(repo, 'wrangler.jsonc'), 'utf8'));
 const configJson = configKind === 'standin'
-  ? {name: 'iptv-cohort-memory', main: path.join(repo, 'dist/server/index.js'), compatibility_date: compat, vars: {TMDB_API_READ_ACCESS_TOKEN: 't', EPG_CHECKPOINT_DB_OPTIONAL: 'standin'}, d1_databases: [{binding: 'DB', database_name: 'iptv', database_id: '00000000-0000-4000-8000-000000000764'}], r2_buckets: [{binding: 'BUCKET', bucket_name: 'iptv'}]}
-  : {name: 'iptv-cohort-memory', main: path.join(repo, prod.main), compatibility_date: prod.compatibility_date, vars: {...prod.vars, TMDB_API_READ_ACCESS_TOKEN: 't'}, limits: prod.limits,
+  ? {name: 'iptv-cohort-memory', main: path.join(root, 'dist/server/index.js'), compatibility_date: compat, vars: {TMDB_API_READ_ACCESS_TOKEN: 't', EPG_CHECKPOINT_DB_OPTIONAL: 'standin'}, d1_databases: [{binding: 'DB', database_name: 'iptv', database_id: '00000000-0000-4000-8000-000000000764'}], r2_buckets: [{binding: 'BUCKET', bucket_name: 'iptv'}]}
+  : {name: 'iptv-cohort-memory', main: path.join(root, prod.main), compatibility_date: prod.compatibility_date, vars: {...prod.vars, TMDB_API_READ_ACCESS_TOKEN: 't'}, limits: prod.limits,
      d1_databases: prod.d1_databases.map(item => ({...item, database_id: '00000000-0000-4000-8000-000000000764'})), r2_buckets: prod.r2_buckets, workflows: prod.workflows};
 fs.writeFileSync(config, JSON.stringify(configJson));
 const workerdVersion = JSON.parse(fs.readFileSync(path.join(repo, 'node_modules/workerd/package.json'), 'utf8')).version;
-const digest = file => createHash('sha256').update(fs.readFileSync(path.join(repo, file))).digest('hex').slice(0, 16);
+const digest = file => createHash('sha256').update(fs.readFileSync(path.join(root, file))).digest('hex').slice(0, 16);
 // Both files are hashed: the entry actually served (`main`) and dist/server/index.js, which workflow-entry.js imports. The matrix of the attribution evidence hashed index.js only.
-const bundleDigests = {'dist/server/index.js': digest('dist/server/index.js'), ...(fs.existsSync(path.join(repo, 'dist/server/workflow-entry.js')) ? {'dist/server/workflow-entry.js': digest('dist/server/workflow-entry.js')} : {})};
-const entryFile = path.relative(repo, configJson.main);
+const bundleDigests = {'dist/server/index.js': digest('dist/server/index.js'), ...(fs.existsSync(path.join(root, 'dist/server/workflow-entry.js')) ? {'dist/server/workflow-entry.js': digest('dist/server/workflow-entry.js')} : {})};
+const entryFile = path.relative(root, configJson.main);
 if (!bundleDigests[entryFile]) throw new Error('the entry ' + entryFile + ' is not built');
 const run = (args, label) => {const r = spawnSync(wrangler, args, {cwd: state, env, encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(label + ': ' + (r.stderr || r.stdout).slice(-800)); return r.stdout;};
 

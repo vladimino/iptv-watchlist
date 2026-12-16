@@ -1,0 +1,11 @@
+--- a/src/canonical-catalog-reader.js
++++ b/src/canonical-catalog-reader.js
+@@ -829,7 +829,7 @@
+  for(let at=0;at<readable.length;at+=CAST_BATCH){
+   const chunk=readable.slice(at,at+CAST_BATCH);
+   let answers;
+-  try{answers=await readBatch(db,chunk.map(id=>[`SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CREDIT_SELECTION_SQL}) c`,[id,CAST_CAP+1,id,CAST_CAP+1],'many']));}
++  try{answers=await readBatch(db,chunk.map(id=>[`SELECT c.role,c.person_id,c.role_id,c.name,c.probe_full,c.name_facts,c.original,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CREDIT_SELECTION_SQL}) c`,[id,CAST_CAP+1,id,CAST_CAP+1],'many']));}
+   catch(error){throw failed('canonical_read_unavailable',error);}
+   chunk.forEach((id,index)=>{
+    const view=projectCastRows(answers[index]);
