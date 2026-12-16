@@ -299,7 +299,7 @@ const byKind=list=>{
 };
 // ---- G3: the fixed-key, read-only removal-queue fetch (AIR-720) -------------------------------------------------------------------------------------
 // The legacy removal-link obligation needs the removal queue `enrichment/removal-rating-lookups.json`. Its AUTHORITY is the Ratings domain (ADR 0084, ADR 0162; src/ratings-d1.js): once
-// `ratings_domain_authority` is mode `d1` with cutover `open` the document is the D1-owned `ratings_document` row, an R2 copy is retired and stale, a HELD or broken marker is not authority and is
+// the Ratings domain authority marker is mode `d1` with cutover `open` the document is the D1-owned `ratings_document` row, an R2 copy is retired and stale, a HELD or broken marker is not authority and is
 // never a reason to read R2. So this command is SELECT-only over the production D1 binding and has NO R2 path at all: it reuses the library's own reader (`readRatingsAuthority`, `observeOwned`: contiguous
 // parts, one etag, the etag is the SHA-256 of the exact text, parseable JSON) after a bounded size pre-check, and refuses on any state it cannot positively establish. If the Personal removal slice (stage B)
 // has a recorded flip the queue is relational and this document is not the evidence: stop. The authority is pinned before the read and re-verified after it, and the result carries both for the final E4 check.
