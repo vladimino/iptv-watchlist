@@ -9,8 +9,8 @@
 //   the reads so a result that straddles a marker move is refused (film_person_generation_moved).
 // - Person grouping stays derived (ADR 0058/0059/0062): a Person is the role-specific record person:<role>/<key>; nothing here merges people.
 import {database,failed,many,readAuthority,readServedMarker,readSource} from './film-person-authority.js';
-import {FILM_TITLE_POLICY,filmTitlePolicyId} from './film-title-policy.js';
-import {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
+import {ACTIVE_FILM_TITLE_POLICY,filmTitlePolicyId} from './film-title-policy.js';
+import {loadLocalizationInputs,ownerCandidatesFromEntries,resolveLocalization,resolveFilmTitle} from './localization-sources.js';
 import {catalogReaderGate} from './canonical-catalog-reader.js';
 
 export const CANONICAL_READ_MAX_IDS=200;
@@ -115,7 +115,7 @@ async function filmOwnerEvidence(db,links){
  return {entries,authoritative};
 }
 
-async function resolved(env,db,kind,list){
+async function resolved(env,db,kind,list,policy=ACTIVE_FILM_TITLE_POLICY){
  if(!list.length)return new Map();
  const links=kind==='film'?await retiredIds(db,list):new Map(list.map(id=>[id,[id]]));
  const linkList=[...new Set([...links.values()].flat())];
@@ -134,7 +134,7 @@ async function resolved(env,db,kind,list){
   }
   const input=inputs.get(id);
   if(owned.length)input.owner={value:owned[0].value,at:owned.map(item=>item.at).filter(Boolean).sort().at(-1)??null};
-  const value=resolveLocalization(input);
+  const value=kind==='film'?resolveFilmTitle(input,policy):resolveLocalization(input);
   out.set(id,{value:value.value,tier:value.tier,source:value.source,held:value.held,rejected:value.rejected});
  }
  return out;
@@ -168,7 +168,7 @@ export async function resolveRedirects(env,requested){
 // Films by id set: the canonical record, typed external ids, aliases, metadata, watchlist membership, credits with the resolved name of each Person.
 // The result is {generation, items: Map(requestedId -> view | null)}. An id that is a redirect answers its survivor with the chain; a loop or a too
 // deep chain answers {state:'cycle'|'too_deep'}; an unknown id answers null.
-export async function readFilms(env,requested){
+export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}={}){
  const gate=await gateD1(env);
  const db=database(env);
  const list=ids(requested,FILM);
@@ -180,7 +180,7 @@ export async function readFilms(env,requested){
   chunked(db,'SELECT film_id,kind,value FROM film_alias WHERE film_id IN (/*ids*/) ORDER BY film_id,kind,value',targets),
   chunked(db,'SELECT film_id,year,runtime,genres_json,url FROM film_metadata WHERE film_id IN (/*ids*/)',targets),
   chunked(db,'SELECT film_id,person_id,role,ordinal FROM film_person_credit WHERE film_id IN (/*ids*/) ORDER BY film_id,role DESC,ordinal',targets),
-  resolved(env,db,'film',targets),
+  resolved(env,db,'film',targets,policy),
  ]);
  const people=await resolved(env,db,'person',[...new Set(credits.map(row=>row.person_id))]);
  await confirm(env,gate);
@@ -213,13 +213,13 @@ export async function readFilms(env,requested){
 // stored localization projection or the search index is stale. The Ratings bridge (src/ratings-film-labels.js) and the Events title presentation call it; the dark search reader injects it. It writes nothing and makes no external call.
 // -> {generation, resolverVersion, titles: Map(filmId -> {value, tier, source, held, rejected, ownerConflict?})}; tier 'owner_conflict' is title_conflict, tier 'none' with no value is title_missing.
 // `resolverVersion` is the wire identity of the shared display-title policy (`filmTitlePolicyId(FILM_TITLE_POLICY)` of src/film-title-policy.js, `fixed_order/v1`), the descriptor AIR-808 owns and shares.
-export async function displayTitles(env,requested,proven){
+export async function displayTitles(env,requested,proven,{policy=ACTIVE_FILM_TITLE_POLICY}={}){
  const gate=proven?.state==='open'&&Number.isInteger(proven.generation)?proven:await gateD1(env);
  const db=database(env);
  const list=ids(requested,FILM);
- const titles=await resolved(env,db,'film',list);
+ const titles=await resolved(env,db,'film',list,policy);
  await confirm(env,gate);
- return {generation:gate.generation,resolverVersion:filmTitlePolicyId(FILM_TITLE_POLICY),titles};
+ return {generation:gate.generation,resolverVersion:filmTitlePolicyId(policy),titles};
 }
 
 // AIR-833 (ADR 0245 decision 5): the current display name of up to CANONICAL_READ_MAX_IDS Persons, by the SAME `resolved()` responsibility readPersons uses (owner evidence, owner_conflict as a typed outcome,

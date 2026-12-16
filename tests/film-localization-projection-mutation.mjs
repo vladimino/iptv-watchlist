@@ -23,7 +23,7 @@ const MUTANTS=[
  ['an owner value is not materialized',"return wanted({dimension:'localization',status:'reviewed',source:'owner'","return {kind:'match',effective};wanted({dimension:'localization',status:'reviewed',source:'owner'"],
  ['a protected row of another owner value is overwritten',"if(ROW.strong(row))return row.value===value?{kind:'match',effective}:{kind:'held',reason:'protected_row_differs',effective};","if(false)return {kind:'match',effective};"],
  ['a protected row is overwritten by the automatic winner',"if(ROW.strong(row))return {kind:'held',reason:'protected_row_differs',effective};","if(false)return {kind:'held',reason:'protected_row_differs',effective};"],
- ['a moved resolver input is not detected',"if(canonicalJson(projectionInputs(snapshot,token,input.sources))!==canonicalJson(input.inputs))return {...base,state:'moved'};",''],
+ ['a moved resolver input is not detected',"if(canonicalJson(projectionInputs(snapshot,token,input.sources,bound))!==canonicalJson(input.inputs))return {...base,state:'moved'};",''],
  ['a stale source is an exact proof',"const exact=replays.length===input.sources.length&&projection.kind==='match';","const exact=projection.kind==='match';"],
  ['a superseded source repairs the projection under this identity',"if(stale.length||!write.length)return {...base,state:'superseded'};",""],
  ['an owner projection is protected like an independent owner row',"const row=projected?null:stored;","const row=stored;"],
