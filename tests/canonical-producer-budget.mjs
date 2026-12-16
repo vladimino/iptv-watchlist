@@ -45,7 +45,6 @@ const lostReceipts=async limitCalls=>{
 await lostReceipts(undefined);
 await nonFunctional('canonical-producer-budget-narrow-3200',async()=>{
  await lostReceipts(3200);
- assert.ok(true,'3200 repeats the lost-receipt recovery');
 });
 // Infeasible: an instance whose fixed part plus ONE operation and the end reserve cannot fit stops `producer_budget_infeasible` (fail_closed) without a successor and without a write
 // to the run.

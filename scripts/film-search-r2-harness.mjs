@@ -180,7 +180,7 @@ function sqliteDump(file){
  return {version:Number(versionLine),ddl:ddl.join('\n')};
 }
 
-// Local sqlite adapter. rawBatch runs one statement at a time, which is the REST batch boundary.
+// Local sqlite adapter. rawBatch runs one batch per sqlite3 process, which is the REST batch boundary.
 export function createLocalSchemaAdapter(file,{uuid,name}={}){
  let sends=0;
  return {
@@ -189,10 +189,10 @@ export function createLocalSchemaAdapter(file,{uuid,name}={}){
   async describe(){return {uuid,name};},
   async rawBatch(statements){
    sends+=1;
-   for(const sql of statements){
-    const result=spawnSync('sqlite3',['-bail',file],{input:sql+';\n',encoding:'utf8',maxBuffer:1<<26});
-    if(result.status!==0)throw new R2HarnessError('batch_refused','local schema statement refused');
-   }
+   if(!statements.length)return;
+   // One sqlite3 process per batch (the REST batch boundary), statements in order; -bail stops at the first refused statement.
+   const result=spawnSync('sqlite3',['-bail',file],{input:statements.map(sql=>sql+';\n').join(''),encoding:'utf8',maxBuffer:1<<26});
+   if(result.status!==0)throw new R2HarnessError('batch_refused','local schema statement refused');
   },
   db:{
    prepare(sql){
