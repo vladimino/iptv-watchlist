@@ -44,3 +44,61 @@ export function validateResults(results, expectedCount) {
   }
   return problems;
 }
+
+// The oracle of a fixture (oracle.json written by the cohort case). `control` is the four-person cohort and is positively identified by its kind; a fan-out kind must carry stats and the exact
+// canonical cast of every cohort Film c0..c1099. A missing, truncated or unrecognized oracle is a problem, never a skipped comparison.
+export const FIXTURE_KINDS = ['control', 'e6', 'dense50'];
+export const COHORT_FILMS = 1100;
+const nonEmpty = value => typeof value === 'string' && value.length > 0;
+const validCredit = credit => !!credit && nonEmpty(credit.id) && nonEmpty(credit.name) && nonEmpty(credit.holder) && nonEmpty(credit.original);
+export function validateOracle(fixture) {
+  if (!fixture || typeof fixture !== 'object') return ['the oracle is missing or not an object'];
+  if (!FIXTURE_KINDS.includes(fixture.kind)) return ['unrecognized fixture kind ' + JSON.stringify(fixture.kind)];
+  if (fixture.kind === 'control') return fixture.canonical || fixture.stats ? ['a control oracle must not carry fan-out stats or a canonical cast'] : [];
+  const problems = [];
+  const stats = fixture.stats;
+  if (!stats || stats.kind !== fixture.kind) problems.push('the fan-out stats are missing or of another kind');
+  else {
+    if (stats.films !== COHORT_FILMS) problems.push('stats.films must be ' + COHORT_FILMS + ', got ' + stats.films);
+    for (const key of ['creditRows', 'directorCredits', 'actorCredits', 'uniqueHolders']) if (!positiveInteger(stats[key])) problems.push('stats.' + key + ' is not a positive integer');
+    if (stats.directorCredits + stats.actorCredits !== stats.creditRows) problems.push('stats director + actor credits do not add up to creditRows');
+  }
+  const canonical = fixture.canonical;
+  if (!canonical || typeof canonical !== 'object') return [...problems, 'the canonical oracle is missing'];
+  const keys = Object.keys(canonical);
+  if (keys.length !== COHORT_FILMS) problems.push('the canonical oracle holds ' + keys.length + ' Films, expected ' + COHORT_FILMS);
+  let directors = 0, actors = 0, bad = 0, first = null;
+  const holders = new Set();
+  for (let i = 0; i < COHORT_FILMS; i++) {
+    const cast = canonical['c' + i];
+    const ok = !!cast && Array.isArray(cast.directors) && Array.isArray(cast.actors) && cast.directors.length >= 1 && cast.directors.every(validCredit) && cast.actors.every(validCredit);
+    if (!ok) {bad++; first ??= 'c' + i; continue;}
+    directors += cast.directors.length; actors += cast.actors.length;
+    for (const credit of [...cast.directors, ...cast.actors]) holders.add(credit.holder);
+  }
+  if (bad) problems.push(bad + ' canonical oracle entries are missing or malformed, the first is ' + first);
+  else if (stats && stats.kind === fixture.kind && (directors !== stats.directorCredits || actors !== stats.actorCredits || holders.size !== stats.uniqueHolders)) problems.push('the canonical oracle (' + directors + ' directors, ' + actors + ' actors, ' + holders.size + ' holders) disagrees with its stats');
+  return problems;
+}
+// counts: what the prepared local D1 holds for the cohort Films, {credits, directors, actors, holders}; stats: the oracle's. Only a fan-out fixture has stats to compare.
+export function validateFixtureCounts(fixture, counts) {
+  if (!fixture || fixture.kind === 'control') return [];
+  const s = fixture.stats || {};
+  if (!counts) return ['no local D1 counts for the fixture'];
+  const problems = [];
+  if (counts.credits !== s.creditRows) problems.push('local D1 holds ' + counts.credits + ' cohort credit rows, the fixture stats say ' + s.creditRows);
+  if (counts.directors !== s.directorCredits) problems.push('local D1 holds ' + counts.directors + ' director credits, the stats say ' + s.directorCredits);
+  if (counts.actors !== s.actorCredits) problems.push('local D1 holds ' + counts.actors + ' actor credits, the stats say ' + s.actorCredits);
+  if (counts.holders !== s.uniqueHolders) problems.push('local D1 holds ' + counts.holders + ' distinct holders, the stats say ' + s.uniqueHolders);
+  return problems;
+}
+// A profile is valid only with a positive finite attributed total, and with the call-site bucket and the origin table non-empty.
+export function validateProfile(attribution) {
+  if (!attribution || typeof attribution !== 'object') return ['no allocation profile'];
+  const problems = [];
+  if (!Number.isFinite(attribution.sampledAllocatedMiB) || !(attribution.sampledAllocatedMiB > 0)) problems.push('the profile attributes no positive finite allocation');
+  for (const key of ['byPhase', 'byOrigin', 'topSelfFunctions']) if (!Array.isArray(attribution[key]) || attribution[key].length === 0) problems.push('the profile has an empty ' + key);
+  return problems;
+}
+// A CDP answer is an error when it carries `__cdpError`; a method that must succeed returns a list of problems.
+export const cdpFailure = (method, answer) => answer === null || answer === undefined ? [method + ' did not answer'] : answer.__cdpError ? [method + ' failed: ' + JSON.stringify(answer.__cdpError).slice(0, 200)] : [];

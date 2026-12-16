@@ -1015,6 +1015,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
 }
 await nonFunctional('watchlist-cast-cohort',async()=>{
  const cohortSize=1100;
+ if(process.env.AIR764_FANOUT&&process.env.AIR764_FANOUT!=='control'&&!process.env.AIR764_COHORT_DUMP)throw new Error('AIR764_FANOUT='+process.env.AIR764_FANOUT+' only prepares a dump: set AIR764_COHORT_DUMP too, the control assertions do not hold for a fan-out fixture');
  const fanout=fanoutPlan(process.env.AIR764_FANOUT||'control',cohortSize);
  const roster=[['person:d0','d0','Режиссёр 0'],['person:d1','d1','Режиссёр 1'],['person:a0','a0','Актёр 0'],['person:a1','a1','Актёр 1']];
  const castSql=mode=>{

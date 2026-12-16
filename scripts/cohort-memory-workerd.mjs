@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {spawn, spawnSync} from 'node:child_process';
-import {validateArgs, validSample, validateRoundSamples, validateResults} from './cohort-memory-validation.mjs';
+import {validateArgs, validSample, validateRoundSamples, validateResults, validateOracle, validateFixtureCounts, validateProfile, cdpFailure} from './cohort-memory-validation.mjs';
 
 const arg = (name, fallback) => {const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : fallback;};
 const repo = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -22,6 +22,12 @@ const argProblems = validateArgs({rounds, copies, port, inspector});
 if (argProblems.length) {console.error('INVALID ARGUMENTS: ' + argProblems.join('; ')); process.exit(1);}
 const ROUTES = {programme: ['/api/programme'], watchlist: ['/api/watchlist'], finds: ['/api/catalog/available'], 'all-concurrent': ['/api/programme', '/api/watchlist', '/api/catalog/available']};
 if (!ROUTES[scenario] || !['canonical', 'legacy'].includes(mode)) throw new Error('usage: --mode canonical|legacy --scenario ' + Object.keys(ROUTES).join('|'));
+// The oracle is read and validated before anything starts. oracle.json is required; a dump from before the fan-out slice has none and is accepted only with --legacy-control-dump.
+const oraclePath = path.join(DUMP, 'oracle.json');
+const fixture = fs.existsSync(oraclePath) ? JSON.parse(fs.readFileSync(oraclePath, 'utf8')) : process.argv.includes('--legacy-control-dump') ? {kind: 'control'} : null;
+if (!fixture) {console.error('INVALID EVIDENCE: ' + oraclePath + ' is missing (pass --legacy-control-dump only for a #1638 control dump)'); process.exit(1);}
+const oracleProblems = validateOracle(fixture);
+if (oracleProblems.length) {console.error('INVALID EVIDENCE: ' + oracleProblems.join('; ')); process.exit(1);}
 const wrangler = path.join(repo, 'node_modules/.bin/wrangler');
 const state = fs.mkdtempSync(path.join(os.tmpdir(), 'air764-workerd-')), persist = path.join(state, 'persist'), config = path.join(state, 'wrangler.json');
 const env = {...process.env, WRANGLER_SEND_METRICS: 'false', CLOUDFLARE_API_TOKEN: '', CLOUDFLARE_ACCOUNT_ID: ''};
@@ -39,7 +45,11 @@ const configJson = configKind === 'standin'
      d1_databases: prod.d1_databases.map(item => ({...item, database_id: '00000000-0000-4000-8000-000000000764'})), r2_buckets: prod.r2_buckets, workflows: prod.workflows};
 fs.writeFileSync(config, JSON.stringify(configJson));
 const workerdVersion = JSON.parse(fs.readFileSync(path.join(repo, 'node_modules/workerd/package.json'), 'utf8')).version;
-const bundleSha = createHash('sha256').update(fs.readFileSync(path.join(repo, 'dist/server/index.js'))).digest('hex').slice(0, 16);
+const digest = file => createHash('sha256').update(fs.readFileSync(path.join(repo, file))).digest('hex').slice(0, 16);
+// Both files are hashed: the entry actually served (`main`) and dist/server/index.js, which workflow-entry.js imports. The matrix of the attribution evidence hashed index.js only.
+const bundleDigests = {'dist/server/index.js': digest('dist/server/index.js'), ...(fs.existsSync(path.join(repo, 'dist/server/workflow-entry.js')) ? {'dist/server/workflow-entry.js': digest('dist/server/workflow-entry.js')} : {})};
+const entryFile = path.relative(repo, configJson.main);
+if (!bundleDigests[entryFile]) throw new Error('the entry ' + entryFile + ' is not built');
 const run = (args, label) => {const r = spawnSync(wrangler, args, {cwd: state, env, encoding: 'utf8', maxBuffer: 1 << 26}); if (r.status !== 0) throw new Error(label + ': ' + (r.stderr || r.stdout).slice(-800)); return r.stdout;};
 
 // Strict mode only: the EPG checkpoint marker is `r2` in the cohort database (the retired arm that only the stand-in serves). Production has it at `d1`, so the copy of the
@@ -84,6 +94,12 @@ const fingerprint = () => {
   out['r2:index'] = createHash('sha256').update(sqlite(r2[0], 'SELECT key,etag,size,version FROM _mf_objects ORDER BY key')).digest('hex').slice(0, 12) + ':' + count;
   return out;
 };
+const cohortCount = sql => Number(sqlite(prepared, sql).trim());
+// The cohort Films are film:tmdb:1000..2099 in the database (c0..c1099 in the routes); the roster credits of the Finds offer are on another Film.
+const cohortWhere = "film_id LIKE 'film:tmdb:%' AND CAST(substr(film_id, 11) AS INTEGER) BETWEEN 1000 AND 2099";
+const countProblems = validateFixtureCounts(fixture, {credits: cohortCount(`SELECT COUNT(*) FROM film_person_credit_record WHERE ${cohortWhere}`), directors: cohortCount(`SELECT COUNT(*) FROM film_person_credit_record WHERE ${cohortWhere} AND role='director'`),
+  actors: cohortCount(`SELECT COUNT(*) FROM film_person_credit_record WHERE ${cohortWhere} AND role='actor'`), holders: cohortCount(`SELECT COUNT(DISTINCT person_id) FROM film_person_credit_record WHERE ${cohortWhere}`)});
+if (countProblems.length) fail(countProblems.join('; '));
 const before = fingerprint();
 if (JSON.stringify(fingerprint()) !== JSON.stringify(before)) fail('the local state changes with no request: the fingerprint is not stable');
 
@@ -97,15 +113,14 @@ const targets = await (await fetch(`http://127.0.0.1:${inspector}/json`)).json()
 const socket = new WebSocket(targets[0].webSocketDebuggerUrl, {headers: {Origin: 'https://devtools.devprod.cloudflare.dev'}});
 await new Promise((resolve, reject) => {socket.onopen = resolve; socket.onerror = event => reject(new Error('inspector: ' + (event?.message || 'connection failed')));});
 let id = 0; const waiting = new Map();
-socket.onmessage = event => {const message = JSON.parse(event.data); if (message.id && waiting.has(message.id)) {waiting.get(message.id)(message.result || message.error); waiting.delete(message.id);}};
+socket.onmessage = event => {const message = JSON.parse(event.data); if (message.id && waiting.has(message.id)) {waiting.get(message.id)(message.error ? {__cdpError: message.error} : message.result || {}); waiting.delete(message.id);}};
 const call = (method, params = {}, limit = 5000) => new Promise(resolve => {const n = ++id; const timer = setTimeout(() => {waiting.delete(n); resolve(null);}, limit); waiting.set(n, value => {clearTimeout(timer); resolve(value);}); socket.send(JSON.stringify({id: n, method, params}));});
-const heap = async () => {const r = await call('Runtime.getHeapUsage'); return r && r.usedSize ? {used: r.usedSize, total: r.totalSize} : null;};
+const heap = async () => {const r = await call('Runtime.getHeapUsage'); return r && !r.__cdpError && r.usedSize ? {used: r.usedSize, total: r.totalSize} : null;};
 // The oracle, per mode and per Film. Control fixture (the `watchlist-cast-cohort` case of tests/watchlist-routes.mjs): Film c<i> has director d<i%2> and actor a<i%2>, except c1, which the case gives twelve
 // more actor credits and which is therefore left out of the exact cast comparison (its id and the hash stability are still checked). Fan-out fixtures (AIR764_FANOUT=e6|dense50) write the exact
 // canonical cast of every Film to oracle.json. Legacy mode serves the stored cast of the Watchlist snapshot, `stored-d<i%2>` and `stored-a<i%2>`, on every fixture. The Finds offer tmdb_91 has
 // the roster credits d0 and a0 on every fixture.
 const person = (id, name, holder) => ({id, name, holder, original: name});
-const fixture = fs.existsSync(path.join(DUMP, 'oracle.json')) ? JSON.parse(fs.readFileSync(path.join(DUMP, 'oracle.json'), 'utf8')) : {kind: 'control'};
 const castFor = i => mode === 'legacy'
   ? {directors: [{id: 'stored-d' + (i % 2), name: 'Stored director ' + (i % 2)}], actors: [{id: 'stored-a' + (i % 2), name: 'Stored actor ' + (i % 2)}]}
   : fixture.canonical ? fixture.canonical['c' + i]
@@ -140,13 +155,13 @@ const checkInto = (route, body, status, bad) => {
 const PHASES = [
   ['catalogFilmIdentityProofs', 'identity proofs (catalogFilmIdentityProofs, run twice)'],
   ['projectCastRows', 'cast projection (names, per-film view)'],
-  ['readBatch', 'credit batches (D1 result rows of CREDIT_SELECTION_SQL)'],
+  ['catalogEmbeddedCast>readBatch', 'readBatch called under catalogEmbeddedCast (credit call site, allocation volume)'],
   ['catalogEmbeddedCast', 'other cast phases (maps, claims, redirects, rechecks)'],
   ['catalogMemberProjectionsFromD1', 'member projection'],
 ];
 const frame = node => (node.callFrame.functionName || '(anonymous)') + ' ' + (node.callFrame.url || '').split('/').pop() + ':' + node.callFrame.lineNumber;
 function attribute(head) {
-  const byPhase = new Map(), byFunction = new Map(), byOrigin = new Map(); let total = 0, nodes = 0;
+  const byPhase = new Map(), byFunction = new Map(), byOrigin = new Map(), bySite = new Map(); let total = 0, nodes = 0;
   const walk = (node, path) => {
     nodes++;
     const names = path.concat(node.callFrame.functionName || '');
@@ -154,19 +169,22 @@ function attribute(head) {
     if (own) {
       total += own;
       const leaf = node.callFrame.functionName || '(anonymous)';
-      let phase = (PHASES.find(([name]) => names.includes(name)) || [])[1];
+      const qualified = names.includes('catalogEmbeddedCast') && names.includes('readBatch');
+      let phase = (PHASES.find(([name]) => name.includes('>') ? qualified : names.includes(name)) || [])[1];
+      if (!phase && names.includes('readBatch')) phase = 'readBatch outside catalogEmbeddedCast (shared helper)';
       if (!phase) phase = /stringify|JSON|toJSON|json/i.test(names.join('|')) ? 'serialization and response (JSON)' : 'rest of the route (not under the cast read)';
       byPhase.set(phase, (byPhase.get(phase) || 0) + own);
       const url = node.callFrame.url || '';
       const origin = /d1-api/.test(url) ? 'D1 binding result decoding (workerd d1-api)' : /workflow-entry|index\.js/.test(url) ? 'application code (bundle)' : 'runtime and builtins (V8, join, JSON, native)';
       byOrigin.set(origin, (byOrigin.get(origin) || 0) + own);
       const key = frame(node); byFunction.set(key, (byFunction.get(key) || 0) + own);
+      if (qualified) bySite.set(key, (bySite.get(key) || 0) + own);
     }
     for (const child of node.children || []) walk(child, names);
   };
   walk(head, []);
-  const top = map => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([name, bytes]) => ({name, MiB: +(bytes / 1048576).toFixed(2), share: +(bytes / total).toFixed(3)}));
-  return {sampledAllocatedMiB: +(total / 1048576).toFixed(1), nodes, byPhase: top(byPhase), byOrigin: top(byOrigin), topSelfFunctions: top(byFunction), samplingIntervalBytes: 4096, caveat: 'allocation volume incl. collected objects, sampled; not retained heap; profiler overhead included'};
+  const top = map => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, 15).map(([name, bytes]) => ({name, MiB: +(bytes / 1048576).toFixed(2), share: +(bytes / total).toFixed(3)}));
+  return {sampledAllocatedMiB: +(total / 1048576).toFixed(1), nodes, byPhase: top(byPhase), byOrigin: top(byOrigin), topSelfFunctions: top(byFunction), topFramesUnderCreditCallSite: top(bySite), samplingIntervalBytes: 4096, caveat: 'allocation volume incl. collected objects, sampled; not retained heap; profiler overhead included'};
 }
 const mb = bytes => +(bytes / 1048576).toFixed(1);
 const fresh = await heap();
@@ -176,9 +194,9 @@ const base = `http://127.0.0.1:${port}`;
 // isolate accounting). The sampler costs time and memory itself, so a profiled run is never the source of a heap figure: the sampled used/committed figures come from unprofiled runs.
 const profiling = process.argv.includes('--profile');
 if (profiling) {
-  await call('HeapProfiler.enable');
-  const started = await call('HeapProfiler.startSampling', {samplingInterval: 4096, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true});
-  if (started === null) fail('HeapProfiler.startSampling did not answer');
+  const enabled = cdpFailure('HeapProfiler.enable', await call('HeapProfiler.enable'));
+  const started = cdpFailure('HeapProfiler.startSampling', await call('HeapProfiler.startSampling', {samplingInterval: 4096, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true}));
+  if (enabled.length || started.length) fail([...enabled, ...started].join('; '));
 }
 const ids = {}, answers = [];
 if (!validSample(fresh)) fail('the fresh isolate heap sample is invalid: ' + JSON.stringify(fresh));
@@ -205,8 +223,11 @@ for (let round = 0; round < rounds; round++) {
 let attribution = null;
 if (profiling) {
   const stopped = await call('HeapProfiler.stopSampling', {}, 60000);
-  if (!stopped?.profile?.head) fail('HeapProfiler.stopSampling returned no profile');
+  const stopProblems = cdpFailure('HeapProfiler.stopSampling', stopped);
+  if (stopProblems.length || !stopped.profile?.head) fail(stopProblems.join('; ') || 'HeapProfiler.stopSampling returned no profile');
   attribution = attribute(stopped.profile.head);
+  const profileProblems = validateProfile(attribution);
+  if (profileProblems.length) fail(profileProblems.join('; '));
 }
 const flat = answers.flatMap(a => a.results);
 const problems = [...validateResults(flat, rounds * copies * ROUTES[scenario].length), ...validateRoundSamples(roundSamples, rounds)];
@@ -226,7 +247,7 @@ const summary = {mode, scenario, copies, rounds, wrangler: wranglerVersion, comp
   statuses: flat.map(r => r.status), parsedAll: flat.every(r => r.parsed), validSamplesPerRound: roundSamples.map(list => list.filter(validSample).length), wallMs: answers.map(a => a.wallMs),
   perRoute: Object.fromEntries([...new Set(flat.map(r => r.route))].map(route => {const rs = flat.filter(r => r.route === route); return [route, {films: rs[0].films, bytes: rs[0].bytes, idsHash: [...new Set(rs.map(r => r.idsHash))], castHash: [...new Set(rs.map(r => r.castHash))], msMin: Math.min(...rs.map(r => r.ms)), msMax: Math.max(...rs.map(r => r.ms))}];})),
   comparedD1Tables: Object.keys(before).length - 1, r2Index: before['r2:index'], noObservedStateChange: changed.length === 0, changed, missedSamples,
-  workerd: workerdVersion, fixture: {kind: fixture.kind, ...(fixture.stats || {})}, config: configKind, entry: path.relative(repo, configJson.main), compatibilityDate: configJson.compatibility_date, bundleSha256: bundleSha, workflows: (configJson.workflows || []).length, vars: Object.keys(configJson.vars),
+  workerd: workerdVersion, fixture: {kind: fixture.kind, ...(fixture.stats || {})}, config: configKind, entry: entryFile, compatibilityDate: configJson.compatibility_date, entryDigest: bundleDigests[entryFile], bundleDigests, fixtureCounts: fixture.kind === 'control' ? null : {credits: fixture.stats.creditRows, holders: fixture.stats.uniqueHolders}, workflows: (configJson.workflows || []).length, vars: Object.keys(configJson.vars),
   attribution, settle, ok: problems.length === 0 && changed.length === 0, problems: [...new Set(problems)].slice(0, 8),
   unobserved: ['external memory', 'ArrayBuffer memory', 'total isolate accounting', 'forced-GC retained heap']};
 console.log(JSON.stringify(summary));
