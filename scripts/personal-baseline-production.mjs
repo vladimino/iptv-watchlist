@@ -11,6 +11,9 @@
 //   --status --target iptv                               read-only: schema version, Personal counts and stage rows, the ratings authority and the freeze's authority pins
 //   --freeze --target iptv --out raw.json --id <manifest id> --at <ISO instant> --confirm freeze --manifest-sha256 <pin>
 //                                                        read-only: collectFreezeRaw, validated by the accepted assembler; writes raw.json (0600, create-only), or a refusal and raw.json.rejected
+//   --recovery-capture --target iptv --out capture.json --confirm recovery-capture --manifest-sha256 <pin>
+//                                                        read-only (AIR-903): two-pass SELECT-only capture of the five Personal baseline tables with the guard, stage and ratings pins, checked against the reviewed
+//                                                        accepted AIR-902 commitment (src/personal-baseline-recovery-capture.js); writes capture.json (0600, create-only) or, on a mismatch, capture.json.rejected. No retry.
 //   --import-check --target iptv --bundle bundle.json --package package.json --package-digest <h> --manifest-sha256 <pin>
 //                                                        read-only: typed verdict ready | resumable | applied (exit 0) or a typed refusal (exit 3)
 //   --import-apply ... --confirm apply --receipts <file> [--stop-after N]
@@ -23,6 +26,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createD1Adapter,D1Error,renderSql} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,STATEMENT_BYTES} from './published-epg-production.mjs';
 import {planPersonalBaseline} from '../src/personal-baseline.js';
+import {collectRecoveryCapture,recoverFromCapture} from '../src/personal-baseline-recovery-capture.js';
 import {assembleFreezeBundle,collectFreezeRaw,FREEZE_READS,isReadOnlyStatement,manifestDigest} from '../src/personal-baseline-freeze.js';
 import {classifyChunk,createImportRun,verifyImported,verifyPackage} from '../src/personal-baseline-import.js';
 
@@ -54,7 +58,7 @@ export const manifestSha256=(root=ROOT)=>sha256(manifestText(root));
 
 // ---- arguments ----
 const OPTIONS={'--target':'target','--out':'out','--id':'id','--at':'at','--bundle':'bundle','--package':'package','--package-digest':'packageDigest','--manifest-sha256':'manifestSha256','--confirm':'confirm','--stop-after':'stopAfter','--receipts':'receipts'};
-const COMMANDS=['--print-pins','--status','--freeze','--import-check','--import-apply'];
+const COMMANDS=['--print-pins','--status','--freeze','--recovery-capture','--import-check','--import-apply'];
 const hex=value=>/^[0-9a-f]{64}$/.test(value||'');
 const ISO_INSTANT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
 export function parseArgs(argv){
@@ -71,13 +75,18 @@ export function parseArgs(argv){
   parsed[OPTIONS[arg]]=next;index++;
  }
  const command=commands.length?commands[0].slice(2):'print-pins';
- const allowed={'print-pins':[],status:['target'],freeze:['target','out','id','at','confirm','manifestSha256'],
+ const allowed={'print-pins':[],status:['target'],freeze:['target','out','id','at','confirm','manifestSha256'],'recovery-capture':['target','out','confirm','manifestSha256'],
   'import-check':['target','bundle','package','packageDigest','manifestSha256'],'import-apply':['target','bundle','package','packageDigest','manifestSha256','confirm','stopAfter','receipts']}[command];
  if(Object.keys(parsed).some(key=>!allowed.includes(key)))throw new OperatorStop('usage',2);
  if(command==='print-pins')return {command,params:{}};
  if(parsed.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
  if(command==='status')return {command,params:{}};
  if(!hex(parsed.manifestSha256))throw new OperatorStop('usage',2);
+ if(command==='recovery-capture'){
+  if(parsed.confirm!=='recovery-capture')throw new OperatorStop('confirm',2);
+  if(!parsed.out)throw new OperatorStop('usage',2);
+  return {command,params:{out:parsed.out,manifestSha256:parsed.manifestSha256}};
+ }
  if(command==='freeze'){
   if(parsed.confirm!=='freeze')throw new OperatorStop('confirm',2);
   // the manifest id and instant the freeze is VALIDATED with (the same two values the offline assembly must then use)
@@ -232,8 +241,21 @@ export function writeReport(receipts,failure){
   ...(writeState==='none'||writeState==='committed'?{}:{retry:false,note:'reconcile with --import-check before any further run'})};
 }
 
-async function execute(command,{db,reader,ctx,params,inputs}){
+async function execute(command,{db,reader,ctx,params,inputs,accepted}){
  if(command==='status')return {command,facts:await statusFacts(db)};
+ if(command==='recovery-capture'){
+  const capture=await collectRecoveryCapture(db);
+  let evidence;
+  try{evidence=await recoverFromCapture(capture,accepted);}
+  catch(error){
+   const rejected=REJECTED(params.out);createPrivate(rejected,JSON.stringify(capture)+'\n');
+   throw new OperatorStop(typeof error?.code==='string'?error.code:'recovery_refused',3,{rejectedCapture:rejected});
+  }
+  const {baselineRows,...summary}=evidence;
+  const text=JSON.stringify({kind:'recovery_capture',tables:capture.tables,evidence:summary})+'\n';
+  createPrivate(params.out,text);
+  return {command,recovered:true,out:params.out,mode:'0600',captureSha256:sha256(text),bytes:Buffer.byteLength(text,'utf8'),packageDigest:evidence.packageDigest,chunks:evidence.chunks,rows:evidence.rows,counts:evidence.counts,rowSets:capture.rowSets,pins:capture.pins,readOnly:true};
+ }
  if(command==='freeze'){
   const raw=await collectFreezeRaw(db);
   const text=JSON.stringify(raw,null,1)+'\n';
@@ -306,7 +328,7 @@ export async function runPersonalBaselineProduction({argv=process.argv,env=proce
   // every local check precedes the first remote request: the pin, the inputs and the output paths
   if(command!=='status')checkPin(params,root);
   const inputs=command==='import-check'||command==='import-apply'?await loadInputs(params):null;
-  if(command==='freeze'&&(fs.existsSync(params.out)||fs.existsSync(REJECTED(params.out))))throw new OperatorStop('out_exists',2);
+  if((command==='freeze'||command==='recovery-capture')&&(fs.existsSync(params.out)||fs.existsSync(REJECTED(params.out))))throw new OperatorStop('out_exists',2);
   if(command==='import-apply'){
    if(fs.existsSync(params.receipts))throw new OperatorStop('out_exists',2);
    createPrivate(params.receipts,'');
@@ -332,7 +354,7 @@ export async function runPersonalBaselineProduction({argv=process.argv,env=proce
   };
   const db=guardedBinding(inner,{writable,beforeWrite});
   if(writable&&target)ctx.bookmark=await readBookmark(target,fetchImpl);
-  const result=await execute(command,{db,reader,ctx,params,inputs});
+  const result=await execute(command,{db,reader,ctx,params,inputs,accepted:deps?.accepted});
   const out={...result};
   if(writable){
    const report=writeReport(ctx.receipts,false);
