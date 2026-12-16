@@ -970,6 +970,9 @@ export const FILES={
   "kind": "performance",
   "note": "AIR-946 O4b. Core: the publication-window answers, including several live stages, a null or expired claim, the lease fallback and a failed probe. Scenario epg-publication-window: 2,000 finished stages, the current MAX, ORDER BY LIMIT 1, and the same statements after migrations/staged/published-epg-stage-live-claim.sql on a copy. The nightly suite records those VM steps. Core does not require a cost."
  },
+ "catalog-credits-census.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
  },
@@ -1588,6 +1591,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-prior-generation-proof.mjs": {
+  "suite": "core"
+ },
+ "discovery-same-generation-e2e.mjs": {
   "suite": "core"
  },
  "discovery-fence-collision.mjs": {
@@ -2230,6 +2236,14 @@ export const FILES={
  },
  "film-prediction-x1-admission-read.mjs": {
   "suite": "core"
+ },
+ "film-prediction-bounded-admission-order.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-bounded-admission-order-scale.mjs": {
+  "suite": "non-functional",
+  "kind": "performance",
+  "note": "AIR-896: VM steps of every generated no-start admission-walk continuation statement of a full traversal on the real v78 schema at 2,000 and 8,000 films (two seeks: flat). Functional order, plans, read-only and typed failures stay in core (film-prediction-bounded-admission-order.mjs)."
  },
  "film-prediction-x1-ordered-provider.mjs": {
   "suite": "core"

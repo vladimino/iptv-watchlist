@@ -244,16 +244,21 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  // at-most-two probe of every configured provider relation by `film_id` (never a catalog-wide COUNT window), so a duplicate at the LIMIT boundary is seen on the returned row itself. The outer LIMIT keeps SQLite from
  // flattening the probes into the sorted inner walk.
  const COLS_OUT=COLS.replace('rows_per_film,','');
- const partitionSql=(active,part,after,limit)=>{
+ const partitionSql=(active,part,after,limit,seek=null)=>{
   const {text,binds}=factsCte(active,part.driver,{flat:true,driverState:part.driverState});
   // the leading key of a known-start partition: the start-driven walk orders by the driver's raw start (an index range), a watched-driven one by the computed start (it sorts its tier anyway)
   const startKey=part.driver==='start'?'drv_start':'k6';
   const where=`ready=1 AND possibly=1 AND recovery_denied=0 AND tier=${part.tier} AND k5=${part.pointer} AND ${part.known?startKey+'<'+FAR:'k6='+FAR}`;
-  const order=part.known?`${startKey},discovered_ms DESC,film_id`:'discovered_ms DESC,film_id';
+  let order=part.known?`${startKey},discovered_ms DESC,film_id`:'discovered_ms DESC,film_id';
   let resume='',resumeBinds=[];
   if(after){
    const tail='(discovered_ms<? OR (discovered_ms=? AND film_id>?))';
    if(part.known){resume=` AND (${startKey}>? OR (${startKey}=? AND ${tail}))`;resumeBinds=[after[0],after[0],after[1],after[1],after[2]];}
+   // No-start partition (the admission order walk): the continuation is TWO bounded seeks, never the disjunction. `discovered_ms<? OR (discovered_ms=? AND film_id>?)` uses only its range half of an
+   // index on the order key and reads the equal-key rows from the start of their class, so a page inside a tie group or the zero class grows with the class (AIR-896, tests/film-prediction-x1-ordered-provider-scale.mjs).
+   // 'same' is the tail of the cursor's own key by film.id (`key=? AND id>?`, one index range, equal keys already in id order); 'older' is the strict range below it. Together they are the same rows in the same order.
+   else if(seek==='same'){resume=' AND discovered_ms=? AND film_id>?';resumeBinds=[after[0],after[1]];order='film_id';}
+   else if(seek==='older'){resume=' AND discovered_ms<?';resumeBinds=[after[0]];}
    else{resume=` AND ${tail}`;resumeBinds=[after[0],after[0],after[1]];}
   }
   // Watchlist membership is not probed: any membership row makes the Film tier 1, so a Film of a Cold partition has none (Hot is probed: only ranks 0 and 1 make a Film tier 0)
@@ -270,9 +275,20 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   let driverFull=0;
   return async(after,limit)=>{
    const seek=part.driver==='watched'&&driverFull>=DRIVER_READS;
-   const {text,binds}=partitionSql(active,seek?{...part,driver:part.known?'start':'all',driverState:null}:part,after,limit);
-   const rows=uniqueOf(await run(text,binds));
-   for(const row of rows)if(!row||typeof row.film_id!=='string')throw new SelectionError('provider_not_unique',String(row?.film_id));
+   const active_=seek?{...part,driver:part.known?'start':'all',driverState:null}:part;
+   const read=async(kind,n)=>{
+    const {text,binds}=partitionSql(active,active_,after,n,kind);
+    const got=uniqueOf(await run(text,binds));
+    for(const row of got)if(!row||typeof row.film_id!=='string')throw new SelectionError('provider_not_unique',String(row?.film_id));
+    return got;
+   };
+   let rows;
+   // The admission-order walk (no start, driven by the admission relation) continues a cursor with two bounded seeks (the cursor's own key by id, then strictly older keys); no key sorts below the zero class, so a cursor
+   // in it has no older half. Every other partition keeps its single statement (a watched-driven sparse tier is scanned and sorted anyway; the known-start walk is the start relation's order, not this contract).
+   if(after&&!active_.known&&active_.driver==='all'){
+    rows=await read('same',limit);
+    if(rows.length<limit&&after[0]>0)rows=[...rows,...await read('older',limit-rows.length)];
+   }else rows=await read(null,limit);
    if(part.driver==='watched'&&!seek&&rows.length===limit)driverFull++;
    return rows;
   };
