@@ -443,6 +443,8 @@ Watchlist ledger rows may stay `pending`: they hold no intent.
 
 ### 7. Delivery graph (7C)
 
+> **Amended by [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md) (Accepted 2026-12-16, dormant):** the one shared `letterboxd` scope referenced by cards UC1-UC3 gains a conservative general guard plus, only under the owner-attested evidence and switch of that ADR, a Diary-only resource-class cooldown. Nothing else in this delivery graph changes.
+
 Each card is one atomic outcome. **Dormant** means that merging, and the automatic deploy, activate nothing. Approval levels are kept apart:
 - **architecture:** the owner's ADR decision;
 - **implementation GO:** the approved card scope, then an ordinary merge after review;

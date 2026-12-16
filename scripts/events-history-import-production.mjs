@@ -17,8 +17,8 @@
 //   --record-conflict --key K --etag E --decision canonical|evidence --register-alias true|false --approval-source URL   one exact-etag owner decision (conflict scope).
 //   --record-exception --key K --etag E --approval-source URL   one exact-etag evidence_only decision (exception scope).
 //   --exceptions-apply   applyExceptionDispositions: close evidence_only exceptions for exactly their key+etag.
-//   --parity [--out-file F]   read-only verifyParity; stdout is aggregates by mismatch kind, the full detail goes only to --out-file.
-//   --fetch-removal-queue --out-file F   read-only, fixed-key GET of enrichment/removal-rating-lookups.json (bounded, identity-checked, authority-probed); private exclusive out-file for --legacy-link --queue-file.
+//   --parity [--parity-deadline-ms N] [--out-file F]   read-only verifyParity (N only lowers the 90-minute ceiling, hard budget incl. last attempt and backoff); stdout is aggregates by mismatch kind, the full detail goes only to --out-file.
+//   --fetch-removal-queue --out-file F   read-only SELECTs of the D1-owned removal queue document (Ratings authority d1/open pinned before and after, stage B probe, bounded, strict shape); private exclusive out-file for --legacy-link --queue-file.
 //   --legacy-link --queue-file F   read-only legacyLinkDisposition over the operator-read queue document; stdout is counts, entries go only to --out-file.
 //   --readiness --legacy-link-file F --parity-file F   read-only switchReadiness from the two --out-file results (ready is progress evidence only; accepted needs AIR-720's final pass).
 //
@@ -38,6 +38,7 @@ import {createReadOnlyClient,readCredentials} from './r2-snapshot-export.mjs';
 import {legacyEventWritesDrained} from '../src/event-authority.js';
 import {ARCHIVE_INSERT} from '../src/event-record-store.js';
 import {r2Source} from './events-history-map.mjs';
+import {observeOwned,readRatingsAuthority} from '../src/ratings-d1.js';
 import {legacyLinkCandidate,TOOL_VERSION,MAPPING_VERSION,KEY_PREFIX,applyExceptionDispositions,applySweep,importAuthority,legacyLinkDisposition,listingPass,manifestCounts,measureCorpus,parseLegacyKey,passSummary,readSweep,recordDisposition,requireImportSchema,switchReadiness,verifyParity} from '../src/event-history-import.js';
 
 // The ONE statement that may travel with bound parameters: the archive parent INSERT (see createPublishedBinding).
@@ -45,7 +46,7 @@ export const BOUND_STATEMENTS=Object.freeze(new Set([ARCHIVE_INSERT]));
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 // The bytes a GO pins: this driver, the library it drives, the read-only source and its client, the strict D1 wiring it reuses, and the applied manifest migration.
-export const PINNED_FILES=Object.freeze(['scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-record-store.js','src/event-authority.js','src/events-per-tick-cohort.js','scripts/events-history-map.mjs','scripts/r2-snapshot-export.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0070_event_history_import.sql']);
+export const PINNED_FILES=Object.freeze(['scripts/events-history-import-production.mjs','src/event-history-import.js','src/ratings-d1.js','src/event-record-store.js','src/event-authority.js','src/events-per-tick-cohort.js','scripts/events-history-map.mjs','scripts/r2-snapshot-export.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0070_event_history_import.sql']);
 export const WRITE_COMMANDS=Object.freeze(['listing','read','apply','record-conflict','record-exception','exceptions-apply']);
 export const READ_COMMANDS=Object.freeze(['status','measure','decisions','parity','legacy-link','readiness','pins','fetch-removal-queue']);
 // `final` is the H-3 fenced pass of the C2 window: it is accepted by the argument gates like the others (same pin, GO and write gates) but EXECUTES only while the temporary write admission is installed, CLOSED and drained (zero unresolved registrations).
@@ -141,7 +142,9 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
    counters.attempts++;
    let kind=null,phase='headers',response=null,bytes=null;
    // The adapters create ONE AbortSignal.timeout per call, which a retry would reuse after it fired: every admitted attempt gets its own fresh bounded signal instead.
-   const attemptInit={...init,signal:AbortSignal.timeout(policy.attemptTimeoutMs)};
+   const remaining=policy.deadlineMs-(now()-started);
+   if(remaining<=0)throw deadlineStop();
+   const attemptInit={...init,signal:AbortSignal.timeout(Math.max(1,Math.min(policy.attemptTimeoutMs,remaining)))};
    try{
     response=await fetchImpl(url,attemptInit);
     if(!response||typeof response.arrayBuffer!=='function')throw stopWith('guard_untyped_error',3,'untyped_error','terminal');
@@ -184,7 +187,10 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
    if(attempt>=policy.retries)throw stopWith('network',1,'request_attempts','request');
    if(retriesUsed>=policy.maxRetries)throw stopWith('network',1,'retry_budget','global');
    retriesUsed++;counters.retries++;
-   await sleep(100*2**attempt*policy.backoffUnitMs);
+   // The backoff is part of the hard budget: a sleep that would cross the deadline is a deadline stop, never an overshoot.
+   const backoff=100*2**attempt*policy.backoffUnitMs;
+   if(backoff>=policy.deadlineMs-(now()-started))throw deadlineStop();
+   await sleep(backoff);
   }
  };
  // The result of the command is accepted only if the promised deadline was kept (a request in flight when it expired is not accepted either).
@@ -210,7 +216,7 @@ export function pinReport(){
 
 // ---- argument parsing: exact, one command, write gates before anything is opened ----
 const COMMAND_FLAGS=Object.freeze({'--status':'status','--pins':'pins','--measure':'measure','--decisions':'decisions','--listing':'listing','--read':'read','--apply':'apply','--record-conflict':'record-conflict','--record-exception':'record-exception','--exceptions-apply':'exceptions-apply','--parity':'parity','--legacy-link':'legacy-link','--readiness':'readiness','--fetch-removal-queue':'fetch-removal-queue'});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile'});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--parity-deadline-ms':'parityDeadlineMs'});
 const usage=()=>new OperatorStop('usage',2);
 const boundedInt=(value,fallback,hard,name)=>{
  if(value===undefined)return fallback;
@@ -271,6 +277,11 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
   }
  }else if(seen.key!==undefined||seen.etag!==undefined||seen.decision!==undefined||seen.registerAlias!==undefined||seen.approvalSource!==undefined)throw usage();
  if(command==='fetch-removal-queue'&&!seen.outFile)throw new OperatorStop('out_file_required',2);
+ if(seen.parityDeadlineMs!==undefined){
+  if(command!=='parity')throw usage();
+  // LOWER-ONLY: the delivered PARITY_POLICY.deadlineMs is the ceiling; the flag can only shorten the budget of one read-only run.
+  args.parityDeadlineMs=boundedInt(seen.parityDeadlineMs,null,PARITY_POLICY.deadlineMs,'parity_deadline_ms');
+ }
  if(command==='legacy-link'&&!seen.queueFile)throw new OperatorStop('queue_file_required',2);
  if(command==='readiness'&&(!seen.legacyLinkFile||!seen.parityFile))throw new OperatorStop('readiness_files_required',2);
  if(!['read','apply'].includes(command)&&(seen.after!==undefined||seen.carryFile!==undefined))throw usage();
@@ -287,59 +298,79 @@ const byKind=list=>{
  return out;
 };
 // ---- G3: the fixed-key, read-only removal-queue fetch (AIR-720) -------------------------------------------------------------------------------------
-// The ONE other R2 read of the import: the legacy removal-link obligation needs the queue document `enrichment/removal-rating-lookups.json`. The key is a constant (never an argument), the client is
-// the read-only R2 client (GET/HEAD/list only, zero retries), the body is read under a hard byte cap, the identity (etag, size, last-modified, SHA-256 of the exact bytes) is recorded and re-verified
-// after the read (a conditional HEAD on the same etag: a write during the read refuses), the document is strictly validated, and the queue's own authority is probed first: if the Personal removal
-// slice (stage B) has a recorded flip the R2 document is retired and stale, so it is refused, never used as evidence.
+// The legacy removal-link obligation needs the removal queue `enrichment/removal-rating-lookups.json`. Its AUTHORITY is the Ratings domain (ADR 0084, ADR 0162; src/ratings-d1.js): once
+// `ratings_domain_authority` is mode `d1` with cutover `open` the document is the D1-owned `ratings_document` row, an R2 copy is retired and stale, a HELD or broken marker is not authority and is
+// never a reason to read R2. So this command is SELECT-only over the production D1 binding and has NO R2 path at all: it reuses the library's own reader (`readRatingsAuthority`, `observeOwned`: contiguous
+// parts, one etag, the etag is the SHA-256 of the exact text, parseable JSON) after a bounded size pre-check, and refuses on any state it cannot positively establish. If the Personal removal slice (stage B)
+// has a recorded flip the queue is relational and this document is not the evidence: stop. The authority is pinned before the read and re-verified after it, and the result carries both for the final E4 check.
 export const REMOVAL_QUEUE_KEY='enrichment/removal-rating-lookups.json';
-export const REMOVAL_QUEUE_MAX_BYTES=16*1024*1024,REMOVAL_QUEUE_MAX_FILMS=100000;
-async function readCapped(body,size,max){
- if(!body||typeof body.getReader!=='function')throw new OperatorStop('removal_queue_body_invalid',3);
- const reader=body.getReader();const chunks=[];let total=0;
+export const REMOVAL_QUEUE_MAX_BYTES=16*1024*1024,REMOVAL_QUEUE_MAX_FILMS=100000,REMOVAL_QUEUE_PART_BYTES=60000;
+const REMOVAL_QUEUE_ID=/^[a-zA-Z0-9_-]{1,80}$/;
+const plainObject=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+async function removalQueueStageB(env){
+ let table,stage=[];
  try{
-  for(;;){
-   const {done,value}=await reader.read();
-   if(done)break;
-   total+=value.byteLength;
-   if(total>max||total>size)throw new OperatorStop('removal_queue_too_large',3);
-   chunks.push(value);
-  }
- }finally{try{await reader.cancel();}catch{}}
- if(total!==size)throw new OperatorStop('removal_queue_size_mismatch',3);
- return Buffer.concat(chunks.map(chunk=>Buffer.from(chunk)));
+  table=(await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='personal_stage'").bind().all()).results??[];
+  if(table.length>0)stage=(await env.DB.prepare("SELECT stage,flip_generation FROM personal_stage WHERE stage='B'").bind().all()).results??[];
+ }catch{throw new OperatorStop('removal_queue_authority_unreadable',3);}
+ if(stage.some(row=>row.flip_generation!==null&&row.flip_generation!==undefined))throw new OperatorStop('removal_queue_authority_moved',3);
 }
-export async function fetchRemovalQueue({client,env,now=()=>new Date()}={}){
- if(!client||typeof client.get!=='function'||typeof client.head!=='function'||!env?.DB)throw new OperatorStop('removal_queue_wiring',3);
- // authority probe (read-only SELECTs): an unreadable probe is a stop, a recorded stage-B flip retires the document
- let table;
- try{table=(await env.DB.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='personal_stage'").bind().all()).results??[];}
+async function removalQueueAuthority(env){
+ let authority;
+ // RATINGS_DB_REQUIRED=on is the production setting: an uninstalled or partly installed domain, a marker left in mode r2 and every unreadable state fail closed here, never to R2.
+ try{authority=await readRatingsAuthority(env.DB,{RATINGS_DB_REQUIRED:'on'});}
  catch{throw new OperatorStop('removal_queue_authority_unreadable',3);}
- if(table.length>0){
-  let stage;
-  try{stage=(await env.DB.prepare("SELECT stage,flip_generation FROM personal_stage WHERE stage='B'").bind().all()).results??[];}
-  catch{throw new OperatorStop('removal_queue_authority_unreadable',3);}
-  if(stage.some(row=>row.flip_generation!==null&&row.flip_generation!==undefined))throw new OperatorStop('removal_queue_authority_moved',3);
- }
- const object=await client.get(REMOVAL_QUEUE_KEY);
- if(!object)throw new OperatorStop('removal_queue_absent',3);
- if(object.key!==REMOVAL_QUEUE_KEY||!object.etag||!Number.isSafeInteger(object.size)||object.size<=0)throw new OperatorStop('removal_queue_identity',3);
- if(object.size>REMOVAL_QUEUE_MAX_BYTES){try{await object.body?.cancel();}catch{}throw new OperatorStop('removal_queue_too_large',3);}
- const bytes=await readCapped(object.body,object.size,REMOVAL_QUEUE_MAX_BYTES);
- // identity re-verification AFTER the read: the same etag must still be current (412 surfaces as source_changed, a missing object as absent)
- const after=await client.head(REMOVAL_QUEUE_KEY,{ifMatch:object.etag});
- if(!after)throw new OperatorStop('removal_queue_absent',3);
- if(after.etag!==object.etag||after.size!==object.size)throw new OperatorStop('removal_queue_changed',3);
- let doc;
- try{doc=JSON.parse(bytes.toString('utf8'));}catch{throw new OperatorStop('removal_queue_invalid',3);}
- const plain=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
- if(!plain(doc)||!plain(doc.films))throw new OperatorStop('removal_queue_invalid',3);
+ if(authority.tables!==true)throw new OperatorStop('removal_queue_authority_unreadable',3);
+ if(authority.ready!==true)throw new OperatorStop('removal_queue_authority_not_open',3);
+ return authority;
+}
+async function removalQueueParts(env){
+ let row;
+ try{row=(await env.DB.prepare("SELECT count(*) AS parts, COALESCE(SUM(length(CAST(body AS BLOB))),0) AS bytes, MIN(etag) AS lo, MAX(etag) AS hi FROM ratings_document WHERE key=?").bind(REMOVAL_QUEUE_KEY).all()).results?.[0];}
+ catch{throw new OperatorStop('removal_queue_authority_unreadable',3);}
+ return {parts:Number(row?.parts??0),bytes:Number(row?.bytes??0),etag:row?.lo??null,uniform:(row?.lo??null)===(row?.hi??null)};
+}
+// The candidate-critical fields are validated against the writer's shape (src/enrichment.js): a malformed entry that could be (or hide) a legacy-link candidate is a STOP, never silently filtered.
+function validateRemovalQueue(doc){
+ const invalid=()=>new OperatorStop('removal_queue_invalid',3);
+ if(!plainObject(doc)||doc.schemaVersion!==2||!plainObject(doc.films))throw invalid();
+ if(doc.legacyLink!==undefined&&!(plainObject(doc.legacyLink)&&Array.isArray(doc.legacyLink.ids)))throw invalid();
  const ids=Object.keys(doc.films);
  if(ids.length>REMOVAL_QUEUE_MAX_FILMS)throw new OperatorStop('removal_queue_too_large',3);
- if(doc.schemaVersion!==undefined&&![1,2].includes(doc.schemaVersion))throw new OperatorStop('removal_queue_invalid',3);
- for(const id of ids)if(!/^[a-zA-Z0-9_-]{1,80}$/.test(id)||!plain(doc.films[id]))throw new OperatorStop('removal_queue_invalid',3);
- const candidates=ids.filter(id=>legacyLinkCandidate(doc.films[id])).length;
- const summary={command:'fetch-removal-queue',key:REMOVAL_QUEUE_KEY,etag:object.etag,size:object.size,sha256:sha256(bytes),lastModified:object.lastModified,fetchedAt:now().toISOString(),schemaVersion:doc.schemaVersion??null,films:ids.length,legacyLinkCandidates:candidates,identityVerifiedAfterRead:true,authority:'r2_removal_queue_not_flipped'};
- return {summary,detail:doc};
+ let candidates=0;
+ for(const id of ids){
+  const entry=doc.films[id];
+  if(!REMOVAL_QUEUE_ID.test(id)||!plainObject(entry)||typeof entry.state!=='string'||entry.state==='')throw invalid();
+  if(entry.legacy!==undefined&&typeof entry.legacy!=='boolean')throw invalid();
+  if(entry.legacyLink!==undefined&&!(plainObject(entry.legacyLink)&&typeof entry.legacyLink.done==='boolean'))throw invalid();
+  if(entry.refs!==undefined&&!Array.isArray(entry.refs))throw invalid();
+  if(entry.legacy===true&&entry.state==='rated'){
+   const rating=entry.rating;
+   if(typeof rating!=='number'||!Number.isFinite(rating)||rating<.5||rating>5||rating*2%1!==0)throw invalid();
+  }
+  if(legacyLinkCandidate(entry))candidates++;
+ }
+ return {films:ids.length,candidates};
+}
+export async function fetchRemovalQueue({env,now=()=>new Date()}={}){
+ if(!env?.DB)throw new OperatorStop('removal_queue_wiring',3);
+ await removalQueueStageB(env);
+ const before=await removalQueueAuthority(env);
+ const meta=await removalQueueParts(env);
+ if(meta.parts===0)throw new OperatorStop('removal_queue_absent',3);
+ if(meta.bytes>REMOVAL_QUEUE_MAX_BYTES||meta.parts>Math.ceil(REMOVAL_QUEUE_MAX_BYTES/REMOVAL_QUEUE_PART_BYTES)+1)throw new OperatorStop('removal_queue_too_large',3);
+ let observed;
+ try{observed=await observeOwned(env,REMOVAL_QUEUE_KEY);}
+ catch(error){throw new OperatorStop(error?.code==='ratings_domain_not_authoritative'?'removal_queue_authority_not_open':'removal_queue_authority_unreadable',3);}
+ if(observed.owned!==true||!observed.fence||observed.fence.parts<1||!observed.fence.etag)throw new OperatorStop('removal_queue_authority_unreadable',3);
+ // The same marker state, the same parts and the same etag AFTER the read: a write during the read (or a hold, a flip, a stage-B flip) refuses.
+ await removalQueueStageB(env);
+ const after=await removalQueueAuthority(env);
+ const meta2=await removalQueueParts(env);
+ if(after.mode!==before.mode||after.cutover!==before.cutover||meta2.parts!==observed.fence.parts||meta2.etag!==observed.fence.etag||!meta2.uniform||meta2.bytes!==meta.bytes)throw new OperatorStop('removal_queue_changed',3);
+ const {films,candidates}=validateRemovalQueue(observed.value);
+ const summary={command:'fetch-removal-queue',key:REMOVAL_QUEUE_KEY,source:'d1_ratings_document',authority:{mode:after.mode,cutover:after.cutover,generationBefore:before.generation,generationAfter:after.generation,stageBFlipped:false},documentSha256:observed.fence.etag,parts:observed.fence.parts,bytes:meta.bytes,fetchedAt:now().toISOString(),schemaVersion:observed.value.schemaVersion,films,legacyLinkCandidates:candidates,identityVerifiedAfterRead:true};
+ return {summary,detail:observed.value};
 }
 export async function executeImportCommand({args,env,source,queue=null,carry=null,legacyLink=null,parity=null}={}){
  const command=args?.command;
@@ -423,7 +454,7 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
    const summary={command,ok:full.ok,pass:full.pass,checked:full.checked,mismatchCount:full.mismatches.length,mismatchesByKind:byKind(full.mismatches),order:full.order};
    return {summary,detail:full};
   }
-  case 'fetch-removal-queue':return fetchRemovalQueue({client:source,env});
+  case 'fetch-removal-queue':return fetchRemovalQueue({env});
   case 'legacy-link':{
    const full=await legacyLinkDisposition(env,queue);
    const summary={command,candidates:full.candidates,noMatch:full.noMatch,match:full.match,settled:full.settled};
@@ -479,20 +510,19 @@ export function openProductionBinding(env,fetchImpl,ctx){
   return exactBinding(createPublishedBinding(adapter,{boundStatements:BOUND_STATEMENTS}),adapter);
  }};
 }
-function openProductionSource(env,fetchImpl,command=null){
+function openProductionSource(env,fetchImpl){
  const credentials=readCredentials(env);
  if(credentials.accountId!==PRODUCTION_ACCOUNT_ID)throw new OperatorStop('account_mismatch',3);
  if(credentials.bucket!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('bucket_identity',3);
- const client=createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS});
- return command==='fetch-removal-queue'?client:r2Source(client);
+ return r2Source(createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS}));
 }
 export async function runEventsHistoryImportProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,source=null,out=text=>process.stdout.write(text+'\n'),parityPolicy=PARITY_POLICY,parityNow=Date.now,paritySleep=sleepMs}={}){
  const args=parseArgs(argv);
  const needsBinding=['status','decisions','listing','read','apply','record-conflict','record-exception','exceptions-apply','parity','legacy-link','readiness','fetch-removal-queue'].includes(args.command);
- const needsSource=['measure','listing','read','apply','parity','fetch-removal-queue'].includes(args.command);
+ const needsSource=['measure','listing','read','apply','parity'].includes(args.command);
  const ctx={writeState:'none'};
  // `--parity` only: bounded read retry, a read-only proof for every request, a retry budget and a deadline, and sanitized diagnostics. Every other command keeps zero retries.
- const guard=args.command==='parity'?createParityGuard({policy:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
+ const guard=args.command==='parity'?createParityGuard({policy:args.parityDeadlineMs?{...parityPolicy,deadlineMs:Math.min(parityPolicy.deadlineMs,args.parityDeadlineMs)}:parityPolicy,now:parityNow,sleep:ms=>paritySleep(ms)}):null;
  const wireFetch=guard?guard.wrapFetch(fetchImpl):fetchImpl;
  // A stop raised INSIDE the guarded transport (budget, deadline, accounting, read-only proof) is masked by the adapters as `network`: the guard's own terminal stop wins.
  const stopOf=(error,phase)=>{
@@ -509,7 +539,7 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
    resolvedBinding={DB:await opened.binding()};
   }
   if(needsSource&&!resolvedSource){
-   resolvedSource=openProductionSource(env,wireFetch,args.command);
+   resolvedSource=openProductionSource(env,wireFetch);
   }
  }catch(error){
   throw stopOf(error,'binding_open');
