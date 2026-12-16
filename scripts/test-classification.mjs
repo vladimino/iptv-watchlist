@@ -160,6 +160,12 @@ export const FILES={
  "canonical-catalog-titles.mjs": {
   "suite": "core"
  },
+ "catalog-search-ui.mjs": {
+  "suite": "core"
+ },
+ "catalog-search-consumer-contract.mjs": {
+  "suite": "core"
+ },
  "catalog-surface-titles.mjs": {
   "suite": "core"
  },

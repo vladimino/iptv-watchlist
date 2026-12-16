@@ -1,9 +1,10 @@
 # Canonical Film search and detail: read-contract rollout (AIR-934, offline)
 
-Status: **prepared, not authorized.** This page is the exact offline rollout for
+Status: **rollout plan; the serving switches are separate owner decisions.** The registration (operation A) has been merged: the Worker registers `GET /api/catalog/search` and
+`GET /api/catalog/film-id/<segment>` ([catalog API](../reference/api/catalog.md)). This page does not record serving acceptance and authorizes nothing by itself; live state and the
+AIR-934 result are read on the day of a GO from the card and from [the AIR-934 evidence](../evidence/architecture/air-934-completion-2026-12-15.md), not from this page. It was the exact offline rollout for
 [AIR-934](https://trello.com/c/NESBAkyX) (ADR 0243 decisions 5, 8 and 10, slices S5c and S6b).
-It registers nothing, flips nothing and measures nothing. Merging it does not activate a route:
-the Worker still does not import `src/film-search-reader.js` or `src/film-detail-route.js`.
+As written it registers nothing, flips nothing and measures nothing; the sections below keep the original plan and its refusals.
 Main ([AIR-935](https://trello.com/c/QjnkoWUB)) and Admin ([AIR-936](https://trello.com/c/JbaMmIU0))
 stay dark until this card's serving acceptance, and they are not switched by any operation below.
 [AIR-937](https://trello.com/c/s2M2l1FG) (programme, Watchlist and Finds title surfaces) is a
@@ -22,14 +23,29 @@ not from this page.
 | --- | --- |
 | Writer inventory, including unified admission, owner apply/revoke/conflict, both merge writers and localization | Closed permanent test `tests/film-search-writer-inventory.mjs`. Maintenance follows schema state only (`filmSearchIndexSchemaState`); there is no flag. This rollout does not reopen the inventory or repeat writer measurement |
 | S4 zero parity and maintenance continuity | [AIR-877](https://trello.com/c/2VbBwzmE) Done. Freshness after that report is the inventory writers, not another parity pass. Repeat parity only if a later read shows real drift |
-| Dark search reader | `src/film-search-reader.js`, `film-search/1`, `tests/film-search-reader.mjs` on the 0060 schema. `workBound` 200 and `setMax` 500 stay. No route emits a permalink |
-| Dark detail contract | `src/film-detail-route.js`, `film-detail/1`, `tests/film-detail-route.mjs`. Legacy spellings, redirect, cycle, return query and the decision 5 status tables are proved offline. No consumer emits `/film/<film.id>` |
+| Dark search reader | `src/film-search-reader.js`, `film-search/1`, `tests/film-search-reader.mjs` on the 0060 schema. `workBound` 200 and `setMax` 500 stay. The reader's items carry `permalink: null` by design; a consumer derives the link from `film.id` |
+| Dark detail contract | `src/film-detail-route.js`, `film-detail/1`, `tests/film-detail-route.mjs`. Legacy spellings, redirect, cycle, return query and the decision 5 status tables are proved offline. The Main consumer ([AIR-935](https://trello.com/c/QjnkoWUB)) is merged dark and emits the `film:` link only when its switch is on; Admin emits none |
 | R1 / R2 functional readiness | [AIR-899](https://trello.com/c/dBmAI1Jw) Done. R2 attempt 7 proved ordered parity for eight classes. Per-class driver, probe, hydration, empty-continuation and latency counters from that run were not retained and are **operation B** below. Do not repeat the export, the rebuild or the exhaustive oracle replay to recover them |
 
 ## Two operations, one rollout
 
 The mechanisms differ, so they are separate owner GOs. Neither is granted by this page.
 Main and Admin search stay on their current code. This plan does not authorize registration.
+
+**Main consumer switch ([AIR-935](https://trello.com/c/QjnkoWUB)).** The Main consumer ships dark: `CatalogSearch.CONSUMER` in `public/catalog-search.js` is `false` (a code constant, not a Worker flag). While it is `false` the markup stays `hidden`, no controller is created and no request is sent, so the commit that adds the module changes no served behavior. Flipping it is a separate one-line commit under its own owner GO; rollback is flipping it back and redeploying. **The flip is not, by itself, the product acceptance of S7** (next section).
+
+### Main consumer acceptance (AIR-935): what a flip does not prove
+
+Everything below is for the day of a separate owner GO. This PR changes no data and activates nothing.
+
+| Question | Where it stands |
+| --- | --- |
+| Which title does the consumer show? | The title the reader returns: `ReadModel.displayTitles`, i.e. owner evidence, then `resolveLocalization` with its **active** policy `fixed_order/v1` (`filmTitlePolicyId(FILM_TITLE_POLICY)`, echoed as `titleResolver.version`). The consumer renders it as-is; `title_conflict` is shown as a conflict and `title_missing` as the labelled original, never a guessed title |
+| Is Russian-first active? | **No.** The Film-only `film_russian_first` policy ([AIR-781](https://trello.com/c/pFwJAMTJ)) is delivered inert and opt-in (`POLICY_FILM_RUSSIAN_FIRST` in `src/localization-resolution.js`); no reader, projection or index builder passes it. ADR 0243 decision 2 makes its activation a prerequisite of the **product acceptance** of S7, not of this offline slice |
+| What would activate it? | One separately gated slice at the one seam: pass the policy through `resolveLocalization` in the three places that must agree on policy and resolver version (read `canonical-read-model.js` `displayTitles`; write and receipt `film-localization-projection.js` and its reconciler; the index rows `film-search-index.js` built from the display title), then re-derive the Film's name terms through the existing writer-maintained path. Owner overrides already outrank the automatic tier (owner > reviewed > automatic), so the policy cannot override them |
+| Writer and index consistency | Name terms are rewritten by the owner write itself and by the writers of the inventory test (`tests/film-search-writer-inventory.mjs`); an index-only mismatch is a valid reconcile outcome. Consistency after a policy change is a reconcile and parity read under that slice's own GO |
+
+Acceptance steps, each a separate owner decision, none taken here: (1) the Russian-first slice above, with its offline equivalence tests; (2) a read-only check on the day that the deployed search and detail routes answer `film-search/1` and `film-detail/1` for a known Film; (3) the owner's look at the rendered «Весь каталог» surface on desktop and mobile with the switch on in a preview that serves the flipped constant; (4) the one-line flip; (5) after use, the disposition of the temporary switch (a follow-up card, not a prerequisite of the offline work).
 
 ### Operation A — compatible registration (code deploy)
 
