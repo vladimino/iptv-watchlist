@@ -20,6 +20,10 @@ import {LIVE_STATES,NO_STRIKE,ORIGINS,PRODUCER_PLAN_VERSION,TERMINAL_STATES,canT
 import {fenceStatements,recordLeaseRenewal} from './canonical-producer-fence.js';
 import {completeChainStatements,leaseRenewStatements,passedOutcomeStatements,readChain} from './canonical-producer-chain.js';
 
+// A selection that already holds a live film_facts unit of the run (alias `a` carries tmdb_id; binds the run key).
+export const LIVE_FILM_FACTS_UNIT_CLAUSE=" AND NOT EXISTS (SELECT 1 FROM canonical_producer_unit_result u WHERE u.origin='epg' AND u.run_key=? AND u.kind='film_facts' AND u.unit_id='film:'||'tmdb:'||a.tmdb_id AND u.state IN ('open','refused_permanent','refused_recoverable'))";
+// The retirement witness of a transferred owed unit: asserted inside the terminal settle batch of the OLD unit, it proves a successor film_facts unit of the target is durably held by the given (current) run.
+export const successorCoverageGuard=(runKey,unitId)=>({sql:"EXISTS (SELECT 1 FROM canonical_producer_unit_result WHERE origin='epg' AND run_key=? AND kind='film_facts' AND unit_id=? AND state IN ('open','refused_permanent','refused_recoverable','settled'))",params:[runKey,unitId]});
 export const SLICE_STATEMENT_CAP=48;
 export const DUE_LIMIT_MAX=50;
 const {assertSql,FENCE}=fenced;

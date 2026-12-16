@@ -335,6 +335,7 @@
  "prediction-step-timing.mjs": 5,
  "discovery-admission-packed.mjs": 5,
  "canonical-producer-admission-handoff.mjs": 5,
+ "canonical-producer-owed-integration.mjs": 4,
  "event-write-admission.mjs": 5,
  "letterboxd-admission-d1.mjs": 5,
  "film-discovery-order.mjs": 5,
