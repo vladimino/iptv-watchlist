@@ -22,7 +22,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 
-export const DECISIONS=['would_skip','written','write_failed','skipped'];
+export const DECISIONS=['would_skip','written','write_failed','fallback_written','skipped'];
 const LINE=/\{"event":"upstream_cooldown".*\}/;
 const isPower=n=>Number.isInteger(n)&&n>=1&&(n&(n-1))===0;
 const valid=event=>Boolean(event)&&event.event==='upstream_cooldown'&&DECISIONS.includes(event.decision)&&typeof event.caller==='string'&&typeof event.scope==='string'&&Number.isInteger(event.count)&&event.count>=1;
@@ -74,8 +74,9 @@ export function aggregate(lines,{queryLimit=null}={}){
   }else unidentified++;
   const {event}=parsed;
   events++;
-  const id=event.caller+'\u0000'+event.scope+'\u0000'+event.decision;
-  if(!keys.has(id))keys.set(id,{caller:event.caller,scope:event.scope,decision:event.decision,lines:0,power:new Map(),invalidCounts:0,maxCount:0,reasons:{},secondsAsked:{}});
+  const resourceClass=typeof event.resourceClass==='string'?event.resourceClass:null; // ADR 0260: the cooldown key of a class decision; absent for the general key
+  const id=event.caller+'\u0000'+event.scope+'\u0000'+event.decision+'\u0000'+(resourceClass||'');
+  if(!keys.has(id))keys.set(id,{caller:event.caller,scope:event.scope,decision:event.decision,resourceClass,lines:0,power:new Map(),invalidCounts:0,maxCount:0,reasons:{},secondsAsked:{}});
   const entry=keys.get(id);
   entry.lines++;
   if(isPower(event.count))entry.power.set(Math.log2(event.count),(entry.power.get(Math.log2(event.count))||0)+1);else entry.invalidCounts++;
@@ -93,7 +94,7 @@ export function aggregate(lines,{queryLimit=null}={}){
    const ended=Math.max(0,here-next);
    lower+=ended*2**j;upper+=ended*(2**(j+1)-1);
   }
-  rows.push({caller:entry.caller,scope:entry.scope,decision:entry.decision,lines:entry.lines,streams:entry.power.get(0)||0,lower,upper,maxCount:entry.maxCount,reasons:entry.reasons,
+  rows.push({caller:entry.caller,scope:entry.scope,decision:entry.decision,...(entry.resourceClass?{resourceClass:entry.resourceClass}:{}),lines:entry.lines,streams:entry.power.get(0)||0,lower,upper,maxCount:entry.maxCount,reasons:entry.reasons,
    ...(Object.keys(entry.secondsAsked).length?{cooldownSecondsLogged:entry.secondsAsked}:{}),...(entry.invalidCounts?{invalidCounts:entry.invalidCounts}:{}),...(inconsistent?{inconsistent:true}:{})});
  }
  rows.sort((a,b)=>a.scope.localeCompare(b.scope)||a.caller.localeCompare(b.caller)||DECISIONS.indexOf(a.decision)-DECISIONS.indexOf(b.decision));
@@ -160,7 +161,7 @@ export function markdown(report){
  out.push('## Decisions per scope, caller and decision','');
  out.push('A decision is counted where a guard looked at the scope; it is not a sent or a prevented request. A stream is one coordinator, not necessarily one business run. Ranges are conditional on a complete export.','');
  out.push('| Scope | Caller | Decision | Log lines | Streams | Decisions (lower - upper) | Max running count | Reasons |','| --- | --- | --- | ---: | ---: | --- | ---: | --- |');
- for(const row of report.rows)out.push(`| ${row.scope} | ${row.caller} | ${row.decision} | ${row.lines} | ${row.streams} | ${row.lower} - ${row.upper} | ${row.maxCount} | ${Object.entries(row.reasons).map(([k,v])=>k+' x'+v).join(', ')||'-'} |`);
+ for(const row of report.rows)out.push(`| ${row.scope}${row.resourceClass?' ('+row.resourceClass+')':''} | ${row.caller} | ${row.decision} | ${row.lines} | ${row.streams} | ${row.lower} - ${row.upper} | ${row.maxCount} | ${Object.entries(row.reasons).map(([k,v])=>k+' x'+v).join(', ')||'-'} |`);
  if(!report.rows.length)out.push('| - | - | - | 0 | 0 | 0 - 0 | 0 | - |');
  out.push('','## Totals','','| Decision | Log lines | Decisions (lower - upper) |','| --- | ---: | --- |');
  for(const decision of DECISIONS)out.push(`| ${decision} | ${report.totals[decision].lines} | ${report.totals[decision].lower} - ${report.totals[decision].upper} |`);

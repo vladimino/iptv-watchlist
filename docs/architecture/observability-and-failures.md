@@ -98,6 +98,8 @@ No live operations are introduced by this page.
 
 Under a readable `cloudflare` Letterboxd authority the legacy daily Ratings monitor stream is non-authoritative evidence only, its persisted and queued messages are retired without recovery, and open Letterboxd source incidents are carried until newer validated own-source success (see the [Letterboxd Sync runbook](../runbooks/letterboxd-sync.md#monitor-semantics-and-diary-receipt-air-951)).
 
+**Resource-class cooldown evidence (AIR-951, ADR 0260; dormant).** A class write or skip of the shared Letterboxd cooldown is reported on the existing `upstream_cooldown` Worker-log line with `resourceClass` (`letterboxd:diary`), plus `revoked`, `fenced` or `fallback` on a write; `resourceClass` is deliberately not the HTTP `class` of the `upstream_traffic` line. A skip names the blocking key, so a Sync outcome `rate_limited` / `upstream_cooldown` can be traced to the general or the Diary key. The decision to switch the isolation on rests on the passive slot-history report (`scripts/letterboxd-resource-class-evidence-report.mjs`), which separates `observed`, `contrary` and `unknown` slots and never activates anything. See [upstream cooldown](../reference/integrations/upstream-cooldown.md#letterboxd-resource-class-cooldown-air-951-adr-0260-accepted-dormant).
+
 ## Ratings orchestration read model (AIR-347)
 
 `ratings_sync_status.orchestration` is implemented and read-only: health idle/healthy/waiting/cooldown/stalled/quarantined/failed_permanent, stall threshold two hours after the 17:30 Madrid due time. A failed read yields `health: unknown` and does not break the status.

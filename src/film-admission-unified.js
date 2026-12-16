@@ -746,7 +746,7 @@ async function admitTmdbOnly(env,input,state){
 // target and content digest are immutable and the pair's Film and digest exist only after `acquire`, so the hold is RELEASED and the pair is reserved anew (lid then tmdb). That is a concrete exception with a gap in protection: between the
 // release and the re-reservation another source can reserve the key and run its own `acquire`; the commit stays safe (every assertion runs in SQL) but that duplicate upstream work is not prevented. The acquired pair is never acquired twice
 // by one call: a wait or a replan reuses it, and it is handed back (`pendingPair`/`pendingEvidence`) on every outcome and failure that did not commit. A release that readback cannot confirm is `unknown`, never a clean wait.
-// `acquire` is `async (ctx) => {ok:true, pair:{...verifiedPair input}, evidence} | {ok:false, reason}`; it makes no call here and none is made by this module (the reverse adapter of S4a, `src/letterboxd-reverse-resolve.js`, is an `acquire` over an injected transport that stays disabled until S4b). No identity is invented.
+// `acquire` is `async (ctx) => {ok:true, pair:{...verifiedPair input}, evidence} | {ok:false, reason}`; it makes no call here and none is made by this module (the former reverse adapter was retired by AIR-959, ADR 0256 decision 6). No identity is invented.
 async function admitHeldFirst(env,input,state){
  const hasLid=input.lid!==undefined&&input.lid!==null,hasTmdb=input.tmdb!==undefined&&input.tmdb!==null;
  if(hasLid===hasTmdb||typeof input.acquire!=='function')throw failed('film_person_invalid');
