@@ -358,7 +358,9 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  const wr=world(rejected,P0.CTX,{planner:{pageSize:100}});
  const rr=shape(wr,await wr.planner.select({size:100,context:wr.context}));
  assert.equal(rr.outcome,'exhausted');assert.equal(rr.ordinary.length,20);assert.deepEqual(rr.ids,P0.compose(rejected,100,P0.CTX).ids,'the oracle manifest after a 1,500-Film rejected prefix');
- const coldScans=wr.calls.texts.filter(t=>/recovery_denied=0 AND tier=3/.test(t)).length;
+ // a page of the admission-order walk is the same-key tail statement plus the older-keys statement (AIR-896): count the pages (the older or first statement), and bound the same-key statements by them
+ const coldTexts=wr.calls.texts.filter(t=>/recovery_denied=0 AND tier=3/.test(t)),sameTail=coldTexts.filter(t=>/AND discovered_ms=\S+ AND film_id>/.test(t)).length,coldScans=coldTexts.length-sameTail;
+ assert.ok(sameTail<=coldScans,'at most one same-key statement per page: '+sameTail+' for '+coldScans);
  assert.ok(coldScans<=8,'scans of the admitted set grow with the logarithm of the prefix: '+coldScans+' scans for 1,520 examined Films (16 with a fixed page of 100)');
  console.log('Cold rejected prefix 1,500 + 20 ready:',JSON.stringify({statements:rr.measured.statements,admittedSetScans:coldScans,examined:rr.measured.ordinary.examined,residualRows:rr.measured.ordinary.rejected,vmSteps:steps(wr.file,wr.calls.texts.filter(t=>/^\s*WITH /.test(t)))}));
  const plans=await adapter.queryPlans();
