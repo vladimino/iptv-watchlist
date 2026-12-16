@@ -6,13 +6,12 @@ This completes the second half of X1 left open by [the 13 Dec evidence](air-896-
 
 ## Disposition
 
-**The ordered discovery contract is a usable, delivered owner contract (PASS), with one consumer constraint for the Predictions adoption.**
+**Owner-contract evidence: PASS. AIR-896 itself stays OPEN.** This report accepts only the ordered discovery contract delivered by AIR-942 / AIR-944 as a usable owner contract. It is not an X1 completion, not a card Done and not a P11 GO.
 
 - PASS: the delivered order expression, used as the `discovered_ms` of the P5 admission relation on the real v78 schema, yields exactly the accepted order, reads only, calls nothing outside D1, and a missing schema ends the traversal `unknown`.
-- CONSTRAINT: the bound only holds for the owner reader's two seeks. The P5 provider-shaped continuation `discovered_ms < ? OR (discovered_ms = ? AND film_id > ?)` over the same expression grows with the equal-key and zero classes. P5 composition and its adoption of the BINARY comparator belong to Predictions (P5/P11), not to the owner contract. This is a finding for that adoption, not a defect of AIR-942.
-- NOT delivered by this contract, and not claimed here: `eligible`, `model_input_ready`, `input_available_ms` and the actual admission or need timestamp. They stay separate gates. Test constants for them are labelled.
-
-X1 as a card is accepted on its own scope (point identity plus ordered provider). The Controller records the card disposition. P11 stays gated by X2 to X4 and by the Predictions adoption below.
+- Measured, not a defect of the owner contract: the bound only holds for the owner reader's two seeks. The P5 provider-shaped continuation `discovered_ms < ? OR (discovered_ms = ? AND film_id > ?)` grows with the equal-key and zero classes, and P5 does not adopt the two-seek yet.
+- **Residual retained on AIR-896, not demonstrated here:** (1) real bound provider composition, that is the actual generated P5 partition statements on v78 (page boundaries through ties and the zero class, BINARY parity, typed unavailable), which needs either the P5 adoption of the two-seek or an equivalent proven bound, as a separately reviewable dormant implementation; (2) eligibility and the typed actual admission or need timestamp, distinct from the order fact. The test provider here sets `eligible` and `model_input_ready` to the constant 1 and the availability to NULL, and the scale test measures simplified standalone statements, not the full generated partition. `model_input_ready` readiness proof stays with X2. No new owner contract is requested.
+- P11 stays gated by X2 to X4 and by the Predictions adoption; nothing here activates it.
 
 ## What was proved (test `tests/film-prediction-x1-ordered-provider.mjs`, core)
 
@@ -42,10 +41,10 @@ SQLite VM steps, 100 rows per page, same seeded classes at 2,000 and 8,000 Films
 
 The plan of the provider-shaped statement is `SEARCH film USING INDEX film_discovery_order (<expr><?)`: the index is used for the range half only, and the equal-key half is filtered inside that range. Naming the index is not a bound. The same disjunction on the 13 Dec stand-in index showed the same growth; the delivered index does not change that, and the two-seek does.
 
-## Residuals handed to the Predictions coordinator
+## Residuals (retained on AIR-896)
 
 1. **P5 adoption of the two-seek.** The admission-order driver of the Cold tier 3 partition in `src/film-prediction-selection.js` continues with the disjunction above. Before P11, the partition must continue the admission order with the two seeks (or an equivalent proven bound) and the BINARY tie-break. This is the P5/P11 composition scope; it is not changed here.
-2. **Other admission columns.** `eligible`, `model_input_ready`, `input_available_ms` and the typed need timestamp need their own owner contracts (X2 and the Film readiness owners).
+2. **Other admission columns.** `eligible`, the typed actual admission or need timestamp (distinct from the order fact) and `input_available_ms` are still to be demonstrated on the real provider composition of AIR-896; `model_input_ready` readiness proof stays with X2. No new owner contract is requested here.
 3. **Live availability.** 0078 is applied, but no producer writes the fact yet and no backfill ran (AIR-942 scope); on production every Film is in the zero class until that activation. Nothing here reads production.
 
 ## Reproduce
