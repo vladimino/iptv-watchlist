@@ -12,6 +12,7 @@ import {installCarrier} from './support/event-carrier.mjs';
 
 const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-write-admission.sql',import.meta.url),'utf8');
 const AT='2026-12-12T10:00:00.000Z';
+const FENCE={changedAt:AT,reason:'c2'};
 const world=({closed=true,pass=true}={})=>{
  const file=migrated();
  const r=installCarrier(file);assert.equal(r.status,0,r.stderr);
@@ -27,19 +28,19 @@ const refuses=async(promise,code)=>{try{await promise;}catch(error){assert.equal
 {
  const w=world();
  const readiness=await accepted(w.env);
- const out=await Import.switchAuthority(w.env,{readiness,switchedAt:AT});
+ const out=await Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE});
  assert.deepEqual(out,{switched:true,lostReply:false});
  assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
- await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_marker_not_r2');
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE}),'event_switch_marker_not_r2');
 }
 // 2. refusals before any write: not accepted, admission open, wrong time
 {
  const w=world();
- await refuses(Import.switchAuthority(w.env,{readiness:{accepted:false},switchedAt:AT}),'event_switch_not_accepted');
+ await refuses(Import.switchAuthority(w.env,{readiness:{accepted:false},switchedAt:AT,fence:FENCE}),'event_switch_not_accepted');
  const readiness=await accepted(w.env);
  await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:'bad'}),'event_switch_invalid_time');
  sql(w.file,`UPDATE event_write_admission SET closed=0,changed_at='${AT}',reason='open' WHERE id=1`);
- await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_admission_open');
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE}),'event_switch_admission_open');
  assert.deepEqual(marker(w.file),{mode:'r2',generation:0});
 }
 // 3. COMMIT-TIME binding: a state that moves AFTER the preconditions were read aborts the whole batch and leaves the marker `r2`
@@ -51,7 +52,7 @@ const raced=async(mutate,expectCode='event_switch_refused')=>{
   if(key==='batch')return async list=>{if(!moved){moved=true;mutate(w.file);}return target.batch(list);};
   const value=target[key];return typeof value==='function'?value.bind(target):value;
  }});
- await refuses(Import.switchAuthority({DB:db},{readiness,switchedAt:AT}),expectCode);
+ await refuses(Import.switchAuthority({DB:db},{readiness,switchedAt:AT,fence:FENCE}),expectCode);
  assert.deepEqual(marker(w.file),{mode:'r2',generation:0},'the marker stays r2');
 };
 await raced(file=>sql(file,"INSERT INTO event_write_inflight (token,writer,registered_at) VALUES ('t1','journal','"+AT+"')"));           // an unresolved legacy write appeared
@@ -66,7 +67,7 @@ for(const [name,mutate] of [
  const w=world();
  const readiness=await accepted(w.env);
  mutate(w.file);
- await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_refused');
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE}),'event_switch_refused');
  assert.deepEqual(marker(w.file),{mode:'r2',generation:0},name+': the marker stays r2');
 }
 {
@@ -76,21 +77,21 @@ for(const [name,mutate] of [
  assert.equal(moved.accepted,false);assert.equal(moved.acceptance.parityCountsMoved,true);
  const missing=await Import.switchReadiness(w.env,{legacyLink:{match:0},parity:{ok:true,pass:1}});
  assert.equal(missing.accepted,false);assert.equal(missing.acceptance.parityCountsMissing,true);
- await refuses(Import.switchAuthority(w.env,{readiness:{...missing,accepted:true},switchedAt:AT}),'event_switch_not_accepted');
+ await refuses(Import.switchAuthority(w.env,{readiness:{...missing,accepted:true},switchedAt:AT,fence:FENCE}),'event_switch_not_accepted');
 }
 // 3c. live seq continuity: the D1 live counter must already be at or above the highest seq the legacy publication index served (an open tab's watermark), else the switch refuses and nothing moves
 {
  const w=world();
  const readiness=await accepted(w.env);
  sql(w.file,"INSERT INTO event_publication (seq,id,type,occurred_at,published_at,payload_key) VALUES (60,'p60','epg','2026-12-01T10:00:00.000Z','2026-12-01T10:00:00.000Z','events/pub/p60.json')");
- await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_seq_behind');
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE}),'event_switch_seq_behind');
  assert.deepEqual(marker(w.file),{mode:'r2',generation:0});
  // the commit-time condition is the authority, not the diagnosis: with the diagnosis bypassed the batch itself still aborts
  assert.match(Import.SWITCH_CONDITION,/event_publication/);
  // counter seeded above the served head (a separate owner-gated step, not part of this batch): the switch proceeds
  sql(w.file,"DELETE FROM sqlite_sequence WHERE name='event_record'");
  sql(w.file,"INSERT INTO sqlite_sequence (name,seq) VALUES ('event_record',60)");
- assert.deepEqual(await Import.switchAuthority(w.env,{readiness,switchedAt:AT}),{switched:true,lostReply:false});
+ assert.deepEqual(await Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE}),{switched:true,lostReply:false});
  assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
 }
 {
@@ -101,7 +102,7 @@ for(const [name,mutate] of [
   if(key==='batch')return async list=>{sql(w.file,"INSERT INTO event_publication (seq,id,type,occurred_at,published_at,payload_key) VALUES (70,'p70','epg','2026-12-01T10:00:00.000Z','2026-12-01T10:00:00.000Z','events/pub/p70.json')");return target.batch(list);};
   const value=target[key];return typeof value==='function'?value.bind(target):value;
  }});
- await refuses(Import.switchAuthority({DB:db},{readiness,switchedAt:AT}),'event_switch_refused');
+ await refuses(Import.switchAuthority({DB:db},{readiness,switchedAt:AT,fence:FENCE}),'event_switch_refused');
  assert.deepEqual(marker(w.file),{mode:'r2',generation:0},'the marker stays r2');
 }
 // 3d. H-0 report and the minimal monotonic seed: the served high-water is durable (counter or stored max), the seed only raises, only before the switch, only to a sane target, with read-back
@@ -122,7 +123,7 @@ for(const [name,mutate] of [
  assert.equal(Number(sql(w.file,"SELECT seq FROM sqlite_sequence WHERE name='event_record'")[0].seq),60);
  // the first live Event is above the seed
  const readiness=await accepted(w.env);
- await Import.switchAuthority(w.env,{readiness,switchedAt:AT});
+ await Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE});
  sql(w.file,`UPDATE event_write_admission SET closed=0,changed_at='${AT}',reason='h5' WHERE id=1`); // H-5: admission reopens after the readback
  const published=await (await import('../src/event-record-store.js')).publishEvent(w.env,{id:'seed-live',type:'epg',occurredAt:'2026-12-06T09:00:00.000Z',details:{films:1},refs:[],sources:[]});
  assert.ok(published.seq>60,'first live seq '+published.seq);
@@ -150,13 +151,13 @@ for(const [name,mutate] of [
  const drained=await Import.seqContinuity(w.env);assert.equal(drained.served,70);
  assert.equal((await Import.seedSeqCounter(w.env,{target:drained.served})).seeded,true);
  const readiness=await accepted(w.env);
- await Import.switchAuthority(w.env,{readiness,switchedAt:AT});
+ await Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE});
  assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
 }
 {
  // never after the switch
  const w=world();const readiness=await accepted(w.env);
- await Import.switchAuthority(w.env,{readiness,switchedAt:AT});
+ await Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE});
  await refuses(Import.seedSeqCounter(w.env,{target:5}),'event_seed_marker_not_r2');
 }
 // 4. a lost reply is read back: the batch committed, the answer was lost -> reported as switched, never re-run
@@ -167,7 +168,7 @@ for(const [name,mutate] of [
   if(key==='batch')return async list=>{await target.batch(list);throw new Error('network lost the reply');};
   const value=target[key];return typeof value==='function'?value.bind(target):value;
  }});
- assert.deepEqual(await Import.switchAuthority({DB:db},{readiness,switchedAt:AT}),{switched:true,lostReply:true});
+ assert.deepEqual(await Import.switchAuthority({DB:db},{readiness,switchedAt:AT,fence:FENCE}),{switched:true,lostReply:true});
  assert.deepEqual(marker(w.file),{mode:'d1',generation:1});
 }
 // 5. the unbound statement of the old runbook (an unconditional UPDATE by id) is gone from the plan: the only switch statement of the runbook is the guarded batch
@@ -177,3 +178,20 @@ for(const [name,mutate] of [
  assert.doesNotMatch(runbook,/Exactly one statement under the recorded GO: `UPDATE event_authority/);
 }
 console.log('event-authority-switch: ok');
+
+// 7. the switch is bound to the approved closure revision: missing, stale or reclosed fences are refused and change nothing
+{
+ const w=world();
+ const readiness=await accepted(w.env);
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT}),'event_switch_fence_required');
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:{changedAt:'2026-12-12T09:00:00.000Z',reason:'c2'}}),'event_switch_fence_mismatch');
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:{changedAt:AT,reason:'other'}}),'event_switch_fence_mismatch');
+ // reopen then reclose: a NEW closure revision; the old approval no longer switches
+ sql(w.file,"UPDATE event_write_admission SET closed=0,changed_at='2026-12-12T10:05:00.000Z',reason='reopen' WHERE id=1");
+ sql(w.file,"UPDATE event_write_admission SET closed=1,changed_at='2026-12-12T10:06:00.000Z',reason='c2' WHERE id=1");
+ await refuses(Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:FENCE}),'event_switch_fence_mismatch');
+ assert.deepEqual(marker(w.file),{mode:'r2',generation:0});
+ // the SQL condition itself (not only the pre-read) carries the revision: a reclose landing between read and batch is refused by the fence
+ assert.match(Import.SWITCH_CONDITION,/changed_at=\? AND reason IS \?/);
+ assert.deepEqual(await Import.switchAuthority(w.env,{readiness,switchedAt:AT,fence:{changedAt:'2026-12-12T10:06:00.000Z',reason:'c2'}}),{switched:true,lostReply:false});
+}

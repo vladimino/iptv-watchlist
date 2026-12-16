@@ -58,9 +58,10 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
   if(!seen.reason)throw new OperatorStop('reason_required',2);
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(seen.expectChangedAt??'')||!seen.expectReason)throw new OperatorStop('expected_admission_revision_required',2);
   if(seen.readinessFile!==undefined||seen.seqTarget!==undefined)throw usage();
- }else if(seen.reason!==undefined||seen.expectChangedAt!==undefined||seen.expectReason!==undefined)throw usage();
+ }else if(command!=='switch'&&(seen.reason!==undefined||seen.expectChangedAt!==undefined||seen.expectReason!==undefined))throw usage();
  if(command==='switch'){
   if(!seen.readinessFile)throw new OperatorStop('readiness_file_required',2);
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(seen.expectChangedAt??'')||!seen.expectReason||seen.reason!==undefined)throw new OperatorStop('expected_fence_revision_required',2);
   if(seen.seqTarget!==undefined)throw usage();
  }else if(command==='seed-seq'){
   if(!/^\d{1,15}$/.test(seen.seqTarget??''))throw new OperatorStop('seq_target_invalid',2);
@@ -100,7 +101,7 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
    return {summary:{command:args.command,...done}};
   }
   case 'switch':{
-   const done=await switchAuthority(env,{readiness,switchedAt:now()});
+   const done=await switchAuthority(env,{readiness,switchedAt:now(),fence:{changedAt:args.expectChangedAt,reason:args.expectReason==='none'?null:args.expectReason}});
    return {summary:{command:'switch',...done}};
   }
   default:throw usage();

@@ -793,7 +793,7 @@ export async function setWriteAdmission(env,{action,reason,changedAt,expectChang
  return {action,applied:true,lostReply:false,closed:after.closed,changedAt:after.changedAt,reason:after.reason,unresolved:after.unresolved,drained:after.drained};
 }
 export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 AND mode='r2' AND generation=0)"
- +" AND EXISTS (SELECT 1 FROM event_write_admission WHERE id=1 AND closed=1)"
+ +" AND EXISTS (SELECT 1 FROM event_write_admission WHERE id=1 AND closed=1 AND changed_at=? AND reason IS ?)"
  +" AND NOT EXISTS (SELECT 1 FROM event_write_inflight)"
  +" AND (SELECT pass_id FROM event_import_pass WHERE state='complete' ORDER BY pass_id DESC LIMIT 1)=?"
  +" AND NOT EXISTS (SELECT 1 FROM event_import_pass WHERE pass_id>?)"
@@ -805,12 +805,16 @@ export const SWITCH_CONDITION="EXISTS (SELECT 1 FROM event_authority WHERE id=1 
  +" AND (SELECT count(*) FROM event_import_disposition)=?"
  +" AND (SELECT count(*) FROM event_import_exception)=?"
  +" AND "+SEQ_CONTINUITY;
-export async function switchAuthority(env,{readiness,switchedAt}={}){
+// `fence` is the exact closure revision the operator approved ({changedAt, reason}); the switch commits only while the carrier still holds THAT closure, so a reopen/reclose (a different revision) can never be switched under an older approval.
+export async function switchAuthority(env,{readiness,switchedAt,fence}={}){
  if(!readiness||readiness.accepted!==true||!Number.isInteger(readiness.latestCompletePass))throw switchError('event_switch_not_accepted');
  if(typeof switchedAt!=='string'||switchedAt.length!==24)throw switchError('event_switch_invalid_time');
+ if(!fence||typeof fence.changedAt!=='string'||!ISO24.test(fence.changedAt)||!(fence.reason===null||typeof fence.reason==='string'))throw switchError('event_switch_fence_required');
  const authority=await readEventAuthority(env);
  if(eventRoute(authority)!=='legacy'||authority.generation!==0)throw switchError('event_switch_marker_not_r2');
  if(!authority.admission?.installed||authority.admission.closed!==true)throw switchError('event_switch_admission_open');
+ const closure=await readAdmissionState(env);
+ if(closure.changedAt!==fence.changedAt||closure.reason!==fence.reason)throw switchError('event_switch_fence_mismatch',{changedAt:closure.changedAt,reason:closure.reason});
  const pass=readiness.latestCompletePass;
  // The counts of the ACCEPTED parity and state, carried by the readiness that accepted them; nothing is sampled here, so a mutation after readiness can never become the accepted baseline.
  const counts=readiness.acceptedCounts;
@@ -818,7 +822,7 @@ export async function switchAuthority(env,{readiness,switchedAt}={}){
  const continuity=await seqContinuity(env);
  if(continuity.behind)throw switchError('event_switch_seq_behind',{served:continuity.served,counter:continuity.counter});
  const statements=[
-  fenceStatement(env,{sql:SWITCH_CONDITION,params:[pass,pass,pass,pass,counts.manifest,counts.archive,counts.dispositions,counts.exceptions]}),
+  fenceStatement(env,{sql:SWITCH_CONDITION,params:[fence.changedAt,fence.reason,pass,pass,pass,pass,counts.manifest,counts.archive,counts.dispositions,counts.exceptions]}),
   env.DB.prepare("UPDATE event_authority SET mode='d1', generation=1, switched_at=? WHERE id=1 AND mode='r2' AND generation=0").bind(switchedAt),
   fenceStatement(env,{sql:'changes() = 1',params:[]}),
  ];
