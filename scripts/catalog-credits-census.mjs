@@ -14,26 +14,28 @@
 //   node scripts/catalog-credits-census.mjs --sqlite FILE --estimate     the pre-read and the statement budget of a run (read-only)
 //   node scripts/catalog-credits-census.mjs --sqlite FILE [--page-size N] [--report-file NEW_FILE]   the census over a local replica; prints the sanitized report
 //
-// Not atomic: the result is PAGE-CONSISTENT and dated. A page is accepted only when two collects of it are identical row for row (keys, plan rows, credit rows, trusted anchors and the person_redirect rows used):
-// the compared inputs themselves are the witness, not a summary. The cohort (Films at or below the pinned high water, redirect sources and observed additions excluded) is counted at the start and at the end and must equal
-// the number of members read; anything else is `unknown`. The authority marker is read at the start and the end. For the local replica the CLI also pins the replica bytes (SHA-256 at the start and the end).
+// Observation levels. A reader without a snapshot is `observed` at best: a page is accepted only when two collects of it are identical row for row (keys, plan rows, credit rows, anchor facts and the person_redirect rows used),
+// every row is checked to belong to the requested Films and to be unique by its real key, and the cohort count (Films at or below the pinned high water that are not redirect sources) must be equal at the start, in the Films read and
+// at the end; equal counts do NOT prove equal membership there. Only the local-replica CLI, which refuses WAL/journal files and hashes the bytes at the start and the end, runs at `immutable_replica` and may report `consistent`.
 // Anything short of a complete, unmoved, fully accounted read is `unknown` or `stop`, stated; nothing is certified from a read that could not be bound.
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {CHUNK_SIZE,expectedDigest,namespaceOf} from '../src/catalog-enrichment-plan.js';
+import {CHUNK_SIZE,expectedDigest,namespaceOf,Plan} from '../src/catalog-enrichment-plan.js';
 import {renderSql} from './d1-adapter.mjs';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const OPERATOR_PATH=path.join(ROOT,'scripts/catalog-credits-census.mjs');
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const operatorSha256=(bytes=fs.readFileSync(OPERATOR_PATH))=>sha256(bytes);
-export const CENSUS_VERSION=1;
+export const CENSUS_VERSION=2;
 export const PAGE_SIZE=100;
 export const PAGE_SIZE_CAP=200;
 export const MAX_PAGE_ATTEMPTS=2;       // a page whose two collects differ is collected again once; still different it is `moved_unresolved`. A bounded retry never turns unproved coverage into proof
+export const FIELD_BYTES=65536;         // a stored expected_json/gaps_json/film_json fact longer than this is NOT transferred (SQL guard) and stops the run: typed stop, never truncation
+export const MAX_RESPONSE_BYTES=4<<20;  // serialized bytes of one statement's answer, checked on receipt; over it the run stops (a client-side bound: it does not stop the database from reading)
 export const ID_BATCH=500;              // person ids per person_redirect statement
 export const REDIRECT_HOPS=4;           // person_redirect chain hops followed per page; a chain still redirecting after that makes the Film `unknown`
 const ROLES=['director','actor'];
@@ -43,18 +45,18 @@ export class CensusStop extends Error{constructor(reason,details={}){super(reaso
 
 // ---- the pinned statements: the ONLY text this operator sends. Parameters are bound, never interpolated. ----
 const FILM_NOT_REDIRECTED="NOT EXISTS (SELECT 1 FROM film_redirect r WHERE r.from_id=f.id)";
-const REV="COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=f.id),0)";
-const ADDED=`(f.updated_at>=? AND ${REV}<=1)`;             // a Film first written after the pre-read: an OBSERVED ADDITION outside the fixed cohort (a touched older Film is not one: it fails the coverage proof instead)
+const GUARD=column=>`CASE WHEN length(${column})>${FIELD_BYTES} THEN NULL ELSE ${column} END`;
 export const READ_STATEMENTS=Object.freeze({
  marker:"SELECT mode,cutover,generation FROM film_person_authority WHERE id=1",
  catchup:"SELECT closed_at,last_residual FROM catalog_enrichment_catchup WHERE id=1",
- pre:"SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now') AS pre_at,(SELECT MAX(id) FROM film) AS high_water,(SELECT COUNT(*) FROM film_redirect) AS film_redirects",
- // the fixed cohort: Films at or below the pinned high water that are not redirect sources and were not first written after the pre-read; read at the start and again at the end
- cohort:`SELECT (SELECT COUNT(*) FROM film f WHERE f.id<=? AND ${FILM_NOT_REDIRECTED} AND NOT ${ADDED}) AS cohort,(SELECT COUNT(*) FROM film f WHERE f.id<=? AND ${FILM_NOT_REDIRECTED} AND ${ADDED}) AS added_inside,(SELECT COUNT(*) FROM film f WHERE f.id>? AND ${FILM_NOT_REDIRECTED}) AS beyond`,
- keys:`SELECT f.id AS id,f.updated_at AS updated_at,${REV} AS revision FROM film f WHERE f.id>? AND f.id<=? AND ${FILM_NOT_REDIRECTED} ORDER BY f.id LIMIT ?`,
- state:"SELECT film_id,part,source,slot,status,reason,source_version,refresh_epoch,plan_epoch,anchor,expected_json,gaps_json,json_extract(film_json,'$.applicable') AS applicable_json,json_extract(film_json,'$.anchors') AS anchors_json FROM catalog_enrichment_state WHERE film_id IN (SELECT value FROM json_each(?)) AND part IN ('film','credits') ORDER BY film_id,part,source,slot LIMIT ?",
+ pre:"SELECT (SELECT MAX(id) FROM film) AS high_water,(SELECT COUNT(*) FROM film_redirect) AS film_redirects",
+ // the cohort: canonical Films (not redirect sources) at or below the pinned high water, counted at the start and again at the end; Films above it are counted apart. No timestamp or revision is used to classify a Film.
+ cohort:`SELECT (SELECT COUNT(*) FROM film f WHERE f.id<=? AND ${FILM_NOT_REDIRECTED}) AS cohort,(SELECT COUNT(*) FROM film f WHERE f.id>? AND ${FILM_NOT_REDIRECTED}) AS beyond`,
+ keys:`SELECT f.id AS id FROM film f WHERE f.id>? AND f.id<=? AND ${FILM_NOT_REDIRECTED} ORDER BY f.id LIMIT ?`,
+ state:`SELECT film_id,part,source,slot,status,reason,source_version,refresh_epoch,plan_epoch,anchor,${GUARD('expected_json')} AS expected_json,length(expected_json) AS expected_bytes,${GUARD('gaps_json')} AS gaps_json,length(gaps_json) AS gaps_bytes,${GUARD("json_extract(film_json,'$.applicable')")} AS applicable_json,length(json_extract(film_json,'$.applicable')) AS applicable_bytes,${GUARD("json_extract(film_json,'$.anchors')")} AS anchors_json,length(json_extract(film_json,'$.anchors')) AS anchors_bytes,json_extract(film_json,'$.anchorDigest') AS anchor_digest FROM catalog_enrichment_state WHERE film_id IN (SELECT value FROM json_each(?)) AND part IN ('film','credits') ORDER BY film_id,part,source,slot LIMIT ?`,
  credits:"SELECT film_id,person_id,role FROM film_person_credit WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id,role,person_id LIMIT ?",
- anchors:"SELECT film_id,scheme,value FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND scheme IN ('letterboxd','tmdb') AND trusted=1 AND conflicting=0 ORDER BY film_id,scheme,value LIMIT ?",
+ // the producer's own anchor facts (catalog-enrichment-producer.js, anchorRows): every trusted tmdb/letterboxd row of the Film with its other-owner and standing-retirement flags, fed to the same pure Plan.computeAnchors
+ anchors:"SELECT e.film_id AS film_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting,EXISTS (SELECT 1 FROM film_external_id o WHERE o.scheme=e.scheme AND o.value=e.value AND o.trusted=1 AND o.film_id<>e.film_id) AS other_owner,EXISTS (SELECT 1 FROM tmdb_retirement_decision r WHERE e.scheme='tmdb' AND r.film_id=e.film_id AND r.movie_id=e.value AND r.kind='retire' AND NOT EXISTS (SELECT 1 FROM tmdb_retirement_decision s WHERE s.supersedes_seq=r.seq)) AS retired FROM film_external_id e WHERE e.film_id IN (SELECT value FROM json_each(?)) AND e.scheme IN ('letterboxd','tmdb') AND e.trusted=1 ORDER BY e.film_id,e.scheme,e.value LIMIT ?",
  redirects:"SELECT from_id,to_person_id FROM person_redirect WHERE from_id IN (SELECT value FROM json_each(?)) ORDER BY from_id"
 });
 export const statementsDigest=()=>sha256(JSON.stringify(Object.entries(READ_STATEMENTS)));
@@ -181,21 +183,30 @@ export async function classifyFilm({filmRow,slots,credits,anchors=[],resolve}){
  out.pairs={expected:expected.size,actual:actual.size,matched:expected.size-missing.length,missing:missing.length,extra:extra.length,
   missingByRole:{director:byRole(missing,'director'),actor:byRole(missing,'actor')},extraByRole:{director:byRole(extra,'director'),actor:byRole(extra,'actor')},
   extraSameNamespace:extra.filter(key=>spaceOf(key)===wanted).length,extraOtherNamespace:extra.filter(key=>spaceOf(key)!==wanted).length,redirected};
- // ---- currentness: a coherent plan is not by itself a CURRENT plan. Evidence only from what the producer persists; no version/epoch relation is invented. ----
+ // ---- currentness: a coherent plan is not by itself a CURRENT plan. The anchors and the applicable sources are re-derived with the producer's own pure Plan.computeAnchors / applicableSources over the bounded facts read; ----
+ // ---- a predicate that cannot be proved from those facts is `plan_unproven`, never `plan_current`. No version/epoch relation is invented. ----
  if(pending)return done('plan_resumable','slot_pending');
  if(!filmRow)return done('plan_unproven','film_row_absent');
- if(filmRow.reason==='check_anchors')return done('plan_unproven','anchor_check_pending');          // the producer keeps this marker until the rows are re-planned (anchor correction, source-set change, admission)
+ if(filmRow.reason==='check_anchors')return done('plan_unproven','anchor_check_pending');          // the producer keeps this marker until the rows are re-planned
  if(filmRow.status!=='active')return done('plan_unproven','film_row_not_active');
  const applicable=parseJson(filmRow.applicable_json),recorded=parseJson(filmRow.anchors_json);
  if(!applicable.ok||!Array.isArray(applicable.value)||!recorded.ok||!recorded.value||typeof recorded.value!=='object')return done('plan_unproven','anchor_facts_not_recorded');
  if(!applicable.value.includes(source))return done('plan_stale','source_not_applicable_now');
  const slotAnchors=new Set(withPlan.map(row=>row.anchor??null));
  if(slotAnchors.size!==1||[...slotAnchors][0]==null)return done('plan_unproven','plan_anchor_not_recorded');
- const planAnchor=[...slotAnchors][0],trusted=anchors.filter(row=>row.scheme===source);
- if(!trusted.length)return done('plan_stale','anchor_removed');
- if(trusted.length>1)return done('plan_unproven','anchor_ambiguous');
- if(String(trusted[0].value)!==String(planAnchor))return done('plan_stale','anchor_changed');
- if(String(recorded.value[source]??'')!==String(planAnchor))return done('plan_unproven','anchor_record_differs');
+ const planAnchor=String([...slotAnchors][0]);
+ const rows=anchors.map(row=>({scheme:row.scheme,value:row.value,trusted:row.trusted,conflicting:row.conflicting,otherOwner:!!Number(row.other_owner),retired:!!Number(row.retired)}));
+ const now=Plan.computeAnchors(rows),applicableNow=Plan.applicableSources(now);
+ if(!now[source]){
+  const mine=rows.filter(row=>row.scheme===source&&Number(row.trusted)===1);
+  return done('plan_stale',!mine.length?'anchor_removed':mine.some(row=>row.retired)?'anchor_retired':mine.some(row=>row.otherOwner)?'anchor_other_owner':'anchor_not_held');
+ }
+ if(String(now[source].value)!==planAnchor)return done('plan_stale','anchor_changed');
+ if(String(recorded.value[source]??'')!==planAnchor)return done('plan_unproven','anchor_record_differs');
+ if(typeof filmRow.anchor_digest!=='string'||!filmRow.anchor_digest)return done('plan_unproven','anchor_digest_not_recorded');
+ if(filmRow.anchor_digest!==await Plan.anchorDigest(now))return done('plan_stale','anchor_set_changed');
+ if([...applicable.value].sort().join()!==[...applicableNow].sort().join())return done('plan_stale','applicability_changed');
+ if(Plan.creditSource(credits.map(row=>row.person_id),applicableNow).source!==source)return done('plan_unproven','credit_source_not_rederivable');   // fixed at first planning; the stored namespaces no longer prove it
  if(!out.plan.sourceVersionPresent)return done('plan_unproven','source_version_absent');
  if(siblingPending)return done('plan_unproven','sibling_pending');
  return done('plan_current');
@@ -224,12 +235,14 @@ export function addFilm(aggregate,result){
 
 // ---- the engine ----
 const groupBy=(rows,field)=>{const grouped=new Map();for(const row of rows){const list=grouped.get(row[field]);if(list)list.push(row);else grouped.set(row[field],[row]);}return grouped;};
-export async function runCensus({read,now=()=>new Date().toISOString(),pageSize=PAGE_SIZE,maxStatements=null,hooks={}}){
+export async function runCensus({read,now=()=>new Date().toISOString(),pageSize=PAGE_SIZE,maxStatements=null,maxResponseBytes=MAX_RESPONSE_BYTES,snapshotLevel='observed',hooks={}}){
  if(!Number.isInteger(pageSize)||pageSize<1||pageSize>PAGE_SIZE_CAP)throw new CensusStop('page_size_out_of_range',{pageSize});
  if(maxStatements!==null&&(!Number.isInteger(maxStatements)||maxStatements<1))throw new CensusStop('max_statements_invalid',{maxStatements});
+ if(!Number.isInteger(maxResponseBytes)||maxResponseBytes<1)throw new CensusStop('max_response_bytes_invalid',{maxResponseBytes});
+ if(snapshotLevel!=='observed'&&snapshotLevel!=='immutable_replica')throw new CensusStop('snapshot_level_invalid',{snapshotLevel});
  const caps=pageCaps(pageSize);
- const counters={statements:0,rowsReturned:0,rowsRead:0,rowsReadAvailable:false,byKind:{}};
- let budget=Infinity;
+ const counters={statements:0,rowsReturned:0,bytesReturned:0,rowsRead:0,rowsReadMeasured:0,byKind:{}};
+ let budget=maxStatements??Infinity;               // an authorization's cap applies from the FIRST statement; the computed budget can only lower it once the cohort is known
  const query=async(kind,params=[])=>{
   const sql=assertReadOnly(READ_STATEMENTS[kind]);
   if(counters.statements>=budget)throw new CensusStop('statement_budget_exceeded',{statements:counters.statements,budget});
@@ -238,34 +251,48 @@ export async function runCensus({read,now=()=>new Date().toISOString(),pageSize=
   const rows=Array.isArray(answer)?answer:answer?.results;
   if(!Array.isArray(rows))throw new CensusStop('read_malformed',{kind});
   counters.rowsReturned+=rows.length;
+  const bytes=JSON.stringify(rows).length;counters.bytesReturned+=bytes;
+  if(bytes>maxResponseBytes)throw new CensusStop('response_bytes_exceeded',{kind,limit:maxResponseBytes});
   const meta=Array.isArray(answer)?null:answer.meta;
-  if(meta){if(meta.changes>0||meta.rows_written>0)throw new CensusStop('read_reported_writes',{kind});if(Number.isFinite(Number(meta.rows_read))){counters.rowsReadAvailable=true;counters.rowsRead+=Number(meta.rows_read);}}
+  if(meta){
+   if(meta.changes>0||meta.rows_written>0)throw new CensusStop('read_reported_writes',{kind});
+   // a measurement counts only when it is a real nonnegative number; null, '', negative, NaN or a string is NOT measured (never zero)
+   if(typeof meta.rows_read==='number'&&Number.isFinite(meta.rows_read)&&meta.rows_read>=0){counters.rowsReadMeasured++;counters.rowsRead+=meta.rows_read;}
+  }
   return rows;
  };
  // one retry of a failed statement; a second failure is a failed read (null), never an empty answer
  const guarded=async(kind,params)=>{try{return await query(kind,params);}catch(error){if(error instanceof CensusStop)throw error;try{return await query(kind,params);}catch(again){if(again instanceof CensusStop)throw again;return null;}}};
  const startedAt=now();
- // -- start: authority and the fixed cohort (a closed or missing authority is a STOP before any page) --
+ // -- start: authority and the cohort (a closed or missing authority is a STOP before any page) --
  const markerStart=(await query('marker'))[0];
  if(!markerStart)throw new CensusStop('authority_marker_missing');
  if(markerStart.mode!=='d1'||markerStart.cutover!=='open')throw new CensusStop('authority_not_open',{mode:markerStart.mode,cutover:markerStart.cutover});
  const catchupRows=await query('catchup').catch(error=>{if(error instanceof CensusStop)throw error;return null;});
  const catchup=catchupRows==null?{state:'unknown',lastResidual:null}:!catchupRows.length?{state:'absent',lastResidual:null}:{state:catchupRows[0].closed_at?'closed':'open',lastResidual:catchupRows[0].last_residual==null?null:Number(catchupRows[0].last_residual)};
  const pre=(await query('pre'))[0];
- if(!pre||typeof pre.pre_at!=='string')throw new CensusStop('read_malformed',{kind:'pre'});
- const highWater=pre.high_water==null?'':String(pre.high_water),preAt=pre.pre_at;
- const cohortParams=[highWater,preAt,highWater,preAt,highWater];
- const cohortAt=async()=>{const row=(await query('cohort',cohortParams))[0];if(!row)throw new CensusStop('read_malformed',{kind:'cohort'});return {cohort:Number(row.cohort),addedInside:Number(row.added_inside),beyond:Number(row.beyond)};};
+ if(!pre)throw new CensusStop('read_malformed',{kind:'pre'});
+ const highWater=pre.high_water==null?'':String(pre.high_water);
+ const cohortAt=async()=>{const row=(await query('cohort',[highWater,highWater]))[0];if(!row)throw new CensusStop('read_malformed',{kind:'cohort'});return {cohort:Number(row.cohort),beyond:Number(row.beyond)};};
  const start=await cohortAt();
- budget=Math.min(statementBudget(start.cohort,pageSize).maxStatements,maxStatements??Infinity);   // an authorization may set a LOWER hard cap; the run stops at it, it never truncates
+ budget=Math.min(statementBudget(start.cohort,pageSize).maxStatements,maxStatements??Infinity);
  const aggregate=newAggregate();
- const acct={pages:0,keysSeen:0,cohortSeen:0,added:0,classified:0,unstableRetries:0,movedUnresolved:0,readFailed:0,unknownFilms:0};
+ const acct={pages:0,cohortSeen:0,classified:0,unstableRetries:0,movedUnresolved:0,readFailed:0,unknownFilms:0,halted:false};
+ const ownership=(rows,ids,kind,keyOf)=>{const seen=new Set();for(const row of rows){if(!ids.has(row.film_id))throw new CensusStop('row_ownership_violation',{kind});const key=keyOf(row);if(seen.has(key))throw new CensusStop('row_duplicate',{kind});seen.add(key);}};
  // -- the data of one page, collected once: plan rows, credit rows, trusted anchors and the person_redirect rows those need (a bounded number of rounds, in bounded batches) --
  async function collectData(ids){
-  const param=JSON.stringify(ids);
+  const param=JSON.stringify(ids),idSet=new Set(ids);
   const state=await guarded('state',[param,caps.state+1]),credits=await guarded('credits',[param,caps.credits+1]),anchors=await guarded('anchors',[param,caps.anchors+1]);
   if(!state||!credits||!anchors)return null;
   for(const [kind,rows,cap] of [['state',state,caps.state],['credits',credits,caps.credits],['anchors',anchors,caps.anchors]])if(rows.length>cap)throw new CensusStop('page_row_cap_exceeded',{kind,cap});
+  // the requested membership and the uniqueness of the real keys are validated, not just the counts
+  ownership(state,idSet,'state',row=>[row.film_id,row.part,row.source,row.slot].join('\u0000'));
+  for(const row of state){
+   if(row.part!=='film'&&row.part!=='credits')throw new CensusStop('row_ownership_violation',{kind:'state_part'});
+   for(const field of ['expected_bytes','gaps_bytes','applicable_bytes','anchors_bytes'])if(row[field]!=null&&Number(row[field])>FIELD_BYTES)throw new CensusStop('payload_field_too_large',{field,limit:FIELD_BYTES});
+  }
+  ownership(credits,idSet,'credits',row=>[row.film_id,row.person_id,row.role].join('\u0000'));
+  ownership(anchors,idSet,'anchors',row=>[row.film_id,row.scheme,row.value].join('\u0000'));
   const needed=new Set(credits.map(row=>row.person_id));
   for(const row of state)if(row.part==='credits'&&row.expected_json){const parsed=parseJson(row.expected_json);if(parsed.ok&&parsed.value&&Array.isArray(parsed.value.items))for(const item of parsed.value.items)if(Array.isArray(item)&&typeof item[0]==='string')needed.add(item[0]);}
   if(needed.size>caps.personIds)throw new CensusStop('page_row_cap_exceeded',{kind:'person_ids',cap:caps.personIds});
@@ -273,9 +300,10 @@ export async function runCensus({read,now=()=>new Date().toISOString(),pageSize=
   for(let hop=0;hop<=REDIRECT_HOPS&&frontier.length;hop++){      // one round more than the cap, so a chain of exactly the cap length is seen to END
    const next=[];
    for(let at=0;at<frontier.length;at+=ID_BATCH){
-    const rows=await guarded('redirects',[JSON.stringify(frontier.slice(at,at+ID_BATCH))]);
+    const batch=frontier.slice(at,at+ID_BATCH),rows=await guarded('redirects',[JSON.stringify(batch)]);
     if(!rows)return null;
-    for(const row of rows){redirects.push([row.from_id,row.to_person_id]);if(!seen.has(row.to_person_id)){seen.add(row.to_person_id);next.push(row.to_person_id);}}
+    const asked=new Set(batch),from=new Set();
+    for(const row of rows){if(!asked.has(row.from_id)||from.has(row.from_id))throw new CensusStop('row_ownership_violation',{kind:'redirects'});from.add(row.from_id);redirects.push([row.from_id,row.to_person_id]);if(!seen.has(row.to_person_id)){seen.add(row.to_person_id);next.push(row.to_person_id);}}
    }
    frontier=next.sort();
   }
@@ -284,15 +312,16 @@ export async function runCensus({read,now=()=>new Date().toISOString(),pageSize=
  async function collectPage(cursor,attempt){
   const keys=await guarded('keys',[cursor,highWater,pageSize]);
   if(!keys)return {failed:true};
+  if(keys.length>pageSize)throw new CensusStop('page_row_cap_exceeded',{kind:'keys',cap:pageSize});
   let last=cursor;
   for(const row of keys){if(typeof row.id!=='string'||row.id<=last||row.id>highWater)throw new CensusStop('keys_not_monotonic');last=row.id;}
   if(hooks.afterKeys)await hooks.afterKeys({page:acct.pages+1,attempt,ids:keys.map(row=>row.id)});
-  const members=keys.filter(row=>!(String(row.updated_at)>=preAt&&Number(row.revision)<=1)).map(row=>row.id);
-  const data=members.length?await collectData(members):{state:[],credits:[],anchors:[],redirects:[],unexplored:[]};
+  const ids=keys.map(row=>row.id);
+  const data=ids.length?await collectData(ids):{state:[],credits:[],anchors:[],redirects:[],unexplored:[]};
   if(!data)return {failed:true};
-  return {keys,members,data,fingerprint:JSON.stringify([keys,data])};
+  return {keys,ids,data,fingerprint:JSON.stringify([ids,data])};
  }
- // a page is accepted only when two collects of it are IDENTICAL row for row (keys, plan rows, credit rows, anchors and the redirect rows used): the compared inputs themselves are the witness
+ // a page is accepted only when two collects of it are IDENTICAL row for row (keys, plan rows, credit rows, anchors and the redirect rows used). This is an OBSERVATIONAL witness, not a snapshot
  async function readStablePage(cursor){
   let lastA=null;
   for(let attempt=1;attempt<=MAX_PAGE_ATTEMPTS;attempt++){
@@ -308,7 +337,7 @@ export async function runCensus({read,now=()=>new Date().toISOString(),pageSize=
   const map=new Map(redirects),open=new Set(unexplored);
   const resolve=personId=>{let id=personId,hops=0;while(map.has(id)){if(++hops>REDIRECT_HOPS)return {id,unresolved:true};id=map.get(id);}return {id,unresolved:open.has(id)};};
   const states=groupBy(state,'film_id'),stored=groupBy(credits,'film_id'),ext=groupBy(anchors,'film_id');
-  for(const id of page.members){
+  for(const id of page.ids){
    const mine=states.get(id)||[];
    const result=await classifyFilm({filmRow:mine.find(row=>row.part==='film')||null,slots:mine.filter(row=>row.part==='credits'),credits:stored.get(id)||[],anchors:ext.get(id)||[],resolve});
    addFilm(aggregate,result);acct.classified++;if(result.klass==='unknown')acct.unknownFilms++;
@@ -318,13 +347,13 @@ export async function runCensus({read,now=()=>new Date().toISOString(),pageSize=
  for(;;){
   const page=await readStablePage(cursor);
   if(page.failed){acct.readFailed++;break;}
-  if(page.ok&&!page.keys.length){complete=true;break;}
-  acct.pages++;acct.keysSeen+=page.keys.length;acct.cohortSeen+=page.members.length;acct.added+=page.keys.length-page.members.length;
-  cursor=page.keys[page.keys.length-1].id;
-  if(page.unstable)acct.movedUnresolved+=page.members.length;
-  else await classify(page);
+  if(page.unstable){acct.movedUnresolved+=Math.max(1,page.ids.length);acct.halted=true;break;}   // an unstable page gives no reliable cursor: the walk stops here and the coverage is unaccounted, never guessed
+  if(!page.keys.length){complete=true;break;}
+  acct.pages++;acct.cohortSeen+=page.ids.length;
+  cursor=page.ids[page.ids.length-1];
+  await classify(page);
  }
- // the closing read runs for EVERY run, an empty one included
+ // the closing read runs for EVERY run, an empty one included (unless a failed read already ended the walk)
  const end=await cohortAt();
  const markerEnd=(await query('marker'))[0]||null;
  const reasons=[];
@@ -332,25 +361,40 @@ export async function runCensus({read,now=()=>new Date().toISOString(),pageSize=
  if(acct.readFailed)reasons.push('read_failed');
  if(acct.movedUnresolved)reasons.push('moved_unresolved');
  if(acct.unknownFilms)reasons.push('films_unknown');
- // coverage: the cohort at the start, the members read and the cohort at the end must be the SAME number; a Film that vanished, was skipped or was touched is unaccounted and never tolerated. Additions are counted apart.
+ // coverage: the cohort at the start, the Films read (each key once, in order, in range) and the cohort at the end must be the SAME number. Equal counts do NOT prove equal membership on a reader that is not a snapshot (see `snapshot.coverageIdentity`)
  if(!complete||acct.cohortSeen!==start.cohort||end.cohort!==start.cohort)reasons.push('coverage_unaccounted');
- const verdict=reasons.includes('marker_changed')?'stop':reasons.length?'unknown':'consistent';
+ const immutable=snapshotLevel==='immutable_replica';
+ const verdict=reasons.includes('marker_changed')?'stop':reasons.length?'unknown':immutable?'consistent':'observed';
+ const measuredAll=counters.statements>0&&counters.rowsReadMeasured===counters.statements;
  return {
   censusVersion:CENSUS_VERSION,readAt:startedAt,finishedAt:now(),level:'L0-offline-or-authorized-read-only',
+  // `consistent` only on a verified immutable replica; `observed` is the strongest a reader without a snapshot can earn: two identical collects per page and equal counts, NOT an atomic or identity-proven snapshot
   verdict,reasons,
-  // page-consistent and dated, never one atomic snapshot: a page is accepted only on two identical collects of its compared rows; the marker and the D6 catch-up state are stated
-  snapshot:{kind:'page_consistent',atomic:false,witness:'double_collect_of_compared_rows',highWaterPinned:highWater!=='',marker:{start:{mode:markerStart.mode,cutover:markerStart.cutover,generation:Number(markerStart.generation)},end:markerEnd&&{mode:markerEnd.mode,cutover:markerEnd.cutover,generation:Number(markerEnd.generation)}},catchup},
-  accounting:{filmRedirectSourcesExcluded:Number(pre.film_redirects),cohortAtStart:start.cohort,cohortAtEnd:end.cohort,cohortKeysSeen:acct.cohortSeen,classified:acct.classified,movedUnresolved:acct.movedUnresolved,unstablePageRetries:acct.unstableRetries,readFailed:acct.readFailed,pages:acct.pages,
-   observedAdditions:{duringRun:acct.added,insideAtEnd:end.addedInside,beyondHighWaterAtStart:start.beyond,beyondHighWaterAtEnd:end.beyond}},
-  cost:{statements:counters.statements,statementBudget:budget,byKind:counters.byKind,rowsReturned:counters.rowsReturned,rowsRead:counters.rowsReadAvailable?counters.rowsRead:null,rowsReadAvailable:counters.rowsReadAvailable,pageSize,caps,statementsDigest:statementsDigest()},
+  snapshot:{level:snapshotLevel,atomic:immutable,witness:'double_collect_of_compared_rows',coverageIdentity:immutable?'proven_by_immutable_replica':'count_only_membership_not_proven',highWaterPinned:highWater!=='',marker:{start:{mode:markerStart.mode,cutover:markerStart.cutover,generation:Number(markerStart.generation)},end:markerEnd&&{mode:markerEnd.mode,cutover:markerEnd.cutover,generation:Number(markerEnd.generation)}},catchup},
+  accounting:{filmRedirectSourcesExcluded:Number(pre.film_redirects),cohortAtStart:start.cohort,cohortAtEnd:end.cohort,filmsRead:acct.cohortSeen,classified:acct.classified,movedUnresolved:acct.movedUnresolved,unstablePageRetries:acct.unstableRetries,walkHalted:acct.halted,readFailed:acct.readFailed,pages:acct.pages,
+   beyondHighWater:{atStart:start.beyond,atEnd:end.beyond}},
+  cost:{statements:counters.statements,statementBudget:budget,byKind:counters.byKind,rowsReturned:counters.rowsReturned,bytesReturned:counters.bytesReturned,
+   rowsRead:measuredAll?counters.rowsRead:null,rowsReadAvailable:measuredAll,rowsReadMeasuredStatements:counters.rowsReadMeasured,rowsReadMeasuredLowerBound:counters.rowsReadMeasured&&!measuredAll?counters.rowsRead:null,
+   pageSize,caps,limits:{fieldBytes:FIELD_BYTES,responseBytesPerStatement:maxResponseBytes},statementsDigest:statementsDigest()},
   classes:aggregate.byClass,classesBySource:aggregate.byPlanClassSource,gaps:{films:aggregate.gapFilms,byName:aggregate.gaps,nameOnlyCredits:aggregate.nameOnlyCredits},
   planIdentity:aggregate.planIdentity,pairs:aggregate.pairsByClass,
   // what the report does NOT claim, so a reader cannot round it up
-  claims:{liveParity:false,retirementReady:false,currentness:'plan_current is proven only against the anchor facts the Film row records and the trusted external ids read; an other-owner claim or a tmdb retirement is not re-derived',scope:'Counts of the current C1 credits plan against film_person_credit for the Films read. A consistent verdict is page-level and dated; it is not an atomic snapshot, not a production census unless run under an authorization that names the statement and operator digests.'}
+  claims:{liveParity:false,retirementReady:false,currentness:'plan_current is proven against the producer\'s own anchor derivation (trusted, non-conflicting, singly owned, not retired) over the facts read, the recorded anchor digest and applicable sources, and the stored credit namespaces; a predicate that cannot be proved is plan_unproven. An anchor signal no consumer has processed yet is not visible to a read-only census.',scope:'Counts of the current C1 credits plan against film_person_credit for the Films read. Only an immutable replica verdict is `consistent`; any other reader is at most `observed`. Not a production census unless run under an authorization that names the statement and operator digests.'}
  };
 }
 
 // ---- the local replica reader (the only reader delivered here) ----
+// The replica is a snapshot only if it is a standalone, non-WAL file that no process changes during the run: a WAL/journal sidecar or a WAL-mode header is refused (hashing the main file cannot witness a WAL), and the bytes are hashed at the start and the end.
+const SIDECARS=['-wal','-shm','-journal'];
+export function verifyReplica(file){
+ if(!fs.existsSync(file))throw new CensusStop('replica_missing');
+ for(const suffix of SIDECARS)if(fs.existsSync(file+suffix))throw new CensusStop('replica_not_standalone',{sidecar:suffix});
+ const fd=fs.openSync(file,'r'),head=Buffer.alloc(100);
+ try{fs.readSync(fd,head,0,100,0);}finally{fs.closeSync(fd);}
+ if(head.subarray(0,16).toString('latin1')!=='SQLite format 3\u0000')throw new CensusStop('replica_not_sqlite');
+ if(head[18]===2||head[19]===2)throw new CensusStop('replica_wal_mode');
+ return sha256(fs.readFileSync(file));
+}
 export function sqliteReplicaReader(file){
  if(!fs.existsSync(file))throw new CensusStop('replica_missing');
  return (sql,params=[])=>{
@@ -384,15 +428,16 @@ export async function main(argv=process.argv.slice(2),write=text=>process.stdout
  const read=sqliteReplicaReader(args.sqlite);
  if(args.mode==='estimate'){
   const pre=read(READ_STATEMENTS.pre)[0],hw=pre.high_water==null?'':String(pre.high_water);
-  const cohort=read(READ_STATEMENTS.cohort,[hw,pre.pre_at,hw,pre.pre_at,hw])[0];
+  const cohort=read(READ_STATEMENTS.cohort,[hw,hw])[0];
   write(JSON.stringify({cohort:Number(cohort.cohort),filmRedirects:Number(pre.film_redirects),pageSize:args.pageSize,budget:statementBudget(Number(cohort.cohort),args.pageSize)},null,1)+'\n');return 0;
  }
  // the local replica is pinned by its bytes: a replica that changed during the run is not a snapshot
- const replicaStart=sha256(fs.readFileSync(args.sqlite));
- const report=await runCensus({read,pageSize:args.pageSize,maxStatements:args.maxStatements});
- const replicaEnd=sha256(fs.readFileSync(args.sqlite));
- report.snapshot.replica={sha256Start:replicaStart,unchangedDuringRun:replicaStart===replicaEnd};
- if(replicaStart!==replicaEnd){report.reasons.push('replica_changed');report.verdict='stop';}
+ const replicaStart=verifyReplica(args.sqlite);
+ const report=await runCensus({read,pageSize:args.pageSize,maxStatements:args.maxStatements,snapshotLevel:'immutable_replica'});
+ let replicaEnd=null,sidecarAfter=false;
+ try{replicaEnd=verifyReplica(args.sqlite);}catch(error){if(!(error instanceof CensusStop))throw error;sidecarAfter=true;}
+ report.snapshot.replica={sha256Start:replicaStart,unchangedDuringRun:!sidecarAfter&&replicaStart===replicaEnd,standaloneNonWal:true};
+ if(sidecarAfter||replicaStart!==replicaEnd){report.reasons.push('replica_changed');report.verdict='stop';report.snapshot.level='observed';report.snapshot.atomic=false;report.snapshot.coverageIdentity='count_only_membership_not_proven';}
  const text=JSON.stringify(report,null,1)+'\n';
  if(args.reportFile){if(fs.existsSync(args.reportFile))throw new CensusStop('report_file_exists');fs.writeFileSync(args.reportFile,text,{flag:'wx',mode:0o600});}
  write(text);
