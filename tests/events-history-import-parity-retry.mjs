@@ -369,6 +369,40 @@ const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity']
  assert.equal(late.error.reason,'network');assert.deepEqual(diag(late).stoppedBy,{by:'deadline',scope:'global'});assert.equal(late.summary,undefined,'no result is accepted after the deadline');
 }
 
+// ---- G1: the lower-only `--parity-deadline-ms` flag; hard budget including the last attempt and its backoff ----
+{
+ const {parseArgs}=await import('../scripts/events-history-import-production.mjs');
+ assert.equal(parseArgs(['--parity','--parity-deadline-ms','1200000']).parityDeadlineMs,1200000);
+ assert.equal(parseArgs(['--parity']).parityDeadlineMs,undefined,'default unchanged');
+ for(const bad of ['0','-1','abc','1.5',String(PARITY_POLICY.deadlineMs+1)])assert.throws(()=>parseArgs(['--parity','--parity-deadline-ms',bad]),error=>error.reason==='parity_deadline_ms_invalid',bad);
+ assert.equal(parseArgs(['--parity','--parity-deadline-ms',String(PARITY_POLICY.deadlineMs)]).parityDeadlineMs,PARITY_POLICY.deadlineMs,'the ceiling itself is allowed');
+ assert.throws(()=>parseArgs(['--status','--parity-deadline-ms','1000']),error=>error.reason==='usage','only --parity accepts it');
+ assert.throws(()=>parseArgs(['--parity','--parity-deadline-ms','1000','--parity-deadline-ms','2000']),error=>error.reason==='usage','once only');
+ // the backoff crossing the deadline is a deadline stop with no sleep and no further dispatch
+ let clock=0;const t=scripted([netErr(),okR2],{policy:{...PARITY_POLICY,deadlineMs:700,backoffUnitMs:8},now:()=>clock});
+ await assert.rejects(()=>t.fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='network');
+ assert.deepEqual(t.sleeps,[],'a backoff longer than the remaining budget is never slept');assert.equal(t.dispatches(),1);
+ assert.deepEqual(t.guard.report().stoppedBy,{by:'deadline',scope:'global'});
+ // a backoff within the budget still retries
+ clock=0;const u=scripted([netErr(),okR2],{policy:{...PARITY_POLICY,deadlineMs:5000,backoffUnitMs:8},now:()=>clock});
+ assert.equal((await u.fetchImpl(R2URL,{method:'GET'})).status,200);assert.deepEqual(u.sleeps,[800]);
+ // the attempt timeout is clamped to the remaining budget: with 10 ms left the guard asks for a 10 ms signal (observed by spying AbortSignal.timeout, no wall clock), and its backoff then crosses the deadline
+ const realTimeout=AbortSignal.timeout;const asked=[];
+ AbortSignal.timeout=ms=>{asked.push(ms);return realTimeout.call(AbortSignal,ms);};
+ try{
+  clock=0;const g=createParityGuard({policy:{...PARITY_POLICY,deadlineMs:2000},now:()=>clock,sleep:async()=>{throw new Error('must not sleep');}});clock=1990;
+  const hang=g.wrapFetch((url,init)=>new Promise((resolve,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason))));
+  await assert.rejects(()=>hang(R2URL,{method:'GET'}),error=>error.reason==='network');
+  assert.deepEqual(asked,[10],'the attempt signal is the remaining budget, not the 30 s default');
+  assert.deepEqual(g.report().stoppedBy,{by:'deadline',scope:'global'});
+ }finally{AbortSignal.timeout=realTimeout;}
+ clock=0;
+ // the real wiring: the flag lowers the deadline and a late result is refused, with the diagnostics stating the lowered deadline
+ const w=world4();await importAll(w);let c2=0;
+ const late=await parity(w,{argv:['--parity','--parity-deadline-ms','1000'],now:()=>{c2+=600;return c2;}});
+ assert.equal(late.error.reason,'network');assert.equal(late.error.details?.diagnostics?.deadlineMs??late.printed?.diagnostics?.deadlineMs,1000);
+}
+
 // ---- every other command is unchanged: zero retries, no guard, no diagnostics ----
 {
  const w=world4();await importAll(w);
