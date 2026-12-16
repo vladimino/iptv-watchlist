@@ -30,7 +30,7 @@ function putDoc(w,value,partSize=null,key=REMOVAL_QUEUE_KEY){
  return etag;
 }
 // the fake D1 REST endpoint: the exact transport the operator uses; every statement is classified, a write is counted; `hook(n,sql)` runs before the n-th SELECT (a race between reads)
-function endpoints(w,{hook=null}={}){
+function endpoints(w,{hook=null,rewrite=null}={}){
  const log={selects:[],writes:0};
  const json=(body,code=200)=>new Response(JSON.stringify(body),{status:code});
  const run=sql=>{const r=sqliteSync(['-json','-bail',w.file],{input:'PRAGMA foreign_keys=ON;\n'+sql,encoding:'utf8',maxBuffer:1<<28});if(r.status!==0)return null;const out=String(r.stdout).trim();return {success:true,results:out?JSON.parse(out):[],meta:{rows_written:0}};};
@@ -41,14 +41,14 @@ function endpoints(w,{hook=null}={}){
   const body=JSON.parse(init.body);
   const sqls=body.batch?body.batch.map(item=>item.sql):[body.sql];
   for(const sql of sqls){if(!/^\s*select\b/i.test(sql))log.writes++;log.selects.push(sql);if(hook)hook(log.selects.length,sql);}
-  const results=sqls.map(run);
+  const results=sqls.map(run).map((r,i)=>r&&rewrite?rewrite(sqls[i],r):r);
   if(results.some(r=>!r))return json({success:false,errors:[{message:'bad sql'}]},400);
   return json({success:true,result:results});
  };
  return {fetchImpl,log};
 }
-const fetchQueue=async(w,{outName='queue.json',hook=null,argv=null}={})=>{
- const net=endpoints(w,{hook});
+const fetchQueue=async(w,{outName='queue.json',hook=null,rewrite=null,argv=null}={})=>{
+ const net=endpoints(w,{hook,rewrite});
  const file=path.join(tmp,outName);let printed='';
  const outcome=await runEventsHistoryImportProduction({argv:argv??['--fetch-removal-queue','--out-file',file],env:ENV,fetchImpl:net.fetchImpl,out:t=>{printed+=t;}}).then(summary=>({summary}),error=>({error}));
  return {...outcome,net,file,printed};
@@ -90,7 +90,7 @@ let n=0;const fileOf=()=>'q'+(++n)+'.json';
  refused(await fetchQueue(w,{outName:fileOf()}),'removal_queue_authority_unreadable');
  const parts=fresh({document:doc,partSize:40});parts.sql("DELETE FROM ratings_document WHERE key="+q(REMOVAL_QUEUE_KEY)+" AND part=1");
  refused(await fetchQueue(parts,{outName:fileOf()}),'removal_queue_authority_unreadable');
- const huge=fresh({document:null});huge.sql("INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ("+q(REMOVAL_QUEUE_KEY)+",0,"+q('x'.repeat(100))+",'e',"+q(U)+")");
+ const huge=fresh({document:null});huge.sql("INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ("+q(REMOVAL_QUEUE_KEY)+",0,"+q('x'.repeat(100))+","+q(sha('x'))+","+q(U)+")");
  huge.sql("UPDATE ratings_document SET body=printf('%.*c',17000000,'x') WHERE key="+q(REMOVAL_QUEUE_KEY));
  refused(await fetchQueue(huge,{outName:fileOf()}),'removal_queue_too_large');
 }
@@ -102,6 +102,43 @@ let n=0;const fileOf=()=>'q'+(++n)+'.json';
  refused(await fetchQueue(rewritten,{outName:fileOf(),hook:(count,sql)=>{if(/SELECT part, body, etag/.test(sql))putDoc(rewritten,{...doc,films:{...doc.films,z9:{state:'pending',legacy:true}}});}}),'removal_queue_changed');
  const flip=fresh();
  refused(await fetchQueue(flip,{outName:fileOf(),hook:(count,sql)=>{if(/SELECT part, body, etag/.test(sql))flip.sql("INSERT INTO personal_stage (stage,state,generation,flip_generation,updated_at) VALUES ('B','open',1,1,"+q(U)+")");}}),'removal_queue_authority_moved');
+}
+// P1.1a: the pinned authority and document are compared exactly across before / observed / after, and the intermediate read is bounded
+{
+ const isRead=sql=>/SELECT part, body, etag/.test(sql),isAggregate=sql=>/count\(\*\) AS parts/.test(sql);
+ // a d1/open generation change alone (mode and cutover unchanged, document untouched) is a change
+ const gen=fresh();
+ refused(await fetchQueue(gen,{outName:fileOf(),hook:(count,sql)=>{if(isRead(sql))gen.sql("UPDATE ratings_domain_authority SET generation=generation+1 WHERE id=1");}}),'removal_queue_changed');
+ // a same-byte-length rewrite BEFORE the read (different etag) and AFTER it (the read was of the old text) both refuse
+ const text=JSON.stringify(doc);
+ const before=fresh();
+ refused(await fetchQueue(before,{outName:fileOf(),hook:(count,sql)=>{if(isRead(sql))putDoc(before,text.replace('a1','a9'));}}),'removal_queue_changed');
+ assert.equal(text.replace('a1','a9').length,text.length,'same byte length');
+ const afterw=fresh();let aggregates=0;
+ refused(await fetchQueue(afterw,{outName:fileOf(),hook:(count,sql)=>{if(isAggregate(sql)&&++aggregates===2)putDoc(afterw,text.replace('a1','a9'));}}),'removal_queue_changed');
+ // the document grew past the ceiling between the pre-check and the read: the bounded SELECT returns nothing, nothing is transferred
+ const grown=fresh();let transferred=0;
+ refused(await fetchQueue(grown,{outName:fileOf(),hook:(count,sql)=>{if(isRead(sql))grown.sql("UPDATE ratings_document SET body=printf('%.*c',17000000,'x') WHERE key="+q(REMOVAL_QUEUE_KEY));},rewrite:(sql,result)=>{if(isRead(sql))transferred=result.results.length;return result;}}),'removal_queue_changed');
+ assert.equal(transferred,0,'an oversize intermediate document is not transferred');
+ // one aggregate row, safe non-negative integer accounting, a sha-256 etag
+ for(const mutate of [
+  row=>({...row,parts:'1'}),row=>({...row,parts:null}),row=>({...row,parts:-1}),row=>({...row,bytes:1.5}),row=>({...row,bytes:Number.MAX_SAFE_INTEGER+2}),
+  row=>({...row,lo:'',hi:''}),row=>({...row,lo:'zz',hi:'zz'}),row=>({...row,hi:'0'.repeat(64)}),row=>({...row,lo:null}),
+ ]){
+  const w=fresh();
+  refused(await fetchQueue(w,{outName:fileOf(),rewrite:(sql,result)=>isAggregate(sql)?{...result,results:[mutate(result.results[0])]}:result}),'removal_queue_authority_unreadable');
+ }
+ for(const results of [[],null,[{parts:1,bytes:1,lo:'a',hi:'a'},{parts:1,bytes:1,lo:'a',hi:'a'}]]){
+  const w=fresh();
+  refused(await fetchQueue(w,{outName:fileOf(),rewrite:(sql,result)=>isAggregate(sql)?{...result,results}:result}),'removal_queue_authority_unreadable');
+ }
+ // an unknown state token is not a candidate that can hide: the writer's state set only
+ for(const state of ['pending','rated','expired','gave_up','not_rated','conflict','not_found']){
+  const w=fresh({document:{schemaVersion:2,films:{a:{state,legacy:true,rating:4}}}});assert.ok((await fetchQueue(w,{outName:fileOf()})).summary,state);
+ }
+ for(const state of ['ratd','Rated','done','']){
+  const w=fresh({document:{schemaVersion:2,films:{a:{state,legacy:true,rating:4}}}});refused(await fetchQueue(w,{outName:fileOf()}),'removal_queue_invalid');
+ }
 }
 // strict shape: a malformed candidate-critical field stops, nothing is silently filtered
 {

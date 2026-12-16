@@ -38,7 +38,7 @@ import {createReadOnlyClient,readCredentials} from './r2-snapshot-export.mjs';
 import {legacyEventWritesDrained} from '../src/event-authority.js';
 import {ARCHIVE_INSERT} from '../src/event-record-store.js';
 import {r2Source} from './events-history-map.mjs';
-import {observeOwned,readRatingsAuthority} from '../src/ratings-d1.js';
+import {readRatingsAuthority} from '../src/ratings-d1.js';
 import {legacyLinkCandidate,TOOL_VERSION,MAPPING_VERSION,KEY_PREFIX,applyExceptionDispositions,applySweep,importAuthority,legacyLinkDisposition,listingPass,manifestCounts,measureCorpus,parseLegacyKey,passSummary,readSweep,recordDisposition,requireImportSchema,switchReadiness,verifyParity} from '../src/event-history-import.js';
 
 // The ONE statement that may travel with bound parameters: the archive parent INSERT (see createPublishedBinding).
@@ -300,7 +300,7 @@ const byKind=list=>{
 // ---- G3: the fixed-key, read-only removal-queue fetch (AIR-720) -------------------------------------------------------------------------------------
 // The legacy removal-link obligation needs the removal queue `enrichment/removal-rating-lookups.json`. Its AUTHORITY is the Ratings domain (ADR 0084, ADR 0162; src/ratings-d1.js): once
 // the Ratings domain authority marker is mode `d1` with cutover `open` the document is the D1-owned `ratings_document` row, an R2 copy is retired and stale, a HELD or broken marker is not authority and is
-// never a reason to read R2. So this command is SELECT-only over the production D1 binding and has NO R2 path at all: it reuses the library's own reader (`readRatingsAuthority`, `observeOwned`: contiguous
+// never a reason to read R2. So this command is SELECT-only over the production D1 binding and has NO R2 path at all: it reuses the library's own marker reader (`readRatingsAuthority`) and reads the parts itself in one bounded SELECT (contiguous
 // parts, one etag, the etag is the SHA-256 of the exact text, parseable JSON) after a bounded size pre-check, and refuses on any state it cannot positively establish. If the Personal removal slice (stage B)
 // has a recorded flip the queue is relational and this document is not the evidence: stop. The authority is pinned before the read and re-verified after it, and the result carries both for the final E4 check.
 export const REMOVAL_QUEUE_KEY='enrichment/removal-rating-lookups.json';
@@ -324,11 +324,36 @@ async function removalQueueAuthority(env){
  if(authority.ready!==true)throw new OperatorStop('removal_queue_authority_not_open',3);
  return authority;
 }
+const REMOVAL_QUEUE_MAX_PARTS=Math.ceil(REMOVAL_QUEUE_MAX_BYTES/REMOVAL_QUEUE_PART_BYTES)+1;
+const REMOVAL_QUEUE_STATES=new Set(['pending','rated','expired','gave_up','not_rated','conflict','not_found']);
+const SHA256_HEX=/^[0-9a-f]{64}$/;
+const safeCount=value=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0;
+// One aggregate row, exactly: a missing row, a non-integer / negative / non-finite count, an empty or non-digest etag are an unreadable authority, never a default of zero.
 async function removalQueueParts(env){
- let row;
- try{row=(await env.DB.prepare("SELECT count(*) AS parts, COALESCE(SUM(length(CAST(body AS BLOB))),0) AS bytes, MIN(etag) AS lo, MAX(etag) AS hi FROM ratings_document WHERE key=?").bind(REMOVAL_QUEUE_KEY).all()).results?.[0];}
+ let rows;
+ try{rows=(await env.DB.prepare("SELECT count(*) AS parts, COALESCE(SUM(length(CAST(body AS BLOB))),0) AS bytes, MIN(etag) AS lo, MAX(etag) AS hi FROM ratings_document WHERE key=?").bind(REMOVAL_QUEUE_KEY).all()).results;}
  catch{throw new OperatorStop('removal_queue_authority_unreadable',3);}
- return {parts:Number(row?.parts??0),bytes:Number(row?.bytes??0),etag:row?.lo??null,uniform:(row?.lo??null)===(row?.hi??null)};
+ const row=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+ if(!row||!safeCount(row.parts)||!safeCount(row.bytes))throw new OperatorStop('removal_queue_authority_unreadable',3);
+ if(row.parts===0)return {parts:0,bytes:0,etag:null,uniform:true};
+ if(typeof row.lo!=='string'||!SHA256_HEX.test(row.lo)||row.lo!==row.hi)throw new OperatorStop('removal_queue_authority_unreadable',3);
+ return {parts:row.parts,bytes:row.bytes,etag:row.lo,uniform:true};
+}
+// The payload read is itself bounded: the size ceiling and the part ceiling are in the SELECT (a document that grew past them between the pre-check and this read returns NO rows, which is a change, never an unbounded transfer).
+async function removalQueueRead(env,meta){
+ let rows;
+ try{rows=(await env.DB.prepare("SELECT part, body, etag FROM ratings_document WHERE key=? AND (SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM ratings_document WHERE key=?)<=? AND (SELECT count(*) FROM ratings_document WHERE key=?)<=? ORDER BY part LIMIT ?").bind(REMOVAL_QUEUE_KEY,REMOVAL_QUEUE_KEY,REMOVAL_QUEUE_MAX_BYTES,REMOVAL_QUEUE_KEY,REMOVAL_QUEUE_MAX_PARTS,REMOVAL_QUEUE_MAX_PARTS).all()).results;}
+ catch{throw new OperatorStop('removal_queue_authority_unreadable',3);}
+ if(!Array.isArray(rows)||rows.length===0)throw new OperatorStop('removal_queue_changed',3);
+ if(rows.some((row,index)=>Number(row?.part)!==index||typeof row.body!=='string'||typeof row.etag!=='string'||row.etag!==rows[0].etag))throw new OperatorStop('removal_queue_authority_unreadable',3);
+ const text=rows.map(row=>row.body).join('');
+ if(sha256(text)!==rows[0].etag)throw new OperatorStop('removal_queue_authority_unreadable',3);
+ const fence={parts:rows.length,etag:rows[0].etag,bytes:Buffer.byteLength(text,'utf8')};
+ // the read must be exactly the document the pre-check measured
+ if(fence.parts!==meta.parts||fence.etag!==meta.etag||fence.bytes!==meta.bytes)throw new OperatorStop('removal_queue_changed',3);
+ let value;
+ try{value=JSON.parse(text);}catch{throw new OperatorStop('removal_queue_authority_unreadable',3);}
+ return {value,fence};
 }
 // The candidate-critical fields are validated against the writer's shape (src/enrichment.js): a malformed entry that could be (or hide) a legacy-link candidate is a STOP, never silently filtered.
 function validateRemovalQueue(doc){
@@ -340,7 +365,7 @@ function validateRemovalQueue(doc){
  let candidates=0;
  for(const id of ids){
   const entry=doc.films[id];
-  if(!REMOVAL_QUEUE_ID.test(id)||!plainObject(entry)||typeof entry.state!=='string'||entry.state==='')throw invalid();
+  if(!REMOVAL_QUEUE_ID.test(id)||!plainObject(entry)||!REMOVAL_QUEUE_STATES.has(entry.state))throw invalid();
   if(entry.legacy!==undefined&&typeof entry.legacy!=='boolean')throw invalid();
   if(entry.legacyLink!==undefined&&!(plainObject(entry.legacyLink)&&typeof entry.legacyLink.done==='boolean'))throw invalid();
   if(entry.refs!==undefined&&!Array.isArray(entry.refs))throw invalid();
@@ -358,18 +383,16 @@ export async function fetchRemovalQueue({env,now=()=>new Date()}={}){
  const before=await removalQueueAuthority(env);
  const meta=await removalQueueParts(env);
  if(meta.parts===0)throw new OperatorStop('removal_queue_absent',3);
- if(meta.bytes>REMOVAL_QUEUE_MAX_BYTES||meta.parts>Math.ceil(REMOVAL_QUEUE_MAX_BYTES/REMOVAL_QUEUE_PART_BYTES)+1)throw new OperatorStop('removal_queue_too_large',3);
- let observed;
- try{observed=await observeOwned(env,REMOVAL_QUEUE_KEY);}
- catch(error){throw new OperatorStop(error?.code==='ratings_domain_not_authoritative'?'removal_queue_authority_not_open':'removal_queue_authority_unreadable',3);}
- if(observed.owned!==true||!observed.fence||observed.fence.parts<1||!observed.fence.etag)throw new OperatorStop('removal_queue_authority_unreadable',3);
- // The same marker state, the same parts and the same etag AFTER the read: a write during the read (or a hold, a flip, a stage-B flip) refuses.
+ if(meta.bytes>REMOVAL_QUEUE_MAX_BYTES||meta.parts>REMOVAL_QUEUE_MAX_PARTS)throw new OperatorStop('removal_queue_too_large',3);
+ const observed=await removalQueueRead(env,meta);
+ // The same marker state (mode, cutover AND generation), the same parts, etag and bytes AFTER the read: a write during the read (a generation bump, a same-size rewrite, a hold, a flip, a stage-B flip) refuses.
  await removalQueueStageB(env);
  const after=await removalQueueAuthority(env);
  const meta2=await removalQueueParts(env);
- if(after.mode!==before.mode||after.cutover!==before.cutover||meta2.parts!==observed.fence.parts||meta2.etag!==observed.fence.etag||!meta2.uniform||meta2.bytes!==meta.bytes)throw new OperatorStop('removal_queue_changed',3);
+ if(after.mode!==before.mode||after.cutover!==before.cutover||!safeCount(before.generation)||after.generation!==before.generation)throw new OperatorStop('removal_queue_changed',3);
+ if(meta2.parts!==meta.parts||meta2.etag!==meta.etag||meta2.bytes!==meta.bytes||meta2.parts!==observed.fence.parts||meta2.etag!==observed.fence.etag||meta2.bytes!==observed.fence.bytes)throw new OperatorStop('removal_queue_changed',3);
  const {films,candidates}=validateRemovalQueue(observed.value);
- const summary={command:'fetch-removal-queue',key:REMOVAL_QUEUE_KEY,source:'d1_ratings_document',authority:{mode:after.mode,cutover:after.cutover,generationBefore:before.generation,generationAfter:after.generation,stageBFlipped:false},documentSha256:observed.fence.etag,parts:observed.fence.parts,bytes:meta.bytes,fetchedAt:now().toISOString(),schemaVersion:observed.value.schemaVersion,films,legacyLinkCandidates:candidates,identityVerifiedAfterRead:true};
+ const summary={command:'fetch-removal-queue',key:REMOVAL_QUEUE_KEY,source:'d1_ratings_document',authority:{mode:after.mode,cutover:after.cutover,generationBefore:before.generation,generationAfter:after.generation,stageBFlipped:false},documentSha256:observed.fence.etag,parts:observed.fence.parts,bytes:observed.fence.bytes,fetchedAt:now().toISOString(),schemaVersion:observed.value.schemaVersion,films,legacyLinkCandidates:candidates,identityVerifiedAfterRead:true};
  return {summary,detail:observed.value};
 }
 export async function executeImportCommand({args,env,source,queue=null,carry=null,legacyLink=null,parity=null}={}){
