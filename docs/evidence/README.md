@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-946 O5: Worker CPU, top SQL and the corrected O1–O4 map](catalog-enrichment/air-946-o5-cpu-top-sql-2026-12-16.md) | 16 Dec 2026, read-only Analytics: Worker CPU by event type (12–15 Dec all above 1.0M ms/day; cron CPU per invocation rising), top 12 SQL families of a mixed pre-and-post-fix day, 15 Dec (60% of rows read, schema probes 26%), merged PR map with #1569 corrected, Billing returns 403 (`billing:read` not granted). Interim; O5 stays open |
 | [AIR-946 O5: production D1 daily rows read](catalog-enrichment/air-946-o5-d1-daily-2026-12-15.md) | 15 Dec 2026, read-only Analytics, 18 Nov to 15 Dec: about 372M rows/day before the incident, 28.65B in 8–13 Dec, 1.96B on 14 Dec, 0.53B on the partial 15 Dec (about 20:00 UTC, above the pre-incident level, far below the incident days). Interim; top SQL, per-unit and Billing checks remain open |
 | [AIR-936 Admin canonical Film search and detail](architecture/air-936-admin-canonical-search-2026-12-16.md) | 16 Dec 2026, offline on the real migration chain: Admin free-text and id search and Film detail over the shared reader and verdict, no snapshot read for search, typed conflict without competing ids, a Film with no membership reachable, opt-in page switch; limits stated. |
 | [AIR-946 O4c: migration 0081 applied](d1-migration/air-946-0081-apply-2026-12-15.md) | 15 Dec 2026 19:12 UTC: one `--window v80` batch under the owner L3 GO. Schema 80 to 81, the live-claim index present, one SEARCH on it, 539 stage rows unchanged. [Independent Controller acceptance PASS](https://trello.com/c/HMHo39uc#comment-6b2193b91e595764853de6ea) at 20:23 Madrid (828/828, readback writes 0) |
@@ -605,5 +606,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-955 S10 disposition of the S9 residuals: 4 conflicts, 6 leads, zero apply recommended (offline, no production read) | [d1-migration/air-955-s10-disposition-2026-12-16.md](d1-migration/air-955-s10-disposition-2026-12-16.md) |
 | AIR-948 CI-3 marker cleanup: classification markers name the real gated calls, with a guard negative test | [ci/air-948-ci-3-marker-cleanup-2026-12-16.md](ci/air-948-ci-3-marker-cleanup-2026-12-16.md) |
 | AIR-948 CI-3 slice 7: one sqlite3 process per batch in the R2 harness schema dry run (18 s to 4 s) | [ci/air-948-ci-3-r2-harness-schema-batch-2026-12-16.md](ci/air-948-ci-3-r2-harness-schema-batch-2026-12-16.md) |
+| AIR-948 CI-4 second core-weights refit with hold-out (modelled max shard -6.7 % on hold-out, spread 346 to 73 s) | [ci/air-948-ci-4-core-weights-refit-2-2026-12-16.md](ci/air-948-ci-4-core-weights-refit-2-2026-12-16.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
