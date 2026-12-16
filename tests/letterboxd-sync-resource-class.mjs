@@ -1,5 +1,5 @@
 // AIR-951 (ADR 0260, option B, DORMANT) through the REAL slot: the bundled Worker runs whole Letterboxd Sync slots (real Diary entry point, real Watchlist phase and repository, real shared `UpstreamCooldown`
-// in `enforce`) on the migrated D1 PLUS the staged resource-class package, with the owner switch `on`. A Diary page-1 challenge writes only the `letterboxd:diary` class row; the same slot's Watchlist phase is
+// in `enforce`) on the migrated D1 including the resource-class carrier (migration 0083), with the owner switch `on`. A Diary page-1 challenge writes only the `letterboxd:diary` class row; the same slot's Watchlist phase is
 // then SENT (and is a genuine snapshot), the Diary and every general URL stay blocked, a later actual Watchlist 429 escalates (general row, switch revoked), and the next slot is gated by the general row.
 // It proves nothing about the real Letterboxd (the fake answers) and is not evidence that the resources are independent. Offline: no network, no Cloudflare, no production.
 import assert from 'node:assert/strict';
@@ -22,7 +22,7 @@ const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:
 assert.equal(built.status,0,built.stderr);
 const source=fs.readFileSync('dist/server/index.js','utf8');
 
-const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL+'\n'+fs.readFileSync('migrations/staged/upstream-cooldown-resource-class.sql','utf8');
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL; // the real chain includes the carrier, migration 0083
 // AIR-558: the facts reader's view-index version token (viewIndexD1Version) reads both domain markers, so the stand-in runs the prediction domain in d1 as production does.
 const file=path.join(root,'db.sqlite');
 {const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain+"\nUPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;\nUPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;\nUPDATE metadata_cache_authority SET mode='d1' WHERE id=1;UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;"});assert.equal(r.status,0,r.stderr);}
