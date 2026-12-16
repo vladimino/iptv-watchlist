@@ -56,14 +56,15 @@ async function world({durations,decision,movieRuntime=96,failFetch=false,fillers
  assert.deepEqual(wrote.written,[item.key],JSON.stringify(wrote));}
  if(catalog){const seeded=await Authority.upsertAdmissions(setup,{[catalog.id]:catalog},{lease:taken.lease});assert.deepEqual(seeded.written,[catalog.id],JSON.stringify(seeded));}
  await Authority.releaseLease(setup,taken.lease);
- const hook={fn:null,log:null,query:null};
+ const hook={fn:null,log:null,query:null},loadOptions=[];
  const env={DB:d1Standin(file,{onBatch:statements=>{hook.log?.push(statements.map(item=>item.text));return hook.fn?.(statements,file);},onQuery:text=>hook.query?.(text)}),BUCKET:new MemoryBucket(),discoveryLease:null,TMDB_API_READ_ACCESS_TOKEN:'test',TMDB_REQUEST_INTERVAL_MS:0};
  const fetched=[];
  const movie={id:101,title:'Film R',original_title:'Film R',release_date:'2001-05-01',runtime:movieRuntime,genres:[{id:18,name:'Drama'}],credits:{crew:[],cast:[]},translations:{translations:movieTitles.translations},alternative_titles:{titles:movieTitles.alternatives}};
  const context=vm.createContext({console,Date:SteppedDate,Promise,URL,URLSearchParams,AbortSignal,TextEncoder,TextDecoder,crypto:webcrypto,setTimeout,clearTimeout,
   fetch(url){const parsed=new URL(url);fetched.push(parsed.pathname);if(parsed.pathname.includes('/movie/'))clock.offset+=advance.ms;if(failFetch.value)return Promise.resolve(new Response('{}',{status:429,headers:{'Retry-After':'30'}}));return Promise.resolve(new Response(JSON.stringify(parsed.pathname.includes('/movie/')?movie:{results:[]}),{status:200,headers:{'Content-Type':'application/json'}}));},
   nextCatchUpAt:()=>new Date(Math.floor(Date.now()/3600000+1)*3600000).toISOString(),DiscoveryAuthority:authority,PublishedEpg,pinEpg:async value=>value,refreshPredictionQueue:async()=>{},
-  loadJSON:async(target,key)=>{if(key==='programme.json')return {runId:RUN,films:report.films};if(key==='epg/published-generation.json')return published.phase===null?null:{phase:published.phase??'published',programmeRunId:published.run};const routed=await Authority.routeRead(target,key);if(routed.handled)return routed.value;const object=await target.BUCKET.get(key);return object?await object.json():null;},
+  // AIR-946 O4a: the recovery callers' `archiveCounts:false` is forwarded to the routed read and their full options are recorded in `loadOptions`; the item stream and the resolver preflight's descriptor read keep this harness's earlier behaviour (both are covered through the real Worker loadJSON in tests/discovery-recovery-archive-optout.mjs and tests/discovery-ledger-archive-optout.mjs).
+  loadJSON:async(target,key,options)=>{const forwarded=options&&options.descriptor!==true&&options.archiveCounts===false?{archiveCounts:false}:undefined;if(key==='epg/discovery-latest.json')loadOptions.push(options||null);if(key==='programme.json')return {runId:RUN,films:report.films};if(key==='epg/published-generation.json')return published.phase===null?null:{phase:published.phase??'published',programmeRunId:published.run};const routed=await Authority.routeRead(target,key,forwarded);if(routed.handled)return routed.value;const object=await target.BUCKET.get(key);return object?await object.json():null;},
   saveJSON:async(target,key,value)=>{const routed=await Authority.routeWrite(target,key,value);if(!routed.handled)await target.BUCKET.put(key,JSON.stringify(value));}});
  for(const name of ['src/domain/film-person.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/discovery.js'])vm.runInContext(fs.readFileSync(name,'utf8'),context);
  vm.runInContext(fs.readFileSync('src/discovery-workflow.js','utf8').replace(/export \{[^}]+\};/g,'').replace(/^export (async function|function|const)/gm,'$1'),context);
@@ -78,7 +79,7 @@ async function world({durations,decision,movieRuntime=96,failFetch=false,fillers
  await setPointer(env,'published');
  const advanceChunk=()=>context.advanceDiscovery(env,{caller:'internal',chunkBudgetMs:60000});
  const advance_with=extra=>context.advanceDiscovery(env,{caller:'internal',chunkBudgetMs:60000,...extra});
- return {file,env,chunk,advance:advanceChunk,advance_with,hook,context,fetched,item,clock};
+ return {file,env,chunk,advance:advanceChunk,advance_with,hook,loadOptions,context,fetched,item,clock};
 }
 async function setPointer(env,phase){if(phase===null)await env.BUCKET.delete('epg/published-generation.json');else await env.BUCKET.put('epg/published-generation.json',JSON.stringify({phase,programmeRunId:RUN}));}
 const decisionOf=(file,key='film r|2001')=>JSON.parse(sql(file,`SELECT payload_json FROM discovery_decision WHERE observation_key='${key}'`)[0].payload_json);
@@ -122,7 +123,9 @@ const workflowOf=async w=>(await w.context.readWorkflowState(w.env)).record;
 {
  const w=await world({durations:[90,96],decision:null});await seedSame(w);
  const trace={};w.hook.log=[];
+ const archiveSql=[];w.hook.query=text=>{if(/^SELECT COUNT\(\*\) AS n FROM discovery_(observation WHERE residence='(archive|unreferenced)'|segment WHERE residence='archive')/.test(text))archiveSql.push(text);};
  await w.advance_with({recoverInterrupted:true,recoveryOwner:OWNER,trace});
+ w.hook.query=null;
  // Writer inventory of the real run: every batch that wrote a pinned record (status, checkpoint, continuation, Workflow) advanced the discovery generation in the SAME batch.
  const writers=w.hook.log.filter(batch=>batch.some(text=>/UPDATE (discovery_status|discovery_checkpoint|discovery_continuation|discovery_workflow)\b/.test(text)));
  assert.ok(writers.length>0);
@@ -131,6 +134,10 @@ const workflowOf=async w=>(await w.context.readWorkflowState(w.env)).record;
  assert.equal(trace.interruptedRecovery.permit,'eligible',JSON.stringify(trace.interruptedRecovery));
  assert.equal(trace.interruptedRecovery.proof,'same_generation_unfinished');
  assert.equal(trace.branch,'chunk',JSON.stringify(trace));
+ // AIR-946 O4a: the real recovery callers' live-ledger reads reach the routed read with the opt-out (this harness forwards the options), keep their item stream, and no archive count ran.
+ const recoveryReads=w.loadOptions.filter(options=>options&&options.archiveCounts===false&&options.descriptor!==true&&typeof options.item==='function');
+ assert.ok(recoveryReads.length>=2,'both recovery callers read the live ledger with archiveCounts:false and the item stream: '+recoveryReads.length);
+ assert.equal(archiveSql.length,3*w.loadOptions.filter(options=>!options||options.descriptor===true||options.archiveCounts!==false).length,'archive counts ran only for the live-ledger reads that did not pass the opt-out (the harness leaves the resolver preflight descriptor read default), none for the recovery callers');
  assert.ok(decisions(w.file)>0,'the recovery hop made durable progress');
  assert.notEqual(continuationOf(w.file).hopId,DEAD_HOP,'the continuation was opened by the recovery hop');
 }
