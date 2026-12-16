@@ -603,5 +603,6 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 | AIR-950 S9 body pass: one read-only corpus walk, aggregates only (no S10) | [d1-migration/air-950-s9-body-2026-12-15.md](d1-migration/air-950-s9-body-2026-12-15.md) |
 | AIR-955 S10 disposition of the S9 residuals: 4 conflicts, 6 leads, zero apply recommended (offline, no production read) | [d1-migration/air-955-s10-disposition-2026-12-16.md](d1-migration/air-955-s10-disposition-2026-12-16.md) |
 | AIR-948 CI-3 marker cleanup: classification markers name the real gated calls, with a guard negative test | [ci/air-948-ci-3-marker-cleanup-2026-12-16.md](ci/air-948-ci-3-marker-cleanup-2026-12-16.md) |
+| AIR-948 CI-3 slice 7: one sqlite3 process per batch in the R2 harness schema dry run (18 s to 4 s) | [ci/air-948-ci-3-r2-harness-schema-batch-2026-12-16.md](ci/air-948-ci-3-r2-harness-schema-batch-2026-12-16.md) |
 
 See [current reference](../reference/README.md), [architectural decisions](../adr/README.md) and [operator runbooks](../runbooks/README.md). No production operations were performed for this registry.
