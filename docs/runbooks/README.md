@@ -108,7 +108,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Film/Person H1: operator package for the P5 load of the three empty classes](film-person-h1-load-package.md) (AIR-374, prepared GO drafts and offline verifier, not executed; the snapshot reads and the load each need their own owner GO)
 - [Film dimension parity: offline classification of `film_dimension` rows](film-dimension-parity.md) (AIR-660, ADR 0218 stage 1; offline and read only, no production operation)
 - [Film localization reconciliation: the bounded reconciler (code only) and its operation contract](film-localization-reconciliation.md) (AIR-663, ADR 0218 stage 4; dormant, no production invocation)
-- [Film Russian-first policy transition: detailed design and operational envelope (option A)](film-russian-first-transition-envelope.md) (AIR-935 stage 3; design only, no production step authorized)
+- [Film Russian-first policy transition: design obligations and operational envelope (conditional option A)](film-russian-first-transition-envelope.md) (AIR-935 stage 3; design only, no production step authorized)
 - [Canonical Film search measurement (S5b): the actual-D1 measurement procedure, phases W and R](film-search-measurement.md) (AIR-878 W1/W2 Done; AIR-899 R1 executed 12 Dec 2026; R2 attempt 7 ordered parity 14 Dec 2026; per-class work counters still owed by AIR-934)
 - [Canonical Film search and detail read-contract rollout (AIR-934, offline, not a GO)](film-search-read-activation.md)
 - [Film dimension retirement: guarded deletion of legacy `film_dimension` copies with a pre-image (code only) and its operation holdpoint](film-dimension-retirement.md) (AIR-666, ADR 0218 stage 6; dormant, no production invocation)
