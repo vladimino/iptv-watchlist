@@ -1,7 +1,6 @@
 {
  "canonical-person-v1-retention.mjs": 111,
  "canonical-person-v1-parity.mjs": 94,
- "d1-migration-window-v58.mjs": 86,
  "canonical-person-v1-proof.mjs": 68,
  "historical-inferred-claim-scope.mjs": 60,
  "film-aggregate.mjs": 59,
@@ -128,6 +127,7 @@
  "migration-0068-prediction-control.mjs": 12,
  "catalog-enrichment-workflow-orchestration-failure.mjs": 12,
  "started-d1-hold-d1.mjs": 2,
+ "started-closed-carrier-d1.mjs": 2,
  "started-d1.mjs": 12,
  "prediction-hot-reconcile-same-generation.mjs": 11,
  "identity-evidence-claim-bridge.mjs": 11,
@@ -220,6 +220,7 @@
  "prediction-shadow-ack-candidate.mjs": 7,
  "event-authority.mjs": 7,
  "events-history-command-deadline.mjs": 2,
+ "events-owed-census.mjs": 2,
  "event-final-pass-closure.mjs": 2,
  "availability-source-refs-apply-candidate.mjs": 7,
  "personal-claim-planner.mjs": 7,

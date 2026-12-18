@@ -251,10 +251,6 @@ export const FILES={
  "d1-migration-window-v56.mjs": {
   "suite": "core"
  },
- "d1-migration-window-v58.mjs": {
-  "suite": "core",
-  "note": "AIR-948 CI-3: retain in core. Later guards copy the canonical proof's images at 60, 64 and 66. Raw migrated() replay of 57..67 is a few seconds and is not that operator setup."
- },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
  },
@@ -738,6 +734,9 @@ export const FILES={
  "event-authority-switch.mjs": {
   "suite": "core"
  },
+ "events-owed-census.mjs": {
+  "suite": "core"
+ },
  "event-final-pass-closure.mjs": {
   "suite": "core"
  },
@@ -966,6 +965,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-ledger-archive-optout.mjs": {
+  "suite": "core"
+ },
+ "discovery-recovery-archive-optout.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-drain.mjs": {
@@ -1594,6 +1596,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-prior-generation-proof.mjs": {
+  "suite": "core"
+ },
+ "discovery-same-generation-e2e.mjs": {
   "suite": "core"
  },
  "discovery-fence-collision.mjs": {
@@ -2235,6 +2240,9 @@ export const FILES={
   "note": "The 3,000-Film no-false-negative sweep, one real database per Film. Core keeps a twelve-Film sample of the same predicate in film-prediction-selection.mjs."
  },
  "film-prediction-x1-admission-read.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-admission-facts-inventory.mjs": {
   "suite": "core"
  },
  "film-prediction-bounded-admission-order.mjs": {
@@ -3265,6 +3273,9 @@ export const FILES={
   "note": "LARGE_ANSWER selects quote mode so large values stay correct. It is not a suite speed gate."
  },
  "started-d1-hold-d1.mjs": {
+  "suite": "core"
+ },
+ "started-closed-carrier-d1.mjs": {
   "suite": "core"
  },
  "started-d1.mjs": {

@@ -37,6 +37,8 @@ All stage writes use the real clock; no future-dated rows are written. The pass 
 
 ## Activation envelope (for the separate switch card)
 
+The switch order, live readbacks and the open precondition are in the [AIR-954 gate package](../evidence/architecture/air-954-s8c-producer-switch-gate-2026-12-16.md).
+
 Carry into the activation gate as an explicit limitation: there is no sealed, source-specific Discovery departure witness, so an owed unit whose source never returns stays open as visible coverage (never `current`) until such a witness exists. No departure policy is invented here.
 
 Preconditions to verify live, each from an authorized read, never from this page:
@@ -45,6 +47,8 @@ Preconditions to verify live, each from an authorized read, never from this page
 - `film_person_authority` is `d1` / `open`; the Producer chain and its release pin are those the workflow reads;
 - no other executor holds the Producer lease for that programme run;
 - the previous passes are not in `receipt_state_conflict`, and no unrelated pending `film_admission` receipt exists.
+
+**Superseded by the AIR-954 gate package:** the additive-wiring-then-fence ordering below is replaced by one reviewed unit that ships the wiring, the `requireExisting` fence on every EPG path (fresh, replay, retry) and the ordinary-plan-to-owed handoff together.
 
 Wiring is one change in `src/canonical-producer-workflow.js`: pass `beforePassComplete` composed of the existing receipt drain and `owedAdmissionGate(scoped, {listed, now, order: generationOrder, admit, clock, deadlineAt, leaseGate})`, and `retainOwn: retainOwedUnit(scoped, {admit})`; the composition must run the receipt drain first and the gate second, as the tests do, and `admit`, `clock`/`deadlineAt` and `leaseGate` must be bound to the instance meter, where `listed` is the raw Watchlist id list of the sealed snapshot. The same retry owner for these units is the existing `retryEpgProducerResultsFenced`; a stage call from the retry entrypoint is part of the same switch.
 
