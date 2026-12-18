@@ -13,20 +13,20 @@
 | Source | Cloudflare D1 `iptv` `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb`, SELECT-only, exported 2026-12-18T14:02:08.452Z, no `LIMIT`; 88 rows read, 0 written |
 | Coverage | `expectedSlots` 29, `slotsRead` 29, `missingSlots` none; 58 of 58 events, all delivered; the first post-enforce slot (2026-11-30T0430) is outside the window |
 | `coverageComplete` | **false** (one unknown slot) |
-| E1 (pre-enforcement divergent slots) | **0**: no Diary challenge slot with a genuine Watchlist success exists in the window |
+| E1 (pre-enforcement divergent slots) | **0**: no confirmed Diary challenge slot with a genuine Watchlist success in the exported evidence (the one unknown slot is not proof of absence) |
 | E2 | observed 0, contrary 0, **unknown 1** |
 | Status | `insufficient`; `activation` false |
 
-The evaluator's `diaryChallengeSlots` is 1 because it counts any slot whose Diary outcome is a challenge **or unknown** for E1/E2; here that single slot is the unknown one, not a challenge. The other 28 slots are documented healthy Diary runs (event `state` finished, 1 page, 50 rows, no reason or cause) with a genuine Watchlist outcome (11 `committed`, 18 `no_change`, every reason empty, every receipt equal to its slot and inside its due window) and are not applicable to E1/E2.
+The evaluator's `diaryChallengeSlots` is 1 because it counts any slot whose Diary outcome is a challenge **or unknown** for E1/E2; here that single slot is the unknown one, not a challenge. The other 28 slots are documented healthy Diary runs (event `state` finished, 1 page, 50 rows, no reason or cause) with a genuine Watchlist outcome (Watchlist receipts across all 29 slots: 11 `committed` and 18 `no_change`, including the excluded unknown slot, which is `no_change`; every reason empty, every receipt equal to its slot and inside its due window) and are not applicable to E1/E2.
 
 The unknown slot is `2026-11-27T2230`: the Ratings event is `error` with `lease_lost` and has no Diary payload. The run history API keeps only the 10 most recent runs (`RECENT=10`), so the historical run is not confirmable; it is **not** reclassified as a challenge or as healthy. Its Watchlist outcome was `no_change` with a receipt, but an unknown Diary outcome keeps the slot `unknown` by the evaluator's rule.
 
 ## What this does and does not prove
 
-- E1 is unreachable from this history: there is no pre-enforcement challenge, so nothing shows a challenge with an independent Watchlist success. Resource independence is therefore not supported, and `supports` is not claimed.
-- Nothing here is contrary evidence either: no contrary slot exists.
-- The hypothetical class stays `unknown`: the historical plain-header challenge, `effectiveClass` and `retryAfter` facts were not extracted (November logs not retrieved), and no challenge candidate exists that would need them. The `actual` cooldown per slot is unknown: `observe` may have written the general cooldown and no per-slot rows exist, so this report does not claim none was written.
-- Every post-enforce slot is a cooldown skip (`unknown` by definition) and cannot change E1. Passive acquisition of `supports` would need a future natural pre-enforcement-like Diary challenge with an independent Watchlist success, which the enforce mode prevents; this is an external blocker of ADR 0260, not a missing export. Do not repeat this research without a new fact or an owner decision.
+- E1 is unreachable from this history: no pre-enforcement challenge is confirmed in the exported evidence (the unknown slot is not absence), so nothing shows a challenge with an independent Watchlist success. Resource independence is therefore not supported, and `supports` is not claimed.
+- Nothing here is contrary evidence either: no contrary slot is confirmed in the exported evidence.
+- The hypothetical class stays `unknown`: the historical plain-header challenge, `effectiveClass` and `retryAfter` facts were not extracted (November logs not retrieved), and no confirmed challenge candidate would need them. The `actual` cooldown per slot is unknown: `observe` may have written the general cooldown and no per-slot rows exist, so this report does not claim none was written.
+- E1 excludes enforce by definition: slots under enforce cannot change E1 (this is not a claim that every post-enforce slot failed; 14 Dec 22:30 Madrid was a genuine success under enforce, and the eight most recent slots were challenge-triggered cooldown skips). Passive acquisition of `supports` would need a future natural pre-enforcement-like Diary challenge with an independent Watchlist success, which the enforce mode prevents; this is an external blocker of ADR 0260, not a missing export. Do not repeat this research without a new fact or an owner decision.
 
 ## Reproduction
 
