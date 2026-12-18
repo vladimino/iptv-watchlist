@@ -22,6 +22,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Prediction Scheduled Tasks and safe diagnostics](prediction-operations.md)
 - [Prediction incident response: RCA, controlled diagnostic experiments and staged recovery](prediction-incident-response.md)
 - [Predictions cutover closure and catch-up (ADR 0245 P18 mechanism; **not executable until P11**, no production step authorized)](prediction-cutover-closure.md)
+- [Predictions P8 shadow operator (AIR-925, offline and dormant; no ENABLE, no corpus read, no shadow write authorized)](prediction-shadow-operator.md)
 - [Prediction auxiliary state in D1: checkpoint and outbox recovery and the AIR-554 handoff (D1 authority since 24 Nov 2026; the cutover procedure is **historical and non-executable** since the AIR-591 retirement)](prediction-aux-state-cutover.md)
 - [Ratings projection fact-key index, migration 0055: prerequisites, window, readback and forward-only rollback (applied 28 Nov 2026)](ratings-view-fact-key-index-0055-apply.md)
 - [Personal consumer exits: read-only operator report for the legacy generation pins (ADR 0246 node I6b, dormant; no production operation authorized)](personal-consumer-exits.md)
