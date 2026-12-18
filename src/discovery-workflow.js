@@ -543,8 +543,8 @@ function workflowFailureClass(error){
  return text?'unclassified':'none';
 }
 // AIR-881: a DIAGNOSTIC class for documented D1 limit wording, kept apart from `workflowFailureClass`. Recovery eligibility (`workflowStepRecoverable`) reads ONLY `workflowFailureClass`, so naming a limit more precisely
-// here can never make an error recoverable (or hold it) that was not before. The log shows the diagnostic class; the retired recovery class is what the verdict uses.
-const WORKFLOW_DIAGNOSTIC_CLASSES=[['api_request_limit',/too many api requests/i],['bind_limit',/too many sql variables|too many (bound )?parameters/i],['sql_size_limit',/statement too long|sql (statement )?(is )?too (long|large)|string or blob too big/i],['result_size_limit',/(result|response)[^.]{0,30}(too large|too big|exceed)|exceeded (the )?maximum (response|result)/i]];
+// here can never make an error recoverable (or hold it) that was not before. AIR-952: `provider_overloaded` is checked first, so the D1 wording "overloaded ... too many requests" is no longer masked by the generic `too many` fallback `limit_exceeded`. The log shows the diagnostic class; the retired recovery class is what the verdict uses.
+const WORKFLOW_DIAGNOSTIC_CLASSES=[['provider_overloaded',/overload|too busy/i],['api_request_limit',/too many api requests/i],['bind_limit',/too many sql variables|too many (bound )?parameters/i],['sql_size_limit',/statement too long|sql (statement )?(is )?too (long|large)|string or blob too big/i],['result_size_limit',/(result|response)[^.]{0,30}(too large|too big|exceed)|exceeded (the )?maximum (response|result)/i]];
 function workflowFailureDiagnosticClass(error){
  const base=workflowFailureClass(error);
  if(base==='code')return base;
