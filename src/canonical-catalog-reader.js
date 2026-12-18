@@ -10,7 +10,7 @@
 // - catalogFilmFactsById (AIR-939): year and trusted movie claims addressed only by film.id, with no spelling lookup and no copy onto another id. The caller fences the marker.
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
-import {CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
+import {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
 import {externalIdProjection,resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
@@ -829,9 +829,10 @@ export async function catalogEmbeddedCast(env,films){
  for(let at=0;at<readable.length;at+=CAST_BATCH){
   const chunk=readable.slice(at,at+CAST_BATCH);
   let answers;
-  try{answers=await readBatch(db,chunk.map(id=>[`SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CREDIT_SELECTION_SQL}) c`,[id,CAST_CAP+1,id,CAST_CAP+1],'many']));}
+  try{answers=await readBatch(db,chunk.map(id=>[`SELECT c.*,(SELECT revision FROM canonical_revision WHERE kind='person' AND id=c.person_id) AS holder_revision FROM (${CANONICAL_CREDIT_SELECTION_SQL}) c`,[id,CAST_CAP+1,id,CAST_CAP+1],'many']));}
   catch(error){throw failed('canonical_read_unavailable',error);}
   chunk.forEach((id,index)=>{
+   if(answers[index].some(item=>Number(item.rank)<0))throw failed('canonical_read_unavailable');// the statement's mode guard row: the marker left 'canonical' after the opening proof
    const view=projectCastRows(answers[index]);
    for(const holder of view.holders){
     const prior=seenHolder.get(holder.id);

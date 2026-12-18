@@ -432,6 +432,9 @@ export const FILES={
  "air764-cast-flip-race.mjs": {
   "suite": "core"
  },
+ "air764-cast-credit-selection.mjs": {
+  "suite": "core"
+ },
  "canonical-person-reader.mjs": {
   "suite": "core"
  },
