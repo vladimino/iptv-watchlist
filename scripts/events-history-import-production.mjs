@@ -58,22 +58,47 @@ export const DEFAULT_MAX_ROWS=250,HARD_MAX_ROWS=1000,DEFAULT_PAGE_SIZE=200,HARD_
 const R2_TIMEOUT_MS=30000,D1_TIMEOUT_MS=30000;
 // ---- the TOTAL deadline of one listing, read or apply invocation (AIR-720 budget slice) ----------------------------------------------------------------
 // Before this, those three commands were bounded only per request (30 s) and per row/page count, so the hard bound of one invocation was requests x 30 s (up to 250 rows x 30 s for one read). The window budget
-// needs a bound that holds whatever the transport does: no request of the invocation is DISPATCHED after the deadline (a typed `command_deadline` stop before any I/O), every R2 request is clamped to what is
-// left, and a D1 request is never aborted early (aborting a write would manufacture an unknown outcome); the last D1 request is bounded by its own 30 s. The hard bound of one invocation is therefore
-// deadline + one D1 request (30 s). A stop before dispatch is a certain non-write; a write in flight keeps the existing write-uncertainty latch.
+// needs a bound that holds whatever the transport does. Two layers, because the D1 adapter turns ANY exception of a write request into `write_uncertain` (a refusal raised inside the fetch is indistinguishable
+// from a lost response, and `trackProductionWrites` books `unknown` before the attempt):
+//  (1) WRITE GATE, outside `trackProductionWrites`: a write call (`run`, `executeRendered`, `executeEntries`) is admitted only while time remains; after the deadline it is refused with a typed `command_deadline` stop BEFORE
+//      the write is attempted, so `ctx.writeState` and the write-uncertainty latch are untouched: a refused write is a certain non-write. An admitted write is never refused or aborted by the fetch layer below
+//      (it finishes under its own 30 s bound), so a write is never turned into an unknown outcome by this deadline.
+//  (2) FETCH WRAPPER: every other request is refused before dispatch after the deadline (reads, describe, R2), and every R2 request is clamped to what is left. A D1 request that does not belong to an admitted write
+//      is refused the same way; a read refused this way writes nothing.
+// The hard bound of one invocation is therefore the deadline plus one admitted D1 write (30 s) or one R2/D1 read (30 s). A command that FINISHES after the deadline is not rejected: the bound is on dispatch, and its
+// result is accepted as it was produced (the printed summary reports `deadline.elapsedMs`).
 export const COMMAND_DEADLINE_DEFAULT_MS=10*60*1000,COMMAND_DEADLINE_HARD_MS=30*60*1000;
 export function createCommandDeadline({deadlineMs=COMMAND_DEADLINE_DEFAULT_MS,now=Date.now}={}){
- const started=now();let refused=false;
+ const started=now();let refused=false,admitted=0;
  const remainingMs=()=>deadlineMs-(now()-started);
  const isD1=url=>/\/d1\/database\//.test(String(url?.url??url));
+ const refuse=()=>{refused=true;throw new OperatorStop('command_deadline',3);};
  const wrapFetch=fetchImpl=>async(url,init={})=>{
   const remaining=remainingMs();
-  if(remaining<=0){refused=true;throw new OperatorStop('command_deadline',3);}
+  // an admitted write is already past its gate: it is never refused here
+  if(isD1(url)&&admitted>0)return fetchImpl(url,init);
+  if(remaining<=0)refuse();
   return fetchImpl(url,isD1(url)?init:{...init,signal:AbortSignal.timeout(Math.max(1,Math.min(R2_TIMEOUT_MS,remaining)))});
  };
- // A request the clamped deadline aborted surfaces as a generic network error: the deadline stop wins whenever the budget is spent.
- const stopFor=()=>refused||remainingMs()<=0?new OperatorStop('command_deadline',3):null;
- return {wrapFetch,stopFor,remainingMs,report:()=>({deadlineMs,elapsedMs:now()-started,refused})};
+ const gate=adapter=>{
+  const gated=method=>typeof adapter[method]!=='function'?undefined:async(...args)=>{
+   if(remainingMs()<=0)refuse();
+   admitted++;
+   try{return await adapter[method](...args);}finally{admitted--;}
+  };
+  const out={...adapter};
+  for(const method of ['run','executeRendered','executeEntries'])if(gated(method))out[method]=gated(method);
+  return out;
+ };
+ // The deadline stop wins over the generic error a spent budget produces, but only for the refusal itself or a transport error of the command: a write-uncertain outcome, an OperatorStop with its own reason
+ // and any error of another phase (a local output failure) keep their own meaning.
+ const stopFor=(error,phase='command')=>{
+  if(error instanceof OperatorStop&&error.reason==='command_deadline')return error;
+  if(refused&&['binding_open','command'].includes(phase)&&!isWriteUncertain(error)&&!(error instanceof OperatorStop))return new OperatorStop('command_deadline',3);
+  if(remainingMs()<=0&&['binding_open','command'].includes(phase)&&!isWriteUncertain(error)&&!(error instanceof OperatorStop))return new OperatorStop('command_deadline',3);
+  return null;
+ };
+ return {wrapFetch,gate,stopFor,remainingMs,report:()=>({deadlineMs,elapsedMs:now()-started,refused})};
 }
 
 // ---- the PARITY-ONLY read guard (AIR-720) -------------------------------------------------------------------------------------------------------------
@@ -678,9 +703,11 @@ export function latchWriteUncertain(adapter,state={uncertain:false}){
  };
  return {...adapter,run:guarded('run'),executeRendered:guarded('executeRendered'),...(typeof adapter.executeEntries==='function'?{executeEntries:guarded('executeEntries')}:{}),executeSql:guarded('executeSql'),transaction:guarded('transaction'),writeUncertainLatched:()=>state.uncertain};
 }
-export function openProductionBinding(env,fetchImpl,ctx){
+export function openProductionBinding(env,fetchImpl,ctx,writeGate=null){
  const target=productionTarget(env);
- const adapter=trackProductionWrites(latchWriteUncertain(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0,timeoutMs:D1_TIMEOUT_MS})),ctx);
+ const tracked=trackProductionWrites(latchWriteUncertain(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID,fetchImpl:accountedFetch(fetchImpl),retries:0,timeoutMs:D1_TIMEOUT_MS})),ctx);
+ // the optional write gate sits OUTSIDE the tracker: a write refused at the gate never reaches `trackProductionWrites`, so it books no write state
+ const adapter=writeGate?writeGate.gate(tracked):tracked;
  return {adapter,target,async binding(){
   const described=await adapter.describe();
   if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_identity_mismatch',3);
@@ -707,7 +734,7 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  const wireFetch=guard?guard.wrapFetch(fetchImpl):tailBudget?createTailDeadlineFetch(fetchImpl,tailBudget):commandDeadline?commandDeadline.wrapFetch(fetchImpl):fetchImpl;
  // A stop raised INSIDE the guarded transport (budget, deadline, accounting, read-only proof) is masked by the adapters as `network`: the guard's own terminal stop wins.
  const stopOf=(error,phase)=>{
-  const stop=(guard&&guard.stopFor(error))||(commandDeadline&&commandDeadline.stopFor(error))||stopFor(error);
+  const stop=(guard&&guard.stopFor(error))||(commandDeadline&&commandDeadline.stopFor(error,phase))||stopFor(error);
   // A read whose accounting is not proven zero is never reported as a zero-write run: conservative `unknown` write state, authoritative reconciliation required, no retry.
   if(guard&&guard.writeUnknown()){ctx.writeState='unknown';stop.details={...stop.details,writeState:'unknown',writes:null,reconciliationRequired:true};}
   if(guard)stop.details={...stop.details,diagnostics:guard.report(phase)};
@@ -716,7 +743,7 @@ export async function runEventsHistoryImportProduction({argv=process.argv.slice(
  let resolvedBinding=binding,resolvedSource=source;
  try{
   if(needsBinding&&!resolvedBinding){
-   const opened=openProductionBinding(env,wireFetch,ctx);
+   const opened=openProductionBinding(env,wireFetch,ctx,commandDeadline);
    resolvedBinding={DB:await opened.binding()};
   }
   if(needsSource&&!resolvedSource){

@@ -1,6 +1,6 @@
 // AIR-720 budget slice: the TOTAL deadline of one listing, read or apply invocation (scripts/events-history-import-production.mjs, createCommandDeadline). Offline; no production read or write.
 import assert from 'node:assert/strict';
-import {COMMAND_DEADLINE_DEFAULT_MS,COMMAND_DEADLINE_HARD_MS,createCommandDeadline,operatorSha256,parseArgs,runEventsHistoryImportProduction} from '../scripts/events-history-import-production.mjs';
+import {COMMAND_DEADLINE_DEFAULT_MS,COMMAND_DEADLINE_HARD_MS,createCommandDeadline,openProductionBinding,operatorSha256,parseArgs,runEventsHistoryImportProduction} from '../scripts/events-history-import-production.mjs';
 import {PRODUCTION_ACCOUNT_ID} from '../scripts/published-epg-production.mjs';
 
 const SHA=operatorSha256(),GO='https://example.test/owner-go-air720-deadline';
@@ -49,5 +49,45 @@ for(const command of ['status','parity','decisions'])assert.equal(reason([...bas
   await assert.rejects(()=>runEventsHistoryImportProduction({argv:[...base(command),...(command==='listing'?['--kind','baseline']:[]),'--deadline-ms','1000'],env:ENV,fetchImpl:async()=>{calls++;return {ok:true};},commandNow:()=>++ticks===1?0:10**9,out:()=>{}}),error=>error.reason==='command_deadline'&&error.exit===3,command);
   assert.equal(calls,0,command+': nothing was dispatched');
  }
+}
+
+// 4. refined stop mapping: only the refusal itself or a transport error of the command is reported as the deadline
+{
+ let clock=0;const d=createCommandDeadline({deadlineMs:1000,now:()=>clock});
+ const net=Object.assign(new Error('network'),{kind:'network'});
+ assert.equal(d.stopFor(net,'command'),null,'budget not spent: unchanged');
+ clock=1000;
+ assert.equal(d.stopFor(net,'command').reason,'command_deadline','spent + masked transport error');
+ assert.equal(d.stopFor(net,'binding_open').reason,'command_deadline');
+ assert.equal(d.stopFor(net,'local_output'),null,'a local output failure keeps its own meaning');
+ assert.equal(d.stopFor(net,'result_acceptance'),null);
+ const uncertain=Object.assign(new Error('x'),{kind:'write_uncertain'});
+ assert.equal(d.stopFor(uncertain,'command'),null,'write_uncertain is never relabelled');
+ const auth=new (Object.getPrototypeOf(d.stopFor(net,'command')).constructor)('authorization',3);
+ assert.equal(d.stopFor(auth,'command'),null,'an operator stop with its own reason is unchanged');
+}
+
+// 5. the write gate through the real adapter + trackProductionWrites: a write refused by the deadline is a certain non-write
+{
+ const ENV={D1_BACKFILL_ACCOUNT_ID:PRODUCTION_ACCOUNT_ID,D1_BACKFILL_API_TOKEN:'SECRET-TOKEN-VALUE'};
+ let clock=0,calls=0;
+ const deadline=createCommandDeadline({deadlineMs:1000,now:()=>clock});
+ const fetchImpl=deadline.wrapFetch(async()=>{calls++;return {ok:true,status:200,json:async()=>({success:true,result:[{success:true,results:[],meta:{}}]}),text:async()=>JSON.stringify({success:true,result:[{success:true,results:[],meta:{}}]})};});
+ const ctx={writeState:'none'};
+ const opened=openProductionBinding(ENV,fetchImpl,ctx,deadline);
+ await opened.adapter.run('UPDATE t SET a=1');
+ assert.equal(ctx.writeState,'committed');assert.equal(calls,1);
+ clock=1000;
+ await assert.rejects(()=>opened.adapter.run('UPDATE t SET a=2'),error=>error.reason==='command_deadline'&&error.exit===3);
+ assert.equal(calls,1,'the refused write was never dispatched');
+ assert.equal(ctx.writeState,'committed','the refusal does not turn the state into unknown');
+ // no latch: the refusal is the same typed stop again, never write_uncertain
+ await assert.rejects(()=>opened.adapter.run('UPDATE t SET a=3'),error=>error.reason==='command_deadline');
+ // a fresh run refused before any write keeps writeState none
+ let c2=0;const d2=createCommandDeadline({deadlineMs:1,now:()=>c2});const ctx2={writeState:'none'};
+ const o2=openProductionBinding(ENV,d2.wrapFetch(async()=>{throw new Error('must not dispatch');}),ctx2,d2);
+ c2=5;
+ await assert.rejects(()=>o2.adapter.run('UPDATE t SET a=1'),error=>error.reason==='command_deadline');
+ assert.equal(ctx2.writeState,'none');
 }
 console.log('events history command deadline: bounded default, lower-only flag, R2 clamped, D1 never aborted early, nothing dispatched after the deadline');
