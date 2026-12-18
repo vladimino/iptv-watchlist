@@ -14,7 +14,7 @@
 //      the import traversal confirms the same manifest and the same counts.
 //   3. Check a stored acknowledgement before any write. Import one Film at a time, inside the reviewed statement allowance.
 //   4. On consume, apply journal evidence onto the snapshot artifact or throw before the acknowledgement moves.
-//      recovery_intent and deletion stay unresolved. stage and the auxiliary families stay outside this write.
+//      only deletion stays unresolved (retry_or_hold and recovery_intent are applied). stage and the auxiliary families stay outside this write.
 import * as SB from './prediction-shadow-backfill.js';
 import * as L from './prediction-legacy-holder-loader.js';
 import * as MC from './prediction-migration-control.js';
