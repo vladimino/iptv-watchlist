@@ -3,6 +3,10 @@
 // other mode it returns exactly one guard row (rank -1) instead of the legacy rows; name facts are computed once over the union of both role arms; a malformed fact list
 // is an unusable read through the real reader. Offline: scratch sqlite only.
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
+import {scoped} from '../scripts/bundle-scope.mjs';
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
@@ -77,4 +81,12 @@ mode(file, 'canonical');
 // a malformed fact list is an unusable read through the real reader, never a guessed name
 const broken = {DB: d1Standin(file, {rewrite: text => text.split(facts + ' AS name_facts').join("'{bad' AS name_facts")})};
 await assert.rejects(() => catalogEmbeddedCast(broken, [{id: 'tmdb_400'}]), error => error.code === 'canonical_read_unavailable');
+
+// the reader as the Worker bundle scopes it (build.mjs preamble, mirrored by the test loader): the canonical cast read must not die on a missing name
+const ctx = vm.createContext({Response, Request, Headers, URL, URLSearchParams, Date, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, crypto: webcrypto, console});
+vm.runInContext(scoped('src/film-person-authority.js', 'FilmPersonAuthority'), ctx);
+vm.runInContext(catalogReaderScope(ctx), ctx);
+const scopedCast = await vm.runInContext('CanonicalCatalogReader', ctx).catalogEmbeddedCast({DB: d1Standin(file)}, [{id: 'tmdb_400'}]);
+assert.equal(scopedCast.kind, 'fenced');
+assert.ok(scopedCast.cast, 'the scoped canonical cast is served, not canonical_read_unavailable');
 console.log('air764-cast-credit-selection: ok');
