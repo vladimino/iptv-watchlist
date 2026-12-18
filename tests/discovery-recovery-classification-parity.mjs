@@ -30,7 +30,7 @@ const recoverable=(error,hint)=>vm.runInContext('workflowStepRecoverable',contex
 const MESSAGES=[
  // wording the NEW diagnostic classes name: never classified before, or classified as limit_exceeded before
  'D1_ERROR: string or blob too big','D1_ERROR: SQL statement is too long','statement too long','sql statement too large',
- 'D1 DB: result too large','response too big to return','exceeded the maximum response size','response size exceeded',
+ 'D1 DB: result too large','D1_ERROR: D1 DB is overloaded. Too many requests queued.','response too big to return','exceeded the maximum response size','response size exceeded',
  'too many API requests by single worker invocation','D1_ERROR: too many SQL variables at offset 12','too many parameters','Too many bound parameters',
  // wording the old classes already named
  'too many SQL statements in a batch','network connection lost','The operation timed out','subrequest limit','D1 DB reset because its code was updated','overloaded','memory limit exceeded',
@@ -53,7 +53,7 @@ for(const text of MESSAGES)for(const make of SHAPES)for(const hint of [undefined
 }
 // The diagnostic class names the new wording, and only the diagnostic class does.
 const diag=vm.runInContext('workflowFailureDiagnosticClass',context),plain=vm.runInContext('workflowFailureClass',context);
-for(const [text,expected] of [['D1_ERROR: string or blob too big','sql_size_limit'],['statement too long','sql_size_limit'],['D1 DB: result too large','result_size_limit'],['too many API requests by single worker invocation','api_request_limit'],['too many SQL variables','bind_limit']]){
+for(const [text,expected] of [['D1_ERROR: string or blob too big','sql_size_limit'],['statement too long','sql_size_limit'],['D1 DB: result too large','result_size_limit'],['too many API requests by single worker invocation','api_request_limit'],['too many SQL variables','bind_limit'],['D1_ERROR: D1 DB is overloaded. Too many requests queued.','provider_overloaded'],['too busy, too many requests','provider_overloaded']]){
  assert.equal(diag(new Error(text)),expected,text);
  assert.equal(plain(new Error(text)),oldClass(new Error(text)),'recovery class unchanged: '+text);
  named++;
