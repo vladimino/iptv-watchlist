@@ -251,10 +251,6 @@ export const FILES={
  "d1-migration-window-v56.mjs": {
   "suite": "core"
  },
- "d1-migration-window-v58.mjs": {
-  "suite": "core",
-  "note": "AIR-948 CI-3: retain in core. Later guards copy the canonical proof's images at 60, 64 and 66. Raw migrated() replay of 57..67 is a few seconds and is not that operator setup."
- },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
  },
