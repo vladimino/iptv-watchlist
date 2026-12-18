@@ -9,8 +9,37 @@ export function validateArgs({rounds, copies, port, inspector}) {
   if (port === inspector) problems.push('--port and --inspector must differ');
   return problems;
 }
-// A heap sample is valid only when both figures are finite and positive and the committed size is not below the used size.
-export const validSample = sample => !!sample && Number.isFinite(sample.used) && Number.isFinite(sample.total) && sample.used > 0 && sample.total > 0 && sample.total >= sample.used;
+// A heap sample is valid only when used and committed are finite and positive, committed is not below used, and the isolate-accounting fields workerd
+// now returns (embedderHeapUsedSize, backingStorageSize) are finite and not negative. Those two fields are part of the sample: a missing field is invalid.
+const finiteNonNegative = value => Number.isFinite(value) && value >= 0;
+export const validSample = sample => !!sample && Number.isFinite(sample.used) && Number.isFinite(sample.total) && sample.used > 0 && sample.total > 0 && sample.total >= sample.used && finiteNonNegative(sample.embedder) && finiteNonNegative(sample.backing);
+export const isolateAccounted = sample => sample.used + sample.embedder + sample.backing;
+// RSS is sampled from /proc of the workerd isolate process, outside the inspector, so it can move while a request holds the isolate. A sample is valid only as a positive finite byte count.
+export const validRssSample = sample => !!sample && Number.isFinite(sample.rss) && sample.rss > 0;
+export function validateRoundRss(roundSamples, rounds) {
+  const problems = [];
+  if (!Array.isArray(roundSamples) || roundSamples.length !== rounds) return ['expected RSS samples of ' + rounds + ' rounds, got ' + (Array.isArray(roundSamples) ? roundSamples.length : 'none')];
+  roundSamples.forEach((samples, round) => {
+    const list = Array.isArray(samples) ? samples : [];
+    if (!list.some(validRssSample)) problems.push('round ' + round + ' has no valid RSS sample');
+    if (list.some(sample => sample && !validRssSample(sample))) problems.push('round ' + round + ' has an invalid RSS sample');
+  });
+  return problems;
+}
+// A heap snapshot is valid only with a positive node count and a positive retained self-size. Snapshot retained size is after the GC the snapshot forces; it is not a peak.
+export function validateSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return ['no heap snapshot'];
+  const problems = [];
+  if (!Number.isFinite(snapshot.nodes) || !(snapshot.nodes > 0)) problems.push('the heap snapshot has no positive node count');
+  if (!Number.isFinite(snapshot.retainedBytes) || !(snapshot.retainedBytes > 0)) problems.push('the heap snapshot has no positive retained self-size');
+  return problems;
+}
+// Sampling-profile samples (allocation events with size, nodeId, ordinal) are an in-request timeline of allocation volume, not live heap. A profiled run needs at least one sample with a positive size.
+export function validateAllocationSamples(samples) {
+  if (!Array.isArray(samples) || samples.length === 0) return ['the sampling profile has no allocation samples'];
+  if (samples.some(sample => !sample || !Number.isFinite(sample.size) || !(sample.size > 0) || !Number.isFinite(sample.ordinal))) return ['the sampling profile has a malformed allocation sample'];
+  return [];
+}
 // roundSamples[i] is the list of samples taken during round i (null for a call that returned nothing). Every round needs at least one valid sample and no invalid one.
 export function validateRoundSamples(roundSamples, rounds) {
   const problems = [];

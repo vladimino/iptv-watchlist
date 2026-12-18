@@ -1,6 +1,6 @@
 # AIR-764 — offline peak-memory measurement of the canonical Person readers in workerd
 
-16 Dec 2026. **Historical:** the matrix was captured on `main` 30dc31a (schema 81). `main` has moved since (build changes, migration 0082). This is not proof for the current production gate and the matrix was not rerun because `main` moved. Offline. Synthetic data only. No production read or write, no remote binding or credential, no deployment, flag, migration or Task. `person_reader.ready` stays false. This is not production acceptance.
+16 Dec 2026. **Historical:** the matrix was captured on `main` 30dc31a (schema 81). `main` has moved since (build changes, migration 0082). This is not proof for the current production gate and the matrix was not rerun because `main` moved. The current-main remeasurement is [18 Dec 2026](air-764-peak-memory-workerd-2026-12-18.md). Offline. Synthetic data only. No production read or write, no remote binding or credential, no deployment, flag, migration or Task. `person_reader.ready` stays false. This is not production acceptance.
 
 ## What was run
 
