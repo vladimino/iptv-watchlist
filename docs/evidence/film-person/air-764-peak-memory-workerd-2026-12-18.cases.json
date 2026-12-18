@@ -1,5 +1,5 @@
 {
-  "note": "Compact per-case summaries of the 18 Dec 2026 current-main peak-memory matrix. Heap figures of snapshot and profiled runs are not used as peak results.",
+  "note": "Compact per-case summaries of the 18 Dec 2026 current-main peak-memory matrix. Heap figures of snapshot and profiled runs are not used as peak results. The first-matrix canonical E6 six-request isolate recorded 121.4 MiB used / 127.8 accounted; that figure was not reproduced. Three later fresh isolates of the same case are recorded as repeatIsolate 1\u20133.",
   "cases": [
     {
       "case": {
@@ -333,7 +333,9 @@
         "uniqueHolders": 15269
       },
       "settle": null,
-      "snapshot": null
+      "snapshot": null,
+      "firstMatrixIsolate": true,
+      "reproduced": false
     },
     {
       "case": {
@@ -1226,6 +1228,297 @@
           }
         ]
       }
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6",
+        "mode": "canonical",
+        "scenario": "all-concurrent",
+        "rounds": 3,
+        "concurrent": 2,
+        "repeatIsolate": 1
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 2,
+      "samples": 12,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        4,
+        4,
+        4
+      ],
+      "maxSampleGapMs": 3802,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.1,
+      "freshAccountedMiB": 29.4,
+      "peakUsedMiB": 101.9,
+      "peakCommittedMiB": 144.4,
+      "peakEmbedderMiB": 4.2,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 105.7,
+      "freshRssMiB": 192,
+      "peakRssMiB": 766.8,
+      "rssSamples": 1369,
+      "maxRssGapMs": 113,
+      "validRssPerRound": [
+        452,
+        425,
+        492
+      ],
+      "wallMs": [
+        5007,
+        4649,
+        5147
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 4007669,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1175,
+          "msMax": 4982
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 2511361,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 4342,
+          "msMax": 4891
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1582,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "d9715805b892"
+          ],
+          "msMin": 1797,
+          "msMax": 5139
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "94f8a9e61fc5:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "9a202dde9ae3daae",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6",
+        "mode": "canonical",
+        "scenario": "all-concurrent",
+        "rounds": 3,
+        "concurrent": 2,
+        "repeatIsolate": 2
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 2,
+      "samples": 12,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        4,
+        4,
+        4
+      ],
+      "maxSampleGapMs": 4545,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.1,
+      "freshAccountedMiB": 29.4,
+      "peakUsedMiB": 97,
+      "peakCommittedMiB": 146.6,
+      "peakEmbedderMiB": 3.3,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 100.3,
+      "freshRssMiB": 192,
+      "peakRssMiB": 766.7,
+      "rssSamples": 1385,
+      "maxRssGapMs": 112,
+      "validRssPerRound": [
+        492,
+        491,
+        402
+      ],
+      "wallMs": [
+        5192,
+        5161,
+        4424
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 4007669,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1402,
+          "msMax": 5177
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 2511361,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 2557,
+          "msMax": 5081
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1582,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "d9715805b892"
+          ],
+          "msMin": 176,
+          "msMax": 5157
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "82856acc60a8:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "9a202dde9ae3daae",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6",
+        "mode": "canonical",
+        "scenario": "all-concurrent",
+        "rounds": 3,
+        "concurrent": 2,
+        "repeatIsolate": 3
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 2,
+      "samples": 12,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        4,
+        4,
+        4
+      ],
+      "maxSampleGapMs": 3632,
+      "freshUsedMiB": 28.6,
+      "freshCommittedMiB": 32.3,
+      "freshAccountedMiB": 29.4,
+      "peakUsedMiB": 107,
+      "peakCommittedMiB": 142.1,
+      "peakEmbedderMiB": 4.2,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 110.7,
+      "freshRssMiB": 192.4,
+      "peakRssMiB": 784.8,
+      "rssSamples": 1397,
+      "maxRssGapMs": 104,
+      "validRssPerRound": [
+        458,
+        469,
+        470
+      ],
+      "wallMs": [
+        5069,
+        4906,
+        4931
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 4007669,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1114,
+          "msMax": 4843
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 2511361,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 4359,
+          "msMax": 4771
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1582,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "d9715805b892"
+          ],
+          "msMin": 1729,
+          "msMax": 4925
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "dbd2d4d15e46:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "9a202dde9ae3daae",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
     }
   ]
 }
