@@ -3269,6 +3269,9 @@ export const FILES={
  "started-d1-hold-d1.mjs": {
   "suite": "core"
  },
+ "started-closed-carrier-d1.mjs": {
+  "suite": "core"
+ },
  "started-d1.mjs": {
   "suite": "core"
  },
