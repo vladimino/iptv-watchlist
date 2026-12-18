@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import {validateArgs, validSample, validateRoundSamples, validateResults} from '../scripts/cohort-memory-validation.mjs';
 
 const good = (route = '/api/programme', extra = {}) => ({route, status: 200, parsed: true, problems: [], idsHash: 'i1', castHash: 'c1', ...extra});
-const sample = {used: 40e6, total: 60e6};
+const sample = {used: 40e6, total: 60e6, embedder: 2048, backing: 4096};
 
 assert.deepEqual(validateArgs({rounds: 3, copies: 1, port: 8801, inspector: 9241}), []);
 for (const bad of [{rounds: 0}, {rounds: -1}, {rounds: 2.5}, {rounds: NaN}, {copies: 0}, {copies: 'x'}, {port: 80}, {inspector: 70000}, {port: 9241}])
   assert.ok(validateArgs({rounds: 3, copies: 1, port: 8801, inspector: 9241, ...bad}).length > 0, 'rejected ' + JSON.stringify(bad));
 
 assert.equal(validSample(sample), true);
-for (const bad of [null, {used: NaN, total: 1}, {used: 0, total: 5}, {used: 5, total: 0}, {used: 9, total: 5}, {used: Infinity, total: Infinity}, {used: '5', total: '9'}])
+for (const bad of [null, {used: NaN, total: 1, embedder: 0, backing: 0}, {used: 0, total: 5, embedder: 0, backing: 0}, {used: 5, total: 0, embedder: 0, backing: 0}, {used: 9, total: 5, embedder: 0, backing: 0}, {used: Infinity, total: Infinity, embedder: 0, backing: 0}, {used: '5', total: '9', embedder: 0, backing: 0}, {used: 40e6, total: 60e6}, {used: 40e6, total: 60e6, embedder: -1, backing: 0}, {used: 40e6, total: 60e6, embedder: 0, backing: NaN}])
   assert.equal(validSample(bad), false, JSON.stringify(bad));
 
 assert.deepEqual(validateRoundSamples([[sample], [null, sample]], 2), []);
@@ -62,3 +62,19 @@ console.log('cohort-memory-harness-validation: ok');
   assert.deepEqual(cdpFailure('m', {}), []);
   assert.ok(cdpFailure('HeapProfiler.enable', null).length && cdpFailure('HeapProfiler.startSampling', {__cdpError: {code: -32601, message: 'not found'}}).length);
 }
+
+// AIR-764 current-main peak-memory slice: isolate accounting, RSS, snapshot and allocation-sample validators.
+{
+  const {isolateAccounted, validRssSample, validateRoundRss, validateSnapshot, validateAllocationSamples} = await import('../scripts/cohort-memory-validation.mjs');
+  assert.equal(isolateAccounted(sample), 40e6 + 2048 + 4096);
+  assert.equal(validRssSample({rss: 80e6}), true);
+  for (const bad of [null, {rss: 0}, {rss: -1}, {rss: NaN}, {rss: '9'}]) assert.equal(validRssSample(bad), false, JSON.stringify(bad));
+  assert.deepEqual(validateRoundRss([[{rss: 80e6}], [null, {rss: 81e6}]], 2), []);
+  assert.ok(validateRoundRss([[{rss: 80e6}], [null, null]], 2).some(m => /round 1 has no valid RSS/.test(m)));
+  assert.ok(validateRoundRss([[{rss: 80e6}, {rss: 0}]], 1).some(m => /invalid RSS/.test(m)));
+  assert.deepEqual(validateSnapshot({nodes: 10, retainedBytes: 1000}), []);
+  assert.ok(validateSnapshot(null).length && validateSnapshot({nodes: 0, retainedBytes: 1}).length && validateSnapshot({nodes: 1, retainedBytes: 0}).length);
+  assert.deepEqual(validateAllocationSamples([{size: 4096, nodeId: 1, ordinal: 1}]), []);
+  assert.ok(validateAllocationSamples([]).length && validateAllocationSamples([{size: 0, ordinal: 1}]).length && validateAllocationSamples([{size: 10}]).length);
+}
+console.log('cohort-memory-harness-validation isolate/rss/snapshot: ok');
