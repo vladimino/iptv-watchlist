@@ -1,6 +1,6 @@
 # AIR-952: Discovery resource failure of 15 Dec 2026
 
-Read-only (L0) evidence: Workers Logs of Worker `iptv` (line `discovery_workflow_step_failed`) and the `iptv-discovery` Workflow instance list. No chunk, retry, reset, lease change or other production write was made. All times UTC. Version pins and request ids are **not** recorded here (see Gaps).
+Read-only (L0) evidence: Workers Logs of Worker `iptv` (line `discovery_workflow_step_failed`) and the `iptv-discovery` Workflow instance list. No chunk, retry, reset, lease change or other production write was made. All times UTC. For the 15 Dec bursts, version pins and request ids are **not** recorded (see Gaps); the 17 Dec addendum below records the series, programme and Worker version pins it could read.
 
 ## Observed
 
@@ -84,7 +84,34 @@ Provenance of the retained lines: the first two bursts are Workflow series 11, t
 - AIR-720 [#1686](https://github.com/vladimino/iptv-watchlist/pull/1686) (open) is a deadline for the events-history import command, not for the Discovery Workflow. Unrelated.
 - No cap, delay or backoff change is made or proposed here.
 
+### D1 analytics slice for the 17 Dec bursts (one bounded read-only query)
+
+Source: Cloudflare GraphQL analytics `d1AnalyticsAdaptiveGroups` for the production database `iptv`, one query, 17 Dec 2026 18:00-18:15 UTC and 19:15-19:26 UTC, per minute (`count` is queries, `rows` are summed rows read and written). No D1 SQL was run and nothing was written. The figures cover the whole database, all callers together (the Workflow, crons, Producers, UI and others); the analytics carry no caller or statement split, and adaptive groups may be sampled. They show database-wide load, not Discovery's share of it.
+
+| Minute (UTC) | queries | read queries | write queries | rows read | rows written | note |
+| --- | --- | --- | --- | --- | --- | --- |
+| 18:03 | 957 | 923 | 578 | 1.61M | 2.1k | |
+| 18:04 | 1483 | 1402 | 902 | 2.37M | 3.2k | |
+| 18:05 | 1336 | 1272 | 1238 | 4.09M | 4.8k | highest rows read in the slice, no failure line |
+| 18:06 | 1524 | 1442 | 850 | 2.24M | 3.0k | |
+| 18:07 | 1476 | 1403 | 937 | 2.39M | 2.8k | |
+| 18:08 | 920 | 875 | 997 | 2.92M | 3.9k | burst 1 at 18:08:15 |
+| 18:09 | 839 | 792 | 871 | 2.85M | 3.6k | burst 2 at 18:09:45 |
+| 18:10 | 511 | 485 | 242 | 0.07M | 0.9k | |
+| 19:15-19:19 | 1126-1314 | 1059-1266 | 431-727 | 1.2-2.8M | 1.1-2.6k | five quiet-of-failure minutes |
+| 19:20 | 3371 | 3354 | 438 | 2.43M | 1.4k | burst 3 at 19:20:53; about 2.6 to 3 times the preceding minutes' query count, almost all read queries |
+| 19:21 | 2616 | 2636 | 3 | 0.91M | 0 | writes stop; no failure line after 19:20:55 |
+| 19:22-19:25 | 655-763 | 616-724 | 132-330 | 1.7-3.3M | 0.2-1.1k | |
+
+(Minutes not shown: 18:00-18:02 and 18:11-18:14 are 451-1085 queries and fall inside the same range as the rows above.)
+
+Reading, within what these aggregates can carry:
+
+- **Rows read and written do not single out the failing minutes.** Bursts 1 and 2 (18:08, 18:09) read 2.9M and 2.8M rows and wrote 3.9k and 3.6k. The minutes 18:04-18:07, with no failure line, read 2.2-4.1M and wrote 2.8-4.8k, which is as much or more. A volume of rows alone does not explain these two bursts.
+- **Burst 3 coincides with a query-count spike.** At 19:20 the database served 3371 queries, against about 1100-1300 in each of the five minutes before, and almost all of the extra were read queries; at 19:21 the count was still 2616 with three writes. This is a temporal association, not a cause: the analytics do not say whether the spike was Discovery's own retries, a reader or another caller. The failure line at 19:20:53 reports 3841 requests in one invocation, which is the same order as the whole database's minute, so a large part of that minute's traffic may be this invocation; that is not established either.
+- **Attribution is not available from these sources.** Neither Workers Logs nor D1 analytics splits the load by caller or statement. The per-statement attribution is the AIR-946 O5 top-SQL evidence, which was taken on other days. Re-attributing 17 Dec retrospectively would need statement-level telemetry that was not retained, so the attribution is recorded as a **telemetry gap** and no wider sweep is made.
+
 ### Still open
 
-- Attribution of the load behind the overload, and the UI causality of 15 Dec, stay INCONCLUSIVE. The next step is one bounded existing or authorized D1 analytics slice, coordinated with O5, or a recorded telemetry gap; no repeated wide sweep.
+- Attribution of the load behind the overload, and the UI causality of 15 Dec, stay INCONCLUSIVE. The bounded D1 analytics slice above was taken; it shows database-wide load only, and the caller or statement attribution for 17 Dec is a recorded telemetry gap. No repeated wide sweep. A future natural failure is attributable only if statement-level telemetry (the AIR-946 O5 top-SQL read) is taken while it is still retained.
 - The wording of the 15 Dec failures is not retained, so whether a per-invocation limit contributed then cannot be decided.
