@@ -51,37 +51,40 @@ Reading the lines:
 - AIR-946 reconciliation: see the 17 Dec section below. No causal link to any change is claimed.
 - The recovery contract (a foreign unfinished status) is a separate Concept Brief on the card; nothing here changes it.
 
-## 17 Dec 2026: the first failures with the new fingerprint (read-only, L0)
+## 17 Dec 2026: an observed fingerprinted sample (read-only, L0)
 
-Source: Workers Logs of Worker `iptv`, line `discovery_workflow_step_failed`, 17 Dec 2026 00:00-24:00 UTC, read once through the Workers Observability query API (events, no filter beyond service and event name). No Discovery, EPG, TMDB or prediction run, retry, reset, flag, migration or Task was made. This is the first day with the `tokens` fingerprint of PR #1635 in production. Counters are cumulative values of the invocation up to the line; ids are not recorded.
+Source: Workers Logs of Worker `iptv`, line `discovery_workflow_step_failed`, 17 Dec 2026 00:00-24:00 UTC, read through the Workers Observability query API (events, filtered by service and event name only). No Discovery, EPG, TMDB or prediction run, retry, reset, flag, migration or Task was made. This is the observed fingerprinted sample of the `tokens` instrumentation of PR #1635, not a claim that 17 Dec is the first day it existed. Counters are the cumulative meter of the invocation up to the line (see Counter scope above); it spans attempts and steps and is not an authoritative platform budget counter.
 
-| Time (UTC) | Step | Phase | statements | batches | requests | d1Queries | tokens (error / cause) |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 18:08:15 | chunk (cause line) | availability_binding | 1062 | 24 | 338 | 362 | database, overloaded, resource, too_many / same |
-| 18:08:15 | chunk (outer, `discovery_unavailable`) | not logged | 1064 | 24 | 340 | 364 | same |
-| 18:09:45 | chunk (cause line) | replay_assignment | 2137 | 46 | 717 | 763 | same |
-| 18:09:45 | chunk (outer) | not logged | 2139 | 46 | 719 | 765 | same |
-| 19:20:53 | chunk (cause line) | candidate_decision | 6194 | 222 | 3841 | 4063 | same |
-| 19:20:53 | chunk (outer) | not logged | 6197 | 222 | 3844 | 4066 | same |
-| 19:20:55 | owner | n/a | 6199 | 222 | 3846 | 4068 | same |
+Provenance of the retained lines: the first two bursts are Workflow series 11, the last is series 22, all of programme `252e4a3f-9efe-436c-81af-6c0e62cdb98d` on Worker version `0dc5989f-a996-45ea-84c9-3852160bab10`. Seven lines are three failures (one step attempt each), not seven.
 
-Seven lines, three bursts; every line carries the same fingerprint, `database`, `overloaded`, `resource`, `too_many`, on the error and on the cause. The recorded `causeClass` and `class` are `limit_exceeded` on all of them.
+| Time (UTC) | Burst | Step | Failing phase | `class` | `causeClass` | statements | requests | d1Queries |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 18:08:15 | 1 (series 11) | chunk, cause line | availability_binding | limit_exceeded | limit_exceeded | 1062 | 338 | 362 |
+| 18:08:15 | 1 | chunk, outer (`discovery_unavailable`) | not logged | code | limit_exceeded | 1064 | 340 | 364 |
+| 18:09:45 | 2 (series 11) | chunk, cause line | replay_assignment | limit_exceeded | limit_exceeded | 2137 | 717 | 763 |
+| 18:09:45 | 2 | chunk, outer | not logged | code | limit_exceeded | 2139 | 719 | 765 |
+| 19:20:53 | 3 (series 22) | chunk, earliest observed line | candidate_decision | code | limit_exceeded | 6194 | 3841 | 4063 |
+| 19:20:53 | 3 | chunk, outer | not logged | code | limit_exceeded | 6197 | 3844 | 4066 |
+| 19:20:55 | 3 | owner | n/a | code | limit_exceeded | 6199 | 3846 | 4068 |
+
+`class` was `code` on five lines (the typed `discovery_unavailable` wrapper) and `limit_exceeded` on two; `causeClass` was `limit_exceeded` on all seven. Every line carries the same fingerprint `tokens`, `database`, `overloaded`, `resource`, `too_many`, on the error and on the cause. The tokens are fixed-vocabulary hints, not the verbatim message; the exact provider wording is not retained. The `candidate_decision` line of burst 3 is itself the typed wrapper, so it is the earliest observed failure of that burst, not a proven raw primary cause.
 
 ### Reading
 
-- **Provider overload, not a fixed per-invocation budget (for these three bursts).** The wording is the platform's own overload message (`overloaded` with `too many`) three times, at 338, 717 and 3841 requests and 1062, 2137 and 6194 statements. A per-invocation budget would fail at one value; these differ by a factor of about 6 to 11 while the wording is identical. The lowest request count (338) is far below any limit the code or the earlier 15 Dec lines suggest. This does not exclude a per-invocation limit as the cause of the 15 Dec failures: those lines had no fingerprint, and their wording is still unknown.
-- **The `limit_exceeded` class was a labelling artefact.** The recovery classes test `/too many|exceed|limit/` before `/overload/`, so the overload wording was labelled with the generic fallback. Both classes are transient, so recovery eligibility was never affected (see the parity test). The diagnostic class now checks `provider_overloaded` first (this change); the recovery class is untouched.
-- **Natural recovery worked through it.** The Controller recorded on the card that the same programme continued after these failures (recovery ticks `started`, both generations drained, no live lease, remaining 0). That is the durable useful progress of ADR 0261's acceptance. The `same_generation_unfinished` branch itself is not identified in the logs and is not claimed.
-- **Phase usage hints at where the load sits, not why.** Where `phaseUsage` is present, `replay_assignment` is the large phase (889 prepares, 201 requests, 19 batches at 18:09:45; 923 prepares, 207 requests at 18:08:15). A failing phase with one prepare (`availability_binding`) fails under the same wording. So the failure follows the database state at that moment, not the size of the failing phase.
+- **Supported diagnostic interpretation: provider-reported overload.** The earliest lines of the bursts carry the overload fingerprint. That is positive evidence that the platform reported overload; it does not say what loaded the database.
+- **A fixed per-invocation budget is not established, and not excluded.** The cumulative meter (338, 717 and 3841 requests) differs between bursts, but it spans attempts and steps and is not the platform's own budget counter, so the differing values neither rule a budget in nor out (the Counter scope section above and the deployment runbook say the same). No threshold is derived from them.
+- **Load attribution is unknown.** What else was loading the D1 database at these times is not established, and nothing here says whether the failure follows database state, phase size or anything else. `phaseUsage`, where present (`replay_assignment` 889 prepares / 201 requests / 19 batches at 18:09:45), is recorded as a fact, not as an explanation.
+- **The `limit_exceeded` label is a classification-order artefact.** The recovery classes test `/too many|exceed|limit/` before `/overload/`, so overload wording was labelled with the generic fallback. Both classes are transient, so recovery eligibility was never affected (parity test). The diagnostic class now checks `provider_overloaded` first (this change); the recovery class is untouched.
+- **Natural recovery.** The Controller recorded on the card that the same programme continued after these failures and both generations drained with no live lease. The natural comparable-interruption acceptance stands; direct observation of the exact `same_generation_unfinished` branch is not claimed.
 
 ### Reconciliation with AIR-946 and open work (main `3169585`)
 
-- AIR-946 O4a [#1688](https://github.com/vladimino/iptv-watchlist/pull/1688) (open) removes the archive COUNT statements from the two live-ledger reads of interrupted recovery. It reduces D1 statements per recovery read and does not change eligibility; it is the existing candidate for lower D1 pressure and is **not duplicated here**. Whether the reads it removes were part of the load at 18:08-19:20 is not established.
+- AIR-946 O4a [#1688](https://github.com/vladimino/iptv-watchlist/pull/1688) (open) removes the archive COUNT statements from the two live-ledger reads of interrupted recovery. It is separate; this change does not depend on it and does not duplicate it. Whether those reads were part of the load at these times is not established.
 - AIR-946 O5 (`docs/evidence/catalog-enrichment/air-946-o5-cpu-top-sql-2026-12-16.md`) is the D1 top-SQL attribution; this file adds no SQL attribution.
 - AIR-720 [#1686](https://github.com/vladimino/iptv-watchlist/pull/1686) (open) is a deadline for the events-history import command, not for the Discovery Workflow. Unrelated.
-- No cap, delay or backoff change is made or proposed here: the Workflow loop already recovers from this class, and nothing in the data shows the retry cadence causing the overload.
+- No cap, delay or backoff change is made or proposed here.
 
-### Still open (INCONCLUSIVE)
+### Still open
 
-- The cause of the provider overload itself (what else was loading the D1 database at 18:08, 18:09 and 19:20 UTC) and the UI causality of 15 Dec. D1 analytics for those minutes (rows read/written, query duration) would be the next read-only evidence; it has not been taken.
-- The wording of the 15 Dec failures. Whether a per-invocation limit contributed then cannot be decided from the retained lines.
+- Attribution of the load behind the overload, and the UI causality of 15 Dec, stay INCONCLUSIVE. The next step is one bounded existing or authorized D1 analytics slice, coordinated with O5, or a recorded telemetry gap; no repeated wide sweep.
+- The wording of the 15 Dec failures is not retained, so whether a per-invocation limit contributed then cannot be decided.

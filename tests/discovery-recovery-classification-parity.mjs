@@ -72,5 +72,13 @@ const tokens=vm.runInContext('workflowFailureTokens',context);
  assert.equal(JSON.stringify(tokens(null)),'[]');
  assert.equal(recoverable(wrapped,false),oldRecoverable(wrapped,false),'tokens do not change the recovery verdict');
 }
+// AIR-952: the log contract for a wrapped failure: the outer typed code is kept (`code`), the cause is named `provider_overloaded`, and the recovery verdict equals the old one.
+{
+ const wrapped=Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable',cause:new Error('D1_ERROR: D1 DB is overloaded. Too many requests queued.')});
+ assert.equal(diag(wrapped),'code','the typed wrapper code is preserved');
+ assert.equal(diag(wrapped.cause),'provider_overloaded','the cause is named by the diagnostic class');
+ assert.equal(plain(wrapped.cause),'limit_exceeded','the recovery class of the cause is unchanged');
+ assert.equal(recoverable(wrapped,false),oldRecoverable(wrapped,false),'recovery verdict unchanged');
+}
 console.log(JSON.stringify({checked,named}));
 console.log('discovery recovery classification parity ok');
