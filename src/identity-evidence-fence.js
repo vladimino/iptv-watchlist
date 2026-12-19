@@ -8,7 +8,7 @@
 //   (`ineligible` for a history effect that states no checked identity, `rootless` for a claim handed over without its page-check root). A valid duplicate names its existing key (`evidence`).
 // - The statements are built here so that only this module and src/identity-evidence-writer.js name the witness and control tables. Nothing here reads the ledger to decide anything (ADR 0213 decision 8).
 // - Fence-aware paths never run `PRAGMA defer_foreign_keys = off`: it would discard the very violation that rejects an orphan witness.
-import {database,failed,one,reuseSchemaFact} from './film-person-authority.js';
+import {database,failed,many,one,reuseSchemaFact} from './film-person-authority.js';
 
 export const FENCE_SCHEMA=56;
 export const FENCED_WRITERS=Object.freeze(['discovery_decision','discovery_owner','claim_alias_bridge']);
@@ -30,8 +30,21 @@ export const FENCE_TRIGGERS=Object.freeze(['discovery_decision_history_commit_fe
 export const FENCE_GATE_TRIGGER='identity_evidence_writer_change_fence_gate';
 
 const HEX64=/^[0-9a-f]{64}$/;
-// AIR-968: one sqlite_master scan plus the contract version. The previous statement scanned the catalog twice. Classification is unchanged.
-export const FENCE_STATUS_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version, COALESCE(SUM(CASE WHEN type='table' AND name LIKE 'identity_evidence_writer%' THEN 1 ELSE 0 END),0) AS control, COALESCE(SUM(CASE WHEN type='table' AND name LIKE 'identity_evidence_commit_%' THEN 1 ELSE 0 END),0) AS fence FROM sqlite_master";
+// AIR-968: one sqlite_master scan of the fence and control table names. The previous statement scanned the catalog twice.
+// The historical Letterboxd claim operator audits SELECT lists and refuses SUM/CASE expressions, so the names stay a simple column
+// and `readFenceStatus` counts the same LIKE prefixes in process. Classification is unchanged.
+export const FENCE_STATUS_SQL="SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'identity_evidence_writer%' OR name LIKE 'identity_evidence_commit_%')";
+const FENCE_VERSION_SQL='SELECT version FROM schema_contract WHERE id=1';
+// SQLite LIKE: `%` and `_` are wildcards, ASCII letters are case-insensitive, and there is no default ESCAPE.
+const sqliteLike=(value,pattern)=>{
+ let source='^';
+ for(const char of pattern){
+  if(char==='%')source+='.*';
+  else if(char==='_')source+='.';
+  else source+=char.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+ }
+ return new RegExp(source+'$','i').test(String(value??''));
+};
 const WITNESS='INSERT INTO identity_evidence_commit_witness (effect_kind,ref1,ref2,ref3,payload,writer,control_generation,mode,exempt_reason,key1,key2)';
 const ACTIVE="c.writer=? AND c.state IN ('pending','on')";
 
@@ -42,12 +55,17 @@ export async function readFenceStatus(env){
  return reuseSchemaFact(env,'identity_evidence_fence',async()=>{
   const db=database(env);
   if(!db)throw failed('film_person_unavailable');
-  let row;
-  try{row=await one(db,FENCE_STATUS_SQL);}catch(error){throw failed('film_person_unavailable',error);}
-  const version=Number(row?.version),tables=Number(row?.fence),control=Number(row?.control)===2;
-  if(tables===2&&control&&version>=FENCE_SCHEMA)return {control:'ready',fence:true};
-  if(tables===0&&Number.isFinite(version)&&version<FENCE_SCHEMA)return {control:control?'ready':'absent',fence:false};
-  throw failed('film_person_unavailable',new Error('identity_evidence_fence_inconsistent_at_schema_'+row?.version));
+  let version,rows;
+  try{
+   version=(await one(db,FENCE_VERSION_SQL))?.version;
+   rows=await many(db,FENCE_STATUS_SQL);
+  }catch(error){throw failed('film_person_unavailable',error);}
+  const names=rows.map(row=>row?.name);
+  const tables=names.filter(name=>sqliteLike(name,'identity_evidence_commit_%')).length,control=names.filter(name=>sqliteLike(name,'identity_evidence_writer%')).length===2;
+  const numeric=Number(version);
+  if(tables===2&&control&&numeric>=FENCE_SCHEMA)return {control:'ready',fence:true};
+  if(tables===0&&Number.isFinite(numeric)&&numeric<FENCE_SCHEMA)return {control:control?'ready':'absent',fence:false};
+  throw failed('film_person_unavailable',new Error('identity_evidence_fence_inconsistent_at_schema_'+version));
  },value=>value?.fence===true&&value?.control==='ready');
 }
 

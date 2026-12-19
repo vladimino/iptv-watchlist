@@ -659,9 +659,13 @@ const archiveStop=nested(streamed.file,text=>/residence='archive'/.test(text)&&/
 await assert.rejects(()=>Authority.streamActiveLedger(envFor(archiveStop.db),()=>{},archiveStop.budget),error=>error.code==='footer_source_timeout');
 assert.equal(archiveStop.later.some(text=>/unreferenced|discovery_segment/.test(text)),false,'expiry during the archive-only count starts neither the unreferenced nor the segment count');
 let inventories=0;
-const closing=nested(streamed.file,text=>{if(!/sqlite_master/.test(text))return false;inventories++;return inventories===2;},'closing inventory');
+const inventoryCount=d1Standin(streamed.file,{onQuery(sql){if(/sqlite_master/.test(String(sql)))inventories++;}});
+assert.equal((await Authority.streamActiveLedger(envFor(inventoryCount),()=>{})).handled,true);
+assert.equal(inventories,1,'a status walk inventories sqlite_master once: the closing authority reuses the opening inventory');
+let markers=0;
+const closing=nested(streamed.file,text=>{if(!/FROM discovery_authority WHERE id=1/.test(text))return false;markers++;return markers===2;},'closing marker');
 await assert.rejects(()=>Authority.streamActiveLedger(envFor(closing.db),()=>{},closing.budget),error=>error.code==='footer_source_timeout');
-assert.deepEqual(closing.later,[],'expiry during the closing inventory starts no schema, marker or transfer read');
+assert.deepEqual(closing.later,[],'expiry during the closing marker read starts no transfer read');
 const decisionStop=nested(streamed.file,text=>/FROM discovery_decision/.test(text),'last page query');
 await assert.rejects(()=>Authority.streamActiveLedger(envFor(decisionStop.db),()=>{},decisionStop.budget),error=>error.code==='footer_source_timeout');
 assert.equal(decisionStop.later.some(text=>/sqlite_master|schema_contract|discovery_authority|discovery_transfer/.test(text)),false,'expiry during the final page decision query starts no closing authority read');

@@ -10,6 +10,7 @@ import {FENCE_STATUS_SQL,readFenceStatus} from '../src/identity-evidence-fence.j
 import {createGateReuse} from '../src/film-person-authority.js';
 import * as Ack from '../src/watchlist-discovery-ack.js';
 import * as Watchlist from '../src/watchlist-d1.js';
+import {boundedBinding,newReadBudget} from '../scripts/letterboxd-claim-historical-production.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
@@ -49,6 +50,16 @@ const names=(file,sqlText)=>{
  return JSON.parse(result.stdout).map(row=>row.name).sort();
 };
 assert.deepEqual(names(current,DISCOVERY_INVENTORY_SQL),names(current,previousInventory),'the one-scan inventory returns the same names');
+const previousFenceRow=JSON.parse(sqliteSync(['-json',current],{input:previousFence+';',encoding:'utf8'}).stdout)[0];
+const fenceNames=names(current,FENCE_STATUS_SQL);
+assert.equal(fenceNames.filter(name=>/^identity_evidence_writer/i.test(name)).length,Number(previousFenceRow.control),'the one-scan fence probe returns the same control-table count');
+assert.equal(fenceNames.filter(name=>/^identity_evidence_commit_./i.test(name)).length,Number(previousFenceRow.fence),'the one-scan fence probe returns the same fence-table count');
+{
+ const bound=boundedBinding(d1Standin(current),newReadBudget(4));
+ const listed=await bound.prepare(FENCE_STATUS_SQL).bind().all();
+ assert.deepEqual(listed.results.map(row=>row.name).sort(),fenceNames,'the historical claim operator accepts the one-scan fence name probe');
+ await assert.rejects(()=>bound.prepare("SELECT (SELECT version FROM schema_contract WHERE id=1) AS version, COALESCE(SUM(CASE WHEN type='table' AND name LIKE 'identity_evidence_writer%' THEN 1 ELSE 0 END),0) AS control, COALESCE(SUM(CASE WHEN type='table' AND name LIKE 'identity_evidence_commit_%' THEN 1 ELSE 0 END),0) AS fence FROM sqlite_master").bind().all(),error=>error.code==='read_unaudited_statement','a SUM/CASE fence rewrite is refused by the operator audit');
+}
 
 const countQueries=(file,match)=>{
  const seen=[];
@@ -213,7 +224,7 @@ const inventoryMatch=sql=>/sqlite_master/.test(sql)&&/discovery/.test(sql);
 assert.match(fs.readFileSync('src/worker.js','utf8'),/async fetch\(request,env,execution\)\{return observeUserRead/);
 assert.doesNotMatch(fs.readFileSync('src/discovery.js','utf8'),/withOperationGateReuse/);
 assert.match(fs.readFileSync('scripts/bundle-scope.mjs','utf8'),/createGateReuse,peekSchemaFact,rememberSchemaFact\}=FilmPersonAuthority/);
-assert.match(fs.readFileSync('scripts/bundle-scope.mjs','utf8'),/reuseSchemaFact\}=FilmPersonAuthority/);
+assert.match(fs.readFileSync('scripts/bundle-scope.mjs','utf8'),/many,one,reuseSchemaFact\}=FilmPersonAuthority/);
 assert.match(fs.readFileSync('build.mjs','utf8'),/withAckSchemaScope\}=WatchlistDiscoveryAck/);
 
 console.log('air-968-schema-probes: ok');

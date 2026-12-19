@@ -17,7 +17,7 @@ The earlier scratch catalog had 1,012 `sqlite_master` rows. Sampled rows read di
 | Enrichment capability | 13,131 | 13.39M | `src/catalog-enrichment-store.js` `CAPABILITY_SQL` | Retain remaining. Positive reuse already exists inside drain `gateReuse`; the control row stays fresh |
 | Film/Person table inventory | 12,685 | 12.85M | `src/film-person-authority.js` | Retain remaining. Positive reuse already exists; marker, fence and baseline stay fresh |
 | Enrichment state INSERT/UPDATE | 10,859 + 8,425 | 12.60M + 11.60M | Catalog Enrichment state checks | Retain here. AIR-814 owns Enrichment; this slice does not change those writers |
-| Identity-evidence fence status | 5,096 | 10.33M | `src/identity-evidence-fence.js` `readFenceStatus`; previous SQL was two catalog scans | One scan. A ready answer is reused when a scope is already present |
+| Identity-evidence fence status | 5,096 | 10.33M | `src/identity-evidence-fence.js` `readFenceStatus`; previous SQL was two catalog scans | One scan of the matching table names, then the same LIKE counts. A ready answer is reused when a scope is already present. The historical Letterboxd claim operator refuses a `SUM`/`CASE` rewrite |
 | Person object catalogue | 7,623 | 7.72M | `src/canonical-person-key.js` | Retain remaining. A complete answer is already reused; Person writes stay with AIR-964 |
 
 Families named on the card but absent from the 18 Dec top-12 by rows read — residual archive count, state/runnable counts, `published_epg_show` full reads/deletes, bulk `film_external_id` lookups, health/monitor polls — were below 7.72M that day. Archive-count work already delivered in #1571/#1688 was not repeated. Disposition: not material on that window, or unknown beyond the top-12.
@@ -26,7 +26,7 @@ Open PRs at inspection: #1705 AIR-967, #1704 AIR-964 evidence, #1703 AIR-969 evi
 
 ## What changed
 
-The Discovery inventory `UNION ALL` and the fence-status pair of scalar `COUNT(*)` subqueries each scanned `sqlite_master` twice. Each now scans once and returns the same names or counts.
+The Discovery inventory `UNION ALL` and the fence-status pair of scalar `COUNT(*)` subqueries each scanned `sqlite_master` twice. Each now scans once and returns the same names or counts. The fence probe lists the matching table names; `readFenceStatus` applies the previous `LIKE` prefixes. A `SUM`/`CASE` one-row rewrite is not used: the historical Letterboxd claim operator audits SELECT lists and refused that statement as `read_unaudited_statement`.
 
 A complete installed Discovery schema, a ready fence schema, a complete acknowledgement catalogue and an exact wake object set only move forward. Those positive answers are kept for the existing 5 s operation-scoped `gateReuse` TTL. Absent, partial, malformed and unreadable answers are not kept. Without a scope the behaviour stays a fresh probe, except for the local read/ack scopes above.
 
@@ -36,6 +36,6 @@ No new cache, registry, queue, flag or monitor.
 
 ## Tests
 
-`tests/air-968-schema-probes.mjs` pins the previous two-scan plans, the new one-scan plans, identical Discovery inventory names, reuse only with a scope, a Discovery film-admission read that inventories once, fresh marker/generation/hold, TTL expiry, absent and partial schemas, fence ready/absent/damaged, acknowledgement reuse with a fresh malformed wake mode, an acknowledgement operation that does not leak a scope onto the caller env, and wake catalogue reuse across promotions.
+`tests/air-968-schema-probes.mjs` pins the previous two-scan plans, the new one-scan plans, identical Discovery inventory names, identical fence LIKE counts, acceptance of the fence name probe by the historical Letterboxd claim operator audit, reuse only with a scope, a Discovery film-admission read that inventories once, fresh marker/generation/hold, TTL expiry, absent and partial schemas, fence ready/absent/damaged, acknowledgement reuse with a fresh malformed wake mode, an acknowledgement operation that does not leak a scope onto the caller env, and wake catalogue reuse across promotions. `tests/letterboxd-claim-historical-production.mjs` remains the operator apply proof. `tests/discovery-authority.mjs` pins that a status walk inventories `sqlite_master` once and that expiry during the closing marker read starts no transfer read.
 
 Offline statement plans are not billed rows. Production effect is for a later natural window after deploy.
