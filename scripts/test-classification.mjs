@@ -2251,6 +2251,9 @@ export const FILES={
  "film-prediction-admission-policy-parity.mjs": {
   "suite": "core"
  },
+ "film-prediction-admission-provider.mjs": {
+  "suite": "core"
+ },
  "film-prediction-bounded-admission-order.mjs": {
   "suite": "core"
  },

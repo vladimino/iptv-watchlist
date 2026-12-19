@@ -1,0 +1,95 @@
+// AIR-896: the DORMANT concrete admission provider (src/film-prediction-admission-provider.js) on the real migrated schema (prefix through 0083) and the real P5 planner. L0, reads only.
+// Fixtures that do not depend on an owner schema choice: structural eligibility (trusted claim, lid-only, conflicting, untrusted, redirected, retired, restored), typed unknown eligibility with no policy relation,
+// a policy relation labelled as an ASSUMED owner shape (a fixture table, not a schema), the nullable admission clock (unknown by default; known only through a route discriminator; 0 to 1 attach, late settlement,
+// pair dedup, merge survivor), one row per Film, indexed plans, and the planner keyset over the provider.
+import assert from 'node:assert/strict';
+import {migrated, sql} from './prediction-d1-flow-lib.mjs';
+import {d1Standin} from './d1-standin.mjs';
+import {planOf} from './film-discovery-order-reader-lib.mjs';
+import * as S from '../src/film-prediction-selection.js';
+import {DISCOVERY_ORDER_EXPR} from '../src/film-discovery-order.js';
+import {admissionProvider, admissionClockSql} from '../src/film-prediction-admission-provider.js';
+
+const file = migrated(83);
+const triggers = sql(file, "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='canonical_write_receipt'").map(row => row.name);
+for (const name of triggers) sql(file, `DROP TRIGGER ${name}`); // fixture only: applied rows are inserted directly
+const film = (id, at) => sql(file, `INSERT INTO film (id,contract_version,updated_at,discovered_at_ms) VALUES ('${id}',1,'t',${at})`);
+const claim = (id, scheme, value, trusted, conflicting) => sql(file, `INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('${id}','${scheme}','${value}',${trusted},${conflicting},'{}')`);
+const receipt = (id, key, rev0, rev1, at, origin = 'fixture_route') => sql(file, `INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,applied_revision,marker_generation,state,attempts,created_at,updated_at,settled_at) VALUES ('${key}','film_admission','${origin}','film','${id}','${'a'.repeat(64)}',${rev0},${rev1},1,'applied',1,'${at}','${at}','${at}')`);
+
+film('film:ok', 100); claim('film:ok', 'tmdb', '1', 1, 0);
+film('film:lidonly', 90);
+film('film:conflict', 80); claim('film:conflict', 'tmdb', '2', 1, 0); claim('film:conflict', 'letterboxd', 'x', 0, 1);
+film('film:untrusted', 70); claim('film:untrusted', 'tmdb', '3', 0, 0);
+film('film:redirected', 60); claim('film:redirected', 'tmdb', '4', 1, 0); sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:redirected','film:ok','t')");
+film('film:docu', 50); claim('film:docu', 'tmdb', '5', 1, 0);
+film('film:ambig', 40); claim('film:ambig', 'tmdb', '6', 1, 0);
+film('film:nopolicy', 30); claim('film:nopolicy', 'tmdb', '7', 1, 0);
+const retire = (id, movie, seq) => sql(file, `INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r:${id}','${id}','retire','L${movie}','${movie}','${Number(movie)+100}',json('{}'),json('{"by":"owner","at":"t","source":"s"}'),'owner_request','{}','t')`);
+film('film:retired', 20); claim('film:retired', 'tmdb', '8', 1, 0); retire('film:retired', '8');
+film('film:restored', 10); claim('film:restored', 'tmdb', '9', 1, 0); retire('film:restored', '9');
+sql(file, "INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,supersedes_seq,payload_json,recorded_at) VALUES ('s:r','film:restored','restore','L9','9','109',json('{}'),json('{\"by\":\"owner\",\"at\":\"t\",\"source\":\"s\"}'),'owner_request',(SELECT seq FROM tmdb_retirement_decision WHERE film_id='film:restored' AND kind='retire'),'{}','t')");
+// ASSUMED owner shape of the policy relation: a fixture table, not a schema.
+sql(file, "CREATE TABLE policy_fixture (film_id TEXT PRIMARY KEY, policy_class TEXT NOT NULL)");
+for (const [id, c] of [['film:ok', 'clear'], ['film:docu', 'documentary'], ['film:ambig', 'ambiguous'], ['film:retired', 'clear'], ['film:restored', 'clear'], ['film:redirected', 'clear']]) sql(file, `INSERT INTO policy_fixture VALUES ('${id}','${c}')`);
+
+const run = provider => Object.fromEntries(sql(file, provider.sql).map(row => [row.film_id, row]));
+const policy = {sql: 'SELECT film_id, policy_class FROM policy_fixture'};
+
+// 1. No policy relation: structural failures are known exclusions, structurally clean Films are typed UNKNOWN (NULL, flagged), never 1.
+{
+  const rows = run(admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR}));
+  for (const id of ['film:lidonly', 'film:conflict', 'film:untrusted', 'film:redirected', 'film:retired']) assert.deepEqual([rows[id].eligible, rows[id].eligibility_unknown], [0, 0], id);
+  for (const id of ['film:ok', 'film:docu', 'film:ambig', 'film:nopolicy', 'film:restored']) assert.deepEqual([rows[id].eligible, rows[id].eligibility_unknown], [null, 1], id);
+}
+// 2. With the assumed policy relation: documentary excluded; clear and ambiguous eligible (no new ban); a Film missing from the relation unknown; a retired Film restored is structurally eligible.
+{
+  const rows = run(admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy}));
+  assert.deepEqual(Object.fromEntries(Object.entries(rows).map(([id, r]) => [id, r.eligible])), {
+    'film:ok': 1, 'film:lidonly': 0, 'film:conflict': 0, 'film:untrusted': 0, 'film:redirected': 0, 'film:docu': 0, 'film:ambig': 1, 'film:nopolicy': null, 'film:retired': 0, 'film:restored': 1});
+  assert.equal(rows['film:nopolicy'].eligibility_unknown, 1);
+  assert.equal(rows['film:docu'].eligibility_unknown, 0, 'a known exclusion is not an unknown');
+  assert.equal(sql(file, `SELECT COUNT(*) AS n FROM (${admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy}).sql}) GROUP BY film_id HAVING n>1`).length, 0, 'one row per Film');
+}
+// 3. The admission clock: unknown for everyone by default, whatever the receipts say.
+film('film:mint', 15); receipt('film:mint', 'q1', 0, 1, '2026-12-01T10:00:00.000Z');
+film('film:attach', 14); receipt('film:attach', 'q2', 0, 1, '2026-12-02T10:00:00.000Z', 'other_route'); // an attach 0 to 1 is shaped like a mint
+film('film:late', 13); receipt('film:late', 'q3', 0, 1, '2026-12-03T10:00:00.000Z'); receipt('film:late', 'q3b', 1, 2, '2026-12-09T10:00:00.000Z');
+film('film:pair', 12); receipt('film:pair', 'q4a', 0, 1, '2026-12-04T10:00:00.000Z'); receipt('film:pair', 'q4b', 0, 1, '2026-12-04T10:00:05.000Z');
+film('film:loser', 11); receipt('film:loser', 'q5', 0, 1, '2026-11-01T10:00:00.000Z');
+film('film:survivor', 10.5 | 0); receipt('film:survivor', 'q6', 3, 4, '2026-12-05T10:00:00.000Z');
+sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loser','film:survivor','t')");
+{
+  const rows = run(admissionClockSql());
+  assert.ok(Object.values(rows).every(row => row.admitted_ms === null), 'unknown for every Film without a discriminator');
+}
+// 4. Known only through a route discriminator (a FIXTURE: the real discriminator is Admission's). Later settlement, attach, pair and merge are not the creation.
+{
+  const rows = run(admissionClockSql({discriminators: [{route: 'fixture_route', sql: "w.origin='fixture_route' AND w.planned_revision=0 AND w.applied_revision=1"}]}));
+  const ms = text => Date.parse(text);
+  assert.equal(rows['film:mint'].admitted_ms, ms('2026-12-01T10:00:00.000Z'));
+  assert.equal(rows['film:attach'].admitted_ms, null, 'another route stays unknown');
+  assert.equal(rows['film:late'].admitted_ms, ms('2026-12-03T10:00:00.000Z'), 'the first settlement, never the later one');
+  assert.equal(rows['film:pair'].admitted_ms, ms('2026-12-04T10:00:00.000Z'), 'a pair of receipts gives one deterministic time');
+  assert.equal(rows['film:survivor'].admitted_ms, null, 'a survivor with its own non-mint receipt does not inherit the loser time');
+  assert.equal(rows['film:loser'].admitted_ms, ms('2026-11-01T10:00:00.000Z'), 'the loser keeps its own, and it is a redirect source so it is not eligible');
+  assert.equal(sql(file, `SELECT COUNT(*) AS n FROM (${admissionClockSql({discriminators: [{route: 'fixture_route', sql: '1'}]}).sql}) GROUP BY film_id HAVING n>1`).length, 0);
+}
+// 5. Indexed plans: every correlated read is a SEARCH by Film id; no scan of a fact table.
+{
+  const text = admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy}).sql + " WHERE f.id='film:ok'";
+  const plan = planOf(file, text).split('\n').filter(line => /SEARCH|SCAN/.test(line)).join('\n');
+  assert.ok(!/SCAN (film_external_id|film_redirect|tmdb_retirement_decision)/.test(plan), plan);
+  const clock = planOf(file, admissionClockSql({discriminators: [{route: 'fixture_route', sql: '1'}]}).sql + " WHERE f.id='film:ok'");
+  assert.match(clock, /canonical_write_receipt_target/);
+}
+// 6. The real planner over the provider: keyset order equals the oracle among known-eligible Films; unknown eligibility is not selected as eligible (typed unknown is the planner's next step).
+{
+  const context = {now: Date.parse('2026-12-19T00:00:00Z'), profileHash: 'a'.repeat(64), profileVersion: 1, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1};
+  const verdictOf = async facts => new Map(facts.map(f => [f.filmId, {verdict: 'compatible', migration: false}]));
+  const planner = S.createSelectionPlanner(d1Standin(file), {providers: {admission: admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy})}, verdictOf, pageSize: 2});
+  const out = await planner.select({size: 50, context});
+  const expected = sql(file, `SELECT film_id FROM (${admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy}).sql}) WHERE eligible=1 ORDER BY discovered_ms DESC, film_id`).map(row => row.film_id);
+  assert.deepEqual([...out.ids].sort(), [...expected].sort(), 'the planner selects exactly the known-eligible Films');
+}
+console.log('film-prediction-admission-provider: ok');
