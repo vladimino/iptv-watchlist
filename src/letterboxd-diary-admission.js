@@ -73,7 +73,7 @@
 // unreachable and the live Diary bridge is unchanged.
 import {allowedHop,isChallenge,isFilmPage,pageEvidence} from './letterboxd-identity.js';
 import {PAGE_CHECK_ROUTES,identityEvidenceStatus,planIdentityEvidence,readEvidence} from './identity-evidence.js';
-import {movieDetailAgrees,pageTmdbObservation} from './domain/letterboxd-rated-admission.js';
+import {movieDetailAgrees,pageTmdbObservation,tvDetailAgrees} from './domain/letterboxd-rated-admission.js';
 import {attachRoot} from './domain/letterboxd-attach-root.js';
 import {SYSTEMIC,admitUnified,evidenceFault,keyOfScheme,verifiedPair} from './film-admission-unified.js';
 import {recordRefusal as recordTypedRefusal} from './identity-evidence-refusal.js';
@@ -163,21 +163,21 @@ async function classifyDiaryPage({lid,slug,page},tools){
  // The strict raw TMDB observation of the page (`pageTmdbObservation`): a malformed or doubled raw data-tmdb-id
  // or data-tmdb-type anywhere refuses even beside a valid parsed one; the Diary reason names are preserved.
  const observed=pageTmdbObservation({html},evidence);
- if(observed.state==='tmdb_tv')return conflict('mismatch','tmdb_not_movie');
- if(observed.state!=='page_movie'){
+ if(observed.state!=='page_movie'&&observed.state!=='page_tv'){
   if(evidence.tmdbIds.length>1)return conflict('ambiguous','tmdb_multiple');
-  if(!evidence.tmdbIds.length)return unreadable('tmdb_missing');
-  if(!(evidence.tmdbTypes.length===1&&evidence.tmdbTypes[0]==='movie'))return evidence.tmdbTypes.length?conflict('mismatch','tmdb_not_movie'):unreadable('tmdb_type_missing');
-  return conflict('mismatch','tmdb_malformed');
+  if(!evidence.tmdbIds.length&&observed.state==='tmdb_unreadable')return unreadable('tmdb_missing');
+  if(observed.state==='tmdb_tv')return conflict('mismatch','tmdb_not_movie');
+  if(!(evidence.tmdbTypes.length===1&&evidence.tmdbTypes[0]==='movie')&&observed.state!=='page_tv')return evidence.tmdbTypes.length?conflict('mismatch','tmdb_not_movie'):unreadable('tmdb_type_missing');
+  return conflict('mismatch',observed.state==='tmdb_unreadable'?'tmdb_malformed':(observed.outcome||'tmdb_malformed'));
  }
  if(!evidence.title)return unreadable('title_missing');
  if(evidence.years.length!==1)return unreadable(evidence.years.length?'page_year_inconsistent':'page_year_missing');
- return {state:'page_ok',tmdb:observed.tmdbId,title:evidence.title,year:evidence.years[0],path:evidence.path};
+ return {state:'page_ok',tmdb:observed.tmdbId,scheme:observed.state==='page_tv'?'tmdb_tv':'tmdb',title:evidence.title,year:evidence.years[0],path:evidence.path};
 }
 
 // The TMDB half: the movie document of the id the page named must agree with the page (id, not TV, title and year). The caller passes the
 // transport answer; a non-document answer is typed by the same stops as the page. -> {state:'detail_ok'} | a typed verdict.
-function classifyDiaryDetail({tmdb,title,year,detail}){
+function classifyDiaryDetail({tmdb,title,year,detail,scheme='tmdb'}){
  if(!plain(detail))return unreadable('answer_not_an_object');
  // a refusal answer is intercepted by the caller (it knows the lid and the rule): reaching here is an unknown shape, fail closed
  if(detail.kind==='refusal')return unreadable('answer_shape_unknown');
@@ -187,7 +187,7 @@ function classifyDiaryDetail({tmdb,title,year,detail}){
  if(stopped)return stopped.state==='unresolved'&&stopped.answerClass==='not_found'?unresolved('not_found','not_found','gone'):stopped;
  if(detail.status!==200)return unreadable('tmdb_failed');
  if(!plain(detail.detail))return unreadable('detail_missing');
- const agree=movieDetailAgrees(detail.detail,tmdb,title,year);
+ const agree=scheme==='tmdb_tv'?tvDetailAgrees(detail.detail,tmdb,title,year):movieDetailAgrees(detail.detail,tmdb,title,year);
  if(!agree.ok)return agree.reason==='detail_missing'?unreadable('detail_missing'):conflict('mismatch',agree.reason);
  return {state:'detail_ok'};
 }
@@ -201,8 +201,8 @@ async function refusalVerdict(answer,lid){
 
 // The causal root of one verified Diary check: the ONE common attach root (ADR 0217 decision 8b), plus the legacy Diary page-check
 // digest kept as route provenance only. -> {root, legacyDigest} | null (no root, no proof: never a legacy fallback).
-async function proofRootOf({lid,slug,path,tmdb,title,year,finalUrl,detail}){
- const root=await attachRoot({lid,slug,path,tmdb,title,year,finalUrl,detail});
+async function proofRootOf({lid,slug,path,tmdb,title,year,finalUrl,detail,scheme='tmdb'}){
+ const root=await attachRoot({lid,slug,path,tmdb,title,year,finalUrl,detail,scheme});
  if(!root)return null;
  const legacyDigest=await sha256({lid,slug,path,tmdb,title,year,source:'letterboxd_diary_page'});
  return {root:root.root,legacyDigest};
@@ -220,11 +220,11 @@ export async function classifyDiaryCheck({lid,slug,page,detail}={},{tools,now}={
  if(seen.state==='refused')return seen;
  if(seen.state!=='page_ok')return seen;
  if(plain(detail)&&detail.kind==='refusal')return refusalVerdict(detail,lid);
- const agreed=classifyDiaryDetail({tmdb:seen.tmdb,title:seen.title,year:seen.year,detail});
+ const agreed=classifyDiaryDetail({tmdb:seen.tmdb,title:seen.title,year:seen.year,detail,scheme:seen.scheme});
  if(agreed.state!=='detail_ok')return agreed;
- const rooted=await proofRootOf({lid,slug,path:seen.path,tmdb:seen.tmdb,title:seen.title,year:seen.year,finalUrl:String(page.finalUrl??''),detail:detail.detail});
+ const rooted=await proofRootOf({lid,slug,path:seen.path,tmdb:seen.tmdb,title:seen.title,year:seen.year,finalUrl:String(page.finalUrl??''),detail:detail.detail,scheme:seen.scheme});
  if(!rooted)return unreadable('proof_root_unavailable');
- return {state:'verified',lid,slug,tmdb:seen.tmdb,path:seen.path,title:seen.title,year:seen.year,proofDigest:rooted.root,legacyDigest:rooted.legacyDigest,observedAt:typeof now==='string'?now:clockOf(now)()};
+ return {state:'verified',lid,slug,tmdb:seen.tmdb,scheme:seen.scheme||'tmdb',path:seen.path,title:seen.title,year:seen.year,proofDigest:rooted.root,legacyDigest:rooted.legacyDigest,observedAt:typeof now==='string'?now:clockOf(now)()};
 }
 
 // The positive page check of a verified Diary relation: exactly the `same_work(letterboxd_lid, tmdb_movie)` row S2's `evidenceFault`
@@ -235,7 +235,7 @@ export async function classifyDiaryCheck({lid,slug,page,detail}={},{tools,now}={
 // check (the live step checks one page for both its callers), the proof itself never changes with the route.
 export async function diaryEvidence(verified,{route=DIARY_ADMISSION_ROUTE}={}){
  if(!PAGE_CHECK_ROUTES.includes(route))throw Object.assign(new Error('diary_route_not_allowed'),{code:'film_person_invalid'});
- return planIdentityEvidence({subject:{kind:'letterboxd_lid',value:verified.lid},relation:'same_work',object:{kind:'tmdb_movie',value:verified.tmdb},polarity:'asserts',route,method:'page_check',sourceRoot:verified.proofDigest,
+ return planIdentityEvidence({subject:{kind:'letterboxd_lid',value:verified.lid},relation:'same_work',object:{kind:verified.scheme==='tmdb_tv'?'tmdb_tv':'tmdb_movie',value:verified.tmdb},polarity:'asserts',route,method:'page_check',sourceRoot:verified.proofDigest,
   sourceRef:'diary:'+verified.lid+':page_check'+(typeof verified.legacyDigest==='string'?':legacy:'+verified.legacyDigest:''),observedAt:verified.observedAt});
 }
 
@@ -251,8 +251,9 @@ const callable=(object,name)=>plain(object)&&typeof object[name]==='function';
 // (`film_person_unavailable`, systemic), so an uncertain lookup can never mint a second root. The probe key is the
 // ledger's own v1 key over proposition/route/method/root — sourceRef and observedAt are not in it. Read-only:
 // no historical row is rewritten. -> the legacy root to adopt, or null.
-async function adoptedLegacyRoot(env,{lid,tmdb,legacyDigest,observedAt}){
+async function adoptedLegacyRoot(env,{lid,tmdb,legacyDigest,observedAt,scheme='tmdb'}){
  if(!env||typeof legacyDigest!=='string')return null;
+ if(scheme==='tmdb_tv')return null;
  if(await identityEvidenceStatus(env)==='absent')return null;
  for(const route of [DIARY_ADMISSION_ROUTE,'watchlist_admission']){
   const probe=await planIdentityEvidence({subject:{kind:'letterboxd_lid',value:lid},relation:'same_work',object:{kind:'tmdb_movie',value:tmdb},polarity:'asserts',route,method:'page_check',sourceRoot:legacyDigest,
@@ -303,7 +304,7 @@ export function createDiaryAcquire(options={}){
   const observe=async(operation,scope,request)=>{
    const refused=await gate(scope);
    if(refused)return {skipped:refused};
-   calls[operation]++;
+   calls[operation==='tvDetail'?'detail':operation]++;
    let answer;
    try{answer=await transport[operation](request);}catch{answer={kind:'failure',cause:'network'};}
    if(plain(answer)&&answer.kind==='response'&&Number.isInteger(answer.status)&&answer.cooldownRecorded!==true)await cooldown.after(scope,{status:answer.status,headers:answer.headers,html:typeof answer.html==='string'?answer.html:''});
@@ -338,24 +339,26 @@ export function createDiaryAcquire(options={}){
    if(seen.state==='refused')return refusal(seen);
    if(seen.state!=='page_ok')return verdict(seen);
    // 2. the TMDB movie document of the id the page named, in the `tmdb` scope: asked only after the page passes, as in the live check
-   const detail=await observe('movieDetail','tmdb',{tmdb:seen.tmdb});
+   const detailOp=seen.scheme==='tmdb_tv'?'tvDetail':'movieDetail';
+   if(seen.scheme==='tmdb_tv'&&!callable(transport,detailOp))return stop('transport_not_authorized',{retry:'not_now',stop:true});
+   const detail=await observe(detailOp,'tmdb',{tmdb:seen.tmdb});
    if(detail?.skipped)return detail.skipped;
    if(plain(detail)&&detail.kind==='refusal')return refusal(await refusalVerdict(detail,lid));
-   const agreed=classifyDiaryDetail({tmdb:seen.tmdb,title:seen.title,year:seen.year,detail});
+   const agreed=classifyDiaryDetail({tmdb:seen.tmdb,title:seen.title,year:seen.year,detail,scheme:seen.scheme});
    if(agreed.state!=='detail_ok')return verdict(agreed);
-   const rooted=await proofRootOf({lid,slug,path:seen.path,tmdb:seen.tmdb,title:seen.title,year:seen.year,finalUrl:String(page.finalUrl??''),detail:plain(detail)?detail.detail:undefined});
+   const rooted=await proofRootOf({lid,slug,path:seen.path,tmdb:seen.tmdb,title:seen.title,year:seen.year,finalUrl:String(page.finalUrl??''),detail:plain(detail)?detail.detail:undefined,scheme:seen.scheme});
    if(!rooted)return verdict(unreadable('proof_root_unavailable'));
    const observedAt=clock();
    // ADR 0217 8b legacy adoption: an existing legacy-key row for this source keeps the root (pair and evidence
    // consistent); no legacy row keeps the common root. An unreadable ledger throws systemic and mints no second root.
-   const adopted=await adoptedLegacyRoot(options.env,{lid,tmdb:seen.tmdb,legacyDigest:rooted.legacyDigest,observedAt});
+   const adopted=await adoptedLegacyRoot(options.env,{lid,tmdb:seen.tmdb,legacyDigest:rooted.legacyDigest,observedAt,scheme:seen.scheme});
    const proofDigest=adopted??rooted.root;
    // the durable intended movie, when the wiring caller carries one, binds BEFORE any commit: a proof naming
    // another movie is a charged source change, never an admission over the intent (the live writer's semantics)
    if(options.intendedTmdb!==undefined&&String(options.intendedTmdb)!==seen.tmdb)return stop('source_changed',{outcome:'source_changed',retry:'definite',charged:true});
-   const proven={state:'verified',lid,slug,tmdb:seen.tmdb,path:seen.path,title:seen.title,year:seen.year,proofDigest,legacyDigest:rooted.legacyDigest,observedAt};
+   const proven={state:'verified',lid,slug,tmdb:seen.tmdb,scheme:seen.scheme||'tmdb',path:seen.path,title:seen.title,year:seen.year,proofDigest,legacyDigest:rooted.legacyDigest,observedAt};
    const evidence=await diaryEvidence(proven);
-   return {ok:true,pair:{tmdb:seen.tmdb,lid,kind:'page_check',proofDigest,sourceCode:lid,title:seen.title,year:seen.year},evidence,calls};
+   return {ok:true,pair:{tmdb:seen.tmdb,scheme:seen.scheme||'tmdb',lid,kind:'page_check',proofDigest,sourceCode:lid,title:seen.title,year:seen.year},evidence,calls};
   };
   try{return await run();}
   catch(error){

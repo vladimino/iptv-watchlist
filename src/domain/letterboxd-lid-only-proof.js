@@ -34,7 +34,7 @@ export async function lidOnlyPageProof({lid, redirect, fetched, evidence, rules 
   // Checks 2 and 3 and the TMDB relation seen by the existing observation: a transport stop or a challenge stays unavailable; an incomplete or unparseable page is `tmdb_unreadable`; a page that names a TMDB id
   // (movie or tv) is not a lid-only page at all.
   const observed = pageTmdbObservation(fetched, evidence);
-  if (observed.state === 'page_movie' || observed.state === 'tmdb_tv') return {...observed, admits: false};
+  if (observed.state === 'page_movie' || observed.state === 'page_tv' || observed.state === 'tmdb_tv') return {...observed, admits: false};
   // `tmdb_unreadable` from the existing observation also covers "no id block / zero ids" for the MOVIE path. Here an absent id is what H1 looks for, so the page completeness is re-checked first and the absence is
   // established positively below; any other state of the observation (unavailable, not read) is final.
   if (observed.state !== 'tmdb_unreadable') return observed;

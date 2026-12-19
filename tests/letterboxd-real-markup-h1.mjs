@@ -37,22 +37,22 @@ for (const [name, slug, lid, ids, types, bodyId, link] of cases) {
   assert.deepEqual([evidence.shortCode, evidence.shortlinkPresent, evidence.canonicalPath], [null, false, null], name + ': legacy shortlink/canonical fields stay link-rel only');
   // ... and AIR-806 reads the real markup into additive fields: the url-field code and the og:url path of the REAL page
   assert.deepEqual([evidence.boxdCode, evidence.boxdCodeState, evidence.ogPath, evidence.ogPathState], [lid, 'ok', '/film/' + slug + '/', 'ok'], name + ': real parser reads the url-field code and the og:url path');
-  // The dormant proof on the REAL parser output, with the shipped rules and with the provisional ones. The movie control is refused by the TMDB observation; the TV controls fail EARLIER, at check 4, because the
-  // parser sees no shortlink on a real page. Neither outcome is a `tmdb_none`.
-  const expected = name === 'movie-with-tmdb-id' ? ['page_movie', null] : ['page_refused', 'shortlink_missing'];
+  // The dormant proof on the REAL parser output, with the shipped rules and with the provisional ones. The movie control is refused by the TMDB observation; a TV control whose unique visible link is a numeric `tv/<id>`
+  // is `page_tv` (ADR 0262 observation, still not lid-only); `tv/0` is not a TMDB id, so that control still fails at check 4 because the parser sees no shortlink. No outcome is a `tmdb_none`.
+  const expected = name === 'movie-with-tmdb-id' ? ['page_movie', null] : name === 'tv-empty-body-id' ? ['page_tv', null] : ['page_refused', 'shortlink_missing'];
   const verdict = async (ev, rules) => lidOnlyPageProof({lid, redirect: {status: 302}, fetched: {html, landing}, evidence: ev, rules, checkedAt: '2026-11-27T10:00:00.000Z'});
   for (const rules of [H1_RULES, RULES]) {
     const out = await verdict(evidence, rules);
     assert.deepEqual([out.state, out.outcome ?? null, out.admits, out.proof], [...expected, false, undefined], name + ': real parser output');
   }
   // ADAPTER over the same, unmodified real HTML: it maps the parser's own AIR-806 fields onto what the dormant proof's check 4 reads (S4 will do that mapping for real; the proof is NOT changed here and stays dormant) so that
-  // the proof reaches the TMDB relation guard. Both TV controls must still be refused there (`tmdb_unreadable`); the movie control is still `page_movie`.
+  // the proof reaches the TMDB relation guard. A numeric TV link is `page_tv`; `tv/0` stays `tmdb_unreadable`; the movie control is still `page_movie`.
   const fromUrlField = new RegExp('id="url-field-film-\\d+"[^>]*value="https://boxd\\.it/' + lid + '"').test(html), fromOgUrl = html.includes('property="og:url" content="https://letterboxd.com/film/' + slug + '/"');
   assert.ok(fromUrlField && fromOgUrl, name + ': the adapter inputs are present in the real HTML');
   const adapted = {...evidence, shortCode: evidence.boxdCode, shortlinkPresent: true, canonicalPath: evidence.ogPath};
   for (const rules of [H1_RULES, RULES]) {
     const out = await verdict(adapted, rules);
-    assert.deepEqual([out.state, out.admits, out.proof], [name === 'movie-with-tmdb-id' ? 'page_movie' : 'tmdb_unreadable', false, undefined], name + ': synthetic adapter, TMDB relation guard');
+    assert.deepEqual([out.state, out.admits, out.proof], [name === 'movie-with-tmdb-id' ? 'page_movie' : name === 'tv-empty-body-id' ? 'page_tv' : 'tmdb_unreadable', false, undefined], name + ': synthetic adapter, TMDB relation guard');
   }
 }
 // Not eligibility evidence: `data-type="film"` and `og:type=video.movie` are carried by BOTH TV controls, so neither marker separates a feature film from a TV entity. The raw relation guard of the proof also rejects any

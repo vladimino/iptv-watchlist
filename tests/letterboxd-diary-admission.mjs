@@ -88,7 +88,10 @@ const now=()=>new Date().toISOString();
  assert.deepEqual(await check({},okPage(sub('<head>','<head><link rel="canonical" href="https://letterboxd.com/film/other-film/">'))).then(r=>[r.state,r.reason]),['conflict','canonical_mismatch']);
  // two movie ids, a TV type, no movie id: never one verified movie
  assert.deepEqual(await check({},okPage(sub('</body>','<div data-tmdb-id="603"></div></body>'))).then(r=>[r.state,r.reason]),['conflict','tmdb_multiple']);
- assert.deepEqual(await check({},okPage(sub('data-tmdb-type="movie"','data-tmdb-type="tv"'))).then(r=>[r.state,r.reason]),['conflict','tmdb_not_movie']);
+ const tvHtml=sub('themoviedb.org/movie/10750','themoviedb.org/tv/10750',sub('data-tmdb-type="movie"','data-tmdb-type="tv"'));
+ assert.deepEqual(await check({},okPage(tvHtml)).then(r=>[r.state,r.reason]),['conflict','tmdb_not_tv']);
+ const tvOk=await check({},okPage(tvHtml),{kind:'response',status:200,headers:headers(),detail:{id:10750,name:'Toy Soldiers',original_name:'Toy Soldiers',first_air_date:'1991-06-14'}});
+ assert.deepEqual([tvOk.state,tvOk.scheme,tvOk.tmdb],['verified','tmdb_tv','10750'],JSON.stringify(tvOk));
  assert.deepEqual(await check({},okPage(sub('data-tmdb-id="10750"','data-tmdb-id=""',sub('themoviedb.org/movie/10750','themoviedb.org/movie/')))).then(r=>[r.state,r.reason]),['unresolved','tmdb_missing']);
  // every PRESENT observation binds: the real page's own code field names 1Vuo, so this row's lid Zz9 never verifies on it
  assert.deepEqual(await check({lid:'Zz9'}).then(r=>[r.state,r.reason]),['conflict','original_code_mismatch']);
@@ -150,7 +153,8 @@ const cooldownFake=(over={})=>{const calls=[],peeks=[];return {calls,peeks,
 const transportFake=(over={})=>{const calls={follow:0,detail:0};return {calls,transport:{
  authorized:over.authorized!==false,scope:over.scope||'letterboxd',
  follow:async()=>{calls.follow++;return over.follow?over.follow():okPage();},
- movieDetail:async()=>{calls.detail++;return over.movieDetail?over.movieDetail():DETAIL;}}}};
+ movieDetail:async()=>{calls.detail++;return over.movieDetail?over.movieDetail():DETAIL;},
+ tvDetail:async()=>{calls.detail++;return over.tvDetail?over.tvDetail():DETAIL;}}}};
 {
  const {transport,calls}=transportFake();
  const cd=cooldownFake();
@@ -288,6 +292,19 @@ const diaryAdopt=(f,over={})=>admitDiaryUnified(f.env,{lid:'1Vuo',slug:'toy-sold
  assert.deepEqual([again.outcome,again.id],['present','film:tmdb:10750']);
  assert.deepEqual(fake.calls,{follow:0,detail:0},'replay reused the settled pair without a source request');
  assert.equal(filmRows(f).length,1);
+}
+{
+ const f=fresh();
+ const tvHtml=REAL.replace('data-tmdb-type="movie"','data-tmdb-type="tv"').replace('themoviedb.org/movie/10750','themoviedb.org/tv/10750');
+ const tvDetail={kind:'response',status:200,headers:headers(),detail:{id:10750,name:'Toy Soldiers',original_name:'Toy Soldiers',first_air_date:'1991-06-14'}};
+ const fake=transportFake({follow:()=>okPage(tvHtml),tvDetail:()=>tvDetail});
+ const out=await admitDiaryUnified(f.env,{lid:'1Vuo',slug:'toy-soldiers',transport:fake.transport,tools,cooldown:cooldownFake(),now,fenceOldWriter:async()=>true});
+ assert.deepEqual([out.outcome,out.id,out.added],['admitted','film:tmdb_tv:10750',['tmdb_tv','letterboxd']],JSON.stringify(out));
+ assert.deepEqual(claimRows(f),[
+  {film_id:'film:tmdb_tv:10750',scheme:'letterboxd',value:'1Vuo',trusted:1},
+  {film_id:'film:tmdb_tv:10750',scheme:'tmdb_tv',value:'10750',trusted:1}]);
+ assert.equal(filmRows(f)[0].canonical_identity,'tmdb_tv:10750');
+ assert.deepEqual(rows(f.file,'SELECT film_id FROM film_rated_admission'),[]);
 }
 {
  // existing owner of any spelling is reused; only the missing verified claim is added, in the same batch

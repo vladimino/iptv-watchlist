@@ -63,7 +63,7 @@ await nothing('landing off site', {landing: 'https://example.com/film/' + SLUG +
 await nothing('title empty', {html: page({title: ' '})});
 // 3. TMDB states: only tmdb_none admits
 await nothing('page names a movie id', {html: page({ids: 'data-tmdb-type="movie" data-tmdb-id="900001"'})}, 'page_movie');
-await nothing('page names a tv id', {html: page({ids: 'data-tmdb-type="tv" data-tmdb-id="900001"'})}, 'tmdb_tv');
+await nothing('page names a tv id', {html: page({ids: 'data-tmdb-type="tv" data-tmdb-id="900001"'})}, 'page_tv');
 await nothing('stray TMDB id without a type is not "no TMDB"', {html: page({ids: 'data-tmdb-id="900001"'})}, 'tmdb_unreadable');
 await nothing('a TMDB link in the markup', {html: page({extra: '<a href="https://www.themoviedb.org/movie/1/">x</a>'})}, 'tmdb_unreadable');
 await nothing('truncated page', {html: page({close: false})}, 'tmdb_unreadable');
