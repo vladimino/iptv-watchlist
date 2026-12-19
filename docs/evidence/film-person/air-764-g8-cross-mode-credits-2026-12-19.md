@@ -31,4 +31,4 @@ Actual legacy read of a mixed cast with two actor records of one human, then can
 
 Films whose effective credits include a credit the legacy table does not carry have no exact legacy-compatible fingerprint. Under the current contracts their credits basis is `unknown` (not committable, and credits-driven refresh is not available for them; other independent refresh reasons stay). Options: (a) accept `unknown` for those Films, no write and no schema change; (b) a new basis version that fingerprints the canonical set; (c) make the legacy table carry those records. Impact: how many Films carry a canonical-only credit is not measured here (no production read); the fixtures are synthetic. Not decided in this slice.
 
-Still open: wiring into the reader (P3), selection and guards (P6, P10), the actual canonical provider and bundled regression, and the persisted write.
+The later wiring of this form into P3, P5, P6 and P10 is recorded in the [mode-aware wiring evidence](air-764-g8-mode-aware-wiring-2026-12-19.md).

@@ -2922,6 +2922,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-764 G8 read-only equivalence of a stored v1 credits basis against canonical effective credits on the real schema: regrouping versus real change, unproven cases, interleavings and rollback. Offline, scratch sqlite."
  },
+ "prediction-g8-mode-aware-wiring.mjs": {
+  "suite": "core",
+  "note": "AIR-764 G8 mode-aware proof wired into P3, P5 both owners, P6 start/submit and P10 observed baseline: actual legacy, canonical and rollback reads, bundled regression. Offline, scratch sqlite."
+ },
  "prediction-model-input-mutation.mjs": {
   "suite": "non-functional",
   "kind": "mutation",

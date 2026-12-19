@@ -1,7 +1,7 @@
 // AIR-764 G8: the read-only equivalence of a STORED v1 credits basis (a legacy `role:recordId|...` signature) against the CURRENT canonical effective credits, on the real schema and with the real Person writers.
 // Proven here: unchanged, name-only edit, duplicate record of one human in a role, a holder in both roles, merge and split (real mergePersons/splitPerson), true add/remove/reorder, missing or unparseable
 // historical witness, an unresolved redirect, mode and membership races, rollback, and that the raw legacy signature is never compared with the canonical holder signature as a string. Offline: scratch sqlite only.
-// Persisted v1 rows are never written, the basis_version and the queue are untouched, and the canonical model input stays `unknown` (canonical_signature_unresolved) until a decision.
+// Persisted v1 rows are never written, the basis_version and the queue are untouched. This fixture writes shadow credits only, so the persistable form is the typed unknown `canonical_only_credits`.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
@@ -89,7 +89,8 @@ for (const bad of [null, '', 'actor', 'actor:', ':x', 'writer:person:a/1', 'dire
   await Members.mergePersons(envOf(file), {mergeId: 'm:bridge', personIds: [TA, TD, LA], expectedRevisions: {[TA]: rev(file, 'person', TA), [TD]: rev(file, 'person', TD), [LA]: rev(file, 'person', LA)}, basis: 'external_bridge', evidence: {note: 'fixture'}, at: AT});
   assert.deepEqual(await compare(file), same, 'a bridge merge collapses two actor records into one credit: identity regrouping, no change');
   const canonical = (await readModelInputs(envOf(file), [FILM])).get(FILM);
-  assert.equal(canonical.reason, 'canonical_signature_unresolved', 'the model input stays unproven: no canonical signature is persisted or compared as a string');
+  assert.equal(canonical.state, 'unknown');
+  assert.equal(canonical.reason, 'canonical_only_credits', 'a credit the legacy table does not carry stays a typed unknown');
   await Members.splitPerson(envOf(file), {splitId: 's:bridge', personId: TA, expectedRevision: rev(file, 'person', TA), separate: [LA], reverts: 'm:bridge', at: AT});
   assert.deepEqual(await compare(file), same, 'the split restores two holders for the same two records');
   fs.rmSync(file, {force: true});

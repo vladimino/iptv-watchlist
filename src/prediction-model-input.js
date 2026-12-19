@@ -35,8 +35,7 @@ export function classifyField(name){
 // ---- the persisted basis: the versioned, lossless per-fact representation of the P1 persisted basis (P1 #1286, installed by migration 0064) ----------
 // Every material fact has a STATE (present | missing | unknown) and a value column that is NULL exactly when the state is not `present`, so NULL never stands for "equal". The four metadata facts carry the SHA-256 of the canonical
 // JSON of the STORED value (`valueDigest`, computed here, never in SQL) and its SOURCE: `field_row` when it is film_metadata_field.value_digest of a row that binds the stored value, `value` when no provenance row exists (the digest
-// is then computed from the stored value and asserts no authoritative provenance). The original title is stored raw. The credits are the signature of film_person_credit (role:person_id joined by '|' in (role, ordinal) order);
-// people_version is a diagnostic. `basis_version` is the contract version: a stored row of another version compares `unknown`, never equal.
+// is then computed from the stored value and asserts no authoritative provenance). The original title is stored raw. The credits are the v1 signature of film_person_credit (role:recordId joined by '|' in (role, ordinal) order) in both Person modes; canonical mode uses the merged legacyCompatibleCredits form and does not claim it is the only persistable form. people_version is a diagnostic. `basis_version` is the contract version: a stored row of another version compares `unknown`, never equal.
 export const BASIS_VERSION=1;
 const SCALAR=Object.freeze(['year','runtime','synopsis','genres']);
 export const BASIS_FIELDS=Object.freeze([...SCALAR,'originalTitle','credits']);
@@ -54,8 +53,8 @@ export const FIELD_SOURCES=Object.freeze({
  runtime:{shape:'runtime',material:true,source:'film_metadata.runtime',provenance:'film_metadata_field(runtime)',basis:'runtime_state/_digest/_digest_source, as year',missing:'no film_metadata row or NULL',coverage:'as year'},
  synopsis:{shape:'synopsis',material:true,source:'film_metadata.synopsis (addressed read)',provenance:'film_metadata_field(synopsis)',basis:'synopsis_state/_digest/_digest_source, as year',missing:'no film_metadata row, NULL or blank',coverage:'as year; the language of the synopsis is provenance, not basis'},
  genres:{shape:'genres',material:true,source:'film_metadata.genres_json',provenance:'film_metadata_field(genres)',basis:'genres_state/_digest/_digest_source, as year',missing:'no film_metadata row or an empty array',coverage:'as year'},
- directors:{shape:'directors',material:true,source:'film_person_credit (role director), paged by (role, ordinal); names are the resolved canonical Person name',provenance:null,basis:'credits_state and credits_signature over all credit rows (identity is person_id)',missing:'no director credit rows (identity) / no usable name (usable coverage)',coverage:'identity evidence and usable-name coverage are reported separately (gap G3: no credit change time)'},
- actors:{shape:'actors',material:true,source:'film_person_credit (role actor)',provenance:null,basis:'credits_signature, as directors',missing:'as directors',coverage:'as directors'},
+ directors:{shape:'directors',material:true,source:'Person mode legacy: film_person_credit (role director), paged by (role, ordinal); canonical: film_person_credit_record projected to one holder per role. Names are the resolved Person name of the current reader',provenance:null,basis:'credits_state and credits_signature: v1 role:recordId tokens of film_person_credit in both modes (legacyCompatibleCredits in canonical mode)',missing:'no director credit rows (identity) / no usable name (usable coverage)',coverage:'identity evidence and usable-name coverage are reported separately (gap G3: no credit change time)'},
+ actors:{shape:'actors',material:true,source:'as directors, role actor',provenance:null,basis:'credits_signature, as directors',missing:'as directors',coverage:'as directors'},
  localizedTitle:{shape:'title',material:false,source:'effective localization of the canonical reader (owner evidence, reviewed, automatic), else the original title',provenance:null,basis:null,missing:'no usable localization and no original title; an owner conflict is `unknown` (title_conflict)',coverage:'presentation: never in the basis'},
  poster:{shape:null,material:false,source:'film_metadata.poster (addressed read)',provenance:'film_metadata_field(poster)',basis:null,missing:'not part of the model input shape',coverage:'presentation: not in the shape, never in the basis'},
  sourceUrls:{shape:'letterboxdUri,tmdbUri',material:false,source:'film_metadata.url (https://letterboxd.com/ only) and the typed TMDB external id of the canonical reader',provenance:'film_metadata_field(url)',basis:null,missing:'no URL / no trusted TMDB claim; a conflicting claim is `unknown` (external_id_conflict)',coverage:'navigation: never in the basis'},
@@ -222,6 +221,22 @@ export function compareBasis(stored,current){
  fact('originalTitle','original_title_state','original_title');
  fact('credits','credits_state','credits_signature');
  return {status:changed.length?'changed':unknown.length?'unknown':'same',changed,unknown,reason:null};
+}
+
+// Mode-aware comparison of a stored v1 basis against the current P3 record. Legacy mode keeps the raw string compare of compareBasis (exact for the legacy-compatible form). Canonical mode replaces only the credits fact with the holder-level proof of compareStoredCreditsBasis: identity regrouping is same, a proven add/remove/reorder is changed, an unproven witness is unknown. A proven change of any fact stands over an unknown credits proof. The origin mode of a stored token list is unknowable, so any stored list is compared this way.
+export async function compareBasisProof(env,filmId,stored,current){
+ const raw=compareBasis(stored,current);
+ if(!current||!current.basis||current.state!=='ready'||current.stable!==true)return raw;
+ if(!stored||typeof stored!=='object'||Number(stored.basis_version)!==BASIS_VERSION)return raw;
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const mode=await personMode(db);
+ if(mode.mode!=='canonical')return raw;
+ const credits=await compareStoredCreditsBasis(env,filmId,{state:stored.credits_state,signature:stored.credits_signature});
+ const changed=raw.changed.filter(name=>name!=='credits'),unknownFacts=raw.unknown.filter(name=>name!=='credits');
+ if(credits.status==='changed')changed.push('credits');
+ else if(credits.status!=='same')unknownFacts.push('credits');
+ return {status:changed.length?'changed':unknownFacts.length?'unknown':'same',changed,unknown:unknownFacts,reason:credits.status==='same'||credits.status==='changed'?null:(credits.reason||raw.reason),credits};
 }
 
 // ---- credits equivalence (AIR-764 G8) (Predictions <-> Canonical Person): the read-only equivalence of a STORED v1 credits basis against the CURRENT canonical effective credits. Pure: no database, no clock, no write.
@@ -521,7 +536,7 @@ export function recordBackedCredits(raw,holders){
 // a different route and is not excluded here). Its tokens are the rows of the table the legacy reader reads, `film_person_credit` (person_id = record id), in the legacy (role, ordinal) order and uncollapsed; the shadow
 // `source` of a record is NOT the legacy table (a named-source shadow row can stand for a credit the legacy table also carries). It is an exact fingerprint of the model input only when the effective holders are exactly the
 // holders of those rows; a credit the legacy table does not carry makes it `unknown` (`canonical_only_credits`) and a legacy row with no membership `unknown` (`legacy_record_unresolved`), never a signature that omits a credit the
-// model saw. The winner-collapsed `recordBackedCredits` is not proved by a raw cross-mode compare. Pure; nothing here is persisted.
+// model saw. The winner-collapsed `recordBackedCredits` is not proved by a raw cross-mode compare. Pure. Canonical P3 persists this form; it is not claimed to be the only persistable form.
 export function legacyCompatibleCredits(raw,holders,{legacyRows,holderOfRecord}){
  const effective=projectEffectiveCredits(raw,holders);
  const key=(role,holder)=>role+'\0'+holder;
@@ -633,7 +648,8 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
  }):[];
  const fieldRows=ready.length?await many(db,FIELD_SQL,[readyBind]).catch(error=>{if(noTable(error)){provenanceSchema=false;return [];}throw error;}):[];
  const canonical=modeBefore.mode==='canonical';
- const firstCredits=!canonical&&ready.length?group(await many(db,FIRST_CREDITS_SQL,[readyBind,creditPage])):new Map();
+ // Both modes read film_person_credit: legacy signs those rows; canonical uses them as the persistable legacy-compatible form.
+ const firstCredits=ready.length?group(await many(db,FIRST_CREDITS_SQL,[readyBind,creditPage])):new Map();
  const titles=await titlesOf(env,ready);
  const metaBy=new Map(meta.map(row=>[row.film_id,row])),fieldBy=new Map(),titleSourceBy=new Map();
  if(titleSourceSchema&&!titleSourceReadFailed)for(const row of titleSourceRows)titleSourceBy.set(row.film_id,titleSourceOf(row));
@@ -643,11 +659,21 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
  for(const id of ready){
   try{
    const raw=canonical?await rawRecordCredits(db,id,creditPage):null;
-   const credits=canonical?projectEffectiveCredits(raw,await currentHolders(db,raw.map(row=>row.holder))):await creditsOf(db,id,firstCredits.get(id)||[],creditPage);
+   const holders=canonical?await currentHolders(db,raw.map(row=>row.holder)):null;
+   const credits=canonical?projectEffectiveCredits(raw,holders):await creditsOf(db,id,firstCredits.get(id)||[],creditPage);
+   let form=null;
+   if(canonical){
+    const legacyRows=(await creditsOf(db,id,firstCredits.get(id)||[],creditPage)).map(row=>({role:row.role,ordinal:row.ordinal,recordId:row.personId}));
+    const members=new Map();
+    for(const batch of batches([...new Set(legacyRows.map(row=>row.recordId))]))for(const row of await many(db,RECORD_HOLDER_SQL,[JSON.stringify(batch)]))members.set(row.record_id,row.person_id);
+    const resolved=await currentHolders(db,[...members.values()]);
+    const holderOfRecord=new Map([...members].filter(([,holder])=>resolved.has(holder)).map(([recordId,holder])=>[recordId,resolved.get(holder)]));
+    form=legacyCompatibleCredits(raw,holders,{legacyRows,holderOfRecord});
+   }
    const people=uniq(credits.map(c=>c.personId));
    // the Persons' revisions are read BEFORE their names: a name written after this read leaves the old revision against the new name and the closing comparison catches it
    const witnessed=await personRevisions(db,people);
-   assembled.set(id,{credits,people,names:canonical?await canonicalNames(db,people):await namesOf(env,people),personRevisions:witnessed});
+   assembled.set(id,{credits,people,names:canonical?await canonicalNames(db,people):await namesOf(env,people),personRevisions:witnessed,form});
   }catch(error){if(GATE_ERRORS.has(error.code))throw error;failed1.set(id,error);}
  }
  // closing witnesses, after credits, names and the opening person revisions, before the per-Film display re-read
@@ -672,10 +698,10 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
   const item=assembled.get(id),row=metaBy.get(id);
   let genres=[];try{genres=JSON.parse(row?.genres_json||'[]');}catch{}
   const title=titles.get(id);
-  if(canonical){
+  if(canonical&&item.form?.state==='unknown'){
    const modeAfter=await personMode(db);
    if(!samePersonMode(pinned,modeAfter))throw failed('person_reader_moved');
-   out.set(id,unknownRecord(id,'canonical_signature_unresolved'));
+   out.set(id,unknownRecord(id,item.form.reason||'canonical_only_credits'));
    continue;
   }
   const record=buildModelInput({
@@ -689,6 +715,11 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
    tmdb:proof.tmdb?{state:'present',id:proof.tmdb}:{state:'missing',id:null},
    unreadable:[],
   });
+  // Canonical model names stay the effective holders; the persisted signature is the merged legacy-compatible form (not claimed to be the only persistable form).
+  if(canonical){
+   record.basis.credits_state=item.form.state;
+   record.basis.credits_signature=item.form.state==='present'?item.form.signature:null;
+  }
   const lateRevisions=await personRevisionsLater(db,item);
   const modeAfter=await personMode(db);
   if(!samePersonMode(pinned,modeAfter))throw failed('person_reader_moved');

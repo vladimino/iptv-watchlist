@@ -6,7 +6,7 @@ Module: `src/film-prediction-selection.js` ([AIR-885](https://trello.com/c/cvZ2C
 
 ## What it computes
 
-`createSelectionPlanner(db, {providers, verdictOf, now, pageSize, retryBudget})` returns `select`, `inspect`, `diagnostics`, `page` and `planStatements`.
+`createSelectionPlanner(db, {providers, verdictOf, now, pageSize, retryBudget, creditsCompare, creditsProof})` returns `select`, `inspect`, `diagnostics`, `page` and `planStatements`. `creditsCompare` is `raw` (legacy string compare, the default) or `holder` (canonical: a present/present signature inequality is neither same nor changed until `creditsProof(filmId, stored)` answers). The residual runs for both persisted owners on `inspect`, `select` and `page`. `diagnostics` stays the SQL frontier: in holder mode a present/present signature inequality remains in `possibly` until a later residual, so that aggregate is an upper bound.
 
 `select({size, context})` returns one manifest, `{ids, recovery, ordinary, outcome, unfilled, skippedMigration, unclassifiedTail, measured}`. `context` is the active target tuple of ADR 0035, every axis required and independent: `{now, profileHash, profileVersion, fingerprintSchemaVersion, fingerprintPromptVersion, predictionPromptVersion}` (the planner reads no profile authority). `profileVersion: null` is the explicit unknown and keeps every current prediction a candidate; a missing axis is `invalid_context`, never ignored. The fingerprint prompt is compared with the current generation's, the prediction prompt with the version's, the fingerprint schema with both, so a change of one axis does not label the other contract different. The whole tuple, with a per-axis `differs`, is part of the facts `verdictOf` receives. The manifest follows decision 6 exactly:
 

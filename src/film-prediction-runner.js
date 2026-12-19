@@ -13,7 +13,7 @@
 // refuses while it is not open), the legacy runner's retirement (P12), the owner re-key and import (P8) and the provider deliveries (X1 to X4).
 import {sha256Hex} from './sha256-sync.js';
 import {canonicalJson} from './catalog-enrichment-plan.js';
-import {assertBatchInput,compareBasis,persistedBasisOf} from './prediction-model-input.js';
+import {assertBatchInput,compareBasisProof,persistedBasisOf} from './prediction-model-input.js';
 import {expectedFromOutcome,fingerprintIdentityOf,versionIdOf} from './film-prediction-repository.js';
 import {saveMutable} from './prediction-d1.js';
 import {dropStageRows,mergeStage,outboxAdmission,outboxKey,readManifest,readOutboxRow,readStage,requireAuxD1,runNotSupersededGuard,writeManifest} from './prediction-aux-d1.js';
@@ -287,12 +287,13 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
 
  // The commit-time pin of one item: the canonical input is re-read and compared with the pinned digest AND basis (decision 7), the owner and pointer must still be what the pin saw, and the profile and contract
  // the item was prepared under must still be the ones of the run (or of the active context for a stage row).
- function pinProblem(item,record,pointer,pins=null){
+ async function pinProblem(item,record,pointer,pins=null){
   if(pins&&(item.profile?.hash!==pins.profile.hash||item.profile?.version!==pins.profile.version||item.context?.fingerprintSchemaVersion!==pins.context.fingerprintSchemaVersion||item.context?.fingerprintPromptVersion!==pins.context.fingerprintPromptVersion||item.context?.predictionPromptVersion!==pins.context.predictionPromptVersion))return 'stale_input';
   if(!record||record.state!=='ready'||record.stable!==true||record.inputCoherent!==true)return 'input_unavailable';
   let digest;try{digest=assertBatchInput(record);}catch{return 'input_unavailable';}
   if(digest!==item.inputDigest)return 'stale_input';
-  if(compareBasis(item.basis,record).status!=='same')return 'stale_input';
+  const filmId=item.filmId||record.filmId;
+  if((await compareBasisProof({DB:db},filmId,item.basis,record)).status!=='same')return 'stale_input';
   if(!pointer||pointer.state==='redirected'||pointer.state==='unknown_film')return 'stale_owner';
   if(pointer.state==='unknown')return 'unavailable';
   return canonicalJson(expectedFromOutcome(pointer))===canonicalJson(item.expected)?null:'pointer_moved';
@@ -304,7 +305,7 @@ export function createFilmPredictionRunner({db,repository,planner,readInputs,con
   const ids=stage.items.map(item=>item.filmId),inputs=await readInputs(ids),current=await repository.readCurrent(ids);
   const keep=[],drop=[];
   for(const item of stage.items){
-   const problem=pinProblem(item,inputs.get(item.filmId),current[item.filmId],pins);
+   const problem=await pinProblem(item,inputs.get(item.filmId),current[item.filmId],pins);
    (problem?drop:keep).push(problem?{item,problem}:item);
   }
   if(drop.length)await dropStageRows(db,authority,drop.map(({item})=>tripleOf(item)),{guard:lease,pre:[gate.aux]});
@@ -395,7 +396,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
    const filmIds=films.map(f=>f.filmId),again=await readInputs(filmIds),pointersAgain=await repository.readCurrent(filmIds),inspected=await planner.inspect(filmIds,context),state=new Map(inspected.map(r=>[r.filmId,r]));
    for(const f of films){
     const record=again.get(f.filmId),pointer=pointersAgain[f.filmId],view=state.get(f.filmId);
-    if(pinProblem({inputDigest:f.inputDigest,basis:f.basis,expected:f.expected},record,pointer)||!view||view.eligible!==true||view.modelInputReady!==true)return refuse('selection_moved',f.filmId,{status:'blocked',wrote:tally.wrote});
+    if(await pinProblem({filmId:f.filmId,inputDigest:f.inputDigest,basis:f.basis,expected:f.expected},record,pointer)||!view||view.eligible!==true||view.modelInputReady!==true)return refuse('selection_moved',f.filmId,{status:'blocked',wrote:tally.wrote});
    }
   }
   {const closing=await readObservation(context,pins.profile);if(!closing||closing.recoveryRevision!==obs0.recoveryRevision||closing.providerRevision!==obs0.providerRevision)return refuse('selection_moved','observation',{status:'blocked',wrote:tally.wrote});}
@@ -555,7 +556,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
   // a validation failure consumes a retry attempt only when the film is still the film it was prepared for: a stale, retired, moved or ineligible film is reported and records nothing
   const candidateFailures={};
   for(const {entry,failure} of pendingFailures){
-   const id=entry.filmId,problem=pinProblem({inputDigest:entry.inputDigest,basis:entry.basis,expected:entry.expected},inputs.get(id),pointers[id]),view=inspected.get(id);
+   const id=entry.filmId,problem=await pinProblem({filmId:id,inputDigest:entry.inputDigest,basis:entry.basis,expected:entry.expected},inputs.get(id),pointers[id]),view=inspected.get(id);
    if(problem){results[id]={status:problem==='unavailable'||problem==='input_unavailable'?'input_unavailable':problem,inputDigest:entry.inputDigest};continue;}
    if(!view||view.eligible!==true||view.modelInputReady!==true){results[id]={status:'refused',refusal:'not_eligible',inputDigest:entry.inputDigest};continue;}
    candidateFailures[id]={kind:failure.kind,itemDigest:failure.itemDigest,inputDigest:entry.inputDigest,expected:entry.expected,failedAt:iso(now()),validation:failure.validation,healed:false};
@@ -583,7 +584,7 @@ const REVISION=/^[\x21-\x7e]{1,128}$/;
      let verdict=null;try{verdict=await compat({filmId:id,pointer,record:inputs.get(id),context:contextNow,profile:manifest.profile});}catch{verdict=null;}
      if(generation.state!=='present'||generation.invalidated!==false||generation.row.fingerprint_hash!==item.reuse.hash||!(item.reuse.eventId===pointer?.boundGenerationId||item.reuse.eventId===pointer?.currentGenerationId)||verdict?.verdict!=='reuse'||verdict.eventId!==item.reuse.eventId||verdict.hash!==item.reuse.hash){results[id]={status:'stale_input',inputDigest:item.inputDigest,detail:'reuse_moved'};continue;}
     }
-    const pinned=replayOf?null:pinProblem(item,inputs.get(id),pointer);
+    const pinned=replayOf?null:await pinProblem(item,inputs.get(id),pointer);
     if(pinned){
      results[id]={status:pinned==='unavailable'?'refused':pinned,...(pinned==='unavailable'?{refusal:'unavailable'}:{}),inputDigest:item.inputDigest};
      if(staged&&['stale_input','stale_owner','pointer_moved'].includes(pinned)){await dropStageRows(db,authority,[tripleOf(item)],{guard:held,pre:[gate.aux,runOpenAux(runId)]});tally.wrote=true;}
