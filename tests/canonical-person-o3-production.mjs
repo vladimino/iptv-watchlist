@@ -84,12 +84,15 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
 // ---- consumer readiness is pinned against the code ----
 {
   const readiness = O3.consumerReadiness();
-  assert.equal(readiness.ready, false);
-  assert.deepEqual(readiness.blockers.map(item => item.id), ['person_reader']);
+  assert.equal(readiness.ready, true);
+  assert.deepEqual(readiness.blockers.map(item => item.id), []);
   const srcFiles = fs.readdirSync('src').filter(name => name.endsWith('.js'));
   const text = name => fs.readFileSync(path.join('src', name), 'utf8');
   const importers = target => srcFiles.filter(name => name !== target && new RegExp("from\\s+['\"]\\./" + target.replace(/[.]/g, '\\.') + "['\"]").test(text(name)));
-  assert.deepEqual(importers('canonical-person-reader.js'), ['person-enrichment-lane.js'], 'only the dormant O4 Person Enrichment lane imports the S7 reader; wiring a read route by mode is what makes person_reader ready');
+  assert.deepEqual(importers('canonical-person-reader.js').sort(), ['canonical-catalog-reader.js', 'person-enrichment-lane.js'], 'the catalog reader imports S7 for the identity route; the Person Enrichment lane remains the other importer');
+  assert.match(text('canonical-catalog-reader.js'), /proof\.mode!=='canonical'/);
+  assert.match(text('canonical-catalog-reader.js'), /readCanonicalPerson/);
+  assert.doesNotMatch(text('catalog-d1.js'), /canonical-person-reader/);
   // the shadow-only writers (no legacy projection) are reachable in the Worker only through the O4 lane
   const writerNames = /\b(writeRecordEvidence|mergePersons|splitPerson|rejectKeyRow|reverseKeyRowRejection)\b/;
   const direct = srcFiles.filter(name => !['canonical-person-store.js', 'canonical-person-membership.js'].includes(name) && /^import[^;]*from\s+['"]\.\/canonical-person-(store|membership)\.js['"]/m.test(text(name)) && [...text(name).matchAll(/^import\s*\{([^}]*)\}\s*from\s+['"]\.\/canonical-person-(?:store|membership)\.js['"]/gm)].some(match => writerNames.test(match[1])));
@@ -124,13 +127,13 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
   assert.deepEqual([out.writes, out.production.writes, out.plan.delta.touchedPersons, out.plan.delta.holders.length, out.plan.grounding.calls], [false, 0, 0, 0, 0]);
   assert.equal(out.plan.validation.ok, true);
   assert.equal(out.plan.parity.passed, true);
-  assert.equal(out.plan.consumers.ready, false);
+  assert.equal(out.plan.consumers.ready, true);
   assert.equal(out.plan.tree, TREE);
   assert.ok(out.plan.budget.spent > 0 && out.plan.budget.spent <= BUDGET);
   measured.quiet = out.plan.budget.spent;
   assert.equal(out.planSha256, crypto.createHash('sha256').update(stableJson(out.plan)).digest('hex'));
   assert.equal(artifactDigest(), originalDigest, 'the retained original is never modified');
-  await reason(O3.cutover({binding: d1Standin(copy), plan: out.plan, planSha256: out.planSha256, at: AT}), 'o3_consumers_not_ready');
+  await reason(O3.cutover({binding: d1Standin(copy), plan: out.plan, planSha256: out.planSha256, at: AT, consumers: O3.CONSUMERS.map(item => item.id === 'person_reader' ? {...item, ready: false} : item)}), 'o3_consumers_not_ready');
   assert.deepEqual(authority(copy), {mode: 'legacy', generation: 0});
 }
 
@@ -459,7 +462,7 @@ for (const [tag, change] of [['count', copy => exec(copy, `INSERT INTO person_re
   assert.equal(P(...pre, '--statement-budget', '5000').params.statementBudget, 5000);
   const cli = await O3.runCanonicalPersonO3Production({argv: ['node', 'o3', '--status', '--target', 'iptv'], deps: {binding: d1Standin(world())}});
   assert.equal(cli.exit, 0);
-  assert.equal(cli.result.consumers.ready, false);
+  assert.equal(cli.result.consumers.ready, true);
 }
 
 console.log('canonical-person-o3-production: ok', JSON.stringify({measuredLogicalStatements: measured}));

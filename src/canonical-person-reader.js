@@ -1,6 +1,8 @@
-// AIR-758 / ADR 0236 card S7 (Accepted), ADR 0242. The DORMANT Canonical Person read model over the D1 shadow of migration 0058.
-// Nothing in the Worker imports this module, it is not bundled and no route, job, Task or cron calls it (tests/canonical-person-reader.mjs pins this). It needs the Canonical Person schema,
-// which is applied only by card O1, and it serves no consumer before the cutover O3: Finds, the Watchlist and the Film page keep their current legacy reads (compatibility; no live switch).
+// AIR-758 / ADR 0236 card S7 (Accepted), ADR 0242. The Canonical Person read model over the D1 shadow of migration 0058.
+// The Worker bundles this module. The Person Enrichment lane calls readPersonForEnrichment. The retained D1 Person identity route
+// calls readCanonicalPerson and readPersonFilmography only after the caller has branched on canonical_person_authority.mode:
+// this reader reports the mode and does not enforce it, so a legacy read must not call it. Legacy identity, Finds, the Watchlist
+// and the Film page keep their current reads while the mode is legacy.
 //
 // Every function here is a READ: SELECT statements only, no network, no provider call, no model call, no repair, no write. A missing field of a later card (an AI or external
 // name before S5) is reported as absent, never fabricated. The reader runs in both authority modes: before O3 the shadow is derived and the reader describes it; the mode is reported, not enforced.
