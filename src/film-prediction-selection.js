@@ -110,7 +110,7 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   join(P.recovery||{sql:'(SELECT NULL AS film_id,NULL AS cohort_ms,NULL AS denied_version_id WHERE 0)',binds:[]},'rc');
   join(P.need||{sql:'(SELECT NULL AS film_id,NULL AS need_arose_ms WHERE 0)',binds:[]},'nd');
   if(P.basis)join(P.basis,'cb');
-  const text=`WITH ${flat?'':'ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),\n'}f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,
+  const text=`WITH ${flat?'':'ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),\n'}f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,${/eligibility_unknown/.test(P.admission.sql)?'a.eligibility_unknown':'0'} AS eligibility_unknown,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,
   ${flat?'1':'COUNT(*) OVER (PARTITION BY a.film_id)'} AS rows_per_film,
   p.state AS ptr_state,p.version_id AS version_id,p.current_fingerprint_generation_id AS gen_id,g.film_id AS gen_film,g.fingerprint_hash AS cur_hash,g.invalidated_at AS cur_inv,
   g.schema_version AS g_schema,g.prompt_version AS g_prompt,g.prompt_version_source AS g_prompt_source,
@@ -150,7 +150,7 @@ r AS (SELECT k.*,
  FROM k)`;
   return {text,binds};
  }
- const COLS='film_id,rows_per_film,drv_start,tier,k2,k3,k4,k5,k6,k7,ready,possibly,recovery_denied,refresh_proven,profile_differs,basis_possibly,basis_changed,ptr_state,version_id,gen_id,has_pred,exhausted,backoff,staged,eligible,model_input_ready,member,w_state,cohort_ms,discovered_ms,input_available_ms,need_ms,backoff_end_ms,retry_at,attempts,cur_hash,bound_hash,cur_inv,v_profile,v_profile_version,v_schema,v_prompt,g_schema,g_prompt,g_prompt_source';
+ const COLS='film_id,rows_per_film,drv_start,tier,k2,k3,k4,k5,k6,k7,ready,possibly,recovery_denied,refresh_proven,profile_differs,basis_possibly,basis_changed,ptr_state,version_id,gen_id,has_pred,exhausted,backoff,staged,eligible,eligibility_unknown,model_input_ready,member,w_state,cohort_ms,discovered_ms,input_available_ms,need_ms,backoff_end_ms,retry_at,attempts,cur_hash,bound_hash,cur_inv,v_profile,v_profile_version,v_schema,v_prompt,g_schema,g_prompt,g_prompt_source';
  const KEY='tier,k2,k3,k4,k5,k6,k7,film_id';
  const keyOf=row=>[row.tier,row.k2,row.k3,row.k4,row.k5,row.k6,row.k7,row.film_id];
 
@@ -393,6 +393,13 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
     outcome=takenOrdinary.length+takenRecovery.length>=size?'filled':'exhausted';
    }catch(error){outcome=guard(error);reasons.push(String(error.message||error).slice(0,200));}
   }else if(frontierEmpty&&!limited)outcome='unknown';
+  // typed unknown ELIGIBILITY (ADR 0245 decision 4): a Film whose eligibility the provider cannot yet decide is not a known exclusion, so a traversal that found nothing more is NOT exhausted while one exists
+  if(outcome==='exhausted'&&/eligibility_unknown/.test(P.admission.sql)){
+   try{
+    const unknownRows=await run(`SELECT film_id FROM (${P.admission.sql}) WHERE eligibility_unknown=1 ORDER BY film_id LIMIT ?`,[...P.admission.binds,Math.max(size,1)]);
+    if(unknownRows.length){outcome='unknown';for(const item of unknownRows)unknownFilms.push(item.film_id);reasons.push('eligibility_unknown: '+unknownRows[0].film_id);}
+   }catch(error){outcome=guard(error);reasons.push(String(error.message||error).slice(0,200));}
+  }
   const ids=[...takenRecovery,...takenOrdinary];
   return {ids,recovery:takenRecovery,ordinary:takenOrdinary,outcome,unfilled:size-ids.length,
    skippedMigration:skipped.map(item=>item.row.film_id).filter(id=>!ids.includes(id)),skippedTruncated:skippedDropped>0||ordinaryCounters.heldDropped>0,
@@ -412,7 +419,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   const verdicts=await verdictsOf(rows,active);
   return rows.map(row=>{
    const c=classifyRow(row,verdicts.get(row.film_id));
-   return {filmId:row.film_id,eligible:row.eligible===1,ready:row.ready===1,category:CATEGORY_OF_TIER[row.tier],tier:row.tier,work:c.work,workUnknown:c.unknown!==null,unknownReason:c.unknown,possibly:row.possibly===1,
+   return {filmId:row.film_id,eligible:row.eligible===1?true:row.eligible===0?false:null,eligibilityUnknown:row.eligibility_unknown===1,ready:row.ready===1,category:CATEGORY_OF_TIER[row.tier],tier:row.tier,work:c.work,workUnknown:c.unknown!==null,unknownReason:c.unknown,possibly:row.possibly===1,
     recoveryDenied:row.recovery_denied===1,migration:c.migration,exhausted:row.exhausted===1,inBackoff:row.backoff===1,staged:row.staged===1,
     modelInputReady:row.model_input_ready===1,verdictUnavailable:c.unknown!==null};
   });

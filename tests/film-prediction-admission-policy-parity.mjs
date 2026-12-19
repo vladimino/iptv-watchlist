@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {policyExcludedPresentedFilm} from '../src/presented-film-policy.js';
+import {TMDB_GENRES} from '../src/catalog-enrichment-plan.js';
+import {canonicalPolicyRelation} from '../src/film-prediction-admission-provider.js';
 
 const file = migrated(83);
 const q = text => text.replace(/'/g, "''");
@@ -39,6 +41,29 @@ assert.deepEqual(diverging, ['documentary Cyrillic upper case', 'documentary ful
   'the naive SQL agrees with the code on plain input and diverges on Unicode case, NFKC and punctuation normalization');
 // The plain ASCII inputs agree, so the divergence is the normalization and not a wrong fixture.
 for (const id of ['film:f1', 'film:f2', 'film:f5', 'film:f6', 'film:f8']) assert.equal(naive.get(id), policyExcludedPresentedFilm(((f) => ({title: f.title, original: f.title, aliases: f.aliases || [], genres: f.genres, overview: f.overview}))(fixtures.find(f => f.id === id))), id);
+
+// CANONICAL genre names (TMDB_GENRES, English and Russian, exact spelling), every single name and every pair, with a plain title and no synopsis: where the exact-name SQL (canonicalPolicyRelation) DECIDES, it equals the
+// code on every case; where it does not decide, the code's answer needs the title/alias/synopsis text, and the SQL never calls an excluded Film clear. Music or TV Movie alone is undecided (text), as is a spelling outside the vocabulary.
+{
+  const names = Object.values(TMDB_GENRES).flat();
+  const combos = [...names.map(n => [n]), ...names.flatMap(a => names.map(b => [a, b]))];
+  const inserts = combos.map((genres, i) => {
+    const id = 'film:g' + i;
+    return `INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('${id}',1,'Plain','t'); INSERT INTO film_metadata (film_id,schema_version,synopsis,genres_json,payload_json,updated_at) VALUES ('${id}',1,'','${q(JSON.stringify(genres))}','{}','t');`;
+  });
+  sql(file, inserts.join('\n'));
+  const exact = new Map(sql(file, `SELECT film_id, policy_class FROM (${canonicalPolicyRelation().sql}) WHERE film_id LIKE 'film:g%'`).map(row => [row.film_id, row.policy_class]));
+  let decided = 0, undecided = 0;
+  combos.forEach((genres, i) => {
+    const cls = exact.get('film:g' + i), code = policyExcludedPresentedFilm({title: 'Plain', original: 'Plain', aliases: [], genres, overview: ''});
+    if (cls === null) { undecided++; assert.ok(genres.every(n => /^(Music|Музыкальный|TV Movie|Телефильм)$/.test(n)), 'undecided only for Music or TV Movie alone: ' + genres); return; }
+    decided++;
+    assert.equal(cls === 'documentary', code, 'exact SQL equals the code for ' + JSON.stringify(genres));
+  });
+  assert.ok(decided > 1400 && undecided > 0 && decided + undecided === combos.length, `decided ${decided}, undecided ${undecided}`);
+  // the 5 Music/TV Movie pairs and singles are undecided without text; the code decides an actual concert only from the text
+  assert.equal(policyExcludedPresentedFilm({title: 'Queen Live at Wembley', original: 'Queen Live at Wembley', aliases: [], genres: ['Музыкальный'], overview: ''}), true);
+}
 
 // The receipt row has no mint / attach discriminator: the columns of this prefix.
 {

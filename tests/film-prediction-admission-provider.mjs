@@ -8,7 +8,8 @@ import {d1Standin} from './d1-standin.mjs';
 import {planOf} from './film-discovery-order-reader-lib.mjs';
 import * as S from '../src/film-prediction-selection.js';
 import {DISCOVERY_ORDER_EXPR} from '../src/film-discovery-order.js';
-import {admissionProvider, admissionClockSql} from '../src/film-prediction-admission-provider.js';
+import {policyExcludedPresentedFilm} from '../src/presented-film-policy.js';
+import {admissionProvider, admissionClockSql, canonicalPolicyRelation} from '../src/film-prediction-admission-provider.js';
 
 const file = migrated(83);
 const triggers = sql(file, "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='canonical_write_receipt'").map(row => row.name);
@@ -91,5 +92,57 @@ sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loser
   const out = await planner.select({size: 50, context});
   const expected = sql(file, `SELECT film_id FROM (${admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy}).sql}) WHERE eligible=1 ORDER BY discovered_ms DESC, film_id`).map(row => row.film_id);
   assert.deepEqual([...out.ids].sort(), [...expected].sort(), 'the planner selects exactly the known-eligible Films');
+}
+
+// 7. Policy on CANONICAL metadata (no assumed class table): exact where decidable, typed unknown elsewhere, inspect parity, unknown is not exhausted, metadata update and merge.
+{
+  const q = text => text.replace(/'/g, "''");
+  const canon = canonicalPolicyRelation();
+  const cases = [
+    ['film:c_doc', 'documentary', ['Документальный'], 'Plain', 0],
+    ['film:c_docen', 'documentary english', ['Documentary', 'Drama'], 'Plain', 0],
+    ['film:c_feat', 'drama', ['Драма'], 'Plain', 1],
+    ['film:c_musfeat', 'music feature', ['Музыкальный', 'Драма'], 'Plain', 1],
+    ['film:c_concert', 'actual concert', ['Музыкальный'], 'Queen Live at Wembley', null],
+    ['film:c_musicplain', 'music alone', ['Музыкальный'], 'Plain', null],
+    ['film:c_empty', 'empty genres', [], 'Plain', null],
+    ['film:c_upper', 'non canonical spelling', ['ДОКУМЕНТАЛЬНЫЙ'], 'Plain', null],
+    ['film:c_nometa', 'no metadata row', null, 'Plain', null]];
+  let at = 5;
+  for (const [id, , genres, title] of cases) {
+    film(id, at++); claim(id, 'tmdb', String(1000 + at), 1, 0);
+    sql(file, `UPDATE film SET original_title='${q(title)}' WHERE id='${id}'`);
+    if (genres) sql(file, `INSERT INTO film_metadata (film_id,schema_version,synopsis,genres_json,payload_json,updated_at) VALUES ('${id}',1,'','${q(JSON.stringify(genres))}','{}','t')`);
+  }
+  const provider = admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy: canon});
+  const rows = run(provider);
+  for (const [id, label, genres, title, want] of cases) {
+    assert.equal(rows[id].eligible, want === null ? null : want, label);
+    assert.equal(rows[id].eligibility_unknown, want === null ? 1 : 0, label + ' unknown flag');
+    // parity: whenever SQL decides, it equals the code (documentary or concert excluded = 0)
+    if (want !== null) assert.equal(policyExcludedPresentedFilm({title, original: title, aliases: [], genres, overview: ''}) ? 0 : 1, want, label + ' parity with the code');
+  }
+  // the code excludes the actual concert and the non canonical spelling: the SQL did NOT call them clear (never 1)
+  assert.equal(policyExcludedPresentedFilm({title: 'Queen Live at Wembley', original: 'Queen Live at Wembley', aliases: [], genres: ['Музыкальный'], overview: ''}), true);
+  assert.equal(policyExcludedPresentedFilm({title: 'Plain', original: 'Plain', aliases: [], genres: ['ДОКУМЕНТАЛЬНЫЙ'], overview: ''}), true);
+  // metadata update flips the decided class; merge: the redirected loser is structurally ineligible, the survivor is judged on its own metadata
+  sql(file, "UPDATE film_metadata SET genres_json='[\"Документальный\"]' WHERE film_id='film:c_feat'");
+  assert.equal(run(provider)['film:c_feat'].eligible, 0, 'a metadata update changes the class');
+  sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:c_musfeat','film:c_doc','t')");
+  assert.deepEqual([run(provider)['film:c_musfeat'].eligible, run(provider)['film:c_doc'].eligible], [0, 0]);
+  // planner: inspect keeps unknown distinct from a known exclusion; a traversal that ends with an unknown Film is 'unknown', never 'exhausted'
+  const context = {now: Date.parse('2026-12-19T00:00:00Z'), profileHash: 'a'.repeat(64), profileVersion: 1, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1};
+  const verdictOf = async facts => new Map(facts.map(f => [f.filmId, {verdict: 'compatible', migration: false}]));
+  const planner = S.createSelectionPlanner(d1Standin(file), {providers: {admission: provider}, verdictOf, pageSize: 3});
+  const view = Object.fromEntries((await planner.inspect(['film:c_doc', 'film:c_concert', 'film:c_empty', 'film:c_docen'], context)).map(r => [r.filmId, r]));
+  assert.deepEqual([view['film:c_doc'].eligible, view['film:c_doc'].eligibilityUnknown], [false, false]);
+  assert.deepEqual([view['film:c_concert'].eligible, view['film:c_concert'].eligibilityUnknown, view['film:c_concert'].ready], [null, true, false]);
+  assert.deepEqual([view['film:c_empty'].eligible, view['film:c_empty'].eligibilityUnknown], [null, true]);
+  const out = await planner.select({size: 500, context});
+  assert.equal(out.outcome, 'unknown', 'unknown eligibility is not an exhausted selection');
+  assert.ok(out.reasons.some(reason => /eligibility_unknown/.test(reason)) && out.unknownFilms.length > 0);
+  // with every unknown decided away, the same traversal ends exhausted
+  const decided = S.createSelectionPlanner(d1Standin(file), {providers: {admission: {sql: `SELECT film_id, discovered_ms, CASE WHEN eligible IS NULL THEN 0 ELSE eligible END AS eligible, 0 AS eligibility_unknown, model_input_ready, input_available_ms FROM (${provider.sql})`, binds: []}}, verdictOf, pageSize: 3});
+  assert.equal((await decided.select({size: 500, context})).outcome, 'exhausted');
 }
 console.log('film-prediction-admission-provider: ok');

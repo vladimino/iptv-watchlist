@@ -11,6 +11,7 @@
 // (an attach to an unrevisioned Film looks the same), so with no discriminator the clock is NULL (unknown) for every Film. A discriminator is `{route, sql}`: a predicate over the receipt `w` and the Film `f` that is true only with
 // a durable fact. One receipt is read per Film (the earliest applied revision, then request id): a later settlement or a second receipt of the same pair is never the creation, and only the Film's own receipts are read, so a
 // merge survivor never inherits a loser's time. Unknown age never changes `eligible`.
+import {TMDB_GENRES} from './catalog-enrichment-plan.js';
 const CLEAR_CLASSES=new Set(['clear','ambiguous','unclassified']);
 const EXCLUDED_CLASSES=['documentary','concert'];
 const ROUTE=/^[a-z][a-z0-9_]{0,63}$/;
@@ -41,4 +42,23 @@ export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inp
   CASE WHEN (${STRUCTURAL}) AND ${verdict} IS NULL THEN 1 ELSE 0 END AS eligibility_unknown,
   ${modelInputReady} AS model_input_ready, ${inputAvailableMs} AS input_available_ms FROM film f`;
  return {sql,binds:[...(policy?.binds||[])]};
+}
+
+// POLICY FROM CANONICAL METADATA, exact where the code is decidable in SQL, typed unknown elsewhere (never imitated). `film_metadata.genres_json` is an array of genre NAME strings. The code takes the documentary class from a listed
+// documentary genre FIRST and a feature genre (any listed genre that is not Documentary, Music or TV Movie) as "not excluded" BEFORE any text is read, so those two outcomes are decidable from the genre names alone, provided that
+// every name is one of the closed canonical TMDB names (English or Russian, EXACT spelling, `TMDB_GENRES`): a name outside that vocabulary would need the code's NFKC / case / punctuation normalization, which SQLite cannot do,
+// so the Film is UNKNOWN. A Film whose genres are only Music, TV Movie or empty is decided by performance phrases over the title, aliases and synopsis (normalized text), which is not representable, so it is UNKNOWN too:
+// an actual concert is never reported clear. Missing metadata, invalid JSON or a non-array are UNKNOWN.
+const NON_FEATURE_IDS=new Set([99,10402,10770]);
+const quoted=names=>names.map(name=>"'"+name.replace(/'/g,"''")+"'").join(',');
+const namesOf=predicate=>Object.entries(TMDB_GENRES).filter(([id])=>predicate(Number(id))).flatMap(([,pair])=>pair);
+const ALL_NAMES=namesOf(()=>true),DOC_NAMES=namesOf(id=>id===99),FEATURE_NAMES=namesOf(id=>!NON_FEATURE_IDS.has(id));
+export function canonicalPolicyRelation(){
+ const g=`json_each(m.genres_json) j`;
+ return {sql:`SELECT m.film_id AS film_id, CASE
+  WHEN NOT json_valid(m.genres_json) OR json_type(m.genres_json)<>'array' THEN NULL
+  WHEN EXISTS (SELECT 1 FROM ${g} WHERE j.type<>'text' OR j.value NOT IN (${quoted(ALL_NAMES)})) THEN NULL
+  WHEN EXISTS (SELECT 1 FROM ${g} WHERE j.value IN (${quoted(DOC_NAMES)})) THEN 'documentary'
+  WHEN EXISTS (SELECT 1 FROM ${g} WHERE j.value IN (${quoted(FEATURE_NAMES)})) THEN 'clear'
+  ELSE NULL END AS policy_class FROM film_metadata m`,binds:[]};
 }
