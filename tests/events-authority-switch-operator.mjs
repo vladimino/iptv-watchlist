@@ -1,6 +1,7 @@
 // AIR-720 H-4: the dormant switch operator (scripts/events-authority-switch-production.mjs) over the REAL import driver's readiness result, the real admission carrier and the real library, through the production
 // composition (strict D1 REST binding over a scratch sqlite stand-in). No credential is real, no production request is made.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -140,25 +141,46 @@ assert.equal(full.owed.carriers.taste_owed.state,'unknown');assert.equal(full.ow
 assert.equal(full.owed.carriers.discovery_outbox.state,'unknown','installed Discovery that is not d1/open is unknown, never the R2 fallback');
 w.sql("UPDATE discovery_authority SET mode='d1', cutover='open' WHERE id=1");
 w.sql("UPDATE discovery_workflow SET payload_json='{\"outbox\":[]}' WHERE id=1");
-const emptyBucket={async get(){return null;}};
+// Production-like Taste path: prediction d1, a current profile that expects an Event, Events still r2. An empty bucket with no profile never reads Taste.
+const tasteHash='0'.repeat(64);
+const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(key=>[key,canonical(value[key])])):value;
+const profileBody={version:3,updatedAt:'2026-12-10T12:00:00.000Z',profileHash:tasteHash,tasteProfileEventExpected:true,publicationMode:2};
+const profileSha=createHash('sha256').update(JSON.stringify(canonical(profileBody))).digest('hex');
+w.sql("UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
+w.sql(`INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256) VALUES (3,'${tasteHash}',1,'2026-12-10T12:00:00.000Z','enrichment/profile/versions/3.json','${profileSha}')`);
+const tasteKeys=[];
+const tasteBucket={async get(key){tasteKeys.push(key);if(key!=='enrichment/profile/versions/3.json')return null;return {etag:'e',json:async()=>structuredClone(profileBody),text:async()=>JSON.stringify(profileBody)};}};
 const qComplete=mock.calls.length;let activeComplete=0,depthComplete=0;
 const depthCompleteFetch=async(url,init)=>{if(activeComplete===0)depthComplete++;activeComplete++;try{return await mock.fetchImpl(url,init);}finally{activeComplete--;}};
-const completeStatus=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:depthCompleteFetch,bucket:emptyBucket,out:()=>{}});
-assert.equal(completeStatus.owed.complete,true,JSON.stringify(completeStatus.owed.carriers));assert.equal(completeStatus.owed.zero,true);
-assert.equal(mock.calls.length-qComplete,17,'a complete --status with Discovery d1/open is 17 D1 REST requests (the 16 plus the discovery_workflow payload read)');
-assert.equal(depthComplete,11,'the Discovery workflow payload is read after the authority row, so a complete --status has sequential depth 11');
-const h0=mock.calls.length;
-const held=await runEventsAuthoritySwitchProduction({argv:['--started-hold','--expect-generation','1','--target','iptv','--confirm','started-hold','--operator-sha256',SHA,'--go',GO],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
-assert.equal(mock.calls.length-h0,12,'--started-hold is 12 D1 REST requests without R2 credentials (the previous 9 plus discovery_authority, discovery_workflow and prediction_domain_authority)');
+const completeStatus=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:depthCompleteFetch,bucket:tasteBucket,out:()=>{}});
+assert.equal(completeStatus.owed.complete,true,JSON.stringify(completeStatus.owed.carriers));assert.equal(completeStatus.owed.zero,false);
+assert.equal(completeStatus.owed.carriers.taste_owed.state,'counted');assert.equal(completeStatus.owed.carriers.taste_owed.count,1);
+assert.equal(mock.calls.length-qComplete,23,'a complete --status that reads Taste is 23 D1 REST requests (identity, marker, seq, admission, Started, owed-census D1, prediction profile and the second Events authority read)');
+assert.equal(depthComplete,16,'the Taste Event lookup reads Events authority after the profile, so a complete --status has sequential depth 16');
+assert.equal(tasteKeys.length,6,'the complete census GETs the three Discovery ledgers, the Poster checkpoint, the taste version body and the taste Event key');
+assert.ok(tasteKeys.includes('events/pub/taste-profile-3.json'),'publicationMode 2 looks up the taste Event at events/pub/taste-profile-<version>.json');
+const h0=mock.calls.length;let activeHold=0,depthHold=0;
+const depthHoldFetch=async(url,init)=>{if(activeHold===0)depthHold++;activeHold++;try{return await mock.fetchImpl(url,init);}finally{activeHold--;}};
+const held=await runEventsAuthoritySwitchProduction({argv:['--started-hold','--expect-generation','1','--target','iptv','--confirm','started-hold','--operator-sha256',SHA,'--go',GO],env:REST_ENV,fetchImpl:depthHoldFetch,bucket:tasteBucket,out:()=>{}});
+assert.equal(mock.calls.length-h0,18,'--started-hold that reads Taste is 18 D1 REST requests');
+assert.equal(depthHold,11,'--started-hold that reads Taste has sequential depth 11');
+assert.equal(held.owed.carriers.taste_owed.state,'counted');assert.equal(held.owed.carriers.taste_owed.count,1);
 assert.equal(held.applied,true);assert.equal(w.sql('SELECT writes FROM started_authority WHERE id=1')[0].writes,'held');
 const r0=mock.calls.length;
-const released=await runEventsAuthoritySwitchProduction({argv:['--started-release','--expect-generation','1','--target','iptv','--confirm','started-release','--operator-sha256',SHA,'--go',GO],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
+const released=await runEventsAuthoritySwitchProduction({argv:['--started-release','--expect-generation','1','--target','iptv','--confirm','started-release','--operator-sha256',SHA,'--go',GO],env:REST_ENV,fetchImpl:mock.fetchImpl,bucket:tasteBucket,out:()=>{}});
 assert.equal(released.applied,true);assert.equal(w.sql('SELECT writes FROM started_authority WHERE id=1')[0].writes,'open');
 const batchesBefore=writeBatchesOf(mock.calls).length;
 const done=await sw2();
 assert.deepEqual({switched:done.switched,lostReply:done.lostReply},{switched:true,lostReply:false});
 assert.deepEqual(marker(w),{mode:'d1',generation:1});
 assert.equal(writeBatchesOf(mock.calls).length-batchesBefore,1,'exactly one write batch');
+const qAfter=mock.calls.length;let activeAfter=0,depthAfter=0;tasteKeys.length=0;
+const depthAfterFetch=async(url,init)=>{if(activeAfter===0)depthAfter++;activeAfter++;try{return await mock.fetchImpl(url,init);}finally{activeAfter--;}};
+const afterSwitch=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:depthAfterFetch,bucket:tasteBucket,out:()=>{}});
+assert.equal(afterSwitch.route,'d1');assert.equal(afterSwitch.owed.carriers.taste_owed.state,'counted');
+assert.equal(mock.calls.length-qAfter,24,'after the switch the Taste Event lookup is a D1 event_record read, so --status is 24 D1 REST requests');
+assert.equal(depthAfter,17,'after the switch the Taste Event lookup adds one D1 read, so --status has sequential depth 17');
+assert.equal(tasteKeys.length,5,'after the switch the taste Event is read from D1, so the census GETs five R2 objects');
 await assert.rejects(sw2,error=>error.reason==='event_switch_marker_not_r2','a re-run is refused');
 assert.equal(writeBatchesOf(mock.calls).length-batchesBefore,1);
 
