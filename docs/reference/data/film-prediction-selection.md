@@ -36,7 +36,7 @@ Every provider is **one row per Film at most**; the statement counts the rows pe
 | `basis` | `film_id` and the current basis in the `BASIS_COLUMNS` of P3 (`basis_version` required) | X2 | no Film is proven same: every Film stays a candidate and no material staleness is selected |
 | `need` | `film_id, need_arose_ms` (activation of the profile or contract, or the material field change time) | X2, P6 | the age of a proven refresh is unknown |
 
-`watchedStateOf(read)` is the three-valued conversion (only explicit evidence gives true or false). Concrete production providers are the work of the owning gates and of the runner wiring (P6); this node ships none and activates nothing.
+`watchedStateOf(read)` is the three-valued conversion (only explicit evidence gives true or false). Concrete production providers are the work of the owning gates and of the runner wiring (P6); this node ships none and activates nothing. The dormant builder `src/film-prediction-admission-provider.js` ([AIR-896](https://trello.com/c/TxzSskSS)) composes the `admission` provider (structural eligibility exact in SQL; the content policy read from a relation of Film Metadata/Enrichment, typed unknown when the genres cannot decide it) and a nullable admission clock (unknown unless a route discriminator proves creation); nothing imports it. An optional provider column `eligibility_unknown` is carried by the planner: `inspect` returns `eligible: null` and a traversal that would end `exhausted` ends `unknown` (`eligibility_unknown`). See [the parity evidence](../../evidence/prediction/air-896-admission-policy-parity-2026-12-19.md).
 
 ## Cold traversal: ordered partitions, cost model and what is not claimed
 
