@@ -886,7 +886,7 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  const L0=await legacySig();
  let generation=0;
  const mode=name=>{generation++;w.sql(`UPDATE canonical_person_authority SET mode=${q(name)}, generation=${generation}, updated_at=${q(AT)} WHERE id=1`);};
- const candidate=async()=>{const raw=await M.rawRecordCredits(w.e.DB,id,100);return M.legacyCompatibleCredits(raw,await M.currentHolders(w.e.DB,raw.map(r=>r.holder)));};
+ const candidate=()=>M.readLegacyCompatibleCredits(w.e,id);
  mode('canonical');
  await Members.mergePersons(w.e,{mergeId:'m:93',personIds:['person:actor/93-1','person:tmdb_actor/93'],expectedRevisions:{'person:actor/93-1':rev('person:actor/93-1'),'person:tmdb_actor/93':rev('person:tmdb_actor/93')},basis:'external_bridge',evidence:{note:'fixture'},at:AT});
  const C=await candidate();
@@ -903,6 +903,15 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  const L2=await legacySig();
  assert.notEqual(L2,C.signature,'legacy mode: the same true edit differs from the stored candidate (a proven record-level change)');
  assert.ok(L2.includes('actor:person:actor/93-9'));
+ // a record whose named-source shadow row came first and whose legacy credit was written after: the legacy TABLE carries it, so it is not canonical-only (the signature follows the table the legacy reader reads, not the shadow source)
+ mode('canonical');
+ await w.person('person:tmdb_actor/95','Сначала тмдб');
+ await Store.writeRecordEvidence(w.e,{personId:'person:tmdb_actor/95',expectedRevision:rev('person:tmdb_actor/95'),at:AT,records:[{recordId:'person:tmdb_actor/95',source:'tmdb',externalIds:[],aliases:[],credits:[{filmId:id,role:'actor',source:'tmdb',sourceOrdinal:8,observedAt:AT}]}]});
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:tmdb_actor/95',role:'actor'}]}});
+ const mirrored=await candidate();
+ assert.equal(w.rows(`SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id=${q(id)} AND person_id='person:tmdb_actor/95'`)[0].n,1,'the legacy table carries the credit');
+ mode('legacy');
+ assert.deepEqual([mirrored.state,mirrored.signature],['present',await legacySig()],'the candidate is byte-identical to the actual legacy reader, with no false unknown');
  // a canonical-only credit (a record the legacy table does not carry) is a typed unknown, never a signature that omits a credit the model saw
  mode('canonical');
  await w.person('person:tmdb_actor/94','Только канон');
