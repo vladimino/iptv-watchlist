@@ -97,7 +97,7 @@ async function scenario(label,{accumulated=0,length=100,retired=0,owners=0,owner
   const marker=cas.filter(item=>/owner_review_authority/.test(item.sql)).length;
   const linkProofs=cas.filter(item=>/generation<>\?\) AND/.test(item.sql));
   const edgeProofs=cas.filter(item=>/\(from_id,to_film_id\) IN \(VALUES/.test(item.sql));
-  const unit=batch.filter(item=>/\b(film_search_term|film_search_sort)\b/.test(item.sql)&&!/film_person_cas/.test(item.sql));
+  const unit=batch.filter(item=>/\b(film_search_term|film_search_sort)\b/.test(item.sql)&&(!/film_person_cas/.test(item.sql)||/COUNT\(\*\) FROM film_search_term|json_each|FROM film_search_sort/.test(item.sql)));
   // provider limits: every statement
   assert.ok(total.maxParams<=PROVIDER.params,`${label} ${path}: at most ${PROVIDER.params} bound parameters per statement (${total.maxParams})`);
   assert.ok(total.maxSqlBytes<=PROVIDER.sqlBytes,`${label} ${path}: at most ${PROVIDER.sqlBytes} bytes of SQL per statement (${total.maxSqlBytes})`);
@@ -132,13 +132,13 @@ for(const path of PATHS.slice(0,3)){
  assert.ok(closure[path].unitStatements<=baseline[path].unitStatements+1,'a closure past one edge chunk does not change the unit');
  assert.ok(closure[path].proofStatements>baseline[path].proofStatements,'a closure past one edge chunk grows the proof');
  assert.equal(closure[path].proofStatements,1+Math.ceil((1+EVIDENCE_PROOF_EDGES+1)/EVIDENCE_PROOF_LINKS)+Math.ceil((EVIDENCE_PROOF_EDGES+1)/EVIDENCE_PROOF_EDGES),path+' proof is the exact chunk count');
- assert.ok(aliases[path].unitStatements>baseline[path].unitStatements&&longNames[path].unitBytes>aliases[path].unitBytes,'the unit grows with the names and their length');
+ assert.ok(aliases[path].unitBytes>baseline[path].unitBytes&&longNames[path].unitBytes>aliases[path].unitBytes,'the unit grows with the names and their length');
  assert.ok(pages[path].planQueries>baseline[path].planQueries+1,'owner rows past one keyset page take more than one query');
 }
 // The projection (bounded evidence) is measured at the bounded maximum and on the accumulated-name fixtures; it carries the same unit, a bounded proof and no more than the general writers.
 const PROJ='writeFilmLocalizationProjection';
 assert.ok(bounded[PROJ],'the projection was measured at the bounded maximum');
-assert.ok(aliases[PROJ].unitStatements>baseline[PROJ].unitStatements&&longNames[PROJ].unitBytes>aliases[PROJ].unitBytes,'the projection unit grows with the names');
+assert.ok(aliases[PROJ].unitBytes>baseline[PROJ].unitBytes&&longNames[PROJ].unitBytes>aliases[PROJ].unitBytes,'the projection unit grows with the names');
 assert.ok(bounded[PROJ].statements<=REFERENCE.statements&&bounded[PROJ].bytes<=REFERENCE.bytes);
 assert.ok(bounded[PROJ].statements<=bounded.recordLocalizationSources.statements+25,'the bounded projection costs about what the general source writer costs on the same Film (measured +18 statements: its own source and dimension rows and the token proof)');
 await nonFunctional('film-search-index-unit-budget-heavy',async()=>{
@@ -151,12 +151,12 @@ await nonFunctional('film-search-index-unit-budget-heavy',async()=>{
   assert.equal(wide[path].proofStatements,baseline[path].proofStatements,'a wide alias set does not change the proof');
   assert.ok(bigClosure[path].unitStatements<=baseline[path].unitStatements+1,'a large closure does not change the unit');
   assert.ok(bigClosure[path].proofStatements>baseline[path].proofStatements,'a large closure grows the proof');
-  assert.ok(wide[path].unitStatements>baseline[path].unitStatements&&wideLong[path].unitBytes>wide[path].unitBytes,'the unit grows with the names and their length');
+  assert.ok(wide[path].unitBytes>baseline[path].unitBytes&&wideLong[path].unitBytes>wide[path].unitBytes,'the unit grows with the names and their length');
   assert.ok(manyOwners[path].planQueries>baseline[path].planQueries+1,'1200 owner rows on one link take more than one page');
   assert.ok(heavy[path].statements>=Math.max(wideLong[path].statements,bigClosure[path].statements),'the combined fixture is the heaviest');
  }
  const wideProjection=await scenario('projection-bounded-max',{accumulated:480,length:300,retired:PROJECTION_BOUNDS.retired,owners:PROJECTION_BOUNDS.owners});
- assert.ok(wide[PROJ].unitStatements>baseline[PROJ].unitStatements&&wideLong[PROJ].unitBytes>wide[PROJ].unitBytes,'the projection unit grows with the names');
+ assert.ok(wide[PROJ].unitBytes>baseline[PROJ].unitBytes&&wideLong[PROJ].unitBytes>wide[PROJ].unitBytes,'the projection unit grows with the names');
  assert.ok(wideProjection[PROJ].statements<=REFERENCE.statements&&wideProjection[PROJ].bytes<=REFERENCE.bytes);
  assert.ok(wideProjection[PROJ].statements<=wideProjection.recordLocalizationSources.statements+25,'the bounded projection costs about what the general source writer costs on the same Film');
 });

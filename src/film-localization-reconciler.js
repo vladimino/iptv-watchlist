@@ -189,7 +189,7 @@ async function readIndexAssessment(env,id,{snapshot,token,plan,policy=ACTIVE_FIL
  try{[aliases,terms,sort]=await readBatch(db,[[FILM_ALIAS_SQL,[id],'many'],['SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id=? ORDER BY kind,term,name_id',[id],'many'],['SELECT sort_key,unnamed FROM film_search_sort WHERE film_id=?',[id],'one']]);}
  catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
  const dimension=snapshot.dimensions.localization;
- const facts={originalTitle:snapshot.film?.original_title??null,aliases,dimensions:dimension?[{id,...dimension}]:[],sources:snapshot.sources.map(row=>({id,...row}))};
+ const facts={originalTitle:snapshot.film?.original_title??null,aliases,dimensions:dimension?[{id,...dimension}]:[],sources:snapshot.sources.map(row=>({id,...row})),storedUnit:{terms,sort:sort?{sortKey:sort.sort_key,unnamed:Number(sort.unnamed)}:null}};
  const unit=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,token,localization:indexOverlay(snapshot,plan),facts,schemaState:state,policy});
  if(!unit)return null;
  const stored=storedIndexImage(terms,sort),expected=indexImageFromRows(unit.rows);
