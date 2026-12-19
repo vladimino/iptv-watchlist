@@ -283,7 +283,7 @@ await refusal(file=>sqlite(file,"UPDATE film_external_id SET trusted=0 WHERE sch
  const none=fresh();const r=await recheck(none);assert.deepEqual([r.out.outcome,r.out.reason],['admission_conflict','lid_only_film_missing']);
 }
 // every non-admitting state of the check is a terminal outcome with no canonical write; transport states are not terminal
-for(const [state,outcome] of [['tmdb_none','still_none'],['tmdb_tv','tmdb_tv'],['tmdb_unreadable','tmdb_unreadable'],['tmdb_missing','tmdb_missing'],['tmdb_disagrees','tmdb_disagrees'],['tmdb_failed','tmdb_failed'],['page_not_read','page_not_read'],['page_refused','page_refused']])
+for(const [state,outcome] of [['tmdb_none','still_none'],['tmdb_tv','tmdb_tv'],['page_tv','tmdb_tv'],['tmdb_unreadable','tmdb_unreadable'],['tmdb_missing','tmdb_missing'],['tmdb_disagrees','tmdb_disagrees'],['tmdb_failed','tmdb_failed'],['page_not_read','page_not_read'],['page_refused','page_refused']])
  await refusal(null,outcome,{answer:{ok:true,state}});
 {
  const file=fresh();await mint(file);await assert.rejects(()=>recheck(file,{answer:{ok:true,state:'surprise'}}),code('film_person_invalid'));

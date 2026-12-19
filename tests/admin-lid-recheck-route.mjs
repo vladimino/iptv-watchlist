@@ -125,7 +125,8 @@ const source=async(lid='1Vuo')=>{const answer=await post({lid,requestId:'req-1'}
  // a real TV page is never a movie: the TMDB relation of the page is not a movie id
  for(const [name,lid,slug] of [['tv-empty-body-id','xo7A','the-beatles-get-back'],['tv-zero-empty-body-id','hN9O','twin-peaks-the-return']]){
   toy();world.redirect='https://letterboxd.com/film/'+slug+'/';world.page=html(name);
-  out=await source(lid);assert.ok(['tmdb_unreadable','tmdb_tv'].includes(out.state),name+': '+JSON.stringify(out));
+  out=await source(lid);assert.ok(['tmdb_unreadable','tmdb_tv','page_tv'].includes(out.state),name+': '+JSON.stringify(out));
+  if(name==='tv-empty-body-id')assert.equal(out.state,'page_tv',name+': a unique visible tv/<id> is the TV observation, not a movie');
   assert.equal(world.calls.some(url=>/themoviedb/.test(url)),false,name+': TMDB is not asked for a page without a movie id');
  }
 }
