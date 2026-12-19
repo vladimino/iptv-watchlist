@@ -1,10 +1,9 @@
 // AIR-844 (ADR 0246 node I7, additive ADR 0186 amendment 7.1). The Watchlist listing-evidence tooling and reader: activation of the
 // capture capability, the one-time set-based seed, catch-up over the contiguous prefix, the seal, the keyed parity and the
-// fail-closed reader the Finds exclusion (node I2) will consume. OFFLINE and INERT: nothing in the Worker imports this module
-// (build.mjs never names it), the schema it needs lives in migrations/staged/watchlist-listing-evidence.sql (unnumbered, not applied
-// by anything) and every function here needs a separate owner G1-G3 operation before it may run against production. The live
-// publisher capture already landed in src/watchlist-d1.js (publishSnapshot), proven by its objects exactly like the discovery wake:
-// with the staged objects absent every path here answers unavailable/schema_absent and the publisher keeps the legacy batch.
+// fail-closed reader the Finds exclusion consumes. The Worker bundles the reader. Seed, catch-up and seal stay owner-gated
+// operations. The live publisher capture already landed in src/watchlist-d1.js (publishSnapshot), proven by its objects exactly
+// like the discovery wake: with the listing objects absent every path here answers unavailable/schema_absent and the publisher
+// keeps the legacy batch.
 //
 // Evidence is set-once per raw source key, written with conflict-targeted inserts (... ON CONFLICT(source_key) DO NOTHING) so a
 // duplicate keeps the first recorded witness while any other constraint failure aborts the batch instead of being silently skipped.

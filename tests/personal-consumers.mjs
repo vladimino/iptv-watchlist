@@ -10,7 +10,7 @@
 //  C  adapters: Film Page typed fields replace only the Personal fields and hide facts when unavailable; the enrichment
 //     attach leaves other fields and the inputs untouched and marks unresolved entries unavailable; footer counts only
 //     proved candidates with the caller's prediction bucket; diagnostics is three-valued (unknown is not unrated)
-//  D  dormancy: nothing imports the module, the Worker bundle holds none of it, live surfaces are untouched
+//  D  adoption: the Worker bundle holds the module; a consumer read still writes nothing
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
@@ -227,15 +227,14 @@ const item=(key,filmId,sourceKeys=[])=>({key,filmId,sourceKeys});
  assert.deepEqual([attachedRated.a.actualRating,attachedRated.a.watched],[3.5,null],'known rating shadow derives from the typed read; unknown watched is null');
 }
 
-// ---- D  dormancy ----
+// ---- D  adoption ----
 {
- for(const file of ['build.mjs','scripts/bundle-scope.mjs','src/worker.js','src/enrichment.js','src/film-aggregate.js'])
-  assert.ok(!fs.readFileSync(file,'utf8').includes('personal-consumers'),file+' does not name the dormant module');
+ assert.ok(fs.readFileSync('build.mjs','utf8').includes('personal-consumers.js'),'the build names the consumer module');
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
  assert.equal(built.status,0,built.stderr);
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
  for(const name of ['readPersonalConsumerAuthority','readPersonalConsumerTerms','findsPersonalExclusions','readFindsPersonalExclusions','applyFilmPagePersonal','personalViewEntry','attachPersonalToEntries','footerPersonalCounts','readFooterPersonalCounts','diagnosticsRatingDisposition','consumerBucket'])
-  assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
+  assert.ok(bundle.includes(name),'the bundle contains '+name);
  // the legacy authority and schema version are untouched by importing and reading
  const w=world({films:['film:a']});
  await readPersonalConsumerTerms(w.env,[item('k','film:a',['tmdb:777'])]);
@@ -243,4 +242,4 @@ const item=(key,filmId,sourceKeys=[])=>({key,filmId,sourceKeys});
  assert.equal(rows(w.file,'SELECT * FROM personal_fact').length,0);
 }
 
-console.log('Personal consumers (AIR-837): routing, terms, adapters and dormancy passed');
+console.log('Personal consumers (AIR-837): routing, terms, adapters and Worker adoption passed');

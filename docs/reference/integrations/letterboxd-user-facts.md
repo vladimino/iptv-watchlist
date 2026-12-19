@@ -196,7 +196,7 @@ The seed inventory is derived from the same frozen bundle as the Personal baseli
 
 ## Consumer predicates and the typed API (AIR-837, dormant)
 
-[ADR 0246](../../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) decisions 5 and 7, node I2. The consumer layer over the typed reader exists in two parts: the **server adapters** in `src/personal-consumers.js`, dormant and wired to nothing (no route imports the module; the Worker bundle holds none of it), and the **client predicates** in `public/app.js`, which already branch on the typed entry when a payload carries one. Today no payload carries one, so every surface below keeps its legacy behaviour exactly; the client fixtures prove both behaviours side by side.
+[ADR 0246](../../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) decisions 5 and 7. The consumer layer over the typed reader exists in two parts: the **server adapters** in `src/personal-consumers.js`, bundled with `src/personal-consumer-route.js`, and the **client predicates** in `public/app.js`, which branch on the typed entry when a payload carries one. Until Stage A is open at its flip generation the routing answers `legacy` and every surface below keeps its legacy behaviour; after that flip the enrichment view attaches `personal` and the Film page emits the typed fields.
 
 **Routing reads one named authority.** `readPersonalConsumerAuthority(env)` decides from the Stage A marker alone, in one bounded read (a probe for the staged table, then the `personal_stage` row for stage `A`):
 
