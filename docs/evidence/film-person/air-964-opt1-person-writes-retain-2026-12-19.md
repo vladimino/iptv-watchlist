@@ -38,13 +38,13 @@ A write ranking hides statements that execute and write 0 rows. A later filter `
 | 20,999 | 63,585 | 0 | `DELETE FROM person_key_claim WHERE (scheme,value) IN (… json_each(?) …)` |
 | 1,862 | 626,627 | 0 | `DELETE FROM person_key_claim WHERE (scheme,value) IN (… json_each(?) UNION SELECT …)` |
 
-`claimsOfKeys` in `src/canonical-person-key.js` deletes a claim only when the stored holder is no longer the derived holder, then inserts with `ON CONFLICT DO NOTHING`. Zero writes means those executions removed no claim row. The 20,999-execution shape matches `claimsOfList`. The 1,862-execution shape matches `keysOfPersonsSql`. The same day's filter for `DELETE FROM film_person_credit` returned no group.
+`claimsOfKeys` in `src/canonical-person-key.js` deletes a claim only when the stored holder is no longer the derived holder, then inserts with `ON CONFLICT DO NOTHING`. Zero writes means those executions removed no claim row. The 20,999-execution shape matches `claimsOfList` (`json_each(?)` only). The 1,862-execution shape matches the credit-shadow `claimsOfKeys` call in `creditShadowStatements`: `json_each(?) UNION SELECT scheme,value FROM person_record_external_id WHERE record_id IN (SELECT value FROM json_each(?))`. `keysOfPersonsSql` is a different statement: it binds `person_id IN (?,?,…)` and has no `json_each`. The same day's filter for `DELETE FROM film_person_credit` returned no group.
 
 These DELETE executions are not a write hotspot. Their reads are recorded here and are not an OPT-1 write change.
 
 ## Offline caller mapping (`origin/main` `7f4952d0`)
 
-Standing credit writer: `mutateFilm` → `creditStatements` (`WHERE NOT EXISTS`) then `creditShadowStatements` (`mirrorStatement` with `NOT EXISTS`, holder revision bump, `claimsOfKeys`). Standing Person writer: `mutatePerson` then the Person shadow. Catalog Enrichment credits and persons go through `applyFilmCredits` / `applyPersonMutation`.
+Standing credit writer: `mutateFilm` → `creditStatements` (`WHERE NOT EXISTS`) then `creditShadowStatements` (`mirrorStatement` with `NOT EXISTS`, holder revision bump, `claimsOfKeys`). Standing Person writer: `mutatePerson` then the Person shadow. Catalog Enrichment Producer credits and persons go through `runUnit` replay (`unitOperation(FILM_CREDITS_OPERATION).replay` and `personMutationOperation().replay`), not through `applyFilmCredits` / `applyPersonMutation`.
 
 Producers already skip unchanged work before a batch:
 
