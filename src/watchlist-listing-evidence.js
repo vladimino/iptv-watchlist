@@ -254,7 +254,7 @@ export async function activateListingCapture(source,{expectedPointerVersion,now}
   // A missing marker row on an exact catalogue is precisely the pre-activation state this function exists for; anything else
   // (absent objects, a partial catalogue, an unreadable read) is unavailable.
   let rows;
-  try{rows=(await db.prepare(LISTING_CATALOGUE_SQL).all())?.results;}catch{return {ok:false,reason:'unavailable'};}
+  try{rows=(await db.prepare(LISTING_CATALOGUE_SQL).bind().all())?.results;}catch{return {ok:false,reason:'unavailable'};}
   if(!Array.isArray(rows)||!listingObjectsExact(rows))return {ok:false,reason:'unavailable'};
   try{if(Number((await one(db,'SELECT COUNT(*) AS n FROM watchlist_listing_capability'))?.n)!==0)return {ok:false,reason:'unavailable'};}catch{return {ok:false,reason:'unavailable'};}
  }else if(cap.present)return {ok:false,reason:'capability_present'};

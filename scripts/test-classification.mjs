@@ -1075,6 +1075,9 @@ export const FILES={
  "personal-stage-a-operator-bind.mjs": {
   "suite": "core"
  },
+ "personal-stage-a-listing-bind.mjs": {
+  "suite": "core"
+ },
  "personal-stage-a-recovered-cutover.mjs": {
   "suite": "core"
  },
