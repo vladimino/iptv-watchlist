@@ -166,7 +166,25 @@ for (const bad of [null, '', 'actor', 'actor:', ':x', 'writer:person:a/1', 'dire
   fs.rmSync(file, {force: true});
   // an absent Film is no proof of an empty cast
   file = copyOf(chain);
-  assert.deepEqual(await compareStoredCreditsBasis(envOf(file), 'film:tmdb:404', {state: 'missing', signature: null}), {status: 'unknown', reason: 'film_unproven'});
+  assert.deepEqual(await compareStoredCreditsBasis(envOf(file), 'film:tmdb:404', {state: 'missing', signature: null}), {status: 'unknown', reason: 'film_unproven', detail: 'absent'});
+  fs.rmSync(file, {force: true});
+  // Film identity precondition (the addressed proofs of the chunk reader): a redirect source, a conflicting claim and a retired movie are never `same` for a stored missing cast
+  for (const [label, setup, reason] of [
+    ['redirect source', f => exec(f, `INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:2',1,'tmdb:2','${AT}'); INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('${FILM}','film:tmdb:2','${AT}')`), 'redirect_redirected'],
+    ['conflicting claim', f => exec(f, `INSERT INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:3',1,'tmdb:3','${AT}'); INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:3','tmdb','1',0,1,NULL)`), 'conflict'],
+    ['retired movie', f => exec(f, `INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r1','${FILM}','retire','abc','1','1','{}','{"by":"owner","at":"${AT}","source":"x"}','owner_request','{}','${AT}')`), 'retired'],
+  ]) {
+    file = copyOf(chain);
+    exec(file, "DELETE FROM film_person_credit_record WHERE film_id='" + FILM + "'");
+    setup(file);
+    const verdict = await compareStoredCreditsBasis(envOf(file), FILM, {state: 'missing', signature: null});
+    assert.deepEqual([label, verdict.status, verdict.reason, verdict.detail], [label, 'unknown', 'film_unproven', reason]);
+    fs.rmSync(file, {force: true});
+  }
+  // the identity read-set moving between the opening and closing proof is never a verdict
+  file = copyOf(chain);
+  const claimMoves = await compareStoredCreditsBasis({DB: d1Standin(file, {onQuery: async text => { if (MEMBERS.test(text)) exec(file, `INSERT OR IGNORE INTO film (id,contract_version,canonical_identity,updated_at) VALUES ('film:tmdb:3',1,'tmdb:3','${AT}'); INSERT OR IGNORE INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:3','tmdb','1',0,1,NULL)`); }})}, FILM, present(SIG));
+  assert.deepEqual([claimMoves.status, claimMoves.reason], ['unknown', 'identity_moved']);
   fs.rmSync(file, {force: true});
   // rollback: the legacy marker is not this contract's case, and going back to canonical proves the same again
   file = copyOf(chain);

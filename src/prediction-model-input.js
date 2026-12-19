@@ -297,8 +297,13 @@ export async function compareStoredCreditsBasis(env,filmId,stored,{creditPage=CR
  const pinned=await personMode(db);
  if(pinned.mode!=='canonical')return {status:'not_applicable',reason:'person_mode_'+pinned.mode};
  // the Film must exist as an addressed, non-redirected canonical Film: an empty JOIN for an absent Film is not proof of an empty cast
- const filmRows=await many(db,FILM_SQL,[JSON.stringify([filmId])]);
+ // the same addressed proofs as the chunk reader (no second identity engine): redirect chain, then the typed identity read-set (claims, retirement, redirect source), witnessed before and after
+ const redirect=(await resolveRedirects(env,[filmId])).get(filmId);
  const revisionBefore=revisionMap(await many(db,REVISION_SQL,[JSON.stringify([filmId])])).get(filmId)??0;
+ const filmRows=redirect.state==='direct'?await many(db,FILM_SQL,[JSON.stringify([filmId])]):[];
+ const proofBefore=filmRows.length===1?(await catalogFilmIdentityProofs(env,[filmId])).get(filmId):null;
+ const identityOk=proofBefore!==null&&proofBefore.state==='ok';
+ if(!identityOk)filmRows.length=0;
  const raw=filmRows.length===1?await rawRecordCredits(db,filmId,creditPage):[];
  let effective=null,rawHolders=new Map(),unresolved=false;
  try{
@@ -330,12 +335,14 @@ export async function compareStoredCreditsBasis(env,filmId,stored,{creditPage=CR
  try{pathAfter=await currentHolders(db,[...new Set([...rawMembers.values(),...members.values()])]);}catch(error){if(error.code!=='person_redirect_unresolvable')throw error;if(!unresolved)moved=true;}
  for(const [from,to] of [...rawHolders,...resolved])if(pathAfter.size&&pathAfter.get(from)!==to)moved=true;
  const peopleAfter=await personRevisions(db,witnessedPeople);
+ const proofAfter=identityOk?(await catalogFilmIdentityProofs(env,[filmId])).get(filmId):null;
  const revisionAfter=revisionMap(await many(db,REVISION_SQL,[JSON.stringify([filmId])])).get(filmId)??0;
  const closed=await personMode(db),end=await readAuthority(env);
  if(!samePersonMode(pinned,closed)||end.state!=='open'||end.generation!==gate.generation)throw failed('person_reader_moved');
  if(revisionBefore!==revisionAfter||witnessedPeople.some(id=>(peopleBefore.get(id)??0)!==(peopleAfter.get(id)??0)))return {status:'unknown',reason:'revision_moved'};
+ if(identityOk&&JSON.stringify(proofBefore)!==JSON.stringify(proofAfter))return {status:'unknown',reason:'identity_moved'};
  if(moved)return {status:'unknown',reason:'membership_moved'};
- if(filmRows.length!==1)return {status:'unknown',reason:'film_unproven'};
+ if(filmRows.length!==1)return {status:'unknown',reason:'film_unproven',detail:redirect.state!=='direct'?'redirect_'+redirect.state:proofBefore?proofBefore.state:'absent'};
  return compareStoredCredits({stored,effective,holderOfRecord});
 }
 

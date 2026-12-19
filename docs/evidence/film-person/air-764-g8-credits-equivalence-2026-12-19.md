@@ -10,7 +10,7 @@ Scope: bounded offline implementation and evidence. No production read or write,
 | --- | --- |
 | `same` | identity regrouping only: merge, redirect or id remap, a second record of one human in one role, a display-name change |
 | `changed` | a proven add, remove or reorder in some role (detail per role) |
-| `unknown` | unproven: historical record without membership, unresolved redirect, unknown or unparseable stored basis, absent Film (`film_unproven`), contradicting or moved membership or redirect path (`membership_moved`), `revision_moved` |
+| `unknown` | unproven: historical record without membership, unresolved redirect, unknown or unparseable stored basis, a Film that is absent, a redirect source, conflicting or retired (`film_unproven`, proved by the same `resolveRedirects` and `catalogFilmIdentityProofs` the chunk reader uses, witnessed before and after: `identity_moved`), contradicting or moved membership or redirect path (`membership_moved`), `revision_moved` |
 | `not_applicable` | Person mode is not `canonical` (rollback path stays on the legacy comparison) |
 
 `unknown` is neither fresh nor stale. The mode and generation closure is checked before any `unknown` for a moved read, and a move throws `person_reader_moved`. The credit-row membership and the stored-token membership must agree where they overlap, the resolved redirect path is re-read and bound, and the Person writers' own revision bumps (merge, split) are the fence; no second cast scan.
