@@ -132,6 +132,31 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  }
 }
 
+// ===== 1b-tv. ADR 0262: an admitted TV Film upgrades the sealed placeholder as a catalog card, without a movie tmdbId =====
+{
+ const made=await arrange({placeholder:true,canonical:null,slot:false});
+ made.db.sql("DELETE FROM film_external_id WHERE film_id='film:tmdb:90';DELETE FROM film WHERE id='film:tmdb:90';");
+ made.db.sql("INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb_tv:61859',1,'tmdb_tv:61859','Chernobyl','"+PAST+"')");
+ made.db.sql("INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb_tv:61859','tmdb_tv','61859',1,0,NULL),('film:tmdb_tv:61859','letterboxd','new1',1,0,NULL)");
+ made.db.sql("INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb_tv:61859',1,2019,'/tv.jpg','https://letterboxd.com/film/new1/','[\"Drama\"]','{}','"+PAST+"')");
+ made.db.sql("INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:tmdb_tv:61859','localization','provisional','wikidata','v1',NULL,'Чернобыль',NULL,'"+PAST+"')");
+ const before=fs.readFileSync(made.file);
+ for(const route of ['/api/programme','/api/watchlist']){
+  const r=await call(route,made);
+  assert.equal(r.status,200,route+' '+JSON.stringify(r.body).slice(0,300));
+  const up=r.body.films[1];
+  assert.equal(up.id,'new1',route+': the member keeps its Letterboxd id');
+  assert.equal(up.tmdbId??null,null,route+': the TV number is not written as a movie tmdbId');
+  assert.equal(String(up.tmdbTv),'61859',route+': the verified TV id is the catalog identity');
+  assert.deepEqual(up.tmdbLink,{status:'resolved',link:{type:'tv',id:'61859'}},route+': the typed TV link');
+  assert.equal(up.poster,'/tv.jpg',route+': canonical metadata fills the placeholder');
+  assert.equal(up.title,'Чернобыль',route+': the surface title comes from the TV Film');
+  assert.deepEqual(up.shows,[]);assert.equal(up.scheduleKnown,false,route+': Discovery stays movie-only, so a TV card has an unknown schedule');
+  assert.deepEqual(r.writes,[],route+' writes nothing');
+ }
+ assert.deepEqual(fs.readFileSync(made.file),before,'the database file is byte-identical after both TV reads');
+}
+
 // ===== 1c. AIR-697 review 3: a fully persisted canonical Film (synopsis, runtime, ordered credits, poster, genres) on both routes; own facts kept =====
 {
  const made=await arrange({placeholder:true});

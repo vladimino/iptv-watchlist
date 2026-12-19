@@ -1864,7 +1864,8 @@ async function composeWatchlistRead(env,legacy,programme=null,box=null){
     const decisions=await CanonicalCatalogReader.catalogMemberProjectionsFromD1(env,added,read.gate,read.records);
     for(const [lid,decision] of decisions){
      if(decision.state!=='found')continue;
-     identity.set(lid,decision.tmdbId);
+     if(decision.tmdbTv)identity.set(lid,{scheme:'tmdb_tv',id:String(decision.tmdbTv)});
+     else if(decision.tmdbId!=null)identity.set(lid,decision.tmdbId);
      enrichment.set(lid,{...Object.fromEntries(Object.entries(decision.film).filter(([key,value])=>value!=null&&!['id','title','url','shows'].includes(key)))});
     }
     await catalogMetadataFinish(env,read.gate);

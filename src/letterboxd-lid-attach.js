@@ -32,7 +32,7 @@ const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString(
 const stable=value=>JSON.stringify(value===undefined?null:value);
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 // The terminal outcomes a non-admitting state of ADR 0217 decision 3 gives (the caller's check names the state). `tmdb_unavailable` (transport) is never one of them: it is non-terminal and counts no attempt.
-export const STATE_OUTCOME=Object.freeze({tmdb_none:'still_none',tmdb_tv:'tmdb_tv',tmdb_unreadable:'tmdb_unreadable',tmdb_missing:'tmdb_missing',tmdb_disagrees:'tmdb_disagrees',tmdb_failed:'tmdb_failed',
+export const STATE_OUTCOME=Object.freeze({tmdb_none:'still_none',tmdb_tv:'tmdb_tv',page_tv:'tmdb_tv',tmdb_unreadable:'tmdb_unreadable',tmdb_missing:'tmdb_missing',tmdb_disagrees:'tmdb_disagrees',tmdb_failed:'tmdb_failed',
  page_not_read:'page_not_read',page_refused:'page_refused',page_type_ineligible:'page_type_ineligible',lid_unverified:'lid_unverified'});
 const NON_TERMINAL=Object.freeze({wait:true,deferred:true,failed:true,unknown:true,source_unavailable:true,link_owed:true});
 const result=(outcome,extra={})=>({outcome,terminal:!NON_TERMINAL[outcome],...extra});

@@ -128,8 +128,9 @@ export async function classifyRatedArchiveCheck(item,check,{tools,now}={}){
  // disagreement and a missing page keep their established classes and reasons.
  const seen=tmdbCheckState({fetched,evidence,detail:check.detail});
  if(seen.state==='tmdb_unavailable')return {state:'unavailable',reason:seen.outcome||seen.state,retryClass:'transport'};
- if(seen.state!=='tmdb_movie')return {state:'refused',reason:seen.outcome||seen.state,retryClass:seen.retryClass||'definite',tmdb:seen.tmdbId??null};
+ if(seen.state!=='tmdb_movie'&&seen.state!=='tmdb_tv_verified')return {state:'refused',reason:seen.outcome||seen.state,retryClass:seen.retryClass||'definite',tmdb:seen.tmdbId??null};
  const tmdb=seen.tmdbId;
+ const scheme=seen.state==='tmdb_tv_verified'?'tmdb_tv':'tmdb';
  // The item's own code and landing, against EVERY present observation of both, legacy and real-markup alike
  // (the live step's own-checks over the full parser output): a present field that disagrees, conflicts or
  // cannot be read refuses; only genuine absence falls through to the captured-follow fallback below.
@@ -153,12 +154,12 @@ export async function classifyRatedArchiveCheck(item,check,{tools,now}={}){
  const observedAt=check.observedAt??clockOf(now)();
  if(typeof observedAt!=='string'||!Number.isFinite(Date.parse(observedAt)))return {state:'refused',reason:'invalid_observation_time',retryClass:'transport'};
  const slug=String(evidence.path||'').replace(/^\/film\/|\/$/g,'');
- const root=await attachRoot({lid:item.code,slug,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],finalUrl:String(fetched.landing?.href??fetched.landing),detail:check.detail?.detail});
+ const root=await attachRoot({lid:item.code,slug,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],finalUrl:String(fetched.landing?.href??fetched.landing),detail:check.detail?.detail,scheme});
  if(!root)return bad('proof_root_unavailable',{tmdb});
  // The live step's legacy digest of the same check, kept as route provenance on the evidence row only
  // (replay compatibility with rows the old writer recorded; the root above is the proof).
  const legacyDigest=await sha256Hex({code:item.code,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],source:'letterboxd_rated_archive_page'});
- return {state:'verified',code:item.code,archiveSha256:item.archiveSha256,tmdb,title:evidence.title,year:evidence.years[0],path:evidence.path,slug,proofDigest:root.root,legacyDigest,observedAt};
+ return {state:'verified',code:item.code,archiveSha256:item.archiveSha256,tmdb,scheme,title:evidence.title,year:evidence.years[0],path:evidence.path,slug,proofDigest:root.root,legacyDigest,observedAt};
 }
 
 // The root this check records under: the ONE common attach root, unless a legacy row of the same source
@@ -169,10 +170,11 @@ export async function classifyRatedArchiveCheck(item,check,{tools,now}={}){
 // probe throws (fail closed, never mint a second root). Returns the adopted root or the common proof root.
 export async function ratedLegacyRoot(env,verified){
  if(!verified||verified.state!=='verified'||typeof verified.proofDigest!=='string')return null;
+ if(verified.scheme==='tmdb_tv')return verified.proofDigest;
  if((await identityEvidenceStatus(env))==='absent')return verified.proofDigest;
  const probe=async(route,subject,root,sourceScope)=>{
   if(!root)return null;
-  const plan=await planIdentityEvidence({subject,relation:'same_work',object:{kind:'tmdb_movie',value:verified.tmdb},polarity:'asserts',route,method:'page_check',sourceRoot:root,sourceRef:'rated-legacy-probe',sourceScope,observedAt:verified.observedAt});
+  const plan=await planIdentityEvidence({subject,relation:'same_work',object:{kind:verified.scheme==='tmdb_tv'?'tmdb_tv':'tmdb_movie',value:verified.tmdb},polarity:'asserts',route,method:'page_check',sourceRoot:root,sourceRef:'rated-legacy-probe',sourceScope,observedAt:verified.observedAt});
   return await readEvidence(env,plan.evidenceKey)?root:null;
  };
  const own=await probe('letterboxd_rated_archive',{kind:'letterboxd_short_code',value:verified.code},verified.legacyDigest,verified.archiveSha256);
@@ -195,7 +197,7 @@ export async function ratedArchiveEvidence(verified){
  return planIdentityEvidence({
   subject:{kind:'letterboxd_lid',value:verified.code},
   relation:'same_work',
-  object:{kind:'tmdb_movie',value:verified.tmdb},
+  object:{kind:verified.scheme==='tmdb_tv'?'tmdb_tv':'tmdb_movie',value:verified.tmdb},
   polarity:'asserts',
   route:RATED_UNIFIED_ROUTE,
   method:'page_check',
@@ -232,7 +234,7 @@ export async function admitRatedArchiveUnified(env,{item,check,tools,now,policy}
  let evidence;
  try{evidence=await ratedArchiveEvidence(seen);}
  catch{return refused(item,'evidence_invalid',{tmdb:seen.tmdb});}
- const pair={tmdb:seen.tmdb,lid:seen.code,kind:'page_check',proofDigest:seen.proofDigest,sourceCode:seen.code,title:seen.title,year:seen.year};
+ const pair={tmdb:seen.tmdb,scheme:seen.scheme||'tmdb',lid:seen.code,kind:'page_check',proofDigest:seen.proofDigest,sourceCode:seen.code,title:seen.title,year:seen.year};
  const out=await admitUnified(env,{pair,evidence,now,policy});
  return {...out,code:seen.code,archiveSha256:seen.archiveSha256};
 }

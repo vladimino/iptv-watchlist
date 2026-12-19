@@ -212,6 +212,38 @@ WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<${count-1})
  await assert.rejects(()=>readAdmissions({DB:d1Standin(database('held'))},['film:tmdb:300']),code('film_person_held'));
 }
 
+// 2b. ADR 0262: a TV Film is read by tmdb_tv, never by writing that number into the movie scheme.
+if(ONLY!=='route'){
+ const T='2026-12-19T10:00:00.000Z';
+ const file=database('open');
+ sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb_tv:61859',1,'tmdb_tv:61859','Chernobyl','${T}'),('film:tmdb:90',1,'tmdb:90','Movie Ninety','${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb_tv:61859','tmdb_tv','61859',1,0,NULL),('film:tmdb_tv:61859','letterboxd','dsfS',1,0,NULL),('film:tmdb:90','tmdb','90',1,0,NULL),('film:tmdb:90','letterboxd','new1',1,0,NULL);
+INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb_tv:61859',1,2019,'/tv.jpg','https://letterboxd.com/film/dsfS/','["Drama"]','{}','${T}');
+INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:tmdb_tv:61859','localization','provisional','wikidata','v1',NULL,'Чернобыль',NULL,'${T}');`);
+ const env={DB:d1Standin(file)};
+ const movie=await reader.catalogCanonicalFilmFromD1(env,'61859');
+ assert.equal(movie.state,'absent','a movie lookup of a TV number stays absent unless a movie Film owns that movie id');
+ const tv=await reader.catalogCanonicalFilmFromD1(env,'61859',{scheme:'tmdb_tv',synopsis:true});
+ assert.equal(tv.state,'found');
+ assert.deepEqual([tv.film.id,tv.film.tmdbId,tv.film.tmdbTv,tv.film.canonicalIdentity,tv.film.title,tv.owner],['tmdb_tv_61859',null,'61859','tmdb_tv:61859','Чернобыль','film:tmdb_tv:61859']);
+ const projections=await reader.catalogMemberProjectionsFromD1(env,['dsfS','new1']);
+ assert.equal(projections.get('dsfS').state,'found');
+ assert.deepEqual([projections.get('dsfS').tmdbId,projections.get('dsfS').tmdbTv,projections.get('dsfS').film.tmdbTv,projections.get('dsfS').filmId],[null,'61859','61859','film:tmdb_tv:61859']);
+ assert.equal(projections.get('new1').state,'found');
+ assert.equal(String(projections.get('new1').tmdbId),'90');
+ const proofs=await reader.catalogFilmIdentityProofs(env,['film:tmdb_tv:61859','film:tmdb:90']);
+ assert.deepEqual([proofs.get('film:tmdb_tv:61859').state,proofs.get('film:tmdb_tv:61859').tmdb,proofs.get('film:tmdb_tv:61859').tmdbTv,proofs.get('film:tmdb_tv:61859').lid],['ok',null,'61859','dsfS']);
+ assert.deepEqual([proofs.get('film:tmdb:90').state,proofs.get('film:tmdb:90').tmdb,proofs.get('film:tmdb:90').tmdbTv],['ok','90',null]);
+ assert.deepEqual(await reader.verifiedLetterboxdMovies(env,['dsfS','new1']),[['new1','90']],'a TV Film lends no movie prediction alias');
+ const titles=await reader.catalogTitlesFromD1(env,[{id:'dsfS',tmdbId:null,tmdbTv:'61859',tmdbLink:{status:'resolved',link:{type:'tv',id:'61859'}}}],{mode:'d1',state:'open',generation:2});
+ assert.equal(titles.dsfS.title,'Чернобыль');
+ assert.equal(titles.dsfS.tmdbTv,'61859');
+ assert.equal(titles.dsfS.tmdbId,undefined);
+ sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:both',1,'tmdb:61859','Both','${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:both','tmdb','61859',1,0,NULL),('film:both','tmdb_tv','1',1,0,NULL);`);
+ assert.equal((await reader.catalogFilmIdentityProofs(env,['film:both'])).get('film:both').state,'conflict','a trusted movie claim and a trusted TV claim on one Film are two identities');
+}
+
 // 3. The /api/d1/* gate in the Worker scope: the route module is loaded as the Worker bundle loads it (owner-review overlay is reachable only through this route).
 if(ONLY!=='reader'){
 const ctx=vm.createContext({Response,Request,URL,JSON,Promise,Number,String,Math,Map,Set,Error});

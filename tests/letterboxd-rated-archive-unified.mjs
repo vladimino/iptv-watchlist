@@ -72,7 +72,7 @@ const classify=(item= itemOf(),check=checkOf(),over={})=>classifyRatedArchiveChe
   ['transport stop on the TMDB answer',itemOf(),checkOf({detail:{stop:'tmdb_unavailable'}}),['unavailable','tmdb_unavailable','transport']],
   ['404 on the page is gone, never absence',itemOf(),checkOf({fetched:{review:'fetch_failed',status:404}}),['refused','not_found','gone']],
   ['404 on the TMDB movie',itemOf(),checkOf({detail:{review:'fetch_failed',status:404}}),['refused','tmdb_contradiction','definite']],
-  ['TV page',itemOf(),checkOf({fetched:{html:sub('data-tmdb-type="movie"','data-tmdb-type="tv"'),landing:LANDING}}),['refused','tmdb_not_movie','definite']],
+  ['TV page with a movie document',itemOf(),checkOf({fetched:{html:sub('themoviedb.org/movie/10750','themoviedb.org/tv/10750',sub('data-tmdb-type="movie"','data-tmdb-type="tv"')),landing:LANDING}}),['refused','tmdb_not_tv','definite']],
   ['the TMDB document names another movie',itemOf(),checkOf({detail:{detail:{...DETAIL,id:'99999'}}}),['refused','detail_id_mismatch','definite']],
   ['the TMDB document disagrees on title',itemOf(),checkOf({detail:{detail:{...DETAIL,title:'Another Film',original_title:'Another Film'}}}),['refused','detail_title_mismatch','definite']],
   ['two movie ids on one page',itemOf(),checkOf({fetched:{html:sub('</body>','<div data-tmdb-id="10751"></div></body>'),landing:LANDING}}),['refused','page_unreadable','definite']],
@@ -188,7 +188,7 @@ const admit=(env,over={},options=fenced)=>admitRatedArchiveUnified(env,{item:ite
  assert.equal(snapshot(f.file),before,'two owners: nothing written, no merge, no mint');
  // a second, unrelated item on the same database is admitted by the next call
  const item2={code:'Ab9',archiveSha256:ARCHIVE};
- const html2=sub('value="https://boxd.it/1Vuo"','value="https://boxd.it/Ab9"',sub('data-tmdb-id="10750"','data-tmdb-id="10751"'));
+ const html2=sub('themoviedb.org/movie/10750','themoviedb.org/movie/10751',sub('value="https://boxd.it/1Vuo"','value="https://boxd.it/Ab9"',sub('data-tmdb-id="10750"','data-tmdb-id="10751"')));
  const check2={fetched:{html:html2,landing:LANDING},detail:{detail:{...DETAIL,id:'10751'}},observedAt:AT};
  const out2=await admitRatedArchiveUnified(f.env,{item:item2,check:check2,tools,now},fenced);
  assert.deepEqual([out2.outcome,out2.id,out2.added],['admitted','film:tmdb:10751',['tmdb','letterboxd']],'per-item isolation: the refused item did not block the next: '+JSON.stringify(out2));
@@ -207,7 +207,7 @@ const admit=(env,over={},options=fenced)=>admitRatedArchiveUnified(env,{item:ite
 // ===== 8. no mint on unresolved or refused checks; a closed marker refuses before any effect =====
 {
  const refusedCases=[
-  ['TV page',checkOf({fetched:{html:sub('data-tmdb-type="movie"','data-tmdb-type="tv"'),landing:LANDING}}),['refused','tmdb_not_movie',true]],
+  ['TV page with a movie document',checkOf({fetched:{html:sub('themoviedb.org/movie/10750','themoviedb.org/tv/10750',sub('data-tmdb-type="movie"','data-tmdb-type="tv"')),landing:LANDING}}),['refused','tmdb_not_tv',true]],
   ['another code on the page',checkOf({fetched:{html:sub('value="https://boxd.it/1Vuo"','value="https://boxd.it/Zz9"'),landing:LANDING}}),['refused','original_code_mismatch',true]],
   ['TMDB document disagrees',checkOf({detail:{detail:{...DETAIL,id:'99999'}}}),['refused','detail_id_mismatch',true]],
   ['a canonical path disagreeing with the landing',checkOf({fetched:{html:sub('<head>','<head><link rel="canonical" href="https://letterboxd.com/film/another-film/">'),landing:LANDING}}),['refused','canonical_mismatch',true]],

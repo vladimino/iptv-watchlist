@@ -10,7 +10,7 @@ Nothing of the canonical policy is re-implemented here. Identity and the retirem
 
 | Concern | Shared seam | What it checks |
 | --- | --- | --- |
-| Identity | `catalogFilmIdentityProofs` (`src/canonical-catalog-reader.js`, bulk form of `catalogFilmIdentityBridge` and `catalogStartedFilm`, sharing their predicates) | not a redirect source; every tmdb/letterboxd claim of the Film trusted and non-conflicting, one value per scheme; no other Film and no untrusted or conflicting row claims either value; no active retirement of its movie id (an owner restore supersedes it); `canonical_identity` agrees with its trusted TMDB claim. A Film with no external claim is `ok` (its identity is `film.id`) |
+| Identity | `catalogFilmIdentityProofs` (`src/canonical-catalog-reader.js`, bulk form of `catalogFilmIdentityBridge` and `catalogStartedFilm`, sharing their predicates) | not a redirect source; every tmdb/tmdb_tv/letterboxd claim of the Film trusted and non-conflicting, one value per scheme; no other Film and no untrusted or conflicting row claims either value; a trusted movie claim and a trusted TV claim are not both present; no active retirement of its movie id (an owner restore supersedes it); `canonical_identity` agrees with its trusted TMDB movie claim or, for a TV-only Film, its trusted `tmdb_tv` claim. A Film with no external claim is `ok` (its identity is `film.id`) |
 | Redirects | `resolveRedirects` | redirected, cycle, too deep |
 | Display title | `displayTitles` | owner evidence with its authority proof, reviewed, automatic, `owner_conflict` |
 | Person names | `displayPersonNames` (`src/canonical-read-model.js`, the Person counterpart of `displayTitles`, without a filmography) | the same precedence, resolved in bounded batches |

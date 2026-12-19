@@ -94,7 +94,7 @@ const clockOf=now=>typeof now==='function'?now:()=>now||new Date().toISOString()
 const sha256Hex=async value=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
 
 // ADR 0252 decision 6: the positive inventory of the actual source answers that are definite. Kept in parity with the Diary inventory (tests/watchlist-admission-unified.mjs).
-export const DEFINITE_SOURCE_REASONS=Object.freeze(['acquire_failed','admission_conflict','admission_failed','admission_missing','admission_not_confirmed','attach_not_recorded','attach_root_invalid','bridge_conflict','bridge_retired','canonical_mismatch','check_failed','code_on_other_film','cooldown_invalid','detail_id_mismatch','detail_missing','detail_title_mismatch','detail_year_mismatch','duplicate_tmdb','evidence_not_in_force','evidence_unrecorded','export_year_missing','fetch_failed','film_id_taken','film_missing','finalize_refused','historical_alias_conflict','identity_not_tmdb','intent_conflict','intent_moved','invalid_lid','ledger_ambiguous','ledger_candidate_differs','lid_claim_conflict','lid_only_ownership_incomplete','lid_only_page','lid_only_present','lid_unverified','link_conflict','link_interrupted','metadata_unparsed','needs_owner_review','not_fetched','not_proved','off_site','other_code','other_code_on_film','other_tmdb_claim','oversized','owner_review','ownership_incomplete','page_incomplete','page_missing','page_tools_missing','page_unreadable','page_year_inconsistent','page_year_missing','parser_defect','pending_pair_incomplete','pending_pair_mismatch','queue_incomplete','ratings_tmdb_link','redirect','redirect_loop','same_title_year','settled_unexpected','shortlink_mismatch','shortlink_missing','slug_mismatch','slug_missing','source_changed','source_unavailable','title_alias_only','title_differs','title_missing','tmdb_already_imported','tmdb_contradiction','tmdb_fetch_failed','tmdb_invalid','tmdb_missing','tmdb_multiple','tmdb_not_movie','tmdb_tv','tmdb_type_missing','unparsable_page','unresolved','verified_conflict','year_disagrees','year_off_by_one']);
+export const DEFINITE_SOURCE_REASONS=Object.freeze(['acquire_failed','admission_conflict','admission_failed','admission_missing','admission_not_confirmed','attach_not_recorded','attach_root_invalid','bridge_conflict','bridge_retired','canonical_mismatch','check_failed','code_on_other_film','cooldown_invalid','detail_id_mismatch','detail_missing','detail_title_mismatch','detail_year_mismatch','duplicate_tmdb','evidence_not_in_force','evidence_unrecorded','export_year_missing','fetch_failed','film_id_taken','film_missing','finalize_refused','historical_alias_conflict','identity_not_tmdb','intent_conflict','intent_moved','invalid_lid','ledger_ambiguous','ledger_candidate_differs','lid_claim_conflict','lid_only_ownership_incomplete','lid_only_page','lid_only_present','lid_unverified','link_conflict','link_interrupted','metadata_unparsed','needs_owner_review','not_fetched','not_proved','off_site','other_code','other_code_on_film','other_tmdb_claim','oversized','owner_review','ownership_incomplete','page_incomplete','page_missing','page_tools_missing','page_unreadable','page_year_inconsistent','page_year_missing','parser_defect','pending_pair_incomplete','pending_pair_mismatch','queue_incomplete','ratings_tmdb_link','redirect','redirect_loop','same_title_year','settled_unexpected','shortlink_mismatch','shortlink_missing','slug_mismatch','slug_missing','source_changed','source_unavailable','title_alias_only','title_differs','title_missing','tmdb_already_imported','tmdb_contradiction','tmdb_fetch_failed','tmdb_invalid','tmdb_missing','tmdb_multiple','tmdb_not_movie','tmdb_not_tv','tmdb_tv','tmdb_type_missing','unparsable_page','unresolved','verified_conflict','year_disagrees','year_off_by_one']);
 const DEFINITE_SOURCE_SET=new Set([...DEFINITE_SOURCE_REASONS,'check_unreadable','invalid_observation_time','proof_root_unavailable','refusal_digest_missing','refusal_policy_unknown','landing_invalid','check_not_provided','not_found_page']);
 const knownSourceReason=value=>TRANSPORT_REASONS.has(value)||NOT_NOW_REASONS.has(value)||GONE_REASONS.has(value)||DEFINITE_SOURCE_SET.has(value);
 // Pure. True when a reason is in no positive inventory (it is then an uncharged not_now, never an implicit definite).
@@ -162,12 +162,13 @@ export async function classifyWatchlistCheck(item,check,{tools,now}={}){
   const stopped=seen.retryClass==='transport';
   return unresolved(seen.outcome||'tmdb_unavailable',{...(stopped?{stop:true}:{}),...(until!==undefined?{until}:{})});
  }
- if(seen.state!=='tmdb_movie'){
-  if(seen.state==='page_movie')return unresolved('detail_missing',{...(until!==undefined?{until}:{})});
+ if(seen.state!=='tmdb_movie'&&seen.state!=='tmdb_tv_verified'){
+  if(seen.state==='page_movie'||seen.state==='page_tv')return unresolved('detail_missing',{...(until!==undefined?{until}:{})});
   const reason=seen.outcome||seen.state;
   return {...unresolved(reason,{...(seen.retryClass?{retry:seen.retryClass}:{})}),...(seen.retryClass==='transport'?{stop:true}:{}),...(until!==undefined?{until}:{}),...(seen.tmdbId?{tmdb:seen.tmdbId}:{})};
  }
  const tmdb=seen.tmdbId;
+ const scheme=seen.state==='tmdb_tv_verified'?'tmdb_tv':'tmdb';
  const bad=reason=>conflict(reason,{tmdb});
  // The item's own lid and slug, against EVERY present observation (the rated-archive present-field guard over the full
  // parser output): a present field that disagrees, conflicts or cannot be read refuses; only genuine absence falls
@@ -193,10 +194,10 @@ export async function classifyWatchlistCheck(item,check,{tools,now}={}){
  if(typeof observedAt!=='string'||!Number.isFinite(Date.parse(observedAt)))return unresolved('invalid_observation_time');
  // The one common attach root, computed here from the raw answers — never a caller-supplied digest, never a legacy
  // fallback. The legacy page-check digest of the same check is kept as route lineage only (below).
- const root=await attachRoot({lid:source.lid,slug:source.slug,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],finalUrl:String(fetched.landing?.href??fetched.landing),detail:check.detail?.detail});
+ const root=await attachRoot({lid:source.lid,slug:source.slug,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],finalUrl:String(fetched.landing?.href??fetched.landing),detail:check.detail?.detail,scheme});
  if(!root)return unresolved('proof_root_unavailable',{tmdb});
  const legacyDigest=await sha256Hex({lid:source.lid,slug:source.slug,path:evidence.path,tmdb,title:evidence.title,year:evidence.years[0],source:'letterboxd_diary_page'});
- return {state:'verified',tmdb,lid:source.lid,slug:source.slug,title:evidence.title,year:evidence.years[0],path:evidence.path,proofDigest:root.root,legacyDigest,observedAt};
+ return {state:'verified',tmdb,scheme,lid:source.lid,slug:source.slug,title:evidence.title,year:evidence.years[0],path:evidence.path,proofDigest:root.root,legacyDigest,observedAt};
 }
 
 // The positive page check of a verified Watchlist relation: exactly the `same_work(letterboxd_lid, tmdb_movie)` row S2's
@@ -205,7 +206,7 @@ export async function classifyWatchlistCheck(item,check,{tools,now}={}){
 export async function watchlistEvidence(verified){
  if(!verified||verified.state!=='verified')throw Object.assign(new Error('watchlist_not_verified'),{code:'film_person_invalid'});
  if(!PAGE_CHECK_ROUTES.includes(WATCHLIST_ROUTE))throw Object.assign(new Error('watchlist_route_not_allowed'),{code:'film_person_invalid'});
- return planIdentityEvidence({subject:{kind:'letterboxd_lid',value:verified.lid},relation:'same_work',object:{kind:'tmdb_movie',value:verified.tmdb},polarity:'asserts',route:WATCHLIST_ROUTE,method:'page_check',sourceRoot:verified.proofDigest,
+ return planIdentityEvidence({subject:{kind:'letterboxd_lid',value:verified.lid},relation:'same_work',object:{kind:verified.scheme==='tmdb_tv'?'tmdb_tv':'tmdb_movie',value:verified.tmdb},polarity:'asserts',route:WATCHLIST_ROUTE,method:'page_check',sourceRoot:verified.proofDigest,
   sourceRef:'watchlist:'+WATCHLIST_RULE_VERSION+':legacy:'+verified.legacyDigest,observedAt:verified.observedAt});
 }
 
@@ -220,8 +221,9 @@ const clockOfValue=now=>typeof now==='function'?now:()=>now||new Date().toISOStr
 // throws (`film_person_unavailable`, systemic), so an uncertain lookup can never mint a second root. The probe
 // key is the ledger's own v1 key over proposition/route/method/root — sourceRef and observedAt are not in it.
 // Read-only: no historical row is rewritten. -> the legacy root to adopt, or null.
-async function adoptedLegacyRoot(env,{lid,tmdb,legacyDigest,observedAt}){
+async function adoptedLegacyRoot(env,{lid,tmdb,legacyDigest,observedAt,scheme='tmdb'}){
  if(!env||typeof legacyDigest!=='string')return null;
+ if(scheme==='tmdb_tv')return null;
  if(await identityEvidenceStatus(env)==='absent')return null;
  for(const route of [WATCHLIST_ROUTE,'ratings_diary']){
   const probe=await planIdentityEvidence({subject:{kind:'letterboxd_lid',value:lid},relation:'same_work',object:{kind:'tmdb_movie',value:tmdb},polarity:'asserts',route,method:'page_check',sourceRoot:legacyDigest,
@@ -267,11 +269,11 @@ export function createWatchlistAcquire(options={}){
    try{
     // ADR 0217 8b legacy adoption: an existing legacy-key row for this source keeps the root (pair and evidence
     // consistent); no legacy row keeps the common root. An unreadable ledger throws systemic and mints no second root.
-    const adopted=await adoptedLegacyRoot(options.env,{lid:seen.lid,tmdb:seen.tmdb,legacyDigest:seen.legacyDigest,observedAt:seen.observedAt});
+    const adopted=await adoptedLegacyRoot(options.env,{lid:seen.lid,tmdb:seen.tmdb,legacyDigest:seen.legacyDigest,observedAt:seen.observedAt,scheme:seen.scheme});
     const proofDigest=adopted??seen.proofDigest;
     const proven={...seen,proofDigest};
     const evidence=await watchlistEvidence(proven);
-    return {ok:true,pair:{tmdb:seen.tmdb,lid:seen.lid,kind:'page_check',proofDigest,sourceCode:seen.lid,title:seen.title,year:seen.year},evidence};
+    return {ok:true,pair:{tmdb:seen.tmdb,scheme:seen.scheme||'tmdb',lid:seen.lid,kind:'page_check',proofDigest,sourceCode:seen.lid,title:seen.title,year:seen.year},evidence};
    }catch(error){
     if(error&&SYSTEMIC.has(String(error?.code)))throw error;
     return stop('check_failed',{acquireError:String(error?.code||error?.name||'unclassified'),acquireMessage:String(error?.message||'').slice(0,160)});
@@ -350,8 +352,10 @@ async function filmTmdb(env,filmId){
  try{
   const db=database(env);
   if(!db||typeof filmId!=='string'||!filmId)return null;
-  const row=await one(db,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0 ORDER BY value LIMIT 1",[filmId]);
-  return row?.value?String(row.value):null;
+  const movie=await one(db,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb' AND trusted=1 AND conflicting=0 ORDER BY value LIMIT 1",[filmId]);
+  if(movie?.value)return String(movie.value);
+  const tv=await one(db,"SELECT value FROM film_external_id WHERE film_id=? AND scheme='tmdb_tv' AND trusted=1 AND conflicting=0 ORDER BY value LIMIT 1",[filmId]);
+  return tv?.value?String(tv.value):null;
  }catch{return null;}
 }
 

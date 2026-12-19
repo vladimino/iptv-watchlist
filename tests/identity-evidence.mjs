@@ -242,9 +242,9 @@ const insert=(over={})=>{const row={...BASE,...over};return 'INSERT INTO film_id
  assert.equal(reason({subject:{kind:'discovery_observation',value:'film:tmdb:603'},relation:'exists',polarity:'asserts',route:'discovery_scan',method:'title_only',sourceRoot:'r',observedAt:AT}),'subject','an observation key is never a Film id');
  assert.equal(normalizeEvidence(diary({observedAt:'2026-11-24T11:00:00+01:00'})).observedAt,AT,'times are normalized UTC');
  // The initial slice (ADR 0213 decision 7) is the only live shape a writer here accepts.
- for(const input of [diary(),watchlist(),archive(ARCHIVE1),inferred(),diary({subject:{kind:'letterboxd_short_code',value:'sc603'}})])assert.ok(initialSliceShape(normalizeEvidence(input)),input.route);
+ for(const input of [diary(),watchlist(),archive(ARCHIVE1),inferred(),diary({subject:{kind:'letterboxd_short_code',value:'sc603'}}),diary({object:{kind:'tmdb_tv',value:'603'}})])assert.ok(initialSliceShape(normalizeEvidence(input)),input.route);
  const outside=[
-  diary({polarity:'refutes'}),diary({route:'owner_action',method:'owner_statement'}),diary({method:'tmdb_detail_check'}),diary({object:{kind:'tmdb_tv',value:'603'}}),
+  diary({polarity:'refutes'}),diary({route:'owner_action',method:'owner_statement'}),diary({method:'tmdb_detail_check'}),
   inferred({polarity:'restricts',method:'title_year_search',route:'ratings_diary'}),inferred({polarity:'restricts',method:'page_check'}),diary({route:'letterboxd_export_import'}),
   {subject:{kind:'film',value:FILM},relation:'film_has_id',object:{kind:'tmdb_movie',value:'603'},polarity:'asserts',route:'owner_action',method:'owner_statement',sourceRoot:'intent-1',observedAt:AT},
   {subject:{kind:'letterboxd_lid',value:'lid603'},relation:'exists',polarity:'asserts',route:'watchlist_admission',method:'title_only',sourceRoot:'snap',observedAt:AT},
