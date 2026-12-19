@@ -128,4 +128,16 @@ const generation=(ids,extra={})=>({watchlist:{updatedAt:'2026-11-21T05:00:00.000
  const keep=composeWatchlist({...args,generation:{watchlist:{updatedAt:'x',films:[known]},programme:{films:[],catalogFilms:[]}}}).doc.films[0];
  assert.equal(keep.poster,'/own.jpg','a known sealed fact wins');
 }
+// ADR 0262: a verified TV identity upgrades a placeholder without writing the TV number into tmdbId, and movie 90 does not collide with tv 90.
+{
+ const placeholder={id:'dsfS',title:'Chernobyl',url:'https://letterboxd.com/film/dsfs/',shows:[],scheduleKnown:false};
+ const gen={watchlist:{updatedAt:'x',films:[placeholder]},programme:{films:[],catalogFilms:[{id:'tmdb_90',tmdbId:90,shows:[show(5)]}]}};
+ const out=composeWatchlist({snapshot:snapshot([{lid:'dsfS',title:'Chernobyl',year:2019,url:placeholder.url}]),generation:gen,identityByLid:new Map([['dsfS',{scheme:'tmdb_tv',id:'61859'}]]),enrichmentByLid:new Map([['dsfS',{tmdbId:null,tmdbTv:'61859',poster:'/tv.jpg',canonicalIdentity:'tmdb_tv:61859'}]])});
+ const film=out.doc.films[0];
+ assert.deepEqual([film.id,film.tmdbId,film.tmdbTv,film.poster,film.tmdbLink,film.shows,film.scheduleKnown],['dsfS',null,'61859','/tv.jpg',{status:'resolved',link:{type:'tv',id:'61859'}},[],false]);
+ assert.equal(out.unknown[0],'dsfS');
+ const movieSameNumber=composeWatchlist({snapshot:snapshot([{lid:'dsfS',title:'Chernobyl',url:placeholder.url},{lid:'lb9',title:'Movie',url:'u'}]),generation:{watchlist:{updatedAt:'x',films:[placeholder]},programme:{films:[],catalogFilms:[]}},identityByLid:new Map([['dsfS',{scheme:'tmdb_tv',id:'90'}],['lb9',90]])});
+ assert.equal(movieSameNumber.doc.films[0].tmdbTv,'90','tv 90 is not the movie 90 collision');
+ assert.equal(movieSameNumber.doc.films[1].tmdbId,90);
+}
 console.log('watchlist-composition: ok');
