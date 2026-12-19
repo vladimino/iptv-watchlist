@@ -78,7 +78,7 @@ No new domain API is introduced or promised. Rolling the code back restores the 
 
 ## Person identity
 
-`GET /api/d1/persons/<role>/<key>/identity` calls `projectPersonIdentity` on a bounded neighborhood of the requested record ([ADR 0062](../../adr/0062-d1-person-identity-read.md)). The retired filmography route is not a substitute for it.
+`GET /api/d1/persons/<role>/<key>/identity` first reads `canonical_person_authority.mode`. A missing or unreadable marker is `503` `canonical_read_unavailable`. While the mode is `legacy`, the route calls `projectPersonIdentity` on a bounded neighborhood of the requested record ([ADR 0062](../../adr/0062-d1-person-identity-read.md)) and reads no shadow row. While the mode is `canonical`, `CanonicalCatalogReader.canonicalPersonRead` calls `readCanonicalPerson` and a traversed `readPersonFilmography` from the S7 reader, maps that holder into this identity body, and withholds a retired Film (`retired_film_withheld`) without setting `bounded` for that withhold alone. S7 reports the mode and does not enforce it, so the route never calls S7 in legacy mode. Serving follows the person mode, not the O3 readiness boolean. The retired filmography route is not a substitute for this GET.
 
 ```json
 {
@@ -115,6 +115,6 @@ The Finds actor and director filter is the page reader ([ADR 0065](../../adr/006
 - `coCredit` needs a Film that carries credits from both sources. A reload from R2 gives watchlist Films only Letterboxd credits and catalog Films only TMDB credits, so `coCredit` is empty until the [TMDB credits for watchlist Films](../../runbooks/tmdb-watchlist-credits.md) are added to D1.
 - `actual_rating` holds only ratings that came from `actual.json`. It is not the owner's rating authority; the ratings domain is ([D1 schema](../data/d1-schema.md#ratings-domain-schema-v10)).
 
-## Canonical Person read model (dormant, no route)
+## Canonical Person read model
 
-[AIR-758](https://trello.com/c/1eBLNbvZ) (ADR 0236 card S7) added a D1 read contract for the Canonical Person and its complete reverse filmography. It is **not an HTTP route and not an MCP tool**: `src/canonical-person-reader.js` is imported by no Worker module and is not bundled, and no route above changes. The person identity route, the retired views and the Finds filter keep their current behavior until the cutover O3 is separately approved. When a route is added by a later card it must pass `tests/get-write-audit.mjs` (the reader is `SELECT`-only, with no network). Contract and limits: [canonical Person](../domain/canonical-person.md#the-canonical-person-read-model-card-s7-dormant).
+[AIR-758](https://trello.com/c/1eBLNbvZ) (ADR 0236 card S7) added a D1 read contract for the Canonical Person and its complete reverse filmography. It is **not an HTTP route and not an MCP tool**. The retained person identity route calls it only while `canonical_person_authority.mode` is `canonical`, through `CanonicalCatalogReader.canonicalPersonRead`. Legacy mode keeps the current identity neighborhood and reads no shadow row. The reader is `SELECT`-only, with no network, and the identity GET stays on the write-audit baseline. Contract and limits: [canonical Person](../domain/canonical-person.md#the-canonical-person-read-model-card-s7).

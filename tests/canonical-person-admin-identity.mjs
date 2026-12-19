@@ -48,7 +48,7 @@ INSERT INTO person_redirect (from_id,to_person_id,at) VALUES
  ('person:actor/bob','person:actor/ann','${T}');
 `);
 const env={DB:d1Standin(file)};
-const ctx=vm.createContext({Response,Request,URL,JSON,Promise,Number,String,Math,Map,Set,Error,console});
+const ctx=vm.createContext({Response,Request,URL,JSON,Promise,Number,String,Math,Map,Set,Error,console,crypto:webcrypto,TextEncoder,Uint8Array,btoa,atob});
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
 vm.runInContext(catalogReaderScope(ctx)+'\nglobalThis.CanonicalCatalogReader=CanonicalCatalogReader;',ctx);
 vm.runInContext("const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});\n"+fs.readFileSync('src/d1-enrichment.js','utf8')+'\n'+scopePersonIdentity()+'\n'+fs.readFileSync('src/catalog-d1.js','utf8')+'\nglobalThis.route=catalogD1Route;',ctx);
@@ -63,6 +63,8 @@ assert.equal(canonical['actor/bob'].name,'Анна','a merged record shows the h
 assert.equal(canonical['actor/bob'].authority,'owner');
 assert.equal(canonical['actor/old'].name,'Анна','a redirect resolves to the holder');
 assert.equal(PERSON_FILM_SEEK,FILM_IDS_SQL,'the identity route uses the S7 distinct-Film seek');
+assert.match(fs.readFileSync('src/canonical-catalog-reader.js','utf8'),/readCanonicalPerson/);
+await assert.rejects(()=>reader.canonicalPersonRead(env,'person:actor/old',{mode:'legacy',generation:1}),error=>error.code==='canonical_read_unavailable');
 const read=await reader.canonicalPersonRead(env,'person:actor/old',{mode:'canonical',generation:1});
 assert.equal(read.id,'person:actor/ann','a retired id resolves to the holder');
 assert.deepEqual(read.members,['person:actor/ann','person:actor/bob','person:tmdb_actor/42']);
@@ -127,7 +129,10 @@ assert.equal(borrowed.assertions[0].trusted,true,'the raw assertion stays, and i
 sqlite(`UPDATE canonical_person_authority SET mode='legacy',generation=2 WHERE id=1;`);
 const rolled=await reader.catalogPeopleFromD1(env,['actor/bob'],gate);
 assert.equal(rolled['actor/bob'].name,'Боб');
-const legacyRoute=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/bob/identity'),{DB:env.DB,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/bob/identity'));
+let shadowReads=0;
+const legacyShadow=d1Standin(file,{onQuery:async text=>{if(/film_person_credit_record|person_record_alias|person_portrait_source/.test(text))shadowReads++;}});
+const legacyRoute=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/bob/identity'),{DB:legacyShadow,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/bob/identity'));
+assert.equal(shadowReads,0,'legacy identity reads no shadow row');
 assert.equal(legacyRoute.status,200);
 const legacyBody=await legacyRoute.json();
 assert.deepEqual(legacyBody.reference.memberIds,['person:actor/bob']);
