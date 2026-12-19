@@ -1,0 +1,1065 @@
+{
+  "note": "Compact per-case summaries of the 19 Dec 2026 peak-memory matrix on main 9a46ee60. Heap figures are sampled floors. The first-matrix canonical E6 six-request isolate recorded 119.9 MiB used / 125.3 accounted. Three later fresh isolates of the same case are recorded as repeatIsolate 1-3.",
+  "measuredSha": "9a46ee60c5f7ed920a33c3b7c1059b75cd64f616",
+  "cases": [
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "canonical",
+        "scenario": "programme",
+        "rounds": 3
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 1,
+      "samples": 6,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        2,
+        2,
+        2
+      ],
+      "maxSampleGapMs": 1254,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.1,
+      "freshAccountedMiB": 29.4,
+      "peakUsedMiB": 73.5,
+      "peakCommittedMiB": 101.8,
+      "peakEmbedderMiB": 1.8,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 75.6,
+      "freshRssMiB": 191.9,
+      "peakRssMiB": 471.1,
+      "rssSamples": 327,
+      "maxRssGapMs": 11,
+      "wallMs": [
+        1260,
+        1120,
+        1112
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 4007669,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1081,
+          "msMax": 1237
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "5fb4c94d2d49:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "canonical",
+        "scenario": "watchlist",
+        "rounds": 3
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 1,
+      "samples": 6,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        2,
+        2,
+        2
+      ],
+      "maxSampleGapMs": 1205,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.1,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 72.8,
+      "peakCommittedMiB": 89,
+      "peakEmbedderMiB": 1.7,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 74.8,
+      "freshRssMiB": 192.8,
+      "peakRssMiB": 446.1,
+      "rssSamples": 313,
+      "maxRssGapMs": 11,
+      "wallMs": [
+        1211,
+        1090,
+        1061
+      ],
+      "perRoute": {
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 2511361,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1014,
+          "msMax": 1173
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "9f100b019ac3:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "canonical",
+        "scenario": "all-concurrent",
+        "rounds": 3
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 1,
+      "samples": 10,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        4,
+        3,
+        3
+      ],
+      "maxSampleGapMs": 1262,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.1,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 81.6,
+      "peakCommittedMiB": 114.8,
+      "peakEmbedderMiB": 2.7,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 84.5,
+      "freshRssMiB": 192.9,
+      "peakRssMiB": 625.5,
+      "rssSamples": 686,
+      "maxRssGapMs": 68,
+      "wallMs": [
+        2526,
+        2357,
+        2336
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 4007669,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1070,
+          "msMax": 1245
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 2511361,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 2301,
+          "msMax": 2323
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1582,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "d9715805b892"
+          ],
+          "msMin": 1399,
+          "msMax": 2518
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "9db469cc580e:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "canonical",
+        "scenario": "all-concurrent",
+        "rounds": 3,
+        "concurrent": 2
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 2,
+      "samples": 12,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        4,
+        4,
+        4
+      ],
+      "maxSampleGapMs": 3312,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.4,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 119.9,
+      "peakCommittedMiB": 152.6,
+      "peakEmbedderMiB": 5,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 125.3,
+      "freshRssMiB": 192.2,
+      "peakRssMiB": 772.1,
+      "rssSamples": 1293,
+      "maxRssGapMs": 74,
+      "wallMs": [
+        4491,
+        4595,
+        4556
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 4007669,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1087,
+          "msMax": 4537
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 2511361,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 2130,
+          "msMax": 4333
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1582,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "d9715805b892"
+          ],
+          "msMin": 415,
+          "msMax": 4586
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "f6d4b3959ef4:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "legacy",
+        "scenario": "programme",
+        "rounds": 3
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 1,
+      "samples": 6,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        2,
+        2,
+        2
+      ],
+      "maxSampleGapMs": 406,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.1,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 41.5,
+      "peakCommittedMiB": 52.8,
+      "peakEmbedderMiB": 1,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 42.7,
+      "freshRssMiB": 192.4,
+      "peakRssMiB": 284.5,
+      "rssSamples": 98,
+      "maxRssGapMs": 11,
+      "wallMs": [
+        412,
+        306,
+        306
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 681480,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "1fdd492e1dc5"
+          ],
+          "msMin": 299,
+          "msMax": 402
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "14c3aa0c8c18:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "legacy",
+        "scenario": "all-concurrent",
+        "rounds": 3
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 1,
+      "samples": 9,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        3,
+        3,
+        3
+      ],
+      "maxSampleGapMs": 442,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.1,
+      "freshAccountedMiB": 29.4,
+      "peakUsedMiB": 53.9,
+      "peakCommittedMiB": 72.3,
+      "peakEmbedderMiB": 2.1,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 56.2,
+      "freshRssMiB": 192.4,
+      "peakRssMiB": 369,
+      "rssSamples": 225,
+      "maxRssGapMs": 14,
+      "wallMs": [
+        860,
+        723,
+        714
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 681480,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "1fdd492e1dc5"
+          ],
+          "msMin": 292,
+          "msMax": 398
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 656761,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "1fdd492e1dc5"
+          ],
+          "msMin": 707,
+          "msMax": 852
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1476,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "08786afe0eaa"
+          ],
+          "msMin": 533,
+          "msMax": 669
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "2d9a06fa043a:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "legacy",
+        "scenario": "all-concurrent",
+        "rounds": 3,
+        "concurrent": 2
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 2,
+      "samples": 8,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        3,
+        2,
+        3
+      ],
+      "maxSampleGapMs": 1134,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.4,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 70.6,
+      "peakCommittedMiB": 114.9,
+      "peakEmbedderMiB": 2.8,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 73.7,
+      "freshRssMiB": 192.3,
+      "peakRssMiB": 506.1,
+      "rssSamples": 366,
+      "maxRssGapMs": 15,
+      "wallMs": [
+        1390,
+        1150,
+        1194
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 681480,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "1fdd492e1dc5"
+          ],
+          "msMin": 407,
+          "msMax": 1388
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 656761,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "1fdd492e1dc5"
+          ],
+          "msMin": 1121,
+          "msMax": 1378
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1476,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "08786afe0eaa"
+          ],
+          "msMin": 575,
+          "msMax": 935
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "cbd9a32c7495:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-dense50-d472",
+        "mode": "canonical",
+        "scenario": "programme",
+        "rounds": 3
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 1,
+      "samples": 6,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        2,
+        2,
+        2
+      ],
+      "maxSampleGapMs": 2038,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.1,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 88.4,
+      "peakCommittedMiB": 147.7,
+      "peakEmbedderMiB": 1.4,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 90.1,
+      "freshRssMiB": 192.1,
+      "peakRssMiB": 564.6,
+      "rssSamples": 540,
+      "maxRssGapMs": 11,
+      "wallMs": [
+        2044,
+        1920,
+        1901
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 10005028,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "5f578e69ac40"
+          ],
+          "msMin": 1864,
+          "msMax": 2006
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "f4cc5f649a4d:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "dense50",
+        "creditRows": 55000,
+        "uniqueHolders": 41262
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-dense50-d472",
+        "mode": "canonical",
+        "scenario": "all-concurrent",
+        "rounds": 3,
+        "concurrent": 2
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 2,
+      "samples": 13,
+      "missedSamples": 1,
+      "validSamplesPerRound": [
+        5,
+        5,
+        3
+      ],
+      "maxSampleGapMs": 3666,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.4,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 100.2,
+      "peakCommittedMiB": 178.4,
+      "peakEmbedderMiB": 2.6,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 102.5,
+      "freshRssMiB": 192.3,
+      "peakRssMiB": 810.3,
+      "rssSamples": 2053,
+      "maxRssGapMs": 167,
+      "wallMs": [
+        7614,
+        7345,
+        7074
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 10005028,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "5f578e69ac40"
+          ],
+          "msMin": 1800,
+          "msMax": 7579
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 5931021,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "5f578e69ac40"
+          ],
+          "msMin": 3681,
+          "msMax": 7310
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1582,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "d9715805b892"
+          ],
+          "msMin": 1956,
+          "msMax": 5707
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "1311bfc09c43:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "dense50",
+        "creditRows": 55000,
+        "uniqueHolders": 41262
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-dense50-d472",
+        "mode": "legacy",
+        "scenario": "programme",
+        "rounds": 3
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 1,
+      "samples": 6,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        2,
+        2,
+        2
+      ],
+      "maxSampleGapMs": 409,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.1,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 41.3,
+      "peakCommittedMiB": 52.6,
+      "peakEmbedderMiB": 1,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 42.6,
+      "freshRssMiB": 191.9,
+      "peakRssMiB": 283.9,
+      "rssSamples": 106,
+      "maxRssGapMs": 11,
+      "wallMs": [
+        417,
+        344,
+        352
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 681480,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "1fdd492e1dc5"
+          ],
+          "msMin": 337,
+          "msMax": 410
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "25b751bba6cf:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "dense50",
+        "creditRows": 55000,
+        "uniqueHolders": 41262
+      },
+      "settle": null,
+      "snapshot": null
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "canonical",
+        "scenario": "all-concurrent",
+        "rounds": 3,
+        "concurrent": 2
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 2,
+      "samples": 12,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        4,
+        4,
+        4
+      ],
+      "maxSampleGapMs": 3303,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.4,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 114,
+      "peakCommittedMiB": 155.8,
+      "peakEmbedderMiB": 5.2,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 119.4,
+      "freshRssMiB": 192.1,
+      "peakRssMiB": 780.5,
+      "rssSamples": 1325,
+      "maxRssGapMs": 68,
+      "wallMs": [
+        4642,
+        4640,
+        4692
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 4007669,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1086,
+          "msMax": 4672
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 2511361,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 2185,
+          "msMax": 4473
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1582,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "d9715805b892"
+          ],
+          "msMin": 422,
+          "msMax": 4634
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "0ae0be886039:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null,
+      "repeatIsolate": 1
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "canonical",
+        "scenario": "all-concurrent",
+        "rounds": 3,
+        "concurrent": 2
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 2,
+      "samples": 12,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        4,
+        4,
+        4
+      ],
+      "maxSampleGapMs": 3358,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 32.4,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 96.6,
+      "peakCommittedMiB": 141.6,
+      "peakEmbedderMiB": 4.2,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 100.5,
+      "freshRssMiB": 192.7,
+      "peakRssMiB": 771.4,
+      "rssSamples": 1314,
+      "maxRssGapMs": 67,
+      "wallMs": [
+        4632,
+        4659,
+        4619
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 4007669,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1075,
+          "msMax": 4482
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 2511361,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 4189,
+          "msMax": 4413
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1582,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "d9715805b892"
+          ],
+          "msMin": 1635,
+          "msMax": 4652
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "29b33678a7fc:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null,
+      "repeatIsolate": 2
+    },
+    {
+      "case": {
+        "dump": "/tmp/air764-e6-d472",
+        "mode": "canonical",
+        "scenario": "all-concurrent",
+        "rounds": 3,
+        "concurrent": 2
+      },
+      "ok": true,
+      "status": 0,
+      "rounds": 3,
+      "copies": 2,
+      "samples": 12,
+      "missedSamples": 0,
+      "validSamplesPerRound": [
+        4,
+        4,
+        4
+      ],
+      "maxSampleGapMs": 3389,
+      "freshUsedMiB": 28.7,
+      "freshCommittedMiB": 31.9,
+      "freshAccountedMiB": 29.5,
+      "peakUsedMiB": 112.9,
+      "peakCommittedMiB": 147.2,
+      "peakEmbedderMiB": 4.3,
+      "peakBackingMiB": 0.3,
+      "peakAccountedMiB": 117,
+      "freshRssMiB": 192,
+      "peakRssMiB": 754.1,
+      "rssSamples": 1303,
+      "maxRssGapMs": 66,
+      "wallMs": [
+        4556,
+        4600,
+        4610
+      ],
+      "perRoute": {
+        "/api/programme": {
+          "films": 1102,
+          "bytes": 4007669,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 1076,
+          "msMax": 4473
+        },
+        "/api/watchlist": {
+          "films": 1102,
+          "bytes": 2511361,
+          "idsHash": [
+            "5686f8c192b1"
+          ],
+          "castHash": [
+            "2ba201dc9f9b"
+          ],
+          "msMin": 4136,
+          "msMax": 4408
+        },
+        "/api/catalog/available": {
+          "films": 1,
+          "bytes": 1582,
+          "idsHash": [
+            "f087396451b2"
+          ],
+          "castHash": [
+            "d9715805b892"
+          ],
+          "msMin": 1633,
+          "msMax": 4602
+        }
+      },
+      "noObservedStateChange": true,
+      "comparedD1Tables": 270,
+      "r2Index": "17ebe2a39b90:6",
+      "entryDigest": "176aec395ea50bad",
+      "bundleDigests": {
+        "dist/server/index.js": "38e40da9b29b463c",
+        "dist/server/workflow-entry.js": "176aec395ea50bad"
+      },
+      "fixture": {
+        "kind": "e6",
+        "creditRows": 20354,
+        "uniqueHolders": 15269
+      },
+      "settle": null,
+      "snapshot": null,
+      "repeatIsolate": 3
+    }
+  ]
+}
