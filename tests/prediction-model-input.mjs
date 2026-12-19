@@ -90,6 +90,16 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.equal(r.state,'ready');assert.equal(r.stable,true);
  assert.deepEqual(Object.keys(r.modelMetadata),SHAPE);
  assert.deepEqual(r.modelMetadata,{id,letterboxdUri:'https://letterboxd.com/film/f6950/',tmdbUri:'https://www.themoviedb.org/movie/6950',title:'Название 6950',original:'Original 6950',year:2011,genres:['Crime','Thriller'],synopsis:'A heist goes wrong.',directors:['Режиссёр 6950'],actors:['Актёр 6950а','Актёр 6950б'],runtime:112});
+ {
+  const namedWorld=newWorld(),namedId=await namedWorld.film(6950);
+  namedWorld.sql(`UPDATE canonical_person_authority SET mode='canonical', generation=1, updated_at=${q(AT)} WHERE id=1`);
+  const namedCanonical=await one(namedWorld,namedId);
+  assert.equal(namedCanonical.state,'ready');
+  assert.deepEqual(namedCanonical.modelMetadata.directors,['Режиссёр 6950'],'canonical P3 keeps the official named-cast director');
+  assert.deepEqual(namedCanonical.modelMetadata.actors,['Режиссёр 6950','Актёр 6950б'],'canonical P3 names the effective holders: native sibling actor/6950-0 is held by director/6950-0');
+  assert.ok(namedCanonical.modelMetadata.directors.length>0&&namedCanonical.modelMetadata.actors.every(Boolean),'canonical P3 does not serve an empty named cast');
+  assert.equal(typeof M.assertBatchInput(namedCanonical),'string');
+ }
  assert.deepEqual(r.coverage.material,{total:7,present:7,missing:[],unknown:[]});
  assert.deepEqual(Object.keys(r.coverage.model).sort(),[...SHAPE].sort(),'a typed state for EVERY field of the shape, titles and URIs included');
  for(const key of SHAPE)assert.equal(r.coverage.model[key].state,'present',key);
@@ -680,7 +690,7 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  const hits=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const p=dir+'/'+entry.name;if(entry.isDirectory())walk(p);else if(/\.(js|mjs)$/.test(entry.name)&&!p.endsWith('prediction-model-input.js')&&/(?:from\s*|import\s*\(\s*|require\(\s*)['"][^'"]*prediction-model-input/.test(fs.readFileSync(p,'utf8')))hits.push(p);}};
  walk('src');walk('scripts');
- assert.deepEqual(hits.filter(p=>p!=='src/film-prediction-repository.js'&&p!=='src/film-prediction-runner.js'),[],'the adapter is dormant: no runtime or script imports it (the dormant P2 repository and the dormant P6 runner are the allowed importers, each itself proven unimported)');
+ assert.deepEqual(hits.filter(p=>p!=='src/film-prediction-repository.js'&&p!=='src/film-prediction-runner.js'&&p!=='src/film-prediction-baseline.js'),[],'the adapter is dormant: no runtime or script imports it (the dormant P2 repository, the dormant P6 runner and the dormant P10 baseline are the allowed importers, each itself proven unimported)');
  const source=fs.readFileSync('src/prediction-model-input.js','utf8').replace(/\/\/.*$/gm,'');
  assert.equal(/\b(INSERT|UPDATE|DELETE)\s+(INTO|FROM)?\s*[a-z_]+/i.test(source.replace(/'[^']*'/g,"''")),false,'no write statement');
  assert.equal(/fetch\(|BUCKET|\bR2\b/.test(source),false,'no R2 and no network');
@@ -724,10 +734,10 @@ const run=await P0.runCases(p3Adapter,{only:rowCases});
  assert.equal(run.results.length,P0.inputEditCases.length+1); }
 assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.problems||r.missing).join('; ')),[],'every P3 case passes on the real adapter');
 { const full=await P0.runCases(p3Adapter,{only:c=>c.id.startsWith('input:baseline')});
- assert.ok(full.results.length>0);assert.ok(full.results.every(r=>r.status==='not_delivered'),'baseline cases need baselineDecision (P10), which this node does not provide'); }
+ assert.ok(full.results.length>0);assert.ok(full.results.every(r=>r.status==='not_delivered'),'the P3 adapter itself still does not provide baselineDecision; P10 is tests/prediction-g8-mode-aware-wiring.mjs'); }
 // The three wrong adapters (display in the basis, ignored synopsis, EPG inside the material input) are killed in tests/prediction-model-input-mutation.mjs.
 
-// Person mode. Legacy stays the film_person_credit signature and does not read the shadow credit table. Canonical signs the current holder, one per role, in decision 1 order.
+// Person mode. Legacy stays the film_person_credit signature and does not read the shadow credit table. Canonical model names use one holder per role; the persisted signature is the legacy-compatible form.
 {
  const w=newWorld(),id=await w.film(80);
  w.calls.length=0;
@@ -744,13 +754,15 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  w.sql(`UPDATE canonical_person_authority SET mode='canonical', generation=1, updated_at=${q(AT)} WHERE id=1`);
  w.calls.length=0;
  const canonical=await M.readModelInputs(w.e,[id],{creditPage:1});
- assert.equal(canonical.get(id).state,'unknown');
- assert.equal(canonical.get(id).reason,'canonical_signature_unresolved');
- assert.throws(()=>M.assertCommittable(canonical.get(id)),code('prediction_model_input_not_committable'));
- assert.throws(()=>M.assertBatchInput(canonical.get(id)),code('prediction_model_input_not_coherent'));
- assert.equal(M.compareBasis(legacy.get(id).basis,canonical.get(id)).status,'unknown');
- assert.equal('effectiveCredits' in canonical.get(id),false,'an unproved holder list is not returned as a coherent diagnostic');
- assert.equal(w.calls.some(text=>/FROM film_person_credit WHERE/.test(text)),false,'canonical does not read the legacy credit rows');
+ assert.equal(canonical.get(id).state,'ready');
+ assert.deepEqual(canonical.get(id).modelMetadata.directors,['Режиссёр 80'],'canonical keeps the effective-holder director name');
+ assert.deepEqual(canonical.get(id).modelMetadata.actors,['Режиссёр 80','Актёр 80б'],'canonical names follow the effective holders, including a holder credited as director and actor');
+ assert.equal(canonical.get(id).basis.credits_signature,sig,'canonical persists the legacy-compatible form, byte-identical to the legacy reader');
+ assert.equal(M.assertCommittable(canonical.get(id)).credits_signature,sig);
+ assert.equal(typeof M.assertBatchInput(canonical.get(id)),'string');
+ assert.equal((await M.compareBasisProof(w.e,id,legacy.get(id).basis,canonical.get(id))).status,'same');
+ assert.equal('effectiveCredits' in canonical.get(id),false,'the holder list is not returned as a diagnostic');
+ assert.equal(w.calls.some(text=>/FROM film_person_credit WHERE/.test(text)||/FROM film_person_credit WHERE film_id/.test(text)||text.includes('FROM film_person_credit')),true,'canonical reads the legacy credit rows for the persistable form');
  const project=rows=>{
   const raw=rows.map(row=>({role:row.role,source:row.source,sourceOrdinal:Number(row.source_ordinal),recordId:row.record_id,holder:row.holder}));
   return M.projectEffectiveCredits(raw,new Map(raw.map(row=>[row.holder,row.holder]))).map(credit=>credit.role+':'+credit.personId);
