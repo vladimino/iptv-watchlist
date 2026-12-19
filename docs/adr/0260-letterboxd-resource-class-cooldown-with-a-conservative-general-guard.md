@@ -4,6 +4,8 @@
 **Original decision date:** 2026-12-16 (option B, directional Diary-only isolation; Concept Review direction of the same day, then the ADR-specific decision)  
 **Recorded at:** 2026-12-16  
 **Approval source:** [Product Owner decision recorded by the Delivery Controller, 2026-12-16: option B Accepted («принимаю»)](https://github.com/vladimino/iptv-watchlist/pull/1640#issuecomment-7763814996)  
+**Amendment:** 2026-12-19, owner-approved bounded trial (E1/E2 no longer a mandatory pre-activation gate; see "Amendment 2026-12-19"). The original approval above is unchanged.  
+**Amendment approval source:** [Product Owner decision, 2026-12-19: option B approved («конечно B»), recorded by the Delivery Controller](https://trello.com/c/8afyVxpR#comment-6b26ca6373bb2cfa28057e0d)  
 **Related work:** [AIR-951](https://trello.com/c/8afyVxpR); [Concept Brief](https://trello.com/c/8afyVxpR#comment-6b21e0061c706fd8d1879626); offline characterization [PR 1639](https://github.com/vladimino/iptv-watchlist/pull/1639) (independently reviewed and merged; offline fixtures only)  
 **Supersedes:** None. It narrowly amends [ADR 0211](0211-catalog-enrichment-producer.md) decision 5 and [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) decision 7 (one `letterboxd` scope); everything else in both stays.  
 **Superseded by:** None
@@ -42,6 +44,8 @@ A class row can be written only while `resource_isolation = 'on'`, and that valu
 The number of slots and the window are **not** fixed here: a threshold is the owner's acceptance in the activation decision (three slots on two days was only an illustration) and is **not** a prerequisite for delivering the offline implementation. Historical divergence is **not** current provider policy, and the report says so. The honest risk: whether enough pre-enforcement slots exist is unknown until the report is run; the feasible acceptance evidence is E1/E2 over stored history; **if it cannot be reached without sending a request into a restricted domain, B stays inert and that external blocker is the outcome.**
 
 **Contrary evidence revokes the authorization durably.** An escalation (decision 5) writes the general row **and, in the same batch, sets `resource_isolation = 'off'` with `revision + 1`** on the existing coordination row (`WHERE resource_isolation = 'on'`; it only ever raises protection). The class assumption is therefore not restored when the general row expires: only a new owner operation (exact predecessor revision, citing a refreshed report) can set it `on` again. This is the single narrow case where the coordinator writes the coordination row, and the owner confirms it when accepting this ADR. There is no staleness timer.
+
+*Amended 2026-12-19: the "evidence report" prerequisite of this decision is replaced for the owner-approved bounded trial by the Amendment below; E1/E2 remain defined here as the passive report's vocabulary and are not deleted.*
 
 ### 3. Request-bound context (no caller-selected class)
 
@@ -95,10 +99,27 @@ Source health and the last genuine success stay per source. A skip never advance
 
 **Not decided:** the migration number, any production apply, mode or switch change, schedule or flag; Ratings/Diary parsing or retry policy; request order or volume; the real WAF area; classes for TMDB or Wikidata.
 
+## Amendment 2026-12-19: owner-approved bounded trial replaces the E1/E2 pre-activation gate
+
+**Approval source:** [Product Owner decision of 2026-12-19, option B, recorded by the Delivery Controller on AIR-951](https://trello.com/c/8afyVxpR#comment-6b26ca6373bb2cfa28057e0d) (quote: «конечно B. я вообще не понял, почему мы до сих не отвязали их друг от друга, хотя это решение давно было принято уже»). The original 2026-12-16 approval of option B (directional Diary-only isolation) is kept and not reconsidered.
+
+**Why.** The E1 prerequisite of decision 2 is unreachable passively: the pre-enforcement history has no confirmed Diary challenge with a genuine Watchlist (the [18 Dec report](../evidence/letterboxd/air-951-resource-class-passive-report-2026-12-18.md) stays `insufficient`, E1 = 0, and under `enforce` the general guard itself prevents the divergence from occurring). The owner chose not to wait for evidence that the current guard makes impossible to collect.
+
+**What changes.**
+
+- E1/E2 are **no longer a mandatory precondition** of the first `--switch --isolation on` for this owner-approved bounded trial. No new threshold and no further research is introduced; the historical reports stay as they are (`insufficient`) and are not rewritten.
+- The basis for the switch-on is the **owner's live sample, not a Worker proof**: [the dated owner probe of 18 Dec 2026](../evidence/letterboxd/air-951-resource-class-owner-curl-2026-12-18.md) (Diary 403 `cf-mitigated: challenge`, Watchlist 200, 44 s apart, one client at one moment) together with this amendment as the owner decision. The operator's `--evidence-report` reference cites that note and this ADR; it is a dated reference, not a verdict. This is **not** a claim that `supports` holds and not Worker evidence of independence (R2 stands as a statement of what is unknown).
+- The **first natural slot after the switch is the verification**: a read-only acceptance of the per-source outcomes (a genuine Watchlist `committed` / `no_change` with its receipt and `lastSuccessAt`; Diary stays `blocked` while it is blocked; the `letterboxd` and `letterboxd:diary` rows and the switch and revision read back).
+- The owner's R1 disposition is given for this trial: additional scheduled Watchlist requests that today's `enforce` would skip are accepted.
+
+**What does not change.** The classifier, fences, schema, schedules, modes and the operator's guards are unchanged. The general guard stays the only guard for everything but a plain Diary challenge. The trial never authorizes a bypass of a challenge on the Diary or of a known general restriction, any forced or extra probe, a forced sync, a retry, a change of egress, or a change of mode, flag, Task or Access. **Any evidence of a general restriction (a raw 429, a `Retry-After`, a Watchlist challenge or 403, or access denied) means the switch is not turned on, and after it was turned on the existing conservative escalation and automatic durable revocation apply unchanged; there is no re-enable after a revocation without a new owner operation.** An undetermined outcome is never reported as success: it is reported at once and the switch is set `off` by agreement with the owner, and the trial is not continued as successful.
+
+**Not authorized by this amendment.** It is not the production switch-on: the operation needs its own explicit owner GO on the concrete command, exact predecessor revision and operator SHA-256. Ratings (Diary) recovery is decided separately through permitted access or an official export; the Watchlist is not held hostage to the Diary.
+
 ## Risk disposition for the owner (R1, R2)
 
 - **R1.** With isolation on and a class row active, the sibling class **sends requests that today's `enforce` would skip**. Against the current `enforce` that is **additional fetches into a possibly restricted domain**; these are scheduled Watchlist requests that the current self-imposed guard would skip, never a bypass of a known general restriction; "no extra scheduled work" is **not** "zero additional actual fetches against current `enforce`". Each such request still ends in the general guard on any signal (decision 5). This is a behaviour change that needs the owner's explicit disposition, together with the evidence of decision 2; it is not a technical default.
-- **R2.** No Worker-side evidence of independence exists today, and history is not current provider policy. Activation conditions, all required: the migration applied (owner operation), the directional evidence report reviewed with E1/E2 accepted at a threshold the owner sets, the owner's explicit R1 disposition (no bypass of a known general restriction, no forced upstream probe), then the switch operation. Delivery of the offline implementation does not depend on any of them or on production recovery. If E1 cannot be met, the outcome is the documented external blocker.
+- **R2.** No Worker-side evidence of independence exists today, and history is not current provider policy. Activation conditions, all required: the migration applied (owner operation), the directional evidence report reviewed with E1/E2 accepted at a threshold the owner sets, the owner's explicit R1 disposition (no bypass of a known general restriction, no forced upstream probe), then the switch operation. Delivery of the offline implementation does not depend on any of them or on production recovery. If E1 cannot be met, the outcome was the documented external blocker; *amended 2026-12-19: the owner's decision B replaces that gate, see the Amendment.*
 
 ## Alternatives considered
 
@@ -125,8 +146,8 @@ Reversible by decision 10 without shortening any active protection; the migratio
 
 1. Offline, dormant PR: classifier, headers-keyed context, batch and fence, split mode read, the operator, admin, read-model, telemetry and report adaptations, the migration file (not applied), docs. Core CI and independent review.
 2. Migration apply (owner operation; schema only, switch `off`).
-3. Evidence report (L0, read-only) and the owner's R1 disposition.
-4. Switch `on` (owner operation citing the report); dated natural-slot L0 evidence afterwards; rollback per decision 10.
+3. Evidence report (L0, read-only) and the owner's R1 disposition (amended 2026-12-19: the owner's decision B and the dated owner probe replace the E1/E2 gate for the bounded trial).
+4. Switch `on` (owner operation citing the dated reference and the amended ADR); dated natural-slot L0 evidence afterwards; rollback per decision 10.
 
 ## Test plan
 
