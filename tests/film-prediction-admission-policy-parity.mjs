@@ -1,0 +1,49 @@
+// AIR-896: can the content policy (ADR 0154: documentary / concert, `policyExcludedPresentedFilm` over `admissionPolicy`) be evaluated EXACTLY in SQL over the existing Film fields, and does any
+// persisted fact tell a Film mint from an attach? PINNED to the migration prefix through 0083. L0: real migrated sqlite stand-in, no production read. It decides no rule and changes no code.
+// Result: a naive SQL predicate over film_metadata.genres_json / synopsis / aliases agrees on plain ASCII inputs and DIVERGES on exactly the inputs the code normalizes (NFKC, Unicode case, punctuation),
+// so an exact SQL `eligible` is not representable over the existing fields; and the receipt row stores no mint/attach discriminator, so a mint time is not provable from it.
+import assert from 'node:assert/strict';
+import {migrated, sql} from './prediction-d1-flow-lib.mjs';
+import {policyExcludedPresentedFilm} from '../src/presented-film-policy.js';
+
+const file = migrated(83);
+const q = text => text.replace(/'/g, "''");
+const fixtures = [
+  {id: 'film:f1', label: 'documentary id', genres: [{id: 99, name: 'Documentary'}], title: 'A', overview: ''},
+  {id: 'film:f2', label: 'documentary ascii name', genres: ['Documentary'], title: 'B', overview: ''},
+  {id: 'film:f3', label: 'documentary Cyrillic upper case', genres: ['Документальный'], title: 'C', overview: ''},
+  {id: 'film:f4', label: 'documentary fullwidth (NFKC)', genres: ['ＤＯＣＵＭＥＮＴＡＲＹ'], title: 'D', overview: ''},
+  {id: 'film:f5', label: 'feature', genres: [{id: 18, name: 'Drama'}], title: 'E', overview: ''},
+  {id: 'film:f6', label: 'music + plain phrase', genres: [{id: 10402, name: 'Music'}], title: 'Queen Live at Wembley', overview: ''},
+  {id: 'film:f7', label: 'music + punctuated phrase', genres: [{id: 10402, name: 'Music'}], title: 'Queen: Live - at Wembley', overview: ''},
+  {id: 'film:f8', label: 'music + phrase in an alias only', genres: [{id: 10402, name: 'Music'}], title: 'Q', aliases: ['Queen — LIVE at Wembley'], overview: ''},
+];
+for (const f of fixtures) {
+  sql(file, `INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('${f.id}',1,'${q(f.title)}','t')`);
+  sql(file, `INSERT INTO film_metadata (film_id,schema_version,synopsis,genres_json,payload_json,updated_at) VALUES ('${f.id}',1,'${q(f.overview)}','${q(JSON.stringify(f.genres))}','{}','t')`);
+  for (const alias of f.aliases || []) sql(file, `INSERT INTO film_alias (film_id,kind,value) VALUES ('${f.id}','alias','${q(alias)}')`);
+}
+// The naive SQL a provider could write over the existing fields: documentary by id or lower-cased name, concert by a lower-cased LIKE of the performance phrase in title, original title, aliases and synopsis.
+const NAIVE = `SELECT f.id AS id,
+ (EXISTS (SELECT 1 FROM json_each(m.genres_json) j WHERE (j.type='object' AND json_extract(j.value,'$.id')=99) OR lower(CASE WHEN j.type='object' THEN json_extract(j.value,'$.name') ELSE j.value END) IN ('documentary','документальный','документальний'))
+  OR (EXISTS (SELECT 1 FROM json_each(m.genres_json) j WHERE j.type='object' AND json_extract(j.value,'$.id')=10402)
+      AND lower(COALESCE(f.original_title,'')||' '||COALESCE(m.synopsis,'')||' '||COALESCE((SELECT group_concat(a.value,' ') FROM film_alias a WHERE a.film_id=f.id),'')) LIKE '%live at%')) AS excluded
+ FROM film f JOIN film_metadata m ON m.film_id=f.id ORDER BY f.id`;
+const naive = new Map(sql(file, NAIVE).map(row => [row.id, row.excluded === 1]));
+const diverging = [];
+for (const f of fixtures) {
+  const code = policyExcludedPresentedFilm({title: f.title, original: f.title, aliases: f.aliases || [], genres: f.genres, overview: f.overview});
+  if (code !== naive.get(f.id)) diverging.push(f.label);
+}
+assert.deepEqual(diverging, ['documentary Cyrillic upper case', 'documentary fullwidth (NFKC)', 'music + punctuated phrase'],
+  'the naive SQL agrees with the code on plain input and diverges on Unicode case, NFKC and punctuation normalization');
+// The plain ASCII inputs agree, so the divergence is the normalization and not a wrong fixture.
+for (const id of ['film:f1', 'film:f2', 'film:f5', 'film:f6', 'film:f8']) assert.equal(naive.get(id), policyExcludedPresentedFilm(((f) => ({title: f.title, original: f.title, aliases: f.aliases || [], genres: f.genres, overview: f.overview}))(fixtures.find(f => f.id === id))), id);
+
+// The receipt row has no mint / attach discriminator: the columns of this prefix.
+{
+  const columns = sql(file, "SELECT name FROM pragma_table_info('canonical_write_receipt')").map(row => row.name);
+  assert.deepEqual(columns.filter(name => /mint|attach|creat|first|outcome/.test(name)), ['created_at'], 'only the receipt creation time; no column says that the Film was minted');
+  assert.ok(columns.includes('planned_revision') && columns.includes('applied_revision'));
+}
+console.log('film-prediction-admission-policy-parity: ok');

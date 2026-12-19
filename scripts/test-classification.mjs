@@ -2248,6 +2248,9 @@ export const FILES={
  "film-prediction-admission-facts-inventory.mjs": {
   "suite": "core"
  },
+ "film-prediction-admission-policy-parity.mjs": {
+  "suite": "core"
+ },
  "film-prediction-bounded-admission-order.mjs": {
   "suite": "core"
  },
