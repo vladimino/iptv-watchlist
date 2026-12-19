@@ -90,6 +90,16 @@ const one=async(w,id)=>(await read(w,[id])).get(id);
  assert.equal(r.state,'ready');assert.equal(r.stable,true);
  assert.deepEqual(Object.keys(r.modelMetadata),SHAPE);
  assert.deepEqual(r.modelMetadata,{id,letterboxdUri:'https://letterboxd.com/film/f6950/',tmdbUri:'https://www.themoviedb.org/movie/6950',title:'Название 6950',original:'Original 6950',year:2011,genres:['Crime','Thriller'],synopsis:'A heist goes wrong.',directors:['Режиссёр 6950'],actors:['Актёр 6950а','Актёр 6950б'],runtime:112});
+ {
+  const namedWorld=newWorld(),namedId=await namedWorld.film(6950);
+  namedWorld.sql(`UPDATE canonical_person_authority SET mode='canonical', generation=1, updated_at=${q(AT)} WHERE id=1`);
+  const namedCanonical=await one(namedWorld,namedId);
+  assert.equal(namedCanonical.state,'ready');
+  assert.deepEqual(namedCanonical.modelMetadata.directors,['Режиссёр 6950'],'canonical P3 keeps the official named-cast director');
+  assert.deepEqual(namedCanonical.modelMetadata.actors,['Режиссёр 6950','Актёр 6950б'],'canonical P3 names the effective holders: native sibling actor/6950-0 is held by director/6950-0');
+  assert.ok(namedCanonical.modelMetadata.directors.length>0&&namedCanonical.modelMetadata.actors.every(Boolean),'canonical P3 does not serve an empty named cast');
+  assert.equal(typeof M.assertBatchInput(namedCanonical),'string');
+ }
  assert.deepEqual(r.coverage.material,{total:7,present:7,missing:[],unknown:[]});
  assert.deepEqual(Object.keys(r.coverage.model).sort(),[...SHAPE].sort(),'a typed state for EVERY field of the shape, titles and URIs included');
  for(const key of SHAPE)assert.equal(r.coverage.model[key].state,'present',key);
@@ -745,6 +755,8 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  w.calls.length=0;
  const canonical=await M.readModelInputs(w.e,[id],{creditPage:1});
  assert.equal(canonical.get(id).state,'ready');
+ assert.deepEqual(canonical.get(id).modelMetadata.directors,['Режиссёр 80'],'canonical keeps the effective-holder director name');
+ assert.deepEqual(canonical.get(id).modelMetadata.actors,['Режиссёр 80','Актёр 80б'],'canonical names follow the effective holders, including a holder credited as director and actor');
  assert.equal(canonical.get(id).basis.credits_signature,sig,'canonical persists the legacy-compatible form, byte-identical to the legacy reader');
  assert.equal(M.assertCommittable(canonical.get(id)).credits_signature,sig);
  assert.equal(typeof M.assertBatchInput(canonical.get(id)),'string');

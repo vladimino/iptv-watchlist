@@ -74,7 +74,7 @@ export const basisSql=({credits='raw'}={})=>{
    ?`(${s}.credits_state IN ${PM} AND cb.credits_state IN ${PM} AND ${s}.credits_state<>cb.credits_state)`
    :changed('credits_state','credits_signature');
   const head=`${s}.id IS NOT NULL AND cb.film_id IS NOT NULL AND ${s}.basis_version=1 AND cb.basis_version=1`;
-  return {same:head+' AND '+parts.map(([st,v])=>same(st,v)).join(' AND ')+' AND '+creditsSame,changed:head+' AND ('+parts.map(([st,v])=>changed(st,v)).join(' OR ')+' OR '+creditsChanged+')'};
+  return {same:head+' AND '+parts.map(([st,v])=>same(st,v)).join(' AND ')+' AND '+creditsSame,otherSame:head+' AND '+parts.map(([st,v])=>same(st,v)).join(' AND '),changed:head+' AND ('+parts.map(([st,v])=>changed(st,v)).join(' OR ')+' OR '+creditsChanged+')'};
  };
  return {version:build('b'),generation:build('gb')};
 };
@@ -128,7 +128,7 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   CASE WHEN EXISTS (SELECT 1 FROM prediction_batch_stage s WHERE s.film_id=a.film_id) THEN 1 ELSE 0 END AS staged,
   h.rank AS h_rank,h.expires_in_ms AS h_expires,h.available AS h_available,h.earliest_start_ms AS h_start,
   CASE WHEN m.film_id IS NOT NULL THEN 1 ELSE 0 END AS member,w.state AS w_state,${startFromDriver?'dr':'st'}.earliest_start_ms AS s_start,${startFromDriver?'dr.earliest_start_ms':'NULL'} AS drv_start,nd.need_arose_ms AS need_ms,
-  rc.cohort_ms AS cohort_ms,${basis?`CASE WHEN (${basis.version.same}) AND (${basis.generation.same}) THEN 0 ELSE 1 END`:'1'} AS basis_possibly,${basis?`CASE WHEN (${basis.version.changed}) OR (${basis.generation.changed}) THEN 1 ELSE 0 END`:'0'} AS basis_changed,
+  rc.cohort_ms AS cohort_ms,${basis?`CASE WHEN (${basis.version.same}) AND (${basis.generation.same}) THEN 0 ELSE 1 END`:'1'} AS basis_possibly,${basis?`CASE WHEN (${basis.version.changed}) OR (${basis.generation.changed}) THEN 1 ELSE 0 END`:'0'} AS basis_changed,${basis?`CASE WHEN (${basis.version.otherSame}) AND (${basis.generation.otherSame}) THEN 0 ELSE 1 END`:'1'} AS basis_other_possibly,
   b.id AS b_id,b.credits_state AS b_credits_state,b.credits_signature AS b_credits_sig,gb.id AS gb_id,gb.credits_state AS gb_credits_state,gb.credits_signature AS gb_credits_sig,${basis?'cb.credits_state':'NULL'} AS cb_credits_state,${basis?'cb.credits_signature':'NULL'} AS cb_credits_sig,
   CASE WHEN rc.film_id IS NOT NULL AND p.state='present' AND rc.denied_version_id=p.version_id THEN 1 ELSE 0 END AS recovery_denied
  ${from}
@@ -158,7 +158,7 @@ r AS (SELECT k.*,
  FROM k)`;
   return {text,binds};
  }
- const COLS='film_id,rows_per_film,drv_start,tier,k2,k3,k4,k5,k6,k7,ready,possibly,recovery_denied,refresh_proven,profile_differs,basis_possibly,basis_changed,ptr_state,version_id,gen_id,gen_film,has_pred,exhausted,backoff,staged,eligible,model_input_ready,member,w_state,cohort_ms,discovered_ms,input_available_ms,need_ms,backoff_end_ms,retry_at,attempts,cur_hash,bound_hash,cur_inv,v_profile,v_profile_version,v_schema,v_prompt,g_schema,g_prompt,g_prompt_source,b_id,b_credits_state,b_credits_sig,gb_id,gb_credits_state,gb_credits_sig,cb_credits_state,cb_credits_sig';
+ const COLS='film_id,rows_per_film,drv_start,tier,k2,k3,k4,k5,k6,k7,ready,possibly,recovery_denied,refresh_proven,profile_differs,basis_possibly,basis_changed,basis_other_possibly,ptr_state,version_id,gen_id,gen_film,has_pred,exhausted,backoff,staged,eligible,model_input_ready,member,w_state,cohort_ms,discovered_ms,input_available_ms,need_ms,backoff_end_ms,retry_at,attempts,cur_hash,bound_hash,cur_inv,v_profile,v_profile_version,v_schema,v_prompt,g_schema,g_prompt,g_prompt_source,b_id,b_credits_state,b_credits_sig,gb_id,gb_credits_state,gb_credits_sig,cb_credits_state,cb_credits_sig';
  const KEY='tier,k2,k3,k4,k5,k6,k7,film_id';
  const keyOf=row=>[row.tier,row.k2,row.k3,row.k4,row.k5,row.k6,row.k7,row.film_id];
 
@@ -191,7 +191,8 @@ r AS (SELECT k.*,
    }
    if(creditsChanged)row.basis_changed=1;
    if(creditsOpen&&!creditsChanged)row.basis_possibly=1;
-   if(!creditsChanged&&!creditsOpen&&row.basis_changed!==1&&row.b_id!=null&&(row.gen_id==null||row.gb_id!=null))row.basis_possibly=0;
+   // A same credits proof clears only the credits-driven candidate bit. Another unknown or unequal stored fact stays neither fresh nor stale.
+   if(!creditsChanged&&!creditsOpen)row.basis_possibly=row.basis_other_possibly===1||row.basis_changed===1?1:0;
    row.refresh_proven=row.ptr_state==='present'&&(row.gen_film==null||row.cur_inv!=null||row.bound_hash!==row.cur_hash||row.basis_changed===1||row.recovery_denied===1)?1:0;
    row.possibly=(row.ptr_state==null||row.ptr_state==='conflict'||row.gen_film==null||row.cur_inv!=null||row.bound_hash!==row.cur_hash||row.profile_differs===1||row.basis_possibly===1||row.recovery_denied===1)?1:0;
   }

@@ -4,9 +4,9 @@ Scope: bounded offline wiring of the accepted comparison rule and the merged `le
 
 ## What is wired
 
-- **P3** `readModelInputs` in canonical mode builds model names from effective holders and persists the legacy-compatible `credits_signature`. A dual-written Film is `ready` and committable. A canonical-only credit is `unknown` (`canonical_only_credits`).
+- **P3** `readModelInputs` in canonical mode builds model names from effective holders through `displayPersonNames` and persists the legacy-compatible `credits_signature`. A dual-written Film is `ready` and committable, with usable holder names. On the official `film(6950)` fixture, native sibling `person:actor/6950-0` is held by `person:director/6950-0`, so the canonical actor list carries that holder name. A canonical-only credit is `unknown` (`canonical_only_credits`).
 - **Comparison** `compareBasisProof`: legacy mode keeps the raw v1 string; canonical mode uses `compareStoredCreditsBasis` for any stored list. Unknown only when that proof is unavailable.
-- **P5** both persisted owners: SQL `creditsCompare:'holder'` treats a present/present signature inequality as neither same nor changed; the residual holder proof then decides. An unchanged merged group is not refresh. A real edit is refresh. An unresolved witness stays a candidate.
+- **P5** both persisted owners: SQL `creditsCompare:'holder'` treats a present/present signature inequality as neither same nor changed; the residual holder proof then decides. An unchanged merged group is not refresh. A real edit is refresh. An unresolved witness stays a candidate. A same credits proof does not mark another unknown stored fact as fresh.
 - **P6** start, stage review and submit pin with `compareBasisProof`.
 - **P10** `observeBaseline` writes `observed_baseline` only and never `generated_with`.
 

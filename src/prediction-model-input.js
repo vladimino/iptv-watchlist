@@ -17,8 +17,6 @@ import {canonicalJson} from './catalog-enrichment-plan.js';
 import {database,failed,many,readAuthority,readSource} from './film-person-authority.js';
 import {CANONICAL_READ_CHUNK,displayPersonNames,displayTitles,resolveRedirects} from './canonical-read-model.js';
 import {catalogFilmIdentityProofs} from './canonical-catalog-reader.js';
-import {canonicalCreditName,originalName} from './domain/canonical-person-read-model.js';
-import {declaredLanguage} from './localization-sources.js';
 import {TITLE_SOURCE_ORDER,titleSourceValueBound} from './title-source-carrier.js';
 
 // ---- classification (ADR 0245 decision 7, verbatim; changing it needs an amendment) ------------------------------------------------------------------------------------------------------
@@ -588,29 +586,6 @@ async function namesOf(env,personIds){
  for(const batch of batches(wanted))for(const [id,name] of (await displayPersonNames(env,batch)).names)out.set(id,name);
  return out;
 }
-// Decision 6 over every current member record. A malformed fact refuses the Film rather than guessing a name.
-async function canonicalNames(db,holders){
- const out=new Map();
- if(!holders.length)return out;
- const bind=JSON.stringify(holders);
- const dimensions=await many(db,"SELECT r.person_id AS holder,d.person_id AS record_id,d.status AS status,d.source AS source,d.authority AS authority,d.value AS value,d.provenance_json AS provenance_json,NULL AS source_version,d.updated_at AS observed_at,0 AS scope_spans FROM person_record r JOIN person_dimension d ON d.person_id=r.record_id AND d.dimension='localization' WHERE r.person_id IN (SELECT value FROM json_each(?))",[bind]);
- const sources=await many(db,"SELECT r.person_id AS holder,s.person_id AS record_id,NULL AS status,s.source AS source,NULL AS authority,s.value AS value,s.provenance_json AS provenance_json,s.source_version AS source_version,s.observed_at AS observed_at,CASE WHEN json_valid(s.provenance_json) AND json_type(s.provenance_json,'$.scope')='array' AND EXISTS (SELECT 1 FROM json_each(s.provenance_json,'$.scope') j WHERE j.value NOT IN (SELECT m.record_id FROM person_record m WHERE m.person_id=r.person_id)) THEN 1 ELSE 0 END AS scope_spans FROM person_record r JOIN person_localization_source s ON s.person_id=r.record_id WHERE r.person_id IN (SELECT value FROM json_each(?))",[bind]);
- const aliases=await many(db,"SELECT r.person_id AS holder,a.value AS value,a.type AS type,a.record_id AS record_id FROM person_record r JOIN person_record_alias a ON a.record_id=r.record_id AND a.kind='name' WHERE r.person_id IN (SELECT value FROM json_each(?))",[bind]);
- const by=new Map(holders.map(id=>[id,{facts:[],alias:[]}]));
- const pack=(row,origin)=>[origin,row.record_id,row.status,row.source,row.authority,row.value,row.provenance_json,row.source_version,row.observed_at,row.scope_spans];
- for(const row of dimensions)by.get(row.holder)?.facts.push(pack(row,'dimension'));
- for(const row of sources)by.get(row.holder)?.facts.push(pack(row,'source'));
- for(const row of aliases)by.get(row.holder)?.alias.push(row);
- for(const id of holders){
-  const item=by.get(id);
-  const chosen=originalName(item.alias.map(row=>({kind:'name',value:row.value,type:row.type,recordId:row.record_id})));
-  let named;
-  try{named=canonicalCreditName({name_facts:JSON.stringify(item.facts),original:chosen==null?null:JSON.stringify([chosen,'original','']),name:null},declaredLanguage);}
-  catch(error){if(error instanceof TypeError)throw failed('canonical_credit_name_malformed');throw error;}
-  out.set(id,{value:named.name??null,tier:named.conflicts&&named.conflicts.length?'owner_conflict':null});
- }
- return out;
-}
 async function titlesOf(env,ids){
  const out=new Map();
  if(!ids.length)return out;
@@ -673,7 +648,7 @@ async function readChunk(env,db,chunk,{creditPage,pinned}){
    const people=uniq(credits.map(c=>c.personId));
    // the Persons' revisions are read BEFORE their names: a name written after this read leaves the old revision against the new name and the closing comparison catches it
    const witnessed=await personRevisions(db,people);
-   assembled.set(id,{credits,people,names:canonical?await canonicalNames(db,people):await namesOf(env,people),personRevisions:witnessed,form});
+   assembled.set(id,{credits,people,names:await namesOf(env,people),personRevisions:witnessed,form});
   }catch(error){if(GATE_ERRORS.has(error.code))throw error;failed1.set(id,error);}
  }
  // closing witnesses, after credits, names and the opening person revisions, before the per-Film display re-read

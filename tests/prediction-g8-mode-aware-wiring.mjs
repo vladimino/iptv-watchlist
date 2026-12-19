@@ -140,6 +140,8 @@ const CTX={now:NOW,profileHash:H('profile'),profileVersion:1,fingerprintSchemaVe
  await Members.mergePersons(w.env,{mergeId:'m:93',personIds:['person:actor/93-1','person:tmdb_actor/93'],expectedRevisions:{'person:actor/93-1':w.rev('person','person:actor/93-1'),'person:tmdb_actor/93':w.rev('person','person:tmdb_actor/93')},basis:'external_bridge',evidence:{note:'fixture'},at:AT});
  const C=await w.read(id);
  assert.equal(C.state,'ready','canonical mode is ready when the persistable form is proved');
+ assert.deepEqual(C.modelMetadata.directors,L0.modelMetadata.directors,'canonical keeps usable director names on distinct holders');
+ assert.ok(C.modelMetadata.actors.length>0&&C.modelMetadata.actors.every(Boolean),'canonical keeps usable actor names after the merge');
  assert.equal(C.basis.credits_signature,L0.basis.credits_signature,'unchanged merged group: canonical signature equals the legacy read');
  assert.equal(M.assertCommittable(C).credits_signature,C.basis.credits_signature);
  assert.equal((await M.compareBasisProof(w.env,id,L0.basis,C)).status,'same','pre-switch basis is same after the merge');
@@ -239,6 +241,19 @@ const CTX={now:NOW,profileHash:H('profile'),profileVersion:1,fingerprintSchemaVe
  const row=(await plannerOf(w,{holder:true}).inspect([id],CTX))[0];
  assert.equal(row.work,null,'P5 generation owner: an unresolved witness is not proven refresh');
  assert.equal(row.possibly,true,'P5 generation owner: an unresolved witness stays a candidate');
+}
+{
+ const w=world(),id=await seedCast(w,106);
+ const legacy=await w.read(id);
+ plantPrediction(w,id,{...legacy.basis,year_state:'unknown',year_digest:null,year_digest_source:null});
+ w.mode('canonical');
+ await fillCurrentBasis(w,id);
+ assert.equal(M.compareBasis({...legacy.basis,year_state:'unknown',year_digest:null},await w.read(id)).status,'unknown');
+ const raw=(await plannerOf(w,{holder:false}).inspect([id],CTX))[0];
+ const holder=(await plannerOf(w,{holder:true}).inspect([id],CTX))[0];
+ assert.equal(raw.possibly,true,'raw: an unknown stored year stays a candidate');
+ assert.equal(holder.possibly,true,'holder: a same credits proof does not mark an unknown stored year fresh');
+ assert.equal(holder.work,null);
 }
 {
  const w=world(),id=await seedCast(w,97);
