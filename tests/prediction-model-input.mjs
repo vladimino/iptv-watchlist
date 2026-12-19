@@ -8,6 +8,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as M from '../src/prediction-model-input.js';
+import * as Members from '../src/canonical-person-membership.js';
+import * as Store from '../src/canonical-person-store.js';
 import {valueDigest} from '../src/film-metadata-provenance.js';
 import {mutateFilm,mutatePerson} from '../src/canonical-mutations.js';
 import {recordLocalizationSources} from '../src/localization-sources.js';
@@ -828,6 +830,46 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  assert.equal((await M.compareStoredCreditsBasis(w.e,id,stored)).status,'changed','a really added actor is a change');
  assert.equal(w.rows('SELECT COUNT(*) AS n FROM film_prediction_basis')[0].n,before,'the comparison writes nothing');
  async function person90(pid){await w.person(pid,'Новый');}
+}
+
+// AIR-764 G8 rollback evidence: a REAL dual-written mixed cast with a duplicate human, the actual legacy reader, a record-backed canonical candidate and the legacy reader again after the authority flips back. The observed raw v1 strings are
+// recorded as evidence: a cross-mode raw string comparison is NOT a compatibility proof (see docs/evidence/film-person/air-764-g8-record-backed-basis-2026-12-19.md).
+{
+ const w=newWorld(),id=await w.film(92,{directors:[],actors:['Актёр А','Актёр Б']});
+ await w.person('person:director/92d','Режиссёр');
+ await w.person('person:tmdb_actor/92','Актёр Б');
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:director/92d',role:'director'},{personId:'person:tmdb_actor/92',role:'actor'}]}});
+ const legacySig=async()=>M.persistedBasisOf((await M.readModelInputs(w.e,[id])).get(id)).credits_signature;
+ const L0=await legacySig();
+ assert.equal(L0,'actor:person:actor/92-0|actor:person:actor/92-1|actor:person:tmdb_actor/92|director:person:director/92d','the actual legacy reader of a real dual-written mixed cast');
+ assert.equal(Number(w.rows(`SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id=${q(id)}`)[0].n),4,'the real writers dual-write the legacy table');
+ // one human behind two actor records (a letterboxd and a tmdb record), as real evidence, then the real merge
+ const bridge=source=>({scheme:'imdb_nm',value:'nm0000092',trusted:true,source,obtained:'external_ids',observedAt:AT});
+ const rev=pid=>Number(w.rows(`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=${q(pid)}),0) AS r`)[0].r);
+ for(const [pid,source,ids] of [['person:actor/92-1','letterboxd'],['person:tmdb_actor/92','tmdb']])await Store.writeRecordEvidence(w.e,{personId:pid,expectedRevision:rev(pid),at:AT,records:[{recordId:pid,source,externalIds:[bridge(source)],aliases:[],credits:[]}]});
+ w.sql(`UPDATE canonical_person_authority SET mode='canonical', generation=1, updated_at=${q(AT)} WHERE id=1`);
+ const stored0={state:'present',signature:L0};
+ assert.deepEqual(await M.compareStoredCreditsBasis(w.e,id,stored0),{status:'same',reason:null},'the real legacy basis is same in canonical mode before the merge');
+ await Members.mergePersons(w.e,{mergeId:'m:92',personIds:['person:actor/92-1','person:tmdb_actor/92'],expectedRevisions:{'person:actor/92-1':rev('person:actor/92-1'),'person:tmdb_actor/92':rev('person:tmdb_actor/92')},basis:'external_bridge',evidence:{note:'fixture'},at:AT});
+ const handle=w.e.DB;
+ const raw=await M.rawRecordCredits(handle,id,100);
+ const candidate=M.recordBackedCredits(raw,await M.currentHolders(handle,raw.map(r=>r.holder)));
+ assert.equal(candidate.signature,'actor:person:actor/92-0|actor:person:actor/92-1|director:person:director/92d','the canonical record-backed candidate collapses the duplicate human to the winning record');
+ assert.deepEqual(await M.compareStoredCreditsBasis(w.e,id,stored0),{status:'same',reason:null},'a pre-merge legacy basis is same after the merge');
+ assert.deepEqual(await M.compareStoredCreditsBasis(w.e,id,candidate),{status:'same',reason:null},'the post-switch candidate is same in canonical mode');
+ // a true credit edit: a new actor through the real writer
+ await w.person('person:actor/92-9','Новый');
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:actor/92-9',role:'actor'}]}});
+ assert.equal((await M.compareStoredCreditsBasis(w.e,id,candidate)).status,'changed','a really added actor is a change for the candidate');
+ // rollback: the authority flips back and the ACTUAL legacy reader reads film_person_credit, which the merge never touched
+ w.sql(`UPDATE canonical_person_authority SET mode='legacy', generation=2, updated_at=${q(AT)} WHERE id=1`);
+ const L1=await legacySig();
+ assert.deepEqual(await M.compareStoredCreditsBasis(w.e,id,candidate),{status:'not_applicable',reason:'person_mode_legacy'},'the canonical comparator claims no verdict in legacy mode');
+ assert.equal(L1.includes('actor:person:actor/92-9'),true,'the legacy reader sees the real edit');
+ // OBSERVED, not accepted: for the unchanged merged group the legacy read still carries both records, so a raw v1 string compare of the canonical candidate with a legacy read (or the reverse) differs although nothing changed
+ assert.equal(L0.includes('tmdb_actor/92'),true);
+ assert.equal(candidate.signature.includes('tmdb_actor/92'),false);
+ assert.notEqual(candidate.signature,L0,'OBSERVED: raw cross-mode v1 equality is a FALSE difference for an unchanged merged group, so it is no compatibility proof; the integration needs a mode-aware proof or a typed unknown');
 }
 fs.rmSync(root,{recursive:true,force:true});
 console.log('prediction model input tests passed');

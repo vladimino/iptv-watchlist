@@ -49,7 +49,7 @@ const compare = (file, stored = present(SIG), options) => compareStoredCreditsBa
 const same = {status: 'same', reason: null};
 
 
-// AIR-764 G8 slice 2: (A) the P5 SQL prefilter gives no false same or changed for either basis owner when a credits state is not proven; (B) record-backed credits tokens keep the v1 grammar and stay compatible across merge, split and rollback.
+// AIR-764 G8 slice 2: (A) the P5 SQL prefilter gives no false same or changed for either basis owner when a credits state is not proven; (B) record-backed credits tokens keep the v1 grammar and stay compatible across merge and split in canonical mode (cross-mode rollback is NOT proved here).
 
 // ---- A. the prefilter predicates, both basis owners (version `b` and generation `gb`), evaluated in sqlite -------------------------------------------------------------------------------------------------------------
 {
@@ -100,17 +100,15 @@ const recordBacked = async file => { const handle = db(file); const raw = await 
   const {basis: S1} = await recordBacked(file);
   assert.equal(S1.signature, `actor:${TA}|actor:${TB}|director:${TD}`, 'the duplicate record of the same human collapses to the record that won');
   assert.deepEqual(await compare(file, S1), same);
-  // rollback: the legacy reader compares record ids as strings; a collapsed duplicate differs from the stored legacy signature (a refresh, never a false same), and the canonical comparator still proves identity regrouping
-  assert.notEqual(S1.signature, SIG, 'legacy string equality sees the collapse as a difference: the safe direction (a spurious refresh at worst)');
-  assert.deepEqual(await compare(file, present(SIG)), same, 'a legacy-written token stays interpretable by record identity after the merge');
+  // a legacy-written token stays interpretable by record identity after the merge (canonical mode only: no claim is made about legacy mode here; the actual legacy reader is exercised in tests/prediction-model-input.mjs)
+  assert.deepEqual(await compare(file, present(SIG)), same, 'a token written before the merge is same after it');
   // split back: the stored S1 lacks the record that is a distinct holder again: a proven change, never same
   await Members.splitPerson(envOf(file), {splitId: 's:rb', personId: TA, expectedRevision: rev(file, 'person', TA), separate: [LA], reverts: 'm:rb', at: AT});
   const afterSplit = await compare(file, S1);
   const holderOfLA = sql(file, `SELECT person_id FROM person_record WHERE record_id='${LA}'`)[0].person_id;
   assert.deepEqual([afterSplit.status, afterSplit.detail.actor.added], ['changed', [holderOfLA]]);
   assert.deepEqual(await compare(file, S0), same, 'the pre-merge signature is same again after the split');
-  // the writer never needs a holder id: record tokens of a legacy-mode rollback are the film_person_credit person ids by construction (0058: record_id = legacy person id)
-  assert.equal(S0.signature, signatureOf(file));
+  assert.equal(S0.signature, signatureOf(file), 'the fixture legacy-source credit RECORDS (not the legacy film_person_credit table) carry the same tokens');
   fs.rmSync(file, {force: true});
 }
 console.log('prediction-credits-record-basis: ok');
