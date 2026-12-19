@@ -305,6 +305,30 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  assert.deepEqual(unmap((await order.planner.select({size:2,context:order.context})).ids),['x','y'],'the order still follows the discovery key');
 }
 
+// 17c. When the admission relation supplies admitted_ms, missing work ages from that clock and a proven refresh still ages from the typed need fact.
+{
+ const admitted=(id,ms)=>`CASE film_id WHEN '${fid(id)}' THEN ${ms} END`;
+ const withClock=sqlText=>({...PROVIDERS,admission:{sql:`SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms, ${sqlText} AS admitted_ms FROM fx_admission`}});
+ const diag=async(rows,providers)=>{const w=world(rows,P0.CTX,{providers});return {w,d:(await w.planner.diagnostics(w.context)).categories.watchlist};};
+ let {d}=await diag([R('miss',{cat:'watchlist',discoveredAt:T-100*DAY,needAroseAt:T-HOUR,inputAvailableAt:T-2*DAY})],withClock(admitted('miss',T-5*DAY)));
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,2*DAY],'missing work ages from admitted_ms and input availability, not from the later need fact');
+ ({d}=await diag([R('miss_unknown',{cat:'watchlist',discoveredAt:T-30*DAY,needAroseAt:T-HOUR,inputAvailableAt:T-2*DAY})],withClock('NULL')));
+ assert.deepEqual([d.unknownAge,d.oldestReadySinceMs,d.oldestAgeMs],[1,null,null],'a NULL admitted_ms is unknown age, never the need fact or the discovery time');
+ ({d}=await diag([R('ref',{cat:'watchlist',need:'refresh',discoveredAt:T-100*DAY,needAroseAt:T-HOUR,inputAvailableAt:T-3*HOUR})],withClock(admitted('ref',T-20*DAY))));
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,HOUR],'a proven refresh still ages from the typed need fact, never from admission');
+ const refreshUnknown=await diag([R('ref_unknown',{cat:'watchlist',need:'refresh',needAroseAt:T-HOUR,inputAvailableAt:T-2*DAY})],withClock(admitted('ref_unknown',T-20*DAY)));
+ sql(refreshUnknown.w.file,"DELETE FROM fx_need WHERE film_id='film:ref_unknown'");
+ d=(await refreshUnknown.w.planner.diagnostics(refreshUnknown.w.context)).categories.watchlist;
+ assert.deepEqual([d.unknownAge,d.oldestReadySinceMs,d.oldestAgeMs],[1,null,null],'a refresh without its need fact stays unknown-age, never replaced by admitted_ms');
+ ({d}=await diag([R('wrapped',{cat:'watchlist',discoveredAt:T-5*DAY,needAroseAt:T-5*DAY,inputAvailableAt:T-2*DAY})],{...PROVIDERS,admission:{sql:`SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms FROM (SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms, ${T-9*DAY} AS admitted_ms FROM fx_admission)`}}));
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,2*DAY],'a wrapper that does not project admitted_ms keeps the labelled need fallback');
+ ({d}=await diag([R('nested',{cat:'watchlist',discoveredAt:T-100*DAY,needAroseAt:T-HOUR,inputAvailableAt:T-2*DAY})],{...PROVIDERS,admission:{sql:`SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms, CASE WHEN EXISTS (SELECT 1 FROM fx_admission x WHERE x.film_id=fx_admission.film_id) THEN ${T-5*DAY} END AS admitted_ms FROM fx_admission`}}));
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,2*DAY],'an outer admitted_ms after a nested FROM is still the missing-work clock');
+ ({d}=await diag([R('nested_ref',{cat:'watchlist',need:'refresh',discoveredAt:T-100*DAY,needAroseAt:T-HOUR,inputAvailableAt:T-3*HOUR})],{...PROVIDERS,admission:{sql:`SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms, CASE WHEN EXISTS (SELECT 1 FROM fx_admission x WHERE x.film_id=fx_admission.film_id) THEN ${T-20*DAY} END AS admitted_ms FROM fx_admission`}}));
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,HOUR],'a proven refresh still ages from the typed need fact when the admission SQL has a nested FROM');
+}
+
+
 // 18. Re-review P1.4 (memory): the identities a traversal retains are the selected and the needed fallback ones, not the catalog, also across MANY distinct groups.
 {
  const rows=Array.from({length:300},(_,n)=>R('hm'+String(n+1).padStart(3,'0'),{cat:'hot',migration:true,need:'refresh',hot:{rank:0,expiresInMs:(n+1)*60000,availableNow:true,availableToday:true,earliestStart:T-(n+1)*HOUR}}));

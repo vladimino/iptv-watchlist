@@ -83,6 +83,9 @@ sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loser
   assert.ok(!/SCAN (film_external_id|film_redirect|tmdb_retirement_decision)/.test(plan), plan);
   const clock = planOf(file, admissionClockSql({discriminators: [{route: 'fixture_route', sql: '1'}]}).sql + " WHERE f.id='film:ok'");
   assert.match(clock, /canonical_write_receipt_target/);
+  const composed = planOf(file, admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy, discriminators: [{route: 'fixture_route', sql: '1'}]}).sql + " WHERE f.id='film:ok'");
+  assert.match(composed, /canonical_write_receipt_target/);
+  assert.ok(!/SCAN (film_external_id|film_redirect|tmdb_retirement_decision|canonical_write_receipt)/.test(composed), composed);
 }
 // 6. The real planner over the provider: keyset order equals the oracle among known-eligible Films; unknown eligibility is not selected as eligible (typed unknown is the planner's next step).
 {
@@ -92,6 +95,62 @@ sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loser
   const out = await planner.select({size: 50, context});
   const expected = sql(file, `SELECT film_id FROM (${admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy}).sql}) WHERE eligible=1 ORDER BY discovered_ms DESC, film_id`).map(row => row.film_id);
   assert.deepEqual([...out.ids].sort(), [...expected].sort(), 'the planner selects exactly the known-eligible Films');
+}
+// 6b. The composed admission relation carries the nullable clock; diagnostics age missing work from it, never from discovery or from the refresh need fact.
+{
+  const NOW = Date.parse('2026-12-19T00:00:00Z'), DAY = 86400000, HOUR = 3600000;
+  const inputAt = NOW - 2 * DAY, mintAt = NOW - HOUR;
+  claim('film:mint', 'tmdb', '10', 1, 0);
+  sql(file, "INSERT INTO policy_fixture VALUES ('film:mint','clear')");
+  sql(file, `UPDATE canonical_write_receipt SET settled_at='${new Date(mintAt).toISOString()}', created_at='${new Date(mintAt).toISOString()}', updated_at='${new Date(mintAt).toISOString()}' WHERE request_id='q1'`);
+  const disc = [{route: 'fixture_route', sql: "w.origin='fixture_route' AND w.planned_revision=0 AND w.applied_revision=1"}];
+  const scoped = provider => ({sql: `SELECT * FROM (${provider.sql}) WHERE film_id IN ('film:ok','film:mint')`, binds: provider.binds});
+  const unknownClock = admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy, inputAvailableMs: String(inputAt)});
+  const knownClock = admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy, inputAvailableMs: String(inputAt), discriminators: disc});
+  assert.equal(run(unknownClock)['film:ok'].admitted_ms, null);
+  assert.equal(run(unknownClock)['film:mint'].admitted_ms, null, 'without a discriminator the composed clock stays unknown');
+  assert.equal(run(knownClock)['film:mint'].admitted_ms, mintAt);
+  assert.equal(run(knownClock)['film:ok'].admitted_ms, null, 'a Film with no proven mint stays unknown');
+  assert.equal(run(knownClock)['film:mint'].eligible, 1);
+  const context = {now: NOW, profileHash: 'a'.repeat(64), profileVersion: 1, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1};
+  const verdictOf = async facts => new Map(facts.map(f => [f.filmId, {verdict: 'compatible', migration: false}]));
+  const need = {sql: `SELECT 'film:ok' AS film_id, ${NOW - HOUR} AS need_arose_ms UNION ALL SELECT 'film:mint', ${NOW - HOUR}`};
+  const age = async admission => (await S.createSelectionPlanner(d1Standin(file), {providers: {admission: scoped(admission), need}, verdictOf}).diagnostics(context)).categories.not_watched;
+  let d = await age(unknownClock);
+  assert.deepEqual([d.missing, d.unknownAge, d.oldestReadySinceMs, d.oldestAgeMs], [2, 2, null, null], 'unknown admission is never replaced by discovery, input availability or the refresh need');
+  d = await age(knownClock);
+  assert.deepEqual([d.missing, d.unknownAge, d.oldestAgeMs, d.oldestAgeIsLowerBound], [2, 1, HOUR, true], 'known admission ages missing work; the Film without a clock stays unknown-age');
+  const before = await S.createSelectionPlanner(d1Standin(file), {providers: {admission: scoped(unknownClock)}, verdictOf, pageSize: 2}).select({size: 10, context});
+  const after = await S.createSelectionPlanner(d1Standin(file), {providers: {admission: scoped(knownClock)}, verdictOf, pageSize: 2}).select({size: 10, context});
+  assert.deepEqual(before.ids, after.ids, 'unknown age does not change selection');
+  assert.equal(run(unknownClock)['film:ok'].eligible, run(knownClock)['film:ok'].eligible, 'unknown age does not change eligibility');
+}
+// 6c. The unwrapped admissionProvider SQL is the natural composition path: diagnostics must read admitted_ms without a SELECT * wrap.
+{
+  const NOW = Date.parse('2026-12-19T00:00:00Z'), DAY = 86400000, HOUR = 3600000;
+  const inputAt = NOW - 2 * DAY;
+  const disc = [{route: 'fixture_route', sql: "w.origin='fixture_route' AND w.planned_revision=0 AND w.applied_revision=1"}];
+  const unknownClock = admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy, inputAvailableMs: String(inputAt)});
+  const knownClock = admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy, inputAvailableMs: String(inputAt), discriminators: disc});
+  const context = {now: NOW, profileHash: 'a'.repeat(64), profileVersion: 1, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1};
+  const verdictOf = async facts => new Map(facts.map(f => [f.filmId, {verdict: 'compatible', migration: false}]));
+  const need = {sql: `SELECT 'film:ok' AS film_id, ${NOW - HOUR} AS need_arose_ms UNION ALL SELECT 'film:mint', ${NOW - HOUR}`};
+  const diag = async (admission, extra = {}) => (await S.createSelectionPlanner(d1Standin(file), {providers: {admission, need, ...extra}, verdictOf}).diagnostics(context)).categories.not_watched;
+  let d = await diag(unknownClock);
+  assert.ok(d.missing >= 2, 'unwrapped unknown clock still has missing work');
+  assert.deepEqual([d.unknownAge, d.oldestReadySinceMs, d.oldestAgeMs], [d.missing, null, null], 'unwrapped NULL clock stays unknown-age and is never replaced by the refresh need');
+  d = await diag(knownClock);
+  assert.equal(d.oldestAgeMs, HOUR, 'unwrapped known admitted_ms ages missing work');
+  assert.equal(d.unknownAge, d.missing - 1, 'the unwrapped Film without a proven mint stays unknown-age even when a refresh need is present');
+  d = (await S.createSelectionPlanner(d1Standin(file), {providers: {admission: knownClock}, verdictOf}).diagnostics(context)).categories.not_watched;
+  assert.equal(d.oldestAgeMs, HOUR, 'unwrapped known admitted_ms ages missing work even without a need provider');
+  assert.equal(d.unknownAge, d.missing - 1);
+  const before = await S.createSelectionPlanner(d1Standin(file), {providers: {admission: unknownClock}, verdictOf, pageSize: 2}).select({size: 10, context});
+  const after = await S.createSelectionPlanner(d1Standin(file), {providers: {admission: knownClock}, verdictOf, pageSize: 2}).select({size: 10, context});
+  assert.deepEqual(before.ids, after.ids, 'unwrapped unknown age does not change selection');
+  const view = Object.fromEntries((await S.createSelectionPlanner(d1Standin(file), {providers: {admission: unknownClock}, verdictOf}).inspect(['film:ok', 'film:mint'], context)).map(r => [r.filmId, r]));
+  const viewKnown = Object.fromEntries((await S.createSelectionPlanner(d1Standin(file), {providers: {admission: knownClock}, verdictOf}).inspect(['film:ok', 'film:mint'], context)).map(r => [r.filmId, r]));
+  assert.deepEqual([view['film:ok'].eligible, view['film:mint'].eligible, view['film:ok'].ready, view['film:mint'].ready], [viewKnown['film:ok'].eligible, viewKnown['film:mint'].eligible, viewKnown['film:ok'].ready, viewKnown['film:mint'].ready], 'unwrapped unknown age does not change eligibility or readiness');
 }
 
 // 7. Policy on CANONICAL metadata (no assumed class table): exact where decidable, typed unknown elsewhere, inspect parity, unknown is not exhausted, metadata update and merge.
@@ -178,7 +237,7 @@ sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loser
   assert.equal(out.outcome, 'unknown', 'unknown eligibility is not an exhausted selection');
   assert.ok(out.reasons.some(reason => /eligibility_unknown/.test(reason)) && out.unknownFilms.length > 0);
   // with every unknown decided away, the same traversal ends exhausted
-  const decided = S.createSelectionPlanner(d1Standin(file), {providers: {admission: {sql: `SELECT film_id, discovered_ms, CASE WHEN eligible IS NULL THEN 0 ELSE eligible END AS eligible, 0 AS eligibility_unknown, model_input_ready, input_available_ms FROM (${provider.sql})`, binds: []}}, verdictOf, pageSize: 3});
+  const decided = S.createSelectionPlanner(d1Standin(file), {providers: {admission: {sql: `SELECT film_id, discovered_ms, CASE WHEN eligible IS NULL THEN 0 ELSE eligible END AS eligible, 0 AS eligibility_unknown, model_input_ready, input_available_ms, admitted_ms FROM (${provider.sql})`, binds: []}}, verdictOf, pageSize: 3});
   assert.equal((await decided.select({size: 500, context})).outcome, 'exhausted');
 }
 console.log('film-prediction-admission-provider: ok');
