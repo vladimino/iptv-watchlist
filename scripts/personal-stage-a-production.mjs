@@ -98,7 +98,7 @@ if(!command){console.error('usage');process.exit(2);}
 const target=productionTarget(process.env);
 const db=createPublishedBinding(createD1Adapter({target,databaseId:PRODUCTION_DATABASE_ID}));
 if(command==='--status'){
- const stage=await db.prepare("SELECT stage,state,generation,flip_generation FROM personal_stage").all();
+ const stage=await db.prepare("SELECT stage,state,generation,flip_generation FROM personal_stage").bind().all();
  process.stdout.write(JSON.stringify({stages:stage.results||[]})+'\n');
  process.exit(0);
 }
@@ -118,8 +118,8 @@ if(!receipts){console.error('receipts_required');process.exit(2);}
 let bookmarkBefore;
 try{bookmarkBefore=await readBookmark(target,fetch);}
 catch(error){console.error(error?.code||'bookmark_unavailable');process.exit(3);}
-const preimage=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
-const compatBefore=await db.prepare('SELECT generation FROM ratings_domain_authority WHERE id=1').first();
+const preimage=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").bind().first();
+const compatBefore=await db.prepare('SELECT generation FROM ratings_domain_authority WHERE id=1').bind().first();
 const expectedFlip={flipGeneration:preimage?Number(preimage.generation)+1:1,compatGeneration:Number(compatBefore?.generation)+1,compatBefore:Number(compatBefore?.generation),preimage:preimage||null,provedNoncommit:false};
 const receiptFd=fs.openSync(receipts,'wx',0o600);
 fs.writeSync(receiptFd,JSON.stringify({at,command,intent:true,bookmarkBefore,cutoverDigest:cutover.plan?.digest||null,expectedFlip})+'\n');
@@ -135,8 +135,8 @@ try{
   let readback='unknown';
   try{
    if(command==='--flip'){
-    const stage=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").first();
-    const ratings=await db.prepare('SELECT generation FROM ratings_domain_authority WHERE id=1').first();
+    const stage=await db.prepare("SELECT state,generation,flip_generation FROM personal_stage WHERE stage='A'").bind().first();
+    const ratings=await db.prepare('SELECT generation FROM ratings_domain_authority WHERE id=1').bind().first();
     readback=flipReadback({stage,ratings,expected:expectedFlip});
    }else readback=await classifyAttempt(db,intentFromReceipt(fs.readFileSync(receipts,'utf8')));
   }catch{readback='unknown';}
