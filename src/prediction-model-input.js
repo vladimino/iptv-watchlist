@@ -503,7 +503,7 @@ export function projectEffectiveCredits(raw,holders){
 }
 // The record-backed form of the canonical credits basis (AIR-764 G8): the SAME v1 token grammar (`role:recordId`, role lexical then effective order), where each token is the permanent record id of the record that WON its
 // holder in decision 1 order (a legacy-source record outranks the others). A record id never changes meaning (0058), so a stored token stays a record identity across merge and split (cross-mode rollback compatibility is not proved) and compareStoredCreditsBasis
-// maps it through current membership; no holder id is ever written as a v1 token. It equals the legacy signature when no two records of one human share a role. Pure; nothing here is persisted.
+// maps it through current membership; no holder id is ever written as a v1 token. Not proved by a raw cross-mode compare: after a merge a legacy read differs from it as a string (a holder-level comparison through the surviving membership is a different route, not excluded here). See legacyCompatibleCredits. Pure; nothing here is persisted.
 export function recordBackedCredits(raw,holders){
  const seen=new Set(),tokens=[];
  for(const row of raw.slice().sort(compareRaw)){
@@ -515,6 +515,57 @@ export function recordBackedCredits(raw,holders){
   tokens.push(row.role+':'+row.recordId);
  }
  return tokens.length?{state:'present',signature:tokens.join('|')}:{state:'missing',signature:null};
+}
+// The legacy-compatible form of the canonical credits basis (AIR-764 G8): a persistable form whose raw string is proven byte-identical to what the actual legacy reader signs for the same Film, so an equal raw string across modes
+// is exact and an unequal one is a real record-level change, exactly as in legacy mode today. It is NOT claimed to be the only persistable form (a holder-level cross-mode comparison through the membership that survives a rollback is
+// a different route and is not excluded here). Its tokens are the rows of the table the legacy reader reads, `film_person_credit` (person_id = record id), in the legacy (role, ordinal) order and uncollapsed; the shadow
+// `source` of a record is NOT the legacy table (a named-source shadow row can stand for a credit the legacy table also carries). It is an exact fingerprint of the model input only when the effective holders are exactly the
+// holders of those rows; a credit the legacy table does not carry makes it `unknown` (`canonical_only_credits`) and a legacy row with no membership `unknown` (`legacy_record_unresolved`), never a signature that omits a credit the
+// model saw. The winner-collapsed `recordBackedCredits` is not proved by a raw cross-mode compare. Pure; nothing here is persisted.
+export function legacyCompatibleCredits(raw,holders,{legacyRows,holderOfRecord}){
+ const effective=projectEffectiveCredits(raw,holders);
+ const key=(role,holder)=>role+'\0'+holder;
+ const legacyHolders=new Set();
+ for(const row of legacyRows){
+  const holder=holderOfRecord.get(row.recordId);
+  if(!holder)return {state:'unknown',signature:null,reason:'legacy_record_unresolved'};
+  legacyHolders.add(key(row.role,holder));
+ }
+ if(effective.length!==legacyHolders.size||effective.some(item=>!legacyHolders.has(key(item.role,item.personId))))return {state:'unknown',signature:null,reason:'canonical_only_credits'};
+ return legacyRows.length?{state:'present',signature:legacyRows.map(row=>row.role+':'+row.recordId).join('|')}:{state:'missing',signature:null};
+}
+// Reads the inputs of the function above from D1 (bounded keyset pages, one cast): the shadow credit rows, the legacy table rows, and the membership of every record. Canonical mode only; a Person mode, generation or Film
+// revision move during the read is never a verdict.
+export async function readLegacyCompatibleCredits(env,filmId,{creditPage=CREDIT_PAGE}={}){
+ if(typeof filmId!=='string'||!filmId.startsWith('film:'))throw failed('prediction_model_input_invalid_id');
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const gate=await readAuthority(env);
+ if(readSource(gate)!=='d1')throw failed('canonical_read_not_authoritative');
+ const pinned=await personMode(db);
+ if(pinned.mode!=='canonical')return {state:'unknown',signature:null,reason:'person_mode_'+pinned.mode};
+ const revisionBefore=revisionMap(await many(db,REVISION_SQL,[JSON.stringify([filmId])])).get(filmId)??0;
+ const raw=await rawRecordCredits(db,filmId,creditPage);
+ const legacyRows=[];
+ for(let last={role:'',ordinal:-1};;){
+  const more=await many(db,NEXT_CREDITS_SQL,[filmId,last.role,last.role,last.ordinal,creditPage]);
+  for(const row of more)legacyRows.push({role:row.role,ordinal:Number(row.ordinal),recordId:row.person_id});
+  if(more.length<creditPage)break;
+  last=legacyRows.at(-1);
+ }
+ const members=new Map();
+ for(const batch of batches([...new Set(legacyRows.map(row=>row.recordId))]))for(const row of await many(db,RECORD_HOLDER_SQL,[JSON.stringify(batch)]))members.set(row.record_id,row.person_id);
+ let result;
+ try{
+  const holders=await currentHolders(db,[...raw.map(row=>row.holder),...members.values()]);
+  const holderOfRecord=new Map([...members].filter(([,holder])=>holders.has(holder)).map(([recordId,holder])=>[recordId,holders.get(holder)]));
+  result=legacyCompatibleCredits(raw,holders,{legacyRows,holderOfRecord});
+ }catch(error){if(error.code!=='person_redirect_unresolvable')throw error;result={state:'unknown',signature:null,reason:'current_unproven'};}
+ const revisionAfter=revisionMap(await many(db,REVISION_SQL,[JSON.stringify([filmId])])).get(filmId)??0;
+ const closed=await personMode(db),end=await readAuthority(env);
+ if(!samePersonMode(pinned,closed)||end.state!=='open'||end.generation!==gate.generation)throw failed('person_reader_moved');
+ if(revisionBefore!==revisionAfter)return {state:'unknown',signature:null,reason:'revision_moved'};
+ return result;
 }
 // Names of ONE Film's Persons, in bounded batches. No cache crosses Films: a name is only ever used with the revision witness taken for the same Film before it was read.
 async function namesOf(env,personIds){
