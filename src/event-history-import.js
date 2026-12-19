@@ -885,8 +885,16 @@ const storedRef=row=>({role:row.role,ord:Number(row.ord),sourceKind:row.source_k
 //   evidence   a version kept only as evidence: its exact disposition (`evidence_only` for an exception, `evidence` without alias for a conflict) and the object unchanged.
 // The archive feed order must equal the ascending legacy key order of the canonical keys; ANY difference (an equal-millisecond tie included) is a hard `feed_order` mismatch, reported with whether it is
 // confined to equal-millisecond groups, never repaired, never waived. No archive row may lack a manifest key. -> {ok, pass, checked, mismatches:[{key, kind}], order}. `pass` is the complete pass the
-// result was computed against (`switchReadiness` binds acceptance to it).
-export async function verifyParity(env,source){
+// result was computed against (`switchReadiness` binds acceptance to it). Independent manifest rows may be read concurrently (`concurrency`, default 1, hard cap 16); the If-Match re-read, digest, body,
+// D1, disposition and order comparisons stay the same, and mismatches plus canonical keys are assembled in the original legacy-key order.
+export const PARITY_CONCURRENCY_MAX=16;
+const parityConcurrencyOf=value=>{
+ if(value===undefined||value===null)return 1;
+ const number=Number(value);
+ if(!Number.isInteger(number)||number<1||number>PARITY_CONCURRENCY_MAX)throw fault('parity_concurrency_invalid',{concurrency:value??null});
+ return number;
+};
+export async function verifyParity(env,source,{concurrency}={}){
  await requireImportSchema(env);
  const pass=await latestCompletePass(env);
  const manifest=await rows(env,"SELECT legacy_key,etag,size,state,read_digest,event_id,applied_etag,applied_digest,applied_gen,mapping_version FROM event_import_manifest ORDER BY legacy_key");
@@ -895,46 +903,64 @@ export async function verifyParity(env,source){
  for(const row of dispositionRows)dispositions.set(row.legacy_key+'\n'+row.etag,row);
  const idCount=new Map();
  for(const row of manifest)if(row.event_id)idCount.set(row.event_id,(idCount.get(row.event_id)||0)+1);
- const mismatches=[];
- let checked=0;
- const canonicalKeys=[];
- for(const row of manifest){
-  if(!['imported','alias','evidence'].includes(row.state)){mismatches.push({key:row.legacy_key,kind:'unaccounted',state:row.state});continue;}
-  checked++;
+ const limit=parityConcurrencyOf(concurrency);
+ const slots=new Array(manifest.length);
+ const checkRow=async row=>{
+  const mismatches=[];
   const mismatch=kind=>mismatches.push({key:row.legacy_key,kind});
+  if(!['imported','alias','evidence'].includes(row.state)){mismatches.push({key:row.legacy_key,kind:'unaccounted',state:row.state});return {checked:0,mismatches,canonical:null};}
   const got=await readOnce(source,{legacy_key:row.legacy_key,etag:row.etag,size:row.size});
-  if(got.status!==200){mismatch(got.status===404?'gone':'changed_since_import');continue;}
-  if(got.digest!==row.read_digest){mismatch('digest_moved');continue;}
+  if(got.status!==200){mismatch(got.status===404?'gone':'changed_since_import');return {checked:1,mismatches,canonical:null};}
+  if(got.digest!==row.read_digest){mismatch('digest_moved');return {checked:1,mismatches,canonical:null};}
   const disposition=dispositions.get(row.legacy_key+'\n'+row.etag);
   if(row.state==='evidence'){
    const lawful=disposition&&((disposition.scope==='exception'&&disposition.decision==='evidence_only')||(disposition.scope==='conflict'&&disposition.decision==='evidence'&&Number(disposition.register_alias)===0));
    if(!lawful)mismatch('evidence_undisposed');
    // Consistent with the disposition: an evidence-only key must not resolve to an Event. An alias issued earlier is permanent, so a registered evidence key is reported, never accepted.
    if(await first(env,"SELECT 1 AS ok FROM event_legacy_key WHERE legacy_key=?",row.legacy_key))mismatch('evidence_registered');
-   continue;
+   return {checked:1,mismatches,canonical:null};
   }
   const mapped=mapLegacyObject(row.legacy_key,got.body,{wide:true});
-  if(!mapped.ok){mismatch('unmappable_now');continue;}
+  if(!mapped.ok){mismatch('unmappable_now');return {checked:1,mismatches,canonical:null};}
   if(row.applied_etag!==row.etag||Number(row.mapping_version)!==MAPPING_VERSION)mismatch('applied_stale');
   if(await digestOf(eventBody({...mapped.event}))!==row.applied_digest)mismatch('applied_digest');
   // The registration keeps the etag of the ADMISSION (a lawful revision applied later moves the manifest's applied_etag, never the alias), so only its existence for this Event is compared.
   if(!await first(env,"SELECT 1 AS ok FROM event_legacy_key WHERE legacy_key=? AND event_id=?",row.legacy_key,row.event_id))mismatch(row.state==='alias'?'alias_unregistered':'canonical_unregistered');
   const stored=await readEvent(env,row.event_id);
-  if(!stored){mismatch('missing_event');continue;}
+  if(!stored){mismatch('missing_event');return {checked:1,mismatches,canonical:null};}
   if(stored.row.gen!==row.applied_gen)mismatch('applied_gen');
   if(row.state==='alias'){
    // An alias key is a conflicting version the owner chose to keep resolvable: its body is not the Event's by design, so its disposition, registration and applied facts are what is proven.
    if(!(disposition&&disposition.scope==='conflict'&&disposition.decision==='evidence'&&Number(disposition.register_alias)===1))mismatch('alias_undisposed');
-   continue;
+   return {checked:1,mismatches,canonical:null};
   }
   if(idCount.get(row.event_id)>1&&!(disposition&&disposition.scope==='conflict'&&disposition.decision==='canonical'))mismatch('canonical_undisposed');
   const d1Event={id:stored.row.id,type:stored.row.type,occurredAt:stored.row.occurred_at,details:JSON.parse(stored.row.details),refs:stored.refs.map(storedRef),sources:stored.sources.map(source=>({kind:source.kind,ord:Number(source.ord),ref:source.ref}))};
   if(stored.row.origin!=='archive')mismatch('not_archive');
-  canonicalKeys.push(row.legacy_key);
   // The reconstructed legacy body of the D1 Event equals the stored object, except the revision a lawful mutation applied (the legacy body is then compared to the CURRENT revision).
   if(canonicalLegacy(reconstructLegacy(d1Event))!==canonicalLegacy(reconstructLegacy(mapped.event)))mismatch('body_difference');
   if(stored.row.sort_key!==archiveSortKey(stored.row.id,stored.row.occurred_at))mismatch('sort_key');
   if(stored.row.published_at!==stored.row.occurred_at)mismatch('published_at');
+  return {checked:1,mismatches,canonical:row.legacy_key};
+ };
+ let cursor=0,stopped=null;
+ const worker=async()=>{
+  while(!stopped){
+   const index=cursor++;
+   if(index>=manifest.length)return;
+   try{slots[index]=await checkRow(manifest[index]);}
+   catch(error){stopped=error;throw error;}
+  }
+ };
+ if(manifest.length)await Promise.all(Array.from({length:Math.min(limit,manifest.length)},()=>worker()));
+ const mismatches=[];
+ let checked=0;
+ const canonicalKeys=[];
+ for(const slot of slots){
+  if(!slot)throw stopped||fault('parity_incomplete');
+  checked+=slot.checked;
+  mismatches.push(...slot.mismatches);
+  if(slot.canonical)canonicalKeys.push(slot.canonical);
  }
  // Order: the archive feed (sort_key ascending) lists the same ids as the canonical legacy keys in key order. A difference is reported, never repaired.
  const feed=(await rows(env,"SELECT id FROM event_record WHERE origin='archive' ORDER BY sort_key")).map(row=>row.id);

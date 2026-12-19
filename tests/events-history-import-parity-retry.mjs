@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {PARITY_POLICY,createParityGuard,isSingleSelect,operatorSha256,runEventsHistoryImportProduction,stopReport} from '../scripts/events-history-import-production.mjs';
+import {PARITY_CONCURRENCY_DEFAULT,PARITY_CONCURRENCY_MAX,PARITY_POLICY,createParityGuard,isSingleSelect,operatorSha256,runEventsHistoryImportProduction,stopReport} from '../scripts/events-history-import-production.mjs';
+import * as Import from '../src/event-history-import.js';
 import {OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {keyOf,legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
@@ -224,11 +225,12 @@ function endpoints(w,{d1Fault=null,r2Fault=null}={}){
  };
  return {fetchImpl,log};
 }
+const sequential=argv=>argv.includes('--parity-concurrency')?argv:[...argv,'--parity-concurrency','1'];
 const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity'],env=ENV}={})=>{
  const net=endpoints(w,{d1Fault,r2Fault});
  let printed='';
  const sleeps=[];
- const outcome=await runEventsHistoryImportProduction({argv,env,fetchImpl:net.fetchImpl,out:text=>{printed+=text;},parityPolicy:policy,parityNow:now,paritySleep:async ms=>{sleeps.push(ms);}}).then(summary=>({summary}),error=>({error}));
+ const outcome=await runEventsHistoryImportProduction({argv:sequential(argv),env,fetchImpl:net.fetchImpl,out:text=>{printed+=text;},parityPolicy:policy,parityNow:now,paritySleep:async ms=>{sleeps.push(ms);}}).then(summary=>({summary}),error=>({error}));
  return {...outcome,net,sleeps,printed:printed?JSON.parse(printed):null};
 };
 
@@ -413,6 +415,91 @@ const parity=async(w,{policy=PARITY_POLICY,now,d1Fault,r2Fault,argv=['--parity']
  const net2=endpoints(w);
  await runEventsHistoryImportProduction({argv:['--status'],env:ENV,fetchImpl:net2.fetchImpl,out:t=>{printed=t;}});
  assert.ok(!printed.includes('diagnostics'),'status output carries no diagnostics');
+}
+// ---- bounded concurrent --parity: same If-Match comparisons, key-order assembly, default 8 ----
+{
+ const {parseArgs}=await import('../scripts/events-history-import-production.mjs');
+ assert.equal(parseArgs(['--parity']).parityConcurrency,PARITY_CONCURRENCY_DEFAULT,'default concurrency is 8');
+ assert.equal(parseArgs(['--parity','--parity-concurrency','1']).parityConcurrency,1);
+ assert.equal(parseArgs(['--parity','--parity-concurrency',String(PARITY_CONCURRENCY_MAX)]).parityConcurrency,PARITY_CONCURRENCY_MAX);
+ for(const bad of ['0','-1','abc','1.5',String(PARITY_CONCURRENCY_MAX+1)])assert.throws(()=>parseArgs(['--parity','--parity-concurrency',bad]),error=>error.reason==='parity_concurrency_invalid',bad);
+ assert.throws(()=>parseArgs(['--status','--parity-concurrency','8']),error=>error.reason==='usage','only --parity accepts it');
+ assert.throws(()=>parseArgs(['--parity','--parity-concurrency','4','--parity-concurrency','8']),error=>error.reason==='usage','once only');
+ const w=world4();await importAll(w);
+ const sequentialResult=await Import.verifyParity(w.env,w.source,{concurrency:1});
+ const concurrentResult=await Import.verifyParity(w.env,w.source,{concurrency:8});
+ assert.equal(sequentialResult.ok,true);assert.deepEqual({ok:concurrentResult.ok,pass:concurrentResult.pass,checked:concurrentResult.checked,mismatches:concurrentResult.mismatches,order:concurrentResult.order},{ok:sequentialResult.ok,pass:sequentialResult.pass,checked:sequentialResult.checked,mismatches:sequentialResult.mismatches,order:sequentialResult.order});
+ const key=w.source.objects.keys()[0];
+ w.source.objects.put(key,JSON.stringify(legacy('p0','epg',T(0),{films:99})));
+ const movedSeq=await Import.verifyParity(w.env,w.source,{concurrency:1});
+ const movedPar=await Import.verifyParity(w.env,w.source,{concurrency:4});
+ assert.equal(movedSeq.ok,false);assert.deepEqual(movedPar.mismatches,movedSeq.mismatches,'concurrent mismatches stay in manifest key order');
+ const clean=await parity(w,{argv:['--parity','--parity-concurrency','8']});
+ assert.equal(clean.summary?.ok,false,'the moved object remains a mismatch under the default concurrent operator path');
+ const restored=world4();await importAll(restored);
+ const concurrentClean=await runEventsHistoryImportProduction({argv:['--parity'],...{binding:restored.env,source:restored.source},env:ENV,fetchImpl:endpoints(restored).fetchImpl,out:()=>{}});
+ assert.equal(concurrentClean.ok,true);assert.equal(concurrentClean.checked,4);
+}
+
+// ---- the parity guard with overlapping in-flight reads: shared retry budget, terminal stop, deadline ----
+{
+ const R2Y=R2URL.replace(/\/x$/,'/y');
+ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ // overlapping success
+ {
+  const guard=createParityGuard({sleep:async()=>{}});
+  const fetchImpl=guard.wrapFetch(async()=>{await delay(15);return okR2();});
+  const [a,b]=await Promise.all([fetchImpl(R2URL,{method:'GET'}),fetchImpl(R2Y,{method:'GET'})]);
+  assert.equal(a.status,200);assert.equal(b.status,200);
+  const report=guard.report();assert.equal(report.transport.r2_get.logical,2);assert.equal(report.transport.r2_get.completed,2);assert.equal(report.stoppedBy,null);
+ }
+ // shared retry budget: two overlapping failures consume one global retry, the second retry is not dispatched
+ {
+  const guard=createParityGuard({policy:{...PARITY_POLICY,maxRetries:1},sleep:async()=>{}});
+  let dispatched=0;
+  const fetchImpl=guard.wrapFetch(async()=>{dispatched++;await delay(15);throw netErr();});
+  const settled=await Promise.allSettled([fetchImpl(R2URL,{method:'GET'}),fetchImpl(R2Y,{method:'GET'})]);
+  assert.ok(settled.every(item=>item.status==='rejected'&&item.reason.reason==='network'));
+  assert.equal(guard.report().retryBudget.used,1);assert.deepEqual(guard.report().stoppedBy,{by:'retry_budget',scope:'global'});
+  const after=dispatched;
+  await assert.rejects(()=>fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='network');
+  assert.equal(dispatched,after,'no dispatch after the shared budget stop');
+ }
+ // terminal stop: an overlapping success is not accepted, and no further request is dispatched
+ {
+  let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  let dispatched=0;
+  const guard=createParityGuard({sleep:async()=>{}});
+  const fetchImpl=guard.wrapFetch(async(url)=>{
+   dispatched++;
+   if(String(url).includes('.r2.cloudflarestorage.com')){await held;return okR2();}
+   return new Response(JSON.stringify({success:true,result:[{success:true,results:[],meta:{rows_written:3}}]}),{status:200});
+  });
+  const inflight=fetchImpl(R2URL,{method:'GET'});
+  await delay(5);
+  await assert.rejects(()=>fetchImpl(D1URL,{method:'POST',body:'{"sql":"SELECT 1"}'}),error=>error.reason==='unexpected_write');
+  release();
+  await assert.rejects(()=>inflight,error=>error.reason==='unexpected_write','an in-flight success after a terminal stop is not accepted');
+  const after=dispatched;
+  await assert.rejects(()=>fetchImpl(R2Y,{method:'GET'}),error=>error.reason==='unexpected_write');
+  assert.equal(dispatched,after,'terminal stop refuses a new dispatch');
+  assert.equal(guard.writeUnknown(),true);
+ }
+ // deadline with overlapping in-flight reads: neither late success is accepted
+ {
+  let clock=0,release;
+  const held=new Promise(resolve=>{release=resolve;});
+  const guard=createParityGuard({policy:{...PARITY_POLICY,deadlineMs:1000},now:()=>clock,sleep:async()=>{}});
+  const fetchImpl=guard.wrapFetch(async()=>{await held;return okR2();});
+  const first=fetchImpl(R2URL,{method:'GET'});
+  const second=fetchImpl(R2Y,{method:'GET'});
+  clock=1001;release();
+  await assert.rejects(()=>first,error=>error.reason==='network');
+  await assert.rejects(()=>second,error=>error.reason==='network');
+  assert.deepEqual(guard.report().stoppedBy,{by:'deadline',scope:'global'});
+  await assert.rejects(()=>fetchImpl(R2URL,{method:'GET'}),error=>error.reason==='network');
+ }
 }
 clearInterval(keepAlive);
 console.log('events history import parity retry ok');

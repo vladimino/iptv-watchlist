@@ -104,7 +104,7 @@ The general form is `node scripts/events-history-import-production.mjs <command>
 
 ### Operation-level limits (in addition to the driver's per-call caps)
 
-The driver caps one call (`--max-rows` default 250, hard cap 1,000; `--page-size` default 200, cap 500; zero retries, except `--parity`, which runs under the bounded read guard described in the [import runbook](events-history-import.md); 30 s per request). The plan adds finite outer limits, enforced by the actor, who never kills an in-flight write to manufacture a deadline:
+The driver caps one call (`--max-rows` default 250, hard cap 1,000; `--page-size` default 200, cap 500; zero retries, except `--parity`, which runs under the bounded read guard described in the [import runbook](events-history-import.md), with bounded concurrent object reads; 30 s per request). The plan adds finite outer limits, enforced by the actor, who never kills an in-flight write to manufacture a deadline:
 
 | Limit | Value |
 | --- | --- |
