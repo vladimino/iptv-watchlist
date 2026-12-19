@@ -31,10 +31,12 @@
 // `noop` then means projection AND index both match. Such intents are version 2 (the index pre/post-image joins the digest); version 1 intents keep their exact digest, request id and
 // paths, so AIR-663/AIR-664 artifacts stay resumable and restorable. `diagnoseFilmSearchParity` is the read-only, resumable, counted full-catalog comparison (`zeroDifferences` only on a
 // complete, pin-stable walk with no stale, unavailable or orphan range). Still dormant in the Worker until the S4 operator is called under its own GO: no route, cron or Workflow calls the new entries, and nothing here activates maintenance.
+// The candidate census (`diagnoseFilmRussianFirstCensus`) is the same read-only walk: per Film it compares the current-policy unit, the candidate unit and the stored projection/index, and reports counts and ids only. The Worker still calls only `diagnoseLocalizationCohort`; MCP tools stay on the active policy.
 import {assertWritable,database,failed,many,one,readAuthority,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
-import {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
+import {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY,FILM_TITLE_POLICY_RUSSIAN_FIRST,filmTitlePolicyId,filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
+import {declaredLanguage} from './localization-resolution.js';
 import {PROJECTION_RESOLVER,PROJECTION_UPSERT,legacyCandidate,ownerTokenStatements,projectionInputs,projectionOf,readOwnerReviewToken} from './film-localization-projection.js';
 import {LOCALIZATION_ROW,readLocalizationSnapshot} from './canonical-film-writers.js';
 import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
@@ -766,6 +768,127 @@ export async function diagnoseFilmSearchParity(env,{after,sortAfter,termAfter,bu
   await orphanWalk('term');
   // A budget that classified nothing in any dimension is a typed refusal, not a resumable stop.
   if(out.examined===0&&out.sortExamined===0&&out.termExamined===0&&out.stopped==='d1_query_budget'&&out.failure===null)out.failure='d1_query_budget';
+ }
+ try{
+  out.pins.end=await readPins(counted);
+  out.pinsStable=pinsEqual(first,out.pins.end);
+ }catch{out.pinsStable=false;}
+ return finish();
+}
+
+// CANDIDATE CENSUS: read only. Reuses the diagnose/parity walk, pins, counted meter and `readReconcilePlan`. For each Film it
+// derives the current-policy unit and the candidate unit (`film_russian_first/v1`) and compares both with the stored projection
+// and index. Three populations, counts and ids only, never a title or a stored value:
+//   displayChanged  the current-policy display title differs from the candidate title, and the candidate winner is value-bound `ru`
+//                   (`declaredLanguage`); Cyrillic without language evidence is never a signal;
+//   divergent       the stored projection or index differs from the unit the candidate derives, including already-stale rows and
+//                   provenance-only differences; this is the write cohort;
+//   work            projection, term and sort rows that divergence would rewrite, plus the term-index distinct ids and rows per film.
+// MCP tools are not extended and still run the active policy. A production census remains a separately authorized read.
+const CENSUS_FIRST_FILM_ESTIMATE=32,CENSUS_PAGE_ESTIMATE=8;
+const parseCensusProvenance=text=>{if(text==null)return null;try{return JSON.parse(text);}catch{return null;}};
+const censusTitle=plan=>plan?.effective?.value??null;
+function censusValueBoundRussian(snapshot,effective){
+ if(!effective||effective.tier!=='automatic'||typeof effective.source!=='string')return false;
+ const row=(snapshot?.sources||[]).find(item=>item.source===effective.source);
+ if(!row)return false;
+ return declaredLanguage({value:row.value,provenance:parseCensusProvenance(row.provenance_json)})==='ru';
+}
+const censusBucket=n=>n<=0?'0':n<=4?'1-4':n<=16?'5-16':'17+';
+const censusPush=(out,list,trunc,id)=>{if(out[list].length<DIAGNOSE_IDS_MAX)out[list].push(id);else out[trunc]=true;};
+function censusDiverges(plan,index){
+ const outcome=reconcileOutcomeOf(plan,index);
+ return outcome==='stale'||outcome==='index_stale';
+}
+export async function diagnoseFilmRussianFirstCensus(env,{after,termAfter,budgetMs,queryBudget,now,clock=Date.now}={}){
+ if(budgetMs!==undefined&&(!Number.isInteger(budgetMs)||budgetMs<1||budgetMs>DIAGNOSE_BUDGET_MAX_MS))throw failed('film_person_invalid');
+ if(queryBudget!==undefined&&(!Number.isInteger(queryBudget)||queryBudget<1||queryBudget>DIAGNOSE_D1_QUERY_LIMIT))throw failed('film_person_invalid');
+ const currentPolicy=ACTIVE_FILM_TITLE_POLICY,candidatePolicy=FILM_TITLE_POLICY_RUSSIAN_FIRST;
+ const limit=queryBudget??DIAGNOSE_D1_QUERY_LIMIT,budget=budgetMs??DIAGNOSE_BUDGET_DEFAULT_MS,started=clock(),startCursor=cursorOf(after),startTerm=cursorOf(termAfter);
+ const {env:counted,counter}=countedEnv(env,{limit});
+ const emptyBuckets=()=>({'0':0,'1-4':0,'5-16':0,'17+':0});
+ const out={currentPolicy:filmTitlePolicyId(currentPolicy),candidatePolicy:filmTitlePolicyId(candidatePolicy),schemaState:'unread',fromStart:startCursor==='',reachedEnd:false,complete:false,startedAfter:startCursor,cursor:startCursor,examined:0,displayChanged:0,displayChangedIds:[],displayChangedIdsTruncated:false,displayChangedWithoutEvidence:0,displayChangedWithoutEvidenceIds:[],displayChangedWithoutEvidenceIdsTruncated:false,identityOnly:0,identityOnlyIds:[],identityOnlyIdsTruncated:false,currentDivergent:0,currentDivergentIds:[],currentDivergentIdsTruncated:false,divergent:0,divergentIds:[],divergentIdsTruncated:false,projectionStale:0,indexStale:0,held:0,heldByReason:{},absent:0,unavailable:0,unavailableByCode:{},unavailableIds:[],unavailableIdsTruncated:false,work:{films:0,projectionRows:0,sortRows:0,termRows:0,termRowsStored:0},workDistribution:{termRowsPerFilm:emptyBuckets(),maxTermRows:0},termFromStart:startTerm==='',termReachedEnd:false,termCursor:startTerm,termExamined:0,termIndexDistinctIds:0,termIndexRows:0,termRowsPerFilm:emptyBuckets(),termRowsPerFilmMax:0,stopped:null,failure:null,pins:{start:null,end:null},pinsStable:false,rangeClean:false,d1Queries:0,d1QueryLimit:limit,maxQueriesPerFilm:0,elapsedMs:0};
+ const finish=()=>{out.d1Queries=counter.n;out.complete=out.fromStart&&out.reachedEnd&&out.termFromStart&&out.termReachedEnd&&out.failure===null&&out.schemaState==='present';out.rangeClean=out.schemaState==='present'&&out.unavailable===0&&out.displayChangedWithoutEvidence===0&&out.failure===null&&out.pinsStable;out.elapsedMs=clock()-started;return out;};
+ let first;
+ try{first=await readPins(counted);}
+ catch(error){if(budgetHitOf(error)){out.stopped='d1_query_budget';out.failure='d1_query_budget';return finish();}throw error;}
+ out.pins.start=first;
+ if(first.filmPerson.state!=='open'||first.ownerReview.mode!=='d1'||!['open','held'].includes(first.ownerReview.writes))throw failed(first.filmPerson.state!=='open'?'localization_authority_not_open':'localization_owner_unavailable');
+ try{out.schemaState=await filmSearchIndexSchemaState(database(counted));}
+ catch(error){if(budgetHitOf(error)){out.stopped='d1_query_budget';out.failure='d1_query_budget';return finish();}throw error;}
+ if(out.schemaState==='inconsistent')throw failed('film_search_index_schema_inconsistent');
+ if(out.schemaState==='present'){
+  let cursor=startCursor;
+  pages:for(;;){
+   let ids,more;
+   try{const page=await filmPage(counted,{after:cursor,limit:RECONCILE_EXAMINE_MAX});ids=page.slice(0,RECONCILE_EXAMINE_MAX);more=page.length>RECONCILE_EXAMINE_MAX;}
+   catch(error){if(budgetHitOf(error))out.stopped='d1_query_budget';else out.failure=error?.code||'film_person_unavailable';break;}
+   for(const id of ids){
+    if(counter.n+Math.max(out.maxQueriesPerFilm,CENSUS_FIRST_FILM_ESTIMATE)+DIAGNOSE_END_RESERVE>limit){out.stopped='d1_query_budget';break pages;}
+    if(clock()-started>=budget){out.stopped='budget';break pages;}
+    const before=counter.n,at=clockOf(now)();
+    let current,candidate;
+    try{
+     current=await readReconcilePlan(counted,id,{at,policy:currentPolicy});
+     candidate=await readReconcilePlan(counted,id,{at,policy:candidatePolicy});
+    }catch(error){
+     if(budgetHitOf(error)){out.stopped='d1_query_budget';break pages;}
+     if(!error?.code||error.code==='film_person_unavailable'&&!error.cause){out.failure=error?.code||'film_person_unavailable';break pages;}
+     out.maxQueriesPerFilm=Math.max(out.maxQueriesPerFilm,counter.n-before);
+     out.examined++;cursor=id;out.cursor=id;out.unavailable++;bump(out.unavailableByCode,error.code);censusPush(out,'unavailableIds','unavailableIdsTruncated',id);
+     continue;
+    }
+    out.maxQueriesPerFilm=Math.max(out.maxQueriesPerFilm,counter.n-before);
+    out.examined++;cursor=id;out.cursor=id;
+    if(current.plan.state==='absent'||candidate.plan.state==='absent'){out.absent++;continue;}
+    if(current.plan.state==='held'||candidate.plan.state==='held'){out.held++;bump(out.heldByReason,candidate.plan.reason||current.plan.reason);}
+    const currentTitle=censusTitle(current.plan),candidateTitle=censusTitle(candidate.plan);
+    const titlesDiffer=currentTitle!==candidateTitle;
+    if(titlesDiffer&&censusValueBoundRussian(candidate.snapshot,candidate.plan.effective)){out.displayChanged++;censusPush(out,'displayChangedIds','displayChangedIdsTruncated',id);}
+    else if(titlesDiffer){out.displayChangedWithoutEvidence++;censusPush(out,'displayChangedWithoutEvidenceIds','displayChangedWithoutEvidenceIdsTruncated',id);}
+    if(censusDiverges(current.plan,current.index)){out.currentDivergent++;censusPush(out,'currentDivergentIds','currentDivergentIdsTruncated',id);}
+    if(censusDiverges(candidate.plan,candidate.index)){
+     out.divergent++;censusPush(out,'divergentIds','divergentIdsTruncated',id);
+     if(candidate.plan.state==='write'){out.projectionStale++;out.work.projectionRows++;}
+     if(candidate.index?.state==='stale'){
+      out.indexStale++;
+      const storedTerms=candidate.index.preImage?.terms?.length??0,expectedTerms=candidate.index.postImage?.terms?.length??0;
+      const storedSort=candidate.index.preImage?.sort??null,expectedSort=candidate.index.postImage?.sort??null;
+      out.work.termRows+=expectedTerms;out.work.termRowsStored+=storedTerms;
+      if(canonicalJson(storedSort)!==canonicalJson(expectedSort))out.work.sortRows++;
+      out.work.films++;
+      out.workDistribution.termRowsPerFilm[censusBucket(expectedTerms)]++;
+      out.workDistribution.maxTermRows=Math.max(out.workDistribution.maxTermRows,expectedTerms);
+     }else if(candidate.plan.state==='write')out.work.films++;
+     if(!titlesDiffer){out.identityOnly++;censusPush(out,'identityOnlyIds','identityOnlyIdsTruncated',id);}
+    }
+   }
+   if(!more){out.reachedEnd=true;break;}
+  }
+  let pageMax=0;
+  for(;;){
+   if(out.failure||out.stopped)break;
+   if(counter.n+Math.max(pageMax,CENSUS_PAGE_ESTIMATE)+DIAGNOSE_END_RESERVE>limit){out.stopped='d1_query_budget';break;}
+   if(clock()-started>=budget){out.stopped='budget';break;}
+   const before=counter.n;
+   try{
+    const page=await many(database(counted),"SELECT film_id, COUNT(*) AS n FROM film_search_term INDEXED BY film_search_term_by_film WHERE film_id>? GROUP BY film_id ORDER BY film_id LIMIT ?",[out.termCursor,RECONCILE_EXAMINE_MAX+1]);
+    const rows=page.slice(0,RECONCILE_EXAMINE_MAX),more=page.length>RECONCILE_EXAMINE_MAX;
+    for(const row of rows){
+     const n=Number(row.n)||0;
+     out.termExamined++;out.termIndexDistinctIds++;out.termIndexRows+=n;
+     out.termRowsPerFilm[censusBucket(n)]++;
+     out.termRowsPerFilmMax=Math.max(out.termRowsPerFilmMax,n);
+     out.termCursor=row.film_id;
+    }
+    pageMax=Math.max(pageMax,counter.n-before);
+    if(!more){out.termReachedEnd=true;break;}
+   }catch(error){
+    if(budgetHitOf(error)){out.stopped='d1_query_budget';break;}
+    out.failure=error?.code||'film_person_unavailable';break;
+   }
+  }
+  if(out.examined===0&&out.termExamined===0&&out.stopped==='d1_query_budget'&&out.failure===null)out.failure='d1_query_budget';
  }
  try{
   out.pins.end=await readPins(counted);
