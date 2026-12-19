@@ -503,7 +503,7 @@ export function projectEffectiveCredits(raw,holders){
 }
 // The record-backed form of the canonical credits basis (AIR-764 G8): the SAME v1 token grammar (`role:recordId`, role lexical then effective order), where each token is the permanent record id of the record that WON its
 // holder in decision 1 order (a legacy-source record outranks the others). A record id never changes meaning (0058), so a stored token stays a record identity across merge and split (cross-mode rollback compatibility is not proved) and compareStoredCreditsBasis
-// maps it through current membership; no holder id is ever written as a v1 token. NOT persistable (see legacyCompatibleCredits): after a merge a legacy read differs from it. Pure; nothing here is persisted.
+// maps it through current membership; no holder id is ever written as a v1 token. Not proved by a raw cross-mode compare: after a merge a legacy read differs from it as a string (a holder-level comparison through the surviving membership is a different route, not excluded here). See legacyCompatibleCredits. Pure; nothing here is persisted.
 export function recordBackedCredits(raw,holders){
  const seen=new Set(),tokens=[];
  for(const row of raw.slice().sort(compareRaw)){
