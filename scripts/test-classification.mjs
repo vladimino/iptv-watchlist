@@ -971,6 +971,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-965: the receipt operation-key compatibility probe scans sqlite_master once and keeps ready/absent/invalid fail-closed classification."
  },
+ "air-968-schema-probes.mjs": {
+  "suite": "core",
+  "note": "AIR-968: Discovery, Watchlist and fence schema probes scan sqlite_master once and reuse only a positive answer inside an existing operation-scoped gateReuse."
+ },
  "discovery-ledger-archive-optout.mjs": {
   "suite": "core"
  },

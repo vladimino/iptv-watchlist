@@ -4,7 +4,7 @@
 // without a caller every added receipt stays pending (`coverage_pending`), because a title scan is not a bounded path (decision 6) and an empty
 // or partial lookup is never proof of availability or absence. Nothing here infers a showing from `film_absent`.
 
-import {readAckSchema, acknowledgeChange} from './watchlist-discovery-ack.js';
+import {readAckSchema, acknowledgeChange, withAckSchemaScope} from './watchlist-discovery-ack.js';
 import {currentShowingProof} from './watchlist-discovery-coverage.js';
 import {usableCoreField, usableCoreReadiness} from './film-readiness.js';
 import {anchorDigest, applicableSources, computeAnchors} from './catalog-enrichment-plan.js';
@@ -135,6 +135,7 @@ async function resolveShowings(filmId,keys,assign,shouldStop){
 
 // Settles at most `limit` due receipts. A receipt that is not ready is rescheduled with a durable due time and never blocks a later ready one. Never throws; a failure keeps its reason and the progress so far.
 export async function settleReadyReceipts(source,{leaseId,programmeGeneration,assign,candidatesFor=null,clock=Date.now,limit=SETTLE_SLICE,shouldStop=null,beforeUnit=null,timedCommit=null,binding=null}={}){
+ source=withAckSchemaScope(source);
  const db=database(source);
  const out={settled:0,cancelled:0,pending:0,refused:0};
  try{

@@ -12,11 +12,13 @@ import {planDomainEvidence,domainEvidenceStatements,readWriter,WRITER_ACTIVE_SQL
 import {historyFence,openFence,readFenceStatus} from './identity-evidence-fence.js';
 import {planOwnerEvidence,ownerFenceStatements,OWNER_WRITER} from './discovery-owner-evidence.js';
 import {slotEligibility,slotScanConfirmation,decisionAnchor,slotMinutes,revalidationPlan,revalidatedDecision,REVALIDATION_LIMIT as SLOT_REVALIDATION_LIMIT} from './domain/slot-evidence.js';
+import {createGateReuse,peekSchemaFact,rememberSchemaFact} from './film-person-authority.js';
 export const planRevalidation=revalidationPlan;
 export const REVALIDATION_LIMIT=SLOT_REVALIDATION_LIMIT;
 export const decisionAfterRevalidation=revalidatedDecision;
 const TABLES=['discovery_authority','discovery_cas','discovery_transfer','discovery_lease','discovery_continuation','discovery_status','discovery_checkpoint','discovery_workflow','discovery_observation','discovery_observation_show','discovery_decision','discovery_decision_history','discovery_admission','discovery_segment','discovery_score','discovery_intent'];
 export const DISCOVERY_TABLES=TABLES;
+export const DISCOVERY_INVENTORY_SQL="SELECT CASE WHEN name='published_epg_authority' THEN 'col:finalized_run_id' ELSE name END AS name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window' OR (name='published_epg_authority' AND sql LIKE '%finalized_run_id%'))";
 const FENCE_SQL='UPDATE discovery_cas SET ok=changes() WHERE id=1';
 // AIR-687: recognises (never builds) the generation fence statement of a batch; it is a pattern, not a generation bump.
 const GENERATION_FENCE_PATTERN=/^UPDATE discovery_authority SET generation\s*=\s*generation\+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=\?/;
@@ -262,6 +264,7 @@ function closed(){return {ready:false,held:false,tables:false,windowTable:false,
 export async function readFilmAdmission(env,tmdbId){
  const id=String(tmdbId);
  if(!/^[1-9]\d{0,11}$/.test(id))throw failed('discovery_conflict');
+ env=withReadSchemaScope(env);
  const opened=await readAuthority(env);
  if(!opened.ready)return {handled:false};
  let sealing=false;
@@ -505,6 +508,11 @@ export async function readPublishedPin(env){
 function ledgerBudgetExpired(options){
  if(Number.isFinite(options?.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
 }
+// AIR-968: a read that opens and closes the Discovery authority inventories twice. A local operation scope reuses the positive inventory for that read only. The copy is not written back onto the caller's env, so a later canonical writer still takes a fresh writer gate. Marker and transfer rows stay fresh.
+function withReadSchemaScope(env){
+ if(!env||env.gateReuse)return env;
+ return {...env,gateReuse:createGateReuse()};
+}
 function rethrowLedgerBudget(error){
  if(error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout')throw error;
 }
@@ -518,30 +526,38 @@ export async function readAuthority(env,options={}){
   throw failed('discovery_unavailable');
  }
  // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
- let names;
- // ADR 0175: the certificate column is detected in the same round trip (the stored CREATE text of the table names it after the ALTER), so the gate read costs no extra D1 call.
- ledgerBudgetExpired(options);
- try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window') UNION ALL SELECT 'col:finalized_run_id' FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'")).map(row=>row.name);}
- catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
- const installed=TABLES.every(name=>names.includes(name));
- if(!installed&&names.some(name=>name.startsWith('discovery_')))throw failed('discovery_unavailable');
- let version;
- ledgerBudgetExpired(options);
- try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
- catch(error){
-  rethrowLedgerBudget(error);
-  if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return closed();
-  throw failed('discovery_unavailable',error);
+ // AIR-968: a complete installed inventory and a contract at 11 or later only move FORWARD. Inside an operation-scoped `env.gateReuse` that positive answer is reused for the scope TTL; absent, partial, unknown or failing answers keep nothing. The marker and transfer rows below stay fresh.
+ // One sqlite_master scan returns the same names as the previous UNION ALL of two scans, including the synthetic `col:finalized_run_id` certificate fact.
+ let names,numeric;
+ const reused=peekSchemaFact(env,'discovery_schema');
+ if(reused&&reused.installed===true&&Number.isFinite(reused.version)&&reused.version>=11&&Array.isArray(reused.names)){
+  names=reused.names;
+  numeric=reused.version;
+ }else{
+  ledgerBudgetExpired(options);
+  try{names=(await many(db,DISCOVERY_INVENTORY_SQL)).map(row=>row.name);}
+  catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
+  const installed=TABLES.every(name=>names.includes(name));
+  if(!installed&&names.some(name=>name.startsWith('discovery_')))throw failed('discovery_unavailable');
+  let version;
+  ledgerBudgetExpired(options);
+  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+  catch(error){
+   rethrowLedgerBudget(error);
+   if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return closed();
+   throw failed('discovery_unavailable',error);
+  }
+  numeric=Number(version);
+  if(!installed){
+   if(!standin)throw failed('discovery_unavailable');
+   if(!Number.isFinite(numeric))return {...closed(),version:null};
+   // A contract at 11 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
+   if(numeric>=11)throw failed('discovery_unavailable');
+   return {...closed(),version:numeric};
+  }
+  if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
+  rememberSchemaFact(env,'discovery_schema',{installed:true,version:numeric,names:[...names]});
  }
- const numeric=Number(version);
- if(!installed){
-  if(!standin)throw failed('discovery_unavailable');
-  if(!Number.isFinite(numeric))return {...closed(),version:null};
-  // A contract at 11 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
-  if(numeric>=11)throw failed('discovery_unavailable');
-  return {...closed(),version:numeric};
- }
- if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
  let row,transfer;
  ledgerBudgetExpired(options);
  try{
@@ -601,6 +617,7 @@ export async function loadingIsLedgerSeal(env){
 // every payload whole; a projection that answers `undefined` leaves that film out (AIR-586); without it the catalog is the stored payloads, as before.
 export async function routeRead(env,key,options=null){
  if(!ownsKey(key))return {handled:false};
+ env=withReadSchemaScope(env);
  const opened=await readAuthority(env);
  if(!opened.ready)return {handled:false};
  let sealing=false;
@@ -1055,6 +1072,7 @@ async function visitActivePage(env,after,limit,visit,options){
 // bound for a whole-document read; this walk is not that read and does not raise it.
 export async function streamActiveLedger(env,visit,options={}){
  ledgerBudgetExpired(options);
+ env=withReadSchemaScope(env);
  const opened=await readAuthority(env,options);
  if(!opened.ready)return {handled:false};
  if(opened.transfer==='loading')throw failed('discovery_incomplete');
