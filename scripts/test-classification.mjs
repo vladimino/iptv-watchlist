@@ -2110,6 +2110,9 @@ export const FILES={
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },
+ "film-russian-first-census.mjs": {
+  "suite": "core"
+ },
  "film-russian-first-integration.mjs": {
   "suite": "core"
  },
