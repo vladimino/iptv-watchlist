@@ -271,14 +271,35 @@ export function normalizeFingerprint(value){
 }
 // `ready` (schema 39 or later with the column, its unique index and its trigger), `absent` (below 39 with none of them: today's schema; legacy receipts work, keyed ones are refused) or `invalid`
 // (anything in between: a partial apply). An unreadable probe throws `film_person_unavailable`; a keyed caller writes nothing unless this answers `ready`.
+// AIR-965: one `sqlite_master` scan of the four named objects, plus the contract version. The previous statement counted the same catalog three times. Classification is unchanged.
+export const OPERATION_KEY_PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT json_group_array(json_object('type',type,'name',name,'sql',sql)) FROM sqlite_master WHERE name IN ('canonical_write_receipt','canonical_write_receipt_operation_unresolved','canonical_write_receipt_operation_history','canonical_write_receipt_operation_key_immutable')) AS objects";
+const OPERATION_KEY_INDEXES=new Set(['canonical_write_receipt_operation_unresolved','canonical_write_receipt_operation_history']);
+function operationKeyObjects(raw){
+ let list=raw;
+ if(typeof raw==='string'){
+  try{list=JSON.parse(raw);}catch{throw failed('film_person_unavailable');}
+ }
+ if(list==null)list=[];
+ if(!Array.isArray(list))throw failed('film_person_unavailable');
+ let col=0,idx=0,trg=0;
+ for(const item of list){
+  if(!item||typeof item!=='object')throw failed('film_person_unavailable');
+  if(item.type==='table'&&item.name==='canonical_write_receipt'&&String(item.sql||'').includes('operation_key'))col=1;
+  else if(item.type==='index'&&OPERATION_KEY_INDEXES.has(item.name))idx++;
+  else if(item.type==='trigger'&&item.name==='canonical_write_receipt_operation_key_immutable')trg=1;
+ }
+ return col+idx+trg;
+}
 export async function operationKeyStatus(env){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  let row;
  try{
-  row=await one(db,"SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt' AND sql LIKE '%operation_key%') AS col,(SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('canonical_write_receipt_operation_unresolved','canonical_write_receipt_operation_history')) AS idx,(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='canonical_write_receipt_operation_key_immutable') AS trg");
+  row=await one(db,OPERATION_KEY_PROBE_SQL);
  }catch(error){throw failed('film_person_unavailable',error);}
- const version=Number(row?.version),objects=Number(row?.col)+Number(row?.idx)+Number(row?.trg);
+ let objects;
+ try{objects=operationKeyObjects(row?.objects);}catch(error){throw failed('film_person_unavailable',error);}
+ const version=Number(row?.version);
  if(version>=OPERATION_KEY_MIN_VERSION&&objects===4)return 'ready';
  if(Number.isFinite(version)&&version<OPERATION_KEY_MIN_VERSION&&objects===0)return 'absent';
  return 'invalid';
