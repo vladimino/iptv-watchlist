@@ -8,7 +8,7 @@
 //     join keyed by `film_id`, so the readiness predicate and the order are computed by D1 in one statement and no collection is ever decoded in code. A provider that is not given is the honest degraded state of its
 //     gate: no hot facts (nobody is Hot until X3), no membership, no watched facts (every Film is `unknown`, ranking U1), no current basis (material staleness is not selected until X2; see below).
 //       admission  (required) film_id, discovered_ms, eligible (0|1: admitted, not retired, not documentary or concert, lid-only exclusion closed unless its own gate is open), model_input_ready (0|1),
-//                  [input_available_ms]
+//                  [input_available_ms], [eligibility_unknown], [admitted_ms]
 //       hot        film_id, rank (0|1), [expires_in_ms (rank 0 only)], available (0|1: now or today), earliest_start_ms   -- the last authoritative availability publication, 36 hours carry included (ADR 0154)
 //       membership film_id                                                                                               -- a current Watchlist member
 //       watched    film_id, state ('true'|'false')                                                                       -- only EXPLICIT evidence; every other Film is unknown (three values, INV-5)
@@ -84,6 +84,17 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
  if(creditsCompare==='holder'&&typeof creditsProof!=='function')throw new SelectionError('credits_proof_required');
  if(!db||typeof db.prepare!=='function')throw new SelectionError('database_required');
  const P={};for(const [name,required] of [['admission',true],['hot',false],['membership',false],['watched',false],['start',false],['recovery',false],['basis',false],['need',false]])P[name]=relation(name,providers[name],required);
+ // Missing-work age is the admission clock when the admission relation supplies `admitted_ms`; a labelled stand-in without that column still carries the admission time on `need_arose_ms`. Refresh age is always the typed need fact.
+ // Detect the outer projection only: a nested mention inside a wrapped subquery is not a column of the joined relation.
+ const projects=(sql,col)=>{
+  const body=sql.startsWith('(')?sql.slice(1,-1):sql;
+  const m=body.match(/^\s*SELECT\s+([\s\S]*?)\s+FROM\s/i);
+  if(!m)return new RegExp('\\b'+col+'\\b').test(sql);
+  if(/(^|,)\s*\*\s*(,|$)/.test(m[1]))return new RegExp('\\b'+col+'\\b').test(sql);
+  return new RegExp('\\b'+col+'\\b').test(m[1]);
+ };
+ const hasAdmittedMs=projects(P.admission.sql,'admitted_ms');
+ const missingClock=hasAdmittedMs?'admitted_ms':'need_ms';
  const stats={statements:0,rows:0};
  const budget={statements:Infinity};
 
@@ -117,7 +128,7 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
   join(P.recovery||{sql:'(SELECT NULL AS film_id,NULL AS cohort_ms,NULL AS denied_version_id WHERE 0)',binds:[]},'rc');
   join(P.need||{sql:'(SELECT NULL AS film_id,NULL AS need_arose_ms WHERE 0)',binds:[]},'nd');
   if(P.basis)join(P.basis,'cb');
-  const text=`WITH ${flat?'':'ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),\n'}f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,${/eligibility_unknown/.test(P.admission.sql)?'a.eligibility_unknown':'0'} AS eligibility_unknown,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,
+  const text=`WITH ${flat?'':'ctx(now_iso,profile_hash,fp_schema,fp_prompt,pred_prompt,profile_version,budget) AS (VALUES (?,?,?,?,?,?,?)),\n'}f AS (SELECT a.film_id AS film_id,a.discovered_ms AS discovered_ms,a.eligible AS eligible,${/eligibility_unknown/.test(P.admission.sql)?'a.eligibility_unknown':'0'} AS eligibility_unknown,a.model_input_ready AS model_input_ready,${/input_available_ms/.test(P.admission.sql)?'a.input_available_ms':'NULL'} AS input_available_ms,${hasAdmittedMs?'a.admitted_ms':'NULL'} AS admitted_ms,
   ${flat?'1':'COUNT(*) OVER (PARTITION BY a.film_id)'} AS rows_per_film,
   p.state AS ptr_state,p.version_id AS version_id,p.current_fingerprint_generation_id AS gen_id,g.film_id AS gen_film,g.fingerprint_hash AS cur_hash,g.invalidated_at AS cur_inv,
   g.schema_version AS g_schema,g.prompt_version AS g_prompt,g.prompt_version_source AS g_prompt_source,
@@ -462,16 +473,17 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
  // ---- counts of waiting work by category (indexed aggregates; nothing is stored) --------------------------------------------------------------------------------------------------------------------------
  // `possibly` is the SQL frontier (a necessary condition, so an UPPER BOUND of the work). Two parts of it are exact: `missing` (no current prediction or a conflict pointer) and `provenRefresh` (an independent proven
  // reason); the rest (`unclassified`: compatible predecessors, unknown legacy basis, differences only the residual verdict decides) is not proven work and has no age.
- // ready_since = the latest of the need arising, the input availability and the end of the last backoff (decision 3), nothing stored: the need arose at admission for missing work; for a proven refresh it is the typed
- // `need` fact of the owning domain (activation of the profile or contract, or the material field change). The input availability time is a REQUIRED readiness timestamp (a Film is ready only with its model input), so a Film
- // whose provider does not know it, and a refresh without its `need` fact, has an UNKNOWN age (counted in `unknownAge`), never a substitute of 0 or of the admission time; only the backoff is optional (no backoff has
- // no end). `oldestReadySinceMs` covers only the exact work whose age is proven, and `oldestAgeIsLowerBound` says that unknown-age work may be older.
+ // ready_since = the latest of the need arising, the input availability and the end of the last backoff (decision 3), nothing stored: missing work ages from `admitted_ms` when the admission relation supplies it, otherwise
+ // from the labelled stand-in's `need_arose_ms`; a proven refresh ages from the typed `need` fact (activation of the profile or contract, or the material field change), never from the admission time. The input availability
+ // time is a REQUIRED readiness timestamp (a Film is ready only with its model input), so a Film whose provider does not know it, missing work without its admission clock, and a refresh without its `need` fact, has an
+ // UNKNOWN age (counted in `unknownAge`), never a substitute of 0, of the discovery order or of the other clock; only the backoff is optional (no backoff has no end). `oldestReadySinceMs` covers only the exact work whose
+ // age is proven, and `oldestAgeIsLowerBound` says that unknown-age work may be older.
  async function diagnostics(context){
   const active=activeOf(context);
   const {text,binds}=factsCte(active);
   const rows=await run(`${text}\nSELECT tier,COUNT(*) AS possibly,SUM(CASE WHEN ptr_state IS NULL OR ptr_state='conflict' THEN 1 ELSE 0 END) AS missing,SUM(refresh_proven) AS proven_refresh,
-   SUM(CASE WHEN ((ptr_state IS NULL OR ptr_state='conflict') OR refresh_proven=1) AND (need_ms IS NULL OR input_available_ms IS NULL) THEN 1 ELSE 0 END) AS unknown_age,
-   MIN(CASE WHEN ((ptr_state IS NULL OR ptr_state='conflict') OR refresh_proven=1) AND need_ms IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(need_ms,input_available_ms,COALESCE(backoff_end_ms,0)) END) AS oldest_ready_since_ms,
+   SUM(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND (${missingClock} IS NULL OR input_available_ms IS NULL) THEN 1 WHEN refresh_proven=1 AND (need_ms IS NULL OR input_available_ms IS NULL) THEN 1 ELSE 0 END) AS unknown_age,
+   MIN(CASE WHEN (ptr_state IS NULL OR ptr_state='conflict') AND ${missingClock} IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(${missingClock},input_available_ms,COALESCE(backoff_end_ms,0)) WHEN refresh_proven=1 AND need_ms IS NOT NULL AND input_available_ms IS NOT NULL THEN MAX(need_ms,input_available_ms,COALESCE(backoff_end_ms,0)) END) AS oldest_ready_since_ms,
    MAX(rows_per_film) AS max_rows
    FROM r WHERE ready=1 AND possibly=1 AND recovery_denied=0 GROUP BY tier ORDER BY tier`,binds);
   for(const row of rows)if(row.max_rows!==1)throw new SelectionError('provider_not_unique','a Film has several provider rows in tier '+row.tier);

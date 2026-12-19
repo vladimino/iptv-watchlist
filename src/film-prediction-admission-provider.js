@@ -10,7 +10,7 @@
 // ADMISSION CLOCK. A time is returned only when a ROUTE discriminator proves that the Film's first settled `film_admission` receipt is its creation. The combination film_admission / applied / revision 0 to 1 is NOT a proof
 // (an attach to an unrevisioned Film looks the same), so with no discriminator the clock is NULL (unknown) for every Film. A discriminator is `{route, sql}`: a predicate over the receipt `w` and the Film `f` that is true only with
 // a durable fact. One receipt is read per Film (the earliest applied revision, then request id): a later settlement or a second receipt of the same pair is never the creation, and only the Film's own receipts are read, so a
-// merge survivor never inherits a loser's time. Unknown age never changes `eligible`.
+// merge survivor never inherits a loser's time. Unknown age never changes `eligible`. The composed `admission` relation carries this nullable `admitted_ms` so the planner can age missing work from it.
 import {TMDB_GENRES} from './catalog-enrichment-plan.js';
 const CLEAR_CLASSES=new Set(['clear','ambiguous','unclassified']);
 const EXCLUDED_CLASSES=['documentary','concert'];
@@ -29,9 +29,10 @@ export function admissionClockSql({discriminators=[]}={}){
  return {sql:`SELECT f.id AS film_id, (SELECT CASE WHEN ${proof} THEN CAST(ROUND((julianday(w.settled_at)-2440587.5)*86400000) AS INTEGER) END FROM canonical_write_receipt w WHERE w.target_kind='film' AND w.target_id=f.id AND w.operation='film_admission' AND w.state='applied' ORDER BY w.applied_revision, w.request_id LIMIT 1) AS admitted_ms FROM film f`,binds:[]};
 }
 
-export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inputAvailableMs='NULL'}={}){
+export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inputAvailableMs='NULL',discriminators=[]}={}){
  if(typeof orderExpr!=='string'||!orderExpr.trim())throw new Error('admission_order_expression_required');
  if(policy!==null&&(!policy||typeof policy.sql!=='string'))throw new Error('admission_policy_relation_shape');
+ const clock=admissionClockSql({discriminators});
  const ex=EXCLUDED_CLASSES.map(c=>`'${c}'`).join(',');
  const known=[...CLEAR_CLASSES].map(c=>`'${c}'`).join(',');
  // a LEFT JOIN (not a nested scalar subquery) keeps the statement shallow: SQLite's parser stack is small and the planner nests this relation again
@@ -41,8 +42,8 @@ export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inp
  const sql=`SELECT f.id AS film_id, ${orderExpr} AS discovered_ms,
   CASE WHEN NOT (${STRUCTURAL}) THEN 0 ELSE ${verdict} END AS eligible,
   CASE WHEN (${STRUCTURAL}) AND ${verdict} IS NULL THEN 1 ELSE 0 END AS eligibility_unknown,
-  ${modelInputReady} AS model_input_ready, ${inputAvailableMs} AS input_available_ms FROM film f${policy?` LEFT JOIN (${policy.sql}) p ON p.film_id=f.id`:''}`;
- return {sql,binds:[...(policy?.binds||[])]};
+  ${modelInputReady} AS model_input_ready, ${inputAvailableMs} AS input_available_ms, clk.admitted_ms AS admitted_ms FROM film f${policy?` LEFT JOIN (${policy.sql}) p ON p.film_id=f.id`:''} LEFT JOIN (${clock.sql}) clk ON clk.film_id=f.id`;
+ return {sql,binds:[...(policy?.binds||[]),...clock.binds]};
 }
 
 // POLICY FROM CANONICAL METADATA, exact where the code is decidable in SQL, typed unknown elsewhere (never imitated). Inputs, all stored: `film_metadata.genres_json` (genre NAME strings) and `synopsis`, the presented title (best
