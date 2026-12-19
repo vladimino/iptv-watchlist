@@ -224,6 +224,108 @@ export function compareBasis(stored,current){
  return {status:changed.length?'changed':unknown.length?'unknown':'same',changed,unknown,reason:null};
 }
 
+// ---- credits equivalence (AIR-764 G8) (Predictions <-> Canonical Person): the read-only equivalence of a STORED v1 credits basis against the CURRENT canonical effective credits. Pure: no database, no clock, no write.
+//
+// A persisted v1 credits_signature is `role:personId|...` in (role, ordinal) order. It was written under Person mode `legacy`, where personId is the id of a credit RECORD (film_person_credit.person_id =
+// person_record.record_id): two records of one human are two tokens. The canonical reader serves ONE credit per current holder and role. The two are therefore never compared as strings. A stored token is
+// mapped through the CURRENT membership and redirects to its holder, a repeated holder of the same role keeps its first place, and that holder sequence is compared with the current effective one:
+//   same     every stored record resolves to a holder and the per-role holder sequences are equal. A merge, a redirect, a changed id or a duplicate record of one human in one role is identity regrouping, no refresh.
+//   changed  every stored record resolves and a role gained, lost or re-ordered a holder: a real credit change, proved against the stored set and the current set.
+//   unknown  anything that is not proven: the current side (a redirect that does not resolve, a torn read), the stored side (a basis that says unknown, a signature that is not a v1 legacy signature) or the
+//            historical witness (a stored record with no current membership). Unknown is neither fresh nor stale, and is never replaced by a name match, by the current redirect alone or by an empty cast.
+// Credits of one holder in both roles are two credits: roles never share a holder sequence.
+export const CREDIT_ROLES=Object.freeze(['director','actor']);
+
+// `director:person:a/1|actor:person:b/2` -> [{role,recordId}] in stored order, or null when the text is not a v1 legacy signature (a role block out of order, an empty token, an unknown role).
+export function parseCreditsSignature(signature){
+ if(typeof signature!=='string'||!signature)return null;
+ const out=[];
+ let lastRole=-1;
+ for(const token of signature.split('|')){
+  const at=token.indexOf(':');
+  if(at<1)return null;
+  const role=token.slice(0,at),recordId=token.slice(at+1);
+  const rank=CREDIT_ROLES.indexOf(role);
+  if(rank<0||!recordId||rank<lastRole)return null;
+  lastRole=rank;
+  out.push({role,recordId});
+ }
+ return out;
+}
+
+const unknown=(reason,extra={})=>({status:'unknown',reason,...extra});
+
+// stored: {state:'present'|'missing'|'unknown', signature}. effective: [{role,personId,ordinal}] of the current canonical reader, or null when it is not proven.
+// holderOfRecord: Map recordId -> current holder id (a string) for every stored record the caller could resolve; an absent key is an unresolved historical witness.
+export function compareStoredCredits({stored,effective,holderOfRecord}){
+ if(!Array.isArray(effective))return unknown('current_unproven');
+ if(!stored||typeof stored!=='object')return unknown('no_recorded_basis');
+ const current=Object.fromEntries(CREDIT_ROLES.map(role=>[role,effective.filter(c=>c.role===role).sort((a,b)=>a.ordinal-b.ordinal).map(c=>c.personId)]));
+ if(stored.state==='missing')return effective.length===0?{status:'same',reason:null}:{status:'changed',reason:'credits_added',detail:{current}};
+ if(stored.state!=='present')return unknown('stored_unknown');
+ const tokens=parseCreditsSignature(stored.signature);
+ if(!tokens)return unknown('stored_signature_unparseable');
+ const missing=[...new Set(tokens.filter(t=>!(holderOfRecord instanceof Map)||typeof holderOfRecord.get(t.recordId)!=='string').map(t=>t.recordId))];
+ if(missing.length)return unknown('historical_record_unresolved',{records:missing});
+ const previous=Object.fromEntries(CREDIT_ROLES.map(role=>[role,[]]));
+ for(const token of tokens){
+  const holder=holderOfRecord.get(token.recordId);
+  if(!previous[token.role].includes(holder))previous[token.role].push(holder);
+ }
+ const detail={};
+ for(const role of CREDIT_ROLES){
+  const was=previous[role],now=current[role];
+  if(was.length===now.length&&was.every((holder,i)=>holder===now[i]))continue;
+  const added=now.filter(holder=>!was.includes(holder)),removed=was.filter(holder=>!now.includes(holder));
+  detail[role]={added,removed,reordered:!added.length&&!removed.length};
+ }
+ return Object.keys(detail).length?{status:'changed',reason:'credits_changed',detail}:{status:'same',reason:null};
+}
+
+// The read-only reader of that comparison for ONE Film in Person mode `canonical`: the current effective credits (the same paged read and projection the canonical model input uses), the current holder of
+// every stored record (one indexed membership read, then the shared redirect resolution), pinned to one mode and generation and closed after the last read. Reads only; it persists nothing, rewrites no basis
+// and is not part of a Film's model input. A Film that is not canonical is `not_applicable`: its stored signature is compared by compareBasis as before. A mode or generation that moved is the typed
+// `person_reader_moved`; a Film or Person revision that moved is `unknown` (`revision_moved`).
+const RECORD_HOLDER_SQL='SELECT record_id,person_id FROM person_record WHERE record_id IN (SELECT value FROM json_each(?))';
+export async function compareStoredCreditsBasis(env,filmId,stored,{creditPage=CREDIT_PAGE}={}){
+ if(typeof filmId!=='string'||!filmId.startsWith('film:'))throw failed('prediction_model_input_invalid_id');
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const gate=await readAuthority(env);
+ if(readSource(gate)!=='d1')throw failed('canonical_read_not_authoritative');
+ const pinned=await personMode(db);
+ if(pinned.mode!=='canonical')return {status:'not_applicable',reason:'person_mode_'+pinned.mode};
+ const revisionBefore=revisionMap(await many(db,REVISION_SQL,[JSON.stringify([filmId])])).get(filmId)??0;
+ const raw=await rawRecordCredits(db,filmId,creditPage);
+ let effective=null,witnessedPeople=[];
+ try{
+  const holders=await currentHolders(db,raw.map(row=>row.holder));
+  effective=projectEffectiveCredits(raw,holders);
+ }catch(error){if(error.code!=='person_redirect_unresolvable')throw error;}
+ const recordIds=parseCreditsSignature(stored&&stored.state==='present'?stored.signature:null)?.map(token=>token.recordId)??[];
+ const holderOfRecord=new Map();
+ const members=new Map();
+ for(const batch of batches([...new Set(recordIds)]))for(const row of await many(db,RECORD_HOLDER_SQL,[JSON.stringify(batch)]))members.set(row.record_id,row.person_id);
+ let resolved=new Map();
+ try{resolved=await currentHolders(db,[...members.values()]);}catch(error){if(error.code!=='person_redirect_unresolvable')throw error;}
+ for(const [recordId,holder] of members)if(resolved.has(holder))holderOfRecord.set(recordId,resolved.get(holder));
+ witnessedPeople=[...new Set([...(effective||[]).map(c=>c.personId),...holderOfRecord.values(),...raw.map(row=>row.holder),...members.values()])];
+ // opening person witness AFTER the data it fences, so a writer that landed before it is caught by a cheap re-read of the membership it changed (a Person write bumps the Person revision in the same batch);
+ // a writer that lands after it moves the closing revision. No second cast scan.
+ const peopleBefore=await personRevisions(db,witnessedPeople);
+ const allRecords=[...new Set([...raw.map(row=>row.recordId),...recordIds])];
+ const again=new Map();
+ for(const batch of batches(allRecords))for(const row of await many(db,RECORD_HOLDER_SQL,[JSON.stringify(batch)]))again.set(row.record_id,row.person_id);
+ const first=new Map([...raw.map(row=>[row.recordId,row.holder]),...members]);
+ for(const [recordId,holder] of first)if(again.get(recordId)!==holder)return {status:'unknown',reason:'membership_moved'};
+ const peopleAfter=await personRevisions(db,witnessedPeople);
+ const revisionAfter=revisionMap(await many(db,REVISION_SQL,[JSON.stringify([filmId])])).get(filmId)??0;
+ const closed=await personMode(db),end=await readAuthority(env);
+ if(!samePersonMode(pinned,closed)||end.state!=='open'||end.generation!==gate.generation)throw failed('person_reader_moved');
+ if(revisionBefore!==revisionAfter||witnessedPeople.some(id=>(peopleBefore.get(id)??0)!==(peopleAfter.get(id)??0)))return {status:'unknown',reason:'revision_moved'};
+ return compareStoredCredits({stored,effective,holderOfRecord});
+}
+
 // ---- reader (bounded, addressed, by film.id; D1 only) -----------------------------------------------------------------------------------------------------------------------------------
 // Identity and the retirement ledger come from the catalog identity seam (catalogFilmIdentityProofs: the predicates of catalogFilmIdentityBridge and catalogStartedFilm, in bulk), redirects from resolveRedirects, the
 // display title from displayTitles and Person names from displayPersonNames: the same responsibilities the canonical reader serves, none re-implemented. The addressed statements below read only what those do not carry.
@@ -281,7 +383,7 @@ const refusedRecord=(filmId,reason,extra={})=>({filmId,filmFound:true,state:'ref
 const revisionMap=rows=>new Map(rows.map(row=>[row.id,Number(row.revision)]));
 const batches=(list,size=CANONICAL_READ_CHUNK)=>{const out=[];for(let at=0;at<list.length;at+=size)out.push(list.slice(at,at+size));return out;};
 
-async function personRevisions(db,personIds){
+export async function personRevisions(db,personIds){
  const out=new Map();
  for(const batch of batches(personIds))for(const [id,revision] of revisionMap(await many(db,PERSON_REVISION_SQL,[JSON.stringify(batch)])))out.set(id,revision);
  return out;
@@ -300,17 +402,17 @@ async function creditsOf(db,id,first,page){
  return rows;
 }
 // A missing marker table is not legacy. Legacy is only an explicit legacy row.
-async function personMode(db){
+export async function personMode(db){
  let row;
  try{row=(await many(db,PERSON_MODE_SQL,[]))[0];}
  catch{throw failed('person_reader_unavailable');}
  if(!row||(row.mode!=='legacy'&&row.mode!=='canonical')||!Number.isInteger(Number(row.generation)))throw failed('person_reader_unavailable');
  return {mode:row.mode,generation:Number(row.generation)};
 }
-function samePersonMode(before,after){
+export function samePersonMode(before,after){
  return before.mode===after.mode&&before.generation===after.generation;
 }
-async function rawRecordCredits(db,id,page){
+export async function rawRecordCredits(db,id,page){
  const take=row=>({role:row.role,source:row.source,sourceOrdinal:Number(row.source_ordinal),recordId:row.record_id,holder:row.holder});
  const rows=[];
  for(const role of ['actor','director']){
@@ -335,7 +437,7 @@ function compareRaw(a,b){
  return 0;
 }
 // One indexed read of the holders, then further reads only for ids that actually redirect. The bound matches resolvePersonId (eight hops, then unproved).
-async function currentHolders(db,ids){
+export async function currentHolders(db,ids){
  const unique=[...new Set(ids)];
  const current=new Map(unique.map(id=>[id,id]));
  const seen=new Map(unique.map(id=>[id,new Set([id])]));
