@@ -758,6 +758,9 @@ export const FILES={
  "discovery-notice-closed-window.mjs": {
   "suite": "core"
  },
+ "started-window-d1.mjs": {
+  "suite": "core"
+ },
  "events-admission-operator.mjs": {
   "suite": "core"
  },
