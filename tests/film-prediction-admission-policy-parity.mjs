@@ -1,7 +1,8 @@
 // AIR-896: can the content policy (ADR 0154: documentary / concert, `policyExcludedPresentedFilm` over `admissionPolicy`) be evaluated EXACTLY in SQL over the existing Film fields, and does any
 // persisted fact tell a Film mint from an attach? PINNED to the migration prefix through 0083. L0: real migrated sqlite stand-in, no production read. It decides no rule and changes no code.
-// Result: a naive SQL predicate over film_metadata.genres_json / synopsis / aliases agrees on plain ASCII inputs and DIVERGES on exactly the inputs the code normalizes (NFKC, Unicode case, punctuation),
-// so an exact SQL `eligible` is not representable over the existing fields; and the receipt row stores no mint/attach discriminator, so a mint time is not provable from it.
+// Result: (1) a NAIVE SQL predicate diverges from the code on the inputs the code normalizes (Unicode case, NFKC, punctuation): naive SQL is not the answer, and that divergence is not a proof that no exact SQL exists;
+// (2) the exact-name / ASCII-exact SQL of canonicalPolicyRelation equals the code wherever it decides (every canonical genre combination here; the text cases in film-prediction-admission-provider.mjs) and leaves a
+// stated remainder typed unknown (a CONSERVATIVE narrowing, not a limit of SQLite for ASCII); (3) the receipt row stores no mint/attach discriminator, so a mint time is not provable from it.
 import assert from 'node:assert/strict';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {policyExcludedPresentedFilm} from '../src/presented-film-policy.js';
