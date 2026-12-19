@@ -967,6 +967,10 @@ export const FILES={
  "air-946-cas-probes.mjs": {
   "suite": "core"
  },
+ "air-965-receipt-probe.mjs": {
+  "suite": "core",
+  "note": "AIR-965: the receipt operation-key compatibility probe scans sqlite_master once and keeps ready/absent/invalid fail-closed classification."
+ },
  "discovery-ledger-archive-optout.mjs": {
   "suite": "core"
  },
