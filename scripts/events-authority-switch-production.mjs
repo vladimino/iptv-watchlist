@@ -3,7 +3,7 @@
 // has no switch command by design; this is the separate, single-purpose script the L3 window runs under its own recorded owner GO. It adds no logic of its own: it reads the accepted `--readiness --out-file`
 // result the import driver produced, refuses anything but `accepted: true` carrying `acceptedCounts`, and hands it to the delivered library `switchAuthority`, whose single atomic batch re-checks the marker,
 // the CLOSED write admission, zero unresolved legacy registrations and the accepted pass/counts at commit time. Same strict production D1 binding as the import driver (pinned target, zero write retries,
-// write-uncertain latch). A lost reply is read back by the library, never re-run; an unknown outcome stops the invocation and is reconciled with --status.
+// write-uncertain latch). A lost reply is read back by the library, never re-run; an unknown outcome stops the invocation and is reconciled with --status-brief.
 //
 //   --pins     no credential, no network: the composite operator digest and every pinned file digest a GO must name.
 //   --status-brief   ONE strict read of the marker and the admission row (the readback a transition is reconciled against). Never writes.
@@ -89,7 +89,7 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
  switch(args?.command){
   case 'pins':{const summary=pinReport();return {summary};}
   case 'status-brief':{
-   // The light readback a transition is reconciled against: ONE strict D1 request (marker mode/generation/switched_at and the admission row, with the in-flight count). It is bounded at one 30 s request, unlike `--status` (up to 8 sequential requests).
+   // The light readback a transition is reconciled against: ONE strict D1 request (marker mode/generation/switched_at and the admission row, with the in-flight count). It is bounded at one 30 s request, unlike `--status` (14 requests, sequential depth 9).
    const admissionState=await readAdmissionState(env);
    return {summary:{command:'status-brief',admissionState}};
   }

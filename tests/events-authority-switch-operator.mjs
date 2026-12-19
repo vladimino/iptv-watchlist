@@ -122,12 +122,29 @@ const brief=await runEventsAuthoritySwitchProduction({argv:['--status-brief'],en
 assert.equal(brief.command,'status-brief');assert.equal(brief.admissionState.mode,'r2');assert.equal(brief.admissionState.closed,true);assert.equal(brief.admissionState.switchedAt,null);
 assert.equal(mock.calls.filter(c=>c.body&&/query$/.test(String(c.url))).length-briefQueries,1,'the transition readback is ONE D1 query, not the up to 8 of --status');
 assert.equal(reason(['--status-brief','--go',GO]),'usage','a read command takes no write gate');
+// ---- the Started window on the PRODUCTION REST composition (review of a7a84afa): the operator binding exposes only prepare(sql).bind(...), so every reader must bind before first()
+w.sql("UPDATE started_authority SET mode='d1',generation=1,writes='open' WHERE id=1");
+const queriesOf=list=>list.filter(c=>c.body&&(/query$/.test(String(c.url)))).length;
+const q0=mock.calls.length;
+const full=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
+const statusRequests=mock.calls.length-q0;
+assert.equal(full.started.state,'read','Started authority is readable through the operator binding (a missing .bind() made it unknown)');
+assert.equal(full.started.writes,'open');
+assert.equal(statusRequests,14,'a full --status is 14 requests on the REST composition (identity 1, marker 4, seq 1, admission 1, started 1, owed census 6 statements)');
+const h0=mock.calls.length;
+const held=await runEventsAuthoritySwitchProduction({argv:['--started-hold','--expect-generation','1','--target','iptv','--confirm','started-hold','--operator-sha256',SHA,'--go',GO],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
+assert.equal(mock.calls.length-h0,9,'--started-hold is 9 requests on the REST composition (identity, marker read, readback, batch, readback...)');
+assert.equal(held.applied,true);assert.equal(w.sql('SELECT writes FROM started_authority WHERE id=1')[0].writes,'held');
+const r0=mock.calls.length;
+const released=await runEventsAuthoritySwitchProduction({argv:['--started-release','--expect-generation','1','--target','iptv','--confirm','started-release','--operator-sha256',SHA,'--go',GO],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
+assert.equal(released.applied,true);assert.equal(w.sql('SELECT writes FROM started_authority WHERE id=1')[0].writes,'open');
+const batchesBefore=writeBatchesOf(mock.calls).length;
 const done=await sw2();
 assert.deepEqual({switched:done.switched,lostReply:done.lostReply},{switched:true,lostReply:false});
 assert.deepEqual(marker(w),{mode:'d1',generation:1});
-assert.equal(writeBatchesOf(mock.calls).length,1,'exactly one write batch');
+assert.equal(writeBatchesOf(mock.calls).length-batchesBefore,1,'exactly one write batch');
 await assert.rejects(sw2,error=>error.reason==='event_switch_marker_not_r2','a re-run is refused');
-assert.equal(writeBatchesOf(mock.calls).length,1);
+assert.equal(writeBatchesOf(mock.calls).length-batchesBefore,1);
 
 // ---- a lost reply is read back, never re-run ----
 {

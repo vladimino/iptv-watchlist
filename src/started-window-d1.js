@@ -11,7 +11,7 @@ const err=(code,detail)=>Object.assign(new Error(code),{code,...(detail?{detail}
 const ACTIONS=Object.freeze({hold:{from:'open',to:'held'},release:{from:'held',to:'open'}});
 export async function readStartedAuthority(env){
  let row;
- try{row=await env.DB.prepare('SELECT mode,generation,writes FROM started_authority WHERE id=1').first();}
+ try{row=await env.DB.prepare('SELECT mode,generation,writes FROM started_authority WHERE id=1').bind().first();}
  catch{throw err('started_authority_unreadable');}
  if(!row)throw err('started_authority_absent');
  const generation=Number(row.generation);

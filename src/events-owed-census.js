@@ -19,7 +19,7 @@ export async function readOwedCensus(env){
  if(!env?.DB||typeof env.DB.prepare!=='function')return {complete:false,zero:false,consistency:'per_statement_observations',reason:'owed_census_no_database',carriers:Object.fromEntries(OWED_CENSUS_CARRIERS.map(name=>[name,{state:'unknown',count:null,oldestAt:null}]))};
  const entries=await Promise.all(CARRIERS.map(async([name,statement])=>{
   try{
-   const row=await env.DB.prepare(statement).first();
+   const row=await env.DB.prepare(statement).bind().first();
    return validCount(row?.n)?[name,{state:'counted',count:Number(row.n),oldestAt:stamp(row.oldest)}]:[name,{state:'unknown',count:null,oldestAt:null}];
   }catch{return [name,{state:'unknown',count:null,oldestAt:null}];}
  }));
