@@ -755,6 +755,9 @@ export const FILES={
  "discovery-ledger-drain-window.mjs": {
   "suite": "core"
  },
+ "discovery-ledger-drain-operator.mjs": {
+  "suite": "core"
+ },
  "discovery-notice-closed-window.mjs": {
   "suite": "core"
  },
