@@ -251,10 +251,6 @@ export const FILES={
  "d1-migration-window-v56.mjs": {
   "suite": "core"
  },
- "d1-migration-window-v58.mjs": {
-  "suite": "core",
-  "note": "AIR-948 CI-3: retain in core. Later guards copy the canonical proof's images at 60, 64 and 66. Raw migrated() replay of 57..67 is a few seconds and is not that operator setup."
- },
  "discovery-catalog-read-log.mjs": {
   "suite": "core"
  },
@@ -434,6 +430,9 @@ export const FILES={
   "suite": "core"
  },
  "air764-cast-flip-race.mjs": {
+  "suite": "core"
+ },
+ "air764-cast-credit-selection.mjs": {
   "suite": "core"
  },
  "canonical-person-reader.mjs": {
@@ -738,10 +737,16 @@ export const FILES={
  "event-authority-switch.mjs": {
   "suite": "core"
  },
+ "events-owed-census.mjs": {
+  "suite": "core"
+ },
  "event-final-pass-closure.mjs": {
   "suite": "core"
  },
  "events-authority-switch-operator.mjs": {
+  "suite": "core"
+ },
+ "events-history-command-deadline.mjs": {
   "suite": "core"
  },
  "events-admission-operator.mjs": {
@@ -963,6 +968,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-ledger-archive-optout.mjs": {
+  "suite": "core"
+ },
+ "discovery-recovery-archive-optout.mjs": {
   "suite": "core"
  },
  "catalog-enrichment-drain.mjs": {
@@ -1591,6 +1599,9 @@ export const FILES={
   "suite": "core"
  },
  "discovery-prior-generation-proof.mjs": {
+  "suite": "core"
+ },
+ "discovery-same-generation-e2e.mjs": {
   "suite": "core"
  },
  "discovery-fence-collision.mjs": {
@@ -2232,6 +2243,9 @@ export const FILES={
   "note": "The 3,000-Film no-false-negative sweep, one real database per Film. Core keeps a twelve-Film sample of the same predicate in film-prediction-selection.mjs."
  },
  "film-prediction-x1-admission-read.mjs": {
+  "suite": "core"
+ },
+ "film-prediction-admission-facts-inventory.mjs": {
   "suite": "core"
  },
  "film-prediction-bounded-admission-order.mjs": {
@@ -2902,6 +2916,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-888 (ADR 0245 P8 offline preparation): the dormant shadow backfill operator protocol (pinned snapshot token, owner envelopes, complete-group journal consumption with a persisted ack) on the real 0064/0068 schema; AIR-924 adds the staged unnumbered ack carrier (populated-predecessor preservation, bypass triggers, applied-vector cost measured as VM-step relations, three-stream resume). Counts are asserted as relations, no wall-clock or ceiling."
  },
+ "prediction-shadow-operator.mjs": {
+  "suite": "core",
+  "note": "AIR-925 (ADR 0245 P8): the dormant offline cycle (loader dry-run, guarded import, durable ack, bounded catch-up) on the real chain. Counts and refusals are asserted as relations; no wall-clock or ceiling, no production read."
+ },
  "prediction-legacy-holder-loader.mjs": {
   "suite": "core",
   "note": "AIR-923 (ADR 0245 P8 gap G3): the dormant bounded legacy-holder inventory loader on the real legacy schema (0007, 0024) with legacy-writer-shaped R2 objects, the real P4 comparator and assessor; keyset, row/byte budgets, restart and statement accounting are asserted as relations, no wall-clock or ceiling."
@@ -3262,6 +3280,9 @@ export const FILES={
   "note": "LARGE_ANSWER selects quote mode so large values stay correct. It is not a suite speed gate."
  },
  "started-d1-hold-d1.mjs": {
+  "suite": "core"
+ },
+ "started-closed-carrier-d1.mjs": {
   "suite": "core"
  },
  "started-d1.mjs": {

@@ -430,4 +430,15 @@ const writes=w=>w.hooks.batches.filter(kind=>kind!=='read');
  const answered=await V.publishDiscoveryNoticeD1(partial.env,notice());
  assert.deepEqual([answered.delivery,answered.code],['unresolved','event_record_unavailable'],'a responding database with an unreadable schema probe is typed, never an outage and never delivered');
 }
+// AIR-952 (ADR 0261 decision 3a): the REAL event batch (`planWorkflowWitness` -> `publishEvent`) advances the authority generation, so a recovery write pinned on the snapshot taken BEFORE it conflicts.
+{
+ const w=world();assert.equal((await w.seed([hourEvent()])).saved,true);
+ const state=await Authority.readWorkflow(w.env);
+ const pins={generation:w.generation(),pointer:{programmeRunId:'run-air952',generation:1},noLiveLease:true,workflowRevision:w.revision()};
+ const report=await V.deliverDiscoveryOutboxD1(w.env);assert.deepEqual(outcomes(report),['published']);
+ assert.equal(w.generation(),pins.generation+1,'the event batch stepped the generation');
+ const late=await Authority.writeWorkflow(w.env,{...state.record,outbox:[]},state.etag,{recoveryPins:pins});
+ assert.equal(late.pinConflict,true,'a recovery write pinned before the event batch is refused');assert.notEqual(late.saved,true);
+ assert.equal(w.rows().length,1,'the refused recovery write changed nothing');
+}
 console.log('discovery-event-visibility-d1: ok');

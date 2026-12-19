@@ -342,7 +342,7 @@ async function readPrefix(db,cursor,limits,acct){
 // `coverage_incomplete` and `acknowledged_to_watermark` (acknowledged to the closing journal high-water with complete coverage that is persisted and bound to that read). It never claims cutover readiness and never retries.
 // `baselineReceipt` is the typed receipt of the completed initial snapshot (`baselineReceiptOf`); it is required until the first acknowledgement exists. The first acknowledgement is written at the activation point
 // (no commit yet) as soon as the baseline is established, so a journal with no change after activation resumes and closes without a baseline question.
-export async function consumeJournal({db:rawDb,ledger,apply,operation,baselineReceipt=null,now=()=>new Date().toISOString()}){
+export async function consumeJournal({db:rawDb,ledger,apply,operation,baselineReceipt=null,initialGuard=[],now=()=>new Date().toISOString()}){
  verifyOperation(operation);
  const token=operation.token,limits=operation.limits,{pageLimit}=limits;
  if(typeof apply!=='function'||!ledger||typeof ledger.read!=='function'||typeof ledger.commit!=='function')throw failed('interfaces_required','apply and ledger');
@@ -366,7 +366,8 @@ export async function consumeJournal({db:rawDb,ledger,apply,operation,baselineRe
  }else{
   verifyBaselineReceipt(baselineReceipt,operation);
   const ack0={passId:cp.passId,appliedSeq:control.activatedSeq,lastCommitId:null,applied:{...token.baselines}};
-  const sql0=ackStatements({previous:null,next:ack0,operation,baselineReceipt:receipt,coverage:null,at:now()});
+  // `initialGuard`: caller-proven facts (the baseline recovery revision) that must still hold inside the very transaction that lands the first acknowledgement
+  const sql0=[...initialGuard,...ackStatements({previous:null,next:ack0,operation,baselineReceipt:receipt,coverage:null,at:now()})];
   const res=await commitAck(ledger,sql0,{ack:ack0,previous:null,bindingDigest:operation.digest,receipt,coverage:null},report);
   if(!res.landed)throw res.error;
   report.ackStatements+=sql0.length;

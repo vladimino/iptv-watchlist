@@ -337,6 +337,16 @@ async function holderOf(ctx,key,rows,delta,problems){
  if(evidenceFailed)holder.sourceProblems=[{code:evidenceFailed,objectKey:fp.r2_key,contentHash:fp.content_sha256}];
  return {holder,handedRows:{pointer:rows.pointer?1:0,lineage:rows.lineage.length,fingerprint:fp?1:0}};
 }
+// Rebuilds the holder of ONE storage spelling from exact legacy ROWS ({fingerprint, pointer, lineage[]}, the shapes of the three legacy tables, as the P18 journal carries them) through the SAME reader as the inventory:
+// every referenced immutable object is read by key and verified against its stored digest, so a row the journal names is never trusted without its object. Bounded by the same per-Film limits; no scan, no write.
+export async function holderFromRows({readObject,compatibility,retained=null,limits},key,rows){
+ if(typeof readObject!=='function'||typeof compatibility!=='function')throw new LoaderError('injection_required','readObject and compatibility');
+ const ctx={db:null,readObject,compatibility,retained,limits:normalizeLimits(limits),pin:null,work:newWork(),film:{objects:0,bytes:0,cache:new Map()},passBytes:0};
+ const delta=zeroCounts(),problems=[];
+ const lineage=[...(rows.lineage||[])].sort((x,y)=>cmp(x.replaced_at,y.replaced_at));
+ const out=await holderOf(ctx,key,{fingerprint:rows.fingerprint??null,pointer:rows.pointer??null,lineage},delta,problems);
+ return {holder:out.holder,problems,counts:delta,work:ctx.work};
+}
 // The evidence a journal hook must return for ONE version reference. It is specific to the version and the reference (not only holder, hash, schema and prompt) and carries the typed source commit.
 function journalEvidenceProblem(ev,{key,hash,schema,prompt,versionId,ref}){
  if(!plain(ev)||ev.evidenceKind!=='journal_proven')return 'shape';
@@ -711,7 +721,7 @@ export async function loadControlState({db,resolve,limits={},pin=null}){
   else{
    const revision0=rev[0].revision;accounting.recoveryRevision=revision0;
    if(identity.recovery.installed===false||identity.recovery.revision!==revision0)problem('recovery_revision_moved');
-   const entries=[],facts=[],conflicts=[],cohorts=[];let afterCohort='',afterFilm='',afterC='',over=false;
+   const entries=[],facts=[],conflicts=[],cohorts=[];let afterCohort='',afterCanon='',afterFilm='',afterC='',over=false;const canonicalOnly=new Set();
    // cohort rows, exactly as stored
    while(!over){
     const page=await many(work,db,'SELECT cohort_id AS cohortId, idempotency_key AS idempotencyKey, scope_hash AS scopeHash, request_digest AS requestDigest, mode, film_count AS filmCount, state, created_at AS createdAt, expires_at AS expiresAt, cancelled_at AS cancelledAt FROM prediction_recovery_cohort WHERE cohort_id>? ORDER BY cohort_id LIMIT ?',[afterC,lim.intentPage]);
@@ -722,19 +732,21 @@ export async function loadControlState({db,resolve,limits={},pin=null}){
     if(page.length<lim.intentPage)break;
    }
    while(!over){
-    const page=await many(work,db,'SELECT cohort_id AS cohortId, film_id AS filmId, canonical_film_id AS canonicalFilmId, tmdb, lid, mode, prediction_token AS predictionToken, fingerprint_token AS fingerprintToken, state, created_at AS createdAt, expires_at AS expiresAt, closed_at AS closedAt FROM prediction_recovery_intent WHERE (cohort_id>? OR (cohort_id=? AND film_id>?)) ORDER BY cohort_id, film_id LIMIT ?',[afterCohort,afterCohort,afterFilm,lim.intentPage]);
+    const page=await many(work,db,'SELECT cohort_id AS cohortId, film_id AS filmId, canonical_film_id AS canonicalFilmId, tmdb, lid, mode, prediction_token AS predictionToken, fingerprint_token AS fingerprintToken, state, created_at AS createdAt, expires_at AS expiresAt, closed_at AS closedAt FROM prediction_recovery_intent WHERE (cohort_id>? OR (cohort_id=? AND (canonical_film_id>? OR (canonical_film_id=? AND COALESCE(film_id,\'\')>?)))) ORDER BY cohort_id, canonical_film_id, COALESCE(film_id,\'\') LIMIT ?',[afterCohort,afterCohort,afterCanon,afterCanon,afterFilm,lim.intentPage]);
     if(!page.length)break;
     accounting.intentPages++;accounting.intentRows+=page.length;
     if(accounting.intentRows>lim.maxIntentRows||overBytes()){over=true;problem(overBytes()?'control_byte_budget':'intent_budget');break;}
     for(const row of page){
-     const r=(()=>{try{return resolve(row.filmId);}catch{return {fence:'identity_unproven'};}})();
+     // a canonical-only intent (no historical film_id, the staged G4-A shape) is keyed by its canonical Film: nothing is invented and no legacy spelling is guessed
+     if(row.filmId==null){row.filmId=row.canonicalFilmId;canonicalOnly.add(row.canonicalFilmId);}
+     const r=(()=>{if(canonicalOnly.has(row.filmId)&&row.filmId===row.canonicalFilmId)return {filmId:row.canonicalFilmId};try{return resolve(row.filmId);}catch{return {fence:'identity_unproven'};}})();
      // the exact full intent, tokens included, kept for the mapping and for a conflicting or fenced source alike
      const fact={key:row.filmId,canonicalFilmId:row.canonicalFilmId,cohortId:row.cohortId,tmdb:row.tmdb??null,lid:row.lid??null,mode:row.mode,state:row.state,tokens:{prediction:row.predictionToken,fingerprint:row.fingerprintToken??null},createdAt:row.createdAt,expiresAt:row.expiresAt,closedAt:row.closedAt??null};
      // the recorded canonical Film and the proven resolution of the historical spelling must agree; a contradiction is surfaced, never re-attributed by the old spelling alone
      if(!r.fence&&r.filmId!==row.canonicalFilmId){conflicts.push({...fact,resolvedFilmId:r.filmId});continue;}
      facts.push(fact);entries.push({key:row.filmId,record:{cohortId:row.cohortId,state:row.state,mode:row.mode,tokens:fact.tokens,canonicalFilmId:row.canonicalFilmId,tmdb:fact.tmdb,lid:fact.lid,createdAt:row.createdAt,expiresAt:row.expiresAt,closedAt:fact.closedAt}});
     }
-    const last=page[page.length-1];afterCohort=last.cohortId;afterFilm=last.filmId;
+    const last=page[page.length-1];afterCohort=last.cohortId;afterCanon=last.canonicalFilmId;afterFilm=canonicalOnly.has(last.filmId)&&last.filmId===last.canonicalFilmId?'':last.filmId;
     if(page.length<lim.intentPage)break;
    }
    if(!over){
@@ -748,7 +760,7 @@ export async function loadControlState({db,resolve,limits={},pin=null}){
     // Film that contradicts the resolution is an unresolved mapping, reported typed and deferred to G4, never certified
     const byCohort=new Map();for(const e of entries){if(!byCohort.has(e.record.cohortId))byCohort.set(e.record.cohortId,[]);byCohort.get(e.record.cohortId).push(e);}
     const intents={mapped:[],ambiguous:[],fenced:[]};
-    for(const [cohortId,list] of [...byCohort].sort((a,b)=>cmp(a[0],b[0]))){const m=mapControlRecords(list,{resolve});for(const k of ['mapped','ambiguous','fenced'])intents[k].push(...m[k].map(x=>({cohortId,...x})));}
+    for(const [cohortId,list] of [...byCohort].sort((a,b)=>cmp(a[0],b[0]))){const m=mapControlRecords(list,{resolve:key=>canonicalOnly.has(key)?{filmId:key}:resolve(key)});for(const k of ['mapped','ambiguous','fenced'])intents[k].push(...m[k].map(x=>({cohortId,...x})));}
     const deferred=[...conflicts.map(c=>({key:c.key,cohortId:c.cohortId,reason:'canonical_film_contradiction'})),...intents.fenced.map(f=>({key:f.key,cohortId:f.cohortId,reason:'fenced:'+f.fence})),...intents.ambiguous.map(a=>({filmId:a.filmId,cohortId:a.cohortId,reason:'ambiguous_intents'}))];
     const mappingResolved=deferred.length===0;
     out.recovery={revision:revision0,intents,facts,conflicts,cohorts,inventoryComplete,mappingResolved,deferred,complete:inventoryComplete&&mappingResolved};

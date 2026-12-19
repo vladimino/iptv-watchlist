@@ -69,7 +69,7 @@ const refuse=(refusal,detail)=>({ok:false,refusal,detail:detail??null});
 // so a row beyond the allowance is never materialized. `total_rows` is the number of rows the statement matched before the allowance, so a cut is told apart from a smaller result.
 const octetsSql=(texts,numbers)=>'('+texts.map(c=>`COALESCE(LENGTH(CAST(${c} AS BLOB)),0)`).concat(numbers.length?[String(8*numbers.length)]:[]).join('+')+')';
 const guardedRows=(order,inner,texts,numbers)=>`SELECT g.* FROM (SELECT s.*,SUM(s.rb) OVER (ORDER BY ${order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS run,COUNT(*) OVER () AS total_rows FROM (SELECT r.*,${octetsSql(texts,numbers)} AS rb FROM (${inner}) r) s) g WHERE g.run<=? ORDER BY g.run`;
-const LINEAGE_WINDOW_SQL='SELECT l.film_id,l.version_id,l.replaced_at,l.reason,l.detail_json FROM film_prediction_lineage l WHERE l.film_id=? ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?';
+const LINEAGE_WINDOW_SQL='SELECT l.film_id,l.version_id,l.replaced_at,l.reason,l.detail_json FROM film_prediction_lineage l WHERE l.film_id=? AND l.version_id IS NOT (SELECT p.version_id FROM film_prediction_pointer p WHERE p.film_id=l.film_id) ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?';
 // AIR-919 (P17c): the field-narrow read of the view consumers. By `film.id`, never a scan. The prediction is the verified payload of the pointed version (no assessment, basis or lineage). The fingerprint is
 // ONLY the generation the pointer designates as current (ADR 0245 decision 2: the pointer designates the current usable generation, historical occurrences are evidence): no inference by timestamp, no
 // ordering of occurrences. A Film with no pointer, or a pointer whose current designation is NULL, has no designated current generation; whether occurrences exist at all is one indexed EXISTS probe, so a
@@ -101,10 +101,10 @@ export const READ_STATEMENTS=Object.freeze({
  assessment:'SELECT * FROM film_prediction_assessment WHERE film_id=? AND version_id=?',
  basisOfVersion:'SELECT * FROM film_prediction_basis WHERE film_id=? AND version_id=?',
  basisOfGeneration:'SELECT * FROM film_prediction_basis WHERE film_id=? AND generation_event_id=?',
- lineage:'SELECT version_id,replaced_at,reason,detail_json FROM film_prediction_lineage WHERE film_id=? ORDER BY replaced_at DESC,version_id DESC LIMIT ?',
- lineageCount:'SELECT COUNT(*) AS n FROM film_prediction_lineage WHERE film_id=?',
+ lineage:'SELECT l.version_id,l.replaced_at,l.reason,l.detail_json FROM film_prediction_lineage l WHERE l.film_id=? AND l.version_id IS NOT (SELECT p.version_id FROM film_prediction_pointer p WHERE p.film_id=l.film_id) ORDER BY l.replaced_at DESC,l.version_id DESC LIMIT ?',
+ lineageCount:'SELECT COUNT(*) AS n FROM film_prediction_lineage l WHERE l.film_id=? AND l.version_id IS NOT (SELECT p.version_id FROM film_prediction_pointer p WHERE p.film_id=l.film_id)',
  // The history-only count: examined entries are bounded by the window + 1 ("more evidence than the window"), never the whole lineage.
- lineageCountBounded:'SELECT l.version_id FROM film_prediction_lineage l WHERE l.film_id=? LIMIT ?',
+ lineageCountBounded:'SELECT l.version_id FROM film_prediction_lineage l WHERE l.film_id=? AND l.version_id IS NOT (SELECT p.version_id FROM film_prediction_pointer p WHERE p.film_id=l.film_id) LIMIT ?',
  // Generation FACTS of the occurrences a history names (the exact bound one of each version and the independent current one): provenance columns, `produced_fields_json` only up to a bound, never the legacy record or the evidence bodies.
  generationFacts:guardedRows(GENERATION_ORDER,`SELECT generation_event_id,fingerprint_hash,schema_version,prompt_version,prompt_version_source,origin,run_id,produced,LENGTH(CAST(produced_fields_json AS BLOB)) AS produced_fields_bytes,CASE WHEN LENGTH(CAST(produced_fields_json AS BLOB))<=? THEN produced_fields_json END AS produced_fields_json,generated_at,invalidated_at FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))`,['r.generation_event_id','r.fingerprint_hash','r.prompt_version_source','r.origin','r.run_id','r.produced','r.produced_fields_json','r.generated_at','r.invalidated_at'],['r.schema_version','r.prompt_version','r.produced_fields_bytes']),
  // The recheck of those occurrences: identity and the one mutable attribute (the one-way invalidation).
@@ -131,6 +131,12 @@ export const READ_STATEMENTS=Object.freeze({
  generationsByIds:'SELECT * FROM film_prediction_fingerprint_generation WHERE film_id=? AND generation_event_id IN (SELECT value FROM json_each(?))',
  contentsByHashes:'SELECT film_id,fingerprint_hash,content_sha256 FROM film_prediction_fingerprint WHERE film_id=? AND fingerprint_hash IN (SELECT value FROM json_each(?))',
  lineageByIds:'SELECT * FROM film_prediction_lineage WHERE film_id=? AND version_id IN (SELECT value FROM json_each(?))',
+ // G4-A (ADR 0245 Amendment 1): the recovery family is the EXISTING 0024 family, read in place and keyed by the canonical Film. One bounded read per mapped record, never a scan of the family.
+ recoveryRevision:'SELECT revision FROM prediction_recovery_revision WHERE id=1',
+ recoveryIntentOf:'SELECT * FROM prediction_recovery_intent WHERE cohort_id=? AND canonical_film_id=?',
+ recoveryCohortOf:'SELECT * FROM prediction_recovery_cohort WHERE cohort_id=?',
+ recoveryActiveOf:'SELECT cohort_id,film_id,canonical_film_id FROM prediction_recovery_intent WHERE canonical_film_id=? AND state=\'active\' LIMIT 3',
+ decisionLatestByKeys:'SELECT d.* FROM film_prediction_reconciliation_decision d WHERE d.film_id=? AND (d.historical_key,d.version_ref) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?)) AND d.decision_seq=(SELECT MAX(x.decision_seq) FROM film_prediction_reconciliation_decision x WHERE x.film_id=d.film_id AND x.historical_key=d.historical_key AND x.version_ref=d.version_ref)',
  reconciliationByKeys:'SELECT * FROM film_prediction_reconciliation WHERE film_id=? AND (historical_key,version_ref) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))',
  profileHeader:'SELECT * FROM prediction_profile_record WHERE version=?',
  profileChunks:'SELECT ordinal,chunk_text FROM prediction_profile_chunk WHERE version=? ORDER BY ordinal',
@@ -295,7 +301,7 @@ const same=(a,b)=>canonicalJson(a)===canonicalJson(b);
 
 // ---- the repository --------------------------------------------------------------------------------------------------------------------------------------------------------------------
 export const IMPORT_READ_BYTES=40*STATEMENT_BYTES;   // 40 statement allowances: what one Film's keyed import read may return (header projections, bounded by the stored statement-sized rows and the requested keys)
-export function createFilmPredictionRepository(db,{now=()=>new Date().toISOString(),importReadBytes=IMPORT_READ_BYTES}={}){
+export function createFilmPredictionRepository(db,{now=()=>new Date().toISOString(),importReadBytes=IMPORT_READ_BYTES,decisionHistory=false}={}){
  if(!db||typeof db.prepare!=='function'||typeof db.batch!=='function')throw new FilmPredictionError('d1_binding_required');
  const stamp=()=>{const at=now();if(!iso(at))throw new FilmPredictionError('clock_invalid');return at;};
  const one=async(sql,params)=>(await db.prepare(sql).bind(...params).first())??null;
@@ -306,6 +312,121 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
 
  // ------------------------------------------------------------------ reads
  // One keyed read of N Films: for every chunk the Film rows, the redirect rows and the pointers (with the pointed version). One batch, no scan.
+ // AIR-925 (P8 consumer): one digest per Film over the EXACT durable disposition the shadow import owns (pointer row, the lineage set, the retry control row). A bounded keyed read (100 Films per batch),
+ // used to prove a resumed import prefix and the final readback are the rows the checkpoint recorded, not merely a pointer that exists.
+ async function readDurableDigests(filmIds){
+  const ids=[...new Set(filmIds)],out=new Map(ids.map(id=>[id,null]));
+  for(let i=0;i<ids.length;i+=100){
+   const json=JSON.stringify(ids.slice(i,i+100));
+   const [pointers,lineage,retries,reconciliations,decisions]=(await db.batch([
+    db.prepare('SELECT * FROM film_prediction_pointer WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id').bind(json),
+    db.prepare('SELECT * FROM film_prediction_lineage WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id, version_id').bind(json),
+    db.prepare('SELECT * FROM film_prediction_retry WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id').bind(json),
+    db.prepare('SELECT * FROM film_prediction_reconciliation WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id, historical_key, version_ref').bind(json),
+    // the G5 decision history (staged table): owned by the import exactly like the observation rows; absent only in a world that has not installed the staged candidate
+    decisionHistory?db.prepare('SELECT * FROM film_prediction_reconciliation_decision WHERE film_id IN (SELECT value FROM json_each(?)) ORDER BY film_id, historical_key, version_ref, decision_seq').bind(json):db.prepare('SELECT 1 WHERE 0'),
+   ])).map(rowsOf);
+   const by=rows=>{const m=new Map();for(const row of rows){if(!m.has(row.film_id))m.set(row.film_id,[]);m.get(row.film_id).push(row);}return m;};
+   const P=by(pointers),L=by(lineage),R=by(retries),O=by(reconciliations),D=by(decisions);
+   for(const id of ids.slice(i,i+100))out.set(id,sha256Hex(canonicalJson({pointer:P.get(id)||[],lineage:L.get(id)||[],retry:R.get(id)||[],reconciliation:O.get(id)||[],decisions:D.get(id)||[]})));
+  }
+  return out;
+ }
+
+ // AIR-925 (P8 consumer): the durable keyed witness of the offline snapshot artifact (staged `film_prediction_shadow_artifact`, one row per Film of a shadow pass). Reads are bounded pages; the
+ // advance statements are returned to be composed into the SAME batch as the acknowledgement they belong to (a CAS on the previous digest, an insert for an admitted Film).
+ const WITNESS_PAGE=200;
+ async function readArtifactWitness(passId){
+  const out=new Map();let after='';
+  try{
+   for(;;){
+    const rows=rowsOf(await db.prepare('SELECT film_id, holder_digest, evolved_json, applied_seq FROM film_prediction_shadow_artifact WHERE pass_id=? AND film_id>? ORDER BY film_id LIMIT ?').bind(passId,after,WITNESS_PAGE).all());
+    for(const row of rows)out.set(row.film_id,row);
+    if(rows.length<WITNESS_PAGE)return out;
+    after=rows[rows.length-1].film_id;
+   }
+  }catch(error){
+   if(/no such table/i.test(String(error?.message||error)))return null;
+   throw error;
+  }
+ }
+ async function seedArtifactWitness(passId,rows){
+  for(let i=0;i<rows.length;i+=50)await db.batch(rows.slice(i,i+50).map(row=>db.prepare('INSERT INTO film_prediction_shadow_artifact(pass_id,film_id,holder_digest,evolved_json,applied_seq) VALUES (?,?,?,NULL,0)').bind(passId,row.filmId,row.digest)));
+ }
+ function artifactWitnessAdvance(passId,filmId,digest,json,seq,held){
+  if(held)return [
+   ['UPDATE prediction_domain_cas SET ok=CASE WHEN (SELECT COUNT(*) FROM film_prediction_shadow_artifact WHERE pass_id=? AND film_id=? AND holder_digest=?)=1 THEN 1 ELSE 0 END WHERE id=1',[passId,filmId,held]],
+   ['UPDATE film_prediction_shadow_artifact SET holder_digest=?, evolved_json=?, applied_seq=? WHERE pass_id=? AND film_id=? AND holder_digest=?',[digest,json,seq,passId,filmId,held]],
+  ];
+  return [['INSERT INTO film_prediction_shadow_artifact(pass_id,film_id,holder_digest,evolved_json,applied_seq) VALUES (?,?,?,?,?)',[passId,filmId,digest,json,seq]]];
+ }
+
+ // AIR-925 (G4-A consumer): the revision and the cohort rows of the EXISTING 0024 recovery family for the cohorts a journal batch names (one keyed batch, at most RECOVERY_READ_MAX cohorts). Read only; the family keeps its
+ // own writer and authority, the shadow consumer proves coverage against these rows and never writes them.
+ async function readRecoveryState(cohortIds,filmIds=[]){
+  const ids=[...new Set(cohortIds)],films=[...new Set(filmIds)];
+  if(ids.length>RECOVERY_READ_MAX||films.length>RECOVERY_READ_MAX)return {unavailable:'recovery_coverage_too_large'};
+  try{
+   const [revision,cohorts,intents,active]=await batchRead([
+    ['SELECT revision FROM prediction_recovery_revision WHERE id=1',[]],
+    ['SELECT * FROM prediction_recovery_cohort WHERE cohort_id IN (SELECT value FROM json_each(?)) ORDER BY cohort_id',[JSON.stringify(ids)]],
+    ['SELECT * FROM prediction_recovery_intent WHERE cohort_id IN (SELECT value FROM json_each(?)) ORDER BY cohort_id, canonical_film_id',[JSON.stringify(ids)]],
+    ["SELECT canonical_film_id, COUNT(*) n FROM prediction_recovery_intent WHERE state='active' AND canonical_film_id IN (SELECT value FROM json_each(?)) GROUP BY canonical_film_id",[JSON.stringify(films)]],
+   ]);
+   return {revision:revision[0]?.revision??null,cohorts:new Map(cohorts.map(row=>[row.cohort_id,row])),intents:new Map(intents.map(row=>[row.cohort_id+'|'+row.canonical_film_id,row])),active:new Map(active.map(row=>[row.canonical_film_id,row.n])),films};
+  }catch(error){
+   if(isBudgetError(error))throw error;
+   return {unavailable:'recovery_family_unreadable'};
+  }
+ }
+
+ // AIR-925 (G4-A baseline): the destination family must hold exactly the pinned inventory before a receipt exists. Every pinned cohort (cohort-only ones included) is read in bounded chunks and compared on its immutable
+ // columns; the stored revision is never behind the pinned one; at the SAME revision the cohort and intent COUNTS must equal the inventory (no unexpected member), and a lifecycle that differs is only legal when the stored
+ // revision is strictly ahead (the journal then proves the intervening history). Read only: nothing is written into the family.
+ async function recoveryBaselineProof({revision,cohorts=[],intentCount=0}){
+  try{
+   const out=await batchRead([[READ_STATEMENTS.recoveryRevision,[]],['SELECT COUNT(*) n FROM prediction_recovery_cohort',[]],['SELECT COUNT(*) n FROM prediction_recovery_intent',[]]]);
+   const stored=out[0][0]?.revision;
+   if(!Number.isInteger(stored))return {problem:'recovery_revision_unreadable'};
+   // the baseline is taken at EXACTLY the pinned revision: a destination ahead is refused and the snapshot re-reviewed (a larger revision alone proves no history); one behind is unproven
+   if(stored<revision)return {problem:'recovery_revision_behind',stored,pinned:revision};
+   if(stored>revision)return {problem:'recovery_revision_ahead',stored,pinned:revision};
+   if(out[1][0].n!==cohorts.length||out[2][0].n!==intentCount)return {problem:'recovery_membership_mismatch',stored:{cohorts:out[1][0].n,intents:out[2][0].n},pinned:{cohorts:cohorts.length,intents:intentCount}};
+   for(let i=0;i<cohorts.length;i+=RECOVERY_READ_MAX){
+    const chunk=cohorts.slice(i,i+RECOVERY_READ_MAX);
+    const rows=(await batchRead([['SELECT * FROM prediction_recovery_cohort WHERE cohort_id IN (SELECT value FROM json_each(?))',[JSON.stringify(chunk.map(c=>c.cohortId))]]]))[0];
+    const by=new Map(rows.map(row=>[row.cohort_id,row]));
+    for(const c of chunk){
+     const row=by.get(c.cohortId);
+     if(!row)return {problem:'recovery_row_missing',cohortId:c.cohortId};
+     if(COHORT_FIELDS.some(([a,b])=>(c[a]??null)!==(row[b]??null)))return {problem:'recovery_row_conflict',cohortId:c.cohortId};
+     const same=c.state===row.state&&(c.cancelledAt??null)===(row.cancelled_at??null);
+     if(!same)return {problem:'recovery_lifecycle_conflict',cohortId:c.cohortId};
+    }
+   }
+   return {problem:null,revision:stored};
+  }catch(error){
+   if(isBudgetError(error))throw error;
+   return {problem:'recovery_family_unreadable'};
+  }
+ }
+
+ // AIR-925 (G4-A consumer): the commit-time witness of the recovery coverage proof. The returned statements are composed into the SAME batch as the acknowledgement they support.
+ // The proof is EXACT: the revision is the one observed with the rows, every observed cohort and intent row must still be identical in every column (lifecycle, cancelled_at/closed_at, tmdb, lid included) and the
+ // active-intent count of each touched canonical Film must be the observed one. A change after the coverage read (a legal later lifecycle included) fails the guard and rolls the whole batch back: the next pass reads again.
+ function recoveryWitnessStatements({observed}){
+  const out=[];
+  if(!observed||!Number.isInteger(observed.revision))return out;
+  out.push(cas('SELECT COUNT(*) FROM prediction_recovery_revision WHERE id=1 AND revision=?',[observed.revision]));
+  for(const c of observed.cohorts.values())out.push(cas('SELECT COUNT(*) FROM prediction_recovery_cohort WHERE cohort_id=? AND idempotency_key=? AND scope_hash=? AND request_digest=? AND mode=? AND film_count=? AND state=? AND created_at=? AND expires_at=? AND cancelled_at IS ?',[c.cohort_id,c.idempotency_key,c.scope_hash,c.request_digest,c.mode,c.film_count,c.state,c.created_at,c.expires_at,c.cancelled_at??null]));
+  for(const n of observed.intents.values())out.push(cas('SELECT COUNT(*) FROM prediction_recovery_intent WHERE cohort_id=? AND canonical_film_id=? AND film_id IS ? AND tmdb IS ? AND lid IS ? AND mode=? AND prediction_token=? AND fingerprint_token IS ? AND state=? AND created_at=? AND expires_at=? AND closed_at IS ?',[n.cohort_id,n.canonical_film_id,n.film_id??null,n.tmdb??null,n.lid??null,n.mode,n.prediction_token,n.fingerprint_token??null,n.state,n.created_at,n.expires_at,n.closed_at??null]));
+  for(const film of observed.films)out.push(cas("SELECT CASE WHEN (SELECT COUNT(*) FROM prediction_recovery_intent WHERE state='active' AND canonical_film_id=?)=? THEN 1 ELSE 0 END",[film,observed.active.get(film)??0]));
+  return out;
+ }
+
+ // The exact revision fence of the baseline: composed into the initial acknowledgement transaction. Every recovery write bumps the revision (enforced by the family's own triggers), so a cohort or intent that moved after the proof fails this guard.
+ function recoveryRevisionFence(revision){return Number.isInteger(revision)?[cas('SELECT COUNT(*) FROM prediction_recovery_revision WHERE id=1 AND revision=?',[revision])]:[];}
+
  async function readCurrent(filmIds){
   const ids=[...new Set(filmIds)];
   const result=Object.create(null);
@@ -1009,13 +1130,13 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
    if(!plainObject(cohort)||!/^pr_[0-9a-f]{24}$/.test(cohort.cohortId||'')||!/^[A-Za-z0-9_-]{16,80}$/.test(cohort.idempotencyKey||'')||!HEX64.test(cohort.scopeHash||'')||!HEX64.test(cohort.requestDigest||'')||!RECOVERY_MODES.includes(cohort.mode)
     ||!Number.isInteger(cohort.filmCount)||cohort.filmCount<1||cohort.filmCount>50||!['active','cancelled'].includes(cohort.state)||!iso24(cohort.createdAt)||!iso24(cohort.expiresAt)||cohort.expiresAt<=cohort.createdAt
     ||(cohort.cancelledAt!=null&&!iso24(cohort.cancelledAt))||((cohort.state==='cancelled')!==(cohort.cancelledAt!=null)))return {refusal:refuse('invalid_input','recovery_cohort')};
-   if(!plainObject(intent)||intent.cohortId!==cohort.cohortId||intent.canonicalFilmId!==filmId||!/^[A-Za-z0-9_-]{1,80}$/.test(intent.filmId||'')||intent.mode!==cohort.mode||!text(intent.predictionToken)||intent.predictionToken.length<3||intent.predictionToken.length>300
+   if(!plainObject(intent)||intent.cohortId!==cohort.cohortId||intent.canonicalFilmId!==filmId||(intent.filmId!=null&&!/^[A-Za-z0-9_-]{1,80}$/.test(intent.filmId))||intent.mode!==cohort.mode||!text(intent.predictionToken)||intent.predictionToken.length<3||intent.predictionToken.length>300
     ||(intent.fingerprintToken!=null&&(!text(intent.fingerprintToken)||intent.fingerprintToken.length<2||intent.fingerprintToken.length>200||intent.mode!=='fingerprint_and_prediction'))||(intent.tmdb!=null&&!/^[0-9]{1,12}$/.test(intent.tmdb))||(intent.lid!=null&&(!text(intent.lid)||intent.lid.length>40))
     ||!['active','settled','cancelled'].includes(intent.state)||!iso24(intent.createdAt)||!iso24(intent.expiresAt)||intent.expiresAt!==cohort.expiresAt||(intent.closedAt!=null&&!iso24(intent.closedAt))||((intent.state==='active')!==(intent.closedAt==null)))return {refusal:refuse('invalid_input','recovery_intent')};
   }
-  // the 0024 unique index: at most ONE active intent per storage spelling
+  // G4-A: at most ONE active intent per canonical Film (the historical spelling is provenance and may be absent for a canonical-only Film)
   const activeByFilm=new Set();
-  for(const item of mapped){const intent=item.record.intent;if(intent.state==='active'){if(activeByFilm.has(intent.filmId))return {refusal:refuse('invalid_input','recovery_intent_active_not_unique')};activeByFilm.add(intent.filmId);}}
+  for(const item of mapped){const intent=item.record.intent;if(intent.state==='active'){if(activeByFilm.has(intent.canonicalFilmId))return {refusal:refuse('invalid_input','recovery_intent_active_not_unique')};activeByFilm.add(intent.canonicalFilmId);}}
   // Evidence status, NEVER a baseline or closure receipt (G4 applies recovery): a supplied mapping needs the exact source scope (the pinned inventory digest it was read under) AND a complete, revisioned traversal; an empty mapping
   // is `none_proven` only when the source explicitly proved absence (`absenceProven`), otherwise the mapping is simply missing.
   // The scope must be the inventory observation of THIS verified operation (its token's pinned `source.inventoryDigest`), not merely a digest-shaped string: a mapping read under another observation, or withdrawn by a
@@ -1026,6 +1147,61 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const status=!complete?'incomplete':mapped.length?'deferred_not_applied':rec.absenceProven===true?'none_proven':'missing_mapping';
   const blocker=!scoped?'recovery_scope_missing':rec.complete!==true?'recovery_coverage_incomplete':mapped.length?'recovery_family_not_in_0064':rec.absenceProven===true?null:'recovery_mapping_missing';
   return recoveryResult({status,blocker,revision:rec.revision,mapped,sourceScope:scoped?rec.sourceScope:null});
+ }
+ // Read-only coverage proof of the mapped recovery records against the existing family. `covered_in_place`: every mapped cohort and intent is stored exactly, no other active intent of the Film exists (an unmapped or
+ // second active alias is `conflict_fenced`, never settled by a timestamp) and the stored revision has not moved behind the pinned one. A missing row, a moved lifecycle or an unreadable family are typed and never covered.
+ const RECOVERY_READ_MAX=50;
+ const COHORT_FIELDS=[['cohortId','cohort_id'],['idempotencyKey','idempotency_key'],['scopeHash','scope_hash'],['requestDigest','request_digest'],['mode','mode'],['filmCount','film_count'],['createdAt','created_at'],['expiresAt','expires_at']];
+ const INTENT_FIELDS=[['cohortId','cohort_id'],['filmId','film_id'],['canonicalFilmId','canonical_film_id'],['tmdb','tmdb'],['lid','lid'],['mode','mode'],['predictionToken','prediction_token'],['fingerprintToken','fingerprint_token'],['createdAt','created_at'],['expiresAt','expires_at']];
+ async function recoveryCoverage(filmId,recovery){
+  if(recovery.status==='none_proven'){
+   // an absence proof must not silently pass an unexpected active intent of this canonical Film in the destination family
+   try{
+    const active=(await batchRead([[READ_STATEMENTS.recoveryActiveOf,[filmId]]]))[0];
+    if(active.length)return {...recovery,status:'conflict_fenced',blocker:'recovery_unexpected_active_intent',receipt:false,coverage:{inPlace:false,aliases:active.map(r=>({cohortId:r.cohort_id,filmId:r.film_id}))}};
+   }catch(error){if(isBudgetError(error))throw error;return {...recovery,status:'unavailable',blocker:'recovery_family_unreadable',receipt:false};}
+   return recovery;
+  }
+  if(recovery.status!=='deferred_not_applied')return recovery;
+  const typed=(status,blocker,extra={})=>({...recovery,status,blocker,receipt:false,coverage:{inPlace:status==='covered_in_place',...extra}});
+  if(recovery.records.length>RECOVERY_READ_MAX)return typed('unavailable','recovery_coverage_too_large',{records:recovery.records.length});
+  let revision,intents,cohorts,active;
+  try{
+   const reads=[[READ_STATEMENTS.recoveryRevision,[]],[READ_STATEMENTS.recoveryActiveOf,[filmId]],...recovery.records.flatMap(({record})=>[[READ_STATEMENTS.recoveryIntentOf,[record.intent.cohortId,filmId]],[READ_STATEMENTS.recoveryCohortOf,[record.cohort.cohortId]]])];
+   const out=await batchRead(reads);
+   revision=out[0][0]?.revision;active=out[1];
+   intents=recovery.records.map((_,i)=>out[2+2*i][0]??null);cohorts=recovery.records.map((_,i)=>out[3+2*i][0]??null);
+  }catch(error){if(isBudgetError(error))throw error;return typed('unavailable','recovery_family_unreadable');}
+  if(!Number.isInteger(revision))return typed('unavailable','recovery_revision_unreadable');
+  // an active intent of this canonical Film that the source mapping does not carry, or two active spellings of it: fenced as evidence
+  const mappedActive=new Set(recovery.records.filter(({record})=>record.intent.state==='active').map(({record})=>record.intent.cohortId));
+  const aliases=active.filter(row=>!mappedActive.has(row.cohort_id)||active.length>1&&new Set(active.map(r=>r.film_id)).size>1);
+  const mismatch=[],missing=[],moved=[],illegal=[];
+  recovery.records.forEach(({record},i)=>{
+   const cohort=cohorts[i],intent=intents[i];
+   if(!cohort||!intent){missing.push(record.intent.cohortId);return;}
+   const bad=[...COHORT_FIELDS.filter(([a,b])=>(record.cohort[a]??null)!==(cohort[b]??null)).map(([a])=>'cohort.'+a),...INTENT_FIELDS.filter(([a,b])=>(record.intent[a]??null)!==(intent[b]??null)).map(([a])=>'intent.'+a)];
+   if(bad.length)mismatch.push({cohortId:record.intent.cohortId,fields:bad});
+   else{
+    // only a LEGAL forward transition is a move: an active row may have closed (cohort: active->cancelled; intent: active->settled|cancelled, closed_at set). A closed row is final: a reversed lifecycle or a changed
+    // closed_at/cancelled_at is a conflict, never a move.
+    const cohortSame=record.cohort.state===cohort.state&&(record.cohort.cancelledAt??null)===(cohort.cancelled_at??null);
+    const intentSame=record.intent.state===intent.state&&(record.intent.closedAt??null)===(intent.closed_at??null);
+    const cohortLegal=cohortSame||(record.cohort.state==='active'&&cohort.state==='cancelled'&&cohort.cancelled_at!=null);
+    const intentLegal=intentSame||(record.intent.state==='active'&&(intent.state==='settled'||intent.state==='cancelled')&&intent.closed_at!=null);
+    if(!cohortLegal||!intentLegal)illegal.push({cohortId:record.intent.cohortId,cohort:cohortSame?'same':cohortLegal?'forward':'illegal',intent:intentSame?'same':intentLegal?'forward':'illegal'});
+    else if(!cohortSame||!intentSame)moved.push(record.intent.cohortId);
+   }
+  });
+  const facts={storedRevision:revision,sourceRevision:recovery.revision};
+  if(aliases.length)return typed('conflict_fenced','recovery_active_alias_conflict',{...facts,aliases:aliases.map(r=>({cohortId:r.cohort_id,filmId:r.film_id}))});
+  if(mismatch.length)return typed('conflict_fenced','recovery_row_conflict',{...facts,mismatch});
+  if(illegal.length)return typed('conflict_fenced','recovery_lifecycle_conflict',{...facts,illegal});
+  if(missing.length)return typed('row_missing','recovery_row_missing',{...facts,missing});
+  if(revision<recovery.revision)return typed('revision_unproven','recovery_revision_behind',facts);
+  if(moved.length&&revision<=recovery.revision)return typed('conflict_fenced','recovery_lifecycle_conflict',{...facts,illegal:moved.map(cohortId=>({cohortId,reason:'moved_without_newer_revision'}))});
+  if(moved.length||revision>recovery.revision)return typed('moved_forward','recovery_family_moved',{...facts,moved});
+  return typed('covered_in_place',null,facts);
  }
  function recoveryResult({status,blocker,revision=null,mapped=[],sourceScope=null}){
   const recovery={status,blocker,receipt:false,sourceScope,mapped:mapped.length,revision,sourceKeys:mapped.flatMap(item=>item.sourceKeys).sort(),records:mapped.map(item=>({sourceKeys:[...item.sourceKeys].sort(),record:item.record}))};
@@ -1069,20 +1245,20 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const events=JSON.stringify([...new Set([...set.generations.map(g=>g.eventId),...(currentGenerationId?[currentGenerationId]:[])])]),hashes=JSON.stringify([...new Set(set.generations.map(g=>g.hash))]),film=JSON.stringify([filmId]);
   const reads=[[READ_STATEMENTS.films,[film]],[READ_STATEMENTS.redirects,[film]],[READ_STATEMENTS.pointers,[film]],
    [READ_STATEMENTS.versionsByIds,[filmId,ids]],[READ_STATEMENTS.assessmentsByIds,[filmId,ids]],[READ_STATEMENTS.generationsByIds,[filmId,events]],[READ_STATEMENTS.contentsByHashes,[filmId,hashes]],[READ_STATEMENTS.lineageByIds,[filmId,ids]],
-   [READ_STATEMENTS.retry,[film]],[READ_STATEMENTS.reconciliationByKeys,[filmId,JSON.stringify(reconciliationKeys)]]];
+   [READ_STATEMENTS.retry,[film]],[READ_STATEMENTS.reconciliationByKeys,[filmId,JSON.stringify(reconciliationKeys)]],...(decisionHistory?[[READ_STATEMENTS.decisionLatestByKeys,[filmId,JSON.stringify(reconciliationKeys)]]]:[])];
   // the same D1 allowance as a write (binds, SQL bytes, escaped literal bytes): a Film that does not fit is a typed stop, never a truncated read
   const problem=budgetProblem(reads);
   if(problem)return {problem};
-  const [films,redirects,pointers,versions,assessments,generations,contents,lineage,retry,reconciliation]=await batchRead(reads);
+  const [films,redirects,pointers,versions,assessments,generations,contents,lineage,retry,reconciliation,decisions=[]]=await batchRead(reads);
   const by=(rows,key)=>new Map(rows.map(row=>[row[key],row]));
-  const lists=[films,redirects,pointers,versions,assessments,generations,contents,lineage,retry,reconciliation];
+  const lists=[films,redirects,pointers,versions,assessments,generations,contents,lineage,retry,reconciliation,decisions];
   const readRows=lists.reduce((n,list)=>n+list.length,0),readBytes=lists.reduce((n,list)=>n+list.reduce((m,row)=>m+bytesOf(JSON.stringify(row)),0),0);
   // the MEASURED envelope of what actually came back, every projection included (owner, redirect and pointer too): keyed reads return at most one row per requested key, and the bytes stay within the import allowance
-  const keys=[1,1,1,JSON.parse(ids).length,JSON.parse(ids).length,JSON.parse(events).length,JSON.parse(hashes).length,JSON.parse(ids).length,1,reconciliationKeys.length];
+  const keys=[1,1,1,JSON.parse(ids).length,JSON.parse(ids).length,JSON.parse(events).length,JSON.parse(hashes).length,JSON.parse(ids).length,1,reconciliationKeys.length,reconciliationKeys.length];
   if(lists.some((list,at)=>list.length>keys[at]))return {problem:'rows'};
   if(readBytes>importReadBytes)return {problem:'bytes'};
   return {readRows,readBytes,exists:films.length===1,redirect:redirects[0]??null,pointer:pointers[0]?outcomeOf(pointers[0]):{state:'absent'},versions:by(versions,'version_id'),assessments:by(assessments,'version_id'),generations:by(generations,'generation_event_id'),contents:by(contents,'fingerprint_hash'),
-   lineage:by(lineage,'version_id'),retry:retry[0]??null,reconciliation:new Map(reconciliation.map(row=>[row.historical_key+'\u0000'+row.version_ref,row]))};
+   lineage:by(lineage,'version_id'),retry:retry[0]??null,reconciliation:new Map(reconciliation.map(row=>[row.historical_key+'\u0000'+row.version_ref,row])),decisions:new Map(decisions.map(row=>[row.historical_key+'\u0000'+row.version_ref,row]))};
  }
 
  // Plans one Film's import as statements. It writes nothing. `holders` are the stored facts the comparator decided on and `reconciled` its output (see `historicalImportSetOf`); `expected` is the pointer the caller read.
@@ -1128,7 +1304,9 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   if(read.problem)return refuse('payload_too_large','film_read_'+read.problem);
   const stale=ownerRefusal({redirect:read.redirect,exists:read.exists,pointer:read.pointer},expected);
   if(stale)return stale;
-  const body=[],decisionChanged=[],rows={fingerprint:0,generation:0,invalidation:0,version:0,assessment:0,lineage:0,pointer:0,retry:0,reconciliation:0},reused={fingerprint:0,generation:0,version:0,assessment:0,lineage:0,retry:0,reconciliation:0};
+  // G4-A: the mapped recovery records are PROVEN against the existing 0024 family (read-only, never replayed into it); the family stays the one authority and legacy serving is untouched.
+  const recoveryProof=await recoveryCoverage(filmId,control.recovery);
+  const body=[],decisionChanged=[],rows={fingerprint:0,generation:0,invalidation:0,version:0,assessment:0,lineage:0,pointer:0,retry:0,reconciliation:0,decision:0},reused={fingerprint:0,generation:0,version:0,assessment:0,lineage:0,retry:0,reconciliation:0};
   const decision=set.decision,chosen=set.versions.find(v=>v.klass==='chosen')??null;
   // ---- content, then occurrences: exact replay or collision, forward-only invalidation
   const contentDone=new Set();
@@ -1159,8 +1337,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
      [filmId,v.versionId,v.row.predicted_rating,v.row.probability_4plus,v.row.confidence,v.row.profile_version,v.row.profile_hash,v.row.prediction_prompt_version,v.row.run_id,v.row.generated_at,v.row.bound_fingerprint_generation_id,v.row.bound_fingerprint_hash,v.row.bound_fingerprint_schema_version,v.row.payload_json,v.row.payload_sha256,at]]);rows.version++;
     if(v.assessmentJson!==null){body.push(['INSERT INTO film_prediction_assessment (film_id,version_id,assessment_json,created_at) VALUES (?,?,?,?)',[filmId,v.versionId,v.assessmentJson,at]]);rows.assessment++;}
    }
-   // a chosen version is never also a replaced one: lineage is immutable, so an earlier lineage row for it is a conflict for the owner, not something to overwrite
-   if(v.klass==='chosen'&&read.lineage.has(v.versionId))return refuse('lineage_conflict',v.versionId);
+   // G5-A: a displaced proven version may win again (A to B to A). Its lineage row is immutable history and stays; the non-current history a reader returns excludes the version the pointer holds.
   }
   // ---- the pointer: only the transitions the reconciler owns. Anything else is a typed hold, never a guess.
   const lineage=new Map();   // versionId -> {reason, detail}: the replaced and the non-chosen versions
@@ -1226,7 +1403,9 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   // ---- lineage (after the pointer move: the schema refuses a lineage row for the current version)
   for(const [versionId,item] of [...lineage].sort((a,b)=>cmp(a[0],b[0]))){
    const detailJson=canon(item.detail),stored=read.lineage.get(versionId);
-   if(stored){if(stored.reason!==item.reason||evidenceKey(stored.detail_json)!==evidenceKey(detailJson))return refuse('idempotency_collision','lineage');reused.lineage++;continue;}
+   // G5-A: with the decision history installed the lineage row is the immutable FIRST statement of why the version stopped being current; a later, different relation (it is displaced again, by another winner) is a later
+   // append-only DECISION, never a collision and never a rewrite of this row. Without the history table the original strictness stays.
+   if(stored){if(!decisionHistory&&(stored.reason!==item.reason||evidenceKey(stored.detail_json)!==evidenceKey(detailJson)))return refuse('idempotency_collision','lineage');reused.lineage++;continue;}
    body.push(['INSERT INTO film_prediction_lineage (film_id,version_id,replaced_at,reason,detail_json) VALUES (?,?,?,?,?)',[filmId,versionId,at,item.reason,detailJson]]);rows.lineage++;
   }
   // ---- retry or hold control state
@@ -1244,10 +1423,21 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
     // The identity of the observed SOURCE is immutable: the same historical reference naming other bytes is a collision. The DECISION columns are the comparator's classification at the time of the observation; a row has no
     // decision dimension in its key and is never rewritten, so a later different decision (new evidence moved the pointer) is carried by the pointer and the lineage rows and REPORTED here, never silently dropped.
     if(stored.kind!==row.kind||(stored.content_hash??null)!==row.content_hash||(stored.source_object_key??null)!==row.source_object_key)return refuse('idempotency_collision','reconciliation_source');
-    const sameDecision=['classification','reason','version_id','generation_event_id','comparator_version'].every(key=>(stored[key]??null)===(row[key]??null))&&evidenceKey(stored.explanation_json)===evidenceKey(row.explanation_json);
-    // Same classification, reason and version: only provenance detail (event reference or explanation) moved, e.g. a forward-only invalidation of the occurrence; the stored observation stands.
-    if(sameDecision||(['classification','reason','version_id'].every(key=>(stored[key]??null)===(row[key]??null))))reused.reconciliation++;
-    else decisionChanged.push({historicalKey:row.historical_key,versionRef:row.version_ref,kind:row.kind,stored:{classification:stored.classification,reason:stored.reason},decided:{classification:row.classification,reason:row.reason}});
+    // G5-A: the effective decision of a source is its highest appended decision, else the first observation. A different later decision is APPENDED (decisionHistory), never written over the observation; without the
+    // history table it stays the typed block below.
+    const effective=read.decisions.get(row.historical_key+'\u0000'+row.version_ref)??stored;
+    const sameDecision=['classification','reason','version_id','generation_event_id','comparator_version'].every(key=>(effective[key]??null)===(row[key]??null))&&evidenceKey(effective.explanation_json)===evidenceKey(row.explanation_json);
+    // Same classification, reason and version: only provenance detail (event reference or explanation) moved, e.g. a forward-only invalidation of the occurrence; the effective decision stands.
+    if(sameDecision||(['classification','reason','version_id'].every(key=>(effective[key]??null)===(row[key]??null))))reused.reconciliation++;
+    else if(decisionHistory){
+     const last=read.decisions.get(row.historical_key+'\u0000'+row.version_ref)?.decision_seq??0;
+     // the observed highest sequence is guarded exactly: a concurrent decision moves it and the whole batch aborts
+     if(last>0)body.push(cas('SELECT COUNT(*) FROM film_prediction_reconciliation_decision WHERE film_id=? AND historical_key=? AND version_ref=? AND decision_seq=?',[filmId,row.historical_key,row.version_ref,last]));
+     else body.push(cas('SELECT 1-COUNT(*) FROM film_prediction_reconciliation_decision WHERE film_id=? AND historical_key=? AND version_ref=?',[filmId,row.historical_key,row.version_ref]));
+     body.push(['INSERT INTO film_prediction_reconciliation_decision (film_id,historical_key,version_ref,decision_seq,classification,reason,version_id,generation_event_id,comparator_version,explanation_json,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      [filmId,row.historical_key,row.version_ref,last+1,row.classification,row.reason,row.version_id,row.generation_event_id,row.comparator_version,row.explanation_json,at]]);rows.decision++;
+    }
+    else decisionChanged.push({historicalKey:row.historical_key,versionRef:row.version_ref,kind:row.kind,stored:{classification:effective.classification,reason:effective.reason},decided:{classification:row.classification,reason:row.reason}});
     continue;
    }
    body.push(['INSERT INTO film_prediction_reconciliation (film_id,historical_key,version_ref,kind,content_hash,source_object_key,classification,reason,version_id,generation_event_id,comparator_version,explanation_json,recorded_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -1268,7 +1458,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   const budget=budgetProblem([...importFence,...guards,...bodyOut]);
   if(budget)return refuse('payload_too_large',budget);
   const accounting={reads:10,readRows:read.readRows,readBytes:read.readBytes,statements:statements.length,bytes:statements.reduce((sum,item)=>sum+statementBytes(item),0),rows,reused,decisionChanged:decisionChanged.length,evidenceOnly:set.evidenceOnly.length,fenced:set.fenced.length};
-  return {ok:true,outcome:body.length?'planned':'replay',wrote:false,filmId,decision,fence:importFence,guards,operationDigest:operation.pin.digest,body:bodyOut,statements,expected,accounting,decisionChanged,holds,evidenceOnly:set.evidenceOnly,fenced:set.fenced,recovery:control.recovery};
+  return {ok:true,outcome:body.length?'planned':'replay',wrote:false,filmId,decision,fence:importFence,guards,operationDigest:operation.pin.digest,body:bodyOut,statements,expected,accounting,decisionChanged,holds,evidenceOnly:set.evidenceOnly,fenced:set.fenced,recovery:recoveryProof};
  }
  // Plans and commits ONE Film in its own guarded batch. A refusal leaves no row; an exact replay writes nothing; an uncertain receipt (`unavailable`) is read back by the caller and never retried here.
  async function importHistorical(input){
@@ -1296,7 +1486,7 @@ export function createFilmPredictionRepository(db,{now=()=>new Date().toISOStrin
   return many('SELECT v.film_id AS film_id, v.version_id AS version_id, v.payload_sha256 AS payload_sha256, v.run_id AS run_id FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\')',[JSON.stringify(pairs)]);
  }
  const versionPairsCountGuard=(pairs,count)=>cas('SELECT (SELECT count(*) FROM json_each(?) j JOIN film_prediction_version v ON v.film_id=json_extract(j.value,\'$[0]\') AND v.version_id=json_extract(j.value,\'$[1]\'))=?',[JSON.stringify(pairs),count]);
- return {readVersionPairs,versionPairsCountGuard,readCurrent,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
+ return {readVersionPairs,versionPairsCountGuard,readCurrent,readRecoveryState,recoveryWitnessStatements,recoveryBaselineProof,recoveryRevisionFence,readDurableDigests,readArtifactWitness,seedArtifactWitness,artifactWitnessAdvance,readState,readViewFacts,readFooterFacts,readPopulation,readMoodPage,readViewPage,readFilm,readVersion,readGeneration,readGenerationsByContent,readLineage,readLineageFacts,readGenerationFacts,readRetry,readReconciliation,readProfile,
   recordGeneration,commitVersion,invalidateGeneration,markConflict,appendLineage,recordReconciliation,saveRetry,clearRetry,saveProfile,planHistoricalImport,importHistorical};
 }
 
@@ -1424,7 +1614,8 @@ export function historicalImportSetOf({filmId,holders,reconciled,identity=null})
  if(!text(filmId)||!filmId.startsWith('film:'))return bad('invalid_input','film_id');
  if(!Array.isArray(holders)||!plainObject(reconciled)||!plainObject(reconciled.result)||!Array.isArray(reconciled.records))return bad('invalid_input','import_source');
  // the pinned identity is MANDATORY: the historical spellings the trusted resolver proved to be this Film (never derived from the untrusted payloads themselves)
- if(!Array.isArray(identity?.spellings)||!identity.spellings.length)return bad('invalid_input','identity_spellings_required');
+ // spellings prove holder payloads belong to the Film: a Film with NO holders (a canonical-only recovery or retry Film) genuinely has none, and none is invented
+ if(!Array.isArray(identity?.spellings)||(!identity.spellings.length&&holders.length))return bad('invalid_input','identity_spellings_required');
  const result=reconciled.result;
  if(!['chosen','unresolvable','unproven'].includes(result.outcome))return bad('import_unavailable',String(result.reason??result.outcome));
  if(!integer(result.comparatorVersion,1))return bad('invalid_input','comparator_version');
@@ -1553,6 +1744,6 @@ export function composeImportPlans(plans,{operation:supplied}={}){
  const allowance=bound.operation.limits?.maxWriteStatements;
  if(allowance!==undefined&&statements.length+ACK_BATCH_STATEMENTS>allowance)throw new FilmPredictionError('payload_too_large','composed_statements');
  // Recovery is evidence only here: the composed batch can NEVER support a recovery coverage claim or a baseline/closure receipt (G4 owns applying the recovery family), whatever statuses the plans carry.
- const recovery={claimable:false,owner:'G4',statuses:Object.fromEntries(plans.map(plan=>[plan.filmId,plan.recovery?.status??'not_supplied']))};
+ const PROVEN=['covered_in_place','none_proven'],recovery={claimable:plans.length>0&&plans.every(plan=>PROVEN.includes(plan.recovery?.status)),owner:'G4',statuses:Object.fromEntries(plans.map(plan=>[plan.filmId,plan.recovery?.status??'not_supplied']))};
  return {statements,films,operationDigest,recovery,accounting:{statements:statements.length,bytes:statements.reduce((sum,item)=>sum+statementBytes(item),0)}};
 }
