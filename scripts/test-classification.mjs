@@ -2082,6 +2082,9 @@ export const FILES={
  "film-search-index-schema-states.mjs": {
   "suite": "core"
  },
+ "film-search-index-skip.mjs": {
+  "suite": "core"
+ },
  "film-search-writer-inventory.mjs": {
   "suite": "core"
  },

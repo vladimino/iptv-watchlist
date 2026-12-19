@@ -16,11 +16,15 @@
 //   name's name_id and src_mask. sort: the normalized display title, else the normalized original title, else an unnamed Film (sorts last by film_id).
 //   The result is a pure function of the name set: the same input always gives the same rows in the same order, so a rebuild from authority is reproducible.
 // planFilmSearchReplace(rows) -> [{sql, params}]
-//   The unit replacement of one Film (the maintenance primitive of every writer): delete its term rows, delete its sort row, insert the new sort row, insert the
+//   The unit replacement of one Film (the maintenance primitive when the stored unit is missing, stale or different): delete its term rows, delete its sort row, insert the new sort row, insert the
 //   term rows in chunks. The statements are fixed SQL with `?` placeholders, so the bound text never lengthens the SQL (D1_MAX_STATEMENT_BYTES is checked for every
 //   returned statement and is never the binding limit). Chunks respect the one provider limit that does bind, 100 bound parameters. A single bound string above
 //   D1_MAX_ROW_BYTES (the documented D1 string and row size, to be re-verified live before S3) is refused with a typed RangeError for every statement of the plan
 //   (the sort row included); nothing is truncated and no other cap is imposed, so a representable title is never rejected by an invented bound.
+// planFilmSearchKeepConditions(rows) -> [{sql, params}]
+//   AIR-966: when the stored unit already equals `rows`, the writer asserts that exact image in the same fenced batch and writes no term or sort row.
+//   Each `sql` is a boolean CONDITION for the caller's fence builder, not a standalone statement. COUNT plus every expected term plus the sort row is exact:
+//   an extra stored term raises the count. Chunks stay inside the provider statement-byte limit.
 import {normalizeFilmSearchText} from './film-search.js';
 
 export const FILM_SEARCH_SRC_TITLE = 1;
@@ -114,6 +118,40 @@ function checked(sql, params) {
     if (row > D1_MAX_ROW_BYTES) throw new RangeError('film_search_index_row_too_large');
   }
   return {sql, params};
+}
+
+const KEEP_CHUNK_BYTES = 40000;
+const KEEP_TERM_CONDITION = "NOT EXISTS (SELECT 1 FROM json_each(?) e WHERE NOT EXISTS (SELECT 1 FROM film_search_term s WHERE s.film_id=? AND s.kind=json_extract(e.value,'$.kind') AND s.term=json_extract(e.value,'$.term') AND s.name_id=json_extract(e.value,'$.nameId') AND s.src_mask=json_extract(e.value,'$.srcMask')))";
+
+export function filmSearchUnitExact(stored, expected) {
+  const key = row => row.kind + '\u0000' + row.term + '\u0000' + Number(row.nameId ?? row.name_id) + '\u0000' + Number(row.srcMask ?? row.src_mask);
+  const want = expected.terms.map(key).sort();
+  const have = (stored?.terms || []).map(key).sort();
+  const sort = stored?.sort;
+  const sortSame = !!sort && String(sort.sortKey ?? sort.sort_key) === expected.sort.sortKey && Number(sort.unnamed) === expected.sort.unnamed;
+  return want.length === have.length && want.every((item, index) => item === have[index]) && sortSame;
+}
+
+export function planFilmSearchKeepConditions(rows) {
+  const {filmId, terms, sort} = rows;
+  const plan = [checked('(SELECT COUNT(*) FROM film_search_term WHERE film_id = ?)=?', [filmId, terms.length])];
+  let part = [], size = 2;
+  const emit = () => {
+    if (!part.length) return;
+    plan.push(checked(KEEP_TERM_CONDITION, [JSON.stringify(part), filmId]));
+    part = [];
+    size = 2;
+  };
+  for (const term of terms) {
+    const image = {kind: term.kind, term: term.term, nameId: term.nameId, srcMask: term.srcMask};
+    const bytes = utf8Bytes(JSON.stringify(image)) + 1;
+    if (part.length && size + bytes > KEEP_CHUNK_BYTES) emit();
+    part.push(image);
+    size += bytes;
+  }
+  emit();
+  plan.push(checked('EXISTS (SELECT 1 FROM film_search_sort WHERE film_id = ? AND sort_key = ? AND unnamed = ?)', [filmId, sort.sortKey, sort.unnamed]));
+  return plan;
 }
 
 export function planFilmSearchReplace(rows) {

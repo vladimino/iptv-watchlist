@@ -17,7 +17,7 @@
 // display title is absent, the conflicting values are indexed nowhere as a title and no lower tier replaces them); otherwise the stored reviewed/automatic inputs of the Film plus the
 // rows THIS write adds (`localization`: the written automatic sources and the written dimension row) go through the same `resolveLocalization` the projection and the writers use.
 import {database,failed,many,readAuthority} from './film-person-authority.js';
-import {filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexRemoval,planFilmIndexUnit,planFilmIndexUnitsPacked,readFilmNameInputs} from './film-search-index-writer.js';
+import {filmSearchIndexSchemaState,isMergedRowOverflow,mergedNameStatements,nameInputsAfter,planFilmIndexMaintained,planFilmIndexRemoval,planFilmIndexUnitsPacked,readFilmNameInputs,readFilmSearchStoredUnit} from './film-search-index-writer.js';
 import {localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle} from './localization-resolution.js';
 import {EVIDENCE_PROOF_EDGES,EVIDENCE_PROOF_LINKS,EVIDENCE_READ_IDS,EVIDENCE_READ_PAGE,ownerEvidenceStatements,readOwnerReviewToken} from './film-owner-evidence.js';
 
@@ -65,13 +65,16 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  if(state!=='present')throw failed('film_search_index_schema_inconsistent');
  // UNBOUNDED evidence: the projection-only fan-in, entry and depth bounds are not Film invariants, so a general writer never refuses an unrelated edit because of them.
  const token=proven||await readOwnerReviewToken(env,id,{bounded:false});
- let names,dimensions,sources;
+ let names,dimensions,sources,stored=null;
  try{
   // `facts` (AIR-877 S4, the reconciler's read-only classification and apply planning): the stored original title, aliases, localization dimension row and source rows of THIS Film the
   // CALLER already read in the same unit (one batch next to the stored index image), so they are not read a second time. The caller owns their freshness exactly as it owns `token`:
   // the apply batch re-asserts the pre-image and the revision, and nothing is carried between units. Rows keep the DIMENSION_SQL / SOURCE_SQL shape (an `id` column).
-  if(facts)names={exists:true,originalTitle:facts.originalTitle??null,aliases:facts.aliases.map(row=>({kind:row.kind,value:row.value}))},dimensions=facts.dimensions,sources=facts.sources;
-  else [names,dimensions,sources]=await Promise.all([readFilmNameInputs(db,id),many(db,DIMENSION_SQL,[id]),many(db,SOURCE_SQL,[id])]);
+  // `facts.storedUnit` (AIR-966): the stored term rows and sort row the caller already read, so the skip decision does not read them again.
+  if(facts){
+   names={exists:true,originalTitle:facts.originalTitle??null,aliases:facts.aliases.map(row=>({kind:row.kind,value:row.value}))};dimensions=facts.dimensions;sources=facts.sources;
+   stored=facts.storedUnit??await readFilmSearchStoredUnit(db,id);
+  }else [names,dimensions,sources,stored]=await Promise.all([readFilmNameInputs(db,id),many(db,DIMENSION_SQL,[id]),many(db,SOURCE_SQL,[id]),readFilmSearchStoredUnit(db,id)]);
  }catch(error){throw failed('film_person_unavailable',error);}
  // `pending.keepOriginalTitle` (AIR-808 S3.5, the admission writers): `original_title=COALESCE(film.original_title,excluded.original_title)` keeps ANY stored non-null title, an exact empty string
  // included, and only fills a missing one; the other writers replace the stored title (`COALESCE(excluded,stored)`).
@@ -80,9 +83,9 @@ export async function planFilmSearchIndexUnit(env,{id,assertSql,pending={},local
  if(pending.keepOriginalTitle!==true&&pending.originalTitle==='')after.originalTitle='';
  const {title,tier}=displayTitleOf(id,rowsAfter(id,{dimensions,sources},localization),token,policy);
  let unit;
- try{unit=planFilmIndexUnit({filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases});}
- catch(error){throw failed('film_search_index_unplannable',error);}
- return {statements:[...(proven?[]:ownerEvidenceStatements(token,assertSql)),...unit.statements.map(item=>[item.sql,item.params])],rows:unit.rows,tier,token};
+ try{unit=await planFilmIndexMaintained(db,{filmId:id,displayTitle:title,originalTitle:after.originalTitle,aliases:after.aliases},assertSql,stored);}
+ catch(error){throw failed(error instanceof TypeError||error instanceof RangeError?'film_search_index_unplannable':'film_person_unavailable',error);}
+ return {statements:[...(proven?[]:ownerEvidenceStatements(token,assertSql)),...unit.statements.map(item=>[item.sql,item.params])],rows:unit.rows,tier,token,skipped:unit.skipped};
 }
 
 
@@ -136,8 +139,8 @@ export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localiza
  const {title,tier}=displayTitleOf(to,{dimensions,sources:mergedSourceRows(to,sourcesFrom,sourcesTo)},union,policy);
  const aliases=[...namesTo.aliases,...namesFrom.aliases].map(item=>item.value).concat(preserved.aliases.map(item=>item.value));
  let unit;
- try{unit=planFilmIndexUnit({filmId:to,displayTitle:title,originalTitle:namesTo.originalTitle,aliases});}
- catch(error){throw failed('film_search_index_unplannable',error);}
+ try{unit=await planFilmIndexMaintained(db,{filmId:to,displayTitle:title,originalTitle:namesTo.originalTitle,aliases},assertSql);}
+ catch(error){throw failed(error instanceof TypeError||error instanceof RangeError?'film_search_index_unplannable':'film_person_unavailable',error);}
  const pair=item=>[item.sql,item.params];
  return {
   proof:[...ownerEvidenceStatements(tokenFrom,assertSql),...ownerEvidenceStatements(tokenTo,assertSql)],
@@ -145,7 +148,7 @@ export async function planFilmSearchMergeUnit(env,{from,to,at,assertSql,localiza
   touched:preserved.aliases,
   removal:planFilmIndexRemoval(from).map(pair),
   unit:unit.statements.map(pair),
-  rows:unit.rows,tier,tokens:{from:tokenFrom,to:tokenTo},
+  rows:unit.rows,tier,tokens:{from:tokenFrom,to:tokenTo},skipped:unit.skipped,
  };
 }
 
@@ -267,7 +270,7 @@ export async function planOwnerIndexUnits(env,{assertSql,rows,generation,policy}
  const revisions=new Map();
  try{for(const part of ownerChunks(films,EVIDENCE_READ_IDS))for(const row of await many(db,`SELECT id,revision FROM canonical_revision WHERE kind='film' AND id IN (${ownerMarks(part)})`,part))revisions.set(row.id,Number(row.revision));}
  catch(error){throw failed('film_person_unavailable',error);}
- const unitRows=[],links=[],edges=[];
+ const unitRows=[],plannedUnits=[],links=[],edges=[];
  for(const id of films){
   // the closure and the CURRENT (before) rows come from the one unbounded reader; the token the resolver sees carries the AFTER rows of the same links at the new generation
   const current=await readOwnerReviewToken(env,id,{bounded:false});
@@ -277,6 +280,7 @@ export async function planOwnerIndexUnits(env,{assertSql,rows,generation,policy}
   const token={generation,links:current.links,rows:rowsAfter.map(row=>({sourceKey:row.source_key,link:row.identity_link,payload:row.payload_json})),values:current.links.flatMap(link=>byLink.get(link)||[]),edges:current.edges};
   const planned=await planFilmSearchIndexUnit(env,{id,assertSql,token,policy});
   unitRows.push(planned.rows);
+  plannedUnits.push(planned);
   links.push(...current.links);
   edges.push(...current.edges);
  }
@@ -293,7 +297,10 @@ export async function planOwnerIndexUnits(env,{assertSql,rows,generation,policy}
  for(const part of ownerChunks(edges,EVIDENCE_PROOF_EDGES))proofs.push([assertSql(`(SELECT COUNT(*) FROM film_redirect WHERE (from_id,to_film_id) IN (VALUES ${part.map(()=>'(?,?)').join(',')}))=?`),[...part.flat(),part.length]]);
 
  let units;
- try{units=planFilmIndexUnitsPacked(unitRows);}
+ try{
+  // AIR-966: when every affected Film already stores the planned unit, assert those images and write no packed replace. Any missing, stale or changed unit keeps the packed replacement of the whole affected set.
+  units=plannedUnits.length&&plannedUnits.every(item=>item.skipped===true)?plannedUnits.flatMap(item=>item.statements.filter(([sql])=>/film_search_/.test(sql)).map(([sql,params])=>({sql,params}))):planFilmIndexUnitsPacked(unitRows);
+ }
  catch(error){throw failed('film_search_index_unplannable',error);}
  return {proofs,units:units.map(item=>[item.sql,item.params]),films};
 }
