@@ -1,6 +1,6 @@
 # AIR-764 — current-main offline peak-memory remesure of the canonical Person readers
 
-19 Dec 2026. Offline. Synthetic data only. No production read or write, no remote binding or credential, no deployment, flag, migration or Task. `person_reader.ready` stays false. This is not production acceptance. Card [AIR-764](https://trello.com/c/wrfVmBBM). The [18 Dec matrix](air-764-peak-memory-workerd-2026-12-18.md) remains the previous current-main measurement and is not this slice's proof. The [16 Dec matrix](air-764-peak-memory-workerd-2026-12-16.md) remains historical.
+19 Dec 2026. Offline. Synthetic data only. No production read or write, no remote binding or credential, no deployment, flag, migration or Task. `person_reader.ready` stays false. This measurement is not production acceptance. Card [AIR-764](https://trello.com/c/wrfVmBBM). The owner closed the peak-memory gate on 19 Dec 2026 22:32 Madrid ([comment 6b26f7f30e2a604584ac95fb](https://trello.com/c/wrfVmBBM#comment-6b26f7f30e2a604584ac95fb)): the gate closes if the sampled accounted floor is below 128 MB. On the merged cases the maximum `peakAccountedMiB` is 125.3 and all 13 cells are below 128. The sampled floor is not the in-request isolate peak, and committed heap was above 128. G8 stays open. The [18 Dec matrix](air-764-peak-memory-workerd-2026-12-18.md) remains the previous current-main measurement and is not this slice's proof. The [16 Dec matrix](air-764-peak-memory-workerd-2026-12-16.md) remains historical.
 
 Measured tree: `main` `9a46ee60c5f7ed920a33c3b7c1059b75cd64f616`. Entry `dist/server/workflow-entry.js` digest `176aec395ea50bad`, `dist/server/index.js` digest `38e40da9b29b463c` (prefixes of sha256). wrangler 4.151.1, workerd 1.20261012.1, `compatibility_date` 2026-10-18, Node v22.24.0. Strict config: production vars `PREDICTION_DB_REQUIRED=on` and `RATINGS_DB_REQUIRED=on`, six Workflow bindings, local D1 and R2 only.
 
@@ -8,7 +8,7 @@ After this matrix finished, `origin/main` moved to `ec5cb9cc86134b4ddc37e0514cba
 
 ## Question
 
-The open gate is production-shaped peak memory for the 1,100-film watchlist and the populated programme cast, including concurrent page reads. This slice remesures that gate on the pinned tree, re-reads the Cloudflare isolate limit, and tries to observe or conservatively bound the in-request isolate peak. It does not change the reader, caps, response shape, `person_reader.ready`, G8, cutover, flags, Tasks or migrations.
+The gate is production-shaped peak memory for the 1,100-film watchlist and the populated programme cast, including concurrent page reads. This slice remesured that gate on the pinned tree, re-read the Cloudflare isolate limit, and tried to observe or conservatively bound the in-request isolate peak. It did not change the reader, caps, response shape, `person_reader.ready`, G8, cutover, flags, Tasks or migrations. The later owner close uses the sampled accounted floor against 128 MB; that close is recorded below.
 
 ## Isolate limit, re-read 19 Dec 2026
 
@@ -76,7 +76,7 @@ Same command, same dump, same rebuilt entry digest `176aec395ea50bad` and index 
 | 2 | 96.6 | 100.5 | 141.6 | 12 | 3,358 |
 | 3 | 112.9 | 117.0 | 147.2 | 12 | 3,389 |
 
-Repeat sampled floor: 96.6–114.0 MiB used, 100.5–119.4 MiB accounted, 141.6–155.8 MiB committed. The first-matrix isolate of the same case recorded 119.9 / 125.3 / 152.6. Sampled heap remains a floor. The highest sampled accounted figure of these four isolates is 125.3 MiB, below the re-read 128 MB isolate figure. Committed heap on these isolates is 141.6–155.8 MiB. The true in-request peak is unobserved and can only be higher than a floor. No pass threshold is declared.
+Repeat sampled floor: 96.6–114.0 MiB used, 100.5–119.4 MiB accounted, 141.6–155.8 MiB committed. The first-matrix isolate of the same case recorded 119.9 / 125.3 / 152.6. Sampled heap remains a floor. The highest sampled accounted figure of these four isolates is 125.3 MiB, below the re-read 128 MB isolate figure. Committed heap on these isolates is 141.6–155.8 MiB. The true in-request peak is unobserved and can only be higher than a floor. This measurement slice declared no pass threshold. The later owner close uses the sampled accounted floor against 128 MB.
 
 Response bytes: canonical e6 programme 4,007,669 and watchlist 2,511,361; dense50 programme 10,005,028 and watchlist 5,931,021; legacy programme 681,480 and watchlist 656,761 on both fixtures. Ids hash `5686f8c192b1` on every list. Canonical e6 cast hash `2ba201dc9f9b`, dense50 `5f578e69ac40`, legacy `1fdd492e1dc5`. Finds bytes 1,582 canonical / 1,476 legacy.
 
@@ -87,20 +87,25 @@ RSS moved throughout each request (longest RSS gap 11 ms on a single canonical r
 ## Reading
 
 1. On the representative e6 fixture, canonical costs more than legacy on the same bundle: programme alone 73.5 used / 75.6 accounted against 41.5 / 42.7; six overlapping requests 96.6–114.0 / 100.5–119.4 on the repeat isolates against 70.6 / 73.7.
-2. The six-request canonical e6 sampled floor of this pin is 96.6–114.0 MiB used and 100.5–119.4 MiB accounted on the three repeat isolates, with the first-matrix isolate at 119.9 / 125.3. Those accounted figures sit below the re-read 128 MB isolate figure. They are floors. Committed heap on the same isolates was 141.6–155.8 MiB. Local workerd has no cap. No threshold is declared.
+2. The six-request canonical e6 sampled floor of this pin is 96.6–114.0 MiB used and 100.5–119.4 MiB accounted on the three repeat isolates, with the first-matrix isolate at 119.9 / 125.3. Those accounted figures sit below the re-read 128 MB isolate figure. They are floors. Committed heap on the same isolates was 141.6–155.8 MiB. Local workerd has no cap. This measurement slice declared no threshold. The later owner close uses the sampled accounted floor against 128 MB.
 3. dense50 raises the single-route floor further (programme 88.4 used / 147.7 committed). Its six-request used floor (100.2) sits inside the e6 six-request used range, with a 3.7 s sample gap and one missed inspector sample, so that cell is a weaker floor, not a lower peak.
 4. Process RSS on the six canonical e6 isolates reached 754.1–780.5 MiB from a 192 MiB fresh process. RSS is not compared with 128 MB.
 
-The peak-memory gate stays open. The in-request isolate peak was not bounded. `person_reader.ready` stays false. No reader, cap, response shape or registry change is made in this slice. G8 stays with Predictions.
+The in-request isolate peak was not bounded. `person_reader.ready` stays false. No reader, cap, response shape or registry change is made in this slice. G8 stays with Predictions.
 
-## Owner choices — named, not chosen
+## Owner close — 19 Dec 2026 22:32 Madrid
 
-The in-request peak is still unobserved, so this slice stops here. These choices remain material. This evidence does not pick them.
+The owner closed the peak-memory gate ([AIR-764 comment 6b26f7f30e2a604584ac95fb](https://trello.com/c/wrfVmBBM#comment-6b26f7f30e2a604584ac95fb)). Criterion: the gate closes if the sampled accounted floor is below 128 MB. On the merged cases of this matrix, maximum `peakAccountedMiB` is 125.3 (canonical E6, six requests, first-matrix isolate). The other 12 cells are lower. All 13 cells are `ok:true` and below 128. On that criterion the peak-memory gate is closed.
 
-1. **Close criterion.** Which figure is compared with the isolate limit (in-request isolate peak, sampled accounted floor, committed heap, or another declared metric), and what margin, if any, is required.
-2. **Unobserved interior.** Whether a conservative bound is acceptable, or whether the gate stays open until a bound exists.
-3. **dense50.** Whether the 50-credit stress fixture is inside the gate, or only the representative E6 1,100-film cohort named by the runbook.
-4. **Product shape.** Any later proposal to lower a cap, shrink the embedded cast, or change the response to save memory.
+The remaining limit stays recorded: the sampled floor is not the in-request isolate peak, and committed heap was above 128. Concurrent canonical committed figures on this matrix are 141.6–155.8 MiB on the E6 six-request isolates and 178.4 MiB on dense50 six requests. Closing the gate does not flip `person_reader.ready`, does not close G8, and does not authorize cutover.
+
+## Owner choices after the close
+
+The close criterion is chosen: sampled accounted floor below 128 MB. The other named choices were not required to close this gate and remain unchosen:
+
+1. **Unobserved interior.** The in-request isolate peak is still unobserved. The owner accepted the sampled accounted floor as the close figure, with that limit recorded.
+2. **dense50.** The 50-credit stress cell is included in the 13 merged cases; its accounted floor is 90.1 / 102.5, below 128.
+3. **Product shape.** Any later proposal to lower a cap, shrink the embedded cast, or change the response to save memory.
 
 ## Limits
 
