@@ -1096,6 +1096,9 @@ export const FILES={
  "personal-consumers.mjs": {
   "suite": "core"
  },
+ "personal-consumer-route.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-settings.mjs": {
   "suite": "core"
  },

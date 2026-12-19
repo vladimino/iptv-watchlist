@@ -627,7 +627,7 @@ function withCompletedShows(film,completed,programmeRunId,completedOnly){
  const shows=film.tmdbId==null?[]:dedupeShows(completed?.get(String(film.tmdbId))||[]);
  return {...film,shows,showsProgrammeRunId:programmeRunId};
 }
-function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false,collectCandidates=null}){
+function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,programmeRunId,pinned,completedOnly=false,now,titleExclusion={state:'unavailable',keys:null},freshness=strictFreshness(profile),watchedMarkEnabled=false,collectCandidates=null,personalExcluded=null}){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,excluded=new Set(),posterFor=catalogPosters(metadata),posterSource=new Map(),orderOf=new Map();
  for(const film of [...(programme?.films||[]),...(watchlist?.films||[])]){if(film?.id!=null)excluded.add(String(film.id));if(film?.tmdbId)excluded.add('tmdb:'+String(film.tmdbId));}
  const bridge={index,metadata,watchlist,programme,catalog},consumedTmdb=catalogConsumedTmdb(bridge),watchlistTmdb=catalogWatchlistTmdb(bridge);
@@ -642,7 +642,9 @@ function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,pr
   if(excluded.has(id)||excluded.has(identity))continue;
   const item=index?.[id];
   // Watched or rated, under this id or any id of the same TMDB film: never offered, so a prediction never stands in for a rating.
-  if(catalogConsumed(item)||catalogWatchlistFact(item)||consumedTmdb.has(String(film.tmdbId))||watchlistTmdb.has(String(film.tmdbId)))continue;
+  // After Stage A is open at its flip generation the I2 exclusions replace these two Personal terms; programme and Watchlist membership stay.
+  if(personalExcluded){if(personalExcluded.has(id)||personalExcluded.has('tmdb:'+String(film.tmdbId)))continue;}
+  else if(catalogConsumed(item)||catalogWatchlistFact(item)||consumedTmdb.has(String(film.tmdbId))||watchlistTmdb.has(String(film.tmdbId)))continue;
   // The same freshness rule as the queue and the view, for the same profile snapshot.
   if(!profile||!freshness.indexed(item,film))continue;
   if(!Array.isArray(film.shows)||film.showsProgrammeRunId!==programmeRunId)continue;
@@ -964,6 +966,13 @@ async function catalogFilmRoute(env,tmdbId){
   delete page.showsFromAggregate;
   delete page.aggregateProgrammeRunId;
  }else if(aggregateFailed){degraded.push('aggregate');page=CatalogFilmAggregate.withholdUnproved(page);}
+ if(typeof PersonalConsumerRoute!=='undefined'&&typeof PersonalConsumerRoute.filmPagePersonalRoute==='function'){
+  try{
+   const routed=await PersonalConsumerRoute.filmPagePersonalRoute(env,page,{tmdbId,letterboxd:alias});
+   if(routed.state==='unavailable')return json({status:'unavailable',error:'The catalog is not readable right now',reason:routed.reason||'personal_unavailable'},503);
+   if(routed.state==='ok')page=routed.page;
+  }catch{return json({status:'unavailable',error:'The catalog is not readable right now',reason:'personal_unavailable'},503);}
+ }
  try{await catalogMetadataFinish(env,metaGate);}
  catch(error){if(isTemporaryReadFault(error))degraded.push('metadata');else{const refused=titleReadRefusal(error);if(refused)return refused;throw error;}}
  // AIR-919: the closing observation of the scoped route and identity, after the WHOLE composed page (Ratings overlay, aggregate, metadata), under the authority selected at the start.
@@ -1128,7 +1137,15 @@ async function catalogAvailableRoute(env){
  }else freshness=await predictionFreshness(env,profile);
  const finishComposition=async()=>{try{await catalogMetadataFinish(env,metaGate);await watchlistStill(env,wbox);}catch(error){const refused=titleReadRefusal(error)||watchlistRouteFault(error);if(refused)return refused;throw error;}return null;};
  if(!predictionScope){const refused=await finishComposition();if(refused)return refused;}
- const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,now,titleExclusion,watchedMarkEnabled:true};
+ let personalExcluded=null;
+ if(typeof PersonalConsumerRoute!=='undefined'&&typeof PersonalConsumerRoute.findsPersonalRoute==='function'){
+  try{
+   const routed=await PersonalConsumerRoute.findsPersonalRoute(env,catalog);
+   if(routed.state==='unavailable')return json({error:'The catalog is not readable right now',reason:routed.reason||'personal_unavailable'},503);
+   if(routed.state==='ok')personalExcluded=routed.excluded;
+  }catch{return json({error:'The catalog is not readable right now',reason:'personal_unavailable'},503);}
+ }
+ const inputs={catalog,programme,watchlist,profile,metadata,programmeRunId:pinnedRunId||programme.runId,pinned:!!pinnedRunId,completedOnly:publication.authority==='d1'&&!!pinnedRunId,now,titleExclusion,watchedMarkEnabled:true,personalExcluded};
  if(predictionScope){
   // AIR-919: the candidate universe is decided by the response's own gates (verified identity, not excluded, not watched or rated, airing in the window) on the ratings-only index; the dry run stops at the
   // one gate that needs a prediction and records which films reach it. Only those keys are read, then the real gates run once on the merged index.

@@ -841,7 +841,18 @@ async function freezeDiagnosticSnapshot(env){
  if(!programme?.films?.length)return {error:'No programme snapshot'};
  const unique=eligibleEnrichmentFilms(programme),states=await Promise.all(unique.map(f=>readFilmState(env,f.id)));
  const actuals=await Promise.all(unique.map(f=>loadJSON(env,filmKey(f.id)+'actual.json')));
- const snapshot={schemaVersion:1,frozenAt:new Date().toISOString(),programmeRunId:programme.runId,programmeUpdatedAt:programme.updatedAt,profileVersion:profile?.version??null,profileHash:profile?.profileHash??null,films:unique.map((film,i)=>({filmId:String(film.id),title:film.title,original:film.original,year:film.year,genres:film.genres||[],runtime:film.runtime??null,letterboxdUri:film.url,actualAtFreeze:index[String(film.id)]?.actualRating??null,actualRecord:actuals[i]||null,prediction:states[i].predictions?.current||null,fingerprint:states[i].fingerprint||null}))};
+ const films=[];
+ for(let i=0;i<unique.length;i++){
+  const film=unique[i];
+  let actualAtFreeze=index[String(film.id)]?.actualRating??null,ratingDisposition=null;
+  if(typeof PersonalConsumerRoute!=='undefined'&&typeof PersonalConsumerRoute.freezePersonalRoute==='function'){
+   const routed=await PersonalConsumerRoute.freezePersonalRoute(env,film.id);
+   if(routed.state==='unavailable')return {error:'personal_unavailable'};
+   if(routed.state==='ok'){actualAtFreeze=routed.actualAtFreeze;ratingDisposition=routed.disposition?.disposition||null;}
+  }
+  films.push({filmId:String(film.id),title:film.title,original:film.original,year:film.year,genres:film.genres||[],runtime:film.runtime??null,letterboxdUri:film.url,actualAtFreeze,actualRecord:actuals[i]||null,prediction:states[i].predictions?.current||null,fingerprint:states[i].fingerprint||null,...(ratingDisposition?{ratingDisposition}:{})});
+ }
+ const snapshot={schemaVersion:1,frozenAt:new Date().toISOString(),programmeRunId:programme.runId,programmeUpdatedAt:programme.updatedAt,profileVersion:profile?.version??null,profileHash:profile?.profileHash??null,films};
  await saveJSON(env,diagnosticSnapshotKey,snapshot);return {snapshot,created:true};
 }
 function accuracyMetrics(candidates){
@@ -855,6 +866,7 @@ function prospectiveAccuracy(snapshot,observations){
  for(const film of snapshot.films){
   const prediction=film.prediction;if(!prediction?.generatedAt)continue;
   const events=(observations||[]).filter(o=>o.filmId===film.filmId&&o.before===null&&Number.isFinite(o.after)&&Date.parse(o.observedAt)>Date.parse(prediction.generatedAt)).sort((a,b)=>a.observedAt.localeCompare(b.observedAt));
+  if(film.ratingDisposition==='unknown'){excluded.push({filmId:film.filmId,title:film.title,reason:'unknown_at_freeze',actualRating:film.actualAtFreeze,actualRecordAt:film.actualRecord?.updatedAt??null});continue;}
   if(film.actualAtFreeze!==null){excluded.push({filmId:film.filmId,title:film.title,reason:'rated_at_freeze',actualRating:film.actualAtFreeze,actualRecordAt:film.actualRecord?.updatedAt??null});continue;}
   if(events.length){const o=events[0],error=o.after-prediction.predictedRating,predicted4Plus=prediction.probability4Plus>=.5,actual4Plus=o.after>=4;
    const historical=Date.parse(prediction.generatedAt)<Date.parse(snapshot.frozenAt)&&o.predictionImmutableSinceGeneratedAt!==true;
@@ -2162,6 +2174,33 @@ function footerNewUnseen({report,catalog,watchlist,index,metadata,profile,freshn
  }
  return {state:'ok',rating40to44,rating45plus};
 }
+// After Stage A is open, prediction buckets stay the caller's; Personal terms move to listing evidence and the typed read.
+function footerNewUnseenBuckets({report,catalog,watchlist,index,metadata,profile,freshness}){
+ const unknown={state:'unknown',rating40to44:null,rating45plus:null,items:null};
+ if(!profile||typeof freshness?.indexed!=='function'||!footerPlainObject(catalog)||!footerPlainObject(report)||!footerIdentitySources({index,watchlist,metadata}))return unknown;
+ const byLid=catalogLidTmdb({metadata,watchlist,programme:report,catalog}),listed=new Set();
+ for(const film of [...watchlist.films,...(report?.films||[]).filter(film=>film?.catalogOnly!==true)]){if(film?.id!=null)listed.add(footerIdentity(film.id,byLid));}
+ const groups=new Map();
+ for(const film of Object.values(catalog)){
+  if(!film?.tmdbId||film.canonicalIdentity!=='tmdb:'+String(film.tmdbId))continue;
+  const identity='tmdb:'+String(film.tmdbId),group=groups.get(identity)||[];group.push(film);groups.set(identity,group);
+ }
+ const items=[];
+ for(const [identity,films] of groups){
+  if(listed.has(identity))continue;
+  let best=null,chosen=null;
+  for(const film of films){
+   const item=index[String(film.id)];
+   if(!item?.prediction||!freshness.indexed(item,film))continue;
+   const prediction=item.prediction,confidence=effectivePredictionConfidence(prediction);
+   if(prediction.stale||!Number.isFinite(prediction.predictedRating)||prediction.predictedRating<4||!Number.isFinite(prediction.probability4Plus)||prediction.probability4Plus<.7||!confidence||confidence==='low')continue;
+   if(best===null||prediction.predictedRating>best){best=prediction.predictedRating;chosen=film;}
+  }
+  if(best===null||!chosen)continue;
+  items.push({address:{key:String(chosen.id),tmdbId:String(chosen.tmdbId)},predictionBucket:best>=4.5?'45plus':'40to44'});
+ }
+ return {state:'ok',items};
+}
 // AIR-519: under the completed-only rule a film's showings are those of the completed programme for its TMDB id (withCompletedShows), so whether it airs
 // in the window is decided from that list directly. The film is not copied with its showings (that copied the whole catalogue on every footer read); the
 // answer is the one the overlaid copy gave: the copy kept every field but `shows`, and filmIsHot reads only `shows` of a film that has the array.
@@ -2877,7 +2916,17 @@ async function footerStatus(env){
  if(filmIdQueue&&queueLoad?.refused&&!degraded.includes('queue'))degraded.push('queue');
  const storedQueue=filmIdQueue?null:queueLoad?.raw??null,queue=filmIdQueue?(queueLoad?.status??null):footerCompute(degraded,'queue_view',()=>queueStatusView(storedQueue),null),slices=filmIdQueue?(queueLoad?.slices??{hotPending:null,coldPending:null,outstanding:null,eligibleNow:null,deferredByRetry:null,retryExhausted:null,nextRetryAt:null}):footerCompute(degraded,'queue_view',()=>predictionQueueSlices(storedQueue),predictionQueueSlices(null));
  const collection=footerCompute(degraded,'collection',()=>footerCollection({report,catalog,watchlist,index,metadata}),{state:'unknown',total:null,watched:null,rated:null,watchlist:null});
- const newUnseen=footerCompute(degraded,'recommendations',()=>footerNewUnseen({report,catalog,watchlist,index,metadata,profile,freshness}),{state:'unknown',rating40to44:null,rating45plus:null});
+ let newUnseen=footerCompute(degraded,'recommendations',()=>footerNewUnseen({report,catalog,watchlist,index,metadata,profile,freshness}),{state:'unknown',rating40to44:null,rating45plus:null});
+ if(typeof PersonalConsumerRoute!=='undefined'&&typeof PersonalConsumerRoute.consumerAuthority==='function'){
+  try{
+   const authority=await PersonalConsumerRoute.consumerAuthority(env);
+   if(authority.authority==='unavailable')newUnseen={state:'unknown',rating40to44:null,rating45plus:null};
+   else if(authority.authority==='d1'){
+    const prepared=footerNewUnseenBuckets({report,catalog,watchlist,index,metadata,profile,freshness});
+    newUnseen=prepared.state==='ok'?await PersonalConsumerRoute.footerPersonalRoute(env,prepared.items):{state:'unknown',rating40to44:null,rating45plus:null};
+   }
+  }catch{newUnseen={state:'unknown',rating40to44:null,rating45plus:null};if(!degraded.includes('recommendations'))degraded.push('recommendations');}
+ }
  const recognized=ledger?.recognized??null,counts=ledger?.counts??null;
  const pendingRecognition=counts?counts.currentUnresolved:null,historicalUnresolved=counts?counts.historicalUnresolved+counts.expiredInactive:null;
  const difference=(total,current)=>Number.isInteger(total)&&Number.isInteger(current)?total-current:null;
@@ -4677,9 +4726,16 @@ async function enrichmentView(env){
  const films=await viewGenreFilms(pinned,freshness);
  const holders=new Map();
  for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
- const body=enrichmentViewBody(index,profile,freshness,id=>filmContext(films,holders,id));
+ const body=await attachEnrichmentPersonal(pinned,enrichmentViewBody(index,profile,freshness,id=>filmContext(films,holders,id)));
  if(alias.box)await watchlistStill(pinned,alias.box);
  if(scope?.legacy)await scope.still();
+ return body;
+}
+async function attachEnrichmentPersonal(env,body){
+ if(typeof PersonalConsumerRoute==='undefined'||typeof PersonalConsumerRoute.attachViewPersonalRoute!=='function')return body;
+ const routed=await PersonalConsumerRoute.attachViewPersonalRoute(env,body.films);
+ if(routed.state==='unavailable'){const error=new Error(routed.reason||'personal_unavailable');error.code='personal_unavailable';throw error;}
+ if(routed.state==='ok')return {...body,films:routed.films};
  return body;
 }
 async function viewGenreFilms(pinned,freshness){
@@ -4714,7 +4770,7 @@ async function canonicalEnrichmentView(env,scope){
  const freshness=await predictionFreshnessWith(await scope.recovery(),profile);
  const films=await viewGenreFilms(pinned,freshness);
  // The recovery adapter is keyed by the public key the scope proved, so the context always names it, with the genres where the published documents carry the Film.
- const body=enrichmentViewBody(index,profile,freshness,id=>({...(films?.get(id)||{}),id}));
+ const body=await attachEnrichmentPersonal(env,enrichmentViewBody(index,profile,freshness,id=>({...(films?.get(id)||{}),id})));
  await scope.still();
  return body;
 }
@@ -5149,6 +5205,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
     return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
    }
    if(/^prediction_(view_|route_|legacy_route_)/.test(String(error?.code||'')))return json({error:'storage_unavailable',reason:error.code},503);
+   if(error?.code==='personal_unavailable')return json({error:'storage_unavailable',reason:error.code},503);
    throw error;
   }
  }

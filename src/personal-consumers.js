@@ -1,9 +1,8 @@
 // AIR-837 (ADR 0246 node I2, decisions 5 and 7). The consumer layer over the typed Personal read: the ONE authority routing
 // (Stage A marker -> legacy or D1, never a dual-read), the shared per-film terms (typed read + Watchlist listing evidence) and
 // the per-surface adapters of decision 7 (Finds exclusion, Film Page fields, enrichment-view attach, footer counts,
-// diagnostics disposition). OFFLINE and INERT: nothing in the Worker imports this module (build.mjs never names it), the schemas
-// it reads live in the staged, unapplied files of AIR-836/AIR-844, and today every route keeps its legacy path because the
-// routing answers `legacy` until Stage A has flipped. Adoption at the Stage A flip (G3) is mechanical: a route asks
+// diagnostics disposition). The Worker bundles this module. Until Stage A has flipped the routing answers `legacy` and
+// every route keeps its legacy path. After Stage A is open at its flip generation a route asks
 // `readPersonalConsumerAuthority(env)` once; `legacy` keeps today's code untouched, `d1` calls the adapters below, and
 // `unavailable` is the route's existing typed fail-closed answer — a flipped-but-moved marker NEVER falls back to legacy.
 //

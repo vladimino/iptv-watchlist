@@ -131,9 +131,9 @@ flowchart TB
     fence -->|unchanged| agg
 ```
 
-### Personal Stage A cutover (AIR-903, prepared, not live)
+### Personal Stage A consumer routing
 
-The aggregate's `personal` section still reads the legacy Ratings authority. The offline Stage A cutover (`src/personal-baseline-stage-a-cutover.js`) can open that marker only in one batch, together with the new fact reader and writer, after parity with a later frozen plan and a sealed Watchlist listing capability. It does not admit Films, change claims, or open Stage B or C. Nothing in the live aggregate calls it. See [the cutover runbook](../runbooks/personal-stage-a-cutover.md).
+The Worker asks the Stage A marker once per consumer request. Until that marker is open at its flip generation, Finds, the Film page, the enrichment view, the footer and diagnostics keep their legacy Personal terms. After the flip those surfaces read typed facts by `film.id` and ever-listed evidence by verified keys; a moved marker fails closed and never dual-reads. The offline Stage A cutover (`src/personal-baseline-stage-a-cutover.js`) does not admit Films, change claims, or open Stage B or C. See [the cutover runbook](../runbooks/personal-stage-a-cutover.md).
 
 ### Multi-alias history reader (AIR-650, offline, not live)
 
