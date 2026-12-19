@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {policyExcludedPresentedFilm} from '../src/presented-film-policy.js';
 import {TMDB_GENRES} from '../src/catalog-enrichment-plan.js';
-import {canonicalPolicyRelation} from '../src/film-prediction-admission-provider.js';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {canonicalPolicyRelation, POLICY_PHRASES} from '../src/film-prediction-admission-provider.js';
 
 const file = migrated(83);
 const q = text => text.replace(/'/g, "''");
@@ -56,13 +58,21 @@ for (const id of ['film:f1', 'film:f2', 'film:f5', 'film:f6', 'film:f8']) assert
   let decided = 0, undecided = 0;
   combos.forEach((genres, i) => {
     const cls = exact.get('film:g' + i), code = policyExcludedPresentedFilm({title: 'Plain', original: 'Plain', aliases: [], genres, overview: ''});
-    if (cls === null) { undecided++; assert.ok(genres.every(n => /^(Music|Музыкальный|TV Movie|Телефильм)$/.test(n)), 'undecided only for Music or TV Movie alone: ' + genres); return; }
+    if (cls === null) { undecided++; return; }
     decided++;
     assert.equal(cls === 'documentary', code, 'exact SQL equals the code for ' + JSON.stringify(genres));
   });
-  assert.ok(decided > 1400 && undecided > 0 && decided + undecided === combos.length, `decided ${decided}, undecided ${undecided}`);
+  assert.ok(decided === combos.length && undecided === 0, `decided ${decided}, undecided ${undecided}: plain ASCII text decides every canonical genre combination`);
   // the 5 Music/TV Movie pairs and singles are undecided without text; the code decides an actual concert only from the text
   assert.equal(policyExcludedPresentedFilm({title: 'Queen Live at Wembley', original: 'Queen Live at Wembley', aliases: [], genres: ['Музыкальный'], overview: ''}), true);
+}
+
+// Drift guard: the phrase lists of the provider are the code's own constants.
+{
+  const context = vm.createContext({});
+  vm.runInContext(fs.readFileSync(new URL('../src/domain/resolution-acceptance.js', import.meta.url), 'utf8'), context);
+  assert.deepEqual([...POLICY_PHRASES.performance], [...vm.runInContext('PERFORMANCE_PHRASES', context)]);
+  assert.deepEqual([...POLICY_PHRASES.overview], [...vm.runInContext('OVERVIEW_PHRASES', context)]);
 }
 
 // The receipt row has no mint / attach discriminator: the columns of this prefix.

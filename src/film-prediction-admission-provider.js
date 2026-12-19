@@ -34,31 +34,66 @@ export function admissionProvider({orderExpr,policy=null,modelInputReady='1',inp
  if(policy!==null&&(!policy||typeof policy.sql!=='string'))throw new Error('admission_policy_relation_shape');
  const ex=EXCLUDED_CLASSES.map(c=>`'${c}'`).join(',');
  const known=[...CLEAR_CLASSES].map(c=>`'${c}'`).join(',');
+ // a LEFT JOIN (not a nested scalar subquery) keeps the statement shallow: SQLite's parser stack is small and the planner nests this relation again
  const verdict=policy
-  ?`(SELECT CASE WHEN p.policy_class IN (${ex}) THEN 0 WHEN p.policy_class IN (${known}) THEN 1 END FROM (${policy.sql}) p WHERE p.film_id=f.id)`
+  ?`CASE WHEN p.policy_class IN (${ex}) THEN 0 WHEN p.policy_class IN (${known}) THEN 1 END`
   :'NULL';
  const sql=`SELECT f.id AS film_id, ${orderExpr} AS discovered_ms,
   CASE WHEN NOT (${STRUCTURAL}) THEN 0 ELSE ${verdict} END AS eligible,
   CASE WHEN (${STRUCTURAL}) AND ${verdict} IS NULL THEN 1 ELSE 0 END AS eligibility_unknown,
-  ${modelInputReady} AS model_input_ready, ${inputAvailableMs} AS input_available_ms FROM film f`;
+  ${modelInputReady} AS model_input_ready, ${inputAvailableMs} AS input_available_ms FROM film f${policy?` LEFT JOIN (${policy.sql}) p ON p.film_id=f.id`:''}`;
  return {sql,binds:[...(policy?.binds||[])]};
 }
 
-// POLICY FROM CANONICAL METADATA, exact where the code is decidable in SQL, typed unknown elsewhere (never imitated). `film_metadata.genres_json` is an array of genre NAME strings. The code takes the documentary class from a listed
-// documentary genre FIRST and a feature genre (any listed genre that is not Documentary, Music or TV Movie) as "not excluded" BEFORE any text is read, so those two outcomes are decidable from the genre names alone, provided that
-// every name is one of the closed canonical TMDB names (English or Russian, EXACT spelling, `TMDB_GENRES`): a name outside that vocabulary would need the code's NFKC / case / punctuation normalization, which SQLite cannot do,
-// so the Film is UNKNOWN. A Film whose genres are only Music, TV Movie or empty is decided by performance phrases over the title, aliases and synopsis (normalized text), which is not representable, so it is UNKNOWN too:
-// an actual concert is never reported clear. Missing metadata, invalid JSON or a non-array are UNKNOWN.
+// POLICY FROM CANONICAL METADATA, exact where the code is decidable in SQL, typed unknown elsewhere (never imitated). Inputs, all stored: `film_metadata.genres_json` (genre NAME strings) and `synopsis`, the presented title (best
+// `film_dimension` localization, as the catalog reader selects it), `film.original_title` and `film_alias`. No EPG input (the code's EPG category stays empty here).
+//  1. GENRES decide first, exactly, when every name is a closed canonical TMDB name (EXACT spelling, `TMDB_GENRES`): a listed Documentary is `documentary`; a listed feature genre (not Documentary, Music, TV Movie) is `clear`.
+//  2. TEXT decides the rest (Music or TV Movie alone, or an empty list), by the code's performance phrases over the normalized title/original/alias text and synopsis. SQLite cannot NFKC-fold or fold Unicode case, so:
+//     - a phrase found in the RAW lower-cased text is a sufficient proof (normalization only adds matches), so `concert` is decided for any text;
+//     - NO phrase is decided only when the text is ASCII (and tab/newline), where the code's normalization is reproduced exactly (lower case, every non-alphanumeric ASCII run to one space, trim);
+//     - any other text that did not match is UNKNOWN. A phrase spanning two stored fields is judged on the fields joined by one space, as the code joins them; the alias order is the stored order (kind, value).
+//  A spelling outside the vocabulary, a non-array, invalid JSON or missing metadata is UNKNOWN.
+const PERFORMANCE_PHRASES=Object.freeze(['live at','live in','live from','in concert','concert film','concert recording','filmed live','live performance','recorded live','performing live','запись концерта','запись выступления','живой концерт']);
+const OVERVIEW_PHRASES=Object.freeze(PERFORMANCE_PHRASES.filter(phrase=>phrase!=='live in'));
+export const POLICY_PHRASES=Object.freeze({performance:PERFORMANCE_PHRASES,overview:OVERVIEW_PHRASES});
 const NON_FEATURE_IDS=new Set([99,10402,10770]);
-const quoted=names=>names.map(name=>"'"+name.replace(/'/g,"''")+"'").join(',');
+const QUOTE=String.fromCharCode(39);
+const quote=text=>QUOTE+text.split(QUOTE).join(QUOTE+QUOTE)+QUOTE;
+const quoted=names=>names.map(quote).join(',');
 const namesOf=predicate=>Object.entries(TMDB_GENRES).filter(([id])=>predicate(Number(id))).flatMap(([,pair])=>pair);
-const ALL_NAMES=namesOf(()=>true),DOC_NAMES=namesOf(id=>id===99),FEATURE_NAMES=namesOf(id=>!NON_FEATURE_IDS.has(id));
+const ALL_NAMES=namesOf(()=>true),DOC_NAMES=namesOf(id=>id===99),FEATURE_NAMES=namesOf(id=>!NON_FEATURE_IDS.has(id)),MUSIC_NAMES=namesOf(id=>id===10402),TV_NAMES=namesOf(id=>id===10770);
+// The text is decided only over letters, digits, whitespace and this small punctuation set (the code turns each run of the others into one space); any other character, ASCII or not, makes a negative answer UNKNOWN.
+const PUNCT=[':',',','.','!','?','"',QUOTE,'-'];
+const charOf=ch=>ch==='?'?'char(63)':quote(ch);
+const replaceChain=(x,chars)=>{let e=x;for(const ch of chars)e='replace('+e+','+charOf(ch)+",' ')";return e;};
+const WS=[String.fromCharCode(9),String.fromCharCode(10),String.fromCharCode(13)];
+const wsChain=x=>{let e=x;for(const code of [9,10,13])e='replace('+e+',char('+code+"),' ')";return e;};
+const collapse=x=>{let e=x;for(let n=0;n<5;n++)e='replace('+e+",'  ',' ')";return 'trim('+e+')';};
+// a run of spaces longer than the collapse reaches is not decided either (`tn`/`sn` still hold a double space)
+const ASCII_OK=x=>'('+x+" NOT GLOB '*[^A-Za-z0-9 '||char(9)||char(10)||char(13)||':,.!'||char(63)||'\"'||"+quote(QUOTE+'-')+"||']*')";
+const hit=(padded,phrases)=>'('+phrases.map(phrase=>'instr('+padded+','+quote(' '+phrase+' ')+')>0').join(' OR ')+')';
 export function canonicalPolicyRelation(){
- const g=`json_each(m.genres_json) j`;
- return {sql:`SELECT m.film_id AS film_id, CASE
-  WHEN NOT json_valid(m.genres_json) OR json_type(m.genres_json)<>'array' THEN NULL
-  WHEN EXISTS (SELECT 1 FROM ${g} WHERE j.type<>'text' OR j.value NOT IN (${quoted(ALL_NAMES)})) THEN NULL
-  WHEN EXISTS (SELECT 1 FROM ${g} WHERE j.value IN (${quoted(DOC_NAMES)})) THEN 'documentary'
-  WHEN EXISTS (SELECT 1 FROM ${g} WHERE j.value IN (${quoted(FEATURE_NAMES)})) THEN 'clear'
-  ELSE NULL END AS policy_class FROM film_metadata m`,binds:[]};
+ const inList=names=>'EXISTS (SELECT 1 FROM json_each(a.genres_json) j WHERE j.value IN ('+quoted(names)+'))';
+ const strong=(text,phrases)=>'('+hit("' '||"+text+"||' '",phrases)+' OR instr('+text+",'концертн')>0)";
+ const P=PERFORMANCE_PHRASES,O=OVERVIEW_PHRASES;
+ const rawT=strong('lt',P),rawS=strong('ls',O),nrmT=strong('tn',P),nrmS=strong('sn',O);
+ const sureT='('+rawT+' OR (at AND '+nrmT+'))',sureS='('+rawS+' OR (asy AND '+nrmS+'))';
+ const music="CASE WHEN "+sureT+" OR "+sureS+" THEN 'concert' WHEN at AND asy THEN 'clear' END";
+ const proven="CASE WHEN "+sureT+" AND "+sureS+" THEN 'concert' WHEN (at AND NOT "+nrmT+") OR (asy AND NOT "+nrmS+") THEN 'clear' END";
+ const sql="SELECT film_id, CASE\n"
+  +"  WHEN NOT json_valid(genres_json) OR json_type(genres_json)<>'array' THEN NULL\n"
+  +"  WHEN EXISTS (SELECT 1 FROM json_each(a.genres_json) j WHERE j.type<>'text' OR j.value NOT IN ("+quoted(ALL_NAMES)+")) THEN NULL\n"
+  +"  WHEN "+inList(DOC_NAMES)+" THEN 'documentary'\n"
+  +"  WHEN "+inList(FEATURE_NAMES)+" THEN 'clear'\n"
+  +"  WHEN "+inList(MUSIC_NAMES)+" THEN ("+music+")\n"
+  +"  WHEN "+inList(TV_NAMES)+" OR json_array_length(genres_json)=0 THEN ("+proven+")\n"
+  +"  END AS policy_class FROM (\n"
+  +"   SELECT d.*, (at0 AND instr(tn,'  ')=0) AS at, (asy0 AND instr(sn,'  ')=0) AS asy FROM (\n   SELECT c.*, "+ASCII_OK('ttl')+" AS at0, "+ASCII_OK('syn')+" AS asy0, lower(ttl) AS lt, lower(syn) AS ls, "+collapse('t1')+" AS tn, "+collapse('s1')+" AS sn FROM (\n"
+  +"    SELECT b.*, "+wsChain(replaceChain('lower(ttl)',PUNCT))+" AS t1, "+wsChain(replaceChain('lower(syn)',PUNCT))+" AS s1 FROM (\n"
+  +"    SELECT m.film_id AS film_id, m.genres_json AS genres_json, COALESCE(m.synopsis,'') AS syn,\n"
+  +"     COALESCE((SELECT d.value FROM film_dimension d WHERE d.film_id=m.film_id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1),'')\n"
+  +"     ||' '||COALESCE((SELECT f.original_title FROM film f WHERE f.id=m.film_id),'')\n"
+  +"     ||' '||COALESCE((SELECT group_concat(x.value,' ') FROM (SELECT value FROM film_alias WHERE film_id=m.film_id ORDER BY kind,value) x),'') AS ttl\n"
+  +"    FROM film_metadata m) b) c) d) a";
+ return {sql,binds:[]};
 }

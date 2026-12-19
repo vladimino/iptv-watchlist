@@ -103,9 +103,9 @@ sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loser
     ['film:c_docen', 'documentary english', ['Documentary', 'Drama'], 'Plain', 0],
     ['film:c_feat', 'drama', ['Драма'], 'Plain', 1],
     ['film:c_musfeat', 'music feature', ['Музыкальный', 'Драма'], 'Plain', 1],
-    ['film:c_concert', 'actual concert', ['Музыкальный'], 'Queen Live at Wembley', null],
-    ['film:c_musicplain', 'music alone', ['Музыкальный'], 'Plain', null],
-    ['film:c_empty', 'empty genres', [], 'Plain', null],
+    ['film:c_concert', 'actual concert', ['Музыкальный'], 'Queen Live at Wembley', 0],
+    ['film:c_musicplain', 'music alone, plain ASCII text', ['Музыкальный'], 'Plain', 1],
+    ['film:c_empty', 'empty genres, plain ASCII text', [], 'Plain', 1],
     ['film:c_upper', 'non canonical spelling', ['ДОКУМЕНТАЛЬНЫЙ'], 'Plain', null],
     ['film:c_nometa', 'no metadata row', null, 'Plain', null]];
   let at = 5;
@@ -122,22 +122,58 @@ sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loser
     // parity: whenever SQL decides, it equals the code (documentary or concert excluded = 0)
     if (want !== null) assert.equal(policyExcludedPresentedFilm({title, original: title, aliases: [], genres, overview: ''}) ? 0 : 1, want, label + ' parity with the code');
   }
-  // the code excludes the actual concert and the non canonical spelling: the SQL did NOT call them clear (never 1)
-  assert.equal(policyExcludedPresentedFilm({title: 'Queen Live at Wembley', original: 'Queen Live at Wembley', aliases: [], genres: ['Музыкальный'], overview: ''}), true);
+  // the code excludes the non canonical spelling: the SQL did NOT call it clear (never 1)
   assert.equal(policyExcludedPresentedFilm({title: 'Plain', original: 'Plain', aliases: [], genres: ['ДОКУМЕНТАЛЬНЫЙ'], overview: ''}), true);
+  // 7b. TEXT decisions on stored title / original / alias / synopsis, parity with the code, ASCII exact and Cyrillic honest.
+  {
+    const text = [
+      // id, genres, presented title (localization), original, aliases, synopsis, expected class (null = typed unknown)
+      ['t_orig', ['Музыкальный'], null, 'Queen Live at Wembley', [], '', 'concert'],
+      ['t_alias', ['Музыкальный'], null, 'Q', ['Queen: Live at Wembley'], '', 'concert'],
+      ['t_syn', ['Музыкальный'], null, 'Q', [], 'A band recorded live at the arena.', 'concert'],
+      ['t_loc', ['Музыкальный'], 'Queen in concert', 'Q', [], '', 'concert'],
+      ['t_punct', ['Музыкальный'], null, 'Queen: Live - at Wembley', [], '', 'concert'],
+      ['t_weak', ['Музыкальный'], null, 'Live', [], 'A pop story', 'clear'],
+      ['t_tv_both', ['Телефильм'], null, 'Queen Live at Wembley', [], 'Filmed live at the arena', 'concert'],
+      ['t_tv_one', ['Телефильм'], null, 'Queen Live at Wembley', [], 'A drama', 'clear'],
+      ['t_empty_both', [], null, 'Queen Live at Wembley', [], 'Recorded live at the arena', 'concert'],
+      ['t_cyr_low', ['Музыкальный'], null, 'запись концерта группы', [], '', 'concert'],
+      ['t_cyr_upper', ['Музыкальный'], null, 'ЗАПИСЬ КОНЦЕРТА ГРУППЫ', [], '', null],
+      ['t_cyr_plain', ['Музыкальный'], null, 'Тихий вечер', [], '', null],
+      ['t_nfkc', ['Музыкальный'], null, 'Ｌｉｖｅ ａｔ Wembley', [], '', null]];
+    for (const [id, genres, localized, original, aliases, synopsis] of text) {
+      film('film:' + id, at++); claim('film:' + id, 'tmdb', String(2000 + at), 1, 0);
+      sql(file, `UPDATE film SET original_title='${q(original)}' WHERE id='film:${id}'`);
+      sql(file, `INSERT INTO film_metadata (film_id,schema_version,synopsis,genres_json,payload_json,updated_at) VALUES ('film:${id}',1,'${q(synopsis)}','${q(JSON.stringify(genres))}','{}','t')`);
+      for (const [n, alias] of aliases.entries()) sql(file, `INSERT INTO film_alias (film_id,kind,value) VALUES ('film:${id}','alias${n}','${q(alias)}')`);
+      if (localized) sql(file, `INSERT INTO film_dimension (film_id,dimension,status,value,updated_at) VALUES ('film:${id}','localization','reviewed','${q(localized)}','t')`);
+    }
+    const classes = Object.fromEntries(sql(file, `SELECT film_id, policy_class FROM (${canon.sql})`).map(row => [row.film_id, row.policy_class]));
+    for (const [id, genres, localized, original, aliases, synopsis, want] of text) {
+      assert.equal(classes['film:' + id], want, id);
+      const code = policyExcludedPresentedFilm({title: localized || original, original, aliases, genres, overview: synopsis});
+      if (want !== null) assert.equal(code, want === 'concert', id + ' parity with the code');
+    }
+    // the unknown ones are exactly where the code needs Unicode folding: the code excludes the upper-case and the fullwidth phrase, the SQL does not claim clear
+    assert.equal(policyExcludedPresentedFilm({title: 'ЗАПИСЬ КОНЦЕРТА ГРУППЫ', original: 'ЗАПИСЬ КОНЦЕРТА ГРУППЫ', aliases: [], genres: ['Музыкальный'], overview: ''}), true);
+    assert.equal(policyExcludedPresentedFilm({title: 'Ｌｉｖｅ ａｔ Wembley', original: 'Ｌｉｖｅ ａｔ Wembley', aliases: [], genres: ['Музыкальный'], overview: ''}), true);
+  }
   // metadata update flips the decided class; merge: the redirected loser is structurally ineligible, the survivor is judged on its own metadata
   sql(file, "UPDATE film_metadata SET genres_json='[\"Документальный\"]' WHERE film_id='film:c_feat'");
   assert.equal(run(provider)['film:c_feat'].eligible, 0, 'a metadata update changes the class');
   sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:c_musfeat','film:c_doc','t')");
   assert.deepEqual([run(provider)['film:c_musfeat'].eligible, run(provider)['film:c_doc'].eligible], [0, 0]);
+  // merge moves the loser's metadata onto the survivor: the survivor is judged on what it holds after the move, the loser stays out as a redirect source
+  sql(file, "UPDATE film_metadata SET genres_json='[\"Драма\"]' WHERE film_id='film:c_doc'");
+  assert.deepEqual([run(provider)['film:c_doc'].eligible, run(provider)['film:c_musfeat'].eligible], [1, 0], 'survivor follows its own merged metadata');
   // planner: inspect keeps unknown distinct from a known exclusion; a traversal that ends with an unknown Film is 'unknown', never 'exhausted'
   const context = {now: Date.parse('2026-12-19T00:00:00Z'), profileHash: 'a'.repeat(64), profileVersion: 1, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1};
   const verdictOf = async facts => new Map(facts.map(f => [f.filmId, {verdict: 'compatible', migration: false}]));
   const planner = S.createSelectionPlanner(d1Standin(file), {providers: {admission: provider}, verdictOf, pageSize: 3});
-  const view = Object.fromEntries((await planner.inspect(['film:c_doc', 'film:c_concert', 'film:c_empty', 'film:c_docen'], context)).map(r => [r.filmId, r]));
-  assert.deepEqual([view['film:c_doc'].eligible, view['film:c_doc'].eligibilityUnknown], [false, false]);
-  assert.deepEqual([view['film:c_concert'].eligible, view['film:c_concert'].eligibilityUnknown, view['film:c_concert'].ready], [null, true, false]);
-  assert.deepEqual([view['film:c_empty'].eligible, view['film:c_empty'].eligibilityUnknown], [null, true]);
+  const view = Object.fromEntries((await planner.inspect(['film:c_doc', 'film:c_concert', 'film:c_upper', 'film:c_docen'], context)).map(r => [r.filmId, r]));
+  assert.deepEqual([view['film:c_docen'].eligible, view['film:c_docen'].eligibilityUnknown], [false, false]);
+  assert.deepEqual([view['film:c_concert'].eligible, view['film:c_concert'].eligibilityUnknown, view['film:c_concert'].ready], [false, false, false]);
+  assert.deepEqual([view['film:c_upper'].eligible, view['film:c_upper'].eligibilityUnknown], [null, true]);
   const out = await planner.select({size: 500, context});
   assert.equal(out.outcome, 'unknown', 'unknown eligibility is not an exhausted selection');
   assert.ok(out.reasons.some(reason => /eligibility_unknown/.test(reason)) && out.unknownFilms.length > 0);
