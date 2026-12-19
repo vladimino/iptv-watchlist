@@ -62,7 +62,7 @@ const relation=(name,spec,required=false)=>{
  return {sql:'('+spec.sql+')',binds:spec.binds||[]};
 };
 const PM="('present','missing')";
-const basisSql=()=>{
+export const basisSql=()=>{
  const parts=[...BASIS_SCALARS.map(n=>[n+'_state',n+'_digest']),['original_title_state','original_title'],['credits_state','credits_signature']];
  // `s` is the stored basis (b: of the current version, gb: of the current fingerprint generation) and cb the Film's current basis. A basis_version other than 1 on either side is compared as unknown: neither same nor changed.
  const build=s=>{

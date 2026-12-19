@@ -501,6 +501,21 @@ export function projectEffectiveCredits(raw,holders){
  }
  return out;
 }
+// The record-backed form of the canonical credits basis (AIR-764 G8): the SAME v1 token grammar (`role:recordId`, role lexical then effective order), where each token is the permanent record id of the record that WON its
+// holder in decision 1 order (a legacy-source record outranks the others). A record id never changes meaning (0058), so a stored token stays a record identity across merge and split (cross-mode rollback compatibility is not proved) and compareStoredCreditsBasis
+// maps it through current membership; no holder id is ever written as a v1 token. It equals the legacy signature when no two records of one human share a role. Pure; nothing here is persisted.
+export function recordBackedCredits(raw,holders){
+ const seen=new Set(),tokens=[];
+ for(const row of raw.slice().sort(compareRaw)){
+  const holder=holders.get(row.holder);
+  if(!holder)throw failed('person_redirect_unresolvable');
+  const key=row.role+'\0'+holder;
+  if(seen.has(key))continue;
+  seen.add(key);
+  tokens.push(row.role+':'+row.recordId);
+ }
+ return tokens.length?{state:'present',signature:tokens.join('|')}:{state:'missing',signature:null};
+}
 // Names of ONE Film's Persons, in bounded batches. No cache crosses Films: a name is only ever used with the revision witness taken for the same Film before it was read.
 async function namesOf(env,personIds){
  const out=new Map(),wanted=personIds.filter(id=>PERSON_ID.test(id));
