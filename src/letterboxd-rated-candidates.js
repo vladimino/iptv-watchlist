@@ -278,11 +278,33 @@ const LetterboxdRatedCandidates = (() => {
     try {return {detail: JSON.parse(body)};} catch {return {review: 'tmdb_fetch_failed', state: 'tmdb_failed'};}
   }
 
+  async function tvDetail(env, tmdb, fetchImpl) {
+    if (!env || !env.TMDB_API_READ_ACCESS_TOKEN) return {stop: 'tmdb_unavailable', state: 'tmdb_unavailable'};
+    const fetched = await boundedFetch(fetchImpl, 'https://api.themoviedb.org/3/tv/' + encodeURIComponent(tmdb) + '?language=en-US', {headers: {Authorization: 'Bearer ' + env.TMDB_API_READ_ACCESS_TOKEN, Accept: 'application/json'}}, DETAIL_MS, DETAIL_BYTES);
+    const oversized = fetched.stop === 'oversized';
+    if (fetched.stop) return fetched.network ? {stop: fetched.stop, network: true, state: 'tmdb_unavailable'} : {stop: fetched.stop, ...(fetched.until !== undefined ? {until: fetched.until} : {}), state: oversized ? 'tmdb_failed' : 'tmdb_unavailable'};
+    const body = fetched.text;
+    const stop = LetterboxdIdentity.transportStop(fetched.response.status, fetched.response.headers, body);
+    if (stop) return {stop, state: 'tmdb_unavailable'};
+    if (fetched.response.status !== 200) return {review: 'tmdb_fetch_failed', status: fetched.response.status, state: fetched.response.status === 404 ? 'tmdb_missing' : fetched.response.status >= 500 ? 'tmdb_unavailable' : 'tmdb_failed'};
+    try {return {detail: JSON.parse(body)};} catch {return {review: 'tmdb_fetch_failed', state: 'tmdb_failed'};}
+  }
+
   async function writeRating(env, tmdb, item, generatedAt, sha) {
     const factKey = await LetterboxdFacts.linkTmdbOnly(env, tmdb);
     const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
     const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: item.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
     const result = await LetterboxdFacts.recordObservations(env, factKey, {tmdb: String(tmdb)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}]);
+    await LetterboxdFacts.projectRecords(env, [result.record]);
+    const outcomes = Object.fromEntries(result.outcomes.map(entry => [entry.fact, entry.outcome]));
+    return {factKey, outcomes, watchlist: Object.prototype.hasOwnProperty.call(result.record, 'watchlist')};
+  }
+
+  async function writeLidRating(env, lid, item, generatedAt, sha) {
+    const factKey = await LetterboxdFacts.linkLidOnly(env, lid);
+    const watched = await LetterboxdFacts.observation({factKey, fact: 'watched', value: true, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
+    const rating = await LetterboxdFacts.observation({factKey, fact: 'rating', value: item.rating, observedAt: generatedAt, source: 'letterboxd_export', sourceRef: sha});
+    const result = await LetterboxdFacts.recordObservations(env, factKey, {letterboxd: String(lid)}, [{fact: 'watched', observation: watched}, {fact: 'rating', observation: rating}]);
     await LetterboxdFacts.projectRecords(env, [result.record]);
     const outcomes = Object.fromEntries(result.outcomes.map(entry => [entry.fact, entry.outcome]));
     return {factKey, outcomes, watchlist: Object.prototype.hasOwnProperty.call(result.record, 'watchlist')};
@@ -598,7 +620,10 @@ const LetterboxdRatedCandidates = (() => {
 
   async function commitVerified(env, sha, code, item, tmdb, evidence, generatedAt, atD1 = false, recover = {}) {
     const key = CANDIDATES(sha);
-    const film = LetterboxdRatedAdmission.admissionFilm({tmdb, sourceCode: code, archiveSha256: sha, title: evidence.title || item.name, year: (evidence.years && evidence.years[0]) || item.year});
+    const tv = recover.scheme === 'tmdb_tv';
+    const film = tv
+      ? (/^[1-9]\d{0,11}$/.test(String(tmdb || '')) && /^[A-Za-z0-9]{1,16}$/.test(String(code || '')) ? {filmId: null, tmdb: String(tmdb), scheme: 'tmdb_tv', sourceCode: String(code), archiveSha256: sha, title: evidence.title || item.name, year: Number.isInteger((evidence.years && evidence.years[0]) || item.year) ? ((evidence.years && evidence.years[0]) || item.year) : null} : null)
+      : LetterboxdRatedAdmission.admissionFilm({tmdb, sourceCode: code, archiveSha256: sha, title: evidence.title || item.name, year: (evidence.years && evidence.years[0]) || item.year});
     if (!film) return {pending: true, fetched: true, verified: false, code, state: 'needs_review', reason: 'invalid_identity', phase: 'identity'};
     film.filmPath = evidence.path || item.filmPath || null;
     let outcome = 'missing';
@@ -717,14 +742,16 @@ const LetterboxdRatedCandidates = (() => {
     if (!beforeRating.ok) return refusedClaim(code, beforeRating.reason);
     // The obligation moved (replaced or removed, absence included) since this attempt read it: no rating, nothing verified.
     if (atD1 && !evidenceEqual(beforeRating.row.pendingEvidence || null, expectedPending)) return {pending: true, fetched: true, verified: false, code, tmdb: String(tmdb), state: 'admitting', reason: 'deferred', filmId: admitted.filmId || recover.filmId || undefined, phase: 'identity'};
-    const rating = await writeRating(env, tmdb, item, generatedAt, sha);
+    const rating = recover.scheme === 'tmdb_tv' || item.scheme === 'tmdb_tv'
+      ? await writeLidRating(env, code, item, generatedAt, sha)
+      : await writeRating(env, tmdb, item, generatedAt, sha);
     await casDoc(env, key, emptyDoc(sha, generatedAt), current => {
       const row = current.candidates[code];
       if (!sameClaim(row, tmdb, film.filmPath)) return null;
       if (expectedProof && !unifiedEnvelopeEqual(row.unifiedProof, expectedProof)) return null;
       if (atD1 && !evidenceEqual(row.pendingEvidence || null, expectedPending)) return null;
       // At `d1` enrichment is retired from this step (ADR 0207 decision 6): the row is verified with nothing left to enrich in R2.
-      current.candidates[code] = {...row, state: 'verified', tmdb: String(tmdb), filmPath: film.filmPath, enrichment: atD1 ? 'done' : (row.enrichment || 'pending'), intendedTmdb: null, reason: null, ...(atD1 ? {evidenceDue: false} : {})};
+      current.candidates[code] = {...row, state: 'verified', tmdb: String(tmdb), ...(tv ? {scheme: 'tmdb_tv'} : {}), filmPath: film.filmPath, enrichment: atD1 ? 'done' : (row.enrichment || 'pending'), intendedTmdb: null, reason: null, ...(atD1 ? {evidenceDue: false} : {})};
       current.checkpoint = {...(current.checkpoint || {}), cursor: code, stopped: null};
       return current;
     });
@@ -1252,6 +1279,20 @@ const LetterboxdRatedCandidates = (() => {
     const imported = await ownedMovieIds(env, doc, code, atD1);
     const queued = collisionQueue(doc, code, item, evidence);
     if (queued.blocked) return terminal(queued.blocked, true);
+    const observedTv = evidence && evidence.kind === 'page' ? LetterboxdRatedAdmission.pageTmdbObservation({html: page.html, landing: page.landing}, evidence) : null;
+    if (atD1 && observedTv && observedTv.state === 'page_tv') {
+      const detail = await tvDetail(env, observedTv.tmdbId, fetchImpl);
+      if (detail.stop) {
+        const stopped = {reason: detail.stop, code, at: new Date().toISOString(), phase: 'identity'};
+        const parked = await park(env, key, doc, stopped);
+        return withWrites({pending: true, fetched: true, verified: false, stop: stopped, code, phase: 'identity'}, parked.changed === true, parked.changed ? 'stop' : 'none');
+      }
+      const agree = detail.review ? {ok: false, reason: detail.review} : LetterboxdRatedAdmission.tvDetailAgrees(detail.detail, observedTv.tmdbId, evidence.title || item.name, (evidence.years && evidence.years[0]) || item.year);
+      if (!agree.ok) return terminal(agree.reason || detail.review || 'tmdb_fetch_failed', true);
+      const checkedAt = new Date().toISOString();
+      const committed = await commitVerified(env, sha, code, item, observedTv.tmdbId, evidence, doc.generatedAt, atD1, {guard: recoverGuard, intended: recovering ? String(item.intendedTmdb) : null, intendedPath: recovering ? item.filmPath : null, keptLegacy: recovering && !!item.pendingEvidence, fetched: {html: page.html, landing: page.landing, followCode: code}, detailAnswer: {detail: detail.detail}, observedAt: checkedAt, scheme: 'tmdb_tv'});
+      return withWrites(committed, committed.verified === true || committed.state === 'needs_review' || clearedStop, committed.verified ? 'admission' : committed.state === 'needs_review' ? 'review' : 'none');
+    }
     const decision = LetterboxdIdentity.decide(queued.queue, queued.observations, {importedTmdb: imported})[queued.queue.length - 1];
     // AIR-673 / ADR 0217 (dormant): a page that names no accepted movie is tried as an H1 lid-only page. `H1_RULES` ships empty, so until the owner's step 8 no page proves `tmdb_none` and this branch changes nothing.
     if (atD1 && typeof LetterboxdLidOnlyProof !== 'undefined' && (!decision || decision.decision !== 'accepted' || !decision.tmdbId)) {
@@ -1333,5 +1374,5 @@ const LetterboxdRatedCandidates = (() => {
     return {present: true, pending: counts.pending, admitting: counts.admitting, verified: counts.verified, needsReview: counts.needs_review, enrichmentPending, stopped: view.stopped, next: view.next, phase: view.phase, retryable, requeued};
   }
 
-  return {CANDIDATES, ADMISSIONS, registerCandidates, retryCandidates, identityStep, readDoc, statusOf, PAGE_BYTES, DETAIL_BYTES, follow, movieDetail};
+  return {CANDIDATES, ADMISSIONS, registerCandidates, retryCandidates, identityStep, readDoc, statusOf, PAGE_BYTES, DETAIL_BYTES, follow, movieDetail, tvDetail};
 })();

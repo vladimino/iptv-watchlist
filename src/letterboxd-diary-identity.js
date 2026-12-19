@@ -48,7 +48,7 @@ const LetterboxdDiaryIdentity=(()=>{
   'admission_conflict','admission_failed','admission_not_confirmed','canonical_mismatch','link_conflict','not_proved','other_code','page_year_inconsistent','page_year_missing','pending_pair_incomplete','pending_pair_mismatch',
   // the review vocabulary of the shared page/identity evidence (src/letterboxd-identity.js) and the typed outcomes of AIR-670
   'tmdb_contradiction','page_unreadable','duplicate_tmdb','export_year_missing','historical_alias_conflict','intent_conflict','ledger_ambiguous','ledger_candidate_differs','metadata_unparsed','not_fetched','off_site','owner_review','page_incomplete','queue_incomplete','same_title_year','shortlink_missing','title_alias_only','title_differs','tmdb_already_imported','verified_conflict','year_disagrees','year_off_by_one',
-  'bridge_conflict','bridge_retired','detail_id_mismatch','detail_missing','detail_title_mismatch','detail_year_mismatch','identity_not_tmdb','lid_claim_conflict','film_id_taken','code_on_other_film','other_code_on_film','other_tmdb_claim','tmdb_tv','parser_defect','tmdb_contradiction','shortlink_mismatch','slug_mismatch','source_changed','tmdb_multiple','tmdb_not_movie','tmdb_type_missing','unparsable_page','evidence_not_in_force','needs_owner_review',
+  'bridge_conflict','bridge_retired','detail_id_mismatch','detail_missing','detail_title_mismatch','detail_year_mismatch','identity_not_tmdb','lid_claim_conflict','film_id_taken','code_on_other_film','other_code_on_film','other_tmdb_claim','tmdb_tv','parser_defect','tmdb_contradiction','shortlink_mismatch','slug_mismatch','source_changed','tmdb_multiple','tmdb_not_movie','tmdb_not_tv','tmdb_type_missing','unparsable_page','evidence_not_in_force','needs_owner_review',
  ]);
  // The fixed positive delay of an unclassified reason: the last review tier (48 h), the same at every repetition; it charges no attempt.
  const unclassifiedDelay=()=>reviewDelayMs(MAX_ATTEMPTS);
@@ -228,6 +228,14 @@ const LetterboxdDiaryIdentity=(()=>{
     if(fetched.review)return {kind:'response',status:Number.isInteger(fetched.status)?fetched.status:200,headers:{get:()=>null},detail:null,cooldownRecorded:true};
     return {kind:'response',status:200,headers:{get:()=>null},detail:fetched.detail,cooldownRecorded:true};
    },
+   tvDetail:async({tmdb})=>{
+    const fetched=await LetterboxdRatedCandidates.tvDetail(env,tmdb,budgeted(fetchImpl,remaining));
+    if(!plainObj(fetched))return {kind:'failure',cause:'network'};
+    if(fetched.stop==='oversized')return {kind:'response',status:200,headers:{get:()=>null},detail:null,cooldownRecorded:true};
+    if(fetched.stop)return {...diaryStopAnswer(pageReason(fetched)),cooldownRecorded:true};
+    if(fetched.review)return {kind:'response',status:Number.isInteger(fetched.status)?fetched.status:200,headers:{get:()=>null},detail:null,cooldownRecorded:true};
+    return {kind:'response',status:200,headers:{get:()=>null},detail:fetched.detail,cooldownRecorded:true};
+   },
   }:null;
   const watchlistTransport=diaryCoordinator&&typeof WatchlistAdmissionUnified!=='undefined'&&typeof letterboxdPageTools==='function'?{
    follow:async({lid})=>{
@@ -238,6 +246,7 @@ const LetterboxdDiaryIdentity=(()=>{
     return fetchedPage;
    },
    movieDetail:async({tmdb})=>LetterboxdRatedCandidates.movieDetail(env,tmdb,budgeted(fetchImpl,remaining)),
+   tvDetail:async({tmdb})=>LetterboxdRatedCandidates.tvDetail(env,tmdb,budgeted(fetchImpl,remaining)),
   }:null;
   const ISO_TIME=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
   const page=[...new Map((items||[]).filter(item=>item&&LID.test(String(item.lid||''))).map(item=>[item.lid,{lid:item.lid,slug:typeof item.slug==='string'&&SLUG.test(item.slug)?item.slug:null,onPage:true,queuedAt:ISO_TIME.test(String(item.queuedAt||''))?item.queuedAt:iso(now),sourceQueuedAt:ISO_TIME.test(String(item.queuedAt||''))?item.queuedAt:null,firstSeenSnapshotId:typeof item.firstSeenSnapshotId==='string'?item.firstSeenSnapshotId:null,firstSeenVersion:Number.isInteger(item.firstSeenVersion)?item.firstSeenVersion:null,seed:Number.isInteger(item.attempts)&&item.attempts>0?Math.min(item.attempts,MAX_ATTEMPTS):0,reason:typeof item.reason==='string'&&item.reason?item.reason.slice(0,60):null,guard:Array.isArray(item.guard)&&typeof item.guard[0]==='string'&&Array.isArray(item.guard[1])?item.guard:null}])).values()];
@@ -459,6 +468,9 @@ const LetterboxdDiaryIdentity=(()=>{
    const persistEnvelope=(pair,evidence,source,reason='deferred')=>record(item,reason,{admissionEnvelope:{v:1,pair,evidence,source:source??null}});
    const linkSettled=async(tmdb,src)=>{
     if(intended===null&&!(await intend(item,tmdb))){defer(item,prior);return;}
+    if(src?.pair?.scheme==='tmdb_tv'||src?.scheme==='tmdb_tv'){
+     counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src.evidenceRoot||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src.pair?.title??null,year:src.pair?.year??null,tmdb,scheme:'tmdb_tv'});return;
+    }
     const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb}).catch(()=>({state:'error'}));
     if(linked.state==='linked'){counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src.evidenceRoot||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src.pair?.title??null,year:src.pair?.year??null,tmdb});return;}
     record(item,linked.state==='conflict'?'link_conflict':'link_failed',linked.state==='conflict'?{}:{tmdb});
@@ -488,15 +500,20 @@ const LetterboxdDiaryIdentity=(()=>{
      // back through the bridge — never the durable intent or the Personal links index as proof (a
      // present-from-D1 outcome may carry only the owner id, for a pair this step never checked)
      let tmdb=String(out.tmdb||out.pair?.tmdb||out.pendingPair?.tmdb||'');
+     const tv=out.pair?.scheme==='tmdb_tv'||out.pendingPair?.scheme==='tmdb_tv'||out.scheme==='tmdb_tv';
+     let tvSeen=tv;
      if(!TMDB.test(tmdb)){
       const bridge=await CanonicalCatalogReader.catalogFilmIdentityBridge(env,lid).catch(()=>null);
-      if(bridge?.state==='ok'&&bridge.tmdb&&(!out.id||!bridge.filmId||bridge.filmId===out.id))tmdb=String(bridge.tmdb);
+      if(bridge?.state==='ok'&&(!out.id||!bridge.filmId||bridge.filmId===out.id)){
+       if(bridge.tmdb)tmdb=String(bridge.tmdb);
+       else if(bridge.tmdbTv){tmdb=String(bridge.tmdbTv);tvSeen=true;}
+      }
      }
      if(!TMDB.test(tmdb)){record(item,'deferred');return;}
      if(intended!==null&&tmdb!==intended){record(item,'source_changed');return;}
      // the durable verified intent is persisted before the first non-atomic effect of this path (the link);
      // the admission itself is S2's one atomic batch, so no intent window precedes it
-     await linkSettled(tmdb,out);return;
+     await linkSettled(tmdb,tvSeen?{...out,scheme:'tmdb_tv',pair:{...(out.pair||{}),scheme:'tmdb_tv'}}:out);return;
     }
     case 'conflict':{
      // A conflict is a mutable canonical decision, never a success and never a stale charge: the catalog
@@ -585,6 +602,9 @@ const LetterboxdDiaryIdentity=(()=>{
    const persistEnvelope=(pair,evidence,src,reason='deferred')=>record(item,reason,{admissionEnvelope:{v:1,route:'watchlist_admission',pair,evidence,source:src??null}});
    const linkSettled=async(tmdb,src)=>{
     if(intended===null&&!(await intend(item,tmdb))){defer(item,prior);return;}
+    if(src?.pair?.scheme==='tmdb_tv'||src?.scheme==='tmdb_tv'){
+     counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src?.pair?.proofDigest||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src?.pair?.title??null,year:src?.pair?.year??null,tmdb,scheme:'tmdb_tv'});return;
+    }
     const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb}).catch(()=>({state:'error'}));
     if(linked.state==='linked'){counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src?.pair?.proofDigest||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src?.pair?.title??null,year:src?.pair?.year??null,tmdb});return;}
     record(item,linked.state==='conflict'?'link_conflict':'link_failed',linked.state==='conflict'?{}:{tmdb});
@@ -593,10 +613,15 @@ const LetterboxdDiaryIdentity=(()=>{
     if(stopped||fetched>=STEP_LIMIT||STEP_BUDGET_MS>remaining())return {fetched:{stop:'deferred'}};
     const fetchedPage=await watchlistTransport.follow({lid});
     if(!plainObj(fetchedPage)||typeof fetchedPage.html!=='string'||!fetchedPage.landing)return {fetched:fetchedPage};
-    let tmdb=null;
-    try{const evidence=LetterboxdIdentity.pageEvidence(fetchedPage.html,fetchedPage.landing instanceof URL?fetchedPage.landing:new URL(String(fetchedPage.landing)),letterboxdPageTools());tmdb=evidence?.tmdbIds?.length===1?String(evidence.tmdbIds[0]):null;}catch{tmdb=null;}
+    let tmdb=null,scheme='tmdb';
+    try{
+     const landing=fetchedPage.landing instanceof URL?fetchedPage.landing:new URL(String(fetchedPage.landing));
+     const evidence=LetterboxdIdentity.pageEvidence(fetchedPage.html,landing,letterboxdPageTools());
+     const observed=LetterboxdRatedAdmission.pageTmdbObservation({html:fetchedPage.html,landing},evidence);
+     if(observed.state==='page_tv'||observed.state==='page_movie'){tmdb=String(observed.tmdbId);scheme=observed.state==='page_tv'?'tmdb_tv':'tmdb';}
+    }catch{tmdb=null;}
     if(!tmdb)return {fetched:fetchedPage};
-    const detail=await watchlistTransport.movieDetail({tmdb});
+    const detail=scheme==='tmdb_tv'?await watchlistTransport.tvDetail({tmdb}):await watchlistTransport.movieDetail({tmdb});
     return {fetched:fetchedPage,detail,observedAt:iso(clock())};
    };
    const settlementOf=result=>plainObj(result?.settlement)?result.settlement:null;
@@ -631,15 +656,19 @@ const LetterboxdDiaryIdentity=(()=>{
      // back through the bridge — never the durable intent or the Personal links index as proof (a
      // present-from-D1 outcome may carry only the owner id, for a pair this step never checked)
      let tmdb=String(out.tmdb||out.pair?.tmdb||out.pendingPair?.tmdb||'');
+     let tvSeen=out.pair?.scheme==='tmdb_tv'||out.pendingPair?.scheme==='tmdb_tv'||out.scheme==='tmdb_tv'||out.settlement?.scheme==='tmdb_tv';
      if(!TMDB.test(tmdb)){
       const bridge=await CanonicalCatalogReader.catalogFilmIdentityBridge(env,lid).catch(()=>null);
-      if(bridge?.state==='ok'&&bridge.tmdb&&(!out.id||!bridge.filmId||bridge.filmId===out.id))tmdb=String(bridge.tmdb);
+      if(bridge?.state==='ok'&&(!out.id||!bridge.filmId||bridge.filmId===out.id)){
+       if(bridge.tmdb)tmdb=String(bridge.tmdb);
+       else if(bridge.tmdbTv){tmdb=String(bridge.tmdbTv);tvSeen=true;}
+      }
      }
      if(!TMDB.test(tmdb)){record(item,'deferred',{...(tagged?{admissionEnvelope:tagged}:{})});return;}
      if(intended!==null&&tmdb!==intended){record(item,'source_changed');return;}
      // the durable verified intent is persisted before the first non-atomic effect of this path (the link);
      // the admission itself is S2's one atomic batch, so no intent window precedes it
-     await linkSettled(tmdb,out);return;
+     await linkSettled(tmdb,tvSeen?{...out,scheme:'tmdb_tv',pair:{...(out.pair||{}),scheme:'tmdb_tv'}}:out);return;
     }
     case 'conflict':{
      // A conflict is a mutable canonical decision, never a success and never a stale charge: the catalog

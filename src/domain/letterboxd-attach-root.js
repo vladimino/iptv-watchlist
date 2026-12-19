@@ -28,18 +28,28 @@ export async function tmdbDocumentDigest(detail) {
   return sha256Hex(JSON.stringify([String(detail.id), agreementNorm(detail.title), agreementNorm(detail.original_title), Number.isFinite(release) && release > 0 ? release : null]));
 }
 
-// input: {lid, slug, path, tmdb, title, year, finalUrl, detail} -> {root, tmdbDocDigest, source, proofVersion} or null when an input is not valid (the caller then writes no root).
-// `path` is the canonical film path (`/film/<slug>/`); `finalUrl` is the landing URL of the page check (normalized here); `detail` is the TMDB movie document the agreement check passed.
-export async function attachRoot({lid, slug, path, tmdb, title, year, finalUrl, detail} = {}) {
+// ADR 0262: the TV document fields the TV agreement check compares.
+export async function tmdbTvDocumentDigest(detail) {
+  if (!detail || typeof detail !== 'object') return null;
+  const aired = Number(String(detail.first_air_date || '').slice(0, 4));
+  return sha256Hex(JSON.stringify([String(detail.id), agreementNorm(detail.name), agreementNorm(detail.original_name), Number.isFinite(aired) && aired > 0 ? aired : null]));
+}
+
+// input: {lid, slug, path, tmdb, title, year, finalUrl, detail, scheme?} -> {root, tmdbDocDigest, source, proofVersion} or null when an input is not valid (the caller then writes no root).
+// `path` is the canonical film path (`/film/<slug>/`); `finalUrl` is the landing URL of the page check (normalized here); `detail` is the TMDB document the agreement check passed.
+// `scheme` is `tmdb` (default, movie document, hashed as `movie`) or `tmdb_tv` (TV document, hashed as `tv`). Movie roots stay byte-identical.
+export async function attachRoot({lid, slug, path, tmdb, title, year, finalUrl, detail, scheme = 'tmdb'} = {}) {
   if (!LID.test(String(lid || '')) || !SLUG.test(String(slug || '')) || !TMDB.test(String(tmdb || ''))) return null;
+  if (scheme !== 'tmdb' && scheme !== 'tmdb_tv') return null;
   if (path !== '/film/' + slug + '/') return null;
   if (typeof title !== 'string' || !title.trim() || title !== title.trim()) return null;
   if (!Number.isInteger(year) || year < 1800 || year > 2200) return null;
   const source = normalizeFilmUrl(finalUrl);
   if (!source || source !== 'https://letterboxd.com' + path) return null;
   if (String(detail?.id) !== String(tmdb)) return null;
-  const tmdbDocDigest = await tmdbDocumentDigest(detail);
+  const tv = scheme === 'tmdb_tv';
+  const tmdbDocDigest = tv ? await tmdbTvDocumentDigest(detail) : await tmdbDocumentDigest(detail);
   if (!tmdbDocDigest) return null;
-  const root = await sha256Hex(JSON.stringify([ATTACH_PROOF_VERSION, lid, slug, path, String(tmdb), 'movie', title, year, source, tmdbDocDigest]));
+  const root = await sha256Hex(JSON.stringify([ATTACH_PROOF_VERSION, lid, slug, path, String(tmdb), tv ? 'tv' : 'movie', title, year, source, tmdbDocDigest]));
   return {root, tmdbDocDigest, source, proofVersion: ATTACH_PROOF_VERSION};
 }

@@ -191,15 +191,15 @@ export async function catalogFilmIdentityBridge(env,id){
   else if(owner===null)found={state:'absent'};
   else if(await one(db,'SELECT 1 AS hit FROM film_redirect WHERE from_id=? LIMIT 1',[owner]))found={state:'retired'};
   else{
-   const own=await many(db,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','letterboxd')",[owner]);
+   const own=await many(db,"SELECT scheme,value,trusted,conflicting FROM film_external_id WHERE film_id=? AND scheme IN ('tmdb','tmdb_tv','letterboxd')",[owner]);
    const trusted=name=>own.filter(row=>row.scheme===name&&isOwn(row)).map(row=>String(row.value));
-   const tmdbIds=trusted('tmdb'),lids=trusted('letterboxd');
+   const tmdbIds=trusted('tmdb'),tvIds=trusted('tmdb_tv'),lids=trusted('letterboxd');
    // Any claim of the Film that is not its one trusted value of the scheme (an untrusted or conflicting row, a second trusted value) holds the bridge.
-   if(own.some(row=>!isOwn(row))||tmdbIds.length>1||lids.length>1)found={state:'conflict'};
+   if(own.some(row=>!isOwn(row))||tmdbIds.length>1||tvIds.length>1||lids.length>1)found={state:'conflict'};
    else{
-    const other=lids.length||tmdbIds.length?await many(db,"SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE (scheme='tmdb' AND value=?) OR (scheme='letterboxd' AND value=?)",[tmdbIds[0]??'',lids[0]??'']):[];
+    const other=lids.length||tmdbIds.length||tvIds.length?await many(db,"SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE (scheme='tmdb' AND value=?) OR (scheme='tmdb_tv' AND value=?) OR (scheme='letterboxd' AND value=?)",[tmdbIds[0]??'',tvIds[0]??'',lids[0]??'']):[];
     if(other.some(row=>row.film_id!==owner||!isOwn(row)))found={state:'conflict'};
-    else found={state:'ok',filmId:owner,tmdb:tmdbIds[0]??null,lid:lids[0]&&LID.test(lids[0])?lids[0]:null};
+    else found={state:'ok',filmId:owner,tmdb:tmdbIds[0]??null,tmdbTv:tvIds[0]??null,lid:lids[0]&&LID.test(lids[0])?lids[0]:null};
    }
   }
  }catch(error){

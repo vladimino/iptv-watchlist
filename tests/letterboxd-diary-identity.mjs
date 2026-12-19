@@ -816,7 +816,7 @@ assert.deepEqual([pending().Cls1.attempts, pending().Cls1.reason], [0, 'deferred
   ];
   for (const [label, pageHtml] of unreadable) await expectTyped(label, {pageHtml}, ['tmdb_unreadable', 'page_unreadable', 'definite']);
   // the movie page that the live check would verify is not made unreadable by the controls above; a TV page needs no TMDB request
-  {const {out, requested} = await chain({pageHtml: withTypes('tv')}); assert.deepEqual([out.state, out.outcome, requested], ['tmdb_tv', 'tmdb_not_movie', false]);}
+  {const {out, requested} = await chain({pageHtml: withTypes('tv')}); assert.deepEqual([out.state, out.admits, requested], ['page_tv', false, false]);}
   // the transport reasons of the existing classifier and of the typed states stay in step
   for (const reason of Identity.TRANSPORT_REASONS) {
     assert.equal(Identity.classify(reason), 'transport', reason);

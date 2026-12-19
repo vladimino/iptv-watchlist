@@ -140,9 +140,13 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  // No common-root fallback: a landing the attach root cannot normalize refuses instead of using any caller digest.
  const unrooted=await classify(rawCheck(REAL,{landing:new URL('https://letterboxd.com:8443/film/toy-soldiers/')}));
  assert.deepEqual([unrooted.state,unrooted.reason],['unresolved','proof_root_unavailable'],JSON.stringify(unrooted));
- // A TV page is not a movie proof.
- const tv=await classify(rawCheck(sub('data-tmdb-type="movie"','data-tmdb-type="tv"')));
- assert.deepEqual([tv.state,tv.reason,tv.retry],['unresolved','tmdb_not_movie','definite'],JSON.stringify(tv));
+ // A TV page with a movie document is not a TV proof. An agreeing TV document verifies.
+ const tvHtml=sub('themoviedb.org/movie/10750','themoviedb.org/tv/10750',sub('data-tmdb-type="movie"','data-tmdb-type="tv"'));
+ const tv=await classify(rawCheck(tvHtml));
+ assert.equal(tv.state,'unresolved',JSON.stringify(tv));
+ const tvDoc={id:10750,name:'Toy Soldiers',original_name:'Toy Soldiers',first_air_date:'1991-06-07'};
+ const tvOk=await classify(rawCheck(tvHtml,{},{detail:tvDoc}));
+ assert.deepEqual([tvOk.state,tvOk.scheme,tvOk.tmdb],['verified','tmdb_tv','10750'],JSON.stringify(tvOk));
  // No slug and no lid never reach a check-shaped answer.
  assert.equal((await classify(verifiedCheck(),{slug:null})).reason,'slug_missing');
  assert.equal((await classify(verifiedCheck(),{lid:'bad id'})).reason,'invalid_lid');
@@ -226,6 +230,24 @@ const goItems=(env,items,options={})=>admitWatchlistItems(env,items,{fenceOldWri
  assert.deepEqual([again.outcome,again.id,check.calls],['present',FID,1],JSON.stringify(again));
  assert.deepEqual([again.settlement.state,again.settlement.resolvedBy],['resolved','identity:10750'],'the D1-only present carries the actual verified movie identity from the committed claim, not a spelling');
  unchanged(f,before,'replay: one owner, two claims, two receipts, nothing new');
+}
+
+// ===== 4b. ADR 0262: a Letterboxd-first TV proof mints tmdb_tv, not a movie claim =====
+{
+ const f=fresh();
+ const tvHtml=REAL.replace('data-tmdb-type="movie"','data-tmdb-type="tv"').replace('themoviedb.org/movie/10750','themoviedb.org/tv/10750');
+ const tvDoc={id:10750,name:'Toy Soldiers',original_name:'Toy Soldiers',first_air_date:'1991-06-07'};
+ const out=await goItem(f.env,itemOf(),{check:countingCheck(rawCheck(tvHtml,{},{detail:tvDoc})),now});
+ assert.deepEqual([out.outcome,out.id,out.terminal],['admitted','film:tmdb_tv:10750',true],JSON.stringify(out));
+ assert.deepEqual(claims(f.file).map(row=>[row.scheme,row.value,row.trusted,row.conflicting]),[['letterboxd','1Vuo',1,0],['tmdb_tv','10750',1,0]]);
+ assert.equal(rows(f.file,"SELECT canonical_identity FROM film WHERE id='film:tmdb_tv:10750'")[0].canonical_identity,'tmdb_tv:10750');
+ assert.deepEqual(rows(f.file,'SELECT film_id FROM film_rated_admission'),[],'TV completeness is claims plus evidence, not the movie admission row');
+ assert.equal(rows(f.file,"SELECT object_kind FROM film_identity_evidence")[0].object_kind,'tmdb_tv');
+ assert.deepEqual(receipts(f.file).filter(row=>row.state==='applied').map(row=>row.operation_key).sort(),['admission:lid:1Vuo','admission:tmdb_tv:10750']);
+ const empty=REAL.replace('data-tmdb-id="10750"','data-tmdb-id=""').replace('themoviedb.org/movie/10750','themoviedb.org/tv/61859');
+ const night={id:61859,name:'Toy Soldiers',original_name:'Toy Soldiers',first_air_date:'1991-06-07'};
+ const emptySeen=await classifyWatchlistCheck(itemOf(),rawCheck(empty,{},{detail:night}),{tools,now:()=>AT});
+ assert.deepEqual([emptySeen.state,emptySeen.scheme,emptySeen.tmdb],['verified','tmdb_tv','61859'],JSON.stringify(emptySeen));
 }
 
 // ===== 5. existing owners of any spelling, and the older one-key writer's state converged =====

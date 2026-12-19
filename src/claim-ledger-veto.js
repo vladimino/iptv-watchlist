@@ -10,7 +10,9 @@ import {failed,one} from './film-person-authority.js';
 import {HISTORICAL_INFERRED_RULE} from './identity-evidence-vocabulary.js';
 export {HISTORICAL_INFERRED_RULE};
 
-const PROPOSITION="relation='same_work' AND subject_kind='letterboxd_lid' AND subject_value=? AND object_kind='tmdb_movie' AND object_value=?";
+const propositionOf=kind=>"relation='same_work' AND subject_kind='letterboxd_lid' AND subject_value=? AND object_kind='"+kind+"' AND object_value=?";
+const PROPOSITION=propositionOf('tmdb_movie');
+const objectKindOf=kind=>kind==='tmdb_tv'?'tmdb_tv':'tmdb_movie';
 
 // One indexed reduction of this proposition. A scoped refutes withdraws its target only while that row is itself in force, whatever
 // the causal order of the two rows (ADR 0184: a forward reference withdraws the named key whenever it is present).
@@ -103,6 +105,8 @@ live AS (
 )
 `;
 const REDUCTION=reductionOf(PROPOSITION);
+const REDUCTION_TV=reductionOf(propositionOf('tmdb_tv'));
+const reductionFor=kind=>objectKindOf(kind)==='tmdb_tv'?REDUCTION_TV:REDUCTION;
 
 // The verdict CASE and the eligible-proof EXISTS are each written ONCE and composed on the ONE shared REDUCTION: the veto, the S2 completion boolean and the S3 coherent decision are three projections of the same walk, never copies of it.
 // The two ways the withdrawal walk can fail to settle (a cycle, or a row that is neither in force nor withdrawn by an in-force row): written ONCE, used by the same_work verdict and by the lookup-answer family.
@@ -156,11 +160,11 @@ export function claimLedgerReasonSql(){
 
 // AIR-807: the SAME reduction answers one more boolean for the unified admission: an ELIGIBLE in-force positive proof of the pair (a live assert with a known root by page_check or owner_statement, in force after every withdrawal chain is settled). It is the
 // completion fact the commit asserts and the planner reads; there is no second eligibility reader. Absence of a veto is never proof; a withdrawn proof, even one whose withdrawal is itself withdrawn, is judged here exactly as the veto judges it.
-export function claimLedgerEligibleProofSql(){
- return '('+REDUCTION+`SELECT ${ELIGIBLE_EXISTS} AS hit)`;
+export function claimLedgerEligibleProofSql(objectKind='tmdb_movie'){
+ return '('+reductionFor(objectKind)+`SELECT ${ELIGIBLE_EXISTS} AS hit)`;
 }
-export function claimLedgerEligibleProofGuard(lid,tmdb){
- const sql=claimLedgerEligibleProofSql();
+export function claimLedgerEligibleProofGuard(lid,tmdb,objectKind='tmdb_movie'){
+ const sql=claimLedgerEligibleProofSql(objectKind);
  if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
  return {sql,params:[lid,tmdb]};
 }
@@ -174,12 +178,12 @@ export async function readClaimLedgerEligibleProof(db,{lid,tmdb}={}){
 // AIR-823 (S3): the veto reason AND the eligible proof from ONE statement on the ONE reduction, so a concurrent append between two reads can never give a verdict from one snapshot and an
 // eligibility from another. `reason` is the veto reason (NULL: none) and `eligible` the in-force eligible positive proof; the returned shape is validated (a missing column, a non-string
 // reason or a non-0/1 eligible is `film_person_unavailable`, never a default).
-export function claimLedgerDecisionSql(){
- return REDUCTION+`SELECT ${REASON_CASE} AS reason, ${ELIGIBLE_EXISTS} AS eligible`;
+export function claimLedgerDecisionSql(objectKind='tmdb_movie'){
+ return reductionFor(objectKind)+`SELECT ${REASON_CASE} AS reason, ${ELIGIBLE_EXISTS} AS eligible`;
 }
-export async function readClaimLedgerDecision(db,{lid,tmdb}={}){
+export async function readClaimLedgerDecision(db,{lid,tmdb,objectKind='tmdb_movie'}={}){
  if(!db)throw failed('film_person_unavailable');
- const sql=claimLedgerDecisionSql();
+ const sql=claimLedgerDecisionSql(objectKind);
  if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
  let row;
  try{row=await one(db,sql,[String(lid),String(tmdb)]);}
@@ -296,8 +300,8 @@ export function claimLedgerGuard(lid,tmdb){
 // (`INSERT INTO film_person_cas ... (SELECT CASE WHEN ... AND (<condition>) ...)`, `claimLedgerGuard`) nests the whole reduction under four more levels of the expression tree, and
 // D1 refuses a tree deeper than 100 (`Expression tree is too large (maximum depth 100)`, SQLITE_ERROR; the sqlite3 CLI allows 1000): the unified admission commit therefore failed on every
 // pair in production. Hoisted, the condition keeps its own depth and a false verdict still sets `ok` to 0 and fails the whole batch by the same CHECK. Same truth value as `claimLedgerGuard`.
-export function claimLedgerGuardStatement(lid,tmdb){
- const sql=REDUCTION+"INSERT INTO film_person_cas (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND (("+REASON_CASE+") IS NULL) THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok";
+export function claimLedgerGuardStatement(lid,tmdb,objectKind='tmdb_movie'){
+ const sql=reductionFor(objectKind)+"INSERT INTO film_person_cas (id,ok) SELECT 1,CASE WHEN EXISTS (SELECT 1 FROM film_person_cas WHERE id=1) AND (("+REASON_CASE+") IS NULL) THEN 1 ELSE 0 END WHERE true ON CONFLICT(id) DO UPDATE SET ok=excluded.ok";
  if((sql.match(/\?/g)||[]).length!==2)throw failed('film_person_unavailable');
  return {sql,params:[lid,tmdb]};
 }

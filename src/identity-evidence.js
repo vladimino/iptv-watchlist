@@ -217,8 +217,8 @@ export function initialSliceShape(row){
  if(row&&row.origin==='live'&&row.relation==='film_has_id')return row.subjectKind==='film'&&row.objectKind==='tmdb_movie'&&row.polarity==='asserts'&&row.route==='owner_action'&&row.method==='page_check'
   &&row.scopeEvidenceKey===null&&row.supersedesKey===null&&row.sourceScope===null&&row.sourceOrder===null&&typeof row.sourceRoot==='string'&&HEX64.test(row.sourceRoot);
  if(!row||row.origin!=='live'||row.relation!=='same_work'||row.scopeEvidenceKey!==null||row.supersedesKey!==null)return false;
- // Canonical order puts the Letterboxd entity first (`letterboxd_*` sorts before `tmdb_movie`).
- if(!LETTERBOXD.has(row.subjectKind)||row.objectKind!=='tmdb_movie')return false;
+ // Canonical order puts the Letterboxd entity first (`letterboxd_*` sorts before `tmdb_movie` and `tmdb_tv`).
+ if(!LETTERBOXD.has(row.subjectKind)||(row.objectKind!=='tmdb_movie'&&row.objectKind!=='tmdb_tv'))return false;
  if(row.polarity==='restricts')return row.route==='letterboxd_export_import'&&row.method==='title_year_search';
  // ADR 0255 decision 3: the ONE accepted-inference shape of the historical rule, exactly and nothing wider: live `asserts`, route `letterboxd_export_import`, method `title_year`, scope the literal rule id, a 64-hex root. It is never `page_check`.
  if(row.polarity==='asserts'&&row.method==='title_year')return row.route==='letterboxd_export_import'&&row.sourceScope===HISTORICAL_INFERRED_RULE&&row.sourceOrder===null&&typeof row.sourceRoot==='string'&&HEX64.test(row.sourceRoot);
