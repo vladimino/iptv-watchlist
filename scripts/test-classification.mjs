@@ -2891,6 +2891,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-833 canonical model-input adapter and material basis on the real schema: field mapping, states, basis comparison, statement set and query plans. Counts and plans only, no wall-clock bound."
  },
+ "prediction-credits-record-basis.mjs": {
+  "suite": "core",
+  "note": "AIR-764 G8 record-backed credits basis across merge, split and rollback on the real schema, and the P5 prefilter predicates for both basis owners. Offline, scratch sqlite."
+ },
  "prediction-credits-equivalence.mjs": {
   "suite": "core",
   "note": "AIR-764 G8 read-only equivalence of a stored v1 credits basis against canonical effective credits on the real schema: regrouping versus real change, unproven cases, interleavings and rollback. Offline, scratch sqlite."
