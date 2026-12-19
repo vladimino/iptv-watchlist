@@ -165,5 +165,9 @@ const fails=async(promise,pattern)=>{try{await promise;}catch(error){assert.matc
  for(const name of ['writeEvent','writeDiscoveryEvent','saveJSON'])assert.match(worker,new RegExp('legacyJournalEffect\\(env,[^)]*\\)?.*'+(name==='saveJSON'?'saveJSONUnbracketed':name+'Legacy')),name+' runs in the bracket');
  assert.match(worker,/legacyJournalEffect\(env,'ratings'/);
  for(const file of ['src/canonical-producer-events.js','src/letterboxd-sync.js','src/catalog-poster-weekly.js'])assert.match(fs.readFileSync(file,'utf8'),/withLegacyEventWrite|events\.bracket/,file+' uses the bracket');
+ const enrichment=fs.readFileSync('src/enrichment.js','utf8');
+ assert.match(enrichment,/legacyJournalEffect\(env,'taste',effect\)/,'the taste-profile pub=2 journal effects use the shared legacy seam');
+ assert.match(enrichment,/tasteJournalEffect\(env,\(\)=>commitPublishedPayload\(env,event\)\)/,'the taste-profile pub=2 commit runs inside the bracket');
+ assert.match(enrichment,/tasteJournalEffect\(env,\(\)=>indexPublishedEvent\(env,event\)\)/,'the taste-profile pub=2 index repair runs inside the bracket');
 }
 console.log('event-write-admission: ok');
