@@ -18,7 +18,7 @@
 //   --record-conflict --key K --etag E --decision canonical|evidence --register-alias true|false --approval-source URL   one exact-etag owner decision (conflict scope).
 //   --record-exception --key K --etag E --approval-source URL   one exact-etag evidence_only decision (exception scope).
 //   --exceptions-apply   applyExceptionDispositions: close evidence_only exceptions for exactly their key+etag.
-//   --parity [--parity-deadline-ms N] [--out-file F]   read-only verifyParity (N only lowers the 90-minute ceiling, hard budget incl. last attempt and backoff); stdout is aggregates by mismatch kind, the full detail goes only to --out-file.
+//   --parity [--parity-deadline-ms N] [--parity-concurrency C] [--out-file F]   read-only verifyParity (N only lowers the 90-minute ceiling, hard budget incl. last attempt and backoff; C is 1 to 16 independent If-Match body re-reads, default 8); stdout is aggregates by mismatch kind, the full detail goes only to --out-file.
 //   --tail-inventory --out-file F [--baseline-file B]   read-only, bounded, complete key/etag/size inventory of BOTH events/items/ and events/pub/ (no D1, no import manifest); with a baseline it compares and reports new/removed/changed keys.
 //   --fetch-removal-queue --out-file F   read-only SELECTs of the D1-owned removal queue document (Ratings authority d1/open pinned before and after, stage B probe, bounded, strict shape); private exclusive out-file for --legacy-link --queue-file.
 //   --legacy-link --queue-file F   read-only legacyLinkDisposition over the operator-read queue document; stdout is counts, entries go only to --out-file.
@@ -103,13 +103,15 @@ export function createCommandDeadline({deadlineMs=COMMAND_DEADLINE_DEFAULT_MS,no
 }
 
 // ---- the PARITY-ONLY read guard (AIR-720) -------------------------------------------------------------------------------------------------------------
-// `--parity` re-reads every retained manifest object from R2 and the matching D1 facts: thousands of sequential read requests with, before this guard, zero retries and a generic `network`
+// `--parity` re-reads every retained manifest object from R2 and the matching D1 facts: thousands of read requests, bounded-concurrent by default, with, before this guard, zero retries and a generic `network`
 // stop that named neither the transport nor the request class. For `--parity` ONLY the production wiring wraps the fetch under BOTH existing adapters (which keep their zero retries) with this
 // guard, the single owner of retry: (1) every request is PROVEN read-only before dispatch (an R2 GET, a D1 describe, or one exactly-shaped single SELECT), so no retry can repeat a write;
 // (2) one attempt counter per LOGICAL request covers the headers, the retryable status and the body consumption (the body is read inside the attempt, with the identical request), so
 // nothing nests; (3) a global retry budget and a deadline are enforced exactly; (4) a D1 read whose accounting is missing, ambiguous or states a written row is terminal, never retried and
 // never turned into rows; (5) authorization, a changed or missing object and every other status pass through untouched. No other command, no default and no write path changes.
 export const PARITY_POLICY=Object.freeze({retries:3,backoffUnitMs:8,maxRetries:60,deadlineMs:90*60*1000,attemptTimeoutMs:30000});
+// Default sized so the E4 nominal sequence can start at or before :32 on the dated 2,253-object corpus; the GO checkout may lower or raise C within the hard cap from the live retained count.
+export const PARITY_CONCURRENCY_DEFAULT=8,PARITY_CONCURRENCY_MAX=16;
 const PARITY_RETRYABLE_STATUS=new Set([429,500,502,503,504]);
 const sleepMs=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 // FAIL-CLOSED read-only proof: one SELECT whose only lexical forms outside single-quoted literals are plain tokens. A literal is parsed with `''` as its only escape. Comments (`--`, `/* */`),
@@ -143,7 +145,12 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
  let retriesUsed=0,terminal=null,last=null;
  const transportOf=cls=>cls.startsWith('r2')?'r2':'d1';
  // `writeUnknown` marks a terminal whose accounting is not proven zero: the stop is serialized with a conservative `unknown` write state and requires reconciliation, never `none`/`false`.
- const stopWith=(reason,exit,by,scope,{writeUnknown=false,observed=null}={})=>{terminal={reason,exit,by,scope,writeUnknown,observed};return new OperatorStop(reason,exit);};
+ const stopWith=(reason,exit,by,scope,{writeUnknown=false,observed=null}={})=>{
+  // A proven write-unknown terminal is sticky: an overlapping ordinary stop never masks it. Other terminals keep the delivered overwrite so a later refusal still names its own reason.
+  if(terminal?.writeUnknown&&!writeUnknown)return new OperatorStop(terminal.reason,terminal.exit);
+  terminal={reason,exit,by,scope,writeUnknown,observed};
+  return new OperatorStop(reason,exit);
+ };
  const classify=(url,init)=>{
   const target=new URL(String(url));
   const method=String(init?.method||'GET').toUpperCase();
@@ -220,6 +227,8 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
    }
    if(!kind){
     if(cls==='d1_read')accounting(new TextDecoder().decode(bytes),response.status);
+    // An overlapping sibling may have stopped the run while this read was in flight: its success is not accepted, and no further dispatch follows.
+    if(terminal)throw new OperatorStop(terminal.reason,terminal.exit);
     if(overDeadline())throw deadlineStop();
     if(response.status>=200&&response.status<300){
      counters.completed++;
@@ -231,7 +240,9 @@ export function createParityGuard({policy=PARITY_POLICY,now=Date.now,sleep=sleep
    }
    counters.failed++;failureKinds[kind]=(failureKinds[kind]||0)+1;
    last={transport:transportOf(cls),class:cls,kind,phase,status:response?.status??null};
+   if(terminal)throw new OperatorStop(terminal.reason,terminal.exit);
    if(attempt>=policy.retries)throw stopWith('network',1,'request_attempts','request');
+   // Shared retry budget: the check and the increment are synchronous, so overlapping retries cannot both take the last slot.
    if(retriesUsed>=policy.maxRetries)throw stopWith('network',1,'retry_budget','global');
    retriesUsed++;counters.retries++;
    // The backoff is part of the hard budget: a sleep that would cross the deadline is a deadline stop, never an overshoot.
@@ -263,7 +274,7 @@ export function pinReport(){
 
 // ---- argument parsing: exact, one command, write gates before anything is opened ----
 const COMMAND_FLAGS=Object.freeze({'--status':'status','--pins':'pins','--measure':'measure','--decisions':'decisions','--listing':'listing','--read':'read','--apply':'apply','--record-conflict':'record-conflict','--record-exception':'record-exception','--exceptions-apply':'exceptions-apply','--parity':'parity','--legacy-link':'legacy-link','--readiness':'readiness','--tail-inventory':'tail-inventory','--fetch-removal-queue':'fetch-removal-queue','--ledger-census':'ledger-census'});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile','--tail-deadline-ms':'tailDeadlineMs','--parity-deadline-ms':'parityDeadlineMs','--deadline-ms':'deadlineMs'});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--kind':'kind','--max-rows':'maxRows','--max-pages':'maxPages','--page-size':'pageSize','--after':'after','--carry-file':'carryFile','--out-file':'outFile','--key':'key','--etag':'etag','--decision':'decision','--register-alias':'registerAlias','--approval-source':'approvalSource','--queue-file':'queueFile','--legacy-link-file':'legacyLinkFile','--parity-file':'parityFile','--baseline-file':'baselineFile','--tail-deadline-ms':'tailDeadlineMs','--parity-deadline-ms':'parityDeadlineMs','--parity-concurrency':'parityConcurrency','--deadline-ms':'deadlineMs'});
 const usage=()=>new OperatorStop('usage',2);
 const boundedInt=(value,fallback,hard,name)=>{
  if(value===undefined)return fallback;
@@ -338,6 +349,11 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
   // LOWER-ONLY: the delivered PARITY_POLICY.deadlineMs is the ceiling; the flag can only shorten the budget of one read-only run.
   args.parityDeadlineMs=boundedInt(seen.parityDeadlineMs,null,PARITY_POLICY.deadlineMs,'parity_deadline_ms');
  }
+ if(seen.parityConcurrency!==undefined){
+  if(command!=='parity')throw usage();
+  args.parityConcurrency=boundedInt(seen.parityConcurrency,null,PARITY_CONCURRENCY_MAX,'parity_concurrency');
+ }
+ if(command==='parity')args.parityConcurrency=args.parityConcurrency??PARITY_CONCURRENCY_DEFAULT;
  if(command==='legacy-link'&&!seen.queueFile)throw new OperatorStop('queue_file_required',2);
  if(command==='readiness'&&(!seen.legacyLinkFile||!seen.parityFile))throw new OperatorStop('readiness_files_required',2);
  if(!['read','apply'].includes(command)&&(seen.after!==undefined||seen.carryFile!==undefined))throw usage();
@@ -639,7 +655,7 @@ export async function executeImportCommand({args,env,source,queue=null,carry=nul
    return {summary,detail:done};
   }
   case 'parity':{
-   const full=await verifyParity(env,source);
+   const full=await verifyParity(env,source,{concurrency:args.parityConcurrency??PARITY_CONCURRENCY_DEFAULT});
    const summary={command,ok:full.ok,pass:full.pass,checked:full.checked,mismatchCount:full.mismatches.length,mismatchesByKind:byKind(full.mismatches),order:full.order};
    return {summary,detail:full};
   }
