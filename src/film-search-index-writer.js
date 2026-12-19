@@ -18,7 +18,8 @@
 // position on them: it plans and MEASURES the index statements only. Each wiring slice must justify the COMPLETE fenced transaction budget (writer statements plus index
 // statements) from the real workload shape and the provider limits above, keep every supported edit, and write the index in the writer's own fenced batch, never separately.
 import {many,one} from './film-person-authority.js';
-import {buildFilmSearchRows,planFilmSearchReplace,planFilmSearchReplaceMany,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES} from './domain/film-search-index.js';
+import {buildFilmSearchRows,filmSearchUnitExact,planFilmSearchKeepConditions,planFilmSearchReplace,planFilmSearchReplaceMany,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES} from './domain/film-search-index.js';
+export {filmSearchUnitExact};
 import {FILM_TITLE_POLICY} from './film-title-policy.js';
 
 // The title policy the index is derived under: the ONE shared descriptor (src/film-title-policy.js), the same object the projection receipts and the localization sources use.
@@ -93,6 +94,28 @@ export function planFilmIndexUnitsPacked(unitRows){return planFilmSearchReplaceM
 export function planFilmIndexUnit({filmId,displayTitle=null,originalTitle=null,aliases=[]}){
  const rows=buildFilmSearchRows({filmId,displayTitle,originalTitle,aliases});
  return {rows,statements:planFilmSearchReplace(rows)};
+}
+
+// Read only. The stored term rows and sort row of one Film, in the shape `filmSearchUnitExact` compares.
+export async function readFilmSearchStoredUnit(db,filmId){
+ const terms=await many(db,'SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id=? ORDER BY kind,term,name_id',[filmId]);
+ const sort=await one(db,'SELECT sort_key,unnamed FROM film_search_sort WHERE film_id=?',[filmId]);
+ return {terms:terms.map(row=>({kind:row.kind,term:row.term,nameId:Number(row.name_id),srcMask:Number(row.src_mask)})),sort:sort?{sortKey:sort.sort_key,unnamed:Number(sort.unnamed)}:null};
+}
+
+// PURE. The in-batch proof that the stored unit is still exactly `rows`. `assertSql` is the calling writer's fence builder.
+export function planFilmIndexKeep(rows,assertSql){
+ if(typeof assertSql!=='function')throw new TypeError('film_search_index_keep_assert_sql');
+ return planFilmSearchKeepConditions(rows).map(item=>({sql:assertSql(item.sql),params:item.params}));
+}
+
+// Read only. The maintenance of one Film: keep the stored unit when it is already exact, otherwise replace it. A missing or stale unit is replaced.
+// `planFilmIndexUnit` stays the always-replace planner used by restore, backfill and fixtures.
+export async function planFilmIndexMaintained(db,{filmId,displayTitle=null,originalTitle=null,aliases=[]},assertSql,stored=null){
+ const unit=planFilmIndexUnit({filmId,displayTitle,originalTitle,aliases});
+ const image=stored??await readFilmSearchStoredUnit(db,filmId);
+ if(filmSearchUnitExact(image,unit.rows))return {rows:unit.rows,statements:planFilmIndexKeep(unit.rows,assertSql),skipped:true};
+ return {rows:unit.rows,statements:unit.statements,skipped:false};
 }
 
 // PURE. The index statements of a Film that no longer exists (the source of a merge). They run BEFORE the Film delete: the Film foreign key refuses the delete while either row remains.
