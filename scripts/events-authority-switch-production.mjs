@@ -89,7 +89,7 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
  switch(args?.command){
   case 'pins':{const summary=pinReport();return {summary};}
   case 'status-brief':{
-   // The light readback a transition is reconciled against: ONE strict D1 request (marker mode/generation/switched_at and the admission row, with the in-flight count). It is bounded at one 30 s request, unlike `--status` (14 requests, sequential depth 9).
+   // The light readback a transition is reconciled against: ONE strict D1 request (marker mode/generation/switched_at and the admission row, with the in-flight count). It is bounded at one 30 s request, unlike `--status` (14 requests, sequential depth 10).
    const admissionState=await readAdmissionState(env);
    return {summary:{command:'status-brief',admissionState}};
   }
