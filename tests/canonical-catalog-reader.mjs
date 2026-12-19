@@ -23,7 +23,7 @@ const ONLY=process.env.CANONICAL_CATALOG_READER_ONLY||'';
 const reader=await import(MODULE||'../src/canonical-catalog-reader.js');
 const READER_FILE=MODULE?fileURLToPath(MODULE):'src/canonical-catalog-reader.js';
 const D1_FILE=process.env.CATALOG_D1_MODULE?fileURLToPath(process.env.CATALOG_D1_MODULE):'src/catalog-d1.js';
-const IMPORT='const {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\nconst {externalIdProjection,resolvePersonId}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\nconst {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n';
+const IMPORT='const {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\nconst {resolvePersonId}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\nconst {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-canonical-catalog-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();

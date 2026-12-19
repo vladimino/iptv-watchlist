@@ -78,7 +78,7 @@ No new domain API is introduced or promised. Rolling the code back restores the 
 
 ## Person identity
 
-`GET /api/d1/persons/<role>/<key>/identity` calls `projectPersonIdentity` on a bounded neighborhood of the requested record ([ADR 0062](../../adr/0062-d1-person-identity-read.md)). The retired filmography route is not a substitute for it.
+`GET /api/d1/persons/<role>/<key>/identity` first reads `canonical_person_authority.mode`. A missing or unreadable marker is `503` `canonical_read_unavailable`. While the mode is `legacy`, the route calls `projectPersonIdentity` on a bounded neighborhood of the requested record ([ADR 0062](../../adr/0062-d1-person-identity-read.md)) and reads no shadow row. While the mode is `canonical`, `CanonicalCatalogReader.canonicalPersonRead` calls `readCanonicalPerson` and a traversed `readPersonFilmography` from the S7 reader, maps that holder into this identity body, and withholds a retired Film (`retired_film_withheld`) without setting `bounded` for that withhold alone. S7 reports the mode and does not enforce it, so the route never calls S7 in legacy mode. Serving follows the person mode, not the O3 readiness boolean. The retired filmography route is not a substitute for this GET.
 
 ```json
 {
