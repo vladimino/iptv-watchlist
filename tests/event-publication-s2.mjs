@@ -316,7 +316,7 @@ function tasteWorld(flag,{d1=false}={}){
  return {file,env};
 }
 const versionRecord=()=>objects.get('enrichment/profile/versions/1.json')?.body;
-// AIR-720 S-taste: the pub=2 taste-profile commit is a bracketed legacy journal effect. With the write admission CLOSED it is refused before the R2 effect (nothing written, event owed); with it open the same call records the event.
+// AIR-720 S-taste: the pub=2 taste-profile commit is a bracketed legacy journal effect. With the write admission CLOSED it is refused before the R2 effect (nothing written, event owed); with it open the same call records the event, and the in-flight registry counts the writer `taste` until the effect settles.
 {
  const {installCarrier}=await import('./support/event-carrier.mjs');
  const EventAuthority=await import('../src/event-authority.js');
@@ -328,10 +328,41 @@ const versionRecord=()=>objects.get('enrichment/profile/versions/1.json')?.body;
  assert.equal(refused.status,200);assert.equal(refused.data.publicationEvent?.recorded,false,'a closed admission leaves the event owed');
  assert.equal(pubObject(TASTE_ID),undefined,'no legacy publication object was written under a closed admission');
  assert.equal(pubRow(file,TASTE_ID),undefined);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_write_inflight')[0].n,0,'a refused taste write registers nothing');
  sqlite(file,"UPDATE event_write_admission SET closed=0,changed_at='2026-12-16T10:01:00.000Z',reason='s-taste-open' WHERE id=1");
- const replay=await putProfile(env,1,ctxA);
+ let seen=null;
+ const realPut=bucket.put.bind(bucket);
+ bucket.put=async(key,body,options)=>{
+  if(String(key)==='events/pub/'+TASTE_ID+'.json')seen=rows(file,'SELECT writer FROM event_write_inflight');
+  return realPut(key,body,options);
+ };
+ let replay;
+ try{replay=await putProfile(env,1,ctxA);}
+ finally{bucket.put=realPut;}
  assert.equal(replay.status,409);assert.equal(replay.data.code,'version_not_increasing','the replay of the committed version re-owns the event, as in the failure-recovery blocks below');
  assert.ok(pubObject(TASTE_ID),'the event is written once the admission is open');
+ assert.deepEqual((seen||[]).map(row=>row.writer),['taste'],'the open taste write is registered under writer taste');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_write_inflight')[0].n,0,'the settled taste write released its token');
+}
+{
+ // Index repair of an already stored pub=2 payload is the same bracketed effect: a closed admission refuses it and leaves the row owed.
+ const {installCarrier}=await import('./support/event-carrier.mjs');
+ const EventAuthority=await import('../src/event-authority.js');
+ const ctxA=makeTasteCtx(false,EventAuthority);
+ const {file,env}=tasteWorld('on');
+ const installed=installCarrier(file);assert.equal(installed.status,0,installed.stderr);
+ failInserts=1;
+ const first=await putProfile(env,1,ctxA);
+ assert.equal(first.status,200);assert.equal(first.data.publicationEvent?.recorded,false);
+ assert.ok(pubObject(TASTE_ID));assert.equal(pubRow(file,TASTE_ID),undefined);
+ sqlite(file,"UPDATE event_write_admission SET closed=1,changed_at='2026-12-19T10:00:00.000Z',reason='s-taste-index' WHERE id=1");
+ const refused=await putProfile(env,1,ctxA);
+ assert.equal(refused.status,409);assert.equal(refused.data.code,'version_not_increasing');
+ assert.equal(pubRow(file,TASTE_ID),undefined,'a closed admission does not index the stored taste payload');
+ sqlite(file,"UPDATE event_write_admission SET closed=0,changed_at='2026-12-19T10:01:00.000Z',reason='s-taste-index-open' WHERE id=1");
+ const repaired=await putProfile(env,1,ctxA);
+ assert.equal(repaired.status,409);
+ assert.equal(pubRow(file,TASTE_ID).type,'taste_profile','the index repair lands once the admission is open');
 }
 {
  const {file,env}=tasteWorld('on');
