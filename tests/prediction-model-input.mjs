@@ -871,5 +871,44 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  assert.equal(candidate.signature.includes('tmdb_actor/92'),false);
  assert.notEqual(candidate.signature,L0,'OBSERVED: raw cross-mode v1 equality is a FALSE difference for an unchanged merged group, so it is no compatibility proof; the integration needs a mode-aware proof or a typed unknown');
 }
+
+// AIR-764 G8 cross-mode timeline: legacy-compatible candidate (uncollapsed legacy-visible records) on REAL dual-written data. Raw equality across modes is exact for this form; a canonical-only credit is a typed unknown; a true edit is a proven change in
+// BOTH modes, before and after rollback.
+{
+ const w=newWorld(),id=await w.film(93,{directors:[],actors:['Актёр А','Актёр Б']});
+ await w.person('person:director/93d','Режиссёр');
+ await w.person('person:tmdb_actor/93','Актёр Б');
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:director/93d',role:'director'},{personId:'person:tmdb_actor/93',role:'actor'}]}});
+ const legacySig=async()=>M.persistedBasisOf((await M.readModelInputs(w.e,[id])).get(id)).credits_signature;
+ const rev=pid=>Number(w.rows(`SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='person' AND id=${q(pid)}),0) AS r`)[0].r);
+ const bridge=source=>({scheme:'imdb_nm',value:'nm0000093',trusted:true,source,obtained:'external_ids',observedAt:AT});
+ for(const [pid,source] of [['person:actor/93-1','letterboxd'],['person:tmdb_actor/93','tmdb']])await Store.writeRecordEvidence(w.e,{personId:pid,expectedRevision:rev(pid),at:AT,records:[{recordId:pid,source,externalIds:[bridge(source)],aliases:[],credits:[]}]});
+ const L0=await legacySig();
+ let generation=0;
+ const mode=name=>{generation++;w.sql(`UPDATE canonical_person_authority SET mode=${q(name)}, generation=${generation}, updated_at=${q(AT)} WHERE id=1`);};
+ const candidate=async()=>{const raw=await M.rawRecordCredits(w.e.DB,id,100);return M.legacyCompatibleCredits(raw,await M.currentHolders(w.e.DB,raw.map(r=>r.holder)));};
+ mode('canonical');
+ await Members.mergePersons(w.e,{mergeId:'m:93',personIds:['person:actor/93-1','person:tmdb_actor/93'],expectedRevisions:{'person:actor/93-1':rev('person:actor/93-1'),'person:tmdb_actor/93':rev('person:tmdb_actor/93')},basis:'external_bridge',evidence:{note:'fixture'},at:AT});
+ const C=await candidate();
+ assert.equal(C.signature,L0,'the legacy-compatible candidate of an unchanged merged group is byte-identical to the legacy read');
+ assert.deepEqual(await M.compareStoredCreditsBasis(w.e,id,C),{status:'same',reason:null},'canonical mode: same');
+ mode('legacy');
+ assert.equal(await legacySig(),C.signature,'after rollback a raw equality with the legacy read is exact: no false refresh');
+ // a true edit in canonical mode (the real writer still dual-writes), then rollback again
+ mode('canonical');
+ await w.person('person:actor/93-9','Новый');
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:actor/93-9',role:'actor'}]}});
+ assert.equal((await M.compareStoredCreditsBasis(w.e,id,C)).status,'changed','canonical mode: a true edit is a proven change');
+ mode('legacy');
+ const L2=await legacySig();
+ assert.notEqual(L2,C.signature,'legacy mode: the same true edit differs from the stored candidate (a proven record-level change)');
+ assert.ok(L2.includes('actor:person:actor/93-9'));
+ // a canonical-only credit (a record the legacy table does not carry) is a typed unknown, never a signature that omits a credit the model saw
+ mode('canonical');
+ await w.person('person:tmdb_actor/94','Только канон');
+ await Store.writeRecordEvidence(w.e,{personId:'person:tmdb_actor/94',expectedRevision:rev('person:tmdb_actor/94'),at:AT,records:[{recordId:'person:tmdb_actor/94',source:'tmdb',externalIds:[],aliases:[],credits:[{filmId:id,role:'actor',source:'tmdb',sourceOrdinal:7,observedAt:AT}]}]});
+ const only=await candidate();
+ assert.deepEqual([only.state,only.signature,only.reason],['unknown',null,'canonical_only_credits']);
+}
 fs.rmSync(root,{recursive:true,force:true});
 console.log('prediction model input tests passed');

@@ -503,7 +503,7 @@ export function projectEffectiveCredits(raw,holders){
 }
 // The record-backed form of the canonical credits basis (AIR-764 G8): the SAME v1 token grammar (`role:recordId`, role lexical then effective order), where each token is the permanent record id of the record that WON its
 // holder in decision 1 order (a legacy-source record outranks the others). A record id never changes meaning (0058), so a stored token stays a record identity across merge and split (cross-mode rollback compatibility is not proved) and compareStoredCreditsBasis
-// maps it through current membership; no holder id is ever written as a v1 token. It equals the legacy signature when no two records of one human share a role. Pure; nothing here is persisted.
+// maps it through current membership; no holder id is ever written as a v1 token. NOT persistable (see legacyCompatibleCredits): after a merge a legacy read differs from it. Pure; nothing here is persisted.
 export function recordBackedCredits(raw,holders){
  const seen=new Set(),tokens=[];
  for(const row of raw.slice().sort(compareRaw)){
@@ -515,6 +515,19 @@ export function recordBackedCredits(raw,holders){
   tokens.push(row.role+':'+row.recordId);
  }
  return tokens.length?{state:'present',signature:tokens.join('|')}:{state:'missing',signature:null};
+}
+// The legacy-compatible form of the canonical credits basis (AIR-764 G8, the ONLY canonical form a write may persist while rollback to Person mode `legacy` is supported). Its tokens are the record ids of the credit records
+// the legacy reader also reads (source `legacy`), UNCOLLAPSED and in the legacy (role, ordinal) order: byte-identical to what the legacy reader signs for the same Film, so an equal raw string across modes is exact and an
+// unequal one is a real record-level change, exactly as in legacy mode today. It is only an exact fingerprint of the model input when the effective holders are exactly the holders of those records; a canonical-only credit
+// (a record the legacy table does not carry) makes it `unknown` (`canonical_only_credits`), never a signature that omits a credit the model saw. The winner-collapsed `recordBackedCredits` is NOT persistable: a legacy read
+// of an unchanged merged group would differ from it. Pure; nothing here is persisted.
+export function legacyCompatibleCredits(raw,holders){
+ const effective=projectEffectiveCredits(raw,holders);
+ const legacy=raw.filter(row=>row.source==='legacy').sort((a,b)=>a.role<b.role?-1:a.role>b.role?1:a.sourceOrdinal-b.sourceOrdinal||(a.recordId<b.recordId?-1:a.recordId>b.recordId?1:0));
+ const key=(role,holder)=>role+'\0'+holder;
+ const legacyHolders=new Set(legacy.map(row=>key(row.role,holders.get(row.holder))));
+ if(effective.length!==legacyHolders.size||effective.some(item=>!legacyHolders.has(key(item.role,item.personId))))return {state:'unknown',signature:null,reason:'canonical_only_credits'};
+ return legacy.length?{state:'present',signature:legacy.map(row=>row.role+':'+row.recordId).join('|')}:{state:'missing',signature:null};
 }
 // Names of ONE Film's Persons, in bounded batches. No cache crosses Films: a name is only ever used with the revision witness taken for the same Film before it was read.
 async function namesOf(env,personIds){
