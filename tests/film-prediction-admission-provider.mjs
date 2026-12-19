@@ -125,6 +125,33 @@ sql(file, "INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:loser
   assert.deepEqual(before.ids, after.ids, 'unknown age does not change selection');
   assert.equal(run(unknownClock)['film:ok'].eligible, run(knownClock)['film:ok'].eligible, 'unknown age does not change eligibility');
 }
+// 6c. The unwrapped admissionProvider SQL is the natural composition path: diagnostics must read admitted_ms without a SELECT * wrap.
+{
+  const NOW = Date.parse('2026-12-19T00:00:00Z'), DAY = 86400000, HOUR = 3600000;
+  const inputAt = NOW - 2 * DAY;
+  const disc = [{route: 'fixture_route', sql: "w.origin='fixture_route' AND w.planned_revision=0 AND w.applied_revision=1"}];
+  const unknownClock = admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy, inputAvailableMs: String(inputAt)});
+  const knownClock = admissionProvider({orderExpr: DISCOVERY_ORDER_EXPR, policy, inputAvailableMs: String(inputAt), discriminators: disc});
+  const context = {now: NOW, profileHash: 'a'.repeat(64), profileVersion: 1, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1};
+  const verdictOf = async facts => new Map(facts.map(f => [f.filmId, {verdict: 'compatible', migration: false}]));
+  const need = {sql: `SELECT 'film:ok' AS film_id, ${NOW - HOUR} AS need_arose_ms UNION ALL SELECT 'film:mint', ${NOW - HOUR}`};
+  const diag = async (admission, extra = {}) => (await S.createSelectionPlanner(d1Standin(file), {providers: {admission, need, ...extra}, verdictOf}).diagnostics(context)).categories.not_watched;
+  let d = await diag(unknownClock);
+  assert.ok(d.missing >= 2, 'unwrapped unknown clock still has missing work');
+  assert.deepEqual([d.unknownAge, d.oldestReadySinceMs, d.oldestAgeMs], [d.missing, null, null], 'unwrapped NULL clock stays unknown-age and is never replaced by the refresh need');
+  d = await diag(knownClock);
+  assert.equal(d.oldestAgeMs, HOUR, 'unwrapped known admitted_ms ages missing work');
+  assert.equal(d.unknownAge, d.missing - 1, 'the unwrapped Film without a proven mint stays unknown-age even when a refresh need is present');
+  d = (await S.createSelectionPlanner(d1Standin(file), {providers: {admission: knownClock}, verdictOf}).diagnostics(context)).categories.not_watched;
+  assert.equal(d.oldestAgeMs, HOUR, 'unwrapped known admitted_ms ages missing work even without a need provider');
+  assert.equal(d.unknownAge, d.missing - 1);
+  const before = await S.createSelectionPlanner(d1Standin(file), {providers: {admission: unknownClock}, verdictOf, pageSize: 2}).select({size: 10, context});
+  const after = await S.createSelectionPlanner(d1Standin(file), {providers: {admission: knownClock}, verdictOf, pageSize: 2}).select({size: 10, context});
+  assert.deepEqual(before.ids, after.ids, 'unwrapped unknown age does not change selection');
+  const view = Object.fromEntries((await S.createSelectionPlanner(d1Standin(file), {providers: {admission: unknownClock}, verdictOf}).inspect(['film:ok', 'film:mint'], context)).map(r => [r.filmId, r]));
+  const viewKnown = Object.fromEntries((await S.createSelectionPlanner(d1Standin(file), {providers: {admission: knownClock}, verdictOf}).inspect(['film:ok', 'film:mint'], context)).map(r => [r.filmId, r]));
+  assert.deepEqual([view['film:ok'].eligible, view['film:mint'].eligible, view['film:ok'].ready, view['film:mint'].ready], [viewKnown['film:ok'].eligible, viewKnown['film:mint'].eligible, viewKnown['film:ok'].ready, viewKnown['film:mint'].ready], 'unwrapped unknown age does not change eligibility or readiness');
+}
 
 // 7. Policy on CANONICAL metadata (no assumed class table): exact where decidable, typed unknown elsewhere, inspect parity, unknown is not exhausted, metadata update and merge.
 {

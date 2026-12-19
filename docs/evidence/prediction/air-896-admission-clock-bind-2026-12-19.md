@@ -10,7 +10,7 @@ The dormant builder already returned a nullable admission clock as a separate SQ
 
 `admissionProvider` now LEFT JOINs the nullable clock and returns `admitted_ms`. Without a route discriminator the value is NULL for every Film. A discriminator still proves creation only for the first settled receipt of that route; an attach, a later settlement, a pair and a merge survivor stay as before.
 
-When the admission relation supplies `admitted_ms`, P5 `diagnostics` ages missing work from that clock and the model-input availability. A proven refresh still ages from `need_arose_ms`. A NULL clock is unknown age: it is not replaced by discovery order, input availability alone, or the refresh need. Unknown age does not change eligibility, readiness or selection. A labelled stand-in that omits `admitted_ms` keeps the previous missing-work fallback on `need_arose_ms`.
+When the admission relation supplies `admitted_ms`, P5 `diagnostics` ages missing work from that clock and the model-input availability. Detection uses the outer SELECT list, including the unwrapped `admissionProvider` SQL whose structural predicate contains nested `FROM` clauses. A proven refresh still ages from `need_arose_ms`. A NULL clock is unknown age: it is not replaced by discovery order, input availability alone, or the refresh need. Unknown age does not change eligibility, readiness or selection. A labelled stand-in that omits `admitted_ms` keeps the previous missing-work fallback on `need_arose_ms`.
 
 Refresh-clock delivery remains X2/P6. Model-input readiness remains X2. No total mint discriminator is claimed: without one the honest clock is unknown, which does not block this composition.
 
@@ -20,6 +20,8 @@ Refresh-clock delivery remains X2/P6. Model-input readiness remains X2. No total
 node tests/film-prediction-admission-provider.mjs
 node tests/film-prediction-selection.mjs
 ```
+
+The admission-provider test includes the unwrapped builder in `diagnostics`. A `SELECT *` wrap is not the composition path.
 
 ## Limits
 

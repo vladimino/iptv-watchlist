@@ -86,12 +86,27 @@ export function createSelectionPlanner(db,{providers={},verdictOf=null,now=()=>D
  const P={};for(const [name,required] of [['admission',true],['hot',false],['membership',false],['watched',false],['start',false],['recovery',false],['basis',false],['need',false]])P[name]=relation(name,providers[name],required);
  // Missing-work age is the admission clock when the admission relation supplies `admitted_ms`; a labelled stand-in without that column still carries the admission time on `need_arose_ms`. Refresh age is always the typed need fact.
  // Detect the outer projection only: a nested mention inside a wrapped subquery is not a column of the joined relation.
+ // The outer SELECT list ends at the first FROM at parenthesis depth 0, not at a nested EXISTS (... FROM ...).
+ const outerSelectList=sql=>{
+  const body=sql.startsWith('(')&&sql.endsWith(')')?sql.slice(1,-1):sql;
+  const start=body.match(/^\s*SELECT\s+/i);
+  if(!start)return null;
+  let depth=0,quote=null;
+  for(let i=start[0].length;i<body.length;i++){
+   const ch=body[i];
+   if(quote){if(ch===quote){if(body[i+1]===quote)i++;else quote=null;}continue;}
+   if(ch==="'"||ch==='"'){quote=ch;continue;}
+   if(ch==='(')depth++;
+   else if(ch===')')depth--;
+   else if(depth===0&&(i===0||/\s/.test(body[i-1]))&&/^FROM\b/i.test(body.slice(i)))return body.slice(start[0].length,i);
+  }
+  return null;
+ };
  const projects=(sql,col)=>{
-  const body=sql.startsWith('(')?sql.slice(1,-1):sql;
-  const m=body.match(/^\s*SELECT\s+([\s\S]*?)\s+FROM\s/i);
-  if(!m)return new RegExp('\\b'+col+'\\b').test(sql);
-  if(/(^|,)\s*\*\s*(,|$)/.test(m[1]))return new RegExp('\\b'+col+'\\b').test(sql);
-  return new RegExp('\\b'+col+'\\b').test(m[1]);
+  const list=outerSelectList(sql);
+  if(list==null)return new RegExp('\\b'+col+'\\b').test(sql);
+  if(/(^|,)\s*\*\s*(,|$)/.test(list))return new RegExp('\\b'+col+'\\b').test(sql);
+  return new RegExp('\\b'+col+'\\b').test(list);
  };
  const hasAdmittedMs=projects(P.admission.sql,'admitted_ms');
  const missingClock=hasAdmittedMs?'admitted_ms':'need_ms';

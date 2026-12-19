@@ -322,6 +322,10 @@ const HOUR=P0.HOUR,DAY=P0.DAY;
  assert.deepEqual([d.unknownAge,d.oldestReadySinceMs,d.oldestAgeMs],[1,null,null],'a refresh without its need fact stays unknown-age, never replaced by admitted_ms');
  ({d}=await diag([R('wrapped',{cat:'watchlist',discoveredAt:T-5*DAY,needAroseAt:T-5*DAY,inputAvailableAt:T-2*DAY})],{...PROVIDERS,admission:{sql:`SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms FROM (SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms, ${T-9*DAY} AS admitted_ms FROM fx_admission)`}}));
  assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,2*DAY],'a wrapper that does not project admitted_ms keeps the labelled need fallback');
+ ({d}=await diag([R('nested',{cat:'watchlist',discoveredAt:T-100*DAY,needAroseAt:T-HOUR,inputAvailableAt:T-2*DAY})],{...PROVIDERS,admission:{sql:`SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms, CASE WHEN EXISTS (SELECT 1 FROM fx_admission x WHERE x.film_id=fx_admission.film_id) THEN ${T-5*DAY} END AS admitted_ms FROM fx_admission`}}));
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,2*DAY],'an outer admitted_ms after a nested FROM is still the missing-work clock');
+ ({d}=await diag([R('nested_ref',{cat:'watchlist',need:'refresh',discoveredAt:T-100*DAY,needAroseAt:T-HOUR,inputAvailableAt:T-3*HOUR})],{...PROVIDERS,admission:{sql:`SELECT film_id,discovered_ms,eligible,model_input_ready,input_available_ms, CASE WHEN EXISTS (SELECT 1 FROM fx_admission x WHERE x.film_id=fx_admission.film_id) THEN ${T-20*DAY} END AS admitted_ms FROM fx_admission`}}));
+ assert.deepEqual([d.unknownAge,d.oldestAgeMs],[0,HOUR],'a proven refresh still ages from the typed need fact when the admission SQL has a nested FROM');
 }
 
 
