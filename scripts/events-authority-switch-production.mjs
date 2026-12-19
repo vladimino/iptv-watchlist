@@ -6,6 +6,7 @@
 // write-uncertain latch). A lost reply is read back by the library, never re-run; an unknown outcome stops the invocation and is reconciled with --status.
 //
 //   --pins     no credential, no network: the composite operator digest and every pinned file digest a GO must name.
+//   --status-brief   ONE strict read of the marker and the admission row (the readback a transition is reconciled against). Never writes.
 //   --status   strictly read-only: target identity, the authority marker (mode, generation, switched_at) and the write admission state. Never writes.
 //   --seed-seq --seq-target N --target iptv --confirm seed-seq --operator-sha256 <digest> --go <https link>   the optional monotonic counter seed (only upward, only before the switch), run from the H-0 `--status` seq report.
 //   --admission-close | --admission-abort-open | --admission-resume-open --reason R --expect-changed-at <the row's changed_at from --status> --expect-reason <the row's reason from --status, or none> --target iptv --confirm <the same flag name without --> --operator-sha256 <digest> --go <https link>   the temporary write admission of the window (H-2a close; abort-open only before the switch; resume-open only after it).
@@ -30,7 +31,7 @@ export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+ite
 export const pinReport=()=>({operatorSha256:operatorSha256(),files:fileDigests(),checkout:checkoutCommit(),target:{database:PRODUCTION_DATABASE_NAME,id:PRODUCTION_DATABASE_ID}});
 const ADMISSION_COMMANDS=Object.freeze({'--admission-close':'close','--admission-abort-open':'abort-open','--admission-resume-open':'resume-open'});
 const STARTED_COMMANDS=Object.freeze({'--started-hold':'started-hold','--started-release':'started-release'});
-const COMMAND_FLAGS=Object.freeze({'--pins':'pins','--status':'status','--switch':'switch','--seed-seq':'seed-seq',...STARTED_COMMANDS,...Object.fromEntries(Object.entries(ADMISSION_COMMANDS).map(([flag,action])=>[flag,'admission-'+action]))});
+const COMMAND_FLAGS=Object.freeze({'--pins':'pins','--status':'status','--status-brief':'status-brief','--switch':'switch','--seed-seq':'seed-seq',...STARTED_COMMANDS,...Object.fromEntries(Object.entries(ADMISSION_COMMANDS).map(([flag,action])=>[flag,'admission-'+action]))});
 const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--readiness-file':'readinessFile','--seq-target':'seqTarget','--reason':'reason','--expect-changed-at':'expectChangedAt','--expect-generation':'expectGeneration','--expect-reason':'expectReason'});
 const usage=()=>new OperatorStop('usage',2);
 const httpsLink=value=>typeof value==='string'&&/^https:\/\/\S+$/.test(value);
@@ -87,6 +88,11 @@ function readinessOf(file){
 export async function executeSwitchCommand({args,env,readiness=null,now=()=>new Date().toISOString()}={}){
  switch(args?.command){
   case 'pins':{const summary=pinReport();return {summary};}
+  case 'status-brief':{
+   // The light readback a transition is reconciled against: ONE strict D1 request (marker mode/generation/switched_at and the admission row, with the in-flight count). It is bounded at one 30 s request, unlike `--status` (up to 8 sequential requests).
+   const admissionState=await readAdmissionState(env);
+   return {summary:{command:'status-brief',admissionState}};
+  }
   case 'status':{
    const authority=await readEventAuthority(env);
    // H-0: the legacy served high-water and the D1 record counter are reported BEFORE the window, so a seed need is found there, not at H-4.

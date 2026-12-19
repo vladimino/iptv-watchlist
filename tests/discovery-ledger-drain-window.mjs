@@ -9,7 +9,7 @@ import {ledgerCensus,LEDGER_KEYS} from '../scripts/discovery-ledger-census.mjs';
 const [K1,K2,K3]=LEDGER_KEYS;
 const objects=new Map();let etag=0,puts=[],failLedgerCas=0;
 const bucket={
- async get(key){return objects.has(key)?{etag:String(objects.get(key).etag),json:async()=>structuredClone(objects.get(key).body)}:null;},
+ async get(key){return objects.has(key)?{etag:String(objects.get(key).etag),json:async()=>{if(objects.get(key).raw)throw new SyntaxError('not json');return structuredClone(objects.get(key).body);}}:null;},
  async put(key,body,options={}){
   puts.push(key);
   if(failLedgerCas>0){failLedgerCas--;return null;}
@@ -94,4 +94,18 @@ journalMode='down';
 const late=await run('(e)=>deliverDiscoveryReportFailure(e,discoveryReportFailedEvent({at:"2026-12-18T10:00:00.000Z",hourKey:"20261218T10",generation:"g1",reason:"epg_priority",status:"failed",fault:null}))')(env);
 assert.equal(late,'queued');
 const after=await census();assert.equal(after.zero,false);assert.equal(after.total,1);
+// 9. a ledger body the writer cannot parse (not JSON, or `faults` not an array) is evidence, never overwritten by an enqueue; the notice is `lost` and the census keeps reporting `malformed`
+const enqueue='(e)=>deliverDiscoveryReportFailure(e,discoveryReportFailedEvent({at:"2026-12-18T10:00:00.000Z",hourKey:"20261218T10",generation:"g1",reason:"epg_priority",status:"failed",fault:null}))';
+const ownKey=JSON.parse(JSON.stringify(run('(()=>{const t=encodeDiscoveryReportFault(discoveryReportFailedEvent({at:"2026-12-18T10:00:00.000Z",hourKey:"20261218T10",generation:"g1",reason:"epg_priority",status:"failed",fault:null}));return discoveryReportFaultKey(t);})()')));
+for(const shape of ['notjson','notarray']){
+ reset();journalMode='down';
+ if(shape==='notjson')objects.set(ownKey,{etag:++etag,body:null,raw:true});else objects.set(ownKey,{etag:++etag,body:{schemaVersion:2,faults:'nope'}});
+ const kept=structuredClone(objects.get(ownKey));
+ assert.equal(await run(enqueue)(env),'lost',shape);
+ assert.deepEqual(objects.get(ownKey),kept,'the unreadable body is untouched: '+shape);
+ assert.equal(puts.length,0,'no ledger write: '+shape);
+ assert.equal((await census()).keys[ownKey],'malformed');
+ assert.equal((await drain()).delivered,0);assert.deepEqual(objects.get(ownKey),kept);
+}
+
 console.log('discovery ledger drain window: known zero writes nothing; bounded, idempotent drain; undecodable carried forward; uncertain CAS not clean; late enqueue visible only to a later census');

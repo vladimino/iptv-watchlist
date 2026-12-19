@@ -117,6 +117,11 @@ assert.equal(accepted2.closure.changedAt,'2026-12-12T10:50:00.000Z');assert.equa
 const sw2=()=>runEventsAuthoritySwitchProduction({argv:switchArgs(readinessFile2,'2026-12-12T10:50:00.000Z'),env:REST_ENV,fetchImpl:mock.fetchImpl,now:()=>'2026-12-12T11:00:00.000Z',out:()=>{}});
 const status=await runEventsAuthoritySwitchProduction({argv:['--status'],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
 assert.equal(status.mode,'r2');assert.equal(status.admission.closed,true);
+const briefQueries=mock.calls.filter(c=>c.body&&/query$/.test(String(c.url))).length;
+const brief=await runEventsAuthoritySwitchProduction({argv:['--status-brief'],env:REST_ENV,fetchImpl:mock.fetchImpl,out:()=>{}});
+assert.equal(brief.command,'status-brief');assert.equal(brief.admissionState.mode,'r2');assert.equal(brief.admissionState.closed,true);assert.equal(brief.admissionState.switchedAt,null);
+assert.equal(mock.calls.filter(c=>c.body&&/query$/.test(String(c.url))).length-briefQueries,1,'the transition readback is ONE D1 query, not the up to 8 of --status');
+assert.equal(reason(['--status-brief','--go',GO]),'usage','a read command takes no write gate');
 const done=await sw2();
 assert.deepEqual({switched:done.switched,lostReply:done.lostReply},{switched:true,lostReply:false});
 assert.deepEqual(marker(w),{mode:'d1',generation:1});

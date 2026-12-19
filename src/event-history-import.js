@@ -762,7 +762,7 @@ const ADMISSION_REASON=/^[a-z0-9][a-z0-9 ._:-]{0,63}$/;
 const ISO24=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 // ONE strict SELECT snapshot of the marker, the admission row and the unresolved legacy registrations: a single statement is one consistent read, so a competing transition between reads can never produce a mixed observation.
 // Every value must be present and well-formed; a missing row, a null or a malformed value is a typed refusal, never read as open or as zero.
-const ADMISSION_SNAPSHOT="SELECT (SELECT mode FROM event_authority WHERE id=1) AS mode,(SELECT generation FROM event_authority WHERE id=1) AS generation,"
+const ADMISSION_SNAPSHOT="SELECT (SELECT mode FROM event_authority WHERE id=1) AS mode,(SELECT generation FROM event_authority WHERE id=1) AS generation,(SELECT switched_at FROM event_authority WHERE id=1) AS switched_at,"
  +"(SELECT count(*) FROM event_write_admission) AS admission_rows,(SELECT closed FROM event_write_admission WHERE id=1) AS closed,(SELECT changed_at FROM event_write_admission WHERE id=1) AS changed_at,"
  +"(SELECT reason FROM event_write_admission WHERE id=1) AS reason,(SELECT count(*) FROM event_write_inflight) AS unresolved";
 export async function readAdmissionState(env){
@@ -772,7 +772,7 @@ export async function readAdmissionState(env){
   &&(row.closed===0||row.closed===1)&&typeof row.changed_at==='string'&&ISO24.test(row.changed_at)&&(row.reason===null||typeof row.reason==='string')&&Number.isInteger(row.unresolved)&&row.unresolved>=0;
  if(!valid)throw switchError('event_admission_readback_invalid');
  const closed=row.closed===1;
- return {mode:row.mode,generation:row.generation,closed,changedAt:row.changed_at,reason:row.reason,unresolved:row.unresolved,drained:closed&&row.unresolved===0};
+ return {mode:row.mode,generation:row.generation,switchedAt:typeof row.switched_at==='string'?row.switched_at:null,closed,changedAt:row.changed_at,reason:row.reason,unresolved:row.unresolved,drained:closed&&row.unresolved===0};
 }
 // `expect` is the PRECEDING admission revision the caller was approved against (the row's own changed_at and reason; reason may be null): it is checked before dispatch AND inside the atomic fence, so a delayed
 // caller across an open -> close cycle of another window, or an ABA with the same mode/generation and the same boolean, is refused. The row is its own revision witness; there is no token registry.
