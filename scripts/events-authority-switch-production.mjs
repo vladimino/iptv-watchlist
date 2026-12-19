@@ -7,7 +7,7 @@
 //
 //   --pins     no credential, no network: the composite operator digest and every pinned file digest a GO must name.
 //   --status-brief   ONE strict read of the marker and the admission row (the readback a transition is reconciled against). Never writes.
-//   --status   strictly read-only: target identity, the authority marker (mode, generation, switched_at) and the write admission state. Never writes.
+//   --status   strictly read-only: target identity, the authority marker (mode, generation, switched_at), the write admission state, and the exact unfiltered owed census. Never writes.
 //   --seed-seq --seq-target N --target iptv --confirm seed-seq --operator-sha256 <digest> --go <https link>   the optional monotonic counter seed (only upward, only before the switch), run from the H-0 `--status` seq report.
 //   --admission-close | --admission-abort-open | --admission-resume-open --reason R --expect-changed-at <the row's changed_at from --status> --expect-reason <the row's reason from --status, or none> --target iptv --confirm <the same flag name without --> --operator-sha256 <digest> --go <https link>   the temporary write admission of the window (H-2a close; abort-open only before the switch; resume-open only after it).
 //   --switch --readiness-file F --target iptv --confirm switch --operator-sha256 <digest> --go <https link>   the one switch.
@@ -15,8 +15,9 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {normalize,OperatorStop,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
+import {normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
 import {checkoutCommit,openProductionBinding} from './events-history-import-production.mjs';
+import {createReadOnlyClient,readCredentials} from './r2-snapshot-export.mjs';
 import {readEventAuthority,eventRoute} from '../src/event-authority.js';
 import {readAdmissionState,seedSeqCounter,seqContinuity,setWriteAdmission,switchAuthority} from '../src/event-history-import.js';
 
@@ -24,7 +25,38 @@ export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
 import {readStartedAuthority,setStartedWrites} from '../src/started-window-d1.js';
 import {readOwedCensus} from '../src/events-owed-census.js';
-export const PINNED_FILES=Object.freeze(['scripts/events-authority-switch-production.mjs','src/started-window-d1.js','src/events-owed-census.js','scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0082_event_write_admission.sql']);
+export const PINNED_FILES=Object.freeze(['scripts/events-authority-switch-production.mjs','src/started-window-d1.js','src/events-owed-census.js','src/catalog-poster-weekly.js','src/discovery-workflow.js','scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','scripts/r2-snapshot-export.mjs','migrations/0082_event_write_admission.sql']);
+const R2_TIMEOUT_MS=30000,MAX_OBJECT_BYTES=4*1024*1024;
+const OWED_R2_KEY=/^(?:events\/discovery-report-faults(?:-v2|-v3)?\.json|epg\/catalog-poster-weekly\.json|epg\/discovery-workflow\.json|enrichment\/profile\/current\.json|enrichment\/profile\/versions\/[1-9][0-9]*\.json|events\/pub\/taste-profile-[1-9][0-9]*\.json|events\/items\/[0-9]{13}-taste-profile-[1-9][0-9]*\.json)$/;
+async function readText(body){
+ const reader=body.getReader(),chunks=[];let size=0;
+ for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_OBJECT_BYTES){await reader.cancel();throw new Error('owed_object_too_large');}chunks.push(value);}
+ return Buffer.concat(chunks).toString('utf8');
+}
+export function readOnlyOwedBucket(client){
+ const refuse=()=>{throw new Error('owed_census_read_only');};
+ return {
+  async get(key){
+   if(!OWED_R2_KEY.test(String(key)))refuse();
+   const object=await client.get(key);
+   if(!object)return null;
+   const text=await readText(object.body);
+   return {etag:object.etag??null,json:async()=>JSON.parse(text),text:async()=>text};
+  },
+  put:refuse,list:refuse,delete:refuse,head:refuse
+ };
+}
+function openProductionOwedBucket(env,fetchImpl){
+ try{
+  const credentials=readCredentials(env);
+  if(credentials.accountId!==PRODUCTION_ACCOUNT_ID)throw new OperatorStop('account_mismatch',3);
+  if(credentials.bucket!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('bucket_identity',3);
+  return readOnlyOwedBucket(createReadOnlyClient({credentials,fetchImpl,strictListing:true,retries:0,timeoutMs:R2_TIMEOUT_MS}));
+ }catch(error){
+  if(error instanceof OperatorStop)throw error;
+  return null;
+ }
+}
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
 export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+item.sha256).join('\n'));
@@ -89,7 +121,7 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
  switch(args?.command){
   case 'pins':{const summary=pinReport();return {summary};}
   case 'status-brief':{
-   // The light readback a transition is reconciled against: ONE strict D1 request (marker mode/generation/switched_at and the admission row, with the in-flight count). It is bounded at one 30 s request, unlike `--status` (14 requests, sequential depth 10).
+   // The light readback a transition is reconciled against: ONE strict D1 request (marker mode/generation/switched_at and the admission row, with the in-flight count). It is bounded at one 30 s request, unlike the full `--status` owed census.
    const admissionState=await readAdmissionState(env);
    return {summary:{command:'status-brief',admissionState}};
   }
@@ -146,14 +178,18 @@ const stopFor=error=>{
 // `writes` is three-valued and never rounded: true (committed), null (unknown outcome) or false (no write). An absent value is `false` only when nothing was written; an explicit null stays null.
 const writesOf=stop=>stop.details&&Object.prototype.hasOwnProperty.call(stop.details,'writes')?stop.details.writes:false;
 export const stopReport=stop=>({reason:stop.reason,writeState:stop.details?.writeState??'none',writes:writesOf(stop),...(stop.details?.attempt?{attempt:stop.details.attempt}:{})});
-export async function runEventsAuthoritySwitchProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,now,out=text=>process.stdout.write(text+'\n')}={}){
+export async function runEventsAuthoritySwitchProduction({argv=process.argv.slice(2),env=process.env,fetchImpl=globalThis.fetch,binding=null,bucket=null,now,out=text=>process.stdout.write(text+'\n')}={}){
  const args=parseArgs(argv);
  const ctx={writeState:'none'};
  const readiness=args.command==='switch'?readinessOf(args.readinessFile):null;
  let resolved=binding;
  if(args.command!=='pins'&&!resolved)resolved={DB:await openProductionBinding(env,fetchImpl,ctx).binding()};
+ const needsOwed=args.command==='status'||args.command==='started-hold'||args.command==='started-release';
+ let resolvedBucket=bucket??resolved?.BUCKET??null;
+ if(needsOwed&&!resolvedBucket&&!binding)resolvedBucket=openProductionOwedBucket(env,fetchImpl);
  try{
-  const {summary}=await executeSwitchCommand({args,env:resolved?{DB:resolved.DB??resolved}:null,readiness,now});
+  const db=resolved?(resolved.DB??resolved):null;
+  const {summary}=await executeSwitchCommand({args,env:db?{DB:db,...(resolvedBucket?{BUCKET:resolvedBucket}:{})}:null,readiness,now});
   out(JSON.stringify(summary,null,1));
   return summary;
  }catch(error){
