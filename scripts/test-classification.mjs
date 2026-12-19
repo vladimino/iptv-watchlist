@@ -1007,6 +1007,9 @@ export const FILES={
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-due-head.mjs": {
+  "suite": "core"
+ },
  "person-key-claim-plan.mjs": {
   "suite": "core"
  },
