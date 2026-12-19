@@ -1,6 +1,7 @@
 # ADR 0256: A verified, eligible TMDB movie is sufficient to admit a Film; the Letterboxd id is added only when a Letterboxd-first proof or stored verified evidence supplies it, and the automatic reverse lookup is retired
 
 **Status:** Accepted  
+**Amended by ADR 0262:** [ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md) (Accepted 2026-12-19, as written; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1713#issuecomment-7874435058)) amends decision 2 only: a Letterboxd-first proof may be one verified TMDB TV id as well as one movie id. Decision 1 Discovery movie-only stays. The original decision remains historical and binding except for that clause; the amendment takes effect through its later implementation delivery.  
 **Original decision date:** 2026-12-13 (Product Owner, option B: Accepted with two wording corrections; architectural alternative 3)  
 **Recorded at:** 2026-12-13, from `main` `1f2d6d30` plus the merged [#1495](https://github.com/vladimino/iptv-watchlist/pull/1495) (code and documents read at that head; no production readback, no upstream call)  
 **Approval source:** [Product Owner decision, 2026-12-13](https://github.com/vladimino/iptv-watchlist/pull/1506#issuecomment-7676601959); earlier direction: [Product Owner direction, 13 December 2026](https://trello.com/c/K4S88IeS#comment-6b1ec630dc6d5a4e051f7f6c). The decision authorizes no production operation  

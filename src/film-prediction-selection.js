@@ -347,7 +347,11 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
      counters.examined++;
      // recovery rows are refresh work by construction (a denied current version); their migration class orders the recovery group exactly as it orders the ordinary one
      if(c.unknown){counters.unknown++;yield {row,work:null,migration:null,unknown:c.unknown};return;}
-     if(c.work===null){counters.rejected++;continue;}
+     if(c.work===null){
+     // Holder mode: an unproven stored or current basis stays a candidate and is not work (B1). Skipping it must not later look like a proven empty frontier.
+     if(creditsCompare==='holder'&&row.possibly===1&&row.basis_possibly===1&&!counters.candidateUnknown.includes(row.film_id))counters.candidateUnknown.push(row.film_id);
+     counters.rejected++;continue;
+    }
      const work=c.work,migration=c.migration;
      const key=groupOf(row);
      if(group!==null&&key!==group)yield* release();
@@ -369,7 +373,7 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   yield* release();
   counters.frontierEmpty=true;
  }
- const newCounters=()=>({pages:0,examined:0,rejected:0,unknown:0,peakHeld:0,heldDropped:0,frontierEmpty:false});
+ const newCounters=()=>({pages:0,examined:0,rejected:0,unknown:0,peakHeld:0,heldDropped:0,frontierEmpty:false,candidateUnknown:[]});
 
  // ---- composition (decision 6, R2 and M2) -----------------------------------------------------------------------------------------------------------------------------------------------------------
  async function select({size,context,budget:allowance={}}={}){
@@ -418,13 +422,30 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
   }
   const frontierEmpty=takenOrdinary.length<slots;
   let outcome=takenRecovery.length+takenOrdinary.length>=size?'filled':'exhausted';
+  const holderUnknown=[...recoveryCounters.candidateUnknown,...ordinaryCounters.candidateUnknown];
+  const markHolderUnknown=ids=>{
+   if(!ids.length)return;
+   outcome='unknown';
+   for(const id of ids)if(!unknownFilms.includes(id))unknownFilms.push(id);
+   reasons.push('basis_unknown: '+ids[0]);
+  };
+  // Holder mode: a Film whose current credits/input are unproven is not ready, and the frontier is not exhausted while one exists.
+  const holderUnprovenCurrent=async()=>{
+   if(creditsCompare!=='holder'||!P.basis)return [];
+   const {text,binds}=factsCte(active);
+   return (await run(`${text}\nSELECT film_id FROM r WHERE eligible=1 AND model_input_ready=0 AND (cb_credits_state IS NULL OR cb_credits_state NOT IN ('present','missing')) ORDER BY film_id LIMIT ?`,[...binds,Math.max(size,1)])).map(row=>row.film_id);
+  };
   if(frontierEmpty&&limited)outcome=limited;
   else if(frontierEmpty&&ordinaryCounters.frontierEmpty){
-   // 3. work-conserving fill, ONLY on a proven exhaustion: the skipped migration Films in ranked order (M2), then the remaining recovery candidates in recovery order (R2).
    try{
-    for(const item of skipped){if(takenOrdinary.length+takenRecovery.length>=size)break;takenOrdinary.push(item.row.film_id);}
-    while(takenOrdinary.length+takenRecovery.length<size){const next=await recoveryNext();if(next.done)break;claim(next.value.row.film_id);takenRecovery.push(next.value.row.film_id);}
-    outcome=takenOrdinary.length+takenRecovery.length>=size?'filled':'exhausted';
+    const unprovenCurrent=await holderUnprovenCurrent();
+    if(holderUnknown.length||unprovenCurrent.length)markHolderUnknown([...holderUnknown,...unprovenCurrent]);
+    else{
+     // 3. work-conserving fill, ONLY on a proven exhaustion: the skipped migration Films in ranked order (M2), then the remaining recovery candidates in recovery order (R2).
+     for(const item of skipped){if(takenOrdinary.length+takenRecovery.length>=size)break;takenOrdinary.push(item.row.film_id);}
+     while(takenOrdinary.length+takenRecovery.length<size){const next=await recoveryNext();if(next.done)break;claim(next.value.row.film_id);takenRecovery.push(next.value.row.film_id);}
+     outcome=takenOrdinary.length+takenRecovery.length>=size?'filled':'exhausted';
+    }
    }catch(error){outcome=guard(error);reasons.push(String(error.message||error).slice(0,200));}
   }else if(frontierEmpty&&!limited)outcome='unknown';
   // typed unknown ELIGIBILITY (ADR 0245 decision 4): a Film whose eligibility the provider cannot yet decide is not a known exclusion, so a traversal that found nothing more is NOT exhausted while one exists
@@ -433,6 +454,10 @@ versionId:row.version_id,generationId:row.gen_id,pointerState:row.ptr_state,prof
     const unknownRows=await run(`SELECT film_id FROM (${P.admission.sql}) WHERE eligibility_unknown=1 ORDER BY film_id LIMIT ?`,[...P.admission.binds,Math.max(size,1)]);
     if(unknownRows.length){outcome='unknown';for(const item of unknownRows)unknownFilms.push(item.film_id);reasons.push('eligibility_unknown: '+unknownRows[0].film_id);}
    }catch(error){outcome=guard(error);reasons.push(String(error.message||error).slice(0,200));}
+  }
+  if(outcome==='exhausted'){
+   try{markHolderUnknown(await holderUnprovenCurrent());}
+   catch(error){outcome=guard(error);reasons.push(String(error.message||error).slice(0,200));}
   }
   const ids=[...takenRecovery,...takenOrdinary];
   return {ids,recovery:takenRecovery,ordinary:takenOrdinary,outcome,unfilled:size-ids.length,

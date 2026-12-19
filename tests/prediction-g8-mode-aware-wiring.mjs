@@ -267,6 +267,75 @@ const CTX={now:NOW,profileHash:H('profile'),profileVersion:1,fingerprintSchemaVe
  assert.ok(planted.vid);
 }
 
+// ---- 4b. P5 select: an unproven stored witness or unproven current credits stays candidate/unknown; the frontier is not exhausted
+async function fillUnknownCurrentBasis(w,filmId,basis,{ready}){
+ w.sql(`CREATE TABLE IF NOT EXISTS fx_g8_basis (film_id TEXT PRIMARY KEY, basis_version INTEGER, year_state TEXT, year_digest TEXT, runtime_state TEXT, runtime_digest TEXT, synopsis_state TEXT, synopsis_digest TEXT, genres_state TEXT, genres_digest TEXT, original_title_state TEXT, original_title TEXT, credits_state TEXT, credits_signature TEXT)`);
+ w.sql(`INSERT OR REPLACE INTO fx_g8_basis VALUES (${q(filmId)},1,${q(basis.year_state)},${q(basis.year_digest)},${q(basis.runtime_state)},${q(basis.runtime_digest)},${q(basis.synopsis_state)},${q(basis.synopsis_digest)},${q(basis.genres_state)},${q(basis.genres_digest)},${q(basis.original_title_state)},${q(basis.original_title)},'unknown',NULL)`);
+ w.sql(`CREATE TABLE IF NOT EXISTS fx_g8_adm (film_id TEXT PRIMARY KEY, discovered_ms INTEGER, eligible INTEGER, model_input_ready INTEGER, input_available_ms INTEGER)`);
+ w.sql(`INSERT OR REPLACE INTO fx_g8_adm VALUES (${q(filmId)},${NOW},1,${ready?1:0},${NOW})`);
+}
+{
+ const w=world(),id=await seedCast(w,97);
+ const legacy=await w.read(id);
+ plantPrediction(w,id,{...legacy.basis,credits_signature:'actor:person:missing/97'});
+ w.mode('canonical');
+ await fillCurrentBasis(w,id);
+ const planner=plannerOf(w,{holder:true});
+ const row=(await planner.inspect([id],CTX))[0];
+ assert.equal(row.possibly,true);
+ assert.equal(row.work,null);
+ const selected=await planner.select({size:5,context:CTX});
+ assert.equal(selected.ids.includes(id),false,'P5 select: an unresolved witness is not selected as work');
+ assert.notEqual(selected.outcome,'exhausted','P5 select: an unresolved stored witness must not end exhausted');
+ assert.equal(selected.outcome,'unknown');
+ assert.ok(selected.unknownFilms.includes(id),'P5 select: the unresolved Film stays in unknownFilms');
+}
+{
+ const w=world(),unknownId=await seedCast(w,107),workId=await seedCast(w,108);
+ const unknownLegacy=await w.read(unknownId);
+ plantPrediction(w,unknownId,{...unknownLegacy.basis,credits_signature:'actor:person:missing/107'});
+ w.mode('canonical');
+ await fillCurrentBasis(w,unknownId);
+ await fillCurrentBasis(w,workId);
+ const planner=plannerOf(w,{holder:true});
+ const selected=await planner.select({size:5,context:CTX});
+ assert.equal(selected.ids.includes(workId),true,'P5 select: later proven missing work is still selected');
+ assert.equal(selected.ids.includes(unknownId),false,'P5 select: the unresolved Film is not selected as work');
+ assert.notEqual(selected.outcome,'exhausted','P5 select: remaining unproven candidate keeps the frontier from exhausted');
+ assert.equal(selected.outcome,'unknown');
+ assert.ok(selected.unknownFilms.includes(unknownId));
+}
+{
+ const w=world(),id=await seedCast(w,94);
+ const before=await w.read(id);
+ plantPrediction(w,id,before.basis);
+ w.mode('canonical');
+ await w.person('person:tmdb_actor/94x','Только канон');
+ await Store.writeRecordEvidence(w.env,{personId:'person:tmdb_actor/94x',expectedRevision:w.rev('person','person:tmdb_actor/94x'),at:AT,records:[{recordId:'person:tmdb_actor/94x',source:'tmdb',externalIds:[],aliases:[],credits:[{filmId:id,role:'actor',source:'tmdb',sourceOrdinal:7,observedAt:AT}]}]});
+ const only=await w.read(id);
+ assert.equal(only.state,'unknown');
+ assert.equal(only.reason,'canonical_only_credits');
+ assert.throws(()=>M.assertCommittable(only),error=>error.code==='prediction_model_input_not_committable');
+ await fillUnknownCurrentBasis(w,id,before.basis,{ready:false});
+ const planner=plannerOf(w,{holder:true});
+ const row=(await planner.inspect([id],CTX))[0];
+ assert.equal(row.ready,false,'P5: canonical-only current credits are not ready');
+ const selected=await planner.select({size:5,context:CTX});
+ assert.equal(selected.ids.includes(id),false);
+ assert.notEqual(selected.outcome,'exhausted','P5 select: unproven current canonical-only credits must not end exhausted');
+ assert.equal(selected.outcome,'unknown');
+ await fillUnknownCurrentBasis(w,id,before.basis,{ready:true});
+ const plannerReady=plannerOf(w,{holder:true});
+ const readyRow=(await plannerReady.inspect([id],CTX))[0];
+ assert.equal(readyRow.ready,true);
+ assert.equal(readyRow.possibly,true);
+ assert.equal(readyRow.work,null);
+ const selectedReady=await plannerReady.select({size:5,context:CTX});
+ assert.equal(selectedReady.ids.includes(id),false);
+ assert.notEqual(selectedReady.outcome,'exhausted','P5 select: a ready Film with unproven current credits must not end exhausted');
+ assert.equal(selectedReady.outcome,'unknown');
+}
+
 // ---- 5. P6 start/validate/submit with the real P3 reader in canonical mode ---------------------------------------------------------------------
 {
  const w=world(),id=await seedCast(w,98);

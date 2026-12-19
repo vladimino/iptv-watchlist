@@ -755,6 +755,9 @@ export const FILES={
  "discovery-ledger-drain-window.mjs": {
   "suite": "core"
  },
+ "discovery-ledger-drain-operator.mjs": {
+  "suite": "core"
+ },
  "discovery-notice-closed-window.mjs": {
   "suite": "core"
  },
@@ -2933,7 +2936,7 @@ export const FILES={
  },
  "prediction-g8-mode-aware-wiring.mjs": {
   "suite": "core",
-  "note": "AIR-764 G8 mode-aware proof wired into P3, P5 both owners, P6 start/submit and P10 observed baseline: actual legacy, canonical and rollback reads, bundled regression. Offline, scratch sqlite."
+  "note": "AIR-764 G8 mode-aware proof wired into P3, P5 both owners, P6 start/submit and P10 observed baseline: actual legacy, canonical and rollback reads, P5 select ending for an unproven stored witness or unproven current credits, bundled regression. Offline, scratch sqlite."
  },
  "prediction-model-input-mutation.mjs": {
   "suite": "non-functional",

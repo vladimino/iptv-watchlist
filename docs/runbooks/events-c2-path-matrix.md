@@ -64,7 +64,7 @@ The marker guard passes while the marker is `r2`; it refuses only after the swit
 
 - `POST /api/events/bootstrap` (`bootstrapEvents`): one-shot baseline writer with no quiescence control; retire with the switch.
 - Non-batch-v2 Prediction `writeEvent` calls (`src/enrichment.js` progress, completion paths): retired v5 path (ADR 0167), fail closed after the switch.
-- `scripts/` sweep: no script writes R2 events in production (import writes D1 only; others read or are local fixtures).
+- `scripts/` sweep: the history-import operator writes D1 only and never writes R2. The dormant Discovery ledger drain operator `scripts/discovery-ledger-drain-production.mjs --ledger-drain` is the one production script that may write the existing journal keys, and only by invoking the Worker's own bounded `deliverDiscoveryReportFaults` before `T0` under its own GO. Other scripts read or are local fixtures.
 
 ### Gaps that need an L3 minimal temporary change or disposition
 
