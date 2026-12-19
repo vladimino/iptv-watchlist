@@ -222,6 +222,7 @@
  "events-history-command-deadline.mjs": 2,
  "discovery-ledger-census-operator.mjs": 2,
  "discovery-ledger-drain-window.mjs": 2,
+ "discovery-notice-closed-window.mjs": 3,
  "events-owed-census.mjs": 2,
  "event-final-pass-closure.mjs": 2,
  "availability-source-refs-apply-candidate.mjs": 7,

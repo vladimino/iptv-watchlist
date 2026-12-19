@@ -755,6 +755,9 @@ export const FILES={
  "discovery-ledger-drain-window.mjs": {
   "suite": "core"
  },
+ "discovery-notice-closed-window.mjs": {
+  "suite": "core"
+ },
  "events-admission-operator.mjs": {
   "suite": "core"
  },
