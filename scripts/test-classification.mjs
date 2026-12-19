@@ -752,6 +752,9 @@ export const FILES={
  "discovery-ledger-census-operator.mjs": {
   "suite": "core"
  },
+ "discovery-ledger-drain-window.mjs": {
+  "suite": "core"
+ },
  "events-admission-operator.mjs": {
   "suite": "core"
  },
