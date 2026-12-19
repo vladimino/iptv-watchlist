@@ -34,6 +34,19 @@ const AUTHORITY_GUARD=[GUARD("(SELECT COUNT(*) FROM watchlist_authority WHERE id
 
 function database(source){return source&&typeof source.prepare==='function'?source:source?.DB;}
 export function bindingOf(source){const db=database(source);return db&&typeof db.prepare==='function'?db:null;}
+// AIR-968: the same operation-scoped gateReuse facts as FilmPersonAuthority. This module is bundled without imports, so it reads the existing scope object on env and keeps nothing else.
+function peekSchemaFact(source,key){
+ const scope=source?.gateReuse;
+ if(!scope||!(scope.facts instanceof Map)||typeof scope.now!=='function')return undefined;
+ const hit=scope.facts.get(key);
+ if(hit&&scope.now()-hit.at<scope.ttlMs){if(scope.stats)scope.stats.factHits++;return hit.value;}
+ if(scope.stats)scope.stats.factMisses++;
+ return undefined;
+}
+function rememberSchemaFact(source,key,value){
+ const scope=source?.gateReuse;
+ if(scope&&scope.facts instanceof Map&&typeof scope.now==='function')scope.facts.set(key,{value,at:scope.now()});
+}
 async function one(db,sql,params=[]){return (await db.prepare(sql).bind(...params).first())??null;}
 async function many(db,sql,params=[]){return (await db.prepare(sql).bind(...params).all()).results||[];}
 async function sha256(text){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(byte=>byte.toString(16).padStart(2,'0')).join('');}
@@ -372,15 +385,21 @@ const WAKE_KINDS=Object.freeze({watchlist_discovery_wake:['table','watchlist_dis
 export const wakeObjectsExact=rows=>Array.isArray(rows)&&rows.length===WAKE_OBJECTS.length&&WAKE_OBJECTS.every(name=>rows.some(row=>row?.name===name&&row.type===WAKE_KINDS[name][0]&&row.tbl_name===WAKE_KINDS[name][1]));
 export const WAKE_CATALOGUE_SQL="SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(name=>"'"+name+"'").join(',')+")";
 const WAKE_ABSENT_GUARD="(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(name=>"'"+name+"'").join(',')+"))=0";
-async function readDiscoveryWake(db){
- let rows;
- try{
-  rows=(await db.prepare(WAKE_CATALOGUE_SQL).all())?.results;
- }catch{return {ok:false};}
- // A capability boundary needs an actual successful result array; a missing results member is not proof of absence.
- if(!Array.isArray(rows))return {ok:false};
- if(rows.length===0)return {ok:true,present:false,mode:'off',generation:0};
- if(!wakeObjectsExact(rows))return {ok:false};
+async function readDiscoveryWake(source){
+ const db=database(source);
+ if(!db)return {ok:false};
+ // AIR-968: the three wake objects only move FORWARD once complete. A positive exact catalogue is reused inside an existing gateReuse; absence, a partial set and an unreadable catalogue are read every time. Mode and generation stay a fresh control-row read.
+ if(peekSchemaFact(source,'watchlist_wake_objects')!==true){
+  let rows;
+  try{
+   rows=(await db.prepare(WAKE_CATALOGUE_SQL).all())?.results;
+  }catch{return {ok:false};}
+  // A capability boundary needs an actual successful result array; a missing results member is not proof of absence.
+  if(!Array.isArray(rows))return {ok:false};
+  if(rows.length===0)return {ok:true,present:false,mode:'off',generation:0};
+  if(!wakeObjectsExact(rows))return {ok:false};
+  rememberSchemaFact(source,'watchlist_wake_objects',true);
+ }
  let row;
  try{row=await one(db,'SELECT mode, generation, (SELECT COUNT(*) FROM watchlist_discovery_wake) AS n FROM watchlist_discovery_wake WHERE id=1');}catch{return {ok:false};}
  if(!row||Number(row.n)!==1||(row.mode!=='off'&&row.mode!=='capture')||!Number.isInteger(Number(row.generation))||Number(row.generation)<0)return {ok:false};
@@ -478,7 +497,7 @@ export async function publishSnapshot(source,films,scan,ctx={}){
  if(!marker.ok)return {ok:false,reason:'unavailable'};
  const effectsFor=marker.present&&marker.mode==='sync'?ALL_EFFECTS:EFFECTS;
  const markerGuard=marker.present?[[GUARD("(SELECT COUNT(*) FROM watchlist_membership_authority WHERE id=1 AND mode=? AND generation=?)"),[marker.mode,marker.generation]]]:[];
- const wake=await readDiscoveryWake(db);
+ const wake=await readDiscoveryWake(source);
  if(!wake.ok)return {ok:false,reason:'unavailable'};
  const capture=wake.present&&wake.mode==='capture';
  const wakeGuard=wake.present?[[GUARD('(SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode=? AND generation=?)=1'),[wake.mode,wake.generation]]]:[[GUARD(WAKE_ABSENT_GUARD),[]]];
