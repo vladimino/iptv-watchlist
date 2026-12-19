@@ -512,6 +512,7 @@
  "lifecycle-diagnostics.mjs": 3,
  "personal-stage-a-cutover.mjs": 3,
  "personal-stage-a-operator-bind.mjs": 1,
+ "personal-stage-a-listing-bind.mjs": 1,
  "epg-checkpoint-certificate.mjs": 3,
  "discovery-catalog-read-log.mjs": 3,
  "prediction-batch-validate.mjs": 3,

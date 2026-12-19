@@ -420,7 +420,7 @@ export async function readListingCapability(source){
  const db=database(source);
  if(!db)return {ok:false};
  let rows;
- try{rows=(await db.prepare(LISTING_CATALOGUE_SQL).all())?.results;}catch{return {ok:false};}
+ try{rows=(await db.prepare(LISTING_CATALOGUE_SQL).bind().all())?.results;}catch{return {ok:false};}
  if(!Array.isArray(rows))return {ok:false};
  if(rows.length===0)return {ok:true,present:false};
  if(!listingObjectsExact(rows))return {ok:false};
