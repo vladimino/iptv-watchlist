@@ -234,7 +234,8 @@ export function compareBasis(stored,current){
 //   unknown  anything that is not proven: the current side (a redirect that does not resolve, a torn read), the stored side (a basis that says unknown, a signature that is not a v1 legacy signature) or the
 //            historical witness (a stored record with no current membership). Unknown is neither fresh nor stale, and is never replaced by a name match, by the current redirect alone or by an empty cast.
 // Credits of one holder in both roles are two credits: roles never share a holder sequence.
-export const CREDIT_ROLES=Object.freeze(['director','actor']);
+// the order the v1 legacy signature is written in: roles lexically (actor, director), then ordinal (buildModelInput above)
+export const CREDIT_ROLES=Object.freeze(['actor','director']);
 
 // `director:person:a/1|actor:person:b/2` -> [{role,recordId}] in stored order, or null when the text is not a v1 legacy signature (a role block out of order, an empty token, an unknown role).
 export function parseCreditsSignature(signature){
@@ -295,34 +296,46 @@ export async function compareStoredCreditsBasis(env,filmId,stored,{creditPage=CR
  if(readSource(gate)!=='d1')throw failed('canonical_read_not_authoritative');
  const pinned=await personMode(db);
  if(pinned.mode!=='canonical')return {status:'not_applicable',reason:'person_mode_'+pinned.mode};
+ // the Film must exist as an addressed, non-redirected canonical Film: an empty JOIN for an absent Film is not proof of an empty cast
+ const filmRows=await many(db,FILM_SQL,[JSON.stringify([filmId])]);
  const revisionBefore=revisionMap(await many(db,REVISION_SQL,[JSON.stringify([filmId])])).get(filmId)??0;
- const raw=await rawRecordCredits(db,filmId,creditPage);
- let effective=null,witnessedPeople=[];
+ const raw=filmRows.length===1?await rawRecordCredits(db,filmId,creditPage):[];
+ let effective=null,rawHolders=new Map(),unresolved=false;
  try{
-  const holders=await currentHolders(db,raw.map(row=>row.holder));
-  effective=projectEffectiveCredits(raw,holders);
- }catch(error){if(error.code!=='person_redirect_unresolvable')throw error;}
+  rawHolders=await currentHolders(db,raw.map(row=>row.holder));
+  effective=filmRows.length===1?projectEffectiveCredits(raw,rawHolders):null;
+ }catch(error){if(error.code!=='person_redirect_unresolvable')throw error;unresolved=true;}
  const recordIds=parseCreditsSignature(stored&&stored.state==='present'?stored.signature:null)?.map(token=>token.recordId)??[];
- const holderOfRecord=new Map();
  const members=new Map();
  for(const batch of batches([...new Set(recordIds)]))for(const row of await many(db,RECORD_HOLDER_SQL,[JSON.stringify(batch)]))members.set(row.record_id,row.person_id);
+ // the two observations (credit rows joined to membership, stored tokens read from membership) must AGREE where they overlap: a contradiction is a torn read, never a last-write-wins map
+ const rawMembers=new Map(raw.map(row=>[row.recordId,row.holder]));
+ let torn=false;
+ for(const [recordId,holder] of members)if(rawMembers.has(recordId)&&rawMembers.get(recordId)!==holder)torn=true;
  let resolved=new Map();
- try{resolved=await currentHolders(db,[...members.values()]);}catch(error){if(error.code!=='person_redirect_unresolvable')throw error;}
+ try{resolved=await currentHolders(db,[...members.values()]);}catch(error){if(error.code!=='person_redirect_unresolvable')throw error;unresolved=true;}
+ const holderOfRecord=new Map();
  for(const [recordId,holder] of members)if(resolved.has(holder))holderOfRecord.set(recordId,resolved.get(holder));
- witnessedPeople=[...new Set([...(effective||[]).map(c=>c.personId),...holderOfRecord.values(),...raw.map(row=>row.holder),...members.values()])];
- // opening person witness AFTER the data it fences, so a writer that landed before it is caught by a cheap re-read of the membership it changed (a Person write bumps the Person revision in the same batch);
- // a writer that lands after it moves the closing revision. No second cast scan.
+ const witnessedPeople=[...new Set([...(effective||[]).map(c=>c.personId),...holderOfRecord.values(),...rawMembers.values(),...members.values()])];
+ // opening person witness after the data it fences; a Person writer (merge, split) bumps the Person revision and the credited Films in the same batch, so a writer that lands later moves a closing revision
+ // and one that landed before is caught by the cheap re-read of the membership and of the redirect path below. No second cast scan.
  const peopleBefore=await personRevisions(db,witnessedPeople);
- const allRecords=[...new Set([...raw.map(row=>row.recordId),...recordIds])];
+ const allRecords=[...new Set([...rawMembers.keys(),...recordIds])];
  const again=new Map();
  for(const batch of batches(allRecords))for(const row of await many(db,RECORD_HOLDER_SQL,[JSON.stringify(batch)]))again.set(row.record_id,row.person_id);
- const first=new Map([...raw.map(row=>[row.recordId,row.holder]),...members]);
- for(const [recordId,holder] of first)if(again.get(recordId)!==holder)return {status:'unknown',reason:'membership_moved'};
+ let moved=torn;
+ for(const [recordId,holder] of [...rawMembers,...members])if(again.get(recordId)!==holder)moved=true;
+ // the resolved redirect path is bound too: the same holders must resolve to the same current holders again
+ let pathAfter=new Map();
+ try{pathAfter=await currentHolders(db,[...new Set([...rawMembers.values(),...members.values()])]);}catch(error){if(error.code!=='person_redirect_unresolvable')throw error;if(!unresolved)moved=true;}
+ for(const [from,to] of [...rawHolders,...resolved])if(pathAfter.size&&pathAfter.get(from)!==to)moved=true;
  const peopleAfter=await personRevisions(db,witnessedPeople);
  const revisionAfter=revisionMap(await many(db,REVISION_SQL,[JSON.stringify([filmId])])).get(filmId)??0;
  const closed=await personMode(db),end=await readAuthority(env);
  if(!samePersonMode(pinned,closed)||end.state!=='open'||end.generation!==gate.generation)throw failed('person_reader_moved');
  if(revisionBefore!==revisionAfter||witnessedPeople.some(id=>(peopleBefore.get(id)??0)!==(peopleAfter.get(id)??0)))return {status:'unknown',reason:'revision_moved'};
+ if(moved)return {status:'unknown',reason:'membership_moved'};
+ if(filmRows.length!==1)return {status:'unknown',reason:'film_unproven'};
  return compareStoredCredits({stored,effective,holderOfRecord});
 }
 

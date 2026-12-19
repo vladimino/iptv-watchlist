@@ -809,5 +809,25 @@ assert.deepEqual(run.results.filter(r=>r.status!=='pass').map(r=>r.id+': '+(r.pr
  w.state.hook=async text=>{if(text.includes('FROM canonical_person_authority'))throw Object.assign(new Error('down'),{code:'d1_down'});};
  await assert.rejects(M.readModelInputs(w.e,[id]),code('person_reader_unavailable'));
 }
+
+// AIR-764 G8 format oracle: the stored basis comes from the ACTUAL legacy reader and the actual P1 table, never from a synthetic string. A mixed-role cast is signed actor before director (role lexical, then ordinal).
+{
+ const w=newWorld(),id=await w.film(90);
+ const legacy=await M.readModelInputs(w.e,[id]);
+ const basis=M.persistedBasisOf(legacy.get(id));
+ assert.match(basis.credits_signature,/^actor:.*\|director:/,'the real legacy signature of a mixed cast starts with the actor block');
+ const lit=value=>value==null?'NULL':typeof value==='number'?String(value):q(value);
+ w.sql(`PRAGMA foreign_keys=OFF;INSERT INTO film_prediction_basis (film_id,generation_event_id,role,basis_status,observed_at,${M.BASIS_COLUMNS.join(',')},recorded_at) VALUES (${q(id)},'g8-oracle','generated_with',NULL,NULL,${M.BASIS_COLUMNS.map(c=>lit(basis[c])).join(',')},${q(AT)})`);
+ const row=w.rows(`SELECT * FROM film_prediction_basis WHERE film_id=${q(id)} AND generation_event_id='g8-oracle'`)[0];
+ const stored={state:row.credits_state,signature:row.credits_signature};
+ w.sql(`UPDATE canonical_person_authority SET mode='canonical', generation=1, updated_at=${q(AT)} WHERE id=1`);
+ const before=w.rows('SELECT COUNT(*) AS n FROM film_prediction_basis')[0].n;
+ assert.deepEqual(await M.compareStoredCreditsBasis(w.e,id,stored),{status:'same',reason:null},'the real persisted v1 basis of a mixed cast is compatible with the canonical credits of the same Film');
+ await person90('person:actor/90-9');
+ await mutateFilm(w.e,{id,expectedRevision:w.rev('film',id),at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:actor/90-9',role:'actor'}]}});
+ assert.equal((await M.compareStoredCreditsBasis(w.e,id,stored)).status,'changed','a really added actor is a change');
+ assert.equal(w.rows('SELECT COUNT(*) AS n FROM film_prediction_basis')[0].n,before,'the comparison writes nothing');
+ async function person90(pid){await w.person(pid,'Новый');}
+}
 fs.rmSync(root,{recursive:true,force:true});
 console.log('prediction model input tests passed');

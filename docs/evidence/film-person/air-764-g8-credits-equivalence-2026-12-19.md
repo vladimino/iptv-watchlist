@@ -4,20 +4,20 @@ Scope: bounded offline implementation and evidence. No production read or write,
 
 ## Contract
 
-`compareStoredCreditsBasis(env, filmId, stored)` in `src/prediction-model-input.js` is read-only and does not scan the catalog. A stored v1 `credits_signature` (`role:recordId|...`, written under legacy mode) is parsed into record tokens. Each token is mapped through current `person_record` membership and `person_redirect` to a holder. Per role the holder sequence is deduplicated (first occurrence) and compared with the current effective sequence of `projectEffectiveCredits`. The raw legacy signature is never compared as a string with a holder signature.
+`compareStoredCreditsBasis(env, filmId, stored)` in `src/prediction-model-input.js` is read-only and does not scan the catalog. A stored v1 `credits_signature` (`role:recordId|...` in lexical role then ordinal order, so actors before directors, as the actual legacy reader writes it) is parsed into record tokens. Each token is mapped through current `person_record` membership and `person_redirect` to a holder. Per role the holder sequence is deduplicated (first occurrence) and compared with the current effective sequence of `projectEffectiveCredits`. The raw legacy signature is never compared as a string with a holder signature.
 
 | Result | Meaning |
 | --- | --- |
 | `same` | identity regrouping only: merge, redirect or id remap, a second record of one human in one role, a display-name change |
 | `changed` | a proven add, remove or reorder in some role (detail per role) |
-| `unknown` | unproven: historical record without membership, unresolved redirect, unknown or unparseable stored basis, `membership_moved`, `revision_moved` |
+| `unknown` | unproven: historical record without membership, unresolved redirect, unknown or unparseable stored basis, absent Film (`film_unproven`), contradicting or moved membership or redirect path (`membership_moved`), `revision_moved` |
 | `not_applicable` | Person mode is not `canonical` (rollback path stays on the legacy comparison) |
 
-`unknown` is neither fresh nor stale. A mode or generation move during the read throws `person_reader_moved`.
+`unknown` is neither fresh nor stale. The mode and generation closure is checked before any `unknown` for a moved read, and a move throws `person_reader_moved`. The credit-row membership and the stored-token membership must agree where they overlap, the resolved redirect path is re-read and bound, and the Person writers' own revision bumps (merge, split) are the fence; no second cast scan.
 
 ## Matrix (`tests/prediction-credits-equivalence.mjs`, real schema, real `mergePersons` and `splitPerson`)
 
-Unchanged; name-only change; bridge merge and its split; same-key merge (a holder in both roles); true remove, add and reorder; second source of the same holder (dedup); missing historical witness; unparseable and unknown stored basis; stored `missing` against a present cast; redirect cycle; mode flip, flip and back, Film revision write and membership move between reads; rollback to legacy and back. The pure rules are also covered without a database. Persisted `film_prediction_basis` rows are not written.
+Unchanged; name-only change; bridge merge and its split; same-key merge (a holder in both roles); true remove, add and reorder; second source of the same holder (dedup); missing historical witness; unparseable and unknown stored basis; stored `missing` against a present cast; redirect cycle; mode flip, flip and back, Film revision write and membership move between reads; rollback to legacy and back. The pure rules are also covered without a database. A real writer (`mergePersons`) is interleaved between the two membership reads. The stored basis of the format oracle (`tests/prediction-model-input.mjs`) comes from the actual legacy `readModelInputs` and an actual `film_prediction_basis` row of migration 0064 on a mixed-role cast; the scratch-fixture signatures use the same actor-first order. Persisted `film_prediction_basis` rows are not written by the comparison.
 
 ## Open for owner decision (not implemented)
 

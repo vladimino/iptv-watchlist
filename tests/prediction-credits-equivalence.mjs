@@ -33,7 +33,7 @@ const bridge = source => evidence('imdb_nm', 'nm0000001', source, 'external_ids'
 const credit = (role, ordinal) => ({filmId: FILM, role, source: 'legacy', sourceOrdinal: ordinal, observedAt: AT});
 const write = (file, personId, source, scheme, value, credits, extra = []) => Store.writeRecordEvidence(envOf(file), {personId, expectedRevision: rev(file, 'person', personId), at: AT, records: [{recordId: personId, source, externalIds: [evidence(scheme, value, source), ...extra], aliases: [], credits}]});
 // the legacy signature, as production wrote it: role:recordId in (role, ordinal) order
-const legacyRows = file => sql(file, `SELECT role,record_id,source_ordinal FROM film_person_credit_record WHERE film_id='${FILM}' AND source='legacy' ORDER BY role='actor',source_ordinal`);
+const legacyRows = file => sql(file, `SELECT role,record_id,source_ordinal FROM film_person_credit_record WHERE film_id='${FILM}' AND source='legacy' ORDER BY role,source_ordinal`);
 const signatureOf = file => legacyRows(file).map(row => row.role + ':' + row.record_id).join('|');
 const present = signature => ({state: 'present', signature});
 
@@ -49,13 +49,13 @@ const plain = copyOf(chain);
 await world(chain, true);
 await world(plain, false);
 const SIG = signatureOf(chain);
-assert.equal(SIG, `director:${TD}|actor:${TA}|actor:${LA}|actor:${TB}`);
+assert.equal(SIG, `actor:${TA}|actor:${LA}|actor:${TB}|director:${TD}`, 'the format the legacy reader writes: role lexically, then ordinal');
 const compare = (file, stored = present(SIG), options) => compareStoredCreditsBasis(envOf(file), FILM, stored, options);
 const same = {status: 'same', reason: null};
 
 // ---- the pure rules -------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-assert.deepEqual(parseCreditsSignature(SIG).map(t => t.role), ['director', 'actor', 'actor', 'actor']);
-for (const bad of [null, '', 'actor', 'actor:', ':x', 'writer:person:a/1', 'actor:person:a/1|director:person:b/2', 'actor:person:a/1||actor:person:a/2']) assert.equal(parseCreditsSignature(bad), null, String(bad));
+assert.deepEqual(parseCreditsSignature(SIG).map(t => t.role), ['actor', 'actor', 'actor', 'director']);
+for (const bad of [null, '', 'actor', 'actor:', ':x', 'writer:person:a/1', 'director:person:b/2|actor:person:a/1', 'actor:person:a/1||actor:person:a/2']) assert.equal(parseCreditsSignature(bad), null, String(bad));
 {
   const holders = new Map([['r1', 'h1'], ['r2', 'h1'], ['r3', 'h2']]);
   const eff = [{role: 'actor', personId: 'h1', ordinal: 0}, {role: 'actor', personId: 'h2', ordinal: 1}];
@@ -123,7 +123,7 @@ for (const bad of [null, '', 'actor', 'actor:', ':x', 'writer:person:a/1', 'acto
 // ---- 5. missing or ambiguous historical witness, unparseable stored, unresolved current redirect -------------------------------------------------------------------------------------
 {
   const file = copyOf(chain);
-  const missing = await compare(file, present(SIG + '|actor:person:tmdb_actor/999'));
+  const missing = await compare(file, present('actor:person:tmdb_actor/999|' + SIG));
   assert.deepEqual([missing.status, missing.reason, missing.records], ['unknown', 'historical_record_unresolved', ['person:tmdb_actor/999']], 'a stored record with no current membership proves nothing');
   assert.equal((await compare(file, present('x|y'))).reason, 'stored_signature_unparseable');
   assert.equal((await compare(file, {state: 'unknown', signature: null})).reason, 'stored_unknown');
@@ -154,6 +154,19 @@ for (const bad of [null, '', 'actor', 'actor:', ':x', 'writer:person:a/1', 'acto
   const regroup = f => exec(f, `UPDATE person_record SET person_id='${TB}' WHERE record_id='${LA}'`);
   const moved = await compareStoredCreditsBasis(racing(file, MEMBERS, regroup, 2), FILM, present(SIG));
   assert.deepEqual([moved.status, moved.reason], ['unknown', 'membership_moved'], 'a membership move between the two reads is never a verdict');
+  fs.rmSync(file, {force: true});
+  // the REAL writers interleaved between the two membership reads (actual revision bumps and membership change)
+  file = copyOf(plain);
+  const realMerge = async f => Members.mergePersons(envOf(f), {mergeId: 'm:race', personIds: [TA, TD], expectedRevisions: {[TA]: rev(f, 'person', TA), [TD]: rev(f, 'person', TD)}, basis: 'same_key', evidence: {note: 'fixture'}, at: AT});
+  let seen = 0;
+  const liveRace = await compareStoredCreditsBasis({DB: d1Standin(file, {onQuery: async text => { if (MEMBERS.test(text) && ++seen === 2) await realMerge(file); }})}, FILM, present(SIG));
+  assert.equal(liveRace.status, 'unknown', 'an actual merge between the reads is never a verdict');
+  assert.ok(['revision_moved', 'membership_moved'].includes(liveRace.reason), liveRace.reason);
+  assert.deepEqual(await compare(file), same, 'after the merge a fresh read proves identity regrouping again');
+  fs.rmSync(file, {force: true});
+  // an absent Film is no proof of an empty cast
+  file = copyOf(chain);
+  assert.deepEqual(await compareStoredCreditsBasis(envOf(file), 'film:tmdb:404', {state: 'missing', signature: null}), {status: 'unknown', reason: 'film_unproven'});
   fs.rmSync(file, {force: true});
   // rollback: the legacy marker is not this contract's case, and going back to canonical proves the same again
   file = copyOf(chain);
