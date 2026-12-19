@@ -11,9 +11,10 @@
 // - catalogCanonicalFilmFromD1 (AIR-475): the film route's canonical fallback at `open` when Discovery holds no record: the typed TMDB claim, the redirect table, the
 //   tmdb_retirement_decision ledger and the Film's own metadata, localization and credits; film_rated_admission (readAdmissions) only fills a missing title or year. The marker generation is read again after the reads, so a move mid-read is refused.
 import {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource} from './film-person-authority.js';
-import {externalIdProjection,resolvePersonId} from './canonical-person-key.js';
+import {resolvePersonId} from './canonical-person-key.js';
 import {declaredLanguage} from './localization-sources.js';
 import {canonicalCreditName} from './domain/canonical-person-read-model.js';
+import {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography} from './canonical-person-reader.js';
 
 export const ADMISSION_READ_CHUNK=80;
 
@@ -982,8 +983,53 @@ export async function canonicalHolder(env,id){
  if(resolved.cycle||resolved.truncated)throw failed('canonical_read_unavailable');
  return {id:resolved.id,redirected:resolved.redirected};
 }
-// The canonical half of the retained D1 person identity route. Legacy mode returns before any shadow read.
+// The canonical half of the retained D1 person identity route. The caller branches on canonical_person_authority.mode
+// BEFORE this function: S7 reads the shadow in either mode, so a legacy proof is refused here and never reaches S7.
 // A truncated membership is not an identity. A retired Film on the seek is reported, not dropped as if the list were complete.
+function identityName(named){
+ return {accepted:named?.status==='missing'?null:(named?.value??null),original:named?.original??null,status:named?.status??null,conflicts:named?.conflicts||[]};
+}
+async function identityS7(call){
+ try{return await call();}
+ catch(error){
+  const code=error?.code||'';
+  if(code==='person_filmography_noncanonical'||code==='person_read_invalid'||code==='person_redirect_unresolvable'||code==='canonical_read_unavailable')throw error;
+  throw failed('canonical_read_unavailable');
+ }
+}
+async function identityFilmsFromSeek(db,holder){
+ const films={actor:[],director:[]};
+ for(const role of ['actor','director']){
+  const rows=await many(db,PERSON_FILM_SEEK,[holder,role,'',holder,role,IDENTITY_FILM_CAP+1]);
+  if(rows.length>IDENTITY_FILM_CAP)return {films:null,filmCut:true,retired:[],limitations:['films_withheld']};
+  films[role]=rows.map(row=>row.id);
+ }
+ const ids=[...new Set([...films.actor,...films.director])];
+ const retired=ids.length?await many(db,`SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))`,[JSON.stringify(ids)]):[];
+ if(!retired.length)return {films,filmCut:false,retired:[],limitations:[]};
+ const dropped=new Set(retired.map(row=>row.from_id));
+ return {films:{actor:films.actor.filter(id=>!dropped.has(id)),director:films.director.filter(id=>!dropped.has(id))},filmCut:false,retired,limitations:['retired_film_withheld']};
+}
+async function identityFilmsFromS7(env,id){
+ const films={actor:[],director:[]};
+ try{
+  for(const role of ['actor','director']){
+   let cursor=null;
+   while(true){
+    const page=await identityS7(()=>readPersonFilmography(env,{personId:id,role,limit:FILMOGRAPHY_MAX_LIMIT,cursor}));
+    for(const film of page.films)films[role].push(film.filmId);
+    if(films[role].length>IDENTITY_FILM_CAP)return {films:null,filmCut:true,retired:[],limitations:['films_withheld']};
+    if(page.complete)break;
+    if(!page.nextCursor)throw failed('canonical_read_unavailable');
+    cursor=page.nextCursor;
+   }
+  }
+  return {films,filmCut:false,retired:[],limitations:[]};
+ }catch(error){
+  if(error?.code==='person_filmography_noncanonical')return null;
+  throw error;
+ }
+}
 export async function canonicalPersonRead(env,id,proof){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
@@ -992,43 +1038,27 @@ export async function canonicalPersonRead(env,id,proof){
  const holder=await canonicalHolder(env,id);
  const stamp=await personStamp(db,holder.id);
  if(stamp.mode!==before.mode||stamp.generation!==before.generation)throw failed('canonical_read_unavailable');
- const memberRows=await many(db,'SELECT record_id FROM person_record WHERE person_id=? ORDER BY record_id LIMIT ?',[holder.id,IDENTITY_MEMBER_CAP+1]);
- if(!memberRows.length){
+ const person=await identityS7(()=>readCanonicalPerson(env,id));
+ if(!person.found){
   const again=await personStamp(db,holder.id);
   if(again.mode!==stamp.mode||again.generation!==stamp.generation||again.revision!==stamp.revision||again.sig!==stamp.sig)throw failed('canonical_read_unavailable');
   return {mode:'canonical',generation:before.generation,found:false,requestedId:id,id:holder.id,redirected:holder.redirected,stamp};
  }
- const memberCut=memberRows.length>IDENTITY_MEMBER_CAP;
- const members=memberCut?[]:memberRows.map(row=>row.record_id);
+ const memberCut=person.partial?.records===true;
+ const members=memberCut?[]:person.records.map(row=>row.recordId);
  const limitations=[];
  let films={actor:[],director:[]},filmCut=false,retired=[];
  if(!memberCut){
-  for(const role of ['actor','director']){
-   const rows=await many(db,PERSON_FILM_SEEK,[holder.id,role,'',holder.id,role,IDENTITY_FILM_CAP+1]);
-   if(rows.length>IDENTITY_FILM_CAP){filmCut=true;films=null;break;}
-   films[role]=rows.map(row=>row.id);
-  }
-  if(films){
-   const ids=[...new Set([...films.actor,...films.director])];
-   retired=ids.length?await many(db,`SELECT from_id,to_film_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))`,[JSON.stringify(ids)]):[];
-   if(retired.length){
-    const dropped=new Set(retired.map(row=>row.from_id));
-    films={actor:films.actor.filter(id=>!dropped.has(id)),director:films.director.filter(id=>!dropped.has(id))};
-    limitations.push('retired_film_withheld');
-   }
-  }else limitations.push('films_withheld');
+  const traversed=await identityFilmsFromS7(env,id);
+  const sought=traversed||await identityFilmsFromSeek(db,holder.id);
+  films=sought.films;filmCut=sought.filmCut;retired=sought.retired;limitations.push(...sought.limitations);
  }else limitations.push('membership_truncated');
- const quoted=sqlQuote(holder.id);
- let named;
- try{named=canonicalCreditName(await one(db,`SELECT ${PERSON_NAME_FACTS_SQL(quoted)} AS name_facts,${PERSON_ORIGINAL_SQL(quoted)} AS original`),declaredLanguage);}
- catch{throw failed('canonical_read_unavailable');}
- const assertions=memberCut?[]:await many(db,`SELECT e.record_id,e.scheme,e.value,e.trusted,e.conflicting,e.source,e.obtained,e.observed_at FROM person_record r JOIN person_record_external_id e ON e.record_id=r.record_id WHERE r.person_id=? ORDER BY e.scheme,e.value,e.record_id LIMIT ?`,[holder.id,401]);
- const keysCut=!memberCut&&assertions.length>400;
- const keys=keysCut?[]:await externalIdProjection(db,holder.id,members,assertions);
- const former=await many(db,`SELECT from_id FROM person_redirect WHERE to_person_id=? ORDER BY from_id LIMIT ?`,[holder.id,201]);
+ const keysCut=person.partial?.externalIds===true;
+ const keys=keysCut?[]:person.externalIds;
+ const formerCut=person.partial?.formerIds===true;
  const again=await personStamp(db,holder.id);
  if(again.mode!==stamp.mode||again.generation!==stamp.generation||again.revision!==stamp.revision||again.sig!==stamp.sig)throw failed('canonical_read_unavailable');
- return {mode:'canonical',generation:before.generation,found:true,requestedId:id,id:holder.id,redirected:holder.redirected||holder.id!==id,members,memberCut,films,filmCut,retired:retired.map(row=>({from:row.from_id,to:row.to_film_id})),limitations,name:named,keys,keysCut,formerIds:former.length>200?[]:former.map(row=>row.from_id),formerCut:former.length>200,stamp};
+ return {mode:'canonical',generation:before.generation,found:true,requestedId:id,id:person.id,redirected:person.redirected||person.id!==id,members,memberCut,films,filmCut,retired:retired.map(row=>({from:row.from_id,to:row.to_film_id})),limitations,name:identityName(person.name),keys,keysCut,formerIds:formerCut?[]:person.formerIds,formerCut,stamp};
 }
 
 const META_SQL=`SELECT f.id AS film_id,f.original_title AS original_title,m.year AS year,m.poster AS poster,m.url AS url,(SELECT d.value FROM film_dimension d WHERE d.film_id=f.id AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND d.value IS NOT NULL AND d.value<>'' ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1) AS title FROM film f LEFT JOIN film_metadata m ON m.film_id=f.id WHERE f.id IN (SELECT value FROM json_each(?)) LIMIT ?`;

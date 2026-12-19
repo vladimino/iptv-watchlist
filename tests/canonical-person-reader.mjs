@@ -590,20 +590,21 @@ const walk = async (env, input) => {
   assert.equal(kseen.filter(text => /FROM json_each\(\?\) j|json_each\('\[\[/.test(text) || /json_extract\(j\.value/.test(text)).length, 3, '101 keys are three chunks of 45: the statement count is unchanged');
 }
 
-// ---- 3. dormant: nothing in the Worker imports the reader and it is not bundled ----
+// ---- 3. wiring: the identity route reads S7 only after the catalog reader branches on person mode ----
 {
   const importers = [];
   const walkDir = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkDir(full); else if (/\.(js|mjs)$/.test(entry.name) && !/canonical-person-reader\.js$|canonical-person-read-model\.js$|person-name-policy\.js$|^person-enrichment-[a-z]+\.js$/.test(entry.name) && /canonical-person-read(er|-model)|person-name-policy/.test(fs.readFileSync(full, 'utf8'))) importers.push(full); } };
   walkDir('src');
-  // AIR-764: the shared credit selection derives its canonical names through the pure name policy (decision 6, one hierarchy everywhere); the D1 reader itself stays unimported.
-  const policyOnly = ['src/canonical-catalog-reader.js', 'src/film-aggregate.js', 'src/prediction-model-input.js'];
+  // The shared credit selection derives its canonical names through the pure name policy. The catalog reader also imports S7 for the identity route.
+  const policyOnly = ['src/film-aggregate.js', 'src/prediction-model-input.js'];
   const importLines = file => fs.readFileSync(file, 'utf8').split('\n').filter(line => /^\s*import\s/.test(line)).join('\n');
   for (const file of policyOnly) assert.ok(!/canonical-person-reader/.test(importLines(file)), file + ' imports only the pure read model, not the reader');
-  assert.deepEqual(importers.filter(file => !policyOnly.includes(file)), [], 'no Worker module imports the Canonical Person reader');
+  assert.match(importLines('src/canonical-catalog-reader.js'), /canonical-person-reader/, 'the catalog reader imports S7');
+  assert.deepEqual(importers.filter(file => !policyOnly.includes(file) && file !== 'src/canonical-catalog-reader.js'), [], 'no other Worker module imports the Canonical Person reader');
   const build = fs.readFileSync('build.mjs', 'utf8');
-  // AIR-756: the reader IS bundled now, but only as the scope of the drain's Person lane (readPersonForEnrichment); no route, page or MCP tool names it
   assert.ok(/scopedImports\('src\/canonical-person-reader\.js','CanonicalPersonReader'/.test(build), 'the build bundles it as one scope');
-  assert.ok(!/CanonicalPersonReader\.(readCanonicalPerson|readPersonAliases|readPersonFilmography|resolvePersonByKey)/.test(fs.readFileSync('src/worker.js', 'utf8')), 'no Worker route reads through it');
+  assert.ok(build.indexOf("'src/canonical-person-reader.js'") < build.indexOf("'src/canonical-catalog-reader.js'"), 'S7 is scoped before the catalog reader that calls it');
+  assert.ok(!/CanonicalPersonReader\.(readCanonicalPerson|readPersonAliases|readPersonFilmography|resolvePersonByKey)/.test(fs.readFileSync('src/worker.js', 'utf8')), 'worker.js does not name the S7 functions; the identity route reaches them through CanonicalCatalogReader');
   // the Person Enrichment modules (AIR-756) are the intended writer-side consumers of the shared name policy and are themselves dormant: no other module imports them and the build does not bundle them
   const enrichmentImporters = [];
   const walkEnrichment = dir => { for (const entry of fs.readdirSync(dir, {withFileTypes: true})) { const full = path.join(dir, entry.name); if (entry.isDirectory()) walkEnrichment(full); else if (/\.(js|mjs)$/.test(entry.name) && !/^person-enrichment-[a-z]+\.js$/.test(entry.name) && /person-enrichment-(plan|store|producer|ai|sources)/.test(fs.readFileSync(full, 'utf8'))) enrichmentImporters.push(full); } };
