@@ -604,8 +604,10 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    }
   }
  }
- // Closed agreement gate: credits stay due until agreement or the existing 72 h fallback, but they must not remain immediately runnable. Park them on the Letterboxd retry already recorded by transport or repair; invent no new timeout and do not start the fallback without a transport outcome.
- if(creditsDue&&choice.source&&hasLb&&!agreed&&!Plan.fallbackElapsed(rowOf('core','letterboxd')?.pendingSince,now)){
+ // Closed agreement gate: credits stay due until agreement or, for a non-Letterboxd credit namespace, the existing 72 h fallback. They must not remain immediately runnable. Park them on the Letterboxd retry already recorded by transport or repair; invent no new timeout and do not start the fallback without a transport outcome. A Letterboxd credit namespace does not open on that fallback, so parking continues after 72 h while the gate stays closed.
+ const lbOld=Plan.fallbackElapsed(rowOf('core','letterboxd')?.pendingSince,now);
+ const creditsGateClosed=hasLb&&!agreed&&(choice.source==='letterboxd'||!lbOld);
+ if(creditsDue&&choice.source&&creditsGateClosed){
   const parkUntil=[...byKey.values()].filter(row=>row.source==='letterboxd'&&row.part!=='film'&&row.retryAt&&row.retryAt>now).map(row=>row.retryAt).sort()[0]||null;
   if(parkUntil){
    for(const row of [...byKey.values()].filter(item=>item.part==='credits'&&['due','deferred_repair'].includes(item.status)&&(!item.retryAt||item.retryAt<=now))){

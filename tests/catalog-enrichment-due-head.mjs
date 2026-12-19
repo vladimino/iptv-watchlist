@@ -32,10 +32,10 @@ async function world({lid=null,tmdb='603'}={}){
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
  assert.equal(sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${FILM}',2,NULL,'Kept','${T}');`+(tmdb?`INSERT INTO film_external_id VALUES ('${FILM}','tmdb','${tmdb}',1,0,NULL);`:'')+(lid?`INSERT INTO film_external_id VALUES ('${FILM}','letterboxd','${lid}',1,0,NULL);`:'')+"DELETE FROM enrichment_signal;").status,0);
  const env={DB:d1Standin(file)};
- assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${tmdb||'0'}','rated','',1,'pending','${T}');`).status,0);
+ assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${tmdb||'0'}','rated','',1,'pending','${T}');`).status,0);
  const generation=rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
  const lease=await S.acquireLease(env,{leaseId:'lease-'+n+'-aaaaaaaa',now:T});
- if(tmdb){const [signal]=await S.runnableSignals(env,{now:at(1)});assert.equal((await S.consumeSignal(env,{signal,generation,leaseId:lease.leaseId,now:at(1)})).consumed,true);}
+ if(tmdb){const [signal]=await S.runnableSignals(env,{now:at(1),universal:true});assert.equal((await S.consumeSignal(env,{signal,generation,leaseId:lease.leaseId,now:at(1),universal:true})).consumed,true);}
  return {file,env,generation,leaseId:lease.leaseId};
 }
 const step=(w,fetchImpl,now=at(10),over={})=>PR.processFilm(w.env,{filmId:FILM,leaseId:w.leaseId,generation:w.generation,now,tools,fetchImpl,env:w.env,...over});
@@ -43,8 +43,15 @@ const creditsRow=(file,source='tmdb')=>PR.rowView(rows(file,`SELECT * FROM catal
 const filmJson=file=>JSON.parse(rows(file,`SELECT film_json AS j FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='film'`)[0].j||'null');
 const immediatelyDue=(file,now)=>rows(file,`SELECT part,source,status,retry_at,pending_since FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='credits' AND status IN ('due','deferred_repair') AND (retry_at IS NULL OR retry_at<='${now}')`);
 const dueHead=async(w,now)=>{
+ assert.equal(rows(w.file,'SELECT universal_enabled AS u FROM catalog_enrichment_control WHERE id=1')[0].u,1,'due-head checks use the universal selection path');
  const due=await D.dueFilms(w.env,{now,universal:true});
  return [...due.addressed,...due.live,...due.background].map(item=>item.filmId);
+};
+const assertOnHead=async(w,now,why)=>{
+ assert.ok((await dueHead(w,now)).includes(FILM),why||'the Film is on the universal due head');
+};
+const assertOffHead=async(w,now,why)=>{
+ assert.ok(!(await dueHead(w,now)).includes(FILM),why||'the Film leaves the universal due head');
 };
 const emptyTmdb=movie({credits:{cast:[],crew:[]}});
 const settleOthers=file=>sqlite(file,`UPDATE catalog_enrichment_state SET status='complete',retry_at=NULL,pending_since=NULL WHERE film_id='${FILM}' AND part<>'film' AND part<>'credits'`);
@@ -53,6 +60,7 @@ const settleOthers=file=>sqlite(file,`UPDATE catalog_enrichment_state SET status
 {
  const w=await world();
  await step(w,upstream({tm:emptyTmdb}));
+ await assertOnHead(w,at(11),'empty TMDB credits are selected by universal dueFilms before they settle');
  const result=await step(w,upstream({tm:emptyTmdb}),at(11));
  assert.equal(result.state,'done');
  const row=creditsRow(w.file);
@@ -60,7 +68,7 @@ const settleOthers=file=>sqlite(file,`UPDATE catalog_enrichment_state SET status
  assert.equal(row.retryAt,null);
  assert.equal(rows(w.file,`SELECT COUNT(*) AS n FROM film_person_credit WHERE film_id='${FILM}'`)[0].n,0);
  assert.deepEqual(immediatelyDue(w.file,at(12)),[],'the settled empty set is not immediately due');
- assert.ok(!(await dueHead(w,at(12))).includes(FILM),'the Film leaves the due head after the empty set is settled');
+ await assertOffHead(w,at(12),'the Film leaves the due head after the empty set is settled');
  const idle=await step(w,upstream({tm:emptyTmdb}),at(12));
  assert.equal(idle.state,'idle','a settled empty set is not fetched again');
 }
@@ -100,33 +108,58 @@ const settleOthers=file=>sqlite(file,`UPDATE catalog_enrichment_state SET status
  assert.ok((row.gaps||[]).some(item=>item==='name_only_credit'||item?.gap==='name_only_credit'));
 }
 
-// ---- closed Letterboxd agreement gate: resume must not leave credits immediately runnable ----
+const closeAgreement=(file,digest)=>{
+ sqlite(file,`UPDATE catalog_enrichment_state SET film_json=json_remove(film_json,'$.agreedAnchorDigest') WHERE film_id='${FILM}' AND part='film'`);
+ sqlite(file,`UPDATE catalog_enrichment_state SET status='due',retry_at=NULL,pending_since=NULL WHERE film_id='${FILM}' AND part='credits' AND source='letterboxd'`);
+ settleOthers(file);
+ assert.equal(filmJson(file).agreedAnchorDigest??null,null);
+ assert.equal(filmJson(file).anchorDigest,digest);
+ const stuck=creditsRow(file,'letterboxd');
+ assert.equal(stuck.status,'due');
+ assert.equal(stuck.retryAt,null);
+ assert.ok(stuck.expected&&Array.isArray(stuck.expected.items)&&stuck.expected.total>=1,'the published Letterboxd plan is still present');
+};
+
+// ---- closed Letterboxd agreement gate: a 404 keeps the gate closed and must leave the due head ----
 {
  const w=await world({lid:'abc'});
  await step(w,upstream({}));
  await step(w,upstream({}),at(11));
  assert.equal(creditsRow(w.file,'letterboxd').status,'complete');
- const digest=filmJson(w.file).anchorDigest;
- sqlite(w.file,`UPDATE catalog_enrichment_state SET film_json=json_remove(film_json,'$.agreedAnchorDigest') WHERE film_id='${FILM}' AND part='film'`);
- sqlite(w.file,`UPDATE catalog_enrichment_state SET status='due',retry_at=NULL,pending_since=NULL WHERE film_id='${FILM}' AND part='credits' AND source='letterboxd'`);
- settleOthers(w.file);
- assert.equal(filmJson(w.file).agreedAnchorDigest??null,null);
- assert.equal(filmJson(w.file).anchorDigest,digest);
- const stuck=creditsRow(w.file,'letterboxd');
- assert.equal(stuck.status,'due');
- assert.ok(stuck.expected&&Array.isArray(stuck.expected.items)&&stuck.expected.total>=1,'the published Letterboxd plan is still present');
+ closeAgreement(w.file,filmJson(w.file).anchorDigest);
+ await assertOnHead(w,at(20),'closed-gate credits are selected by universal dueFilms before the step');
+ const up=upstream({lb:'404'});
+ const result=await step(w,up,at(20));
+ assert.equal(result.state,'done');
+ assert.equal(filmJson(w.file).agreedAnchorDigest??null,null,'a Letterboxd 404 must not record agreement');
+ const after=creditsRow(w.file,'letterboxd');
+ assert.equal(after.status,'due');
+ assert.equal(immediatelyDue(w.file,at(20)).length,0,'a closed agreement gate must not leave credits immediately runnable: '+JSON.stringify({after,fetched:up.calls,film:filmJson(w.file)}));
+ await assertOffHead(w,at(20),'the Film leaves the due head while the agreement gate stays closed');
+ const core=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='letterboxd'`)[0]);
+ assert.ok(after.retryAt>at(20)||core.retryAt>at(20),'without agreement the Film waits on an existing retry, not a new timeout');
+ assert.equal(core.pendingSince,null,'the 72 h fallback is not started without a Letterboxd transport outcome');
+}
+
+// ---- closed gate with an existing Letterboxd backoff: resume must not fetch and must park credits ----
+{
+ const w=await world({lid:'abc'});
+ await step(w,upstream({}));
+ await step(w,upstream({}),at(11));
+ closeAgreement(w.file,filmJson(w.file).anchorDigest);
+ sqlite(w.file,`UPDATE catalog_enrichment_state SET retry_at='${at(100)}' WHERE film_id='${FILM}' AND source='letterboxd' AND part<>'film'`);
+ sqlite(w.file,`UPDATE catalog_enrichment_state SET retry_at=NULL WHERE film_id='${FILM}' AND part='credits' AND source='letterboxd'`);
+ await assertOnHead(w,at(20),'backed-off Letterboxd rows must not hide immediately due credits from the due head');
  const up=upstream({});
  const result=await step(w,up,at(20));
  assert.equal(result.state,'done');
+ assert.equal(filmJson(w.file).agreedAnchorDigest??null,null,'an existing Letterboxd backoff must keep the agreement gate closed');
+ assert.equal(up.calls.some(url=>String(url).includes('letterboxd')||String(url).includes('boxd.it')),false,'backoff skips the Letterboxd fetch');
  const after=creditsRow(w.file,'letterboxd');
- const stillImmediate=immediatelyDue(w.file,at(20));
- assert.equal(stillImmediate.length,0,'a closed agreement gate must not leave credits immediately runnable: '+JSON.stringify({after,stillImmediate,fetched:up.calls,film:filmJson(w.file)}));
- assert.ok(!(await dueHead(w,at(20))).includes(FILM),'the Film leaves the due head until agreement or the existing 72 h fallback');
- const core=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='letterboxd'`)[0]);
- if(!filmJson(w.file).agreedAnchorDigest){
-  assert.ok(after.retryAt>at(20)||after.status!=='due'||core.retryAt>at(20),'without agreement the Film waits on an existing retry, not a new timeout');
-  assert.equal(core.pendingSince,null,'the 72 h fallback is not started without a Letterboxd transport outcome');
- }
+ assert.equal(after.status,'due');
+ assert.equal(after.retryAt,at(100),'credits park on the existing Letterboxd retry, not a new timeout');
+ assert.equal(immediatelyDue(w.file,at(20)).length,0);
+ await assertOffHead(w,at(20));
 }
 
 // ---- closed gate + Letterboxd transport starts the existing fallback clock, and does not start it early ----
@@ -134,22 +167,38 @@ const settleOthers=file=>sqlite(file,`UPDATE catalog_enrichment_state SET status
  const w=await world({lid:'abc'});
  await step(w,upstream({}));
  await step(w,upstream({}),at(11));
- sqlite(w.file,`UPDATE catalog_enrichment_state SET film_json=json_remove(film_json,'$.agreedAnchorDigest') WHERE film_id='${FILM}' AND part='film'`);
- sqlite(w.file,`UPDATE catalog_enrichment_state SET status='due',retry_at=NULL,pending_since=NULL WHERE film_id='${FILM}' AND part='credits' AND source='letterboxd'`);
+ closeAgreement(w.file,filmJson(w.file).anchorDigest);
  sqlite(w.file,`UPDATE catalog_enrichment_state SET status='due',retry_at=NULL,pending_since=NULL,failures=0,transport_streak=0 WHERE film_id='${FILM}' AND part='core' AND source='letterboxd'`);
- settleOthers(w.file);
- sqlite(w.file,`UPDATE catalog_enrichment_state SET status='due',retry_at=NULL,pending_since=NULL WHERE film_id='${FILM}' AND part='core' AND source='letterboxd'`);
+ await assertOnHead(w,at(20));
  const up=upstream({lb:'transport'});
  await step(w,up,at(20));
+ assert.equal(filmJson(w.file).agreedAnchorDigest??null,null,'Letterboxd transport must not record agreement');
  const core=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='letterboxd'`)[0]);
  assert.equal(core.pendingSince,at(20),'pending_since starts only from the Letterboxd transport outcome');
  assert.ok(core.retryAt>at(20));
  assert.equal(immediatelyDue(w.file,at(20)).length,0,'transport backoff takes the credits row off the immediate due head');
- assert.ok(!(await dueHead(w,at(20))).includes(FILM));
- sqlite(w.file,`UPDATE catalog_enrichment_state SET pending_since='${at(20-73*3600)}',retry_at='${at(19)}' WHERE film_id='${FILM}' AND source='letterboxd'`);
- const late=upstream({lb:'transport'});
- await step(w,late,at(21));
+ await assertOffHead(w,at(20));
+}
+
+// ---- after 72 h a Letterboxd credit namespace stays gated; backoff must still park immediately due credits ----
+{
+ const w=await world({lid:'abc'});
+ await step(w,upstream({}));
+ await step(w,upstream({}),at(11));
+ closeAgreement(w.file,filmJson(w.file).anchorDigest);
+ sqlite(w.file,`UPDATE catalog_enrichment_state SET pending_since='${at(20-73*3600)}',retry_at='${at(100)}' WHERE film_id='${FILM}' AND source='letterboxd' AND part<>'film'`);
+ sqlite(w.file,`UPDATE catalog_enrichment_state SET status='due',retry_at=NULL WHERE film_id='${FILM}' AND part='credits' AND source='letterboxd'`);
+ await assertOnHead(w,at(21),'after 72 h immediately due Letterboxd credits are still selected while the gate is closed');
+ const late=upstream({});
+ const result=await step(w,late,at(21));
+ assert.equal(result.state,'done');
+ assert.equal(filmJson(w.file).agreedAnchorDigest??null,null,'the 72 h fallback must not open a Letterboxd credit namespace');
+ assert.equal(late.calls.some(url=>String(url).includes('letterboxd')||String(url).includes('boxd.it')),false);
  const credits=creditsRow(w.file,'letterboxd');
- assert.ok(['complete','complete_with_gaps','due'].includes(credits.status));
- if(credits.status==='due')assert.ok(credits.retryAt>at(21)||filmJson(w.file).agreedAnchorDigest,'after 72 h the existing fallback or a later Letterboxd retry may run; credits must not stay immediately due without either');
+ assert.equal(credits.status,'due');
+ assert.equal(credits.retryAt,at(100),'after 72 h a closed Letterboxd gate still parks credits on the existing retry');
+ assert.equal(immediatelyDue(w.file,at(21)).length,0,'after 72 h a closed gate must not return done with credits immediately due');
+ await assertOffHead(w,at(21));
+ const core=PR.rowView(rows(w.file,`SELECT * FROM catalog_enrichment_state WHERE film_id='${FILM}' AND part='core' AND source='letterboxd'`)[0]);
+ assert.equal(core.pendingSince,at(20-73*3600),'the existing fallback clock is not restarted');
 }
