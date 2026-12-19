@@ -92,15 +92,17 @@ export const IDENTITY_SNAPSHOT_SQL='SELECT '
  +capped('film_id,scheme,value,trusted,conflicting','film_external_id WHERE film_id IN '+LIST)+' AS owned,'
  +capped('film_id,scheme,value,trusted,conflicting',"json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')","e.film_id AS film_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting")+' AS claimed,'
  +capped(DECISION,'tmdb_retirement_decision WHERE movie_id IN '+LIST)+' AS decisions_by_movie';
-// AIR-847: the same statement plus ONE more column, the raw rows of the proposition same_work(letterboxd_lid, tmdb_movie) of every queried pair, read through the
-// existing film_identity_evidence_subject index (subject_kind, subject_value). The reduction itself is NOT here: the rows are judged by classifyClaimLedger
+// AIR-847: the same statement plus ONE more column, the raw rows of the proposition same_work(letterboxd_lid, tmdb_movie) of every queried pair.
+// CROSS JOIN keeps the queried pairs on the left, so each pair seeks an existing ledger index on both columns of that pair. An ordinary INNER JOIN
+// let the planner start at every tmdb_movie object and probe the pair list, including when the queried pair has no ledger row. The predicates are
+// the previous join condition. The reduction itself is NOT here: the rows are judged by classifyClaimLedger
 // (src/claim-ledger-veto.js), the pure twin of the AIR-624 SQL reduction that tests/claim-ledger-veto.mjs compares against it on random ledgers. No second evaluator.
 // Without `pairVeto` this constant is not used and IDENTITY_SNAPSHOT_SQL, its parameters and the digest are byte-identical to before.
 // ADR 0255: `source_scope` is the last column; the pair-veto reduction runs in identity mode and needs it to recognise the accepted-inference row of `historical_inferred_v1`.
 const LEDGER_COLUMNS='seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin,lid,tmdb,source_scope';
 export const IDENTITY_LEDGER_SNAPSHOT_SQL=IDENTITY_SNAPSHOT_SQL+','
  +capped(LEDGER_COLUMNS,
-  "json_each(?) j INNER JOIN film_identity_evidence e ON e.subject_kind='letterboxd_lid' AND e.subject_value=json_extract(j.value,'$[0]') AND e.relation='same_work' AND e.object_kind='tmdb_movie' AND e.object_value=json_extract(j.value,'$[1]')",
+  "json_each(?) j CROSS JOIN film_identity_evidence e ON e.subject_kind='letterboxd_lid' AND e.subject_value=json_extract(j.value,'$[0]') AND e.relation='same_work' AND e.object_kind='tmdb_movie' AND e.object_value=json_extract(j.value,'$[1]')",
   "e.seq AS seq,e.evidence_key AS evidence_key,e.polarity AS polarity,e.route AS route,e.method AS method,e.source_root AS source_root,e.scope_evidence_key AS scope_evidence_key,e.supersedes_key AS supersedes_key,e.origin AS origin,json_extract(j.value,'$[0]') AS lid,json_extract(j.value,'$[1]') AS tmdb,e.source_scope AS source_scope")+' AS ledger';
 // The rows each capped column may return: its cap + 1, so one extra row proves an overflow.
 const ROW_LIMIT=IDENTITY_MAX_CLAIM_ROWS+1;

@@ -52,6 +52,8 @@ const fileHash=file=>sha(fs.readFileSync(file));
 {
  assert.ok(!IDENTITY_SNAPSHOT_SQL.includes('film_identity_evidence'),'the default statement never names the ledger');
  assert.ok(IDENTITY_LEDGER_SNAPSHOT_SQL.startsWith(IDENTITY_SNAPSHOT_SQL+','),'pair-veto mode is the same statement plus one column');
+ assert.ok(IDENTITY_LEDGER_SNAPSHOT_SQL.includes('json_each(?) j CROSS JOIN film_identity_evidence e ON'),'the ledger column keeps the queried pairs on the left');
+ assert.ok(!IDENTITY_LEDGER_SNAPSHOT_SQL.includes('json_each(?) j INNER JOIN film_identity_evidence e ON'),'an INNER JOIN would let the planner walk every tmdb_movie object');
  const file=database();film(file);
  const before=await resolveFilmIdentity(env(file),'AAA1');
  assert.equal(before.verdict,'found');
@@ -445,4 +447,88 @@ const range=(prefix,count,base=0)=>Array.from({length:count},(_,i)=>prefix+(base
  assert.deepEqual(await fenceFilmIdentity(at100(file),found,budget2),{ok:false,reason:'identity_moved'});
  assert.deepEqual(short(await resolveFilmIdentity(at100(file),'AAA1',{pairVeto:true})),['unverified','identity_evidence_restricted',409]);
 }
+// AIR-967: the ledger lookup of IDENTITY_LEDGER_SNAPSHOT_SQL seeks each queried pair. Unrelated ledger rows do not grow the work, the returned rows match the previous INNER JOIN, and pair-veto verdicts stay the same for trusted, untrusted, conflicting, redirect, retirement, drift and refusal.
+{
+ const bind=(sql,params)=>{let i=0;return sql.replace(/\?/g,()=>{const v=params[i++];return typeof v==='number'?String(v):q(v);});};
+ const ledgerParams=['["film:tmdb:1"]','["film:tmdb:1"]','["film:tmdb:1"]','["film:tmdb:1"]',65,'[["letterboxd","AAA1"],["tmdb","1"]]',65,'["1"]',65,'[["AAA1","1"]]',65];
+ const planOf=(file,sql)=>{
+  const out=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+sql+';',encoding:'utf8'});
+  assert.equal(out.status,0,out.stderr);
+  return out.stdout.split('\n').map(line=>line.replace(/^[\s|`-]+/,'').trim()).filter(Boolean);
+ };
+ const stepsOf=(file,sql)=>{
+  const out=sqliteSync(['-bail',file],{input:'.stats vmstep\n'+sql+';\n',encoding:'utf8',maxBuffer:1<<26});
+  assert.equal(out.status,0,out.stderr);
+  const m=/VM-steps:\s+(\d+)/.exec(out.stdout+out.stderr);
+  assert.ok(m,'sqlite reports VM steps');
+  return Number(m[1]);
+ };
+ const fillUnrelated=(file,count,base)=>{
+  const parts=[];
+  for(let i=0;i<count;i++){
+   const n=base+i,id='film:u:'+n,lid='U'+n,movie=String(10000+n),k=key('unrelated-'+n);
+   parts.push(`INSERT INTO film (id,contract_version,updated_at) VALUES (${q(id)},1,${q(AT)});INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film',${q(id)},1,${q(AT)});INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},'tmdb',${q(movie)},1,0);INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES (${q(id)},'letterboxd',${q(lid)},1,0);INSERT INTO film_identity_evidence (evidence_key,film_id,subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method,source_root,scope_evidence_key,supersedes_key,observed_at,origin,request_id,recorded_at,source_order) VALUES (${q(k)},${q(id)},'letterboxd_lid',${q(lid)},'same_work','tmdb_movie',${q(movie)},'asserts','ratings_diary','page_check',${q(sha('root-'+k))},NULL,NULL,${q(AT)},'live',${q('req-'+k)},${q(AT)},NULL);`);
+  }
+  sqlite(file,parts.join(''));
+ };
+ const file=database();film(file);
+ fillUnrelated(file,200,1);
+ const bound=bind(IDENTITY_LEDGER_SNAPSHOT_SQL,ledgerParams);
+ const plan=planOf(file,bound);
+ assert.ok(plan.some(d=>/^SCAN j\b/.test(d)||/SCAN json_each/.test(d)),plan.join('\n'));
+ assert.ok(!plan.some(d=>/^SCAN (film_identity_evidence|e)\b/.test(d)),plan.join('\n'));
+ assert.ok(!plan.some(d=>/SEARCH (film_identity_evidence|e) USING (COVERING )?INDEX film_identity_evidence_object \(object_kind=\?\)(?! AND)/.test(d)),'the ledger must not walk every tmdb_movie object\n'+plan.join('\n'));
+ assert.ok(plan.some(d=>/SEARCH (film_identity_evidence|e) USING (COVERING )?INDEX film_identity_evidence_(object|subject) \([^)]+ AND [^)]+\)/.test(d)),'each queried pair seeks both columns of an existing ledger index\n'+plan.join('\n'));
+ const small=stepsOf(file,bound);
+ fillUnrelated(file,3800,201);
+ const large=stepsOf(file,bound);
+ assert.ok(large<=small*1.2+500,'unrelated ledger rows must not grow the pair lookup: '+small+' -> '+large);
+ const inner=IDENTITY_LEDGER_SNAPSHOT_SQL.replace('json_each(?) j CROSS JOIN film_identity_evidence e ON','json_each(?) j INNER JOIN film_identity_evidence e ON');
+ const ledgerOf=sql=>{
+  const got=rows(file,sql);
+  assert.equal(got.length,1);
+  return JSON.parse(got[0].ledger).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
+ };
+ assert.deepEqual(ledgerOf(bound),ledgerOf(bind(inner,ledgerParams)),'CROSS JOIN returns the same ledger rows as the previous INNER JOIN, including an empty pair');
+ pageAsserts(file,key('pair-row'));
+ assert.deepEqual(ledgerOf(bound),ledgerOf(bind(inner,ledgerParams)),'CROSS JOIN returns the same ledger rows as the previous INNER JOIN for a pair that has a row');
+}
+
+{
+ const trusted=database();film(trusted);
+ assert.deepEqual(short(await on(trusted,'AAA1')),['found',null,200]);
+ assert.deepEqual(short(await on(trusted,'tmdb_1')),['found',null,200]);
+
+ const untrusted=database();film(untrusted);
+ sqlite(untrusted,"UPDATE film_external_id SET trusted=0");
+ assert.deepEqual(short(await on(untrusted,'tmdb_1')),['unverified','untrusted_only',409]);
+
+ const conflicting=database();film(conflicting);film(conflicting,'film:tmdb:2',[['tmdb','2'],['letterboxd','BBB2']]);
+ sqlite(conflicting,"UPDATE film_external_id SET conflicting=1 WHERE film_id='film:tmdb:1' AND scheme='tmdb'");
+ assert.deepEqual(short(await on(conflicting,'tmdb_1')),['conflict','competing_owner',409]);
+ sqlite(conflicting,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:2','tmdb','1',1,0)`);
+ assert.deepEqual(short(await on(conflicting,'tmdb_1')),['conflict','competing_owner',409]);
+
+ const redirected=database();film(redirected);film(redirected,'film:tmdb:7',[['tmdb','7'],['letterboxd','ZZZ7']]);
+ sqlite(redirected,`INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1','film:tmdb:7',${q(AT)})`);
+ const red=await on(redirected,'AAA1');
+ assert.deepEqual([red.verdict,red.filmId,red.redirectedFrom],['redirected','film:tmdb:7',['film:tmdb:1']]);
+
+ const retired=database();film(retired);
+ sqlite(retired,`INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('r-ret',${q(FID)},'retire','AAA1','1','101','{}',${q(JSON.stringify({by:'owner',at:AT,source:'synthetic'}))},'owner_request','{}',${q(AT)})`);
+ assert.deepEqual(short(await on(retired,'tmdb_1')),['retired','tmdb_retired',410]);
+
+ const drift=database();film(drift);
+ const first=await on(drift,'AAA1');
+ assert.equal(first.verdict,'found');
+ pageRefutes(drift,key('drift-refute'));
+ const budget=createStatementBudget();budget.reserve(1);
+ assert.deepEqual(await fenceFilmIdentity(env(drift),first,budget),{ok:false,reason:'identity_moved'});
+ assert.deepEqual(short(await on(drift,'AAA1')),['conflict','identity_evidence_refuted',409]);
+
+ const held=database();film(held);
+ sqlite(held,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
+ assert.deepEqual(short(await on(held,'AAA1')),['unavailable','film_person_held',503]);
+}
+
 console.log('film-aggregate-resolver-pair-veto ok');
