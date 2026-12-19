@@ -3,9 +3,10 @@
 // has no switch command by design; this is the separate, single-purpose script the L3 window runs under its own recorded owner GO. It adds no logic of its own: it reads the accepted `--readiness --out-file`
 // result the import driver produced, refuses anything but `accepted: true` carrying `acceptedCounts`, and hands it to the delivered library `switchAuthority`, whose single atomic batch re-checks the marker,
 // the CLOSED write admission, zero unresolved legacy registrations and the accepted pass/counts at commit time. Same strict production D1 binding as the import driver (pinned target, zero write retries,
-// write-uncertain latch). A lost reply is read back by the library, never re-run; an unknown outcome stops the invocation and is reconciled with --status.
+// write-uncertain latch). A lost reply is read back by the library, never re-run; an unknown outcome stops the invocation and is reconciled with --status-brief.
 //
 //   --pins     no credential, no network: the composite operator digest and every pinned file digest a GO must name.
+//   --status-brief   ONE strict read of the marker and the admission row (the readback a transition is reconciled against). Never writes.
 //   --status   strictly read-only: target identity, the authority marker (mode, generation, switched_at) and the write admission state. Never writes.
 //   --seed-seq --seq-target N --target iptv --confirm seed-seq --operator-sha256 <digest> --go <https link>   the optional monotonic counter seed (only upward, only before the switch), run from the H-0 `--status` seq report.
 //   --admission-close | --admission-abort-open | --admission-resume-open --reason R --expect-changed-at <the row's changed_at from --status> --expect-reason <the row's reason from --status, or none> --target iptv --confirm <the same flag name without --> --operator-sha256 <digest> --go <https link>   the temporary write admission of the window (H-2a close; abort-open only before the switch; resume-open only after it).
@@ -21,14 +22,17 @@ import {readAdmissionState,seedSeqCounter,seqContinuity,setWriteAdmission,switch
 
 export const OPERATOR_PATH=fileURLToPath(import.meta.url);
 const ROOT=path.resolve(path.dirname(OPERATOR_PATH),'..');
-export const PINNED_FILES=Object.freeze(['scripts/events-authority-switch-production.mjs','scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0082_event_write_admission.sql']);
+import {readStartedAuthority,setStartedWrites} from '../src/started-window-d1.js';
+import {readOwedCensus} from '../src/events-owed-census.js';
+export const PINNED_FILES=Object.freeze(['scripts/events-authority-switch-production.mjs','src/started-window-d1.js','src/events-owed-census.js','scripts/events-history-import-production.mjs','src/event-history-import.js','src/event-authority.js','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs','scripts/identity-evidence-writer-production.mjs','migrations/0082_event_write_admission.sql']);
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const fileDigests=()=>PINNED_FILES.map(file=>({file,sha256:sha256(fs.readFileSync(path.join(ROOT,file)))}));
 export const operatorSha256=()=>sha256(fileDigests().map(item=>item.file+':'+item.sha256).join('\n'));
 export const pinReport=()=>({operatorSha256:operatorSha256(),files:fileDigests(),checkout:checkoutCommit(),target:{database:PRODUCTION_DATABASE_NAME,id:PRODUCTION_DATABASE_ID}});
 const ADMISSION_COMMANDS=Object.freeze({'--admission-close':'close','--admission-abort-open':'abort-open','--admission-resume-open':'resume-open'});
-const COMMAND_FLAGS=Object.freeze({'--pins':'pins','--status':'status','--switch':'switch','--seed-seq':'seed-seq',...Object.fromEntries(Object.entries(ADMISSION_COMMANDS).map(([flag,action])=>[flag,'admission-'+action]))});
-const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--readiness-file':'readinessFile','--seq-target':'seqTarget','--reason':'reason','--expect-changed-at':'expectChangedAt','--expect-reason':'expectReason'});
+const STARTED_COMMANDS=Object.freeze({'--started-hold':'started-hold','--started-release':'started-release'});
+const COMMAND_FLAGS=Object.freeze({'--pins':'pins','--status':'status','--status-brief':'status-brief','--switch':'switch','--seed-seq':'seed-seq',...STARTED_COMMANDS,...Object.fromEntries(Object.entries(ADMISSION_COMMANDS).map(([flag,action])=>[flag,'admission-'+action]))});
+const VALUE_FLAGS=Object.freeze({'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--go':'go','--readiness-file':'readinessFile','--seq-target':'seqTarget','--reason':'reason','--expect-changed-at':'expectChangedAt','--expect-generation':'expectGeneration','--expect-reason':'expectReason'});
 const usage=()=>new OperatorStop('usage',2);
 const httpsLink=value=>typeof value==='string'&&/^https:\/\/\S+$/.test(value);
 export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=operatorSha256()}={}){
@@ -47,13 +51,18 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
  if(command===null)command='status';
  if(seen.target!==undefined&&seen.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_invalid',2);
  const isAdmission=command.startsWith('admission-');
- const isWrite=command==='switch'||command==='seed-seq'||isAdmission;
+ const isStarted=command==='started-hold'||command==='started-release';
+ const isWrite=command==='switch'||command==='seed-seq'||isAdmission||isStarted;
  if(isWrite){
   if(seen.target!==PRODUCTION_DATABASE_NAME)throw new OperatorStop('target_required',2);
   if(seen.confirm!==command)throw new OperatorStop('confirm_required',2);
   if(!seen.operatorSha256||seen.operatorSha256!==expectedOperatorSha256)throw new OperatorStop('operator_sha256_mismatch',3);
   if(!httpsLink(seen.go))throw new OperatorStop('go_required',2);
  }
+ if(isStarted){
+  if(!/^\d{1,15}$/.test(seen.expectGeneration??''))throw new OperatorStop('expected_started_generation_required',2);
+  if(seen.reason!==undefined||seen.expectChangedAt!==undefined||seen.expectReason!==undefined||seen.readinessFile!==undefined||seen.seqTarget!==undefined)throw usage();
+ }else if(seen.expectGeneration!==undefined)throw usage();
  if(isAdmission){
   if(!seen.reason)throw new OperatorStop('reason_required',2);
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(seen.expectChangedAt??'')||!seen.expectReason)throw new OperatorStop('expected_admission_revision_required',2);
@@ -66,7 +75,7 @@ export function parseArgs(argv=process.argv.slice(2),{expectedOperatorSha256=ope
  }else if(command==='seed-seq'){
   if(!/^\d{1,15}$/.test(seen.seqTarget??''))throw new OperatorStop('seq_target_invalid',2);
   if(seen.readinessFile!==undefined)throw usage();
- }else if(!isAdmission&&(seen.confirm!==undefined||seen.operatorSha256!==undefined||seen.go!==undefined||seen.readinessFile!==undefined||seen.seqTarget!==undefined))throw usage();
+ }else if(!isAdmission&&!isStarted&&(seen.confirm!==undefined||seen.operatorSha256!==undefined||seen.go!==undefined||seen.readinessFile!==undefined||seen.seqTarget!==undefined))throw usage();
  return {command,...seen};
 }
 function readinessOf(file){
@@ -79,13 +88,22 @@ function readinessOf(file){
 export async function executeSwitchCommand({args,env,readiness=null,now=()=>new Date().toISOString()}={}){
  switch(args?.command){
   case 'pins':{const summary=pinReport();return {summary};}
+  case 'status-brief':{
+   // The light readback a transition is reconciled against: ONE strict D1 request (marker mode/generation/switched_at and the admission row, with the in-flight count). It is bounded at one 30 s request, unlike `--status` (14 requests, sequential depth 10).
+   const admissionState=await readAdmissionState(env);
+   return {summary:{command:'status-brief',admissionState}};
+  }
   case 'status':{
    const authority=await readEventAuthority(env);
    // H-0: the legacy served high-water and the D1 record counter are reported BEFORE the window, so a seed need is found there, not at H-4.
    const seq=await seqContinuity(env);
    // When the carrier is installed, the SAME read-only evidence a lost or unavailable admission reply is reconciled against (one strict snapshot: marker, closed, changed_at, reason, unresolved registrations, drained); an absent carrier stays a legitimate `installed:false`.
    const admissionState=authority.admission?.installed?await readAdmissionState(env):null;
-   return {summary:{command:'status',route:eventRoute(authority),mode:authority.mode,generation:authority.generation,switchedAt:authority.switchedAt??null,admission:authority.admission??null,admissionState,seq}};
+   // S-started / S-count: the Started marker and the exact unfiltered owed census are reported typed, each `unknown` on failure and never zero by default (the census is per-statement observations, not a drain proof).
+   let started;
+   try{started={state:'read',...await readStartedAuthority(env)};}catch(error){started={state:'unknown',code:typeof error?.code==='string'?error.code:'started_authority_unreadable'};}
+   const owed=await readOwedCensus(env);
+   return {summary:{command:'status',route:eventRoute(authority),mode:authority.mode,generation:authority.generation,switchedAt:authority.switchedAt??null,admission:authority.admission??null,admissionState,seq,started,owed}};
   }
   case 'seed-seq':{
    const done=await seedSeqCounter(env,{target:Number(args.seqTarget)});
@@ -99,6 +117,14 @@ export async function executeSwitchCommand({args,env,readiness=null,now=()=>new 
    try{done=await setWriteAdmission(env,attempt);}
    catch(error){if(error&&typeof error==='object'){try{error.attempt=attempt;}catch{}}throw error;}
    return {summary:{command:args.command,...done}};
+  }
+  case 'started-hold':case 'started-release':{
+   // The attempt is fixed before dispatch and travels with any failure; a lost reply is reconciled by the exact readback (authorship stays `unproven`: the row has no window identity).
+   const attempt={action:args.command.slice('started-'.length),generation:Number(args.expectGeneration)};
+   let done;
+   try{done=await setStartedWrites(env,attempt);}
+   catch(error){if(error&&typeof error==='object'){try{error.attempt=attempt;}catch{}}throw error;}
+   return {summary:{command:args.command,...done,owed:await readOwedCensus(env)}};
   }
   case 'switch':{
    // The attempted switch identity (proposed switchedAt and the closure revision it is bound to) is fixed BEFORE dispatch and travels with any failure, so an unknown outcome is reconciled against the marker's persisted `switched_at`: the marker equals this attempt only if this invocation committed.

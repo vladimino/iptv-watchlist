@@ -394,7 +394,10 @@ async function readDiscoveryReportFaults(env,key=DISCOVERY_REPORT_FAULT_KEY){
  const object=await env.BUCKET.get(key);
  if(!object)return {key,etag:null,faults:[]};
  let doc=null;try{doc=await object.json();}catch{doc=null;}
- return {key,etag:object.etag,faults:Array.isArray(doc?.faults)?doc.faults.filter(tuple=>discoveryReportFaultKey(tuple)===key&&decodeDiscoveryReportFault(tuple)!==null):[]};
+ const readable=tuple=>discoveryReportFaultKey(tuple)===key&&decodeDiscoveryReportFault(tuple)!==null;
+ // `others` are the entries this writer cannot decode (AIR-720 S-ledger): they are never delivered, but every rewrite of the ledger carries them forward, so a drain or an enqueue never silently erases evidence
+ // that the census (`inspectDiscoveryReportFaults`) reports as `filtered`.
+ return {key,etag:object.etag,unreadable:!Array.isArray(doc?.faults),faults:Array.isArray(doc?.faults)?doc.faults.filter(readable):[],others:Array.isArray(doc?.faults)?doc.faults.filter(tuple=>!readable(tuple)):[]};
 }
 // AIR-720 S-count: a READ-ONLY census of the three fault ledgers that never turns an unreadable ledger into zero. `readDiscoveryReportFaults` above filters malformed entries to an empty list (right for delivery, wrong for a proof of absence), so this reports per key one of
 // `absent` (no object), `empty` (an object with a faults array of length 0), `holds` (n decodable entries, none dropped), `malformed` (the body is not JSON, or `faults` is not an array: the content is UNKNOWN), `filtered` (some entries are not decodable or belong to another key: owed tuples of unknown meaning)
@@ -419,7 +422,9 @@ async function inspectDiscoveryReportFaults(env){
  return {keys,zero:keys.every(item=>item.state==='absent'||item.state==='empty'),total:known.length===keys.length?decodableLowerBound+knownDropped:null,decodableLowerBound,knownDropped,consistency:'per_object_observations'};
 }
 async function writeDiscoveryReportFaults(env,state,faults){
- const saved=await env.BUCKET.put(state.key||DISCOVERY_REPORT_FAULT_KEY,JSON.stringify({schemaVersion:2,faults}),{httpMetadata:{contentType:'application/json'},onlyIf:state.etag?{etagMatches:state.etag}:{etagDoesNotMatch:'*'}});
+ // A body this writer could not parse (not JSON, or `faults` not an array) is evidence the census reports as `malformed`: it is never overwritten (AIR-720 review 6425620611 N2). The notice is then `lost`, the log line is the trace.
+ if(state.unreadable)return false;
+ const saved=await env.BUCKET.put(state.key||DISCOVERY_REPORT_FAULT_KEY,JSON.stringify({schemaVersion:2,faults:[...faults,...(state.others||[])]}),{httpMetadata:{contentType:'application/json'},onlyIf:state.etag?{etagMatches:state.etag}:{etagDoesNotMatch:'*'}});
  return saved!==null;
 }
 const sameFault=(a,b)=>a[0]===b[0]&&a[1]===b[1];
@@ -446,6 +451,7 @@ async function deliverDiscoveryReportFailure(env,event){
    const own=states.find(state=>state.key===key);
    if(states.some(state=>state.faults.some(entry=>sameFault(entry,tuple))))return 'queued';
    if(states.reduce((sum,state)=>sum+state.faults.length,0)>=DISCOVERY_REPORT_FAULT_LIMIT)return 'lost';
+   if(own.unreadable)return 'lost';
    if(await writeDiscoveryReportFaults(env,own,[...own.faults,tuple]))return 'queued';
   }
  }catch{}

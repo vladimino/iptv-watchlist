@@ -749,6 +749,18 @@ export const FILES={
  "events-history-command-deadline.mjs": {
   "suite": "core"
  },
+ "discovery-ledger-census-operator.mjs": {
+  "suite": "core"
+ },
+ "discovery-ledger-drain-window.mjs": {
+  "suite": "core"
+ },
+ "discovery-notice-closed-window.mjs": {
+  "suite": "core"
+ },
+ "started-window-d1.mjs": {
+  "suite": "core"
+ },
  "events-admission-operator.mjs": {
   "suite": "core"
  },

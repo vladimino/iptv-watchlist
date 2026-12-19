@@ -165,7 +165,7 @@ assert.ok(PINNED_FILES.every(file=>fs.existsSync(new URL('../'+file,import.meta.
  const shown=JSON.stringify(lines);
  assert.match(shown,/admissionState/);assert.match(shown,/1970-01-01T00:00:00.000Z/);assert.match(shown,/initial/);
  const snap=await Import.readAdmissionState(w.env);
- assert.deepEqual(snap,{mode:'r2',generation:0,closed:false,changedAt:'1970-01-01T00:00:00.000Z',reason:'initial',unresolved:0,drained:false});
+ assert.deepEqual(snap,{mode:'r2',generation:0,switchedAt:null,closed:false,changedAt:'1970-01-01T00:00:00.000Z',reason:'initial',unresolved:0,drained:false});
  // the snapshot is ONE statement: marker, row and count are read together
  const seen=[];
  const spy=new Proxy(w.env.DB,{get(target,key){

@@ -193,6 +193,37 @@ function cloudflare({sync=null,pipeline=idle,authority}={}){
 }
 const control=async harness=>(await harness.epg.readControl(harness.env)).record;
 
+// 5b. AIR-720 G4 (E4 plan, control row 1): a `switching` EPG that CANNOT complete has no abort. The only exit is `complete`, to the TARGET of the close (never the prior mode); while the drain is unverified the
+// mode stays `switching`, a second close is refused, the external gate and the Worker cadence answer `switch_in_progress`, and no `abort`/`restore` action exists. The named end state is therefore
+// "EPG switching, drain unverified": nothing is published or written by the executor meanwhile, and the way out is `complete` once the drain verifies, then the prior mode by one more close+complete.
+{
+ const db=database();
+ const wf=binding();
+ const t0=Date.parse('2026-11-07T12:00:00Z');
+ const harness=load({pipeline:idle,workflow:wf,db,sync:{runId:'old',stage:'epg',updatedAt:at(t0-20*MIN),startedAt:at(t0-30*MIN)}});
+ const {epg,env,state}=harness;
+ // prior mode: cloudflare (reached through the same protocol), then the window closes to `external`
+ await epg.switchMode(env,{action:'close_admission',target:'cloudflare'},t0);
+ eq(await epg.switchMode(env,{action:'complete'},t0),{action:'complete',completed:true,mode:'cloudflare',epoch:1,drain:'verified'});
+ eq(await epg.switchMode(env,{action:'close_admission',target:'external'},t0),{action:'close_admission',closed:true,mode:'switching',target:'external',epoch:2});
+ // the drain cannot be verified: an unreadable sync.json, then a live instance
+ const realLoad=harness.context.loadJSON;
+ harness.context.loadJSON=async()=>{throw new Error('r2 down');};
+ for(let attempt=0;attempt<3;attempt++)eq(await epg.switchMode(env,{action:'complete'},t0+attempt*MIN),{action:'complete',refused:'drain_not_verified',drain:'unreadable',mode:'switching',target:'external',epoch:2},'complete stays refused and is repeatable without changing anything but the recorded reason');
+ // no abort exists, and a second close is refused: the prior mode cannot be restored from `switching`
+ for(const action of ['abort','restore','close_admission_prior'])eq(await epg.switchMode(env,{action},t0),{action,refused:'unknown_action'});
+ eq(await epg.switchMode(env,{action:'close_admission',target:'cloudflare'},t0),{action:'close_admission',refused:'switch_open',mode:'switching',target:'external',epoch:2});
+ eq(await epg.externalGate(env),{reason:'switch_in_progress',fence:null});
+ eq(await epg.beginExternalStep(env,t0),{reason:'switch_in_progress'});
+ assert.equal((await epg.readMode(env)).record.mode,'switching');
+ // the drain verifies: complete goes to the TARGET of the close (external), and the prior mode needs one more close + complete
+ harness.context.loadJSON=realLoad;
+ state.sync={runId:'old',stage:'epg',updatedAt:at(t0-20*MIN),startedAt:at(t0-30*MIN)};
+ eq(await epg.switchMode(env,{action:'complete'},t0+5*MIN),{action:'complete',completed:true,mode:'external',epoch:2,drain:'verified'});
+ eq(await epg.switchMode(env,{action:'close_admission',target:'cloudflare'},t0+6*MIN),{action:'close_admission',closed:true,mode:'switching',target:'cloudflare',epoch:3});
+ eq(await epg.switchMode(env,{action:'complete'},t0+6*MIN),{action:'complete',completed:true,mode:'cloudflare',epoch:3,drain:'verified'});
+}
+
 // 6. ensure: not due, due once, duplicates, alive, ended, uncertain create, held authority, quarantine.
 {
  const h=cloudflare();
