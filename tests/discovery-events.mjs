@@ -750,13 +750,13 @@ resetAll();seed({count:3});elect();
  assert.equal(workflowRecord().tick,undefined,'an open legacy tick is dropped');assert.equal(reports().length,2,'its lifetime totals are not a report');
 }
 
-// 14. The events API passes the new type through untouched and reading it writes nothing.
+// 14. GET /api/events is D1-only after AIR-797; the discovery report stays on the R2 journal and reading it writes nothing.
 resetAll();seed({count:3});elect();
 {
  await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0);
- const stored=reports()[0],putsBefore=puts.length;
- const page=await call('eventPage')(env,null);
- assert.equal(JSON.stringify(page.events.filter(event=>event.type==='discovery')),JSON.stringify([stored]),'the event is returned exactly as stored');
+ const stored=reports()[0],putsBefore=puts.length,snapshot=JSON.stringify(stored);
+ await assert.rejects(()=>call('eventPage')(env,null),error=>error.code==='event_publication_unavailable','GET is fail-closed; this fixture stays on the R2 journal');
+ assert.equal(JSON.stringify(reports()[0]),snapshot,'the stored event is not rewritten');
  assert.equal(puts.length,putsBefore,'listing events writes nothing');
 }
 
