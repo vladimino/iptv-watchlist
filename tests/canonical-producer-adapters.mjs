@@ -42,7 +42,7 @@ const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHER
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
 let n=0;
-function database(stage='open',{baseline=true}={}){
+function database(stage='open',{baseline=true,seed=baseline}={}){
  const file=path.join(root,'a-'+(n++)+'.sqlite');
  fs.copyFileSync(template,file);
  if(['r2','prepared','open','held'].includes(stage))assert.equal(sqlite(file,VERIFY).status,0);
@@ -50,6 +50,7 @@ function database(stage='open',{baseline=true}={}){
  if(stage==='open'||stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
  if(stage==='open'&&baseline)assert.equal(sqlite(file,BASELINE).status,0);
  if(stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").status,0);
+ if((stage==='open'||stage==='held')&&seed)assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:603',1,'2026-11-11T10:00:00.000Z')").status,0);
  return file;
 }
 const envOf=(file,options)=>({DB:d1Standin(file,options)});
@@ -146,6 +147,7 @@ if(section('3')){
 // 3b. The writer stores the receipt's own request id on the localization source rows it writes (the request id the adapter handed over is the receipt's, not another).
 if(section('3b')){
  const file=database('open'),env=envOf(file);
+ assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:700',1,'"+T+"')").status,0);
  const input=facts({id:'film:tmdb:700',localization:{sources:[{source:'wikidata',value:'Value',sourceVersion:'v1',provenance:{},observedAt:T}]}});
  const done=await apply(env,{input});
  assert.equal(done.state,'applied');
@@ -169,12 +171,12 @@ if(section('4')){
  assert.equal(dump(file),before);
 }
 
-// 5. Without the activation baseline the adapter writes nothing (no receipt can exist, so nothing canonical may be written).
+// 5. Without the activation baseline the adapter writes nothing (no receipt can exist, so nothing canonical may be written). The Film must already exist (AIR-956: the writer never mints).
 if(section('5')){
- const file=database('open',{baseline:false}),before=dump(file);
+ const file=database('open',{baseline:false,seed:true}),before=dump(file);
  await assert.rejects(()=>apply(envOf(file)),code('receipt_baseline_missing'));
  assert.equal(dump(file),before);
- assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),0);
+ assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),1);
 }
 
 // 6. A source event is never replaced by content: A, then B, then A again under NEW events is three requests (three receipts, final content A). The same event id for the second A is the producer's bug: it is an already
@@ -434,7 +436,7 @@ if(section('12')){
  assert.deepEqual(seen[0],['unknown',2,'producer_replan_unavailable'],'the first unavailable pass counts an attempt and backs off');
  assert.deepEqual(seen.at(-1),['abandoned',5,'attempts_exhausted'],JSON.stringify(seen));
  assert.ok(seen.length<=5);
- assert.equal(title(file),undefined);assert.equal(revision(file),0,'no write');
+ assert.equal(title(file),null);assert.equal(revision(file),0,'no write');
  assert.equal(receipts(file).length,1);
  void row;
 }

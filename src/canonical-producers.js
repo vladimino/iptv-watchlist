@@ -142,7 +142,7 @@ export function planFilmWrite(input){
  if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('film:')||typeof input.at!=='string'||typeof input.requestId!=='string'||!input.requestId)return skipped('film_facts','invalid_input');
  const revisions=plain(input.revisions)?input.revisions:{};
  const {revisions:_revisions,epgGeneration,...rest}=input;
- return {producer:'film_facts',epgGeneration:epgGeneration??null,calls:[{fn:'writeFilmFacts',input:{...rest,expectedRevision:Number.isInteger(revisions[input.id])&&revisions[input.id]>=0?revisions[input.id]:0,film:{...(plain(input.film)?input.film:{}),contractVersion:Number.isInteger(input.film?.contractVersion)?input.film.contractVersion:1}}}],skipped:[]};
+ return {producer:'film_facts',epgGeneration:epgGeneration??null,calls:[{fn:'writeFilmFacts',input:{...rest,requireExisting:true,expectedRevision:Number.isInteger(revisions[input.id])&&revisions[input.id]>=0?revisions[input.id]:0,film:{...(plain(input.film)?input.film:{}),contractVersion:Number.isInteger(input.film?.contractVersion)?input.film.contractVersion:1}}}],skipped:[]};
 }
 
 // Automatic localization candidates only: a reviewed or owner value, an empty one or an inconsistent one never becomes a source write.

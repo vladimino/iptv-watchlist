@@ -78,7 +78,7 @@ const rated=tmdb=>({tmdb:String(tmdb),sourceCode:'sc'+tmdb,archiveSha256:'a'.rep
 const SCENARIOS=[
  {name:'mutateFilm',operation:'film_mutation',target:{kind:'film',id:'film:tmdb:1'},expected:0,seed:async()=>{},call:(env,mark)=>mutateFilm(env,{id:'film:tmdb:1',expectedRevision:0,at:AT,receiptMark:mark,film:{contractVersion:1,originalTitle:'One'}})},
  {name:'mutatePerson',operation:'person_mutation',target:{kind:'person',id:PERSON},expected:0,seed:async()=>{},call:(env,mark)=>mutatePerson(env,{id:PERSON,expectedRevision:0,at:AT,receiptMark:mark,person:{roleId:'director/1',contractVersion:1}})},
- {name:'writeFilmFacts',operation:'film_metadata',target:{kind:'film',id:'film:tmdb:2'},expected:0,seed:async()=>{},call:(env,mark)=>writeFilmFacts(env,{id:'film:tmdb:2',expectedRevision:0,at:AT,requestId:'req-facts',receiptMark:mark,film:{contractVersion:1,originalTitle:'Two',source:'tmdb'},watchlist:true})},
+ {name:'writeFilmFacts',operation:'film_metadata',target:{kind:'film',id:'film:tmdb:2'},expected:1,seed:async env=>{await mutateFilm(env,{id:'film:tmdb:2',expectedRevision:0,at:AT,film:{contractVersion:1,originalTitle:'Two'}});},call:(env,mark)=>writeFilmFacts(env,{id:'film:tmdb:2',expectedRevision:1,at:AT,requestId:'req-facts',receiptMark:mark,film:{contractVersion:1,originalTitle:'Two',source:'tmdb'},watchlist:true})},
  {name:'recordPersonState',operation:'person_state',target:{kind:'person',id:PERSON},expected:1,seed:async env=>{await mutatePerson(env,{id:PERSON,expectedRevision:0,at:AT,person:{roleId:'director/1',contractVersion:1}});},call:(env,mark)=>recordPersonState(env,{id:PERSON,expectedRevision:1,at:AT,requestId:'req-state',receiptMark:mark,person:{identity:dim('identity'),localization:loc()}})},
  {name:'recordLocalizationConflicts',operation:'localization_conflict',target:{kind:'person',id:PERSON},expected:1,seed:async env=>{await mutatePerson(env,{id:PERSON,expectedRevision:0,at:AT,person:{roleId:'director/1',contractVersion:1}});},call:(env,mark)=>recordLocalizationConflicts(env,{kind:'person',id:PERSON,expectedRevision:1,at:AT,requestId:'req-conflict',receiptMark:mark,conflicts:[{value:'v',reason:'owner_kept',at:AT}]})},
  {name:'recordLocalizationSources',operation:'localization_source',target:{kind:'film',id:'film:tmdb:3'},expected:1,seed:async env=>{await mutateFilm(env,{id:'film:tmdb:3',expectedRevision:0,at:AT,film:{contractVersion:1,originalTitle:'Three'}});},call:(env,mark)=>recordLocalizationSources(env,{kind:'film',id:'film:tmdb:3',expectedRevision:1,at:AT,requestId:'req-source',receiptMark:mark,sources:[{source:'wikidata',value:'Name',sourceVersion:'wd:1',provenance:{query:'label'},observedAt:'2026-11-07T09:00:00.000Z'}]})},
@@ -230,6 +230,7 @@ if(section('7')){
 if(section('8')){
  const scenario=SCENARIOS.find(item=>item.name==='writeFilmFacts');
  const file=database('open');
+ await scenario.seed(envOf(file));
  await through(envOf(file),scenario,'first');
  const revisionBefore=revision(file,'film','film:tmdb:2');
  const batches=[];

@@ -436,9 +436,8 @@ if(section('10')){
  assert.equal(await replan(await own(1)),null,'a receipt that is not this snapshot\'s');assert.equal(await replan({}),null);assert.equal(await D.dictionaryReplan(null,envOf(file))({target:{id:ID(1)}}),null);assert.equal(await D.dictionaryReplan(A)({target:{id:ID(1)}}),null);
 }
 
-// 10b. Review findings of PR #560. (1) A Film deleted AFTER the builder's and the writer's reads and BEFORE the writer batch is never recreated: `requireExisting` is asserted inside the fenced batch (the writer option, byte-identical
-// without it). (2) An equal unranked or owner title is not claimed by equality, and a later different dictionary title keeps it. (3) A transient D1 failure in the dictionary re-plan never abandons a due receipt. (4) The same
-// snapshot version with another digest is another event, never a replay of the old request ids.
+// 10b. Review findings of PR #560. (1) A Film deleted AFTER the builder's and the writer's reads and BEFORE the writer batch is never recreated: the Film is asserted inside the fenced batch. (2) An equal unranked or owner title is not claimed by equality, and a later different dictionary title keeps it. (3) A transient D1 failure in the dictionary re-plan never abandons a due receipt. (4) The same
+// snapshot version with another digest is another event, never a replay of the old request ids. AIR-956: omitting requireExisting also refuses a missing Film.
 if(section('10b')){
  const file=database('open');
  seed(file,1);
@@ -460,21 +459,23 @@ if(section('10b')){
  await assert.rejects(()=>applyFilmFacts(envOf(f2),{origin:'dictionary',event:'e',input:{...base,requireExisting:true,id:ID(9)}}),code('film_person_precondition'));
  assert.equal(receipts(f2).length,0,'the adapter refuses before any receipt exists');
  await assert.rejects(()=>applyFilmFacts(envOf(f2),{origin:'dictionary',event:'e',input:{...base,requireExisting:'yes'}}),code('film_person_invalid'));
- await writeFilmFacts(envOf(f2),base);
- assert.equal(filmCount(f2,ID(9)),1,'without the option the writer still creates the Film');
+ await assert.rejects(()=>writeFilmFacts(envOf(f2),base),code('film_person_precondition'));
+ assert.equal(filmCount(f2,ID(9)),0,'without the option the writer still refuses a missing Film');
  const f3=database('open');seed(f3,9);
  await writeFilmFacts(envOf(f3),{...base,requireExisting:true});
  assert.equal(revision(f3,ID(9)),1,'with the option an existing Film is written');
+ await writeFilmFacts(envOf(f3),{...base,expectedRevision:1,requestId:'r2',film:{contractVersion:1,originalTitle:'N2',source:'tmdb'}});
+ assert.equal(revision(f3,ID(9)),2,'without the option an existing Film is still written');
  // the same race at the writer itself
  const f4=database('open');seed(f4,9);
  const vanish4=envOf(f4,{onBatch:async statements=>{if(statements.some(item=>/^INSERT INTO film \(id,contract_version/.test(item.text))){for(const t of ['film_dimension','film_external_id'])sqlite(f4,'DELETE FROM '+t+" WHERE film_id='"+ID(9)+"'");sqlite(f4,"DELETE FROM film WHERE id='"+ID(9)+"'");}}});
  await assert.rejects(()=>writeFilmFacts(vanish4,{...base,requireExisting:true,film:{contractVersion:1,originalTitle:'N',source:'tmdb'}}),code('film_person_precondition'));
  assert.equal(filmCount(f4,ID(9)),0);
- // without the option the same race recreates (the EPG Film producer relies on the create path)
+ // without the option the same race still refuses (AIR-956: the mint branch is retired)
  const f5=database('open');seed(f5,9);
  const vanish5=envOf(f5,{onBatch:async statements=>{if(statements.some(item=>/^INSERT INTO film \(id,contract_version/.test(item.text))){for(const t of ['film_dimension','film_external_id'])sqlite(f5,'DELETE FROM '+t+" WHERE film_id='"+ID(9)+"'");sqlite(f5,"DELETE FROM film WHERE id='"+ID(9)+"'");}}});
- await writeFilmFacts(vanish5,{...base,film:{contractVersion:1,originalTitle:'N',source:'tmdb'}});
- assert.equal(filmCount(f5,ID(9)),1);
+ await assert.rejects(()=>writeFilmFacts(vanish5,{...base,film:{contractVersion:1,originalTitle:'N',source:'tmdb'}}),code('film_person_precondition'));
+ assert.equal(filmCount(f5,ID(9)),0);
 }
 if(section('10b')){
  // (2) equal titles: nothing written, no receipt, provenance unchanged; a later different dictionary title is still preserved.

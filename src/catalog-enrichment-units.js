@@ -65,7 +65,7 @@ function kindOf(env,kind,input,{now}){
   operation:FILM_FACTS,target:{kind:'film',id:input.id},digest:()=>filmFactsDigest(input),
   plan:async requestId=>{const plan=await prePlanFilmFacts(env,{input,requestId:requestId||'preplan'});return {absent:false,noop:plan.noop,revision:plan.expectedRevision,counts:plan.counts,skipped:plan.skipped};},
   spec:filmFactsOperation({replan,now:clock}),
-  run:(env,ctx,requestId)=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target},measureScope:{origin:ORIGIN,operation:FILM_FACTS,leaseId:input.leaseId??null}}),
+  run:(env,ctx,requestId)=>writeFilmFacts(env,{...input,requireExisting:true,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target},measureScope:{origin:ORIGIN,operation:FILM_FACTS,leaseId:input.leaseId??null}}),
  };
  if(kind==='credits')return {
   namedReceipts:async()=>[],

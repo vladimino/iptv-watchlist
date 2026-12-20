@@ -1100,6 +1100,7 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  const fresh=(file,gen)=>readCanonicalFreshness(envOf(file),{publishedGeneration:gen});
  const file=database('open');
  assert.equal(sqlite(file,BASELINE8).status,0);
+ assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID(40)+"',1,'"+T+"'),('"+ID(50)+"',1,'"+T+"'),('"+ID(51)+"',1,'"+T+"')").status,0);
  const seen=[];
  const spy=async(env,args)=>{const reply=await applyEpgUnits(env,args);seen.push(reply);return reply;};
  const off=await pass(file,'gen-1',100,0);
@@ -1138,6 +1139,7 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  // refusal-only verified noop through the driver: a declared write attributes the runtime, the undeclared EPG value that differs is refused in a no-op pre-plan
  const nf=database('open');
  assert.equal(sqlite(nf,BASELINE8).status,0);
+ assert.equal(sqlite(nf,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID(60)+"',1,'"+T+"')").status,0);
  const first=await pass(nf,'gen-5',100,0,{films:real(100,ID(60)),appliers:{film:spy}});
  assert.equal(first.state,'complete');
  control(nf,'enforce',2);
