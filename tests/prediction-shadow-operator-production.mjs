@@ -1,5 +1,6 @@
 // Production caller of the existing P8 cycle. Offline fixture only: no production read or write.
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -159,6 +160,97 @@ async function fixtureCycle(world, {allowWrite = false} = {}) {
   };
   for (const dir of ['src', 'scripts', 'public']) if (fs.existsSync(path.join(root, dir))) walk(path.join(root, dir));
   assert.deepEqual(importers.filter(name => name !== 'scripts/prediction-shadow-operator-production.mjs' && name !== 'src/prediction-shadow-operator.js' && !name.startsWith('scripts/test-classification')), []);
+}
+
+{
+  const refused = P.gatedDb({prepare() { return {bind() { return {text: 'WITH x AS (SELECT 1) INSERT INTO film(id) VALUES (1)', run: async () => ({success: true})}; }, text: ''}; }, async batch() { throw new Error('batch_should_not_run'); }}, {allowWrite: false});
+  await assert.rejects(() => refused.batch([refused.prepare('WITH x AS (SELECT 1) INSERT INTO film(id) VALUES (1)').bind()]), /write_refused/);
+  const readable = P.gatedDb({prepare(sql) { return {bind() { return {text: sql, all: async () => ({results: []})}; }, all: async () => ({results: []}), text: sql}; }, async batch(statements) { return statements.map(() => ({success: true, results: []})); }}, {allowWrite: false});
+  const read = await readable.batch([readable.prepare('WITH x AS (SELECT 1 AS n) SELECT n FROM x').bind()]);
+  assert.equal(read[0].success, true);
+}
+
+{
+  const cli = spawnSync(process.execPath, ['scripts/prediction-shadow-operator-production.mjs', '--review'], {encoding: 'utf8'});
+  assert.equal(cli.status, 2);
+  assert.match(cli.stderr, /target_required/);
+  assert.doesNotMatch(cli.stderr + cli.stdout, /D1_|CLOUDFLARE|credential/i);
+}
+
+function productionWorld() {
+  const objects = new Map();
+  const file = migrated();
+  const readObject = async (key, {maxBytes} = {}) => {
+    if (!objects.has(key)) return null;
+    const text = objects.get(key), bytes = utf8(text);
+    return {bytes, text: bytes > maxBytes ? null : text};
+  };
+  const put = (key, value) => { objects.set(key, typeof value === 'string' ? value : JSON.stringify(value)); };
+  const insert = (table, row) => sql(file, 'INSERT INTO ' + table + ' (' + Object.keys(row).join(',') + ') VALUES (' + Object.values(row).map(lit).join(',') + ')');
+  sql(file, "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1");
+  sql(file, "UPDATE film_person_baseline SET state='verified' WHERE id=1");
+  sql(file, "UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1");
+  sql(file, "UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+  sql(file, "INSERT INTO film (id, contract_version, canonical_identity, original_title, updated_at) VALUES ('film:1',1,'tmdb:1','Film 1','" + T + "'),('film:2',1,'tmdb:2','Film 2','" + T + "'),('film:3',1,'tmdb:3','Film 3','" + T + "')");
+  sql(file, "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:1','tmdb','1',1,0,NULL),('film:2','tmdb','2',1,0,NULL),('film:3','tmdb','3',1,0,NULL)");
+  sql(file, "UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
+  sql(file, "UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");
+  sql(file, "UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
+  sql(file, "INSERT INTO prediction_profile (version, profile_hash, active, created_at, r2_key, content_sha256, lineage_json) VALUES (3, '" + PROFILE + "', 1, '" + T + "', 'profile/3', '" + PROFILE + "', '" + JSON.stringify([{version: 3, profileHash: PROFILE, changeImpact: null}]).replace(/'/g, "''") + "')");
+  for (const [id, label] of [['tmdb_1', 'f1'], ['tmdb_2', 'f2']]) {
+    const {fingerprintHash: _h, ...content} = fingerprintFixture({label, supported: 10, notApplicable: 2, evidence: true});
+    const body = {...content, filmId: id};
+    body.fingerprintHash = H({...content, filmId: id});
+    const key = fingerprintKey(id, body.fingerprintHash);
+    put(key, body);
+    insert('prediction_fingerprint', {film_id: id, fingerprint_hash: body.fingerprintHash, schema_version: 1, prompt_version: 1, generated_at: '2026-11-01T10:00:00.000Z', invalidated_at: null, r2_key: key, content_sha256: H(body), features_json: JSON.stringify({fingerprintHash: body.fingerprintHash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, invalidatedAt: null, generatedAt: '2026-11-01T10:00:00.000Z', produced: 'generated', previous: null, plotMechanics: [], moodLabels: [], execution: {}, fields: ['plotMechanics']})});
+    const payload = {filmId: id, predictedRating: 3.5, probability4Plus: 0.4, confidence: 'medium', generatedAt: '2026-11-02T10:00:00.000Z', tasteProfileVersion: 3, tasteProfileHash: PROFILE, fingerprintHash: body.fingerprintHash, fingerprintSchemaVersion: 1, fingerprintPromptVersion: 1, predictionPromptVersion: 1, runId: 'run-1', trigger: 'scheduled'};
+    const digest = H(payload), pkey = 'enrichment/films/' + encodeURIComponent(id) + '/predictions/' + digest + '.json';
+    put(pkey, payload);
+    insert('prediction_pointer', {film_id: id, taste_profile_version: 3, taste_profile_hash: PROFILE, fingerprint_hash: body.fingerprintHash, fingerprint_schema_version: 1, prediction_prompt_version: 1, predicted_rating: 3.5, r2_key: pkey, content_sha256: digest, updated_at: '2026-11-02T10:00:00.000Z', display_json: JSON.stringify(payload)});
+  }
+  const queueGeneration = sql(file, 'SELECT queue_generation AS g FROM prediction_domain_authority WHERE id=1')[0].g;
+  sql(file, 'DELETE FROM prediction_queue');
+  sql(file, "INSERT INTO prediction_queue (seq, chunk_text, generation) VALUES (0, " + q(JSON.stringify({schemaVersion: 3, pending: [], hotPending: [], coldPending: [], retries: {tmdb_3: {kind: 'storage_error', attempts: 1, retryAt: 1}}})) + ', ' + queueGeneration + ')');
+  sql(file, "UPDATE prediction_migration_control SET journal_active=1, main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1), aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1), recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1");
+  sql(file, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
+  sql(file, fs.readFileSync('migrations/staged/prediction-shadow-artifact-witness.sql', 'utf8'));
+  sql(file, fs.readFileSync('migrations/staged/prediction-recovery-canonical-owner.sql', 'utf8'));
+  return {file, db: d1Standin(file), readObject};
+}
+
+{
+  const world = productionWorld();
+  const keys = await P.holderKeys(world.db);
+  assert.deepEqual(keys, ['tmdb_1', 'tmdb_2']);
+  assert.deepEqual(await P.retryKeys(world.db), ['tmdb_3']);
+  const holderOnly = await P.loadMapping(world.db, keys);
+  assert.equal(holderOnly.byKey.tmdb_3, undefined);
+  const reviewArgs = P.parseArgs(['--review', '--target', 'iptv', '--confirm', 'review', '--page-limit', '50', '--max-pages', '20']);
+  const blocked = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject, mapping: holderOnly});
+  assert.equal(blocked.wrote, false);
+  assert.equal(blocked.result.problem, 'retry_mapping_unresolved', JSON.stringify({problem: blocked.result.problem, dry: blocked.result.dry, control: blocked.result.control, review: blocked.result.review && blocked.result.review.ok}));
+  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+  const loaded = await P.loadCycleMapping(world.db);
+  assert.equal(loaded.mappingDigest, holderOnly.mappingDigest);
+  assert.equal(loaded.byKey.tmdb_3.filmId, 'film:3');
+  const reviewed = await P.runProduction({args: reviewArgs, db: world.db, readObject: world.readObject});
+  assert.equal(reviewed.wrote, false);
+  assert.equal(reviewed.mappingDigest, holderOnly.mappingDigest);
+  assert.notEqual(reviewed.result.problem, 'retry_mapping_unresolved', JSON.stringify({problem: reviewed.result.problem, dry: reviewed.result.dry, control: reviewed.result.control, review: reviewed.result.review && reviewed.result.review.ok}));
+  assert.equal(reviewed.result.review && reviewed.result.review.ok, true, JSON.stringify({problem: reviewed.result.problem, dry: reviewed.result.dry, baseline: reviewed.result.baseline}));
+  assert.ok((reviewed.result.control.controlOnly || []).includes('film:3'), JSON.stringify(reviewed.result.control));
+  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+  const commit = await P.runProduction({
+    args: P.parseArgs(['--commit', '--target', 'iptv', '--confirm', 'shadow-write', '--binding-digest', reviewed.result.review.operation.digest, '--page-limit', '50', '--max-pages', '20']),
+    db: world.db,
+    readObject: world.readObject,
+    mapping: holderOnly,
+  });
+  assert.equal(commit.wrote, false);
+  assert.equal(commit.result.problem, 'retry_mapping_unresolved');
+  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM film_prediction_pointer')[0].n, 0);
+  assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
 }
 
 console.log('prediction-shadow-operator-production: ok');

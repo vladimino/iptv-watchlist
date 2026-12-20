@@ -13,6 +13,7 @@ import * as OP from '../src/prediction-shadow-operator.js';
 import * as R from '../src/film-prediction-repository.js';
 import {canonicalJson} from '../src/catalog-enrichment-plan.js';
 import {IDENTITY_MAX_FILMS, resolveFilmIdentityBatch} from '../src/film-aggregate-resolver.js';
+import {decodeQueueDocument, QUEUE_PREFIX} from '../src/prediction-d1.js';
 import {sha256Hex} from '../src/sha256-sync.js';
 import {createHttpD1Env} from './events-d1-http-env.mjs';
 import {readTarget} from './d1-adapter.mjs';
@@ -28,6 +29,12 @@ export const STAGED = Object.freeze({
   recoveryCanonicalIndex: 'prediction_recovery_intent_one_active_canonical',
 });
 export const CORPUS_BUDGET = Object.freeze({requests: 20000, statements: 250000, boundValues: 2000000, requestBytes: 256 * 1024 * 1024, seconds: 7200});
+// Same pass budget as the AIR-926 live dry-run. Default loader maxPassBytes is 64 MiB and is not that pin.
+export const CORPUS_LOADER_LIMITS = Object.freeze({
+  pageKeys: 50, maxRowsPerStatement: 2000, maxBodyBytes: 2 * 1024 * 1024, maxSpellings: 64, maxFilmBodies: 64,
+  maxFilmBytes: 8 * 1024 * 1024, maxPassBytes: 512 * 1024 * 1024, maxQueueChunks: 200, maxQueueBytes: 1024 * 1024,
+  intentPage: 200, maxIntentRows: 20000, maxControlBytes: 16 * 1024 * 1024, maxPageSqlBytes: 16 * 1024 * 1024,
+});
 
 export class OperatorStop extends Error {
   constructor(code, detail) {
@@ -39,7 +46,12 @@ export class OperatorStop extends Error {
 const stop = (code, detail) => { throw new OperatorStop(code, detail); };
 
 const HEX = /^[a-f0-9]{64}$/;
-const WRITE_SQL = sql => !/^\s*(select|with)\b/i.test(String(sql || ''));
+const WRITE_SQL = sql => {
+  const text = String(sql || '');
+  if (/^\s*select\b/i.test(text)) return false;
+  if (/^\s*with\b/i.test(text) && !/\b(insert|update|delete|replace|drop|alter|attach|pragma|create)\b/i.test(text)) return false;
+  return true;
+};
 const statementSql = item => item?.sql || item?.text || '';
 
 export function parseArgs(argv = process.argv.slice(2)) {
@@ -133,6 +145,50 @@ export function mappingDigestOf(byKey) {
 export async function holderKeys(db) {
   const rows = (await db.prepare('SELECT film_id FROM prediction_pointer UNION SELECT film_id FROM prediction_lineage UNION SELECT film_id FROM prediction_fingerprint ORDER BY 1').bind().all()).results || [];
   return rows.map(row => row.film_id);
+}
+
+export async function retryKeys(db) {
+  const chunks = (await db.prepare('SELECT chunk_text AS chunk FROM prediction_queue ORDER BY seq').bind().all()).results || [];
+  if (!chunks.length) return [];
+  const text = chunks.map(row => row.chunk).join('');
+  let doc;
+  try {
+    doc = JSON.parse(text.startsWith(QUEUE_PREFIX) ? text.slice(QUEUE_PREFIX.length) : text);
+    doc = decodeQueueDocument(doc);
+  } catch {
+    stop('queue_unreadable');
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) stop('queue_unreadable');
+  return Object.keys(doc.retries || {});
+}
+
+export async function recoveryKeys(db) {
+  try {
+    const rows = (await db.prepare('SELECT DISTINCT film_id FROM prediction_recovery_intent WHERE film_id IS NOT NULL ORDER BY 1').bind().all()).results || [];
+    return rows.map(row => row.film_id).filter(Boolean);
+  } catch (error) {
+    if (/no such table/i.test(String(error?.message || error))) return [];
+    throw error;
+  }
+}
+
+function mergeFilms(target, source) {
+  for (const [filmId, list] of source) {
+    const merged = [...new Set([...(target.get(filmId) || []), ...list])].sort();
+    target.set(filmId, merged);
+  }
+}
+
+// Holder mappingDigest stays the snapshot pin. Control-only retry and recovery keys are resolved for the control gate
+// and are not added to that digest.
+export async function loadCycleMapping(db) {
+  const keys = await holderKeys(db);
+  const holder = await loadMapping(db, keys);
+  const extra = [...new Set([...(await retryKeys(db)), ...(await recoveryKeys(db))])].filter(key => !holder.byKey[key]).sort();
+  const added = extra.length ? await loadMapping(db, extra) : {byKey: {}, films: new Map()};
+  const films = new Map(holder.films);
+  mergeFilms(films, added.films);
+  return {byKey: {...holder.byKey, ...added.byKey}, films, mappingDigest: holder.mappingDigest, holderKeys: keys};
 }
 
 export async function loadMapping(db, keys) {
@@ -234,12 +290,13 @@ export function readObjectFrom(r2) {
 export async function composeCycle({db, readObject, allowWrite = false, journalLimits, mapping = null} = {}) {
   const relationalDb = gatedDb(db, {allowWrite});
   const schema = await readSchemaState(relationalDb);
-  const keys = mapping ? Object.keys(mapping.byKey) : await holderKeys(relationalDb);
-  const loaded = mapping || await loadMapping(relationalDb, keys);
+  const loaded = mapping || await loadCycleMapping(relationalDb);
   const {compatibility, assess} = await loadCompatibility(relationalDb, loaded);
   const resolve = key => loaded.byKey[key] || {fence: 'identity_unproven'};
   const spellingsOf = filmId => loaded.films.get(filmId) || [];
-  const readMappingDigest = async () => mappingDigestOf((await loadMapping(relationalDb, keys)).byKey);
+  const readMappingDigest = async () => mapping
+    ? mapping.mappingDigest
+    : mappingDigestOf((await loadMapping(relationalDb, await holderKeys(relationalDb))).byKey);
   return {
     schema,
     mapping: loaded,
@@ -255,6 +312,7 @@ export async function composeCycle({db, readObject, allowWrite = false, journalL
       mappingDigest: loaded.mappingDigest,
       readMappingDigest,
       journalLimits,
+      loaderLimits: CORPUS_LOADER_LIMITS,
     },
   };
 }
@@ -334,6 +392,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToP
     process.exit(args.help ? 0 : 2);
   }
   try {
+    if (args.mode === 'status') requireTarget(args);
+    if (args.mode === 'review') requireReviewConfirm(args);
+    if (args.mode === 'commit') requireCommitGo(args);
     const handles = await productionHandles();
     const out = await runProduction({args, ...handles});
     console.log(JSON.stringify(out, null, 2));
