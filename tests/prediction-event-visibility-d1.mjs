@@ -1,6 +1,7 @@
 // AIR-786 / ADR 0240 decision 5 + ADR 0194 decisions 6-8: the Predictions outbox visibility adapter (src/prediction-event-visibility-d1.js).
+// AIR-803 keep: owed work is state='pending' (attempts, since, last_attempt_at, settled_at stay), not absence of event_record.
 // Offline: the REAL migrations on scratch sqlite behind the D1 stand-in, the REAL shared publisher (planEventInsert), the REAL Events authority marker, the REAL aux module (admit / settle / fail / compact).
-// INERT: nothing here activates a production path; the legacy R2 delivery is not touched.
+// AIR-720 wired auxFlushRow on Events marker d1; the leftover r2 writeEvent+settleOutbox loop is retained while the marker is not d1.
 import assert from 'node:assert/strict';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
@@ -43,8 +44,8 @@ const skipped=(id,over={})=>({id:'enrichment-skipped-'+id,type:'enrichment',at:'
 const admitStop=async(w,runId,event=terminal(runId))=>(await Aux.admitOutbox(w.db,await w.auth(),{kind:'stop',identity:runId,event,journalKey:V.journalKeyOf(event),runId,guard:GUARD})).row;
 const admitSkip=async(w,id,event=skipped(id))=>Aux.admitOutbox(w.db,await w.auth(),{kind:'skipped',identity:id,event,journalKey:V.journalKeyOf(event),fence:'target'});
 const outboxRow=(file,key)=>sql(file,`SELECT * FROM prediction_event_outbox WHERE event_key='${key}'`)[0];
-// A TEST-LOCAL stand-in for the orchestration that stays in src/enrichment.js (auxDeliverPending/auxFlushRow): the existing bounded snapshot, up to 3 attempts per row through the primitive, the existing failure accounting and compaction.
-// The module under test exports ONLY the primitive; this is the wiring contract the future slice must honour (a fresh authority per row; settled outcomes count as delivered).
+// A TEST-LOCAL stand-in for the orchestration in src/enrichment.js (auxDeliverPending/auxFlushRow): the bounded snapshot, up to 3 attempts per row through the primitive, failOutbox and compactSettled.
+// AIR-720 wired the Worker; the module still exports ONLY the primitive. This loop is the same contract (a fresh authority per row; settled outcomes count as delivered).
 const SETTLED=['published','confirmed','already_delivered','superseded','compacted'];
 async function drive(w,{runId=null,limit=Aux.AUX_LIMITS.drainLimit,guard=GUARD,fence=null,now=Date.now}={}){
  const report={checked:0,delivered:0,failed:0,quarantined:0,codes:{}};
@@ -543,6 +544,49 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  // the genuine twin and the actual archive replay (above) still pass
 }
 
+// ---- AIR-803 keep: owed work is the outbox pending marker, not absence of event_record (ADR 0240 decision 2) ----------------------
+{
+ const fs=await import('node:fs');
+ const aux=fs.readFileSync('src/prediction-aux-d1.js','utf8');
+ const drain=aux.split('export async function drainSnapshot')[1].split('export async function outboxStatus')[0];
+ const pending=aux.split('export async function pendingOutbox')[1].split('export async function drainSnapshot')[0];
+ const fail=aux.split('export async function failOutbox')[1].split('export async function pendingOutbox')[0];
+ const compact=aux.split('export async function compactSettled')[1];
+ const status=aux.split('export async function outboxStatus')[1].split('export async function compactSettled')[0];
+ for(const [name,src] of [['drainSnapshot',drain],['pendingOutbox',pending],['failOutbox',fail],['compactSettled',compact],['outboxStatus',status]]){
+  assert.ok(!/FROM\s+event_record/i.test(src),name+' never anti-joins event_record');
+ }
+ assert.ok(drain.includes("WHERE state='pending'"),'drainSnapshot reads the pending index');
+ assert.ok(pending.includes("WHERE state='pending'"),'pendingOutbox reads the pending index');
+ assert.ok(fail.includes('SET attempts=?, state=?, last_attempt_at=?'),'a failed row still backs off on attempts and last_attempt_at');
+ assert.ok(fail.includes("AND attempts=?"),'failOutbox is a compare-and-swap on the attempts read');
+ assert.ok(compact.includes('settled_at')&&compact.includes('payload_compacted'),'compactSettled clocks off settled_at');
+ assert.ok(status.includes("WHERE state='pending'"),'outboxStatus oldest-pending is the pending marker, not a missing Event');
+}
+{
+ const w=world();
+ await admitStop(w,'keep-delivered');
+ sql(w.file,"UPDATE prediction_event_outbox SET state='delivered', settled_at='"+STAMP+"' WHERE event_key='stop:keep-delivered'");
+ await admitStop(w,'keep-superseded');
+ sql(w.file,"UPDATE prediction_event_outbox SET state='superseded', settled_at='"+STAMP+"' WHERE event_key='stop:keep-superseded'");
+ let quarantined=await admitStop(w,'keep-quarantined');
+ for(let i=0;i<8;i++){quarantined=await Aux.readOutboxRow(w.db,'stop:keep-quarantined');await Aux.failOutbox(w.db,await w.auth(),quarantined,{guard:GUARD});}
+ await admitStop(w,'keep-pending');
+ assert.equal(count(w.file,'event_record'),0,'none of the four rows has an Event');
+ assert.deepEqual(['stop:keep-delivered','stop:keep-superseded','stop:keep-quarantined','stop:keep-pending'].map(key=>outboxRow(w.file,key).state),['delivered','superseded','quarantined','pending']);
+ const snapshot=await Aux.drainSnapshot(w.db,{now:()=>Date.parse(STAMP)});
+ assert.deepEqual(snapshot.pending.map(row=>row.eventKey),['stop:keep-pending'],'only the pending marker is owed; delivered, superseded and quarantined without an Event are not');
+ assert.equal(snapshot.compactable.length,0,'settled rows younger than 14 days are not compactable');
+ const status=await Aux.outboxStatus(w.db);
+ assert.equal(status.oldestPendingSince,outboxRow(w.file,'stop:keep-pending').since);
+ assert.equal(status.states.pending,1);
+ assert.equal(status.states.delivered,1);
+ assert.equal(status.states.superseded,1);
+ assert.equal(status.states.quarantined,1);
+ const report=await drive(w);
+ assert.equal(report.checked,1,'drive spends a slot only on the pending row');
+}
+
 // ---- AIR-720: the Worker reaches the adapter only through the bundle scope and only on the d1 route of the marker ---------------------------------------------------------------------------------
 {
  const fs=await import('node:fs');
@@ -552,4 +596,4 @@ const eventRows=file=>sql(file,'SELECT seq,id,type,occurred_at,rev,gen,details,c
  assert.ok(at>0&&enrichment.lastIndexOf("route==='d1'",at)>enrichment.lastIndexOf('async function auxFlushRow',at),'auxFlushRow uses it only on the d1 route');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('src/prediction-event-visibility-d1.js'));
 }
-console.log('prediction event visibility d1: one-batch visibility and delivered, lost reply, fences, concurrent replay, superseded, quarantine, skipped cap, compaction, sizing gate, journal, inert');
+console.log('prediction event visibility d1: one-batch visibility and delivered, lost reply, fences, concurrent replay, superseded, quarantine, skipped cap, compaction, sizing gate, journal, AIR-803 keep');
