@@ -11,11 +11,16 @@
 //   --preflight  strictly read-only on production, within the approved --statement-budget (logical statements, enforced at the binding):
 //                verifies the retained V1 artifact against the Controller-accepted evidence anchor, binds the supplied O2 state to the
 //                manifest (both file digests and the baseline watermark), copies the artifact to a private working copy, follows the
-//                causal delta (refreshWorkingCopy; schema_contract.version is recorded, not an invalidation pin), revalidates the whole copy (O2 validation and the S8 legacy/shadow checks), replays the
-//                real S7 reader and resolves every key of the delta closure (old AND new side of each refresh, every touched key) against S8,
-//                and grounds that closure live with complete observation. A fence that moved meanwhile is followed again (bounded rounds).
-//                It writes a plan naming the validated watermark: the Person/Film revision fingerprint, the markers, the per-table counts
-//                and the authority generation, bound to the operator digest and the proof-input digest.
+//                causal delta (refreshWorkingCopy; schema_contract.version is recorded, not an invalidation pin). Film-only revision
+//                growth is judged by the V1 consumed-projection recheck (the same digests as adjudicateAgainstProof), not as `moved`.
+//                Person revision, authority/owner markers and count movement stay fail-closed. Revalidates the whole copy (O2 validation
+//                and the S8 legacy/shadow checks), replays the real S7 reader and resolves every key of the delta closure (old AND new
+//                side of each refresh, every touched key) against S8, and grounds that closure live with complete observation, keeping
+//                prior successful observations across rounds when the local answer is unchanged. A covered fence that moved meanwhile is
+//                followed again (bounded rounds). A STOP carries stopEvidence (phase, round, movedPersons/movedFilms, statements by
+//                readFence vs refreshClosure vs ground). It writes a plan naming the validated watermark: the Person/Film revision
+//                fingerprint, the markers, the per-table counts and the authority generation, bound to the operator digest and the
+//                proof-input digest.
 //   --cutover    ONE D1 batch: CAS on the authority (legacy, the planned generation), on the validated revision fingerprint (count and sum
 //                per kind: every revision writer only inserts 1 or increments, none deletes or lowers a row, so equal count+sum means no
 //                revision moved; pinned by the test over the writer inventory), on every other marker and every captured table count, then
@@ -37,7 +42,7 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {pacedFetch,readFacts,readSnapshot,runValidation} from './canonical-person-o2-production.mjs';
-import {EXTRACT_TABLES,counted,fenceDiff,ground,loadO2State,personRelevantMigrationFiles,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
+import {EXTRACT_TABLES,counted,coveredFenceMoved,fenceDiff,filmsWithChangedProjection,ground,loadO2State,personRelevantMigrationFiles,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
 import {RetainedRefusal,currentCompatibility,discardWorkingCopy,openWorkingCopy,refreshWorkingCopy} from './canonical-person-v1-retained.mjs';
 import {d1Standin} from '../tests/d1-standin.mjs';
 import {nativeKeyOf,stableJson,validKey} from '../src/canonical-person-key.js';
@@ -279,9 +284,21 @@ function o3StructuralFailures(checked){
 export async function preflight({live,retained,o2,workDir,statementBudget,consumers=CONSUMERS,maxRounds=DEFAULT_MAX_ROUNDS,now=()=>new Date().toISOString(),sleep,progress=()=>{},replay=replayHolder,resolveKey=resolvePersonByKey,pins={}}){
  if(!Number.isSafeInteger(statementBudget)||statementBudget<1)throw stop('o3_budget_required');
  const prod=counted(live);
- prod.counts.guard=()=>{if(prod.counts.statements+1>statementBudget)throw stop('o3_budget_exhausted',{statements:prod.counts.statements,limit:statementBudget,enforcedAt:'binding'});};
- const budget={spent:()=>prod.counts.statements,limit:statementBudget};
+ const trail={phase:'readFence',round:0,movedPersons:0,movedFilms:0};
+ const stopEvidenceOf=()=>{
+  const by=prod.counts.byPhase??{};
+  return {phase:trail.phase,round:trail.round,movedPersons:trail.movedPersons,movedFilms:trail.movedFilms,
+   statements:{readFence:by.readFence??0,refreshClosure:by.refreshClosure??0,ground:by.ground??0}};
+ };
+ const attachStop=error=>{
+  if(error&&typeof error==='object'&&error.name==='OperatorStop')error.stopEvidence??=stopEvidenceOf();
+  return error;
+ };
+ const setPhase=name=>{trail.phase=name;prod.counts.phase=name;};
+ prod.counts.guard=()=>{if(prod.counts.statements+1>statementBudget)throw attachStop(stop('o3_budget_exhausted',{statements:prod.counts.statements,limit:statementBudget,enforcedAt:'binding'}));};
+ const budget={spent:()=>prod.counts.statements,limit:statementBudget,setPhase};
  try{
+  setPhase('readFence');
   const authority=await readAuthority(prod.binding);
   if(authority.mode!=='legacy')throw stop('o3_authority_not_legacy',{mode:authority.mode,generation:authority.generation});
   let working;
@@ -298,12 +315,20 @@ export async function preflight({live,retained,o2,workDir,statementBudget,consum
    const beforeFile=path.join(working.workDir,'before-refresh.sqlite');
    const rounds=[];
    let validation,closure,parity,grounded;
+   let prior=new Map();
    for(let round=1;;round++){
+    trail.round=round;
     if(round>maxRounds)throw stop('o3_delta_not_converged',{rounds});
+    setPhase('readFence');
     const fresh=await readFence(prod.binding,{now});
+    const incoming=fenceDiff(working.reflected,fresh);
+    trail.movedPersons=incoming.movedPersons.length;trail.movedFilms=incoming.movedFilms.length;
     fs.copyFileSync(working.file,beforeFile);
     let refreshed;
-    try{refreshed=await refreshWorkingCopy({live:prod.binding,working,freshFence:fresh,now,budget,reason:'o3_delta_moved'});}
+    try{
+     setPhase('refreshClosure');
+     refreshed=await refreshWorkingCopy({live:prod.binding,working,freshFence:fresh,now,budget,reason:'o3_delta_moved',filmFollow:'projection'});
+    }
     catch(error){if(error instanceof RetainedRefusal)throw stop(error.reason,error.details);throw error;}
     if(refreshed.touched.persons.length||refreshed.touched.films.length){
      for(const side of [d1Standin(beforeFile),working.db]){
@@ -331,14 +356,27 @@ export async function preflight({live,retained,o2,workDir,statementBudget,consum
      ...closure.formerIds.map(row=>({class:'former_id',id:row.fromId})),
      ...closure.keys.filter(token=>{const key=tokenKey(token);return validKey(key.scheme,key.value);}).map(token=>({class:keyClass(token),id:token})),
     ];
-    grounded=witnesses.length?await ground({live:prod.binding,replica:working.db,witnesses,counts,sleep,progress}):null;
+    setPhase('ground');
+    grounded=witnesses.length?await ground({live:prod.binding,replica:working.db,witnesses,counts,sleep,progress,prior,pass:round}):null;
+    if(grounded)prior=new Map(grounded.records.map(record=>[record.key,record]));
     if(grounded&&(grounded.failures.length||grounded.observed.observed!==grounded.observed.attempted))
      throw stop('o3_grounding_failed',{failures:grounded.failures.slice(0,20).map(({class:c,id,call,reason})=>({class:c,id,call,reason})),count:grounded.failures.length,attempted:grounded.observed.attempted,observed:grounded.observed.observed});
+    setPhase('readFence');
     const closing=await readFence(prod.binding,{now});
     const diff=fenceDiff(working.reflected,closing);
+    trail.movedPersons=diff.movedPersons.length;trail.movedFilms=diff.movedFilms.length;
     if(diff.markersMoved)throw stop('retained_authority_moved',{markers:diff.movedMarkers});
-    rounds.push({round,changed:refreshed.changed,touchedPersons:refreshed.touched.persons.length,touchedFilms:refreshed.touched.films.length,closureHolders:closure.holders.length,closureKeys:closure.keys.length,witnessCalls:grounded?grounded.observed.attempted:0,statementsSpent:budget.spent(),closingMoved:diff.moved});
-    if(!diff.moved)break;
+    let closingMoved=coveredFenceMoved(diff);
+    let relevantFilms=[];
+    if(!closingMoved&&diff.movedFilms.length){
+     relevantFilms=await filmsWithChangedProjection(prod.binding,working.db,diff.movedFilms);
+     closingMoved=relevantFilms.length>0;
+    }
+    rounds.push({round,changed:refreshed.changed,touchedPersons:refreshed.touched.persons.length,touchedFilms:refreshed.touched.films.length,closureHolders:closure.holders.length,closureKeys:closure.keys.length,witnessCalls:grounded?grounded.observed.attempted:0,witnessRetained:grounded?grounded.observed.retained:0,statementsSpent:budget.spent(),closingMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length,relevantFilms:relevantFilms.length});
+    if(!closingMoved){
+     working.reflected=structuredClone(closing);
+     break;
+    }
    }
    const fence=working.reflected;
    const personAuthority=fence.markers.personAuthority?.[0];
@@ -357,7 +395,7 @@ export async function preflight({live,retained,o2,workDir,statementBudget,consum
    };
    return {operation:'preflight',writes:false,writeState:'none',production:{logicalStatements:prod.counts.statements,rowsRead:prod.counts.rows,writes:0},plan,planSha256:sha256(stableJson(plan))};
   }finally{discardWorkingCopy(working);}
- }catch(error){throw prod.counts.guardStop??error;}
+ }catch(error){throw attachStop(prod.counts.guardStop??error);}
 }
 
 // ---- cutover and rollback (one batch each) ----
@@ -508,7 +546,7 @@ export async function runCanonicalPersonO3Production({argv=process.argv,env=proc
  }catch(error){
   const stopError=normalize(error);
   const writeState=ctx.writeState==='committed'||ctx.writeState==='unknown'?ctx.writeState:'none';
-  return {exit:stopError.exit,result:{reason:stopError.reason,writeState,writes:writeState==='committed'?true:writeState==='unknown'?null:false,...(stopError.details&&Object.keys(stopError.details).length?{details:stopError.details}:{})}};
+  return {exit:stopError.exit,result:{reason:stopError.reason,writeState,writes:writeState==='committed'?true:writeState==='unknown'?null:false,...(stopError.details&&Object.keys(stopError.details).length?{details:stopError.details}:{}),...(stopError.stopEvidence?{stopEvidence:stopError.stopEvidence}:{})}};
  }
 }
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;

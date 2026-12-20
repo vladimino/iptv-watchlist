@@ -424,6 +424,13 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   const stopped = await reason(O3.preflight({live: live.binding, retained: retained(), o2, workDir: path.join(tmp('wc'), 'wc'), statementBudget: 40, now, sleep: async () => {}}), 'o3_budget_exhausted');
   assert.equal(stopped.details.limit, 40);
   assert.ok(live.counts.statements <= 40);
+  assert.equal(typeof stopped.stopEvidence.phase, 'string');
+  assert.ok(['readFence', 'refreshClosure', 'ground'].includes(stopped.stopEvidence.phase), stopped.stopEvidence.phase);
+  assert.equal(typeof stopped.stopEvidence.round, 'number');
+  assert.equal(typeof stopped.stopEvidence.movedPersons, 'number');
+  assert.equal(typeof stopped.stopEvidence.movedFilms, 'number');
+  assert.deepEqual(Object.keys(stopped.stopEvidence.statements).sort(), ['ground', 'readFence', 'refreshClosure']);
+  assert.equal((stopped.stopEvidence.statements.readFence ?? 0) + (stopped.stopEvidence.statements.refreshClosure ?? 0) + (stopped.stopEvidence.statements.ground ?? 0), live.counts.statements);
   await reason(O3.preflight({live: d1Standin(copy), retained: retained(), o2, workDir: path.join(tmp('wc'), 'wc'), now}), 'o3_budget_required');
 }
 {
@@ -437,7 +444,51 @@ const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name
   assert.ok(stopped, 'endless movement never yields a plan');
   assert.ok(['o3_budget_exhausted', 'reconcile_budget_exhausted', 'o3_delta_not_converged'].includes(stopped.reason), stopped.reason);
   assert.ok(writes > 1, 'the writes kept arriving');
+  assert.ok(stopped.stopEvidence, 'a cost stop names the phase');
+  assert.ok(stopped.stopEvidence.movedPersons >= 1 || stopped.reason === 'o3_delta_not_converged', JSON.stringify(stopped.stopEvidence));
   assert.deepEqual(authority(copy), {mode: 'legacy', generation: 0});
+}
+{
+  // Film-only revision growth (title/updated_at) is the V1 projection recheck, not `moved`: a quiet-Person window yields a plan
+  const copy = world();
+  const FILM_ONLY = `UPDATE film SET updated_at='2026-12-20T20:00:00.000Z' WHERE id='film:tmdb:1'; INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`;
+  let filmWrites = 0, busy = false;
+  const moving = d1Standin(copy, {onQuery: async text => { if (busy || !/FROM canonical_revision/.test(text)) return; busy = true; try { exec(copy, FILM_ONLY); filmWrites++; } finally { busy = false; } }});
+  const out = await O3.preflight({live: moving, retained: retained(), o2, workDir: path.join(tmp('wc'), 'wc'), statementBudget: BUDGET, consumers: READY, now, sleep: async () => {}, pins: {proofSha256: proof}});
+  assert.equal(out.writes, false);
+  assert.ok(out.planSha256);
+  assert.ok(filmWrites >= 1, 'Film revisions kept arriving');
+  assert.equal(out.plan.delta.touchedFilms, 0, 'an equal consumed projection is not followed');
+  assert.equal(out.plan.delta.rounds.every(item => item.closingMoved === false), true, JSON.stringify(out.plan.delta.rounds));
+  assert.deepEqual(authority(copy), {mode: 'legacy', generation: 0});
+}
+{
+  // a relevant Film projection change is followed; Person/count/marker movement stays fail-closed
+  const relevant = world();
+  exec(relevant, `UPDATE film SET canonical_identity='tmdb:77' WHERE id='film:tmdb:1'; INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:tmdb:1',1,'${AT}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1, updated_at='${AT}';`);
+  const followed = await plan(relevant);
+  assert.ok(followed.plan.delta.touchedFilms >= 1, 'changed identity is followed');
+  assert.ok(followed.plan.delta.holders.length >= 1);
+  const countedLive = world();
+  bypass(countedLive, ['film_person_credit'], `INSERT INTO film_person_credit (film_id,person_id,role,ordinal) VALUES ('film:tmdb:2','${TA(600)}','actor',9);`);
+  await reason(plan(countedLive), 'unexplained_count_movement');
+}
+{
+  // prior successful grounding observations are kept when a later round re-grounds an unchanged local answer
+  const copy = world();
+  await writeEvidence(copy, holderOf(copy, TA(700)), TA(700), 'nm0000710');
+  let seenGround = false, injected = false;
+  const live = d1Standin(copy, {onQuery: async text => {
+    if (/^\s*WITH RECURSIVE/i.test(text)) seenGround = true;
+    if (seenGround && !injected && /FROM canonical_revision WHERE kind IN/.test(text)) {
+      injected = true;
+      await writeEvidence(copy, holderOf(copy, TA(700)), TA(700), 'nm0000711');
+    }
+  }});
+  const out = await O3.preflight({live, retained: retained(), o2, workDir: path.join(tmp('wc'), 'wc'), statementBudget: BUDGET, consumers: READY, now, sleep: async () => {}, pins: {proofSha256: proof}});
+  assert.equal(injected, true);
+  assert.ok(out.plan.delta.rounds.length >= 2, JSON.stringify(out.plan.delta.rounds));
+  assert.ok(out.plan.delta.rounds.slice(1).some(item => item.witnessRetained > 0), 'V1 prior is passed into ground: ' + JSON.stringify(out.plan.delta.rounds));
 }
 
 // ---- races: a writer between the validated watermark and the flip fails the CAS whole; a new preflight follows the delta ----
