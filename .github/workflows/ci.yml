@@ -176,15 +176,19 @@ jobs:
           name: worker-dist
           path: dist/
 
+      # persist-credentials is false, so git has no token. Anonymous
+      # git ls-remote from GitHub-hosted runners is 403'd. Read main HEAD
+      # through the workflow token and the GitHub API instead.
       - name: Check commit freshness
         id: freshness
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
 
-          CURRENT_MAIN=$(git ls-remote \
-            https://github.com/vladimino/iptv-watchlist.git \
-            refs/heads/main | cut -f1)
+          CURRENT_MAIN=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" \
+            --jq .object.sha)
 
           if [ "$CURRENT_MAIN" = "$GITHUB_SHA" ]; then
             echo "deploy=true" >> "$GITHUB_OUTPUT"
