@@ -13,7 +13,8 @@
 //
 // ADR 0260 (Accepted, option B; DORMANT): a COOLDOWN KEY is an access scope or `letterboxd:diary` / `letterboxd:watchlist`. `letterboxd` stays the GENERAL key. A class row is written only while
 // the owner switch `upstream_coordination.resource_isolation` is `on`, mode is `enforce`, the request and its final URL are the same Diary page and the answer is a plain challenge; every other
-// signal writes the general row. Reads (enforce only) honour every active class row regardless of the switch. See docs/reference/integrations/upstream-cooldown.md.
+// signal writes the general row. Reads (enforce only) honour every active class row regardless of the switch. ADR 0260 amendment 2026-12-20: a Watchlist admission follow of `boxd.it` or a film page
+// is Watchlist work: that coordinator reads those URLs as `letterboxd:watchlist`, so a Diary-only class row does not skip them. Other general URLs stay general. Writes stay URL-bound. See docs/reference/integrations/upstream-cooldown.md.
 // READ-ONLY CALLERS (the TMDB status probe) call `peek`, which never writes; only `after` writes, and only a writer path calls it.
 // The module imports nothing: the Worker bundle scopes it as `UpstreamCooldown` (build.mjs), and a bundled caller cannot import. The challenge test is therefore a
 // COPY of `isChallenge` in src/letterboxd-identity.js; tests/upstream-cooldown.mjs asserts the two agree on every shape.
@@ -63,6 +64,17 @@ export function classOfUrl(input) {
   if (parts[2] === 'diary' && (parts.length === 3 || parts[3] === '' || parts[3] === 'page' || parts[3] === 'for' || parts[3] === 'film')) return 'letterboxd:diary';
   if (parts[2] === 'watchlist' && (parts.length === 3 || parts[3] === '' || parts[3] === 'page' || parts[3] === 'by' || parts[3] === 'on')) return 'letterboxd:watchlist';
   return null;
+}
+
+// ADR 0260 amendment 2026-12-20: the Watchlist admission follow URLs. `classOfUrl` still returns null (general) for them; only a Watchlist-admission coordinator reads them as `letterboxd:watchlist`.
+export function isWatchlistAdmissionFollowUrl(input) {
+  let url;
+  try {url = input instanceof URL ? input : new URL(String(input));} catch {return false;}
+  if (url.protocol !== 'https:') return false;
+  if (url.hostname === 'boxd.it') return url.pathname.length > 1;
+  if (url.hostname !== 'letterboxd.com' && url.hostname !== 'www.letterboxd.com') return false;
+  const parts = url.pathname.split('/');
+  return parts[0] === '' && parts[1] === 'film' && Boolean(parts[2]);
 }
 
 // Retry-After as seconds: a non-negative integer of seconds or an HTTP date. Anything else is absent.
@@ -255,7 +267,7 @@ function emitEvidence(entry) {
   try {console.log(JSON.stringify({event: 'upstream_cooldown', ...entry}));} catch { /* logging never fails a caller */ }
 }
 
-export function createCoordinator(env, {caller, now = () => Date.now(), traffic: trafficEvidence = true} = {}) {
+export function createCoordinator(env, {caller, now = () => Date.now(), traffic: trafficEvidence = true, letterboxdReadClass = null} = {}) {
   let modePromise = null;
   const mode = () => (modePromise ||= readMode(env));
   const stats = {skipped: 0, wouldSkip: 0, written: 0, writeFailed: 0, fallbackWritten: 0};
@@ -264,6 +276,9 @@ export function createCoordinator(env, {caller, now = () => Date.now(), traffic:
   // ADR 0260 decision 3: the REQUEST-BOUND context of a response, recorded by `guard`/`fetch` (never selected by a caller), keyed by the response headers object like `recorded`. `after` resolves the
   // class from it; a response without context (a caller that did not fetch through this coordinator) is general.
   const context = new WeakMap();
+  // Watchlist admission follows `boxd.it/<lid>` and the film page it lands on. Those URLs stay general for `classOfUrl` and for writes; this coordinator reads only those URLs as Watchlist work.
+  const readClass = CLASS_KEYS.includes(letterboxdReadClass) ? letterboxdReadClass : (String(caller || '') === 'letterboxd-identity:watchlist_admission' ? 'letterboxd:watchlist' : null);
+  const readClassOf = url => (url && classOfUrl(url)) || (url && readClass && isWatchlistAdmissionFollowUrl(url) ? readClass : null);
   let isolationPromise = null;
   const isolation = () => (isolationPromise ||= readIsolation(env)); // read once per coordinator, only in enforce; the live fence of the write statement is the authority
   const remember = (url, response) => {
@@ -294,7 +309,7 @@ export function createCoordinator(env, {caller, now = () => Date.now(), traffic:
     if (!trafficEvidence || scope !== 'letterboxd') return;
     try {
       const status = answer?.status, klass = answer === 'transport' ? 'transport' : !Number.isInteger(status) ? 'other' : status === 403 || status === 429 ? String(status) : status >= 500 ? '5xx' : status >= 400 ? '4xx' : status >= 300 ? '3xx' : status >= 200 ? '2xx' : 'other';
-      const resourceClass = (url && classOfUrl(url)) || 'general', key = 'traffic:' + scope + ':' + resourceClass + ':' + klass, n = (counts.get(key) || 0) + 1;
+      const resourceClass = (url && readClassOf(url)) || 'general', key = 'traffic:' + scope + ':' + resourceClass + ':' + klass, n = (counts.get(key) || 0) + 1;
       counts.set(key, n);
       if ((n & (n - 1)) === 0) console.log(JSON.stringify({event: 'upstream_traffic', unit: 'coordinator', coordinator: label, caller: String(caller || 'unknown').slice(0, 64), scope, resourceClass, class: klass, count: n, retryAfter: answer?.headers?.get?.('retry-after') != null}));
     } catch { /* traffic evidence never fails a caller */ }
@@ -308,10 +323,11 @@ export function createCoordinator(env, {caller, now = () => Date.now(), traffic:
     async active() {return (await mode()) !== 'off';},
     // Read-only: is the scope cooling? In `off` nothing but the mode row is read. In `observe` the decision is counted and nothing is skipped.
     // `url` (optional, ADR 0260 decision 4): the request about to be sent; without it a Letterboxd read is a GENERAL read (blocked by the general row or any class row).
+    // A Watchlist admission coordinator reads `boxd.it` and film-page URLs as `letterboxd:watchlist`; every other general URL stays general.
     async peek(scope, {url = null} = {}) {
       const m = await mode();
       if (m === 'off') return {mode: m, skip: false, until: null, reason: null};
-      const cooling = m === 'enforce' && scope === 'letterboxd' ? await readLetterboxdBlock(env, url ? classOfUrl(url) : null, now()) : await readCooldown(env, scope, now());
+      const cooling = m === 'enforce' && scope === 'letterboxd' ? await readLetterboxdBlock(env, url ? readClassOf(url) : null, now()) : await readCooldown(env, scope, now());
       if (!cooling) return {mode: m, skip: false, until: null, reason: null};
       const key = cooling.key || scope;
       if (m === 'observe') {stats.wouldSkip++; record('would_skip', scope, {reason: cooling.reason}); return {mode: m, skip: false, wouldSkip: true, until: cooling.until, reason: cooling.reason, key};}
