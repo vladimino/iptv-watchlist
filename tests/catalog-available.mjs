@@ -17,7 +17,7 @@ const bucket={
 const env={BUCKET:bucket};
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{tmdb_17:3.5},
  fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),context);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),context);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
 installViewIndexFixture(context);
 const worker=context.worker,constant=name=>vm.runInContext(name,context);
@@ -313,7 +313,7 @@ assert.deepEqual(puts,[]);
  {
   const html=fs.readFileSync('public/index.html','utf8'),app=fs.readFileSync('public/app.js','utf8');
   const nodes={};const ui=vm.createContext({Date,Intl,Set,Map,console,document:{querySelector:()=>nodes['x']||null,querySelectorAll:()=>[]}});
-  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ui);vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
+  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),ui);vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
   setCatalogShows('tmdb_7',[show(now-3*hour),show(now+2*hour,{channelId:'c2',channel:'Two'})]);
   setCatalogShows('tmdb_15',[show(now+23*hour,{end:now+25*hour})]);
   setCatalogShows('tmdb_18',[{channelId:'c1',channel:'One',start:now-30*min}]);          // on air by the film runtime

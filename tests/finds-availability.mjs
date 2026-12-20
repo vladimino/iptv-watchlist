@@ -12,7 +12,7 @@ assert.ok(html.indexOf('/film-availability.js')>0&&html.indexOf('/film-availabil
 const node=()=>({hidden:true,textContent:'',innerHTML:''});
 const nodes={'#finds':node(),'#finds-cards':node(),'#finds-caption':node(),'#finds-title':{...node(),textContent:'Находки'},'#watchlist-title':node(),'#empty':node(),'#film-poster':node()};
 const ui=vm.createContext({Date,Intl,Set,Map,console,document:{querySelector:selector=>nodes[selector]||null,querySelectorAll:()=>[]}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ui);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),ui);
 vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
 vm.runInContext(`viewClock=${now};report={runId:'G1',films:[],window:{from:${now-72*hour},to:${now+24*hour}},cutoff:${now}};`,ui);
 ui.now=now;
@@ -108,7 +108,7 @@ assert.equal(ids(run('buildFinds(input,now)',[futureOnly,archiveRepeat,onAirOnly
   document:{querySelector:el,querySelectorAll:()=>[],addEventListener(){},activeElement:null,documentElement:{classList:{toggle(){},add(){},remove(){}}}},
   fetch:async url=>{const text=String(url);requests.push(text);if(!text.includes('/api/catalog/film-id/'))return {ok:false,status:503,json:async()=>({})};return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:30',display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:'30'}]})};},
   setTimeout:(fn,ms)=>{const timer={fn,ms,unref(){}};timers.push(timer);return timer;},clearTimeout:timer=>{cleared.push(timer);}});
- vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),live);
+ vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),live);
  vm.runInContext(app.replace(/init\(\);\s*$/,''),live);
  const t0=Date.now(),H=3600000;
  const solo={id:'tmdb_30',tmdbId:'30',canonicalIdentity:'tmdb:30',title:'Только страница',original:'Only page',year:2020,runtime:100,genres:['Драма'],poster:null,url:'https://www.themoviedb.org/movie/30',directors:[],actors:[],shows:[{channelId:'c',channel:'Один',start:t0-H/2,end:t0+20*60000}],prediction:{predictedRating:4.5,probability4Plus:.8,confidence:'high',matchSignals:[],mainRisk:null,moodIds:[]},fingerprint:null};

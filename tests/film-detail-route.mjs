@@ -249,12 +249,9 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  }
 }
 
-// ---- old order vs new verdict parity (ADR 0243 decision 5): the LIVE document status of the
-//      member-first `filmDocumentStatus` in src/worker.js, captured through the real Worker bundle
-//      (the AIR-531 fixture shape of tests/catalog-film.mjs) on the same database the new verdict
-//      reads. Each row pins actual old HTML status, new verdict and new HTML status; the rows whose
-//      statuses diverge are collected and asserted as one named set, so a divergence can neither be
-//      silently classified as parity nor appear unlisted. Bases: docs/evidence/air-879 table. ----
+// ---- AIR-940 (S10): live HTML `/film/<id>` status is the identity verdict's htmlStatus once FilmDetailRoute
+//      is scoped. Without it the Worker fails closed as HTML 200 (absence is not proven). Membership and
+//      memberTmdbOwners are not the HTTP decision. Bases: ADR 0243 decision 5. ----
 {
  const G='22222222-2222-4222-8222-222222222222';
  const mem=new Map();
@@ -296,7 +293,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  vm.runInContext(catalogReaderScope(world),world);
  vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
  vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);
- vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
+ vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),world);
  const canonicalReads={readFilms:(env,ids)=>CanonicalReadModel.readFilms(env,ids)};
  world.CanonicalReadModel=canonicalReads;
  for(const f of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js','src/worker.js'])vm.runInContext(fs.readFileSync(f,'utf8').replace('export default','globalThis.worker='),world);
@@ -310,11 +307,17 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  const closedBucket={async get(key){return closedMem.has(key)?{etag:'e',json:async()=>structuredClone(closedMem.get(key))}:null;},async put(key,value){closedMem.set(key,JSON.parse(value));return {etag:'e'};},async list(){return {objects:[],truncated:false};}};
  const closedPublished=await PublishedEpgModule.publishGeneration({DB:closedDb,BUCKET:closedBucket},{programmeRunId:G,phase:'published',expectedProgrammeRunId:null,programme:{runId:G,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[member('heat-1995')]},watchlist:{updatedAt:new Date(now).toISOString(),films:[]}},{now});
  assert.equal(closedPublished.pointed,true);
+ for(const id of ['heat-1995','tmdb_888','tmdb_8','tmdb_999','directlid','tmdb_0','blablabla']){
+  assert.equal(await oldDoc(id),200,'fail-closed HTML 200 without FilmDetailRoute: '+id);
+ }
+ world.FilmDetailRoute={parseFilmDetailSegment,filmDetailVerdict};
+ const liveDoc=async(id,envW={DB:worldDb,BUCKET:memBucket})=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id),envW,{waitUntil(){}});return r.status;};
  const rows=[];
  const check=async(name,oldId,segment,oldEnv,newFile)=>{
-  const oldStatus=await oldDoc(oldId,oldEnv);
+  const live=await liveDoc(oldId,oldEnv);
   const r=await verdict(newFile,segment);
-  rows.push({name,oldStatus,verdict:r.verdict,html:r.htmlStatus});
+  assert.equal(live,r.htmlStatus,name+': live HTML status is the identity verdict');
+  rows.push({name,live,verdict:r.verdict,html:r.htmlStatus});
   return r;
  };
  await check('member-lid','heat-1995','heat-1995',undefined,file);
@@ -335,35 +338,30 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  await check('closed-catalog','tmdb_889','tmdb_889',closedEnv,closedFile);
  await check('closed-nonmember-lid','blablabla','blablabla',closedEnv,closedFile);
  const downEnv={DB:{prepare(){throw new Error('d1 down');}},BUCKET:memBucket};
- assert.equal(await oldDoc('blablabla',downEnv),200,'an unreadable generation is unknown, never absence (old order)');
+ assert.equal(await liveDoc('blablabla',downEnv),200,'an unreadable generation is unknown, never absence');
  const down=await filmDetailVerdict(downEnv,'blablabla');
- assert.deepEqual([down.verdict,down.htmlStatus,down.apiStatus],['unavailable',200,503],'an unreadable authority is the typed unavailable (new verdict)');
- rows.push({name:'generation-down',oldStatus:200,verdict:down.verdict,html:down.htmlStatus});
+ assert.deepEqual([down.verdict,down.htmlStatus,down.apiStatus],['unavailable',200,503],'an unreadable authority is the typed unavailable');
+ rows.push({name:'generation-down',live:200,verdict:down.verdict,html:down.htmlStatus});
  assert.deepEqual(rows,[
-  {name:'member-lid',oldStatus:200,verdict:'found',html:200},
-  {name:'member-watchlist-tmdb',oldStatus:200,verdict:'found',html:200},
-  {name:'member-no-canonical',oldStatus:200,verdict:'absent',html:404},
-  {name:'single-owner',oldStatus:200,verdict:'found',html:200},
-  {name:'multiple-owners',oldStatus:409,verdict:'found',html:200},
-  {name:'weak-link',oldStatus:404,verdict:'absent',html:404},
-  {name:'catalog-found',oldStatus:200,verdict:'found',html:200},
-  {name:'catalog-retired',oldStatus:410,verdict:'retired',html:410},
-  {name:'catalog-conflict',oldStatus:409,verdict:'conflict',html:409},
-  {name:'catalog-absent',oldStatus:404,verdict:'absent',html:404},
-  {name:'nonmember-lid',oldStatus:404,verdict:'found',html:200},
-  {name:'malformed-tmdb',oldStatus:404,verdict:'invalid',html:404},
-  {name:'canonical-film-spelling',oldStatus:404,verdict:'found',html:200},
-  {name:'canonical-tv-spelling',oldStatus:404,verdict:'found',html:200},
-  {name:'closed-catalog',oldStatus:200,verdict:'unavailable',html:200},
-  {name:'closed-nonmember-lid',oldStatus:404,verdict:'unavailable',html:200},
-  {name:'generation-down',oldStatus:200,verdict:'unavailable',html:200},
- ],'the old-order/new-verdict parity table, captured from the live document route and the new verdict on one database');
- // The divergence set is exactly these rows (evidence table gives each its ADR basis); statuses that
- // agree are parity even where the deciding mechanism differs, and are pinned as such above.
- assert.deepEqual(rows.filter(r=>r.oldStatus!==r.html).map(r=>r.name),
-  ['member-no-canonical','multiple-owners','nonmember-lid','canonical-film-spelling','canonical-tv-spelling','closed-nonmember-lid'],
-  'every old/new divergence is one of the listed, ADR-grounded rows');
- world.FilmDetailRoute={parseFilmDetailSegment,filmDetailVerdict};
+  {name:'member-lid',live:200,verdict:'found',html:200},
+  {name:'member-watchlist-tmdb',live:200,verdict:'found',html:200},
+  {name:'member-no-canonical',live:404,verdict:'absent',html:404},
+  {name:'single-owner',live:200,verdict:'found',html:200},
+  {name:'multiple-owners',live:200,verdict:'found',html:200},
+  {name:'weak-link',live:404,verdict:'absent',html:404},
+  {name:'catalog-found',live:200,verdict:'found',html:200},
+  {name:'catalog-retired',live:410,verdict:'retired',html:410},
+  {name:'catalog-conflict',live:409,verdict:'conflict',html:409},
+  {name:'catalog-absent',live:404,verdict:'absent',html:404},
+  {name:'nonmember-lid',live:200,verdict:'found',html:200},
+  {name:'malformed-tmdb',live:404,verdict:'invalid',html:404},
+  {name:'canonical-film-spelling',live:200,verdict:'found',html:200},
+  {name:'canonical-tv-spelling',live:200,verdict:'found',html:200},
+  {name:'closed-catalog',live:200,verdict:'unavailable',html:200},
+  {name:'closed-nonmember-lid',live:200,verdict:'unavailable',html:200},
+  {name:'generation-down',live:200,verdict:'unavailable',html:200},
+ ],'live HTML status equals the identity verdict htmlStatus on one database');
+ assert.equal(rows.filter(r=>r.live!==r.html).length,0,'no live/verdict HTML divergence remains');
  const wired=async id=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id),{DB:worldDb,BUCKET:memBucket},{waitUntil(){}});return r.status;};
  assert.equal(await wired('tmdb_888'),200,'two programme owners of one TMDB id are not an HTTP 409');
  assert.equal(await wired('directlid'),200,'a non-member lid of an admitted Film is 200');

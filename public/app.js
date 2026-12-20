@@ -999,8 +999,8 @@ const escapeHTML = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;'
 let genres = ['Боевик','Триллер','Криминал','Фантастика','Ужасы','Приключения','Комедия'];
 function isArchive(show){return inArchive(viewingWindow(),show);}
 function isFuture(show){return inFuture(viewingWindow(),show);}
-const normalizeTitle = text => text.toLocaleLowerCase('ru').replace(/ё/g,'е').replace(/[^\p{L}\p{N}]+/gu,' ').trim();
-function normalizeSearch(value){return String(value??'').replace(/\p{Script=Latin}+/gu,chunk=>chunk.normalize('NFD').replace(/\p{M}+/gu,'')).replace(/ё/gi,'е').toLocaleLowerCase('ru').replace(/[^\p{L}\p{N}]+/gu,' ').replace(/\s+/g,' ').trim();}
+function normalizeSearch(value){return FilmSearch.normalizeFilmSearchText(value);}
+const normalizeTitle=normalizeSearch;
 function searchTokens(query){const normalized=normalizeSearch(query);return {normalized,tokens:normalized?normalized.split(' '):[]};}
 function searchTexts(values){const out=[];for(const value of values){if(typeof value!=='string'||!value)continue;const folded=normalizeSearch(value);if(folded)out.push(folded);}return out;}
 function searchEntry(film){
@@ -3037,12 +3037,11 @@ function stopLiveRefresh(){
  document.removeEventListener('visibilitychange',liveHandlers.onVisibility);
  liveHandlers=null;
 }
-// AIR-935 (ADR 0243 S7): the Main catalog search. `CatalogSearch.CONSUMER` is true, so the controller is created and the «Весь каталог» switch is shown.
-// A script that is not loaded, or a copy with the switch off, creates nothing and leaves the programme page unchanged.
-// A script that is not loaded (older test harnesses, the admin pages) is the same as the switch being off.
+// AIR-935 (ADR 0243 S7): the Main catalog search. The controller is created and the «Весь каталог» switch is shown.
+// A script that is not loaded (older test harnesses, the admin pages) creates nothing and leaves the programme page unchanged.
 let catalogSearch=null;
 function initCatalogSearch(){
- if(typeof CatalogSearch==='undefined'||!CatalogSearch.CONSUMER)return;
+ if(typeof CatalogSearch==='undefined')return;
  const root=$('#catalog-search'),switcher=$('#catalog-switch'),scopes=document.querySelector('.search-scopes');
  if(!root||!switcher)return;
  catalogSearch=CatalogSearch.create({

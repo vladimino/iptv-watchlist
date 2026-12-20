@@ -1,16 +1,16 @@
 // AIR-779 (ADR 0243 decisions 2 and 4, slice S1): the one pure search normalization and the one name-matching semantic for Film search.
 //
-// This module is OFFLINE and INERT: nothing in the Worker, the browser or Admin imports it yet. S2/S5 (the term builder and the search read) and the later
-// consumer slices (Main UI, Admin) call it; until then the private folds in public/app.js (`normalizeSearch`, `normalizeTitle`), src/domain/admin-query.js
-// (`fold`) and the Finds suppression key `findsTitleKey` (src/worker.js) keep running unchanged. It is a pure fold plus string predicates: it has no imports,
-// reads no storage, makes no external call and decides no identity. A normalized name is a search key, never a Film identity (ADR 0243 decision 1).
+// AIR-940 (S10) retired the private Main and Admin folds: public/app.js (`normalizeSearch` / `normalizeTitle`) and src/domain/admin-query.js (`fold`) call
+// `normalizeFilmSearchText`. The Finds suppression key `findsTitleKey` (src/worker.js) is a distinct key and is retained. It is a pure fold plus string
+// predicates: it has no imports, reads no storage, makes no external call and decides no identity. A normalized name is a search key, never a Film identity
+// (ADR 0243 decision 1).
 //
-// It follows the pattern of src/domain/film-availability.js: plain exports, no imports, so scripts/bundle-scope.mjs `scoped()` can serve the same source to the
-// Worker bundle and to the browser. The test proves that bundling works; this slice does not add the asset.
+// It follows the pattern of src/domain/film-availability.js: plain exports, no imports, so scripts/bundle-scope.mjs `scoped()` serves the same source to the
+// Worker bundle and to the browser asset `/film-search.js`.
 //
 // Public internal interface (for S2/S3 builder and S5 reader; the names are stable, the shapes below are the contract):
 //   normalizeFilmSearchText(value) -> string
-//       The product fold, byte-for-byte the existing `normalizeSearch` of public/app.js and `fold` of admin-query.js: Latin-script runs lose their combining marks
+//       The product fold Main and Admin call: Latin-script runs lose their combining marks
 //       (NFD, drop \p{M}: `Amélie` -> `amelie`), then `ё` -> `е` (any case), then `toLocaleLowerCase('ru')`, every run of characters that are neither letters nor digits
 //       becomes one space, trimmed. Non-string values: null and undefined -> '', anything else is stringified. Cyrillic `й` is NOT folded to `и`.
 //       Retained as-is, pinned by the conformance fixture: no NFKC (a full-width Latin letter stays full-width, unlike `findsTitleKey`), and a combining mark on a

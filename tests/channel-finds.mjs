@@ -13,7 +13,7 @@ assert.doesNotMatch(app,/\$\('#empty'\)\.hidden=visible\.length>0\|\|!valid;/,'t
 const node=()=>({hidden:true,textContent:'',innerHTML:''});
 const nodes={'#finds':node(),'#finds-cards':node(),'#finds-caption':node(),'#finds-title':{...node(),textContent:'Находки'},'#watchlist-title':node(),'#empty':node()};
 const ui=vm.createContext({Date,Intl,Set,Map,console,document:{querySelector:selector=>nodes[selector]||null,querySelectorAll:()=>[]}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ui);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),ui);
 vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
 // The programme window is the usual (now − 72h, now + 24h) envelope; the catalog answer is for the same generation.
 vm.runInContext(`viewClock=${now};report={runId:'G1',films:[],window:{from:${now-72*hour},to:${now+24*hour}},cutoff:${now}};`,ui);

@@ -46,7 +46,7 @@ const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,d
   return Promise.resolve({ok:status>=200&&status<300,status,json:async()=>body,headers:{get(){return null;}}});
  }});
 vm.runInContext(source,live);
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),live);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),live);
 const run=(code,input)=>{live.input=input;return vm.runInContext(code,live);};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const html=id=>query(id).innerHTML;

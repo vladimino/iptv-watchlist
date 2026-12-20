@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,atob,btoa,crypto:webcrypto,console,setTimeout,structuredClone,
  ASSETS:{},INITIAL_PERSONAL_RATINGS:{},
@@ -12,7 +12,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  PERSON_NAME_DICTIONARY:[{id:'actor/delia-enea',original:'Delia Enea',name:'Делия Энеа',aliases:['Делия Энея'],status:'verified',verification_basis:'user_supplied',source_url:'https://ru.wikipedia.org/wiki/Delia_Enea'}],
  fetch:async()=>{throw new Error('the name editor makes no outbound request');}});
 for(const file of ['src/domain/film-person.js','src/domain/person-name-review.js','src/sources.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
-vm.runInContext(scoped('src/domain/admin-query.js','AdminQuery'),context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/admin/person-name-route.js','utf8'),context);

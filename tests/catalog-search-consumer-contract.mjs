@@ -85,7 +85,7 @@ for(const [text,verdict] of [['tmdb_603','found'],['tmdb_424242','absent']]){
 }
 
 // ---- 2. app.js: the canonical route survives a successful detail read (review P1.2) ---------------------------------------------
-const AVAILABILITY=scoped('src/domain/film-availability.js','FilmAvailability')+'\n';
+const AVAILABILITY=scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n';
 function appContext(href){
  const history=[];
  const element=()=>({innerHTML:'',textContent:'',hidden:false,value:'',dataset:{},style:{},attrs:{},classList:{toggle(){},add(){},remove(){},contains(){return false;}},setAttribute(){},getAttribute(){return null;},removeAttribute(){},addEventListener(){},focus(){},querySelector(){return null;},querySelectorAll(){return [];},closest(){return null;}});

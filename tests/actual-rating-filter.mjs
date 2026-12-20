@@ -20,7 +20,7 @@ const nodes=new Map();
 const buttons=['any','3.5','4','4.5'].map(value=>box({dataset:{minActualRating:value}}));
 const document={querySelector:selector=>{if(!nodes.has(selector))nodes.set(selector,box());return nodes.get(selector);},querySelectorAll:selector=>selector==='[data-min-actual-rating]'?buttons:[],documentElement:{classList:{toggle(){}}},addEventListener(){}};
 const ctx=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,console,document,window:{history:{state:null,pushState(){},replaceState(){}},location:{href:'https://iptv.local/',pathname:'/',search:'',hash:''}}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
 const run=code=>vm.runInContext(code,ctx);
 
 const now=Date.now();

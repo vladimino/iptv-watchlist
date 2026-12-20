@@ -181,7 +181,7 @@ The restore token is the recorded apply intent, valid only while the Film is sti
 
 ## Russian-first policy transition (AIR-935: option A)
 
-The Film selector is `ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST` (`film_russian_first/v1`). Stored-row convergence stays separately gated. Main `CONSUMER` is a separate UI constant. This section records the chosen transition and the remaining operating gates.
+The Film selector is `ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST` (`film_russian_first/v1`). Stored-row convergence stays separately gated. Main catalog search has no consumer constant ([AIR-940](https://trello.com/c/vNY1z8kR)). This section records the chosen transition and the remaining operating gates.
 
 **What exists (offline, proved by `tests/film-russian-first-integration.mjs`).**
 - One policy per operation: the projection inputs, the producer receipt content (`filmProjectionContent`, derived from `inputs.resolver`), the reconcile intent, the index unit and the readback all name the same policy. A historical fixed-order input yields byte-identical digests.

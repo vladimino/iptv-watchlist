@@ -2092,6 +2092,10 @@ export const FILES={
  "film-search.mjs": {
   "suite": "core"
  },
+ "film-search-s10-retirement.mjs": {
+  "suite": "core",
+  "note": "AIR-940 S10 inventory: leftover consumer constants, private folds, Admin dual path and document-based HTML status are gone; Finds, queue snapshot and EPG owner map stay."
+ },
  "film-search-measure.mjs": {
   "suite": "core",
   "note": "The offline S5b measurement kit (emit/verify/summarize over read-only statements) on the sqlite stand-in. It asserts statement shapes, stop rules and summary arithmetic; it measures nothing on D1 and authorizes no production read."
