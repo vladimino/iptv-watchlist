@@ -25,6 +25,7 @@ assert.match(source,/actorNeedles:availableCreditNeedles/);
 assert.match(source,/directorNeedles:availableCreditNeedles/);
 assert.match(source,/readSealedDocumentAt/);
 assert.match(source,/pinWatchlistForFinds/);
+assert.match(source,/findsStage='page'/);
 assert.match(source,/pageTmdbIds/);
 assert.doesNotMatch(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true\}:\{\}/);
 assert.match(source,/function presentAvailablePage\(/);

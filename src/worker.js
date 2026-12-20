@@ -1225,9 +1225,15 @@ async function catalogAvailableRoute(env,request){
   [watchlist,profile,titleExclusion]=await consumerRead();
   if(d1Page){
    const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
-   const page=await PublishedEpg.readFindsPage(env,{programmeRunId:pinnedRunId,generation:publication.generation,from,to,now,channels:query.channels?[...query.channels]:null,genreNeedles:availableGenreNeedles(query.genres),actorNeedles:availableCreditNeedles(query.actors),directorNeedles:availableCreditNeedles(query.directors),period:query.period,lastChanceOnly:query.lastChanceOnly,minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),limit:availablePageSqlLimit(query),predictionAuthority:predictionScope?'film_id':'legacy'});
-   pageTmdbIds=page.tmdbIds;
-   programme=PublishedEpg.completeProgramme(programme,page.shows);
+   findsStage='page';
+   logFindsStage(findsStage,'start');
+   try{
+    const page=await PublishedEpg.readFindsPage(env,{programmeRunId:pinnedRunId,generation:publication.generation,from,to,now,channels:query.channels?[...query.channels]:null,genreNeedles:availableGenreNeedles(query.genres),actorNeedles:availableCreditNeedles(query.actors),directorNeedles:availableCreditNeedles(query.directors),period:query.period,lastChanceOnly:query.lastChanceOnly,minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),limit:availablePageSqlLimit(query),predictionAuthority:predictionScope?'film_id':'legacy'});
+    logFindsStage(findsStage,'end');
+    findsStage=null;
+    pageTmdbIds=page.tmdbIds;
+    programme=PublishedEpg.completeProgramme(programme,page.shows);
+   }catch(error){logFindsStage(findsStage,'error');findsStage=null;throw error;}
   }
   const projection=availableCatalogProjection(programme,pinnedRunId||programme?.runId||null,completedOnly,now,query.channels,pageTmdbIds);
   const catalogRead=async()=>{logFindsStage('catalog','start');try{const value=await (pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)));logFindsStage('catalog','end');return value;}catch(error){logFindsStage('catalog','error');throw error;}};
@@ -1387,8 +1393,9 @@ async function presentAvailableTitles(env,answer){
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the
 // page of `published_epg_show` rows (`completedShowsByTmdb` over that page), otherwise from the record's own `shows`. On that D1 path the
 // catalog snapshot is identity SEARCH of the page TMDB ids (`readFindsPage`: window, channel, watchlist member, watched/rated or a
-// recorded watchlist fact, Finds floor, genre/actor/director, period/lastChance lifecycle over channel-scoped shows in SQL, sort by
-// predicted rating, LIMIT), not the 96h `catalogFilms` dump, not the Watchlist snapshot, and not a title-witness UNION ALL.
+// recorded watchlist fact as ratings_view PK plus indexed lid EXISTS, Finds floor, genre/actor/director, period/lastChance lifecycle
+// over channel-scoped shows in SQL, sort by predicted rating, LIMIT), not the 96h `catalogFilms` dump, not the Watchlist snapshot,
+// and not a title-witness UNION ALL. `finds_stage` `page` is that SQL; a D1 timeout there is `published_epg_unavailable`, not catalog.
 // `findsTitleSuppressor` then runs on that page. Uniqueness among the page, rather than among every current admission, is a product fork
 // of ADR 0028/0033. An in-process (R2) copy still keeps non-airing films as the skeleton below.
 const AVAILABLE_SKELETON_FIELDS=['id','tmdbId','canonicalIdentity','title','original','aliases','year'];
