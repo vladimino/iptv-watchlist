@@ -1029,6 +1029,9 @@ export const FILES={
  "catalog-credits-census.mjs": {
   "suite": "core"
  },
+ "catalog-credits-census-production.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
  },

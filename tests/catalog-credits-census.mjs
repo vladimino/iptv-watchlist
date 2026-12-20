@@ -419,7 +419,7 @@ const build=async(count=20)=>{const w=World();for(let i=1;i<=count;i++)await w.c
  assert.equal(C.parseArgs(['--sqlite','x','--max-statements','40']).maxStatements,40);
  const out=[];assert.equal(await C.main(['--status'],text=>out.push(text)),0);
  const status=JSON.parse(out.join(''));assert.equal(status.operatorSha256,C.operatorSha256());assert.equal(status.statementsDigest,C.statementsDigest());
- assert.match(status.production,/no production reader/);assert.match(status.production,/do not authorize or pin any production adapter/);
+ assert.match(status.production,/catalog-credits-census-production/);assert.match(status.production,/does not authorize|Merging neither operator authorizes/i);
  const w=World();await w.current(1);w.exec();
  const est=[];await C.main(['--sqlite',w.file,'--estimate'],text=>est.push(text));
  const estimate=JSON.parse(est.join(''));assert.equal(estimate.cohort,1);assert.ok(estimate.budget.maxStatements>0&&estimate.budget.caps.credits>0);
