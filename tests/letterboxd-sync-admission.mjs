@@ -1,6 +1,6 @@
 // AIR-570 / ADR 0186 decision 5. The bounded admission step over the REAL ledger of the Watchlist repository (full migration chain), with a fake identity bridge. Offline.
 // Proves: due rows only, at most three per step, the slug of the first-seen snapshot, resolved by a verified id or by another writer's link (no second write), a pending backoff, a transport stop that
-// does not use up an attempt, terminal after the bounded attempts, a missing slug, a superseded id (removed before it resolved), the epoch guard, and that membership is never touched.
+// does not use up an attempt, terminal after the bounded attempts, a missing slug, leave keeping pending (ADR 0264), the epoch guard, and that membership is never touched.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -186,7 +186,7 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const bad=admissionStep({repository:WatchlistD1,identity:identity({labels:['f0']}),epochGuard:()=>['INSERT INTO watchlist_cas (id, ok) SELECT 1, 0 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok',[]]});
  await bad(ctx(env),{});assert.equal(ledger(db).f0.state,'pending','a stale epoch resolved nothing');
 }
-// 7. Superseded: an id removed before it resolved is not retried (the removal_enqueue effect does it, with the guard); a resolved one is left alone.
+// 7. AIR-974 / ADR 0264: an id removed before it resolved stays pending (removal_enqueue is O3 Ratings enqueue only); a resolved one is left alone.
 {
  const {db}=open(),env={DB:db};
  await publish(env,[film(0),film(1)],'s1','2026-11-21T09:40:00.000Z');
@@ -194,10 +194,12 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const second=await WatchlistD1.publishSnapshot(env,[film(5)],{scanId:'s2',observedAt:'2026-11-21T16:00:00.000Z',runId:'r2',slotKey:'k'},{now:Date.parse('2026-11-21T16:00:00.000Z')});
  assert.equal(second.ok,true,JSON.stringify(second));assert.deepEqual(second.removed.sort(),['f0','f1']);
  const writers=effectWriters({repository:WatchlistD1,facts:{applyWatchlistScan:async()=>({})},retention:{UNIT_CAP:2,writerOpen:async()=>false},removal:{enqueue:async()=>{}},tmdbOf:async()=>new Map(),removalRef:async(e,s)=>({eventKey:'events/items/0000000000001-x.json',sourceRunId:s.runId,at:s.observedAt}),epochGuard});
- // apply the removal effect of the version that removed f0 and f1 (drain strictly in order first)
  for(let i=0;i<20;i++){const next=(await WatchlistD1.pendingEffects(env)).effects[0];if(!next)break;const receipt=await writers[next.effect]({env,epoch:1,now:()=>NOW},next);assert.ok(receipt,next.effect);const done=await WatchlistD1.completeEffect(env,{snapshotId:next.snapshotId,effect:next.effect,receipt},{now:NOW,guards:[epochGuard()]});assert.equal(done.ok,true);}
- assert.deepEqual([ledger(db).f0.state,ledger(db).f1.state],['superseded','resolved'],'f0 left before it resolved; f1 keeps its resolution');
+ assert.deepEqual([ledger(db).f0.state,ledger(db).f1.state],['pending','resolved'],'f0 left before it resolved and stays pending; f1 keeps its resolution');
  assert.equal(ledger(db).f5.state,'pending','a newly added id is pending');
+ const due=await WatchlistD1.dueAdmissions(env,{now:NOW,limit:5});
+ assert.ok(due.rows.some(row=>row.lid==='f0'),'a departed pending id is still due');
+ assert.equal(fs.readFileSync('src/letterboxd-sync-effects.js','utf8').includes('supersedeAdmissions'),false,'removal_enqueue does not call supersedeAdmissions');
 }
 // 7b. Review: the identity check (its Ratings documents and canonical admission) runs with the epoch-fenced env; the ledger settle carries the guard as before.
 {
@@ -515,8 +517,8 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  assert.deepEqual(await WatchlistD1.admissionInventory(env,{filter:'nope'}),{ok:false,reason:'shape'});
  assert.deepEqual(await WatchlistD1.admissionInventory(env,{filter:'all',after:{version:'x',lid:'a'}}),{ok:false,reason:'shape'});
 }
-// 7f. AIR-599 (review of PR #1009): the owner requeue / dismiss of ledger rows is PLANNED here (one statement per row, each with its compare-and-swap token and a fence) and committed by the caller in the same D1 batch
-// as the shared document. A stale token fails the WHOLE batch; an `age_exceeded` id no longer on the Watchlist is not requeued.
+// 7f. AIR-599 (review of PR #1009) / ADR 0264: the owner requeue / dismiss of ledger rows is PLANNED here (one statement per row, each with its compare-and-swap token and a fence) and committed by the caller in the same D1 batch
+// as the shared document. A stale token fails the WHOLE batch. Current membership is not required (the `not_on_watchlist` skip is retired).
 {
  const {db,file}=open(),env={DB:db};
  await publish(env,[film(0),film(1)],'s1','2026-11-21T09:40:00.000Z');
@@ -525,15 +527,14 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  sql("UPDATE watchlist_admission_pending SET state='terminal', attempts=1, last_reason='age_exceeded', updated_at='t2' WHERE lid='f1';");
  sql("INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('gone1','x',1,'terminal',2,NULL,'age_exceeded',NULL,'t3');");
  const run=async plan=>{assert.equal(plan.ok,true,JSON.stringify(plan));try{await db.batch(plan.statements.map(([q,params])=>db.prepare(q).bind(...params)));return 'ok';}catch(error){return String(error.message||error);}};
- // read plan: the open rows of the ids, a row that cannot be requeued by rule is skipped and named
  const read=await WatchlistD1.ownerAdmissionPlan(env,{action:'requeue',lids:['f0','gone1','none'],now:NOW});
- assert.deepEqual(read.tokens.map(t=>t.lid),['f0']);assert.deepEqual(read.skipped,[{lid:'gone1',reason:'not_on_watchlist'}]);
+ assert.deepEqual(read.tokens.map(t=>t.lid).sort(),['f0','gone1']);assert.deepEqual(read.skipped,[]);
  // stale token: the whole batch fails and nothing changes
  const stale=await WatchlistD1.ownerAdmissionPlan(env,{action:'requeue',lids:['f0','f1'],rows:[{lid:'f0',state:'terminal',attempts:5,updatedAt:'t1'},{lid:'f1',state:'terminal',attempts:1,updatedAt:'t2'}],now:NOW});
  assert.notEqual(await run(stale),'ok');assert.deepEqual([ledger(db).f0.state,ledger(db).f1.state],['terminal','terminal'],'one stale token refuses both rows');
- // explicit tokens of an age_exceeded id off the Watchlist: refused whole
+ // explicit tokens of an age_exceeded id off the Watchlist: requeued (ADR 0264)
  const off=await WatchlistD1.ownerAdmissionPlan(env,{action:'requeue',lids:['gone1'],rows:[{lid:'gone1',state:'terminal',attempts:2,updatedAt:'t3'}],now:NOW});
- assert.notEqual(await run(off),'ok');assert.equal(ledger(db).gone1.state,'terminal');
+ assert.equal(await run(off),'ok');assert.equal(ledger(db).gone1.state,'pending');
  const ok=await WatchlistD1.ownerAdmissionPlan(env,{action:'requeue',lids:['f0','f1'],rows:[{lid:'f0',state:'terminal',attempts:6,updatedAt:'t1'},{lid:'f1',state:'terminal',attempts:1,updatedAt:'t2'}],now:NOW});
  assert.equal(await run(ok),'ok');
  const back=await WatchlistD1.admissionRowsOf(env,['f0','f1']);
@@ -574,6 +575,39 @@ const step=(env,id)=>admissionStep({repository:WatchlistD1,identity:id,epochGuar
  const idU=identity();const outU=await admissionStep({repository:flaky,identity:idU,epochGuard})(ctx(env),{limit:3,now:NOW});
  assert.equal(idU.calls.resolve.length,0,'unreadable evidence: nothing is offered');assert.ok(outU.counts.notNow>=1);
  assert.deepEqual([ledger(db).legacy.attempts,ledger(db).f0.attempts],[1,0]);
+}
+// 7h2. AIR-974 / ADR 0264: historical leave-superseded rows reopen as pending (resolved/terminal untouched), oldest first, and never fill the pending cap (LEAVE_SUPERSEDED_RESERVE). Control lid 3mQy stays due after leave.
+{
+ const {db,file}=open(),env={DB:db};
+ const sql=text=>{const r=sqliteSync(['-bail',file],{input:text});if(r.status!==0)throw new Error(r.stderr);};
+ const courier={id:'3mQy',title:'The Courier',year:2012,url:'https://letterboxd.com/film/the-courier-2012/'};
+ await publish(env,[courier],'s31','2026-12-20T03:31:00.000Z');
+ const leave=await WatchlistD1.publishSnapshot(env,[film(5)],{scanId:'s32',observedAt:'2026-12-20T09:32:00.000Z',runId:'r32',slotKey:'k'},{now:Date.parse('2026-12-20T09:32:00.000Z')});
+ assert.equal(leave.ok,true);assert.deepEqual(leave.removed,['3mQy']);
+ const writers=effectWriters({repository:WatchlistD1,facts:{applyWatchlistScan:async()=>({})},retention:{UNIT_CAP:2,writerOpen:async()=>false},removal:{enqueue:async()=>{}},tmdbOf:async()=>new Map(),removalRef:async(e,s)=>({eventKey:'events/items/0000000000001-x.json',sourceRunId:s.runId,at:s.observedAt}),epochGuard});
+ for(let i=0;i<20;i++){const next=(await WatchlistD1.pendingEffects(env)).effects[0];if(!next)break;const receipt=await writers[next.effect]({env,epoch:1,now:()=>NOW},next);assert.ok(receipt,next.effect);await WatchlistD1.completeEffect(env,{snapshotId:next.snapshotId,effect:next.effect,receipt},{now:NOW,guards:[epochGuard()]});}
+ assert.equal(ledger(db)['3mQy'].state,'pending','control 3mQy stays pending after leave; not iX7A / film:tmdb:522241');
+ assert.equal(ledger(db).f5.state,'pending');
+ const offered=identity({entries:{'3mQy':{reason:'tmdb_mismatch',attempts:1,nextAttemptAt:'2026-12-21T00:00:00.000Z'}}});
+ await step(env,offered);
+ assert.ok(offered.calls.resolve.flat().some(item=>item.startsWith('3mQy:')),'3mQy is still due after leave');
+ sql("UPDATE watchlist_admission_pending SET state='superseded', next_retry_at=NULL, updated_at='t-leave' WHERE lid='3mQy';");
+ const via=identity({entries:{'3mQy':{reason:'tmdb_mismatch',attempts:1,nextAttemptAt:'2026-12-21T00:00:00.000Z'}}});
+ await step(env,via);
+ assert.equal(ledger(db)['3mQy'].state,'pending','admissionStep reopens a historical leave-superseded row without a Watchlist edit');
+ assert.ok(via.calls.resolve.flat().some(item=>item.startsWith('3mQy:')));
+ sql("INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('kept-resolved','gone',1,'resolved',1,NULL,NULL,'identity:603','t-r'),('kept-terminal','gone',1,'terminal',2,NULL,'owner_dismissed',NULL,'t-t'),('hist-super','gone',1,'superseded',0,NULL,NULL,NULL,'t-s');");
+ const reopened=await WatchlistD1.reopenLeaveSuperseded(env,{now:NOW},{guards:[epochGuard()]});
+ assert.equal(reopened.ok,true);assert.equal(reopened.reopened,1);
+ assert.deepEqual([ledger(db)['hist-super'].state,ledger(db)['kept-resolved'].state,ledger(db)['kept-terminal'].state],['pending','resolved','terminal']);
+ // cap reserve: pending at pendingCap - reserve leaves no room for a historical reopen
+ const fill=WatchlistD1.LIMITS.pendingCap-WatchlistD1.LEAVE_SUPERSEDED_RESERVE;
+ const pendingNow=Number(db.sql("SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE state='pending'")[0].n);
+ sql("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<"+(fill-pendingNow)+") INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) SELECT 'cap'||printf('%03d',i), 'gone', 1, 'pending', 0, NULL, NULL, NULL, 't' FROM n;");
+ sql("INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('held-super','gone',9,'superseded',0,NULL,NULL,NULL,'t');");
+ const capped=await WatchlistD1.reopenLeaveSuperseded(env,{now:NOW+1},{guards:[epochGuard()]});
+ assert.equal(capped.ok,true);assert.equal(capped.reopened,0,'reopen leaves LEAVE_SUPERSEDED_RESERVE for a later promotion');
+ assert.equal(ledger(db)['held-super'].state,'superseded');
 }
 // 7h. AIR-599 (review of PR #1009): the row keeps the attempts it already holds when the shared entry (materialized by the other caller) has fewer.
 {

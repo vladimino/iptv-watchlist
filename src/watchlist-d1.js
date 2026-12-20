@@ -25,6 +25,8 @@ export const ALL_EFFECTS=[...EFFECTS,MEMBERSHIP_EFFECT];
 export const HANDOFF_EFFECT='discovery_handoff';
 const ORDINARY_PENDING="status='pending' AND effect<>'"+HANDOFF_EFFECT+"'";
 export const LIMITS={inChunk:90,stageBatch:50,maxFilms:5000,keepSnapshots:8,stagingGuardMs:30*60000,gcBatch:200,pendingCap:500,staleMs:24*3600000,textChars:500,pruneBatch:200};
+// ADR 0264: reopen leave-superseded rows without filling the pending cap so a later Watchlist add can still promote (`admission_ledger_full`).
+export const LEAVE_SUPERSEDED_RESERVE=50;
 // The marker read also proves the singleton fence row exists: without it the domain is closed.
 // Sibling tables are referenced as bound LIMIT 1 probes so a partial install (a missing
 // watchlist_effect, for example) still throws `no such table` and inventories. The probes
@@ -799,7 +801,7 @@ export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={
  return {ok:true,reopened,seen:rows.length,classes};
 }
 // AIR-599: the film URLs the CURRENT Watchlist snapshot lists for some ids (read only): the authoritative same-lid evidence of the film slug when the first-seen snapshot is pruned. A pending id that left the list
-// is not returned (it is superseded by the removal effect). -> {ok:true,urls:Map<lid,url>} | {ok:false,reason:'unavailable'}
+// is not returned (current membership only; ADR 0264 keeps that row pending and due from first-seen evidence). -> {ok:true,urls:Map<lid,url>} | {ok:false,reason:'unavailable'}
 export async function currentMemberUrls(source,lids){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
@@ -826,9 +828,9 @@ export async function admissionReport(source,{now=Date.now(),overdueBefore,retai
 }
 // AIR-599 / ADR 0207 decision 4b (review of PR #1009): the owner `requeue` and `dismiss` of ledger rows are PLANNED here and COMMITTED by the caller in the same D1 batch as the write of the shared Diary check document
 // (`LetterboxdFacts.ownerAction(..., {extra: plan.statements})`), so the two stores change together or not at all. Existing columns only. Each statement carries the compare-and-swap token of its row (`state`, `attempts`,
-// `updated_at`) and is followed by a fence that fails the whole batch when it matched no row. `requeue` sets a pending or terminal row back to `pending` (attempts 0, due now, `last_reason = owner_requeued`); a row terminal
-// as `age_exceeded` only while its id is still on the current Watchlist. `dismiss` makes the row terminal as `owner_dismissed`.
-// `rows` are the tokens the owner saw (watchlist lane); without them the CURRENT open rows of `lids` are read (an id with no open row has none, and a row that cannot be requeued by rule is skipped and named in `skipped`).
+// `updated_at`) and is followed by a fence that fails the whole batch when it matched no row. `requeue` sets a pending or terminal row back to `pending` (attempts 0, due now, `last_reason = owner_requeued`). ADR 0264: current
+// membership is not required. `dismiss` makes the row terminal as `owner_dismissed`.
+// `rows` are the tokens the owner saw (watchlist lane); without them the CURRENT open rows of `lids` are read (an id with no open row has none).
 // -> {ok:true,statements,tokens,skipped} | {ok:false,reason:'shape'|'closed'|'writes_held'|'unavailable'}
 export async function ownerAdmissionPlan(source,{action,lids,rows=null,now=Date.now()}){
  const db=database(source);
@@ -839,23 +841,18 @@ export async function ownerAdmissionPlan(source,{action,lids,rows=null,now=Date.
  try{gate=await readAuthority(db);}catch{return {ok:false,reason:'unavailable'};}
  if(gate.state!=='d1')return {ok:false,reason:'closed'};
  if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
- const onList="EXISTS (SELECT 1 FROM watchlist_member m JOIN watchlist_current c ON c.id=1 AND m.snapshot_id=c.snapshot_id WHERE m.lid=watchlist_admission_pending.lid)";
  const skipped=[];
  let tokens=rows;
  if(tokens===null){
   try{
-   const read=await many(db,"SELECT lid,state,attempts,last_reason,updated_at,"+onList.replace('watchlist_admission_pending.lid','a.lid')+" AS on_list FROM watchlist_admission_pending a WHERE a.state IN ('pending','terminal') AND a.lid IN ("+lids.map(()=>'?').join(',')+')',lids);
-   tokens=[];
-   for(const row of read){
-    if(action==='requeue'&&row.state==='terminal'&&row.last_reason==='age_exceeded'&&!row.on_list){skipped.push({lid:row.lid,reason:'not_on_watchlist'});continue;}
-    tokens.push({lid:row.lid,state:row.state,attempts:Number(row.attempts),updatedAt:row.updated_at});
-   }
+   const read=await many(db,"SELECT lid,state,attempts,updated_at FROM watchlist_admission_pending a WHERE a.state IN ('pending','terminal') AND a.lid IN ("+lids.map(()=>'?').join(',')+')',lids);
+   tokens=read.map(row=>({lid:row.lid,state:row.state,attempts:Number(row.attempts),updatedAt:row.updated_at}));
   }catch{return {ok:false,reason:'unavailable'};}
  }
  const stamp=iso(now),statements=[];
  if(tokens.length)statements.push(authorityGuard(gate.generation));
  for(const row of tokens){
-  if(action==='requeue')statements.push(["UPDATE watchlist_admission_pending SET state='pending', attempts=0, next_retry_at=NULL, last_reason='owner_requeued', resolved_by=NULL, updated_at=? WHERE lid=? AND state=? AND attempts=? AND updated_at=? AND state IN ('pending','terminal') AND (state='pending' OR last_reason IS NULL OR last_reason<>'age_exceeded' OR "+onList+")",[stamp,row.lid,row.state,row.attempts,row.updatedAt]]);
+  if(action==='requeue')statements.push(["UPDATE watchlist_admission_pending SET state='pending', attempts=0, next_retry_at=NULL, last_reason='owner_requeued', resolved_by=NULL, updated_at=? WHERE lid=? AND state=? AND attempts=? AND updated_at=? AND state IN ('pending','terminal')",[stamp,row.lid,row.state,row.attempts,row.updatedAt]]);
   else statements.push(["UPDATE watchlist_admission_pending SET state='terminal', next_retry_at=NULL, last_reason='owner_dismissed', resolved_by=NULL, updated_at=? WHERE lid=? AND state=? AND attempts=? AND updated_at=? AND state IN ('pending','terminal')",[stamp,row.lid,row.state,row.attempts,row.updatedAt]]);
   statements.push([FENCE,[]]);
  }
@@ -872,7 +869,38 @@ export async function admissionRowsOf(source,lids){
   return {ok:true,rows:read.map(row=>({lid:row.lid,state:row.state,attempts:Number(row.attempts),nextRetryAt:row.next_retry_at??null,lastReason:row.last_reason??null,updatedAt:row.updated_at}))};
  }catch{return {ok:false,reason:'unavailable'};}
 }
-// An id that left the Watchlist before it was resolved is `superseded` (not retried); a returning id reopens through the next promotion's ledger insert. -> {ok:true} | {ok:false,reason}
+// ADR 0264: a historical leave-superseded ledger row becomes `pending` again (same primary key) so `dueAdmissions` offers it without a Watchlist edit. `resolved` and `terminal` are untouched.
+// Bounded: at most `LIMITS.inChunk` per call, and never enough to fill `pendingCap` (leaves `LEAVE_SUPERSEDED_RESERVE` for a later promotion). Oldest first-seen first.
+// -> {ok:true,reopened,room} | {ok:false,reason}
+export async function reopenLeaveSuperseded(source,{now=Date.now(),limit=LIMITS.inChunk}={},ctx={}){
+ const db=database(source);
+ if(!db)return {ok:false,reason:'unavailable'};
+ const extra=callerGuards(ctx);
+ if(!extra)return {ok:false,reason:'shape'};
+ const size=Math.min(Math.max(Number.isInteger(limit)?limit:LIMITS.inChunk,1),LIMITS.inChunk);
+ let gate;
+ try{gate=await readAuthority(db);}catch{return {ok:false,reason:'unavailable'};}
+ if(gate.state!=='d1')return {ok:false,reason:'closed'};
+ if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
+ let pendingNow,superseded;
+ try{
+  pendingNow=Number((await one(db,"SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE state='pending'"))?.n)||0;
+  superseded=await many(db,"SELECT lid,attempts,updated_at FROM watchlist_admission_pending WHERE state='superseded' ORDER BY first_seen_version, lid LIMIT ?",[size]);
+ }catch{return {ok:false,reason:'unavailable'};}
+ const room=Math.max(0,LIMITS.pendingCap-LEAVE_SUPERSEDED_RESERVE-pendingNow);
+ const take=superseded.slice(0,Math.min(size,room));
+ let reopened=0;
+ const stamp=iso(now);
+ for(const row of take){
+  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
+   ["UPDATE watchlist_admission_pending SET state='pending', next_retry_at=NULL, updated_at=? WHERE lid=? AND state='superseded' AND attempts=? AND updated_at=?",[stamp,row.lid,Number(row.attempts),row.updated_at]],
+   [FENCE,[]]]);
+  if(outcome==='ok')reopened++;
+  else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};
+ }
+ return {ok:true,reopened,room,seen:superseded.length};
+}
+// Historical writer: leave no longer calls this (ADR 0264). The enum value remains for leftover rows; a returning add still reopens `superseded` through the promotion insert. -> {ok:true} | {ok:false,reason}
 export async function supersedeAdmissions(source,{lids,now=Date.now()},ctx={}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};

@@ -54,11 +54,69 @@ export function countingEnv(env){
 //             any other scope holds (the projection lags its authority by design).
 //  available  true: a member of the pinned PUBLISHED EPG generation; false: the pinned generation is readable and the Film is not in it; null: no readable pinned generation.
 // AIR-811 (ADR 0244 decision 5, owner choice O-1b): with `universal` on, the facts are THREE-VALUED and scope-independent.
-//  personal   true: a `watchlist_film` row, a `film_rated_admission` row or a KNOWN unsettled ADR 0232 occurrence of the Film. false only when `watchlist_film`, `film_rated_admission` and the occurrence summary were ALL readable
-//             and hold no row (a proven absent acknowledgement capability is a readable absence; a partial, unreadable or truncated summary is unknown). Otherwise null (unknown).
+//  personal   true: a `watchlist_film` row, a `film_rated_admission` row, a KNOWN unsettled ADR 0232 occurrence of the Film, or (ADR 0264 option A) a Watchlist add observation while core is not yet usable.
+//             false only when every table that could hold those facts was readable and holds none, or when (1)–(3) are absent and the only remaining add observation is for a Film whose core is already usable.
+//             An unreadable add-observation source is unknown. Otherwise null (unknown).
 //  available  unchanged: true or false from the pinned generation, null when it is not readable.
 //  `occurrences` is the outcome of the injected reader: {state:'absent'} | {state:'present', films:Set, complete} | {state:'unknown'} | null (no reader: unknown). Membership rows are not read and `cohorts` is empty: the cohort is a
 //  retained index key and no input of the class.
+const NO_SUCH_TABLE=/no such table/i;
+async function optionalTable(handle,sql,params){
+ try{return {ok:true,rows:await many(handle,sql,params)};}
+ catch(error){return NO_SUCH_TABLE.test(String(error?.message||error?.cause?.message||error))?{ok:true,rows:[],absent:true}:{ok:false,rows:[]};}
+}
+// ADR 0264 clause (4): indexed Watchlist add observation of a Film (letterboxd claim ⋈ ledger first-seen or change-row `added`). I7 listing evidence stays on the G1 Worker probe allowlist and is not named here. An unreadable source is unknown, never absent.
+async function watchlistAddObservation(handle,filmIds){
+ const json=JSON.stringify(filmIds);
+ let claims;
+ try{claims=await many(handle,"SELECT film_id, value AS lid FROM film_external_id WHERE scheme='letterboxd' AND trusted=1 AND conflicting=0 AND film_id IN (SELECT value FROM json_each(?))",[json]);}
+ catch{return {ok:false,films:new Set()};}
+ if(!claims.length)return {ok:true,films:new Set()};
+ const lids=JSON.stringify([...new Set(claims.map(row=>row.lid))]);
+ const [ledger,changed]=await Promise.all([
+  optionalTable(handle,"SELECT lid FROM watchlist_admission_pending WHERE lid IN (SELECT value FROM json_each(?))",[lids]),
+  optionalTable(handle,"SELECT DISTINCT lid FROM watchlist_change WHERE kind='added' AND lid IN (SELECT value FROM json_each(?))",[lids]),
+ ]);
+ if(!ledger.ok||!changed.ok){
+  const known=new Set();
+  if(ledger.ok)for(const row of ledger.rows)known.add(row.lid);
+  if(changed.ok)for(const row of changed.rows)known.add(row.lid);
+  return {ok:false,films:new Set(claims.filter(row=>known.has(row.lid)).map(row=>row.film_id))};
+ }
+ const observed=new Set([...ledger.rows.map(row=>row.lid),...changed.rows.map(row=>row.lid)]);
+ return {ok:true,films:new Set(claims.filter(row=>observed.has(row.lid)).map(row=>row.film_id))};
+}
+// Indexed usable-core states for clause (4). `ready` ends the add-observation live window; `unsettled` is unknown; anything else keeps personal true.
+async function addObservationCoreStates(handle,filmIds){
+ const states=new Map();
+ if(!filmIds.length)return {ok:true,states};
+ try{
+  const json=JSON.stringify(filmIds);
+  const [claims,coreRows,metadata]=await Promise.all([
+   many(handle,"SELECT DISTINCT film_id FROM film_external_id WHERE film_id IN (SELECT value FROM json_each(?)) AND trusted=1 AND conflicting=0 AND scheme IN ('tmdb','letterboxd')",[json]),
+   many(handle,"SELECT film_id,status FROM catalog_enrichment_state WHERE part='core' AND film_id IN (SELECT value FROM json_each(?))",[json]),
+   many(handle,"SELECT film_id,year,runtime,synopsis,poster,url,genres_json FROM film_metadata WHERE film_id IN (SELECT value FROM json_each(?))",[json]),
+  ]);
+  const aliased=new Set(claims.map(row=>row.film_id));
+  const coreOf=new Map();
+  for(const row of coreRows){if(!coreOf.has(row.film_id))coreOf.set(row.film_id,[]);coreOf.get(row.film_id).push({status:row.status});}
+  const metaOf=new Map(metadata.map(row=>[row.film_id,row]));
+  const fieldsOf=meta=>{
+   const out={};
+   for(const name of ['year','runtime','synopsis','poster','url']){const value=meta?.[name];out[name]=value===null||value===undefined?{status:'unknown'}:{status:'present',value};}
+   let genres;try{genres=meta?JSON.parse(meta.genres_json):undefined;}catch{genres=undefined;}
+   out.genres=genres===undefined||genres===null?{status:'unknown'}:{status:'present',value:genres};
+   return out;
+  };
+  for(const id of filmIds){
+   const rows=coreOf.get(id)||[],fields=fieldsOf(metaOf.get(id));
+   const usable=['year','runtime','synopsis','poster','url','genres'].some(name=>fields[name]?.status==='present'&&usableCoreField(name,fields[name].value));
+   const terminal=rows.filter(row=>row.status==='complete'||row.status==='complete_with_gaps');
+   states.set(id,usableCoreReadiness({stableAlias:aliased.has(id),core:{rows:usable&&terminal.length?terminal:rows},fields}).state);
+  }
+  return {ok:true,states};
+ }catch{return {ok:false,states};}
+}
 export async function relevanceFacts(env,filmIds,{universal=false,occurrences=null}={}){
  const handle=database(env);
  const facts=new Map(filmIds.map(id=>[id,{personal:null,available:null,cohorts:new Set()}]));
@@ -81,7 +139,14 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
  const positive=new Set([...watch.rows,...rated.rows].map(row=>row.film_id));
  for(const id of filmIds)if(occurrenceFilms.has(id))positive.add(id);
  const occurrenceReadable=occurrences?.state==='absent'||(occurrences?.state==='present'&&(occurrences.complete===true||looked?.complete===true));
- const negativeReadable=watch.ok&&rated.ok&&scopes.ok&&(!universal||occurrenceReadable); // a "not personal" claim needs every source of personal facts to have been readable
+ let addObs={ok:true,films:new Set()},coreStates={ok:true,states:new Map()};
+ if(universal){
+  addObs=await watchlistAddObservation(handle,filmIds);
+  const needCore=[...addObs.films].filter(id=>!positive.has(id));
+  if(needCore.length)coreStates=await addObservationCoreStates(handle,needCore);
+ }
+ const clause4Readable=addObs.ok&&coreStates.ok;
+ const negativeReadable=watch.ok&&rated.ok&&scopes.ok&&(!universal||(occurrenceReadable&&clause4Readable)); // a "not personal" claim needs every source of personal facts to have been readable
  const held=new Map();
  for(const row of scopes.rows){if(!held.has(row.film_id))held.set(row.film_id,new Set());held.get(row.film_id).add(row.scope);}
  // The PUBLISHED EPG programme facts of the pinned generation. null: the authority or its members are unreadable, not pinned to a D1 generation, or the generation is not open (a projection or authority lag is unknown, never a negative).
@@ -93,7 +158,12 @@ export async function relevanceFacts(env,filmIds,{universal=false,occurrences=nu
  for(const id of filmIds){
   const fact=facts.get(id),scopeSet=held.get(id)||new Set();
   if(universal){
-   fact.personal=positive.has(id)?true:(negativeReadable?false:null);
+   if(positive.has(id))fact.personal=true;
+   else if(addObs.films.has(id)){
+    const core=coreStates.states.get(id);
+    fact.personal=core==='ready'?false:(core==='unsettled'||core==null?null:true);
+    if(fact.personal===false&&!negativeReadable)fact.personal=null;
+   }else fact.personal=negativeReadable?false:null;
   }else{
    for(const scope of scopeSet)fact.cohorts.add(scope==='c3a'?'history':'live');
    if(!scopeSet.size)fact.cohorts.add('live'); // an unreadable or empty membership is live by default

@@ -32,7 +32,7 @@ AGENTS.md already says every **admitted** Film enters lifecycle and membership i
 
 Leaving the current Watchlist snapshot does not cancel LID-first admission work. A Watchlist **add observation** is a personal-radar fact: after the Film exists, Catalog Enrichment treats it as `personal=true` / `live` at least until core is usable. Current membership remains a filter, not the catalog boundary and not the admission-work boundary.
 
-Acceptance of this record authorizes implementation of the agreed scope. It authorizes no production write, forced Sync, Watchlist edit, S8c activation, flag, Task, Access change or other named operation. Live runtime stays as today until that implementation is delivered.
+Acceptance of this record authorizes implementation of the agreed scope. AIR-974 delivers that runtime. It authorizes no production write, forced Sync, Watchlist edit, S8c activation, flag, Task, Access change or other named operation.
 
 ### 1. Keep `watchlist_admission_pending` after leave (ADR 0186 decision 5)
 
@@ -78,7 +78,7 @@ This record amends only:
 3. **ADR 0241 decision 9** wording only: source eligibility for LID-first work is the pending ledger, not current membership. Fail-closed and listed Producer targets stay.
 4. **AGENTS.md Canonical Film**, the priority sentence named in decision 4.
 
-The ADR registry and the `Amended by` notes on those records are updated in this documentation delivery. Current-runtime descriptions stay accurate until the implementation is delivered.
+The ADR registry and the `Amended by` notes on those records are updated in this documentation delivery. Current-runtime descriptions match the AIR-974 implementation.
 
 ### 6. What is not decided here
 
@@ -100,21 +100,19 @@ No runtime code, schema, migration, flag, Scheduled Task, backfill, import, cuto
 - Removal remains membership-only (O3). Ratings enqueue still runs. Catalog Film, once admitted, is not deleted.
 - `superseded` on the admission ledger stops being written by leave. Historical leave-superseded rows are reopened as `pending` by the implementation. Identity-inventory `history` for `superseded` remains valid for any leftover historical rows.
 - Leave-superseded rows that stay `pending` (and historical rows the implementation reopens) occupy ADR 0186's `pending` cap. Reopen must not fill the cap and then refuse new Watchlist promotions (`admission_ledger_full`) without a visible, bounded plan. Exact reopen batch shape is engineering.
-- Until implementation is delivered, live Sync still supersedes pending on remove.
-
 ## Recovery and migration boundary
 
-This record writes no data and changes no runtime. Implementation is a later delivery on the existing Letterboxd admission and Catalog Enrichment paths. A code revert would not undo Films admitted after a later live delivery, nor restore `superseded` on rows the implementation reopened. No flag, migration or production operation is authorized here.
+AIR-974 implements the agreed paths on existing Letterboxd admission and Catalog Enrichment code. A code revert would not undo Films admitted after a later live delivery, nor restore `superseded` on rows the implementation reopened. No flag, migration or production operation is authorized here.
 
 ## Evidence
 
 - **Product direction:** owner decisions of 20 December 2026 on AIR-974: (1) keep `watchlist_admission_pending` after leave; (2) Watchlist add observation keeps personal / live enrichment until core is usable (0244 A). Durable card: [AIR-974](https://trello.com/c/XAatOgZp).
 - **ADR Accept:** [Product Owner Accept](https://github.com/vladimino/iptv-watchlist/pull/1758#issuecomment-7885976942), 2026-12-20, keep pending after leave and 0244 option A.
 - **Binding drop rule:** ADR 0186 decision 5, bullet Superseded; runtime `removal_enqueue` → `supersedeAdmissions`.
-- **Implementation:** not started. This PR is documentation only.
+- **Implementation:** AIR-974 runtime (`removal_enqueue` no longer calls `supersedeAdmissions`; `reopenLeaveSuperseded`; `relevanceFacts` clause 4). No production write.
 - **Dated verification:** not recorded. No production admission of the control lid is claimed.
-- **Uncertainty:** listing-evidence capability may still be `capture` rather than `sealed`; the implementation derives the add observation from whichever indexed Watchlist facts are readable (ledger, change rows, listing evidence) and treats an unreadable source as unknown, never absent.
+- **Uncertainty:** listing-evidence capability may still be `capture` rather than `sealed`; Catalog Enrichment derives the add observation from the admission ledger and `watchlist_change` `added` rows, not from I7 listing evidence (G1 Worker probe allowlist). An unreadable source is unknown, never absent.
 
 ## Follow-ups
 
-- Implementation after Accept: stop supersede on `removal_enqueue`, reopen leave-superseded pending rows, derive `personal` clause (4). Natural Letterboxd slot acceptance on AIR-974. S8c, Watchlist edits and forced runs stay out of scope.
+- Natural Letterboxd slot acceptance on AIR-974 for control lid `3mQy`. S8c, Watchlist edits and forced runs stay out of scope.

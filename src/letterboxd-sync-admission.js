@@ -1,9 +1,9 @@
-// AIR-570 / ADR 0186 decision 5, AIR-599 / ADR 0207 decision 4b. The bounded admission step for the Letterboxd ids a promoted snapshot added: each due row of the durable ledger
+// AIR-570 / ADR 0186 decision 5, AIR-599 / ADR 0207 decision 4b, AIR-974 / ADR 0264. The bounded admission step for the Letterboxd ids a promoted snapshot added: each due row of the durable ledger
 // (`watchlist_admission_pending`) is resolved with the existing same-run identity check (ADR 0166 generalized to Watchlist ids: the Letterboxd film page and the TMDB movie must agree, only a
 // unanimous result admits a Film, a title or year alone never does), at most three per step, oldest first-seen version first (the queue position, never changed by a retry).
 // AIR-599: ONE retry policy for both callers of the check. The check returns an explicit outcome for every id; this step charges nothing itself. The attempt count lives only in the shared Diary
 // entry: the ledger COPIES the entry's `attempts` and next retry time from the outcome (idempotent, so a restart between the check and the settle charges nothing twice). A row ends only when it is
-// resolved, superseded (the id left the Watchlist) or at the attempt cap (`terminal`, visible, it waits for the owner). Age no longer ends a row: a row pending longer than AGE_REPORT_MS is REPORTED
+// resolved or at the owner `terminal` (`owner_dismissed`). Leaving the current snapshot does not cancel pending (ADR 0264). Age no longer ends a row: a row pending longer than AGE_REPORT_MS is REPORTED
 // (`overdue`), not terminated. The membership is never rolled back by an admission failure. Collaborators are injected: the ledger repository and the identity bridge.
 // AIR-673 / ADR 0217 decision 9: the typed `resolvedBy` of a Watchlist id admitted as a lid-only Film.
 export const LID_ONLY_RESOLVED_BY = 'identity:lid_only';
@@ -33,6 +33,8 @@ export function admissionStep({repository, identity, epochGuard, fenceEnv = env 
     if (!guards) return {resolved: 0, pending: null, terminal: 0, error: 'epoch_guard_absent'};
     // ADR 0252 decision 10: a legacy terminal row of an id still on the Watchlist is reopened lazily (one per step, fenced on its token and the Sync epoch) and then shares the selection fairly with the healthy due rows.
     if (exclude.length === 0 && typeof repository.reopenLegacyTerminal === 'function') await repository.reopenLegacyTerminal(ctx.env, {now, limit: 1}, {guards}).catch(() => null);
+    // ADR 0264: historical leave-superseded rows become pending again without a Watchlist edit, bounded under the pending cap.
+    if (exclude.length === 0 && typeof repository.reopenLeaveSuperseded === 'function') await repository.reopenLeaveSuperseded(ctx.env, {now}, {guards}).catch(() => null);
     const due = await repository.dueAdmissions(ctx.env, {now, limit: Math.min(limit, STEP_LIMIT), exclude, overdueBefore: new Date(now - AGE_REPORT_MS).toISOString()});
     if (!due.ok) return {resolved: 0, pending: null, terminal: 0, error: 'ledger_unreadable'};
     const counts = emptyCounts();
