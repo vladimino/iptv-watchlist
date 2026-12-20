@@ -65,7 +65,7 @@ export async function readAuthority(source){
  const db=database(source);
  const standin=source?.WATCHLIST_DB_OPTIONAL==='standin';
  if(!db||typeof db.prepare!=='function')return standin?{state:'legacy'}:{state:'closed',reason:'contradiction'};
- // AIR-903. Finds `composeWatchlistRead` / `watchlistStill` pin through this function. sqlite_master IN of the
+ // AIR-903. Finds `pinWatchlistForFinds` / `watchlistStill` pin through this function. sqlite_master IN of the
  // nine Watchlist tables scans the whole catalogue (~1000 rows_read) on every GET and is the live wrap of a D1
  // 10s-window overload as watchlist_unavailable after the published-EPG pin was bound. The installed production
  // marker is one bound SELECT (authority PK, cas COUNT, LIMIT 1 on each sibling). A missing sibling table

@@ -24,6 +24,7 @@ assert.match(source,/predictionAuthority:predictionScope\?'film_id':'legacy'/);
 assert.match(source,/actorNeedles:availableCreditNeedles/);
 assert.match(source,/directorNeedles:availableCreditNeedles/);
 assert.match(source,/readSealedDocumentAt/);
+assert.match(source,/pinWatchlistForFinds/);
 assert.match(source,/pageTmdbIds/);
 assert.doesNotMatch(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true\}:\{\}/);
 assert.match(source,/function presentAvailablePage\(/);
@@ -327,6 +328,29 @@ for(let n=1;n<=5;n++){
 const watchedGet=await fetchD1Available(watchedFile,watchedIndex);
 assert.equal(watchedGet.status,200,JSON.stringify(watchedGet.body));
 assert.deepEqual(watchedGet.body.films.map(item=>item.id),unwatchedIds,'16 watched floor-passing films do not starve the 5 unwatched');
+assert.equal(watchedGet.sql.filter(text=>/FROM published_epg_document/.test(text)).length,0,'D1 Finds GET does not dump published programme/watchlist JSON');
+assert.equal(watchedGet.sql.filter(text=>/FROM watchlist_member/.test(text)&&!/LIMIT 1/.test(text)).length,0,'D1 Finds GET does not dump watchlist_member');
+
+const listedFile=migrated();
+seedPublishedRun(listedFile);
+const listedIndex={};
+const listedOpen=[];
+for(let n=1;n<=16;n++){
+ const item=film('tmdb_'+(3500+n),3500+n,[archiveSlot],{title:'Listed '+n});
+ insertPageFilm(listedFile,item,5-(n-1)*0.01,[archiveSlot]);
+ listedIndex[item.id]=current();
+}
+sql(listedFile,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES "
+ +Array.from({length:16},(_,i)=>"('tmdb_"+(3501+i)+"','tmdb-"+(3501+i)+"',NULL,NULL,1,0,'2026-12-20T00:00:00.000Z')").join(','));
+for(let n=1;n<=5;n++){
+ const item=film('tmdb_'+(3600+n),3600+n,[archiveSlot],{title:'Unlisted '+n});
+ insertPageFilm(listedFile,item,4.8-(n-1)*0.01,[archiveSlot]);
+ listedIndex[item.id]=current();
+ listedOpen.push(item.id);
+}
+const listedGet=await fetchD1Available(listedFile,listedIndex);
+assert.equal(listedGet.status,200,JSON.stringify(listedGet.body));
+assert.deepEqual(listedGet.body.films.map(item=>item.id),listedOpen,'16 watchlist-fact floor-passing films do not starve the 5 unlisted');
 
 const actorFile=migrated();
 seedPublishedRun(actorFile);

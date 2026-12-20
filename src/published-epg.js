@@ -368,13 +368,16 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
  if(!closed||closed.generation!==generation||closed.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
  return document;
 }
-// GET /api/catalog/available page: filter (96h window, channel, watchlist member, watched/rated,
-// Finds floor, optional genre/actor/director) and sort by predicted rating in one statement, then
-// LIMIT. Period/lastChance are the film lifecycle over those channel-scoped window shows (a ready
-// archive outranks a repeat), not “has a show in that half of the window”. D1 returns the page of
-// film_ids; identity SEARCH of those ids is a later statement. `findsTitleSuppressor` is the only
-// post-LIMIT uniqueness step. Cross-domain reads of `prediction_pointer` / `discovery_admission` /
-// `ratings_view` do not change those domains' authority.
+// GET /api/catalog/available page: filter (96h window, channel, watchlist member, watched/rated
+// or a recorded watchlist fact, Finds floor, optional genre/actor/director) and sort by predicted
+// rating in one statement, then LIMIT. Period/lastChance are the film lifecycle over those
+// channel-scoped window shows (a ready archive outranks a repeat), not “has a show in that half
+// of the window”. D1 returns the page of film_ids; identity SEARCH of those ids is a later
+// statement. `findsTitleSuppressor` is the only post-LIMIT uniqueness step. Cross-domain reads of
+// `prediction_pointer` / `discovery_admission` / `ratings_view` do not change those domains'
+// authority. The GET does not dump the Watchlist snapshot or the published watchlist JSON: current
+// membership is `published_epg_member` plus `ratings_view.watchlist IS NOT NULL` on the show's
+// `film_id` (the same boolean-either-value rule as `catalogWatchlistFact`).
 // Production is DORMANT_SEAM (`predictionAuthority` omitted / `legacy`): JOIN `prediction_pointer`.
 // At the scoped `film_id` route the page SQL keeps window/channel/watchlist/watched/genre/credits
 // and never names a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds
@@ -384,7 +387,7 @@ export const FINDS_PAGE_CAP=80;
 const FINDS_PAGE_TMDB=/^tmdb_([1-9]\d{0,11})$/;
 const FINDS_ARCHIVE_MS=72*3600000;
 const FINDS_LAST_CHANCE_MS=8*3600000;
-const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND (r.watched=1 OR r.actual_rating IS NOT NULL))";
+const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND (r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL))";
 function findsAdmissionJsonEach(field,params,needles){
  params.push(JSON.stringify(needles));
  return ` AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.${field}')='array' THEN json_extract(a.payload_json,'$.${field}') ELSE '[]' END) p, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))='person:'||n.value OR 'person:'||trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(CAST(p.value AS TEXT))=n.value))`;

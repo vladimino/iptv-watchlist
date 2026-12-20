@@ -71,4 +71,13 @@ assert.equal(response.status,503,JSON.stringify(body));
 assert.equal(body.error,'storage_unavailable');
 assert.equal(body.reason,'watchlist_unavailable');
 assert.equal(catalogReads,0,'a refused Watchlist pin must not start the Discovery catalog snapshot');
+
+const workerSrc=fs.readFileSync('src/worker.js','utf8');
+const start=workerSrc.indexOf('async function catalogAvailableRoute');
+const end=workerSrc.indexOf('\nasync function personReaderMark');
+assert.ok(start>0&&end>start);
+const route=workerSrc.slice(start,end);
+assert.match(route,/pinWatchlistForFinds/);
+assert.doesNotMatch(route,/d1Page\?PublishedEpg\.readSealedDocumentAt/);
+assert.doesNotMatch(route,/d1Page[\s\S]{0,80}composeWatchlistRead/);
 console.log('catalog-available watchlist-before-catalog ok');

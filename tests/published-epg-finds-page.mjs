@@ -85,6 +85,12 @@ assert.equal(unwatched.tmdbIds.length,16);
 assert.ok(!unwatched.tmdbIds.some(id=>Number(id)>=1001&&Number(id)<=1016),'watched/rated is excluded in SQL before LIMIT');
 assert.ok(unwatched.tmdbIds.includes('1017'),'the next unwatched floor-passing film enters the page');
 
+sql(file,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('tmdb_1017','tmdb-1017',NULL,NULL,1,0,'2026-12-20T00:00:00.000Z')");
+const listed=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
+assert.equal(listed.tmdbIds.includes('1017'),false,'a recorded watchlist fact is excluded in SQL before LIMIT');
+assert.ok(listed.tmdbIds.includes('1018'),'the next film without a watchlist fact enters the page');
+assert.match(query.sql,/r\.watchlist IS NOT NULL/);
+
 sql(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES "
  +`('tmdb_4002','4002','movie','tmdb:4002',NULL,${q(G1)},1,'current',${q(JSON.stringify({id:'tmdb_4002',tmdbId:'4002',actors:[{id:'tmdb_actor/special',name:'Special'}],directors:[{id:'tmdb_director/1',name:'Director'}],genres:['Драма']}))})`);
 const actorPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,actorNeedles:['tmdb_actor/special','person:tmdb_actor/special'],minRating:4,minProbability:.7,limit:16});

@@ -1119,10 +1119,12 @@ function programmeCatalogProjection(entries){
 // (`alias_id>? ORDER BY alias_id LIMIT 300`). Production is DORMANT_SEAM (`PredictionViewRead.select`
 // answers `{legacy:true}`), so `predictionScope` is null and the live path is this overlay, not the
 // scoped `ratingsOnly` branch. The Film page already reads facts with `RatingsD1.viewItems` and
-// forecasts with `PredictionD1.projectItems` (primary-key IN). Finds uses the same statements for
-// the request's catalog, programme, watchlist and metadata lids that share those TMDB ids. Chunks
-// stay under the ratings-domain 100-parameter cap. A world without `viewItems` keeps `derivedViewIndex`
-// (tests with the R2 fixture seam).
+// forecasts with `PredictionD1.projectItems` (primary-key IN). On the D1 published page path Finds
+// overlays only that page's catalog keys and metadata lids that share those TMDB ids: membership
+// and consumed facts are SQL EXISTS before LIMIT, so the overlay must not IN every programme or
+// Watchlist member. `GET /api/enrichment/view` and the footer still pass the documents they read.
+// Chunks stay under the ratings-domain 100-parameter cap. A world without `viewItems` keeps
+// `derivedViewIndex` (tests with the R2 fixture seam).
 const FINDS_RATINGS_IN=80;
 function findsRatingsOverlayReady(){
  return typeof RatingsD1!=='undefined'&&typeof RatingsD1.viewItems==='function'&&!!RatingsD1.viewItems.length;
@@ -1191,15 +1193,18 @@ async function catalogAvailableRoute(env,request){
   const generationCopy=name=>catalogGenerationCopy(env,publication,pinnedRunId,name);
   const d1Page=publication.authority==='d1'&&!!pinnedRunId&&typeof PublishedEpg.readFindsPage==='function'&&typeof PublishedEpg.readSealedDocumentAt==='function'&&typeof PublishedEpg.completeProgramme==='function';
   // AIR-586: the programme is read first, so the catalog can keep whole only the films that air in it (`availableCatalogProjection`).
-  // On D1 the Finds GET reads the sealed programme (members only) and the page of window shows, not the completed catalogFilms dump.
-  programmeRead=pinnedRunId?(d1Page?PublishedEpg.readSealedDocumentAt(env,pinnedRunId,'programme',publication.generation):generationCopy('programme.json')):loadJSON(env,'programme.json');
+  // On D1 the Finds GET does not dump sealed programme or watchlist members: `readFindsPage` filters
+  // membership and personal facts in SQL, then identity SEARCH is the page TMDB ids. The R2 path
+  // still reads the generation programme document.
+  programmeRead=d1Page?Promise.resolve({runId:pinnedRunId,films:[],stats:{}}):pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
   if(availablePageEmpty(query)){
+   if(d1Page)return json(emptyAvailableAnswer(pinnedRunId,true,now));
    programme=await programmeRead;
    if(pinnedRunId&&(!programme||programme.runId!==pinnedRunId))return json({error:'Programme generation is not in place'},409);
    if(!programme?.runId||!Array.isArray(programme.films))return json({error:'No published programme'},503);
    return json(emptyAvailableAnswer(pinnedRunId||programme.runId,!!pinnedRunId,now));
   }
-  watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
+  watchlistLoad=d1Page?pinWatchlistForFinds(env,wbox):Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
   // A refused view route returns before `others` awaits this read.
   watchlistLoad.catch(()=>{});
   findsStage='prediction';logFindsStage(findsStage,'start');
@@ -1214,10 +1219,9 @@ async function catalogAvailableRoute(env,request){
   const consumerRead=async()=>{logFindsStage('consumers','start');try{const value=await others;logFindsStage('consumers','end');return value;}catch(error){logFindsStage('consumers','error');throw error;}};
   findsStage=null;
   // AIR-903. Do not start the Discovery catalog snapshot until the Watchlist pin settles.
-  // Promise.all with catalogRead queued the bound `watchlist_authority` SELECT behind that scan
-  // and wrapped it as HTTP 503 `watchlist_unavailable` (~10 s) on the live GET. Overlay, listing
-  // evidence and Personal are after this join and are unchanged. A refused pin skips the catalog
-  // snapshot. Same eligibility; only the D1 order changes.
+  // On the D1 page path the pin is authority only (`pinWatchlistForFinds`): it does not dump
+  // `watchlist_member` or the published watchlist JSON. Overlay, listing and Personal are after
+  // this join. A refused pin skips the catalog snapshot.
   [watchlist,profile,titleExclusion]=await consumerRead();
   if(d1Page){
    const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
@@ -1241,7 +1245,7 @@ async function catalogAvailableRoute(env,request){
   metadata=read.records;metaGate=read.gate;
   findsStage='ratings';
   logFindsStage(findsStage,'start');
-  index=await overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{ratingsOnly:!!predictionScope});
+  index=await overlayFindsRatings(env,d1Page?{catalog,programme:{films:[]},watchlist:{films:[]},metadata}:{catalog,programme,watchlist,metadata},{ratingsOnly:!!predictionScope});
   logFindsStage(findsStage,'end');
   findsStage=null;
  }catch(error){
@@ -1382,10 +1386,11 @@ async function presentAvailableTitles(env,answer){
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the
 // page of `published_epg_show` rows (`completedShowsByTmdb` over that page), otherwise from the record's own `shows`. On that D1 path the
-// catalog snapshot is identity SEARCH of the page TMDB ids (`readFindsPage`: window, channel, watchlist member, watched/rated, Finds floor,
-// genre/actor/director, period/lastChance lifecycle over channel-scoped shows in SQL, sort by predicted rating, LIMIT), not the 96h
-// `catalogFilms` dump and not a title-witness UNION ALL. `findsTitleSuppressor` then runs on that page. Uniqueness among the page, rather
-// than among every current admission, is a product fork of ADR 0028/0033. An in-process (R2) copy still keeps non-airing films as the skeleton below.
+// catalog snapshot is identity SEARCH of the page TMDB ids (`readFindsPage`: window, channel, watchlist member, watched/rated or a
+// recorded watchlist fact, Finds floor, genre/actor/director, period/lastChance lifecycle over channel-scoped shows in SQL, sort by
+// predicted rating, LIMIT), not the 96h `catalogFilms` dump, not the Watchlist snapshot, and not a title-witness UNION ALL.
+// `findsTitleSuppressor` then runs on that page. Uniqueness among the page, rather than among every current admission, is a product fork
+// of ADR 0028/0033. An in-process (R2) copy still keeps non-airing films as the skeleton below.
 const AVAILABLE_SKELETON_FIELDS=['id','tmdbId','canonicalIdentity','title','original','aliases','year'];
 // AIR-746 allows 16 named fields; `tmdbId` and `canonicalIdentity` are added by the reader. These are every other catalog property Finds reads
 // (eligibility, policy exclusion, the title suppressor, posters and the response). On the D1 published path shows come from the programme, so the
@@ -2136,6 +2141,19 @@ async function watchlistAuthorityState(env){
  return {state:'closed',reason:gate.reason};
 }
 const watchlistSameGate=(a,b)=>a.state===b.state&&a.writes===b.writes&&a.generation===b.generation;
+// AIR-903. Finds D1 page path: pin Watchlist authority without dumping the current snapshot or the
+// published EPG watchlist JSON. Membership and watchlist facts are SQL EXISTS before LIMIT
+// (`published_epg_member`, `ratings_view.watchlist`). GET /api/watchlist and GET /api/programme keep
+// `composeWatchlistRead`. A refused pin still skips the catalog snapshot.
+async function pinWatchlistForFinds(env,box){
+ const gate=await watchlistAuthorityState(env);
+ if(box)box.gate=gate;
+ if(gate.state==='epg'||gate.state==='legacy')return {films:[]};
+ if(gate.state!=='d1')throw watchlistClosed(gate);
+ if(gate.writes!=='open')throw watchlistError('watchlist_writes_held');
+ await watchlistStill(env,{gate});
+ return {films:[]};
+}
 // The last async boundary of a read route: the marker must still be what the composition saw. A move is a retryable 409, never an answer in the old state.
 // A D1 storage error on this re-read is `watchlist_unavailable` (temporary), not `watchlist_authority_moved`: `watchlistAuthorityState` maps it to `{state:'closed'}`, which is not a generation/writes change.
 async function watchlistStill(env,box){
