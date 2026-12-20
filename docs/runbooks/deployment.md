@@ -37,7 +37,7 @@ Source: `.github/workflows/ci.yml`. The former independent Cloudflare Workers Bu
 4. Deployment credentials belong to GitHub environment `Cloudflare Prod`:
    - Secret: `CLOUDFLARE_API_TOKEN`
    - Variable: `CLOUDFLARE_ACCOUNT_ID`
-5. Deployment concurrency group: `cloudflare-iptv-production`, with `cancel-in-progress: false`. Before publishing, the job verifies that `GITHUB_SHA` still equals the remote `main` HEAD. This prevents common stale deployments, but the freshness check is not atomic with publication.
+5. Deployment concurrency group: `cloudflare-iptv-production`, with `cancel-in-progress: false`. Before publishing, the job verifies that `GITHUB_SHA` still equals the remote `main` HEAD, using the workflow `GITHUB_TOKEN` against the GitHub API (checkout does not persist credentials, and unauthenticated `git ls-remote` is refused from GitHub-hosted runners). This prevents common stale deployments, but the freshness check is not atomic with publication.
 6. Before Wrangler starts, the job verifies the account token and the settings of Worker `iptv`. It prints the HTTP status and a short classification, not response bodies. A non-200 response or a network error stops the job before deploy.
 7. `cloudflare/wrangler-action@v4` uses Wrangler 4.151.1 and `deploy --message`. Cloudflare release descriptions are:
    - Normal commit: commit subject
