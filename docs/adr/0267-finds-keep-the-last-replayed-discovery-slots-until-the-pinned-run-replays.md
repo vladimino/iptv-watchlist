@@ -1,9 +1,9 @@
 # ADR 0267: Finds keep reading the last replayed Discovery slots until the pinned run has replayed its own
 
-**Status:** Proposed  
-**Original decision date:** 2026-12-20 (product outcome only; the mechanism is not yet accepted)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-20 (Europe/Madrid); selected option A, decisions 1 to 6  
 **Recorded at:** 2026-12-20  
-**Approval source:** not documented for the mechanism. The Product Owner chose the outcome on 2026-12-20 on [AIR-976](https://trello.com/c/BNpy4TFL): a *transparent* switch, where the previous Discovery showings stay visible until the new ones replace them and there is no window of "programme exists, Finds empty". The Owner Accept of this ADR (including the qualifications below) is pending and is the merge gate.  
+**Approval source:** the Product Owner's explicit acceptance in chat of option A, decisions 1 to 6, including the qualifications of ADR 0142 decisions 2, 10, 11, 12 and 13, recorded by the Delivery Controller in the [owner decision of 2026-12-20](https://github.com/vladimino/iptv-watchlist/pull/1778#issuecomment-7892353257) on [AIR-976](https://trello.com/c/BNpy4TFL). The decision covers the [reviewed design](https://github.com/vladimino/iptv-watchlist/pull/1778#pullrequestreview-6431833682) with the [agreed corrections](https://github.com/vladimino/iptv-watchlist/pull/1778#issuecomment-7892315824). Acceptance authorizes compatible implementation, tests, documentation and ordinary delivery. Migration number assignment and production apply need separate owner decisions. No backfill, forced run, flag change, cutover or production data operation is authorized.  
 **Related work:** [AIR-976](https://trello.com/c/BNpy4TFL); [ADR 0142](0142-epg-owned-generation-addressed-discovery-slots.md) / [AIR-480](https://trello.com/c/ZS0Xdrlq); [ADR 0175](0175-epg-priority-holds-until-run-complete.md) / [AIR-539](https://trello.com/c/2eYDrWBS); [evidence 20 Dec 2026](../evidence/discovery/air-976-pin-empties-finds-2026-12-20.md)  
 **Supersedes:** None. It **qualifies** decisions 2, 10, 11, 12 and 13 of ADR 0142 where they say that a reader sees the assigned rows of the pinned run only: decision 2 (a slot is a Film when a row exists for its address in the run), decision 10 (old rows are never read through the new pointer), decisions 11 and 12 (the completed read) and decision 13 (availability comes from the slots of the run). It does **not** qualify ADR 0175.  
 **Superseded by:** None

@@ -10,6 +10,6 @@ Dated observation recorded from the [AIR-976 registration comment](https://trell
 | `GET /api/catalog/available` | 200, `films: 0`; `catalogFilms` empty |
 | Canonical Film and predictions | not erased |
 
-Reading: [ADR 0142](../../adr/0142-epg-owned-generation-addressed-discovery-slots.md) per-run slots and [ADR 0175](../../adr/0175-epg-priority-holds-until-run-complete.md) admission after the certificate make the pinned run's discovery slots empty until replay. Mechanism: [ADR 0267](../../adr/0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md) (Proposed).
+Reading: [ADR 0142](../../adr/0142-epg-owned-generation-addressed-discovery-slots.md) per-run slots and [ADR 0175](../../adr/0175-epg-priority-holds-until-run-complete.md) admission after the certificate make the pinned run's discovery slots empty until replay. Mechanism: [ADR 0267](../../adr/0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md) (Accepted).
 
 Not established here: the replay duration of generation 544 and the moment Finds filled again. Acceptance evidence is added on the natural next pin.

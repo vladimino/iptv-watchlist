@@ -1,7 +1,7 @@
-// AIR-976 (ADR 0267, Proposed). Offline checks and measurement on the real migration chain. Usage: node scripts/air-976-carry-over-measure.mjs
+// AIR-976 (ADR 0267, Accepted). Offline checks and measurement on the real migration chain. Usage: node scripts/air-976-carry-over-measure.mjs
 // It prints one JSON report and exits non-zero when an assertion fails. Local SQLite only; no production state; it writes only a temporary database. Times are local
 // stand-in times, not D1 times: the plans, row counts and assertions are the evidence. The column `discovery_replayed_at` is added to the TEMPORARY database by an ALTER
-// that stands in for the proposed migration; no migration file exists and none is proposed here.
+// that stands in for the migration that implementation will propose; no migration file exists and none is proposed here.
 //
 //  1. read cost: the shipped Finds page statement against the single-statement carry-over read, for B empty, half filled and complete (7 000 slots in A);
 //  2. consistency: the two-statement read loses every show when B takes the free addresses between the statements (review finding 1); the single statement cannot;
