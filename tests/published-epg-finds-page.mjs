@@ -82,5 +82,16 @@ await assert.rejects(()=>PublishedEpg.readFindsPage(env,{programmeRunId:G1,gener
 
 const capped=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:8000});
 assert.equal(capped.limit,PublishedEpg.FINDS_PAGE_CAP);
+assert.equal(query.predictionAuthority,'legacy');
+assert.match(query.sql,/(?<!film_)prediction_pointer/);
+
+const filmIdQuery=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:16,predictionAuthority:'film_id'});
+assert.equal(filmIdQuery.predictionAuthority,'film_id');
+assert.match(filmIdQuery.sql,/INDEXED BY published_epg_show_by_generation/);
+assert.match(filmIdQuery.sql,/film_prediction_pointer/);
+assert.match(filmIdQuery.sql,/film_prediction_version/);
+assert.doesNotMatch(filmIdQuery.sql,/(?<!film_)prediction_pointer/);
+assert.match(filmIdQuery.sql,/ORDER BY MAX\(v\.predicted_rating\) DESC/);
+assert.equal(filmIdQuery.params.at(-1),16);
 
 console.log('published-epg-finds-page ok');

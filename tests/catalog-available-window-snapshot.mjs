@@ -20,6 +20,7 @@ assert.match(source,/function availableOnChannel\(/);
 assert.match(source,/availableOnChannel\(show,query\?\.channels\)/);
 assert.match(source,/titleWitness:false/);
 assert.match(source,/PublishedEpg\.readFindsPage/);
+assert.match(source,/predictionAuthority:predictionScope\?'film_id':'legacy'/);
 assert.match(source,/readSealedDocumentAt/);
 assert.match(source,/pageTmdbIds/);
 assert.doesNotMatch(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true\}:\{\}/);

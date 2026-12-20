@@ -1199,7 +1199,7 @@ async function catalogAvailableRoute(env,request){
   [watchlist,profile,titleExclusion]=await consumerRead();
   if(d1Page){
    const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
-   const page=await PublishedEpg.readFindsPage(env,{programmeRunId:pinnedRunId,generation:publication.generation,from,to,now,channels:query.channels?[...query.channels]:null,genreNeedles:availableGenreNeedles(query.genres),period:query.period,lastChanceOnly:query.lastChanceOnly,minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),limit:availablePageSqlLimit(query)});
+   const page=await PublishedEpg.readFindsPage(env,{programmeRunId:pinnedRunId,generation:publication.generation,from,to,now,channels:query.channels?[...query.channels]:null,genreNeedles:availableGenreNeedles(query.genres),period:query.period,lastChanceOnly:query.lastChanceOnly,minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),limit:availablePageSqlLimit(query),predictionAuthority:predictionScope?'film_id':'legacy'});
    pageTmdbIds=page.tmdbIds;
    programme=PublishedEpg.completeProgramme(programme,page.shows);
   }
