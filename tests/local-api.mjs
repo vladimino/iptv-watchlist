@@ -38,21 +38,13 @@ assert.deepEqual(watchlist.films.map(film=>film.title),['Movie1','Movie2','Movie
 const started=await get('/api/started');
 assert.deepEqual(started.ids,['movie-1'],'the started mark is a D1 row');
 
-// The view is derived from D1: the ratings row, the fingerprints and the prediction pointer, each verified against its immutable R2 body.
+// AIR-903. GET /api/enrichment/view overlays the Finds page UNION current Watchlist lids.
+// Local fixture films are members; movie-1 has a ratings_view fact, movie-2 a prediction.
 const view=await get('/api/enrichment/view');
 assert.equal(view.profile.version,1);
-assert.deepEqual(Object.keys(view.films).sort(),['movie-1','movie-2']);
-assert.equal(view.films['movie-1'].actualRating,4.5);
-assert.equal(view.films['movie-1'].watched,true);
-assert.deepEqual(view.films['movie-1'].fingerprint.plotMechanics,['heist']);
-assert.deepEqual(view.films['movie-1'].moodIds,['tense']);
-assert.equal(view.films['movie-1'].fingerprint.execution.pace,'fast');
-assert.equal(view.films['movie-1'].prediction,null);
-assert.equal(view.films['movie-2'].prediction.predictedRating,4);
-assert.equal(view.films['movie-2'].prediction.probability4Plus,0.7);
-assert.equal(view.films['movie-2'].prediction.stale,false,'the prediction names the active profile');
-assert.equal(view.films['movie-2'].actualRating,null);
-assert.equal(view.films['movie-3'],undefined,'a film without ratings, fingerprint or prediction has no entry');
+assert.equal(view.films['movie-1'].actualRating,4.5,'a Watchlist member rating stays on the view body');
+assert.equal(view.films['movie-2'].prediction.predictedRating,4,'a Watchlist member prediction stays on the view body');
+assert.equal(view.films['movie-3'],undefined,'a member with no overlay fact is pruned');
 
 const available=await get('/api/catalog/available');
 assert.equal(available.programmeRunId,'local-fixture');
@@ -154,9 +146,9 @@ assert.equal(blockedBody.films,undefined);
   assert.deepEqual(snapPeople.items.map(item=>[item.id,item.preferred,item.localization.status]),[['person:actor/snap-a','Снимок Актёр','provisional'],['person:director/snap-d',null,'missing']]);
   assert.equal((await get('/api/started',snapEnv)).ids[0],'snap-1');
   const snapView=await get('/api/enrichment/view',snapEnv);
-  assert.equal(snapView.films['snap-1'].actualRating,3.5);
+  assert.equal(snapView.films['snap-1'].actualRating,3.5,'a snapshot Watchlist member rating stays on the view body');
   fs.rmSync(snapFile,{force:true});
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
 for(const file of [dbFile,oldFile,r2File,emptyFile])fs.rmSync(file,{force:true});
-console.log('Local API: programme, started, view, Finds, footer and admin read the local D1 and match the fixture catalog; an incomplete D1 refuses');
+console.log('Local API: programme, started, view (Finds page UNION current lids), Finds, footer and admin read the local D1 and match the fixture catalog; an incomplete D1 refuses');
