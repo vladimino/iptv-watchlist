@@ -74,6 +74,8 @@ const sha256Hex=async text=>{
 
 function exclude(list,key,reason){list.push({key,reason});}
 function pending(list,kind,key,reason){list.push({kind,key,reason});}
+function touch(seen,key){if(key)seen.add(key);}
+function lidsEqual(a,b){if(!Array.isArray(a)||!Array.isArray(b)||a.length!==b.length)return false;const left=[...a].map(String).sort(text),right=[...b].map(String).sort(text);return left.every((lid,i)=>lid===right[i]);}
 
 function diaryEntry(lid,raw){
  if(!LID.test(lid)||!isObject(raw))return {error:'malformed_diary_entry'};
@@ -155,31 +157,33 @@ function candidateRow(archiveSha,code,raw){
   sourceAttempts,sourceReason:sourceReason==null?null:String(sourceReason).slice(0,60),enrichmentJson:enrichment};
 }
 
-function planDiary(docs,excluded){
+function planDiary(docs,excluded,seen){
  const key=DOCUMENT_KEYS.diaryIdentity,doc=docs[key];
  const identity=[],backlog=[];
  if(doc==null)return {identity,backlog};
+ touch(seen,key);
  if(!isObject(doc)||doc.schemaVersion!==1||!isObject(doc.films)){exclude(excluded,key,'malformed_diary_identity');return {identity,backlog};}
  const films=doc.films,back=isObject(doc.backlog)&&!Array.isArray(doc.backlog)?doc.backlog:{};
- const seen=new Set();
+ const seenLids=new Set();
  for(const lid of Object.keys(films).sort(text)){
   const row=diaryEntry(lid,films[lid]);
   if(row.error){exclude(excluded,key+'#'+lid,row.error);continue;}
   if(Object.hasOwn(back,lid))throw refuse('freeze_inconsistent','diary lid in both films and backlog: '+lid);
-  identity.push(row);seen.add(lid);
+  identity.push(row);seenLids.add(lid);
  }
  for(const lid of Object.keys(back).sort(text)){
-  if(seen.has(lid))throw refuse('freeze_inconsistent','diary lid in both films and backlog: '+lid);
+  if(seenLids.has(lid))throw refuse('freeze_inconsistent','diary lid in both films and backlog: '+lid);
   const row=backlogEntry(lid,back[lid]);
   if(row.error){exclude(excluded,key+'#backlog:'+lid,row.error);continue;}
   backlog.push(row);
  }
  return {identity,backlog};
 }
-function planArchives(docs,excluded){
+function planArchives(docs,excluded,seen){
  const archives=[],candidates=[];
  for(const key of Object.keys(docs).sort(text)){
   const m=key.match(RATED_CANDIDATES);if(!m)continue;
+  touch(seen,key);
   const sha=m[1],doc=docs[key];
   if(!isObject(doc)||typeof doc.archiveSha256!=='string'||doc.archiveSha256!==sha||!HEX64.test(sha)){exclude(excluded,key,'malformed_rated_candidates');continue;}
   const generatedAt=optIso(doc.generatedAt,'generatedAt');
@@ -201,15 +205,15 @@ function planArchives(docs,excluded){
  return {archives,candidates};
 }
 function chunkNo(raw){const n=Number(raw);return Number.isInteger(n)&&n>=0&&n<=10000?n:null;}
-async function planChunks(docs,excluded,pendingList){
+async function planChunks(docs,excluded,pendingList,seen){
  const intents=[],items=[],itemFacts=[],receipts=[];
  const intentBy=new Map(),receiptBy=new Map(),matchedReceipt=new Set();
  for(const key of Object.keys(docs).sort(text)){
-  if(CHUNK_CANDIDATES.test(key)){exclude(excluded,key,'candidates_json_no_table');continue;}
+  if(CHUNK_CANDIDATES.test(key)){touch(seen,key);exclude(excluded,key,'candidates_json_no_table');continue;}
   let m=key.match(CHUNK_INTENT);
-  if(m){intentBy.set(m[1]+'|'+m[2],{key,sha:m[1],chunk:m[2],doc:docs[key]});continue;}
+  if(m){touch(seen,key);intentBy.set(m[1]+'|'+m[2],{key,sha:m[1],chunk:m[2],doc:docs[key]});continue;}
   m=key.match(CHUNK_RECEIPT);
-  if(m)receiptBy.set(m[1]+'|'+m[2],{key,sha:m[1],chunk:m[2],doc:docs[key]});
+  if(m){touch(seen,key);receiptBy.set(m[1]+'|'+m[2],{key,sha:m[1],chunk:m[2],doc:docs[key]});}
  }
  for(const [id,intent] of [...intentBy.entries()].sort(([a],[b])=>text(a,b))){
   const doc=intent.doc,n=chunkNo(intent.chunk);
@@ -226,13 +230,14 @@ async function planChunks(docs,excluded,pendingList){
   if(!isObject(rdoc)||rdoc.archiveSha256!==intent.sha||rdoc.itemsHash!==doc.itemsHash||!Array.isArray(rdoc.entries)||!rdoc.entries.length){exclude(excluded,receipt.key,'malformed_receipt');exclude(excluded,intent.key,'malformed_receipt');continue;}
   const committedAt=optIso(rdoc.committedAt,'committedAt');
   if(!committedAt){exclude(excluded,receipt.key,'malformed_receipt');continue;}
-  const lids=Array.isArray(doc.films)?doc.films.map(String):rdoc.entries.map(e=>e?.lid).filter(Boolean);
-  if(lids.length!==rdoc.entries.length){exclude(excluded,receipt.key,'intent_receipt_count_mismatch');continue;}
-  const seen=new Set();let conflicts=0,bad=false;
+  const intentLids=Array.isArray(doc.films)?doc.films.map(String):null;
+  const receiptLids=rdoc.entries.map(e=>e?.lid).filter(lid=>lid!=null);
+  if(!lidsEqual(intentLids,receiptLids)){exclude(excluded,intent.key,'intent_receipt_lid_mismatch');exclude(excluded,receipt.key,'intent_receipt_lid_mismatch');continue;}
+  const seenLids=new Set();let conflicts=0,bad=false;
   const plannedItems=[];
   for(const entry of rdoc.entries){
-   if(!isObject(entry)||!LID.test(entry.lid)||seen.has(entry.lid)){exclude(excluded,receipt.key+'#'+(entry?.lid||'?'),'malformed_receipt_entry');bad=true;continue;}
-   seen.add(entry.lid);
+   if(!isObject(entry)||!LID.test(entry.lid)||seenLids.has(entry.lid)){exclude(excluded,receipt.key+'#'+(entry?.lid||'?'),'malformed_receipt_entry');bad=true;continue;}
+   seenLids.add(entry.lid);
    const conflict=!!entry.conflict;if(conflict)conflicts++;
    const filmId=entry.filmId&&FILM_ID.test(entry.filmId)?entry.filmId:null;
    const planned={lid:entry.lid,reconstructedFrom:'receipt',factKey:entry.factKey??null,conflict,filmId};
@@ -263,9 +268,10 @@ async function planChunks(docs,excluded,pendingList){
  for(const [id,leftover] of receiptBy)if(!matchedReceipt.has(id))exclude(excluded,leftover.key,'receipt_without_intent');
  return {intents,items,itemFacts,receipts};
 }
-async function planManifest(docs,excluded){
+async function planManifest(docs,excluded,seen){
  const key=DOCUMENT_KEYS.documentsManifest,doc=docs[key];
  if(doc==null)return {manifest:null,keys:[],translated:false};
+ touch(seen,key);
  if(!isObject(doc)||doc.schemaVersion!==1||doc.complete!==true||!Array.isArray(doc.keys)){exclude(excluded,key,'malformed_documents_manifest');return {manifest:null,keys:[],translated:false};}
  const extracted=[];
  for(const entry of doc.keys){
@@ -279,9 +285,10 @@ async function planManifest(docs,excluded){
  const manifestId=typeof doc.manifestId==='string'&&doc.manifestId.length&&doc.manifestId.length<=200?doc.manifestId:'documents-manifest';
  return {manifest:{manifestId,schemaVersion:1,complete:1,documentCount:sorted.length,inventorySha256:digest},keys:sorted.map(documentKey=>({manifestId,documentKey})),translated};
 }
-function planExecutor(docs,excluded){
+function planExecutor(docs,excluded,seen){
  const key=DOCUMENT_KEYS.executor,doc=docs[key];
  if(doc==null)return null;
+ touch(seen,key);
  if(!isObject(doc)||!EXECUTOR_MODES.has(doc.mode)||!Number.isInteger(doc.epoch)||doc.epoch<0){exclude(excluded,key,'malformed_executor');return null;}
  if(doc.mode==='switching'&&!EXECUTOR_MODES.has(doc.target||doc.target_mode)){exclude(excluded,key,'malformed_executor');return null;}
  const drain=doc.drain==null?null:doc.drain;
@@ -292,9 +299,10 @@ function planExecutor(docs,excluded){
   changedAt:doc.changedAt==null?null:toIso(doc.changedAt,'changedAt'),
   completedAt:doc.completedAt==null?null:toIso(doc.completedAt,'completedAt')};
 }
-function planOrchestration(docs,excluded){
+function planOrchestration(docs,excluded,seen){
  const key=DOCUMENT_KEYS.orchestration,doc=docs[key];
  if(doc==null)return null;
+ touch(seen,key);
  if(!isObject(doc)||doc.schemaVersion!==1||!isObject(doc.budget)||!Number.isInteger(doc.budget.consecutive)||!Number.isInteger(doc.budget.total)){exclude(excluded,key,'malformed_orchestration');return null;}
  const phase=ORCH_PHASES.has(doc.phase)?doc.phase:'idle';
  const checkpoint=jsonOrNull(doc.checkpoint??null);if(checkpoint===undefined){exclude(excluded,key,'malformed_orchestration');return null;}
@@ -311,9 +319,10 @@ function planOrchestration(docs,excluded){
   nextWakeAt:doc.nextWakeAt==null?null:toIso(doc.nextWakeAt,'nextWakeAt'),
   lastStep:doc.lastStep==null?null:String(doc.lastStep).slice(0,200),doneAt:doc.doneAt==null?null:toIso(doc.doneAt,'doneAt')};
 }
-function planRun(docs,excluded){
+function planRun(docs,excluded,seen){
  const key=DOCUMENT_KEYS.run,doc=docs[key];
  if(doc==null)return null;
+ touch(seen,key);
  if(!isObject(doc)||typeof doc.runId!=='string'||!doc.runId.length||doc.runId.length>80){exclude(excluded,key,'malformed_run');return null;}
  let state=RUN_STATES.has(doc.state)?doc.state:null;
  if(!state){exclude(excluded,key,'malformed_run');return null;}
@@ -345,15 +354,16 @@ function planRun(docs,excluded){
 
 export async function planControlBaseline(bundle){
  if(!bundle||!isObject(bundle.manifest)||!isObject(bundle.documents)||bundle.manifest.complete!==true)throw refuse('plan_invalid','not a control freeze bundle');
- const docs=bundle.documents,excluded=[],pendingList=[];
- if(docs[DOCUMENT_KEYS.migration]!=null)exclude(excluded,DOCUMENT_KEYS.migration,'migration_json_no_table');
- const diary=planDiary(docs,excluded);
- const rated=planArchives(docs,excluded);
- const chunks=await planChunks(docs,excluded,pendingList);
- const manifest=await planManifest(docs,excluded);
- const executor=planExecutor(docs,excluded);
- const orchestration=planOrchestration(docs,excluded);
- const run=planRun(docs,excluded);
+ const docs=bundle.documents,excluded=[],pendingList=[],seen=new Set();
+ if(docs[DOCUMENT_KEYS.migration]!=null){touch(seen,DOCUMENT_KEYS.migration);exclude(excluded,DOCUMENT_KEYS.migration,'migration_json_no_table');}
+ const diary=planDiary(docs,excluded,seen);
+ const rated=planArchives(docs,excluded,seen);
+ const chunks=await planChunks(docs,excluded,pendingList,seen);
+ const manifest=await planManifest(docs,excluded,seen);
+ const executor=planExecutor(docs,excluded,seen);
+ const orchestration=planOrchestration(docs,excluded,seen);
+ const run=planRun(docs,excluded,seen);
+ for(const key of Object.keys(docs).sort(text))if(!seen.has(key))exclude(excluded,key,'unclassified_control_document');
  const runs=run?[run]:[];
  const imported=diary.identity.length+diary.backlog.length+rated.archives.length+rated.candidates.length+chunks.intents.length+
   chunks.items.length+chunks.itemFacts.length+chunks.receipts.length+(manifest.manifest?1:0)+manifest.keys.length+(executor?1:0)+(orchestration?1:0)+runs.length;
@@ -662,6 +672,8 @@ export async function planControlDelta(basePlan,nextPlan){
   executor:diffRows(basePlan.executor?[basePlan.executor]:[],nextPlan.executor?[nextPlan.executor]:[],()=>'1'),
   orchestration:diffRows(basePlan.orchestration?[basePlan.orchestration]:[],nextPlan.orchestration?[nextPlan.orchestration]:[],()=>'1'),
   runs:diffRows(basePlan.runs,nextPlan.runs,r=>r.runId),
+  pending:diffRows(basePlan.pending,nextPlan.pending,r=>r.kind+'|'+r.key),
+  excluded:diffRows(basePlan.excluded,nextPlan.excluded,r=>r.key+'|'+r.reason),
  };
  const blockers=[];
  for(const [name,d] of Object.entries(rows)){

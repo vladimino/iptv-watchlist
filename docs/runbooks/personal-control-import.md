@@ -33,7 +33,7 @@ Rows, in this order (foreign keys and the receipt-count trigger dictate it):
 4. `personal_documents_manifest`, then `personal_documents_manifest_key`.
 5. `personal_executor`, `personal_orchestration`, `personal_sync_run`.
 
-**Sealed chunks.** Intent documents list lids and `itemsHash`, not planned items. A sealed chunk (intent + receipt) is reconstructed from `receipt.entries`: `planned_json` / `item_digest` are derived from that reconstruction; `items_hash` on the intent and receipt stays the document hash. tmdb / identity / admit are not guessed. **Unsealed intents** (no receipt) are `pending`, not imported. `letterboxd/ratings/migration.json` and `chunks/*.candidates.json` have no table and are `excluded`.
+**Sealed chunks.** Intent documents list lids and `itemsHash`, not planned items. A sealed chunk (intent + receipt) is reconstructed from `receipt.entries`: `planned_json` / `item_digest` are derived from that reconstruction; `items_hash` on the intent and receipt stays the document hash. tmdb / identity / admit are not guessed. After Stage C is open, I5b `openImportChunk` answers `sealed` from a matching receipt plus origin/`items_hash` (the legacy envelope) before per-item digest comparison, so a G2 reconstruction is replayable without inventing live identity. Intent `films` and receipt entry lids must be the same sorted set (`intent_receipt_lid_mismatch` otherwise). **Unsealed intents** (no receipt) are `pending`, not imported. `letterboxd/ratings/migration.json` and `chunks/*.candidates.json` have no table and are `excluded`. Every freeze key must land in imported / excluded / pending; an unclassified `letterboxd/imports/**` leftover (including `registry.json`) is `unclassified_control_document`.
 
 **Documents-manifest.** Legacy keys are `{key}` objects; I5b validates a digest over sorted **string** keys. G2 extracts the strings, keeps only moved-document keys (including listed `candidates.json` keys), sorts them, and stores `inventory_sha256` over `JSON.stringify(sorted strings)` so `validateDocumentsManifest` will accept the rows after C flips. A document digest in object form is recorded as `manifestDigestTranslated`.
 
@@ -41,7 +41,7 @@ Rows, in this order (foreign keys and the receipt-count trigger dictate it):
 
 Every statement is a plain `INSERT`. Every batch opens with one guard, an upsert that evaluates to a failing CHECK unless the `personal_guard` singleton **exists**, Personal stage C has no recorded flip (marker row absent, or `closed` with `flip_generation` null) and the legacy ratings authority is `d1`/`open`. The I5b OPEN writers are not invoked.
 
-Accounted but **not imported here:** unsealed intents (`pending`), `migration.json`, `*.candidates.json`, and malformed entries (`excluded`). Reservations, admitting candidates, running leases and provenance are imported as they stand.
+Accounted but **not imported here:** unsealed intents (`pending`), `migration.json`, `*.candidates.json`, unclassified leftover freeze keys (`unclassified_control_document`), and malformed entries (`excluded`). Reservations, admitting candidates, running leases and provenance are imported as they stand.
 
 ## 4. Chunk states and the receipt
 
@@ -60,6 +60,6 @@ There is **no extra receipt table for the G2 run**: the target I5b rows are the 
 
 ## 6. Delta to G3 (verified, nothing applied)
 
-`planControlDelta(basePlan, nextPlan)` classifies keyed rows (diary lid, backlog lid, archive, candidate, intent, item, fact, receipt, manifest key, executor, orchestration, run id). `safeForCatchUp` is false when any already-imported row disappeared. Concurrent adds and in-place changes are reported, not applied. G3 consumes this; this card does not flip.
+`planControlDelta(basePlan, nextPlan)` classifies keyed rows (diary lid, backlog lid, archive, candidate, intent, item, fact, receipt, manifest key, executor, orchestration, run id) and the pending/excluded freeze keys. `safeForCatchUp` is false when any already-imported row **or** a pending/excluded key disappeared (a vanished unsealed intent is `removed_since_baseline` on `pending`). Concurrent adds and in-place changes are reported, not applied. G3 consumes this; this card does not flip.
 
 Offline proof: `tests/personal-control-import.mjs`. Evidence: [AIR-911 offline](../evidence/d1-migration/air-911-personal-control-import-offline-2026-12-20.md).

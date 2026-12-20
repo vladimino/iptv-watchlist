@@ -427,6 +427,8 @@ const HOUR=3600000,MINUTE=60000;
  assert.equal((await sealImportChunk(env,{archiveSha:SHA,chunk:3,manifestId:'documents-manifest',historyAssertions:[assertionB,assertionA],now})).outcome,'already');
  assert.equal((await openImportChunk(env,{archiveSha:SHA,chunk:3,originGeneratedAt:T0,originGeneratedSource:'archive_name',items,now})).outcome,'sealed','a sealed chunk replays only to its exact content');
  await rejects(openImportChunk(env,{archiveSha:SHA,chunk:3,originGeneratedAt:T0,originGeneratedSource:'archive_name',items:[{...items[0],tmdb:'102'},items[1]],now}),'chunk_conflict');
+ sql(w.file,"UPDATE personal_import_chunk_item SET item_digest='"+('0'.repeat(64))+"',tmdb=NULL,identity_kind=NULL,admit=0 WHERE archive_sha256='"+SHA+"' AND chunk_no=3 AND lid='lidA';");
+ assert.equal((await openImportChunk(env,{archiveSha:SHA,chunk:3,originGeneratedAt:T0,originGeneratedSource:'archive_name',items,now})).outcome,'sealed','a matching receipt and items_hash is sealed even when per-item digest differs (G2 reconstruction envelope)');
  assert.equal((await recordChunkItemApplication(env,{archiveSha:SHA,chunk:3,lid:'lidA',filmId:'film:a',facts:appliedFacts,now})).outcome,'sealed');
  assert.throws(()=>sql(w.file,'UPDATE personal_import_receipt SET item_count=99 WHERE chunk_no=3;'),/personal_import_receipt_immutable/);
  // an older planned observation reads back behind a greater stored fact and records as `older`

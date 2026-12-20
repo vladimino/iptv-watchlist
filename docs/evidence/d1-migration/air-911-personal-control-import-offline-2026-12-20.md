@@ -12,7 +12,8 @@ Covered:
 - Accounting `input = imported + duplicate + excluded + pending`. Unsealed intents are pending. `migration.json` and `*.candidates.json` are excluded. Live reservations are imported, not cleared. A finished run with document `phase: diary` is stored as `phase: done` (schema CHECK).
 - Create-only chunks: every statement is a plain `INSERT`, each batch opens with the Stage C never-flipped guard. Package regeneration matches. A swapped `ON CONFLICT` statement fails `verifyPackage`.
 - Scratch apply, whole-package `verifyImported`, replay `already_applied`, Stage C flipped guard writes nothing, `chunk_partial`, lost-reply `applied_after_error`, `out_of_order` before any extra write, `film_missing` when a planned `film_id` has no Film, resume after a prefix.
-- Delta: identical freeze is `safeForCatchUp`; a new diary lid is an add; a vanished imported lid blocks G3.
+- Delta: identical freeze is `safeForCatchUp`; a new diary lid is an add; a vanished imported lid blocks G3; a vanished unsealed intent blocks on `pending`; leftover freeze keys including `registry.json` are `unclassified_control_document`; intent vs receipt lid sets must be identical.
+- After G2 apply, flipping Stage C open, G2-imported sealed rows round-trip I5b `openImportChunk` (`sealed` from receipt + `items_hash`), `readImportChunk` and `validateDocumentsManifest`. A different `items_hash` is still `chunk_conflict`.
 - CLI `--print-reads` / assemble / package; Worker `build.mjs` and `src/worker.js` do not import the modules.
 
 Not proven here: a live production freeze, the L3 import, Time Travel bookmarks, or Stage C flip. Those remain owner-gated and are not authorized by this evidence.

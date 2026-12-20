@@ -7,6 +7,7 @@
 //  D delta: concurrent legacy updates, removals
 //  E CLI and dormancy
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,13 +15,15 @@ import {spawnSync} from 'node:child_process';
 import {sectionDigest} from '../src/personal-baseline.js';
 import {FREEZE_READS,isReadOnlyStatement,assembleFreezeBundle,collectFreezeRaw,rowSetDigest,manifestDigest,DOCUMENT_KEYS,IMPORT_PREFIX} from '../src/personal-control-freeze.js';
 import {planControlBaseline,buildImportPackage,verifyPackage,verifyPlan,classifyChunk,createImportRun,verifyImported,planControlDelta,GUARD_SQL} from '../src/personal-control-import.js';
+import {openImportChunk,readImportChunk,validateDocumentsManifest} from '../src/personal-control.js';
 import {world,markerSql,sql,rows} from './personal-control-support.mjs';
 
 const T=(day,second=0)=>new Date(Date.UTC(2026,0,day,10,0,second)).toISOString();
 const AT='2026-12-20T18:00:00.000Z';
 const hex=ch=>ch.repeat(64);
 const SHA=hex('a');
-const HASH=hex('b');
+const replayItems=[{lid:'eee',facts:{rating:4,watched:true},effectiveOn:{}}];
+const HASH=createHash('sha256').update(JSON.stringify([{lid:'eee',tmdb:null,facts:{rating:4,watched:true},effectiveOn:{}}])).digest('hex');
 const OBS_R=hex('c');
 const OBS_W=hex('d');
 const HASH_OPEN=hex('e');
@@ -29,6 +32,7 @@ const intentKey=`letterboxd/imports/${SHA}/chunks/0.intent.json`;
 const receiptKey=`letterboxd/imports/${SHA}/chunks/0.receipt.json`;
 const openIntentKey=`letterboxd/imports/${SHA}/chunks/1.intent.json`;
 const candidatesKey=`letterboxd/imports/${SHA}/chunks/2.candidates.json`;
+const registryKey='letterboxd/imports/registry.json';
 
 const docRows=(key,value,etag='e1',size=4000)=>{const body=JSON.stringify(value);const out=[];for(let i=0,p=0;i<Math.max(body.length,1);i+=size,p++)out.push({key,part:p,body:body.slice(i,i+size),etag});return out;};
 
@@ -116,6 +120,13 @@ const isWrite=list=>list.some(s=>/INSERT|UPDATE|DELETE/i.test(s.text||s.statemen
  assert.equal(plan.pending.some(p=>p.reason==='unsealed_intent'),true);
  assert.equal(plan.excluded.some(e=>e.reason==='migration_json_no_table'),true);
  assert.equal(plan.excluded.some(e=>e.reason==='candidates_json_no_table'),true);
+ const freezeKeys=Object.keys(bundle.documents);
+ for(const key of freezeKeys){
+  const classified=plan.excluded.some(e=>e.key===key||e.key.startsWith(key+'#'))||plan.pending.some(p=>p.key===key)
+   ||key===DOCUMENT_KEYS.diaryIdentity||key===DOCUMENT_KEYS.documentsManifest||key===DOCUMENT_KEYS.executor
+   ||key===DOCUMENT_KEYS.orchestration||key===DOCUMENT_KEYS.run||key===ratedKey||key===intentKey||key===receiptKey;
+  assert.ok(classified,'freeze key accounted: '+key);
+ }
  assert.equal(plan.runs[0].phase,'done','finished run with phase diary is stored as phase done');
  assert.equal(plan.executor.mode,'external');
  assert.ok(plan.manifest);
@@ -240,6 +251,20 @@ const runFor=(pkg=pkg0,plan=plan0)=>createImportRun(pkg,plan,{packageDigest:pkg.
  assert.equal(receipts.filter(r=>r.outcome==='already_applied').length,k);
  assert.equal((await verifyImported(db,pkg0)).complete,true);
 }
+{ // I5b sealed envelope: G2-imported rows round-trip openImportChunk / readImportChunk / validateDocumentsManifest
+ const {file,db,env}=scratch();
+ await apply(db);
+ sql(file,markerSql('C',{state:'open',generation:1,flip:1}));
+ const sealed=await openImportChunk(env,{archiveSha:SHA,chunk:0,originGeneratedAt:T(1),originGeneratedSource:'archive_name',items:replayItems,now:()=>AT});
+ assert.equal(sealed.outcome,'sealed');
+ const read=await readImportChunk(env,SHA,0);
+ assert.ok(read.receipt);
+ assert.equal(read.intent.items_hash,HASH);
+ assert.equal(read.items[0].lid,'eee');
+ const man=await validateDocumentsManifest(env);
+ assert.ok(man.count>=1);
+ await assert.rejects(openImportChunk(env,{archiveSha:SHA,chunk:0,originGeneratedAt:T(1),originGeneratedSource:'archive_name',items:[{lid:'eee',tmdb:'999',facts:{rating:4,watched:true},effectiveOn:{}}],now:()=>AT}),e=>e.code==='chunk_conflict');
+}
 
 // ================= D delta =================
 {
@@ -255,6 +280,15 @@ const runFor=(pkg=pkg0,plan=plan0)=>createImportRun(pkg,plan,{packageDigest:pkg.
  const gone=await planControlDelta(plan0,drop);
  assert.equal(gone.safeForCatchUp,false);
  assert.ok(gone.blockers.some(b=>b.table==='diaryIdentity'&&b.reason==='removed_since_baseline'));
+ const vanishedPending=await next(docs=>{delete docs[openIntentKey];},'freeze-911-pending');
+ const dPending=await planControlDelta(plan0,vanishedPending);
+ assert.equal(dPending.safeForCatchUp,false);
+ assert.ok(dPending.blockers.some(b=>b.table==='pending'&&b.reason==='removed_since_baseline'));
+ const registry=await next(docs=>{docs[registryKey]={schemaVersion:1,archives:{}};},'freeze-911-registry');
+ assert.equal(registry.excluded.some(e=>e.key===registryKey&&e.reason==='unclassified_control_document'),true);
+ const lids=await next(docs=>{docs[intentKey].films=['zzz'];},'freeze-911-lids');
+ assert.equal(lids.intents.length,0);
+ assert.ok(lids.excluded.some(e=>e.reason==='intent_receipt_lid_mismatch'));
 }
 
 // ================= E CLI and dormancy =================
