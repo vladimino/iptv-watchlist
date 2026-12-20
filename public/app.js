@@ -1976,6 +1976,10 @@ function effectiveConfidence(prediction){
  return value.level;
 }
 function findsStrong(prediction){const confidence=effectiveConfidence(prediction);return !!prediction&&!prediction.stale&&Number.isFinite(prediction.predictedRating)&&prediction.predictedRating>=FINDS_MIN_RATING&&Number.isFinite(prediction.probability4Plus)&&prediction.probability4Plus>=FINDS_MIN_PROBABILITY&&confidence!==''&&confidence!=='low';}
+// The GET already applied `availableStrong` on the model's `confidence` (SQL `prediction_pointer.display_json.confidence`, then the in-process page). A D1 overlay copies `confidenceAssessment` even when it is null or `legacy`/`low`. `findsStrong` then treats that key as the Finds level and would hide every admitted film. «Находки» therefore uses the same model-confidence floor as the route. Similar films still call `findsStrong`.
+function catalogPageStrong(prediction){
+ return !!prediction&&!prediction.stale&&Number.isFinite(prediction.predictedRating)&&prediction.predictedRating>=FINDS_MIN_RATING&&Number.isFinite(prediction.probability4Plus)&&prediction.probability4Plus>=FINDS_MIN_PROBABILITY&&typeof prediction.confidence==='string'&&prediction.confidence!==''&&prediction.confidence!=='low';
+}
 // Contextual finds: every filter a catalog record can answer from its own fields (title search, genres, years, runtime, mechanics,
 // moods, execution, prediction thresholds, last chance, channel and period) is a hard constraint, with the same AND/OR rules as the
 // watchlist grid. Mechanics, moods and execution come only from the record's current fingerprint and prediction. The people search
@@ -2048,7 +2052,7 @@ function findsEligible(film,now=nowMs(),known=watchlistIdentities(),scope=findsS
  const typed=typedPersonalOf(filmEnrichmentItem(film));
  if(typed){if(typedPersonalBucket(typed)!=='new')return false;}
  else if(local&&local.actualRating!==null&&local.actualRating!==undefined)return false;
- if(!findsStrong(film.prediction))return false;
+ if(!catalogPageStrong(film.prediction))return false;
  const avail=findsAvail(film,now,scope);
  if(avail)return findsPeriodAllows(avail.state,scope?.period);
  return findsShows(film,now,scope).length>0;
