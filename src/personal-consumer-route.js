@@ -1,7 +1,7 @@
 // Stage A consumer adoption. The route asks `readPersonalConsumerAuthority` once: `legacy` leaves
 // today's paths untouched, `d1` resolves Film identity and calls the I2 adapters, and `unavailable`
 // is the existing typed fail-closed answer. Identity comes from verified `film_external_id` claims
-// of the Film domain; this module never guesses from titles. Legacy readers stay in place until
+// of the Film domain; this module never guesses from titles and never reads `film_alias`. Legacy readers stay in place until
 // their own retirement. No write.
 import {database,many,readAuthority} from './film-person-authority.js';
 import {readFilm} from './personal-facts.js';
