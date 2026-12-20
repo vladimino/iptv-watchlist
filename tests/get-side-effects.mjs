@@ -78,7 +78,13 @@ for(const recovery of [false,true])for(const path of [...routes].sort()){
  // An existing, empty catalog object: the lookup answers absent. (A missing object is 503, covered by tests/catalog-film.mjs.)
  if(path.startsWith('/api/catalog/film/'))records.set('epg/discovered-films.json',{});
  const response=await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev'+path),env,execution);
- assert(response.status<500,path+' returned '+response.status+': '+await response.clone().text());
+ // AIR-797: GET /api/events is D1-only. This fixture has no EventAuthority / DB, so the route is the explicit 503 and still writes nothing.
+ if(path==='/api/events'){
+  assert.equal(response.status,503,path+' returned '+response.status+': '+await response.clone().text());
+  assert.equal((await response.clone().json()).code,'event_publication_unavailable');
+ }else{
+  assert(response.status<500,path+' returned '+response.status+': '+await response.clone().text());
+ }
  if(puts.length){assert(recovery,path+' wrote without pending recovery: '+puts.join(', '));writers.add(path);}
  assert.deepEqual(fetches,path==='/api/integrations/tmdb/status'?['https://api.themoviedb.org/3/movie/11?language=en-US']:[],path+' made an outbound request');
 }
