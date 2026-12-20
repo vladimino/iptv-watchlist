@@ -78,7 +78,11 @@ const historyStatement=(fingerprint)=>admissionGuardStatement(operationHistoryCo
  assert.equal(validateGuardStatements(admissionGuardStatements([historyGuard({origin:ORIGIN,operationKey:OKEY,fingerprint:{count:0,applied:0}})])).length,1);
  throwsCode(()=>admissionGuardStatement(ownedAttemptCondition({origin:ORIGIN,operationKey:OKEY,requestId:'r1',attempt:1,now:'2999-01-01T00:00:00.000Z'})),'invalid_guard');
  throwsCode(()=>producerFenceStatements({kind:'chain',programmeRunId:'r',inputGeneration:1,epoch:1,nonce:'n'}),'invalid_guard');
- throwsCode(()=>reservationGuardFor('c-live-0001','rows'),'guard_target_not_ready');
+ const rowsForm=reservationGuardFor('c-live-0001','rows');
+ assert.equal(rowsForm.sql,Guards.RESERVATION_ROWS_SQL);
+ assert.deepEqual(rowsForm.params,['c-live-0001']);
+ assert.equal(validateGuardStatements([effectGuardStatement(rowsForm)]).length,1);
+ assert.deepEqual(Guards.documentGuardsCondition([effectGuardStatement(rowsForm)]),[]);
  throwsCode(()=>reservationGuardFor('c-live-0001','elsewhere'),'invalid_guard');
  throwsCode(()=>validateGuardStatements([['DELETE FROM personal_fact',[]]]),'invalid_guard');
  throwsCode(()=>validateGuardStatements([['UPDATE ratings_domain_cas SET ok=CASE WHEN 1=1 THEN 1 ELSE 0 END WHERE id=1',[]]]),'invalid_guard');

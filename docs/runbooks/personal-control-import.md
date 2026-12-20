@@ -60,6 +60,6 @@ There is **no extra receipt table for the G2 run**: the target I5b rows are the 
 
 ## 6. Delta to G3 (verified, nothing applied)
 
-`planControlDelta(basePlan, nextPlan)` classifies keyed rows (diary lid, backlog lid, archive, candidate, intent, item, fact, receipt, manifest key, executor, orchestration, run id) and the pending/excluded freeze keys. `safeForCatchUp` is false when any already-imported row **or** a pending/excluded key disappeared (a vanished unsealed intent is `removed_since_baseline` on `pending`). Concurrent adds and in-place changes are reported, not applied. G3 consumes this; this card does not flip.
+`planControlDelta(basePlan, nextPlan)` classifies keyed rows (diary lid, backlog lid, archive, candidate, intent, item, fact, receipt, manifest row/keys, executor, orchestration, run id) and the pending/excluded freeze keys. `safeForCatchUp` is false when any already-imported row **or** a pending/excluded key disappeared, except a pending unsealed intent that is sealed in the later plan (intent + receipt present) which is `pending.promoted` and is not a blocker. Concurrent adds and in-place changes are reported, not applied. G3 consumes this ([AIR-912](personal-control-cutover.md)); this card does not flip.
 
 Offline proof: `tests/personal-control-import.mjs`. Evidence: [AIR-911 offline](../evidence/d1-migration/air-911-personal-control-import-offline-2026-12-20.md).

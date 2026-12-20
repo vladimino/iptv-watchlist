@@ -284,6 +284,15 @@ const runFor=(pkg=pkg0,plan=plan0)=>createImportRun(pkg,plan,{packageDigest:pkg.
  const dPending=await planControlDelta(plan0,vanishedPending);
  assert.equal(dPending.safeForCatchUp,false);
  assert.ok(dPending.blockers.some(b=>b.table==='pending'&&b.reason==='removed_since_baseline'));
+ const sealedPending=await next(docs=>{
+  docs[`letterboxd/imports/${SHA}/chunks/1.receipt.json`]={schemaVersion:1,archiveSha256:SHA,chunk:1,itemsHash:HASH_OPEN,origin:{archiveSha256:SHA,generatedAt:T(1),generatedAtSource:'archive_name'},committedAt:T(4),films:1,conflicts:0,
+   entries:[{lid:'fff',factKey:'lb-fff',conflict:false,filmId:null,observations:[],outcomes:[]}]};
+ },'freeze-911-promote');
+ const dPromo=await planControlDelta(plan0,sealedPending);
+ assert.equal(dPromo.safeForCatchUp,true,JSON.stringify(dPromo.blockers));
+ assert.ok(dPromo.detail.pending.promoted.some(k=>k.includes('chunks/1.intent.json')));
+ assert.deepEqual(dPromo.detail.pending.removed,[]);
+ assert.ok(dPromo.detail.intents.added.some(k=>k.endsWith('|1')));
  const registry=await next(docs=>{docs[registryKey]={schemaVersion:1,archives:{}};},'freeze-911-registry');
  assert.equal(registry.excluded.some(e=>e.key===registryKey&&e.reason==='unclassified_control_document'),true);
  const lids=await next(docs=>{docs[intentKey].films=['zzz'];},'freeze-911-lids');

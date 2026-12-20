@@ -672,14 +672,29 @@ export async function planControlDelta(basePlan,nextPlan){
   executor:diffRows(basePlan.executor?[basePlan.executor]:[],nextPlan.executor?[nextPlan.executor]:[],()=>'1'),
   orchestration:diffRows(basePlan.orchestration?[basePlan.orchestration]:[],nextPlan.orchestration?[nextPlan.orchestration]:[],()=>'1'),
   runs:diffRows(basePlan.runs,nextPlan.runs,r=>r.runId),
+  manifest:diffRows(basePlan.manifest?[basePlan.manifest]:[],nextPlan.manifest?[nextPlan.manifest]:[],()=>'1'),
   pending:diffRows(basePlan.pending,nextPlan.pending,r=>r.kind+'|'+r.key),
   excluded:diffRows(basePlan.excluded,nextPlan.excluded,r=>r.key+'|'+r.reason),
  };
+ const promoted=[];
+ if(rows.pending.removed.length){
+  const still=[];
+  for(const key of rows.pending.removed){
+   const [kind,...rest]=key.split('|');
+   const docKey=rest.join('|');
+   const m=kind==='intent'?docKey.match(CHUNK_INTENT):null;
+   const sha=m?.[1],no=m?Number(m[2]):NaN;
+   if(m&&nextPlan.intents.some(i=>i.archiveSha256===sha&&Number(i.chunkNo)===no)&&nextPlan.receipts.some(r=>r.archiveSha256===sha&&Number(r.chunkNo)===no))promoted.push(key);
+   else still.push(key);
+  }
+  rows.pending.removed=still;
+  rows.pending.promoted=promoted;
+ }
  const blockers=[];
  for(const [name,d] of Object.entries(rows)){
   if(d.removed.length)blockers.push({table:name,reason:'removed_since_baseline',keys:d.removed.slice(0,20)});
  }
- const summary=Object.fromEntries(Object.entries(rows).map(([k,v])=>[k,{unchanged:v.unchanged,added:v.added.length,changed:v.changed.length,removed:v.removed.length}]));
+ const summary=Object.fromEntries(Object.entries(rows).map(([k,v])=>[k,{unchanged:v.unchanged,added:v.added.length,changed:v.changed.length,removed:v.removed.length,...(Array.isArray(v.promoted)?{promoted:v.promoted.length}:{})}]));
  const delta={tool:'personal-control-delta',version:1,readOnly:true,liveExecution:false,basePlanDigest:basePlan.digest,nextPlanDigest:nextPlan.digest,
   rows:summary,detail:rows,blockers,safeForCatchUp:blockers.length===0};
  delta.digest=await sectionDigest(delta);
