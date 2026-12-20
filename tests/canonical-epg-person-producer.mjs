@@ -467,6 +467,7 @@ if(section('9d')){
 // 9e. The reconcile of the origin also settles `film_facts` receipts of the Film layer (ADR 0125) from the Film plan, and one pass covers every kind.
 if(section('9e')){
  const file=database('open');
+ seedFilm(file,1);
  const films=[{id:FID(1),facts:{film:{contractVersion:1,originalTitle:'A',source:'tmdb'},watchlist:true}}];
  const fp=planEpgUnits({runId:'run-f',at:T,films});
  let seen=0;
@@ -521,6 +522,7 @@ if(section('9g')){
 if(section('9g')){
  // (b) same run works; a different run is refused with no batch, no receipt change, whatever is due.
  const file=database('open');
+ seedFilm(file,1);
  const fp=planEpgUnits({runId:'run-old',at:T,films:[{id:FID(1),facts:{film:{contractVersion:1,originalTitle:'A',source:'tmdb'},watchlist:true}}]});
  let seen=0;
  const racing=envOf(file,{onBatch:async()=>{seen++;if(seen===2)await writeFilmFacts(envOf(file),{id:FID(1),at:T,requestId:'interloper',expectedRevision:0,film:{contractVersion:1,originalTitle:'Z',source:'tmdb'},watchlist:false});}});

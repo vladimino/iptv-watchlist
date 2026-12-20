@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
+import {migrationHead} from './migration-head.mjs';
 import * as Publication from '../src/event-publication.js';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
 
@@ -100,7 +101,8 @@ VALUES ('ce-keep-1','2026-12-20T10:00:00.000Z','2026-12-20T10:01:00.000Z','finis
 
 {
  const chain = migrated();
- assert.equal(version(chain), 87, 'the full discovered chain ends at 87');
+ assert.ok(version(chain) >= 87, 'the full discovered chain includes 0087');
+ assert.equal(version(chain), migrationHead(), 'the full discovered chain ends at the head of the migration manifest');
  assert.equal(await Publication.readPublicationSchema({DB: d1Standin(chain)}), 'absent');
  for (const name of GONE) assert.equal(has(chain, name), false, name + ' absent on the full chain');
 }

@@ -1,7 +1,7 @@
 // AIR-953 / ADR 0241 decision 9, S8c live. `runProducerWorkflow` composes this module through `composeOwedPass` (drain then the owed gate, plus `retainOwn`)
 // and `retryEpgProducerResultsFenced` through `owedRetryBindings` plus `applyOptions.requireExisting`. The Discovery sweep is unchanged. The ordinary-plan-to-owed
 // adoption is live on that same gate: a live ordinary `film_facts` refusal `film_person_precondition` for a listed eligible ownerless movie becomes the durable owed
-// unit. Default `applyEpgUnits` still mints unless the caller stamps `requireExisting`; the live EPG pass always does.
+// unit. `writeFilmFacts` / default `applyEpgUnits` refuse a missing Film (`film_person_precondition`); they never mint. The live EPG pass still stamps `requireExisting`.
 //
 // It reuses the accepted S8a mechanism (src/canonical-producer-admission-handoff.js) and adds no queue, table, receipt, flag or authority. The durable owed state
 // is the open `film_facts` unit of the run (recorded in a Producer slice, fenced, CAS-protected, counted by the coverage that gates `current`). A stage call:

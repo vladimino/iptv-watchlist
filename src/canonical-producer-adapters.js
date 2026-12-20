@@ -72,8 +72,8 @@ export async function producerRequestId({origin,operation=FILM_FACTS_OPERATION,e
 export async function prePlanFilmFacts(env,{input,requestId}){
  const snapshot=await readFilmSnapshot(env,input?.id);
  const plan=planFilmFacts(snapshot,{...input,requestId});
- // A producer that never creates a Film (`requireExisting:true`, ADR 0127) refuses a missing one before any receipt exists; the writer asserts it again inside its batch.
- if(input.requireExisting===true&&!snapshot.film)throw failed('film_person_precondition');
+ // AIR-956 / ADR 0241 decision 10: a missing Film is refused before any receipt exists; the writer asserts it again inside its batch.
+ if(!snapshot.film)throw failed('film_person_precondition');
  return {noop:plan.noop,expectedRevision:snapshot.revision,changes:plan.changes,skipped:plan.skipped,redirect:snapshot.redirect,...(plan.counts?{counts:plan.counts}:{})};
 }
 
@@ -109,7 +109,7 @@ export function filmFactsOperation({replan,now=()=>new Date().toISOString()}={})
    const found=await planned(receipt);
    if(!found)throw failed('producer_replan_unavailable');
    if(!found.ok)throw failed('film_person_invalid');
-   return writeFilmFacts(env,{...found.input,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now(),target:ctx.target},measureScope:{origin:receipt.origin,operation:FILM_FACTS_OPERATION,leaseId:found.input.leaseId??null}});
+   return writeFilmFacts(env,{...found.input,requireExisting:true,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now(),target:ctx.target},measureScope:{origin:receipt.origin,operation:FILM_FACTS_OPERATION,leaseId:found.input.leaseId??null}});
   },
   // Called only when the revision moved since planning: proceed when the facts would still change something, superseded when they would not (or the Film was redirected); no re-plan: repair.
   revalidate:async(env,receipt)=>{
@@ -156,7 +156,7 @@ export async function applyFilmFacts(env,{origin,event,input,replan,now,policy=R
   atomic:true,
   readback:spec.readback,
   revalidate:spec.revalidate,
-  run:ctx=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target},measureScope:{origin,operation:FILM_FACTS_OPERATION,leaseId:input.leaseId??null}}),
+  run:ctx=>writeFilmFacts(env,{...input,requireExisting:true,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target},measureScope:{origin,operation:FILM_FACTS_OPERATION,leaseId:input.leaseId??null}}),
  });
  if(outcome.state==='unknown'){
   let back=null;

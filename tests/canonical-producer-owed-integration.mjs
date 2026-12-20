@@ -1,6 +1,6 @@
 // AIR-975 / ADR 0241 decision 9, S8c live. Offline proof on the real migration chain that the S8a owed-admission handoff works INSIDE the Producer pass:
 // every scenario drives runEpgProducerPass (the production-shaped entrypoint) with composeOwedPass (drain then the owed gate). Live `runProducerWorkflow`
-// imports the stage; the last assertions pin that wiring and the Worker/Discovery/driver still do not. AIR-975 ordinary-plan-to-owed: a listed missing-owner plan unit, with applyOptions.requireExisting, becomes the durable owed unit. Default applyEpgUnits still mints unless that option is passed; the live pass always stamps it.
+// imports the stage; the last assertions pin that wiring and the Worker/Discovery/driver still do not. AIR-975 ordinary-plan-to-owed: a listed missing-owner plan unit, with applyOptions.requireExisting, becomes the durable owed unit. AIR-956: default applyEpgUnits also refuses a missing Film (the mint branch is retired); the live pass still stamps requireExisting.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -288,6 +288,7 @@ async function untilPlanDone(file,options,{max=16}={}){
 {
  const file=fresh();
  store(file,'44',{year:1944});
+ sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:900',1,'"+AT+"')");
  const result=await pass(file,{films:[{id:'film:tmdb:900',facts:{film:{contractVersion:1,originalTitle:'Plan film'}}}]});
  assert.equal(result.state,'complete',JSON.stringify(result));
  assert.equal(rows(file,"SELECT cursor_id FROM canonical_producer_run")[0].cursor_id,'film:tmdb:900');

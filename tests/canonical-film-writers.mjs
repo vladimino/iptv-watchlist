@@ -492,78 +492,73 @@ if(section('12')){
  void file;
 }
 
-// 13. AIR-671 / ADR 0217 decision 8d (test 11), WRITER side. The writer takes an EXPLICIT Film target and never resolves a movie reference (that is the source boundary: tests/canonical-producer-movie-ref.mjs). What it owns is the
-// mint fence: a write that would CREATE `film:tmdb:<n>` asserts, inside its fenced batch, that no row of the movie id exists on any Film, any trust. A plan made before a claim landed fails the whole batch closed
-// (`film_person_precondition`), receipt and revision included. The competing claim below is a clearly labelled FIXTURE (written by SQL): the actual attach belongs to AIR-675 and is not exercised here.
+// 13. AIR-956 / ADR 0241 decision 10: the Film-creating branch is retired. The writer takes an EXPLICIT Film target, never resolves a movie reference, and never mints. A missing Film is refused before any
+// batch (`film_person_precondition`); a Film deleted after the read fails the in-batch EXISTS the same way. Unified admission and mutateFilm remain the minting owners. The competing claim below is a labelled FIXTURE.
 if(section('13')){
  const {applyFilmFacts}=await import('../src/canonical-producer-adapters.js');
  const LID='film:lbx1';
  const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945',BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
  const claimSql=(trusted=1,conflicting=0,film=LID)=>`INSERT OR IGNORE INTO film (id,contract_version,updated_at) VALUES ('${film}',1,'${T}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${film}','tmdb','603',${trusted},${conflicting});`;
  const filmIds=file=>rows(file,'SELECT id FROM film ORDER BY id').map(row=>row.id);
- const owners=file=>rows(file,"SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value='603' AND trusted=1 AND conflicting=0").map(row=>row.film_id);
  const {id:_i,expectedRevision:_e,requestId:_r,...bare}=facts();
- // (a) A plan made BEFORE the claim (the Film does not exist): the claim lands, the stale plan fails the batch whole. Any trust blocks a mint.
+ // (a) A missing Film is refused before any batch, with or without a competing claim of the movie id. Nothing is minted.
+ {
+  const {file,env}=fresh();
+  await assert.rejects(writeFilmFacts(env,facts({expectedRevision:0,requestId:'missing-1'})),code('film_person_precondition'));
+  assert.equal(env.DB.calls.batches,0,'refused by the pre-check, before any batch');
+  assert.deepEqual(filmIds(file),[]);
+ }
  for(const [trusted,conflicting] of [[1,0],[0,0],[0,1]]){
   const {file,env}=fresh();
   const stale=facts({expectedRevision:0,requestId:'stale-1'});
   assert.equal(sqlite(file,claimSql(trusted,conflicting)).status,0);
   await assert.rejects(writeFilmFacts(env,stale),code('film_person_precondition'),'trusted='+trusted+' conflicting='+conflicting);
+  assert.equal(env.DB.calls.batches,0);
   assert.deepEqual(filmIds(file),[LID],'no film:tmdb:603 was minted');
-  for(const table of ['film_metadata','film_sync_state','watchlist_film','film_dimension'])assert.equal(rows(file,'SELECT COUNT(*) c FROM '+table)[0].c,0,table+' rolled back');
+  for(const table of ['film_metadata','film_sync_state','watchlist_film','film_dimension'])assert.equal(rows(file,'SELECT COUNT(*) c FROM '+table)[0].c,0,table+' untouched');
   assert.equal(rows(file,"SELECT COUNT(*) c FROM canonical_revision WHERE id='film:tmdb:603'")[0].c,0,'no revision');
  }
- // (b) The claim lands BETWEEN the writer's own read and its batch (nothing to see at the read): the same predicate rolls the whole batch back.
+ // (b) An existing Film deleted BETWEEN the writer's own read and its batch: the in-batch EXISTS rolls the whole write back. Nothing is recreated.
  {
   const state={file:null,fired:0};
-  const {file,env}=fresh('open',{onBatch:async()=>{if(!state.fired++)assert.equal(sqlite(state.file,claimSql()).status,0);}});
+  const {file,env}=fresh('open',{onBatch:async statements=>{if(statements.some(item=>/^INSERT INTO film \(id,contract_version/.test(item.text))&&!state.fired++){for(const t of ['film_dimension','film_external_id'])sqlite(state.file,'DELETE FROM '+t+" WHERE film_id='"+ID+"'");assert.equal(sqlite(state.file,"DELETE FROM film WHERE id='"+ID+"'").status,0);}}});
   state.file=file;
-  await assert.rejects(writeFilmFacts(env,facts({expectedRevision:0,requestId:'race-1'})),code('film_person_precondition'));
-  assert.equal(state.fired,1,'the claim landed after the read, before the batch');
-  assert.deepEqual(filmIds(file),[LID]);assert.deepEqual(owners(file),[LID]);
+  assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID+"',1,'"+T+"')").status,0);
+  await assert.rejects(writeFilmFacts(env,facts({expectedRevision:0,requestId:'vanish-1'})),code('film_person_precondition'));
+  assert.equal(state.fired,1,'the Film vanished after the read, before the batch');
+  assert.deepEqual(filmIds(file),[]);
   for(const table of ['film_metadata','film_sync_state','watchlist_film','film_dimension'])assert.equal(rows(file,'SELECT COUNT(*) c FROM '+table)[0].c,0,table+' rolled back');
  }
- // (b2) The Film is created by ANOTHER batch between the writer's read and its batch, carrying an untrusted row of the movie on itself: the existence of the Film does not lift the requirement; the whole batch fails.
+ // (c) applyFilmFacts of a missing Film refuses before any receipt exists (no bypass via the adapter).
  {
-  const state={file:null,fired:0};
-  const {file,env}=fresh('open',{onBatch:async()=>{if(!state.fired++)assert.equal(sqlite(state.file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:603',1,'"+T+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:603','tmdb','603',0,0);").status,0);}});
-  state.file=file;
-  await assert.rejects(writeFilmFacts(env,facts({expectedRevision:0,requestId:'race-own'})),code('film_person_precondition'));
-  assert.equal(state.fired,1);assert.equal(rows(file,'SELECT COUNT(*) c FROM film_metadata')[0].c,0,'rolled back');
- }
- // (c) With a REAL receipt (applyFilmFacts, atomic): the same race leaves no applied receipt and no row; the receipt of the target is `failed` with the typed class.
- {
-  const state={file:null,fired:0};
-  const {file,env}=fresh('open',{onBatch:async statements=>{if(statements.some(item=>/INSERT INTO film \(/.test(item.text))&&!state.fired++)assert.equal(sqlite(state.file,claimSql()).status,0);}});
-  state.file=file;
+  const {file,env}=fresh('open');
   assert.equal(sqlite(file,BASELINE).status,0);
   await assert.rejects(applyFilmFacts(env,{origin:'epg',event:'run-1',input:{...bare,id:ID},now:()=>T}),code('film_person_precondition'));
-  assert.equal(state.fired,1);
-  assert.deepEqual(filmIds(file),[LID],'nothing minted');
-  const receipts=rows(file,"SELECT state,error_class FROM canonical_write_receipt WHERE target_id='film:tmdb:603'");
-  assert.equal(receipts.length,1);assert.deepEqual([receipts[0].state,receipts[0].error_class],['failed','film_person_precondition']);
-  assert.equal(rows(file,"SELECT COUNT(*) c FROM canonical_write_receipt WHERE state='applied'")[0].c,0,'no applied receipt');
+  assert.equal(env.DB.calls.batches,0);
+  assert.deepEqual(filmIds(file),[]);
+  assert.equal(rows(file,"SELECT COUNT(*) c FROM canonical_write_receipt WHERE target_id='film:tmdb:603'")[0].c,0,'no receipt');
  }
- // (d) Control and non-regression: an unclaimed movie id mints once (the facts writer writes no external id); an EXISTING `film:tmdb:603` (facts first) is written again whatever claims exist elsewhere
- // (the target is explicit and exists: no mint); a bare lid target is not touched by the predicate.
+ // (d) An existing explicit target is written; a competing claim elsewhere does not mint a second Film. A missing lid target is refused, not created.
  {
   const {file,env}=fresh();
-  const first=await writeFilmFacts(env,facts({expectedRevision:0,requestId:'mint-1'}));
+  assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID+"',1,'"+T+"')").status,0);
+  const first=await writeFilmFacts(env,facts({expectedRevision:0,requestId:'exist-1'}));
   assert.equal(first.written,true);assert.deepEqual(filmIds(file),[ID]);assert.equal(rows(file,'SELECT COUNT(*) c FROM film_external_id')[0].c,0);
   assert.equal(sqlite(file,claimSql()).status,0);
   const again=await writeFilmFacts(env,facts({expectedRevision:1,requestId:'again-1',film:{contractVersion:1,originalTitle:'The Matrix (2)',source:'tmdb'},metadata:{...META,runtime:99,updatedAt:T2}}));
-  assert.equal(again.written,true,'an existing explicit target is not a mint');
+  assert.equal(again.written,true,'an existing explicit target is written');
   assert.deepEqual(filmIds(file),[ID,LID].sort());
  }
  {
-  const {env}=fresh();
-  const out=await writeFilmFacts(env,facts({id:'film:abc',expectedRevision:0,film:{contractVersion:1}}));
-  assert.equal(out.written,true);
+  const {file,env}=fresh();
+  await assert.rejects(writeFilmFacts(env,facts({id:'film:abc',expectedRevision:0,film:{contractVersion:1}})),code('film_person_precondition'));
+  assert.deepEqual(filmIds(file),[]);
  }
- // (e) Static: the writer resolves no movie reference and writes no external id.
+ // (e) Static: the writer resolves no movie reference, writes no external id, and holds no mint-uniqueness predicate.
  {
   const text=fs.readFileSync('src/canonical-film-writers.js','utf8').replace(/\/\/.*$/gm,'');
   assert.ok(!/resolveFilmFactsTarget|bindFilmFactsOwner/.test(text),'no movie reference is resolved inside the writer');
+  assert.ok(!/SPELLED_TMDB/.test(text),'the mint uniqueness predicate is retired');
  }
 }
 

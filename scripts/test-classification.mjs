@@ -385,6 +385,9 @@ export const FILES={
  "canonical-film-writers.mjs": {
   "suite": "core"
  },
+ "film-facts-writer-retirement.mjs": {
+  "suite": "core"
+ },
  "canonical-handoff-readiness.mjs": {
   "suite": "core"
  },
@@ -742,6 +745,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-800. The shared operator window v86 to v87 for numbered 0087 (Events publication split DROP, assigned, not applied): pins and reference, status, one apply that keeps carrier rows and the Events marker, refusals before any write including a non-empty family, atomicity, a lost response that still landed, and an unreadable landing."
  },
+ "d1-migration-window-v87.mjs": {
+  "suite": "core",
+  "note": "AIR-738. The shared operator window v87 to v88 for numbered 0088 (inert Catalog Enrichment episode schema, assigned, not applied): pins and reference, status, one apply that writes no episode row, concurrent ticks as a fact not a stop, refusals before any write, atomicity, a lost response that still landed, and an unreadable landing. AIR-739 is not this window."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
@@ -1071,6 +1078,12 @@ export const FILES={
  "personal-control-import.mjs": {
   "suite": "core"
  },
+ "personal-control-cutover.mjs": {
+  "suite": "core"
+ },
+ "personal-control-operator-bind.mjs": {
+  "suite": "core"
+ },
  "personal-control-support.mjs": {
   "suite": "support",
   "note": "AIR-841 shared fixtures of the Personal Stage C control tests"
@@ -1170,8 +1183,9 @@ export const FILES={
  "availability-reader.mjs": {
   "suite": "core"
  },
- "staged-catalog-enrichment-episode.mjs": {
-  "suite": "core"
+ "migration-0088-catalog-enrichment-episode.mjs": {
+  "suite": "core",
+  "note": "AIR-738. Numbered 0088 inert Catalog Enrichment episode schema: staged carrier equality, refusals, inert apply, closed constraints, open-once, sealed and keep triggers, owed index SEARCH. Assignment is not an apply GO."
  },
  "staged-watchlist-discovery-receipts.mjs": {
   "suite": "core"

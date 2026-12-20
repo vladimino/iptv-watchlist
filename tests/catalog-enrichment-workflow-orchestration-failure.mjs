@@ -17,11 +17,15 @@ const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
 const templateV67=path.join(root,'template-v67.sqlite');
-// Ordinary cases run on the full current chain. Only the staged (unnumbered) episode file is authored against a complete v67 and guards on it, so the episode cases use the explicit v67 base below (AIR-862 put 0068 into the chain).
-assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+const templateV87=path.join(root,'template-v87.sqlite');
+// Ordinary cases run on the full current chain (0088). Lost-batch acquireLease cases pin complete v87 (no attempt_gen: the legacy batch path). Episode cases keep the explicit v67 base.
+const numbered=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+assert.equal(sqlite(template,numbered.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
 sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
-assert.equal(sqlite(templateV67,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=67).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+assert.equal(sqlite(templateV67,numbered.filter(name=>Number(name.slice(0,4))<=67).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
 sqlite(templateV67,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+assert.equal(sqlite(templateV87,numbered.filter(name=>Number(name.slice(0,4))<=87).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(templateV87,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
@@ -85,9 +89,8 @@ function inject(w,rules){
  }});
  return stats;
 }
-const isRunRecord=(sql,params)=>params.includes(RUN_RECORD)&&/projection_run/.test(sql);
-const runRecordWrite=(sql,params)=>isRunRecord(sql,params)&&/^(UPDATE|INSERT)/i.test(sql.trim());
-const runRecordRead=(sql,params)=>isRunRecord(sql,params)&&/^SELECT/i.test(sql.trim());
+const runRecordWrite=(sql,params)=>params.includes(RUN_RECORD)&&(/UPDATE projection_run SET summary_json=/.test(sql)||/INSERT INTO projection_run \(projection,summary_json\)/.test(sql));
+const runRecordRead=(sql,params)=>params.includes(RUN_RECORD)&&/^SELECT/i.test(sql.trim())&&/summary_json FROM projection_run/.test(sql);
 const controlRead=sql=>/^SELECT .* FROM catalog_enrichment_control WHERE id=1/.test(sql.trim());
 async function logged(fn){
  const events=[];const original=console.warn;
@@ -234,8 +237,8 @@ const Store=await import('../src/catalog-enrichment-store.js');
  assert.equal((await Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:g}})).acquired,false);
 }
 {
- // legacy schema: a committed batch whose reply is lost makes acquireLease THROW (safe refusal: the caller does nothing; the unused lease expires), never a silent acquisition on a guess
- const w=world({films:1});await W.kick(w.env,{clock});const g=(await Store.readControl(w.env)).generation;
+ // complete v87 (no attempt_gen): a committed batch whose reply is lost makes acquireLease THROW (safe refusal: the caller does nothing; the unused lease expires), never a silent acquisition on a guess
+ const w=world({films:1,from:templateV87});await W.kick(w.env,{clock});const g=(await Store.readControl(w.env)).generation;
  const db=w.env.DB;w.env.DB=new Proxy(db,{get(t,prop){if(prop==='batch')return async(...a)=>{await t.batch(...a);throw new Error(OVERLOAD);};const v=t[prop];return typeof v==='function'?v.bind(t):v;}});
  await assert.rejects(()=>Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:g}}),/film_person_unavailable/);
 }
@@ -262,9 +265,9 @@ for(const [label,expiry] of [['NULL','NULL'],['malformed',"'not-a-date'"],['non-
   const out=await W.kick(w.env,{clock:()=>new Date(Date.parse(T)+3600000).toISOString()});assert.equal(out.mode,'created',lease);
  }
 }
-// the legacy lost-batch test above must have COMMITTED its lease, not merely thrown
+// the v87 lost-batch test above must have COMMITTED its lease, not merely thrown
 {
- const w=world({films:1});await W.kick(w.env,{clock});const g=(await Store.readControl(w.env)).generation;
+ const w=world({films:1,from:templateV87});await W.kick(w.env,{clock});const g=(await Store.readControl(w.env)).generation;
  const db=w.env.DB;w.env.DB=new Proxy(db,{get(t,prop){if(prop==='batch')return async(...a)=>{await t.batch(...a);throw new Error(OVERLOAD);};const v=t[prop];return typeof v==='function'?v.bind(t):v;}});
  await assert.rejects(()=>Store.acquireLease(w.env,{leaseId:'lease-ce-00000001-0',now:T,owner:{instance:'ce-00000001',generation:g}}),/film_person_unavailable/);
  assert.equal(rows(w.file,"SELECT lease_id AS l FROM projection_run WHERE projection='catalog_enrichment'")[0]?.l,'lease-ce-00000001-0','the batch committed its lease before the reply was lost; the caller took nothing and it expires');
@@ -461,7 +464,7 @@ const fast=(w,at)=>quiet(()=>W.reconcileFast(w.env,{clock:()=>at}));
   assert.equal(stats.fired,1,item.name);
   assert.deepEqual([out.stop,out.phase],['orchestration_failed','idle_recheck'],item.name+': the unknown verdict never answered idle');
  }
- // an ABSENT generation (this chain has no episode schema) is the ordinary legacy path and still answers a proven idle
+ // an unused generation (inert 0088: empty episode table, no open row) still answers a proven idle; the seal reports no_open and writes nothing
  const w=world({films:2});const {out}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(upstream())));
  assert.equal(out.stop,'idle');
 }

@@ -521,12 +521,13 @@ refused(c=>{c.table_counts[0].results[0].receipt_rows=1;c.receipt_states[0].resu
  const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
  for(const text of ["UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(f,text).status,0);
  const T='2026-11-11T10:00:00.000Z';
+ assert.equal(sqlite(f,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:603',1,'"+T+"')").status,0);
  const META={schemaVersion:1,year:1999,runtime:136,synopsis:'S',poster:'/p.jpg',url:'https://example.test/m',genres:['sci-fi'],peopleVersion:2,payload:{k:'v'},r2Key:null,contentSha256:null,updatedAt:T};
  const facts=(over={})=>({id:'film:tmdb:603',at:T,film:{contractVersion:1,originalTitle:'A',source:'tmdb'},metadata:META,sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T},watchlist:true,...over});
  const cost=async(event,input)=>{const db=d1Standin(f);const out=await applyFilmFacts({DB:db},{origin:'epg',event,input,now:()=>T});return {state:out.state,queries:db.calls.queries,batches:db.calls.batches,roundTrips:db.calls.queries+db.calls.batches};};
  const created=await cost('run-1',facts());
  assert.equal(created.state,'applied');
- assert.deepEqual({queries:created.queries,batches:created.batches,roundTrips:created.roundTrips},UNIT_COST.applied,'a new Film unit');
+ assert.deepEqual({queries:created.queries,batches:created.batches,roundTrips:created.roundTrips},UNIT_COST.applied,'an existing Film unit');
  const noop=await cost('run-2',facts());
  assert.equal(noop.state,'noop');
  assert.deepEqual({queries:noop.queries,batches:noop.batches,roundTrips:noop.roundTrips},UNIT_COST.noop,'an unchanged Film unit ends in the pre-plan');
