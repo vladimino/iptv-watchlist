@@ -27,7 +27,6 @@ const SCENARIOS={
  'canonical-producer-stage3-credit-reset':{file:'canonical-producer-stage3-matrix.mjs',marker:'more than three hand-offs'},
  'film-aggregate-ancestry-scale':{file:'film-aggregate.mjs',marker:'the work grows with the fan-out'},
  'film-search-r2-harness-prove':{file:'film-search-r2-harness.mjs',marker:'lifecycle export spanned'},
- 'prediction-hot-parity-scale':{file:'prediction-hot-parity.mjs',marker:'futureCold:3000'},
  'film-search-index-unit-budget-heavy':{file:'film-search-index-unit-budget.mjs',marker:'closure-1000-owners-200'},
  'epg-r2-known-length-full':{file:'epg-r2-known-length.mjs',marker:'full active ledger'},
  'local-dev-smoke-rehearsal':{file:'local-dev-smoke.mjs',marker:'an-older-chain'},
