@@ -1,6 +1,6 @@
-# Catalog Enrichment episode schema, migration 0088: prepared, not applied (AIR-738)
+# Catalog Enrichment episode schema, migration 0088: applied 20 Dec 2026 (AIR-738)
 
-**Status:** numbered package in the repository. **Not applied.** Number 0088 assigned by the Product Owner on 20 Dec 2026. Assignment is not an apply GO. A merge and a deploy apply nothing. This page authorizes no production write. **AIR-739 (live episode admission) is not this package and is not started here.**
+**Status:** the Product Owner assigned 0088 on 20 Dec 2026 after a complete version 87. The package was delivered (#1793) and **applied to production D1 `iptv` on 20 Dec 2026 at 20:58:34 UTC** under the owner apply GO; see the [apply evidence](../evidence/d1-migration/air-738-0088-apply-2026-12-20.md). The Controller independently accepted it ([record](https://trello.com/c/Dcbdlf40#comment-6b28421dc1ee307d684e0318)). The apply authorizes no AIR-739 admission, no episode row, no producer, no retry and no flag, Task, Access, R2 or Cloudflare setting change, and no repeat apply is authorized. A merge and a deploy apply nothing. This page authorizes no further production write. **AIR-739 (live episode admission) is not this package and is not started here.** The rest of this page is the plan the apply followed.
 
 Executor: the responsible stream's Executor, after a separate owner apply GO that names this envelope. Controller: independently verifies the live predecessor and the apply readback. Work item: [AIR-738](https://trello.com/c/Dcbdlf40). Predecessor: migration 0087, applied to production D1 and independently Controller-accepted on 20 Dec 2026 ~20:29 Madrid.
 
@@ -70,6 +70,6 @@ If the batch fails, read the version and the episode objects. Unchanged 87 with 
 
 ## Out of scope
 
-No AIR-739 admission, no episode/gate row, no producer run, no retry of owed Events, no flag, Task, Access, R2 or Cloudflare setting change. No apply in this package.
+No AIR-739 admission, no episode/gate row, no producer run, no retry of owed Events, no flag, Task, Access, R2 or Cloudflare setting change. The apply of this package does not start those.
 
 Offline proof: `tests/migration-0088-catalog-enrichment-episode.mjs`, `tests/d1-migration-window-v87.mjs`.
