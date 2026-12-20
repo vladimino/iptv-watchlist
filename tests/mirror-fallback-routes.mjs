@@ -201,10 +201,8 @@ for(const route of ['/api/programme','/api/watchlist']){
  const inventory=sql=>/FROM sqlite_master WHERE type='table' AND name LIKE 'published_epg%'/.test(sql);
  for(const [route,fail,name] of [
   ['/api/catalog/available',marker,'marker SELECT'],
-  ['/api/catalog/available',inventory,'published_epg sqlite_master inventory'],
   ['/api/catalog/available',documentSelect,'document SELECT after a healthy pin'],
   ['/api/enrichment/view',marker,'view pinEpg marker'],
-  ['/api/enrichment/view',inventory,'view pinEpg sqlite_master inventory'],
  ]){
   const r=await call(route,{mirrors:seed(),fail});
   assert.equal(r.status,503,route+' '+name+' is typed 503, not 502');

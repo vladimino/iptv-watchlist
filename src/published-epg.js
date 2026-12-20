@@ -49,6 +49,10 @@ export function showRefsReserve(filmId){
  return encoder.encode(SHOW_REFS_SQL).length-encoder.encode(SHOW_SQL).length+lid+14;
 }
 const TABLES=['published_epg_authority','published_epg_cas','published_epg_generation','published_epg_document','published_epg_member','published_epg_show','published_epg_stage','published_epg_stage_chunk','published_epg_stage_row'];
+const MARKER_SQL='SELECT mode, cutover, programme_run_id AS programmeRunId, generation, mirror_programme_run_id AS mirrorProgrammeRunId, mirror_etag AS mirrorEtag, watchlist_generation AS watchlistGeneration, mirror_watchlist_etag AS mirrorWatchlistEtag FROM published_epg_authority WHERE id=1';
+const CONTRACT_SQL='SELECT version FROM schema_contract WHERE id=1';
+const INVENTORY_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'published_epg%'";
+const NO_SUCH_TABLE=/no such table/i;
 
 export function generationObjectKey(runId,name){return 'epg/generations/'+runId+'/'+name;}
 
@@ -219,23 +223,46 @@ export function advancedFence(before,after){
  return Number(right[1])===Number(left[1])+1;
 }
 
+function serveOpenMarker(row,version){
+ if(!(Number(version)>=8))throw failed('published_epg_unavailable');
+ // ADR 0162: only d1 / open is served. The retired cutover left r2 and held states behind; a restored marker in either is refused, not read as the R2 mirrors.
+ if(!row||row.mode!=='d1'||row.cutover!=='open')throw failed('published_epg_unavailable');
+ return {mode:'d1',cutover:'open',tables:true,version:Number(version),ready:true,programmeRunId:row.programmeRunId??null,generation:Number(row.generation),mirrorProgrammeRunId:row.mirrorProgrammeRunId??null,mirrorEtag:row.mirrorEtag??null,watchlistGeneration:Number(row.watchlistGeneration),mirrorWatchlistEtag:row.mirrorWatchlistEtag??null};
+}
+
 export async function readAuthority(db){
  const target=database(db);
  if(!target){
   if(db?.PUBLISHED_EPG_DB_OPTIONAL==='standin')return {mode:'r2',tables:false,version:null,ready:false};
   throw failed('published_epg_unavailable');
  }
- // The published tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever the contract says.
+ const standin=db?.PUBLISHED_EPG_DB_OPTIONAL==='standin';
+ // AIR-903. Consumer GETs pin through currentGeneration → this function. sqlite_master LIKE 'published_epg%'
+ // scans the whole catalogue (~1000 rows_read) on every Finds/view GET and is the live wrap of a D1 10s-window
+ // overload as published_epg_unavailable. The installed production marker is a bound PK SELECT; missing tables
+ // fall through to the inventory so stand-in vs partial-install stays the same. A later document read still
+ // fail-closes if a sibling published table is absent. GET writes nothing.
+ try{
+  const row=await one(target,MARKER_SQL);
+  let version;
+  try{version=(await one(target,CONTRACT_SQL))?.version??null;}
+  catch(error){throw failed('published_epg_unavailable',error);}
+  return serveOpenMarker(row,version);
+ }catch(error){
+  if(error?.code==='published_epg_unavailable')throw error;
+  if(!NO_SUCH_TABLE.test(String(error?.message||error?.cause?.message||error)))throw failed('published_epg_unavailable',error);
+ }
+ // The published tables are inventoried only when the marker table is absent, so that no stand-in path below can
+ // serve R2 over a partly installed domain, whatever the contract says.
  let names;
- try{names=(await many(target,"SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'published_epg%'")).map(row=>row.name);}
+ try{names=(await many(target,INVENTORY_SQL)).map(row=>row.name);}
  catch(error){throw failed('published_epg_unavailable',error);}
  const tables=TABLES.every(name=>names.includes(name));
- const standin=db?.PUBLISHED_EPG_DB_OPTIONAL==='standin';
  if(!tables&&names.length>0)throw failed('published_epg_unavailable');
  let version;
- try{version=(await one(target,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+ try{version=(await one(target,CONTRACT_SQL))?.version??null;}
  catch(error){
-  if(!tables&&/no such table/i.test(String(error?.message||error))&&standin)return {mode:'r2',tables:false,version:null,ready:false};
+  if(!tables&&NO_SUCH_TABLE.test(String(error?.message||error))&&standin)return {mode:'r2',tables:false,version:null,ready:false};
   throw failed('published_epg_unavailable',error);
  }
  if(!tables){
@@ -248,11 +275,9 @@ export async function readAuthority(db){
  }
  if(!(Number(version)>=8))throw failed('published_epg_unavailable');
  let row;
- try{row=await one(target,'SELECT mode, cutover, programme_run_id AS programmeRunId, generation, mirror_programme_run_id AS mirrorProgrammeRunId, mirror_etag AS mirrorEtag, watchlist_generation AS watchlistGeneration, mirror_watchlist_etag AS mirrorWatchlistEtag FROM published_epg_authority WHERE id=1');}
+ try{row=await one(target,MARKER_SQL);}
  catch(error){throw failed('published_epg_unavailable',error);}
- // ADR 0162: only d1 / open is served. The retired cutover left r2 and held states behind; a restored marker in either is refused, not read as the R2 mirrors.
- if(!row||row.mode!=='d1'||row.cutover!=='open')throw failed('published_epg_unavailable');
- return {mode:'d1',cutover:'open',tables:true,version:Number(version),ready:true,programmeRunId:row.programmeRunId??null,generation:Number(row.generation),mirrorProgrammeRunId:row.mirrorProgrammeRunId??null,mirrorEtag:row.mirrorEtag??null,watchlistGeneration:Number(row.watchlistGeneration),mirrorWatchlistEtag:row.mirrorWatchlistEtag??null};
+ return serveOpenMarker(row,version);
 }
 
 export async function currentGeneration(env){

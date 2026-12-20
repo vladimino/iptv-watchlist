@@ -348,7 +348,7 @@ async function createInstance(env,id,params,{revalidate=null,revalidateFirst=fal
 }
 
 // AIR-572 / ADR 0228 D6. The Monitor's whole D1 read of the Producer stays THREE SQL statements plus ONE conditional indexed lookup of an earlier generation (AIR-692), on the stock schema and after the Stage M columns exist. The authority statement carries an instr() probe. The run statement then includes the film and unannounced scalars only when that probe says the columns are there, so a missing column is never named. No schema_contract read, no scan, no write. Unlike
-// `PublishedEpg.readAuthority` (three statements on its own) it does not validate the install; it only names the published (P,g) when the marker row says
+// `PublishedEpg.readAuthority` (two statements on an installed domain: the bound marker and `schema_contract`; `sqlite_master` only when the marker table is absent) it does not validate the install; it only names the published (P,g) when the marker row says
 // `d1`/`open`. Any failure throws (the Monitor reports `unreadable`).
 export async function readProducerMonitorFacts(env,{prior=null}={}){
  const db=database(env);

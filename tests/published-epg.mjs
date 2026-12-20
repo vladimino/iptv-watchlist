@@ -81,6 +81,31 @@ const watch=(films)=>({updatedAt:'2026-11-01T12:00:00.000Z',films});
 function arm(db){db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");return db;}
 
 {
+ const file=path.join(root,'pin-'+(databases++)+'.sqlite');
+ const seen=[];
+ const db=d1Standin(file,{onQuery:async text=>seen.push(text)});
+ for(const name of names){
+  if(name==='0008_published_epg_authority')db.sql(fs.readFileSync('migrations/0007_prediction_authority.sql','utf8'));
+  db.sql(fs.readFileSync('migrations/'+name+'.sql','utf8'));
+ }
+ arm(db);
+ seen.length=0;
+ const live=await currentGeneration({DB:db});
+ assert.equal(live.authority,'d1');
+ assert.equal(seen.some(text=>/sqlite_master/.test(text)),false,'an installed marker pin does not inventory sqlite_master');
+ assert.ok(seen.some(text=>/FROM published_epg_authority WHERE id=1/.test(text)),'the pin is the bound marker SELECT');
+ assert.ok(seen.some(text=>/FROM schema_contract WHERE id=1/.test(text)));
+}
+
+{
+ const file=path.join(root,'absent-'+(databases++)+'.sqlite');
+ const seen=[];
+ const db=d1Standin(file,{onQuery:async text=>seen.push(text)});
+ await assert.rejects(readAuthority({DB:db}),error=>error.code==='published_epg_unavailable');
+ assert.ok(seen.some(text=>/sqlite_master/.test(text)&&/published_epg/.test(text)),'an absent marker table still inventories');
+}
+
+{
  const early=open(6);
  // ADR 0162: a schema below 8 is the local stand-in only when it is opted in; production refuses it.
  await assert.rejects(currentGeneration({DB:early}),error=>error.code==='published_epg_unavailable');
