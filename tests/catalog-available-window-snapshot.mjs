@@ -1,12 +1,13 @@
-// AIR-903. GET /api/catalog/available on the D1 published path reads the 96h catalogFilms window
-// (identity SEARCH), not a title-witness UNION ALL of every current discovery_admission. The route
-// then filters, sorts by predicted rating, and applies title uniqueness on that page.
+// AIR-903. GET /api/catalog/available on the D1 published path filters+sorts+LIMIT in SQL, then
+// identity SEARCH of that page (~16 ids), never the 96h catalogFilms dump and never a title-witness
+// UNION ALL of every current discovery_admission. Title uniqueness runs on that page.
 // Watchlist-only filters skip the catalog snapshot.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as Authority from '../src/discovery-authority.js';
+import * as RealPublishedEpg from '../src/published-epg.js';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -18,6 +19,9 @@ assert.match(source,/function availableWindowTmdbIds\(/);
 assert.match(source,/function availableOnChannel\(/);
 assert.match(source,/availableOnChannel\(show,query\?\.channels\)/);
 assert.match(source,/titleWitness:false/);
+assert.match(source,/PublishedEpg\.readFindsPage/);
+assert.match(source,/readSealedDocumentAt/);
+assert.match(source,/pageTmdbIds/);
 assert.doesNotMatch(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true\}:\{\}/);
 assert.match(source,/function presentAvailablePage\(/);
 assert.match(source,/function availablePageQuery\(/);
@@ -94,6 +98,9 @@ assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_7','tmdb_15'],'stored actor cr
 r=await get('?actor=tmdb_actor/missing');
 assert.equal(r.status,200);
 assert.deepEqual(r.body.films,[],'an unknown actor credit yields an empty page');
+
+assert.equal(vm.runInContext('availablePageSqlLimit(availablePageQuery({url:"https://iptv.example/api/catalog/available"}))',context),16,'default GET is the page LIMIT');
+assert.equal(vm.runInContext('availablePageSqlLimit(availablePageQuery({url:"https://iptv.example/api/catalog/available?q=heat"}))',context),80,'extra filters raise the cap, not the 96h dump');
 
 const ids=vm.runInContext(`availableWindowTmdbIds({catalogFilms:[
  {tmdbId:7,shows:[{start:${now-hour},channel:'One'}]},
@@ -188,5 +195,77 @@ assert.equal(admissionSql.filter(text=>text.includes('UNION ALL')).length,0,'GET
 const d1Plan=sqliteSync([d1File],{input:'EXPLAIN QUERY PLAN '+admissionSql[0]+';\n',encoding:'utf8'});
 assert.equal(d1Plan.status,0,d1Plan.stderr);
 assert.ok(d1Plan.stdout.includes('discovery_admission_identity')&&d1Plan.stdout.includes('SEARCH'),d1Plan.stdout);
+
+function jsonEachArrays(text){
+ const out=[];
+ const re=/json_each\('(\[[^']*\])'\)/g;
+ let match;
+ while((match=re.exec(text)))out.push(JSON.parse(match[1]));
+ return out;
+}
+const pageFile=migrated();
+sql(pageFile,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"' WHERE id=1");
+sql(pageFile,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${G1}','published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z')`);
+sql(pageFile,"UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"', generation=1, watchlist_generation=1");
+const pageProgramme={runId:G1,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],stats:{}};
+const pageWatchlist={updatedAt:new Date(now).toISOString(),films:[]};
+sql(pageFile,"INSERT INTO published_epg_document (programme_run_id, kind, ordinal, payload_json) VALUES ('"+G1+"','programme',0,'"+JSON.stringify(pageProgramme).replace(/'/g,"''")+"'),('"+G1+"','watchlist',0,'"+JSON.stringify(pageWatchlist).replace(/'/g,"''")+"')");
+const pageFilms=[],pageShows=[],pagePointers=[],pageIndex={};
+for(let n=1;n<=40;n++){
+ const item=film('tmdb_'+(1000+n),1000+n,[show(now-hour)],{title:'Page '+n});
+ pageFilms.push(item);
+ pageShows.push("('"+G1+"','"+item.id+"','c1',"+Number(item.shows[0].start)+","+(Number(item.shows[0].start)+2*hour)+",'One','discovery','slot')");
+ const rating=5-(n-1)*0.01;
+ pagePointers.push("('"+item.id+"','pv/"+item.id+"','sha','2026-12-20T00:00:00.000Z','"+JSON.stringify({predictedRating:rating,probability4Plus:.8,confidence:'high',stale:false}).replace(/'/g,"''")+"',"+rating+")");
+ pageIndex[item.id]=current();
+}
+for(let n=1;n<=30;n++){
+ const item=film('tmdb_'+(2000+n),2000+n,[show(now-hour)],{title:'Noise '+n});
+ pageFilms.push(item);
+ pageShows.push("('"+G1+"','"+item.id+"','c1',"+Number(item.shows[0].start)+","+(Number(item.shows[0].start)+2*hour)+",'One','discovery','slot')");
+ pagePointers.push("('"+item.id+"','pv/"+item.id+"','sha','2026-12-20T00:00:00.000Z','"+JSON.stringify({predictedRating:3,probability4Plus:.5,confidence:'high',stale:false}).replace(/'/g,"''")+"',3)");
+ pageIndex[item.id]=current();
+}
+sql(pageFile,"INSERT INTO discovery_admission (film_id, tmdb_id, media_kind, canonical_identity, observation_key, programme_run_id, generation, state, payload_json) VALUES "
+ +pageFilms.map(item=>"('"+item.id+"','"+item.tmdbId+"','movie','"+item.canonicalIdentity+"',NULL,'"+G1+"',1,'current','"+JSON.stringify(item).replace(/'/g,"''")+"')").join(','));
+sql(pageFile,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, basis, match_reason) VALUES "+pageShows.join(','));
+sql(pageFile,"INSERT INTO prediction_pointer (film_id, r2_key, content_sha256, updated_at, display_json, predicted_rating) VALUES "+pagePointers.join(','));
+const pageSql=[];
+const pageDb=d1Standin(pageFile,{onQuery:text=>pageSql.push(text)});
+const pageContext=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},DiscoveryAuthority,PublishedEpg:RealPublishedEpg});
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),pageContext);
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),pageContext);
+for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),pageContext);
+installViewIndexFixture(pageContext);
+const pageWorker=pageContext.worker;
+const pageRecords=new Map();
+const pageBucket={
+ async get(key){return pageRecords.has(key)?{etag:'e',json:async()=>structuredClone(pageRecords.get(key))}:null;},
+ async put(key,value){pageRecords.set(key,JSON.parse(value));return {etag:'e'};},
+ async list(){return {objects:[],truncated:false};}
+};
+const pageProfileKey=vm.runInContext('profileKey',pageContext),pageEnrichmentKey=vm.runInContext('ENRICHMENT_KEY',pageContext);
+pageRecords.set(pageProfileKey,profile);
+pageRecords.set('metadata.json',{});
+pageRecords.set(pageEnrichmentKey+'view-index.json',pageIndex);
+const pageResponse=await pageWorker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/available'),{BUCKET:pageBucket,DB:pageDb},{waitUntil(){}});
+const pageBody=await pageResponse.json();
+assert.equal(pageResponse.status,200,JSON.stringify(pageBody));
+assert.ok(pageBody.films.length<=16,pageBody.films.length+' films: GET must not materialize the 96h window');
+assert.ok(pageBody.films.length>=1,'the page is not empty');
+assert.ok(!pageBody.films.some(item=>String(item.id).startsWith('tmdb_200')),'below-floor window films are not in the answer');
+const dumpShows=pageSql.filter(text=>/FROM published_epg_show/.test(text)&&/basis='discovery'/.test(text)&&!/json_each/.test(text)&&!/LIMIT/.test(text)&&!/prediction_pointer/.test(text));
+assert.equal(dumpShows.length,0,'GET does not read every assigned discovery show of the run');
+const pageAdmission=pageSql.filter(text=>text.includes('FROM discovery_admission')&&text.includes("state='current'"));
+assert.ok(pageAdmission.length,'the GET opened a current-admission snapshot');
+assert.equal(pageAdmission.filter(text=>text.includes('UNION ALL')).length,0,'page GET is identity SEARCH, not title-witness UNION ALL');
+for(const text of pageAdmission){
+ const arrays=jsonEachArrays(text).filter(ids=>ids.every(id=>/^[1-9]\d{0,11}$/.test(String(id))));
+ assert.ok(arrays.length,text);
+ for(const ids of arrays)assert.ok(ids.length<=16,'identity SEARCH IN list is the page, not the window: '+ids.length);
+}
+const pagePlan=sqliteSync([pageFile],{input:'EXPLAIN QUERY PLAN '+pageAdmission[0]+';\n',encoding:'utf8'});
+assert.equal(pagePlan.status,0,pagePlan.stderr);
+assert.ok(pagePlan.stdout.includes('discovery_admission_identity')&&pagePlan.stdout.includes('SEARCH'),pagePlan.stdout);
 
 console.log('catalog-available-window-snapshot ok');
