@@ -76,6 +76,18 @@ for(const mirrors of ['missing','stale']){
  assert.equal(r.body.watchlist.films,1,'the programme and the watchlist are read from the D1 generation');
 }
 
+// AIR-903. A refused published-EPG pin is a typed 503, not HTTP 200 with stub counters («нет данных»).
+// AIR-389 still keeps the footer answering when Discovery is loading (section 2).
+{
+ db.sql("UPDATE published_epg_authority SET mode='r2' WHERE id=1");
+ const {bucket,writes}=bucketFor();
+ const r=await footer(world,{DB:db,BUCKET:bucket});
+ assert.equal(r.status,503,'a refused pin is not a stub 200: '+JSON.stringify(r.body).slice(0,160));
+ assert.equal(r.body.code,'published_epg_unavailable');
+ assert.deepEqual(writes,[],'the refused pin still writes nothing');
+ db.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
+}
+
 // ---- 2. The incident: the Discovery transfer is loading (a ledger seal, then with a pending admission) ----
 const admission=(state)=>db.sql(`INSERT INTO discovery_admission (film_id, tmdb_id, media_kind, canonical_identity, generation, state, payload_json) VALUES ('tmdb_9','9','movie','tmdb:9',1,'${state}','{"id":"tmdb_9","tmdbId":"9","canonicalIdentity":"tmdb:9"}')`);
 for(const variant of ['ledger seal','pending admission','held cutover']){ // the first two are the incident

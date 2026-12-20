@@ -46,8 +46,9 @@ const footerStart=enrichmentSrc.indexOf('async function footerViewIndex');
 const footerEnd=enrichmentSrc.indexOf('\nasync function canonicalFooterIndex');
 assert.ok(footerStart>0&&footerEnd>footerStart,'footerViewIndex is present');
 const footerFn=enrichmentSrc.slice(footerStart,footerEnd);
-assert.ok(footerFn.includes('derivedViewIndex(env,{moodFacet:null})'),'the footer keeps derivedViewIndex so collection totals include Personal-only keys');
-assert.equal(footerFn.includes('overlayFindsRatings'),false,'the footer does not overlay only published documents');
+assert.ok(footerFn.includes('overlayFindsRatings'),'the live footer overlays published keys with overlayFindsRatings PK IN');
+assert.ok(footerFn.includes('overlayFactView'),'Personal-only collection keys come from overlayFactView, not a whole-index page');
+assert.ok(footerFn.includes('derivedViewIndex(env,{moodFacet:null})'),'the fixture seam still derives the whole index');
 assert.ok(enrichmentSrc.includes('ratingsViewUserReadRefusal(error)'),'GET /api/enrichment/view maps ratings_/prediction_domain_ throws to typed 503');
 assert.ok(enrichmentSrc.includes('canonicalCatalogReadRefusal(error)'),'GET /api/enrichment/view maps film_person_/canonical_read_ throws to typed 503');
 

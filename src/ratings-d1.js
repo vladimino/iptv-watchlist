@@ -410,6 +410,42 @@ async function overlayViewRows(db){
   after=page[page.length-1].alias_id;
  }
 }
+// AIR-903. Fact-bearing `ratings_view` rows only (watched, a known rating, or a watchlist boolean).
+// Empty shells stay out of the Worker. The footer collection union needs Personal keys that are not
+// in the published programme/catalog/watchlist; Finds/view do not. Same page/cap as overlayViewRows.
+// Not `alias_id>?` of every row and not `personal_fact`. Read only.
+const RATINGS_FACT_VIEW_SQL='SELECT alias_id, watched, actual_rating, watchlist, rating_known FROM ratings_view WHERE alias_id>? AND (watched=1 OR rating_known=1 OR watchlist IS NOT NULL) ORDER BY alias_id LIMIT ?';
+async function overlayFactRows(db){
+ const rows=[];let after='',total=0;
+ for(;;){
+  const page=await many(db,RATINGS_FACT_VIEW_SQL,[after,RATINGS_OVERLAY_PAGE]);
+  total+=page.length;
+  if(total>RATINGS_OVERLAY_ROWS)throw failed('ratings_domain_unavailable');
+  rows.push(...page);
+  if(page.length<RATINGS_OVERLAY_PAGE)return rows;
+  after=page[page.length-1].alias_id;
+ }
+}
+function applyRatingsViewRow(item,row){
+ const next={...(item||{})};
+ if(row.watched===0||row.watched===1||row.watched==='0'||row.watched==='1')next.watched=Number(row.watched)===1;
+ else delete next.watched;
+ if(row.watchlist===0||row.watchlist===1||row.watchlist==='0'||row.watchlist==='1')next.watchlist=Number(row.watchlist)===1;
+ else delete next.watchlist;
+ if(Number(row.rating_known)===1)next.actualRating=row.actual_rating==null?null:Number(row.actual_rating);
+ else delete next.actualRating;
+ return next;
+}
+export async function overlayFactView(env,index){
+ const db=database(env);
+ const authority=await readRatingsAuthority(db,env);
+ if(authority.tables&&!authority.ready)throw failed('ratings_domain_not_authoritative');
+ if(!authority.ready)return index;
+ const rows=await overlayFactRows(db);
+ const next={...(index&&typeof index==='object'&&!Array.isArray(index)?index:{})};
+ for(const row of rows)next[row.alias_id]=applyRatingsViewRow(next[row.alias_id],row);
+ return next;
+}
 // AIR-675: whether the ratings view ALREADY equals what projecting these records would write: the very comparison `viewWrites` makes against the stored rows (key, watched, watchlist, rating, with its absent-fact semantics), so a row that exists
 // with another `fact_key` or a stale value is NOT complete. Read only; the repair, when needed, is the existing projection (`projectView`) under the caller's guards.
 export async function viewComplete(env,records){

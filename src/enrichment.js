@@ -2679,7 +2679,7 @@ function integrationHealth({posters,producer,sync,ratings,enabled,report,continu
 // the guard one closed source (for example the Discovery ledger while its transfer is `loading`, which fails closed with `discovery_incomplete` by design)
 // turned the whole route into the Worker's generic 502.
 const FOOTER_SOURCE_TIMEOUT_MS=10000;
-const FOOTER_NOTE_CLASS=/^(timeout|unavailable|held|unsupported|film_person_unavailable|film_person_generation_moved|failed)$/;
+const FOOTER_NOTE_CLASS=/^(timeout|unavailable|held|unsupported|film_person_unavailable|film_person_generation_moved|published_epg_unavailable|published_epg_fence|failed)$/;
 function footerSourceNote(source,kind,started,stage){
  const name=/^[a-z_]{1,40}$/.test(String(source))?source:'source';
  const failure=FOOTER_NOTE_CLASS.test(kind)?kind:'failed';
@@ -2704,7 +2704,7 @@ function footerGuard(env,degraded){
    footerSourceNote(name,kind,started,'guard');
    // A transient Film/Person storage fault is one source, the same class the programme answers from a saved copy. It must not blank the rest of the footer, and it must not be read from the frozen R2 mirrors. A structural refusal still fails the route closed.
    if(error?.temporary===true&&['film_person_unavailable','canonical_read_unavailable'].includes(error?.code)){if(!degraded.includes(name))degraded.push(name);return null;}
-   if(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative'].includes(error?.code))throw error;
+   if(['film_person_held','film_person_unavailable','film_person_generation_moved','canonical_read_unavailable','canonical_read_not_authoritative','published_epg_unavailable','published_epg_fence'].includes(error?.code))throw error;
    if(!degraded.includes(name))degraded.push(name);return null;
   }
   finally{if(timer!==null&&typeof clearTimeout==='function')clearTimeout(timer);}
@@ -2796,11 +2796,19 @@ function footerMetadataProjection(metadata){
 // When a d1 authority owns a fact, its overlay drops that fact from every R2 entry and lays the D1 value over it, so the R2 copy is not kept at all
 // (prediction facts while predictions are d1; watched, rating and watchlist while ratings are ready). The authority is read again after the overlays:
 // one that moved in between fails the read (the index is then unknown, never counted from a half-dropped copy).
-async function footerViewIndex(env){
+async function footerViewIndex(env,docs){
  // ADR 0183 / AIR-558: the index is always derived from D1 and the raw object is never read. The authority is checked again after the read.
- // Collection totals include Personal watched/rated keys that are not in the published programme, catalog
- // or watchlist, so this reader keeps derivedViewIndex. GET /api/enrichment/view is the bounded overlay.
- const derived=await derivedViewIndex(env,{moodFacet:null});
+ // AIR-903: when the live Ratings overlay is installed, forecasts of the published documents are
+ // `overlayFindsRatings` PK IN (same statements as Finds/view) and collection Personal keys that are
+ // not in those documents come from `overlayFactView` (fact-bearing `ratings_view` rows only). A world
+ // without `viewItems` (tests, the R2 fixture seam) keeps `derivedViewIndex`. GET writes nothing.
+ let derived;
+ if(docs&&typeof overlayFindsRatings==='function'&&typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()){
+  derived=await overlayFindsRatings(env,{catalog:docs.catalog,programme:docs.report,watchlist:docs.watchlist,metadata:docs.metadata});
+  if(typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function')derived=await RatingsD1.overlayFactView(env,derived);
+ }else{
+  derived=await derivedViewIndex(env,{moodFacet:null});
+ }
  const stillOpen=(await PredictionD1.readPredictionAuthority(env?.DB??null,env))?.mode==='d1'&&(await RatingsD1.readRatingsAuthority(env?.DB??null,env))?.ready===true;
  if(!stillOpen){const error=new Error('footer_index_authority_moved');error.code='footer_index_authority_moved';throw error;}
  return footerIndexProjection(Object.fromEntries(Object.entries(derived).map(([id,item])=>[id,footerPick(item,FOOTER_INDEX_FIELDS)])));
@@ -2868,8 +2876,12 @@ async function footerStatus(env){
  const report=await guard('programme',async()=>footerProgrammeProjection(await footerPublishedDocument(pinned,'programme.json')));
  // AIR-389 / AIR-499: the watchlist is still one published object.
  const watchlist=await guard('watchlist',async()=>footerWatchlistProjection(await footerPublishedDocument(pinned,'watchlist.json')));
- let index=canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env));
+ let index=null;
  if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist]));
+ else if(!(typeof PredictionViewRead!=='undefined'&&!viewScope)){
+  if(degraded.includes('publication')){if(!degraded.includes('index'))degraded.push('index');}
+  else index=await guard('index',()=>footerViewIndex(env,{catalog,report,watchlist,metadata:metadataR2||{}}));
+ }
  let metadata=filmPersonRefused?null:metadataR2;
  if(filmPersonGate?.mode==='d1'){
   try{metadata=footerMetadataProjection(await CanonicalCatalogReader.catalogMetadataFromD1(env,canonicalIdentityIds([report,catalog,watchlist,index]),filmPersonGate,{identityOnly:true}));}
@@ -5221,7 +5233,11 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/queue/status'&&request.method==='GET')return json(await queueStatus(env)||{status:'not_initialized',pendingCount:null,...scheduledRunFields()});
  if(path==='/api/enrichment/footer/status'&&request.method==='GET'){
   try{return json(await footerStatus(env));}
-  catch(error){const refused=canonicalCatalogReadRefusal(error);if(refused)return refused;throw error;}
+  catch(error){
+   const published=typeof publishedEpgUserReadRefusal==='function'?publishedEpgUserReadRefusal(error):null;
+   if(published)return published;
+   const refused=canonicalCatalogReadRefusal(error);if(refused)return refused;throw error;
+  }
  }
  if(path==='/api/enrichment/complete'&&request.method==='POST')return timedBatchStep(env,'batch_complete',body,requestId,async timed=>(await auxRouteGate(timed))||taskOwnerGate(timed,body,()=>observedPrediction(timed,body,()=>predictionWriter(timed,owned=>enrichmentComplete(owned,body,requestId)),'complete',requestId)));
  if(path==='/api/enrichment/status'&&request.method==='GET')return json(await enrichmentStatus(env));
