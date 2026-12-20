@@ -493,6 +493,7 @@ function recoveryByFilm(recovery, sourcePin){
 function controlGate(control, films){
  if(!control) return {problem: 'control_unread'};
  const problems = control.accounting?.problems || [];
+ // unread codes stay distinct: digest inequality is `mapping_moved`, a throw from the mapping re-read is `mapping_read_failed`. Both stop the commit as `control_unproven` with that code in `codes`; they are not folded into each other.
  const unread = problems.filter(code => !CONTROL_ABSENT.has(code));
  if(unread.length) return {problem: 'control_unproven', codes: unread};
  if(control.retry && control.retry.complete === false && !problems.includes('queue_absent')) return {problem: 'retry_incomplete'};
