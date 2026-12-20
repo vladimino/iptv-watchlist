@@ -178,6 +178,18 @@ const MARKER_SQL={
  owner:'SELECT id,mode,generation,writes FROM owner_review_authority',
  schemaContract:'SELECT id,version FROM schema_contract',
 };
+export const MARKER_TABLES=Object.freeze({
+ personAuthority:'canonical_person_authority',
+ filmPerson:'film_person_authority',
+ filmBaseline:'film_person_baseline',
+ owner:'owner_review_authority',
+ schemaContract:'schema_contract',
+});
+// O3 retained-vs-live: Canonical Person authority only. schema_contract.version and other domains' markers do not invalidate an accepted V1.
+export const PERSON_AUTHORITY_FENCE_MARKERS=Object.freeze(['personAuthority']);
+export function markerRowsMoved(before,after,keys=Object.keys(MARKER_TABLES)){
+ return keys.filter(key=>stableJson(before?.markers?.[key]??null)!==stableJson(after?.markers?.[key]??null)).map(key=>MARKER_TABLES[key]??key);
+}
 export async function readMarkers(binding){
  const markers={};
  for(const [name,sql] of Object.entries(MARKER_SQL))markers[name]=await rowsOf(binding,sql);
@@ -454,16 +466,18 @@ async function refreshWhole({live,replica,names}){
 // refresh counts: the caller must derive again). Throws OperatorStop with the caller's reason for a marker/authority movement or a vanished/non-increasing revision,
 // `unexplained_count_movement`/`reconcile_count_mismatch` for an integrity finding and `reconcile_budget_exhausted` when following the movement has cost the whole envelope `budget`
 // ({spent(), limit}: statements the operation may spend, set by the caller to what a restart would cost; exhausting it is not an integrity finding).
-export async function reconcileReplica({live,replica,before,after,reason,now=()=>new Date().toISOString(),observe=()=>{},rules=RECONCILE_RULES,rounds=[],budget=null}){
+export async function reconcileReplica({live,replica,before,after,reason,now=()=>new Date().toISOString(),observe=()=>{},rules=RECONCILE_RULES,rounds=[],budget=null,authorityMarkerKeys=null}){
  let reflected=before,candidate=after;
  const touched={persons:new Set(),films:new Set()};
  let skewReads=0,previous=new Set();
  const startedWith=rounds.length;
+ const markerKeys=authorityMarkerKeys??Object.keys(MARKER_TABLES);
  for(let round=1;;round++){
   observe('candidate',candidate);
   const diff=fenceDiff(reflected,candidate);
-  const detail={round,markersMoved:diff.markersMoved,countsMoved:diff.countsMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length};
-  if(diff.markersMoved)throw stop(reason,{...detail,authorityMoved:true,rounds});
+  const authorityMoved=markerRowsMoved(reflected,candidate,markerKeys);
+  const detail={round,markersMoved:authorityMoved.length>0,countsMoved:diff.countsMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length};
+  if(authorityMoved.length)throw stop(reason,{...detail,authorityMoved:true,markers:authorityMoved,rounds});
   if(budget&&budget.spent()>budget.limit)throw stop('reconcile_budget_exhausted',{...detail,statements:budget.spent(),limit:budget.limit,rounds});
   const covered=diff.countsMoved.filter(name=>!REFRESH_WHOLE.includes(name));
   if(covered.length&&!diff.movedPersons.length&&!diff.movedFilms.length){

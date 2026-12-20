@@ -11,7 +11,7 @@
 //   --preflight  strictly read-only on production, within the approved --statement-budget (logical statements, enforced at the binding):
 //                verifies the retained V1 artifact against the Controller-accepted evidence anchor, binds the supplied O2 state to the
 //                manifest (both file digests and the baseline watermark), copies the artifact to a private working copy, follows the
-//                causal delta (refreshWorkingCopy), revalidates the whole copy (O2 validation and the S8 legacy/shadow checks), replays the
+//                causal delta (refreshWorkingCopy; retained-vs-live pins Canonical Person authority, not schema_contract or other domains), revalidates the whole copy (O2 validation and the S8 legacy/shadow checks), replays the
 //                real S7 reader and resolves every key of the delta closure (old AND new side of each refresh, every touched key) against S8,
 //                and grounds that closure live with complete observation. A fence that moved meanwhile is followed again (bounded rounds).
 //                It writes a plan naming the validated watermark: the Person/Film revision fingerprint, the markers, the per-table counts
@@ -37,7 +37,7 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {pacedFetch,readFacts,readSnapshot,runValidation} from './canonical-person-o2-production.mjs';
-import {EXTRACT_TABLES,counted,fenceDiff,ground,loadO2State,personRelevantMigrationFiles,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
+import {EXTRACT_TABLES,PERSON_AUTHORITY_FENCE_MARKERS,counted,fenceDiff,ground,loadO2State,markerRowsMoved,personRelevantMigrationFiles,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
 import {RetainedRefusal,currentCompatibility,discardWorkingCopy,openWorkingCopy,refreshWorkingCopy} from './canonical-person-v1-retained.mjs';
 import {d1Standin} from '../tests/d1-standin.mjs';
 import {nativeKeyOf,stableJson,validKey} from '../src/canonical-person-key.js';
@@ -336,8 +336,11 @@ export async function preflight({live,retained,o2,workDir,statementBudget,consum
      throw stop('o3_grounding_failed',{failures:grounded.failures.slice(0,20).map(({class:c,id,call,reason})=>({class:c,id,call,reason})),count:grounded.failures.length,attempted:grounded.observed.attempted,observed:grounded.observed.observed});
     const closing=await readFence(prod.binding,{now});
     const diff=fenceDiff(working.reflected,closing);
-    rounds.push({round,changed:refreshed.changed,touchedPersons:refreshed.touched.persons.length,touchedFilms:refreshed.touched.films.length,closureHolders:closure.holders.length,closureKeys:closure.keys.length,witnessCalls:grounded?grounded.observed.attempted:0,statementsSpent:budget.spent(),closingMoved:diff.moved});
-    if(!diff.moved)break;
+    const personMarkers=markerRowsMoved(working.reflected,closing,PERSON_AUTHORITY_FENCE_MARKERS);
+    if(personMarkers.length)throw stop('retained_authority_moved',{markers:personMarkers});
+    const closingMoved=personMarkers.length>0||diff.countsMoved.length>0||diff.movedPersons.length>0||diff.movedFilms.length>0;
+    rounds.push({round,changed:refreshed.changed,touchedPersons:refreshed.touched.persons.length,touchedFilms:refreshed.touched.films.length,closureHolders:closure.holders.length,closureKeys:closure.keys.length,witnessCalls:grounded?grounded.observed.attempted:0,statementsSpent:budget.spent(),closingMoved});
+    if(!closingMoved)break;
    }
    const fence=working.reflected;
    const personAuthority=fence.markers.personAuthority?.[0];
@@ -513,7 +516,10 @@ export async function runCanonicalPersonO3Production({argv=process.argv,env=proc
 const invoked=process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href;
 if(invoked){
  const {exit,result}=await runCanonicalPersonO3Production();
- if(result.reason)process.stderr.write(result.reason+'\n');
+ if(result.reason){
+  const markers=result.details?.markers;
+  process.stderr.write(result.reason+(Array.isArray(markers)&&markers.length?': '+markers.join(', '):'')+'\n');
+ }
  process.stdout.write(JSON.stringify(result)+'\n');
  process.exitCode=exit;
 }
