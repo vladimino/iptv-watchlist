@@ -88,10 +88,10 @@ assert.match(query.sql,/(?<!film_)prediction_pointer/);
 const filmIdQuery=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:16,predictionAuthority:'film_id'});
 assert.equal(filmIdQuery.predictionAuthority,'film_id');
 assert.match(filmIdQuery.sql,/INDEXED BY published_epg_show_by_generation/);
-assert.match(filmIdQuery.sql,/film_prediction_pointer/);
-assert.match(filmIdQuery.sql,/film_prediction_version/);
-assert.doesNotMatch(filmIdQuery.sql,/(?<!film_)prediction_pointer/);
-assert.match(filmIdQuery.sql,/ORDER BY MAX\(v\.predicted_rating\) DESC/);
+assert.doesNotMatch(filmIdQuery.sql,/prediction_pointer/);
+assert.doesNotMatch(filmIdQuery.sql,/film_prediction_/);
+assert.match(filmIdQuery.sql,/GROUP BY s\.film_id/);
+assert.match(filmIdQuery.sql,/LIMIT \?/);
 assert.equal(filmIdQuery.params.at(-1),16);
 
 console.log('published-epg-finds-page ok');

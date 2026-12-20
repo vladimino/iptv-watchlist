@@ -371,11 +371,12 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
 // GET /api/catalog/available page: filter (96h window, channel, watchlist member, Finds floor,
 // optional genre/period/lastChance) and sort by predicted rating in one statement, then LIMIT.
 // D1 returns the page of film_ids, not the 96h catalogFilms dump. Identity SEARCH of those ids
-// is a later statement. Cross-domain JOIN to the Predictions floor / `discovery_admission` is a
+// is a later statement. Cross-domain JOIN to `prediction_pointer` / `discovery_admission` is a
 // consumer read of those columns; it does not change Prediction or Discovery authority.
 // Production is DORMANT_SEAM (`predictionAuthority` omitted / `legacy`): JOIN `prediction_pointer`.
-// At the scoped `film_id` route the same page JOINs `film_prediction_pointer` ⋈ `film_prediction_version`
-// and never names the legacy pointer (AIR-921 P17e).
+// At the scoped `film_id` route the page SQL keeps window/channel/watchlist/genre and never names
+// a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds floor is the
+// later `viewPredictionMerge` overlay).
 export const FINDS_PAGE_LIMIT=16;
 export const FINDS_PAGE_CAP=80;
 const FINDS_PAGE_TMDB=/^tmdb_([1-9]\d{0,11})$/;
@@ -390,9 +391,9 @@ export function findsPageQuery(input={}){
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
  const lastChanceOnly=input.lastChanceOnly===true;
  const filmId=input.predictionAuthority==='film_id';
- const params=[programmeRunId,from,to,programmeRunId,minRating,minProbability];
+ const params=filmId?[programmeRunId,from,to,programmeRunId]:[programmeRunId,from,to,programmeRunId,minRating,minProbability];
  const floor=filmId
-  ?"JOIN film_prediction_pointer p ON p.film_id=s.film_id JOIN film_prediction_version v ON v.film_id=p.film_id AND v.version_id=p.version_id WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND p.state='present' AND v.predicted_rating>=? AND v.probability_4plus>=? AND v.confidence<>'low'"
+  ?"WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?)"
   :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
  let sql=`SELECT s.film_id AS film_id FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
@@ -400,7 +401,7 @@ export function findsPageQuery(input={}){
  if(period!=='all'){sql+=' AND s.start_ms '+(period==='archive'?'<':'>')+' ?';params.push(now);}
  if(lastChanceOnly){sql+=' AND s.start_ms<? AND s.start_ms+?>? AND (s.start_ms+?)-?<?';params.push(now,FINDS_ARCHIVE_MS,now,FINDS_ARCHIVE_MS,now,FINDS_LAST_CHANCE_MS);}
  sql+=filmId
-  ?' GROUP BY s.film_id ORDER BY MAX(v.predicted_rating) DESC, MAX(v.probability_4plus) DESC, s.film_id LIMIT ?'
+  ?' GROUP BY s.film_id ORDER BY s.film_id LIMIT ?'
   :' GROUP BY s.film_id ORDER BY MAX(p.predicted_rating) DESC, MAX(CAST(json_extract(p.display_json,\'$.probability4Plus\') AS REAL)) DESC, s.film_id LIMIT ?';
  params.push(limit);
  return {sql,params,limit,predictionAuthority:filmId?'film_id':'legacy'};
