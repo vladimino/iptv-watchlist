@@ -4735,15 +4735,15 @@ async function enrichmentView(env){
  if(scope&&!scope.legacy)return canonicalEnrichmentView(env,scope);
  const pinned=await pinEpg(env);
  // AIR-903. Do not page prediction_fingerprint / ratings_view (`film_id>?` / `alias_id>?`) for this GET,
- // and do not dump epg/discovered-films.json, composeWatchlistRead, or the completed programme
- // catalogFilms. Overlay the sealed programme members, published watchlist.json, current
- // Watchlist lids (SELECT lid FROM watchlist_member) and verified movie TMDB holders of those
- // lids (AIR-697) with viewItems / projectItems PK IN. Personal keys outside those documents
- // come from overlayFactView (facts only, not extras projectItems).
- // Empty shells from the live overlay are dropped so the body still lists only keys with a rating,
- // watch, watchlist fact, fingerprint or prediction. Catalog-only prediction keys are not listed.
- // A world without viewItems keeps the fixture derivedViewIndex seam and does not prune planted
- // watched:null shells. GET writes nothing.
+ // and do not dump epg/discovered-films.json, composeWatchlistRead, the completed programme
+ // catalogFilms, or overlayFactView of every fact-bearing ratings_view row. Overlay the sealed
+ // programme members, published watchlist.json, current Watchlist lids (SELECT lid FROM
+ // watchlist_member) and verified movie TMDB holders of those lids (AIR-697) with viewItems /
+ // projectItems PK IN of that page, like readFindsPage. The footer still pages overlayFactView
+ // for collection totals. Empty shells from the live overlay are dropped so the body still lists
+ // only keys with a rating, watch, watchlist fact, fingerprint or prediction. Catalog-only
+ // prediction keys are not listed. A world without viewItems keeps the fixture derivedViewIndex
+ // seam and does not prune planted watched:null shells. GET writes nothing.
  const [profile,programme,watchlistDoc]=await Promise.all([loadJSON(pinned,profileKey),typeof viewSealedProgramme==='function'?viewSealedProgramme(pinned):loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json')]);
  const wbox={};
  let members={live:false,lids:[]};

@@ -1159,14 +1159,13 @@ async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{r
  }
  return derivedViewIndex(env,ratingsOnly?{ratingsOnly:true}:{});
 }
-// AIR-903. GET /api/enrichment/view overlays the sealed programme members, the published
-// watchlist document, and current Watchlist member lids. Verified movie TMDB holders of
-// those lids are IN-overlaid so AIR-697 can copy the stored forecast onto the Letterboxd
-// member without the completed assigned-show dump. It does not dump epg/discovered-films.json and
-// does not overlay the completed assigned-show dump (thousands of discovery-assigned
-// non-members). Personal keys outside those documents come from overlayFactView facts
-// only; extras are not projectItems. Catalog-only prediction keys drop from the view
-// body. Finds still overlays its catalog page.
+// AIR-903. GET /api/enrichment/view overlays like Finds: PK IN of the current on-screen
+// set only (sealed programme members, published watchlist, current lids, verified movie
+// TMDB holders of those lids for AIR-697). It does not dump epg/discovered-films.json,
+// does not overlay the completed assigned-show dump, and does not page overlayFactView of
+// every fact-bearing ratings_view row (~4547 live aliases, the remaining ~25 s). The
+// footer still uses overlayFactView for collection totals. Catalog-only prediction keys
+// drop from the view body. Finds still overlays its catalog page.
 async function overlayViewFactPredictions(env,{programme,watchlist,lids}){
  const films=[
   ...(watchlist?.films||[]),
@@ -1183,11 +1182,7 @@ async function overlayViewFactPredictions(env,{programme,watchlist,lids}){
    if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;
   }
  }
- let index=await overlayFindsRatings(env,{catalog:{},programme:{films:programme?.films||[]},watchlist:{films},metadata:{}});
- if(typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()&&typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function'){
-  index=await RatingsD1.overlayFactView(env,index);
- }
- return index;
+ return overlayFindsRatings(env,{catalog:{},programme:{films:programme?.films||[]},watchlist:{films},metadata:{}});
 }
 async function catalogAvailableRoute(env,request){
  const now=Date.now();

@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-903: view GET remaining cost is overlayFactView of all ratings_view](prediction/air-903-view-ratings-overlay-2026-12-20.md) | 20 Dec 2026, Worker 1554 / `57996e75`: GET `/api/enrichment/view` HTTP 200 in 24882 ms, 4547 films (387 predictions on-screen, 3904 rated). `overlayFactView` of every fact-bearing `ratings_view` row. No write |
 | [AIR-903: remaining view GET cost after bound members](prediction/air-903-view-completed-programme-2026-12-20.md) | 20 Dec 2026, read-only D1: generation 543 sealed members 387, completed `catalogFilms` 7180, `ratings_view` 4547 fact rows. Worker 1553 view GET 20 s timeout; Finds 200 in 12.7 s. No write |
 | [AIR-935: production Russian-first census](air-935-russian-first-census-2026-12-20.md) | 20 Dec 2026 13:15 UTC, read-only local D1 walk of production `iptv` on census code `a422e556`. Examined 15823; `displayChanged` 0; divergent 220; work 220 projection rows, 0 sort, 0 term; unavailable 54. Counts and ids only. No write, policy switch or Main CONSUMER |
 | [AIR-973: applied film_facts read miss and empty typed film page](architecture/air-973-receipt-miss-typed-detail-2026-12-20.md) | 20 Dec 2026, offline. `film:1Irc` is Tintin 2011. An already-applied `film_facts` receipt after a post-write `readReceipt` miss is applied, not pass-level `receipt_state_conflict`. Typed detail emits poster and synopsis. E5 unknown unchanged. No production write |
