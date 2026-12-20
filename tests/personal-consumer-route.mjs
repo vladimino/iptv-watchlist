@@ -95,6 +95,13 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
  sql(unsealed.file,claimSql('film:a','tmdb','101')+LISTING_SQL+"INSERT INTO watchlist_listing_capability (id,mode,generation,captured_through,updated_at) VALUES (1,'capture',0,0,'"+STAMP+"');");
  const refused=await findsPersonalRoute(unsealed.env,{tmdb_101:catalogFilm('tmdb_101',101)});
  assert.equal(refused.state,'unavailable','unsealed listing evidence refuses Finds rather than reading as empty');
+ const view=await attachViewPersonalRoute(unsealed.env,{tmdb_101:{actualRating:9,prediction:{predictedRating:4}}});
+ assert.equal(view.state,'ok','the enrichment view does not page listing evidence');
+ assert.equal(view.films.tmdb_101.actualRating,null);
+ assert.equal(view.films.tmdb_101.personal.coverage.state,'complete');
+ const page=await filmPagePersonalRoute(unsealed.env,{id:'tmdb_101',title:'New'},{tmdbId:'101'});
+ assert.equal(page.state,'ok','the Film page does not page listing evidence');
+ assert.equal(page.page.title,'New');
 }
 
 {
@@ -104,6 +111,7 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
   assert.ok(!/personal_fact|personal_stage/.test(text),file+' does not name Personal tables');
  }
  assert.ok(fs.readFileSync('src/worker.js','utf8').includes('catalogConsumed'),'legacy Finds readers stay for the later retirement');
+ assert.equal(fs.readFileSync('src/worker.js','utf8').includes('paintFacts'),false,'derivedViewIndex does not overlay every personal_fact row');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('personal-consumers.js'));
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('watchlist-listing-evidence.js'));
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});

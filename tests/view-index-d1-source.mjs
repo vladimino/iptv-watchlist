@@ -249,4 +249,18 @@ const envFor=({db,bucket},extra={})=>({DB:db,BUCKET:bucket,PREDICTION_DB_REQUIRE
  assert.equal(gets.includes(KEY),false);
 }
 
+// Stage A paintFacts pages personal_fact ⨝ film_external_id. After the flip that overlay on every view-index GET overloads D1.
+// The view index keeps ratings_view; typed Personal facts belong to PersonalConsumerRoute / paintItems.
+{
+ const w=buildWorld();const {bucket}=bucketFor(w.store);const {world,run}=worldFor();
+ let painted=0;
+ world.PersonalStageA={paintFacts:async(_env,index)=>{painted++;return {...index,tmdb_101:{...index.tmdb_101,actualRating:9}};}};
+ const derived=await run('derivedViewIndex')(envFor({db:w.db,bucket}));
+ assert.equal(painted,0,'derivedViewIndex does not call paintFacts');
+ assert.equal(derived.tmdb_101.actualRating,4,'ratings_view remains the view-index rating field');
+ const ratingsOnly=await run('derivedViewIndex')(envFor({db:w.db,bucket}),{ratingsOnly:true});
+ assert.equal(painted,0,'the ratings-only path does not call paintFacts either');
+ assert.equal(ratingsOnly.tmdb_101.actualRating,4);
+}
+
 console.log('View index D1 source: single D1 path, inert leftover binding, classifier agreement, seed layer, footer, fail-closed refusals, bounded keyset pages, retired raw writers and the facts reader passed');

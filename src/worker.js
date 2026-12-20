@@ -15,20 +15,16 @@ const VIEW_INDEX_KEY='enrichment/view-index.json';
 function viewIndexRefusal(code){const error=new Error(code);error.code=code;return error;}
 // The D1 view index. `ratingsOnly` is the Letterboxd facts reader, which has only ever applied the ratings overlay. Fail closed: a prediction domain that
 // is not d1 or a ratings domain that is not d1 and open refuses with the existing domain codes (the routes answer 503); there is no raw fallback.
+// After Stage A, do not overlay the relational Personal table here (a whole-table join overloads D1 on Finds/view GETs).
+// Typed Personal facts are PersonalConsumerRoute or the bounded per-key overlay.
 async function derivedViewIndex(env,{ratingsOnly=false,moodFacet=canonicalMoodFacet}={}){
  if(typeof RatingsD1==='undefined'||(!ratingsOnly&&typeof PredictionD1==='undefined'))throw viewIndexRefusal('view_index_d1_unavailable');
  if(!(await RatingsD1.ratingsReady(env)))throw viewIndexRefusal('ratings_domain_not_authoritative');
- if(ratingsOnly){
-  const overlaid=await RatingsD1.overlayView(env,{});
-  if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintFacts==='function'){const painted=await PersonalStageA.paintFacts(env,overlaid);if(painted)return painted;}
-  return overlaid;
- }
+ if(ratingsOnly)return RatingsD1.overlayView(env,{});
  const pin=await legacyPredictionRoute(env);
  const base=await PredictionD1.derivedIndex(env,moodFacet);
  await legacyPredictionRoute(env,pin);
- const overlaid=await RatingsD1.overlayView(env,base);
- if(typeof PersonalStageA!=='undefined'&&typeof PersonalStageA.paintFacts==='function'){const painted=await PersonalStageA.paintFacts(env,overlaid);if(painted)return painted;}
- return overlaid;
+ return RatingsD1.overlayView(env,base);
 }
 // AIR-921 (ADR 0245 P17e): the whole legacy prediction index is a reader of the OLD authority: `legacyPredictionRoute` (src/enrichment.js) pins the route seam around it.
 // A version token for the D1 view index, in place of the raw object's ETag in pins and displayed versions: it changes whenever either domain commits.

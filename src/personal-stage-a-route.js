@@ -216,6 +216,9 @@ function paint(index,rows){
  for(const [id,item] of Object.entries(byKey))if(!next[id])next[id]={...item};
  return next;
 }
+// Offline overlay of every personal_fact row onto a legacy index. Do not call this from derivedViewIndex or any other
+// request-wide view-index GET: the join pages the whole table, and after Stage A that path overloads D1. User surfaces
+// read typed facts through PersonalConsumerRoute or paintItems for a bounded key set.
 export async function paintFacts(env,index){
  const marker=await stageAMarker(env);
  if(marker.authority==='legacy')return null;

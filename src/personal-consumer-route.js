@@ -146,7 +146,7 @@ export async function filmPagePersonalRoute(env,page,{tmdbId,letterboxd=null}={}
  try{
   const key='tmdb_'+tmdbId;
   const [item]=await resolveConsumerItems(env,[{key,tmdbId:String(tmdbId),letterboxd}]);
-  const terms=await readPersonalConsumerTerms(env,[item||{key,filmId:null,sourceKeys:[]}]);
+  const terms=await readPersonalConsumerTerms(env,[item||{key,filmId:null,sourceKeys:[]}],{needListing:false});
   if(terms.state==='legacy')return {state:'legacy',page};
   if(terms.state!=='ok')return {state:'unavailable',reason:terms.reason||'unavailable'};
   const read=terms.terms.get(item?.key||key)?.read;
@@ -163,7 +163,7 @@ export async function attachViewPersonalRoute(env,films){
  try{
   const addresses=Object.keys(films||{}).map(key=>({key}));
   const items=await resolveConsumerItems(env,addresses);
-  const terms=await readPersonalConsumerTerms(env,items);
+  const terms=await readPersonalConsumerTerms(env,items,{needListing:false});
   if(terms.state==='legacy')return {state:'legacy',films};
   if(terms.state!=='ok')return {state:'unavailable',reason:terms.reason||'unavailable'};
   const reads=new Map();
