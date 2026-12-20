@@ -280,14 +280,15 @@ export function slotEventOfD1(slotKey, type, {at, payload}) {
 }
 // The carrier row of the D1 form: the frozen payload is kept, and the row is born `delivered` in the same batch (the Event row IS the visibility, so the legacy drainer, which
 // reads only `pending` rows, never puts a second copy under `events/items/`; the legacy key is registered as an alias by the publisher). `attempts` stays 0: no put was tried.
+// AIR-802: `status`/`attempts`/`next_retry_at`/`delivered_at` stay. Same-D1 slot close + Event replaces the drain for a NEW close (born delivered), not the leftover
+// pending index, the leftover `r2` insert, or `deliverEvents` backoff. Absence of an Event is never owed (ADR 0240 decision 2). Frozen payload_json is a domain fact, not ack.
 const D1_CARRIER_SQL = "INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'delivered', 0, NULL, ? WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)";
 const WITNESS = "INSERT INTO event_assert (ok, code) SELECT changes() = 1, 'witness'";
 
-// Close a slot: ONE batch (epoch fence, slot compare-and-swap to a terminal status, the two outbox rows). A closed slot has both Events
-// pending until delivered; no other write can close it again (the trigger and the CAS refuse). `skipped` slots use this path from `ensure`.
-// `d1Events` is INERT: no runtime caller passes it. It is the shared D1 publisher port ({planEventInsert}, src/event-record-store.js) and, when given, the two Events and
-// their delivered carrier rows join this SAME batch, so the frozen outcome, both Events and their acknowledgement commit together or not at all. A lost compare-and-swap
-// (another writer closed the slot) aborts the whole batch, Events included, and reports `closed: false` exactly as the legacy path does.
+// Close a slot: ONE batch (epoch fence, slot compare-and-swap to a terminal status, the two outbox rows). After C2 a `d1` close inserts both Events and both carriers
+// already `delivered` in this batch. A leftover `r2` close still inserts `pending` until `deliverEvents`. No other write can close it again (the trigger and the CAS refuse).
+// `skipped` slots use this path from `ensure`. When the marker is `d1` (or a caller still passes `d1Events`), the two Events and their delivered carrier rows join this SAME
+// batch. A lost compare-and-swap (another writer closed the slot) aborts the whole batch, Events included, and reports `closed: false` exactly as the leftover path does.
 export async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation = null, failureCode = null, epoch, guarded = true, now, d1Events = null}) {
   if (!TERMINAL.includes(status)) throw new Error('not terminal');
   const closedAt = iso(now);
@@ -363,6 +364,7 @@ async function publishSlotEventD1(env, row, now) {
   return 'written';
 }
 // Delivers up to `eventBatch` pending rows, oldest slot first. A failed put leaves the row pending with a backoff; it never blocks a scan or a run.
+// AIR-802: owed work is `status='pending'` (and due `next_retry_at`), never absence of `event_record`. The four ack columns stay.
 export async function deliverEvents(env, {now = Date.now(), limit = LIMITS.eventBatch} = {}) {
   let rows;
   try {

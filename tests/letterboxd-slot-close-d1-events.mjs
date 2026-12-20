@@ -1,7 +1,8 @@
 // AIR-783 / ADR 0240 decision 5, class (a): the Letterboxd slot close publishes its two Events through the shared D1 publisher IN THE SAME BATCH as the frozen
-// slot outcome. Offline: the REAL migrations 0001..0059 on scratch sqlite, the REAL publisher (src/event-record-store.js) and the REAL closeSlot. INERT: no runtime
-// caller passes `d1Events`, so the legacy path is asserted unchanged first.
+// slot outcome. Offline: the REAL migrations on scratch sqlite, the REAL publisher (src/event-record-store.js) and the REAL closeSlot. AIR-802 keep: the transport
+// ack columns stay because leftover pending drain is still owed work; same-D1 close replaces only the drain of a NEW close.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
@@ -41,6 +42,37 @@ let legacyPayloads;
  assert.deepEqual(rows.map(row=>[row.type,row.status,row.attempts,row.delivered_at]),[['ratings','pending',0,null],['watchlist','pending',0,null]],'legacy: two pending carrier rows');
  assert.equal(count(file,'event_record'),0,'legacy: no D1 Event');
  legacyPayloads=Object.fromEntries(rows.map(row=>[row.type,row.payload_json]));
+}
+
+// ---- keep: owed work is the pending marker, not absence of event_record (ADR 0240 decision 2) --------------------------------------
+{
+ const source=fs.readFileSync('src/letterboxd-sync.js','utf8');
+ const drain=source.split('export async function deliverEvents')[1].split('export async function slotEventRef')[0];
+ assert.ok(drain.includes("WHERE status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?)"),'the drain reads the pending index');
+ assert.ok(!/FROM\s+event_record/i.test(drain),'the drain never anti-joins event_record');
+ assert.ok(drain.includes("UPDATE letterboxd_slot_event SET attempts = ?, next_retry_at = ?"),'a failed row still backs off on attempts and next_retry_at');
+ assert.ok(source.includes("SELECT COUNT(*) AS n FROM letterboxd_slot_event WHERE status = 'pending'"),'the Monitor counts pending rows, not missing Events');
+}
+{
+ const {file,env}=world({d1:false});
+ await close(env,await slotOf(env));
+ assert.equal(count(file,'letterboxd_slot_event',"status='pending'"),2);
+ assert.equal(count(file,'event_record'),0);
+ switchEventsToD1(file);
+ const leftover=await Sync.deliverEvents(env,{now:NOW});
+ assert.equal(leftover.delivered,2,'a leftover pending row without an Event is owed');
+ assert.equal(count(file,'event_record'),2);
+ assert.equal(count(file,'letterboxd_slot_event',"status='pending'"),0);
+}
+{
+ const {file,env}=world({d1:false});
+ await close(env,await slotOf(env));
+ sql(file,`UPDATE letterboxd_slot_event SET status='delivered',delivered_at='2026-12-05T17:30:00.000Z',attempts=1 WHERE slot_key='${KEY}'`);
+ switchEventsToD1(file);
+ assert.equal(count(file,'event_record'),0);
+ const stats=await Sync.deliverEvents(env,{now:NOW});
+ assert.deepEqual(stats,{delivered:0,failed:0,pending:0},'a delivered carrier with no Event is not owed');
+ assert.equal(count(file,'event_record'),0);
 }
 
 // ---- one batch: frozen outcome, both Events, delivered carriers --------------------------------------------------------------
