@@ -1,27 +1,31 @@
-# AIR-976: read cost of the carry-over (offline, 20 Dec 2026)
+# AIR-976: carry-over checks and read cost (offline, 20 Dec 2026)
 
-Offline measurement for [ADR 0265](../../adr/0265-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md) (Proposed), made with `scripts/air-976-carry-over-measure.mjs` on the **real migration chain** (local SQLite, Node `node:sqlite`, the shipped `findsPageQuery` of `src/published-epg.js`). It reads no production state. Times are the median of 15 runs on a local stand-in and are **not** D1 times; the plans and row counts are the evidence. Applies only to this synthetic data.
+Offline checks for [ADR 0267](../../adr/0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md) (Proposed), made with `scripts/air-976-carry-over-measure.mjs` on the **real migration chain** (local SQLite, the shipped `findsPageQuery` of `src/published-epg.js`). It reads no production state; the column `discovery_replayed_at` exists only in the temporary database, added by an `ALTER` that stands in for the proposed migration. The script asserts every claim below and exits non-zero on a failure. Times are the median of 15 runs on a local stand-in and are **not** D1 times; plans, row counts and assertions are the evidence. Applies only to this synthetic data. Replaces the first version of this file (HEAD 87c3a6e), whose B fixture had 100 conflicting addresses in the complete case.
 
-Data: run A has 7000 discovery slots over 5 000 Films with a prediction pointer each (legacy `prediction_pointer` join, the production seam); run B (pinned) has 400 title-match rows, 300 of them on a broadcast A also holds. B is empty, half filled (3 500 slots, the same broadcasts A held) or complete (7 000, carry-over off because the pinned run is marked).
+Data: run A has 7000 discovery slots over 5 000 Films with a prediction pointer each (legacy `prediction_pointer` join, the production seam). Run B (pinned) has 400 title-match rows: 300 on addresses A also holds (indices 0 to 299) and 100 elsewhere (20 000 to 20 099); the replay assigns indices 300 onward, which are A's addresses. The address sets are disjoint and the script asserts that `COUNT(*)` equals `COUNT(DISTINCT channel, start)` in B for every case.
 
-| B state | Statement | Current SQL | Carry-over SQL |
-| --- | --- | --- | --- |
-| B empty | Finds page statement | 0 rows, 0.23 ms | 16 rows, 25.67 ms |
-| B empty | Shows of the page | 0 rows, 0.1 ms | 16 rows, 2.12 ms |
-| B empty | Completed read (assigned rows) | 0 rows, 0.08 ms | 6700 rows, 10.66 ms |
-| B partly filled (3500) | Finds page statement | 16 rows, 11.91 ms | 16 rows, 28.68 ms |
-| B partly filled (3500) | Shows of the page | 16 rows, 0.99 ms | 16 rows, 3.01 ms |
-| B partly filled (3500) | Completed read (assigned rows) | 3500 rows, 4.98 ms | 6700 rows, 16.81 ms |
-| B complete (7000), carry-over off | Finds page statement | 16 rows, 21.01 ms | 16 rows, 20.11 ms |
-| B complete (7000), carry-over off | Shows of the page | 16 rows, 1.81 ms | 16 rows, 1.81 ms |
-| B complete (7000), carry-over off | Completed read (assigned rows) | 7000 rows, 11.39 ms | 7000 rows, 10.13 ms |
+## Read cost
 
-Plans of the carry-over statements (B empty): the page uses `SEARCH s USING INDEX published_epg_show_by_generation (programme_run_id=? AND start_ms>? AND start_ms<?)` for both run ids and one `SEARCH o USING INDEX published_epg_show_by_generation (programme_run_id=? AND start_ms=?)` per carried row for the occupancy test; the shows statement and the completed read use the same two searches; no `SCAN published_epg_show`. The page keeps its `USE TEMP B-TREE FOR GROUP BY` and `ORDER BY` as today.
+| B state | B rows | Page and shows today (two statements) | One statement, page and shows | Completed read today | Completed read, carry-over |
+| --- | --- | --- | --- | --- | --- |
+| B empty | 400 | 0 rows, 0.24 ms + shows 0 rows, 0.09 ms | 16 Films + 16 shows, 38.03 ms | 0 rows, 0.08 ms | 6700 rows, 12.97 ms |
+| B half filled (3500) | 3900 | 16 rows, 12.56 ms + shows 16 rows, 0.92 ms | 16 Films + 16 shows, 36.17 ms | 3500 rows, 3.79 ms | 6700 rows, 13.74 ms |
+| B complete (7000), carry-over off | 7400 | 16 rows, 20.54 ms + shows 16 rows, 1.91 ms | 16 Films + 16 shows, 24.4 ms | 7000 rows, 8.59 ms | 7000 rows, 10.32 ms |
 
-Reading:
-- With B empty the current SQL returns 0 Films and the carry-over 16: the page is not empty, which is the point of the ADR.
-- With B half filled the page statement costs about 2.4 times the current one locally (11.9 to 28.7 ms), the shows statement about 3 times (1.0 to 3.0 ms), and the completed read serves 6 700 rows instead of 3 500 (3 500 of B plus 3 200 of A not occupied in B).
-- With the carry-over off (pinned run marked) the carry-over statement matches the current one (21.0 and 20.1 ms) and returns the same rows.
-- Consistency: the page and its shows statements are fed the same `(pinned, carry)` pair; in every row of the table above they return the same Films, so a mark written between two statements cannot split them once the request has resolved the pair (ADR 0265 decision 2).
+Plans: the single statement and the completed read use `SEARCH s USING INDEX published_epg_show_by_generation` for both run ids and one `SEARCH o USING INDEX published_epg_show_by_generation (programme_run_id=? AND start_ms=?)` per carried row for the occupancy test; no `SCAN published_epg_show`. The page keeps its `USE TEMP B-TREE FOR GROUP BY` and `ORDER BY`. With the carry-over off the single statement returns the current page (asserted). With B empty it returns 16 Films and 16 shows where the current SQL returns none.
 
-Not established: D1 latency and rows read of these statements, the effect of the real Watchlist and ratings sizes, the real overlap between A and B.
+## Consistency of the page and its shows (review finding 1)
+
+With B empty, the page selects 16 Films. Between the page and its shows B takes the addresses of those 16 Films with different Films (what a replay chunk or a revalidation does). The two-statement read with an unchanged pair returns **16 shows before and 0 after** (asserted), and the route drops Films with no shows (`catalogAvailable`, shared with `GET /api/enrichment/view`). The single statement returns 16 Films and shows for 16 of them (asserted); it reads ids and shows from one snapshot, so no interleaving exists, including a mark written after the pair was resolved because the pair is bound into the one statement.
+
+## Film identity (review finding 2)
+
+One Film `film:42` with TMDB 42 and Letterboxd `lbx42`, both trusted. A holds `tmdb_42`; B lists `lbx42` as a member. A also holds the member key `lbx77`, which B no longer lists. In the completed read with the carry-over on (asserted): `tmdb_42` is **not carried** (claim join), `lbx77` is **not carried** (member key), ordinary `tmdb_` keys are carried. So the Film is not in both lists and no catalog entry with a null TMDB identity appears.
+
+## The mark (review finding 3)
+
+- Without the column the writer fails with `no such column: discovery_replayed_at`; the probe on `pragma_table_info` returns 0 before the column and 1 after, so a probing writer writes nothing before the migration.
+- The guarded update (`... AND discovery_replayed_at IS NULL AND programme_run_id = pinned`) reports 1 change the first time and 0 the second; the `COALESCE` form still reports 1 matched row after the mark. The first mark is kept; a run that is not pinned reports 0.
+- Selection over A, B, C (asserted): B pinned, B unmarked, A marked: A. C pinned, B unmarked: A. B marked while pinned: carry-over off. C pinned after B marked: B, and A is never chosen again. No earlier marked run: none.
+
+Not established: D1 latency and rows read of these statements, the effect of the real Watchlist and ratings sizes, the real overlap between A and B, and the behaviour of the signature and queue rebuild (not exercised offline here; ADR 0267 decision 5 states the required pairing).
