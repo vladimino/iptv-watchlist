@@ -566,8 +566,10 @@ function normalizeChunkItem(item){
  return {lid:String(item.lid),tmdb:item.tmdb!=null?String(item.tmdb):null,facts,effectiveOn,...(item.identity==='inferred'?{identity:'inferred'}:{}),...(admit?{admit}:{})};
 }
 // Open one chunk intent before any per-item effect (the retained protocol), with its items planned and pinned by
-// digest. A replay must reproduce the origin and every normalized item exactly; a sealed chunk answers `sealed`
-// only to that same content — a different reopening is a `chunk_conflict`, sealed or not.
+// digest. A replay of an unsealed intent must reproduce the origin and every normalized item exactly. A sealed
+// chunk answers `sealed` from the stored receipt plus matching origin/`items_hash` (the legacy envelope) before
+// `sameItems`: G2 create-only import reconstructs `planned_json`/`item_digest` from receipt entries and cannot
+// reproduce live tmdb/identity/admit; a different origin or `items_hash` is still `chunk_conflict`.
 export async function openImportChunk(env,{archiveSha,chunk,originGeneratedAt,originGeneratedSource,items,now=nowIso,compatBump=true}={}){
  checkSha(archiveSha);checkIso(originGeneratedAt,'originGeneratedAt');
  if(!Number.isInteger(chunk)||chunk<0||chunk>10000)throw refuse('invalid_chunk');
@@ -591,11 +593,14 @@ export async function openImportChunk(env,{archiveSha,chunk,originGeneratedAt,or
  },state=>{
   const marker=openMarker(state.marker);
   if(state.intent){
-   const byLid=new Map(state.items.map(row=>[row.lid,row]));
    const sameOrigin=state.intent.origin_generated_at===originGeneratedAt&&state.intent.origin_generated_source===originGeneratedSource;
+   if(state.receipt){
+    if(!sameOrigin||state.intent.items_hash!==itemsHash)throw refuse('chunk_conflict');
+    return {value:{outcome:'sealed',receipt:state.receipt}};
+   }
+   const byLid=new Map(state.items.map(row=>[row.lid,row]));
    const sameItems=state.items.length===normalized.length&&normalized.every(item=>{const row=byLid.get(item.lid);return row&&row.item_digest===digestOf.get(item.lid)&&(row.tmdb??null)===(item.tmdb??null)&&(row.identity_kind??null)===(item.identity??null)&&Number(row.admit)===(item.admit?1:0);});
    if(!sameOrigin||state.intent.items_hash!==itemsHash||!sameItems)throw refuse('chunk_conflict');
-   if(state.receipt)return {value:{outcome:'sealed',receipt:state.receipt}};
    return {value:{outcome:'intent_replay',replay:true,itemsHash}};
   }
   if(state.receipt)throw refuse('chunk_conflict');
