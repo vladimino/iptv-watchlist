@@ -226,8 +226,6 @@ const good = await publish('pass');
   await run1('expected-omitted', () => {}, 'retained_expected_invalid', {args: {expected: undefined}});
   await run1('expected-partial', () => {}, 'retained_expected_invalid', {args: {expected: {approved: EXPECTED.approved, consumer: {contract: EXPECTED.consumer.contract}}}});
   await run1('expected-extra-key', () => {}, 'retained_expected_invalid', {args: {expected: {...EXPECTED, extra: 1}}});
-  await run1('migrations-identity', () => {}, 'retained_schema_incompatible', {args: withExpected({consumer: {migrationsIdentity: 'x'}})});
-  await run1('schema-version', () => {}, 'retained_schema_incompatible', {args: withExpected({consumer: {schemaVersion: EXPECTED.consumer.schemaVersion + 1}})});
   await run1('harness-version', () => {}, 'retained_contract_incompatible', {args: withExpected({consumer: {harnessVersion: 999}})});
   await run1('scope-tables', () => {}, 'retained_contract_incompatible', {args: withExpected({consumer: {tables: ['x']}})});
   await run1('approved-tree', () => {}, 'retained_pins_incompatible', {args: withExpected({approved: {tree: 'd'.repeat(40)}})});
@@ -249,8 +247,16 @@ const good = await publish('pass');
     unlock(f); fs.writeFileSync(f, bytes); fs.chmodSync(f, 0o400);
     unlock(m); fs.writeFileSync(m, JSON.stringify(e)); fs.chmodSync(m, 0o400);
   }, 'retained_report_mismatch');
-  assert.ok(cases.length >= 25);
+  assert.ok(cases.length >= 23);
   assert.ok(accept);
+}
+
+// an accepted V1 stays consumable when only the whole numbered chain identity or schema_contract.version moved (0084–0086)
+{
+  const art = await publish('unrelated-chain');
+  const sameObjects = over => Retained.verifyRetained({dir: art.retain, acceptedEvidenceSha256: art.accepted, reportFile: art.report, ...withExpected(over)});
+  assert.equal(sameObjects({consumer: {migrationsIdentity: 'd51e5119e0517f64778a1cecb170ee6c8c2a354062a607f699b4db02f56e172c'}}).evidenceSha256, art.accepted);
+  assert.equal(sameObjects({consumer: {schemaVersion: EXPECTED.consumer.schemaVersion + 3}}).evidenceSha256, art.accepted);
 }
 
 // OFFLINE O3-STYLE WORKING COPY: admissions and a cross-holder change after the retained run; the retained original is never touched
