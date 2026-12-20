@@ -10,7 +10,7 @@ Contract of [ADR 0177](../../adr/0177-read-only-mirror-fallback-for-film-and-pro
 | `GET /api/watchlist` | the best valid watchlist object, else the member films of a valid programme |
 | `GET /api/catalog/film/<tmdbId>` | the film proven by a mirror object (below); otherwise the existing typed `503` |
 
-`GET /api/catalog/available`, `GET /api/enrichment/view` and every other route are **not** degraded: they keep their current behaviour (this slice has no mirror of the Discovery catalog for the current run).
+`GET /api/catalog/available`, `GET /api/enrichment/view` and every other route are **not** degraded: this slice has no mirror of the Discovery catalog for the current run. A `published_epg_unavailable` pin on those two GETs is a typed `503` with `code` and `Retry-After: 1`; a `published_epg_fence` is `409` with `retry: true`. They must not fall through to the Worker's generic `502 {"error":"<code>"}`.
 
 A degraded answer is produced **only** after a typed *temporary* authoritative failure. The error is marked at its throw site from its **cause**, never from a top-level code (`failed()` in `published-epg.js`, `discovery-authority.js`, `film-person-authority.js`, `owner-review-d1.js`, and the `owner_review_unavailable` result of `OwnerReview.loadForRead`):
 

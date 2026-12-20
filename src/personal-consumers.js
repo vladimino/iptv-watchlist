@@ -102,7 +102,8 @@ export async function readPersonalConsumerTerms(env,items,{needListing=true}={})
   for(const key of new Set(keys))flat.push([item.key,key]);
  }
  // Listing evidence is a Finds/footer exclusion. The Film page and enrichment view only need the typed read; paging
- // everListed (20 keys per round trip) over a whole view index overloads D1 the same way paintFacts did.
+ // everListed (20 keys per round trip) over a whole view index overloads D1 the same way paintFacts did. The GET pin is
+ // the bound capability⋈pointer SELECT, not a sqlite_master listing catalogue.
  if(needListing&&flat.length){
   const state=await readListingEvidenceState(env,{expectedGeneration:generation});
   if(state.state!=='sealed')return {state:'unavailable',reason:state.reason};

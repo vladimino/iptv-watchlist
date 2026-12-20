@@ -114,8 +114,11 @@ const emptyFile=path.join(os.tmpdir(),'iptv-local-empty-'+process.pid+'.sqlite')
 fs.rmSync(emptyFile,{force:true});
 const emptyDb=d1Standin(emptyFile);
 const blocked=await worker.default.fetch(new Request('http://127.0.0.1/api/enrichment/view'),{BUCKET:bucket,DB:emptyDb});
-assert.equal(blocked.status,502);
-assert.match((await blocked.json()).error,/published_epg_unavailable|ratings_domain_not_authoritative/);
+assert.equal(blocked.status,503);
+const blockedBody=await blocked.json();
+assert.equal(blockedBody.code,'published_epg_unavailable');
+assert.equal(blocked.headers.get('Retry-After'),'1');
+assert.equal(blockedBody.films,undefined);
 
 // A private snapshot store end to end: its own R2 documents plus the operator's d1Sql, read through the Worker. The canonical Film/Person rows come from the
 // snapshot's programme, titles.json and people.json, so the localized title, the cached name and the TMDB claim survive the move to the D1 authority.

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {createPublishedBinding} from '../scripts/published-epg-production.mjs';
 import {readListingCapability,LISTING_CATALOGUE_SQL,LISTING_OBJECTS} from '../src/watchlist-d1.js';
-import {listingParity,activateListingCapture} from '../src/watchlist-listing-evidence.js';
+import {listingParity,activateListingCapture,readListingEvidenceState,LISTING_PIN_SQL} from '../src/watchlist-listing-evidence.js';
 import {LISTING_SQL,predecessorSql} from './personal-g1-numbered.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
@@ -67,6 +67,16 @@ assert.throws(()=>prepared.all(),TypeError);
 const catalogue=(await sealed.prepare(LISTING_CATALOGUE_SQL).bind().all()).results;
 assert.equal(catalogue.length,LISTING_OBJECTS.length);
 
+const pinPrepared=sealed.prepare(LISTING_PIN_SQL);
+assert.deepEqual(Object.keys(pinPrepared),['bind']);
+assert.equal(typeof pinPrepared.first,'undefined');
+assert.equal(typeof pinPrepared.all,'undefined');
+assert.throws(()=>pinPrepared.first(),TypeError);
+const pinRow=await sealed.prepare(LISTING_PIN_SQL).bind().first();
+assert.equal(pinRow.mode,'sealed');
+assert.equal((await readListingEvidenceState(sealed)).state,'sealed');
+assert.equal((await readListingEvidenceState({DB:sealed},{expectedGeneration:1})).state,'sealed');
+
 const capability=await readListingCapability(sealed);
 assert.deepEqual(capability,{ok:true,present:true,mode:'sealed',generation:1,capturedThrough:Number(pointer.version)});
 assert.deepEqual(await readListingCapability({DB:sealed}),capability);
@@ -89,6 +99,11 @@ assert.equal((d1.match(/LISTING_CATALOGUE_SQL\)\.all\(/g)||[]).length,0,'readLis
 assert.equal((listing.match(/LISTING_CATALOGUE_SQL\)\.all\(/g)||[]).length,0,'activateListingCapture must bind the catalogue SELECT');
 assert.match(d1,/LISTING_CATALOGUE_SQL\)\.bind\(\)\.all\(/);
 assert.match(listing,/LISTING_CATALOGUE_SQL\)\.bind\(\)\.all\(/);
+assert.equal((listing.match(/LISTING_PIN_SQL\)\.first\(/g)||[]).length,0,'readListingEvidenceState must bind the pin SELECT');
+assert.match(listing,/LISTING_PIN_SQL\)\.bind\(\)\.first\(/);
+const reader=listing.slice(listing.indexOf('export async function readListingEvidenceState'),listing.indexOf('export async function everListed'));
+assert.equal(reader.includes('readListingCapability'),false,'GET listing pin does not catalogue sqlite_master');
+assert.equal(reader.includes('LISTING_CATALOGUE_SQL'),false);
 assert.match(flip,/listingParity\(\{DB:db\}/);
 
 console.log('personal-stage-a-listing-bind ok');

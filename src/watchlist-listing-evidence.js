@@ -487,20 +487,24 @@ export async function sealListingEvidence(source,{expectedGeneration,expectedPoi
 }
 
 // ---- reader ------------------------------------------------------------------
-// DIAGNOSTIC read only. One bounded marker+pointer read: sealed only when the capability is sealed, captured_through equals the
-// pointer version and (when a generation is pinned here) it matches. Anything else is typed unavailable, never an empty evidence
-// set. Consumers must use everListed with the Stage A flip generation pinned; this unpinned form proves no consumer availability.
+// GET pin. One bound capability⋈pointer SELECT (`prepare().bind().first()`, the same published-binding path as the listing
+// catalogue). Sealed only when the capability is sealed, captured_through equals the pointer version and (when a generation is
+// pinned here) it matches. Anything else is typed unavailable, never an empty evidence set. This read does not scan
+// sqlite_master: writers and operators still prove the seven listing objects through the listing-object catalogue. Missing tables are
+// schema_absent. Consumers must use everListed with the Stage A flip generation pinned; the unpinned form proves no consumer
+// availability.
 // -> {state:'sealed',generation,capturedThrough,pointerVersion} | {state:'unavailable',reason,...}
+export const LISTING_PIN_SQL='SELECT c.mode AS mode, c.generation AS generation, c.captured_through AS captured_through, cur.version AS pointer_version FROM watchlist_listing_capability c, watchlist_current cur WHERE c.id=1 AND cur.id=1';
+const NO_SUCH_TABLE=/no such table/i;
 export async function readListingEvidenceState(source,{expectedGeneration=null}={}){
  const db=database(source);
  if(!db)return {state:'unavailable',reason:'unavailable'};
  if(expectedGeneration!==null&&(!Number.isInteger(expectedGeneration)||expectedGeneration<0))return {state:'unavailable',reason:'shape'};
- const cap=await readListingCapability(db);
- if(!cap.ok)return {state:'unavailable',reason:'malformed_capability'};
- if(!cap.present)return {state:'unavailable',reason:'schema_absent'};
  let row;
- try{row=await one(db,'SELECT c.mode AS mode, c.generation AS generation, c.captured_through AS captured_through, cur.version AS pointer_version FROM watchlist_listing_capability c, watchlist_current cur WHERE c.id=1 AND cur.id=1');}catch{return {state:'unavailable',reason:'unavailable'};}
- if(!row||![row.generation,row.captured_through,row.pointer_version].every(value=>Number.isInteger(Number(value))))return {state:'unavailable',reason:'malformed_capability'};
+ try{row=await db.prepare(LISTING_PIN_SQL).bind().first();}
+ catch(error){return {state:'unavailable',reason:NO_SUCH_TABLE.test(String(error?.message||error))?'schema_absent':'unavailable'};}
+ if(!row)return {state:'unavailable',reason:'schema_absent'};
+ if(![row.generation,row.captured_through,row.pointer_version].every(value=>Number.isInteger(Number(value))))return {state:'unavailable',reason:'malformed_capability'};
  const generation=Number(row.generation),capturedThrough=Number(row.captured_through),pointerVersion=Number(row.pointer_version);
  if(row.mode!=='sealed')return {state:'unavailable',reason:'not_sealed',generation,capturedThrough,pointerVersion};
  if(capturedThrough!==pointerVersion)return {state:'unavailable',reason:'lagged',generation,capturedThrough,pointerVersion};
