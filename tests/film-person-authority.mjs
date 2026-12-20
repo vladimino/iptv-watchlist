@@ -160,6 +160,26 @@ const refused=(file,text,pattern)=>{const r=sqlite(file,text);assert.notEqual(r.
  assert.throws(()=>Authority.readSource({state:'unknown'}),error=>error.code==='film_person_unavailable');
 }
 
+// AIR-903. Installed pin is the bound marker SELECT (with LIMIT 1 on canonical_revision); sqlite_master inventory only when a Film/Person table is absent.
+{
+ const file=database();
+ sqlite(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
+ const seen=[];
+ const env={DB:d1Standin(file,{onQuery:async text=>seen.push(text)})};
+ assert.equal((await Authority.readAuthority(env)).state,'open');
+ assert.equal(seen.some(text=>/sqlite_master/.test(text)),false,'an installed Film/Person pin does not inventory sqlite_master');
+ assert.ok(seen.some(text=>/FROM canonical_revision LIMIT 1/.test(text)),'the pin probes canonical_revision without sqlite_master');
+ const inventory=[];
+ const v12=database(chain.length,false);
+ await assert.rejects(()=>Authority.readAuthority({DB:d1Standin(v12,{onQuery:async text=>inventory.push(text)})}),error=>error.code==='film_person_unavailable');
+ assert.ok(inventory.some(text=>/sqlite_master/.test(text)&&/film_person_authority/.test(text)),'an absent marker table still inventories');
+ const partial=database();
+ sqlite(partial,'DROP TABLE canonical_revision');
+ const partialSeen=[];
+ await assert.rejects(()=>Authority.readAuthority({DB:d1Standin(partial,{onQuery:async text=>partialSeen.push(text)})}),error=>error.code==='film_person_unavailable');
+ assert.ok(partialSeen.some(text=>/sqlite_master/.test(text)),'a partial install inventories after the marker pin misses a sibling table');
+}
+
 // 4. transitionAuthority: the same machine from code, from the generation the caller read.
 {
  const file=database();

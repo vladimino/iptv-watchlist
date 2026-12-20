@@ -238,16 +238,16 @@ const pointerPublished=async()=>{
  assert.equal((await take(made.env,{programmeRunId:'run-2'})).busy.kind,'epg_priority');
 }
 
-// 6. The column is detected in the same inventory query as the other gate tables (no extra D1 call). If that inventory cannot be read, the whole gate read fails
+// 6. The certificate column is a bound SELECT of `published_epg_authority.finalized_run_id` (`-- col:finalized_run_id`). If that probe cannot be read, the whole gate read fails
 // as the existing `discovery_unavailable`: nothing is admitted for any role, which is today's failure class for an unreadable D1.
 {
  const {db}=armed();
  failColumnProbe=true;
  at(D2,10,0);
  await assert.rejects(Authority.readAuthority(envFor(db)),/discovery_unavailable/);
- await assert.rejects(take(envFor(db),{programmeRunId:'run-1'}),/discovery_unavailable/,'an unreadable inventory admits nothing');
+ await assert.rejects(take(envFor(db),{programmeRunId:'run-1'}),/discovery_unavailable/,'an unreadable certificate probe admits nothing');
  failColumnProbe=false;
- assert.equal((await Authority.readAuthority(envFor(db))).certColumn,true,'one inventory query reports the column');
+ assert.equal((await Authority.readAuthority(envFor(db))).certColumn,true,'the bound column probe reports the column');
  assert.equal((await Authority.readAuthority(envFor(armed(25).db))).certColumn,false);
 }
 

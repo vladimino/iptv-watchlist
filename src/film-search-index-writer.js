@@ -36,25 +36,25 @@ const TERM_COLUMNS=['kind','term','film_id','name_id','src_mask'];
 const SORT_COLUMNS=['film_id','sort_key','unnamed'];
 const sameColumns=(rows,want)=>rows.length===want.length&&want.every(name=>rows.some(row=>row.name===name));
 
-// The structural state of the derived tables: 'absent' (neither table: a genuine pre-0060 schema), 'present' (both, with their columns) or 'inconsistent' (one table, or a table
-// with other columns: a partial or damaged schema). Read only.
-export async function filmSearchIndexSchemaState(db){
- const tables=await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('film_search_term','film_search_sort')");
- if(!tables.length)return 'absent';
- if(tables.length!==2)return 'inconsistent';
- const term=await many(db,"SELECT name FROM pragma_table_info('film_search_term')");
- const sort=await many(db,"SELECT name FROM pragma_table_info('film_search_sort')");
+function schemaStateFromColumns(term,sort){
+ if(!term.length&&!sort.length)return 'absent';
+ if(!term.length||!sort.length)return 'inconsistent';
  return sameColumns(term,TERM_COLUMNS)&&sameColumns(sort,SORT_COLUMNS)?'present':'inconsistent';
 }
-// The same answer in ONE statement (AIR-877 S4, the reconciler's per-Film read: three round trips became one). The Film writers and the audited operator bindings keep the three-statement form above,
-// whose exact statement shapes they allow-list; the two functions are pinned equal in every schema state by tests/film-search-parity-roundtrips.mjs.
+// The structural state of the derived tables: 'absent' (neither table: a genuine pre-0060 schema), 'present' (both, with their columns) or 'inconsistent' (one table, or a table
+// with other columns: a partial or damaged schema). Read only.
+// AIR-903. `pragma_table_info` of a missing table is empty, not an error, so these are bound column probes and never
+// scan sqlite_master (~1000 rows_read per Film on the reconciler and the writers).
+export async function filmSearchIndexSchemaState(db){
+ const term=await many(db,"SELECT name FROM pragma_table_info('film_search_term')");
+ const sort=await many(db,"SELECT name FROM pragma_table_info('film_search_sort')");
+ return schemaStateFromColumns(term,sort);
+}
+// The same answer in ONE statement (AIR-877 S4, the reconciler's per-Film read). The two functions are pinned equal in every schema state by tests/film-search-parity-roundtrips.mjs.
 export async function filmSearchIndexSchemaStateOnce(db){
- const rows=await many(db,"SELECT 'table' AS k,name FROM sqlite_master WHERE type='table' AND name IN ('film_search_term','film_search_sort') UNION ALL SELECT 'term',name FROM pragma_table_info('film_search_term') UNION ALL SELECT 'sort',name FROM pragma_table_info('film_search_sort')");
+ const rows=await many(db,"SELECT 'term' AS k,name FROM pragma_table_info('film_search_term') UNION ALL SELECT 'sort',name FROM pragma_table_info('film_search_sort')");
  const of=kind=>rows.filter(row=>row.k===kind);
- const tables=of('table');
- if(!tables.length)return 'absent';
- if(tables.length!==2)return 'inconsistent';
- return sameColumns(of('term'),TERM_COLUMNS)&&sameColumns(of('sort'),SORT_COLUMNS)?'present':'inconsistent';
+ return schemaStateFromColumns(of('term'),of('sort'));
 }
 
 // AIR-877 stage 1 (ADR 0243): the AIR-808 static dark maintenance gate and its offline test slot are retired. Every inventory writer (tests/film-search-writer-inventory.mjs) now maintains the

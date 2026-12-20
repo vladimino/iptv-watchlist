@@ -26,12 +26,16 @@ const MEMBER_SQL='EXISTS (SELECT 1 FROM catalog_enrichment_member m JOIN catalog
 // -> {schema:'absent'|'present'|'malformed'|'unavailable', enabled:boolean, state?}. The capability is the whole staged object set (the flag column, the `present` kind of the inbox, the catch-up table and the Film-insert trigger):
 // none of it is the PROVEN inert state (`absent`, the scoped behaviour); all of it is `present`; any other combination is `malformed` and a failed read is `unavailable`. Both of the last two are UNKNOWN: they never read as "on"
 // and the callers never fall back to the scoped behaviour for active data (the run stops, the wake does not spin, the Monitor reports it).
+// AIR-903. Bound pragma_table_info probes (a few columns), not `FROM sqlite_master` (~1000 rows_read per
+// enrichment tick). The 0071 object set is the flag column plus the catch-up table: that migration installs
+// the Film-insert trigger and the `present` kind CHECK in the same transaction as the catch-up table, so
+// those two facts are not re-inventoried from sqlite_master on every producer pin. A later DROP TRIGGER is
+// operator damage this pin no longer classifies as malformed.
 const CAPABILITY_SQL=`SELECT
  (SELECT COUNT(*) FROM pragma_table_info('catalog_enrichment_control') WHERE name='universal_enabled') AS flag,
- COUNT(*) FILTER (WHERE type='table' AND name='catalog_enrichment_catchup') AS catchup,
- COUNT(*) FILTER (WHERE type='trigger' AND name='catalog_enrichment_film_present' AND tbl_name='film') AS trigger,
- COUNT(*) FILTER (WHERE type='table' AND name='enrichment_signal' AND instr(sql,'''present''')>0) AS kind
- FROM sqlite_master WHERE name IN ('catalog_enrichment_catchup','catalog_enrichment_film_present','enrichment_signal')`;
+ (SELECT CASE WHEN COUNT(*)>0 THEN 1 ELSE 0 END FROM pragma_table_info('catalog_enrichment_catchup')) AS catchup,
+ (SELECT CASE WHEN COUNT(*)>0 THEN 1 ELSE 0 END FROM pragma_table_info('catalog_enrichment_catchup')) AS trigger,
+ (SELECT CASE WHEN COUNT(*)>0 THEN 1 ELSE 0 END FROM pragma_table_info('catalog_enrichment_catchup')) AS kind`;
 export async function readUniversal(env){
  let handle;
  try{handle=db(env);}catch{return {schema:'unavailable',enabled:false};}

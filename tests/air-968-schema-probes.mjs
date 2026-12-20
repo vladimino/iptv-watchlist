@@ -67,53 +67,54 @@ const countQueries=(file,match)=>{
  return {db,seen};
 };
 const inventoryMatch=sql=>/sqlite_master/.test(sql)&&/discovery/.test(sql);
+const extrasMatch=sql=>/FROM projector_window LIMIT 1/.test(sql)||/FROM discovery_epg_priority LIMIT 1/.test(sql)||(/finalized_run_id/.test(sql)&&/published_epg_authority/.test(sql));
 
-// Without a scope every Discovery authority read inventories again, and a held marker is still refused.
+// AIR-903. An installed Discovery pin does not inventory sqlite_master. Optional extras are bound LIMIT 1 / column probes.
 {
  const {db,seen}=countQueries(current,inventoryMatch);
  const env={DB:db,BUCKET:new MemoryBucket()};
  const first=await Authority.readAuthority(env);
  assert.equal(first.ready,true);
- assert.equal(seen.length,1);
+ assert.equal(seen.length,0,'an installed Discovery pin does not inventory sqlite_master');
  await Authority.readAuthority(env);
- assert.equal(seen.length,2,'no scope: the second read inventories again');
+ assert.equal(seen.length,0,'no scope: the second installed pin still does not inventory');
  sqlite(current,"UPDATE discovery_authority SET cutover='held' WHERE id=1");
  await assert.rejects(()=>Authority.readAuthority(env),error=>error.code==='discovery_unavailable');
  sqlite(current,"UPDATE discovery_authority SET cutover='open' WHERE id=1");
 }
 
-// With a scope the positive inventory is reused; the marker is still read fresh, including a hold and a generation change.
+// With a scope the positive extras names are reused; the marker is still read fresh, including a hold and a generation change.
 {
- const {db,seen}=countQueries(current,inventoryMatch);
+ const {db,seen}=countQueries(current,extrasMatch);
  let now=1_000;
  const env={DB:db,BUCKET:new MemoryBucket(),gateReuse:createGateReuse({now:()=>now})};
  const first=await Authority.readAuthority(env);
  assert.equal(first.ready,true);
- assert.equal(seen.length,1);
+ assert.equal(seen.length,3,'the first pin probes window, priority and the certificate column');
  const second=await Authority.readAuthority(env);
  assert.equal(second.generation,first.generation);
- assert.equal(seen.length,1,'a scope reuses the positive Discovery inventory');
+ assert.equal(seen.length,3,'a scope reuses the positive Discovery extras');
  sqlite(current,"UPDATE discovery_authority SET generation=generation+1 WHERE id=1");
  const moved=await Authority.readAuthority(env);
  assert.equal(moved.generation,first.generation+1,'the marker generation stays a fresh read');
  sqlite(current,"UPDATE discovery_authority SET cutover='held' WHERE id=1");
- await assert.rejects(()=>Authority.readAuthority(env),error=>error.code==='discovery_unavailable','a held marker is refused even while the inventory is reused');
+ await assert.rejects(()=>Authority.readAuthority(env),error=>error.code==='discovery_unavailable','a held marker is refused even while the extras are reused');
  sqlite(current,"UPDATE discovery_authority SET cutover='open' WHERE id=1");
  now+=5001;
  await Authority.readAuthority(env);
- assert.equal(seen.length,2,'an expired fact is inventoried again');
+ assert.equal(seen.length,6,'an expired fact probes extras again');
 }
 
-// A Discovery read that opens and closes the authority inventories once, and does not leave a scope on the caller's env.
+// A Discovery read that opens and closes the authority inventories sqlite_master zero times on an installed domain, and does not leave a scope on the caller's env.
 {
  const {db,seen}=countQueries(current,inventoryMatch);
  const env={DB:db,BUCKET:new MemoryBucket()};
  const admitted=await Authority.readFilmAdmission(env,'1');
  assert.equal(admitted.handled,true);
- assert.equal(seen.length,1,'the opening and closing authority reads share one inventory');
+ assert.equal(seen.length,0,'the opening and closing authority reads do not inventory an installed domain');
  assert.equal(env.gateReuse,undefined,'the read scope is not written back onto the caller env');
  await Authority.readAuthority(env);
- assert.equal(seen.length,2,'a later authority read on the original env inventories again');
+ assert.equal(seen.length,0,'a later authority read on the original env still does not inventory');
 }
 
 // Absent and partial Discovery schemas are not kept.

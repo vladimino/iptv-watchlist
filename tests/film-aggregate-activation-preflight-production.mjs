@@ -16,7 +16,7 @@ import path from 'node:path';
 import {sqliteSync} from './sqlite-session.mjs';
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from '../scripts/published-epg-production.mjs';
 import {
- parseArgs,indexExact,capture,evaluate,preflight,sanitize,run,profileFacts,createLedger,strictReader,envelope,PLAN,G1,CAP_CEILINGS,DEFAULT_ROWS,COUNT_ROWS,SMALL_ROWS,SCHEMA_ROWS,FILM_MARKER_REQUESTS,REQUIRED_INDEXES,COUNT_TABLES,LINKS_KEY,
+ parseArgs,indexExact,capture,evaluate,preflight,sanitize,run,profileFacts,createLedger,strictReader,envelope,PLAN,G1,CAP_CEILINGS,DEFAULT_ROWS,COUNT_ROWS,SMALL_ROWS,SCHEMA_ROWS,FILM_MARKER_REQUESTS,REQUIRED_INDEXES,COUNT_TABLES,LINKS_KEY,validateFilmMarkerRows,
 } from '../scripts/film-aggregate-activation-preflight-production.mjs';
 import {UsageError,ControlledError} from '../scripts/letterboxd-claim-cohort-preflight-production.mjs';
 import {LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES,FACT_RECORD_MAX_PARTS,FACT_RECORD_MAX_BYTES} from '../src/film-aggregate.js';
@@ -150,11 +150,12 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  assert.ok(!printed.includes('dummy-not-a-credential')&&!printed.includes(PRODUCTION_DATABASE_ID),'no credential and no database id in the report');
  assert.equal(report.g1.caps.recordBytes,G1.recordBytes);
  assert.ok(report.limitations.length>=4);
- // The aggregate's own Film/Person marker reader asks exactly FILM_MARKER_REQUESTS questions (the plan reserves them).
+ // The aggregate's own Film/Person marker reader asks marker + version on an installed domain (the plan still reserves FILM_MARKER_REQUESTS as a ceiling for the inventory fallback).
  const asked=[];
  const run1=(sql,params)=>{const r=sqliteSync(['-json',file],{input:sql.replace(/\?/g,()=>q(params.shift())),encoding:'utf8'});const o=String(r.stdout).trim();return o?JSON.parse(o):[];};
  await readMarker({DB:{prepare(sql){return {bind(...params){return {all:async()=>{asked.push(sql);return {results:run1(sql,params)};},first:async()=>{asked.push(sql);return run1(sql,params)[0]??null;}};}};}}});
- assert.equal(asked.length,FILM_MARKER_REQUESTS);
+ assert.equal(asked.length,2,'an installed marker pin is marker + version');
+ assert.equal(asked.some(sql=>/sqlite_master/.test(sql)),false,'an installed pin does not inventory sqlite_master');
 }
 
 // ---- 5. the STRICT read path over REST: a failed or malformed measurement is a FAILURE, never evidence ---------------------------------------------------------------
@@ -207,7 +208,6 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  }
  // A malformed answer INSIDE the Film/Person marker reader is a failure of the run (the reader wraps it), never an `unavailable` finding.
  await failsWith(file,{tweak:only(sql=>sql.startsWith('SELECT (SELECT COUNT(*) FROM film_person_authority'),()=>({success:true}))},'malformed_response');
- await failsWith(file,{tweak:only(sql=>sql.includes("FROM sqlite_master WHERE type='table' AND name IN ('film_person_authority'"),payload=>({...payload,result:[]}))},'malformed_response');
  // Transport failures are controlled and typed, with no text from the failure.
  await failsWith(file,{status:(sql,index)=>index===2?401:0},'authorization_refused');
  await failsWith(file,{status:(sql,index)=>index===2?500:0},'request_failed');
@@ -458,7 +458,6 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
 {
  const file=world();
  const isMarker=sql=>sql.startsWith('SELECT (SELECT COUNT(*) FROM film_person_authority');
- const isInventory=sql=>sql.startsWith("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('film_person_authority'");
  const isVersion=sql=>sql==='SELECT version FROM schema_contract WHERE id=1;'||sql.startsWith('SELECT version FROM schema_contract WHERE id=1');
  const good={marker_rows:1,mode:'d1',cutover:'open',generation:2,fence_rows:1,fence_ok:1,baseline_rows:1,baseline_state:'verified',baseline_reference:'t'};
  const answer=(predicate,rows)=>only(predicate,payload=>({...payload,result:[{...payload.result[0],results:rows}]}));
@@ -475,10 +474,11 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
   {baseline_rows:2},{baseline_rows:'1'},{baseline_rows:0},{baseline_state:'weird'},{baseline_state:null},{baseline_reference:5},{baseline_reference:''},
   {mode:'x'},{mode:null},{mode:1},{cutover:'x'},{cutover:null},{cutover:false},
  ])await failsWith(file,{tweak:answer(isMarker,[{...good,...mutation}])},'malformed_response');
- // The table inventory and the schema version of the marker reader: unknown or duplicate names, a string or negative version, two rows.
- await failsWith(file,{tweak:answer(isInventory,[{name:'film_person_authority'},{name:'film_person_authority'}])},'malformed_response');
- await failsWith(file,{tweak:answer(isInventory,[{name:'unknown_table'}])},'malformed_response');
- await failsWith(file,{tweak:answer(isInventory,[{name:7}])},'malformed_response');
+ // The table inventory validator still refuses unknown or duplicate names (it runs only when a Film/Person table is absent).
+ const inventorySql="SELECT name FROM sqlite_master WHERE type='table' AND name IN ('film_person_authority','film_person_cas','film_person_baseline','canonical_revision')";
+ for(const rows of [[{name:'film_person_authority'},{name:'film_person_authority'}],[{name:'unknown_table'}],[{name:7}]]){
+  assert.throws(()=>validateFilmMarkerRows(inventorySql,rows),error=>error.code==='malformed_response');
+ }
  await failsWith(file,{tweak:answer(isVersion,[{version:'54'}])},'malformed_response');
  await failsWith(file,{tweak:answer(isVersion,[{version:-1}])},'malformed_response');
  await failsWith(file,{tweak:answer(isVersion,[{version:54},{version:54}])},'malformed_response');
@@ -557,8 +557,8 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  const memberCount=plans.find(item=>item.sql.includes('FROM watchlist_member WHERE'));
  assert.ok(memberCount.plan.some(line=>/^SEARCH watchlist_member USING (COVERING )?(INDEX sqlite_autoindex_watchlist_member_\d+|PRIMARY KEY) \(snapshot_id=\?\)/.test(line)),'the member count is a key-prefix search on the snapshot id\n'+memberCount.plan.join('\n'));
  for(const item of plans){
-  // schema_contract is a one-row table read under LIMIT 3 (its plan is a scan of at most three rows); sqlite_master has no key; everything else must be a search.
-  const scans=item.plan.filter(line=>/^SCAN /.test(line)&&!/^SCAN (?:(?:sqlite_master|schema_contract|CONSTANT ROW|b|g|j)\b|\(subquery-\d+\))/.test(line)&&!/json_each/.test(line));
+  // schema_contract is a one-row table read under LIMIT 3 (its plan is a scan of at most three rows); sqlite_master has no key; canonical_revision LIMIT 1 is a covering-index sibling probe; everything else must be a search.
+  const scans=item.plan.filter(line=>/^SCAN /.test(line)&&!/^SCAN (?:(?:sqlite_master|schema_contract|canonical_revision|CONSTANT ROW|b|g|j)\b|\(subquery-\d+\))/.test(line)&&!/json_each/.test(line));
   if(isCount(item.sql)){assert.ok(/LIMIT \d+\)$/.test(item.sql.replace(/;$/,'')),'a count is bounded by a LIMIT subquery: '+item.sql);continue;}
   if(item.sql.includes('FROM watchlist_member WHERE')&&/COUNT\(\*\)/.test(item.sql)){assert.ok(/LIMIT \d+\)$/.test(item.sql.replace(/;$/,'')));continue;}
   assert.deepEqual(scans,[],'no unbounded table scan in '+item.sql.slice(0,120)+'\n'+item.plan.join('\n'));

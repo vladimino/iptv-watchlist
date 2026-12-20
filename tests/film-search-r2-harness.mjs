@@ -561,15 +561,15 @@ for(const [got,want] of [
   return Harness.extractStopEvidence(budget);
  };
  {
-  const ev=await runInjected({trap:(b,sql)=>b.phase==='traversal'&&/sqlite_master/i.test(sql)});
+  const ev=await runInjected({trap:(b,sql)=>b.phase==='traversal'&&/INDEXED BY film_search_term_by_film/i.test(sql)});
   assert.deepEqual({phase:ev.context.phase,classId:ev.context.classId,page:ev.context.page,operation:ev.context.operation,kind:ev.context.kind,readerReason:ev.context.readerReason},
-   {phase:'traversal',classId:'exact_name',page:0,operation:'select:sqlite_master',kind:'in_flight',readerReason:'film_search_unavailable'});
+   {phase:'traversal',classId:'exact_name',page:0,operation:'select:film_search_term+film_search_sort',kind:'in_flight',readerReason:'film_search_unavailable'});
   assert.deepEqual(ev.completedClasses,[]);
   assert.equal(ev.load,null);
   assert.equal(ev.titleResolution.ids,ev.titleResolution.total);
  }
  {
-  const ev=await runInjected({trap:(b,sql)=>b.phase==='traversal'&&b.completedClasses?.length>=1&&b.currentPage>=1&&/sqlite_master/i.test(sql)});
+  const ev=await runInjected({trap:(b,sql)=>b.phase==='traversal'&&b.completedClasses?.length>=1&&b.currentPage>=1&&/INDEXED BY film_search_term_by_film/i.test(sql)});
   assert.equal(ev.completedClasses.length>=1,true);
   const done=ev.completedClasses[0];
   assert.equal(done.id,'exact_name');
@@ -594,7 +594,7 @@ for(const [got,want] of [
   assert.equal(JSON.stringify(ev).includes('overloaded'),false);
  }
  {
-  const ev=await runInjected({indexMode:'rebuild',trap:(b,sql)=>b.phase==='traversal'&&/sqlite_master/i.test(sql)});
+  const ev=await runInjected({indexMode:'rebuild',trap:(b,sql)=>b.phase==='traversal'&&/INDEXED BY film_search_term_by_film/i.test(sql)});
   assert.equal(ev.context.phase,'traversal');
   assert.equal(ev.context.readerReason,'film_search_unavailable');
   assert.equal(ev.writerIntegrity.status,'captured_match');

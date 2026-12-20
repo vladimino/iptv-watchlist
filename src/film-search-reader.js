@@ -60,6 +60,8 @@ const FACETS=Object.freeze({watchlist:'available',year:'available',runtime:'avai
 const UNAVAILABLE_FILTER_PARAMS=Object.freeze({available:'availability',rated:'rated',watched:'watched',has_prediction:'prediction'});
 const PARAMS=new Set(['q','limit','sort','direction','cursor','watchlist','year_min','year_max','runtime_min','runtime_max','genre',...Object.keys(UNAVAILABLE_FILTER_PARAMS)]);
 const SCHEMA_OBJECTS=['film_search_term','film_search_term_by_film','film_search_sort','film_search_sort_order'];
+const SCHEMA_PIN_SQL="SELECT (SELECT 1 FROM film_search_term INDEXED BY film_search_term_by_film LIMIT 1) AS term,(SELECT 1 FROM film_search_sort INDEXED BY film_search_sort_order LIMIT 1) AS sort";
+const NO_SUCH_SCHEMA=/no such (table|index)/i;
 
 export class FilmSearchError extends Error{
  constructor(http,code,reason=null){super(code);this.http=http;this.code=code;this.reason=reason;}
@@ -246,6 +248,17 @@ async function reads(ctx,statements,bucket){
 const read=async(ctx,sql,params,bucket)=>(await reads(ctx,[{sql,params}],bucket))[0];
 
 async function schemaVerdict(ctx){
+ // AIR-903. Installed serving pin uses INDEXED BY LIMIT 1 on both index tables (proves tables and covering indexes). sqlite_master IN of the four names scans the catalogue (~1000 rows_read) and is reserved for `no such table|index`.
+ try{
+  const result=await ctx.db.prepare(SCHEMA_PIN_SQL).bind().all();
+  ctx.stats.roundTrips+=1;ctx.stats.statements+=1;ctx.stats.schemaStatements+=1;
+  if(!result||result.success===false||result.error||!Array.isArray(result.results))throw unavailable('film_search_unavailable');
+  ctx.stats.rowsRead+=result.results.length;
+  return;
+ }catch(error){
+  if(error instanceof FilmSearchError)throw error;
+  if(!NO_SUCH_SCHEMA.test(String(error?.message||error?.cause?.message||error)))throw unavailable('film_search_unavailable');
+ }
  const rows=await read(ctx,`SELECT name FROM sqlite_master WHERE name IN (${placeholders(SCHEMA_OBJECTS)})`,SCHEMA_OBJECTS,'schemaStatements');
  const present=new Set(rows.map(row=>row.name));
  if(present.size===0)throw unavailable('film_search_schema_absent');
