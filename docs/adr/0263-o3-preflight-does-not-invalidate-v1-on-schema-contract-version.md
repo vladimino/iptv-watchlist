@@ -1,11 +1,11 @@
 # ADR 0263: O3 `--preflight` does not invalidate an accepted V1 solely because `schema_contract.version` moved
 
-**Status:** Proposed  
-**Original decision date:** not yet (Product Owner GO 2026-12-20 09:52 Europe/Madrid authorized this record and its implementation; the ADR-specific merge disposition is recorded on the PR after independent review)  
+**Status:** Accepted  
+**Original decision date:** 2026-12-20  
 **Recorded at:** 2026-12-20  
-**Approval source:** not documented (merge blocked until the Delivery Controller records an ADR-specific Product Owner decision on the PR)  
-**Related work:** [AIR-764](https://trello.com/c/wrfVmBBM); [ADR 0253](0253-canonical-person-v1-pass-only-terminal-replica-retention-for-o3.md); [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 11  
-**Supersedes:** None. It **amends** only the live invalidation pin of ADR 0253 decision 4 (O3 consumption: authority-marker movement that refuses `retained_authority_moved`) as listed in decision 5. The original text of ADR 0253 stays until this record is Accepted.  
+**Approval source:** [Product Owner Accepted option C, recorded by the Controller](https://github.com/vladimino/iptv-watchlist/pull/1748#issuecomment-7884170730) (20 Dec 2026 10:24 Europe/Madrid)  
+**Related work:** [AIR-764](https://trello.com/c/wrfVmBBM); [PR #1748](https://github.com/vladimino/iptv-watchlist/pull/1748); [ADR 0253](0253-canonical-person-v1-pass-only-terminal-replica-retention-for-o3.md); [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) decision 11  
+**Supersedes:** None. It **amends** only the live invalidation pin of ADR 0253 decision 4 (O3 consumption: authority-marker movement that refuses `retained_authority_moved`) as listed in decision 5.  
 **Superseded by:** None
 
 ## Context
@@ -53,11 +53,11 @@ Reversible: revert the operator pin. Production data, markers, schema, flags and
 
 ## Evidence
 
-- **Original decision:** Product Owner GO 2026-12-20 09:52 Europe/Madrid on [AIR-764](https://trello.com/c/wrfVmBBM) (same product intent as the retained-artifact pin). ADR-specific merge disposition: not yet recorded.
-- **Implementation:** this PR (offline operator, tests, docs).
+- **Original decision:** Product Owner Accepted option C on 2026-12-20 10:24 Europe/Madrid ([Approval source](https://github.com/vladimino/iptv-watchlist/pull/1748#issuecomment-7884170730)). Implementation GO 09:52 Europe/Madrid on [AIR-764](https://trello.com/c/wrfVmBBM) (same product intent as the retained-artifact pin).
+- **Implementation:** [PR #1748](https://github.com/vladimino/iptv-watchlist/pull/1748) (offline operator, tests, docs).
 - **Dated verification:** not recorded (offline tests only; no production read or write).
 - **Uncertainty:** none for the pin split. Live 83→86 is diagnostic context, not an authorized observation in this record.
 
 ## Follow-ups
 
-Independent review and the ADR merge gate. O3 `--preflight` against production remains a separately authorized operation.
+O3 `--preflight` against production remains a separately authorized operation.
