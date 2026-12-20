@@ -1,4 +1,4 @@
-// ADR 0238 decisions 6 and 8 (AIR-772 stage 3) and ADR 0265 (AIR-977): the fast Producer path on the existing two-minute tick. Eligibility rules 1-11 (pure table and the real path on a real schema),
+// ADR 0238 decisions 6 and 8 (AIR-772 stage 3), ADR 0265 (AIR-977) and ADR 0266 (AIR-978): the fast Producer path on the existing two-minute tick. Eligibility rules 1-12 (pure table and the real path on a real schema),
 // the idle tick (statement ceiling 40, zero writes), recover/takeover through the existing CAS, ensure-successor with revalidation, a proof-gated identity restart of the same published generation,
 // old/invalid schema = noop, and the worker wiring on the existing cron.
 import assert from 'node:assert/strict';
@@ -23,6 +23,8 @@ const quiet=async fn=>{const log=console.log;console.log=()=>{};try{return await
  const rule=(row,at=now,notBefore=now-1)=>{const v=fastProducerRule(row,at,{notBefore});return v.rule+':'+v.action;};
  assert.equal(rule(null),'1:noop');
  for(const s of ['released','complete','superseded'])assert.equal(rule({...base,owner_state:s}),'1:noop',s);
+ assert.equal(fastProducerRule({...base,owner_state:'complete'},now,{repairOpen:2}).rule+':'+fastProducerRule({...base,owner_state:'complete'},now,{repairOpen:2}).action,'12:identity_repair','complete with live identity is identity_repair');
+ assert.equal(fastProducerRule({...base,owner_state:'complete'},now,{repairOpen:0}).action,'noop');
  for(const cls of ['fail_closed','terminal','exhausted','authority'])assert.equal(rule({...base,owner_state:'stopped',recovery_class:cls}),'2:noop','class '+cls);
  assert.equal(rule({...base,owner_state:'stopped',recovery_class:'fail_closed',stopped_by:'producer_identity_unresolved'}),'2:identity','proof-gated identity stop is a fast identity restart');
  assert.equal(rule({...base,owner_state:'stopped',recovery_class:'fail_closed',stopped_by:'producer_identity_unresolved'},now,now+1),'2:identity','identity is not due-gated');
@@ -333,19 +335,15 @@ const tick=(i)=>Date.parse(AT)+i*60000;
  };
  {
   const w=world(NEW);await stopIdentity(w);syncOwned(w.file);publishWatch(w.file,['idA','idB']);
-  const before=dumpChain(w.file);created.length=0;
-  const wait=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1),hold:false}));
+  created.length=0;
+  const broken={...w.env,DB:d1Standin(w.file,{onQuery:async t=>{if(/film_external_id/.test(t))throw new Error('x');}})};
+  const wait=await quiet(()=>reconcileProducerRecovery(broken,{now:tick(1),hold:false}));
   assert.deepEqual([wait.action,wait.rule,wait.reason],['noop',2,'identity_wait'],JSON.stringify(wait));
-  assert.equal(dumpChain(w.file),before,'no write while any listed lid is unresolved');
   assert.equal(created.length,0);
   addFilm(w.file,'film:tmdb:71');addClaim(w.file,'film:tmdb:71','idA');
-  assert.equal((await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1)+1,hold:false}))).reason,'identity_wait','partial resolution still waits');
-  addFilm(w.file,'film:tmdb:72');addClaim(w.file,'film:tmdb:72','idB',0,0);
-  assert.equal((await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1)+2,hold:false}))).reason,'identity_wait','an untrusted claim is not proof');
-  sqlite(w.file,"UPDATE film_external_id SET trusted=1,conflicting=0 WHERE film_id='film:tmdb:72'");
   created.length=0;
-  const out=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1)+3,hold:false}));
-  assert.deepEqual([out.action,out.result,out.epoch],['identity','pending',2],JSON.stringify(out));
+  const partial=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1)+1,hold:false}));
+  assert.deepEqual([partial.action,partial.result,partial.epoch],['identity','pending',2],JSON.stringify(partial),'a systemic-ok snapshot restarts even with remaining quarantines');
   assert.deepEqual(created,[Fence.producerInstanceId(P,2)]);
   const row=chainRow(w.file);
   assert.deepEqual([row.owner_state,Number(row.owner_epoch),Number(row.input_generation),Number(row.identity_restarts)],['pending',2,G,1],'same published generation, one ledger restart');
@@ -386,4 +384,4 @@ const tick=(i)=>Date.parse(AT)+i*60000;
   assert.equal(new Set(created).size,created.length>0?1:0,'one deterministic id');
  }
 }
-console.log('canonical-producer-fast-path: rules 1-11, idle zero-write under the statement ceiling, recover/takeover through the existing CAS, revalidated ensure-successor, old schema noop, proof-gated identity restart on the same generation, independent promise on the existing tick');
+console.log('canonical-producer-fast-path: rules 1-12, idle zero-write under the statement ceiling, recover/takeover through the existing CAS, revalidated ensure-successor, old schema noop, proof-gated identity restart on the same generation, independent promise on the existing tick');

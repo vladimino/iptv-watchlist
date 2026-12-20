@@ -5,7 +5,7 @@
 **Recorded at:** 2026-12-20  
 **Approval source:** Product Owner GO 20 December 2026, 18:14 Europe/Madrid (Film Admission Project); recorded on [AIR-977](https://trello.com/c/ars3pDTC#comment-6b280db7bc226cf696bc03ac). Authorizes the agreed implementation, tests, documentation and routine delivery; it authorizes no production operation (no flag, Watchlist, Producer run, lease reset, Task, Access, migration apply or forced identity write).  
 **Related work:** [AIR-977](https://trello.com/c/ars3pDTC); precedent [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) decision 6 (AIR-772) and [ADR 0226](0226-proof-gated-restart-of-identity-unresolved-producer-stop.md) (AIR-698). Related, not mixed: the AIR-975 S8c Producer switch ([AIR-975](https://trello.com/c/N5U8HWb9)) — listed identity-unresolved lids remain a fail-closed snapshot stop; this record only changes when the existing restart fires.  
-**Supersedes:** None. It **qualifies** [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) decisions 5, 6.2, 6.3 (rule 2), 6.5, 7 and 8 (the proof-gated cadence and the idle-path snapshot sentence) and [ADR 0226](0226-proof-gated-restart-of-identity-unresolved-producer-stop.md) decision 2 (hourly-only cadence). Proof, fences, same-generation pin, sync-owned membership, the ledger cap and every other fail-closed class stay.  
+**Supersedes:** None. It **qualifies** [ADR 0238](0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md) decisions 5, 6.2, 6.3 (rule 2), 6.5, 7 and 8 (the proof-gated cadence and the idle-path snapshot sentence) and [ADR 0226](0226-proof-gated-restart-of-identity-unresolved-producer-stop.md) decision 2 (hourly-only cadence). Proof, fences, same-generation pin, sync-owned membership, the ledger cap and every other fail-closed class stay. **Qualified by [ADR 0266](0266-producer-identity-quarantine-and-same-generation-repair.md)** (Accepted 2026-12-20, AIR-978): the snapshot proof is a systemic-ok snapshot; remaining local quarantines are not a wait; a complete chain with live `film_identity` may reopen for repair-lite on this tick (rule 12).  
 **Superseded by:** None
 
 ## Context
@@ -42,7 +42,7 @@ An **idle** tick (nothing identity-stopped on the published `P`) still acquires 
 
 The successor is the ordinary fenced restart of ADR 0226: marker fence, authority pin of `(P, g)`, revision CAS, new epoch, deterministic instance id, `identity_restarts + 1` under the proven new schema, schema trigger, create revalidated immediately before. The published generation does not change. Units and receipts resume from the durable cursor. The fast path still skips held-outcome drain (hourly fallback). Overlapping fast and hourly ticks remain one fenced writer.
 
-Not decided: the AIR-975 S8c writer switch, Watchlist mutation, per-film identity isolation (ADR 0228), any production operation. Merging does not itself restart production; the first natural two-minute tick after deploy may, once listed lids resolve.
+Not decided: the AIR-975 S8c writer switch, Watchlist mutation, any production operation. Per-film isolation of new snapshots is [ADR 0266](0266-producer-identity-quarantine-and-same-generation-repair.md). Merging does not itself restart production; the first natural two-minute tick after deploy may, once a systemic-ok snapshot holds.
 
 ```mermaid
 flowchart TD
@@ -51,8 +51,8 @@ flowchart TD
     rule -->|"yes"| cap{"Ledger cap and schema?"}
     cap -->|"capped or invalid"| idle["typed noop, no write"]
     cap -->|"open"| snap["one sealed snapshot of the same P,g"]
-    snap -->|"lids unresolved, not sync, unreadable"| wait["identity_wait, no write"]
-    snap -->|"every listed lid resolves"| cas["recoverIdentityChain: same generation,<br/>revision CAS, identity_restarts+1"]
+    snap -->|"unreadable, not-sync, generation mismatch"| wait["identity_wait, no write"]
+    snap -->|"systemic-ok snapshot (ADR 0266)"| cas["recoverIdentityChain: same generation,<br/>revision CAS, identity_restarts+1"]
     cas --> create["create deterministic successor"]
     hourly["Hourly reconcileProducerChain<br/>same proof helper, residual fallback"] --> cap
 ```
@@ -65,7 +65,7 @@ flowchart TD
 
 ## Consequences
 
-Once listed lids resolve, the next ordinary two-minute tick can restart the published chain instead of the next hour. A flapping identity is still bounded by `identity_restarts < 5`. Identity-stopped ticks pay one snapshot; idle ticks do not. The S8c switch is unchanged: unresolved listed lids still fail the snapshot closed.
+Once a systemic-ok snapshot of the same `(P, g)` holds, the next ordinary two-minute tick can restart a historical fail-closed identity stop instead of the next hour. Remaining local quarantines are isolated by [ADR 0266](0266-producer-identity-quarantine-and-same-generation-repair.md), not a wait. A flapping identity is still bounded by `identity_restarts < 5`. Identity-stopped ticks pay one snapshot; idle ticks do not. Under sync, new snapshots no longer fail closed on one unresolved listed lid.
 
 ## Recovery and migration boundary
 
