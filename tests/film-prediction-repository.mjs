@@ -675,9 +675,9 @@ assert.equal(R.HISTORY_WINDOW,PD.PREDICTION_HISTORY_LIMIT);
   lineage:['film:1',80],lineageFacts:[2000,'film:1',80,100000],lineageTokens:['film:1',80,100000],lineageCountBounded:['film:1',81],generationFacts:[1000,'film:1','["g"]',100000],generationTokens:['film:1','["g"]',100000],generationCount:['film:1','["g"]'],lineageCount:['film:1'],retry:['["film:1"]'],versionsByIds:['film:1','["v"]'],assessmentsByIds:['film:1','["v"]'],generationsByIds:['film:1','["g"]'],contentsByHashes:['film:1','["f"]'],lineageByIds:['film:1','["v"]'],recoveryRevision:[],recoveryIntentOf:['pr_x','film:1'],recoveryCohortOf:['pr_x'],recoveryActiveOf:['film:1'],decisionLatestByKeys:['film:1','[["k","v"]]'],reconciliationByKeys:['film:1','[["k","v"]]'],reconciliation:['film:1','','','',100],reconciliationExact:['film:1','k','r'],profileHeader:[1],profileChunks:[1]};
  assert.deepEqual(Object.keys(sample).sort(),Object.keys(R.READ_STATEMENTS).sort(),'every read statement has plan evidence');
  await P0.withMigratedDb(async db=>{
-  // the staged G5-A decision history (unnumbered) is applied here only to prove the plan of its one read
-  db.sql(fs.readFileSync(new URL('../migrations/staged/film-prediction-reconciliation-decision.sql',import.meta.url),'utf8'));
-  db.sql(fs.readFileSync(new URL('../migrations/staged/prediction-recovery-canonical-owner.sql',import.meta.url),'utf8'));
+  // numbered 0085/0086 install the decision history and canonical recovery key; a predecessor fixture still applies the staged carriers
+  if(!db.sql("SELECT COUNT(*) n FROM sqlite_master WHERE name='film_prediction_reconciliation_decision'")[0].n)db.sql(fs.readFileSync(new URL('../migrations/staged/film-prediction-reconciliation-decision.sql',import.meta.url),'utf8'));
+  if(!db.sql("SELECT COUNT(*) n FROM sqlite_master WHERE name='prediction_recovery_intent_one_active_canonical'")[0].n)db.sql(fs.readFileSync(new URL('../migrations/staged/prediction-recovery-canonical-owner.sql',import.meta.url),'utf8'));
   for(const [name,params] of Object.entries(sample)){
    let text=R.READ_STATEMENTS[name],i=0;text=text.replace(/\?/g,()=>q(params[i++]));
    const plan=P0.queryPlan(db,text);
