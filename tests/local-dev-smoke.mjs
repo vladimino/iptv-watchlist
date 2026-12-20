@@ -104,8 +104,10 @@ async function assertFixtureSite(currentPort){
  assert.equal(overview.snapshot.programmeRunId,'local-fixture');
  assert.deepEqual(overview.counts,{films:3,people:3});
  assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='localization-provisional').count,1);
- const films=await getJson(currentPort,'/api/admin/films?q=movie');
- assert.deepEqual(films.items.map(item=>[item.id,item.identity.status]),[['film:movie-1','resolved'],['film:movie-2','unresolved'],['film:movie-3','unresolved']]);
+ const unresolved=await getJson(currentPort,'/api/admin/films?queue=identity-unresolved');
+ assert.deepEqual(unresolved.items.map(item=>[item.id,item.identity.status]),[['film:movie-2','unresolved'],['film:movie-3','unresolved']]);
+ const movie1=await getJson(currentPort,'/api/admin/films/film:movie-1');
+ assert.deepEqual([movie1.item.id,movie1.item.identity.status],['film:movie-1','resolved']);
  assert.equal((await getJson(currentPort,'/api/admin/people?q=actor')).items.length,2);
  assert.equal((await getJson(currentPort,'/api/admin/health')).snapshot.programmeRunId,'local-fixture');
  await getJson(currentPort,'/api/admin/limbo');

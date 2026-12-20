@@ -159,18 +159,26 @@ function groupValidationText(code) {
 function groupFilmTmdb(item) {
   const ids = item && Array.isArray(item.externalIds) ? item.externalIds : [];
   const found = ids.find(entry => entry && entry.scheme === 'tmdb' && entry.trusted === true && entry.conflicting !== true && /^[1-9]\d{0,11}$/.test(String(entry.value)));
-  return found ? String(found.value) : null;
+  if (found) return String(found.value);
+  const claims = item && Array.isArray(item.claims) ? item.claims
+    : item && item.verdict && Array.isArray(item.verdict.claims) ? item.verdict.claims
+    : item && item.film && Array.isArray(item.film.claims) ? item.film.claims
+    : [];
+  const claim = claims.find(entry => entry && entry.scheme === 'tmdb' && /^[1-9]\d{0,11}$/.test(String(entry.value)));
+  return claim ? String(claim.value) : null;
 }
 
 function groupFilmResultsHtml(items) {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return '';
   return '<ul class="group-picks">' + list.map(item => {
-    const title = item.preferred || item.originalTitle || item.epgTitle || item.id || '—';
+    const title = (item.title && typeof item.title.value === 'string' && item.title.value) || item.preferred || item.originalTitle || item.epgTitle || item.filmId || item.id || '—';
     const original = item.originalTitle && item.originalTitle !== title ? ' (' + groupEscape(item.originalTitle) + ')' : '';
     const tmdb = groupFilmTmdb(item);
-    const action = tmdb
-      ? `<button type="button" class="admin-refresh iw-apply" data-group-pick="${groupEscape(tmdb)}">Показать группу для этого фильма</button>`
+    const filmId = typeof item.filmId === 'string' && item.filmId ? item.filmId : null;
+    const pick = tmdb || filmId;
+    const action = pick
+      ? `<button type="button" class="admin-refresh iw-apply" data-group-pick="${groupEscape(pick)}">Показать группу для этого фильма</button>`
       : `<span class="muted">${groupEscape(GROUP_VALIDATION_COPY.no_tmdb)}</span>`;
     return `<li class="admin-hit"><b>${groupEscape(title)}</b>${original} · ${groupEscape(item.year ?? 'год неизвестен')}${tmdb ? ' · TMDB ' + groupEscape(tmdb) : ''} <span class="muted">${groupEscape(item.collision ? '· есть фильм с таким же названием, сверьте год и id' : '')}</span><div class="iw-actions">${action}</div></li>`;
   }).join('') + '</ul>';

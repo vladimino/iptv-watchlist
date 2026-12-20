@@ -24,7 +24,7 @@ async function groupGet(path, options = {}) {
   catch { return {ok: false, status: 0, error: 'network', body: null}; }
 }
 
-// Two more read-only GETs for the start of the workflow (no id needed): a bounded page of the EPG worklist and a catalogue search by
+// Two more read-only GETs for the start of the workflow (no id needed): a bounded page of the EPG worklist and canonical Film search by
 // title. Both are existing admin routes; the page never writes through them and never treats a title or a hint as a confirmed id.
 async function groupGetUrl(url, options = {}) {
   const fetchImpl = options.fetch || globalThis.fetch;
@@ -42,7 +42,7 @@ function groupQueueGet(options = {}) {
 }
 
 function groupFilmSearchGet(query, options = {}) {
-  return groupGetUrl('/api/admin/films?q=' + encodeURIComponent(query) + '&limit=' + GROUP_SEARCH_LIMIT, options);
+  return groupGetUrl('/api/admin/film-search?q=' + encodeURIComponent(query) + '&limit=' + GROUP_SEARCH_LIMIT, options);
 }
 
 function groupPreviewGet(tmdbId, options = {}) {

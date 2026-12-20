@@ -43,6 +43,12 @@ assert.match(worker, /^const findsTitleKey=/m, 'Finds suppression is retained');
 assert.match(read('src/domain/admin-query.js'), /export function searchFilms/, 'queue snapshot search is retained');
 assert.match(read('src/published-epg.js'), /export async function memberTmdbOwners/, 'EPG owner map is retained');
 
+const adminRead = read('src/admin/read.js');
+assert.match(adminRead, /if\(kind==='film'&&query!==null&&queue===null\)return adminError\('invalid_query',400\)/, 'GET /api/admin/films?q= without a queue is refused before the snapshot load');
+assert.doesNotMatch(adminRead, /consumer-switch GO/, 'the leftover consumer-switch GO comment is retired');
+assert.match(adminRead, /Catalogue Film search is GET \/api\/admin\/film-search/);
+assert.match(read('src/admin/identity-group-client.js'), /\/api\/admin\/film-search\?q=/, 'identity group title search uses the canonical reader');
+
 assert.match(read('build.mjs'), /assets\['\/film-search\.js'\]/);
 assert.match(read('public/index.html'), /<script src="\/film-search\.js"><\/script>/);
 const html = read('public/index.html');

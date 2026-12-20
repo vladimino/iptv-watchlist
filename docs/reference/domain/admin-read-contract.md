@@ -204,7 +204,7 @@ The page was `public/admin.html`, `public/admin.css`, and `public/admin.js`, and
 
 These are the design constraints the live route satisfies; `src/admin/read.js` implements them and [the route contract](../api/admin.md) is the request-level description. The route is a read-only adapter behind the existing Access application. Routes, all `GET` (the implementation adds `/api/admin/overview` for the queue counts):
 
-- `/api/admin/films?q=&queue=&limit=&cursor=&pin=`
+- `/api/admin/films?q=&queue=&limit=&cursor=&pin=` — `q` without `queue` is 400 `invalid_query` ([AIR-940](https://trello.com/c/vNY1z8kR)); catalogue Film search is `GET /api/admin/film-search`. Queue listing and queue-scoped snapshot search stay.
 - `/api/admin/films/:id?pin=`
 - `/api/admin/people?q=&queue=&limit=&cursor=&pin=`
 - `/api/admin/people/:id?pin=`

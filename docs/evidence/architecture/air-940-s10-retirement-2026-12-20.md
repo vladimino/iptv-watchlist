@@ -15,7 +15,7 @@ Retained on purpose: programme browsing, Finds `findsTitleKey`, queues pinned sn
 
 ## Method and results
 
-Offline inventory `tests/film-search-s10-retirement.mjs` plus rewired consumer tests. No second Latin NFD fold in `public/app.js` or `src/domain/admin-query.js`. HTML document status is `FilmDetailRoute.filmDetailVerdict.htmlStatus`; a missing scoped route fails closed as HTML 200. Live wired `/film/<id>` status equals that verdict on the AIR-879 fixture (`tests/film-detail-route.mjs`). Admin catalogue is canonical unless a quality queue is chosen; leftover `search=canonical` bookmarks are ignored and no longer written.
+Offline inventory `tests/film-search-s10-retirement.mjs` plus rewired consumer tests. No second Latin NFD fold in `public/app.js` or `src/domain/admin-query.js`. HTML document status is `FilmDetailRoute.filmDetailVerdict.htmlStatus`; a missing scoped route fails closed as HTML 200. Live wired `/film/<id>` status equals that verdict on the AIR-879 fixture (`tests/film-detail-route.mjs`). Admin catalogue is canonical unless a quality queue is chosen; leftover `search=canonical` bookmarks are ignored and no longer written. `GET /api/admin/films?q=` without a quality queue is refused (`invalid_query`) before the snapshot load; queue listing and queue-scoped snapshot search stay. Identity-group title search uses `GET /api/admin/film-search`. Independent review of HEAD `230d8391` required this leftover HTTP path, the identity-verdict wording of “Unknown is never absence”, and current-state headings that no longer call live search dark.
 
 ## Limits
 

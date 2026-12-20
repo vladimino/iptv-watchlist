@@ -20,7 +20,7 @@ for (const own of ['/admin-limbo.js', '/admin-identity.js', '/admin-identity-rev
   assert.ok(!build.slice(start, build.indexOf('\n', start)).includes('identity-group'), own + ' holds no group file');
 }
 
-const readOnly = {'identity-work': () => ({ok: true, status: 200, json: async () => ({pin: 'p', rows: [], nextCursor: null})}), films: () => ({ok: true, status: 200, json: async () => ({items: []})})};
+const readOnly = {'identity-work': () => ({ok: true, status: 200, json: async () => ({pin: 'p', rows: [], nextCursor: null})}), 'film-search': () => ({ok: true, status: 200, json: async () => ({contract: 'film-search/1', items: []})})};
 const htmlIds = [...html.matchAll(/\sid="([^"]+)"/g)].map(match => match[1]);
 const context = vm.createContext({URLSearchParams, JSON, Math, Array, Set, Uint8Array, String, Promise, Date, crypto: webcrypto, location: {search: ''}, globalThis: {}});
 for (const file of ['src/admin/identity-group-client.js', 'src/admin/identity-group-view.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
@@ -388,12 +388,12 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
   // Queue row -> search by its title -> pick a Film with a trusted id -> read-only preview.
   const journey = await make({
     'identity-work': ok({pin: 'p1', rows: [epgRow('Тихий берег')], nextCursor: null}),
-    films: ok({items: [filmItem('Тихий берег', 500), filmItem('Тихий берег без id', null)]}),
+    'film-search': ok({contract: 'film-search/1', items: [filmItem('Тихий берег', 500), filmItem('Тихий берег без id', null)]}),
     'group-preview': ok({tmdbId: '500', available: true, pin: 'D1.' + 'a'.repeat(32), film: {tmdbId: '500', title: 'Тихий берег', year: 2001, runtime: 95}, coverage: {kind: 'partial', anchors: [], anchorsOmitted: 0, merged: 1, shown: 1, dropped: 0}, writerActive: false, rows: [{key: 'k0', observation: {title: 'Тихий берег', year: 2001, durations: [95]}, decision: {status: 'needs_verification'}, shows: [], selectable: true, reasons: [], info: [], runtime: null, yearGap: 0, plan: null}]}),
   });
   journey.el('group-queue-list').fire('click', {target: target('Тихий берег')}); await journey.settle();
   assert.equal(journey.el('group-query').value, 'Тихий берег', 'the queue record fills the title search');
-  assert.match(journey.seen[journey.seen.length - 1], /^GET films\?q=%D0%A2.*&limit=10$/, 'the catalogue is searched by title through the existing read-only route');
+  assert.match(journey.seen[journey.seen.length - 1], /^GET film-search\?q=%D0%A2.*&limit=10$/, 'the catalogue is searched by title through the canonical read-only route');
   assert.equal((journey.el('group-search-results').innerHTML.match(/data-group-pick=/g) || []).length, 1, 'only the Film with a trusted id can be picked');
   assert.equal(journey.el('group-search-form').hidden, false);
   journey.el('group-search-results').fire('click', {target: target('500')}); await journey.settle();
@@ -420,7 +420,7 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
   const rowOf = (key, extra = {}) => ({key, observation: {title: key.split('|')[0], year: 2001, durations: [95]}, decision: {status: 'needs_verification'}, shows: [], selectable: true, reasons: [], info: [], runtime: null, yearGap: 0, plan: null, ...extra});
   const previewWith = rows => ({tmdbId: '500', available: true, pin: 'D1.' + 'a'.repeat(32), film: {tmdbId: '500', title: 'Тихий берег', year: 2001, runtime: 95}, coverage: {kind: 'partial', anchors: [], anchorsOmitted: 0, merged: rows.length, shown: rows.length, dropped: 0}, writerActive: false, rows});
   const picked = async rows => {
-    const page = await make({'identity-work': ok({pin: 'p', rows: [{key: 'epg:тихий берег|2001', type: 'epg_observation', title: 'Тихий берег', year: 2001, status: 'manual_review', reason: 'no_decision'}], nextCursor: null}), films: ok({items: [filmItem('Тихий берег', 500)]}), 'group-preview': ok(previewWith(rows))});
+    const page = await make({'identity-work': ok({pin: 'p', rows: [{key: 'epg:тихий берег|2001', type: 'epg_observation', title: 'Тихий берег', year: 2001, status: 'manual_review', reason: 'no_decision'}], nextCursor: null}), 'film-search': ok({contract: 'film-search/1', items: [filmItem('Тихий берег', 500)]}), 'group-preview': ok(previewWith(rows))});
     const attr = {'data-group-find': 'Тихий берег', 'data-group-key': 'epg:тихий берег|2001'};
     page.el('group-queue-list').fire('click', {target: {closest: () => ({getAttribute: name => attr[name]})}}); await page.settle();
     assert.equal(page.el('group-task').hidden, false, 'the chosen record is shown as the current task');
@@ -482,11 +482,11 @@ assert.match(html, /<a class="admin-more" href="\/admin\/identity" id="group-bac
   assert.equal(journey.seen.length, before, 'an invalid input requests nothing');
   assert.doesNotMatch(Object.values({a: journey.el('group-query-error').textContent, b: journey.el('group-tmdb-error').textContent}).join(' '), /Please|fill out/, 'no English browser text');
   // A title with no match, and a failing search, are explained in Russian.
-  const none = await make({films: ok({items: []})});
+  const none = await make({'film-search': ok({contract: 'film-search/1', items: []})});
   none.el('group-query').value = 'Несуществующий';
   none.el('group-search-form').fire('submit'); await none.settle();
   assert.match(none.el('group-search-empty').textContent, /нет фильмов с таким названием/);
-  const failing = await make({films: fail(503)});
+  const failing = await make({'film-search': fail(503)});
   failing.el('group-query').value = 'Тихий';
   failing.el('group-search-form').fire('submit'); await failing.settle();
   assert.equal(failing.el('group-search-empty').textContent, 'Не удалось выполнить поиск. Ничего не записано, повторите.');

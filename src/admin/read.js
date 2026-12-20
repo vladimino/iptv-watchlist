@@ -317,10 +317,10 @@ async function adminLoadSnapshot(env,hasPin,passedGate){
  return {error:'programme_unavailable'};
 }
 function adminError(error,status){return json({error},status);}
-// AIR-936 (ADR 0243 slice S8): Admin free-text and id Film search and detail by film.id over the shared canonical read contract. Both routes are
-// separate from the snapshot routes above: they never call adminLoadSnapshot for search, add no resolver, index or cache, and write nothing. The
-// legacy `/films?q=` path is unchanged until the consumer switch (its own owner GO); the page opts in explicitly.
-// SEARCH: the reader's own answer, body and status unchanged (`film-search/1`), so Admin and Main receive one contract for one request.
+// AIR-936/AIR-940 (ADR 0243 S8/S10): Admin free-text and id Film search and detail by film.id over the shared canonical read contract. Both routes are
+// separate from the snapshot routes above: they never call adminLoadSnapshot for search, add no resolver, index or cache, and write nothing.
+// Catalogue Film search is GET /api/admin/film-search. GET /api/admin/films?q= without a quality queue is refused. Queue listing and queue-scoped
+// snapshot search stay. SEARCH: the reader's own answer, body and status unchanged (`film-search/1`), so Admin and Main receive one contract for one request.
 async function adminCanonicalSearch(env,url){
  if(typeof FilmSearchReader==='undefined'||typeof FilmSearchReader.filmSearchResponse!=='function')return json({contract:'film-search/1',error:{code:'unavailable',reason:'reader_unloaded'}},503);
  const answered=await FilmSearchReader.filmSearchResponse(env,Object.fromEntries(url.searchParams.entries()));
@@ -437,6 +437,7 @@ async function adminReadRoute(request,env,url){
    if(!(kind==='film'?ADMIN_FILM_QUEUES:ADMIN_PERSON_QUEUES).includes(queue))return adminError('unknown_queue',400);
   }
   if(query===null&&queue===null)return adminError('invalid_query',400);
+  if(kind==='film'&&query!==null&&queue===null)return adminError('invalid_query',400);
   if(params.has('cursor')){cursor=params.get('cursor');if(!cursor||cursor.length>ADMIN_CURSOR_MAX)return adminError('stale_cursor',400);}
  }
  let snapshot;
