@@ -1,9 +1,9 @@
 // AIR-903. GET /api/enrichment/view is not the Finds pin. It overlays sealed programme
 // members, published watchlist.json, current Watchlist lids (SELECT lid FROM
 // watchlist_member) and verified movie TMDB holders of those lids (AIR-697). It does
-// not dump epg/discovered-films.json, does not composeWatchlistRead, and does not
-// overlay the completed-read catalogFilms dump. Personal keys outside those documents
-// come from overlayFactView facts only (no extras projectItems). GET writes nothing.
+// not dump epg/discovered-films.json, does not composeWatchlistRead, does not overlay
+// the completed-read catalogFilms dump, and does not page overlayFactView of every
+// fact-bearing ratings_view row. GET writes nothing.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -23,7 +23,8 @@ assert.ok(viewFn.includes('watchlistViewMembers'),'the view pins current member 
 assert.ok(viewFn.includes('viewSealedProgramme'),'the view reads the sealed programme, not the completed catalogFilms dump');
 assert.ok(viewFn.includes('overlayViewFactPredictions'),'the view overlays the bounded key set');
 assert.equal(/\bderivedViewIndex\s*\(/.test(viewFn),false,'the live view GET does not call derivedViewIndex');
-assert.ok(viewFn.includes('screenOnly:true'),'freshness genres are on-screen ids, not overlayFactView extras');
+assert.ok(viewFn.includes('screenOnly:true'),'freshness genres are on-screen ids, not off-page extras');
+assert.equal(/\.overlayFactView\s*\(/.test(viewFn),false,'the view GET does not call overlayFactView');
 
 const overlayStart=workerSrc.indexOf('async function overlayViewFactPredictions');
 const overlayEnd=workerSrc.indexOf('\nasync function catalogAvailableRoute');
@@ -32,8 +33,8 @@ const overlayFn=workerSrc.slice(overlayStart,overlayEnd);
 assert.ok(overlayFn.includes('catalog:{}'),'the view overlay does not pass the Discovery catalog object');
 assert.ok(overlayFn.includes("programme:{films:programme?.films||[]}"),'overlay IN is sealed programme members, not catalogFilms');
 assert.equal(overlayFn.includes('catalogFilms'),false,'the view overlay does not IN completed-read catalogFilms');
-assert.ok(overlayFn.includes('overlayFactView'),'Personal-only keys come from overlayFactView');
-assert.equal(overlayFn.includes('projectItems'),false,'overlayFactView extras are facts only, not extras projectItems');
+assert.equal(/\.overlayFactView\s*\(/.test(overlayFn),false,'the view overlay does not dump every ratings_view fact row');
+assert.equal(overlayFn.includes('projectItems'),false,'the view overlay does not projectItems extras');
 assert.ok(overlayFn.includes('verifiedLetterboxdMovies'),'AIR-697 holders of current lids are IN-overlaid');
 
 const sealedStart=workerSrc.indexOf('async function viewSealedProgramme');
@@ -57,7 +58,7 @@ const genreEnd=enrichmentSrc.indexOf('\nfunction enrichmentViewBody');
 assert.ok(genreStart>0&&genreEnd>genreStart,'viewGenreFilms is present');
 const genreFn=enrichmentSrc.slice(genreStart,genreEnd);
 assert.ok(genreFn.includes('readAdmissionsById'),'freshness genres are identity SEARCH of the request ids');
-assert.ok(genreFn.includes('screenOnly'),'live view can skip overlayFactView extras');
+assert.ok(genreFn.includes('screenOnly'),'live view can skip off-page extras');
 assert.equal(genreFn.includes("loadJSON")&&genreFn.includes('epg/discovered-films.json'),false,'viewGenreFilms does not dump the catalog');
 assert.equal(genreFn.includes('loadGenreCatalog'),false,'the whole-catalog genre reader is gone');
 assert.equal(genreFn.includes('catalogFilms'),false,'genre SEARCH does not walk completed catalogFilms');
@@ -86,7 +87,7 @@ context.RatingsD1={
  viewItems:async(env,chunk,base)=>{
   calls.view.push([...chunk]);
   const next={...base};
-  for(const id of chunk)next[id]={...(next[id]||{})};
+  for(const id of chunk)next[id]={...(next[id]||{}),...(id==='w1'?{actualRating:3.5,watched:true}:{})};
   return next;
  }
 };
@@ -109,10 +110,11 @@ assert.ok(inKeys.has('w1')&&inKeys.has('tmdb_42'),'programme films are in the IN
 assert.ok(inKeys.has('new1')&&inKeys.has('tmdb_91'),'published watchlist is in the IN set');
 assert.ok(inKeys.has('added-after'),'current lids added after publication are in the IN set');
 assert.equal(inKeys.has('tmdb_90')||inKeys.has('tmdb_9999'),false,'completed-read catalogFilms are not IN-overlaid');
-assert.equal(calls.facts,1,'overlayFactView runs after the published-document IN');
-assert.equal(calls.project.some(chunk=>chunk.includes('ratedOnly')),false,'overlayFactView extras are not projectItems');
-assert.equal(overlaid.ratedOnly.actualRating,4,'Personal-only facts stay on the extras key');
-assert.equal(overlaid.ratedOnly.prediction,undefined,'extras have no forecast overlay');
+assert.equal(calls.facts,0,'overlayFactView is not the view GET path');
+assert.equal(overlaid.w1.actualRating,3.5,'on-screen members keep their real rating overlay');
+assert.equal(overlaid.w1.watched,true,'on-screen members keep their watched mark');
+assert.equal(overlaid.ratedOnly,undefined,'Personal-only keys outside the page are not dumped');
+assert.equal(calls.project.some(chunk=>chunk.includes('ratedOnly')),false,'off-page extras are not projectItems');
 
 const reader=context.CanonicalCatalogReader;
 context.CanonicalCatalogReader={verifiedLetterboxdMovies:async(_env,wanted)=>{calls.verified=[...wanted];return [['added-after','90']];}};
@@ -127,6 +129,7 @@ const holderKeys=new Set(calls.view.flat());
 assert.deepEqual(calls.verified,['added-after'],'verified movie lookup is the current lid set');
 assert.ok(holderKeys.has('tmdb_90'),'the verified movie holder of a current lid is IN-overlaid');
 assert.equal(holderKeys.has('tmdb_9999'),false,'completed-read catalogFilms stay out of the IN set');
-assert.equal(holders.ratedOnly.prediction,undefined,'extras still have no forecast overlay');
+assert.equal(calls.facts,0,'verified-holder overlay still skips overlayFactView');
+assert.equal(holders.ratedOnly,undefined,'off-page extras stay off the view body');
 
-console.log('enrichment view bounded: sealed programme, no catalogFilms, overlayFactView facts only');
+console.log('enrichment view bounded: sealed programme, no catalogFilms, no overlayFactView dump');
