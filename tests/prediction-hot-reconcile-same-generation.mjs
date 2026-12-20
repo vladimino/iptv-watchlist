@@ -29,14 +29,14 @@ import {nonFunctional} from './suite-gate.mjs';
  for(let at=0;at<8;at++)ins('small','tmdb_'+at,at,'discovery');
  let queries=0;const counted=d1Standin(file,{onQuery:()=>{queries++;}});
  const small=await PublishedEpg.assignedShowsSignature({DB:counted},'small');
- assert.match(small,/^8:/);assert.equal(queries,1,'one statement per signature read');
+ assert.match(small,/^8:/);assert.equal(queries,2,'one column probe (ADR 0267: the carry-over mark may be absent) and one statement per signature read');
 }
 async function signatureScale(){
  const made=migrated();const file=made.file||made;
  for(let at=0;at<3600;at+=100){sql(file,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) VALUES "+Array.from({length:100},(_,i)=>"('big','tmdb_"+(at+i)+"','c',"+(at+i)+",NULL,'C',NULL,'discovery','k')").join(','));}
  let queries=0;const counted=d1Standin(file,{onQuery:()=>{queries++;}});
  const t0=performance.now();const big=await PublishedEpg.assignedShowsSignature({DB:counted},'big');const ms=performance.now()-t0;
- assert.match(big,/^3600:/);assert.equal(queries,1,'one statement per signature read');
+ assert.match(big,/^3600:/);assert.equal(queries,2,'one column probe (ADR 0267: the carry-over mark may be absent) and one statement per signature read');
  const t1=performance.now();for(let i=0;i<5;i++)await PublishedEpg.assignedShowsSignature({DB:counted},'big');
  console.log('signature of 3,600 assigned shows:',ms.toFixed(1),'ms (first),',((performance.now()-t1)/5).toFixed(1),'ms (mean of 5 repeats), 1 statement, rows read',3600);
  sql(file,"DELETE FROM published_epg_show WHERE programme_run_id='big' AND film_id='tmdb_7'");sql(file,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) VALUES ('big','tmdb_9999','c',7,NULL,'C',NULL,'discovery','k')");

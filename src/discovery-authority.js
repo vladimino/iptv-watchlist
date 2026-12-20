@@ -2021,6 +2021,27 @@ export async function replayUnassignedSlots(env,spec={},context={}){
  result.after=cursor;
  return result;
 }
+// AIR-976 / ADR 0267 decision 2. The durable, write-once mark that the pinned run has completed its own first actual replay lap. Written by the Discovery cheap pass under its lease
+// and fences, only for the run the published authority points at (`d1`, `open`), and only once: `discovery_replayed_at IS NULL` keeps the first value, a second call changes nothing.
+// The caller passes it only for a lap that really ran (`complete`, not `skipped`, not `stale`, not `refused`). The writer probes for the column and writes nothing while the migration is
+// absent, so a deploy before the schema is applied is inert. It never clears the mark and writes nothing else.
+export const REPLAYED_MARK_PRESENT_SQL="SELECT COUNT(*) AS n FROM pragma_table_info('published_epg_generation') WHERE name='discovery_replayed_at'";
+export const REPLAYED_MARK_SQL="UPDATE published_epg_generation SET discovery_replayed_at=? WHERE programme_run_id=? AND discovery_replayed_at IS NULL AND programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')";
+export async function markRunReplayed(env,spec={},context={}){
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ const run=spec.programmeRunId;
+ if(!run)return {marked:false,reason:'no_run'};
+ const db=database(env);
+ const present=await one(db,REPLAYED_MARK_PRESENT_SQL);
+ if(Number(present?.n)!==1)return {marked:false,reason:'column_absent'};
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const stamp=typeof spec.at==='string'&&Number.isFinite(Date.parse(spec.at))?spec.at:new Date().toISOString();
+ await commit(db,[fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),[FENCE_SQL,[]],[REPLAYED_MARK_SQL,[stamp,run]]]);
+ const stored=await one(db,'SELECT discovery_replayed_at AS at FROM published_epg_generation WHERE programme_run_id=?',[run]);
+ return {marked:!!stored?.at,at:stored?.at??null,reason:stored?.at?null:'not_pinned'};
+}
 // AIR-848 / ADR 0248 decisions 4, 5 and 12. The late attachment: rows the published run holds with typed references and NO canonical Film (`canonical_film_id IS NULL`) are attached when the shared resolver now settles
 // their reference tuple. It runs in the existing cheap pass on the run the published authority points at, pages by keyset over the partial unbound indexes (a TMDB phase, then a Letterboxd-only phase) and writes
 // ONLY `canonical_film_id = survivor WHERE canonical_film_id IS NULL`: never a reassignment, never an unbind (no NULL is ever written), never a slot, decision, title or Film. Each statement carries the plan of its tuple

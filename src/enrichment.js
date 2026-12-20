@@ -1926,6 +1926,8 @@ async function currentShowsSignature(pinned,report){
  if(typeof PublishedEpg==='undefined'||typeof PublishedEpg.assignedShowsSignature!=='function')return {applicable:false};
  const runId=pinned?.epgPin?.authority==='d1'?pinned.epgPin.programmeRunId:null;
  if(!runId||runId!==report?.runId)return {applicable:false};
+ // ADR 0267 decision 5: a report from the completed read carries the signature of the rows it merged (non-enumerable); use it so report and signature come from ONE read.
+ if(typeof report?.assignedShowsSignature==='string'&&report.assignedShowsSignature)return {signature:report.assignedShowsSignature};
  try{const signature=await PublishedEpg.assignedShowsSignature(pinned,runId);return signature?{signature}:{unreadable:true};}catch{return {unreadable:true};}
 }
 // Same generation, new Discovery assignments (AIR-529): the cause the queue is due, or null. A queue without a stored signature (built before this field, or while it was unreadable) is due. An UNREADABLE

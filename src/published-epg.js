@@ -299,6 +299,34 @@ export async function readDocument(env,programmeRunId,kind){
  try{return JSON.parse(text);}
  catch{throw failed('published_epg_unavailable');}
 }
+// AIR-976 / ADR 0267. Finds carry-over between the pin and the replay. Until the pinned run has completed its own first Discovery replay lap (the write-once mark
+// `published_epg_generation.discovery_replayed_at`), the three readers of discovery rows (the Finds page and its shows, the completed read, the shows signature) also take the
+// catalog rows of the newest strictly older MARKED run. A carried row is a `tmdb_<n>` catalog key at a (channel, start) the pinned run does not hold in any basis, and never a Film
+// the pinned run holds as a member (by key or by a trusted Letterboxd-TMDB claim). The pinned run always wins an address. A request resolves the pair (pinned, carry or null) ONCE.
+// With the column absent, the pinned run marked, or no marked older run, the carry is null and every reader runs the statement it ran before.
+const CARRY_PROBE_SQL="SELECT COUNT(*) AS n FROM pragma_table_info('published_epg_generation') WHERE name='discovery_replayed_at'";
+const CARRY_PICK_SQL="SELECT CASE WHEN (SELECT discovery_replayed_at FROM published_epg_generation WHERE programme_run_id=?) IS NOT NULL THEN NULL ELSE (SELECT g.programme_run_id FROM published_epg_generation g WHERE g.discovery_replayed_at IS NOT NULL AND (g.created_at,g.programme_run_id)<(SELECT created_at,programme_run_id FROM published_epg_generation WHERE programme_run_id=?) ORDER BY g.created_at DESC,g.programme_run_id DESC LIMIT 1) END AS carry";
+export async function resolveCarryOver(env,programmeRunId){
+ if(!programmeRunId)return null;
+ const db=database(env);
+ if(!db)return null;
+ try{
+  const present=await one(db,CARRY_PROBE_SQL);
+  if(Number(present?.n)!==1)return null;
+  const row=await one(db,CARRY_PICK_SQL,[programmeRunId,programmeRunId]);
+  return typeof row?.carry==='string'&&row.carry&&row.carry!==programmeRunId?row.carry:null;
+ }catch(error){throw failed('published_epg_unavailable',error);}
+}
+const carryOccupied=a=>`NOT EXISTS (SELECT 1 FROM published_epg_show o INDEXED BY published_epg_show_by_generation WHERE o.programme_run_id=? AND o.start_ms=${a}.start_ms AND o.channel_id=${a}.channel_id)`;
+const carryNotMember=a=>`${a}.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0 JOIN published_epg_member m ON m.programme_run_id=? AND m.film_id=lid.value WHERE tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(${a}.film_id,6) AND ${a}.film_id='tmdb_'||tmdb.value)`;
+// Bound as effectiveParams(run,carry): the pinned run, the carry run, then the pinned run four times (own rows, occupancy, member key, member claim).
+const effectiveRows=a=>`${a}.programme_run_id IN (?,?) AND (${a}.programme_run_id=? OR (substr(${a}.film_id,1,5)='tmdb_' AND ${carryOccupied(a)} AND ${carryNotMember(a)}))`;
+const effectiveParams=(run,carry)=>[run,carry,run,run,run,run];
+async function showsSignatureOf(rows){
+ const text=rows.map(row=>String(row.film_id)+'\u0001'+String(row.channel_id)+'\u0001'+String(row.start_ms)).join('\u0002');
+ const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
+ return String(rows.length)+':'+Array.from(digest.slice(0,12),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
 // ADR 0142 decisions 11 and 12. The sealed read (`readDocument`) is the stored document and is internal to publication. The completed read adds the rows Discovery assigned to
 // the run (`basis = 'discovery'`) in ONE statement: the shows of each member are completed (sorted by start and channel, `availableUntil` recomputed) and the Films of the run
 // that are not members are listed as `catalogFilms` with identity and shows only. With no assigned row the completed programme is the sealed document, byte for byte.
@@ -337,13 +365,19 @@ export function completeProgramme(sealed,rows){
  catalogFilms.sort((a,b)=>a.shows[0].start-b.shows[0].start||a.id.localeCompare(b.id));
  return {...sealed,films,catalogFilms};
 }
+const ASSIGNED_EFFECTIVE_SQL="SELECT s.film_id, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' ORDER BY s.start_ms, s.channel_id, s.film_id";
+// ADR 0267 decision 5: the signature of exactly the rows this read merged travels with the programme as a NON-ENUMERABLE property (`assignedShowsSignature`), so the document bytes
+// and JSON are unchanged and the Prediction queue pairs its report and its signature from one read. A copy of the object loses it; the queue then reads the signature itself.
 export async function readCompletedProgramme(env,programmeRunId){
  const sealed=await readDocument(env,programmeRunId,'programme');
  if(!sealed)return null;
+ const carry=await resolveCarryOver(env,programmeRunId);
  let rows;
- try{rows=await many(database(env),ASSIGNED_SHOWS_SQL,[programmeRunId]);}
+ try{rows=carry?await many(database(env),ASSIGNED_EFFECTIVE_SQL,effectiveParams(programmeRunId,carry)):await many(database(env),ASSIGNED_SHOWS_SQL,[programmeRunId]);}
  catch(error){throw failed('published_epg_unavailable',error);}
- return completeProgramme(sealed,rows);
+ const programme=completeProgramme(sealed,rows);
+ if(programme&&typeof programme==='object'){const signature=await showsSignatureOf(rows);Object.defineProperty(programme,'assignedShowsSignature',{value:signature,enumerable:false,configurable:true,writable:true});}
+ return programme;
 }
 async function readDocumentCompleted(env,programmeRunId,kind){
  return kind==='programme'?readCompletedProgramme(env,programmeRunId):readDocument(env,programmeRunId,kind);
@@ -417,11 +451,15 @@ export function findsPageQuery(input={}){
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
  const lastChanceOnly=input.lastChanceOnly===true;
  const filmId=input.predictionAuthority==='film_id';
- const params=filmId?[programmeRunId,from,to,programmeRunId,programmeRunId]:[programmeRunId,from,to,programmeRunId,programmeRunId,minRating,minProbability];
+ const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
+ const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
+ const params=filmId?[...lead,from,to,programmeRunId,programmeRunId]:[...lead,from,to,programmeRunId,programmeRunId,minRating,minProbability];
  const floor=filmId
-  ?"WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED
-  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
- let sql=`SELECT s.film_id AS film_id FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
+  ?"WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED
+  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
+ // With a carry run the legacy page also selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
+ const keys=carry&&!filmId?", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2":'';
+ let sql=`SELECT s.film_id AS film_id${keys} FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
  if(genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(genreNeedles));}
  if(actorNeedles)sql+=findsAdmissionJsonEach('actors',params,actorNeedles);
@@ -438,19 +476,40 @@ export function findsPageQuery(input={}){
   ?grouped+' ORDER BY s.film_id LIMIT ?'
   :grouped+' ORDER BY MAX(p.predicted_rating) DESC, MAX(CAST(json_extract(p.display_json,\'$.probability4Plus\') AS REAL)) DESC, s.film_id LIMIT ?';
  params.push(limit);
- return {sql,params,limit,predictionAuthority:filmId?'film_id':'legacy'};
+ return {sql,params,limit,predictionAuthority:filmId?'film_id':'legacy',carryRunId:carry};
 }
 const FINDS_PAGE_SHOWS_SQL="SELECT film_id, channel_id, channel, start_ms, end_ms, match_reason FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' AND start_ms>? AND start_ms<? AND film_id IN (SELECT value FROM json_each(?)) ORDER BY start_ms, channel_id, film_id";
+// ADR 0267 decision 1: with a carry run the page and its shows are ONE statement (the page is a CTE read once, the shows are its UNION ALL arm), so a replay chunk that takes a free address
+// between two statements cannot leave a page Film without its shows. The page rows come back tagged `p` and are ordered here by the key the page statement ordered by.
+const FINDS_SHOWS_EFFECTIVE="SELECT 's', s.film_id, NULL, NULL, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' AND s.start_ms>? AND s.start_ms<? AND s.film_id IN (SELECT film_id FROM page)";
+function findsCombined(query,input){
+ const legacy=query.predictionAuthority==='legacy';
+ const sql=`WITH page AS (${query.sql}) SELECT 'p' AS kind, film_id, ${legacy?'k1, k2':'NULL AS k1, NULL AS k2'}, NULL AS channel_id, NULL AS channel, NULL AS start_ms, NULL AS end_ms, NULL AS match_reason FROM page UNION ALL ${FINDS_SHOWS_EFFECTIVE}`;
+ return {sql,params:[...query.params,...effectiveParams(input.programmeRunId,query.carryRunId),Number(input.from),Number(input.to)]};
+}
+function splitFindsCombined(out,legacy){
+ const text=(a,b)=>a<b?-1:a>b?1:0;
+ const page=out.filter(row=>row.kind==='p').sort(legacy?(a,b)=>(Number(b.k1)-Number(a.k1))||(Number(b.k2)-Number(a.k2))||text(String(a.film_id),String(b.film_id)):(a,b)=>text(String(a.film_id),String(b.film_id)));
+ const shows=out.filter(row=>row.kind==='s').map(row=>({film_id:row.film_id,channel_id:row.channel_id,channel:row.channel,start_ms:row.start_ms,end_ms:row.end_ms,match_reason:row.match_reason}))
+  .sort((a,b)=>(Number(a.start_ms)-Number(b.start_ms))||text(String(a.channel_id),String(b.channel_id))||text(String(a.film_id),String(b.film_id)));
+ return {rows:page.map(row=>({film_id:row.film_id})),shows};
+}
 export async function readFindsPage(env,input){
  const programmeRunId=input?.programmeRunId,generation=input?.generation;
  const opened=await currentGeneration(env);
  if(!opened||opened.programmeRunId!==programmeRunId||opened.generation!==generation)throw failed('published_epg_fence');
- const query=findsPageQuery(input);
+ const carry=await resolveCarryOver(env,programmeRunId);
+ const query=findsPageQuery({...input,carryRunId:carry});
  let rows,shows=[];
  try{
-  rows=await many(database(env),query.sql,query.params);
-  const filmIds=rows.map(row=>String(row.film_id));
-  if(filmIds.length)shows=await many(database(env),FINDS_PAGE_SHOWS_SQL,[programmeRunId,Number(input.from),Number(input.to),JSON.stringify(filmIds)]);
+  if(carry){
+   const combined=findsCombined(query,input);
+   ({rows,shows}=splitFindsCombined(await many(database(env),combined.sql,combined.params),query.predictionAuthority==='legacy'));
+  }else{
+   rows=await many(database(env),query.sql,query.params);
+   const filmIds=rows.map(row=>String(row.film_id));
+   if(filmIds.length)shows=await many(database(env),FINDS_PAGE_SHOWS_SQL,[programmeRunId,Number(input.from),Number(input.to),JSON.stringify(filmIds)]);
+  }
  }
  catch(error){throw failed('published_epg_unavailable',error);}
  const closed=await currentGeneration(env);
@@ -470,10 +529,12 @@ export async function readFindsPage(env,input){
 // show), made once per batch preflight, never per submit or complete. No new index or schema is used (a revision counter would need an owner decision and an ADR).
 export async function assignedShowsSignature(env,programmeRunId){
  if(!programmeRunId)return null;
- const rows=await many(database(env),"SELECT film_id, channel_id, start_ms FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' ORDER BY start_ms, channel_id, film_id",[programmeRunId]);
- const text=rows.map(row=>String(row.film_id)+'\u0001'+String(row.channel_id)+'\u0001'+String(row.start_ms)).join('\u0002');
- const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
- return String(rows.length)+':'+Array.from(digest.slice(0,12),byte=>byte.toString(16).padStart(2,'0')).join('');
+ // ADR 0267 decision 5: the signature hashes the EFFECTIVE set (the pinned run's rows plus the carried rows while the carry-over is on), so the Prediction queue follows what the readers show.
+ const carry=await resolveCarryOver(env,programmeRunId);
+ const rows=carry
+  ?await many(database(env),"SELECT s.film_id, s.channel_id, s.start_ms FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' ORDER BY s.start_ms, s.channel_id, s.film_id",effectiveParams(programmeRunId,carry))
+  :await many(database(env),"SELECT film_id, channel_id, start_ms FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' ORDER BY start_ms, channel_id, film_id",[programmeRunId]);
+ return showsSignatureOf(rows);
 }
 export async function readShows(env,programmeRunId){
  const rows=await many(database(env),'SELECT film_id, channel_id, channel, start_ms, end_ms, epg_title, basis, match_reason FROM published_epg_show WHERE programme_run_id=? ORDER BY film_id, start_ms, channel_id',[programmeRunId]);
