@@ -597,7 +597,7 @@ export async function runDictionaryProducerPass(env,params={}){
 // The retry pass (decision 8): bounded, one owner per result, no scheduler.
 // ---------------------------------------------------------------------------------------------------------------------------------
 // params: the inputs of the CURRENT plan (as `runEpgProducerPass`: runId, at, films, departed, persons, credits, personRows), limit (rows, 1..DUE_LIMIT_MAX), sliceDeadlineMs, prerequisites, now?, clock?, applyOptions?, appliers?, reconcile? (default true).
-// Optional inert owed seams (absent on the live `retryEpgProducerResultsFenced` path): `beforeDue({run})` runs first (the owed stage), `retainOwn(row)` keeps an owed unit out of ordinary due disposition so retry never supersedes it `left_plan` / `source_changed`.
+// Optional owed seams (live `retryEpgProducerResultsFenced` passes both): `beforeDue({run})` runs first (the owed stage), `retainOwn(row)` keeps an owed unit out of ordinary due disposition so retry never supersedes it `left_plan` / `source_changed`.
 // Takes the due live results of origin `epg` owned by the unit, decides each with `retryDecision` against the current plan, applies through the same appliers and settles only after write proof. The receipt-owned results are left to the own-origin reconcile,
 // which this call runs once at the end within the same limit. Returns {state:'skipped'} | {state:'invalid_parameters'} | {state:'done'|'stopped', counts, reconcile} | {state:'error', code}. Never throws.
 export async function retryEpgProducerResults(env,params={}){

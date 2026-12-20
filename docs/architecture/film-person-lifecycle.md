@@ -424,7 +424,7 @@ flowchart LR
 
 ## Accepted target (not implemented): one Film admission ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)
 
-This section describes an **Accepted target**, not current behaviour, not delivered runtime and not a live schema. Today the Producer `film_facts` unit can create a `film:tmdb:<n>` Film without `requireExisting`, Discovery creates it from a verified TMDB movie without recording the Letterboxd state, a verified lid is attached by a later separate step, and the inferred import reaches a trusted `tmdb` claim. The target is one admission commit (Film, verified claims, typed absence evidence and receipt in one fenced batch) through the existing coordinator, with every other producer requiring an existing Film. Acceptance authorizes implementation of the approved design only; no runtime contract changes until its delivery slices are delivered and activated through their own gates.
+This section describes an **Accepted target**, not the full current runtime and not a live schema for the remaining slices. Today the live Producer `film_facts` path stamps `requireExisting` and refuses a missing Film (an owed unit is recorded instead of minting); default `applyEpgUnits` still mints unless a caller stamps the flag. Discovery creates a Film from a verified TMDB movie without recording the Letterboxd state, a verified lid is attached by a later separate step, and the inferred import reaches a trusted `tmdb` claim. The target is one admission commit (Film, verified claims, typed absence evidence and receipt in one fenced batch) through the existing coordinator, with every other producer requiring an existing Film. Acceptance authorizes implementation of the approved design only; remaining slices still need their own delivery and activation.
 
 ```mermaid
 flowchart TD
@@ -441,7 +441,7 @@ flowchart TD
     film --> prod["Producers: requireExisting, resume owed units"]
 ```
 
-The target keeps the Producer's actual targets (listed Watchlist ids); unresolved raw Watchlist keys stay Watchlist admission work. It also adds owner resolution across schemes (an existing owner is reused irrespective of its id spelling) and a durable handoff for producer units of an unknown Film; neither is current behaviour.
+The target keeps the Producer's actual targets (listed Watchlist ids); unresolved raw Watchlist keys stay Watchlist admission work. A durable owed handoff for producer units of an unknown Film is live on that path. Owner resolution across schemes (an existing owner is reused irrespective of its id spelling) remains the target, not current behaviour.
 
 ### S2 delivered dormant: the unified commit and the ordered reservation ([AIR-807](https://trello.com/c/MnCyy5cb), [ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) slice S2; **dormant, not live behavior**)
 

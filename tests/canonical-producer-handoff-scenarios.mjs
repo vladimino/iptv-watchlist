@@ -18,8 +18,9 @@ async function worldAtEpoch3(){
  let epoch=1;
  for(let i=0;i<2;i++){
   const out=await quiet(()=>runProducerWorkflow(env,{programmeRunId:P,epoch},steps,{hold:false,limitCalls:2400}));
-  assert.equal(out.state,'stopped');
   sqlite(file,"UPDATE canonical_write_receipt SET next_attempt_at='2020-01-01T00:00:00.000Z',attempts=attempts+(state='pending') WHERE state IN ('pending','failed','unknown') AND next_attempt_at IS NOT NULL");
+  if(out.state==='handoff'){epoch=out.epoch;continue;}
+  assert.equal(out.state,'stopped');
   const stopped=await Chain.readChain(env,P);
   const t=stopped.next_attempt_at?Date.parse(stopped.next_attempt_at)+1000:Date.now()+3600000;
   const again=await Chain.recoverChain(env,{chain:stopped,generation:10,at:new Date(t).toISOString(),nowMs:t});

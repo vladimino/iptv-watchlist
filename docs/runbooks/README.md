@@ -16,7 +16,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Shared upstream cooldown: `observe` rollout, operator, evidence aggregation and rollback (UC2, AIR-609; dormant, every mode change needs its own owner GO)](upstream-cooldown-observe.md)
 - [Shared upstream cooldown: `observe -> enforce` for every adopting caller, readback and rollback to `off` (UC3, AIR-610; dormant, needs its own owner GO)](upstream-cooldown-enforce.md)
 - [Local development setup](local-setup.md)
-- [Canonical Producer: owed Film admission inside the pass (inert; stage contract, activation and rollback envelope, no production step authorized)](canonical-producer-owed-admission.md)
+- [Canonical Producer: owed Film admission inside the pass (live wiring; stage contract, holdpoints and rollback envelope)](canonical-producer-owed-admission.md)
 - [Recovery procedures](recovery/README.md), including [D1 authority and recovery](recovery/d1-authority-and-time-travel.md)
 - [MCP connection and read-only smoke](mcp-connectivity.md)
 - [Prediction Scheduled Tasks and safe diagnostics](prediction-operations.md)

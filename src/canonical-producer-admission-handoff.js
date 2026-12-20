@@ -1,6 +1,6 @@
-// AIR-949 / ADR 0241 decision 9, S8a, reworked by AIR-953 (S8b) and AIR-975 (ordinary-plan-to-owed, still inert). Nothing in the Worker
-// imports this module, so the live Producer pass, Discovery sweep and film_facts writer are unchanged. requireExisting still refuses a
-// missing Film before any receipt exists (src/canonical-producer-adapters.js). Live wiring and the EPG writer fence remain AIR-975 GO.
+// AIR-949 / ADR 0241 decision 9, S8a, reworked by AIR-953 (S8b) and AIR-975 (ordinary-plan-to-owed). The live Producer pass imports this
+// module through `canonical-producer-owed-stage.js`. requireExisting refuses a missing Film before any receipt exists
+// (`src/canonical-producer-adapters.js`). The Worker file and the Discovery sweep still do not import this module.
 //
 // Durable owed state is ONE thing: the open film_facts unit of the run, recorded in a Producer slice. The earlier synthetic pending
 // film_admission receipt is gone: the ordinary receipt drain treats every pending epg receipt as a blocker and an unregistered operation as

@@ -1,8 +1,7 @@
-// AIR-953 / ADR 0241 decision 9, S8b, remaining inert work AIR-975. INERT. Nothing in the Worker imports this module: `runProducerWorkflow` does not pass
-// `owedAdmission`, so the live Producer pass, the Discovery sweep and the EPG film_facts writer are unchanged. Activation is the single live wiring of
-// `composeOwedPass` / `owedRetryBindings` into `runProducerWorkflow` and `retryEpgProducerResultsFenced`, under its own GO. The ordinary-plan-to-owed adoption
-// is the S8b integration gap: a live ordinary `film_facts` refusal `film_person_precondition` for a listed eligible ownerless movie becomes the durable owed
-// unit. It is a no-op until a caller passes the gate (tests do; production does not).
+// AIR-953 / ADR 0241 decision 9, S8c live. `runProducerWorkflow` composes this module through `composeOwedPass` (drain then the owed gate, plus `retainOwn`)
+// and `retryEpgProducerResultsFenced` through `owedRetryBindings` plus `applyOptions.requireExisting`. The Discovery sweep is unchanged. The ordinary-plan-to-owed
+// adoption is live on that same gate: a live ordinary `film_facts` refusal `film_person_precondition` for a listed eligible ownerless movie becomes the durable owed
+// unit. Default `applyEpgUnits` still mints unless the caller stamps `requireExisting`; the live EPG pass always does.
 //
 // It reuses the accepted S8a mechanism (src/canonical-producer-admission-handoff.js) and adds no queue, table, receipt, flag or authority. The durable owed state
 // is the open `film_facts` unit of the run (recorded in a Producer slice, fenced, CAS-protected, counted by the coverage that gates `current`). A stage call:
@@ -180,7 +179,7 @@ export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(
     }
     if(page.length<OWED_LIVE_PAGE)break;
    }
-   // 1a. ordinary plan `film_person_precondition` for a listed or Discovery eligible ownerless movie: convert in place to the owed digest (AIR-975 inert).
+   // 1a. ordinary plan `film_person_precondition` for a listed or Discovery eligible ownerless movie: convert in place to the owed digest.
    const adopted=await adoptOrdinaryPrecondition({env,run:current,listed,rows:ordinaryPrecondition,classify,expired,budget,now,commit:r=>{current=r;changed=true;}});
    if(adopted.stop)return answer({stop:true,code:adopted.stop});
    for(const item of adopted.items||[])handed.push(item.target);
@@ -241,8 +240,8 @@ export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(
  };
 }
 
-// The composition the live pass will use on GO: ordinary receipt drain first, then the owed gate, plus retainOwn, with the caller's meter.
-// `runProducerWorkflow` does not call this. `listed` is the raw Watchlist id list of the sealed snapshot.
+// The composition the live pass uses: ordinary receipt drain first, then the owed gate, plus retainOwn, with the caller's meter.
+// `listed` is the raw Watchlist id list of the sealed snapshot.
 export function composeOwedPass(env,{listed=[],now=()=>new Date().toISOString(),order,admit,clock=Date.now,deadlineAt=Infinity,leaseGate,plan,fence,buildPlan,drainAdmit,receiptAck,drainGate,drainTime,limit,maxPages,observe}={}){
  const classify=owedClassifier(env,{admit});
  const owed=owedAdmissionGate(env,{listed,now,order,classify,admit,clock,deadlineAt,leaseGate,...(limit!==undefined?{limit}:{}),...(maxPages!==undefined?{maxPages}:{}),observe});
@@ -257,7 +256,7 @@ export function composeOwedPass(env,{listed=[],now=()=>new Date().toISOString(),
  return {beforePassComplete,retainOwn:retainOwedUnit(env,{classify}),classify};
 }
 
-// Retry bindings: owed units are resumed first (`beforeDue`), then kept out of ordinary due supersede (`retainOwn`). Live `retryEpgProducerResultsFenced` does not pass them.
+// Retry bindings: owed units are resumed first (`beforeDue`), then kept out of ordinary due supersede (`retainOwn`). Live `retryEpgProducerResultsFenced` passes them.
 export function owedRetryBindings(env,{listed=[],now=()=>new Date().toISOString(),order,admit,clock=Date.now,deadlineAt=Infinity,leaseGate}={}){
  const classify=owedClassifier(env,{admit});
  return {
