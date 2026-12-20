@@ -1718,6 +1718,10 @@ export const FILES={
  "enrichment.mjs": {
   "suite": "core"
  },
+ "enrichment-view-bounded.mjs": {
+  "suite": "core",
+  "note": "AIR-903. GET /api/enrichment/view overlays programme, published watchlist, catalogFilms and current lids; it does not dump discovered-films.json or composeWatchlistRead."
+ },
  "letterboxd-claim-provenance-d1.mjs": {
   "suite": "core"
  },

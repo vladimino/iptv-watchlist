@@ -1157,6 +1157,28 @@ async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{r
  }
  return derivedViewIndex(env,ratingsOnly?{ratingsOnly:true}:{});
 }
+// AIR-903. GET /api/enrichment/view overlays the pinned programme, the published watchlist
+// document, that programme's catalogFilms, and current Watchlist member lids. It does not
+// dump epg/discovered-films.json (Finds still pages that catalog). Personal keys outside
+// those documents come from overlayFactView, then projectItems of the keys that overlay
+// added. Catalog-only prediction keys drop from the view body.
+async function overlayViewFactPredictions(env,{programme,watchlist,lids}){
+ const films=[
+  ...(watchlist?.films||[]),
+  ...(Array.isArray(programme?.catalogFilms)?programme.catalogFilms:[]),
+  ...(lids||[]).map(id=>({id}))
+ ];
+ let index=await overlayFindsRatings(env,{catalog:{},programme,watchlist:{films},metadata:{}});
+ if(typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()&&typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function'){
+  const before=new Set(Object.keys(index||{}));
+  index=await RatingsD1.overlayFactView(env,index);
+  const extra=Object.keys(index).filter(id=>!before.has(id));
+  if(extra.length&&typeof PredictionD1!=='undefined'&&typeof PredictionD1.projectItems==='function'&&PredictionD1.projectItems.length){
+   for(let at=0;at<extra.length;at+=FINDS_RATINGS_IN)index=await PredictionD1.projectItems(env,extra.slice(at,at+FINDS_RATINGS_IN),index,canonicalMoodFacet);
+  }
+ }
+ return index;
+}
 async function catalogAvailableRoute(env,request){
  const now=Date.now();
  const query=availablePageQuery(request);
@@ -2121,6 +2143,23 @@ async function watchlistStill(env,box){
  const now=await watchlistAuthorityState(env);
  if(now.state==='closed'&&now.reason==='unavailable')throw watchlistError('watchlist_unavailable',{temporary:true});
  if(!watchlistSameGate(box.gate,now))throw watchlistError('watchlist_authority_moved');
+}
+// AIR-903. GET /api/enrichment/view pins current Letterboxd ids, not the composed Watchlist
+// document. composeWatchlistRead dumps snapshot titles plus catalog metadata of added members;
+// the view only needs lids for overlay IN and AIR-697 alias copy. epg/legacy and a held, closed
+// or unavailable marker leave live=false so the published watchlist.json is membership.
+// GET writes nothing.
+async function watchlistViewMembers(env,box=null){
+ const gate=await watchlistAuthorityState(env);
+ if(box)box.gate=gate;
+ if(gate.state!=='d1'||gate.writes!=='open')return {live:false,lids:[]};
+ if(typeof WatchlistD1==='undefined'||typeof WatchlistD1.readCurrentMembers!=='function')return {live:false,lids:[]};
+ const out=await WatchlistD1.readCurrentMembers(env);
+ if(!out.ok){
+  if(out.reason==='moved')throw watchlistError('watchlist_authority_moved');
+  return {live:false,lids:[]};
+ }
+ return {live:true,lids:[...out.lids]};
 }
 // The one read of the EPG run start: the ordered list and the pin of the last COMPLETE snapshot. No wait, no Letterboxd call, no TTL; fail-closed only when no snapshot exists or it is unreadable.
 // -> null (legacy: fetch Letterboxd as before) | {films,run,observedAt}

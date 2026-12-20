@@ -4648,7 +4648,8 @@ async function enrichmentComplete(env,body,requestId){
 }
 async function enrichmentStatus(env){const recent=(await diagnosticHistory(env,20)).runs;const [profile,run,report,queue,discoveryRead,lease,eventOutbox]=await Promise.all([loadJSON(env,profileKey),loadJSON(env,ENRICHMENT_KEY+'latest-run.json'),loadJSON(env,'programme.json'),queueStatus(env),loadJSON(env,'epg/discovery-status.json').then(value=>({value}),()=>({value:null,unavailable:true})),loadJSON(env,RUNNER_LEASE_KEY),eventOutboxStatus(env)]);const summary=run?runSummary(run):null,state=run?.status==='running'?(lease?.runId===run.runId&&lease.expiresAt>Date.now()?'running':'blocked'):run?.status==='partial'?'blocked':run?.status==='complete'?'completed':'idle',live={state,runId:run?.runId||null,startedAt:run?.createdAt||null,lastHeartbeatAt:state==='running'&&lease&&lease.runId===run?.runId?lease.heartbeatAt:run?.lastHeartbeatAt||null,added:summary?.added||0,failed:summary?.failed||0,hotRemaining:queue?.hotRemaining??null,coldRemaining:queue?.coldRemaining??null,currentBatchSize:state==='running'?run.batchSize??null:null};return {...live,diagnostics:compactDiagnostics(recent.find(row=>row.runId===run?.runId)||recent[0]||null),live,currentRun:state==='running'?live:null,recentRuns:recent.filter(r=>r.state!=='running').slice(0,10),profileVersion:profile?.version||null,fingerprintSchemaVersion:FINGERPRINT_SCHEMA_VERSION,fingerprintPromptVersion:FINGERPRINT_PROMPT_VERSION,predictionPromptVersion:PREDICTION_PROMPT_VERSION,compatibility:{profileMode:PREDICTION_PROFILE_MODE,fingerprintMode:PREDICTION_FINGERPRINT_MODE},lastRun:run?{...runSummary(run),counts:run.counts||null,failures:run.failures,reason:run.reason||null,completedAt:run.completedAt||null}:null,selectedCount:queue?(queue.hotCount||0)+(queue.coldCount||0):report?eligibleEnrichmentFilms(report).length:0,pendingCount:queue?.pendingCount??null,discovery:discoveryRead.value||null,...(discoveryRead.unavailable?{discoveryStatus:'unavailable'}:{}),queue,eventOutbox};}
 // AIR-586. The view needs a catalog film only for `allEnrichmentFilms` (its id, its TMDB identity and the policy verdict) and the freshness rule (`indexed`
-// reads `id` and `genres`). The verdict is taken on the whole stored film, a film it excludes is left out, and the rest keep `id`, `tmdbId`, `genres` and
+// reads `id` and `genres`). Identity SEARCH of the request's own ids (`readAdmissionsById`) feeds this projection; the GET does not dump `epg/discovered-films.json`.
+// The verdict is taken on the whole stored film, a film it excludes is left out, and the rest keep `id`, `tmdbId`, `genres` and
 // `genreIds`: on those fields alone the policy can only answer what it answered on the whole film or a verdict that does not exclude (documentary is decided
 // by the genres, concert needs a title, an overview or a category), so `allEnrichmentFilms` keeps exactly the films it kept before.
 const GENRE_CATALOG_PROJECTION={project:film=>{
@@ -4665,19 +4666,7 @@ function projectGenreCatalog(catalog){
  for(const [id,film] of Object.entries(catalog)){const value=GENRE_CATALOG_PROJECTION.project(film);if(value!==undefined)out[id]=value;}
  return out;
 }
-async function loadGenreCatalog(env){
- if(typeof DiscoveryAuthority!=='undefined'){
-  const gate=await DiscoveryAuthority.readAuthority(env);
-  if(gate.held){const error=new Error('discovery_fence');error.code='discovery_fence';throw error;}
-  if(gate.ready){
-   const routed=await DiscoveryAuthority.routeRead(env,'epg/discovered-films.json',GENRE_CATALOG_PROJECTION);
-   if(!routed.handled){const error=new Error('discovery_unavailable');error.code='discovery_unavailable';throw error;}
-   return routed.value;
-  }
- }
- return projectGenreCatalog(await loadJSON(env,'epg/discovered-films.json'));
-}
-// AIR-697: a Watchlist member keyed by its Letterboxd id shows the forecast already stored under the verified canonical movie spelling. Read-time only. The copy is the whole immutable tuple (prediction, fingerprint, hash, impact facet) or nothing: a member that already has a prediction or a fingerprint keeps its own facts, and a partial source is not reused. actualRating and watched stay the member's. The membership is the composed Watchlist, so an addition after the last EPG publication is included.
+// AIR-697: a Watchlist member keyed by its Letterboxd id shows the forecast already stored under the verified canonical movie spelling. Read-time only. The copy is the whole immutable tuple (prediction, fingerprint, hash, impact facet) or nothing: a member that already has a prediction or a fingerprint keeps its own facts, and a partial source is not reused. actualRating and watched stay the member's. Membership is the current lid set (or the published watchlist document when the Watchlist marker is not live), so an addition after the last EPG publication is included and a removed member is not.
 function forecastTuple(item){
  const hash=item?.fingerprintHash;
  const impact=item?.impactFeatures;
@@ -4691,16 +4680,19 @@ function filmContext(films,holders,id){
  const own=films?.get(spec.genreId)||null,holder=films?.get(spec.holder)||null;
  return {...(holder||{}),...(own||{}),id:spec.holder,genres:own?.genres||holder?.genres};
 }
-async function watchlistPredictionAliases(env,index){
+async function watchlistPredictionAliases(env,index,{programme,watchlist,memberIds,box}={}){
  const source=index&&typeof index==='object'&&!Array.isArray(index)?index:{};
- const box={};
+ const pin=box&&typeof box==='object'?box:{};
  let raw=[],films=[];
  try{
-  const pinned=await pinEpg(env);
-  const [programme,watchlist]=await Promise.all([loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json')]);
+  if(programme==null||watchlist==null){
+   const [loadedProgramme,loadedWatchlist]=await Promise.all([loadJSON(env,'programme.json'),loadJSON(env,'watchlist.json')]);
+   if(programme==null)programme=loadedProgramme;
+   if(watchlist==null)watchlist=loadedWatchlist;
+  }
   raw=[...(Array.isArray(programme?.films)?programme.films:[]),...(Array.isArray(watchlist?.films)?watchlist.films:[])];
-  const composed=await composeWatchlistRead(pinned,watchlist,programme,box);
-  films=Array.isArray(composed?.films)?composed.films:[];
+  const ids=Array.isArray(memberIds)?memberIds:(watchlist?.films||[]).map(film=>film&&film.id!=null?String(film.id):null).filter(Boolean);
+  films=ids.map(id=>({id}));
  }catch(error){if(error?.code==='watchlist_authority_moved')throw error;return {index:source,box:null};}
  const typed=new Map();
  for(const film of films)if(film&&film.id!=null)typed.set(String(film.id),{movie:null,refuse:false});
@@ -4720,10 +4712,10 @@ async function watchlistPredictionAliases(env,index){
  for(const film of raw)note(film);
  for(const film of films)note(film);
  const lids=[...typed.keys()].filter(id=>id&&!id.startsWith('tmdb_')&&!typed.get(id).refuse&&!source[id]?.prediction&&!source[id]?.fingerprint&&!source[id]?.fingerprintHash);
- if(!lids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.verifiedLetterboxdMovies!=='function')return {index:source,box};
+ if(!lids.length||typeof CanonicalCatalogReader==='undefined'||typeof CanonicalCatalogReader.verifiedLetterboxdMovies!=='function')return {index:source,box:pin.gate?pin:null};
  let verified=[];
  try{verified=await CanonicalCatalogReader.verifiedLetterboxdMovies(env,lids);}
- catch(error){const code=String(error?.code||'');if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;return {index:source,box};}
+ catch(error){const code=String(error?.code||'');if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;return {index:source,box:pin.gate?pin:null};}
  const next={...source};
  for(const [lid,tmdb] of verified){
   if(!/^[1-9]\d{0,11}$/.test(String(tmdb)))continue;
@@ -4735,32 +4727,34 @@ async function watchlistPredictionAliases(env,index){
   base.prediction=owned.prediction;base.fingerprint=owned.fingerprint;base.fingerprintHash=owned.fingerprintHash;base.impactFeatures=owned.impactFeatures;base.aliasHolder='tmdb_'+tmdb;
   next[lid]=base;
  }
- return {index:next,box};
+ return {index:next,box:pin.gate?pin:null};
 }
 async function enrichmentView(env){
  const scope=typeof PredictionViewRead!=='undefined'?await PredictionViewRead.select(env):null;
  if(scope&&!scope.legacy)return canonicalEnrichmentView(env,scope);
  const pinned=await pinEpg(env);
- // AIR-903. Do not page prediction_fingerprint / ratings_view (`film_id>?` / `alias_id>?`) for this GET.
- // Live DORMANT_SEAM still ran derivedViewIndex here (~200 keyset pages, 20k-row cap) and filled the D1
- // 10s window so the already-bound published-EPG pin wrapped as published_epg_unavailable in a few hundred
- // ms, not a sqlite_master LIKE 10s scan. Overlay the request's programme, watchlist and catalog keys with
- // viewItems / projectItems PK IN, the same statements as Finds. Empty programme/catalog shells from
- // the live overlay are dropped so the body still lists only keys with a rating, watch, watchlist fact,
- // fingerprint or prediction. A world without viewItems keeps the fixture derivedViewIndex seam and
- // does not prune planted watched:null shells. GET writes nothing.
- const [profile,programme,watchlistDoc,catalog]=await Promise.all([loadJSON(pinned,profileKey),loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json'),loadJSON(pinned,'epg/discovered-films.json')]);
+ // AIR-903. Do not page prediction_fingerprint / ratings_view (`film_id>?` / `alias_id>?`) for this GET,
+ // and do not dump epg/discovered-films.json or composeWatchlistRead. Overlay the pinned programme,
+ // published watchlist.json, programme catalogFilms and current Watchlist lids (SELECT lid FROM
+ // watchlist_member) with viewItems / projectItems PK IN. Personal keys outside those documents come
+ // from overlayFactView, then projectItems of the keys that overlay added. Empty shells from the live
+ // overlay are dropped so the body still lists only keys with a rating, watch, watchlist fact,
+ // fingerprint or prediction. Catalog-only prediction keys are not listed. A world without viewItems
+ // keeps the fixture derivedViewIndex seam and does not prune planted watched:null shells. GET writes nothing.
+ const [profile,programme,watchlistDoc]=await Promise.all([loadJSON(pinned,profileKey),loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json')]);
  const wbox={};
- let watchlist=watchlistDoc;
- try{watchlist=await composeWatchlistRead(pinned,watchlistDoc,programme,wbox);}catch(error){if(error?.code==='watchlist_authority_moved')throw error;watchlist=watchlistDoc;}
- const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog,programme,watchlist,metadata:{}}):await readViewIndex(pinned));
- const alias=await watchlistPredictionAliases(pinned,stored);
+ let members={live:false,lids:[]};
+ try{members=typeof watchlistViewMembers==='function'?await watchlistViewMembers(pinned,wbox):{live:false,lids:[]};}
+ catch(error){if(error?.code==='watchlist_authority_moved')throw error;}
+ const memberIds=members.live?members.lids:(watchlistDoc?.films||[]).map(film=>film&&film.id!=null?String(film.id):null).filter(Boolean);
+ const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'&&typeof overlayViewFactPredictions==='function'?await overlayViewFactPredictions(pinned,{programme,watchlist:watchlistDoc,lids:members.live?members.lids:[]}):typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog:{},programme,watchlist:watchlistDoc,metadata:{}}):await readViewIndex(pinned));
+ const alias=await watchlistPredictionAliases(pinned,stored,{programme,watchlist:watchlistDoc,memberIds,box:wbox});
  // Empty viewItems shells are dropped only on the live overlay. The derivedViewIndex / fixture
  // seam already emits keys with facts, including planted watched:null shells that must stay.
  const index=typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()?pruneEmptyViewIndex(alias.index):alias.index;
  const freshness=await predictionFreshness(pinned,profile);
  if(wbox.gate&&!alias.box)alias.box=wbox;
- const films=await viewGenreFilms(pinned,freshness,programme,catalog);
+ const films=await viewGenreFilms(pinned,freshness,programme,index);
  const holders=new Map();
  for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
  const body=await attachEnrichmentPersonal(pinned,enrichmentViewBody(index,profile,freshness,id=>filmContext(films,holders,id)));
@@ -4775,10 +4769,29 @@ async function attachEnrichmentPersonal(env,body){
  if(routed.state==='ok')return {...body,films:routed.films};
  return body;
 }
-async function viewGenreFilms(pinned,freshness,report,catalog){
+async function viewGenreFilms(pinned,freshness,report,index){
  if(!freshness.needsGenres)return null;
  if(report==null)report=await loadJSON(pinned,'programme.json');
- if(catalog==null)catalog=await loadGenreCatalog(pinned);
+ const ids=new Set();
+ const add=film=>{
+  if(!film||typeof film!=='object')return;
+  if(film.id!=null)ids.add(String(film.id));
+  if(film.tmdbId!=null)ids.add('tmdb_'+String(film.tmdbId));
+ };
+ for(const film of [...(report?.films||[]),...(report?.catalogFilms||[])])add(film);
+ for(const id of Object.keys(index||{}))ids.add(id);
+ let catalog={};
+ const wanted=[...ids];
+ if(wanted.length&&typeof DiscoveryAuthority!=='undefined'&&typeof DiscoveryAuthority.readAdmissionsById==='function'){
+  const routed=await DiscoveryAuthority.readAdmissionsById(pinned,wanted);
+  if(routed?.handled)catalog=projectGenreCatalog(Object.fromEntries(routed.films));
+ }
+ if(!Object.keys(catalog).length){
+  for(const film of [...(report?.films||[]),...(report?.catalogFilms||[])]){
+   const value=GENRE_CATALOG_PROJECTION.project(film);
+   if(value!==undefined&&film?.id!=null)catalog[String(film.id)]=value;
+  }
+ }
  return new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f]));
 }
 function enrichmentViewBody(index,profile,freshness,contextOf){
@@ -4806,7 +4819,7 @@ async function canonicalEnrichmentView(env,scope){
   if(entry||own)index[key]={...(entry||{}),...(own||{})};
  }
  const freshness=await predictionFreshnessWith(await scope.recovery(),profile);
- const films=await viewGenreFilms(pinned,freshness);
+ const films=await viewGenreFilms(pinned,freshness,null,index);
  // The recovery adapter is keyed by the public key the scope proved, so the context always names it, with the genres where the published documents carry the Film.
  const body=await attachEnrichmentPersonal(env,enrichmentViewBody(index,profile,freshness,id=>({...(films?.get(id)||{}),id})));
  await scope.still();

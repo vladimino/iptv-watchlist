@@ -308,10 +308,12 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  // The same world on the legacy route lists the legacy holders only: the visible difference is the authority of the prediction facts, not the Personal facts.
  const old=await call(L.loadBundle('dormant'),file,(b,env)=>b.enrichmentView(env));
  assert.equal(old.error,null,String(old.error));
- assert.equal(old.out.films.tmdb_5,undefined,'legacy overlay does not invent a catalog key the documents do not name');
- assert.equal(old.out.films.l5,undefined,'legacy overlay does not page the whole ratings_view for a holder outside programme/watchlist/catalog');
+ assert.equal(old.out.films.tmdb_5.actualRating,4,'Personal keys outside the published documents come from overlayFactView');
+ assert.equal(old.out.films.tmdb_5.watched,true);
+ assert.equal(old.out.films.l5.actualRating,4,'the Letterboxd alias with ratings facts is listed');
  assert.equal(old.out.films.tmdb_6,undefined,'legacy cannot see the relational-only Film');
- assert.equal(old.out.films.l9,undefined,'Personal-only is not in the published documents');
+ assert.equal(old.out.films.l9.actualRating,5,'Personal-only is listed from overlayFactView');
+ assert.equal(old.out.films.l9.prediction,null,'Personal-only has no legacy prediction');
  assert.deepEqual(old.relational,[]);
  // Fences: a re-token during the response, a missing recovery provider and an unreadable route refuse; nothing falls back.
  const retoken=seamOf({route:(()=>{let n=0;return async()=>({route:'film_id',token:n++?'t2':'t1'});})()});

@@ -24,6 +24,7 @@ const result={
  diagnosticSnapshotOneFilm:await census(()=>snapshot(world.env,'tmdb_1')),
  // `prediction_pending` (AIR-579) reads the stored queue only: the before figure of this entry is the line above, the after figure is 0 (see tests/prediction-pending-queue-only.mjs).
  pendingQueueSnapshot:await census(()=>queueSnapshot(world.env)),
+ // AIR-903: the view GET identity-SEARCHes request ids (`film_id IN`), it does not `readCatalog`.
  enrichmentView:await census(()=>get('/api/enrichment/view')),
  catalogAvailable:await census(()=>get('/api/catalog/available')),
  pipelineStatus:await census(()=>get('/api/enrichment/pipeline/status')),
@@ -46,7 +47,7 @@ result.complete=await census(()=>world.api('complete',{runId:run,epoch,reason:'m
 console.log(JSON.stringify(result));
 
 assert.deepEqual(result,{
- diagnosticSnapshot:1,diagnosticSnapshotOneFilm:1,pendingQueueSnapshot:0,enrichmentView:1,catalogAvailable:1,pipelineStatus:1,
+ diagnosticSnapshot:1,diagnosticSnapshotOneFilm:1,pendingQueueSnapshot:0,enrichmentView:0,catalogAvailable:1,pipelineStatus:1,
  programme:0,enrichmentStatus:0,queueStatus:0,status:0,runner:0,queueReconcile:1,reconcileAndStart:2,
  heartbeat:0,manifestPart:0,submitOneFilm:0,complete:0,
 },'whole-catalog reads per entry point (a change must be deliberate and recorded in the AIR-579 evidence)');

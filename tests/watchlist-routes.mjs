@@ -409,8 +409,8 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  let early=false;
  const during=await arrange({typed:true});
  during.db.sql(forecast('tmdb_90',4.5));
- const duringMove=await call('/api/enrichment/view',during,{beforeBatch:async text=>{if(!early&&text.includes('effects_drained_version')&&text.includes('watchlist_member')){early=true;during.db.sql('UPDATE watchlist_authority SET generation=generation+1 WHERE id=1');}}});
- assert.equal(early,true,'the snapshot read ran');
+ const duringMove=await call('/api/enrichment/view',during,{after:async text=>{if(!early&&/SELECT lid FROM watchlist_member WHERE snapshot_id=/.test(text)){early=true;during.db.sql('UPDATE watchlist_authority SET generation=generation+1 WHERE id=1');}}});
+ assert.equal(early,true,'the lid-only membership read ran');
  assert.equal(duringMove.status,409,'a marker move during composition is retryable');
  assert.equal(duringMove.body?.error,'watchlist_authority_moved');
  assert.equal(duringMove.body?.retry,true);
