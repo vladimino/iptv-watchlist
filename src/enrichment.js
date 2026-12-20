@@ -4744,7 +4744,9 @@ async function enrichmentView(env,request){
  // overlayFactView for collection totals. Empty shells from the live overlay are dropped so the
  // body still lists only keys with a rating, watch, watchlist fact, fingerprint or prediction.
  // Catalog-only prediction keys are not listed. A world without viewItems keeps the fixture
- // derivedViewIndex seam and does not prune planted watched:null shells. GET writes nothing.
+ // derivedViewIndex seam and does not prune planted watched:null shells. Freshness genres on
+ // that seam come from programme.json so a planted key is not fail-closed stale; live viewItems
+ // still SEARCH only the Finds page. GET writes nothing.
  const query=typeof availablePageQuery==='function'?availablePageQuery(request):null;
  const now=Date.now();
  const wbox={};
@@ -4764,10 +4766,15 @@ async function enrichmentView(env,request){
  const alias=await watchlistPredictionAliases(pinned,stored,{programme,watchlist:{films:[]},memberIds,box:wbox});
  // Empty viewItems shells are dropped only on the live overlay. The derivedViewIndex / fixture
  // seam already emits keys with facts, including planted watched:null shells that must stay.
- const index=typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()?pruneEmptyViewIndex(alias.index):alias.index;
+ const liveOverlay=typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady();
+ const index=liveOverlay?pruneEmptyViewIndex(alias.index):alias.index;
  const freshness=await predictionFreshness(pinned,profile);
  if(wbox.gate&&!alias.box)alias.box=wbox;
- const films=await viewGenreFilms(pinned,freshness,programme,index,{lids:memberIds,screenOnly:true});
+ // Overlay IN stays the Finds page (or empty when there is no published D1 page). Genre SEARCH
+ // follows that page on the live overlay. The fixture derivedViewIndex seam still lists planted
+ // keys, so it needs programme.json genres; that is not a member IN dump.
+ const genreReport=d1Page||liveOverlay?programme:(await loadJSON(pinned,'programme.json'))||programme;
+ const films=await viewGenreFilms(pinned,freshness,genreReport,index,{lids:memberIds,screenOnly:true});
  const holders=new Map();
  for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
  const body=await attachEnrichmentPersonal(pinned,enrichmentViewBody(index,profile,freshness,id=>filmContext(films,holders,id)));

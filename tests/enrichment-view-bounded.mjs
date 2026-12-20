@@ -21,6 +21,8 @@ assert.equal(/\bcomposeWatchlistRead\s*\(/.test(viewFn),false,'the view GET does
 assert.equal(viewFn.includes("loadJSON(pinned,'epg/discovered-films.json')"),false,'the view GET does not load the Discovery catalog dump');
 assert.equal(viewFn.includes('watchlistViewMembers'),false,'the view GET does not dump current member lids');
 assert.equal(viewFn.includes('viewSealedProgramme'),false,'the view GET does not read the sealed programme for overlay');
+assert.ok(viewFn.includes("loadJSON(pinned,'programme.json')"),'the fixture seam still reads programme.json for freshness genres');
+assert.ok(viewFn.includes('d1Page||liveOverlay'),'live viewItems does not dump programme.json for genres');
 assert.ok(viewFn.includes('readFindsPage'),'the view GET uses the same Finds page SQL as catalog/available');
 assert.ok(viewFn.includes('findsPageInput'),'the view GET shares Finds page filters, floor and LIMIT');
 assert.ok(viewFn.includes('overlayViewFactPredictions'),'the view overlays the bounded key set');
@@ -162,5 +164,25 @@ calls.view.length=0;calls.page=null;
 const empty=await vm.runInContext(`enrichmentView(viewEnv,new Request('http://127.0.0.1/api/enrichment/view?started=1'))`,context);
 assert.equal(calls.page,null,'startedOnly does not call readFindsPage');
 assert.equal(empty.films.tmdb_11,undefined,'startedOnly is an empty overlay, as on Finds');
+
+// Fixture derivedViewIndex seam: no viewItems. Overlay is the planted index; freshness genres
+// come from programme.json so an unaffected drama is not fail-closed stale.
+{
+ const savedView=context.RatingsD1.viewItems,savedProject=context.PredictionD1.projectItems;
+ delete context.RatingsD1.viewItems;
+ delete context.PredictionD1.projectItems;
+ const now=Date.now();
+ const fixtureRecords=new Map([
+  ['programme.json',JSON.stringify({runId:'r2',films:[{id:'A',tmdbId:'101',title:'A',genres:['Драма'],shows:[{start:now}]}],watchlistCount:1})],
+  ['enrichment/view-index.json',JSON.stringify({A:{prediction:{predictedRating:4,probability4Plus:.72,tasteProfileVersion:1,tasteProfileHash:'h',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1},fingerprintHash:'f',fingerprint:{fingerprintHash:'f',plotMechanics:['heist']},impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1,plotMechanics:['heist']}}})],
+  ['enrichment/profile/current.json',JSON.stringify({version:1,profileHash:'h',updatedAt:new Date(now).toISOString(),profile:{horrorPreferences:'Rules matter'},lineage:[]})]
+ ]);
+ const fixtureEnv={BUCKET:{get:async key=>fixtureRecords.has(key)?{json:async()=>JSON.parse(fixtureRecords.get(key)),text:async()=>fixtureRecords.get(key)}:null}};
+ context.fixtureEnv=fixtureEnv;
+ const fixtureBody=await vm.runInContext(`enrichmentView(fixtureEnv,new Request('http://127.0.0.1/api/enrichment/view'))`,context);
+ assert.equal(fixtureBody.films.A.prediction.stale,false,'fixture overlay judges planted keys with programme.json genres');
+ context.RatingsD1.viewItems=savedView;
+ context.PredictionD1.projectItems=savedProject;
+}
 
 console.log('enrichment view bounded: Finds page overlay, current filters, no member dump, no overlayFactView');
