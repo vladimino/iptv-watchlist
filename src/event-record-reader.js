@@ -1,6 +1,5 @@
-// AIR-782 / ADR 0240 decisions 3 and 6 (Accepted, option A). The READ side of the D1-owned Event schema (migration 0059). INERT: no route,
-// toast, producer or the merged reader of src/event-publication.js calls it, and a deploy does not apply 0059. Until the Events authority
-// switch (AIR-720) the legacy reader never reads `event_record`, so archive rows are invisible to it by construction.
+// AIR-782 / ADR 0240 decisions 3 and 6 (Accepted, option A). The READ side of the D1-owned Event schema (migration 0059).
+// AIR-797 / ADR 0240 decision 10: GET /api/events (`eventPage`) calls this and only this. The merged R2 reader of src/event-publication.js is retired.
 //
 // Contract:
 //  - SELECTs only. Nothing here writes, repairs or retries (ADR 0107); there is no external call and no R2 read.
@@ -18,8 +17,8 @@
 //    as written (`title`); a differing resolved title is shown as `title` and the stored one stays in `snapshotTitle`. This module owns no
 //    resolver and no title authority, and an Event never depends on a Film being resolvable.
 //  - AUTHORITY (AIR-796, migration 0062): every read first proves the ONE Events authority marker is `d1` (src/event-authority.js). While it is `r2` (or the marker migration is
-//    absent) every exported reader refuses with `event_authority_legacy` and an unreadable or inconsistent marker is `event_authority_unavailable`, so archive rows are hidden
-//    from every reader until the switch and a D1 failure never becomes a legacy answer. `d1` is terminal, so one proof per request is permanent.
+//    absent) every exported reader refuses with `event_authority_legacy` and an unreadable or inconsistent marker is `event_authority_unavailable`, so a D1 failure never becomes a
+//    legacy R2 answer. After AIR-797 `eventPage` does not fall through to R2 either. `d1` is terminal, so one proof per request is permanent.
 //  - FAIL-CLOSED: an absent, partial or unreadable schema, a failing query or an inconsistent generation is `event_record_unavailable`
 //    (an explicit degraded error); there is no fallback to a legacy list in D1 mode.
 //  - "Events of a Film" is the DISTINCT (event_id, gen) set of the covering index event_ref_by_film joined to the parent; its order is a sort

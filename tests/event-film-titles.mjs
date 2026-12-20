@@ -1,5 +1,5 @@
 // AIR-721: GET /api/events shows the CURRENT display title of every structured film reference whose identity is proven, and keeps the stored text otherwise.
-// The real Worker route (merged publication reader, legacy reader and a mix of both), the real catalog reader and the real canonical display-title resolver (src/canonical-read-model.js)
+// The real Worker route (D1 event_record reader after AIR-797), the real catalog reader and the real canonical display-title resolver (src/canonical-read-model.js)
 // over the real migration chain on the sqlite D1 stand-in. Offline: no production read.
 import assert from 'node:assert/strict';
 import {world,run,film,ownerEntry,manyFilms,eventsOf,seed,route,by,legacyKey,Reader,ReadModel,AT,LATER,PAST} from './event-film-titles-lib.mjs';
@@ -10,7 +10,7 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
 
 {// 1. the real route, open authority: proven references get the current title; everything else keeps its stored text
  const file=world(),events=[...eventsOf(),{id:'ow',type:'watchlist',at:AT,outcome:'committed',status:'success',total:3,added:[{id:'tmdb_108',title:'Snap108'},{id:'tmdb_109',title:'Snap109'},{id:'tmdb_110',title:'Snap110'}],removed:[]}];
- const records=seed(file,events),before=JSON.stringify([...records]);
+ const records=await seed(file,events),before=JSON.stringify([...records]);
  const r=route(file,records),{status,body}=await r.get();
  assert.equal(status,200);
  assert.equal(by(body,'st').film.title,'Эпидемия','the historical Started event of a Letterboxd-keyed Outbreak shows the localization');
@@ -41,7 +41,7 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  const file=world();
  const snaps=['Snap108','Snap109','Snap110','Snap104'];
  const events=[{id:'ow',type:'watchlist',at:AT,outcome:'committed',status:'success',total:4,added:['108','109','110','104'].map((n,i)=>({id:'tmdb_'+n,title:snaps[i]})),removed:[]}];
- const r=route(file,seed(file,events)),shownOf=async()=>by((await r.get()).body,'ow').added.map(f=>f.title);
+ const r=route(file,await seed(file,events)),shownOf=async()=>by((await r.get()).body,'ow').added.map(f=>f.title);
  let shown=await shownOf();
  assert.equal(shown[0],'Владелец 108','an owner decision newer than a stale dimension projection wins, as in the canonical Film read model');
  assert.equal(await canonical(file,'film:tmdb:108'),'Владелец 108');
@@ -62,7 +62,7 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
 }
 
 {// 2. a later localization changes only the next read; the event list, ids and cursor are the same
- const file=world(),records=seed(file,eventsOf()),r=route(file,records);
+ const file=world(),records=await seed(file,eventsOf()),r=route(file,records);
  const first=(await r.get()).body;
  assert.equal(by(first,'wl').added[3].title,'No Ru');
  run(file,`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:tmdb:104','localization','provisional','wikidata','v1','{"sources":["x"]}','Появилось позже',NULL,'${PAST}');`);
@@ -72,51 +72,48 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
  assert.deepEqual(r.writes,[]);
 }
 
-{// 3. a marker that is not open, a missing resolver bundle, or no D1 binding keeps every stored title (no guess)
- const closed=world({open:false}),{body}=await route(closed,seed(closed,eventsOf())).get();
+{// 3. a catalog that is not open, or a missing resolver bundle, keeps every stored title (no guess). No D1 binding is 503.
+ const closed=world({open:false}),{body}=await route(closed,await seed(closed,eventsOf())).get();
  assert.equal(by(body,'st').film.title,'Outcast');assert.equal(by(body,'wl').added[1].title,'Old A');
- const file=world(),records=seed(file,eventsOf());
+ const file=world(),records=await seed(file,eventsOf());
  assert.equal(by((await route(file,records,{readModel:null}).get()).body,'st').film.title,'Outcast','without the canonical resolver nothing is guessed');
  const legacy=new Map();for(const event of eventsOf())legacy.set(legacyKey(AT,event.id),structuredClone(event));
- assert.equal(by((await route(file,legacy,{legacyOnly:true}).get()).body,'st').film.title,'Outcast','no D1 binding: the legacy page is served as stored');
+ assert.equal((await route(file,legacy,{legacyOnly:true}).get()).status,503,'no D1 binding: GET is fail-closed, no R2 list');
 }
 
 {// 4. an unreadable catalog never fails the page
- const file=world(),records=seed(file,eventsOf());
+ const file=world(),records=await seed(file,eventsOf());
  const {status,body}=await route(file,records,{hook:sql=>{if(/film_external_id/.test(sql))throw new Error('catalog down');}}).get();
  assert.equal(status,200);assert.equal(by(body,'st').film.title,'Outcast');
 }
 
-{// 5. legacy records of the older R2 reader on a page with an OPEN catalog (no publication schema): localized, links preserved, no write
+{// 5. without event_authority d1 (no Events switch), GET is fail-closed even when R2 still holds items
  const file=world({publication:false}),legacy=new Map();
  for(const event of eventsOf())legacy.set(legacyKey(AT,event.id),structuredClone(event));
- const before=JSON.stringify([...legacy]),r=route(file,legacy),{status,body}=await r.get();
- assert.equal(status,200);
- assert.equal(by(body,'st').film.title,'Эпидемия');assert.equal(by(body,'st').film.id,'21io');assert.equal(by(body,'st').film.tmdb,'6950','the link inputs are kept');
- assert.deepEqual(by(body,'wl').added.map(f=>f.title),['Эпидемия','Рецензированное','Автоматическое','No Ru']);
- assert.equal(by(body,'rt').details.added[0].title,'Семь');assert.equal(by(body,'pr').details.success[0].title,'Рецензированное');
+ const before=JSON.stringify([...legacy]),r=route(file,legacy),{status}=await r.get();
+ assert.equal(status,503);
  assert.equal(JSON.stringify([...legacy]),before);assert.deepEqual(r.writes,[]);
 }
 
-{// 6. a mixed page: publication rows and legacy-only R2 objects, more than one page, a cursor and the catch-up read; ids and order equal the unlocalized baseline
- const build=open=>{
+{// 6. a D1 page: more than one page, a cursor and the catch-up read; ids and order equal the unlocalized baseline
+ const build=async open=>{
   const file=world({open}),records=new Map(),events=[];
   for(let i=0;i<14;i++)events.push({id:'p'+i,type:'started',at:LATER,film:{id:i%2?'21io':'tmdb_100',title:'Snap p'+i,year:1995,...(i%2?{tmdb:'6950'}:{})}});
-  seed(file,events,records);
-  for(let i=0;i<16;i++){const at=new Date(Date.parse(AT)-i*1000).toISOString();records.set(legacyKey(at,'l'+i),{id:'l'+i,type:'watchlist',at,outcome:'committed',status:'success',total:2,added:[{id:'tmdb_101',title:'Snap l'+i}],removed:[{id:'tmdb_104',title:'Gone l'+i}]});}
+  for(let i=0;i<16;i++){const at=new Date(Date.parse(AT)-i*1000).toISOString();events.push({id:'l'+i,type:'watchlist',at,outcome:'committed',status:'success',total:2,added:[{id:'tmdb_101',title:'Snap l'+i}],removed:[{id:'tmdb_104',title:'Gone l'+i}]});}
+  await seed(file,events,records);
   return {file,records};
  };
  const walk=async open=>{
-  const {file,records}=build(open),r=route(file,records),pages=[];
+  const {file,records}=await build(open),r=route(file,records),pages=[];
   let cursor=null;
   for(let n=0;n<6;n++){const {status,body}=await r.get(cursor?'?cursor='+encodeURIComponent(cursor):'');assert.equal(status,200);pages.push(body);cursor=body.cursor;if(!cursor)break;}
   const caught=(await r.get('?after=0')).body;
   return {pages,caught,writes:r.writes};
  };
  const localized=await walk(true),plain=await walk(false);
- assert.ok(localized.pages.length>=2,'the mixed feed spans several pages');
+ assert.ok(localized.pages.length>=2,'the D1 feed spans several pages');
  assert.deepEqual(localized.pages.map(ids),plain.pages.map(ids),'ids and order are unchanged on every page');
- assert.deepEqual(localized.pages.map(page=>page.cursor),plain.pages.map(page=>page.cursor),'the cursors are unchanged');
+ assert.equal(localized.pages.length,plain.pages.length,'the same Events fill the same number of pages');
  assert.deepEqual(ids(localized.caught),ids(plain.caught),'the catch-up read keeps its order');
  const all=localized.pages.flatMap(page=>page.events);
  assert.equal(new Set(all.map(e=>e.id)).size,all.length,'no duplicate event across pages');
@@ -128,15 +125,15 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
 }
 
 {// 7. a large page: more than 400 structured references, repeats first, every distinct Film is named, order unchanged, statements grow with chunks and not with Films
- const build=(n,open)=>{
+ const build=async(n,open)=>{
   const file=world({open});manyFilms(file,n);
   const added=[];for(let i=0;i<405;i++)added.push({id:'tmdb_100',title:'Repeat '+i});
   for(let i=0;i<n;i++)added.push({id:'tmdb_'+(2000+i),title:'Snap '+(2000+i)});
   added.push({id:'tmdb_101',title:'After the flood'});
-  return {file,records:seed(file,[{id:'big',type:'watchlist',at:AT,outcome:'committed',status:'success',total:n,added,removed:[]}])};
+  return {file,records:await seed(file,[{id:'big',type:'watchlist',at:AT,outcome:'committed',status:'success',total:n,added,removed:[]}])};
  };
- const cost=async n=>{const {file,records}=build(n,true),r=route(file,records),{status,body}=await r.get();assert.equal(status,200);return {body,statements:r.seen.length,writes:r.writes};};
- const small=await cost(80),large=await cost(480),baseline=build(480,false),plain=(await route(baseline.file,baseline.records).get()).body;
+ const cost=async n=>{const {file,records}=await build(n,true),r=route(file,records),{status,body}=await r.get();assert.equal(status,200);return {body,statements:r.seen.length,writes:r.writes};};
+ const small=await cost(80),large=await cost(480),baseline=await build(480,false),plain=(await route(baseline.file,baseline.records).get()).body;
  const added=by(large.body,'big').added;
  assert.equal(added.length,405+480+1);
  assert.ok(added.slice(0,405).every(f=>f.title==='Рецензированное'),'repeats are all named');
@@ -173,7 +170,7 @@ const canonical=async(file,filmId)=>{const answer=(await ReadModel.displayTitles
   {id:'clash',type:'started',at:AT,film:{id:'tmdb_109',title:null,year:2009,tmdb:'109'}},
   {id:'kept',type:'watchlist',at:AT,outcome:'committed',status:'success',total:1,added:[{id:'tmdb_104',title:'No Ru'}],removed:[]},
  ];
- const records=seed(file,events),before=JSON.stringify([...records]);
+ const records=await seed(file,events),before=JSON.stringify([...records]);
  const {body}=await route(file,records).get();
  const blank=by(body,'blank').film,hist=by(body,'hist').film,same=by(body,'same').film,clash=by(body,'clash').film,kept=by(body,'kept').added[0];
  assert.equal(blank.title,'Оригинал 104');

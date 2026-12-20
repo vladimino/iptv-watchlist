@@ -39,8 +39,8 @@ Non-batch-v2 Prediction runs still call `writeEvent` directly (`src/enrichment.j
 
 | Reader | Before the switch | After |
 | --- | --- | --- |
-| `GET /api/events` (`eventPage`) | merged reader (R2 plus 0057 index), archive rows hidden | `src/event-record-reader.js` only (`readEventFeed`, `readEventsAfter`); an unreadable marker or store answers the route's explicit 503; no legacy fallback |
-| `POST /api/events/bootstrap` | legacy | to be retired with the switch |
+| `GET /api/events` (`eventPage`) | merged reader (R2 plus 0057 index), archive rows hidden | `src/event-record-reader.js` only (`readEventFeed`, `readEventsAfter`); marker not `d1` or an unreadable store answers the route's explicit 503; no R2 list, no merged cursor, no archived-payload GET (AIR-797) |
+| `POST /api/events/bootstrap` | legacy one-shot `events/bootstrap.json` writer | retired (AIR-797): `{ok:true, retired:true}`, no R2 write; an unreadable Events marker is 503 |
 
 ## Existing control and drain per writer path (read from code)
 
@@ -62,7 +62,7 @@ The marker guard passes while the marker is `r2`; it refuses only after the swit
 
 ### Unlisted R2-journal writers
 
-- `POST /api/events/bootstrap` (`bootstrapEvents`): one-shot baseline writer with no quiescence control; retire with the switch.
+- `POST /api/events/bootstrap` (`bootstrapEvents`): retired by AIR-797 (no `events/bootstrap.json` write). Writers of `events/items/` and `events/pub/` remain until their own retirement cards.
 - Non-batch-v2 Prediction `writeEvent` calls (`src/enrichment.js` progress, completion paths): retired v5 path (ADR 0167), fail closed after the switch.
 - `scripts/` sweep: the history-import operator writes D1 only and never writes R2. The dormant Discovery ledger drain operator `scripts/discovery-ledger-drain-production.mjs --ledger-drain` is the one production script that may write the existing journal keys, and only by invoking the Worker's own bounded `deliverDiscoveryReportFaults` before `T0` under its own GO. Other scripts read or are local fixtures.
 

@@ -36,9 +36,9 @@ for(const [gate,cause] of GATES){
 assert.equal(tables(),state0,'a catalog_held start changes no run, lease or queue');
 assert.equal(journal().filter(e=>e.type==='enrichment'&&e.presentation!=='batch_v2_skipped').length,0,'no run, stop or terminal Event');
 assert.equal(outboxRows(w).filter(row=>row.state==='pending').length,0,'delivered Events leave nothing pending');
-{// GET /api/events returns the Events and writes nothing
- const before=records.size,read=await ctx.worker.fetch(new Request('https://site.example/api/events'),env),body=await read.json(),list=body.events||body;
- assert.equal(read.status,200);for(const cause of ['discovery_fence','discovery_incomplete'])assert.ok(list.some(x=>x.id==='enrichment-skipped-req-held-'+cause&&x.reason==='catalog_held'&&x.cause===cause));
+{// GET /api/events is D1-only (AIR-797); the skipped Events stay in the R2 journal and the read writes nothing
+ const before=records.size,read=await ctx.worker.fetch(new Request('https://site.example/api/events'),env);
+ assert.equal(read.status,503);for(const cause of ['discovery_fence','discovery_incomplete'])assert.ok(journal().some(x=>x.id==='enrichment-skipped-req-held-'+cause&&x.reason==='catalog_held'&&x.cause===cause));
  assert.equal(records.size,before,'the read writes nothing');}
 
 // 2. Identity is the request: a replay is one journal item with the same time, another request id (even within the same hour) is another Event.

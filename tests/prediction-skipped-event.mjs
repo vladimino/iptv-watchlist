@@ -34,9 +34,9 @@ assert.equal(filmTables(),state0,'a skipped start changes no run, lease or queue
  assert.ok(Number.isFinite(Date.parse(e.at)));
  assert.equal(outboxRow(w,'skipped:req-skip-1').state,'delivered','the durable D1 row is delivered');
  assert.equal(outboxRows(w).filter(row=>row.state==='pending').length,0,'a delivered Event leaves nothing pending');
- // GET /api/events returns it and writes nothing
- const before=records.size,read=await ctx.worker.fetch(new Request('https://site.example/api/events'),env),body=await read.json();
- assert.equal(read.status,200);assert.ok((body.events||body).some(x=>x.id===e.id&&x.presentation==='batch_v2_skipped'));assert.equal(records.size,before,'the read writes nothing');}
+ // GET /api/events is D1-only (AIR-797); the skipped Event stays in the R2 journal and the read writes nothing
+ const before=records.size,read=await ctx.worker.fetch(new Request('https://site.example/api/events'),env);
+ assert.equal(read.status,503);assert.ok(journal().some(x=>x.id===e.id&&x.presentation==='batch_v2_skipped'));assert.equal(records.size,before,'the read writes nothing');}
 
 // 2. Replay: the same request id is one journal item with the same time; another request id is another Event.
 {const at=skipped()[0].at;
