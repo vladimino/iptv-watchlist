@@ -264,25 +264,25 @@ async function lostLease({failAt,mutate,budget}){
 }
 {
  // Expired during the walk: found at the next heartbeat, before the TMDB phase.
- const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
  assert.equal(lost.error.timings.renewals,1,'the first batch renewed; the next found the lease gone');
  assert.equal(Number(leaseRow(lost.file).expires_at),1,'an expired lease stays expired');
 }
 {
  // AIR-682: the same loss under the Workflow's 300 s budget still fails closed at the heartbeat.
- const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
  assert.equal(Number(leaseRow(lost.file).expires_at),1,'an expired lease stays expired under a 300 s budget');
 }
 {
  // AIR-682: another hop took the lease under a 300 s budget: this hop cannot renew or write.
- const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
 }
 {
  // Another hop took the lease during the walk: this hop cannot renew or write.
- const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
  assert.equal(leaseRow(lost.file).lease_id,'other-hop');
 }
@@ -328,7 +328,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  let numbered=0;
  const env={...base.env,DB:d1Standin(base.file,{onQuery(text){
   if(/ROW_NUMBER/.test(text))numbered++;
-  if(/FROM discovery_observation/.test(text))clock.offset+=2000;
+  if(/FROM discovery_observation/.test(text)&&!/FROM discovery_observation\S* LIMIT 1/.test(text))clock.offset+=2000;
  }})};
  const {context,searched}=chunkContext({clock});
  const lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;

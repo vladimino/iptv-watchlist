@@ -59,7 +59,7 @@ const env=db=>({DB:db,BUCKET:{async get(){throw new Error('R2 must not be read b
  assert.deepEqual((await Authority.readFilmAdmission(env(db),'9')).records,[],'a TV id of the same number is another namespace');
  // Only one indexed row is read: the one table read is filtered by media kind and TMDB id, never a scan of the catalog.
  seen.length=0;await Authority.readFilmAdmission(env(db),'7');
- const admissionReads=seen.filter(text=>/FROM discovery_admission/.test(text)&&!/state='pending' LIMIT 1/.test(text));
+ const admissionReads=seen.filter(text=>/FROM discovery_admission/.test(text)&&!/FROM discovery_admission LIMIT 1/.test(text)&&!/state='pending' LIMIT 1/.test(text));
  assert.equal(admissionReads.length,1,'one catalog read');
  assert.match(admissionReads[0],/WHERE media_kind='movie' AND tmdb_id='7'/,'by identity');
  assert.ok(seen.every(text=>!/^\s*(INSERT|UPDATE|DELETE)/i.test(text)),'only reads');

@@ -137,6 +137,6 @@ const stopped=await Coverage.lookupCoverage(db,{filmId:'film:tmdb_1',programmeGe
 assert.deepEqual(stopped,{complete:false,reason:'stopped'});
 // Shape and read errors are typed and never a settlement input.
 assert.deepEqual(await Coverage.lookupCoverage(db,{filmId:'',programmeGeneration:RUN,normalize}),{complete:false,reason:'shape'});
-const failing={prepare:sqlText=>{if(/FROM discovery_observation/.test(sqlText))throw new Error('d1 read failed');return db.prepare(sqlText);}};
+const failing={prepare:sqlText=>{if(/FROM discovery_observation/.test(sqlText)&&!/FROM discovery_observation\S* LIMIT 1/.test(sqlText))throw new Error('d1 read failed');return db.prepare(sqlText);}};
 assert.deepEqual(await Coverage.lookupCoverage(failing,{filmId:'film:tmdb_1',programmeGeneration:RUN,normalize}),{complete:false,reason:'unavailable'});
 console.log('watchlist discovery coverage ok');

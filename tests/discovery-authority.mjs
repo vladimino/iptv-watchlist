@@ -666,7 +666,7 @@ let markers=0;
 const closing=nested(streamed.file,text=>{if(!/FROM discovery_authority WHERE id=1/.test(text))return false;markers++;return markers===2;},'closing marker');
 await assert.rejects(()=>Authority.streamActiveLedger(envFor(closing.db),()=>{},closing.budget),error=>error.code==='footer_source_timeout');
 assert.deepEqual(closing.later,[],'expiry during the closing marker read starts no transfer read');
-const decisionStop=nested(streamed.file,text=>/FROM discovery_decision/.test(text),'last page query');
+const decisionStop=nested(streamed.file,text=>/FROM discovery_decision/.test(text)&&!/FROM discovery_decision LIMIT 1/.test(text),'last page query');
 await assert.rejects(()=>Authority.streamActiveLedger(envFor(decisionStop.db),()=>{},decisionStop.budget),error=>error.code==='footer_source_timeout');
 assert.equal(decisionStop.later.some(text=>/sqlite_master|schema_contract|discovery_authority|discovery_transfer/.test(text)),false,'expiry during the final page decision query starts no closing authority read');
 hold(wide.db);

@@ -131,7 +131,7 @@ for(const route of ['/api/programme','/api/watchlist']){
 
 // ---- the film page (C1) ----
 {
- const down=sql=>/FROM discovery_admission/.test(sql);
+ const down=sql=>/FROM discovery_admission/.test(sql)&&!/FROM discovery_admission LIMIT 1/.test(sql);
  const found=await call('/api/catalog/film/42',{mirrors:seed(),fail:down})
  assert.equal(found.status,200,'a film proven by the mirrors is shown, not an error page');assert.equal(found.body.status,'found');assert.equal(found.body.source,'mirror');assert.equal(found.body.readOnly,true);
  assert.equal(found.body.film.tmdbId,'42');assert.equal(found.body.film.canonicalIdentity,'tmdb:42');assert.equal(found.body.film.title,'Mirror film');
@@ -155,7 +155,7 @@ for(const route of ['/api/programme','/api/watchlist']){
 
 // A film that only an OLDER generation copy still lists is shown with the provenance of that run; a film in no recent copy keeps the typed 503.
 {
- const down=sql=>/FROM discovery_admission/.test(sql);
+ const down=sql=>/FROM discovery_admission/.test(sql)&&!/FROM discovery_admission LIMIT 1/.test(sql);
  const OLD='33333333-3333-4333-8333-333333333333';
  const older=programme=>bucket=>{seed()(bucket);put(bucket,'epg/generations/'+OLD+'/programme.json',{...mirrorProgramme([film('tmdb_88',88,'Only in the older run')]),runId:OLD,updatedAt:'2026-11-15T10:00:00.000Z'});};
  const r=await call('/api/catalog/film/88',{mirrors:older(),fail:down});
