@@ -2421,6 +2421,9 @@ export const FILES={
   "kind": "performance",
   "note": "Status, degraded names and unknown values stay in core. The measured 3s waits are scenarios footer-resilience-silent-source and footer-resilience-hung-freshness. A real hang still hits the per-file timeout."
  },
+ "footer-status-overlay.mjs": {
+  "suite": "core"
+ },
  "generation-stage-faults.mjs": {
   "suite": "core"
  },
