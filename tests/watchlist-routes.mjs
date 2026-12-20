@@ -302,7 +302,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
 }
 
 
-// ===== 1h. AIR-903: GET /api/enrichment/view overlays the Finds page, not Watchlist members (AIR-697 alias copy is not this GET) =====
+// ===== 1h. AIR-903: GET /api/enrichment/view overlays Finds page UNION current lids (AIR-697 holders of those lids stay in the IN set) =====
 {
  const hash='h90';
  const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.89,confidence:'high',fingerprintHash:hash,tasteProfileVersion:1,tasteProfileHash:'p',fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-01T00:00:00.000Z'}).replaceAll("'","''");
@@ -317,9 +317,9 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  let lidSelect=false;
  const view=await call('/api/enrichment/view',made,{after:async text=>{if(/SELECT lid FROM watchlist_member WHERE snapshot_id=/.test(text))lidSelect=true;}});
  assert.equal(view.status,200,'view '+view.status+' '+JSON.stringify(view.body).slice(0,160));
- assert.equal(lidSelect,false,'the view GET does not dump current lids');
- assert.equal(view.body.films?.new1,undefined,'a Watchlist member is not on the Finds page overlay');
- assert.equal(view.body.films?.tmdb_90,undefined,'the member TMDB holder is excluded from Finds (current member EXISTS)');
+ assert.equal(lidSelect,true,'the view GET unions indexed current lids into overlay IN');
+ assert.equal(view.body.films?.tmdb_90?.prediction?.predictedRating,4.5,'the member TMDB holder stays in the IN set');
+ assert.equal(view.body.films?.new1?.prediction?.predictedRating,4.5,'AIR-697 alias copy still has a source on this GET');
  assert.deepEqual(view.writes,[]);
  assert.deepEqual(view.bucket.writes,[]);
  const rated=await arrange({typed:true});
@@ -327,7 +327,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  rated.db.sql("INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('new1','fact:new1',1,3.5,1,1,'2026-11-01T00:00:00.000Z')");
  const keptFacts=await call('/api/enrichment/view',rated);
  assert.equal(keptFacts.status,200);
- assert.equal(keptFacts.body.films?.new1,undefined,'a rated member is not dumped onto the view body');
+ assert.equal(keptFacts.body.films?.new1?.actualRating,3.5,'a rated current lid stays on the view body');
  assert.deepEqual(keptFacts.writes,[]);assert.deepEqual(keptFacts.bucket.writes,[]);
 }
 

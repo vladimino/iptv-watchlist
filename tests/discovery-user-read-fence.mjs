@@ -132,7 +132,7 @@ function seedBucket(){
  records.clear();
  records.set('epg/published-generation.json',{phase:'published',programmeRunId:RUN});
  // Published programme members stay on the R2 documents. GET /api/enrichment/view
- // overlays the current Finds page, not those members, so it must not dump catalogFilms.
+ // overlays the Finds page UNION current lids, not sealed programme members, so it must not dump catalogFilms.
  for(const key of ['programme.json','epg/generations/'+RUN+'/programme.json'])records.set(key,{runId:RUN,updatedAt:new Date(now).toISOString(),watchlistCount:2,films:[film(10),film(11)],stats:{}});
  records.set('watchlist.json',{films:[]});
  records.set(constant('profileKey'),{version:1,profileHash:'p1'});

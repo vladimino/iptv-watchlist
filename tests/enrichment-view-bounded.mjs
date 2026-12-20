@@ -1,8 +1,9 @@
-// AIR-903. GET /api/enrichment/view overlays the same filtered `readFindsPage` as
-// GET /api/catalog/available (~16 catalog keys). It does not dump epg/discovered-films.json,
-// does not composeWatchlistRead, does not overlay sealed programme members, published
-// watchlist, current lids, completed-read catalogFilms, or overlayFactView of every
-// fact-bearing ratings_view row. GET writes nothing.
+// AIR-903. GET /api/enrichment/view overlays the filtered `readFindsPage` as
+// GET /api/catalog/available (~16 catalog keys) UNION current Watchlist lids (indexed
+// watchlist_member / published watchlist.json, plus verified movie TMDB holders of those
+// lids). It does not dump epg/discovered-films.json, does not composeWatchlistRead, does
+// not overlay sealed programme members, completed-read catalogFilms, or overlayFactView
+// of every fact-bearing ratings_view row. GET writes nothing.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
@@ -19,14 +20,14 @@ assert.ok(viewStart>0&&viewEnd>viewStart,'enrichmentView is present');
 const viewFn=enrichmentSrc.slice(viewStart,viewEnd);
 assert.equal(/\bcomposeWatchlistRead\s*\(/.test(viewFn),false,'the view GET does not composeWatchlistRead');
 assert.equal(viewFn.includes("loadJSON(pinned,'epg/discovered-films.json')"),false,'the view GET does not load the Discovery catalog dump');
-assert.equal(viewFn.includes('watchlistViewMembers'),false,'the view GET does not dump current member lids');
+assert.ok(viewFn.includes('viewWatchlistOverlayFilms'),'the view GET unions current Watchlist lids into overlay IN');
 assert.equal(viewFn.includes('viewSealedProgramme'),false,'the view GET does not read the sealed programme for overlay');
 assert.ok(viewFn.includes("loadJSON(pinned,'programme.json')"),'the fixture seam still reads programme.json for freshness genres');
 assert.ok(viewFn.includes('d1Page||liveOverlay'),'live viewItems does not dump programme.json for genres');
 assert.ok(viewFn.includes('readFindsPage'),'the view GET uses the same Finds page SQL as catalog/available');
 assert.ok(viewFn.includes('findsPageInput'),'the view GET shares Finds page filters, floor and LIMIT');
 assert.ok(viewFn.includes('overlayViewFactPredictions'),'the view overlays the bounded key set');
-assert.ok(viewFn.includes('availablePageEmpty'),'started/rewatch/minActual is an empty page, as on Finds');
+assert.ok(viewFn.includes('availablePageEmpty'),'started/rewatch/minActual is an empty Finds slice; current lids still overlay');
 assert.equal(/\bderivedViewIndex\s*\(/.test(viewFn),false,'the live view GET does not call derivedViewIndex');
 assert.ok(viewFn.includes('screenOnly:true'),'freshness genres are on-screen ids, not off-page extras');
 assert.equal(/\.overlayFactView\s*\(/.test(viewFn),false,'the view GET does not call overlayFactView');
@@ -41,12 +42,20 @@ const overlayEnd=workerSrc.indexOf('\nasync function catalogAvailableRoute');
 assert.ok(overlayStart>0&&overlayEnd>overlayStart,'overlayViewFactPredictions is present');
 const overlayFn=workerSrc.slice(overlayStart,overlayEnd);
 assert.ok(overlayFn.includes('catalog:{}'),'the view overlay does not pass the Discovery catalog object');
-assert.ok(overlayFn.includes('programme:{films:pageFilms||[]}'),'overlay IN is the Finds page, not programme members');
-assert.ok(overlayFn.includes("watchlist:{films:[]}"),'the view overlay does not IN Watchlist members');
+assert.ok(overlayFn.includes('programme:{films:pageFilms||[]}'),'overlay IN of the Finds page is not sealed programme members');
+assert.ok(overlayFn.includes('watchlist:{films:watchlistFilms||[]}'),'overlay IN unions current Watchlist films');
+assert.equal(overlayFn.includes("watchlist:{films:[]}"),false,'the remaining path is not an empty watchlist stub');
 assert.equal(overlayFn.includes('catalogFilms'),false,'the view overlay does not IN completed-read catalogFilms');
 assert.equal(/\.overlayFactView\s*\(/.test(overlayFn),false,'the view overlay does not dump every ratings_view fact row');
 assert.equal(overlayFn.includes('projectItems'),false,'the view overlay does not projectItems extras');
-assert.equal(overlayFn.includes('verifiedLetterboxdMovies'),false,'AIR-697 holders of current lids are not IN-overlaid on this GET');
+const membersStart=workerSrc.indexOf('async function viewWatchlistOverlayFilms');
+const membersEnd=workerSrc.indexOf('\nasync function overlayViewFactPredictions');
+assert.ok(membersStart>0&&membersEnd>membersStart,'viewWatchlistOverlayFilms is present');
+const membersFn=workerSrc.slice(membersStart,membersEnd);
+assert.ok(membersFn.includes('watchlistViewMembers'),'live overlay lids are SELECT lid FROM watchlist_member');
+assert.ok(membersFn.includes('verifiedLetterboxdMovies'),'AIR-697 holders of current lids join the IN set');
+assert.ok(membersFn.includes("loadJSON(env,'watchlist.json')"),'fixture / legacy remaining path is published watchlist.json');
+assert.equal(membersFn.includes('viewSealedProgramme'),false,'watchlist overlay does not IN sealed programme members');
 
 const helperStart=workerSrc.indexOf('function findsPageInput');
 const helperEnd=workerSrc.indexOf('\nfunction findsPageOverlayFilms');
@@ -106,21 +115,38 @@ context.PredictionD1={
 };
 
 const overlaid=await vm.runInContext(`overlayViewFactPredictions({},{
- pageFilms:[{id:'tmdb_11',tmdbId:'11'}]
+ pageFilms:[{id:'tmdb_11',tmdbId:'11'}],
+ watchlistFilms:[{id:'w1'}]
 })`,context);
 const inKeys=new Set(calls.view.flat());
 assert.ok(inKeys.has('tmdb_11'),'Finds page catalog keys are in the IN set');
-assert.equal(inKeys.has('w1')||inKeys.has('new1')||inKeys.has('added-after'),false,'programme and Watchlist members are not IN-overlaid');
+assert.ok(inKeys.has('w1'),'current Watchlist lids are in the IN set');
+assert.equal(inKeys.has('new1')||inKeys.has('added-after'),false,'sealed programme members that are not current lids are not IN-overlaid');
 assert.equal(inKeys.has('tmdb_90')||inKeys.has('tmdb_9999'),false,'completed-read catalogFilms are not IN-overlaid');
 assert.equal(calls.facts,0,'overlayFactView is not the view GET path');
 assert.equal(overlaid.tmdb_11.actualRating,3.5,'on-page films keep their real rating overlay');
+assert.equal(overlaid.w1.actualRating,1,'a current Watchlist lid keeps its real rating overlay');
 assert.equal(overlaid.ratedOnly,undefined,'Personal-only keys outside the page are not dumped');
 assert.equal(calls.project.some(chunk=>chunk.includes('ratedOnly')),false,'off-page extras are not projectItems');
-assert.equal(overlaid.w1,undefined,'a sealed member is not on the page overlay');
+
+calls.view.length=0;calls.project.length=0;
+const pageOnly=await vm.runInContext(`overlayViewFactPredictions({},{
+ pageFilms:[{id:'tmdb_11',tmdbId:'11'}]
+})`,context);
+assert.ok(new Set(calls.view.flat()).has('tmdb_11'));
+assert.equal(pageOnly.w1,undefined,'a Watchlist lid is not invented when watchlistFilms is omitted');
 
 const emptyPage=await vm.runInContext('overlayViewFactPredictions({},{})',context);
-assert.equal(emptyPage.tmdb_11,undefined,'an empty Finds page overlays nothing');
+assert.equal(emptyPage.tmdb_11,undefined,'an empty Finds page with no lids overlays nothing');
 assert.equal(calls.facts,0,'an empty page still skips overlayFactView');
+calls.view.length=0;
+const lidsOnly=await vm.runInContext(`overlayViewFactPredictions({},{
+ pageFilms:[],
+ watchlistFilms:[{id:'w1'}]
+})`,context);
+assert.ok(new Set(calls.view.flat()).has('w1'),'startedOnly still overlays current lids');
+assert.equal(lidsOnly.w1.actualRating,1);
+assert.equal(lidsOnly.tmdb_11,undefined,'startedOnly does not overlay the Finds page');
 
 const input=vm.runInContext(`findsPageInput(
  {programmeRunId:'run-1',generation:4},
@@ -147,6 +173,7 @@ context.PublishedEpg={
 };
 vm.runInContext('pinWatchlistForFinds=async(env,box)=>{box.gate={state:"d1",writes:"open",generation:1};return {films:[]};}',context);
 vm.runInContext('watchlistStill=async()=>{}',context);
+vm.runInContext('viewWatchlistOverlayFilms=async()=>({films:[{id:"w1"}],lids:["w1"]})',context);
 calls.view.length=0;calls.project.length=0;calls.facts=0;calls.page=null;
 const viewEnv={epgPin:{authority:'d1',programmeRunId:'run-1',phase:'published',generation:4},BUCKET:{get:async()=>null},DB:{}};
 context.viewEnv=viewEnv;
@@ -154,16 +181,18 @@ const body=await vm.runInContext(`enrichmentView(viewEnv,new Request('http://127
 assert.equal(calls.page.programmeRunId,'run-1','readFindsPage is the published generation');
 assert.equal([].concat(calls.page.channels).join(','),'One','channel filter is forwarded to readFindsPage');
 assert.equal(calls.page.period,'archive','period filter is forwarded to readFindsPage');
-assert.ok(new Set(calls.view.flat()).has('tmdb_11'),'overlay IN is the Finds page');
+assert.ok(new Set(calls.view.flat()).has('tmdb_11'),'overlay IN includes the Finds page');
+assert.ok(new Set(calls.view.flat()).has('w1'),'overlay IN unions current Watchlist lids');
 assert.equal(body.films.tmdb_11.actualRating,3.5,'the page film keeps its real overlay');
-assert.equal(body.films.w1,undefined,'a Watchlist member is not listed');
+assert.equal(body.films.w1.actualRating,1,'a current Watchlist lid keeps its real overlay');
 assert.equal(body.films.ratedOnly,undefined,'off-page Personal keys stay off the body');
 assert.equal(calls.facts,0,'live enrichmentView still skips overlayFactView');
 
 calls.view.length=0;calls.page=null;
 const empty=await vm.runInContext(`enrichmentView(viewEnv,new Request('http://127.0.0.1/api/enrichment/view?started=1'))`,context);
 assert.equal(calls.page,null,'startedOnly does not call readFindsPage');
-assert.equal(empty.films.tmdb_11,undefined,'startedOnly is an empty overlay, as on Finds');
+assert.equal(empty.films.tmdb_11,undefined,'startedOnly does not overlay the Finds page');
+assert.equal(empty.films.w1.actualRating,1,'startedOnly still overlays current Watchlist lids');
 
 // Fixture derivedViewIndex seam: no viewItems. Overlay is the planted index; freshness genres
 // come from programme.json so an unaffected drama is not fail-closed stale.
@@ -185,4 +214,4 @@ assert.equal(empty.films.tmdb_11,undefined,'startedOnly is an empty overlay, as 
  context.PredictionD1.projectItems=savedProject;
 }
 
-console.log('enrichment view bounded: Finds page overlay, current filters, no member dump, no overlayFactView');
+console.log('enrichment view bounded: Finds page UNION current lids, current filters, no programme dump, no overlayFactView');

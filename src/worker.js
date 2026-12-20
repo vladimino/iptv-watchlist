@@ -1122,8 +1122,9 @@ function programmeCatalogProjection(entries){
 // forecasts with `PredictionD1.projectItems` (primary-key IN). On the D1 published page path Finds
 // overlays only that page's catalog keys and metadata lids that share those TMDB ids: membership
 // and consumed facts are SQL EXISTS before LIMIT, so the overlay must not IN every programme or
-// Watchlist member. `GET /api/enrichment/view` uses the same page (`readFindsPage` + PK IN of those
-// catalog keys). The footer still overlays the documents it read, then `overlayFactView` for
+// Watchlist member. `GET /api/enrichment/view` overlays that same Finds page UNION current Watchlist
+// lids (indexed `watchlist_member`, plus verified movie TMDB holders of those lids). The footer
+// still overlays the documents it read, then `overlayFactView` for
 // collection totals. Chunks stay under the ratings-domain 100-parameter cap. A world without
 // `viewItems` keeps `derivedViewIndex` (tests with the R2 fixture seam).
 const FINDS_RATINGS_IN=80;
@@ -1162,8 +1163,9 @@ async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{r
 }
 // AIR-903. Shared Finds page input: GET /api/catalog/available and GET /api/enrichment/view
 // pass the same window, channel/genre/credits, period/lastChance, floor and LIMIT to
-// `readFindsPage`. Overlay is then PK IN of those page TMDB keys (~16), not every sealed
-// programme or Watchlist member (~768 live after the members bound).
+// `readFindsPage`. Overlay is PK IN of those page TMDB keys (~16) UNION current Watchlist
+// lids (indexed `watchlist_member`, plus verified movie TMDB holders of those lids). It is
+// not every sealed programme member (~768 after the members bound) and not overlayFactView.
 function findsPageInput(publication,query,now,predictionScope){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
  return {
@@ -1191,15 +1193,51 @@ function findsPageOverlayFilms(page){
  }
  return films;
 }
-// AIR-903. GET /api/enrichment/view overlays like Finds: PK IN of the current filtered
-// `readFindsPage` (~16 catalog keys), not sealed programme members, not published
-// watchlist, not current lids, not verified TMDB holders of those lids. It does not dump
-// epg/discovered-films.json, does not overlay the completed assigned-show dump, and does
-// not page overlayFactView of every fact-bearing ratings_view row. The footer still uses
-// overlayFactView for collection totals. Catalog-only prediction keys drop from the view
-// body. Finds still overlays its catalog page.
-async function overlayViewFactPredictions(env,{pageFilms}={}){
- return overlayFindsRatings(env,{catalog:{},programme:{films:pageFilms||[]},watchlist:{films:[]},metadata:{}});
+// AIR-903 remaining path: main-grid cards read enrichment.films. Indexed current lids
+// (SELECT lid FROM watchlist_member) when the Watchlist marker is d1; otherwise the
+// published watchlist.json films (legacy / fixture). Verified movie TMDB holders of those
+// lids join the IN set. Not sealed programme members. GET writes nothing.
+async function viewWatchlistOverlayFilms(env,box=null){
+ const members=typeof watchlistViewMembers==='function'?await watchlistViewMembers(env,box):{live:false,lids:[]};
+ const films=[];
+ const add=film=>{if(film&&film.id!=null)films.push(film);};
+ if(members.live){
+  const lids=members.lids.map(id=>String(id)).filter(Boolean);
+  for(const id of lids)add({id});
+  if(lids.length&&typeof CanonicalCatalogReader!=='undefined'&&typeof CanonicalCatalogReader.verifiedLetterboxdMovies==='function'){
+   try{
+    const verified=await CanonicalCatalogReader.verifiedLetterboxdMovies(env,lids);
+    for(const pair of verified){
+     const tmdb=pair&&pair[1]!=null?String(pair[1]):'';
+     if(!/^[1-9]\d{0,11}$/.test(tmdb))continue;
+     add({id:'tmdb_'+tmdb,tmdbId:tmdb});
+    }
+   }catch(error){
+    const code=String(error?.code||'');
+    if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;
+   }
+  }
+  return {films,lids};
+ }
+ const published=await loadJSON(env,'watchlist.json');
+ const lids=[];
+ for(const film of published?.films||[]){
+  if(!film||film.id==null)continue;
+  const id=String(film.id);
+  lids.push(id);
+  add({id,...(film.tmdbId!=null?{tmdbId:String(film.tmdbId)}:{})});
+ }
+ return {films,lids};
+}
+// AIR-903. GET /api/enrichment/view overlays the filtered `readFindsPage` (~16 catalog
+// keys) UNION current Watchlist lids (indexed snapshot, plus verified movie TMDB holders
+// of those lids so AIR-697 alias copy still has a source). It does not IN sealed programme
+// members, does not dump epg/discovered-films.json, does not overlay the completed
+// assigned-show dump, and does not page overlayFactView of every fact-bearing ratings_view
+// row. The footer still uses overlayFactView for collection totals. Catalog-only prediction
+// keys drop from the view body. Finds still overlays its catalog page.
+async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
+ return overlayFindsRatings(env,{catalog:{},programme:{films:pageFilms||[]},watchlist:{films:watchlistFilms||[]},metadata:{}});
 }
 async function catalogAvailableRoute(env,request){
  const now=Date.now();
@@ -2172,9 +2210,8 @@ async function watchlistStill(env,box){
  if(!watchlistSameGate(box.gate,now))throw watchlistError('watchlist_authority_moved');
 }
 // AIR-903. Lid pin of the current Watchlist snapshot (SELECT lid FROM watchlist_member).
-// GET /api/enrichment/view no longer uses this for overlay: membership is SQL EXISTS inside
-// `readFindsPage`, same as Finds. Kept for the sealed-programme / alias helpers that still
-// name current lids. GET writes nothing.
+// GET /api/enrichment/view unions these lids into the overlay IN set (main-grid remaining
+// path). Finds still uses membership as SQL EXISTS inside `readFindsPage`. GET writes nothing.
 async function watchlistViewMembers(env,box=null){
  const gate=await watchlistAuthorityState(env);
  if(box)box.gate=gate;

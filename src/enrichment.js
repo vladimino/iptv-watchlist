@@ -4736,43 +4736,50 @@ async function enrichmentView(env,request){
  const pinned=await pinEpg(env);
  // AIR-903. Do not page prediction_fingerprint / ratings_view (`film_id>?` / `alias_id>?`) for this GET,
  // and do not dump epg/discovered-films.json, composeWatchlistRead, the completed programme
- // catalogFilms, sealed programme members, published watchlist.json, current Watchlist lids, or
- // overlayFactView of every fact-bearing ratings_view row. Overlay the same filtered
- // `readFindsPage` as GET /api/catalog/available (window, channel/genre/credits, period/lastChance,
- // Finds floor, LIMIT ~16) with viewItems / projectItems PK IN of those catalog keys. started /
- // rewatch / minActual queries are an empty page, as on Finds. The footer still pages
- // overlayFactView for collection totals. Empty shells from the live overlay are dropped so the
- // body still lists only keys with a rating, watch, watchlist fact, fingerprint or prediction.
- // Catalog-only prediction keys are not listed. A world without viewItems keeps the fixture
- // derivedViewIndex seam and does not prune planted watched:null shells. Freshness genres on
- // that seam come from programme.json so a planted key is not fail-closed stale; live viewItems
- // still SEARCH only the Finds page. GET writes nothing.
+ // catalogFilms, sealed programme members, or overlayFactView of every fact-bearing ratings_view
+ // row. Overlay the filtered `readFindsPage` as GET /api/catalog/available (window, channel/genre/
+ // credits, period/lastChance, Finds floor, LIMIT ~16) UNION current Watchlist lids (indexed
+ // watchlist_member when D1 live, else published watchlist.json; plus verified movie TMDB holders
+ // of those lids so AIR-697 alias copy still has a source). Main-grid cards read enrichment.films
+ // only; GET /api/programme does not overlay viewItems. started / rewatch / minActual empty the
+ // Finds slice and still overlay current lids. The footer still pages overlayFactView for
+ // collection totals. Empty shells from the live overlay are dropped so the body still lists only
+ // keys with a rating, watch, watchlist fact, fingerprint or prediction. Catalog-only prediction
+ // keys are not listed. A world without viewItems keeps the fixture derivedViewIndex seam and
+ // does not prune planted watched:null shells. Freshness genres on that seam come from
+ // programme.json so a planted key is not fail-closed stale; live viewItems SEARCH the on-screen
+ // ids (Finds page UNION current lids). GET writes nothing.
  const query=typeof availablePageQuery==='function'?availablePageQuery(request):null;
  const now=Date.now();
  const wbox={};
  const pin=pinned.epgPin;
  const d1Page=pin?.authority==='d1'&&!!pin.programmeRunId&&pin.generation!=null&&typeof PublishedEpg!=='undefined'&&typeof PublishedEpg.readFindsPage==='function';
  let pageFilms=[];
+ if(d1Page&&typeof pinWatchlistForFinds==='function')await pinWatchlistForFinds(pinned,wbox);
  if(!(typeof availablePageEmpty==='function'&&availablePageEmpty(query))&&d1Page){
-  if(typeof pinWatchlistForFinds==='function')await pinWatchlistForFinds(pinned,wbox);
   const predictionScope=scope&&!scope.legacy?scope:null;
   const page=await PublishedEpg.readFindsPage(pinned,typeof findsPageInput==='function'?findsPageInput(pin,query||{},now,predictionScope):{programmeRunId:pin.programmeRunId,generation:pin.generation,from:now-(typeof CATALOG_ARCHIVE_MS==='number'?CATALOG_ARCHIVE_MS:72*3600000),to:now+(typeof CATALOG_FUTURE_MS==='number'?CATALOG_FUTURE_MS:24*3600000),now,limit:16});
   pageFilms=typeof findsPageOverlayFilms==='function'?findsPageOverlayFilms(page):(page?.tmdbIds||[]).map(tmdb=>({id:'tmdb_'+tmdb,tmdbId:String(tmdb)}));
  }
+ const watchlistOverlay=typeof viewWatchlistOverlayFilms==='function'?await viewWatchlistOverlayFilms(pinned,wbox):{films:[],lids:[]};
  const profile=await loadJSON(pinned,profileKey);
  const programme={films:pageFilms};
- const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'&&typeof overlayViewFactPredictions==='function'?await overlayViewFactPredictions(pinned,{pageFilms}):typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog:{},programme,watchlist:{films:[]},metadata:{}}):await readViewIndex(pinned));
- const memberIds=pageFilms.map(film=>film&&film.id!=null?String(film.id):null).filter(Boolean);
- const alias=await watchlistPredictionAliases(pinned,stored,{programme,watchlist:{films:[]},memberIds,box:wbox});
+ const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'&&typeof overlayViewFactPredictions==='function'?await overlayViewFactPredictions(pinned,{pageFilms,watchlistFilms:watchlistOverlay.films}):typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog:{},programme,watchlist:{films:watchlistOverlay.films||[]},metadata:{}}):await readViewIndex(pinned));
+ const memberIds=[...new Set([
+  ...pageFilms.map(film=>film&&film.id!=null?String(film.id):null).filter(Boolean),
+  ...(watchlistOverlay.lids||[]).map(id=>String(id))
+ ])];
+ const alias=await watchlistPredictionAliases(pinned,stored,{programme,watchlist:{films:watchlistOverlay.films||[]},memberIds,box:wbox});
  // Empty viewItems shells are dropped only on the live overlay. The derivedViewIndex / fixture
  // seam already emits keys with facts, including planted watched:null shells that must stay.
  const liveOverlay=typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady();
  const index=liveOverlay?pruneEmptyViewIndex(alias.index):alias.index;
  const freshness=await predictionFreshness(pinned,profile);
  if(wbox.gate&&!alias.box)alias.box=wbox;
- // Overlay IN stays the Finds page (or empty when there is no published D1 page). Genre SEARCH
- // follows that page on the live overlay. The fixture derivedViewIndex seam still lists planted
- // keys, so it needs programme.json genres; that is not a member IN dump.
+ // Overlay IN is the Finds page UNION current lids (or lids alone when there is no published D1
+ // page / startedOnly). Genre SEARCH follows that union on the live overlay. The fixture
+ // derivedViewIndex seam still lists planted keys, so it needs programme.json genres; that is
+ // not a ratings_view dump and not sealed programme members.
  const genreReport=d1Page||liveOverlay?programme:(await loadJSON(pinned,'programme.json'))||programme;
  const films=await viewGenreFilms(pinned,freshness,genreReport,index,{lids:memberIds,screenOnly:true});
  const holders=new Map();
