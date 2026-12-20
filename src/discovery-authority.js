@@ -281,7 +281,7 @@ export async function readFilmAdmission(env,tmdbId){
  let rows;
  try{rows=await many(database(env),"SELECT film_id, payload_json, canonical_identity, tmdb_id, state FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? ORDER BY film_id",[id]);}
  catch(error){throw error?.code?error:failed('discovery_unavailable',error);}
- const closedGate=await readAuthority(env);
+ const closedGate=await readFenceState(env);
  closeReadFence(opened,closedGate,{sealing,generationFence:false});
  const records=[];
  for(const row of rows){
@@ -295,14 +295,17 @@ export async function readFilmAdmission(env,tmdbId){
 // 20 films must not fail because an unrelated Discovery chunk moved the generation between two statements. It fails closed like
 // `routeRead` for a held cutover or a catalog/decision load in progress; `{handled:false}` means "not D1 authority" (R2 serves).
 export const ADMISSION_IDS_PER_QUERY=80;
-// The close of a by-id read needs only the fields `closeReadFence` compares, so it is one statement (a full `readAuthority` is several round trips and a start reads by id more than once). It keeps the
-// ADR 0162 refusal of a marker that is not d1/open.
+// The close of a catalog or by-id read needs only the fields `closeReadFence` compares, so it is one statement (a full
+// `readAuthority` is MARKER_SQL with a LIMIT 1 probe per sibling table). After a Finds title-witness UNION ALL (~15k
+// `json_valid` rows, ~9.5 s) that sibling pin is refused as `discovery_unavailable` even though the snapshot succeeded.
+// Opening `readAuthority` already proved the tables. ADR 0162 still refuses a marker that is not d1/open.
+const FENCE_STATE_SQL='SELECT a.mode AS mode, a.cutover AS cutover, a.programme_run_id AS programmeRunId, a.generation AS generation, t.state AS transfer, t.batches AS transferBatches FROM discovery_authority a JOIN discovery_transfer t ON t.id=1 WHERE a.id=1';
 async function readFenceState(env){
  let row;
- try{row=await one(database(env),'SELECT a.mode AS mode, a.cutover AS cutover, a.programme_run_id AS programmeRunId, t.state AS transfer, t.batches AS transferBatches FROM discovery_authority a JOIN discovery_transfer t ON t.id=1 WHERE a.id=1');}
+ try{row=await one(database(env),FENCE_STATE_SQL);}
  catch(error){throw failed('discovery_unavailable',error);}
  if(!row||row.mode!=='d1'||row.cutover!=='open'||!['idle','loading','committed'].includes(row.transfer))throw failed('discovery_unavailable');
- return {ready:true,programmeRunId:row.programmeRunId??null,transfer:row.transfer,transferBatches:Number(row.transferBatches)};
+ return {ready:true,programmeRunId:row.programmeRunId??null,generation:Number(row.generation),transfer:row.transfer,transferBatches:Number(row.transferBatches)};
 }
 // AIR-746: the stored records of the named current admissions for a caller that holds the Discovery lease (the resolver chunk reads a projection of the catalog and then a few Films in full).
 // The statement carries the fence of the writes next to the rows: `lease_ok` is the lease check of `fence()` (the lease row names this lease and has not expired) and `gate_ok` is the gate
@@ -676,7 +679,7 @@ export async function routeRead(env,key,options=null){
  const requested=generationRequest(key);
  if(sealing&&requested&&requested!==opened.programmeRunId)return {handled:true,value:null,transfer:'loading'};
  const value=await readKey(env,key,opened,options);
- const closedGate=await readAuthority(env);
+ const closedGate=await readFenceState(env);
  // A seal moves the generation with every batch; that does not touch these keys, so a sealing read is stable while the
  // authority, the programme and the loading state hold, and a finished or restarted seal fails the read.
  if(sealing){

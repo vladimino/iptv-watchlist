@@ -1369,6 +1369,10 @@ export const FILES={
  "catalog-available-watchlist-before-catalog.mjs": {
   "suite": "core"
  },
+ "catalog-available-close-fence.mjs": {
+  "suite": "core",
+  "note": "AIR-903. After the title-witness UNION ALL, routeRead closes with readFenceState, not MARKER_SQL sibling probes. Title-witness stays."
+ },
  "catalog-available.mjs": {
   "suite": "core"
  },
