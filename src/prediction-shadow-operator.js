@@ -3,8 +3,9 @@
 // the legacy-holder loader and the P4 comparator (prediction-legacy-holder-loader.js, film-prediction-reconciler.js, AIR-923),
 // the durable acknowledgement carrier (prediction_shadow_ack, migration 0075, AIR-924) and the P18 journal (prediction-migration-control.js).
 //
-// Dormant. Nothing in the Worker, a route, a script or an MCP tool imports this file. It performs no production read or write:
-// every database handle, object reader and identity resolver is injected. `runOfflineCycle` writes only when the caller passes commit:true
+// The Worker, a route and MCP do not import this file. The only script importer is the inert production caller
+// scripts/prediction-shadow-operator-production.mjs, which stays write-closed until a later L3 GO. Every database handle,
+// object reader and identity resolver is injected. `runOfflineCycle` writes only when the caller passes commit:true
 // on those injected handles. It never enables the journal, never flips a marker and never reads the live corpus.
 // Contract: docs/reference/data/prediction-shadow-backfill.md. Procedure: docs/runbooks/prediction-shadow-operator.md.
 //

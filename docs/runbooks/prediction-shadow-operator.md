@@ -1,6 +1,6 @@
-# Predictions P8 shadow operator (offline)
+# Predictions P8 shadow operator
 
-**Not a production procedure.** [`src/prediction-shadow-operator.js`](../../src/prediction-shadow-operator.js) is dormant: no Worker, route, script or tool imports it, and `runOfflineCycle` writes only when the caller passes `commit: true` on handles that caller injected. This page authorizes no ENABLE, no corpus read, no shadow write and no marker change. The live operation is [AIR-926](https://trello.com/c/5osYjpA7) under its own owner GO. The protocol it runs is the [shadow backfill contract](../reference/data/prediction-shadow-backfill.md).
+[`src/prediction-shadow-operator.js`](../../src/prediction-shadow-operator.js) remains the only writer of the cycle: `runOfflineCycle` writes only when the caller passes `commit: true` on injected handles. The production caller is [`scripts/prediction-shadow-operator-production.mjs`](../../scripts/prediction-shadow-operator-production.mjs). Its default invocation is inert. `--status --target iptv` is a SELECT read. `--review` needs `--confirm review`. `--commit` needs `--confirm shadow-write`, the operation binding digest, `pageLimit` and `maxPages`, and the three staged schema objects. The caller never applies schema, never ENABLES the journal and never flips a marker. This page authorizes no ENABLE, no corpus read, no shadow write and no marker change. The live operation is [AIR-926](https://trello.com/c/5osYjpA7) under its own owner GO. The protocol it runs is the [shadow backfill contract](../reference/data/prediction-shadow-backfill.md). The unnumbered schema package is [`scripts/prediction-shadow-schema-candidate.mjs`](../../scripts/prediction-shadow-schema-candidate.mjs); it assigns no number.
 
 ## What the cycle does
 

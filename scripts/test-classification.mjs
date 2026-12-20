@@ -2979,6 +2979,14 @@ export const FILES={
   "suite": "core",
   "note": "AIR-925 (ADR 0245 P8): the dormant offline cycle (loader dry-run, guarded import, durable ack, bounded catch-up) on the real chain. Counts and refusals are asserted as relations; no wall-clock or ceiling, no production read."
  },
+ "prediction-shadow-operator-production.mjs": {
+  "suite": "core",
+  "note": "Inert production caller of the existing P8 cycle: default invocation writes nothing, commit refuses without L3 pins and staged schema, and the only writer remains runOfflineCycle. Offline fixture, no production read."
+ },
+ "prediction-shadow-schema-candidate.mjs": {
+  "suite": "core",
+  "note": "Unnumbered generator of the three staged P8 schema candidates: predecessor guard, verbatim carrier, monotonic bump. Assigns no number and writes no numbered file."
+ },
  "prediction-legacy-holder-loader.mjs": {
   "suite": "core",
   "note": "AIR-923 (ADR 0245 P8 gap G3): the dormant bounded legacy-holder inventory loader on the real legacy schema (0007, 0024) with legacy-writer-shaped R2 objects, the real P4 comparator and assessor; keyset, row/byte budgets, restart and statement accounting are asserted as relations, no wall-clock or ceiling."

@@ -578,7 +578,7 @@ await proveStop(stageEvent(), 'outside_scope');
   if(/\.(m?js|ts)$/.test(e.name) && fs.readFileSync(p, 'utf8').includes('prediction-shadow-operator')) importers.push(path.relative(root, p));
  }};
  for(const dir of ['src', 'scripts', 'public']) if(fs.existsSync(path.join(root, dir))) walk(path.join(root, dir));
- assert.deepEqual(importers.filter(f => f !== 'src/prediction-shadow-operator.js' && !f.startsWith('scripts/test-classification')), [], 'no Worker, runner, route or tool imports the operator');
+ assert.deepEqual(importers.filter(f => f !== 'src/prediction-shadow-operator.js' && f !== 'scripts/prediction-shadow-operator-production.mjs' && f !== 'tests/prediction-shadow-operator-production.mjs' && !f.startsWith('scripts/test-classification')), [], 'no Worker, runner, route or tool imports the operator except the inert production caller');
  assert.ok(!fs.readFileSync('build.mjs', 'utf8').includes('prediction-shadow-operator'));
 }
 
