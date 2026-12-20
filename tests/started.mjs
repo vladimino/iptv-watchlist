@@ -191,14 +191,14 @@ assert.deepEqual((await (await call('GET')).json()).ids.sort(),['solo','tmdb_13'
  // The same Film still resolving to the same trusted TMDB claim is described from D1 as before (the `two` case above).
 }
 
-// A re-started mark after unstarted is a new action with a new event; an old stored event stays readable through GET /api/events.
+// A re-started mark after unstarted is a new action with a new event; an old stored event stays on the R2 journal (GET /api/events is D1-only after AIR-797).
 puts=[];assert.equal((await call('POST',{id:'one',started:true})).status,200);assert.equal(records.get('started/one.json').started,true);
 {
- const all=[];let cursor=null;
- do{const response=await ctx.worker.fetch(new Request('https://site.example/api/events'+(cursor?'?cursor='+cursor:'')),environment);assert.equal(response.status,200);const page=await response.json();all.push(...page.events);cursor=page.cursor;}while(cursor);
- const marks=all.filter(event=>event.type==='started'||event.type==='unstarted');
+ const marks=(await events()).filter(event=>event.type==='started'||event.type==='unstarted');
  assert.ok(marks.length>=5);assert.ok(marks.every(event=>event.film&&typeof event.film.id==='string'),'every stored mark event stays readable');
  const one=marks.filter(event=>event.film.id==='one').sort((x,y)=>y.at.localeCompare(x.at))[0];assert.equal(one.type,'started');assert.deepEqual(one.film,{id:'one',title:'Один',year:1999,tmdb:'11'});
+ const listed=await ctx.worker.fetch(new Request('https://site.example/api/events'),environment);
+ assert.equal(listed.status,503,'this fixture stays on the R2 journal; GET is fail-closed');
 }
 // GET /api/started and GET /api/events never write.
 puts=[];await call('GET');await ctx.worker.fetch(new Request('https://site.example/api/events'),environment);assert.deepEqual(puts,[],'the read routes write nothing');

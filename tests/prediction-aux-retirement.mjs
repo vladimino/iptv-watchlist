@@ -43,7 +43,7 @@ const startBody={scope:'watchlist_all',mode:'queued',trigger:'scheduled',capacit
  const part=await mcp(w,'prediction_batch_manifest',{runId,part:'envelope'});assert.equal(part.isError,undefined,JSON.stringify(part).slice(0,200));
  assert.equal((await w.api('complete',{runId,reason:'external_termination'})).status,200);
  const before=JSON.stringify([...w.records.entries()].filter(([key])=>!legacyKey(key)));
- for(const path of ['/api/enrichment/status','/api/events','/api/enrichment/batch/manifest?runId='+runId]){const r=await get(w,path);assert.ok(r.status<500,path+' '+r.status);assert.ok(!r.text.includes('sentinel'),path+': no sentinel content is ever served');}
+ for(const path of ['/api/enrichment/status','/api/events','/api/enrichment/batch/manifest?runId='+runId]){const r=await get(w,path);assert.ok(path==='/api/events'?r.status===503:r.status<500,path+' '+r.status);assert.ok(!r.text.includes('sentinel'),path+': no sentinel content is ever served');}
  assert.equal(JSON.stringify([...w.records.entries()].filter(([key])=>!legacyKey(key))),before,'GET writes no R2 object');
  t.assertUntouched('d1 lifecycle');
  assert.equal(Number(sql(w.file,'SELECT count(*) AS n FROM prediction_run_manifest')[0].n),1,'the manifest is a D1 row');

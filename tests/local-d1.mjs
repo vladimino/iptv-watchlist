@@ -65,6 +65,8 @@ try{
  assert.deepEqual([marker('published_epg_authority').mode,marker('published_epg_authority').programme_run_id],['d1','local-fixture']);
  assert.deepEqual([marker('discovery_authority').mode,marker('discovery_authority').programme_run_id,marker('discovery_authority').published_programme_run_id],['d1','local-fixture','local-fixture']);
  for(const table of ['owner_review_authority','metadata_cache_authority','filter_preset_authority','started_authority','epg_checkpoint_authority'])assert.equal(marker(table).mode,'d1',table);
+ assert.deepEqual([marker('event_authority').mode,marker('event_authority').generation],['d1',1]);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,4,'local GET /api/events is seeded as D1 Event rows');
  assert.equal(marker('watchlist_authority').mode,'epg','the watchlist authority stays as migrated');
  assert.equal(marker('prediction_aux_authority').mode,'r2','the prediction auxiliary documents stay in the local bucket');
  assert.deepEqual(rows(file,'SELECT alias_id, watched, actual_rating, rating_known FROM ratings_view'),[{alias_id:'movie-1',watched:1,actual_rating:4.5,rating_known:1}]);

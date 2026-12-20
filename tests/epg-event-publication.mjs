@@ -99,7 +99,7 @@ assert.equal(events().filter(event=>event.at===staleAt).length,0,'nothing carrie
 
 // 3. A repeated step, an events refresh and the completed-run continuation never duplicate.
 await post('/api/sync/epg',{runId});await settle();
-const page=await read('/api/events');assert.equal(page.events.filter(event=>event.type==='epg').length,1);
+assert.equal((await worker.fetch(new Request('https://iptv.example/api/events'),env,execution)).status,503,'no D1 Events binding: GET is fail-closed');
 assert.equal(epgEvents().length,1);assert.equal(watchlistEvents().length,1);
 
 // 4. Retry after the publication but before the events are written: the run resumes and writes the event once, matching the published report.
@@ -151,7 +151,7 @@ assert.equal(epgEvents().filter(event=>event.id===runId+'-epg').length,1,'a furt
  const keysBefore=events().map(event=>event.key).join(),atBefore=mineOf(runC)[0].at;
  await post('/api/sync/epg',{runId:runC});await settle();
  assert.equal(records.get('sync.json').epgEventPending,undefined);assert.equal(events().map(event=>event.key).join(),keysBefore,'no new key');assert.equal(mineOf(runC)[0].at,atBefore);
- const order=(await read('/api/events')).events.filter(event=>event.type==='epg').map(event=>event.at);
+ const order=epgEvents().map(event=>event.at);
  assert.deepEqual(order,[...order].sort().reverse(),'events are ordered newest first');
 }
 
@@ -177,9 +177,8 @@ assert.equal(epgEvents().filter(event=>event.id===runId+'-epg').length,1,'a furt
  if(refs){const list=Array.isArray(refs)?refs:[refs];assert.ok(list.every(item=>item.ref.eventKey===key(watch[0])),'every removal reference names the written event');}
  await post('/api/sync/epg',{runId:runB});await settle();
  assert.equal(watchlistEvents().filter(event=>event.id===runB+'-watchlist').length,1,'a repeat step writes no second watchlist event');
- const page=await read('/api/events');
- const listed=page.events.find(event=>event.id===runB+'-watchlist')?.removed?.find(film=>film.id==='gone');
- assert.equal(listed?.tmdb,'4242','GET /api/events keeps the stored TMDB id for the renderer');
+ const listed=watchlistEvents().find(event=>event.id===runB+'-watchlist')?.removed?.find(film=>film.id==='gone');
+ assert.equal(listed?.tmdb,'4242','the stored TMDB id stays on the journal payload for the renderer');
 }
 
 // 4c. A failed watchlist-event PUT after publication: the complete run keeps the hand-over, writes no event, and a delayed start resumes it.
@@ -247,8 +246,7 @@ assert.equal(epgEvents().filter(event=>event.id===runId+'-epg').length,1,'a furt
  assert.equal(byId.open.tmdb,undefined);
  assert.equal(byId.mismatch.tmdb,undefined);
  assert.equal(byId.bare.tmdb,undefined);
- const page=await read('/api/events');
- const listed=page.events.find(event=>event.id===runD+'-watchlist')?.removed||[];
+ const listed=watchlistEvents().find(event=>event.id===runD+'-watchlist')?.removed||[];
  const api=Object.fromEntries(listed.map(film=>[film.id,film]));
  assert.equal(api.gone.tmdb,'4242');
  assert.equal(api.tv.tmdb,undefined);

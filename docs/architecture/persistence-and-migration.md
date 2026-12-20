@@ -221,9 +221,9 @@ flowchart TD
 
 **Availability (accepted target, [ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), not yet implemented).** The published generation stays the one availability authority. The proposal relates each show row to `film.id` at write with typed source references and one nullable relation column, attached by the identity resolver itself (initial attachment only; stale associations are excluded at read and corrected through the existing identity route), with no new table, marker or stored availability state; offline code is delivered separately from an owner-authorized activation, with the late attachment owned by Discovery under its existing lease (owner decision D-A, an additive amendment of ADR 0142 decisions 3 and 4), and the generation current at activation is completed by the normal next publication and Discovery replay, not by a backfill, and the key bridges and whole-document decoding for showings retire after a pinned parity gate. The diagrams are on the [EPG and availability page](epg-and-availability.md). Dropping the programme document or the R2 mirrors is not part of it.
 
-## Events: actual storage versus the accepted target (not current behavior)
+## Events: actual storage versus the accepted target
 
-[ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) is **Accepted** (Product Owner, 5 December 2026) as the target contract. Nothing below is delivered runtime, and no migration, import, flag, schedule or operational window follows from it: those keep their own gates. The **actual** split is the Accepted contract of [ADR 0230](../adr/0230-events-publication-index-in-d1.md): legacy Events are R2 objects under `events/items/`, and the new-mode path (inert, `EVENTS_PUBLICATION` off, index empty) writes an R2 payload and then a D1 index row. Read the present state live, not from this page.
+[ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) is **Accepted** (Product Owner, 5 December 2026). **Current GET (AIR-797, after the C2 switch):** `GET /api/events` is D1-only (`src/event-record-reader.js` when `event_authority` is `d1`; otherwise `503`). There is no R2 list, no merged two-stream cursor and no `events/bootstrap.json` recovery. Historical `events/items/` objects remain offline evidence, not GET authority. Writers of `events/items/` and `events/pub/` still dispatch on the marker until their own retirement cards. Read the present marker live, not from this page. The dated notes below are delivery history; they do not override that GET contract.
 
 **Delivered inert (AIR-776, 5 December 2026).** Migration `0059_event_record.sql` (not applied) and the shared publisher `src/event-record-store.js` deliver the target's schema and its guarded writer **inert**: `event_record`, `event_ref` and `event_legacy_key` are new tables beside the untouched `event_publication`, and no producer, reader or route calls the publisher. The inert D1 reader of the same schema ([AIR-782](https://trello.com/c/zh4VyWFT), `src/event-record-reader.js`: `sort_key` keyset feed, live-only `head.seq` / `after`, bounded child pages, distinct Film events, injected canonical title resolver, explicit degraded error) is likewise called by no route. The actual flow below does not change; contract, inline bound and the deferred staging gate are in the [Events reference](../reference/domain/events.md#delivered-inert-d1-event-contract-air-776-adr-0240).
 
@@ -235,7 +235,7 @@ flowchart TD
 
 **Delivered inert (AIR-832, 5 December 2026).** Migration `0064_film_predictions_relational.sql` (not applied) adds the relational Predictions model of [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (node P1): fingerprint content, generation occurrence, version with its exact generation binding, assessment, input basis, current pointer, lineage, reconciliation record, retry state and a D1-native profile record with its body chunks (no R2 key for a new version), every Film relation one foreign key to `film.id`. The legacy Predictions authority (`prediction_pointer`, `prediction_fingerprint`, `prediction_lineage`, `prediction_queue`, `prediction_profile` and the R2 bodies) is unchanged and still serves; no reader, writer, repository or backfill exists (P2, P8), and the apply is the separate owner-gated P7. No diagram changes: the accepted target in [prediction pipeline](prediction-pipeline.md#accepted-d1-native-target-adr-0245-accepted-not-delivered) is still not delivered. See the [D1 schema contract](../reference/data/d1-schema.md#relational-predictions-model-keyed-by-filmid-schema-v64-not-applied).
 
-The diagram shows the **accepted target** (dashed, shaded) beside the actual path (solid). In the target, a domain keeps its own durable witness, one D1 batch inserts the Event and flips the witness marker where the witness is a D1 row in the same database, and history is imported to D1 before the new contract goes live. Where the witness is in another store, the arrow to the Event is an idempotent publication with an external acknowledgement, not an atomic commit.
+The diagram shows **current GET** (solid, D1 feed) beside leftover R2/index objects (shaded: offline evidence and writers that still dispatch on the marker). After C2, a domain that publishes on `d1` writes `event_record`; `GET /api/events` reads only that feed. Where a witness is still in another store, the arrow to the Event is an idempotent publication with an external acknowledgement, not an atomic commit.
 
 ```mermaid
 flowchart LR
@@ -243,21 +243,18 @@ flowchart LR
     r2legacy[("R2 events/items/*<br/>legacy Event object")]
     r2pub[("R2 events/pub/*<br/>payload, inert new mode")]
     idx[("D1 event_publication<br/>order and id only, empty")]
-    feedNow["GET /api/events<br/>merged R2 and D1 reader"]
     ev[("D1 Event rows<br/>identity, times, origin, typed refs, bounded details")]
-    imp[("History import, owner-gated L3<br/>origin = archive, legacy_key kept")]
-    feedNext["GET /api/events<br/>one D1 feed; head.seq and ?after count live rows only"]
-    domain -->|"actual: put the object"| r2legacy
+    imp[("History import<br/>origin = archive, legacy_key kept")]
+    feedNow["GET /api/events<br/>D1 feed only; no R2 list"]
+    domain -->|"actual while marker r2: put the object"| r2legacy
     domain -->|"actual, inert: put the payload, then index row"| r2pub
     r2pub --> idx
-    r2legacy --> feedNow
-    idx --> feedNow
-    domain -.->|"target: same D1 batch, or idempotent publication"| ev
-    r2legacy -.->|"target: import before activation, then offline evidence"| imp
-    imp -.-> ev
-    ev -.-> feedNext
-    classDef target fill:#fff3de,stroke:#a56c2b,color:#42300e
-    class ev,imp,feedNext target
+    r2legacy -.->|"offline evidence, not GET"| imp
+    imp --> ev
+    domain -->|"actual after C2: D1 publisher"| ev
+    ev --> feedNow
+    classDef evidence fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class r2legacy,r2pub,idx,imp evidence
 ```
 
 ## Accepted target (not implemented): one Film admission commit ([ADR 0241](../adr/0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md), Accepted 2026-12-05)

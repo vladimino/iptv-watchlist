@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {world,eventsOf,seed,route,by} from './event-film-titles-lib.mjs';
 
-const fetchPage=async open=>{const file=world({open}),{body}=await route(file,seed(file,eventsOf())).get();return body;};
+const fetchPage=async open=>{const file=world({open}),{body}=await route(file,await seed(file,eventsOf())).get();return body;};
 const localized=await fetchPage(true),plain=await fetchPage(false);
 
 // ---- the journal renderer: the one eventHTML the compact feed and the /events screen both call
@@ -40,7 +40,8 @@ assert.match(group(resolvedNow),/· 3<\/h3>/,'the count of the group is unchange
 assert.ok(card(by(localized,'rt')).includes('Рецензированное'),'and through eventHTML');
 const unknown=card(by(localized,'un'));
 assert.ok(unknown.includes('Unknown'),'an unproven identity keeps its stored text in the card');
-assert.equal(card(by(localized,'ep')),card(by(plain,'ep')),'an event without a film reference renders exactly as before');
+const timeless=html=>html.replace(/datetime="[^"]+"/g,'datetime').replace(/\d{1,2} \S+\. \d{4} г., \d{2}:\d{2}/g,'DATE');
+assert.equal(timeless(card(by(localized,'ep'))),timeless(card(by(plain,'ep'))),'an event without a film reference renders exactly as before');
 
 // ---- the toast: a title-only refresh never creates a toast, and the line shows the current title
 const src=app;

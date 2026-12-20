@@ -120,7 +120,9 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
   puts=[];prefixes.length=0;
   assert.equal((await call('GET',undefined,env)).status,503,name+': GET');
   assert.equal((await call('POST',{id:'one',started:true},env)).status,503,name+': POST');
-  assert.equal((await call('POST',undefined,env,'/api/events/bootstrap')).status,503,name+': bootstrap');
+  const boot=await call('POST',undefined,env,'/api/events/bootstrap');
+  assert.equal(boot.status,200,name+': bootstrap is retired and does not consult Started storage');
+  assert.deepEqual(await boot.json(),{ok:true,retired:true});
   assert.ok(!prefixes.includes('started/'),name+': the R2 started/ prefix is never listed (no fallback)');assert.deepEqual(puts,[],name+': nothing is written');
  }
  // the explicit local stand-in (never set in production) serves R2 without a binding
@@ -180,7 +182,7 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  assert.equal(marks(db.file).length,1);
  // an unreadable marker row after the cutover is 503 on every route and never R2
  sqlite(db.file,'DELETE FROM started_authority');prefixes.length=0;
- assert.equal((await call('GET',undefined,env)).status,503);assert.equal((await call('POST',{id:'one',started:true},env)).status,503);assert.equal((await call('POST',undefined,env,'/api/events/bootstrap')).status,503);
+ assert.equal((await call('GET',undefined,env)).status,503);assert.equal((await call('POST',{id:'one',started:true},env)).status,503); assert.equal((await call('POST',undefined,env,'/api/events/bootstrap')).status,200);
  assert.ok(!prefixes.includes('started/'));
 }
 
@@ -289,18 +291,18 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  assert.deepEqual(both.map(r=>r.status),[200,200]);assert.equal(marks(pair.file)[0].rev,2,'one revision for two identical simultaneous unstarts');assert.equal(journal().length,before+1,'and exactly one new event');
 }
 
-// Events bootstrap and the started filter read the D1 authority; old R2 marks are not revived
+// Events bootstrap is retired: it writes no journal Event and does not revive a stale R2 mark
 {
  reset();const db=d1Db();const env={BUCKET:bucket,DB:db.db};
  records.set('started/ghost.json',{id:'ghost',started:true,startedAt:'2026-01-01T00:00:00.000Z',lastEvent:{id:'old-r2',type:'started',at:'2026-01-01T00:00:00.000Z',film:{id:'ghost',title:'Ghost',year:null}}});objectMetadata.set('started/ghost.json',{started:'true'});
  sqlite(db.file,`INSERT INTO started_mark (id,started,started_at,last_event_json,rev) VALUES ('one',1,'2026-02-01T00:00:00.000Z','{"id":"e-one","type":"started","at":"2026-02-01T00:00:00.000Z","film":{"id":"one","title":"Один","year":1999}}',1),('two',0,NULL,'{"id":"e-two","type":"unstarted","at":"2026-02-02T00:00:00.000Z","film":{"id":"two","title":"x","year":null}}',2),('legacy',1,'2026-01-15T00:00:00.000Z',NULL,1)`);
  puts=[];prefixes.length=0;
- assert.equal((await call('POST',undefined,env,'/api/events/bootstrap')).status,200);
- assert.ok(!prefixes.includes('started/'),'the bootstrap reads D1 marks, not the R2 prefix');
- const ids=journal().map(e=>e.id).sort();
- assert.ok(ids.includes('e-one')&&ids.includes('e-two'),'the stored events of the D1 marks are written under their own ids');
- assert.ok(!ids.some(id=>id.startsWith('baseline-started-')),'a legacy mark without an event and without a programme film writes no event, as in R2');
- assert.ok(!ids.includes('old-r2'),'the stale R2 mark is not revived');
+ const boot=await call('POST',undefined,env,'/api/events/bootstrap');
+ assert.equal(boot.status,200);
+ assert.deepEqual(await boot.json(),{ok:true,retired:true});
+ assert.ok(!prefixes.includes('started/'),'retired bootstrap lists no R2 prefix');
+ assert.deepEqual(journal(),[],'retired bootstrap writes no journal Event');
+ assert.ok(!records.has('events/bootstrap.json'));
  assert.deepEqual(await (await call('GET',undefined,env)).json(),{ids:['legacy','one']},'GET reads D1; the R2 ghost is not listed');
  // GET /api/started and GET /api/events write nothing
  puts=[];await call('GET',undefined,env);await call('GET',undefined,env,'/api/events');assert.deepEqual(puts,[],'read routes write nothing');
