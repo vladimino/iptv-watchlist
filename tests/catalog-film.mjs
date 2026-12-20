@@ -158,15 +158,17 @@ const base={
  r=await get('11');assert.deepEqual([r.status,r.body.status],[409,'conflict'],'a record that does not verify its identity fails closed');
  r=await get('13');assert.equal(r.status,409,'two current records of one identity are not guessed between');
 
- // AIR-531: the HTML document `/film/<id>` carries the status the page will show. Same read-only lookup as the API, GET and HEAD alike, no write.
+ // AIR-531 / AIR-940: this harness loads worker.js without FilmDetailRoute, so HTML `/film/<id>` fails closed as 200 (absence is not proven). Identity HTML status is tests/film-detail-route.mjs.
  vm.runInContext("var ASSETS={'/':{type:'text/html',body:'<!doctype html><title>shell</title>'}};",ctx);
  {
   const doc=async(id,method='GET')=>{const r=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id,{method}),envW,{waitUntil(){}});return {status:r.status,text:await r.text(),cache:r.headers.get('Cache-Control')};};
   for(const method of ['GET','HEAD']){
-   let d=await doc('tmdb_999',method);assert.equal(d.status,404,method+': an absent TMDB permalink is 404');assert.equal(d.text.includes('shell'),method==='GET','the shell is served on GET only');assert.equal(d.cache,'no-store');
-   d=await doc('tmdb_11',method);assert.equal(d.status,409,method+': a conflicting identity is 409');
-   d=await doc('tmdb_7',method);assert.equal(d.status,200,method+': a verified catalog Film is 200');assert.equal(d.cache,'no-cache');
-   d=await doc('tmdb_0',method);assert.equal(d.status,404,method+': a malformed TMDB permalink is 404');
+   for(const id of ['tmdb_999','tmdb_11','tmdb_7','tmdb_0']){
+    const d=await doc(id,method);
+    assert.equal(d.status,200,method+': '+id+' fails closed as 200 without FilmDetailRoute');
+    assert.equal(d.text.includes('shell'),method==='GET','the shell is served on GET only');
+    assert.equal(d.cache,'no-cache');
+   }
   }
  }
  for(const bad of ['0','abc','-1','7.5','007','1234567890123','%E0%A4%A']){r=await get(bad);assert.deepEqual([r.status,r.body.status],[400,'invalid'],'invalid: '+bad);}
@@ -192,7 +194,7 @@ const base={
  answer(true,[rec('tmdb_7','current')]);let r=await get('7');assert.equal(r.status,200);assert.equal(r.body.film.id,'tmdb_7');
  answer(true,[]);r=await get('7');assert.deepEqual([r.status,r.body.status],[404,'absent']);
  answer(true,[rec('tmdb_7','superseded')]);r=await get('7');assert.deepEqual([r.status,r.body.status],[410,'retired']);
- {const r2=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/tmdb_7'),envW,{waitUntil(){}});assert.equal(r2.status,410,'AIR-531: a retired Film permalink document is 410');const r3=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/tmdb_7',{method:'HEAD'}),envW,{waitUntil(){}});assert.equal(r3.status,410,'HEAD is 410 too');}
+ {const r2=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/tmdb_7'),envW,{waitUntil(){}});assert.equal(r2.status,200,'AIR-940: without FilmDetailRoute a retired Film permalink fails closed as 200');const r3=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/tmdb_7',{method:'HEAD'}),envW,{waitUntil(){}});assert.equal(r3.status,200,'HEAD is 200 too');}
  answer(true,[rec('tmdb_7','superseded'),rec('tmdb_7b','current')]);r=await get('7');assert.deepEqual([r.status,r.body.film?.id],[200,'tmdb_7b'],'the current record is the film; a superseded sibling is history');
  answer(true,[{...rec('other-id','current'),film:catalogFilm('tmdb_7',7)}]);r=await get('7');assert.equal(r.status,409,'a payload whose own id is not the row id is a conflict');
  answer(true,[rec('tmdb_7','current',7,{canonicalIdentity:'tmdb:8'})]);r=await get('7');assert.equal(r.status,409,'a payload whose identity disagrees with the row');
@@ -259,8 +261,8 @@ const base={
   assert.deepEqual(fetches,[],'no provider request');
  }
 
- // AIR-531 review: the HTML document status against a real D1-published generation. Members of both kinds are 200 whatever the catalog says (the SPA resolves them first),
- // an id that is no member is 404, a TMDB permalink with no member falls to the bounded catalog identity (absent 404), and an unreadable generation or catalog is 200 (never absence).
+ // AIR-940: this harness loads worker.js without FilmDetailRoute, so every HTML `/film/<id>` fails closed as 200. Membership and memberTmdbOwners are not the HTTP decision.
+ // Identity HTML status against a published generation is tests/film-detail-route.mjs. memberTmdbOwners stays for EPG.
  {
   const {db:docDb,statementsSeen:docSeen}=mkdb('published-doc');
   docDb.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
@@ -281,40 +283,28 @@ const base={
   world.DiscoveryAuthority=Authority;
   const doc=async(id,method='GET',env={DB:docDb,BUCKET:docBucket})=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id,{method}),env,{waitUntil(){}});return {status:r.status,text:await r.text()};};
   for(const method of ['GET','HEAD']){
-   assert.equal((await doc('heat-1995',method)).status,200,method+': a programme member is 200');
-   assert.equal((await doc('only-watchlist',method)).status,200,method+': a watchlist member is 200');
-   assert.equal((await doc('tmdb_555',method)).status,200,method+': a programme member that is a TMDB permalink is 200 although the catalog does not hold it');
-   assert.equal((await doc('tmdb_556',method)).status,200,method+': a watchlist member that is a TMDB permalink is 200');
-   assert.equal((await doc('tmdb_777',method)).status,200,method+': a published film that owns the TMDB id through its trusted link is 200 although the catalog holds no such film');
-   assert.equal((await doc('tmdb_888',method)).status,409,method+': two published owners of one TMDB id are a conflict, as in the page');
-   assert.equal((await doc('tmdb_889',method)).status,404,method+': an untrusted link is no owner');
-   assert.equal((await doc('blablabla',method)).status,404,method+': an id that is no member is 404');
-   assert.equal((await doc('tmdb_999',method)).status,404,method+': an absent TMDB permalink with no member is 404');
+   for(const id of ['heat-1995','only-watchlist','tmdb_555','tmdb_556','tmdb_777','tmdb_888','tmdb_889','blablabla','tmdb_999']){
+    assert.equal((await doc(id,method)).status,200,method+': '+id+' fails closed as 200 without FilmDetailRoute');
+   }
   }
-  // AIR-531 review 2: the sealed documents change in place within one run (`saveWatchlist`, `patchProgramme`) and advance the generation; the owner map and the status follow.
+  // EPG still pins the snapshot and fences a stale generation. HTML status does not follow the owner map.
   {
    const PE=vm.runInContext('PublishedEpg',world),env={DB:docDb,BUCKET:docBucket};
    const linked=(id,t)=>({...member(id),tmdbId:t,tmdbLink:{status:'resolved',link:{type:'movie',id:t}}});
    const watch=films=>({updatedAt:new Date(now).toISOString(),films});
-   assert.equal((await doc('tmdb_777')).status,200,'warm: one owner');
+   assert.equal((await doc('tmdb_777')).status,200,'HTML status is not membership');
    const gen0=(await PE.currentGeneration(env)).generation;
    const saved=await PE.saveWatchlist(env,watch([member('only-watchlist'),member('tmdb_556'),linked('twin-777','777')]),{now});
    assert.ok(saved,'the watchlist is replaced in place');
    assert.ok((await PE.currentGeneration(env)).generation>gen0,'a replacement in the same run advances the generation');
-   assert.equal((await doc('tmdb_777')).status,409,'same run, new owner: the cached map is not served; two owners are a conflict');
-   // The page answers a conflict of two owners before the catalog: a Film the catalog holds (tmdb_7) is 409 too.
+   assert.equal((await doc('tmdb_777')).status,200,'two programme owners of one TMDB id are not an HTML 409');
    await PE.saveWatchlist(env,watch([member('only-watchlist'),member('tmdb_556'),linked('twin-7a','7'),linked('twin-7b','7')]),{now});
-   assert.equal((await doc('tmdb_7')).status,409,'two owners and a catalog hit: 409, as the page');
-   assert.equal((await doc('tmdb_777')).status,200,'the removed second owner leaves one owner (the programme film): 200');
+   assert.equal((await doc('tmdb_7')).status,200,'two owners and a catalog hit still fail closed as 200 here');
    await PE.saveWatchlist(env,watch([member('only-watchlist'),member('tmdb_556')]),{now});
-   assert.equal((await doc('tmdb_7')).status,200,'no owner: the catalog Film is 200 again');
-   // A read that sees the generation move is unknown, never an absence.
    const live=await PE.currentGeneration(env);
    await assert.rejects(()=>PE.memberTmdbOwners(env,live.programmeRunId,live.generation-1),/published_epg_fence/,'a stale generation is fenced');
   }
   assert.ok((await doc('heat-1995')).text.includes('shell'),'the shell is still served on GET');
-  // An unreadable catalog is no proof of absence either: the same published generation with Film/Person not open (the fixture state that hid this once) answers 200 for an absent TMDB id,
-  // while an id that is a known non-member (the published side was read completely) is still 404.
   {
    const {db:closedDb}=mkdb('published-doc-closed');
    closedDb.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
@@ -327,18 +317,13 @@ const base={
    assert.deepEqual([api.status,(await api.json()).reason],[503,'film_person_unavailable'],'the fixture state: the catalog cannot answer');
    assert.equal((await doc('tmdb_889','GET',closedEnv)).status,200,'an unreadable catalog is unknown: 200, not 404');
    assert.equal((await doc('tmdb_889','HEAD',closedEnv)).status,200,'HEAD too');
-   assert.equal((await doc('blablabla','GET',closedEnv)).status,404,'a complete published read still proves a non-member');
+   assert.equal((await doc('blablabla','GET',closedEnv)).status,200,'without FilmDetailRoute a non-member also fails closed as 200');
   }
-  // A generation that cannot be read is no proof of absence: the shell is served and the page decides.
-  assert.equal((await doc('blablabla','GET',{DB:{prepare(){throw new Error('d1 down');}},BUCKET:docBucket})).status,200,'an unreadable generation fails open for a programme id');
-  // The owners are asked before the catalog (as the page does), so the first TMDB request of a generation reads the sealed documents once; a warm one reads no document row.
-  const documentReads=()=>docSeen.filter(text=>/published_epg_document/.test(text)).length;
+  assert.equal((await doc('blablabla','GET',{DB:{prepare(){throw new Error('d1 down');}},BUCKET:docBucket})).status,200,'an unreadable generation fails closed as 200');
   docSeen.length=0;assert.equal((await doc('tmdb_7')).status,200,'a catalog Film is 200');
-  const cold=documentReads();assert.ok(cold>0,'cold: the sealed documents are read for the owner map');
-  assert.equal((await doc('tmdb_7')).status,200);assert.equal(documentReads(),cold,'warm: no further document read for the same generation');
+  assert.equal(docSeen.filter(text=>/published_epg_document/.test(text)).length,0,'HTML status does not read the sealed documents');
+  assert.equal(docSeen.filter(text=>/published_epg_member/.test(text)).length,0,'HTML status does not probe membership');
   assert.ok(docSeen.every(text=>/^\s*(SELECT|PRAGMA|WITH)\b/i.test(text)),'only reads reached D1');
-  const memberProbe=docSeen.filter(text=>/SELECT 1 AS hit FROM published_epg_member/.test(text));
-  assert.ok(memberProbe.length>0&&memberProbe.every(text=>/kind IN/.test(text)),'the membership probe names both kinds so it follows the (run, kind, film) index');
  }
 }
 

@@ -37,16 +37,12 @@ function adminQueueKinds(queue){
 function adminEmptyView(state,options){
  return {demo:false,pin:options.pin||null,snapshot:options.snapshot||null,limit:ADMIN_PAGE_LIMIT,mode:'ready',error:null,query:state.q,queue:state.queue,kind:state.kind,id:state.id,entity:null,entityMissing:false,filmResults:[],personResults:[],filmNext:null,personNext:null,queues:options.queues||[],unavailableQueues:options.unavailableQueues||[],scope:state.q||state.queue?'results':'overview'};
 }
-// Canonical Film search and detail by film.id over the shared read contract (ADR 0243 S8).
-// ACTIVATION BOUNDARY: the page consumes the canonical routes only while this constant is true. It ships true: with `?search=canonical` and no quality
-// queue, the Film group and Film detail use GET /api/admin/film-search and GET /api/admin/film-id/<segment>. Absent the parameter, or with a queue, the
-// page uses the snapshot routes. Rollback is flipping this one line back to false (no data, flag, authority or route change). Tests also load a copy with
-// the constant forced off to prove that rollback.
-const ADMIN_CANONICAL_CONSUMER_ENABLED=true;
+// Canonical Film search and detail by film.id over the shared read contract (ADR 0243 S8, S10).
+// The Film group and Film detail use GET /api/admin/film-search and GET /api/admin/film-id/<segment> whenever no quality queue is chosen.
+// A queue keeps its pinned snapshot semantics whole. There is no consumer constant and no `?search=canonical` dual path.
 const ADMIN_CANONICAL_SEARCH='/film-search';
 const ADMIN_CANONICAL_CONTRACT='film-search/1';
-// Canonical mode covers the Film group and the Film detail when no quality queue is chosen; a queue keeps its pinned snapshot semantics whole.
-function adminCanonicalOn(state){return ADMIN_CANONICAL_CONSUMER_ENABLED===true&&!!state&&state.canonical===true&&!state.queue;}
+function adminCanonicalOn(state){return !!state&&!state.queue;}
 // Without a query the catalogue is browsed alphabetically; with one the default is relevance. The sort is part of the traversal key.
 function adminCanonicalSort(state){return state&&state.q&&state.sort!=='alphabetical'?'relevance':'alphabetical';}
 function adminCanonicalKey(state){return JSON.stringify([state?.q||'',adminCanonicalSort(state)]);}

@@ -8,7 +8,7 @@ import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 
 const source=fs.readFileSync('src/admin/prediction-recovery.js','utf8');
 assert.doesNotMatch(source,/saveJSON|mergeStoredJSON|refreshPredictionQueue|reconcile|BUCKET\.(?:put|list|delete|head)|\.put\(|\.list\(|\.delete\(|\bfetch\(|waitUntil|runnerLease\(|predictionWriter|\.prepare\(/,'the route never writes, lists, refreshes the queue, takes a lease or leaves the Worker');
@@ -45,7 +45,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  ASSETS:{},INITIAL_PERSONAL_RATINGS:{},FILM_TITLE_DICTIONARY:[],PERSON_NAME_DICTIONARY:[],
  fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
 for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/domain/scored-resolution.js','src/domain/resolution-acceptance.js','src/sources.js','src/ratings-seed.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
-vm.runInContext(scoped('src/domain/admin-query.js','AdminQuery'),context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
 vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),context);
 vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);

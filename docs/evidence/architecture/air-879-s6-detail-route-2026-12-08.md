@@ -2,7 +2,7 @@
 
 Scope: [ADR 0243](../../adr/0243-canonical-film-search-and-read-contract.md) decisions 5, 7, 8 and 10, slice S6
 ([AIR-879](https://trello.com/c/fq8OS7A9)). The deliverable is the dark contract in `src/film-detail-route.js` specified in
-[Film search](../../reference/domain/film-search.md#canonical-detail-route-contract-air-879-s6-dark-not-reachable): it is not wired
+[Film search](../../reference/domain/film-search.md#canonical-detail-route-contract-air-879-s6): it is not wired
 to any route, imports nothing new into the bundle, and changes no live behaviour. Registration and any consumer emitting
 `/film/<film.id>` remain a separately approved activation slice (decision 8).
 

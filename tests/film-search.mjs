@@ -69,39 +69,41 @@ assert.deepEqual(search.normalizeFilmSearchNames(null), []);
 assert.equal(search.FILM_SEARCH_MAX_TOKENS, 8);
 assert.equal(search.FILM_SEARCH_SUBSTRING_MIN, 3);
 
-// The module is the product fold of the existing private folds, byte for byte, and is separate from the Finds suppression key.
+// AIR-940 (S10): Main and Admin call the module; there is no second Latin NFD fold. Finds suppression stays a distinct key.
 const read = file => fs.readFileSync(new URL('../' + file, import.meta.url), 'utf8');
-const appFold = new Function(`${read('public/app.js').match(/^function normalizeSearch\(value\)\{[^\n]*\}$/m)[0]}\nreturn normalizeSearch;`)();
-const adminFold = new Function(`${read('src/domain/admin-query.js').match(/^function fold\(value\) \{[\s\S]*?\n\}$/m)[0]}\nreturn fold;`)();
+assert.match(read('public/app.js'), /^function normalizeSearch\(value\)\{return FilmSearch\.normalizeFilmSearchText\(value\);\}$/m, 'Main normalizeSearch is the shared fold');
+assert.match(read('public/app.js'), /^const normalizeTitle=normalizeSearch;$/m, 'normalizeTitle is the same alias');
+assert.match(read('src/domain/admin-query.js'), /^import \{normalizeFilmSearchText as fold\} from '\.\/film-search\.js';$/m, 'Admin fold is the shared import');
+assert.doesNotMatch(read('public/app.js'), /\.normalize\('NFD'\)/, 'app.js has no private Latin NFD fold');
+assert.doesNotMatch(read('src/domain/admin-query.js'), /\.normalize\('NFD'\)/, 'admin-query has no private Latin NFD fold');
 const findsKey = new Function(`${read('src/worker.js').match(/^const findsTitleKey=[^\n]*;$/m)[0]}\nreturn findsTitleKey;`)();
 const corpus = [
   ...fixture.normalize.map(row => row.in),
   'Zażółć', 'ŁÓDŹ', 'Ǆ', 'ǅ', 'ß', 'Straße', 'Æon', 'ÀÉÎÕÜ', 'àéîõü', 'İ', 'ı', 'ǀ', '—', '«Ёлки-Палки»', 'Ё Ё', 'ёё', 'ЁЁ', 'Ёж и Ёрш', 'Šmejkal', 'Čapek', 'Ñandú',
   'Hello\tWorld\n', '  a  b  ', '1,000', '３Ｄ', 'Ⅻ', 'x\u0000y', 'έ', 'é̂', '🎬 Кино', 'a_b', "Rock 'n' Roll",
 ];
-for (const value of corpus) {
-  assert.equal(search.normalizeFilmSearchText(value), appFold(value), `app.js normalizeSearch ${JSON.stringify(value)}`);
-  assert.equal(search.normalizeFilmSearchText(value), adminFold(value), `admin-query fold ${JSON.stringify(value)}`);
-}
+for (const value of corpus) assert.equal(typeof search.normalizeFilmSearchText(value), 'string', `fold stays total ${JSON.stringify(value)}`);
 // Different questions, different keys: these inputs separate the Finds suppression key from the search fold; the equal set shows where they coincide.
 for (const value of fixture.findsSuppressionDiffers) assert.notEqual(findsKey(value), search.normalizeFilmSearchText(value), `findsTitleKey differs ${JSON.stringify(value)}`);
 for (const value of ['Ёлки–Палки!', 'Dr. Strangelove…', 'The  Raid: Redemption', '28 дней спустя', 'Sci-Fi/Horror', 'Йорк']) assert.equal(findsKey(value), search.normalizeFilmSearchText(value), `findsTitleKey coincides ${JSON.stringify(value)}`);
 assert.notEqual(findsKey('Amélie'), search.normalizeFilmSearchText('Amélie'), 'findsTitleKey keeps diacritics: it is a different key and stays in Finds');
 assert.equal(findsKey('Amélie'), 'amélie');
 
-// Inert delivery: no runtime path imports the module, and the build does not serve it yet (S2/S5 and the consumer slices do).
+// S10 consumers: the page asset, AdminQuery, the index builder and the search reader. The module stays import-free so it can be scoped.
 const importers = [];
 for (const dir of ['src', 'public']) {
   const walk = path => fs.readdirSync(path, {withFileTypes: true}).forEach(entry => {
     const full = path + '/' + entry.name;
     if (entry.isDirectory()) return walk(full);
-    if (/\.(m?js|html)$/.test(entry.name) && full !== 'src/domain/film-search.js' && full !== 'src/domain/film-search-index.js' && full !== 'src/film-search-reader.js' && /film-search\.js/.test(fs.readFileSync(new URL('../' + full, import.meta.url), 'utf8'))) importers.push(full);
+    if (/\.(m?js|html)$/.test(entry.name) && full !== 'src/domain/film-search.js' && /film-search\.js/.test(fs.readFileSync(new URL('../' + full, import.meta.url), 'utf8'))) importers.push(full);
   });
   walk(dir);
 }
-assert.deepEqual(importers, [], 'S1 does not switch any consumer; the only importers are the inert S2 builder (src/domain/film-search-index.js, itself imported only by the inert seam src/film-search-index-writer.js, which nothing imports: tests/film-search-index-writer.mjs) and the dark, unrouted S5a reader (src/film-search-reader.js, AIR-809; imported by no runtime path: tests/film-search-reader.mjs)');
-// AIR-808 S3.2b: the Worker bundle scopes the pure normalizer ONLY as the dependency of the index builder the fenced Film writers call (inert while the index tables are absent); no route, page or public asset serves it (the importer scan above).
-assert.equal((read('build.mjs').match(/film-search\.js/g) || []).length, 1, 'the bundle names the normalizer exactly once, as a scoped dependency of the index builder');
+assert.deepEqual(importers.sort(), ['public/index.html', 'src/domain/admin-query.js', 'src/domain/film-search-index.js', 'src/film-search-reader.js'].sort(), 'the named runtime consumers of the fold filename');
+const buildHits = read('build.mjs').match(/film-search\.js/g) || [];
+assert.ok(buildHits.length >= 3, 'the bundle serves the browser asset, scopes FilmSearch and injects the AdminQuery fold');
+assert.match(read('build.mjs'), /assets\['\/film-search\.js'\]/);
+assert.match(read('public/index.html'), /<script src="\/film-search\.js"><\/script>/);
 assert.equal(/^\s*import\s/m.test(read('src/domain/film-search.js')), false, 'the module stays import-free so it can be scoped');
 
 console.log('film-search: ok');

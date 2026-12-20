@@ -5,13 +5,13 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {createHash,webcrypto} from 'node:crypto';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 
 const source=fs.readFileSync('src/admin/read.js','utf8');
 assert.doesNotMatch(source,/loadJSON|saveJSON|recoverStopEvents|enrichmentView|BUCKET\.(?:put|list|delete|head)|\.put\(|\.list\(|\.delete\(|\bfetch\(|waitUntil|resolver-lease|resolver-continuation|discovery-latest|discovery-resolution|discovered-films|enrichment\/|get\('programme\.json'|\.prepare\(/,'the admin read never writes, lists, falls back or reaches another store');
 assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname\.startsWith\('\/api\/admin\/'\)\)return await adminReadRoute\(request,env,url\)/);
 const build=fs.readFileSync('build.mjs','utf8');
-assert.match(build,/scoped\('src\/domain\/admin-query\.js','AdminQuery'\)/);
+assert.match(build,/scopedImports\('src\/domain\/admin-query\.js','AdminQuery','const \{normalizeFilmSearchText:fold\}=FilmSearch;'\)/);
 assert.match(build,/src\/admin\/read\.js/);
 assert.ok(build.indexOf('src/admin/read.js')<build.indexOf("src/worker.js','utf8'));"),'the read module is loaded before the Worker entry');
 
@@ -44,7 +44,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  PERSON_NAME_DICTIONARY:[{id:'director/alex-brewer',original:'Alex Brewer',name:'Алекс Брюэр',aliases:[],status:'verified',verification_basis:'user_supplied',source_url:null}],
  fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
 for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
-vm.runInContext(scoped('src/domain/admin-query.js','AdminQuery'),context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);
 vm.runInContext(source,context);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),context);
@@ -108,34 +108,32 @@ assert.equal(queue('person','localization-conflict'),1);
 assert.equal(r.body.queues.some(item=>item.code==='fingerprint-not-current'||item.code==='prediction-not-current'),false);
 const pin=r.body.pin;
 
-// 2. Search: a projection, not the programme record.
+// 2. Catalogue Film search without a queue is refused (AIR-940). The Film record is still the projection, not the programme record.
+gets=[];
 r=await call('/api/admin/films?q=mayday');
+assert.equal(r.status,400);assert.equal(r.body.error,'invalid_query');
+assert.deepEqual(gets,[],'leftover catalogue snapshot search does not read the snapshot');
+r=await call('/api/admin/films/film:H11k');
 assert.equal(r.status,200);
 assert.equal(r.body.pin,pin);
-assert.equal(r.body.limit,25);assert.equal(r.body.query,'mayday');assert.equal(r.body.queue,null);assert.equal(r.body.nextCursor,null);
-assert.equal(r.body.items.length,1);
-const mayday=r.body.items[0];
+assert.equal(r.body.kind,'film');
+const mayday=r.body.item;
 assert.equal(mayday.id,'film:H11k');assert.equal(mayday.storedId,'H11k');assert.equal(mayday.canonicalIdentity,'tmdb:1137844');
 assert.equal(mayday.preferred,'Мэйдэй');assert.equal(mayday.originalTitle,'Mayday');assert.equal(mayday.year,2026);
 assert.equal(mayday.localization.status,'reviewed');assert.equal(mayday.identity.status,'resolved');assert.equal(mayday.metadata.status,'fresh');
 assert.deepEqual(mayday.externalIds.map(item=>[item.scheme,item.value,item.trusted]),[['letterboxd','H11k',true],['tmdb','1137844',true]]);
-assert.equal(mayday.rank,2);assert.equal(mayday.collision,false);
 for(const key of ['fingerprint','prediction','predictionHistory','shows','synopsis','directors','actors'])assert.equal(Object.hasOwn(mayday,key),false,key+' is not on the record');
-r=await call('/api/admin/films?q=1137844');assert.equal(r.body.items[0].rank,0,'external id rank');
-r=await call('/api/admin/films?q=словарный');
-assert.equal(r.body.items[0].id,'film:d5');assert.equal(r.body.items[0].localization.status,'reviewed');assert.equal(r.body.items[0].preferred,'Словарный фильм');
-r=await call('/api/admin/films?q='+encodeURIComponent('прокатное'));
-assert.equal(r.body.items[0].storedId,'d5');
-assert.ok(r.body.items[0].aliases.some(alias=>alias.value==='Прокатное имя'&&alias.provenance.source==='programme'));
-assert.ok(r.body.items[0].aliases.some(alias=>alias.value==='Из словаря'&&alias.provenance.source==='dictionary'));
-r=await call('/api/admin/films?q=другое');
-assert.equal(r.body.items[0].id,'film:e6');assert.equal(r.body.items[0].epgTitle,'Другое название');
-assert.ok(r.body.items[0].aliases.some(alias=>alias.value==='Другое название'&&alias.provenance.source==='epg'));
-r=await call('/api/admin/films?q=conflict');
-assert.deepEqual(r.body.items[0].localizationConflicts,[{value:'Конфликт',source:'dictionary',reason:'owner_kept',authority:'owner'}]);
-r=await call('/api/admin/films?q=blank');
-assert.equal(r.body.items[0].identity.status,'unresolved');assert.equal(r.body.items[0].localization.status,'missing');assert.equal(r.body.items[0].metadata.status,'missing');assert.equal(r.body.items[0].canonicalIdentity,null);
-r=await call('/api/admin/films?q=нет такого');assert.equal(r.status,200);assert.deepEqual(r.body.items,[]);assert.equal(r.body.nextCursor,null);
+r=await call('/api/admin/films/film:d5');
+assert.equal(r.body.item.localization.status,'reviewed');assert.equal(r.body.item.preferred,'Словарный фильм');
+assert.ok(r.body.item.aliases.some(alias=>alias.value==='Прокатное имя'&&alias.provenance.source==='programme'));
+assert.ok(r.body.item.aliases.some(alias=>alias.value==='Из словаря'&&alias.provenance.source==='dictionary'));
+r=await call('/api/admin/films/film:e6');
+assert.equal(r.body.item.epgTitle,'Другое название');
+assert.ok(r.body.item.aliases.some(alias=>alias.value==='Другое название'&&alias.provenance.source==='epg'));
+r=await call('/api/admin/films/film:c4');
+assert.deepEqual(r.body.item.localizationConflicts,[{value:'Конфликт',source:'dictionary',reason:'owner_kept',authority:'owner'}]);
+r=await call('/api/admin/films/film:b3');
+assert.equal(r.body.item.identity.status,'unresolved');assert.equal(r.body.item.localization.status,'missing');assert.equal(r.body.item.metadata.status,'missing');assert.equal(r.body.item.canonicalIdentity,null);
 
 // 3. People: dictionary, provisional cache, missing; role ids with a slash in the detail path.
 r=await call('/api/admin/people?q=sol');
@@ -165,26 +163,26 @@ r=await call('/api/admin/people?queue=identity-unresolved');assert.equal(r.statu
 r=await call('/api/admin/films?queue=fingerprint-not-current');assert.equal(r.status,400);assert.equal(r.body.error,'queue_unavailable');
 r=await call('/api/admin/films?queue=prediction-not-current');assert.equal(r.status,400);assert.equal(r.body.error,'queue_unavailable');
 
-// 5. Limit: omitted is 25, present must be an integer 1-25, and the library is not reached otherwise.
+// 5. Limit: omitted is 25, present must be an integer 1-25, and the library is not reached otherwise. Film collection paging is queue listing.
 gets=[];
-r=await call('/api/admin/films?q=beacon');assert.equal(r.body.items.length,25);assert.equal(r.body.limit,25);assert.equal(typeof r.body.nextCursor,'string');
-for(const value of ['0','26','1.5','abc','','-1','25.0','+5',' 5']){gets=[];r=await call('/api/admin/films?q=beacon&limit='+encodeURIComponent(value));assert.equal(r.status,400,value);assert.equal(r.body.error,'invalid_limit');assert.deepEqual(gets,[],'no read for limit '+JSON.stringify(value));}
-r=await call('/api/admin/films?q=beacon&limit=1');assert.equal(r.body.items.length,1);
-r=await call('/api/admin/films?q=beacon&limit=25');assert.equal(r.body.items.length,25);
+r=await call('/api/admin/films?queue=localization-missing');assert.equal(r.body.items.length,2);assert.equal(r.body.limit,25);assert.equal(r.body.nextCursor,null);
+for(const value of ['0','26','1.5','abc','','-1','25.0','+5',' 5']){gets=[];r=await call('/api/admin/films?queue=localization-missing&limit='+encodeURIComponent(value));assert.equal(r.status,400,value);assert.equal(r.body.error,'invalid_limit');assert.deepEqual(gets,[],'no read for limit '+JSON.stringify(value));}
+r=await call('/api/admin/films?queue=localization-missing&limit=1');assert.equal(r.body.items.length,1);
+r=await call('/api/admin/films?queue=localization-missing&limit=25');assert.equal(r.body.items.length,2);
 const walked=[];let cursor=null,pages=0;
-do{r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pin)+(cursor?'&cursor='+encodeURIComponent(cursor):''));assert.equal(r.status,200,JSON.stringify(r.body));walked.push(...r.body.items.map(item=>item.id));cursor=r.body.nextCursor;pages++;}while(cursor);
-assert.equal(pages,6);assert.equal(new Set(walked).size,30);
-assert.deepEqual(walked.slice(0,3),['film:p00','film:p01','film:p02'],'rank, then id');
-r=await call('/api/admin/films?q=beacon&cursor=garbage');assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor');assert.equal(Object.hasOwn(r.body,'items'),false);
-r=await call('/api/admin/films?q=beacon&cursor='+encodeURIComponent('~'+'x'.repeat(4000)));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor');
-r=await call('/api/admin/films?q=beacon&limit=5');const first=r.body.nextCursor;
-r=await call('/api/admin/films?q=beacon&limit=4&cursor='+encodeURIComponent(first));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','another limit');
-r=await call('/api/admin/films?q=маяк&limit=5&cursor='+encodeURIComponent(first));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','another query');
+do{r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pin)+(cursor?'&cursor='+encodeURIComponent(cursor):''));assert.equal(r.status,200,JSON.stringify(r.body));walked.push(...r.body.items.map(item=>item.id));cursor=r.body.nextCursor;pages++;}while(cursor);
+assert.equal(pages,2);assert.deepEqual(walked,['film:b3','film:e6']);
+r=await call('/api/admin/films?queue=localization-missing&cursor=garbage');assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor');assert.equal(Object.hasOwn(r.body,'items'),false);
+r=await call('/api/admin/films?queue=localization-missing&cursor='+encodeURIComponent('~'+'x'.repeat(4000)));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor');
+r=await call('/api/admin/films?queue=localization-missing&limit=1');const first=r.body.nextCursor;
+r=await call('/api/admin/films?queue=localization-missing&limit=2&cursor='+encodeURIComponent(first));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','another limit');
+r=await call('/api/admin/films?q=blank&queue=localization-missing&limit=1&cursor='+encodeURIComponent(first));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','another query');
 
 // 6. Query validation at the HTTP boundary, before any read.
-for(const path of ['/api/admin/films','/api/admin/people','/api/admin/films?q=','/api/admin/films?q=%20%20','/api/admin/films?q='+'a'.repeat(201),'/api/admin/films?q=...']){gets=[];r=await call(path);assert.equal(r.status,400,path);assert.equal(r.body.error,'invalid_query',path);}
-assert.deepEqual(gets,SNAPSHOT_KEYS,'a query of punctuation only is refused by the library after the read');
-r=await call('/api/admin/films?q='+'a'.repeat(200)+'&limit=1');assert.equal(r.status,200,'200 characters are accepted');
+for(const path of ['/api/admin/films','/api/admin/people','/api/admin/films?q=','/api/admin/films?q=%20%20','/api/admin/films?q='+'a'.repeat(201),'/api/admin/films?q=...','/api/admin/films?q=mayday']){gets=[];r=await call(path);assert.equal(r.status,400,path);assert.equal(r.body.error,'invalid_query',path);assert.deepEqual(gets,[],'no snapshot read for leftover catalogue search '+path);}
+gets=[];r=await call('/api/admin/people?q=...');assert.equal(r.status,400);assert.equal(r.body.error,'invalid_query');
+assert.deepEqual(gets,SNAPSHOT_KEYS,'a Person query of punctuation only is refused by the library after the read');
+r=await call('/api/admin/films?q='+'a'.repeat(200)+'&queue=localization-missing&limit=1');assert.equal(r.status,200,'200 characters are accepted on a queue-scoped Film search');
 r=await call('/api/admin/films?q=beacon&pin=garbage');assert.equal(r.status,400);assert.equal(r.body.error,'invalid_pin');
 r=await call('/api/admin/films?q=beacon&pin='+encodeURIComponent('1|a|b'));assert.equal(r.status,400);assert.equal(r.body.error,'invalid_pin');
 r=await call('/api/admin/overview',{method:'POST'});assert.equal(r.status,405);assert.equal(r.body.error,'method_not_allowed');
@@ -192,42 +190,42 @@ r=await call('/api/admin/other');assert.equal(r.status,404);assert.equal(r.body.
 r=await call('/api/admin/');assert.equal(r.status,404);
 
 // 7. Stale pin: a changed titles.json, people.json or generation refuses the old pin and its cursors; no items are filled.
-seed();r=await call('/api/admin/films?q=beacon&limit=5');const pinA=r.body.pin,cursorA=r.body.nextCursor;
+seed();r=await call('/api/admin/films?queue=localization-missing&limit=1');const pinA=r.body.pin,cursorA=r.body.nextCursor;
 assert.equal(r.body.snapshot.programmeRunId,G1);
 etags.set('titles.json','titles-2');
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pinA));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');assert.equal(Object.hasOwn(r.body,'items'),false);
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pinA)+'&cursor='+encodeURIComponent(cursorA));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');
-r=await call('/api/admin/films?q=beacon&limit=5&cursor='+encodeURIComponent(cursorA));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','the cursor of an older titles version without a pin');
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pinA));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');assert.equal(Object.hasOwn(r.body,'items'),false);
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pinA)+'&cursor='+encodeURIComponent(cursorA));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');
+r=await call('/api/admin/films?queue=localization-missing&limit=1&cursor='+encodeURIComponent(cursorA));assert.equal(r.status,400);assert.equal(r.body.error,'stale_cursor','the cursor of an older titles version without a pin');
 r=await call('/api/admin/films/film:H11k?pin='+encodeURIComponent(pinA));assert.equal(r.status,409);
 r=await call('/api/admin/overview?pin='+encodeURIComponent(pinA));assert.equal(r.status,409);
-r=await call('/api/admin/films?q=beacon&limit=5');assert.equal(r.status,200);const pinB=r.body.pin;assert.notEqual(pinB,pinA);
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pinB)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200);assert.equal(r.body.items.length,5);
+r=await call('/api/admin/films?queue=localization-missing&limit=1');assert.equal(r.status,200);const pinB=r.body.pin;assert.notEqual(pinB,pinA);
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pinB)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200);assert.equal(r.body.items.length,1);
 etags.set('people.json','people-2');
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pinB));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin','people.json alone');
-r=await call('/api/admin/films?q=beacon&limit=5');const pinC=r.body.pin,cursorC=r.body.nextCursor;
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pinB));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin','people.json alone');
+r=await call('/api/admin/films?queue=localization-missing&limit=1');const pinC=r.body.pin,cursorC=r.body.nextCursor;
 records.set(POINTER,{phase:'published',programmeRunId:G2,publishedAt:iso(1)});etags.set(POINTER,'ptr-'+G2);
 records.set(programmeKey(G2),{...programmeOf(G2),updatedAt:iso(1)});etags.set(programmeKey(G2),'prog-'+G2);uploaded.set(programmeKey(G2),new Date(iso(1)));
 gets=[];
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pinC)+'&cursor='+encodeURIComponent(cursorC));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin','page 2 of generation A is not filled from generation B');
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pinC)+'&cursor='+encodeURIComponent(cursorC));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin','page 2 of generation A is not filled from generation B');
 assert.equal(gets.includes(programmeKey(G1)),false,'the old generation is not read once the pointer moved');
-r=await call('/api/admin/films?q=beacon&limit=5');assert.equal(r.status,200);assert.equal(r.body.snapshot.programmeRunId,G2);
+r=await call('/api/admin/films?queue=localization-missing&limit=1');assert.equal(r.status,200);assert.equal(r.body.snapshot.programmeRunId,G2);
 assert.equal(gets.includes('programme.json'),false,'root programme.json is never read');
-seed();r=await call('/api/admin/films?q=beacon&limit=5');const pinD=r.body.pin,cursorD=r.body.nextCursor;
+seed();r=await call('/api/admin/films?queue=localization-missing&limit=1');const pinD=r.body.pin,cursorD=r.body.nextCursor;
 etags.set(programmeKey(G1),'prog-rewritten');
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pinD)+'&cursor='+encodeURIComponent(cursorD));assert.equal(r.status,409,'a rewritten programme object of the same run id');
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pinD)+'&cursor='+encodeURIComponent(cursorD));assert.equal(r.status,409,'a rewritten programme object of the same run id');
 
 // 8. Skew is diagnostic: older dictionaries and missing clocks still return the page and the next page.
 seed();uploaded.set('titles.json',new Date(iso(-3)));
-r=await call('/api/admin/films?q=beacon&limit=5');assert.equal(r.status,200);assert.equal(r.body.snapshot.skew,true);assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_older']);
+r=await call('/api/admin/films?queue=localization-missing&limit=1');assert.equal(r.status,200);assert.equal(r.body.snapshot.skew,true);assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_older']);
 assert.equal(r.body.snapshot.titlesUpdatedAt,iso(-3));
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(r.body.pin)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200);assert.equal(r.body.items.length,5);
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(r.body.pin)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200);assert.equal(r.body.items.length,1);
 seed();uploaded.set('titles.json',new Date(iso(2)));uploaded.set('people.json',new Date(iso(3)));
 r=await call('/api/admin/overview');assert.deepEqual(r.body.snapshot.skewReasons,['titles_newer','people_newer']);
 seed();uploaded.delete('people.json');
-r=await call('/api/admin/films?q=beacon&limit=5');assert.equal(r.status,200);assert.deepEqual(r.body.snapshot.skewReasons,['timestamp_missing']);assert.equal(r.body.snapshot.peopleUpdatedAt,null);
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(r.body.pin)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200,'the pin matches on versions, not clocks');
+r=await call('/api/admin/films?queue=localization-missing&limit=1');assert.equal(r.status,200);assert.deepEqual(r.body.snapshot.skewReasons,['timestamp_missing']);assert.equal(r.body.snapshot.peopleUpdatedAt,null);
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(r.body.pin)+'&cursor='+encodeURIComponent(r.body.nextCursor));assert.equal(r.status,200,'the pin matches on versions, not clocks');
 seed();records.delete('titles.json');records.delete('people.json');
-r=await call('/api/admin/films?q=sol');assert.equal(r.status,200);assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_missing']);assert.equal(r.body.snapshot.titlesUpdatedAt,null);
+r=await call('/api/admin/films?queue=localization-missing');assert.equal(r.status,200);assert.deepEqual(r.body.snapshot.skewReasons,['dictionary_missing']);assert.equal(r.body.snapshot.titlesUpdatedAt,null);
 r=await call('/api/admin/people?q=sol');assert.equal(r.body.items[0].localization.status,'missing','no dictionary, no cache name');
 const absent=r.body.pin.split('|').map(decodeURIComponent);assert.equal(absent[4],'');assert.equal(absent[5],'','absent dictionaries carry empty versions in the pin');assert.equal(absent[6],'reviews-0','the review object is still present');
 r=await call('/api/admin/people?q=sol&pin='+encodeURIComponent(r.body.pin));assert.equal(r.status,200);
@@ -244,31 +242,31 @@ for(const [name,mutate] of [
  ['generation object of another run',()=>records.get(programmeKey(G1)).runId=G2],
 ]){
  seed();mutate();
- r=await call('/api/admin/films?q=beacon');
+ r=await call('/api/admin/films?queue=localization-missing');
  assert.equal(r.status,503,name);assert.equal(r.body.error,'programme_unavailable',name);assert.equal(Object.hasOwn(r.body,'items'),false);
  assert.equal(gets.includes('programme.json'),false,name+': root programme.json');
  assert.equal(gets.some(key=>key.startsWith('epg/generations/../')),false,name);
  assert.deepEqual(puts,[]);assert.equal(lists,0);
 }
 seed();const realGet=bucket.get;bucket.get=async()=>{throw new Error('R2 is down');};
-r=await call('/api/admin/films?q=beacon');assert.equal(r.status,503);assert.equal(r.body.error,'storage_unavailable');
+r=await call('/api/admin/films?queue=localization-missing');assert.equal(r.status,503);assert.equal(r.body.error,'storage_unavailable');
 bucket.get=realGet;
 
 // 10. The pointer moves between the two reads: one retry, then a failure that names the pin state.
 seed();
 records.set(programmeKey(G2),{...programmeOf(G2),updatedAt:iso(1)});etags.set(programmeKey(G2),'prog-'+G2);uploaded.set(programmeKey(G2),new Date(iso(1)));
 pointerSequence=[{body:{phase:'published',programmeRunId:G1},etag:'ptr-'+G1},{body:{phase:'published',programmeRunId:G2},etag:'ptr-'+G2}];
-r=await call('/api/admin/films?q=beacon&limit=5');
+r=await call('/api/admin/films?queue=localization-missing&limit=1');
 assert.equal(r.status,200,JSON.stringify(r.body)+' '+JSON.stringify(gets));assert.equal(r.body.snapshot.programmeRunId,G2);
 assert.deepEqual(gets,[POINTER,programmeKey(G1),POINTER,POINTER,programmeKey(G2),POINTER,'titles.json','people.json','admin/owner-reviews.json']);
 seed();records.set(programmeKey(G2),{...programmeOf(G2),updatedAt:iso(1)});etags.set(programmeKey(G2),'prog-'+G2);
 pointerSequence=[{body:{phase:'published',programmeRunId:G1},etag:'a'},{body:{phase:'published',programmeRunId:G2},etag:'b'},{body:{phase:'published',programmeRunId:G1},etag:'c'},{body:{phase:'published',programmeRunId:G2},etag:'d'}];
-r=await call('/api/admin/films?q=beacon&limit=5');assert.equal(r.status,503);assert.equal(r.body.error,'programme_unavailable');
+r=await call('/api/admin/films?queue=localization-missing&limit=1');assert.equal(r.status,503);assert.equal(r.body.error,'programme_unavailable');
 assert.equal(gets.filter(key=>key===POINTER).length,4,'two attempts, two pointer reads each');
 seed();records.set(programmeKey(G2),{...programmeOf(G2),updatedAt:iso(1)});etags.set(programmeKey(G2),'prog-'+G2);
 r=await call('/api/admin/overview');const pinE=r.body.pin;
 pointerSequence=[{body:{phase:'published',programmeRunId:G1},etag:'a'},{body:{phase:'published',programmeRunId:G2},etag:'b'},{body:{phase:'published',programmeRunId:G1},etag:'c'},{body:{phase:'published',programmeRunId:G2},etag:'d'}];
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pinE));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pinE));assert.equal(r.status,409);assert.equal(r.body.error,'stale_pin');
 seed();pointerSequence=[{body:{phase:'published',programmeRunId:G1},etag:'ptr-'+G1},{body:{phase:'published',programmeRunId:G1},etag:'ptr-rewritten'}];
 r=await call('/api/admin/overview');assert.equal(r.status,200,'a rewritten pointer of the same run retries once and succeeds');
 
@@ -278,22 +276,23 @@ seed();
 r=await call('/api/admin/overview');assert.equal(parses,6);
 assert.deepEqual(streams.consumed,SNAPSHOT_KEYS,'a cold read consumes every body');assert.deepEqual(streams.cancelled,[]);
 gets=[];parses=0;resetStreams();
-r=await call('/api/admin/films?q=beacon&limit=5');
+r=await call('/api/admin/films?queue=localization-missing&limit=1');
 assert.deepEqual(gets,SNAPSHOT_KEYS);assert.equal(parses,2,'only the two small pointer reads are parsed for a held tuple');
 assert.deepEqual(streams.consumed,[POINTER,POINTER],'the pointer bodies are read');
 assert.deepEqual(streams.cancelled,[programmeKey(G1),'titles.json','people.json','admin/owner-reviews.json'],'the reused bodies are cancelled, not left open');
 etags.set('titles.json','titles-3');records.set('titles.json',{...records.get('titles.json'),H11k:{tmdbId:'1137844',title:'Мэйдэй (кэш)',status:'provisional'}});
 gets=[];parses=0;resetStreams();
-r=await call('/api/admin/films?q=mayday');
+r=await call('/api/admin/films?queue=localization-missing');
 assert.deepEqual(gets,SNAPSHOT_KEYS);assert.equal(parses,3,'the two pointer reads and the changed dictionary; the programme body is reused');
 assert.deepEqual(streams.consumed,[POINTER,POINTER,'titles.json'],'the bumped dictionary is read');
 assert.deepEqual(streams.cancelled,[programmeKey(G1),'people.json','admin/owner-reviews.json'],'the unchanged bodies are cancelled');
-assert.equal(r.body.items[0].localization.status,'reviewed','the reviewed title still wins over a cached one');
+r=await call('/api/admin/films/film:H11k');
+assert.equal(r.body.item.localization.status,'reviewed','the reviewed title still wins over a cached one');
 gets=[];parses=0;resetStreams();
-r=await call('/api/admin/films?q=mayday');
+r=await call('/api/admin/films?queue=localization-missing');
 assert.deepEqual(streams.cancelled,[programmeKey(G1),'titles.json','people.json','admin/owner-reviews.json'],'the replaced projection is held under the new tuple');
 resetCache();gets=[];parses=0;resetStreams();
-r=await call('/api/admin/films?q=mayday');assert.equal(parses,6,'a fresh isolate parses every object');assert.deepEqual(streams.cancelled,[]);
+r=await call('/api/admin/films?queue=localization-missing');assert.equal(parses,6,'a fresh isolate parses every object');assert.deepEqual(streams.cancelled,[]);
 const scanned=fs.readFileSync('src/admin/read.js','utf8');
 assert.match(scanned,/await adminDiscardBody\(object\);return \{present:true,version:etag,etag,uploaded,body:cached\.body,reused:true\}/,'a cache hit cancels the fresh body before reusing the parse');
 
@@ -304,9 +303,9 @@ const parts=r.body.pin.split('|').map(decodeURIComponent);
 assert.equal(parts[2],createHash('sha256').update(JSON.stringify(records.get(POINTER))).digest('hex'));
 assert.equal(parts[3],createHash('sha256').update(JSON.stringify(records.get(programmeKey(G1)))).digest('hex'));
 const pinF=r.body.pin;
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pinF));assert.equal(r.status,200);
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pinF));assert.equal(r.status,200);
 records.set('titles.json',{...records.get('titles.json'),extra:{title:'x'}});
-r=await call('/api/admin/films?q=beacon&limit=5&pin='+encodeURIComponent(pinF));assert.equal(r.status,409,'a changed body with an empty etag is a new version');
+r=await call('/api/admin/films?queue=localization-missing&limit=1&pin='+encodeURIComponent(pinF));assert.equal(r.status,409,'a changed body with an empty etag is a new version');
 
 // 13. The page keeps the search in the URL contract: query and queue echo back, and an unknown route under /api/ still 404s.
 seed();r=await call('/api/admin/people?q=sol&queue=localization-provisional');assert.equal(r.status,200);assert.deepEqual(r.body.items.map(item=>item.id),['person:actor/mira-sol']);assert.equal(r.body.queue,'localization-provisional');

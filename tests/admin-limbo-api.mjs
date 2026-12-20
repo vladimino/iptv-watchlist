@@ -8,7 +8,7 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {createHash} from 'node:crypto';
-import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports,scopedReplacing} from '../scripts/bundle-scope.mjs';
 import * as DI from '../src/domain/discovery-observation-index.js';
 
 const source=fs.readFileSync('src/admin/limbo.js','utf8');
@@ -51,7 +51,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
 vm.runInContext(scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),context);
 for(const file of ['src/domain/film-person.js','src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
-vm.runInContext(scoped('src/domain/admin-query.js','AdminQuery'),context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
 vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),context);
 vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);

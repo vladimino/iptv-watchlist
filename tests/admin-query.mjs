@@ -2,22 +2,22 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {filmQueue, filmQueueCounts, filmQueueRecords, getFilm, getPerson, personQueue, personQueueCounts, personQueueRecords, searchFilms, searchPeople} from '../src/domain/admin-query.js';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 
 const source = fs.readFileSync('src/domain/admin-query.js', 'utf8');
-const sha256 = new Function(`${source.replaceAll('export function', 'function')}\nreturn sha256;`)();
+const sha256 = new Function(`${source.replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/m, '').replaceAll('export function', 'function')}\nreturn sha256;`)();
 for (const sample of ['', 'abc', 'ёжик', 'a'.repeat(80)]) {
   assert.equal(sha256(sample), createHash('sha256').update(sample).digest('hex'), sample);
 }
 const buildSource = fs.readFileSync('build.mjs', 'utf8');
 // The Worker script receives the library only as the AdminQuery namespace: none of its helpers becomes a global there.
 const workerBundle = buildSource.slice(buildSource.indexOf("writeAtomic('dist/server/index.js'"));
-assert.match(workerBundle, /scoped\('src\/domain\/admin-query\.js','AdminQuery'\)/);
+assert.match(workerBundle, /scopedImports\('src\/domain\/admin-query\.js','AdminQuery','const \{normalizeFilmSearchText:fold\}=FilmSearch;'\)/);
 assert.equal(workerBundle.includes("fs.readFileSync('src/domain/admin-query.js','utf8')+"), false);
-const scopedSource = scoped('src/domain/admin-query.js', 'AdminQuery');
+const scopedSource = scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;');
 const namespace = new Function(`${scopedSource}\nreturn AdminQuery;`)();
 assert.deepEqual(Object.keys(namespace).sort(), Object.keys(await import('../src/domain/admin-query.js')).sort(), 'the namespace lists every export of the module');
-assert.match(scopedSource, /^const AdminQuery=\(\(\)=>\{/);
+assert.match(scopedSource, /const AdminQuery=\(\(\)=>\{/);
 assert.doesNotMatch(scopedSource, /^export /m);
 assert.equal(fs.readFileSync('public/app.js', 'utf8').includes('admin-query'), false);
 assert.doesNotMatch(source, /\bfetch\b|BUCKET|cloudflare:|node:fs|film-person-reader|R2|D1/);

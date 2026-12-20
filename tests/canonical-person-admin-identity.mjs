@@ -109,7 +109,7 @@ assert.equal(splitRoute.recordId,splitId);
 assert.deepEqual(splitRoute.films.director.catalog,['tmdb:1'],'a split-minted holder filters by its director credits');
 assert.equal(splitRoute.bounded,false);
 const client=vm.createContext({Date,Intl,Set,Map,URL,Promise,console,fetch:async()=>{throw new Error('no network');},document:{querySelector:()=>null,querySelectorAll:()=>[]}});
-vm.runInContext(fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),client);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),client);
 vm.runInContext('body='+JSON.stringify(splitRoute)+';route={field:"directors",role:"director",id:'+JSON.stringify(splitId)+'};findsSource={personReader:{mode:"canonical",generation:'+splitRoute.generation+'}};',client);
 assert.deepEqual(JSON.parse(JSON.stringify(vm.runInContext('findsPersonAccepted(body,route).director',client))),['tmdb:1'],'the client accepts the server body for the minted split id');
 let claimReads=0;

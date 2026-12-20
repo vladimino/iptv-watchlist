@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const html=fs.readFileSync('public/index.html','utf8');
 const ratings=vm.runInNewContext(fs.readFileSync('src/ratings-seed.js','utf8')+'\nINITIAL_PERSONAL_RATINGS');
@@ -10,7 +11,7 @@ assert.match(html,/data-viewing="new"/);
 assert.match(html,/data-viewing="rewatch"/);
 
 const ctx=vm.createContext({Date,Intl,Set,Map});
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
 ctx.rated={id:'rated',title:'Фильм',original:'Film',aliases:[],year:2020,runtime:100,genres:['Драма'],directors:[],actors:[]};
 ctx.unrated={...ctx.rated,id:'unrated'};
 ctx.input={profile:null,films:{rated:{actualRating:3.5,prediction:null},unrated:{actualRating:null,prediction:{predictedRating:5}}}};

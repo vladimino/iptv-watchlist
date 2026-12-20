@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped as scopedAvailability} from '../scripts/bundle-scope.mjs';
-const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n';
+const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedAvailability('src/domain/film-search.js','FilmSearch')+'\n';
 
 const ctx=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams});
 vm.runInContext(AVAILABILITY_LIB+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);

@@ -1,6 +1,6 @@
 // The Admin page script (public/admin.js) with the client module, driven through its own render and event handlers over a small string-backed DOM.
 // It proves the DOM transitions of the canonical Film traversal: an empty first page that continues, a terminal empty page, the sort control that survives an empty group,
-// a query or order change while More is pending, a repeated Film, and exhaustion. Offline; the consumer constant is flipped in the loaded copy only.
+// a query or order change while More is pending, a repeated Film, and exhaustion. Offline. Leftover `?search=canonical` bookmarks still load the catalogue.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -11,7 +11,7 @@ const rows = real.body.items.filter(item => item.kind !== 'identity');
 assert.ok(rows.length >= 3, 'the fixture corpus supplies real Film rows');
 const env = (items, next) => ({contract: 'film-search/1', items, next: next || null, unavailable: [], workBound: false, indexLag: null, work: {}});
 
-const client = fs.readFileSync('src/admin/client.js', 'utf8').replace('const ADMIN_CANONICAL_CONSUMER_ENABLED=false;', 'const ADMIN_CANONICAL_CONSUMER_ENABLED=true;');
+const client = fs.readFileSync('src/admin/client.js', 'utf8');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 assert.notEqual(page.trim().slice(-12), 'startAdmin();', 'the page start is not run by the test');
 
@@ -140,4 +140,5 @@ await settle();
 assert.match(location.href, /sort=alphabetical/);
 assert.equal(count(), 1, 'only the first page of the new order is shown');
 assert.match(results, new RegExp(`data-admin-id="${(c.filmId || c.id)}"`), 'the row is the new order\'s');
+assert.doesNotMatch(location.href, /search=canonical/, 'the page no longer writes the leftover dual-path parameter');
 console.log('admin-canonical-page: ok');

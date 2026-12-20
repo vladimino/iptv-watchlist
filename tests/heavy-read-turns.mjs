@@ -53,7 +53,7 @@ const context=vm.createContext({
   });
  },
 });
-vm.runInContext(scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),context);
+vm.runInContext(scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedAvailability('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),context);
 const run=code=>vm.runInContext(code,context);
 const tickOver=()=>new Promise(resolve=>setImmediate(resolve));
 // Answer every open request except the ones `hold` keeps open, then let the page react.

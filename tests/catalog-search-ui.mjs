@@ -1,7 +1,7 @@
-// AIR-935 (ADR 0243 S7): the Main «Весь каталог» consumer. Three layers, all offline and over no network:
+// AIR-935 (ADR 0243 S7) / AIR-940 (S10): the Main «Весь каталог» surface. Three layers, all offline and over no network:
 //  1. the pure contract of public/catalog-search.js (request, location, presentation model, failure mapping, escaping);
 //  2. its controller over a fake DOM and a fake search route (debounce, sequential continuation, dedup, typed failures, stale cursor, no request storm);
-//  3. app.js with the controller wired in: the consumer switch ships on, a copy with the switch off still creates nothing, the programme grid, Finds and the people/plot scopes are untouched, a catalog card
+//  3. app.js with the controller wired in: the surface is ordinary Main search, a missing script still creates nothing, the programme grid, Finds and the people/plot scopes are untouched, a catalog card
 //     opens the canonical permalink and the return flow restores the catalog view.
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -16,28 +16,29 @@ const build=fs.readFileSync('build.mjs','utf8');
 const plain=value=>JSON.parse(JSON.stringify(value));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
-// ---- 0. the switch ships on and the page is wired for it ----------------------------------------------------------------------
-assert.match(moduleSource,/^ const CONSUMER=true;$/m,'the consumer switch ships on');
-assert.equal((moduleSource.match(/CONSUMER=/g)||[]).length,1,'one switch, no second way to turn the surface on');
+// ---- 0. the page is wired for the ordinary catalog surface (AIR-940: no consumer constant) -------------------------------------
+assert.doesNotMatch(moduleSource,/\bconst CONSUMER\b/,'the temporary consumer constant is retired');
 assert.match(html,/<div class="catalog-switch" id="catalog-switch" role="group" aria-label="Где искать" hidden>/,'the mode switch is hidden in the markup');
 assert.match(html,/<section class="catalog-search" id="catalog-search" hidden /,'the catalog section is hidden in the markup');
 assert.match(html,/<select data-catalog-sort aria-label="[^"]+"><\/select>/,'the catalog order options are built by the module, not by the page markup (the programme page keeps no relevance sort in its markup, AIR-626)');
+assert.ok(html.indexOf('/film-search.js')>0&&html.indexOf('/film-search.js')<html.indexOf('/app.js'),'the shared fold loads before app.js');
 assert.ok(html.indexOf('/catalog-search.js')>0&&html.indexOf('/catalog-search.js')<html.indexOf('/app.js'),'the module loads before app.js');
 assert.match(build,/assets\['\/catalog-search\.js'\]=\{body:fs\.readFileSync\('public\/catalog-search\.js','utf8'\)/,'the build serves the module');
-assert.match(app,/if\(typeof CatalogSearch==='undefined'\|\|!CatalogSearch\.CONSUMER\)return;/,'app.js creates nothing while the switch is off or the script is absent');
+assert.match(build,/assets\['\/film-search\.js'\]=\{body:scoped\('src\/domain\/film-search\.js','FilmSearch'\)/,'the build serves the shared fold');
+assert.match(app,/if\(typeof CatalogSearch==='undefined'\)return;/,'app.js creates nothing when the script is absent');
+assert.doesNotMatch(app,/CatalogSearch\.CONSUMER/,'app.js does not gate on a consumer constant');
 assert.doesNotMatch(app,/\/api\/catalog\/search/,'app.js never builds a search request itself: the controller is the only caller');
 assert.doesNotMatch(moduleSource,/\bfetch\(/,'the module only calls the injected fetch');
 assert.doesNotMatch(moduleSource,/XMLHttpRequest|sendBeacon|localStorage|sessionStorage|setInterval/,'no storage, no polling, no second transport');
 for(const rule of ['.workspace.is-catalog .results>:not(#catalog-search)','.catalog-switch[hidden]{display:none}','.catalog-search[hidden]{display:none}'])assert.ok(css.includes(rule),rule);
 
-function load(consumer=true){
+function load(){
  const ctx=vm.createContext({URL,URLSearchParams,AbortController,Promise,Set,Map,JSON,Object,Array,String,Number,Date,Error,setTimeout,clearTimeout});
- vm.runInContext(moduleSource.replace('const CONSUMER=true;',`const CONSUMER=${consumer};`),ctx);
+ vm.runInContext(moduleSource,ctx);
  return vm.runInContext('CatalogSearch',ctx);
 }
-const CS=load(true);
-assert.equal(CS.CONSUMER,true);
-assert.equal(load(false).CONSUMER,false);
+const CS=load();
+assert.equal(typeof CS.create,'function');
 
 // ---- 1. pure contract ----------------------------------------------------------------------------------------------------------
 assert.deepEqual(plain(CS.readLocation('?catalog=1&csort=alphabetical&q=x')),{on:true,sort:'alphabetical'});
@@ -496,8 +497,14 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
 
 // ---- 3. app.js with the controller wired in -------------------------------------------------------------------------------------
 {
- const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n';
- for(const consumer of [false,true]){
+ const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedAvailability('src/domain/film-search.js','FilmSearch')+'\n';
+ {
+  const ctx=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,Promise,AbortController,window:{location:{href:'https://iptv.example/'},history:{replaceState(){},pushState(){}},addEventListener(){}},document:{documentElement:{classList:{toggle(){},add(){},remove(){}}},querySelector:()=>null,querySelectorAll:()=>[],addEventListener(){}},sessionStorage:{getItem:()=>null,setItem(){}},localStorage:{getItem:()=>null,setItem(){}},setTimeout:()=>0,clearTimeout(){},fetch:()=>Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}})});
+  vm.runInContext(AVAILABILITY_LIB+fs.readFileSync('public/return-home.js','utf8')+app.replace(/init\(\);\s*$/,''),ctx);
+  vm.runInContext('initCatalogSearch()',ctx);
+  assert.equal(vm.runInContext('catalogSearch',ctx),null,'a missing CatalogSearch script creates no controller');
+ }
+ {
   const nodes=new Map(),stack=[];let index=-1;const fetches=[],timers=[];
   const element=selector=>({selector,innerHTML:'',textContent:'',hidden:false,value:'',checked:false,disabled:false,open:false,dataset:{},style:{},attrs:{},listeners:{},
    classList:{toggle(){},add(){},remove(){},contains(){return false;}},
@@ -533,21 +540,12 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
     if(text.includes('/api/catalog/film-id/'))return Promise.resolve({status:503,ok:false,json:async()=>({contract:'film-detail/1',verdict:'unavailable'}),headers:{get(){return null;}}});
     return Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}});
    }});
-  vm.runInContext(AVAILABILITY_LIB+fs.readFileSync('public/return-home.js','utf8')+moduleSource.replace('const CONSUMER=true;',`const CONSUMER=${consumer};`)+'\n'+app.replace(/init\(\);\s*$/,''),ctx);
+  vm.runInContext(AVAILABILITY_LIB+fs.readFileSync('public/return-home.js','utf8')+moduleSource+'\n'+app.replace(/init\(\);\s*$/,''),ctx);
   const run=code=>vm.runInContext(code,ctx);
   const films=`[{id:'lid1',title:'Жара',original:'Heat',year:1995,runtime:170,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:''}]`;
   run(`films=${films};report={people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${Date.parse('2026-10-21T12:00:00Z')},to:${Date.parse('2026-10-25T12:00:00Z')}}};enrichment={films:{}};urlReady=true`);
   run('bindControls();initCatalogSearch()');
-  if(!consumer){
-   assert.equal(run('catalogSearch'),null,'dark: no controller exists');
-   assert.equal(switcher.hidden,true,'dark: the mode switch stays hidden');
-   assert.equal(root.hidden,true);
-   run('state.query="жара";render()');
-   assert.equal(fetches.filter(url=>url.startsWith('/api/catalog/search')).length,0,'dark: no search request is ever made');
-   assert.equal(new URL(window.location.href).searchParams.has('catalog'),false);
-   continue;
-  }
-  assert.equal(switcher.hidden,false,'the mode switch appears only when the consumer switch is on');
+  assert.equal(switcher.hidden,false,'the mode switch appears once the catalog module is loaded');
   // programme first: a normal render asks nothing of the catalog
   run('state.query="жара";render()');
   assert.equal(fetches.filter(url=>url.startsWith('/api/catalog/search')).length,0,'the programme is the default and asks nothing');
@@ -655,4 +653,4 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
   assert.equal(model().on,false);
  }
 }
-console.log('Catalog search UI: dark switch, request/location/presentation contract, sequential continuation, typed failures, escaping, permalink and return flow passed');
+console.log('Catalog search UI: request/location/presentation contract, sequential continuation, typed failures, escaping, permalink and return flow passed');

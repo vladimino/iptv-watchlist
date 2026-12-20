@@ -10,7 +10,7 @@ const hour=3600000,min=60000;
 const app=fs.readFileSync('public/app.js','utf8'),css=fs.readFileSync('public/styles.css','utf8');
 const nodes=new Map(),node=()=>({hidden:false,textContent:'',innerHTML:''});
 const ui=vm.createContext({Date,Intl,Set,Map,console,document:{querySelector:selector=>{if(!nodes.has(selector))nodes.set(selector,node());return nodes.get(selector);},querySelectorAll:()=>[]}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ui);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),ui);
 vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
 const at=(iso)=>{const now=Date.parse(iso);vm.runInContext(`viewClock=${now};report={runId:'G1',films:[],window:{from:${now-72*hour},to:${now+24*hour}},cutoff:${now}};`,ui);return now;};
 let now=at('2026-06-15T10:00:00Z');

@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 import * as Import from '../src/event-history-import.js';
 import * as Store from '../src/event-record-store.js';
 import * as Reader from '../src/event-record-reader.js';
@@ -13,7 +14,7 @@ import {switchEventsToD1} from './event-authority-lib.mjs';
 import {legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
 import {loadWorker} from '../scripts/discovery-ledger-offline.mjs';
 
-const app = fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
+const app = scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
 function harness() {
   const requests = [];
   let script = [], responder = null;

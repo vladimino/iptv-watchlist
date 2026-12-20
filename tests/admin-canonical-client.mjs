@@ -1,5 +1,5 @@
 // The Admin page client (src/admin/client.js) against the real canonical Admin routes over the real schema.
-// Boundary: the page consumes the canonical routes only while ADMIN_CANONICAL_CONSUMER_ENABLED is true; it ships true. A copy with the constant forced off still uses snapshot search (rollback).
+// AIR-940: the Film catalogue is canonical whenever no quality queue is chosen. A leftover `search=canonical` bookmark is ignored by the page script.
 // Canonical Film results and detail stand on their own: a failing or stale snapshot-dependent answer (overview, Person group, Person detail, review overlay) marks only its own part.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -51,31 +51,25 @@ const fetchImpl = async (input, init = {}) => {
   return route(new Request(url, {method: init.method || 'GET'}), env, url);
 };
 const source = fs.readFileSync('src/admin/client.js', 'utf8');
-assert.match(source, /const ADMIN_CANONICAL_CONSUMER_ENABLED=true;/, 'the consumer ships switched on');
+assert.doesNotMatch(source, /ADMIN_CANONICAL_CONSUMER_ENABLED/, 'the temporary consumer constant is retired');
+assert.match(source, /function adminCanonicalOn\(state\)\{return !!state&&!state\.queue;\}/, 'canonical Film search is the catalogue default; a queue keeps the snapshot');
 const make = text => { const context = vm.createContext({URLSearchParams, URL, Promise, Object, Array, Number, String, Map, Set, JSON, fetch: fetchImpl, AbortController, console, crypto: webcrypto}); vm.runInContext(text, context); return context; };
 const on = make(source);
-const off = make(source.replace('const ADMIN_CANONICAL_CONSUMER_ENABLED=true;', 'const ADMIN_CANONICAL_CONSUMER_ENABLED=false;'));
 const run = (context, name, ...args) => vm.runInContext(name, context)(...args);
 const load = (state, options = {}, context = on) => run(context, 'loadAdminLive', state, {fetch: fetchImpl, ...options});
 const more = (state, kind, cursor, context = on) => run(context, 'loadAdminMore', state, kind, cursor, {fetch: fetchImpl});
 const base = {view: 'catalog', q: '', queue: '', kind: 'film', id: '', canonical: false, sort: ''};
 const ids = list => JSON.stringify(Array.from(list, item => item.id));
 
-// ---- boundary: switched off, the parameter does nothing ---------------------------------------------------------------------------------------------------------------------
+// ---- boundary: no queue means canonical even when the leftover flag is false -----------------------------------------------------------------------------------------------
 {
   calls.length = 0;
-  const view = await load({...base, q: 'нигде', canonical: true}, {}, off);
+  assert.equal(run(on, 'adminCanonicalOn', {...base, canonical: false}), true);
+  assert.equal(run(on, 'adminCanonicalOn', {...base, queue: 'metadata-missing', canonical: true}), false);
+  const view = await load({...base, q: 'нигде'});
   assert.equal(view.mode, 'ready');
-  assert.ok(calls.some(call => call.startsWith('/api/admin/films?')), 'the snapshot film search is called');
-  assert.equal(calls.some(call => call.includes('film-search') || call.includes('film-id')), false, 'no canonical route is called while the consumer is off');
-  assert.equal(run(off, 'adminCanonicalOn', {canonical: true}), false);
-  counters.snapshot = 0;
-}
-// switched on but the state is not canonical: legacy
-{
-  calls.length = 0;
-  await load({...base, q: 'нигде'});
-  assert.equal(calls.some(call => call.includes('film-search')), false);
+  assert.ok(calls.some(call => call.includes('film-search')), 'the catalogue uses the canonical search without a URL opt-in');
+  assert.equal(calls.some(call => call.startsWith('/api/admin/films?')), false, 'no snapshot film search stands in for the catalogue');
   counters.snapshot = 0;
 }
 
@@ -287,7 +281,10 @@ const ids = list => JSON.stringify(Array.from(list, item => item.id));
   assert.equal(mismatch.canonicalDetail.catalogOverlay.state, 'error', 'a catalog row of another TMDB id is not adopted');
   catalogPlan = {5150: catalogFound('5150')};
   calls.length = 0;
-  await load({...base, q: 'нигде', canonical: true}, {}, off);
-  assert.equal(calls.some(call => call.startsWith('/api/catalog/film/')), false, 'rollback does not call the catalog overlay');
+  await load({...base, q: 'нигде', canonical: false});
+  assert.ok(calls.some(call => call.includes('film-search')), 'a leftover canonical=false still uses the catalogue reader');
+  calls.length = 0;
+  await load({...base, q: 'нигде', queue: 'metadata-missing'});
+  assert.equal(calls.some(call => call.startsWith('/api/catalog/film/')), false, 'a quality queue does not call the catalog overlay');
 }
 console.log('admin-canonical-client: ok');

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped as scopedAvailability} from '../scripts/bundle-scope.mjs';
-const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n';
+const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedAvailability('src/domain/film-search.js','FilmSearch')+'\n';
 
 const listeners={document:new Map(),window:new Map()};
 function add(map,type,fn){const list=map.get(type)||[];list.push(fn);map.set(type,list);}

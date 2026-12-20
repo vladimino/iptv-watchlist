@@ -13,6 +13,7 @@ import * as RatingsD1 from '../src/ratings-d1.js';
 import * as PredictionD1 from '../src/prediction-d1.js';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,SEPARATE,g} from './ratings-harness.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const LID='1Vuo',TMDB='10750',ALIAS='tmdb_'+TMDB,OTHER='9zzz';
 const FILM={id:LID,tmdbId:TMDB,title:'Игрушечные солдатики',original:'Toy Soldiers',year:1991,runtime:112,genres:['Боевик'],shows:[],directors:[],actors:[],url:'https://letterboxd.com/film/toy-soldiers/'};
@@ -51,7 +52,7 @@ async function viewGet(worker,env){
 }
 function renderCard(film,films){
  const ctx=vm.createContext({Date,Intl,Set,Map,document:{querySelector:()=>({})}});
- vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
  ctx.film=film;
  ctx.input={profile:null,films};
  vm.runInContext('enrichment=input',ctx);

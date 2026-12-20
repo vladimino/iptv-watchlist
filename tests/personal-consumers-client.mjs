@@ -13,7 +13,7 @@ const now=Date.UTC(2026,5,15,10,0,0),hour=3600000;
 const app=fs.readFileSync('public/app.js','utf8');
 const nodes={'#finds':{hidden:true},'#finds-cards':{innerHTML:''},'#finds-caption':{textContent:''}};
 const ui=vm.createContext({Date,Intl,Set,Map,console,setTimeout,clearTimeout,document:{querySelector:selector=>nodes[selector]||null,querySelectorAll:()=>[]}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ui);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),ui);
 vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
 vm.runInContext(`viewClock=${now}`,ui);
 ui.now=now;

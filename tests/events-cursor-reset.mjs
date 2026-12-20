@@ -3,8 +3,9 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
-const app = fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
+const app = scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
 function harness() {
   const requests = [];
   let script = [], responder = null;

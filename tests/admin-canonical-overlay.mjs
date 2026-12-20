@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 
 const client = fs.readFileSync('src/admin/client.js', 'utf8');
-assert.match(client, /const ADMIN_CANONICAL_CONSUMER_ENABLED=true;/);
+assert.doesNotMatch(client, /ADMIN_CANONICAL_CONSUMER_ENABLED/);
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8').replace(/\nstartAdmin\(\);\s*$/, '\n');
 const context = vm.createContext({
   window: {location: {href: 'https://admin.test/admin?search=canonical'}, addEventListener() {}, matchMedia: null},

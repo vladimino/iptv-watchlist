@@ -792,41 +792,13 @@ async function catalogArchiveFallbackR2(env,tmdbId){
 }
 // AIR-475 review: Discovery is an independent domain. These are the ways its reader can refuse; while the Film/Person marker is open a refusal never hides a canonical Film.
 const CATALOG_DISCOVERY_FAULTS=['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative'];
-// AIR-531: HTTP status of the HTML document `/film/<id>`, in the SPA's own order (`resolveFilm`): (1) a film of the pinned published generation by its own id (programme or
-// watchlist member, one indexed point read) is 200 whatever the catalog says; (2) a `tmdb_<n>` id then looks at the published films that own that TMDB id through their trusted
-// link (`memberTmdbOwners`, keyed and fenced by the publication generation): one owner is 200, several are 409, BEFORE the catalog is asked, as the page does; (3) the bounded
-// catalog identity decision (no enrichment, no write, no outbound request) gives 404 absent, 410 retired, 409 conflict. An id of another shape that is no member is 404. Only a definite
-// answer sets a non-200 status: when the generation, a member read, the owner map or the catalog cannot answer, nothing is proven absent and the shell is 200 (the page decides).
-// A catalog answer is a definite absence only when the published side was read completely. No published generation at all (no D1 binding or no pointer) has no members.
+// AIR-940 (ADR 0243 S10): HTTP status of the HTML document `/film/<id>` is the identity verdict's HTML status (decision 5). Membership and
+// `memberTmdbOwners` are not the HTTP decision. A bundle that has not scoped FilmDetailRoute fails closed as HTML 200 (absence is not proven).
 async function filmDocumentStatus(env,id){
- // AIR-934: a segment the canonical grammar accepts takes the identity verdict's HTML status (ADR 0243 decision 5).
- // Membership and memberTmdbOwners are not the HTTP decision. A bundle that has not scoped FilmDetailRoute keeps the previous order.
- if(typeof FilmDetailRoute!=='undefined'){
-  if(!FilmDetailRoute.parseFilmDetailSegment(id))return 404;
-  const verdict=await FilmDetailRoute.filmDetailVerdict(env,id);
-  return verdict.htmlStatus;
- }
- const tmdb=/^tmdb_(.+)$/.exec(id);
- if(tmdb&&!CATALOG_FILM_TMDB.test(tmdb[1]))return 404;
- let live=null,unknown=false;
- if(typeof PublishedEpg!=='undefined'&&PublishedEpg.hasDatabase(env)){
-  try{
-   const generation=await PublishedEpg.currentGeneration(env);
-   if(generation&&generation.programmeRunId)live=generation;
-   if(live&&await PublishedEpg.isMember(env,live.programmeRunId,id))return 200;
-  }catch{unknown=true;}
- }
- if(!tmdb)return live&&!unknown?404:200;
- if(live&&!unknown){
-  try{
-   const owners=(await PublishedEpg.memberTmdbOwners(env,live.programmeRunId,live.generation)).get(tmdb[1]);
-   if(owners)return owners.size===1?200:409;
-  }catch{unknown=true;}
- }
- const identity=await catalogFilmIdentity(env,tmdb[1]);
- if(identity.fault)return 200;
- const status={absent:404,retired:410,conflict:409}[identity.found.state]||200;
- return unknown?200:status;
+ if(typeof FilmDetailRoute==='undefined'||typeof FilmDetailRoute.parseFilmDetailSegment!=='function'||typeof FilmDetailRoute.filmDetailVerdict!=='function')return 200;
+ if(!FilmDetailRoute.parseFilmDetailSegment(id))return 404;
+ const verdict=await FilmDetailRoute.filmDetailVerdict(env,id);
+ return verdict.htmlStatus;
 }
 // AIR-531: the identity decision of `/api/catalog/film/<tmdbId>` and nothing else: found, absent, retired, conflict or unavailable, or a typed fault. No programme, watchlist,
 // metadata, prediction or ratings read happens here, so the HTML document status can use it without the enrichment of the full answer.

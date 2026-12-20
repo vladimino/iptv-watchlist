@@ -203,7 +203,7 @@ const seedPair=(file,ru)=>{seedFilm(file);sourceRow(file,FID,'tmdb','Heat',T1);r
 {
  const fs2=await import('node:fs');
  assert.match(fs2.readFileSync('src/film-title-policy.js','utf8'),/export const ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST;/,'the single activation line selects film_russian_first/v1');
- assert.match(fs2.readFileSync('public/catalog-search.js','utf8'),/const CONSUMER=true;/,'Main CONSUMER ships on');
+ assert.doesNotMatch(fs2.readFileSync('public/catalog-search.js','utf8'),/\bconst CONSUMER\b/,'Main catalog search has no consumer constant');
  for(const name of fs2.readdirSync('src')){if(!name.endsWith('.js')||name==='film-title-policy.js')continue;assert.doesNotMatch(fs2.readFileSync('src/'+name,'utf8'),/policy:\s*FILM_TITLE_POLICY_RUSSIAN_FIRST|ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST/,name+' never selects the candidate except through the active constant');}
 }
 

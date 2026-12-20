@@ -90,8 +90,8 @@ function adminState() {
     queue: url.searchParams.get('queue') ?? '',
     kind: url.searchParams.get('kind') === 'person' ? 'person' : 'film',
     id: url.searchParams.get('id') ?? '',
-    // AIR-936: the explicit, reversible opt-in to the canonical Film search and detail; absent, the page is unchanged.
-    canonical: url.searchParams.get('search') === 'canonical',
+    // AIR-940: the Film catalogue is the shared canonical read. A leftover `search=canonical` bookmark is ignored.
+    canonical: !(url.searchParams.get('queue') ?? ''),
     sort: url.searchParams.get('sort') === 'alphabetical' ? 'alphabetical' : '',
   };
 }
@@ -100,8 +100,7 @@ function adminUrl(state) {
   const params = new URLSearchParams();
   if (state.q) params.set('q', state.q);
   if (state.queue) params.set('queue', state.queue);
-  if (state.canonical) params.set('search', 'canonical');
-  if (state.canonical && state.sort === 'alphabetical') params.set('sort', 'alphabetical');
+  if (!state.queue && state.sort === 'alphabetical') params.set('sort', 'alphabetical');
   if (state.id) {
     params.set('kind', state.kind === 'person' ? 'person' : 'film');
     params.set('id', state.id);

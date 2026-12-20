@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 // Similar films on the open film page: at most eight available candidates from the loaded watchlist
 // and the catalog answer Finds already cached. No second catalog read.
@@ -57,7 +58,7 @@ const ui=vm.createContext({
  },
  fetch(url){fetches.push(String(url));throw new Error('similar films must not fetch');},
 });
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
 ui.now=now;
 vm.runInContext(`viewClock=${now};urlReady=true`,ui);
 const run=(expression,input)=>{ui.input=input;return vm.runInContext(expression,ui);};

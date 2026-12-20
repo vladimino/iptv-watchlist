@@ -1,6 +1,6 @@
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';
 import {scoped as scopedAvailability} from '../scripts/bundle-scope.mjs';
-const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n';
+const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedAvailability('src/domain/film-search.js','FilmSearch')+'\n';
 const ctx=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams});vm.runInContext(AVAILABILITY_LIB+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
 const now=Date.parse('2026-10-15T12:00:00+02:00'),hour=3600000;
 const f=(id,rating,runtime=110,start=now-hour,extra={})=>({id,tmdbId:id,title:id,original:id,year:2020,runtime,genres:['Драма'],actors:[],directors:[],shows:start===null?[]:[{start,end:start+hour,offset:(start-now)/hour,channel:'Канал'}],availableUntil:start===null?null:new Date(start+72*hour).toISOString(),...extra});

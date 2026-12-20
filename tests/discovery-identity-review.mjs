@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto, createHash} from 'node:crypto';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 import * as Identity from '../src/domain/discovery-identity-review.js';
 import * as DI from '../src/domain/discovery-observation-index.js';
@@ -104,7 +104,7 @@ const context = vm.createContext({Response, Request, Headers, URL, URLSearchPara
   fetch: async url => {tmdbCalls++; tmdbUrls.push(String(url)); return new Response(JSON.stringify(String(url).includes('/search/') ? {total_pages: 1, results: []} : {id: 11, title: 'Тихий', original_title: 'Quiet', release_date: '2001-01-01', runtime: 95}));}});
 vm.runInContext(scoped('src/domain/discovery-observation-index.js', 'DiscoveryIndex'), context);
 for (const file of ['src/domain/film-person.js', 'src/domain/prediction-versions.js', 'src/domain/film-history.js', 'src/domain/prediction-quality.js', 'src/domain/profile-impact.js', 'src/domain/prediction-compatibility.js', 'src/domain/fingerprint-compatibility.js', 'src/domain/scored-resolution.js', 'src/domain/resolution-acceptance.js', 'src/sources.js', 'src/ratings-seed.js', 'src/discovery.js', 'src/letterboxd-facts.js', 'src/domain/prediction-confidence.js', 'src/enrichment.js', 'src/letterboxd-diary.js', 'src/filter-presets.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
-vm.runInContext(scoped('src/domain/admin-query.js', 'AdminQuery'), context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'), context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), context);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), context);
 vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), context);

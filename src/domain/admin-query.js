@@ -1,3 +1,5 @@
+import {normalizeFilmSearchText as fold} from './film-search.js';
+
 const FILM_QUEUES = new Set([
   'localization-missing',
   'localization-provisional',
@@ -21,16 +23,6 @@ const PERSON_QUEUES = new Set([
 
 function failure(error) {
   return {error, pin: null};
-}
-
-function fold(value) {
-  return String(value ?? '')
-    .replace(/\p{Script=Latin}+/gu, chunk => chunk.normalize('NFD').replace(/\p{M}+/gu, ''))
-    .replace(/ё/gi, 'е')
-    .toLocaleLowerCase('ru')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 function limitOf(options) {

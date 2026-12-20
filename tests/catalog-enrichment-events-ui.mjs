@@ -3,10 +3,11 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const app = fs.readFileSync('public/app.js', 'utf8');
 const ctx = vm.createContext({URL, URLSearchParams, Set, Map, Date, Intl, document: {querySelector: () => null, querySelectorAll: () => []}, window: {location: {href: 'http://x/events', search: ''}, addEventListener() {}}});
-vm.runInContext(fs.readFileSync('public/return-home.js', 'utf8') + '\n' + app.replace(/init\(\);\s*$/, ''), ctx);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js', 'utf8') + '\n' + app.replace(/init\(\);\s*$/, ''), ctx);
 const run = code => vm.runInContext(code, ctx);
 const make = over => ({id: 'ce-00000004-0', type: 'catalog_enrichment', at: '2026-11-28T21:32:00.000Z', outcome: 'finished', stop: 'handover', durationMs: 75000,
   counts: {films: 1, signals: 1, units: 7, steps: 3, statements: 300, failedStatements: 0, committedLive: 7, committedBackground: 0, yields: 0, deferred: 0, errors: 0, disagreements: 0},
@@ -138,7 +139,7 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработ
   });
   const pages = [];
   live.fetch = async () => ({ok: true, json: async () => pages.shift()});
-  vm.runInContext(app.replace(/init\(\);\s*$/, ''), live);
+  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/, ''), live);
   const legacy = {id: 'ce-legacy', type: 'catalog_enrichment', at: '2026-11-29T21:46:00.000Z', outcome: 'finished', stop: 'handover', counts: {films: 1, units: 7, errors: 0, failedStatements: 0}};
   const final = {id: 'ceep-10-final', type: 'catalog_enrichment', at: '2026-11-29T21:40:00.000Z', report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}};
   const warning = {id: 'ceep-10-sql_warning-1', type: 'catalog_enrichment', at: '2026-11-29T21:50:00.000Z', report: 'transition', transition: 'sql_warning', counts: {failedStatements: 352, errors: null, units: null, filmSteps: null}};

@@ -9,6 +9,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Slots from '../src/domain/letterboxd-slots.js';
 import * as Sync from '../src/letterboxd-sync.js';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-lbsync-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -855,7 +856,7 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  const fakeApi=run=>({async readRun(){return structuredClone(run.current);},async start(){return {created:false,reason:'busy'};},async step(){return run.reply;},ratingsEventOf:(r,o)=>R.ratingsEventOf(JSON.parse(JSON.stringify(r)),o)});
  const portsOf=run=>({ratings:ratingsSlotPhase({ratings:fakeApi(run),fenceGuard:guard,phase:'diary'}),reconcile:ratingsSlotPhase({ratings:fakeApi(run),fenceGuard:guard,phase:'removal'})});
  const html=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
- vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),html);
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),html);
  const drawn=async(b)=>{const key=[...b.map.keys()].find(k=>k.includes('ratings'));const ev=JSON.parse(typeof b.map.get(key)==='string'?b.map.get(key):b.map.get(key).body??b.map.get(key));html.ev=ev;return {ev,card:vm.runInContext('eventHTML(ev)',html),interrupted:vm.runInContext("eventMatchesFilters(ev,'ratings','interrupted')",html),error:vm.runInContext("eventMatchesFilters(ev,'ratings','error')",html)};};
  // (a) The incident: the Diary port loses its lease, the run is then closed as unknown, the reconciliation port reads the closed run and hands back the REAL contract.
  {

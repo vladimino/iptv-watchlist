@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import {installViewIndexFixture} from '../view-index-fixture.mjs';
 import {webcrypto} from 'node:crypto';
-import {scoped, scopedReplacing} from '../../scripts/bundle-scope.mjs';
+import {scoped, scopedImports, scopedReplacing} from '../../scripts/bundle-scope.mjs';
 
 export function loadArchiveWorker({now, console: logger, fetch}) {
   const FrozenDate = class extends Date {constructor(...args) {super(...(args.length ? args : [now]));} static now() {return now;}};
@@ -13,7 +13,7 @@ export function loadArchiveWorker({now, console: logger, fetch}) {
   vm.runInContext(scoped('src/upstream-cooldown.js', 'UpstreamCooldown'), context); // AIR-604: in scope before any call, as in the bundle (a test gives env.DB only where it exercises the cooldown)
   vm.runInContext(scoped('src/ratings-d1.js', 'RatingsD1'), context);
   for (const file of ['src/domain/film-person.js', 'src/domain/prediction-versions.js', 'src/domain/film-history.js', 'src/domain/prediction-quality.js', 'src/domain/profile-impact.js', 'src/domain/prediction-compatibility.js', 'src/domain/fingerprint-compatibility.js', 'src/domain/scored-resolution.js', 'src/domain/resolution-acceptance.js', 'src/domain/tmdb-tv-identity.js', 'src/sources.js', 'src/ratings-seed.js', 'src/discovery.js', 'src/letterboxd-facts.js', 'src/domain/prediction-confidence.js', 'src/enrichment.js', 'src/letterboxd-diary.js', 'src/filter-presets.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), context);
-  vm.runInContext(scoped('src/domain/admin-query.js', 'AdminQuery'), context);
+  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'), context);
   vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), context);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), context);
   vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), context);

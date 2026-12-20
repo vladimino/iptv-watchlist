@@ -41,7 +41,7 @@ const chain=(over={})=>({owner_state:'active',stopped_by:null,recovery_class:nul
 // The app's own footer renderer, for the Russian line and the compact aggregate.
 const app=fs.readFileSync('public/app.js','utf8');
 const ui=vm.createContext({Date,Intl,URL,Set,Map});
-vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
 const render=body=>{ui.payload=body;return vm.runInContext('footerStatusText(payload)',ui);};
 const RAW=/7f3c2a10|epg:|film:tmdb|producer_[a-z_]+|run_key|cursor|tmdb_/;
 // The source without its own vocabulary (`id`, `code`), which is not an identifier of the run.

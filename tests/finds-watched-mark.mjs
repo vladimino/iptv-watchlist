@@ -23,7 +23,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  fetch:async()=>{throw new Error('unexpected fetch');}});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8'),context);
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),context);
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),context);
 for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),context);
 installViewIndexFixture(context);context.RatingsD1=new Proxy({projectView:async(env,recs)=>{const o=await env.BUCKET.get('enrichment/view-index.json'),index=o?await o.json():{};let changed=0;for(const record of recs)for(const id of Facts.projectionIds(record.links)){const item={...(index[id]||{})};if(record.rating)item.actualRating=record.rating.value;if(record.watched)item.watched=record.watched.value;if(record.watchlist)item.watchlist=record.watchlist.value;if(JSON.stringify(item)!==JSON.stringify(index[id]||{})){index[id]=item;changed++;}}if(changed)await env.BUCKET.put('enrichment/view-index.json',JSON.stringify(index));return {owned:true,changed};},ratingsMutableKey:()=>false},{get:(t,n)=>n in t?t[n]:async()=>({owned:false,handled:false,changed:0})});// AIR-558: no raw view-index projection; a ratings-domain stand-in applies the old projection to the fixture
 const worker=context.worker,constant=name=>vm.runInContext(name,context),Facts=constant('LetterboxdFacts');
@@ -191,7 +191,7 @@ assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8'),/catalog\/watched|recor
  const calls=[];let reply=async()=>({ok:true,json:async()=>({outcome:'saved',watched:true})});
  const ctx=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,Promise,setTimeout,document:doc,fetch:async(url,init)=>{calls.push({url,init});if(String(url).split('?')[0]==='/api/catalog/available')return {ok:true,json:async()=>catalogAnswer};return reply(url,init);}});
  let catalogAnswer=null;
- vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
  const run=code=>vm.runInContext(code,ctx);
  const clientFilm=n=>({...film(n,'Film '+n),prediction:{predictedRating:4.5,probability4Plus:.9,confidence:'high',moodIds:[]},fingerprint:null});
  ctx.answer={programmeRunId:'run-1',watchedMarkEnabled:true,films:[clientFilm(10),clientFilm(11)]};

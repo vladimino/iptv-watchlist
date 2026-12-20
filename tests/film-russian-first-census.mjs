@@ -63,7 +63,7 @@ const noValues=out=>{
 
 assert.equal(P.ACTIVE_FILM_TITLE_POLICY,P.FILM_TITLE_POLICY_RUSSIAN_FIRST,'the active policy is film_russian_first/v1');
 assert.match(fs.readFileSync('src/film-title-policy.js','utf8'),/export const ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST;/);
-assert.match(fs.readFileSync('public/catalog-search.js','utf8'),/const CONSUMER=true;/);
+assert.doesNotMatch(fs.readFileSync('public/catalog-search.js','utf8'),/\bconst CONSUMER\b/,'Main catalog search has no consumer constant');
 assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8'),/diagnoseFilmRussianFirstCensus|titlePolicy/,'MCP tools stay on the active policy and do not expose the census');
 
 // ---- 1. value-bound ru: display cohort, stored divergence and work; counts and ids only; no write ----

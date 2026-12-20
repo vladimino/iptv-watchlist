@@ -22,6 +22,7 @@ import * as Store from '../src/event-record-store.js';
 import {ratingsFilmLabels,ratingsPresentedTitle} from '../src/ratings-film-labels.js';
 import {switchEventsToD1} from './event-authority-lib.mjs';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,migrated,SEPARATE,g} from './ratings-harness.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-ratings-film-labels-'));
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -551,7 +552,7 @@ const reopen=file=>sqlite(file,"UPDATE film_person_authority SET cutover='held',
  assert.equal(JSON.stringify(bucket.value(key)),before,'the stored event is not rewritten');
  assert.ok(db.calls.queries>0||db.calls.batches>0,'this page reads D1 event_record and the shared Events title proof');
  const page=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
- vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),page);
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),page);
  page.details=body.events.find(event=>event.id==='mix').details;
  const html=vm.runInContext('ratingsDetailsHTML(details)',page);
  assert.match(html,/Названия расходятся \(1999\)/);
