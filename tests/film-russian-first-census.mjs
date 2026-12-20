@@ -61,8 +61,8 @@ const noValues=out=>{
  for(const value of ['Heat','Жара','Схватка','Alien','Чужой'])assert.equal(text.includes(value),false,'census reports counts and ids only, never '+value);
 };
 
-assert.equal(P.ACTIVE_FILM_TITLE_POLICY,P.FILM_TITLE_POLICY,'the census never switches the active policy');
-assert.match(fs.readFileSync('src/film-title-policy.js','utf8'),/export const ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY;/);
+assert.equal(P.ACTIVE_FILM_TITLE_POLICY,P.FILM_TITLE_POLICY_RUSSIAN_FIRST,'the active policy is film_russian_first/v1');
+assert.match(fs.readFileSync('src/film-title-policy.js','utf8'),/export const ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST;/);
 assert.match(fs.readFileSync('public/catalog-search.js','utf8'),/const CONSUMER=false;/);
 assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8'),/diagnoseFilmRussianFirstCensus|titlePolicy/,'MCP tools stay on the active policy and do not expose the census');
 
@@ -72,13 +72,13 @@ assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8'),/diagnoseFilmRussianFir
  await seedIndex(file,FID,{displayTitle:'Heat',originalTitle:null,aliases:[]});
  const before={revision:revision(file),receipts:receipts(file).length,value:dimValue(file)};
  const out=await census(file);
- assert.deepEqual([out.currentPolicy,out.candidatePolicy],['fixed_order/v1','film_russian_first/v1']);
+ assert.deepEqual([out.currentPolicy,out.candidatePolicy],['film_russian_first/v1','film_russian_first/v1']);
  assert.equal(out.complete,true);
  assert.equal(out.examined,1);
- assert.deepEqual([out.displayChanged,out.displayChangedIds],[1,[FID]]);
+ assert.deepEqual([out.displayChanged,out.displayChangedIds],[0,[]],'current and candidate titles agree after the switch');
  assert.equal(out.displayChangedWithoutEvidence,0);
  assert.deepEqual([out.divergent,out.divergentIds],[1,[FID]]);
- assert.equal(out.currentDivergent,0,'the stored unit already matches the current fixed-order policy');
+ assert.equal(out.currentDivergent,1,'the stored fixed-order unit diverges from the active Russian-first policy');
  assert.ok(out.work.projectionRows+out.work.termRows+out.work.sortRows>=1,'work counts the rows the candidate would rewrite');
  assert.ok(out.termIndexDistinctIds>=1&&out.termIndexRows>=1);
  assert.ok(out.termRowsPerFilmMax>=1);
@@ -93,7 +93,7 @@ assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8'),/diagnoseFilmRussianFir
 {
  const file=database();seedFilm(file);sourceRow(file,FID,'tmdb','Heat',T1);sourceRow(file,FID,'wikidata','Жара',T2);healthyRow(file,'Heat');
  await seedIndex(file,FID,{displayTitle:'Heat',originalTitle:null,aliases:[]});
- await R.applyLocalizationReconcile(envOf(file),{runId:'cyr',checkpoint:memory(),now:clock});
+ await R.applyLocalizationReconcile(envOf(file),{runId:'cyr',checkpoint:memory(),now:clock,titlePolicy:P.FILM_TITLE_POLICY});
  const out=await census(file);
  assert.equal(out.displayChanged,0,'Cyrillic without value-bound ru is not a display-title change');
  assert.equal(out.displayChangedWithoutEvidence,0);
@@ -114,10 +114,10 @@ assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8'),/diagnoseFilmRussianFir
 // ---- 4. already converted: display cohort remains, stored candidate unit is not divergent ----
 {
  const file=database();seedPair(file);healthyRow(file,'Heat');
- await R.applyLocalizationReconcile(envOf(file),{runId:'fx',checkpoint:memory(),now:clock});
+ await R.applyLocalizationReconcile(envOf(file),{runId:'fx',checkpoint:memory(),now:clock,titlePolicy:P.FILM_TITLE_POLICY});
  await R.applyLocalizationReconcile(envOf(file),{runId:'ru',checkpoint:memory(),now:clock,titlePolicy:P.FILM_TITLE_POLICY_RUSSIAN_FIRST});
  const out=await census(file);
- assert.deepEqual([out.displayChanged,out.displayChangedIds],[1,[FID]],'the policy units still differ after convergence');
+ assert.deepEqual([out.displayChanged,out.displayChangedIds],[0,[]],'after the switch the current and candidate titles agree');
  assert.equal(out.divergent,0,'stored projection and index already match the candidate unit');
  assert.equal(out.work.films,0);
  noValues(out);
@@ -140,10 +140,10 @@ assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8'),/diagnoseFilmRussianFir
  seedPair(file,'film:tmdb:1','1');healthyRow(file,'Heat','film:tmdb:1');
  await seedIndex(file,'film:tmdb:1',{displayTitle:'Heat',originalTitle:null,aliases:[]});
  seedFilm(file,'film:tmdb:2','2');sourceRow(file,'film:tmdb:2','tmdb','Alien',T1);healthyRow(file,'Alien','film:tmdb:2');
- await R.applyLocalizationReconcile(envOf(file),{runId:'mix',checkpoint:memory(),now:clock});
+ await R.applyLocalizationReconcile(envOf(file),{runId:'mix',checkpoint:memory(),now:clock,titlePolicy:P.FILM_TITLE_POLICY});
  const out=await census(file);
  assert.equal(out.examined,2);
- assert.deepEqual(out.displayChangedIds,['film:tmdb:1']);
+ assert.deepEqual(out.displayChangedIds,[],'current and candidate titles agree after the switch');
  assert.ok(out.divergentIds.includes('film:tmdb:1'));
  assert.equal(out.divergentIds.includes('film:tmdb:2'),false);
  assert.equal(out.termIndexDistinctIds,2);

@@ -212,7 +212,7 @@ export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}=
 // (owner evidence with its authority proof, `owner_conflict` as a typed outcome with no lower tier chosen, then resolveLocalization). It reads the CURRENT title even when the
 // stored localization projection or the search index is stale. The Ratings bridge (src/ratings-film-labels.js) and the Events title presentation call it; the dark search reader injects it. It writes nothing and makes no external call.
 // -> {generation, resolverVersion, titles: Map(filmId -> {value, tier, source, held, rejected, ownerConflict?})}; tier 'owner_conflict' is title_conflict, tier 'none' with no value is title_missing.
-// `resolverVersion` is the wire identity of the shared display-title policy (`filmTitlePolicyId(FILM_TITLE_POLICY)` of src/film-title-policy.js, `fixed_order/v1`), the descriptor AIR-808 owns and shares.
+// `resolverVersion` is the wire identity of the active display-title policy (`filmTitlePolicyId(ACTIVE_FILM_TITLE_POLICY)` of src/film-title-policy.js, `film_russian_first/v1`).
 export async function displayTitles(env,requested,proven,{policy=ACTIVE_FILM_TITLE_POLICY}={}){
  const gate=proven?.state==='open'&&Number.isInteger(proven.generation)?proven:await gateD1(env);
  const db=database(env);

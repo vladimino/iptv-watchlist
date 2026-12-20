@@ -3,7 +3,7 @@
 // WRITER-FREE and INERT while the index tables are absent: the caller passes its own fence builder (`assertSql`, canonical-mutations' `fenced.assertSql`), so this module imports no
 // writer and can be scoped in front of the canonical writers in the Worker bundle. It composes only existing pieces: the schema state and the unit planner of the seam
 // (src/film-search-index-writer.js), the owner-review evidence read and its batch predicates (src/film-owner-evidence.js, the one implementation the projection also uses) and the
-// existing canonical title resolution (src/localization-resolution.js, policy `fixed_order/v1`).
+// existing canonical title resolution (src/localization-resolution.js, active policy `film_russian_first/v1`).
 //
 // Contract (Coordinator decisions of the AIR-808 S3.2a review):
 //  - both index tables ABSENT (a genuine pre-0060 schema): nothing is read and nothing is added, the writer path is byte for byte the old one (`null`);

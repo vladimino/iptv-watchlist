@@ -79,7 +79,7 @@ assert.equal('INDEX_STATEMENTS_OUTSIDE_WRITER_CAP' in Seam, false, 'no blanket b
   assert.equal((await Seam.filmSearchIndexReadback(db, inputs)).state, 'missing', 'no row yet');
   await apply(db, Seam.planFilmIndexUnit(inputs).statements);
   const first = await Seam.filmSearchIndexReadback(db, inputs);
-  assert.deepEqual([first.state, first.policy], ['exact', Seam.FILM_TITLE_POLICY]);
+  assert.deepEqual([first.state, first.policy], ['exact', Seam.ACTIVE_FILM_TITLE_POLICY]);
   assert.deepEqual(sortRow(file, 'film:m'), [{sort_key: 'матрица', unnamed: 0}]);
   // The same authority gives the same rows whatever order the aliases come in, and replacing again changes nothing.
   const before = JSON.stringify([termRows(file, 'film:m'), sortRow(file, 'film:m')]);

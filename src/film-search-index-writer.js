@@ -8,9 +8,9 @@
 // localization source writer), so it can be scoped in front of the canonical writers in the Worker bundle without a circular import: the owner-evidence fence is built by the
 // caller with its own `assertSql`, passed in.
 //
-// One title policy for read, write, receipt, reconcile and index: `FILM_TITLE_POLICY` is the resolver identity of the active fixed-order policy (AIR-781 delivered the opt-in
-// Russian-first policy; it is NOT activated here). Every receipt or readback of the index carries it, so a later policy switch changes every consumer at once and is never a
-// silent difference between the writer and the repair.
+// One title policy for read, write, receipt, reconcile and index: the active descriptor `ACTIVE_FILM_TITLE_POLICY` (`film_russian_first/v1`). Every receipt or readback of the
+// index carries it, so a policy switch changes every consumer at once and is never a silent difference between the writer and the repair. The historical fixed-order
+// descriptor `FILM_TITLE_POLICY` stays exported for receipts and digests that still name it.
 //
 // Provider limits (official D1 limits page, read 2026-12-05): 100 bound parameters per query, 100 000 bytes per SQL statement, 2 000 000 bytes per string, BLOB or row, a
 // `db.batch()` counts as ONE query against the per-invocation query limit, and the whole batch is bound by the 30 s query duration plus the Worker CPU and memory limits. The
@@ -20,10 +20,10 @@
 import {many,one} from './film-person-authority.js';
 import {buildFilmSearchRows,filmSearchUnitExact,planFilmSearchKeepConditions,planFilmSearchReplace,planFilmSearchReplaceMany,D1_MAX_BOUND_PARAMETERS,D1_MAX_ROW_BYTES,D1_MAX_STATEMENT_BYTES} from './domain/film-search-index.js';
 export {filmSearchUnitExact};
-import {FILM_TITLE_POLICY} from './film-title-policy.js';
+import {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY} from './film-title-policy.js';
 
 // The title policy the index is derived under: the ONE shared descriptor (src/film-title-policy.js), the same object the projection receipts and the localization sources use.
-export {FILM_TITLE_POLICY};
+export {ACTIVE_FILM_TITLE_POLICY,FILM_TITLE_POLICY};
 // Alias kinds written by a merge. They are alias FACTS of the survivor (authority), so the terms are derived from them like from any other alias and a rebuild from authority
 // reproduces the same rows.
 export const MERGED_TITLE='merged_title';
@@ -241,7 +241,7 @@ export function measureStatements(statements){
 }
 
 // Read only. The exact readback of one Film's unit against its authority: the stored term rows and the sort row against the rows the builder gives for the same inputs.
-// 'exact' is the only proof; 'missing' (no stored term row and no sort row) and 'stale' (any difference) are never a proof. Carries FILM_TITLE_POLICY so a receipt binds the title policy it was derived under.
+// 'exact' is the only proof; 'missing' (no stored term row and no sort row) and 'stale' (any difference) are never a proof. Carries ACTIVE_FILM_TITLE_POLICY so a receipt binds the title policy it was derived under.
 export async function filmSearchIndexReadback(db,input){
  const expected=buildFilmSearchRows(input);
  const stored=await many(db,'SELECT kind,term,name_id,src_mask FROM film_search_term WHERE film_id=? ORDER BY kind,term,name_id',[expected.filmId]);
@@ -253,5 +253,5 @@ export async function filmSearchIndexReadback(db,input){
  let state='exact';
  if(!stored.length&&!sort)state='missing';
  else if(want.length!==have.length||want.some((item,index)=>item!==have[index])||!sortSame)state='stale';
- return {state,filmId:expected.filmId,terms:have.length,policy:input?.policy??FILM_TITLE_POLICY};
+ return {state,filmId:expected.filmId,terms:have.length,policy:input?.policy??ACTIVE_FILM_TITLE_POLICY};
 }
