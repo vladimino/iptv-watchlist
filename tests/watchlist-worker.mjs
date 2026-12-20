@@ -197,6 +197,10 @@ const seed=async(made,films,at=Date.parse(T))=>{const out=await Watchlist.publis
  const failing=database(D1);const flaky=d1Standin(failing.file,{onQuery:async()=>{throw new Error('D1 DB is overloaded');}});
  const transient=await run('composeWatchlistRead')({DB:flaky,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'},generation,programme).then(()=>null,error=>error);
  assert.deepEqual([transient.code,transient.temporary],['watchlist_unavailable',true]);
+ const stillBox={};await run('composeWatchlistRead')(sameEnv,generation,programme,stillBox);
+ const stillFlaky=d1Standin(same.file,{onQuery:async()=>{throw new Error('D1 DB is overloaded');}});
+ const stillFault=await run('watchlistStill')({DB:stillFlaky,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'},stillBox).then(()=>null,error=>error);
+ assert.deepEqual([stillFault.code,stillFault.temporary],['watchlist_unavailable',true],'a D1 fault on the closing fence is not a generation move');
  const none=database(D1);
  assert.equal(await code(run('composeWatchlistRead')({DB:none.db,BUCKET:bucket,EPG_CHECKPOINT_DB_OPTIONAL:'standin'},generation,programme)),'watchlist_snapshot_absent');
 }

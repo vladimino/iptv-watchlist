@@ -1889,9 +1889,11 @@ async function watchlistAuthorityState(env){
 }
 const watchlistSameGate=(a,b)=>a.state===b.state&&a.writes===b.writes&&a.generation===b.generation;
 // The last async boundary of a read route: the marker must still be what the composition saw. A move is a retryable 409, never an answer in the old state.
+// A D1 storage error on this re-read is `watchlist_unavailable` (temporary), not `watchlist_authority_moved`: `watchlistAuthorityState` maps it to `{state:'closed'}`, which is not a generation/writes change.
 async function watchlistStill(env,box){
  if(!box?.gate)return;
  const now=await watchlistAuthorityState(env);
+ if(now.state==='closed'&&now.reason==='unavailable')throw watchlistError('watchlist_unavailable',{temporary:true});
  if(!watchlistSameGate(box.gate,now))throw watchlistError('watchlist_authority_moved');
 }
 // The one read of the EPG run start: the ordered list and the pin of the last COMPLETE snapshot. No wait, no Letterboxd call, no TTL; fail-closed only when no snapshot exists or it is unreadable.
