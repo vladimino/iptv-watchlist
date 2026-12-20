@@ -1,6 +1,6 @@
-// AIR-953 / ADR 0241 decision 9, S8b, remaining inert work AIR-975. Offline proof on the real migration chain that the S8a owed-admission handoff works INSIDE the Producer pass:
-// every scenario drives runEpgProducerPass (the production-shaped entrypoint) with composeOwedPass (drain then the owed gate). Nothing here is wired
-// into the Worker; the last assertions pin that. AIR-975 adds ordinary-plan-to-owed: a listed missing-owner plan unit, with applyOptions.requireExisting, becomes the durable owed unit. Live applyEpgUnits still mints unless that option is passed.
+// AIR-975 / ADR 0241 decision 9, S8c live. Offline proof on the real migration chain that the S8a owed-admission handoff works INSIDE the Producer pass:
+// every scenario drives runEpgProducerPass (the production-shaped entrypoint) with composeOwedPass (drain then the owed gate). Live `runProducerWorkflow`
+// imports the stage; the last assertions pin that wiring and the Worker/Discovery/driver still do not. AIR-975 ordinary-plan-to-owed: a listed missing-owner plan unit, with applyOptions.requireExisting, becomes the durable owed unit. Default applyEpgUnits still mints unless that option is passed; the live pass always stamps it.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -52,7 +52,7 @@ const store=(file,tmdb,{state='current',kind='movie',year=1999}={})=>{
 const real=()=>new Date().toISOString();
 const GEN1='p1:1',GEN2='p1:2';
 const STAGE=Symbol('stage');
-// The pass exactly as the workflow will wire it on GO: composeOwedPass (ordinary receipt drain first, then the stage) plus retainOwn. Live runProducerWorkflow does not call this.
+// The pass exactly as the live workflow wires it: composeOwedPass (ordinary receipt drain first, then the stage) plus retainOwn.
 function pass(file,{env=envOf(file),runId=GEN1,generation=GEN1,listed=[],films=[],gate=true,stage={},extra={}}={}){
  const at=new Date(Date.now()).toISOString();
  const params={runId,sourceGeneration:generation,at,films,departed:[],persons:[],credits:[],personRows:[]};
@@ -718,7 +718,7 @@ async function rolled({year=1986,mutate=null,films=[],hook=null}={}){
  noReceipts(file);
 }
 
-// 22. Retry: owed units are dispatched (beforeDue) before ordinary due, and retainOwn prevents supersede of an owed unit that is outside the current plan. Live retryEpgProducerResultsFenced does not pass these.
+// 22. Retry: owed units are dispatched (beforeDue) before ordinary due, and retainOwn prevents supersede of an owed unit that is outside the current plan. Live retryEpgProducerResultsFenced passes these.
 {
  const file=fresh();
  const first=await untilPlanDone(file,{listed:['tmdb_10750'],films:[{id:'film:tmdb:10750',facts:{film:{contractVersion:1,originalTitle:'Listed'}}}],extra:{applyOptions:{requireExisting:true}}});
@@ -748,8 +748,18 @@ async function rolled({year=1986,mutate=null,films=[],hook=null}={}){
  assert.equal(live.state,'open');
  assert.equal(await H.isOwedUnit(env,live),true);
 }
+{
+ const file=fresh();
+ await untilPlanDone(file,{listed:['tmdb_10750'],films:[{id:'film:tmdb:10750',facts:{film:{contractVersion:1,originalTitle:'Listed'}}}],extra:{applyOptions:{requireExisting:true}}});
+ sqlite(file,"UPDATE canonical_producer_unit_result SET next_attempt_at='2000-01-01T00:00:00.000Z' WHERE unit_id='film:tmdb:10750' AND state='open'");
+ const kept=await retryEpgProducerResultsFenced(envOf(file),{runId:GEN1,at:real(),films:[],departed:[],persons:[],credits:[],personRows:[],limit:10,sliceDeadlineMs:60000,prerequisites:async()=>({}),reconcile:false,now:real});
+ assert.equal(kept.state,'done',JSON.stringify(kept));
+ assert.equal(kept.counts.superseded,0,'live fenced retry does not supersede an owed unit outside its plan');
+ const live=rows(file,"SELECT * FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:10750' AND state='open'")[0];
+ assert.equal(await H.isOwedUnit(envOf(file),live),true);
+}
 
-// 14. Inert: the Worker, the workflow and the Discovery sweep do not import the stage or the handoff; the pass without the gate is unchanged. Live retry still does not call the stage.
+// 14. Live: the Worker, Discovery sweep and driver still do not import the stage or the handoff; the workflow does, and fenced retry stamps the owed bindings. The pass without the gate is unchanged.
 for(const name of ['worker.js','canonical-discovery-admission-producer.js','canonical-producer-driver.js']){
  const text=fs.readFileSync('src/'+name,'utf8');
  assert.equal(text.includes('canonical-producer-owed-stage'),false,name);
@@ -757,16 +767,23 @@ for(const name of ['worker.js','canonical-discovery-admission-producer.js','cano
 }
 {
  const text=fs.readFileSync('src/canonical-producer-workflow.js','utf8');
- assert.equal(text.includes('canonical-producer-owed-stage'),false);
- assert.equal(text.includes('owedAdmissionGate'),false);
- assert.equal(text.includes('owedRetryBindings'),false);
- assert.equal(text.includes('composeOwedPass'),true,'the live file names the GO composition without importing it');
+ assert.equal(text.includes("from './canonical-producer-owed-stage.js'"),true);
+ assert.equal(text.includes('composeOwedPass(scoped'),true);
+ assert.equal(text.includes('owedRetryBindings'),true);
+ assert.equal(text.includes('applyOptions:{requireExisting:true}'),true);
+ assert.equal(text.includes('canonical-producer-admission-handoff'),false,'workflow imports the stage, not the handoff');
 }
 {
  const fenced=retryEpgProducerResultsFenced.toString();
- assert.equal(fenced.includes('beforeDue'),false);
- assert.equal(fenced.includes('retainOwn'),false);
- assert.equal(fenced.includes('requireExisting'),false);
+ assert.equal(fenced.includes('beforeDue'),true);
+ assert.equal(fenced.includes('retainOwn'),true);
+ assert.equal(fenced.includes('requireExisting'),true);
+}
+{
+ const build=fs.readFileSync('build.mjs','utf8');
+ assert.equal(build.includes("scopedImports('src/canonical-producer-owed-stage.js','CanonicalProducerOwedStage'"),true);
+ assert.equal(build.includes("scopedImports('src/canonical-producer-admission-handoff.js','CanonicalProducerAdmissionHandoff'"),true);
+ assert.equal(build.includes('CanonicalProducerOwedStage.composeOwedPass'),true);
 }
 {
  assert.deepEqual(watchlistSourceIds({films:[{id:'tmdb_1'},{id:'lid-x'}]},[]),['tmdb_1','lid-x']);

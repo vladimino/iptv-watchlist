@@ -31,7 +31,7 @@ const envOf=file=>({DB:d1Standin(file)});
 // AIR-572 RCA (production 24 Nov 2026, P518, 4,042 units): (a) the stop/hand-off lost its revision CAS because the fence was COPIED after the release pin while the slice commits renewed the
 // lease through the original object (`producer_cas_lost`), and (b) the instance stopped `producer_budget_infeasible` after its first full invocation (about 37 statements per unit). Since the
 // fix every Producer operation is admitted at an a-priori ceiling with the end reserve kept, on ONE instance meter (claim and end path included).
-// Fixture on the REAL Workflow path, membership marker `sync`/1 as deployed: heterogeneous units (0 to 12 actors, 1 to 3 directors, every fifth Film carries a duplicated credit = a per-unit planner refusal (ADR 0249: a long list is no longer refused)),
+// Fixture on the REAL Workflow path, membership marker `sync`/1 as deployed: the 40 listed Films already exist (live `requireExisting` applies facts; it does not mint), heterogeneous units (0 to 12 actors, 1 to 3 directors, every fifth Film carries a duplicated credit = a per-unit planner refusal (ADR 0249: a long list is no longer refused)),
 // then a second generation in which only the LAST films change (cheap no-ops first, expensive credit changes later). Asserted per instance: total metered spend inside the headroom,
 // each admitted operation's real cost under its ceiling, the end path under the reserve; and the chain completes with every unit durable, no shadow Film, membership untouched.
 export const producerFixture=(file,generation,{changed=0,run='run-p'}={})=>{
@@ -51,9 +51,14 @@ export const producerFixture=(file,generation,{changed=0,run='run-p'}={})=>{
 export function producerWorld({loseReceiptResponses=0}={}){
  const file=database();
  const empty='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
+ const listed=[];
+ for(let i=1;i<=40;i++)listed.push(i);
+ const seedFilms="INSERT INTO film (id,contract_version,original_title,updated_at) VALUES "+listed.map(i=>"('film:tmdb:"+i+"',1,'Film "+i+"','"+AT+"')").join(',')+";"+
+  "INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES "+listed.map(i=>"('film:tmdb:"+i+"','tmdb','"+i+"',1,0)").join(',')+";";
  assert.equal(sqlite(file,"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+AT+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+empty+"','"+empty+"','"+AT+"');"+
   "UPDATE watchlist_membership_authority SET mode='sync',generation=1 WHERE id=1;"+
   "INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdb:999',1,'Kept by the Sync','"+AT+"');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:999','"+AT+"');"+
+  seedFilms+
   "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+'7'.repeat(64)+"','"+AT+"');"+
   producerFixture(file,10)).status,0);
  const meter={calls:0,statements:0};

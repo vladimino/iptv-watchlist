@@ -16,6 +16,7 @@ import {
 import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-store.js';
 import {recoveryTransitionEvent,streakNoticeEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice} from './canonical-producer-telemetry.js';
 import {drainOutcomes,readOutcomeSchema,readOutcomeSchemaDetail} from './canonical-producer-events.js';
+import {composeOwedPass,owedRetryBindings} from './canonical-producer-owed-stage.js';
 
 const iso=ms=>new Date(ms).toISOString();
 // Failures of a stop write that prove nothing was written and that a retry cannot cure (the route refusals of `writerRoute`, thrown before any batch, and the batch rollbacks that `refuse` maps in `commit`). `producer_store_missing` is deliberately NOT here: `readChain` also throws it AFTER a committed stop, so by code alone it is not proof of no write. A lost CAS is not here either: it is read back and retried.
@@ -92,7 +93,7 @@ function sourceIdsOf(document,members){
  if(Array.isArray(members)&&members.length)return members.map(row=>String(row.filmId||'')).filter(Boolean);
  return (Array.isArray(document?.films)?document.films:[]).map(film=>String(film?.id||'')).filter(Boolean);
 }
-// Raw Watchlist ids of a sealed snapshot (the owed gate's `listed`). Live `runProducerWorkflow` does not pass them to the stage.
+// Raw Watchlist ids of a sealed snapshot (the owed gate's `listed`). Live `runProducerWorkflow` passes them through `composeOwedPass`.
 export const watchlistSourceIds=sourceIdsOf;
 function idsOf(document,members,resolved){return sourceIdsOf(document,members).map(id=>canonicalFilmId(id,resolved)).filter(Boolean);}
 
@@ -608,7 +609,7 @@ export async function drainEpgReceipts(env,plan,fence,admit=()=>true,progress=()
   {const stop=await drainStop(timeOk);if(stop)return stop;}
   while(limit>0&&!admit('receipt',{count:limit}))limit--;
   if(limit<1)return {yield:true};
-  const summary=await time('receipt_page',()=>reconcileEpgRun(scoped,{plan:plan.personPlan,filmPlan:plan.filmPlan,limit}));
+  const summary=await time('receipt_page',()=>reconcileEpgRun(scoped,{plan:plan.personPlan,filmPlan:plan.filmPlan,limit,requireExisting:true}));
   if(!summary||summary.skipped===true||receiptsBlockCompletion(summary)){
    const error=Object.assign(new Error('receipt_state_conflict'),{code:'receipt_state_conflict'});
    throw error;
@@ -1071,9 +1072,16 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   }
   if(drained?.yield===true){totals.invocations++;return drained.deadline===true?yieldTime(scoped):yieldBudget(scoped);}
   {const gate=await boundary(scoped,'receipts');if(gate)return gate;}
+  const owed=composeOwedPass(scoped,{
+   listed:watchlistSourceIds(snap.watchlist,snap.members),
+   now:nowIso,order:generationOrder,admit,clock,deadlineAt:passParams.deadlineAt,leaseGate:passParams.leaseGate,
+   plan,fence,drainAdmit:admit,receiptAck,drainGate:()=>drainGate(scoped),drainTime:scope,
+  });
   const pass=await runEpgProducerPass(scoped,{
    ...passParams,
    admit,
+   applyOptions:{requireExisting:true},
+   retainOwn:owed.retainOwn,
    // Durable progress is ACKNOWLEDGED progress: a committed slice, a committed settle, a committed completion (the driver calls this after each commit succeeded).
    onDurable:durableAck,
    onSettle:()=>{planState.settled++;},
@@ -1084,11 +1092,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
     // The acknowledged completion (the run and the chain complete in ONE atomic commit): the streak this epoch CLAIMED is the one that completed, so its recovery observation is built from the claimed row alone. No readback; a lost observation is not recoverable from the log.
     try{if(chain&&Number(chain.owner_epoch)===epoch&&typeof run?.completed_at==='string')emitTelemetry(streakNoticeEvent({before:chain,after:{...chain,owner_state:'complete'}}));}catch{/* telemetry only */}
    },
-   // INERT: GO replaces this drain-only gate with composeOwedPass (drain then the owed stage) plus retainOwn, listed=watchlistSourceIds(snap.watchlist, snap.members), admit/clock/deadline/lease bound to this instance. Do not enable here without the operation GO.
-   beforePassComplete:async()=>{
-    const done=await drainEpgReceipts(scoped,plan,fence,admit,receiptAck,()=>drainGate(scoped),scope);
-    return done?.yield===true?(done.deadline===true?{yield:true,deadline:true}:{yield:true}):undefined;
-   },
+   beforePassComplete:owed.beforePassComplete,
   });
   totals.invocations++;totals.calls+=meter.calls;totals.statements+=meter.statements;
   notePlan(pass);
@@ -1159,8 +1163,22 @@ export async function retryEpgProducerResultsFenced(env,params){
  if(!published?.ready)return {state:'error',code:'producer_generation_superseded'};
  const fence={kind:'retry',programmeRunId:published.programmeRunId,inputGeneration:Number(published.generation)};
  requireFence(fence,['retry']);
- // INERT: GO attaches the owed retry stage and the no-mint stamp here. Do not enable without the operation GO.
- return retryEpgProducerResults({...env,producerFence:fence},{...params,sourceGeneration:snapshotLabel(published.programmeRunId,published.generation)});
+ const scoped={...env,producerFence:fence};
+ let listed=[];
+ try{listed=watchlistSourceIds(await readDocument(env,published.programmeRunId,'watchlist'),await readMembers(env,published.programmeRunId,'watchlist'));}
+ catch(error){return {state:'error',code:error?.code||'published_epg_unavailable'};}
+ const bindings=owedRetryBindings(scoped,{
+  listed,now:typeof params?.now==='function'?params.now:()=>new Date().toISOString(),order:generationOrder,
+  ...(typeof params?.admit==='function'?{admit:params.admit}:{}),
+  ...(typeof params?.clock==='function'?{clock:params.clock}:{}),
+  ...(Number.isFinite(params?.deadlineAt)?{deadlineAt:params.deadlineAt}:{}),
+  ...(typeof params?.leaseGate==='function'?{leaseGate:params.leaseGate}:{}),
+ });
+ return retryEpgProducerResults(scoped,{
+  ...params,sourceGeneration:snapshotLabel(published.programmeRunId,published.generation),...bindings,
+  beforeDue:bindings.beforeDue,retainOwn:bindings.retainOwn,
+  applyOptions:{...(params?.applyOptions&&typeof params.applyOptions==='object'&&!Array.isArray(params.applyOptions)?params.applyOptions:{}),requireExisting:true},
+ });
 }
 
 export {readCanonicalFreshness,CHAIN_LEASE_MS,CHAIN_BOUNDARY_MARGIN_MS};
