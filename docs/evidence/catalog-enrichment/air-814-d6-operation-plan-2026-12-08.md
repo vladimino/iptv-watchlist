@@ -24,7 +24,7 @@ Offline proof: `tests/catalog-enrichment-universal-production.mjs` (registered i
 
 ## The operation being proposed (summary; the runbook is normative)
 
-Full text: [Catalog Enrichment Producer runbook, D6 section](../../runbooks/catalog-enrichment-producer.md#universal-lifecycle-d6-activation-and-bounded-catch-up-air-814-prepared-not-executed).
+Full text: [Catalog Enrichment Producer runbook, D6 section](../../runbooks/catalog-enrichment-producer.md#universal-lifecycle-d6-activation-and-bounded-catch-up-air-814-delivered).
 
 - **GO-A — enable.** Preflight: `--status` decision `ready` (schema present, control `active`, flag off) plus the ordinary owner-A serving check (one compatible Worker version at 100%, every nonterminal Catalog Enrichment Workflow instance on a compatible version_id; Controller fleet read if the executor token is D1-scoped; on a real conflict, wait for natural completion and recheck). No live-lease quiet: the generation bump fences in-flight batches by construction. Effect: flag 1, generation+1, revision+1, `updated_by` = `<by> go:<GO link>`; readback by `--status` (`enabled=true` at the new generation/revision).
 - **GO-B — open catch-up.** Requires the flag on. Effect: one open row, pass 1 (or previous + 1 on reactivation), cursor empty, trigger witness in the open statement itself. Readback by `--status`.

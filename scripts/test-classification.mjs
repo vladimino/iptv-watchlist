@@ -1032,6 +1032,9 @@ export const FILES={
  "catalog-enrichment-credits-namespace.mjs": {
   "suite": "core"
  },
+ "catalog-enrichment-d7-sla.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-due-head.mjs": {
   "suite": "core"
  },
