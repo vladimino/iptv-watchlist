@@ -1,5 +1,5 @@
 // The Admin page client (src/admin/client.js) against the real canonical Admin routes over the real schema.
-// Boundary: the page consumes the canonical routes only while ADMIN_CANONICAL_CONSUMER_ENABLED is true; it ships false (the separately authorized consumer switch).
+// Boundary: the page consumes the canonical routes only while ADMIN_CANONICAL_CONSUMER_ENABLED is true; it ships true. A copy with the constant forced off still uses snapshot search (rollback).
 // Canonical Film results and detail stand on their own: a failing or stale snapshot-dependent answer (overview, Person group, Person detail, review overlay) marks only its own part.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -25,10 +25,10 @@ const fetchImpl = async (input, init = {}) => {
   return route(new Request(url, {method: init.method || 'GET'}), env, url);
 };
 const source = fs.readFileSync('src/admin/client.js', 'utf8');
-assert.match(source, /const ADMIN_CANONICAL_CONSUMER_ENABLED=false;/, 'the consumer ships switched off');
+assert.match(source, /const ADMIN_CANONICAL_CONSUMER_ENABLED=true;/, 'the consumer ships switched on');
 const make = text => { const context = vm.createContext({URLSearchParams, URL, Promise, Object, Array, Number, String, Map, Set, JSON, fetch: fetchImpl, AbortController, console, crypto: webcrypto}); vm.runInContext(text, context); return context; };
-const off = make(source);
-const on = make(source.replace('const ADMIN_CANONICAL_CONSUMER_ENABLED=false;', 'const ADMIN_CANONICAL_CONSUMER_ENABLED=true;'));
+const on = make(source);
+const off = make(source.replace('const ADMIN_CANONICAL_CONSUMER_ENABLED=true;', 'const ADMIN_CANONICAL_CONSUMER_ENABLED=false;'));
 const run = (context, name, ...args) => vm.runInContext(name, context)(...args);
 const load = (state, options = {}, context = on) => run(context, 'loadAdminLive', state, {fetch: fetchImpl, ...options});
 const more = (state, kind, cursor, context = on) => run(context, 'loadAdminMore', state, kind, cursor, {fetch: fetchImpl});

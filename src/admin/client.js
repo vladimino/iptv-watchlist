@@ -38,10 +38,11 @@ function adminEmptyView(state,options){
  return {demo:false,pin:options.pin||null,snapshot:options.snapshot||null,limit:ADMIN_PAGE_LIMIT,mode:'ready',error:null,query:state.q,queue:state.queue,kind:state.kind,id:state.id,entity:null,entityMissing:false,filmResults:[],personResults:[],filmNext:null,personNext:null,queues:options.queues||[],unavailableQueues:options.unavailableQueues||[],scope:state.q||state.queue?'results':'overview'};
 }
 // Canonical Film search and detail by film.id over the shared read contract (ADR 0243 S8).
-// ACTIVATION BOUNDARY: the routes behind this are read-only and callable, but the page consumes them only while this constant is true. It ships false, so
-// `?search=canonical` is ignored on a deployed page until the separately authorized consumer switch changes this one line (rollback: change it back). Tests
-// and the local visual check flip it in the loaded copy of this source, never in the file.
-const ADMIN_CANONICAL_CONSUMER_ENABLED=false;
+// ACTIVATION BOUNDARY: the page consumes the canonical routes only while this constant is true. It ships true: with `?search=canonical` and no quality
+// queue, the Film group and Film detail use GET /api/admin/film-search and GET /api/admin/film-id/<segment>. Absent the parameter, or with a queue, the
+// page uses the snapshot routes. Rollback is flipping this one line back to false (no data, flag, authority or route change). Tests also load a copy with
+// the constant forced off to prove that rollback.
+const ADMIN_CANONICAL_CONSUMER_ENABLED=true;
 const ADMIN_CANONICAL_SEARCH='/film-search';
 const ADMIN_CANONICAL_CONTRACT='film-search/1';
 // Canonical mode covers the Film group and the Film detail when no quality queue is chosen; a queue keeps its pinned snapshot semantics whole.

@@ -34,6 +34,8 @@ Main and Admin search stay on their current code. This plan does not authorize r
 
 **Main consumer switch ([AIR-935](https://trello.com/c/QjnkoWUB)).** `CatalogSearch.CONSUMER` in `public/catalog-search.js` is `true` (a code constant, not a Worker flag). While it is `true` the mode switch is shown, the controller is created and catalog reads go to `GET /api/catalog/search`. Rollback is flipping it back to `false` and redeploying. **The flip is not, by itself, the product acceptance of S7** (next section).
 
+**Admin consumer switch ([AIR-936](https://trello.com/c/JbaMmIU0)).** `ADMIN_CANONICAL_CONSUMER_ENABLED` in `src/admin/client.js` is `true` (a code constant, not a Worker flag). While it is `true` and `?search=canonical` is present, the Admin Film group and Film detail use `GET /api/admin/film-search` and `GET /api/admin/film-id/<segment>`. Absent the parameter, or with a quality queue, the page still uses the snapshot routes. Rollback is flipping the constant back to `false` and redeploying. **The flip is not, by itself, the product acceptance of S8.**
+
 ### Main consumer acceptance (AIR-935): what a flip does not prove
 
 Everything below is for the day of a separate owner GO. This PR changes no data and activates nothing.
