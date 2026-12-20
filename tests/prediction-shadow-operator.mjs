@@ -75,10 +75,9 @@ function relationalWorld(prepare){
  sql(file, "UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
  if(prepare) prepare(file); // fixture rows that existed BEFORE the journal was activated
  sql(file, "UPDATE prediction_migration_control SET journal_active=1, main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1), aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1), recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1");
- // the staged, unnumbered G5-A decision history (ADR 0245 Amendment 1): a pointer that moves re-states the decision of its sources by appending
- sql(file, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
- // the staged, unnumbered durable witness of the snapshot artifact (AIR-925): bound to the acknowledgement it advances with
- sql(file, fs.readFileSync('migrations/staged/prediction-shadow-artifact-witness.sql', 'utf8'));
+ // G5-A decision history and the snapshot-artifact witness: numbered 0085 and 0084 install them; a predecessor fixture still applies the staged carriers.
+ if(!sql(file, "SELECT COUNT(*) n FROM sqlite_master WHERE name='film_prediction_reconciliation_decision'")[0].n) sql(file, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
+ if(!sql(file, "SELECT COUNT(*) n FROM sqlite_master WHERE name='film_prediction_shadow_artifact'")[0].n) sql(file, fs.readFileSync('migrations/staged/prediction-shadow-artifact-witness.sql', 'utf8'));
  const db = d1Standin(file);
  const repo = R.createFilmPredictionRepository(db, {now: () => T, decisionHistory: true});
  return {file, db, repo};
@@ -588,7 +587,7 @@ await proveStop(stageEvent(), 'outside_scope');
  const cidA = 'pr_' + 'a'.repeat(24), cidB = 'pr_' + 'b'.repeat(24), H64 = 'c'.repeat(64), iso = '2026-12-15T10:00:00.000Z', exp = '2026-12-16T10:00:00.000Z', cancelledAt = '2026-12-15T11:00:00.000Z';
  let legacyFile = null;
  const familyRows = (file, o = {}) => {
-  sql(file, canonicalSql);
+  if(!/PRIMARY KEY \(cohort_id, canonical_film_id\)/.test(sql(file, "SELECT sql FROM sqlite_master WHERE name='prediction_recovery_intent'")[0].sql)) sql(file, canonicalSql);
   if(file === legacyFile) for(const {name} of sql(file, "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'prediction_recovery%_open'")) sql(file, 'DROP TRIGGER ' + name);
   sql(file, "INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at,cancelled_at) VALUES ('" + cidA + "','" + 'k'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',2,'active','" + iso + "','" + exp + "',NULL)" + (o.skipCohortB ? '' : ",('" + cidB + "','" + 'j'.repeat(20) + "','" + H64 + "','" + H64 + "','prediction_only',1,'active','" + iso + "','" + exp + "',NULL)"));
   if(!o.skipCohortB) sql(file, "UPDATE prediction_recovery_cohort SET state='cancelled', cancelled_at='" + cancelledAt + "' WHERE cohort_id='" + cidB + "'");

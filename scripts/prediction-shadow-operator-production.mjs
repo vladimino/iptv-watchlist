@@ -1,6 +1,6 @@
 // Production caller of the existing P8 shadow cycle. One writer: src/prediction-shadow-operator.js runOfflineCycle.
 // Default invocation is inert. Status is a SELECT read. Review and commit refuse unless the matching confirm is present.
-// Commit also requires the L3 pins (binding digest, pageLimit, maxPages) and the three staged schema objects.
+// Commit also requires the L3 pins (binding digest, pageLimit, maxPages) and the three numbered schema objects of 0084-0086.
 // This script never applies schema, never ENABLES the journal, never flips a marker and never invents a second import path.
 // A later owner L3 GO is still required before any production write. Importing this module contacts nothing.
 import fs from 'node:fs';

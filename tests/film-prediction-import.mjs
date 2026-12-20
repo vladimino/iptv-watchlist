@@ -28,8 +28,8 @@ const refused=(result,code,detail)=>{assert.equal(result.ok,false,JSON.stringify
 
 const opOf=(token,seed)=>SB.operationBinding({token,manifestDigest:H('manifest:'+seed),counts:{films:2,inventoried:4,recorded:4,unaccounted:0,fenced:0,unavailable:0},limits:{pageLimit:50,maxPages:100}});
 const SOURCE={loaderVersion:1,inventoryDigest:'b'.repeat(64)};
-function world({films=4,options={},repoOptions={}}={}){
- const file=migrated();
+function world({films=4,options={},repoOptions={},schema=Infinity}={}){
+ const file=migrated(schema);
  sql(file,'INSERT INTO film (id,contract_version,original_title,updated_at) VALUES '+Array.from({length:films},(_,i)=>`('film:${i+1}',1,'Film ${i+1}','${T}')`).join(','));
  sql(file,"UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");sql(file,"UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
  sql(file,`UPDATE prediction_migration_control SET journal_active=1,main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1),aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1),recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1`);
@@ -361,7 +361,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
 // ---- 4b. G5-A: immutable version, current disposition, append-only decisions ------------------------------------------------------------------------------------------------------------------------------------
 {
  const staged=fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname),'..','migrations','staged','film-prediction-reconciliation-decision.sql'),'utf8');
- const gworld=()=>{const w=world({repoOptions:{decisionHistory:true}});sql(w.file,staged);return w;};
+ const gworld=()=>{const w=world({repoOptions:{decisionHistory:true}});if(!sql(w.file,"SELECT COUNT(*) n FROM sqlite_master WHERE name='film_prediction_reconciliation_decision'")[0].n)sql(w.file,staged);return w;};
  const low=holder('tmdb_6950',{label:'low',supported:1,rating:2,prob:0.2,confidence:'low'}),high=holder('21io',{label:'high',supported:2,rating:4,prob:0.7,confidence:'high'});
  const versionOf=h=>h.versions[0].versionId;
  const pointer=w=>sql(w.file,"SELECT version_id v FROM film_prediction_pointer WHERE film_id='film:1'")[0]?.v;
@@ -472,13 +472,17 @@ const basisRows=file=>count(file,'film_prediction_basis');
  assert.deepEqual([tokenChanged.recovery.status,tokenChanged.recovery.blocker,tokenChanged.recovery.coverage.mismatch[0].fields],['conflict_fenced','recovery_row_conflict',['intent.predictionToken']]);
  const ahead=await w.repo.planHistoricalImport(await input(w,[h],{control:{...control,recovery:{...control.recovery,revision:9}}}));
  assert.deepEqual([ahead.recovery.status,ahead.recovery.blocker],['revision_unproven','recovery_revision_behind']);
- // a second active intent of the same canonical Film under another historical spelling is fenced, never settled by a timestamp or a winner
- sql(w.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('pr_"+'b'.repeat(24)+"','idem-key-other-0123456',"+q('3'.repeat(64))+","+q('4'.repeat(64))+",'prediction_only',1,'active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
- sql(w.file,"INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,mode,prediction_token,state,created_at,expires_at) VALUES ('pr_"+'b'.repeat(24)+"','alias_two','film:1','prediction_only','tok-two','active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
- const aliased=await w.repo.planHistoricalImport(await input(w,[h],{control:{...control,recovery:{...control.recovery,revision:7}}}));
+ // a second active intent of the same canonical Film under another historical spelling is fenced, never settled by a timestamp or a winner.
+ // After 0086 the unique canonical index refuses that insert, so the fence is proven on the predecessor family.
+ const wAlias=world({schema:83});
+ assert.equal((await wAlias.repo.importHistorical(await input(wAlias,[h],{control}))).ok,true);
+ seedFamily(wAlias);
+ sql(wAlias.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('pr_"+'b'.repeat(24)+"','idem-key-other-0123456',"+q('3'.repeat(64))+","+q('4'.repeat(64))+",'prediction_only',1,'active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+ sql(wAlias.file,"INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,mode,prediction_token,state,created_at,expires_at) VALUES ('pr_"+'b'.repeat(24)+"','alias_two','film:1','prediction_only','tok-two','active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+ const aliased=await wAlias.repo.planHistoricalImport(await input(wAlias,[h],{control:{...control,recovery:{...control.recovery,revision:7}}}));
  assert.deepEqual([aliased.recovery.status,aliased.recovery.blocker],['conflict_fenced','recovery_active_alias_conflict']);
  assert.equal(aliased.recovery.coverage.aliases.length>=1,true);
- assert.equal(R.composeImportPlans([aliased.ok?aliased:aliased],{operation:w.op}).recovery.claimable,false,'a fenced family is never a coverage claim');
+ assert.equal(R.composeImportPlans([aliased.ok?aliased:aliased],{operation:wAlias.op}).recovery.claimable,false,'a fenced family is never a coverage claim');
  const ws=world();seedFamily(ws);
  sql(ws.file,"UPDATE prediction_recovery_intent SET state='settled',closed_at='2026-12-12T00:00:00.000Z'");
  // a lifecycle move at the SAME revision proves no intervening history: fenced; the stored revision strictly ahead of the pinned one makes the legal active->settled move `moved_forward`
@@ -592,7 +596,7 @@ const basisRows=file=>count(file,'film_prediction_basis');
 // ---- 6b. G4-A: the staged canonical-owner schema over the existing 0024 family ---------------------------------------------------------------------------------------------------------------------------------
 {
  const staged=fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname),'..','migrations','staged','prediction-recovery-canonical-owner.sql'),'utf8');
- const W=()=>{const w=world();sql(w.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('pr_"+'a'.repeat(24)+"','idem-key-0123456789',"+q('1'.repeat(64))+","+q('2'.repeat(64))+",'prediction_only',1,'active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
+ const W=()=>{const w=world({schema:83});sql(w.file,"INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES ('pr_"+'a'.repeat(24)+"','idem-key-0123456789',"+q('1'.repeat(64))+","+q('2'.repeat(64))+",'prediction_only',1,'active',"+q(T)+",'2026-12-20T00:00:00.000Z')");
   sql(w.file,"INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,tmdb,mode,prediction_token,state,created_at,expires_at) VALUES ('pr_"+'a'.repeat(24)+"','tmdb_6950','film:1','6950','prediction_only','tok-abc','active',"+q(T)+",'2026-12-20T00:00:00.000Z')");return w;};
  const w=W(),before=sql(w.file,'SELECT * FROM prediction_recovery_intent ORDER BY cohort_id,film_id'),rev=sql(w.file,'SELECT revision r FROM prediction_recovery_revision')[0].r;
  sql(w.file,staged);

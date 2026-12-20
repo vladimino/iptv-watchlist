@@ -730,6 +730,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-951. The shared operator window v82 to v83 for the Letterboxd resource-class cooldown carrier (number 0083 assigned, not applied): pins and reference, status, one apply on populated cooldown and control rows with every row preserved, refusals before any write, changed or extra dependent objects refused whole, atomicity, a lost response that still landed, a concurrent legal extension accepted, control drift committed and not accepted, and the classifier on real reads."
  },
+ "d1-migration-window-v83.mjs": {
+  "suite": "core",
+  "note": "AIR-926. The shared operator window v83 to v86 for the numbered P8 package 0084-0086: pins and reference, status, one apply that keeps every recovery row, stop at 84, refusals before any write, alias conflict refused before the rebuild, atomicity, a lost response that still landed, and an unreadable landing."
+ },
  "events-d1-http-env.mjs": {
   "suite": "core",
   "note": "AIR-948 CI-3: retain. world() is about 31 ms per call on a cached migration; the limited D1 stand-in calls now use the persistent SQLite helper through an explicit limit tuple (36 s to 10 s). Every assertion is unchanged."
@@ -2988,7 +2992,7 @@ export const FILES={
  },
  "prediction-shadow-schema-candidate.mjs": {
   "suite": "core",
-  "note": "Unnumbered generator of the three staged P8 schema candidates: predecessor guard, verbatim carrier, monotonic bump. Assigns no number and writes no numbered file."
+  "note": "AIR-926 numbered package 0084-0086: generated from the staged P8 carriers (predecessor guard, verbatim carrier, monotonic bump). Assignment is not an apply GO. Proves apply order, row preservation, alias refusal and a second apply refused."
  },
  "prediction-legacy-holder-loader.mjs": {
   "suite": "core",

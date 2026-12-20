@@ -46,16 +46,16 @@ function worlds({staged = true} = {}) {
     put(pkey, payload);
     insert('prediction_pointer', {film_id: id, taste_profile_version: 3, taste_profile_hash: PROFILE, fingerprint_hash: body.fingerprintHash, fingerprint_schema_version: 1, prediction_prompt_version: 2, predicted_rating: 3.5, r2_key: pkey, content_sha256: digest, updated_at: '2026-11-02T10:00:00.000Z', display_json: JSON.stringify(payload)});
   }
-  const relFile = migrated();
+  const relFile = migrated(staged ? Infinity : 83);
   sql(relFile, "INSERT INTO film (id, contract_version, original_title, updated_at) VALUES ('film:1',1,'Film 1','" + T + "'),('film:2',1,'Film 2','" + T + "')");
   sql(relFile, "UPDATE prediction_domain_authority SET mode='d1' WHERE id=1");
   sql(relFile, "UPDATE prediction_aux_authority SET mode='closed', generation=1 WHERE id=1");
   sql(relFile, "UPDATE prediction_aux_authority SET mode='d1', generation=2, activated_at='2026-11-22T10:00:00.000Z' WHERE id=1");
   sql(relFile, "UPDATE prediction_migration_control SET journal_active=1, main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1), aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1), recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1");
   if (staged) {
-    sql(relFile, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
-    sql(relFile, fs.readFileSync('migrations/staged/prediction-shadow-artifact-witness.sql', 'utf8'));
-    sql(relFile, fs.readFileSync('migrations/staged/prediction-recovery-canonical-owner.sql', 'utf8'));
+    if (!sql(relFile, "SELECT COUNT(*) n FROM sqlite_master WHERE name='film_prediction_reconciliation_decision'")[0].n) sql(relFile, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
+    if (!sql(relFile, "SELECT COUNT(*) n FROM sqlite_master WHERE name='film_prediction_shadow_artifact'")[0].n) sql(relFile, fs.readFileSync('migrations/staged/prediction-shadow-artifact-witness.sql', 'utf8'));
+    if (!sql(relFile, "SELECT COUNT(*) n FROM sqlite_master WHERE name='prediction_recovery_intent_one_active_canonical'")[0].n) sql(relFile, fs.readFileSync('migrations/staged/prediction-recovery-canonical-owner.sql', 'utf8'));
   }
   return {legacyDb, relDb: d1Standin(relFile), relFile, readObject};
 }
@@ -213,9 +213,9 @@ function productionWorld() {
   sql(file, 'DELETE FROM prediction_queue');
   sql(file, "INSERT INTO prediction_queue (seq, chunk_text, generation) VALUES (0, " + q(JSON.stringify({schemaVersion: 3, pending: [], hotPending: [], coldPending: [], retries: {tmdb_3: {kind: 'storage_error', attempts: 1, retryAt: 1}}})) + ', ' + queueGeneration + ')');
   sql(file, "UPDATE prediction_migration_control SET journal_active=1, main_gen0=(SELECT generation FROM prediction_domain_authority WHERE id=1), aux_gen0=(SELECT generation FROM prediction_aux_authority WHERE id=1), recovery_rev0=(SELECT revision FROM prediction_recovery_revision WHERE id=1) WHERE id=1");
-  sql(file, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
-  sql(file, fs.readFileSync('migrations/staged/prediction-shadow-artifact-witness.sql', 'utf8'));
-  sql(file, fs.readFileSync('migrations/staged/prediction-recovery-canonical-owner.sql', 'utf8'));
+  if (!sql(file, "SELECT COUNT(*) n FROM sqlite_master WHERE name='film_prediction_reconciliation_decision'")[0].n) sql(file, fs.readFileSync('migrations/staged/film-prediction-reconciliation-decision.sql', 'utf8'));
+  if (!sql(file, "SELECT COUNT(*) n FROM sqlite_master WHERE name='film_prediction_shadow_artifact'")[0].n) sql(file, fs.readFileSync('migrations/staged/prediction-shadow-artifact-witness.sql', 'utf8'));
+  if (!sql(file, "SELECT COUNT(*) n FROM sqlite_master WHERE name='prediction_recovery_intent_one_active_canonical'")[0].n) sql(file, fs.readFileSync('migrations/staged/prediction-recovery-canonical-owner.sql', 'utf8'));
   return {file, db: d1Standin(file), readObject};
 }
 

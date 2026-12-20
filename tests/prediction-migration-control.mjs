@@ -236,7 +236,7 @@ const ungated=w=>sql(w.file,['prediction_recovery_cohort_insert_open','predictio
  {const x=await make();ungated(x.w);   // retained-state fixtures are added after the drain: a writer outside the gate
   for(let c=0;c<5;c++){const cid='pr_'+String(c).repeat(24);
    sql(x.w.file,`INSERT INTO prediction_recovery_cohort(cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES('${cid}','q${c}${'k'.repeat(20)}','${'a'.repeat(64)}','${'b'.repeat(64)}','prediction_only',50,'active','2026-12-06T00:00:00.000Z','2026-12-07T00:00:00.000Z')`);
-   sql(x.w.file,Array.from({length:50},(_,i)=>`INSERT INTO prediction_recovery_intent(cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,state,created_at,expires_at) VALUES('${cid}','b${c}x${i}','${x.w.ids[0]}',NULL,NULL,'prediction_only','tok-${c}-${i}','active','2026-12-06T00:00:00.000Z','2026-12-07T00:00:00.000Z')`).join(';\n'));}
+   sql(x.w.file,Array.from({length:50},(_,i)=>`INSERT INTO prediction_recovery_intent(cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,state,created_at,expires_at) VALUES('${cid}','b${c}x${i}','film:b${c}x${i}',NULL,NULL,'prediction_only','tok-${c}-${i}','active','2026-12-06T00:00:00.000Z','2026-12-07T00:00:00.000Z')`).join(';\n'));}
   const ctl=await MC.readControl(x.w.db);
   assert.equal(ctl.intents.reduce((n,p)=>n+p.n,0),251,'all active intents are read');assert.ok(ctl.intents.length>=3,'in pages of at most 100');
   const cov=await MC.verifyCoverage(x.w.db,ctl),hi=await high(x.w),cp=MC.startPass(ctl);
@@ -252,7 +252,7 @@ const ungated=w=>sql(w.file,['prediction_recovery_cohort_insert_open','predictio
    const need=target-have,cohorts=Math.ceil(need/50);
    for(let c=0;c<cohorts;c++){const cid='pr_'+(0x100000+c).toString(16).padStart(24,'0'),n=Math.min(50,need-c*50);
     sql(x.w.file,`INSERT INTO prediction_recovery_cohort(cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES('${cid}','m${c}${'k'.repeat(20)}','${'a'.repeat(64)}','${'b'.repeat(64)}','prediction_only',${n},'active',${stamp})`);
-    sql(x.w.file,Array.from({length:n},(_,i)=>`INSERT INTO prediction_recovery_intent(cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,state,created_at,expires_at) VALUES('${cid}','m${c}x${i}','${x.w.ids[0]}',NULL,NULL,'prediction_only','tk-${c}-${i}','active',${stamp})`).join(';\n'));}
+    sql(x.w.file,Array.from({length:n},(_,i)=>`INSERT INTO prediction_recovery_intent(cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,state,created_at,expires_at) VALUES('${cid}','m${c}x${i}','film:m${c}x${i}',NULL,NULL,'prediction_only','tk-${c}-${i}','active',${stamp})`).join(';\n'));}
   }else{
    for(let c=0;c<target-have;c++){const cid='pr_'+(0x200000+c).toString(16).padStart(24,'0');
     sql(x.w.file,`INSERT INTO prediction_recovery_cohort(cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES('${cid}','n${String(c).padStart(21,'0')}','${'a'.repeat(64)}','${'b'.repeat(64)}','prediction_only',1,'active',${stamp})`);}
@@ -266,7 +266,7 @@ const ungated=w=>sql(w.file,['prediction_recovery_cohort_insert_open','predictio
   // unchanged facts fence successfully (above); a row appended after the last key is refused
   const tail=`INSERT INTO prediction_recovery_cohort(cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES('pr_ffffffffffffffffffffffff','nzzzzzzzzzzzzzzzzzzzzz','${'a'.repeat(64)}','${'b'.repeat(64)}','prediction_only',1,'active',${stamp})`;
   ungated(x.w);sql(x.w.file,tail);
-  if(what==='intents')sql(x.w.file,`INSERT INTO prediction_recovery_intent(cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,state,created_at,expires_at) VALUES('pr_ffffffffffffffffffffffff','tail','${x.w.ids[0]}',NULL,NULL,'prediction_only','tk-tail','active',${stamp})`);
+  if(what==='intents')sql(x.w.file,`INSERT INTO prediction_recovery_intent(cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,state,created_at,expires_at) VALUES('pr_ffffffffffffffffffffffff','tail','film:tail',NULL,NULL,'prediction_only','tk-tail','active',${stamp})`);
   await assert.rejects(()=>probe({w:x.w,token:done.completionToken}),/prediction_domain_cas|CHECK/i,what+': tail insertion refused at exact multiple '+target);
  }
  // a change between parity and completion is refused, not certified against the new facts
