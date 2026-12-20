@@ -368,41 +368,59 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
  if(!closed||closed.generation!==generation||closed.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
  return document;
 }
-// GET /api/catalog/available page: filter (96h window, channel, watchlist member, Finds floor,
-// optional genre/period/lastChance) and sort by predicted rating in one statement, then LIMIT.
-// D1 returns the page of film_ids, not the 96h catalogFilms dump. Identity SEARCH of those ids
-// is a later statement. Cross-domain JOIN to `prediction_pointer` / `discovery_admission` is a
-// consumer read of those columns; it does not change Prediction or Discovery authority.
+// GET /api/catalog/available page: filter (96h window, channel, watchlist member, watched/rated,
+// Finds floor, optional genre/actor/director) and sort by predicted rating in one statement, then
+// LIMIT. Period/lastChance are the film lifecycle over those channel-scoped window shows (a ready
+// archive outranks a repeat), not “has a show in that half of the window”. D1 returns the page of
+// film_ids; identity SEARCH of those ids is a later statement. `findsTitleSuppressor` is the only
+// post-LIMIT uniqueness step. Cross-domain reads of `prediction_pointer` / `discovery_admission` /
+// `ratings_view` do not change those domains' authority.
 // Production is DORMANT_SEAM (`predictionAuthority` omitted / `legacy`): JOIN `prediction_pointer`.
-// At the scoped `film_id` route the page SQL keeps window/channel/watchlist/genre and never names
-// a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds floor is the
-// later `viewPredictionMerge` overlay).
+// At the scoped `film_id` route the page SQL keeps window/channel/watchlist/watched/genre/credits
+// and never names a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds
+// floor is the later `viewPredictionMerge` overlay).
 export const FINDS_PAGE_LIMIT=16;
 export const FINDS_PAGE_CAP=80;
 const FINDS_PAGE_TMDB=/^tmdb_([1-9]\d{0,11})$/;
 const FINDS_ARCHIVE_MS=72*3600000;
 const FINDS_LAST_CHANCE_MS=8*3600000;
+const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND (r.watched=1 OR r.actual_rating IS NOT NULL))";
+function findsAdmissionJsonEach(field,params,needles){
+ params.push(JSON.stringify(needles));
+ return ` AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.${field}')='array' THEN json_extract(a.payload_json,'$.${field}') ELSE '[]' END) p, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))='person:'||n.value OR 'person:'||trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(CAST(p.value AS TEXT))=n.value))`;
+}
 export function findsPageQuery(input={}){
  const programmeRunId=input.programmeRunId,from=Number(input.from),to=Number(input.to),now=Number(input.now);
+ const clock=Number.isFinite(now)?Math.trunc(now):0;
  const minRating=Number(input.minRating),minProbability=Number(input.minProbability);
  const limit=Math.max(1,Math.min(FINDS_PAGE_CAP,Number.isInteger(input.limit)?input.limit:FINDS_PAGE_LIMIT));
  const channels=Array.isArray(input.channels)&&input.channels.length?input.channels.map(String):null;
  const genreNeedles=Array.isArray(input.genreNeedles)&&input.genreNeedles.length?input.genreNeedles.map(String):null;
+ const actorNeedles=Array.isArray(input.actorNeedles)&&input.actorNeedles.length?input.actorNeedles.map(String):null;
+ const directorNeedles=Array.isArray(input.directorNeedles)&&input.directorNeedles.length?input.directorNeedles.map(String):null;
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
  const lastChanceOnly=input.lastChanceOnly===true;
  const filmId=input.predictionAuthority==='film_id';
  const params=filmId?[programmeRunId,from,to,programmeRunId]:[programmeRunId,from,to,programmeRunId,minRating,minProbability];
  const floor=filmId
-  ?"WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?)"
-  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
+  ?"WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?)"+FINDS_CONSUMED
+  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?)"+FINDS_CONSUMED+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
  let sql=`SELECT s.film_id AS film_id FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
  if(genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(genreNeedles));}
- if(period!=='all'){sql+=' AND s.start_ms '+(period==='archive'?'<':'>')+' ?';params.push(now);}
- if(lastChanceOnly){sql+=' AND s.start_ms<? AND s.start_ms+?>? AND (s.start_ms+?)-?<?';params.push(now,FINDS_ARCHIVE_MS,now,FINDS_ARCHIVE_MS,now,FINDS_LAST_CHANCE_MS);}
+ if(actorNeedles)sql+=findsAdmissionJsonEach('actors',params,actorNeedles);
+ if(directorNeedles)sql+=findsAdmissionJsonEach('directors',params,directorNeedles);
+ const endExpr='CASE WHEN s.end_ms IS NOT NULL AND s.end_ms>s.start_ms THEN s.end_ms ELSE NULL END';
+ const readyExpr=`(${endExpr} IS NOT NULL AND ${endExpr}<=${clock} AND s.start_ms+${FINDS_ARCHIVE_MS}>${clock})`;
+ const soonExpr=`(s.start_ms>${clock} OR (s.start_ms<=${clock} AND ${endExpr} IS NOT NULL AND ${endExpr}>${clock}))`;
+ const having=[];
+ if(period==='archive')having.push(`SUM(CASE WHEN ${readyExpr} THEN 1 ELSE 0 END)>0`);
+ if(period==='soon')having.push(`SUM(CASE WHEN ${readyExpr} THEN 1 ELSE 0 END)=0 AND SUM(CASE WHEN ${soonExpr} THEN 1 ELSE 0 END)>0`);
+ if(lastChanceOnly)having.push(`SUM(CASE WHEN ${readyExpr} THEN 1 ELSE 0 END)>0 AND MAX(CASE WHEN ${readyExpr} THEN s.start_ms+${FINDS_ARCHIVE_MS} END)-${clock}<${FINDS_LAST_CHANCE_MS}`);
+ const grouped=' GROUP BY s.film_id'+(having.length?' HAVING '+having.join(' AND '):'');
  sql+=filmId
-  ?' GROUP BY s.film_id ORDER BY s.film_id LIMIT ?'
-  :' GROUP BY s.film_id ORDER BY MAX(p.predicted_rating) DESC, MAX(CAST(json_extract(p.display_json,\'$.probability4Plus\') AS REAL)) DESC, s.film_id LIMIT ?';
+  ?grouped+' ORDER BY s.film_id LIMIT ?'
+  :grouped+' ORDER BY MAX(p.predicted_rating) DESC, MAX(CAST(json_extract(p.display_json,\'$.probability4Plus\') AS REAL)) DESC, s.film_id LIMIT ?';
  params.push(limit);
  return {sql,params,limit,predictionAuthority:filmId?'film_id':'legacy'};
 }

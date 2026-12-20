@@ -1199,7 +1199,7 @@ async function catalogAvailableRoute(env,request){
   [watchlist,profile,titleExclusion]=await consumerRead();
   if(d1Page){
    const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
-   const page=await PublishedEpg.readFindsPage(env,{programmeRunId:pinnedRunId,generation:publication.generation,from,to,now,channels:query.channels?[...query.channels]:null,genreNeedles:availableGenreNeedles(query.genres),period:query.period,lastChanceOnly:query.lastChanceOnly,minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),limit:availablePageSqlLimit(query),predictionAuthority:predictionScope?'film_id':'legacy'});
+   const page=await PublishedEpg.readFindsPage(env,{programmeRunId:pinnedRunId,generation:publication.generation,from,to,now,channels:query.channels?[...query.channels]:null,genreNeedles:availableGenreNeedles(query.genres),actorNeedles:availableCreditNeedles(query.actors),directorNeedles:availableCreditNeedles(query.directors),period:query.period,lastChanceOnly:query.lastChanceOnly,minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),limit:availablePageSqlLimit(query),predictionAuthority:predictionScope?'film_id':'legacy'});
    pageTmdbIds=page.tmdbIds;
    programme=PublishedEpg.completeProgramme(programme,page.shows);
   }
@@ -1360,10 +1360,10 @@ async function presentAvailableTitles(env,answer){
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the
 // page of `published_epg_show` rows (`completedShowsByTmdb` over that page), otherwise from the record's own `shows`. On that D1 path the
-// catalog snapshot is identity SEARCH of the page TMDB ids (`readFindsPage`: window, channel, watchlist member, Finds floor, genre/period
-// in SQL, sort by predicted rating, LIMIT), not the 96h `catalogFilms` dump and not a title-witness UNION ALL. `findsTitleSuppressor` then
-// runs on that page. Uniqueness among the page, rather than among every current admission, is a product fork of ADR 0028/0033. An in-process
-// (R2) copy still keeps non-airing films as the skeleton below.
+// catalog snapshot is identity SEARCH of the page TMDB ids (`readFindsPage`: window, channel, watchlist member, watched/rated, Finds floor,
+// genre/actor/director, period/lastChance lifecycle over channel-scoped shows in SQL, sort by predicted rating, LIMIT), not the 96h
+// `catalogFilms` dump and not a title-witness UNION ALL. `findsTitleSuppressor` then runs on that page. Uniqueness among the page, rather
+// than among every current admission, is a product fork of ADR 0028/0033. An in-process (R2) copy still keeps non-airing films as the skeleton below.
 const AVAILABLE_SKELETON_FIELDS=['id','tmdbId','canonicalIdentity','title','original','aliases','year'];
 // AIR-746 allows 16 named fields; `tmdbId` and `canonicalIdentity` are added by the reader. These are every other catalog property Finds reads
 // (eligibility, policy exclusion, the title suppressor, posters and the response). On the D1 published path shows come from the programme, so the
@@ -1468,9 +1468,21 @@ function availableGenreNeedles(genres){
  for(const [name,key] of Object.entries(aliases))if(keys.has(key))needles.add(name);
  return [...needles];
 }
+function availableCreditNeedles(ids){
+ const needles=new Set();
+ for(const id of ids||[]){
+  if(typeof id!=='string')continue;
+  const trimmed=id.trim();
+  if(!trimmed)continue;
+  needles.add(trimmed);
+  if(trimmed.startsWith('person:'))needles.add(trimmed.slice(7));
+  else needles.add('person:'+trimmed);
+ }
+ return [...needles];
+}
 function availablePageSqlLimit(query){
  if(!query)return AVAILABLE_PAGE_LIMIT;
- if(query.search||query.person||query.mechanics.length||query.moods.length||query.execution.length||query.from!==1900||query.to!=null||query.maxRuntime!=null)return AVAILABLE_PAGE_CAP;
+ if(query.search||query.mechanics.length||query.moods.length||query.execution.length||query.from!==1900||query.to!=null||query.maxRuntime!=null)return AVAILABLE_PAGE_CAP;
  return AVAILABLE_PAGE_LIMIT;
 }
 function availableGenreKey(name){

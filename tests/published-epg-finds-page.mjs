@@ -78,6 +78,40 @@ assert.ok(page.shows.every(row=>pageFilms.has(String(row.film_id))),'follow-up s
 const channelPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,channels:['Two'],minRating:4,minProbability:.7,limit:16});
 assert.deepEqual(channelPage.tmdbIds,['4002'],'channel is applied in SQL before LIMIT');
 
+sql(file,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES "
+ +Array.from({length:16},(_,i)=>`('tmdb_${1001+i}','tmdb-${1001+i}',1,NULL,NULL,0,'2026-12-20T00:00:00.000Z')`).join(','));
+const unwatched=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
+assert.equal(unwatched.tmdbIds.length,16);
+assert.ok(!unwatched.tmdbIds.some(id=>Number(id)>=1001&&Number(id)<=1016),'watched/rated is excluded in SQL before LIMIT');
+assert.ok(unwatched.tmdbIds.includes('1017'),'the next unwatched floor-passing film enters the page');
+
+sql(file,"INSERT INTO discovery_admission (film_id,tmdb_id,media_kind,canonical_identity,observation_key,programme_run_id,generation,state,payload_json) VALUES "
+ +`('tmdb_4002','4002','movie','tmdb:4002',NULL,${q(G1)},1,'current',${q(JSON.stringify({id:'tmdb_4002',tmdbId:'4002',actors:[{id:'tmdb_actor/special',name:'Special'}],directors:[{id:'tmdb_director/1',name:'Director'}],genres:['Драма']}))})`);
+const actorPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,actorNeedles:['tmdb_actor/special','person:tmdb_actor/special'],minRating:4,minProbability:.7,limit:16});
+assert.deepEqual(actorPage.tmdbIds,['4002'],'actor credit is applied in SQL before LIMIT');
+
+const archiveStart=now-3*hour,archiveEnd=now-hour,futureStart=now+12*hour,futureEnd=now+14*hour;
+const extraShows=[],extraPointers=[];
+for(let n=1;n<=16;n++){
+ const id='tmdb_'+(5000+n),rating=4.99-(n-1)*0.001;
+ extraShows.push(show(id,archiveStart,'Beta'),show(id,futureStart,'Beta'));
+ extraPointers.push(pointer(id,rating,display(rating)));
+}
+for(let n=1;n<=5;n++){
+ const id='tmdb_'+(5100+n),rating=4.5-(n-1)*0.01;
+ extraShows.push(show(id,futureStart,'Beta'));
+ extraPointers.push(pointer(id,rating,display(rating)));
+}
+sql(file,'INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, basis, match_reason) VALUES '+extraShows.join(','));
+sql(file,'INSERT INTO prediction_pointer (film_id, r2_key, content_sha256, updated_at, display_json, predicted_rating) VALUES '+extraPointers.join(','));
+const soonQuery=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,channels:['Beta'],period:'soon',minRating:4,minProbability:.7,limit:16});
+assert.match(soonQuery.sql,/HAVING/);
+assert.match(soonQuery.sql,/SUM\(CASE WHEN/);
+assert.match(query.sql,/ratings_view/);
+const soonPage=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,channels:['Beta'],period:'soon',minRating:4,minProbability:.7,limit:16});
+assert.deepEqual(soonPage.tmdbIds,Array.from({length:5},(_,i)=>String(5101+i)),'period=soon is lifecycle over channel-scoped shows, not a future-show EXISTS');
+assert.ok(!soonPage.tmdbIds.includes('5001'),'archive+future on the selected channel does not spend LIMIT');
+
 await assert.rejects(()=>PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:99,from,to,now,minRating:4,minProbability:.7,limit:16}),error=>error.code==='published_epg_fence');
 
 const capped=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:8000});
@@ -90,6 +124,7 @@ assert.equal(filmIdQuery.predictionAuthority,'film_id');
 assert.match(filmIdQuery.sql,/INDEXED BY published_epg_show_by_generation/);
 assert.doesNotMatch(filmIdQuery.sql,/prediction_pointer/);
 assert.doesNotMatch(filmIdQuery.sql,/film_prediction_/);
+assert.match(filmIdQuery.sql,/ratings_view/);
 assert.match(filmIdQuery.sql,/GROUP BY s\.film_id/);
 assert.match(filmIdQuery.sql,/LIMIT \?/);
 assert.equal(filmIdQuery.params.at(-1),16);
