@@ -1078,14 +1078,13 @@ async function catalogWatchedRoute(request,env,url){
 // `options.project` (catalog only, AIR-586) is the DiscoveryAuthority projection: applied row by row to a D1 catalog, and to the parsed object of an
 // R2 copy (the explicit local stand-in), so both paths answer the same projected catalog.
 async function catalogGenerationCopy(env,publication,pinnedRunId,name,options=null){
-  if(name==='discovered-films.json'&&typeof DiscoveryAuthority!=='undefined'){
-   const gate=await DiscoveryAuthority.readAuthority(env);
-   if(gate.ready){
-    if(!pinnedRunId||gate.programmeRunId!==pinnedRunId)return null;
-    const routed=await DiscoveryAuthority.routeRead(env,epgGenerationKey(pinnedRunId,'discovered-films.json'),options);
-    if(!routed.handled){const error=new Error('discovery_unavailable');error.code='discovery_unavailable';throw error;}
-    return routed.value;
-   }
+  if(name==='discovered-films.json'&&typeof DiscoveryAuthority!=='undefined'&&pinnedRunId){
+   // AIR-903. `routeRead` already opens the Discovery pin, reads the catalog snapshot and closes with `readFenceState`.
+   // A second `readAuthority` here spent a sibling-inventory MARKER_SQL before that UNION ALL and left the 10 s D1
+   // window too thin for the closing pin. Programme mismatch is `handled:true` with a null value (generation copy 409).
+   // `{handled:false}` is not D1 authority: the R2 copy below stays the explicit local stand-in.
+   const routed=await DiscoveryAuthority.routeRead(env,epgGenerationKey(pinnedRunId,'discovered-films.json'),options);
+   if(routed.handled)return routed.value;
   }
   if(publication.authority==='d1'&&name==='programme.json')return pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'programme',publication.generation):null;
   const object=await env.BUCKET.get(epgGenerationKey(pinnedRunId,name));
