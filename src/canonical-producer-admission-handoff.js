@@ -1,6 +1,6 @@
-// AIR-949 / ADR 0241 decision 9, S8a, reworked by AIR-953 (S8b). INERT. Nothing in the Worker imports this module, so the live Producer
-// pass, Discovery sweep and film_facts writer are unchanged. requireExisting still refuses a missing Film before any receipt exists
-// (src/canonical-producer-adapters.js).
+// AIR-949 / ADR 0241 decision 9, S8a, reworked by AIR-953 (S8b) and AIR-975 (ordinary-plan-to-owed, still inert). Nothing in the Worker
+// imports this module, so the live Producer pass, Discovery sweep and film_facts writer are unchanged. requireExisting still refuses a
+// missing Film before any receipt exists (src/canonical-producer-adapters.js). Live wiring and the EPG writer fence remain AIR-975 GO.
 //
 // Durable owed state is ONE thing: the open film_facts unit of the run, recorded in a Producer slice. The earlier synthetic pending
 // film_admission receipt is gone: the ordinary receipt drain treats every pending epg receipt as a blocker and an unregistered operation as
@@ -120,7 +120,9 @@ export async function handoffOwed(env,{run,fingerprint,items,at}={}){
   const unitDigest=await owedDigest(env,item);
   recorded.push({...item,unitDigest});
   const live=await liveResult(env,{origin:'epg',runKey:run.run_key,kind:'film_facts',unitId:item.target});
-  writes.push(failureWrite(live,{origin:'epg',runKey:run.run_key,passNo:run.pass_no,fingerprint,unit:{kind:'film_facts',id:item.target,digest:unitDigest},state:'open',code:OWED_CODE,at}));
+  // The result PK is (origin, run_key, pass_no, kind, unit_id). A same-pass digest change (ordinary plan → owed) cannot insert under the superseded row's key; the new row takes the next pass_no, as a plan-replay source_changed write does.
+  const passNo=live&&live.unit_digest!==unitDigest?live.pass_no+1:run.pass_no;
+  writes.push(failureWrite(live,{origin:'epg',runKey:run.run_key,passNo,fingerprint,unit:{kind:'film_facts',id:item.target,digest:unitDigest},state:'open',code:OWED_CODE,at}));
  }
  const kept=typeof run.cursor_kind==='string'&&typeof run.cursor_id==='string'?{cursor_kind:run.cursor_kind,cursor_id:run.cursor_id}:{cursor_kind:'film_facts',cursor_id:recorded[recorded.length-1].target};
  const slice=await commitSlice(fencedEnv(env,run),{run,next:kept,writes,counts:{failed:recorded.length},at});

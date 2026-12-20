@@ -1,6 +1,8 @@
-// AIR-953 / ADR 0241 decision 9, S8b. INERT. Nothing in the Worker imports this module: `runProducerWorkflow` does not pass `owedAdmission`, so the live
-// Producer pass, the Discovery sweep and the EPG film_facts writer are unchanged. Activation (AIR-954) is the single wiring of `owedAdmissionGate` and
-// `retainOwedUnit` into the pass of `src/canonical-producer-workflow.js`, under its own GO.
+// AIR-953 / ADR 0241 decision 9, S8b, remaining inert work AIR-975. INERT. Nothing in the Worker imports this module: `runProducerWorkflow` does not pass
+// `owedAdmission`, so the live Producer pass, the Discovery sweep and the EPG film_facts writer are unchanged. Activation (AIR-975) is the single wiring of
+// `owedAdmissionGate` and `retainOwedUnit` into the pass of `src/canonical-producer-workflow.js`, under its own GO. The ordinary-plan-to-owed adoption below
+// is the S8b integration gap: a live ordinary `film_facts` refusal `film_person_precondition` for a listed eligible ownerless movie becomes the durable owed
+// unit. It is a no-op until a caller passes the gate (tests do; production does not).
 //
 // It reuses the accepted S8a mechanism (src/canonical-producer-admission-handoff.js) and adds no queue, table, receipt, flag or authority. The durable owed state
 // is the open `film_facts` unit of the run (recorded in a Producer slice, fenced, CAS-protected, counted by the coverage that gates `current`). A stage call:
@@ -11,10 +13,10 @@
 // It returns `{yield:true}` (budget or deadline) unless the eligible population was EXHAUSTED by a selection read that did not fill its pages and every live
 // owed unit was visited. The pass therefore never claims completion past an unscanned tail; an owed unit that stays open is counted as open coverage.
 // Every write is stamped with the caller's real clock. Whatever the stage committed is returned as the acknowledged run, also on stop and yield.
-import {database,failed,one} from './film-person-authority.js';
+import {database,failed,many} from './film-person-authority.js';
 import {earlierLiveResults,liveRunResults,readRun,settleResult,successorCoverageGuard} from './canonical-producer-store.js';
 import {movieOf} from './canonical-producer-workflow.js';
-import {SYSTEMIC,OWED_LIVE_PAGE,isOwedUnit,owedShape,owedSourceOf,selectOwedAdmission,watchCandidates,handoffOwed,recoverOwedAdmission,resumeOwedFacts} from './canonical-producer-admission-handoff.js';
+import {SYSTEMIC,OWED_CODE,OWED_LIVE_PAGE,owedShape,owedSourceOf,selectOwedAdmission,watchCandidates,handoffOwed,recoverOwedAdmission,resumeOwedFacts} from './canonical-producer-admission-handoff.js';
 
 export const OWED_PAGE_LIMIT=50;
 export const OWED_MAX_PAGES=40;
@@ -53,6 +55,61 @@ async function latest(env,run){
   const fresh=await readRun(env,{origin:'epg',runKey:run.run_key});
   return fresh&&fresh.revision>=run.revision?fresh:run;
  }catch{return run;}
+}
+
+// An ordinary plan `film_facts` unit refused `film_person_precondition` for a listed, eligible, ownerless movie is the same obligation as an owed
+// handoff (same target, same ledger). The S8b stage treated every live film_facts target as already covered and the resume classifier only
+// recognises the owed digest, so that unit was lost. Adopt it in place via the existing handoff (different digest → `source_changed` + owed insert).
+// A Film that already exists, a non-precondition failure, an unresolved raw id, an EPG-only ownerless movie and a non-TMDB target stay out.
+async function adoptOrdinaryPrecondition({env,run,listed,rows,classify,expired,budget,now,commit}){
+ const pending=[];
+ for(const row of rows){
+  if(row.kind!=='film_facts'||row.code!==OWED_CODE)continue;
+  const owed=await classify(row);
+  if(owed===null)return {yield:true};
+  if(owed)continue;
+  const match=/^film:tmdb:(\d+)$/.exec(String(row.unit_id));
+  if(!match)continue;
+  pending.push({target:row.unit_id,movie:match[1]});
+ }
+ if(!pending.length)return {};
+ if(expired())return {yield:true,deadline:true};
+ if(!budget('sweep_read'))return {yield:true};
+ const candidates=await watchCandidates(env,{listed});
+ const listedMovies=new Set();
+ for(const id of candidates){const movie=movieOf(id);if(movie!==null)listedMovies.add(movie);}
+ const discovery=new Set();
+ const json=JSON.stringify([...new Set(pending.map(item=>item.movie))]);
+ for(const row of await many(database(env),"SELECT a.tmdb_id AS tmdb_id FROM discovery_admission a WHERE a.media_kind='movie' AND a.state='current' AND a.canonical_identity='tmdb:'||a.tmdb_id AND a.tmdb_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='tmdb' AND e.value=a.tmdb_id AND e.trusted=1 AND e.conflicting=0) AND NOT EXISTS (SELECT 1 FROM film f WHERE f.id='film:'||'tmdb:'||a.tmdb_id)",[json])){
+  discovery.add(String(row.tmdb_id));
+ }
+ const items=[];
+ for(const item of pending){
+  const sources=[];
+  if(listedMovies.has(item.movie))sources.push('watchlist');
+  if(discovery.has(item.movie))sources.push('discovery');
+  if(!sources.length)continue;
+  items.push({target:item.target,movie:item.movie,source:sources[0],sources});
+ }
+ const converted=[];
+ for(let i=0;i<items.length;i+=OWED_HANDOFF_CHUNK){
+  if(expired())return {yield:true,deadline:true,items:converted};
+  const chunk=[];
+  for(const item of items.slice(i,i+OWED_HANDOFF_CHUNK)){if(!budget('unit',UNIT_COST))break;chunk.push(item);}
+  if(!chunk.length)return {yield:true,items:converted};
+  const done=await handoffOwed(env,{run,fingerprint:run.fingerprint,items:chunk,at:now()});
+  if(done.state==='skipped')return {stop:'film_person_not_open',items:converted};
+  run=done.run;commit(run);
+  for(const item of chunk){
+   converted.push(item);
+   if(expired())return {yield:true,deadline:true,items:converted};
+   if(!budget('unit',UNIT_COST))return {yield:true,items:converted};
+   try{await recoverOwedAdmission(env,item,{now:now()});}
+   catch(error){if(SYSTEMIC.has(error?.code))return {stop:error.code,items:converted};}
+  }
+  if(chunk.length<Math.min(OWED_HANDOFF_CHUNK,items.length-i))return {yield:true,items:converted};
+ }
+ return {items:converted};
 }
 
 
@@ -109,13 +166,25 @@ export function owedAdmissionGate(env,{listed=[],now=()=>new Date().toISOString(
   try{
    // 1. the movies this run already holds a live unit for.
    const liveTargets=new Set();
+   const ordinaryPrecondition=[];
    for(let after=null;;){
     if(expired())return answer({yield:true,deadline:true});
     if(!budget('sweep_read'))return answer({yield:true});
     const page=await liveRunResults(env,{origin:'epg',runKey:current.run_key,after,limit:OWED_LIVE_PAGE});
-    for(const row of page){if(row.kind==='film_facts')liveTargets.add(row.unit_id);after={pass_no:row.pass_no,kind:row.kind,unit_id:row.unit_id};}
+    for(const row of page){
+     if(row.kind==='film_facts'){
+      liveTargets.add(row.unit_id);
+      if(row.code===OWED_CODE)ordinaryPrecondition.push(row);
+     }
+     after={pass_no:row.pass_no,kind:row.kind,unit_id:row.unit_id};
+    }
     if(page.length<OWED_LIVE_PAGE)break;
    }
+   // 1a. ordinary plan `film_person_precondition` for a listed or Discovery eligible ownerless movie: convert in place to the owed digest (AIR-975 inert).
+   const adopted=await adoptOrdinaryPrecondition({env,run:current,listed,rows:ordinaryPrecondition,classify,expired,budget,now,commit:r=>{current=r;changed=true;}});
+   if(adopted.stop)return answer({stop:true,code:adopted.stop});
+   for(const item of adopted.items||[])handed.push(item.target);
+   if(adopted.yield)return answer({yield:true,...(adopted.deadline?{deadline:true}:{})});
    // 1b. owed units of EARLIER generations that no plan covers (the "plan covers" case is superseded `newer_run` by the ordinary sweep): transferred into this run under the current
    // fence with their ORIGINAL source kind. There is no departure retirement (no authoritative witness exists). Without a generation order nothing is touched.
    if(typeof order==='function'){
