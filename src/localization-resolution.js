@@ -18,10 +18,9 @@ export const LOCALIZATION_READ_CHUNK=80;
 // Within the automatic tier, a fixed source order breaks a disagreement; then the newer observation; then the source name.
 export const AUTOMATIC_SOURCE_ORDER=[...FILM_TITLE_POLICY.order];
 const RESERVED=new Set(['owner','dictionary','reviewed']);
-// AIR-781 / ADR 0243 decision 2: an OPT-IN, Film-only, Russian-first policy of the automatic tier. `resolveLocalization(input)` with no option is the fixed-order policy
-// (POLICY_FIXED_ORDER, resolver identity v1) every existing caller uses, Film and Person alike; nothing passes the option today, so deployment changes no winner, read result,
-// projection statement, digest or replay identity. `{policy: POLICY_FILM_RUSSIAN_FIRST}` is reachable only from offline tests and a future approved integration, which must
-// agree the policy and resolver version across read, write, receipt and reconcile at activation. A candidate is Russian under it only with VALUE-BOUND source evidence in its
+// AIR-781 / ADR 0243 decision 2: a Film-only, Russian-first policy of the automatic tier. `resolveLocalization(input)` with no option is the fixed-order policy
+// (POLICY_FIXED_ORDER, resolver identity v1) Person callers still use. Film title consumers call `resolveFilmTitle`, which defaults to `ACTIVE_FILM_TITLE_POLICY`
+// (`film_russian_first/v1`). `{policy: POLICY_FILM_RUSSIAN_FIRST}` ranks a candidate as Russian only with VALUE-BOUND source evidence in its
 // provenance: `language:'ru'`, `languageBasis:'explicit'`, `languageValue` equal to the candidate value, and a Russian letter in the value (the predicate of the Wikidata
 // acquisition). Source name, a cache label or Cyrillic alone is never proof; without evidence the language is unknown (not English) and the fixed order applies.
 export const POLICY_FIXED_ORDER='fixed_order';
@@ -101,7 +100,7 @@ export function resolveLocalization({owner=null,reviewed=null,automatic=[]}={},{
 }
 
 // AIR-935: the ONE entry every FILM title consumer calls (read model, aggregate, index unit, writers, parity). It resolves under the descriptor of src/film-title-policy.js: the active one
-// (`fixed_order/v1`) unless the caller passes a known candidate. A policy that is not a registered descriptor is refused, never guessed. Person resolution keeps calling resolveLocalization.
+// (`film_russian_first/v1`) unless the caller passes another known policy. A policy that is not a registered descriptor is refused, never guessed. Person resolution keeps calling resolveLocalization.
 export function resolveFilmTitle(input,policy=ACTIVE_FILM_TITLE_POLICY){
  if(!knownFilmTitlePolicy(policy))throw failed('localization_invalid');
  return resolveLocalization(input,{policy:filmTitlePolicyName(policy)});
