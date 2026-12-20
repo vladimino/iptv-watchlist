@@ -286,7 +286,7 @@ Before `open` the page is built from the receipt's stored title, year, runtime, 
 | `409` | `{"error":"Programme generation is not in place"}` | The pointer names a generation whose programme copy is absent or carries another run id (publication still copying); call again later rather than serving the previous generation or the shared public key |
 | `409` | `{"error":"Catalog generation copy is not in place"}` | The pointer names a generation whose catalog copy is absent; the shared public catalog is not used as a substitute |
 | `409` | `{"error":"watchlist_authority_moved","retry":true}` | Watchlist `mode` / `writes` / `generation` changed between `composeWatchlistRead` and the closing fence. Retry; the pin is not stale because of a D1 storage error |
-| `503` | `{"error":"storage_unavailable","reason":"watchlist_unavailable"}` | A D1 storage error on the Watchlist marker read or closing fence (`watchlistStill`). This is not `watchlist_authority_moved` and not a stale generation |
+| `503` | `{"error":"storage_unavailable","reason":"watchlist_unavailable"}` | A D1 storage error on the Watchlist marker read or closing fence (`watchlistStill`). The GET pin is the bound `watchlist_authority` row (`id=1`); it does not scan `sqlite_master` for the nine Watchlist tables on an installed domain. That inventory runs only when the marker table is absent. This is not `watchlist_authority_moved` and not a stale generation |
 
 Without a published pointer the shared public keys are read and `pinned` is `false`. A missing view index or profile is not an error: the list is empty; a missing catalog is empty only when unpinned.
 

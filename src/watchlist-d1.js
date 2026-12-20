@@ -28,6 +28,8 @@ export const LIMITS={inChunk:90,stageBatch:50,maxFilms:5000,keepSnapshots:8,stag
 // The marker read also proves the singleton fence row exists: without it the domain is closed.
 const MARKER_SQL='SELECT mode, generation, writes, (SELECT COUNT(*) FROM watchlist_cas WHERE id=1) AS cas FROM watchlist_authority WHERE id=1';
 const CURRENT_SQL='SELECT version, snapshot_id, list_sha256, film_count, last_success_at, last_success_run, last_success_slot, last_attempt_at, last_attempt_outcome, effects_drained_version, mirror_delivered_snapshot_id, mirror_attempts, mirror_next_retry_at, revision FROM watchlist_current WHERE id=1';
+const INVENTORY_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+TABLES.map(name=>"'"+name+"'").join(',')+')';
+const NO_SUCH_TABLE=/no such table/i;
 // Every guard of a batch is an upsert of the fence row, never an UPDATE of it: an UPDATE that matches no row passes silently, while the upsert evaluates `CHECK (ok = 1)` on both paths.
 const GUARD=expression=>'INSERT INTO watchlist_cas (id, ok) SELECT 1, '+expression+' WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
 const AUTHORITY_GUARD=[GUARD("(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)"),null];
@@ -58,8 +60,20 @@ export async function readAuthority(source){
  const db=database(source);
  const standin=source?.WATCHLIST_DB_OPTIONAL==='standin';
  if(!db||typeof db.prepare!=='function')return standin?{state:'legacy'}:{state:'closed',reason:'contradiction'};
+ // AIR-903. Finds `composeWatchlistRead` / `watchlistStill` pin through this function. sqlite_master IN of the
+ // nine Watchlist tables scans the whole catalogue (~1000 rows_read) on every GET and is the live wrap of a D1
+ // 10s-window overload as watchlist_unavailable after the published-EPG pin was bound. The installed production
+ // marker is a bound PK SELECT; missing tables fall through to the inventory so legacy vs partial-install stays
+ // the same. GET writes nothing.
+ try{
+  const row=await one(db,MARKER_SQL);
+  if(!row||Number(row.cas)!==1||(row.mode!=='epg'&&row.mode!=='d1')||(row.writes!=='open'&&row.writes!=='held')||!Number.isInteger(Number(row.generation)))return {state:'closed',reason:'contradiction'};
+  return {state:row.mode,writes:row.writes,generation:Number(row.generation)};
+ }catch(error){
+  if(!NO_SUCH_TABLE.test(String(error?.message||error?.cause?.message||error)))return {state:'closed',reason:'unavailable'};
+ }
  let names;
- try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+TABLES.map(name=>"'"+name+"'").join(',')+')')).map(row=>row.name);}
+ try{names=(await many(db,INVENTORY_SQL)).map(row=>row.name);}
  catch{return {state:'closed',reason:'unavailable'};}
  if(!names.length){
   let version=null;
