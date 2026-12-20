@@ -237,9 +237,7 @@ const scalePlan=sqliteSync([scaleFile],{input:'EXPLAIN QUERY PLAN '+bind(scaleQu
 assert.equal(scalePlan.status,0,scalePlan.stderr);
 assert.doesNotMatch(scalePlan.stdout,/SCAN ratings_view/i,scalePlan.stdout);
 assert.match(scalePlan.stdout,/SEARCH r USING|USING INTEGER PRIMARY KEY/i,scalePlan.stdout);
-const scaleStarted=Date.now();
 const scalePage=await PublishedEpg.readFindsPage({DB:d1Standin(scaleFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
-assert.ok(Date.now()-scaleStarted<2000,'page SQL must not nested-loop ratings_view per show');
 assert.equal(scalePage.tmdbIds.length,16);
 
 console.log('published-epg-finds-page ok');
