@@ -95,8 +95,12 @@ function catalogReplaceAba(db){
  db.sql("UPDATE discovery_admission SET state='pending' WHERE state='current'");
  db.sql("UPDATE discovery_transfer SET state='committed', batches=batches+1 WHERE id=1");
 }
+// Whole-catalog dump (`ORDER BY film_id`), identity SEARCH (`film_id IN`, GET /api/enrichment/view
+// via readAdmissionsById), and the film-page TMDB lookup. A catalog replace during any of those
+// must fail closed; the view GET no longer dumps discovered-films.json.
 function isCatalogAdmissionRead(text){
  return /FROM discovery_admission WHERE state='current' ORDER BY film_id/.test(text)
+  || /FROM discovery_admission WHERE state='current' AND film_id IN/.test(text)
   || /FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=/.test(text);
 }
 
