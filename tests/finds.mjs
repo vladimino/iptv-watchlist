@@ -24,12 +24,12 @@ assert(orderOf('id="movies"')<orderOf('id="empty"'),'the grid comes before its e
 assert(orderOf('id="empty"')<orderOf('id="finds"'),'the finds section follows the grid and its empty state');
 assert(orderOf('id="finds"')<orderOf('class="status-footer"'),'the finds section stays inside the results column above the footer');
 assert.match(html.slice(orderOf('id="finds"'),orderOf('class="status-footer"')),/<\/section>\s*<\/section>\s*<section id="film-screen"/,'the finds section is the last block of the results column (the film and events columns follow it in the workspace)');
-assert.equal((app.match(/fetchUserRead\('\/api\/catalog\/available'[,)]/g)||[]).length,1,'the section reads the catalog route once');
+assert.equal((app.match(/fetchUserRead\(catalogAvailableUrl\(\)/g)||[]).length,1,'the section reads the catalog route once, with the page filter query');
 assert.match(app,/done\.push\(await loadEnrichment\(\{quiet\}\)\);\n\s+done\.push\(await loadCatalog\(\)\);/,'the catalog refreshes with the other live loaders, after the view (AIR-586: one large read at a time)');
 assert.doesNotMatch(app,/finds-card[^`]*film-open/,'a find never opens the watchlist film route');
 
 const nodes={'#finds':{hidden:true},'#finds-cards':{innerHTML:''},'#finds-caption':{textContent:''}};
-const ui=vm.createContext({Date,Intl,Set,Map,console,setTimeout,clearTimeout,document:{querySelector:selector=>nodes[selector]||null,querySelectorAll:()=>[]}});
+const ui=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,console,setTimeout,clearTimeout,document:{querySelector:selector=>nodes[selector]||null,querySelectorAll:()=>[]}});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ui);
 vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
 vm.runInContext(`viewClock=${now}`,ui);
@@ -273,5 +273,5 @@ assert.equal(await run('loadCatalog()',null),true);
 assert.equal(userReads,2,'one bounded retry');
 assert.equal(shown(),5);
 assert.match(app,/else updateSourceInfo\(\);\n\s+renderFinds\(\);/,'every programme refresh re-evaluates the section');
-assert.match(app,/findsSource=\{\.\.\.findsSource,error:true\};\n\s+renderFinds\(\);/,'a failed catalog refresh re-evaluates the section');
+assert.match(app,/findsSource=\{\.\.\.findsSource,error:true\};\n\s+catalogFilterKey=wanted;\n\s+renderFinds\(\);/,'a failed catalog refresh re-evaluates the section');
 console.log('Finds: thresholds, window, watchlist and watched exclusions, ranking, limit, no filler, dedupe, franchise, airing, NEW card, hidden empty section and generation freshness passed');

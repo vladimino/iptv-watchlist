@@ -68,9 +68,9 @@ let r=await get();
 assert.equal(r.status,200,JSON.stringify(r.body));
 assert.equal(r.body.programmeRunId,G1);assert.equal(r.body.pinned,true);assert.deepEqual(r.body.profile,{version:1});
 assert.equal(Date.parse(r.body.window.to)-Date.parse(r.body.window.from),96*hour);
-assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_18','tmdb_7','tmdb_15'],'ordered by availableUntil, then id');
+assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_7','tmdb_15','tmdb_18'],'ordered by predictedRating, archive before soon, then title');
 assert.equal(r.body.total,3);
-const seven=r.body.films[1];
+const seven=r.body.films[0];
 assert.deepEqual(Object.keys(seven).sort(),['actors','availability','availableNow','availableUntil','canonicalIdentity','directors','fingerprint','genres','id','nextStart','original','poster','prediction','runtime','shows','title','tmdbId','url','year']);
 assert.doesNotMatch(JSON.stringify(r.body),/SYNOPSIS-|ALIAS-|tasteProfileHash|moodLabels/,'minimal display DTO: no synopsis, aliases or raw prediction internals');
 assert.deepEqual(seven.shows.map(s=>[s.channelId,s.status]),[['c1','archive'],['c2','future']],'duplicate show collapsed, statuses derived from the clock');
@@ -81,9 +81,9 @@ assert.ok(seven.prediction.moodIds.length>0,'mood ids come from the canonical mo
 assert.deepEqual(seven.fingerprint,{plotMechanics:['investigation'],moodIds:seven.prediction.moodIds,execution:{payoff:'strong'}},'fingerprint facet omits unknown execution values');
 assert.deepEqual(seven.directors,[{id:'tmdb_director/1',name:'Director'}]);assert.deepEqual(seven.actors,[{id:'tmdb_actor/2',name:'Actor'}]);
 assert.equal(seven.canonicalIdentity,'tmdb:7');assert.equal(seven.tmdbId,'7');assert.equal(seven.poster,'https://image.tmdb.org/t/p/w342/tmdb_7.jpg');
-const eighteen=r.body.films[0];
+const eighteen=r.body.films[2];
 assert.deepEqual(eighteen.shows.map(s=>s.status),['on_air']);assert.equal(eighteen.availableNow,false,'a show on air is not a ready recording');assert.equal(eighteen.availability.state,'soon');assert.equal(eighteen.availableUntil,null);assert.equal(eighteen.nextStart,null);
-const fifteen=r.body.films[2];
+const fifteen=r.body.films[1];
 assert.deepEqual(fifteen.shows.map(s=>s.status),['future']);assert.equal(fifteen.availableNow,false);assert.equal(fifteen.nextStart,now+23*hour);
 assert.deepEqual(r.body.channels,[{channelId:'c1',channel:'One',films:3},{channelId:'c2',channel:'Two',films:1}]);
 assert.deepEqual(puts,[],'a read writes nothing, including the ratings seed');assert.deepEqual(fetches,[]);
@@ -128,7 +128,7 @@ records.set('epg/generations/'+G2+'/discovered-films.json',{tmdb_7:film('tmdb_7'
 r=await get();assert.equal(r.status,200);assert.equal(r.body.programmeRunId,G2);assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_7'],'a catalog film whose shows still belong to the previous generation is not available in the new one');
 // Without a published pointer the programme's own run id is the generation, and the response says it is not pinned.
 seed();records.delete('epg/published-generation.json');
-r=await get();assert.equal(r.status,200);assert.equal(r.body.pinned,false);assert.equal(r.body.programmeRunId,G1);assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_18','tmdb_7','tmdb_15']);
+r=await get();assert.equal(r.status,200);assert.equal(r.body.pinned,false);assert.equal(r.body.programmeRunId,G1);assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_7','tmdb_15','tmdb_18']);
 // No programme at all: pinned, the generation copy is required (409); unpinned, 503.
 seed();for(const key of PROGRAMME_KEYS)records.delete(key);
 r=await get();assert.equal(r.status,409);assert.deepEqual(r.body,{error:'Programme generation is not in place'});

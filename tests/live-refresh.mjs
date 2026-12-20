@@ -55,7 +55,7 @@ const context=vm.createContext({
  setInterval(fn,ms){timer={fn,ms};return 1;},
  clearInterval(){timer=null;},
  fetch(url){
-  const path=String(url);
+  const path=String(url).split('?')[0];
   calls.push(path);
   inFlight++;
   maxInFlight=Math.max(maxInFlight,inFlight);

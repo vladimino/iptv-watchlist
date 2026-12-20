@@ -12,7 +12,7 @@ assert.ok(listed,'Finds names its catalog fields');
 const fields=JSON.parse(listed[1].replaceAll("'",'"'));
 assert.equal(fields.length,16);
 assert.ok(!fields.includes('shows'),'show history is not a selected column on the published path');
-assert.match(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true\}:\{\}/);
+assert.match(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:false\}:\{\}/);
 
 const world=await flowWorld({films:4,extra:()=>({overview:'A story',shows:[{start:1,channelId:'c',channel:'C'}],discoveredAt:'CANARY-UNUSED',synopsis:'A synopsis'})});
 const statements=[];

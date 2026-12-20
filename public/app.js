@@ -1734,7 +1734,7 @@ const SHORTLIST_EMPTY={available:'Нет подходящих вариантов
 const SHORTLIST_CONFLICT={'available:soon':'Период «Скоро» оставил только фильмы без готового архива. Выбери период «Все показы» или «Архив», чтобы увидеть «Доступно».','soon:archive':'Период «Архив» оставил только фильмы с готовым архивом. Выбери период «Все показы» или «Скоро», чтобы увидеть «Скоро».'};
 function renderShortlist(visible,valid=true){const node=$('#shortlist');if(!node)return;const mode=normalizeShortlistMode(state.shortlistMode),list=valid?buildShortlist(visible,mode):[];$('#shortlist-cards').innerHTML=list.map(item=>{const f=item.film;return `<article class="shortlist-card" data-shortlist-state="${item.availability.state}"><h3><button type="button" data-shortlist-film="${escapeHTML(f.id)}">${escapeHTML(filmTitleView(f).text)}</button>${letterboxdLink(f)}</h3><p class="shortlist-meta">${escapeHTML(f.year||'Год не указан')} · ${Number(f.runtime)>0?Math.round(f.runtime)+' мин':'Длительность неизвестна'}</p><p class="shortlist-score">${item.score.actual?'Твоя оценка':'Прогноз'} <strong>${item.score.rating.toFixed(1)} ★</strong></p><p class="shortlist-availability">${escapeHTML(shortlistAvailabilityText(item))}</p><div class="shortlist-reasons">${item.reasons.map(reason=>`<span>${escapeHTML(reason)}</span>`).join('')}</div></article>`;}).join('');$('#shortlist-empty').hidden=list.length>0;$('#shortlist-empty').textContent=!valid?'Проверь значения фильтров.':mirrorSnapshotShown()?'Подборка по доступности недоступна: данные из сохранённой копии, текущая доступность не проверена.':!ratingsLoaded?'Загружаем оценки и прогнозы…':SHORTLIST_CONFLICT[mode+':'+normalizePeriod(state.period)]||SHORTLIST_EMPTY[mode];$('#shortlist-caption').textContent=mirrorSnapshotShown()?'Доступность сейчас не проверена':'Из твоей выборки · только актуальное окно показов';document.querySelectorAll('[data-shortlist-mode]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.shortlistMode===mode)));}
 
-// Finds: strong catalog films outside the watchlist, read from GET /api/catalog/available. The route decides eligibility; this block only re-checks it against the loaded watchlist and clock, ranks and presents.
+// Finds: strong catalog films outside the watchlist, read from GET /api/catalog/available. The route decides eligibility, applies the page filter query, sorts by rating and pages; this block re-checks the returned page against the loaded watchlist and clock.
 // With a channel filter the section becomes channel-scoped: only shows on a selected channel (OR across channels) inside the selected period of the
 // effective viewing window count, so a film airing only on another channel, outside the period or in the black zone is not a find.
 const FINDS_MIN_RATING=4,FINDS_MIN_PROBABILITY=.7,FINDS_LIMIT=5,FINDS_PERSON_CACHE=8,SIMILAR_LIMIT=8,SIMILAR_WATCHLIST_CAP=4;
@@ -2479,22 +2479,30 @@ async function fetchUserRead(url,{signal}={}){
  });
  return fetch(url,init);
 }
+function catalogAvailableUrl(){
+ const params=urlForState('https://iptv.local/').searchParams.toString();
+ return params?'/api/catalog/available?'+params:'/api/catalog/available';
+}
+let catalogFilterKey=null;
 function loadCatalog(){return heavyTurn('catalog',signal=>loadCatalogNow(signal));}
 async function loadCatalogNow(signal){
  if(findsLoading)return 'busy';
  findsLoading=true;
+ const wanted=filterStateKey(state);
  try{
-  const response=await fetchUserRead('/api/catalog/available',{signal});
+  const response=await fetchUserRead(catalogAvailableUrl(),{signal});
   if(!response.ok)throw new Error();
   const data=await response.json();
   if(!data||!Array.isArray(data.films))throw new Error();
   const personFence=data.personReader;
   findsSource={films:data.films,programmeRunId:data.programmeRunId??null,generatedAt:data.generatedAt??null,ready:true,error:false,watchedMarkEnabled:data.watchedMarkEnabled===true,personReader:personFence==null?null:(typeof personFence==='object'?personFence:{state:'unavailable'}),castOverlap:data.castOverlap==='unavailable'?'unavailable':null};
+  catalogFilterKey=wanted;
   renderFinds();
   return true;
  }catch{
   // A failed refresh keeps the previous answer only while the programme stays on that answer's generation (findsFresh); eligibility is never invented on the client.
   findsSource={...findsSource,error:true};
+  catalogFilterKey=wanted;
   renderFinds();
   return false;
  }finally{findsLoading=false;}
@@ -2522,6 +2530,7 @@ function render(){
   $('#movies').innerHTML=visible.map(card).join('');
   renderShortlist(visible,valid);
   resultsView={visible:visible.length,valid};
+  if(catalogFilterKey!==null&&catalogFilterKey!==filterStateKey(state))loadCatalog();
   renderFinds();
   armSoonTick();
   // A rating-based filter restored before the ratings arrive is not an empty result: say they are loading (AIR-585).
