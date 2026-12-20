@@ -95,7 +95,7 @@ const typed=await (await ctx.route(new Request('https://iptv.test/api/d1/persons
 assert.deepEqual(typed.films.actor.catalog,['tmdb:1'],'a proved movie claim is a typed key, including when the path repeats the person prefix');
 assert.equal(typed.films.actor.catalog.includes('film:live'),false);
 let filmReads=0;
-const movingFilm=d1Standin(file,{onQuery:async text=>{if(text.includes("kind='film'")&&++filmReads===2)sqlite(`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:live',1,'${T}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`);}});
+const movingFilm=d1Standin(file,{onQuery:async text=>{if(text.includes("kind='film'")&&!/AS marker_rows/.test(text)&&++filmReads===2)sqlite(`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('film','film:live',1,'${T}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1;`);}});
 const movedFilm=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/ann/identity'),{DB:movingFilm,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/ann/identity'));
 assert.equal(movedFilm.status,503,'a Film revision bump after the identity proof refuses the typed catalog');
 const splitId=await mintSplitPersonId({splitId:'s:finds',recordIds:['person:actor/zoe']});
@@ -165,7 +165,7 @@ const split=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/
 assert.equal(split.status,503,'a membership split during the identity read is refused');
 let proofs=0,splitRevision=false;
 const revising=d1Standin(file,{onQuery:async text=>{
- if(/FROM canonical_revision WHERE/.test(text)&&!/group_concat/.test(text))splitRevision=true;
+ if(/FROM canonical_revision WHERE/.test(text)&&!/group_concat/.test(text)&&!/AS marker_rows/.test(text))splitRevision=true;
  if(/FROM canonical_revision WHERE/.test(text)&&/group_concat\(record_id,char\(1\)\)/.test(text)&&++proofs===2)sqlite(`INSERT INTO canonical_revision (kind,id,revision,updated_at) VALUES ('person','person:actor/ann',1,'${T}') ON CONFLICT(kind,id) DO UPDATE SET revision=revision+1,updated_at=excluded.updated_at;`);
 }});
 const revised=await ctx.route(new Request('https://iptv.test/api/d1/persons/actor/ann/identity'),{DB:revising,FILM_PERSON_DB_OPTIONAL:'standin'},new URL('https://iptv.test/api/d1/persons/actor/ann/identity'));
