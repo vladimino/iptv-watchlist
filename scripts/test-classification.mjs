@@ -1071,6 +1071,12 @@ export const FILES={
  "personal-control-import.mjs": {
   "suite": "core"
  },
+ "personal-control-cutover.mjs": {
+  "suite": "core"
+ },
+ "personal-control-operator-bind.mjs": {
+  "suite": "core"
+ },
  "personal-control-support.mjs": {
   "suite": "support",
   "note": "AIR-841 shared fixtures of the Personal Stage C control tests"
