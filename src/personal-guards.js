@@ -33,6 +33,26 @@ export function reservationGuard(checkId){
 // requires Stage C open at its flip generation. The ratings_domain_cas wrapper shape is unchanged. Until C is open the
 // predicate fails closed; after a recorded flip the document form fails closed via `documentGuardsCondition`.
 export const RESERVATION_ROWS_SQL="(EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation) AND EXISTS (SELECT 1 FROM personal_diary_identity WHERE reservation_check_id=?))";
+export function documentReservationCheckId(guard){
+ if(!guard||guard.sql!==RESERVATION_SQL||!Array.isArray(guard.params)||guard.params.length!==6)return null;
+ const match=/^"reservation":\{"checkId":"([\w-]{8,80})"$/.exec(String(guard.params[1]||''));
+ return match?match[1]:null;
+}
+export async function stageCReservationGuard(db,guard){
+ if(!guard)return guard;
+ if(guard.sql===RESERVATION_ROWS_SQL)return guard;
+ const checkId=documentReservationCheckId(guard);
+ if(!checkId||!db)return guard;
+ try{
+  const row=await db.prepare("SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='C'").first();
+  if(!row||row.flip==null)return guard;
+  if(row.state==='open'&&Number(row.generation)===Number(row.flip))return reservationGuardFor(checkId,'rows');
+  return guard;
+ }catch(error){
+  if(/no such table/i.test(String(error?.message||error)))return guard;
+  throw error;
+ }
+}
 export function reservationGuardFor(checkId,target){
  if(target==='document')return reservationGuard(checkId);
  if(target==='rows'){

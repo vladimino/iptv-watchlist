@@ -1,5 +1,7 @@
 # D1 migrations
 
+**Staged, unnumbered (AIR-913):** [`staged/personal-sync-run-working.sql`](staged/personal-sync-run-working.sql) adds nullable `personal_sync_run.working_json` for the live Letterboxd Sync run payload after Stage C is open. It reserves no migration number and writes no `schema_contract` row. A deploy does not apply it. The owner must assign the next free number before it can enter the numbered chain; production apply is a separate owner GO. Until that column exists, a C-open run write fails closed and does not write the fenced `letterboxd/ratings/run.json` document.
+
 **Delivery policy:** new numbered migrations from 0068 must follow the [global D1 schema delivery gate](../docs/process/agent-workflow.md#global-d1-schema-delivery-from-migration-0068). Keep blocked or speculative SQL outside the active chain. Once the owner has assigned the number and technical admission checks pass, deliver compatible schema promptly through routine merge and CI/CD, separately from apply and activation; no separate merge GO or prior apply GO is required. Production apply still needs exact owner operation approval before execution. Do not admit further numbered debt until preceding applies are independently accepted, except in an explicitly approved coordinated window. This registry records delivery history, not live schema state.
 
 | File | Schema version | Adds | Status |
