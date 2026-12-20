@@ -1,8 +1,9 @@
--- STAGED, UNNUMBERED, NOT IN THE ACTIVE CHAIN (global D1 schema delivery policy from 0068). Schema carrier of the inert Catalog Enrichment episode (AIR-737 slice (b), ADR 0247 Accepted, M2). It REPLACES the physical shape of the held migration 0061 (migrations/on-hold, history only): no lease baseline and boundary
+-- STAGED CARRIER of the inert Catalog Enrichment episode (AIR-737 slice (b), ADR 0247 Accepted).
+-- The owner assigned 0088 on 20 Dec 2026. The admission is migrations/0088_catalog_enrichment_episode.sql.
+-- This file stays the byte source of the DDL and writes no schema_contract row. A deploy does not apply it.
+-- Applying it to production D1 is a separate owner L3 GO. Activation of episode reporting is AIR-739, not this file.
+-- It REPLACES the physical shape of the held migration 0061 (migrations/on-hold, history only): no lease baseline and boundary
 -- columns, no note table, no immutable report table, no stored cutoff, no `emission`. One nullable generation counter, one nullable observation column and one small episode row.
--- INERT: this file is in the repository and is NOT applied to any database by a deploy. Applying it to production D1 is a separate owner GO. It follows a complete version 67 and refuses anything else before it creates an
--- object: the first statement inserts a schema_contract row with id 0, which the id check rejects, and so aborts the file. The version becomes 68 and never goes down. This file reserves no number: it enters the numbered chain only through the cross-stream schema delivery Controller, after every earlier
--- migration is reconciled and the exact apply is owner-approved; the guard below (predecessor 67, version 68) is then re-pinned to the then-actual predecessor.
 --
 --  1. projection_run.attempt_gen (nullable INTEGER >= 1): the one operational generation of ADR 0247 decision 1 and the `measure_gen` of ADR 0244 decision 20. Only the `catalog_enrichment` lease row ever holds a value.
 --  2. catalog_enrichment_tick.attempt_gen (nullable INTEGER >= 1) with the unique partial index catalog_enrichment_tick_gen: the tick row is the best-effort observation of its generation (ADR 0247 decision 2).
@@ -13,21 +14,8 @@
 --  4. Two triggers: a closed episode is immutable except its delivered marks and retry state (catalog_enrichment_episode_sealed), and an episode that was admitted history cannot be deleted
 --     (catalog_enrichment_episode_keep); only an open row with no observation may be removed (stopping admission, ADR 0247 decision 7).
 --
--- Nothing is written to any table: no row, no marker, no lease, no gate. The gate row (the first episode row) is inserted by the activation operation only. The only row that changes is the single schema_contract row.
--- Identifiers and bounded integers only. No LIKE or GLOB pattern beyond the short ones below (see 0021).
-
-INSERT INTO schema_contract (id, version, note)
-SELECT 0, 0, 'refused'
-WHERE NOT (
- (SELECT COUNT(*) FROM schema_contract) = 1
- AND EXISTS (SELECT 1 FROM schema_contract WHERE id = 1 AND version = 67)
- AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'schema_contract_no_downgrade')
- AND (SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('projection_run', 'catalog_enrichment_tick')) = 2
- AND EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'catalog_enrichment_tick_pending_due' AND tbl_name = 'catalog_enrichment_tick')
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'projection_run' AND sql LIKE '%attempt_gen%')
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'catalog_enrichment_tick' AND (sql LIKE '%attempt_gen%' OR sql LIKE '%covered%'))
- AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name LIKE 'catalog_enrichment_episode%' OR name = 'catalog_enrichment_tick_gen')
-);
+-- Nothing is written to any table: no row, no marker, no lease, no gate. The gate row (the first episode row) is inserted by the activation operation only.
+-- Identifiers and bounded integers only. No LIKE or GLOB pattern beyond the short ones in the numbered guard (see 0021).
 
 ALTER TABLE projection_run ADD COLUMN attempt_gen INTEGER CHECK (attempt_gen IS NULL OR attempt_gen >= 1);
 ALTER TABLE catalog_enrichment_tick ADD COLUMN attempt_gen INTEGER CHECK (attempt_gen IS NULL OR attempt_gen >= 1);
@@ -92,8 +80,3 @@ WHEN OLD.closed_through IS NOT NULL OR OLD.first_warning_gen IS NOT NULL OR OLD.
 BEGIN
  SELECT RAISE(ABORT, 'catalog_enrichment_episode_keep');
 END;
-
-UPDATE schema_contract
-SET version = 68,
-    note = 'Schema v68: projection_run.attempt_gen, catalog_enrichment_tick.attempt_gen with a unique partial index, the catalog_enrichment_episode row with its open-once and owed indexes and two triggers; inert, no row written. Version 67 follows a complete version 67.'
-WHERE id = 1 AND version = 67;

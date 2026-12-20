@@ -201,7 +201,7 @@ const seedChain=file=>{
  const first=await U.runUnit(env,{kind:'facts',unitKey:U.unitKeys.core('film:tmdb:610'),input:inputs(),now:()=>T});
  assert.equal(first.state,'applied',JSON.stringify(first));
  const row=rows(file,"SELECT measure_state,measure_gen,measure_run_key FROM canonical_write_receipt WHERE origin='catalog_enrichment'")[0];
- assert.deepEqual([row.measure_state,row.measure_gen,row.measure_run_key],['measured',null,null],'no attempt_gen column in the active chain (yet): measured and unattributed, never a failed write');
+ assert.deepEqual([row.measure_state,row.measure_gen,row.measure_run_key],['measured',null,null],'no catalog_enrichment lease generation: measured and unattributed, never a failed write');
  // staged schema: the same lease now attributes by generation
  const stagedFile=(()=>{const src=migratedEpisodeD1();const copy=path.join(root,'db-staged-'+(n++)+'.sqlite');fs.copyFileSync(src,copy);
   assert.equal(sqlite(copy,VERIFY).status,0);
@@ -258,8 +258,8 @@ const seedChain=file=>{
  assert.equal(receipt(file)(next.requestId).measure_gen,2);
  assert.equal((await M.episodeProvenance(env.DB,{lower:1,upper:1})).measured,2,'gen 2 never enters interval [1,1]');
  assert.equal((await M.episodeProvenance(env.DB,{lower:2,upper:2})).measured,1);
- // absent episode schema: the seal reports absent and writes nothing; the measurement reports stay available and honest
- const plainFile=migrated();
+ // absent episode schema (complete v87, before 0088): the seal reports absent and writes nothing; the measurement reports stay available and honest
+ const plainFile=migrated(87);
  const plainEnv=run(plainFile);
  assert.deepEqual(await E.sealEpisode(plainEnv,{now:'2026-12-06T12:00:00.000Z'}),{sealed:false,reason:'absent'});
  const absentProv=await M.episodeProvenance(plainEnv.DB,{lower:1,upper:1});
