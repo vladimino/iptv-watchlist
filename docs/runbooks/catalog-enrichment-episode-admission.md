@@ -2,7 +2,7 @@
 
 **Status:** dormant operator in the repository. Merging and deploying it authorizes **no** production write. The first open `catalog_enrichment_episode` row is a separate owner L3 GO. This page does not invent that GO. Migration 0088 is already applied ([AIR-738](https://trello.com/c/Dcbdlf40), 20 Dec 2026); **do not re-apply it**.
 
-Work item: [AIR-739](https://trello.com/c/xx13311j). Contract: [ADR 0247](../adr/0247-catalog-enrichment-episode-is-a-domain-entity-with-one-generation-counter.md) decision 7, [ADR 0268](../adr/0268-catalog-enrichment-hourly-episode-progress.md) (Proposed). Schema: [0088 apply](catalog-enrichment-episode-0088-apply.md).
+Work item: [AIR-739](https://trello.com/c/xx13311j). Contract: [ADR 0247](../adr/0247-catalog-enrichment-episode-is-a-domain-entity-with-one-generation-counter.md) decision 7, [ADR 0268](../adr/0268-catalog-enrichment-hourly-episode-progress.md) (Accepted 2026-12-20). Schema: [0088 apply](catalog-enrichment-episode-0088-apply.md).
 
 ## What admission is
 

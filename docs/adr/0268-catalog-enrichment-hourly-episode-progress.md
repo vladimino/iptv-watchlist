@@ -1,9 +1,9 @@
 # ADR 0268: Catalog Enrichment reports hourly progress on a busy episode, and is silent when the hour had no work
 
-**Status:** Proposed  
-**Original decision date:** 2026-12-12 (product direction); recorded 2026-12-20  
+**Status:** Accepted  
+**Original decision date:** 2026-12-12 (product direction); Product Owner Accepted option A 2026-12-20  
 **Recorded at:** 2026-12-20  
-**Approval source:** not documented — pending an explicit Product Owner decision on this ADR (option A as written). This record must not merge while Proposed.  
+**Approval source:** Product Owner Accepted option A (hourly episode progress) on 2026-12-20, recorded on [PR #1797](https://github.com/vladimino/iptv-watchlist/pull/1797#issuecomment-7894765233). Acceptance authorizes implementation, tests, documentation and ordinary delivery of the hourly path and the dormant admission operator. It does not authorize merge until independent review PASS and green exact-HEAD CI, and authorizes no production write, admit, 0088 re-apply, flag, Task or Access.  
 **Related work:** [AIR-739](https://trello.com/c/xx13311j); [ADR 0233](0233-catalog-enrichment-episode-report.md); [ADR 0247](0247-catalog-enrichment-episode-is-a-domain-entity-with-one-generation-counter.md); [ADR 0239](0239-discovery-reports-a-change-of-state-not-an-unchanged-idle.md); [ADR 0254](0254-technical-catalog-enrichment-tick-is-diagnostics-not-an-event.md)  
 **Supersedes:** None. It **amends** ADR 0233 (the “no hourly job / no new scheduler” sentence and the user-visible report set) and ADR 0247 decision 4 (the published Event kinds), without changing the episode entity, the seal, the frozen interval result, or the warning/error/final identities.  
 **Superseded by:** None
@@ -52,10 +52,11 @@ No schema. No flag. Admission remains a separate owner L3 INSERT. This ADR autho
 ## Evidence
 
 - **Original decision:** Product Owner direction 2026-12-12 on [AIR-739](https://trello.com/c/xx13311j#comment-6b1d10d0e116d8353adaf4a1).
-- **Implementation:** this PR, pending merge.
+- **Acceptance:** Product Owner Accepted option A on 2026-12-20 ([Approval source](https://github.com/vladimino/iptv-watchlist/pull/1797#issuecomment-7894765233)).
+- **Implementation:** this PR, pending independent review PASS and green exact-HEAD CI.
 - **Dated verification:** not recorded. Natural acceptance of a multi-hour busy episode and of idle silence remains AIR-739 after admission, not this record.
 - **Uncertainty:** live Events authority, control and lease at the later L3 GO; those are status facts, not this decision.
 
 ## Follow-ups
 
-Owner Accept or Reject of this ADR (merge gate). After merge and deploy, the AIR-739 L3 admission GO is a separate operation. Natural journal acceptance after that GO.
+After merge and deploy, the AIR-739 L3 admission GO is a separate operation. Natural journal acceptance after that GO.
