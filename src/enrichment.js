@@ -4737,7 +4737,7 @@ async function enrichmentView(env){
  const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog,programme,watchlist,metadata:{}}):await readViewIndex(pinned));
  const alias=await watchlistPredictionAliases(pinned,stored),index=pruneEmptyViewIndex(alias.index),freshness=await predictionFreshness(pinned,profile);
  if(wbox.gate&&!alias.box)alias.box=wbox;
- const films=await viewGenreFilms(pinned,freshness);
+ const films=await viewGenreFilms(pinned,freshness,programme,catalog);
  const holders=new Map();
  for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
  const body=await attachEnrichmentPersonal(pinned,enrichmentViewBody(index,profile,freshness,id=>filmContext(films,holders,id)));
@@ -4752,9 +4752,10 @@ async function attachEnrichmentPersonal(env,body){
  if(routed.state==='ok')return {...body,films:routed.films};
  return body;
 }
-async function viewGenreFilms(pinned,freshness){
+async function viewGenreFilms(pinned,freshness,report,catalog){
  if(!freshness.needsGenres)return null;
- const [report,catalog]=await Promise.all([loadJSON(pinned,'programme.json'),loadGenreCatalog(pinned)]);
+ if(report==null)report=await loadJSON(pinned,'programme.json');
+ if(catalog==null)catalog=await loadGenreCatalog(pinned);
  return new Map(allEnrichmentFilms(report||{films:[]},catalog).map(f=>[String(f.id),f]));
 }
 function enrichmentViewBody(index,profile,freshness,contextOf){
