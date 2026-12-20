@@ -1366,6 +1366,9 @@ export const FILES={
  "catalog-available-user-facts.mjs": {
   "suite": "core"
  },
+ "catalog-available-watchlist-before-catalog.mjs": {
+  "suite": "core"
+ },
  "catalog-available.mjs": {
   "suite": "core"
  },

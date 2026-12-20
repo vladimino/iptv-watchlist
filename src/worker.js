@@ -1175,7 +1175,14 @@ async function catalogAvailableRoute(env){
   const catalogRead=async()=>{logFindsStage('catalog','start');try{const value=await (pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)));logFindsStage('catalog','end');return value;}catch(error){logFindsStage('catalog','error');throw error;}};
   const consumerRead=async()=>{logFindsStage('consumers','start');try{const value=await others;logFindsStage('consumers','end');return value;}catch(error){logFindsStage('consumers','error');throw error;}};
   findsStage=null;
-  [catalog,[watchlist,profile,titleExclusion]]=await Promise.all([catalogRead(),consumerRead()]);
+  // AIR-903. Do not start the Discovery catalog snapshot (title-witness UNION of every current
+  // `discovery_admission` row, json_valid on ~15k payloads) until the Watchlist pin settles.
+  // Promise.all with catalogRead queued the bound `watchlist_authority` SELECT behind that scan
+  // and wrapped it as HTTP 503 `watchlist_unavailable` (~10 s) on the live GET. Overlay, listing
+  // evidence and Personal are after this join and are unchanged. A refused pin skips the catalog
+  // snapshot. Same eligibility; only the D1 order changes.
+  [watchlist,profile,titleExclusion]=await consumerRead();
+  catalog=await catalogRead();
   const airing=completedOnly&&programme?.runId===pinnedRunId?completedShowsByTmdb(programme):completedOnly?new Map():null;
   findsStage='metadata';
   logFindsStage(findsStage,'start');
