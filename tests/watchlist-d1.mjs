@@ -101,6 +101,28 @@ const drain=async(made,at)=>{for(;;){const todo=await Watchlist.pendingEffects(m
  assert.deepEqual(await Watchlist.readAuthority(flaky),{state:'closed',reason:'unavailable'},'a storage error is retryable, never a contradiction');
 }
 
+// AIR-903. Installed GET pin is the bound marker SELECT; sqlite_master inventory only when the marker table is absent.
+{
+ const installed=open();
+ const seen=[];
+ const db=d1Standin(installed.file,{onQuery:async text=>seen.push(text)});
+ assert.deepEqual(await Watchlist.readAuthority(db),{state:'d1',writes:'open',generation:1});
+ assert.equal(seen.some(text=>/sqlite_master/.test(text)),false,'an installed Watchlist pin does not inventory sqlite_master');
+ assert.ok(seen.some(text=>/FROM watchlist_authority WHERE id=1/.test(text)),'the pin is the bound marker SELECT');
+ assert.ok(seen.some(text=>/FROM watchlist_effect LIMIT 1/.test(text)),'the pin probes sibling tables without sqlite_master');
+ const legacyFile=path.join(root,'pin-legacy.sqlite');sqlite(legacyFile,chain('0030_epg_checkpoint_authority.sql'));
+ const inventory=[];
+ const absent=d1Standin(legacyFile,{onQuery:async text=>inventory.push(text)});
+ assert.deepEqual(await Watchlist.readAuthority(absent),{state:'legacy'});
+ assert.ok(inventory.some(text=>/sqlite_master/.test(text)&&/watchlist_authority/.test(text)),'an absent marker table still inventories');
+ const partial=open();
+ sqlite(partial.file,'DROP TABLE watchlist_effect');
+ const partialSeen=[];
+ const partialDb=d1Standin(partial.file,{onQuery:async text=>partialSeen.push(text)});
+ assert.deepEqual(await Watchlist.readAuthority(partialDb),{state:'closed',reason:'contradiction'});
+ assert.ok(partialSeen.some(text=>/sqlite_master/.test(text)),'a partial install inventories after the marker pin misses a sibling table');
+}
+
 // ===== 3. publish, read, 1-for-1, no-op (T6, T10) =====
 {
  const made=open();
