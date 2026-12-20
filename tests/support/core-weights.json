@@ -291,6 +291,7 @@
  "prediction-event-details.mjs": 5,
  "scheduled-task-prompt-v2.mjs": 5,
  "catalog-enrichment-episode-d1.mjs": 5,
+ "catalog-enrichment-episode-admission.mjs": 5,
  "canonical-handoff-readiness.mjs": 5,
  "canonical-producers.mjs": 5,
  "discovery-replay-statement-cost.mjs": 5,

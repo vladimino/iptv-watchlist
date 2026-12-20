@@ -4,7 +4,7 @@
 //
 // The two Events share `type: 'catalog_enrichment'` (ADR 0233 reuses it), so the type alone proves nothing and neither does the key prefix. The discriminators are:
 //   per-tick       : flat body {id,type,at,outcome in finished|stopped,counts,bySource,...}; id is the run's `tick_id`; no `details`, no `report`.
-//   episode report : D1 route only; id `ceep-<lowerGen>-final` or `ceep-<lowerGen>-<transition>-1`; body carries `details.report` in transition|final (or the flattened `report`). KEPT.
+//   episode report : D1 route only; id `ceep-<lowerGen>-final`, `ceep-<lowerGen>-hour-<YYYYMMDDtHH>` or `ceep-<lowerGen>-<transition>-1`; body carries `details.report` in transition|final|progress (or the flattened `report`). KEPT.
 export const EVENT_TYPE='catalog_enrichment';
 export const CLASS=Object.freeze({PER_TICK:'per_tick',EPISODE_REPORT:'episode_report',OTHER_TYPE:'other_type',AMBIGUOUS:'ambiguous',UNREADABLE:'unreadable'});
 // Every top-level field `tickEvent` can emit, including the optional ones (provenance, person, the legacy `pub` transport marker, stop, startedAt, durationMs).
@@ -36,7 +36,7 @@ export function classifyObject(key,bytes){
  if(value.type!==EVENT_TYPE)return verdict(CLASS.OTHER_TYPE,'type_differs',base);
  // Episode report first: it must never be swept into the cohort, whatever else it resembles.
  const report=isPlain(value.details)?value.details.report:value.report;
- if((typeof value.id==='string'&&value.id.startsWith('ceep-'))||report==='transition'||report==='final')return verdict(CLASS.EPISODE_REPORT,'episode_report',base);
+ if((typeof value.id==='string'&&value.id.startsWith('ceep-'))||report==='transition'||report==='final'||report==='progress')return verdict(CLASS.EPISODE_REPORT,'episode_report',base);
  if(!facts)return verdict(CLASS.AMBIGUOUS,'key_not_legacy_layout',base);
  const keys=Object.keys(value);
  const unknown=keys.filter(name=>!TICK_KEYS.includes(name));

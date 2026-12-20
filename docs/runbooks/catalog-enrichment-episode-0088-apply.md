@@ -70,6 +70,6 @@ If the batch fails, read the version and the episode objects. Unchanged 87 with 
 
 ## Out of scope
 
-No AIR-739 admission, no episode/gate row, no producer run, no retry of owed Events, no flag, Task, Access, R2 or Cloudflare setting change. The apply of this package does not start those.
+No AIR-739 admission, no episode/gate row, no producer run, no retry of owed Events, no flag, Task, Access, R2 or Cloudflare setting change. The apply of this package does not start those. Live admission is the separate [AIR-739 runbook](catalog-enrichment-episode-admission.md). Do not re-apply 0088.
 
 Offline proof: `tests/migration-0088-catalog-enrichment-episode.mjs`, `tests/d1-migration-window-v87.mjs`.
