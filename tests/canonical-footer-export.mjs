@@ -132,8 +132,8 @@ const record=(body,key)=>(body.records||[]).find(item=>item.key===key);
  assert.equal(opened.status,200,'a transient marker read leaves the footer readable');
  assert.equal(opened.body.reason,undefined);
  assert.ok(!reads.includes('metadata.json'),'a transient opening refusal does not read frozen metadata.json');
- assert.equal(opened.body.collection.state,'unknown');
- assert.equal(opened.body.collection.watched,null);
+ assert.equal(opened.body.collection.state,'ok','opening Film/Person timeout stubs metadata, not collection facts already in the index');
+ assert.equal(opened.body.collection.watched,1);
  const ratings=opened.body.integrations.sources.find(item=>item.id==='letterboxd_ratings');
  assert.equal(ratings.lastSuccessAt,freshAt);
  assert.equal(ratings.state,'healthy');
@@ -149,8 +149,8 @@ const record=(body,key)=>(body.records||[]).find(item=>item.key===key);
  const mid=await footer({DB:standin(database('open'),'open',{onQuery(text){if(/film_external_id/.test(text)){identity++;if(identity===1)throw new Error('D1 timeout');}}})});
  assert.equal(mid.status,200,'a transient identity read does not blank the footer');
  assert.ok(!reads.includes('metadata.json'));
- assert.equal(mid.body.collection.state,'unknown');
- assert.equal(mid.body.collection.total,null);
+ assert.equal(mid.body.collection.state,'ok','identity timeout stubs metadata, not collection facts already in the index');
+ assert.ok(mid.body.collection.total>=1,'collection total stays live from the index');
 }
 {
  seedFooter();

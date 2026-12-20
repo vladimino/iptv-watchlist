@@ -522,6 +522,10 @@ async function finishAttempt(env,{gate,row,attempt,run,clock,policy,atomic=false
  }
  let after=null;
  try{after=await readReceipt(env,row.requestId);}catch{/* settled below */}
+ // A post-write read miss (throw or empty) of an already-applied atomic receipt is applied, not unknown. Retry once on a miss only: a pending row is the non-atomic path, not a miss.
+ if(after==null){
+  try{after=await readReceipt(env,row.requestId);}catch{/* settled below */}
+ }
  if(after?.state==='applied')return {ran:true,state:'applied',result,receipt:after};
  // AIR-807: an explicit, VERIFIED release. A writer that deliberately did not apply its receipt returns `{released:true, errorClass}`; the receipt is abandoned here by a fenced transition (changes()>=1) and read back. Only that
  // explicit result takes this path: every other non-applied atomic result is still `atomic_mark_missing`, and a release that cannot be confirmed by the readback is `release_unconfirmed` (unknown, needs review), never a clean abandon.
@@ -534,7 +538,9 @@ async function finishAttempt(env,{gate,row,attempt,run,clock,policy,atomic=false
   return {ran:true,state:'unknown',result,needsReview:true,errorClass:'release_unconfirmed'};
  }
  if(atomic){
-  try{const now=clock();await transition(env,gate,{...row,state:'pending',attempts:attempt},{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(attempt,policy))},now);}catch{/* stays pending */}
+  try{const now=clock();await transition(env,gate,{...row,state:'pending',attempts:attempt},{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(attempt,policy))},now);}catch{/* stays pending, or already applied */}
+  try{after=await readReceipt(env,row.requestId);}catch{/* unknown below */}
+  if(after?.state==='applied')return {ran:true,state:'applied',result,receipt:after};
   return {ran:true,state:'unknown',result,needsReview:true,errorClass:'atomic_mark_missing'};
  }
  let revision=Number.isInteger(result?.revision)&&result.revision>=0?result.revision:null;

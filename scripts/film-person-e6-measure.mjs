@@ -25,11 +25,11 @@ export const CAPS=Object.freeze({
  msTotal:60000,
  membersForDelta:20000,
 });
-// The cost of one applyFilmFacts unit in D1 round trips (a `first()/all()/run()` is one, a `batch()` is one: ADR 0106), measured on the sqlite stand-in with the route gate open and the receipt tables empty (the 34 / 2 / 36 of an applied unit includes the one `sqlite_master` index-schema presence read of every fenced Film writer, unconditional since AIR-877 stage 1 retired the AIR-808 dark gate; the stand-in has no 0060 tables, so nothing else is added).
+// The cost of one applyFilmFacts unit in D1 round trips (a `first()/all()/run()` is one, a `batch()` is one: ADR 0106), measured on the sqlite stand-in with the route gate open and the receipt tables empty (the 12 / 0 / 12 no-op and 32 / 2 / 34 applied unit are the AIR-903 bound Film/Person pin — marker then schema_contract, no sqlite_master inventory — plus, on an applied write, the one `sqlite_master` index-schema presence read of every fenced Film writer, unconditional since AIR-877 stage 1 retired the AIR-808 dark gate; the stand-in has no 0060 tables, so nothing else is added).
 // tests/film-person-e6-measure.mjs asserts these numbers against the code, so a change of the adapter fails that test until the numbers and the runbook are updated.
 export const UNIT_COST=Object.freeze({
- noop:Object.freeze({queries:13,batches:0,roundTrips:13}),
- applied:Object.freeze({queries:34,batches:2,roundTrips:36}),
+ noop:Object.freeze({queries:12,batches:0,roundTrips:12}),
+ applied:Object.freeze({queries:32,batches:2,roundTrips:34}),
 });
 export const SAFETY_DEFAULT=0.5;
 

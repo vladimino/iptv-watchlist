@@ -155,10 +155,10 @@ const instrument=target=>{
 // ---- 4. Schema state: one statement, three states ----
 {
  const f=database();let seen=0;
- const both=async target=>{const [once,three]=[await filmSearchIndexSchemaStateOnce(d1Standin(target)),await filmSearchIndexSchemaState(d1Standin(target))];assert.equal(once,three,'the one-statement and the three-statement state agree');return once;};
+ const both=async target=>{const [once,two]=[await filmSearchIndexSchemaStateOnce(d1Standin(target)),await filmSearchIndexSchemaState(d1Standin(target))];assert.equal(once,two,'the one-statement and the two-pragma state agree');return once;};
  const db=d1Standin(f,{onQuery:async()=>{seen++;}});
  assert.equal(await filmSearchIndexSchemaStateOnce(db),'present');assert.equal(seen,1,'one statement');
- seen=0;assert.equal(await filmSearchIndexSchemaState(db),'present');assert.equal(seen,3,'the writers keep the audited three-statement form');
+ seen=0;assert.equal(await filmSearchIndexSchemaState(db),'present');assert.equal(seen,2,'the writers keep two pragma_table_info probes');
  exec(f,'ALTER TABLE film_search_sort RENAME TO hidden_sort');
  assert.equal(await both(f),'inconsistent');
  exec(f,'ALTER TABLE film_search_term RENAME TO hidden_term');

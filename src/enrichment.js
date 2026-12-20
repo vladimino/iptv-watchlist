@@ -2104,8 +2104,9 @@ function queueStatusView(q){return q?{schemaVersion:q.schemaVersion,hotCount:q.h
 // unlinked Letterboxd id is counted once, as itself, and is never taken for a different catalog film. Unknown is `state:'unknown'` with null counts,
 // never 0.
 // The identities are linked through the stored records, and the metadata cache holds links no other record has (a watched film known only by its Letterboxd id).
-// So the blocks are known only when every source they read is readable: the view index, the watchlist and the metadata cache (an empty `{}` cache is readable;
-// an unreadable or missing one is not, and is never taken for "nothing is linked").
+// Collection facts (watched/rated) come from the view index and stay live when the published programme
+// or catalog cannot be read (AIR-903 owner decision 20 Dec 2026: one failed subsystem stubs only itself).
+// newUnseen still needs the watchlist, catalog, index and metadata so a watchlisted film is never counted as new.
 function footerPlainObject(value){return !!value&&typeof value==='object'&&!Array.isArray(value);}
 function footerIdentitySources({index,watchlist,metadata}){return typeof catalogLidTmdb==='function'&&footerPlainObject(index)&&Array.isArray(watchlist?.films)&&footerPlainObject(metadata);}
 function footerIdentity(id,byLid){
@@ -2130,16 +2131,20 @@ function footerFacts(index,byLid){
 }
 function footerCollection({report,catalog,watchlist,index,metadata}){
  const unknown={state:'unknown',total:null,watched:null,rated:null,watchlist:null};
- // The total is a union of the programme, the catalog and the watchlist: a source that could not be read would silently shrink it.
- if(!footerIdentitySources({index,watchlist,metadata})||!footerPlainObject(report)||!footerPlainObject(catalog))return unknown;
- const byLid=catalogLidTmdb({metadata,watchlist,programme:report,catalog}),all=new Set(),listed=new Set();
- for(const film of watchlist.films){if(film?.id==null)continue;const identity=footerIdentity(film.id,byLid);listed.add(identity);all.add(identity);}
+ if(!footerPlainObject(index)||typeof catalogLidTmdb!=='function')return unknown;
+ const watchlistKnown=Array.isArray(watchlist?.films);
+ const metadataObj=footerPlainObject(metadata)?metadata:{};
+ const reportObj=footerPlainObject(report)?report:null;
+ const catalogObj=footerPlainObject(catalog)?catalog:null;
+ const byLid=catalogLidTmdb({metadata:metadataObj,watchlist:watchlistKnown?watchlist:{films:[]},programme:reportObj||{films:[]},catalog:catalogObj||{}});
+ const all=new Set(),listed=new Set();
+ if(watchlistKnown)for(const film of watchlist.films){if(film?.id==null)continue;const identity=footerIdentity(film.id,byLid);listed.add(identity);all.add(identity);}
  // A programme film flagged catalog-only is a catalog film that merely airs; it is not on the watchlist.
- for(const film of report?.films||[]){if(film?.id==null)continue;all.add(footerIdentity(film.id,byLid));}
- for(const film of Object.values(catalog||{}))if(film?.tmdbId&&film.canonicalIdentity==='tmdb:'+String(film.tmdbId))all.add('tmdb:'+String(film.tmdbId));
+ if(reportObj)for(const film of reportObj.films||[]){if(film?.id==null)continue;all.add(footerIdentity(film.id,byLid));}
+ if(catalogObj)for(const film of Object.values(catalogObj))if(film?.tmdbId&&film.canonicalIdentity==='tmdb:'+String(film.tmdbId))all.add('tmdb:'+String(film.tmdbId));
  const facts=footerFacts(index,byLid);
  for(const identity of [...facts.watched,...facts.rated])all.add(identity);
- return {state:'ok',total:all.size,watched:facts.watched.size,rated:facts.rated.size,watchlist:listed.size};
+ return {state:'ok',total:all.size,watched:facts.watched.size,rated:facts.rated.size,watchlist:watchlistKnown?listed.size:null};
 }
 // "New and interesting": a verified catalog movie outside the watchlist that the owner has neither watched nor rated, with a prediction that is current for the
 // current profile and fingerprint and passes the same floor as «Находки» (rating 4.0+, chance of 4+ at least 70%, effective confidence not low). The two ranges
@@ -2796,11 +2801,18 @@ function footerMetadataProjection(metadata){
 // When a d1 authority owns a fact, its overlay drops that fact from every R2 entry and lays the D1 value over it, so the R2 copy is not kept at all
 // (prediction facts while predictions are d1; watched, rating and watchlist while ratings are ready). The authority is read again after the overlays:
 // one that moved in between fails the read (the index is then unknown, never counted from a half-dropped copy).
-async function footerViewIndex(env){
+async function footerViewIndex(env,docs){
  // ADR 0183 / AIR-558: the index is always derived from D1 and the raw object is never read. The authority is checked again after the read.
- // Collection totals include Personal watched/rated keys that are not in the published programme, catalog
- // or watchlist, so this reader keeps derivedViewIndex. GET /api/enrichment/view is the bounded overlay.
- const derived=await derivedViewIndex(env,{moodFacet:null});
+ // Live Ratings overlay: PK IN of the published keys that were actually read (overlayFindsRatings), then
+ // overlayFactView of fact-bearing ratings_view rows so collection totals stay live when the EPG pin
+ // failed and programme/watchlist are absent. A world without viewItems keeps derivedViewIndex.
+ let derived;
+ if(docs&&typeof overlayFindsRatings==='function'&&typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()){
+  derived=await overlayFindsRatings(env,{catalog:docs.catalog,programme:docs.report,watchlist:docs.watchlist,metadata:docs.metadata});
+  if(typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function')derived=await RatingsD1.overlayFactView(env,derived);
+ }else{
+  derived=await derivedViewIndex(env,{moodFacet:null});
+ }
  const stillOpen=(await PredictionD1.readPredictionAuthority(env?.DB??null,env))?.mode==='d1'&&(await RatingsD1.readRatingsAuthority(env?.DB??null,env))?.ready===true;
  if(!stillOpen){const error=new Error('footer_index_authority_moved');error.code='footer_index_authority_moved';throw error;}
  return footerIndexProjection(Object.fromEntries(Object.entries(derived).map(([id,item])=>[id,footerPick(item,FOOTER_INDEX_FIELDS)])));
@@ -2839,6 +2851,9 @@ async function footerStatus(env){
   }
  }
  const pinned=await guard('publication',()=>pinEpg(env))||env;
+ // Owner 20 Dec 2026: a failed EPG pin stays HTTP 200 and stubs only EPG documents. Do not re-enter
+ // currentGeneration via loadJSON of programme/watchlist (that re-pin would fail the rest of the assembly).
+ const publicationFailed=degraded.includes('publication');
  const ratingsPresent=typeof LetterboxdRatings!=='undefined';
  const ratingsState=ratingsPresent?await guard('ratings',async()=>{const started=Date.now();const state=await LetterboxdRatings.storageState(env);if(state.supported)return {run:LetterboxdRatings.health(await LetterboxdRatings.readRun(env),Date.now())};const storage=state.authority==='held'?'held':state.authority==='unavailable'?'unavailable':'unsupported';footerSourceNote('ratings',storage,started,'storage');return {blocked:{storage}};}):null;
  const ratingsUnread=ratingsPresent&&!ratingsState;
@@ -2865,10 +2880,14 @@ async function footerStatus(env){
  if(!viewScope&&typeof PredictionViewRead!=='undefined'&&!degraded.includes('index'))degraded.push('index');
  // A D1 catalog is projected film by film as its rows are parsed (DiscoveryAuthority `project`); an R2 catalog is projected once read.
  const catalog=await guard('catalog',async()=>footerCatalogProjection(await loadJSON(pinned,'epg/discovered-films.json',{project:film=>footerFilmProjection(film,!completedOnly)}),!completedOnly));
- const report=await guard('programme',async()=>footerProgrammeProjection(await footerPublishedDocument(pinned,'programme.json')));
+ const report=publicationFailed?null:await guard('programme',async()=>footerProgrammeProjection(await footerPublishedDocument(pinned,'programme.json')));
  // AIR-389 / AIR-499: the watchlist is still one published object.
- const watchlist=await guard('watchlist',async()=>footerWatchlistProjection(await footerPublishedDocument(pinned,'watchlist.json')));
- let index=canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env));
+ const watchlist=publicationFailed?null:await guard('watchlist',async()=>footerWatchlistProjection(await footerPublishedDocument(pinned,'watchlist.json')));
+ if(publicationFailed){
+  if(!degraded.includes('programme'))degraded.push('programme');
+  if(!degraded.includes('watchlist'))degraded.push('watchlist');
+ }
+ let index=canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env,{catalog,report,watchlist,metadata:metadataR2||{}}));
  if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist]));
  let metadata=filmPersonRefused?null:metadataR2;
  if(filmPersonGate?.mode==='d1'){

@@ -225,6 +225,32 @@ if(section('7')){
  raced=row[0].request_id;
 }
 
+// 7b. AIR-973: finishAttempt can still answer unknown after every post-write read of an already-applied receipt misses. applyFilmFacts re-reads and returns applied, never a pass-level unknown.
+if(section('7b')){
+ const file=database('open');
+ let applied=false,sawUnknownMark=false,postMarkMissed=false,misses=0;
+ const env=envOf(file,{
+  onBatch:async list=>{
+   const text=list.map(item=>item.text).join(' ');
+   if(/SET state='applied'/.test(text))applied=true;
+   if(/atomic_mark_missing/.test(text)||/SET state='unknown'/.test(text))sawUnknownMark=true;
+  },
+  onQuery:async text=>{
+   if(!applied||!/FROM canonical_write_receipt WHERE request_id/.test(text))return;
+   misses++;
+   if(!sawUnknownMark)throw new Error('D1_ERROR: network connection lost');
+   if(!postMarkMissed){postMarkMissed=true;throw new Error('D1_ERROR: network connection lost');}
+  },
+ });
+ const done=await apply(env);
+ assert.equal(done.state,'applied','an already-applied film_facts receipt is not unknown after a read miss');
+ assert.ok(misses>=3,'finishAttempt missed, then applyFilmFacts re-read');
+ assert.equal(sawUnknownMark,true,'the CAS to unknown was attempted and lost');
+ assert.equal(receipts(file)[0].state,'applied');
+ assert.equal(receipts(file)[0].error_class,null);
+ assert.equal(revision(file),1);
+}
+
 // 8. A stale revision. Another actor changes the Film between the pre-plan and the writer's batch: the batch is refused whole (`failed`, retryable, the revision conflict is thrown after the receipt is marked). The inline reconcile
 // re-validates against the CURRENT rows: the facts would still change something -> proceed, the SAME request id is replayed at the current revision and applied; the facts would change nothing -> superseded, abandoned, no write.
 if(section('8')){

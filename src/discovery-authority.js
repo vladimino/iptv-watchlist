@@ -19,6 +19,11 @@ export const decisionAfterRevalidation=revalidatedDecision;
 const TABLES=['discovery_authority','discovery_cas','discovery_transfer','discovery_lease','discovery_continuation','discovery_status','discovery_checkpoint','discovery_workflow','discovery_observation','discovery_observation_show','discovery_decision','discovery_decision_history','discovery_admission','discovery_segment','discovery_score','discovery_intent'];
 export const DISCOVERY_TABLES=TABLES;
 export const DISCOVERY_INVENTORY_SQL="SELECT CASE WHEN name='published_epg_authority' THEN 'col:finalized_run_id' ELSE name END AS name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window' OR (name='published_epg_authority' AND sql LIKE '%finalized_run_id%'))";
+const NO_SUCH_TABLE=/no such table/i;
+const NO_SUCH_COLUMN=/no such column/i;
+const SIBLINGS=TABLES.filter(name=>name!=='discovery_authority'&&name!=='discovery_transfer');
+// Sibling LIMIT 1 probes prove the sixteen Discovery tables without scanning sqlite_master. A missing sibling throws `no such table` and inventories.
+const MARKER_SQL='SELECT mode, cutover, programme_run_id AS programmeRunId, generation, published_programme_run_id AS publishedProgrammeRunId, (SELECT state FROM discovery_transfer WHERE id=1) AS transferState, (SELECT batches FROM discovery_transfer WHERE id=1) AS transferBatches'+SIBLINGS.map((name,i)=>', (SELECT 1 FROM '+name+' LIMIT 1) AS s'+i).join('')+' FROM discovery_authority WHERE id=1';
 const FENCE_SQL='UPDATE discovery_cas SET ok=changes() WHERE id=1';
 // AIR-687: recognises (never builds) the generation fence statement of a batch; it is a pattern, not a generation bump.
 const GENERATION_FENCE_PATTERN=/^UPDATE discovery_authority SET generation\s*=\s*generation\+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=\?/;
@@ -276,7 +281,7 @@ export async function readFilmAdmission(env,tmdbId){
  let rows;
  try{rows=await many(database(env),"SELECT film_id, payload_json, canonical_identity, tmdb_id, state FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? ORDER BY film_id",[id]);}
  catch(error){throw error?.code?error:failed('discovery_unavailable',error);}
- const closedGate=await readAuthority(env);
+ const closedGate=await readFenceState(env);
  closeReadFence(opened,closedGate,{sealing,generationFence:false});
  const records=[];
  for(const row of rows){
@@ -290,14 +295,17 @@ export async function readFilmAdmission(env,tmdbId){
 // 20 films must not fail because an unrelated Discovery chunk moved the generation between two statements. It fails closed like
 // `routeRead` for a held cutover or a catalog/decision load in progress; `{handled:false}` means "not D1 authority" (R2 serves).
 export const ADMISSION_IDS_PER_QUERY=80;
-// The close of a by-id read needs only the fields `closeReadFence` compares, so it is one statement (a full `readAuthority` is several round trips and a start reads by id more than once). It keeps the
-// ADR 0162 refusal of a marker that is not d1/open.
+// The close of a catalog or by-id read needs only the fields `closeReadFence` compares, so it is one statement (a full
+// `readAuthority` is MARKER_SQL with a LIMIT 1 probe per sibling table). After a Finds title-witness UNION ALL (~15k
+// `json_valid` rows, ~9.5 s) that sibling pin is refused as `discovery_unavailable` even though the snapshot succeeded.
+// Opening `readAuthority` already proved the tables. ADR 0162 still refuses a marker that is not d1/open.
+const FENCE_STATE_SQL='SELECT a.mode AS mode, a.cutover AS cutover, a.programme_run_id AS programmeRunId, a.generation AS generation, t.state AS transfer, t.batches AS transferBatches FROM discovery_authority a JOIN discovery_transfer t ON t.id=1 WHERE a.id=1';
 async function readFenceState(env){
  let row;
- try{row=await one(database(env),'SELECT a.mode AS mode, a.cutover AS cutover, a.programme_run_id AS programmeRunId, t.state AS transfer, t.batches AS transferBatches FROM discovery_authority a JOIN discovery_transfer t ON t.id=1 WHERE a.id=1');}
+ try{row=await one(database(env),FENCE_STATE_SQL);}
  catch(error){throw failed('discovery_unavailable',error);}
  if(!row||row.mode!=='d1'||row.cutover!=='open'||!['idle','loading','committed'].includes(row.transfer))throw failed('discovery_unavailable');
- return {ready:true,programmeRunId:row.programmeRunId??null,transfer:row.transfer,transferBatches:Number(row.transferBatches)};
+ return {ready:true,programmeRunId:row.programmeRunId??null,generation:Number(row.generation),transfer:row.transfer,transferBatches:Number(row.transferBatches)};
 }
 // AIR-746: the stored records of the named current admissions for a caller that holds the Discovery lease (the resolver chunk reads a projection of the catalog and then a few Films in full).
 // The statement carries the fence of the writes next to the rows: `lease_ok` is the lease check of `fence()` (the lease row names this lease and has not expired) and `gate_ok` is the gate
@@ -516,6 +524,28 @@ function withReadSchemaScope(env){
 function rethrowLedgerBudget(error){
  if(error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout')throw error;
 }
+function namesFromPin(extras){
+ const names=[...TABLES];
+ if(extras.windowTable)names.push('projector_window');
+ if(extras.priorityTable)names.push(PRIORITY_TABLE);
+ if(extras.certColumn)names.push('col:finalized_run_id');
+ return names;
+}
+function servePinned(pin,names,numeric){
+ if(!pin||pin.mode!=='d1'||pin.cutover!=='open')throw failed('discovery_unavailable');
+ if(!pin.transferState||!['idle','loading','committed'].includes(pin.transferState))throw failed('discovery_unavailable');
+ const priorityTable=names.includes(PRIORITY_TABLE);
+ const certColumn=priorityTable?names.includes('col:finalized_run_id'):false;
+ return {ready:true,held:false,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:pin.mode,cutover:pin.cutover,version:numeric,generation:Number(pin.generation),programmeRunId:pin.programmeRunId??null,publishedProgrammeRunId:pin.publishedProgrammeRunId??null,transfer:pin.transferState,transferBatches:Number(pin.transferBatches)||0};
+}
+// AIR-903. Optional extras are one bound pragma_table_info SELECT (missing table/column is COUNT 0, never a sqlite_master scan).
+// `-- col:finalized_run_id` keeps the certificate probe interceptable; an unreadable probe still fails the whole gate.
+const OPTIONAL_SQL="SELECT (SELECT COUNT(*) FROM pragma_table_info('projector_window')) AS window_cols,(SELECT COUNT(*) FROM pragma_table_info('discovery_epg_priority')) AS priority_cols,(SELECT COUNT(*) FROM pragma_table_info('published_epg_authority') WHERE name='finalized_run_id') AS cert_col -- col:finalized_run_id";
+async function readOptionalFacts(db,options){
+ ledgerBudgetExpired(options);
+ const row=await one(db,OPTIONAL_SQL);
+ return {windowTable:Number(row?.window_cols)>0,priorityTable:Number(row?.priority_cols)>0,certColumn:Number(row?.cert_col)>0};
+}
 export async function readAuthority(env,options={}){
  const db=database(env);
  // ADR 0162: a missing binding, a missing schema_contract, a contract below 11 and a database without the tables are refused. Only the explicit local stand-in
@@ -525,39 +555,63 @@ export async function readAuthority(env,options={}){
   if(standin)return closed();
   throw failed('discovery_unavailable');
  }
- // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
- // AIR-968: a complete installed inventory and a contract at 11 or later only move FORWARD. Inside an operation-scoped `env.gateReuse` that positive answer is reused for the scope TTL; absent, partial, unknown or failing answers keep nothing. The marker and transfer rows below stay fresh.
- // One sqlite_master scan returns the same names as the previous UNION ALL of two scans, including the synthetic `col:finalized_run_id` certificate fact.
+ // AIR-968: a complete installed schema and a contract at 11 or later only move FORWARD. Inside an operation-scoped `env.gateReuse` that positive answer is reused for the scope TTL; absent, partial, unknown or failing answers keep nothing. The marker and transfer rows below stay fresh.
+ // AIR-903. Producer pins through this function on every Discovery tick. sqlite_master LIKE 'discovery_%' scans the whole catalogue (~1000 rows_read) and fills the 10s window so a Finds GET bound Watchlist pin is refused as watchlist_unavailable. The installed production pin is one bound SELECT (authority PK, transfer fields, LIMIT 1 on each sibling) plus one pragma_table_info extras SELECT and schema_contract. sqlite_master inventories only on `no such table`.
  let names,numeric;
  const reused=peekSchemaFact(env,'discovery_schema');
  if(reused&&reused.installed===true&&Number.isFinite(reused.version)&&reused.version>=11&&Array.isArray(reused.names)){
   names=reused.names;
   numeric=reused.version;
- }else{
   ledgerBudgetExpired(options);
-  try{names=(await many(db,DISCOVERY_INVENTORY_SQL)).map(row=>row.name);}
+  let pin;
+  try{pin=await one(db,MARKER_SQL);}
   catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
-  const installed=TABLES.every(name=>names.includes(name));
-  if(!installed&&names.some(name=>name.startsWith('discovery_')))throw failed('discovery_unavailable');
-  let version;
   ledgerBudgetExpired(options);
-  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
-  catch(error){
-   rethrowLedgerBudget(error);
-   if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return closed();
-   throw failed('discovery_unavailable',error);
-  }
-  numeric=Number(version);
-  if(!installed){
-   if(!standin)throw failed('discovery_unavailable');
-   if(!Number.isFinite(numeric))return {...closed(),version:null};
-   // A contract at 11 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
-   if(numeric>=11)throw failed('discovery_unavailable');
-   return {...closed(),version:numeric};
-  }
-  if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
-  rememberSchemaFact(env,'discovery_schema',{installed:true,version:numeric,names:[...names]});
+  return servePinned(pin,names,numeric);
  }
+ try{
+  ledgerBudgetExpired(options);
+  const pin=await one(db,MARKER_SQL);
+  ledgerBudgetExpired(options);
+  const extras=await readOptionalFacts(db,options);
+  ledgerBudgetExpired(options);
+  let version;
+  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+  catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
+  numeric=Number(version);
+  if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
+  names=namesFromPin(extras);
+  rememberSchemaFact(env,'discovery_schema',{installed:true,version:numeric,names:[...names]});
+  return servePinned(pin,names,numeric);
+ }catch(error){
+  rethrowLedgerBudget(error);
+  if(error?.code==='discovery_unavailable')throw error;
+  if(!NO_SUCH_TABLE.test(String(error?.message||error?.cause?.message||error)))throw failed('discovery_unavailable',error);
+ }
+ // The tables are inventoried only when a Discovery table is absent, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
+ ledgerBudgetExpired(options);
+ try{names=(await many(db,DISCOVERY_INVENTORY_SQL)).map(row=>row.name);}
+ catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
+ const installed=TABLES.every(name=>names.includes(name));
+ if(!installed&&names.some(name=>name.startsWith('discovery_')))throw failed('discovery_unavailable');
+ let version;
+ ledgerBudgetExpired(options);
+ try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+ catch(error){
+  rethrowLedgerBudget(error);
+  if(!installed&&standin&&NO_SUCH_TABLE.test(String(error?.message||error)))return closed();
+  throw failed('discovery_unavailable',error);
+ }
+ numeric=Number(version);
+ if(!installed){
+  if(!standin)throw failed('discovery_unavailable');
+  if(!Number.isFinite(numeric))return {...closed(),version:null};
+  // A contract at 11 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
+  if(numeric>=11)throw failed('discovery_unavailable');
+  return {...closed(),version:numeric};
+ }
+ if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
+ rememberSchemaFact(env,'discovery_schema',{installed:true,version:numeric,names:[...names]});
  let row,transfer;
  ledgerBudgetExpired(options);
  try{
@@ -565,14 +619,11 @@ export async function readAuthority(env,options={}){
   ledgerBudgetExpired(options);
   transfer=await one(db,'SELECT state, batches FROM discovery_transfer WHERE id=1');
  }catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
- // ADR 0162: only mode d1 with cutover open is served. A marker in mode r2 (the migration inserts it) or with cutover held is refused, never read as the R2 objects.
  if(!row||row.mode!=='d1'||row.cutover!=='open')throw failed('discovery_unavailable');
  if(!transfer||!['idle','loading','committed'].includes(transfer.state))throw failed('discovery_unavailable');
- const ready=true,held=false;
- // ADR 0175: `true` the certificate column is present, `false` it is verified absent (today's behaviour). An unreadable inventory is the existing `discovery_unavailable` above.
  const priorityTable=names.includes(PRIORITY_TABLE);
  const certColumn=priorityTable?names.includes('col:finalized_run_id'):false;
- return {ready,held,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:row.mode,cutover:row.cutover,version:numeric,generation:Number(row.generation),programmeRunId:row.programmeRunId??null,publishedProgrammeRunId:row.publishedProgrammeRunId??null,transfer:transfer.state,transferBatches:Number(transfer.batches)||0};
+ return {ready:true,held:false,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:row.mode,cutover:row.cutover,version:numeric,generation:Number(row.generation),programmeRunId:row.programmeRunId??null,publishedProgrammeRunId:row.publishedProgrammeRunId??null,transfer:transfer.state,transferBatches:Number(transfer.batches)||0};
 }
 
 function assertOpen(gate){
@@ -628,7 +679,7 @@ export async function routeRead(env,key,options=null){
  const requested=generationRequest(key);
  if(sealing&&requested&&requested!==opened.programmeRunId)return {handled:true,value:null,transfer:'loading'};
  const value=await readKey(env,key,opened,options);
- const closedGate=await readAuthority(env);
+ const closedGate=await readFenceState(env);
  // A seal moves the generation with every batch; that does not touch these keys, so a sealing read is stable while the
  // authority, the programme and the loading state hold, and a finished or restarted seal fails the read.
  if(sealing){
@@ -2625,12 +2676,13 @@ export async function readContinuation(env){
  if(row?.payload_json){try{record=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}}
  return {handled:true,record,etag:'d1:'+Number(row?.revision||0)};
 }
-// ADR 0232 decision 5. One batch admits a captured handoff: both selected revisions, the published programme triple,
+// ADR 0232 decision 5 / AIR-970. One batch admits a captured handoff: both selected revisions, the published programme triple,
 // an eligible terminal owner, no live lease, the existing window and priority guards, and capture with demand.
 // A continuation that is interrupted or waiting out a backoff is not eligible, so a complete owner cannot erase it.
+// The item queue of the same hop must have a real remainder. A leftover remainingChunks budget is not that remainder.
 const REARM_DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
-const REARM_ZERO_STATUS="EXISTS (SELECT 1 FROM discovery_status WHERE id=1 AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.hopId')=json_extract(discovery_continuation.payload_json,'$.hopId') AND json_extract(payload_json,'$.error') IS NULL AND json_extract(payload_json,'$.remaining')=0 AND json_extract(payload_json,'$.cheapRemaining')=0 AND json_extract(payload_json,'$.deferred')=0 AND json_extract(payload_json,'$.waitingRetry')=0)";
-const REARM_CONTINUATION_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND COALESCE(json_extract(payload_json,'$.stage'),'') NOT IN ('interrupted','error') AND COALESCE(json_extract(payload_json,'$.reason'),'') NOT IN ('backoff','interrupted','error') AND json_extract(payload_json,'$.retryAt') IS NULL AND ((json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='complete' AND json_extract(payload_json,'$.stage')='complete' AND json_extract(payload_json,'$.reason') IS NULL AND json_extract(payload_json,'$.remainingChunks')=0 AND "+REARM_ZERO_STATUS+") OR (json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='backlog_empty' AND json_extract(payload_json,'$.stage')='paused' AND json_extract(payload_json,'$.reason')='chunk_budget' AND json_extract(payload_json,'$.remainingChunks')=0 AND json_type(payload_json,'$.hopId')='text' AND length(json_extract(payload_json,'$.hopId'))>0 AND "+REARM_ZERO_STATUS+"))";
+const REARM_ITEM_REMAINDER="EXISTS (SELECT 1 FROM discovery_status WHERE id=1 AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.hopId')=json_extract(discovery_continuation.payload_json,'$.hopId') AND json_extract(payload_json,'$.error') IS NULL AND (json_extract(payload_json,'$.remaining')>0 OR json_extract(payload_json,'$.cheapRemaining')>0 OR json_extract(payload_json,'$.deferred')>0 OR json_extract(payload_json,'$.waitingRetry')>0))";
+const REARM_CONTINUATION_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND COALESCE(json_extract(payload_json,'$.stage'),'') NOT IN ('interrupted','error') AND COALESCE(json_extract(payload_json,'$.reason'),'') NOT IN ('backoff','interrupted','error') AND json_extract(payload_json,'$.retryAt') IS NULL AND ((json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='complete' AND json_extract(payload_json,'$.stage')='complete' AND json_extract(payload_json,'$.reason') IS NULL AND json_extract(payload_json,'$.remainingChunks')=0 AND "+REARM_ITEM_REMAINDER+") OR (json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='backlog_empty' AND json_extract(payload_json,'$.stage')='paused' AND json_extract(payload_json,'$.reason')='chunk_budget' AND json_extract(payload_json,'$.remainingChunks')=0 AND json_type(payload_json,'$.hopId')='text' AND length(json_extract(payload_json,'$.hopId'))>0 AND "+REARM_ITEM_REMAINDER+"))";
 const REARM_WORKFLOW_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.phase')='stopped' AND json_extract(payload_json,'$.reason') IN ('complete','backlog_empty')";
 const REARM_DEMAND_SQL=" AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_transfer WHERE id=1 AND state IN ('idle','committed')) AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL AND expires_at>"+REARM_DB_NOW+") AND EXISTS (SELECT 1 FROM watchlist_discovery_wake WHERE id=1 AND mode='capture' AND generation=?) AND EXISTS (SELECT 1 FROM watchlist_discovery_watermark w JOIN watchlist_current c ON c.id=1 WHERE w.id=1 AND w.version<=c.version) AND (EXISTS (SELECT 1 FROM watchlist_current c JOIN watchlist_discovery_watermark w ON w.id=1 WHERE c.id=1 AND c.version>w.version) OR EXISTS (SELECT 1 FROM watchlist_effect WHERE effect='discovery_handoff' AND status<>'done') OR EXISTS (SELECT 1 FROM watchlist_discovery_ack WHERE state='pending' AND due_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')))";
 function rearmWindowSql(gate){return gate?.windowTable?[" AND NOT EXISTS (SELECT 1 FROM projector_window WHERE state='held' AND expires_at>"+REARM_DB_NOW+")",[]]:[ '',[]];}

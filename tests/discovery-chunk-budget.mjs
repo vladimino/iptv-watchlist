@@ -40,6 +40,11 @@ const HOT=[
  {key:'h-e',year:null,lastAiring:hotStart+20000},
 ];
 const hotItem=(spec)=>({key:spec.key,title:'Film '+spec.key,normalizedTitle:'film '+spec.key,year:spec.year,durations:[100],shows:[{channelId:'c',channel:'C',start:spec.lastAiring,end:spec.lastAiring+1000}],seenInLatestSnapshot:true,lastAiring:spec.lastAiring});
+// AIR-903 producer pins are bound PK / pragma probes, not modelled 50 ms work reads. Charging them as work
+// exhausts the 32 s candidate window, writes wall_budget retryAt, and later hops never start TMDB.
+function isSchemaPinSql(text){
+ return /AS s0\b/.test(text)||/pragma_table_info\('projector_window'\)/.test(text)||/AS marker_rows/.test(text)||/FROM schema_contract WHERE id=1/.test(text);
+}
 
 // One migrated, opened, loaded database. `extraHot` adds more actionable candidates; `decisions` is the stored map.
 async function fixture({latencyMs=0,onQuery=null,extraHot=0,mix=0,decisions={},decided=[],catalog={},items=[]}={}){
@@ -264,25 +269,25 @@ async function lostLease({failAt,mutate,budget}){
 }
 {
  // Expired during the walk: found at the next heartbeat, before the TMDB phase.
- const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
  assert.equal(lost.error.timings.renewals,1,'the first batch renewed; the next found the lease gone');
  assert.equal(Number(leaseRow(lost.file).expires_at),1,'an expired lease stays expired');
 }
 {
  // AIR-682: the same loss under the Workflow's 300 s budget still fails closed at the heartbeat.
- const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
  assert.equal(Number(leaseRow(lost.file).expires_at),1,'an expired lease stays expired under a 300 s budget');
 }
 {
  // AIR-682: another hop took the lease under a 300 s budget: this hop cannot renew or write.
- const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
 }
 {
  // Another hop took the lease during the walk: this hop cannot renew or write.
- const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
  assert.equal(leaseRow(lost.file).lease_id,'other-hop');
 }
@@ -328,7 +333,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  let numbered=0;
  const env={...base.env,DB:d1Standin(base.file,{onQuery(text){
   if(/ROW_NUMBER/.test(text))numbered++;
-  if(/FROM discovery_observation/.test(text))clock.offset+=2000;
+  if(/FROM discovery_observation/.test(text)&&!/FROM discovery_observation\S* LIMIT 1/.test(text))clock.offset+=2000;
  }})};
  const {context,searched}=chunkContext({clock});
  const lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
@@ -1302,7 +1307,7 @@ try{
   const clock={offset:0};
   const authority=new Proxy(Authority,{get:(target,prop)=>prop==='replayUnassignedSlots'?(e,spec,ctx)=>target.replayUnassignedSlots(e,{...spec,limit:page},ctx):target[prop]});
   const {context,searched}=chunkContext({clock,authority,respond:()=>({results:[]})});
-  const hopEnv={...env,DB:d1Standin(file,{onQuery(){clock.offset+=readMs;},onBatch(){clock.offset+=batchMs;}})};
+  const hopEnv={...env,DB:d1Standin(file,{onQuery(text){if(!isSchemaPinSql(text))clock.offset+=readMs;},onBatch(){clock.offset+=batchMs;}})};
   const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
   const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease,null,null,budget);
   await Authority.releaseLease(hopEnv,lease.lease);
@@ -1316,7 +1321,7 @@ try{
   while(hops<maxHops&&tmdb===0){
    const {context,searched}=chunkContext({clock:first.clock,authority:first.authority,respond:()=>({results:[]})});
    const lease=await Authority.acquireLease(first.env,{programmeRunId:RUN});
-   const hopEnv={...first.env,discoveryLease:lease.lease,DB:d1Standin(first.file,{onQuery(){first.clock.offset+=readMs;},onBatch(){first.clock.offset+=batchMs;}})};
+   const hopEnv={...first.env,discoveryLease:lease.lease,DB:d1Standin(first.file,{onQuery(text){if(!isSchemaPinSql(text))first.clock.offset+=readMs;},onBatch(){first.clock.offset+=batchMs;}})};
    const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease,null,null,budget);
    await Authority.releaseLease(hopEnv,lease.lease);
    tmdb+=searched.length;checked+=result.checked;hops++;

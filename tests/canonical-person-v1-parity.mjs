@@ -213,6 +213,38 @@ assert.deepEqual(stateBytes(), before.state, 'the O2 baseline and facts are neve
   assert.deepEqual(V1.fenceDiff(fence({}, {}), fence({}, {'film:x': 2})).movedFilms, ['film:x']);
 }
 
+// schema_contract.version is recorded in markersDigest and omitted from the invalidation pin (ADR 0263)
+{
+  const markers = (over = {}) => ({
+    personAuthority: [{id: 1, mode: 'legacy', generation: 0, updated_at: 't'}],
+    filmPerson: [{id: 1, mode: 'd1', cutover: 'open', generation: 2}],
+    filmBaseline: [{id: 1, state: 'verified', reference: 't', updated_at: 't'}],
+    owner: [{id: 1, mode: 'd1', generation: 1, writes: 'open'}],
+    schemaContract: [{id: 1, version: 83}],
+    ...over,
+  });
+  const fenceOf = (over = {}) => {
+    const m = markers(over);
+    return {markers: m, markersDigest: V1.markersDigestOf(m), counts: {t: 1}, revisions: {person: {}, film: {}}};
+  };
+  const a = fenceOf();
+  const bumped = fenceOf({schemaContract: [{id: 1, version: 86}]});
+  assert.notEqual(a.markersDigest, bumped.markersDigest, 'the recorded digest still sees the version');
+  assert.equal(V1.authorityMarkersDigest(a.markers), V1.authorityMarkersDigest(bumped.markers));
+  assert.equal(V1.fenceDiff(a, bumped).markersMoved, false);
+  assert.deepEqual(V1.fenceDiff(a, bumped).movedMarkers, []);
+  assert.equal(V1.fenceDiff(a, bumped).moved, false);
+  const person = fenceOf({personAuthority: [{id: 1, mode: 'canonical', generation: 0, updated_at: 't'}]});
+  assert.equal(V1.fenceDiff(a, person).markersMoved, true);
+  assert.deepEqual(V1.fenceDiff(a, person).movedMarkers, ['personAuthority']);
+  const film = fenceOf({filmPerson: [{id: 1, mode: 'd1', cutover: 'open', generation: 3}]});
+  assert.deepEqual(V1.fenceDiff(a, film).movedMarkers, ['filmPerson']);
+  const baseline = fenceOf({filmBaseline: [{id: 1, state: 'open', reference: 't', updated_at: 't'}]});
+  assert.deepEqual(V1.fenceDiff(a, baseline).movedMarkers, ['filmBaseline']);
+  const owner = fenceOf({owner: [{id: 1, mode: 'd1', generation: 2, writes: 'open'}]});
+  assert.deepEqual(V1.fenceDiff(a, owner).movedMarkers, ['owner']);
+}
+
 // ---- monotonicity against the saved baseline: a still-existing holder's positive revision must not disappear or decrease ----
 {
   const copy = copyWorld('regress');

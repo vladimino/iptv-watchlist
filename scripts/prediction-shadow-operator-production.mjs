@@ -29,6 +29,9 @@ export const STAGED = Object.freeze({
   recoveryCanonicalIndex: 'prediction_recovery_intent_one_active_canonical',
 });
 export const CORPUS_BUDGET = Object.freeze({requests: 20000, statements: 250000, boundValues: 2000000, requestBytes: 256 * 1024 * 1024, seconds: 7200});
+// Same bound as scripts/d1-adapter.mjs: four retries after the first attempt. Each attempt is counted against CORPUS_BUDGET.
+export const CORPUS_HTTP_READ_RETRIES = 4;
+export const IDENTITY_READ_STOP = Object.freeze(new Set(['film_person_unavailable', 'canonical_read_unavailable', 'film_person_held', 'identity_moved', 'budget_exceeded']));
 // Same pass budget as the AIR-926 live dry-run. Default loader maxPassBytes is 64 MiB and is not that pin.
 export const CORPUS_LOADER_LIMITS = Object.freeze({
   pageKeys: 50, maxRowsPerStatement: 2000, maxBodyBytes: 2 * 1024 * 1024, maxSpellings: 64, maxFilmBodies: 64,
@@ -194,6 +197,7 @@ export async function loadCycleMapping(db) {
 export async function loadMapping(db, keys) {
   const byKey = {};
   const films = new Map();
+  // A refused or overloaded identity read is not identity_unproven: that would mint a false mappingDigest and then fail the pin as mapping_moved.
   for (let i = 0; i < keys.length; i += IDENTITY_MAX_FILMS) {
     const chunk = keys.slice(i, i + IDENTITY_MAX_FILMS);
     const {results} = await resolveFilmIdentityBatch(db, chunk, {pairVeto: true});
@@ -205,7 +209,11 @@ export async function loadMapping(db, keys) {
         list.push(key);
         films.set(answer.filmId, list);
       } else if (answer?.verdict === 'absent') byKey[key] = {fence: 'identity_unproven', reason: 'no_claim'};
-      else if (answer?.verdict === 'unavailable' || answer?.verdict === 'invalid') byKey[key] = {fence: 'identity_unproven', reason: answer.reason || answer.verdict};
+      else if (answer?.verdict === 'unavailable') {
+        const reason = answer.reason || answer.verdict;
+        if (IDENTITY_READ_STOP.has(reason)) stop('identity_read_unavailable', reason);
+        byKey[key] = {fence: 'identity_unproven', reason};
+      } else if (answer?.verdict === 'invalid') byKey[key] = {fence: 'identity_unproven', reason: answer.reason || answer.verdict};
       else byKey[key] = {fence: 'identity_conflict', reason: answer?.reason || answer?.verdict || 'unresolved'};
     });
   }
@@ -371,6 +379,7 @@ async function productionHandles() {
   if (target.databaseId !== PRODUCTION_DATABASE_ID || target.databaseName !== PRODUCTION_DATABASE_NAME) stop('target_mismatch', 'production database iptv only');
   const http = createHttpD1Env({
     endpoint: target.endpoint, accountId: target.accountId, apiToken: target.apiToken, databaseId: target.databaseId, budget: CORPUS_BUDGET,
+    retries: CORPUS_HTTP_READ_RETRIES,
   });
   const r2 = createReadOnlyClient({credentials: readCredentials(process.env)});
   return {db: http.env.DB, readObject: readObjectFrom(r2)};

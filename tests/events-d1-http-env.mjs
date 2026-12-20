@@ -547,4 +547,54 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
   assert.notEqual((await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (1)').run()))?.code,'write_uncertain');assert.deepEqual([h.diagnostics.last.outcome,h.diagnostics.last.category],['rejected','sql_unique_constraint']);
  }
 }
+// bounded SQL-read retries: transient refusals recover; writes, credentials and ordinary SQL rejections never retry
+{
+ const resp=(status,payload,headers)=>({ok:status>=200&&status<300,status,headers:headers&&{get:name=>{const key=String(name).toLowerCase();for(const [k,v] of Object.entries(headers))if(String(k).toLowerCase()===key)return v;return null;}},json:async()=>{if(payload===undefined)throw new Error('not json');return payload;}});
+ const good=()=>resp(200,{success:true,result:[{success:true,results:[{n:1}],meta:{rows_read:1,rows_written:0}}]});
+ const mk=(handler,{retries=4}={})=>{let n=0;const sent=[];const sleeps=[];const fetchImpl=async(url,init)=>{n++;sent.push(init.body?JSON.parse(init.body):null);return handler(n,init);};return {...createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{},retries,sleep:async ms=>sleeps.push(ms)}),sent,sleeps};};
+ const attempt=async fn=>{try{return await fn();}catch(error){return error;}};
+ {
+  const h=mk(n=>n===1?resp(429,{success:false,errors:[{code:971,message:'rate limited'}]},{'Retry-After':'7'}):good());
+  const row=await h.env.DB.prepare('SELECT 1 AS n').first();
+  assert.deepEqual(row,{n:1});assert.equal(h.sent.length,2);assert.equal(h.stats.retries,1);assert.deepEqual(h.sleeps,[7000]);
+ }
+ {
+  const h=mk(n=>n===1?resp(503,{success:false,errors:[{code:7500,message:'D1 DB is overloaded'}]}):good());
+  assert.deepEqual(await h.env.DB.prepare('SELECT 1 AS n').first(),{n:1});assert.equal(h.sent.length,2);assert.equal(h.stats.retries,1);assert.equal(h.sleeps[0],2000);
+ }
+ {
+  const h=mk(n=>n===1?resp(200,{success:false,errors:[{code:7500,message:'too many resources in a 10 second window: overloaded'}]}):good());
+  assert.deepEqual(await h.env.DB.prepare('SELECT 1 AS n').first(),{n:1});assert.equal(h.sent.length,2);assert.equal(h.diagnostics.last.category,'sql_busy_or_timeout');
+ }
+ {
+  let resets=0;const h=mk(n=>{if(n===1){resets++;const e=new TypeError('fetch failed');e.cause={code:'ECONNRESET'};throw e;}return good();});
+  assert.deepEqual(await h.env.DB.prepare('SELECT 1 AS n').first(),{n:1});assert.equal(h.sent.length,2);assert.equal(resets,1);assert.equal(h.sleeps[0],100);
+ }
+ {
+  const h=mk(()=>resp(429,{success:false,errors:[{code:971,message:'still limited'}]}));
+  const error=await attempt(()=>h.env.DB.prepare('SELECT 1').first());
+  assert.ok(error);assert.equal(error.retryable,true);assert.equal(h.sent.length,5);assert.equal(h.stats.retries,4);assert.equal(h.diagnostics.failureCount,5);
+ }
+ {
+  const h=mk(()=>resp(503,{success:false,errors:[{code:1,message:'x'}]}));
+  const error=await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (1)').run());
+  assert.equal(error?.code,'write_uncertain');assert.equal(h.sent.length,1,'a write is never retried');assert.equal(h.stats.retries,0);
+ }
+ {
+  const h=mk(()=>resp(401,{success:false,errors:[{code:10000,message:'unauthorized'}]}));
+  const error=await attempt(()=>h.env.DB.prepare('SELECT 1').first());
+  assert.ok(error);assert.equal(error.retryable,false);assert.equal(h.sent.length,1,'a credential refusal is not retried');
+ }
+ {
+  const h=mk(()=>resp(400,{success:false,errors:[{code:7500,message:'UNIQUE constraint failed'}]}));
+  const error=await attempt(()=>h.env.DB.prepare('SELECT 1').first());
+  assert.ok(error);assert.equal(error.retryable,false);assert.equal(h.sent.length,1,'an ordinary SQL rejection is not retried');
+ }
+ {
+  const h=mk(n=>n===1?resp(429,{success:false,errors:[{code:971,message:'x'}]}):good(),{retries:0});
+  const error=await attempt(()=>h.env.DB.prepare('SELECT 1').first());
+  assert.ok(error);assert.equal(h.sent.length,1,'default Events path redispatches nothing');assert.equal(h.stats.retries,0);
+ }
+}
+
 console.log('events-d1-http-env: ok');

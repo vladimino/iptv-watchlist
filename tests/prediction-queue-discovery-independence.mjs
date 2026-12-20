@@ -19,7 +19,7 @@ w.hooks.query=text=>{
  stats.queries++;
  if(/FROM discovery_admission WHERE state='current' ORDER BY film_id/.test(text))stats.fullReads++;
  else if(/FROM discovery_admission WHERE state='current' AND film_id IN/.test(text))stats.idReads++;
- if(stats.storm&&/FROM discovery_admission/.test(text))sql(file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');
+ if(stats.storm&&/FROM discovery_admission/.test(text)&&!/FROM discovery_admission LIMIT 1/.test(text))sql(file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');
 };
 const film=(n,start)=>({id:'tmdb_'+n,title:'tmdb_'+n,original:'tmdb_'+n,year:2020,tmdbId:String(n),canonicalIdentity:'tmdb:'+n,genres:[],actors:[],directors:[],shows:[{start}]});
 const insertAdmissions=films=>{for(let at=0;at<films.length;at+=50)sql(file,"INSERT INTO discovery_admission (film_id, tmdb_id, media_kind, canonical_identity, observation_key, programme_run_id, generation, state, payload_json) VALUES "+films.slice(at,at+50).map(f=>"('"+f.id+"','"+f.tmdbId+"','movie','"+f.canonicalIdentity+"','"+f.id+"','p1',1,'current','"+JSON.stringify(f).replace(/'/g,"''")+"')").join(','));};

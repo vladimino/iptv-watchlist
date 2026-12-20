@@ -274,7 +274,7 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  film(file,'film:lid:12345678',[['letterboxd','12345678']]);
  film(file,'film:tmdb:12345678',[['tmdb','12345678']]);
  sqlite(file,"UPDATE film SET original_title='Numeric Letterboxd' WHERE id='film:lid:12345678'");
- sqlite(file,"INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at) VALUES ('film:lid:12345678',1,1999,100,'[]','{}','2026-01-01T00:00:00Z')");
+ sqlite(file,"INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at,poster,synopsis) VALUES ('film:lid:12345678',1,1999,100,'[]','{}','2026-01-01T00:00:00Z','/numeric.jpg','Numeric synopsis.')");
  // Document side (the live route reads these): Discovery admissions, one payload disagreeing with its row.
  const admitRow=(filmId,tmdb,state,payloadIdentity)=>{
   const payload={id:filmId,tmdbId:String(tmdb),canonicalIdentity:payloadIdentity||'tmdb:'+tmdb,title:'Film '+filmId,original:'Original '+filmId,year:2020,genres:[],directors:[],actors:[],shows:[]};
@@ -388,6 +388,8 @@ const resolvedDisplay=async ids=>({titles:new Map(ids.map(id=>[id,{value:'Жар
  assert.equal(lidBody.sections.metadata.state,'resolved');
  assert.equal(lidBody.sections.metadata.year,1999);
  assert.equal(lidBody.sections.metadata.originalTitle,'Numeric Letterboxd');
+ assert.equal(lidBody.sections.metadata.poster,'/numeric.jpg');
+ assert.equal(lidBody.sections.metadata.synopsis,'Numeric synopsis.');
  assert.equal(await wired('%2574mdb_603'),404,'a double-encoded segment is the canonical invalid document, not the old membership page');
  const moved=await filmDetailVerdict({DB:worldDb,BUCKET:memBucket},'12345678',{readFilms:async()=>({items:new Map([['film:lid:12345678',{id:'film:tmdb:12345678',redirect:{to:'film:tmdb:12345678'}}]])})});
  assert.equal(moved.sections.metadata.reason,'survivor_moved');

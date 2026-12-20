@@ -79,12 +79,12 @@ seed({index:{'tmdb_tv_5':{watched:true},tmdb_5:{watched:true}}});
 data=await read();
 assert.equal(data.collection.watched,2,'tmdb_tv_5 is not tmdb:5');
 
-// Unavailable sources are unknown, never 0.
-seed({watchlistObject:null});
+// An unread watchlist stubs only that counter; watched/rated from the index stay live (AIR-903).
+seed({watchlistObject:null,index:{'lid-w':{watched:true}}});
 data=await read();
-assert.deepEqual(data.collection,{state:'unknown',total:null,watched:null,rated:null,watchlist:null},'no watchlist object: unknown');
+assert.deepEqual(data.collection,{state:'ok',total:1,watched:1,rated:0,watchlist:null},'no watchlist object: facts stay live, watchlist is unknown');
 seed({watchlistObject:{films:'nope'}});
-data=await read();assert.equal(data.collection.state,'unknown');
+data=await read();assert.equal(data.collection.state,'ok');assert.equal(data.collection.watchlist,null);
 // AIR-558: an unavailable D1-derived view index (the derivation throws) is what 'no view index' means now; the fixture seam is swapped for a throwing reader and put back.
 seed({});vm.runInContext("footerViewIndex=async()=>{throw Object.assign(new Error('view_index_d1_unavailable'),{code:'view_index_d1_unavailable'});}",context);
 data=await read();assert.equal(data.collection.state,'unknown','no view index: unknown');assert.equal(data.recommendations.newUnseen.state,'unknown');installViewIndexFixture(context);
@@ -108,7 +108,8 @@ data=await read();assert.deepEqual(data.recommendations.newUnseen,{state:'ok',ra
 seed({...linked,metadata:null});
 data=await read();
 assert.equal(data.recommendations.newUnseen.state,'unknown','metadata absent: the watched film is not counted as new');assert.equal(data.recommendations.newUnseen.rating45plus,null);
-assert.deepEqual(data.collection,{state:'unknown',total:null,watched:null,rated:null,watchlist:null},'metadata absent: the collection is unknown');
+assert.equal(data.collection.state,'ok','metadata absent: collection facts stay live');
+assert.equal(data.collection.watched,1);
 // An unreadable metadata object (a read that fails) is the same.
 seed({...linked});records.set('metadata.json',{});
 {
@@ -116,14 +117,14 @@ seed({...linked});records.set('metadata.json',{});
  const response=await context.worker.fetch(new Request('https://site.example/api/enrichment/footer/status'),failing);
  assert.equal(response.status,200,'a metadata failure does not fail the footer');
  const failed=await response.json();
- assert.equal(failed.recommendations.newUnseen.state,'unknown');assert.equal(failed.collection.state,'unknown');
+ assert.equal(failed.recommendations.newUnseen.state,'unknown');assert.equal(failed.collection.state,'ok','metadata failure does not stub collection facts');
  assert.ok(failed.coverage&&failed.integrations,'the rest of the footer is intact');
 }
 // An empty, readable metadata cache is a real "nothing is linked".
 seed({...linked,metadata:{}});
 data=await read();assert.equal(data.collection.state,'ok');assert.equal(data.recommendations.newUnseen.rating45plus,1,'without a stored link the unlinked watched id is not taken for this film');
 // A non-object metadata value is not readable.
-seed({...linked,metadata:[]});data=await read();assert.equal(data.collection.state,'unknown');
+seed({...linked,metadata:[]});data=await read();assert.equal(data.collection.state,'ok');assert.equal(data.recommendations.newUnseen.state,'unknown');
 
 // ---- New and interesting ----
 const catalog4={

@@ -471,6 +471,8 @@
  "discovery-bounded-d1-rehearsal.mjs": 3,
  "prediction-start-diagnostics.mjs": 3,
  "catalog-watched-d1.mjs": 3,
+ "catalog-available-watchlist-before-catalog.mjs": 3,
+ "catalog-available-close-fence.mjs": 3,
  "fingerprint-evidence.mjs": 3,
  "prediction-closed-contract.mjs": 3,
  "started-display-title.mjs": 3,

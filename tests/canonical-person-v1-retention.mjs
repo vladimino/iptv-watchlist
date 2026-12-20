@@ -305,17 +305,35 @@ const good = await publish('pass');
   assert.equal(working.invalid, true);
   assert.equal(fs.existsSync(working.workDir), false, 'a failed refresh removes its copy');
   await assert.rejects(Retained.refreshWorkingCopy({live: liveBinding, working, freshFence: fresh2, now}), error => error.reason === 'working_copy_invalid');
-  // Person authority movement refuses and names the marker; a schema_contract or other-domain bump does not
+  // schema_contract.version is recorded, not an invalidation pin; real authority markers still refuse
   const second = await open(fresh_('wc2'));
-  const personMoved = structuredClone(fresh);
-  personMoved.markers.personAuthority = [{...fresh.markers.personAuthority[0], generation: Number(fresh.markers.personAuthority[0].generation) + 1}];
-  personMoved.markersDigest = 'd'.repeat(64);
-  await assert.rejects(Retained.refreshWorkingCopy({live: liveBinding, working: second, freshFence: personMoved, now}), error => error.reason === 'retained_authority_moved' && error.details.markers.join() === 'canonical_person_authority');
+  const schemaBumped = structuredClone(second.reflected);
+  schemaBumped.markers.schemaContract = schemaBumped.markers.schemaContract.map(row => ({...row, version: Number(row.version) + 3}));
+  schemaBumped.markersDigest = V1.markersDigestOf(schemaBumped.markers);
+  assert.notEqual(schemaBumped.markersDigest, second.reflected.markersDigest);
+  assert.equal(Retained.causalDelta(second.reflected, schemaBumped).markersMoved, false);
+  await Retained.refreshWorkingCopy({live: liveBinding, working: second, freshFence: schemaBumped, now});
+  assert.equal(second.invalid, false);
+  for (const [name, mutate] of [
+    ['personAuthority', m => { m.personAuthority = m.personAuthority.map(row => ({...row, generation: Number(row.generation) + 1})); }],
+    ['filmPerson', m => { m.filmPerson = m.filmPerson.map(row => ({...row, generation: Number(row.generation) + 1})); }],
+    ['filmBaseline', m => { m.filmBaseline = m.filmBaseline.map(row => ({...row, state: row.state + '-moved'})); }],
+    ['owner', m => { m.owner = m.owner.map(row => ({...row, generation: Number(row.generation) + 1})); }],
+  ]) {
+    const moved = structuredClone(schemaBumped);
+    mutate(moved.markers);
+    const delta = Retained.causalDelta(second.reflected, moved);
+    assert.equal(delta.markersMoved, true, name);
+    assert.deepEqual(delta.movedMarkers, [name], name);
+  }
+  const personMoved = structuredClone(schemaBumped);
+  personMoved.markers.personAuthority = personMoved.markers.personAuthority.map(row => ({...row, generation: Number(row.generation) + 1}));
+  await assert.rejects(Retained.refreshWorkingCopy({live: liveBinding, working: second, freshFence: personMoved, now}), error => error.reason === 'retained_authority_moved' && error.details.markers.includes('personAuthority'));
   assert.equal(second.invalid, true);
   const digestOnly = await open(fresh_('wc-digest'));
   const digestFence = structuredClone(fresh); digestFence.markersDigest = 'e'.repeat(64);
   await Retained.refreshWorkingCopy({live: liveBinding, working: digestOnly, freshFence: digestFence, now});
-  assert.equal(digestOnly.invalid, false, 'a whole-digest change that is not Canonical Person authority does not refuse');
+  assert.equal(digestOnly.invalid, false, 'a whole-digest change with unchanged pin rows does not refuse');
   Retained.discardWorkingCopy(digestOnly);
   const schemaCopy = copy.replace(/\.sqlite$/, '-schema.sqlite');
   fs.copyFileSync(copy, schemaCopy);
@@ -323,8 +341,7 @@ const good = await publish('pass');
   const schemaBinding = d1Standin(schemaCopy);
   const schemaFence = await V1.readFence(schemaBinding, {now});
   assert.notEqual(schemaFence.markersDigest, fresh.markersDigest, 'the whole markers digest moved with schema_contract');
-  assert.deepEqual(V1.markerRowsMoved(fresh, schemaFence, V1.PERSON_AUTHORITY_FENCE_MARKERS), []);
-  assert.deepEqual(V1.markerRowsMoved(fresh, schemaFence), ['schema_contract']);
+  assert.deepEqual(V1.movedAuthorityMarkers(fresh, schemaFence), []);
   const schemaWc = await open(fresh_('wc-schema'));
   await Retained.refreshWorkingCopy({live: schemaBinding, working: schemaWc, freshFence: schemaFence, now});
   assert.equal(schemaWc.invalid, false);
@@ -335,12 +352,10 @@ const good = await publish('pass');
   exec(otherCopy, `UPDATE owner_review_authority SET generation=generation+7 WHERE id=1;`);
   const otherBinding = d1Standin(otherCopy);
   const otherFence = await V1.readFence(otherBinding, {now});
-  assert.deepEqual(V1.markerRowsMoved(fresh, otherFence, V1.PERSON_AUTHORITY_FENCE_MARKERS), []);
-  assert.deepEqual(V1.markerRowsMoved(fresh, otherFence).sort(), ['film_person_authority', 'owner_review_authority']);
+  assert.deepEqual(V1.movedAuthorityMarkers(fresh, otherFence), ['filmPerson', 'owner']);
   const otherWc = await open(fresh_('wc-other'));
-  await Retained.refreshWorkingCopy({live: otherBinding, working: otherWc, freshFence: otherFence, now});
-  assert.equal(otherWc.invalid, false);
-  Retained.discardWorkingCopy(otherWc);
+  await assert.rejects(Retained.refreshWorkingCopy({live: otherBinding, working: otherWc, freshFence: otherFence, now}), error => error.reason === 'retained_authority_moved' && error.details.markers.join() === 'filmPerson,owner');
+  assert.equal(otherWc.invalid, true);
   // working directory safety: existing, in repository, overlapping, symlinked parent, missing parent, alias of the retained directory
   const keep = await open(fresh_('wc3'));
   await assert.rejects(open(path.dirname(keep.file)), error => error.reason === 'working_copy_dir_exists');

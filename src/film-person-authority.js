@@ -63,7 +63,17 @@ export async function readServedMarker(env){
   throw error;
  }
 }
-const MARKER_ROWS_SQL="SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference";
+const NO_SUCH_TABLE=/no such table/i;
+function causedByNoSuchTable(error){
+ for(let current=error,i=0;current&&i<8;i++,current=current.cause){
+  if(NO_SUCH_TABLE.test(String(current?.message||current)))return true;
+ }
+ return false;
+}
+const INVENTORY_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+FILM_PERSON_TABLES.map(name=>"'"+name+"'").join(',')+")";
+// Sibling `canonical_revision` is a bound PK COUNT so a partial install still throws `no such table`
+// and inventories. The probes never scan sqlite_master.
+const MARKER_ROWS_SQL="SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference,(SELECT COUNT(*) FROM canonical_revision WHERE kind='film' AND id='') AS revision_probe";
 async function markerRows(db){
  try{return await one(db,MARKER_ROWS_SQL);}
  catch(error){throw failed('film_person_unavailable',error);}
@@ -93,37 +103,53 @@ async function readState(env,{servedOnly,reuse=false}){
   if(standin)return legacy();
   throw failed('film_person_unavailable');
  }
- // AIR-916: the table inventory and the contract version only move FORWARD (a migration is never undone). Inside an operation-scoped `env.gateReuse` a POSITIVE answer is reused for the scope's bounded time and the
- // two reads are skipped; the marker, fence and baseline rows below are ALWAYS read fresh, at routing too.
+ // AIR-916: a POSITIVE installed schema (all four tables, a version at or above the minimum) only moves FORWARD. Inside an operation-scoped `env.gateReuse` that answer is reused for the scope's bounded time and the
+ // schema_contract read is skipped; the marker, fence and baseline rows below are ALWAYS read fresh, at routing too.
  let numeric=reuse?peekSchemaFact(env,'film_person_schema'):undefined;
  const reused=numeric!==undefined;
- if(numeric===undefined){
-  // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
-  let names;
-  try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('film_person_authority','film_person_cas','film_person_baseline','canonical_revision')")).map(item=>item.name);}
-  catch(error){throw failed('film_person_unavailable',error);}
-  const installed=FILM_PERSON_TABLES.every(name=>names.includes(name));
-  if(!installed&&names.length>0)throw failed('film_person_unavailable');
+ if(reused)return servedFrom(await markerRows(db),{servedOnly,version:numeric,reused:true});
+ // AIR-903. Catalog Enrichment / Film-Person producers pin through this function hundreds of times per D1 window.
+ // sqlite_master IN of the four tables scans the whole catalogue (~1000 rows_read) on every pin and fills the 10s
+ // window so a Finds GET bound Watchlist pin is refused as watchlist_unavailable. The installed production pin is
+ // one bound SELECT (authority/fence/baseline rows plus a PK COUNT of canonical_revision). A missing sibling table
+ // throws `no such table` and inventories so partial-install stays unavailable. A D1 overload without `no such table`
+ // is film_person_unavailable, not a catalogue scan.
+ try{
+  const read=await markerRows(db);
   let version;
   try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
-  catch(error){
-   if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return legacy();
-   throw failed('film_person_unavailable',error);
-  }
+  catch(error){throw failed('film_person_unavailable',error);}
   numeric=Number(version);
-  if(!installed){
-   if(!standin)throw failed('film_person_unavailable');
-   if(!Number.isFinite(numeric))return legacy();
-   // A contract at 13 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
-   if(numeric>=FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
-   return legacy(numeric);
-  }
   if(!Number.isFinite(numeric)||numeric<FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
-  // AIR-916: a POSITIVE answer (all four tables, a version at or above the minimum) is kept inside an operation-scoped `env.gateReuse`; absent, partial, unknown or failing answers keep nothing.
   if(reuse)rememberSchemaFact(env,'film_person_schema',numeric);
+  return servedFrom(read,{servedOnly,version:numeric,reused:false});
+ }catch(error){
+  if(error?.code==='film_person_unavailable'&&!causedByNoSuchTable(error))throw error;
+  if(!causedByNoSuchTable(error))throw failed('film_person_unavailable',error);
  }
- // AIR-532: the three marker rows come back in ONE statement (the four tables are known to exist here: the inventory above ran first), same rows, same checks.
- return servedFrom(await markerRows(db),{servedOnly,version:numeric,reused});
+ // The tables are inventoried only when a Film/Person table is absent, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
+ let names;
+ try{names=(await many(db,INVENTORY_SQL)).map(item=>item.name);}
+ catch(error){throw failed('film_person_unavailable',error);}
+ const installed=FILM_PERSON_TABLES.every(name=>names.includes(name));
+ if(!installed&&names.length>0)throw failed('film_person_unavailable');
+ let version;
+ try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+ catch(error){
+  if(!installed&&standin&&NO_SUCH_TABLE.test(String(error?.message||error)))return legacy();
+  throw failed('film_person_unavailable',error);
+ }
+ numeric=Number(version);
+ if(!installed){
+  if(!standin)throw failed('film_person_unavailable');
+  if(!Number.isFinite(numeric))return legacy();
+  // A contract at 13 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
+  if(numeric>=FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
+  return legacy(numeric);
+ }
+ if(!Number.isFinite(numeric)||numeric<FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
+ if(reuse)rememberSchemaFact(env,'film_person_schema',numeric);
+ return servedFrom(await markerRows(db),{servedOnly,version:numeric,reused:false});
 }
 
 // AIR-688: a TIME-BOUNDED, OPERATION-SCOPED reuse of the writer gate. A drain (or any other long operation) that creates a scope with `createGateReuse()` and carries it as `env.gateReuse` lets the fenced writers

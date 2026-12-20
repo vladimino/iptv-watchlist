@@ -663,7 +663,7 @@ if(onAny(11)){
  assert.deepEqual(Object.keys(receiptRows(file)[0]).sort(),['applied_revision','attempts','content_digest','created_at','error_class','marker_generation','next_attempt_at','operation','origin','planned_revision','request_id','settled_at','state','target_id','target_kind','updated_at'],'the whole column set');
  }
  if(on(11,2)){
- // the budget: a new request is ONE read of the table availability, the three marker reads (the table inventory, the version, then ONE statement for the marker rows, AIR-532), ONE receipt read, ONE insert batch, the writer, ONE re-read of the receipt and ONE mark batch (in-batch applied adopters skip the mark batch).
+ // the budget: a new request is ONE read of the table availability, the two-statement installed Film/Person gate (bound marker then schema_contract; sqlite_master only on no such table, AIR-903), ONE receipt read, ONE insert batch, the writer, ONE re-read of the receipt and ONE mark batch (in-batch applied adopters skip the mark batch).
  const file2=database('open');
  const env2=envOf(file2);
  const input2=await request('event-budget');
@@ -671,7 +671,7 @@ if(onAny(11)){
  const writerCalls={batches:0,queries:0};
  await receiptedWrite(env2,{...input2,now:clockAt(0)},{run:async()=>{const b={...env2.DB.calls};const r=await writeFilm(env2,SECRET_TITLE);writerCalls.batches=env2.DB.calls.batches-b.batches;writerCalls.queries=env2.DB.calls.queries-b.queries;return r;},readback:readbackFilm});
  const used={batches:env2.DB.calls.batches-before.batches-writerCalls.batches,queries:env2.DB.calls.queries-before.queries-writerCalls.queries};
- assert.deepEqual(used,{batches:2,queries:6},'the receipt protocol adds exactly 2 batches and 6 reads to a new write: '+JSON.stringify(used));
+ assert.deepEqual(used,{batches:2,queries:5},'the receipt protocol adds exactly 2 batches and 5 reads to a new write: '+JSON.stringify(used));
  // each receipt batch stays inside its cap: fence + one write + one assertion.
  const sizes=[];
  const env3=envOf(database('open'),{onBatch:async list=>{sizes.push(list.length);}});
@@ -766,6 +766,41 @@ if(on(13)){
   assert.equal(row.state,'unknown');assert.equal(row.errorClass,'atomic_mark_missing');assert.equal(row.appliedRevision,null);
   assert.equal(defineOperation({operation:'film_mutation',readback(){},replay(){},atomic:true}).atomic,true);
   assert.equal(defineOperation({operation:'film_mutation',readback(){},replay(){}}).atomic,false);
+ }
+ // AIR-973: a post-write read miss of an already-applied atomic receipt is applied, not unknown. The first SELECT throws;
+ // the retry sees applied. A later atomic_mark_missing CAS (if the retry were absent) would fail closed and its re-read is forced to miss.
+ {
+  const file=database('open');
+  const entities=[{kind:'film',id:FILM,expected:0}];
+  let applied=false,sawUnknownMark=false,firstMissed=false;
+  const env=envOf(file,{
+   onBatch:async list=>{
+    const text=list.map(item=>item.text).join(' ');
+    if(/SET state='applied'/.test(text))applied=true;
+    if(/atomic_mark_missing/.test(text)||/SET state='unknown'/.test(text))sawUnknownMark=true;
+   },
+   onQuery:async text=>{
+    if(!applied||!/FROM canonical_write_receipt WHERE request_id/.test(text))return;
+    if(sawUnknownMark)throw new Error('D1_ERROR: network connection lost');
+    if(!firstMissed){firstMissed=true;throw new Error('D1_ERROR: network connection lost');}
+   },
+  });
+  const input=await request('event-atomic-read-miss');
+  const writer=async ctx=>{
+   const statements=fenced.head(ctx.gate,entities);
+   statements.push(['INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (?,?,?,?)',[FILM,1,SECRET_TITLE,T]]);
+   statements.push([fenced.BUMP,['film',FILM,T]]);
+   statements.push(...ctx.appliedStatements());
+   await fenced.commit(env,ctx.gate,statements,entities);
+   return {revision:1};
+  };
+  const done=await receiptedWrite(env,{...input,now:clockAt(0)},{run:writer,readback:readbackFilm,atomic:true});
+  assert.equal(done.state,'applied','a missed first read of an applied receipt is not unknown');
+  assert.equal(firstMissed,true);
+  assert.equal(sawUnknownMark,false,'the retry never takes the atomic_mark_missing path');
+  const stored=await readReceipt(envOf(file),input.requestId);
+  assert.equal(stored.state,'applied');
+  assert.equal(stored.appliedRevision,1);
  }
 }
 

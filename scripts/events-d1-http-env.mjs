@@ -6,17 +6,39 @@
 //
 // A batch is ONE HTTP request with `{batch:[{sql,params}]}`, which D1 runs as one transaction. A failed statement rejects the whole batch with its message, as the binding does (the publisher classifies by message).
 // A write whose outcome is unknown (the connection failed after sending, a transient status, a success body that does not prove every statement) is NEVER retried here: it throws `write_uncertain`.
+// A SQL read that is refused as transient (HTTP 429/5xx, transport/timeout, provider overloaded/busy) may be retried when `retries` is a positive integer. Each attempt is budgeted before it is sent.
+// Default `retries` is 0 (Events staging: nothing is redispatched). Metadata is never retried. Credential refusals and ordinary SQL rejections are never retried.
 export class BudgetExceeded extends Error{constructor(what,limit,used){super('events staging budget exceeded: '+what+' '+used+'/'+limit);this.name='BudgetExceeded';this.what=what;this.limit=limit;this.used=used;}}
 export class WriteUncertain extends Error{constructor(message){super(message);this.name='WriteUncertain';this.code='write_uncertain';}}
 
 const DEFAULT_BUDGET=Object.freeze({requests:200,statements:5000,boundValues:500000,requestBytes:32*1024*1024,seconds:600});
+const READ_RETRY=new Set(['rate_limited','server_error','timeout','transport','sql_busy_or_timeout']);
+const sleepFor=milliseconds=>new Promise(resolve=>setTimeout(resolve,milliseconds));
+const retryableCategory=category=>READ_RETRY.has(category)||(typeof category==='string'&&category.startsWith('statement_failed:')&&category.endsWith('sql_busy_or_timeout'));
+const headerOf=(response,name)=>{
+ const headers=response?.headers;
+ if(!headers)return null;
+ if(typeof headers.get==='function')return headers.get(name);
+ return headers[name]??headers[String(name).toLowerCase()]??null;
+};
+const retryAfterMs=response=>{
+ const raw=headerOf(response,'Retry-After')??headerOf(response,'retry-after');
+ if(raw==null||raw==='')return null;
+ const seconds=Number(raw);
+ if(Number.isFinite(seconds)&&seconds>=0)return Math.min(seconds*1000,30000);
+ const at=Date.parse(raw);
+ if(Number.isFinite(at))return Math.min(Math.max(0,at-Date.now()),30000);
+ return null;
+};
 
-export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImpl=fetch,budget={},timeoutMs=60000}){
+export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImpl=fetch,budget={},timeoutMs=60000,retries=0,sleep=sleepFor}){
  for(const [name,value] of Object.entries({endpoint,accountId,apiToken,databaseId}))if(!value||typeof value!=='string')throw new Error('createHttpD1Env needs '+name);
+ if(!Number.isInteger(retries)||retries<0)throw new Error('retries must be a non-negative integer');
+ if(typeof sleep!=='function')throw new Error('sleep must be a function');
  const limit={...DEFAULT_BUDGET,...budget};
  for(const [name,value] of Object.entries(limit))if(!Number.isFinite(value)||value<1)throw new Error('budget '+name+' must be a positive number');
  const started=Date.now();
- const stats={requests:0,statements:0,boundValues:0,requestBytes:0,metadataRequests:0,maxStatementsInRequest:0,maxBoundValuesInStatement:0,maxRequestBytes:0,providerRowsRead:0,providerRowsWritten:0,providerRequests:0};
+ const stats={requests:0,statements:0,boundValues:0,requestBytes:0,metadataRequests:0,maxStatementsInRequest:0,maxBoundValuesInStatement:0,maxRequestBytes:0,providerRowsRead:0,providerRowsWritten:0,providerRequests:0,retries:0};
  const base=endpoint.replace(/\/$/,'')+'/accounts/'+accountId+'/d1/database/'+databaseId+'/query';
  const check=(statements,bytes)=>{
   const elapsed=(Date.now()-started)/1000;
@@ -56,10 +78,36 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   if(diagnostics.failures.length<20)diagnostics.failures.push(entry);
   diagnostics.last=entry;
  };
+ const attach=(error,info,write)=>{
+  if(error&&typeof error==='object'){
+   error.retryable=!write&&retryableCategory(info.category);
+   error.category=info.category;
+   if(info.retryAfterMs!=null)error.retryAfterMs=info.retryAfterMs;
+  }
+  return error;
+ };
+ const fail=(error,shape,info,write)=>{record(shape,info);throw attach(error,info,write);};
+ const waitMs=(attempt,error)=>{
+  const remaining=Math.max(0,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000));
+  const heavy=error.category==='rate_limited'||error.category==='server_error'||String(error.category||'').includes('sql_busy_or_timeout');
+  const fallback=heavy?2000*(2**attempt):100*(2**attempt);
+  const wait=Math.min(Number.isFinite(error.retryAfterMs)?error.retryAfterMs:fallback,30000,remaining);
+  return Math.max(0,wait);
+ };
  async function send(statements,options){
   let dispatched=false;
-  try{return await sendOnce(statements,options,()=>{dispatched=true;});}
+  try{return await sendRetrying(statements,options,()=>{dispatched=true;});}
   catch(error){if(dispatched&&error&&typeof error==='object'&&diagnostics.last)thrownBy.set(error,diagnostics.last);throw error;}
+ }
+ async function sendRetrying(statements,{write},mark){
+  for(let attempt=0;;attempt++){
+   try{return await sendOnce(statements,{write},mark);}
+   catch(error){
+    if(write||!error||error.retryable!==true||attempt>=retries)throw error;
+    stats.retries++;
+    await sleep(waitMs(attempt,error));
+   }
+  }
  }
  async function sendOnce(statements,{write},mark){
   const body=JSON.stringify(statements.length===1?{sql:statements[0].sql,params:statements[0].params}:{batch:statements.map(item=>({sql:item.sql,params:item.params}))});
@@ -72,28 +120,29 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   const unknownOrNone=write?'unknown':'read_no_effect';
   let response;
   try{response=await fetchImpl(base,{method:'POST',headers:{Authorization:'Bearer '+apiToken,'Content-Type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.min(timeoutMs,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000))))});}
-  catch(error){const transport=TRANSPORT(error);record(shape,{category:transport==='timeout'||transport==='abort'?'timeout':'transport',transport,outcome:unknownOrNone});throw write?new WriteUncertain('a write request failed in transit; its outcome is unknown and it is not retried'):new Error('D1 request failed');}
+  catch(error){const transport=TRANSPORT(error);fail(write?new WriteUncertain('a write request failed in transit; its outcome is unknown and it is not retried'):new Error('D1 request failed'),shape,{category:transport==='timeout'||transport==='abort'?'timeout':'transport',transport,outcome:unknownOrNone},write);}
   let payload=null;try{payload=await response.json();}catch{payload=null;}
   const providerCode=payload?.errors?.[0]?.code;
-  if(write&&(response.status===429||response.status>=500)){record(shape,{httpStatus:response.status,providerCode,category:response.status===429?'rate_limited':'server_error',outcome:'unknown'});throw new WriteUncertain('a write request answered HTTP '+response.status+'; its outcome is unknown and it is not retried');}
-  if(response.status===401||response.status===403){record(shape,{httpStatus:response.status,providerCode,category:'credential_refused',outcome:write?'rejected':'read_no_effect'});throw new Error('D1 credential was refused');}
+  const after=retryAfterMs(response);
+  if(write&&(response.status===429||response.status>=500))fail(new WriteUncertain('a write request answered HTTP '+response.status+'; its outcome is unknown and it is not retried'),shape,{httpStatus:response.status,providerCode,category:response.status===429?'rate_limited':'server_error',outcome:'unknown'},true);
+  if(response.status===401||response.status===403)fail(new Error('D1 credential was refused'),shape,{httpStatus:response.status,providerCode,category:'credential_refused',outcome:write?'rejected':'read_no_effect'},write);
   const results=Array.isArray(payload?.result)?payload.result:[];
   if(!response.ok||payload?.success===false){
    // An EXPLICIT provider rejection (a parsed envelope with success:false and at least one error, HTTP below 500, not 408) is evidence that the statement did not commit. Anything else on a write (408, an unparseable or non-explicit
    // envelope) does not establish that the transaction did not commit: it is a typed uncertainty, never redispatched.
    const explicit=payload?.success===false&&Array.isArray(payload.errors)&&payload.errors.length>0&&response.status<500&&response.status!==408;
    const category=response.status===429?'rate_limited':response.status>=500?'server_error':response.status===408?'timeout':payload===null?'malformed_envelope':explicit?sqlCategory(payload?.errors?.[0]?.message):'ambiguous_response';
-   if(write&&!explicit){record(shape,{httpStatus:response.status,providerCode,category,outcome:'unknown'});throw new WriteUncertain('a write request answered HTTP '+response.status+' without an explicit provider rejection; its outcome is unknown and it is not retried');}
-   record(shape,{httpStatus:response.status,providerCode,category,outcome:write?'rejected':'read_no_effect'});
-   throw new Error(String(payload?.errors?.[0]?.message||('D1 request failed with HTTP '+response.status)));
+   if(write&&!explicit)fail(new WriteUncertain('a write request answered HTTP '+response.status+' without an explicit provider rejection; its outcome is unknown and it is not retried'),shape,{httpStatus:response.status,providerCode,category,outcome:'unknown'},true);
+   fail(new Error(String(payload?.errors?.[0]?.message||('D1 request failed with HTTP '+response.status))),shape,{httpStatus:response.status,providerCode,category,outcome:write?'rejected':'read_no_effect',retryAfterMs:after},write);
   }
   const failed=results.find(item=>item&&item.success===false);
-  if(failed){record(shape,{httpStatus:response.status,category:'statement_failed:'+sqlCategory(failed.error),outcome:write?'rejected':'read_no_effect'});throw new Error(String(failed.error||'a statement failed'));}
+  if(failed)fail(new Error(String(failed.error||'a statement failed')),shape,{httpStatus:response.status,category:'statement_failed:'+sqlCategory(failed.error),outcome:write?'rejected':'read_no_effect'},write);
   const proven=payload?.success===true&&results.length===statements.length&&results.every(item=>item&&typeof item==='object'&&item.success===true);
-  if(!failed&&results.length===statements.length&&!proven){record(shape,{httpStatus:response.status,category:'malformed_envelope',outcome:unknownOrNone});if(write)throw new WriteUncertain('a write response did not positively acknowledge every statement; its outcome is unknown and it is not retried');throw new Error('D1 response did not positively acknowledge every statement');}
+  if(!failed&&results.length===statements.length&&!proven){if(write)fail(new WriteUncertain('a write response did not positively acknowledge every statement; its outcome is unknown and it is not retried'),shape,{httpStatus:response.status,category:'malformed_envelope',outcome:unknownOrNone},true);fail(new Error('D1 response did not positively acknowledge every statement'),shape,{httpStatus:response.status,category:'malformed_envelope',outcome:unknownOrNone},write);}
   if(results.length!==statements.length){
-   record(shape,{httpStatus:response.status,category:payload===null||!Array.isArray(payload?.result)?'malformed_envelope':'partial_envelope',outcome:unknownOrNone});
-   if(write)throw new WriteUncertain('a write response did not prove every statement; its outcome is unknown and it is not retried');throw new Error('D1 answered '+results.length+' results for '+statements.length+' statements');
+   const category=payload===null||!Array.isArray(payload?.result)?'malformed_envelope':'partial_envelope';
+   if(write)fail(new WriteUncertain('a write response did not prove every statement; its outcome is unknown and it is not retried'),shape,{httpStatus:response.status,category,outcome:unknownOrNone},true);
+   fail(new Error('D1 answered '+results.length+' results for '+statements.length+' statements'),shape,{httpStatus:response.status,category,outcome:unknownOrNone},write);
   }
   stats.providerRequests++;
   for(const target of [diagnostics.acknowledged,diagnostics.window]){

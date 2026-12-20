@@ -352,7 +352,7 @@ for(const stage of ['legacy','r2','prepared']){
   await applyEpgPersonUnits(racing,{plan:p,now:()=>T});
   assert.equal(receipts(file)[0].state,'failed');
   let reads=0;
-  const flaky=envOf(file,{onQuery:async text=>{if(/FROM person|FROM canonical_revision/.test(text)&&++reads===failOn)throw new Error('D1_ERROR: network connection lost');}});
+  const flaky=envOf(file,{onQuery:async text=>{if(/FROM person|FROM canonical_revision/.test(text)&&!/AS marker_rows/.test(text)&&++reads===failOn)throw new Error('D1_ERROR: network connection lost');}});
   const bad=await reconcileEpgRun(flaky,{plan:p,now:()=>iso(61000)});
   assert.equal(bad.abandoned.length,0,failOn+': '+JSON.stringify(bad));
   assert.equal(receipts(file)[0].attempts,1);assert.notEqual(receipts(file)[0].state,'abandoned');

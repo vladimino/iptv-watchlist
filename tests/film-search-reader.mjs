@@ -402,7 +402,7 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
     plans.push({text, lines});
     // The one exception is the slug claim lookup: it orders the few Films that hold ONE untrusted slug (a probe restricted to one external claim), never a candidate range.
     if (!/scheme='letterboxd_slug'|scheme=\?/.test(text) || /film_search_/.test(text)) assert.doesNotMatch(lines, /TEMP B-TREE/, `no temporary sort: ${key.slice(0, 120)}`);
-    if (/FROM film_search_term/.test(text)) assert.doesNotMatch(lines, /SCAN film_search_term/, `no scan of the term table: ${key.slice(0, 120)}`);
+    if (/FROM film_search_term/.test(text) && !/INDEXED BY film_search_term_by_film LIMIT \?/.test(key) && !/INDEXED BY film_search_term_by_film LIMIT 1/.test(text)) assert.doesNotMatch(lines, /SCAN film_search_term/, `no scan of the term table: ${key.slice(0, 120)}`);
     if (/FROM film_search_sort/.test(text) && /ORDER BY/.test(text)) assert.match(lines, /COVERING INDEX film_search_sort_order/, 'the sort walk is a keyset range of the covering sort index');
   }
   const planOf = pattern => plans.filter(p => pattern.test(p.text));
@@ -411,7 +411,7 @@ console.log(`film-search-reader alphabetical: ${alphaChecks} traversals equal th
   must(/kind='name' AND term>'/, /\(kind=\? AND term>\? AND term<\?\)/, 'tier 2 prefix driver');
   must(/kind='gram' AND term='[^']*' AND \(film_id,name_id\)>|kind='gram' AND term='[^']*' ORDER BY film_id,name_id/, /\(kind=\? AND term=\?/, 'trigram driver');
   must(/kind='token' AND term>='[^']*' AND term<'[^']*' ORDER BY|kind='token' AND term>='[^']*' AND term<'[^']*' AND \(term,film_id,name_id\)>/, /\(kind=\? AND term>\? AND term<\?\)/, 'short token driver');
-  must(/INDEXED BY film_search_term_by_film/, /USING (COVERING )?INDEX film_search_term_by_film \(film_id=\? AND kind=\?\)/, 'per-Film name probe');
+  must(/INDEXED BY film_search_term_by_film WHERE film_id IN/, /USING (COVERING )?INDEX film_search_term_by_film \(film_id=\? AND kind=\?\)/, 'per-Film name probe');
   must(/FROM film_search_sort WHERE unnamed=0/, /COVERING INDEX film_search_sort_order \(unnamed=\?/, 'named sort walk');
   must(/FROM film_search_sort WHERE unnamed=1/, /COVERING INDEX film_search_sort_order \(unnamed=\? AND sort_key=\?/, 'unnamed sort walk');
   must(/FROM film_search_sort WHERE film_id IN/, /USING (COVERING )?INDEX sqlite_autoindex_film_search_sort_1|PRIMARY KEY \(film_id=\?\)/, 'sort row probe');

@@ -1078,14 +1078,13 @@ async function catalogWatchedRoute(request,env,url){
 // `options.project` (catalog only, AIR-586) is the DiscoveryAuthority projection: applied row by row to a D1 catalog, and to the parsed object of an
 // R2 copy (the explicit local stand-in), so both paths answer the same projected catalog.
 async function catalogGenerationCopy(env,publication,pinnedRunId,name,options=null){
-  if(name==='discovered-films.json'&&typeof DiscoveryAuthority!=='undefined'){
-   const gate=await DiscoveryAuthority.readAuthority(env);
-   if(gate.ready){
-    if(!pinnedRunId||gate.programmeRunId!==pinnedRunId)return null;
-    const routed=await DiscoveryAuthority.routeRead(env,epgGenerationKey(pinnedRunId,'discovered-films.json'),options);
-    if(!routed.handled){const error=new Error('discovery_unavailable');error.code='discovery_unavailable';throw error;}
-    return routed.value;
-   }
+  if(name==='discovered-films.json'&&typeof DiscoveryAuthority!=='undefined'&&pinnedRunId){
+   // AIR-903. `routeRead` already opens the Discovery pin, reads the catalog snapshot and closes with `readFenceState`.
+   // A second `readAuthority` here spent a sibling-inventory MARKER_SQL before that UNION ALL and left the 10 s D1
+   // window too thin for the closing pin. Programme mismatch is `handled:true` with a null value (generation copy 409).
+   // `{handled:false}` is not D1 authority: the R2 copy below stays the explicit local stand-in.
+   const routed=await DiscoveryAuthority.routeRead(env,epgGenerationKey(pinnedRunId,'discovered-films.json'),options);
+   if(routed.handled)return routed.value;
   }
   if(publication.authority==='d1'&&name==='programme.json')return pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'programme',publication.generation):null;
   const object=await env.BUCKET.get(epgGenerationKey(pinnedRunId,name));
@@ -1175,7 +1174,14 @@ async function catalogAvailableRoute(env){
   const catalogRead=async()=>{logFindsStage('catalog','start');try{const value=await (pinnedRunId?catalogGenerationCopy(env,publication,pinnedRunId,'discovered-films.json',projection):loadJSON(env,'epg/discovered-films.json').then(value=>projectCatalogObject(value,projection)));logFindsStage('catalog','end');return value;}catch(error){logFindsStage('catalog','error');throw error;}};
   const consumerRead=async()=>{logFindsStage('consumers','start');try{const value=await others;logFindsStage('consumers','end');return value;}catch(error){logFindsStage('consumers','error');throw error;}};
   findsStage=null;
-  [catalog,[watchlist,profile,titleExclusion]]=await Promise.all([catalogRead(),consumerRead()]);
+  // AIR-903. Do not start the Discovery catalog snapshot (title-witness UNION of every current
+  // `discovery_admission` row, json_valid on ~15k payloads) until the Watchlist pin settles.
+  // Promise.all with catalogRead queued the bound `watchlist_authority` SELECT behind that scan
+  // and wrapped it as HTTP 503 `watchlist_unavailable` (~10 s) on the live GET. Overlay, listing
+  // evidence and Personal are after this join and are unchanged. A refused pin skips the catalog
+  // snapshot. Same eligibility; only the D1 order changes.
+  [watchlist,profile,titleExclusion]=await consumerRead();
+  catalog=await catalogRead();
   const airing=completedOnly&&programme?.runId===pinnedRunId?completedShowsByTmdb(programme):completedOnly?new Map():null;
   findsStage='metadata';
   logFindsStage(findsStage,'start');

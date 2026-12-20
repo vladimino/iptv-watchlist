@@ -10,14 +10,17 @@ function watchlistInstanceId(programmeRunId,series){
  const n=Number.isInteger(series)&&series>=0?series:0;
  return `discovery_${compact}_${n}`;
 }
-function zeroQueueStatus(status,continuation,published){
- return !!status&&status.programmeRunId===published&&typeof continuation?.hopId==='string'&&continuation.hopId&&status.hopId===continuation.hopId&&!status.error&&['remaining','cheapRemaining','deferred','waitingRetry'].every(name=>status[name]===0);
+function itemRemainder(status){
+ return !!status&&['remaining','cheapRemaining','deferred','waitingRetry'].some(name=>status[name]>0);
 }
-function terminalContinuation(workflow,continuation,status,published){
+function statusPinnedToHop(status,continuation,published){
+ return !!status&&status.programmeRunId===published&&typeof continuation?.hopId==='string'&&continuation.hopId&&status.hopId===continuation.hopId&&!status.error;
+}
+function drainedContinuation(workflow,continuation,published){
  if(!continuation||continuation.programmeRunId!==published||continuation.retryAt||continuation.stage==='interrupted'||continuation.stage==='error')return false;
  if(['backoff','interrupted','error'].includes(continuation.reason))return false;
- if(workflow?.reason==='complete')return continuation.stage==='complete'&&continuation.reason==null&&continuation.remainingChunks===0&&zeroQueueStatus(status,continuation,published);
- if(workflow?.reason==='backlog_empty')return continuation.stage==='paused'&&continuation.reason==='chunk_budget'&&continuation.remainingChunks===0&&zeroQueueStatus(status,continuation,published);
+ if(workflow?.reason==='complete')return continuation.stage==='complete'&&continuation.reason==null&&continuation.remainingChunks===0;
+ if(workflow?.reason==='backlog_empty')return continuation.stage==='paused'&&continuation.reason==='chunk_budget'&&continuation.remainingChunks===0;
  return false;
 }
 function admittedSuccessor(workflow,continuation,published){
@@ -42,8 +45,12 @@ function classifyWatchlistWake({capture,sourceAhead,pendingHandoff,watermark,cur
  if((phase==='starting'||phase==='uncertain')&&admittedSuccessor(workflow,continuation,published))return {action:phase==='uncertain'?'reconcile':'attach',reason:phase==='uncertain'?'lost_create':'admitted',instanceId:workflow.instanceId,series:workflow.series};
  if(['running','waiting'].includes(phase)&&workflow.instanceId)return {action:'reuse',reason:'live_owner',instanceId:workflow.instanceId,series:workflow.series??0};
  if(phase==='starting'||phase==='uncertain')return {action:'fail_closed',reason:'owner_unreadable'};
- if(!terminalContinuation(workflow,continuation,status,published))return {action:'fail_closed',reason:'continuation_guard'};
+ if(!drainedContinuation(workflow,continuation,published))return {action:'fail_closed',reason:'continuation_guard'};
  if(phase==='stopped'&&WATCHLIST_REARM_REASONS.has(workflow.reason)){
+  // AIR-970: a drained complete / backlog_empty owner is not owed work. Watchlist must not invent a
+  // remainingChunks ≥ 1 hop until the item queue has a real remainder. A leftover chunk budget is not that remainder.
+  if(!itemRemainder(status))return {action:'idle',reason:'queue_empty'};
+  if(!statusPinnedToHop(status,continuation,published))return {action:'fail_closed',reason:'continuation_guard'};
   const series=(Number.isInteger(workflow.series)?workflow.series:0)+1;
   return {action:'rearm',reason:due&&!sourceAhead&&!pendingHandoff?'due_retry':'source_ahead',series};
  }

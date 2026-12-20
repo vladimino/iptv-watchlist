@@ -69,14 +69,14 @@ const run=(file,sql)=>sqlite(file,sql);
  await film(e,'film:tmdb:3');await film(e,'film:tmdb:4');await film(e,'film:tmdb:5');
  await person(e,'person:actor/a');await person(e,'person:director/a');await person(e,'person:tmdb_actor/9');
  await mutateFilm(e,{id:'film:tmdb:1',expectedRevision:1,at:AT,film:{contractVersion:1,aliases:[{kind:'title',value:'Алиас'}]},credits:{upsert:[{personId:'person:director/a',role:'director'},{personId:'person:actor/a',role:'actor'},{personId:'person:tmdb_actor/9',role:'actor'}]}});
- run(file,"INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at) VALUES ('film:tmdb:1',1,1999,101,'[\"drama\"]','{}','t');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','t');");
+ run(file,"INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at,poster,synopsis) VALUES ('film:tmdb:1',1,1999,101,'[\"drama\"]','{}','t','/poster.jpg','A synopsis.');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','t');");
  // Redirects: 3 -> 4 -> 5, a loop 6 <-> 7 (rows written directly: the writer never makes one), and a too deep chain.
  run(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:loop:6',1,'t'),('film:loop:7',1,'t');PRAGMA foreign_keys=OFF;INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:3','film:tmdb:4','t'),('film:tmdb:4','film:tmdb:5','t'),('film:loop:6','film:loop:7','t'),('film:loop:7','film:loop:6','t');");
  const result=await readFilms(e,['film:tmdb:1','film:tmdb:2','film:tmdb:3','film:loop:6','film:tmdb:404']);
  assert.equal(result.generation,2);
  const one=result.items.get('film:tmdb:1');
  assert.deepEqual([one.id,one.canonicalIdentity,one.originalTitle,one.revision,one.inWatchlist,one.redirect],['film:tmdb:1',null,'Original film:tmdb:1',2,true,null]);
- assert.deepEqual(one.metadata,{year:1999,runtime:101,genres:['drama'],url:null});
+ assert.deepEqual(one.metadata,{year:1999,runtime:101,genres:['drama'],url:null,poster:'/poster.jpg',synopsis:'A synopsis.'});
  assert.deepEqual(one.aliases,[{kind:'title',value:'Алиас'}]);
  assert.deepEqual(one.credits.map(item=>[item.personId,item.role,item.ordinal]),[['person:director/a','director',0],['person:actor/a','actor',0],['person:tmdb_actor/9','actor',1]],'credits keep role and ordinal, with role-specific person ids');
  assert.ok(one.credits.every(item=>item.name.tier==='none'),'a person with no localization has none');
