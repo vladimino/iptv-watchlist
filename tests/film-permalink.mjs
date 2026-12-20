@@ -152,6 +152,36 @@ assert.doesNotMatch(html('#film-screen-actions'),/themoviedb\.org/,'the TMDB url
 assert.equal(run('currentFilm().catalogRoute'),true);
 // A second open is served from the session cache.
 await open('tmdb_50');assert.equal(fetches.length,2,'the typed verdict and the catalog read stay cached');
+
+// AIR-935: a canonical `film:` permalink with a trusted TMDB claim hydrates through the same catalog overlay as `/film/tmdb_<n>`.
+{
+ reset();
+ window.history.replaceState(null,'','https://iptv.example/film/film%3A20o6');
+ plan.set('/api/catalog/film-id/film%3A20o6',{status:200,body:{contract:'film-detail/1',verdict:'found',filmId:'film:20o6',requested:{scheme:'film',value:'20o6'},display:{state:'resolved',title:{value:'Кровь за кровь'}},claims:[{scheme:'tmdb',value:'8292'}]}});
+ plan.set('/api/catalog/film/8292',found(8292,{original:'Four Brothers'}));
+ await open('film:20o6');
+ assert.ok(fetches.some(f=>f.url==='/api/catalog/film-id/film%3A20o6'),'the typed verdict of the canonical id');
+ assert.ok(fetches.some(f=>f.url==='/api/catalog/film/8292'),'the same catalog overlay as the tmdb_ alias');
+ assert.equal(new URL(window.location.href).pathname,'/film/film%3A20o6','the film: permalink is not rewritten to tmdb_');
+ assert.equal(run('filmScreen'),'film:20o6');
+ assert.equal(query('#film-screen-title').textContent,'Кровь за кровь');
+ assert.match(html('#film-screen-score'),/Прогноз<\/span><strong>4\.6<\/strong>/,'prediction from the catalog overlay');
+ assert.doesNotMatch(html('#film-screen-score'),/Оценка и прогноз для этой страницы не собраны/);
+ assert.match(html('#film-screen-fingerprint'),/Расследование|investigation|Механика/i);
+ assert.doesNotMatch(html('#film-screen-fingerprint'),/Характеристики для этой страницы не собраны/);
+ assert.match(html('#film-screen-credits'),/Режиссёр/);assert.match(html('#film-screen-credits'),/Актёр/);
+ assert.match(html('#film-screen-availability'),/Нет показов в текущем окне программы/);
+ assert.doesNotMatch(html('#film-screen-availability'),/Показы для этой страницы не собраны/);
+ assert.equal(run('!!currentFilm().typedDetail'),false,'the overlay drops the thin typedDetail stub');
+}
+{
+ reset();
+ plan.set('/api/catalog/film-id/film%3Anoclaim',{status:200,body:{contract:'film-detail/1',verdict:'found',filmId:'film:noclaim',requested:{scheme:'film',value:'noclaim'},display:{state:'resolved',title:{value:'Без TMDB'}},claims:[]}});
+ await open('film:noclaim');
+ assert.ok(!fetches.some(f=>/^\/api\/catalog\/film\/[1-9]/.test(f.url)),'no TMDB claim means no catalog overlay');
+ assert.match(html('#film-screen-score'),/Оценка и прогноз для этой страницы не собраны/);
+}
+
 // A watchlist film keeps everything it had: started control, compare, synopsis.
 reset();setFilms([lid('plain','77',undefined)]);
 run('filmScreen=null;applyFilmScreen("plain")');
@@ -447,4 +477,4 @@ assert.equal(query('#film-screen-title').textContent,'Канон B');
 // The permanent read never writes and never asks a provider.
 assert.ok(fetches.every(f=>f.method==='GET'));
 assert.ok(!fetches.some(f=>/themoviedb|letterboxd\.com/.test(f.url)));
-console.log('Film permalink: proven-movie permalink and Letterboxd alias, in-place canonicalization with the return kept, catalog-only page from the permanent read in every state, no started/compare/synopsis, no flicker or mixed generations, internal Finds and Similar links, similar films from a catalog source, and no write or provider request passed');
+console.log('Film permalink: proven-movie permalink and Letterboxd alias, in-place canonicalization with the return kept, catalog-only page from the permanent read in every state, film: permalink with a TMDB claim hydrates like tmdb_, no started/compare/synopsis, no flicker or mixed generations, internal Finds and Similar links, similar films from a catalog source, and no write or provider request passed');

@@ -1122,9 +1122,11 @@ function programmeCatalogProjection(entries){
 // forecasts with `PredictionD1.projectItems` (primary-key IN). On the D1 published page path Finds
 // overlays only that page's catalog keys and metadata lids that share those TMDB ids: membership
 // and consumed facts are SQL EXISTS before LIMIT, so the overlay must not IN every programme or
-// Watchlist member. `GET /api/enrichment/view` and the footer still pass the documents they read.
-// Chunks stay under the ratings-domain 100-parameter cap. A world without `viewItems` keeps
-// `derivedViewIndex` (tests with the R2 fixture seam).
+// Watchlist member. `GET /api/enrichment/view` overlays that same Finds page UNION current Watchlist
+// lids (indexed `watchlist_member`, plus verified movie TMDB holders of those lids). The footer
+// still overlays the documents it read, then `overlayFactView` for
+// collection totals. Chunks stay under the ratings-domain 100-parameter cap. A world without
+// `viewItems` keeps `derivedViewIndex` (tests with the R2 fixture seam).
 const FINDS_RATINGS_IN=80;
 function findsRatingsOverlayReady(){
  return typeof RatingsD1!=='undefined'&&typeof RatingsD1.viewItems==='function'&&!!RatingsD1.viewItems.length;
@@ -1159,30 +1161,83 @@ async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{r
  }
  return derivedViewIndex(env,ratingsOnly?{ratingsOnly:true}:{});
 }
-// AIR-903. GET /api/enrichment/view overlays like Finds: PK IN of the current on-screen
-// set only (sealed programme members, published watchlist, current lids, verified movie
-// TMDB holders of those lids for AIR-697). It does not dump epg/discovered-films.json,
-// does not overlay the completed assigned-show dump, and does not page overlayFactView of
-// every fact-bearing ratings_view row (~4547 live aliases, the remaining ~25 s). The
-// footer still uses overlayFactView for collection totals. Catalog-only prediction keys
-// drop from the view body. Finds still overlays its catalog page.
-async function overlayViewFactPredictions(env,{programme,watchlist,lids}){
- const films=[
-  ...(watchlist?.films||[]),
-  ...(lids||[]).map(id=>({id}))
- ];
- if((lids||[]).length&&env?.DB&&typeof CanonicalCatalogReader!=='undefined'&&typeof CanonicalCatalogReader.verifiedLetterboxdMovies==='function'){
-  try{
-   const verified=await CanonicalCatalogReader.verifiedLetterboxdMovies(env,lids);
-   for(const [,tmdb] of verified){
-    if(/^[1-9]\d{0,11}$/.test(String(tmdb)))films.push({id:'tmdb_'+tmdb,tmdbId:String(tmdb)});
-   }
-  }catch(error){
-   const code=String(error?.code||'');
-   if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;
-  }
+// AIR-903. Shared Finds page input: GET /api/catalog/available and GET /api/enrichment/view
+// pass the same window, channel/genre/credits, period/lastChance, floor and LIMIT to
+// `readFindsPage`. Overlay is PK IN of those page TMDB keys (~16) UNION current Watchlist
+// lids (indexed `watchlist_member`, plus verified movie TMDB holders of those lids). It is
+// not every sealed programme member (~768 after the members bound) and not overlayFactView.
+function findsPageInput(publication,query,now,predictionScope){
+ const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
+ return {
+  programmeRunId:publication.programmeRunId,
+  generation:publication.generation,
+  from,to,now,
+  channels:query.channels?[...query.channels]:null,
+  genreNeedles:availableGenreNeedles(query.genres),
+  actorNeedles:availableCreditNeedles(query.actors),
+  directorNeedles:availableCreditNeedles(query.directors),
+  period:query.period,
+  lastChanceOnly:query.lastChanceOnly,
+  minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),
+  minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),
+  limit:availablePageSqlLimit(query),
+  predictionAuthority:predictionScope?'film_id':'legacy'
+ };
+}
+function findsPageOverlayFilms(page){
+ const films=[];
+ for(const tmdb of page?.tmdbIds||[]){
+  const n=String(tmdb);
+  if(!/^[1-9]\d{0,11}$/.test(n))continue;
+  films.push({id:'tmdb_'+n,tmdbId:n});
  }
- return overlayFindsRatings(env,{catalog:{},programme:{films:programme?.films||[]},watchlist:{films},metadata:{}});
+ return films;
+}
+// AIR-903 remaining path: main-grid cards read enrichment.films. Indexed current lids
+// (SELECT lid FROM watchlist_member) when the Watchlist marker is d1; otherwise the
+// published watchlist.json films (legacy / fixture). Verified movie TMDB holders of those
+// lids join the IN set. Not sealed programme members. GET writes nothing.
+async function viewWatchlistOverlayFilms(env,box=null){
+ const members=typeof watchlistViewMembers==='function'?await watchlistViewMembers(env,box):{live:false,lids:[]};
+ const films=[];
+ const add=film=>{if(film&&film.id!=null)films.push(film);};
+ if(members.live){
+  const lids=members.lids.map(id=>String(id)).filter(Boolean);
+  for(const id of lids)add({id});
+  if(lids.length&&typeof CanonicalCatalogReader!=='undefined'&&typeof CanonicalCatalogReader.verifiedLetterboxdMovies==='function'){
+   try{
+    const verified=await CanonicalCatalogReader.verifiedLetterboxdMovies(env,lids);
+    for(const pair of verified){
+     const tmdb=pair&&pair[1]!=null?String(pair[1]):'';
+     if(!/^[1-9]\d{0,11}$/.test(tmdb))continue;
+     add({id:'tmdb_'+tmdb,tmdbId:tmdb});
+    }
+   }catch(error){
+    const code=String(error?.code||'');
+    if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;
+   }
+  }
+  return {films,lids};
+ }
+ const published=await loadJSON(env,'watchlist.json');
+ const lids=[];
+ for(const film of published?.films||[]){
+  if(!film||film.id==null)continue;
+  const id=String(film.id);
+  lids.push(id);
+  add({id,...(film.tmdbId!=null?{tmdbId:String(film.tmdbId)}:{})});
+ }
+ return {films,lids};
+}
+// AIR-903. GET /api/enrichment/view overlays the filtered `readFindsPage` (~16 catalog
+// keys) UNION current Watchlist lids (indexed snapshot, plus verified movie TMDB holders
+// of those lids so AIR-697 alias copy still has a source). It does not IN sealed programme
+// members, does not dump epg/discovered-films.json, does not overlay the completed
+// assigned-show dump, and does not page overlayFactView of every fact-bearing ratings_view
+// row. The footer still uses overlayFactView for collection totals. Catalog-only prediction
+// keys drop from the view body. Finds still overlays its catalog page.
+async function overlayViewFactPredictions(env,{pageFilms,watchlistFilms}={}){
+ return overlayFindsRatings(env,{catalog:{},programme:{films:pageFilms||[]},watchlist:{films:watchlistFilms||[]},metadata:{}});
 }
 async function catalogAvailableRoute(env,request){
  const now=Date.now();
@@ -1227,11 +1282,10 @@ async function catalogAvailableRoute(env,request){
   // this join. A refused pin skips the catalog snapshot.
   [watchlist,profile,titleExclusion]=await consumerRead();
   if(d1Page){
-   const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS;
    findsStage='page';
    logFindsStage(findsStage,'start');
    try{
-    const page=await PublishedEpg.readFindsPage(env,{programmeRunId:pinnedRunId,generation:publication.generation,from,to,now,channels:query.channels?[...query.channels]:null,genreNeedles:availableGenreNeedles(query.genres),actorNeedles:availableCreditNeedles(query.actors),directorNeedles:availableCreditNeedles(query.directors),period:query.period,lastChanceOnly:query.lastChanceOnly,minRating:Math.max(AVAILABLE_MIN_RATING,query.minPrediction||0),minProbability:Math.max(AVAILABLE_MIN_PROBABILITY,query.minProbability||0),limit:availablePageSqlLimit(query),predictionAuthority:predictionScope?'film_id':'legacy'});
+    const page=await PublishedEpg.readFindsPage(env,findsPageInput(publication,query,now,predictionScope));
     logFindsStage(findsStage,'end');
     findsStage=null;
     pageTmdbIds=page.tmdbIds;
@@ -1701,7 +1755,7 @@ async function ratingsFilmLabels(env,ids){
 const eventTitles=report=>new Map((report?.films||[]).map(f=>[String(f.id),f.title]));
 function removalEventKey(event){if(Number(event?.pub)===2&&event?.id)return 'events/pub/'+event.id+'.json';return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
 async function finishPublication(env,event){if(Number(event?.pub)!==2)return;if(typeof indexPublishedEvent!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}await indexPublishedEvent(env,event);}
-function admitJournalEvent(env,event){if(!event||Number(event.pub)===2)return event;if(typeof publicationAdmits==='function'&&publicationAdmits(env))return {...event,pub:2};return event;}
+function admitJournalEvent(env,event){return event;}
 function freezeJournalEvent(env,prior,built){if(prior)return Number(prior.pub)===2?{...built,pub:2}:built;return admitJournalEvent(env,built);}
 // AIR-720 (review of PR 1434, P1.2): "is this frozen run-record Event visible" is decided by the ONE Events authority. `d1` asks the exact-visibility proof of the run-record adapter (a typed error for a conflicting,
 // corrupt or unreadable store, never "not visible"); an unreadable marker is an explicit refusal; only the legacy route reads the R2 journal. No journal get, head or list happens after the switch.
@@ -1748,18 +1802,7 @@ async function enrichRecentRemovalRatings(env,ratings,observedAt){
    }
   }catch{}
  }
- // The 100 newest indexed watchlist rows, by seq, at their stable key. A legacy-scan failure does not skip this window.
- try{
-  if(typeof recentWatchlistPayloadKeys!=='function')return;
-  for(const row of await recentWatchlistPayloadKeys(env)){
-   if(row.payload_key!=='events/pub/'+row.id+'.json'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}
-   const stored=await loadJSON(env,row.payload_key);
-   if(!stored||String(stored.id)!==row.id||String(stored.type)!==row.type){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}
-   const next=withRemovalRatings(stored,source,observedAt);
-   if(!next)continue;
-   try{await writeEvent(env,next,row.payload_key,{id:row.id,type:row.type});}catch(error){if(error?.code==='event_identity'||error?.code==='event_missing'||error?.code==='event_publication_identity'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}throw error;}
-  }
- }catch{}
+ // AIR-799: leftover events/pub objects and event_publication rows are evidence. The recent-rating pass does not mutate them.
 }
 // AIR-565 (ADR 0198, supersedes the flag of ADR 0191): the Channel policy mode of one EPG scan is unconditional; no Worker variable selects it and an unfiltered `legacy` scan cannot be started.
 // ONE snapshot read, materialized into an in-memory map: `filtered` when it is available, non-empty and consistent; `degraded` otherwise (every channel known_only, a warning, no applied revision or digest). A Channel
@@ -1860,6 +1903,7 @@ async function writeDiscoveryEvent(env,event){
  catch(error){if(error&&error.discoveryCommitFailed===true)return 'failed';throw error;}
 }
 async function writeDiscoveryEventLegacy(env,event){
+ // AIR-799: Discovery hour-interval admission is retired. New Discovery Events never take events/pub.
  const hourAdmitted=typeof discoveryNewMode==='function'&&discoveryNewMode(env,event);
  event=hourAdmitted?{...event,pub:2}:{...event};
  if(!hourAdmitted)delete event.pub;
@@ -2155,11 +2199,9 @@ async function watchlistStill(env,box){
  if(now.state==='closed'&&now.reason==='unavailable')throw watchlistError('watchlist_unavailable',{temporary:true});
  if(!watchlistSameGate(box.gate,now))throw watchlistError('watchlist_authority_moved');
 }
-// AIR-903. GET /api/enrichment/view pins current Letterboxd ids, not the composed Watchlist
-// document. composeWatchlistRead dumps snapshot titles plus catalog metadata of added members;
-// the view only needs lids for overlay IN and AIR-697 alias copy. epg/legacy and a held, closed
-// or unavailable marker leave live=false so the published watchlist.json is membership.
-// GET writes nothing.
+// AIR-903. Lid pin of the current Watchlist snapshot (SELECT lid FROM watchlist_member).
+// GET /api/enrichment/view unions these lids into the overlay IN set (main-grid remaining
+// path). Finds still uses membership as SQL EXISTS inside `readFindsPage`. GET writes nothing.
 async function watchlistViewMembers(env,box=null){
  const gate=await watchlistAuthorityState(env);
  if(box)box.gate=gate;
