@@ -1199,6 +1199,24 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.equal(migrated.unannounced,1,'one of them has no outcome id');
  assert.equal(migrated.unannouncedOlder,1,'the older generation rolls over as unannounced');
 }
+// ADR 0266 D11-lite: with a sealed listed-id witness, an absent id is left_plan; a listed id that is now a Film unit stays live for repair-lite. Without the witness Stage 0 still leaves film_identity live (AIR-708 above).
+{
+ const file=database('open'),env=envOf(file);
+ const done=await runEpgProducerPass(env,params({film:scripted()}));
+ assert.equal(done.state,'complete');
+ const older="INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,revision,created_at,updated_at) SELECT 'epg','epg:AAA','Aaa',1,plan_version,fingerprint,0,'passing',marker_generation,1,created_at,updated_at FROM canonical_producer_run LIMIT 1;"
+  +"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at) VALUES ('epg','epg:AAA',1,'film_identity','src-gone','"+hex('7')+"','"+hex('8')+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL),('epg','epg:AAA',1,'film_identity','src-kept','"+hex('9')+"','"+hex('a')+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL);";
+ assert.equal(sqlite(file,older).status,0);
+ const lite=await runEpgProducerPass(env,params({
+  runId:'R-lite',sourceGeneration:'Bbb',film:scripted(),now:mkNow('2026-11-15T10:00:00.000Z'),
+  identityWitness:['src-kept'],
+  inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:'Bbb'},
+ }));
+ assert.equal(lite.state,'complete',JSON.stringify(lite));
+ const gone=rows(file,"SELECT state,settled_by FROM canonical_producer_unit_result WHERE unit_id='src-gone'")[0];
+ assert.deepEqual([gone.state,gone.settled_by],['superseded','left_plan'],'an unlisted identity obligation is left_plan once the witness is present');
+ assert.equal(rows(file,"SELECT state FROM canonical_producer_unit_result WHERE unit_id='src-kept'")[0].state,'open','a listed id that is now a Film unit stays live for repair-lite');
+}
 // 13. ADR 0238 2.6: the two lease gates are distinct. The PASS phases (second plan, fingerprint, run open, slice setup) ask the PHASE gate; only the units ask the UNIT gate. 45-59 s of lease left fits a
 // unit (45 s bound) but not a phase (60 s bound), so the phase gate is what keeps a new phase from being admitted; the unit gate alone never blocks the setup, and an observer never changes the pass.
 {

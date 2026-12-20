@@ -114,12 +114,17 @@ const errorResult=(error,extra={})=>({state:'error',code:codeOf(error),...extra}
 // ---------------------------------------------------------------------------------------------------------------------------------
 // Builds {event, entries, byKey, absent} for one EPG run from the source inputs. A release unit with no stored Film has nothing to release and is left out of the plan (counted `absent`). A unit whose digest cannot be built because its input is refused
 // becomes a refused entry (the planner's own rule); any other failure refuses the whole build (a named result, nothing written).
-export async function buildEpgPlan(env,{runId,at,films=[],departed=[],persons=[],credits=[],personRows=[]}={}){
+const LOCAL_IDENTITY=new Set(['producer_identity_unresolved','producer_identity_ambiguous','producer_identity_redirect_chain']);
+export async function buildEpgPlan(env,{runId,at,films=[],departed=[],persons=[],credits=[],personRows=[],identityRefused=[]}={}){
  const filmPlan=planEpgUnitsWithRefusals({runId,at,films,departed});
  const personPlan=planEpgPersonUnitsWithRefusals({runId,at,persons,credits,personRows});
  if(filmPlan.event!==personPlan.event)throw fail('film_person_run_mismatch');
  const units=[...filmPlan.units.map(unit=>({kind:'film_facts',id:unit.id,release:unit.release===true,input:unit.input})),...personPlan.units.map(unit=>({kind:unit.kind,id:unit.id,release:false,input:unit.input}))];
  const refused=[...filmPlan.refused,...personPlan.refused];
+ for(const item of Array.isArray(identityRefused)?identityRefused:[]){
+  if(!plain(item)||typeof item.id!=='string'||!item.id||!LOCAL_IDENTITY.has(item.code))continue;
+  refused.push({kind:'film_identity',id:item.id,code:item.code,source:{id:item.id,code:item.code}});
+ }
  const entries=[],byKey=new Map();
  let absent=0;
  for(const unit of units){
@@ -227,7 +232,7 @@ async function stampFor(env,ctx,entry,code){
 // Only a run PROVEN earlier is touched: `order(earlierGeneration, laterGeneration)` is the caller's authoritative ordering of published generations (-1 earlier, 1 later); a row of a later run (a delayed older pass) is left alone, and a COVERED row whose order
 // cannot be proven (no ordering, a throw, an equal or unordered answer) fails the sweep closed (no claim); an uncovered one is simply not settled. One keyset page at a time, one terminal settle per row (compare-and-set on state and attempts), at most `maxPages`
 // pages, and the remaining deadline is checked before EVERY read and EVERY write. The same-run left-plan cleanup (the live rows an earlier pass of THIS run left for a unit the new plan no longer holds) runs last, once provenance holds.
-async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expired,provenance,ownPage,admit,settled,retainOwn}){
+async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expired,provenance,ownPage,admit,settled,retainOwn,identityWitness}){
  const covered=new Set(entries.map(keyOf));
  // ADR 0141 D5 (AIR-572): `admit(op)` false = the caller's instance budget has no room for this read or write; the sweep ends resumable (`budget`), nothing claimed.
  const out=op=>typeof admit==='function'&&admit(op)===false;
@@ -242,8 +247,24 @@ async function supersedeEarlierResults(env,{run,entries,now,maxPages,order,expir
   if(out('sweep_read'))return {complete:false,superseded,leftPlan,reason:'budget'};
   const rows=await earlierLiveResults(env,{runKey:run.run_key,after,limit:SUPERSEDE_PAGE});
   for(const row of rows){
-   // ADR 0228 D11/D14: a film_identity row is not settled by kind+id. Stage 0 leaves it live (the coverage predicate keeps counting it). The witness transfer is Stage 1 and is not run here.
-   if(row.kind==='film_identity')continue;
+   // ADR 0228 D11 / ADR 0266 D11-lite: without identityWitness keep Stage 0 (leave live). With a sealed listed-id witness: absent → left_plan; present as film_identity in this plan → newer_run; listed but now a Film unit → leave live for repair-lite.
+   if(row.kind==='film_identity'){
+    const witness=Array.isArray(identityWitness)?new Set(identityWitness):null;
+    if(!witness)continue;
+    const listed=witness.has(row.unit_id);
+    const coveredIdentity=covered.has(keyOf({kind:'film_identity',id:row.unit_id}));
+    if(listed&&!coveredIdentity)continue;
+    if(!listed&&!provenance)continue;
+    let verdict=null;
+    try{verdict=typeof order==='function'?await order(row.run_source_generation,run.source_generation):null;}catch{verdict=null;}
+    if(verdict===1)continue;
+    if(verdict!==-1){if(coveredIdentity)unproven=true;continue;}
+    if(expired())return {complete:false,superseded,leftPlan,reason:'deadline'};
+    if(out('sweep_settle'))return {complete:false,superseded,leftPlan,reason:'budget'};
+    await settle(row,coveredIdentity?'newer_run':'left_plan');
+    if(coveredIdentity)superseded++;else leftPlan++;
+    continue;
+   }
    const isCovered=covered.has(keyOf({kind:row.kind,id:row.unit_id}));
    if(!isCovered&&!provenance)continue;
    // AIR-953: an uncovered earlier-run unit the caller owns outside the plan (the owed-admission stage) is not `left_plan`; the caller transfers or retires it. An unreadable or refused classification keeps it (never disposal).
@@ -474,7 +495,7 @@ async function runSlices(env,ctx){
    // result of a unit this plan does not cover stays live: it keeps blocking `current` and is never discarded silently (bounded: a sweep that cannot finish does not claim).
    // The remaining deadline holds through the whole sweep and before the claim: no write and no claim after it; the next step resumes (the cursor is already past the last unit).
    if(expired())return {...base(),state:'partial',reason:'deadline'};
-   const sweep=await timed(params,'sweep',()=>supersedeEarlierResults(env,{run,entries,now,order:params.generationOrder,expired,admit:op=>admitted(op),settled:durable,provenance:inputProvenanceOk(params.inputProvenance,ctx.sourceGeneration),ownPage:sameRunPageBound(params.sameRunPage),retainOwn:params.retainOwn,maxPages:supersedeBound(params.supersedeMaxPages)}));
+   const sweep=await timed(params,'sweep',()=>supersedeEarlierResults(env,{run,entries,now,order:params.generationOrder,expired,admit:op=>admitted(op),settled:durable,provenance:inputProvenanceOk(params.inputProvenance,ctx.sourceGeneration),ownPage:sameRunPageBound(params.sameRunPage),retainOwn:params.retainOwn,maxPages:supersedeBound(params.supersedeMaxPages),identityWitness:params.identityWitness}));
    if(!sweep.complete)return {...base(),state:'partial',reason:'supersession_pending',detail:sweep.reason,supersededEarlier:sweep.superseded,leftPlan:sweep.leftPlan};
    if(expired())return {...base(),state:'partial',reason:'deadline',supersededEarlier:sweep.superseded};
    if(!admitted('complete'))return {...base(),state:'partial',reason:'budget',supersededEarlier:sweep.superseded};

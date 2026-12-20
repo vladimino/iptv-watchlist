@@ -2,20 +2,21 @@
 // AND env.PRODUCER_WORKFLOW exists. Launched ONLY from hourly reconcileProducerChain. No new cron, flag or Task.
 import {database,many,one,readAuthority} from './film-person-authority.js';
 import {readDocument,readMembers,readAuthority as readPublished} from './published-epg.js';
-import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure} from './canonical-producer-driver.js';
-import {reconcileEpgRun} from './canonical-epg-person-producer.js';
+import {buildEpgPlan,runEpgProducerPass,retryEpgProducerResults,readCanonicalFreshness,classifyProducerError,createCauseRecorder,diagnoseFailure,interpretApply} from './canonical-producer-driver.js';
+import {reconcileEpgRun,applyEpgPersonUnits,planEpgPersonUnitsWithRefusals} from './canonical-epg-person-producer.js';
+import {applyEpgUnits,planEpgUnitsWithRefusals,epgEvent} from './canonical-epg-producer.js';
 import {
  CHAIN_BOUNDARY_MARGIN_MS,CHAIN_CREATE_ATTEMPTS,CHAIN_FLOOR_D1_CALLS,CHAIN_FLOOR_D1_STATEMENTS,CHAIN_LEASE_MS,
  CHAIN_MAX_SLICES,CHAIN_QUIET_MS,CHAIN_REBASE_CAP,CHAIN_SLICE_DEADLINE_MS,CHAIN_SLICE_SIZE,successorDecision,operationCost,admitOperation,leaseRemainingMs,
  snapshotLabel,generationOrder,producerInstanceId,requireFence,proofGatedRecoverable,ledgerStateOf,recoveryClassOf,producerNotBefore,handoffAdmission,leaseExpired,STOP_TRIES,READBACK_MAX,REPLAY_TRIES,REPLAY_READS,FINALIZER_READS,
 } from './canonical-producer-fence.js';
 import {
- claimChain,completeChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,
- readChain,readChainRun,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,stopChain,supersedeChain,takeoverChain,yieldChain,
+ claimChain,completeChain,completeRepairChain,handoffChain,launchChain,listNonterminalChains,markWorkEntered,parseReleasePin,pinChainReleases,renewChainLease,
+ readChain,readChainRun,rebaseChain,recordHeldOutcome,recoverChain,recoverIdentityChain,IDENTITY_RECOVERY_CODE,relaunchChain,reopenChain,reopenRepairChain,stopChain,supersedeChain,takeoverChain,yieldChain,
 } from './canonical-producer-chain.js';
-import {epgRunForGeneration,unitResultColumnProbe} from './canonical-producer-store.js';
+import {epgRunForGeneration,liveFilmIdentityResults,settleResult,unitResultColumnProbe} from './canonical-producer-store.js';
 import {recoveryTransitionEvent,streakNoticeEvent,claimEvent,epochEndEvent,emitTelemetry,newProgress,noteSlice} from './canonical-producer-telemetry.js';
-import {drainOutcomes,readOutcomeSchema,readOutcomeSchemaDetail} from './canonical-producer-events.js';
+import {drainOutcomes,outcomeId,readOutcomeSchema,readOutcomeSchemaDetail} from './canonical-producer-events.js';
 import {composeOwedPass,owedRetryBindings} from './canonical-producer-owed-stage.js';
 
 const iso=ms=>new Date(ms).toISOString();
@@ -95,7 +96,12 @@ function sourceIdsOf(document,members){
 }
 // Raw Watchlist ids of a sealed snapshot (the owed gate's `listed`). Live `runProducerWorkflow` passes them through `composeOwedPass`.
 export const watchlistSourceIds=sourceIdsOf;
-function idsOf(document,members,resolved){return sourceIdsOf(document,members).map(id=>canonicalFilmId(id,resolved)).filter(Boolean);}
+function idsOf(document,members,resolved){
+ const sources=sourceIdsOf(document,members);
+ if(!resolved)return sources.map(id=>canonicalFilmId(id)).filter(Boolean);
+ return sources.filter(id=>resolved.has(id)).map(id=>resolved.get(id)).filter(Boolean);
+}
+const LOCAL_IDENTITY=new Set(['producer_identity_unresolved','producer_identity_ambiguous','producer_identity_redirect_chain']);
 
 // AIR-572. Identity resolution of the source film ids BEFORE any target is formed. An id with a `film:` prefix is an explicit canonical Film key and names its
 // Film directly (a one-hop redirect is followed to the survivor). A typed movie reference (`tmdb_<n>`, `tmdb:<n>`, AIR-671) is resolved from the claims of the movie id (see below).
@@ -320,12 +326,51 @@ export async function acquireSealedSnapshot(env,programmeRunId,{previousIds,onEr
  }
  const after=await readPublished(env);
  if(!after?.ready||after.programmeRunId!==programmeRunId||Number(after.generation)!==g0)return {ok:false,code:'producer_input_superseded'};
- // Identity is resolved for the LISTED ids only (programme-only films never become a target); a refusal fails the whole snapshot closed,
- // so a refused id is never silently dropped and then mistaken for a departed Film.
- const identity=await resolveSourceIdentities(env,[...new Set([...sourceIdsOf(watchlist,members)])],{onError});
+ // Identity is resolved for the LISTED ids only (programme-only films never become a target). Under sync (ADR 0203 / ADR 0266) a local
+ // refusal quarantines that id as film_identity and the rest of the sealed list proceeds; legacy producer mode still fails the snapshot closed.
+ const identity=await resolveSourceIdentitiesEach(env,[...new Set([...sourceIdsOf(watchlist,members)])],{onError});
  if(!identity.ok)return {ok:false,code:identity.code,refused:identity.refused,refusedCount:identity.refusedCount};
+ if(identity.refused.length&&!membershipOwned){
+  const code=identity.refused.some(item=>item.code==='producer_identity_ambiguous')?'producer_identity_ambiguous':identity.refused[0].code;
+  return {ok:false,code,refused:identity.refused.slice(0,20),refusedCount:identity.refused.length};
+ }
  const planned=planFromSealed({programme,watchlist,watchMembers:members,previousIds:prior,resolved:identity.resolved,guards:identity.guards,membershipOwned});
- return {ok:true,generation:g0,programmeRunId,membershipOwned,...planned,label:snapshotLabel(programmeRunId,g0),members,watchlist};
+ return {ok:true,generation:g0,programmeRunId,membershipOwned,...planned,label:snapshotLabel(programmeRunId,g0),members,watchlist,programme,identityRefused:identity.refused||[]};
+}
+async function identityPrereqSnapshot(env,id){
+ const source={id:String(id||''),revision:null};
+ const claims=[],seen=new Set(),filmIds=new Set();
+ const db=database(env);
+ const movie=movieOf(id);
+ if(movie!==null){
+  for(const row of await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='tmdb' AND value=?",[movie])){
+   filmIds.add(row.film_id);
+   const revision=Number(row.trusted)===1&&Number(row.conflicting)===0?1:0;
+   if(!seen.has(row.film_id)){seen.add(row.film_id);claims.push({id:row.film_id,revision});}
+   else if(revision>0){const i=claims.findIndex(item=>item.id===row.film_id);if(i>=0)claims[i]={id:row.film_id,revision};}
+  }
+ }else if(typeof id==='string'&&id.startsWith('film:'))filmIds.add(id);
+ else{
+  for(const row of await many(db,"SELECT film_id,trusted,conflicting FROM film_external_id WHERE scheme='letterboxd' AND value=?",[id])){
+   filmIds.add(row.film_id);
+   const revision=Number(row.trusted)===1&&Number(row.conflicting)===0?1:0;
+   if(!seen.has(row.film_id)){seen.add(row.film_id);claims.push({id:row.film_id,revision});}
+   else if(revision>0){const i=claims.findIndex(item=>item.id===row.film_id);if(i>=0)claims[i]={id:row.film_id,revision};}
+  }
+  filmIds.add('film:'+id);
+ }
+ claims.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+ const redirects=[],redirectSeen=new Set(),list=[...filmIds];
+ for(let i=0;i<list.length;i+=IDENTITY_CHUNK){
+  const chunk=JSON.stringify(list.slice(i,i+IDENTITY_CHUNK));
+  for(const row of await many(db,"SELECT from_id FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?))",[chunk])){
+   if(redirectSeen.has(row.from_id))continue;
+   redirectSeen.add(row.from_id);
+   redirects.push({id:row.from_id,revision:null});
+  }
+ }
+ redirects.sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+ return {source,claims,redirects};
 }
 
 // ADR 0238 2.5: the platform create of a (deterministic) instance id, at most CHAIN_CREATE_ATTEMPTS tries and NO hidden retry loop inside a try. An uncertain answer is retried only for the
@@ -378,14 +423,87 @@ export async function readProducerMonitorFacts(env,{prior=null}={}){
 // The drain of pending rows to the R2 Events Log runs last; R2 never blocks or fails the Producer.
 const producerEventLog=line=>{try{console.log(JSON.stringify(line));}catch{/* a log line is never part of the reconcile */}};
 
-// AIR-698 / ADR 0226, cadence AIR-977 / ADR 0265. One proof-gated restart used by both the hourly reconcile and the two-minute recovery tick.
-// Caps are checked BEFORE the probe. The proof is a fresh read-only sealed snapshot of the same (P,g) whose membership is the sync-owned contract (ADR 0203); only that
-// lets `recoverIdentityChain` run. No evidence is a wait (no write). The due function does not apply: elapsed time is not the gate.
+// AIR-698 / ADR 0226, cadence AIR-977 / ADR 0265, qualified by ADR 0266. One proof-gated restart used by both the hourly reconcile and the two-minute recovery tick.
+// Caps are checked BEFORE the probe. The proof is a fresh read-only sealed snapshot of the same (P,g) whose membership is the sync-owned contract (ADR 0203). Remaining
+// local identity quarantines are not a wait: a systemic-ok snapshot (readable, sync, same generation) restarts, and the successor quarantines what is still unresolved.
+// Unreadable, not-sync or generation mismatch still wait (no write). The due function does not apply: elapsed time is not the gate.
 async function proveAndRecoverIdentity(env,{chain,P,g,at,nowMs}){
  if(!proofGatedRecoverable(chain,g))return {state:ledgerStateOf(chain)==='invalid'?'schema_invalid':'capped'};
  const probe=await acquireSealedSnapshot(env,P).catch(()=>({ok:false,code:'producer_identity_unreadable'}));
  if(!(probe.ok&&probe.membershipOwned===true&&Number(probe.generation)===g))return {state:'wait',code:probe.code||'identity_unresolved'};
  return recoverIdentityChain(env,{chain,generation:g,at,nowMs});
+}
+function producerRunKey(label){return epgEvent(label);}
+async function proveAndReopenRepair(env,{chain,P,g,at,nowMs}){
+ if(chain.owner_state!=='complete'||Number(chain.input_generation)!==g)return {state:'skip',chain};
+ const label=snapshotLabel(P,g);
+ const covered=await epgRunForGeneration(env,{sourceGeneration:label,coverage:true}).catch(()=>null);
+ if(!covered||!(covered.repairOpen>0))return {state:'skip',chain};
+ const live=await liveFilmIdentityResults(env,{runKey:producerRunKey(label)}).catch(()=>[]);
+ if(!live.length)return {state:'skip',chain};
+ const identity=await resolveSourceIdentitiesEach(env,live.map(row=>row.unit_id));
+ if(!identity.ok)return {state:'wait',code:identity.code||'producer_identity_unreadable'};
+ if(!live.some(row=>identity.byId.get(row.unit_id)?.target))return {state:'wait',code:'identity_unresolved'};
+ return reopenRepairChain(env,{chain,generation:g,at,nowMs});
+}
+async function applyRepairUnit(env,kind,unit,at){
+ const event=unit.event;
+ const plan={event,units:[{kind,id:unit.id,...(kind==='film_facts'?{release:unit.release===true,input:unit.input}:{input:unit.input})}]};
+ const result=kind==='film_facts'
+  ?await applyEpgUnits(env,{plan:{event,units:[{id:unit.id,release:unit.release===true,input:unit.input}]},cursor:0,limit:1,now:at,requireExisting:true})
+  :await applyEpgPersonUnits(env,{plan:{event,units:[{kind,id:unit.id,input:unit.input}]},cursor:0,limit:1,now:at});
+ return interpretApply(result);
+}
+async function runIdentityRepair(env,{snap,fence,at,P,epoch,chain,noteEnd,stopWithReadback,completeRepair}){
+ const runKey=producerRunKey(snap.label);
+ const live=await liveFilmIdentityResults(env,{runKey});
+ if(!live.length)return completeRepair();
+ const identity=await resolveSourceIdentitiesEach(env,live.map(row=>row.unit_id));
+ if(!identity.ok)return stopWithReadback(env,identity.code||'producer_identity_unreadable');
+ const newly=live.filter(row=>identity.byId.get(row.unit_id)?.target);
+ if(!newly.length)return completeRepair();
+ const resolved=new Map(newly.map(row=>[row.unit_id,identity.byId.get(row.unit_id).target]));
+ const guards=new Map();
+ for(const row of newly){
+  const target=resolved.get(row.unit_id);
+  const g=identity.byId.get(row.unit_id)?.guards||[];
+  if(g.length){if(!guards.has(target))guards.set(target,[]);guards.get(target).push(...g);}
+ }
+ const planned=planFromSealed({programme:snap.programme,watchlist:snap.watchlist,watchMembers:snap.members,previousIds:[],resolved,guards,membershipOwned:snap.membershipOwned===true});
+ const targets=new Set(resolved.values());
+ const films=planned.films.filter(item=>targets.has(item.id));
+ const credits=planned.credits.filter(item=>targets.has(item.filmId));
+ const credited=new Set(credits.flatMap(item=>(item.credits||[]).map(row=>row.personId)));
+ const persons=planned.persons.filter(item=>credited.has(item.id));
+ const personRows=planned.personRows.filter(item=>credited.has(item.id));
+ const filmPlan=planEpgUnitsWithRefusals({runId:snap.label,at,films,departed:[]});
+ const personPlan=planEpgPersonUnitsWithRefusals({runId:snap.label,at,persons,credits,personRows});
+ const units=[
+  ...filmPlan.units.map(unit=>({kind:'film_facts',id:unit.id,release:unit.release===true,input:unit.input,event:filmPlan.event})),
+  ...personPlan.units.map(unit=>({kind:unit.kind,id:unit.id,input:unit.input,event:personPlan.event})),
+ ];
+ const blocked=new Set();
+ for(const unit of units){
+  const verdict=await applyRepairUnit(env,unit.kind,unit,at);
+  if(verdict.type==='stop')return stopWithReadback(env,verdict.code||'canonical_producer_invalid');
+  if(verdict.type==='failed'){
+   if(classifyProducerError(verdict.error?.code).action==='stop')return stopWithReadback(env,verdict.error?.code||'unclassified');
+   if(unit.kind==='film_facts')blocked.add(unit.id);
+   continue;
+  }
+ }
+ for(const row of newly){
+  const target=resolved.get(row.unit_id);
+  if(blocked.has(target))continue;
+  const answer=await settleResult(env,{row,state:'settled',settledBy:'prerequisite_resolved',at});
+  if(answer.state==='skipped')return stopWithReadback(env,'film_person_not_open');
+ }
+ const done=await completeRepair();
+ if(done?.chain?.owner_state==='complete'&&done.chain.owner_epoch===epoch){
+  try{if(chain)emitTelemetry(streakNoticeEvent({before:chain,after:done.chain}));}catch{/* telemetry only */}
+  noteEnd({result:'complete',at:done.chain.updated_at,observed:false});
+ }
+ return {state:'complete',pass:{state:'complete',repair:true},repair:true};
 }
 
 // `clock` is the real execution clock: the decision and the CAS of a new-schema recover/takeover read it at that moment (never the time taken before the publication/chain/outcome reads); `now` pins it for a test.
@@ -475,6 +593,10 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
     const t=await recoverChain(env,{chain,generation:g,at,nowMs:now,run:dueRun});if(t.state==='pending'){counts.recover++;tele('recover',t);await start(t);}
     if(t.state==='wait')counts.wait=(counts.wait||0)+1;
     if(t.state==='held')await held(chain);
+   }else if(chain.owner_state==='complete'&&Number(chain.input_generation)===g){
+    const t=await proveAndReopenRepair(env,{chain,P,g,at,nowMs:now});
+    if(t.state==='pending'){counts.reopen++;counts.identityRepair=(counts.identityRepair||0)+1;tele('reopen',t);await start(t);}
+    else if(t.state==='wait')counts.identityWait=(counts.identityWait||0)+1;
    }else{
     const t=await reopenChain(env,{chain,generation:g,at,nowMs:now,quiet});if(t.state==='pending'){counts.reopen++;tele('reopen',t);await start(t);}
     if(t.state==='held'&&chain.owner_state==='stopped')await held(chain);
@@ -499,10 +621,14 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
 // not due-gated) or is a bare create of the deterministic successor id, revalidated immediately before. Only a PROVEN new schema takes part: under old/invalid the hourly path keeps
 // today's rules. The eligibility rules are those of ADR 0238 6.3 as qualified by ADR 0265, in that order.
 export const PRODUCER_FAST_TICK_MS=120000;
-export function fastProducerRule(chain,nowMs,{notBefore=null}={}){
+export function fastProducerRule(chain,nowMs,{notBefore=null,repairOpen=0}={}){
  if(!chain)return {rule:1,action:'noop',reason:'no_chain'};
  const state=chain.owner_state;
- if(state==='released'||state==='complete'||state==='superseded')return {rule:1,action:'noop',reason:state};
+ if(state==='released'||state==='superseded')return {rule:1,action:'noop',reason:state};
+ if(state==='complete'){
+  if(Number(repairOpen)>0)return {rule:12,action:'identity_repair'};
+  return {rule:1,action:'noop',reason:state};
+ }
  if(state==='stopped'){
   if(chain.stopped_by===IDENTITY_RECOVERY_CODE){
    // ADR 0265: only the fail_closed identity stop is proof-gated on this tick. Any other class with this code is not a recoverChain candidate.
@@ -572,9 +698,26 @@ export async function reconcileProducerRecovery(env,{now,clock=Date.now,hold=PRO
    if(dueRun!==undefined){const floor=producerNotBefore(chain,dueRun);if(floor.known)notBefore=floor.notBefore;}
   }
   const decidedAt=tick();
-  const verdict=fastProducerRule(chain,decidedAt,{notBefore});
+  let repairOpen=0;
+  if(chain.owner_state==='complete'){
+   try{
+    const covered=await epgRunForGeneration(env,{sourceGeneration:snapshotLabel(P,g),coverage:true});
+    repairOpen=covered?.repairOpen??0;
+   }catch{repairOpen=0;}
+  }
+  const verdict=fastProducerRule(chain,decidedAt,{notBefore,repairOpen});
   if(verdict.action==='noop')return {ran:true,fast:true,action:'noop',rule:verdict.rule,reason:verdict.reason};
   const tele=(transition,result)=>{try{emitTelemetry(recoveryTransitionEvent({transition,before:chain,after:result?.chain,marginMs:CHAIN_BOUNDARY_MARGIN_MS,notBeforeMs:notBefore}));emitTelemetry(streakNoticeEvent({before:chain,after:result?.chain}));}catch{/* telemetry is never part of the tick */}};
+  if(verdict.action==='identity_repair'){
+   const casAt=tick();
+   const t=await proveAndReopenRepair(env,{chain,P,g,at:iso(casAt),nowMs:casAt});
+   if(t.state==='wait'||t.state==='skip')return {ran:true,fast:true,action:'noop',rule:12,reason:t.state==='skip'?'complete':'identity_wait'};
+   if(t.state!=='pending')return {ran:true,fast:true,action:'identity_repair',rule:12,result:String(t.state||t.code||'refused')};
+   tele('reopen',t);
+   const id=t.instanceId||producerInstanceId(P,t.epoch);
+   const created=await createInstance(env,id,{programmeRunId:P,epoch:t.epoch},{revalidate:fastSuccessorCheck(env,{P,g,epoch:t.epoch,id,clock:tick}),revalidateFirst:true});
+   return {ran:true,fast:true,action:'identity_repair',rule:12,result:'pending',epoch:t.epoch,created:created.reason};
+  }
   if(verdict.action==='identity'){
    const casAt=tick();
    const t=await proveAndRecoverIdentity(env,{chain,P,g,at:iso(casAt),nowMs:casAt});
@@ -1063,6 +1206,26 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   }
   fence.inputGeneration=snap.generation;
   {const gate=await boundary(scoped,'snapshot');if(gate)return gate;}
+  const passedRun=await scope('repair_read',()=>epgRunForGeneration(scoped,{sourceGeneration:snap.label}).catch(()=>null));
+  const alreadyPassed=passedRun?.pass_state==='passed'&&passedRun.applied_generation===snap.label;
+  let repairMode=false;
+  if(alreadyPassed){
+   if(fence.outcomes===true){
+    const passedId=outcomeId(P,'passed',snap.generation);
+    const outcomeRow=passedId?await scope('repair_outcome',()=>one(database(scoped),'SELECT id FROM canonical_producer_outcome WHERE id=?',[passedId]).catch(()=>null)):null;
+    repairMode=!!outcomeRow;
+   }else repairMode=true;
+  }
+  if(repairMode){
+   {const gate=await boundary(scoped,'pin');if(gate)return gate;}
+   const at=nowIso();
+   return runIdentityRepair(scoped,{
+    snap,fence,at,P,epoch,chain,
+    noteEnd,
+    stopWithReadback:code=>stopWithReadback(scoped,code),
+    completeRepair:()=>scope('complete_chain',()=>completeRepairChain(scoped,{fence,revision:fence.revision,at:nowIso()})),
+   });
+  }
   if(!stored?.release_pin){
    // `pinChainReleases` advances `fence.revision` IN PLACE. The fence must stay the SAME object that `scoped.producerFence` holds: every slice commit renews the lease through that object
    // and moves its revision, so a copy made here would fall behind and the later stop or hand-off would lose its revision CAS (production 24 Nov 2026, epoch 1: `producer_cas_lost`).
@@ -1074,8 +1237,9 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
   const passParams={
    runId:snap.label,sourceGeneration:snap.label,at,films:snap.films,departed:snap.departed,
    persons:snap.persons,credits:snap.credits,personRows:snap.personRows,
+   identityRefused:snap.identityRefused||[],identityWitness:watchlistSourceIds(snap.watchlist,snap.members),
    sliceSize:CHAIN_SLICE_SIZE,maxSlicesPerRun:CHAIN_MAX_SLICES,sliceDeadlineMs:CHAIN_SLICE_DEADLINE_MS,clock,cause,deadlineAt:attemptDeadline-PRODUCER_ATTEMPT_FLUSH_RESERVE_MS-PRODUCER_ATTEMPT_OP_ALLOWANCE_MS,phaseDeadlineAt:attemptDeadline-PRODUCER_ATTEMPT_PHASE_FLOOR_MS,now:nowIso,onTiming,leaseGate:()=>leaseOk(PRODUCER_LEASE_UNIT_BOUND_MS),leasePhaseGate:()=>leaseOk(PRODUCER_LEASE_PHASE_BOUND_MS),
-   prerequisites:async()=>({}),generationOrder,inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:snap.label},
+   prerequisites:async({code,id}={})=>LOCAL_IDENTITY.has(code)?identityPrereqSnapshot(scoped,id):{},generationOrder,inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:snap.label},
   };
   {const gate=await boundary(scoped,'plan_params');if(gate)return gate;}
   const plan=await scope('plan',()=>buildEpgPlan(scoped,passParams));

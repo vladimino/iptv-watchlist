@@ -242,6 +242,13 @@ export async function liveCoverageObligations(env){
   return countOrNull(row?.n);
  }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
 }
+// ADR 0266: live film_identity rows of one run (the repair-lite owner). Stage 0 dueResults still skip this kind.
+export async function liveFilmIdentityResults(env,{runKey,limit=200}={}){
+ if(typeof runKey!=='string'||!runKey||!Number.isInteger(limit)||limit<1||limit>500)throw invalid();
+ try{
+  return await many(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND kind=? AND state IN ('+LIVE_IN+') ORDER BY pass_no,unit_id LIMIT ?',['epg',runKey,'film_identity',...LIVE_STATES,limit]);
+ }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
+}
 
 // ---- run lifecycle ----
 const INSERT_EPG="INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,revision,created_at,updated_at) VALUES ('epg',?,?,1,?,?,?,'passing',?,1,?,?) ON CONFLICT(origin,run_key) DO NOTHING";

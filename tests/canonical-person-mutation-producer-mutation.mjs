@@ -53,8 +53,8 @@ const MUTANTS=[
  ["a Person row shares the Person id set", "canonical-epg-person-producer.js", "if(seenRows.has(item.id))throw failed('film_person_invalid');\n   seenRows.add(item.id);", "if(seen.has(item.id))throw failed('film_person_invalid');\n   seen.add(item.id);"],
  ["the wrapper drops the Person rows", "canonical-epg-person-producer.js", "personRows:keepRows});", "});"],
  ["a refused Person row is kept in the plan", "canonical-epg-person-producer.js", "if(code){refused.push({kind:PERSON_MUTATION_OPERATION,id:item.id,code,source:source(item)});continue;}", "if(code){refused.push({kind:PERSON_MUTATION_OPERATION,id:item.id,code,source:source(item)});}"],
- ["person_mutation is not a cursor kind", "canonical-producer-run.js", "person_mutation:2,person_state:3,film_credits:4}", "person_state:3,film_credits:4}"],
- ["person_mutation ranks after person_state", "canonical-producer-run.js", "person_mutation:2,person_state:3,film_credits:4}", "person_mutation:3.5,person_state:3,film_credits:4}"]
+ ["person_mutation is not a cursor kind", "canonical-producer-run.js", "person_mutation:2,person_state:3,film_credits:4,film_identity:5}", "person_state:3,film_credits:4,film_identity:5}"],
+ ["person_mutation ranks after person_state", "canonical-producer-run.js", "person_mutation:2,person_state:3,film_credits:4,film_identity:5}", "person_mutation:3.5,person_state:3,film_credits:4,film_identity:5}"]
 ];
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'person-mutation-mutants-'));
 try{

@@ -404,7 +404,7 @@ The hourly cron does not run the D1 enrichment projector (ADR 0155). After the E
 
 ### Producer fast recovery on the existing two-minute tick ([ADR 0238](../adr/0238-canonical-producer-fast-recovery-on-the-existing-tick-and-unbounded-epoch-identity.md); identity cadence [ADR 0265](../adr/0265-producer-identity-restart-on-the-two-minute-tick.md))
 
-The existing `1-59/2 * * * *` firing (the Discovery-only cron of [ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md)) now starts `reconcileProducerRecovery` as an **independent promise with its own catch**, next to the unchanged `reconcileDiscoveryRecovery`. There is no new cron, Scheduled Task, flag or durable sleep, and the hourly `reconcileProducerChain` stays the residual fallback for everything the fast path leaves out (initial launch, supersede, relaunch, reopen, authority restarts). A **proof-gated** `fail_closed` stop `producer_identity_unresolved` of the published generation is restarted on this tick once a sealed snapshot of the same `(P, g)` resolves every listed id ([ADR 0226](../adr/0226-proof-gated-restart-of-identity-unresolved-producer-stop.md) proof, [ADR 0265](../adr/0265-producer-identity-restart-on-the-two-minute-tick.md) cadence); the hourly path keeps the same helper. The fast path takes part only on a **proven new ledger schema**; under an old or invalid schema it does nothing and the hourly rules of today apply. On a proven new schema both actors share one lease boundary (inclusive: expired at lease + margin, the same instant the due function's lease floor opens), read the real clock at the decision and at the CAS (never the nominal fire time or a time taken before the reads), and create the successor with the same revalidated series: after an uncertain create answer the retry is for the same deterministic id and only while the marker is open, the published pair is unchanged, the chain is still pending at that epoch without a claim, and (for an ensure) the lease has not elapsed; an observed claim is no create. The hourly path keeps its bare create under an old or invalid schema. Identity is not due-gated. An idle tick still acquires no snapshot; only an identity-stopped published chain does.
+The existing `1-59/2 * * * *` firing (the Discovery-only cron of [ADR 0174](../adr/0174-discovery-only-fast-recovery-cron.md)) now starts `reconcileProducerRecovery` as an **independent promise with its own catch**, next to the unchanged `reconcileDiscoveryRecovery`. There is no new cron, Scheduled Task, flag or durable sleep, and the hourly `reconcileProducerChain` stays the residual fallback for everything the fast path leaves out (initial launch, supersede, relaunch, reopen, authority restarts). A **proof-gated** `fail_closed` stop `producer_identity_unresolved` of the published generation is restarted on this tick once a **systemic-ok** sealed snapshot of the same `(P, g)` holds (readable, membership `sync`, same generation) ([ADR 0226](../adr/0226-proof-gated-restart-of-identity-unresolved-producer-stop.md) proof, [ADR 0265](../adr/0265-producer-identity-restart-on-the-two-minute-tick.md) cadence, [ADR 0266](../adr/0266-producer-identity-quarantine-and-same-generation-repair.md) isolation); remaining local quarantines are not a wait. A **complete** chain of that generation with live `film_identity` rows reopens on this tick (rule 12) when at least one quarantined id now resolves (repair-lite; hourly fallback). The hourly path keeps the same helpers. The fast path takes part only on a **proven new ledger schema**; under an old or invalid schema it does nothing and the hourly rules of today apply. On a proven new schema both actors share one lease boundary (inclusive: expired at lease + margin, the same instant the due function's lease floor opens), read the real clock at the decision and at the CAS (never the nominal fire time or a time taken before the reads), and create the successor with the same revalidated series: after an uncertain create answer the retry is for the same deterministic id and only while the marker is open, the published pair is unchanged, the chain is still pending at that epoch without a claim, and (for an ensure) the lease has not elapsed; an observed claim is no create. The hourly path keeps its bare create under an old or invalid schema. Identity is not due-gated. An idle tick still acquires no snapshot; only an identity-stopped or identity-repair published chain does.
 
 ```mermaid
 flowchart TD
@@ -414,8 +414,9 @@ flowchart TD
     gate -->|"any unreadable or closed"| idle["typed non-decision, no write"]
     gate -->|"readable"| ledger{"Ledger schema<br/>proven new?"}
     ledger -->|"no"| idle
-    ledger -->|"yes"| rule{"Eligibility rules 1 to 11"}
-    rule -->|"stopped fail_closed identity, same g"| ident["proof-gated identity restart<br/>same generation (ADR 0265)"]
+    ledger -->|"yes"| rule{"Eligibility rules 1 to 12"}
+    rule -->|"stopped fail_closed identity, same g"| ident["proof-gated identity restart<br/>same generation (ADR 0265/0266)"]
+    rule -->|"complete with live film_identity"| repair["identity repair reopen<br/>same generation (ADR 0266)"]
     rule -->|"stopped transient or receipt, due"| rec["recoverChain: revision CAS"]
     rule -->|"pending or active, lease expired, due"| take["takeoverChain: revision CAS"]
     rule -->|"pending, lease valid, age at least one tick"| ens["ensure-successor:<br/>revalidate P/g, schema, epoch, id,<br/>no claim, valid lease, then create"]
@@ -423,8 +424,11 @@ flowchart TD
     rec --> create["create deterministic instance,<br/>revalidated before a retry;<br/>an observed claim is no create"]
     take --> create
     ident --> snap["one sealed snapshot of P,g;<br/>caps checked first"]
-    snap -->|"lids unresolved"| idle
-    snap -->|"every listed lid resolves"| create
+    snap -->|"unreadable, not-sync, moved g"| idle
+    snap -->|"systemic-ok snapshot"| create
+    repair --> probe["probe live film_identity"]
+    probe -->|"none resolved"| idle
+    probe -->|"at least one target"| create
     hourly["Hourly reconcileProducerChain<br/>same due function, same CAS,<br/>same identity proof helper"] --> rule
 ```
 

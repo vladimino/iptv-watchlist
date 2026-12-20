@@ -622,7 +622,14 @@ for(const [label,setup,expected] of [
  assert.equal(one(file,'SELECT COUNT(*) FROM watchlist_film'),0);
 }
 
-// ---- AIR-698 (ADR 0226): the hourly reconcile restarts a chain stopped `producer_identity_unresolved` only after a fresh read-only snapshot of the SAME (P,g) resolves EVERY id.
+// ---- AIR-698 (ADR 0226) qualified by ADR 0266: a historical fail_closed identity stop restarts from a systemic-ok snapshot of the same (P,g) (sync, readable, same generation). Remaining local quarantines are not a wait.
+async function stopIdentityFailClosed(env){
+ const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ const nonce='16161616-1616-1616-1616-161616161616';
+ const claimed=await Chain.claimChain(env,{programmeRunId:P,epoch:launched.epoch||1,instanceId:launched.instanceId,nonce,generation:10,revision:launched.chain.revision,at:AT,nowMs:Date.parse(AT)});
+ const fence={kind:'chain',programmeRunId:P,epoch:claimed.chain.owner_epoch,nonce,inputGeneration:10,revision:claimed.chain.revision,outcomes:true};
+ return (await Chain.stopChain(env,{fence,revision:fence.revision,at:AT,stoppedBy:'producer_identity_unresolved',recoveryClass:'fail_closed'})).chain;
+}
 {
  const empty='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
  const file=database();
@@ -631,9 +638,8 @@ for(const [label,setup,expected] of [
  publish(file,['idA','idB','idC'],{films:['idA','idB','idC'].map(id=>({id,title:'T '+id,directors:[{id:'p-'+id,name:'D'}]}))});
  const created=[];
  const env={...envOf(file),PRODUCER_WORKFLOW:{create:async({id})=>{created.push(id);}}};
- const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- const stopped=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('16161616-1616-1616-1616-161616161616'):fn()},{hold:false});
- assert.equal(stopped.code,'producer_identity_unresolved');
+ const stopped=await stopIdentityFailClosed(env);
+ assert.equal(stopped.stopped_by,'producer_identity_unresolved');
  assert.equal(one(file,"SELECT recovery FROM canonical_producer_outcome WHERE id LIKE '%-e1-stopped'"),'eligible','a new proof-gated stop is eligible for the automatic restart');
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_chain WHERE "+Chain.PRODUCER_OPEN_CHAIN_PREDICATE)),1,'the operator predicate counts the proof-gated stop as open');
  const {PRODUCER_OPEN_CHAINS_SQL}=await import('../src/watchlist-membership.js');
@@ -643,20 +649,15 @@ for(const [label,setup,expected] of [
  const state=()=>[one(file,'SELECT owner_state FROM canonical_producer_chain'),Number(one(file,'SELECT owner_epoch FROM canonical_producer_chain')),Number(one(file,'SELECT recovery_attempts FROM canonical_producer_chain'))];
  const before=rev();
  const tick=async(i,e=env)=>reconcileProducerChain(e,{now:base+i*3600000,hold:false});
- for(let i=0;i<2;i++){const out=await tick(i);assert.equal(out.identity,undefined);assert.equal(out.identityWait,1);}
- // Partial resolution: one of three ids resolves, the other two do not: no restart.
- addFilm(file,'film:tmdb:71');addClaim(file,'film:tmdb:71','idA');
- assert.equal((await tick(2)).identityWait,1);
- // A conflicting claim on another id and an unreadable proof also wait.
- addFilm(file,'film:tmdb:72');addClaim(file,'film:tmdb:72','idB',0,0);
- assert.equal((await tick(3)).identityWait,1);
  const base2=envOf(file).DB;
  const broken={...env,DB:{prepare:sql=>{if(/film_external_id/.test(sql))throw new Error('x');return base2.prepare(sql);},batch:s=>base2.batch(s)}};
- assert.equal((await tick(4,broken)).identityWait,1,'an unreadable proof is a wait');
+ assert.equal((await tick(0,broken)).identityWait,1,'an unreadable proof is a wait');
  assert.deepEqual(state(),['stopped',1,0]);
- assert.equal(rev(),before,'no write while any blocker stands');
+ assert.equal(rev(),before,'no write while the snapshot is unreadable');
  assert.equal(created.length,0);
- // Everything resolves.
+ // ADR 0266: a systemic-ok snapshot (sync, same generation) restarts even while some listed lids stay unresolved.
+ addFilm(file,'film:tmdb:71');addClaim(file,'film:tmdb:71','idA');
+ addFilm(file,'film:tmdb:72');addClaim(file,'film:tmdb:72','idB',0,0);
  sqlite(file,"UPDATE film_external_id SET trusted=1,conflicting=0 WHERE film_id='film:tmdb:72'");
  addFilm(file,'film:tmdb:73');addClaim(file,'film:tmdb:73','idC');
  // A stale chain read between the probe and the restart loses the revision CAS and creates nothing.
