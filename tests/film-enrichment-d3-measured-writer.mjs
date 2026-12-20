@@ -274,7 +274,11 @@ const seedChain=file=>{
  setMode(file,'enforce');
  const SHA8='a'.repeat(64);
  const publishRun=(P,g)=>assert.equal(sqlite(file,"INSERT OR IGNORE INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('"+P+"','published','"+T+"','"+SHA8+"','"+T+"');UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='"+P+"',generation="+g+" WHERE id=1").status,0);
- const seedDocs=(P,id)=>assert.equal(sqlite(file,"INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('"+P+"','programme',0,'{\"films\":[{\"id\":\""+id+"\",\"title\":\"A\"}]}'),('"+P+"','watchlist',0,'{\"films\":[{\"id\":\""+id+"\",\"title\":\"A\"}]}');INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('"+P+"','watchlist',0,'"+id+"'),('"+P+"','programme',0,'"+id+"')").status,0);
+ const seedDocs=(P,id)=>{
+  const filmId='film:tmdb:'+String(id).replace(/^tmdb_/,'');
+  const tmdb=String(id).replace(/^tmdb_/,'');
+  assert.equal(sqlite(file,"INSERT OR IGNORE INTO film (id,contract_version,original_title,updated_at) VALUES ('"+filmId+"',1,'A','"+T+"');INSERT OR IGNORE INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('"+filmId+"','tmdb','"+tmdb+"',1,0);INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('"+P+"','programme',0,'{\"films\":[{\"id\":\""+id+"\",\"title\":\"A\"}]}'),('"+P+"','watchlist',0,'{\"films\":[{\"id\":\""+id+"\",\"title\":\"A\"}]}');INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('"+P+"','watchlist',0,'"+id+"'),('"+P+"','programme',0,'"+id+"')").status,0);
+ };
  const wfEnv=()=>({DB:d1Standin(file),BUCKET:makeBucket(),PRODUCER_WORKFLOW:{create:async()=>{}}});
  const step8=nonce=>({do:(name,fn)=>name==='nonce'?Promise.resolve(nonce):fn()});
  const db=envOf(file).DB;
