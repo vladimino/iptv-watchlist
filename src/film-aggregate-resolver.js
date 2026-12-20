@@ -326,8 +326,9 @@ const merge=(keys,need)=>{for(const k of ['films','pairs','movies','ledger'])for
 const keysOverflow=keys=>keys.films.size>IDENTITY_MAX_FILMS||keys.pairs.size>IDENTITY_MAX_CLAIM_ROWS+1||keys.movies.size>IDENTITY_MAX_CLAIM_ROWS+1||keys.ledger.size>IDENTITY_MAX_LEDGER_ROWS;
 // The key lists a capture hands over. `ledger` appears only in pair-veto mode, so the shape without the option is unchanged.
 const keyLists=(keys,pairVeto)=>({films:sorted(keys.films),pairs:sorted(keys.pairs),movies:sorted(keys.movies),...(pairVeto?{ledger:sorted(keys.ledger)}:{})});
-// readAuthority (film-person-authority.js) runs three statements: the table inventory, schema_contract and the marker/fence/baseline row.
-export const IDENTITY_GATE_STATEMENTS=3;
+// AIR-903. Installed readAuthority is two statements: the bound marker/fence/baseline/revision pin, then schema_contract.
+// sqlite_master inventory of the four tables runs only when a Film/Person table is absent.
+export const IDENTITY_GATE_STATEMENTS=2;
 
 // Resolves one typed id to its survivor with the coherent identity read-set (decision 3). Spends one statement of `budget` per round; the caller reserves the
 // fence first. {verdict, reason, http, requested, ...found fields, fence:{keys, digest, generation}}. Never throws for a typed failure.

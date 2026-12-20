@@ -238,7 +238,7 @@ const pointerPublished=async()=>{
  assert.equal((await take(made.env,{programmeRunId:'run-2'})).busy.kind,'epg_priority');
 }
 
-// 6. The certificate column is a bound SELECT of `published_epg_authority.finalized_run_id` (`-- col:finalized_run_id`). If that probe cannot be read, the whole gate read fails
+// 6. The certificate column is a bound pragma_table_info extras SELECT (`-- col:finalized_run_id`). If that probe cannot be read, the whole gate read fails
 // as the existing `discovery_unavailable`: nothing is admitted for any role, which is today's failure class for an unreadable D1.
 {
  const {db}=armed();

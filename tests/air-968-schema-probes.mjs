@@ -67,9 +67,9 @@ const countQueries=(file,match)=>{
  return {db,seen};
 };
 const inventoryMatch=sql=>/sqlite_master/.test(sql)&&/discovery/.test(sql);
-const extrasMatch=sql=>/FROM projector_window LIMIT 1/.test(sql)||/FROM discovery_epg_priority LIMIT 1/.test(sql)||(/finalized_run_id/.test(sql)&&/published_epg_authority/.test(sql));
+const extrasMatch=sql=>/pragma_table_info\('projector_window'\)/.test(sql);
 
-// AIR-903. An installed Discovery pin does not inventory sqlite_master. Optional extras are bound LIMIT 1 / column probes.
+// AIR-903. An installed Discovery pin does not inventory sqlite_master. Optional extras are one pragma_table_info SELECT.
 {
  const {db,seen}=countQueries(current,inventoryMatch);
  const env={DB:db,BUCKET:new MemoryBucket()};
@@ -90,10 +90,10 @@ const extrasMatch=sql=>/FROM projector_window LIMIT 1/.test(sql)||/FROM discover
  const env={DB:db,BUCKET:new MemoryBucket(),gateReuse:createGateReuse({now:()=>now})};
  const first=await Authority.readAuthority(env);
  assert.equal(first.ready,true);
- assert.equal(seen.length,3,'the first pin probes window, priority and the certificate column');
+ assert.equal(seen.length,1,'the first pin probes window, priority and the certificate column in one pragma SELECT');
  const second=await Authority.readAuthority(env);
  assert.equal(second.generation,first.generation);
- assert.equal(seen.length,3,'a scope reuses the positive Discovery extras');
+ assert.equal(seen.length,1,'a scope reuses the positive Discovery extras');
  sqlite(current,"UPDATE discovery_authority SET generation=generation+1 WHERE id=1");
  const moved=await Authority.readAuthority(env);
  assert.equal(moved.generation,first.generation+1,'the marker generation stays a fresh read');
@@ -102,7 +102,7 @@ const extrasMatch=sql=>/FROM projector_window LIMIT 1/.test(sql)||/FROM discover
  sqlite(current,"UPDATE discovery_authority SET cutover='open' WHERE id=1");
  now+=5001;
  await Authority.readAuthority(env);
- assert.equal(seen.length,6,'an expired fact probes extras again');
+ assert.equal(seen.length,2,'an expired fact probes extras again');
 }
 
 // A Discovery read that opens and closes the authority inventories sqlite_master zero times on an installed domain, and does not leave a scope on the caller's env.

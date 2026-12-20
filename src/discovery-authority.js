@@ -535,24 +535,13 @@ function servePinned(pin,names,numeric){
  const certColumn=priorityTable?names.includes('col:finalized_run_id'):false;
  return {ready:true,held:false,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:pin.mode,cutover:pin.cutover,version:numeric,generation:Number(pin.generation),programmeRunId:pin.programmeRunId??null,publishedProgrammeRunId:pin.publishedProgrammeRunId??null,transfer:pin.transferState,transferBatches:Number(pin.transferBatches)||0};
 }
+// AIR-903. Optional extras are one bound pragma_table_info SELECT (missing table/column is COUNT 0, never a sqlite_master scan).
+// `-- col:finalized_run_id` keeps the certificate probe interceptable; an unreadable probe still fails the whole gate.
+const OPTIONAL_SQL="SELECT (SELECT COUNT(*) FROM pragma_table_info('projector_window')) AS window_cols,(SELECT COUNT(*) FROM pragma_table_info('discovery_epg_priority')) AS priority_cols,(SELECT COUNT(*) FROM pragma_table_info('published_epg_authority') WHERE name='finalized_run_id') AS cert_col -- col:finalized_run_id";
 async function readOptionalFacts(db,options){
- const extras={windowTable:false,priorityTable:false,certColumn:false};
  ledgerBudgetExpired(options);
- try{await one(db,'SELECT 1 AS ok FROM projector_window LIMIT 1');extras.windowTable=true;}
- catch(error){rethrowLedgerBudget(error);if(!NO_SUCH_TABLE.test(String(error?.message||error)))throw error;}
- ledgerBudgetExpired(options);
- try{await one(db,'SELECT 1 AS ok FROM discovery_epg_priority LIMIT 1');extras.priorityTable=true;}
- catch(error){rethrowLedgerBudget(error);if(!NO_SUCH_TABLE.test(String(error?.message||error)))throw error;}
- ledgerBudgetExpired(options);
- try{
-  await one(db,'SELECT finalized_run_id FROM published_epg_authority WHERE id=1 -- col:finalized_run_id');
-  extras.certColumn=true;
- }catch(error){
-  rethrowLedgerBudget(error);
-  const text=String(error?.message||error);
-  if(!NO_SUCH_TABLE.test(text)&&!NO_SUCH_COLUMN.test(text))throw error;
- }
- return extras;
+ const row=await one(db,OPTIONAL_SQL);
+ return {windowTable:Number(row?.window_cols)>0,priorityTable:Number(row?.priority_cols)>0,certColumn:Number(row?.cert_col)>0};
 }
 export async function readAuthority(env,options={}){
  const db=database(env);
@@ -564,7 +553,7 @@ export async function readAuthority(env,options={}){
   throw failed('discovery_unavailable');
  }
  // AIR-968: a complete installed schema and a contract at 11 or later only move FORWARD. Inside an operation-scoped `env.gateReuse` that positive answer is reused for the scope TTL; absent, partial, unknown or failing answers keep nothing. The marker and transfer rows below stay fresh.
- // AIR-903. Producer pins through this function on every Discovery tick. sqlite_master LIKE 'discovery_%' scans the whole catalogue (~1000 rows_read) and fills the 10s window so a Finds GET bound Watchlist pin is refused as watchlist_unavailable. The installed production pin is one bound SELECT (authority PK, transfer fields, LIMIT 1 on each sibling). Optional projector_window / discovery_epg_priority / finalized_run_id are bound LIMIT 1 / column probes (`-- col:finalized_run_id` keeps the certificate fail-closed). sqlite_master inventories only on `no such table`.
+ // AIR-903. Producer pins through this function on every Discovery tick. sqlite_master LIKE 'discovery_%' scans the whole catalogue (~1000 rows_read) and fills the 10s window so a Finds GET bound Watchlist pin is refused as watchlist_unavailable. The installed production pin is one bound SELECT (authority PK, transfer fields, LIMIT 1 on each sibling) plus one pragma_table_info extras SELECT and schema_contract. sqlite_master inventories only on `no such table`.
  let names,numeric;
  const reused=peekSchemaFact(env,'discovery_schema');
  if(reused&&reused.installed===true&&Number.isFinite(reused.version)&&reused.version>=11&&Array.isArray(reused.names)){
