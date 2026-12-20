@@ -277,6 +277,28 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.deepEqual(histDue.live.map(item=>item.filmId),['film:tmdb:4'],'a history-cohort row with an unknown fact is live');
 }
 
+// D2. AIR-974 / ADR 0264 option A: a Watchlist add observation keeps personal/live until core is usable. Control lid 3mQy (not iX7A / film:tmdb:522241). Listing evidence may be absent (readable empty).
+{
+ const w=world();
+ const id='film:lid:3mQy';
+ sql(w.file,lidFilm('3mQy')+"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('3mQy','snap',31,'pending',0,NULL,NULL,NULL,'"+T+"');");
+ let facts=await D.relevanceFacts(w.env,[id],{universal:true,occurrences:{state:'absent'}});
+ assert.equal(facts.get(id).personal,true,'an add observation with core not usable is personal');
+ assert.equal(universalPriorityClass(facts.get(id)),'live');
+ sql(w.file,partRow(id,{status:'complete'})+"INSERT INTO film_metadata (film_id,schema_version,year,runtime,synopsis,poster,url,genres_json,payload_json,updated_at) VALUES ('"+id+"',1,2012,100,'s','p','u','[\"Drama\"]','{}','"+T+"');");
+ facts=await D.relevanceFacts(w.env,[id],{universal:true,occurrences:{state:'absent'}});
+ assert.equal(facts.get(id).personal,false,'clause 4 ends once core is usable');
+ assert.equal(universalPriorityClass({personal:facts.get(id).personal,available:facts.get(id).available}),'background');
+ const none=world();
+ sql(none.file,lidFilm('noadd')+"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;");
+ facts=await D.relevanceFacts(none.env,['film:lid:noadd'],{universal:true,occurrences:{state:'absent'}});
+ assert.equal(facts.get('film:lid:noadd').personal,false,'a letterboxd claim without an add observation is not personal');
+ const unread=world();
+ sql(unread.file,lidFilm('gap')+"UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='prog-x' WHERE id=1;");
+ facts=await D.relevanceFacts(faulty(unread.env,/watchlist_admission_pending|watchlist_change/),['film:lid:gap'],{universal:true,occurrences:{state:'absent'}});
+ assert.equal(facts.get('film:lid:gap').personal,null,'an unreadable add-observation source is unknown, never absent');
+}
+
 // E: decision 4 — `held` is no longer maintained by the scope triggers while the universal flag is on; with the flag off the legacy behaviour is unchanged and a rollback restores it
 {
  const w=world();

@@ -6,7 +6,7 @@
 export const RETENTION_SLICES_PER_CALL = 24;
 
 export function effectWriters(deps) {
-  const {repository, facts, retention, removal, tmdbOf, removalRef, epochGuard, fenceEnv = env => env} = deps;
+  const {repository, facts, retention, removal, tmdbOf, removalRef, fenceEnv = env => env} = deps;
   // Every authoritative write below goes through the Letterboxd epoch-fenced env (see `fencedEnv`); reads keep the plain env.
   const writeEnv = ctx => fenceEnv(ctx.env, ctx.epoch);
   // The TMDB ids only enrich: a cache outage must not hold the facts (identity stays a Film fact, the facts module links by Letterboxd id), but it does hold retention, which needs them.
@@ -71,11 +71,7 @@ export function effectWriters(deps) {
       const ref = await removalRef(ctx.env, snapshot);
       if (!ref) return null;
       await removal.enqueue(writeEnv(ctx), films, ref);
-      // An id removed before its Film was resolved is not retried any more (`superseded`); a returning id reopens through a later promotion. Part of this effect, so a failure holds it.
-      if (typeof repository.supersedeAdmissions === 'function' && typeof epochGuard === 'function') {
-        const superseded = await repository.supersedeAdmissions(ctx.env, {lids: changes.removed.map(item => item.lid), now: ctx.now()}, {guards: [epochGuard(ctx.epoch)]});
-        if (!superseded.ok) return null;
-      }
+      // ADR 0264: leave is membership-only (O3). This effect enqueues the Ratings lookup and does not cancel LID-first pending.
       return 'removal:' + snapshot.scanId + ':' + films.length;
     }
   };

@@ -62,6 +62,7 @@ const pendingOf=async env=>(await WatchlistD1.pendingEffects(env)).effects;
  assert.ok(log.some(x=>x[0]==='retain'&&x[1].startsWith('watchlist:s2')&&x[2].includes('f2-')));
  assert.equal((await pendingOf(env)).length,0);
  assert.equal(db.sql('SELECT effects_drained_version AS v FROM watchlist_current')[0].v,2);
+ assert.equal(db.sql("SELECT state FROM watchlist_admission_pending WHERE lid='f2'")[0].state,'pending','ADR 0264: leave keeps pending; removal_enqueue does not supersede');
  // O3: nothing here touched a Film, a show or a rating: the only collaborators called were facts, retention (transitions) and the lookup queue.
  assert.deepEqual([...new Set(kinds)].sort(),['enqueue','facts','retain']);
 }
@@ -139,6 +140,7 @@ const NOW0=Date.parse('2026-11-21T12:00:00Z');
 {
  const text=fs.readFileSync('src/letterboxd-sync-effects.js','utf8');
  assert.doesNotMatch(text,/\b(SELECT|INSERT|UPDATE|DELETE)\b\s+(INTO|FROM)|prepare\(|BUCKET|env\.DB|published_epg|discovery_|film_(fact|admission)/i);
+ assert.equal(text.includes('supersedeAdmissions'),false,'removal_enqueue no longer calls supersedeAdmissions (ADR 0264)');
 }
 // 5. AIR-571 (22 Nov 2026): a LIST LARGER THAN ONE CALL. The retention effect used to restart from its first film on every call, so a list of more than UNIT_CAP x RETENTION_SLICES_PER_CALL films (288 in production, the
 // first real scan had 394) never completed: every call ended `null`, the drain failed before every later scan. The resume point is now kept on the pending effect and the drain continues from it.

@@ -319,10 +319,10 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
 {
  const rows=db.sql('SELECT lid,state,attempts FROM watchlist_admission_pending ORDER BY lid');
  assert.ok(rows.length>=5,'the ledger holds the added ids: '+rows.map(r=>r.lid).join(','));
- assert.ok(rows.every(r=>r.state==='pending'||r.state==='superseded'),'nothing resolved without a verified identity');
+ assert.ok(rows.every(r=>r.state==='pending'),'nothing resolved without a verified identity; leave does not supersede (ADR 0264)');
  assert.ok(rows.filter(r=>r.state==='pending').every(r=>r.attempts===0),'a deferral is not an attempt');
  assert.deepEqual(fetched.filter(u=>/boxd\.it|themoviedb|\/film\/[a-z0-9-]+\/$/.test(u)&&!/\/demo-user\/film\//.test(u)),[],'no identity check reached the source for an unverifiable id (the member-page lookup of a removed film is the removal reconciliation, not admission)');
- assert.equal(rows.find(r=>r.lid==='f3')?.state,'superseded','f3 left the Watchlist before it resolved');
+ assert.equal(rows.find(r=>r.lid==='f3')?.state,'pending','f3 left the Watchlist before it resolved and stays pending');
 }
 // 6. Exactly two Events per closed slot, whatever the outcome; never a third.
 {
@@ -375,6 +375,7 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
 {
  const sqlRun=text=>{const r=sqliteSync(['-bail',file],{input:text});if(r.status!==0)throw new Error(r.stderr);};
  sqlRun("UPDATE watchlist_admission_pending SET state='terminal', last_reason='age_exceeded', attempts=2, next_retry_at=NULL WHERE lid='f9';");
+ sqlRun("INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('hist-super','gone',1,'superseded',0,NULL,NULL,NULL,'2026-11-21T00:00:00.000Z');");
  const call=async query=>{context.__req=new Request('https://iptv.example/api/admin/identity-work'+query);context.__url=new URL(context.__req.url);const response=await run('adminIdentityWorkRoute(__req,__env,__url)');return {status:response.status,body:await response.json()};};
  context.__env=env;
  const before=JSON.stringify(db.sql('SELECT lid,state,attempts FROM watchlist_admission_pending ORDER BY lid'));
