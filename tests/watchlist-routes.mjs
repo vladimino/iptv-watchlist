@@ -486,9 +486,15 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  assert.equal(prog.status,200);assert.equal(prog.body.source,'mirror');assert.equal(prog.body.joined,'none','the standalone root mirror is not a same-run pair');assert.deepEqual(prog.body.films.map(film=>film.id),['w1']);
  const only=await call('/api/programme',await arrange({mirrors:bucket=>{put(bucket,'watchlist.json',standalone);}}),{failBatch:transient});
  assert.equal(only.status,503);assert.equal(only.body.reason,'watchlist_unavailable');assert.equal(only.body.scheduleUnavailable,undefined);
- // the temporary fault with no eligible mirror on the other reader routes: exact typed status too
+ // Finds D1 page path does not dump watchlist_member/watchlist_current, so that snapshot-read
+ // wrap is the Watchlist GET's 503, not this GET. The Watchlist pin (MARKER_SQL sibling probe)
+ // still refuses the GET with the same typed status.
  const finds=await call('/api/catalog/available',await arrange(),{failBatch:transient});
- assert.equal(finds.status,503,'GET /api/catalog/available keeps the typed refusal');assert.equal(finds.body.reason,'watchlist_unavailable');
+ assert.equal(finds.status,200,'GET /api/catalog/available does not dump the Watchlist snapshot');
+ assert.ok(Array.isArray(finds.body.films));
+ const pin=await call('/api/catalog/available',await arrange(),{fail:text=>/FROM watchlist_member LIMIT 1/.test(text)});
+ assert.equal(pin.status,503,'GET /api/catalog/available keeps the typed refusal when the Watchlist pin wraps');
+ assert.equal(pin.body.reason,'watchlist_unavailable');
 }
 
 // ===== 5. P1: the marker moves after the read and before the response =====

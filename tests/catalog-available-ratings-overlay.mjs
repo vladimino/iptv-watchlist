@@ -28,6 +28,7 @@ assert.ok(filmRoute.includes('return derivedViewIndex(env)'),'an uninstalled pre
 assert.ok(filmRoute.includes('RatingsD1.viewItems'),'the film page overlays the verified keys with viewItems');
 assert.ok(route.includes('overlayFindsRatings'),'Finds GET overlays ratings after catalog and metadata');
 assert.ok(route.includes('ratingsOnly:!!predictionScope'),'the live DORMANT_SEAM path still calls overlayFindsRatings');
+assert.match(route,/d1Page\?\{catalog,programme:\{films:\[\]\},watchlist:\{films:\[\]\},metadata\}/,'D1 page overlay is the catalog page, not programme/watchlist members');
 assert.ok(workerSrc.includes('viewItems(env,ids.slice')||workerSrc.includes('RatingsD1.viewItems(env,ids.slice'),'Finds GET uses the bounded viewItems IN');
 assert.ok(workerSrc.includes('PredictionD1.projectItems(env,ids.slice'),'the legacy path overlays forecasts by PK IN, not derivedIndex pages');
 assert.equal(/alias_id>\?/.test(route),false);

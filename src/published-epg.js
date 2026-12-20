@@ -368,13 +368,20 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
  if(!closed||closed.generation!==generation||closed.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
  return document;
 }
-// GET /api/catalog/available page: filter (96h window, channel, watchlist member, watched/rated,
-// Finds floor, optional genre/actor/director) and sort by predicted rating in one statement, then
-// LIMIT. Period/lastChance are the film lifecycle over those channel-scoped window shows (a ready
-// archive outranks a repeat), not “has a show in that half of the window”. D1 returns the page of
-// film_ids; identity SEARCH of those ids is a later statement. `findsTitleSuppressor` is the only
-// post-LIMIT uniqueness step. Cross-domain reads of `prediction_pointer` / `discovery_admission` /
-// `ratings_view` do not change those domains' authority.
+// GET /api/catalog/available page: filter (96h window, channel, watchlist member, watched/rated
+// or a recorded watchlist fact, Finds floor, optional genre/actor/director) and sort by predicted
+// rating in one statement, then LIMIT. Period/lastChance are the film lifecycle over those
+// channel-scoped window shows (a ready archive outranks a repeat), not “has a show in that half
+// of the window”. D1 returns the page of film_ids; identity SEARCH of those ids is a later
+// statement. `findsTitleSuppressor` is the only post-LIMIT uniqueness step. Cross-domain reads of
+// `prediction_pointer` / `discovery_admission` / `ratings_view` / `film_external_id` /
+// `watchlist_member` do not change those domains' authority. The GET does not dump the Watchlist
+// snapshot or the published watchlist JSON. Membership is indexed EXISTS before LIMIT:
+// generation `published_epg_member` by `film_id` and by trusted lid↔TMDB claims (ADR 0142 d4:
+// members are Watchlist lids, discovery shows are `tmdb_<n>`); current snapshot
+// (`watchlist_current` ⋈ `watchlist_member.lid`) through the same claims when the Watchlist
+// marker is `d1` (ADR 0186, not a `readCurrent` dump); `ratings_view` consumed/watchlist facts
+// on the show `film_id` and on lid aliases of that TMDB (ADR 0086 either-value).
 // Production is DORMANT_SEAM (`predictionAuthority` omitted / `legacy`): JOIN `prediction_pointer`.
 // At the scoped `film_id` route the page SQL keeps window/channel/watchlist/watched/genre/credits
 // and never names a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds
@@ -384,7 +391,11 @@ export const FINDS_PAGE_CAP=80;
 const FINDS_PAGE_TMDB=/^tmdb_([1-9]\d{0,11})$/;
 const FINDS_ARCHIVE_MS=72*3600000;
 const FINDS_LAST_CHANCE_MS=8*3600000;
-const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND (r.watched=1 OR r.actual_rating IS NOT NULL))";
+const FINDS_TMDB_CLAIM="tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(s.film_id,6) AND s.film_id='tmdb_'||tmdb.value";
+const FINDS_LID_ON_TMDB="lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0";
+const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN published_epg_member m ON m.programme_run_id=? AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
+const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM watchlist_authority a JOIN watchlist_current c ON c.id=1 AND a.id=1 AND a.mode='d1' JOIN film_external_id tmdb ON "+FINDS_TMDB_CLAIM+" JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN watchlist_member w ON w.snapshot_id=c.snapshot_id AND w.lid=lid.value)";
+const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE (r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL) AND (r.alias_id=s.film_id OR EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" WHERE "+FINDS_TMDB_CLAIM+" AND r.alias_id=lid.value)))";
 function findsAdmissionJsonEach(field,params,needles){
  params.push(JSON.stringify(needles));
  return ` AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.${field}')='array' THEN json_extract(a.payload_json,'$.${field}') ELSE '[]' END) p, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))='person:'||n.value OR 'person:'||trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(CAST(p.value AS TEXT))=n.value))`;
@@ -401,10 +412,10 @@ export function findsPageQuery(input={}){
  const period=input.period==='archive'||input.period==='soon'?input.period:'all';
  const lastChanceOnly=input.lastChanceOnly===true;
  const filmId=input.predictionAuthority==='film_id';
- const params=filmId?[programmeRunId,from,to,programmeRunId]:[programmeRunId,from,to,programmeRunId,minRating,minProbability];
+ const params=filmId?[programmeRunId,from,to,programmeRunId,programmeRunId]:[programmeRunId,from,to,programmeRunId,programmeRunId,minRating,minProbability];
  const floor=filmId
-  ?"WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?)"+FINDS_CONSUMED
-  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery' AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?)"+FINDS_CONSUMED+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
+  ?"WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED
+  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE s.programme_run_id=? AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+FINDS_CONSUMED+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
  let sql=`SELECT s.film_id AS film_id FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
  if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
  if(genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(genreNeedles));}
