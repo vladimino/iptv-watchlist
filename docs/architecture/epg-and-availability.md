@@ -87,14 +87,14 @@ Retention and display are separate from hot processing ([EPG horizons](../refere
 
 ## Proposed: Finds carry-over between the pin and the replay ([ADR 0265](../adr/0265-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), Proposed; not current behavior)
 
-**Current (observed 20 Dec 2026):** the pin switches the Finds readers to the new run at once; its discovery slots are empty until replay after the certificate, so `GET /api/catalog/available` can return no films ([evidence](../evidence/discovery/air-976-pin-empties-finds-2026-12-20.md)). **Target:** while the pinned run has not replayed, the readers add the rows of the last replayed run that are not occupied in the pinned run; the carry-over ends when the pinned run's replay is complete. No write, no second pointer.
+**Current (observed 20 Dec 2026):** the pin switches the Finds readers to the new run at once; its discovery slots are empty until replay after the certificate, so `GET /api/catalog/available` can return no films ([evidence](../evidence/discovery/air-976-pin-empties-finds-2026-12-20.md)). **Target:** while the pinned run has not replayed, the readers add the rows of the last replayed run that are not occupied in the pinned run; the carry-over ends when the pinned run is marked replayed (one write-once column `published_epg_generation.discovery_replayed_at`, written by Discovery). No copy of slots, no second pointer.
 
 ```mermaid
 flowchart LR
     pin["Pointer moves to run B"] --> read["Finds / catalogFilms read"]
     read --> own["B discovery rows (always)"]
-    read --> check{"B replay complete?"}
-    check -->|no| carry["plus rows of last replayed run A<br/>whose channel and start are not occupied in B"]
+    read --> check{"B marked replayed?"}
+    check -->|no| carry["plus rows of the newest earlier marked run A<br/>whose channel and start are not occupied in B"]
     check -->|yes| only["B only"]
 ```
 

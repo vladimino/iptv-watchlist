@@ -6,6 +6,7 @@ This is the canonical GitHub folder index; `index.md` is a compatibility link. *
 
 | Area | Reports and decisions |
 | --- | --- |
+| [AIR-976: read cost of the carry-over](discovery/air-976-carry-over-read-cost-2026-12-20.md) | 20 Dec 2026, offline on the real migration chain (local SQLite, 7 000 slots in the previous run): Finds page, shows and completed read for B empty, half filled and complete; plans use `published_epg_show_by_generation`. Local times, not D1. |
 | [AIR-976: a new pin leaves Finds empty until Discovery replays](discovery/air-976-pin-empties-finds-2026-12-20.md) | 20 Dec 2026, observation from the card: generation 543 about 7180 discovery slots, generation 544 right after the pin 1 to 2; `GET /api/catalog/available` 200 with `films: 0`; canonical Film and predictions intact. Replay duration not recorded. |
 | [AIR-903: view GET remaining cost is overlayFactView of all ratings_view](prediction/air-903-view-ratings-overlay-2026-12-20.md) | 20 Dec 2026, Worker 1554 / `57996e75`: GET `/api/enrichment/view` HTTP 200 in 24882 ms, 4547 films (387 predictions on-screen, 3904 rated). `overlayFactView` of every fact-bearing `ratings_view` row. No write |
 | [AIR-903: remaining view GET cost after bound members](prediction/air-903-view-completed-programme-2026-12-20.md) | 20 Dec 2026, read-only D1: generation 543 sealed members 387, completed `catalogFilms` 7180, `ratings_view` 4547 fact rows. Worker 1553 view GET 20 s timeout; Finds 200 in 12.7 s. No write |
