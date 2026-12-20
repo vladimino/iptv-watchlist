@@ -352,6 +352,69 @@ const listedGet=await fetchD1Available(listedFile,listedIndex);
 assert.equal(listedGet.status,200,JSON.stringify(listedGet.body));
 assert.deepEqual(listedGet.body.films.map(item=>item.id),listedOpen,'16 watchlist-fact floor-passing films do not starve the 5 unlisted');
 
+const AT='2026-12-20T00:00:00.000Z';
+const SHA='a'.repeat(64);
+function seedTrustedLid(file,tmdb,lid){
+ sql(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:"+tmdb+"',1,'"+AT+"')");
+ sql(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:"+tmdb+"','tmdb','"+tmdb+"',1,0,NULL),('film:tmdb:"+tmdb+"','letterboxd','"+lid+"',1,0,NULL)");
+}
+
+const lidFile=migrated();
+seedPublishedRun(lidFile);
+const lidIndex={};
+const lidOpen=[];
+for(let n=1;n<=16;n++){
+ const tmdb=3700+n,lid='wlid'+tmdb;
+ const item=film('tmdb_'+tmdb,tmdb,[archiveSlot],{title:'Lid '+n});
+ insertPageFilm(lidFile,item,5-(n-1)*0.01,[archiveSlot]);
+ seedTrustedLid(lidFile,tmdb,lid);
+ sql(lidFile,"INSERT INTO published_epg_member (programme_run_id, kind, ordinal, film_id) VALUES ('"+G1+"','watchlist',"+(n-1)+",'"+lid+"')");
+ lidIndex[item.id]=current();
+}
+for(let n=1;n<=5;n++){
+ const item=film('tmdb_'+(3800+n),3800+n,[archiveSlot],{title:'Lid-open '+n});
+ insertPageFilm(lidFile,item,4.8-(n-1)*0.01,[archiveSlot]);
+ lidIndex[item.id]=current();
+ lidOpen.push(item.id);
+}
+const lidGet=await fetchD1Available(lidFile,lidIndex);
+assert.equal(lidGet.status,200,JSON.stringify(lidGet.body));
+assert.deepEqual(lidGet.body.films.map(item=>item.id),lidOpen,'16 lid members with tmdb_<n> shows do not starve LIMIT');
+assert.ok(!lidGet.body.films.some(item=>String(item.id).startsWith('tmdb_370')),'a lid member is not a Find');
+assert.ok(lidGet.sql.some(text=>/film_external_id/.test(text)&&/published_epg_member/.test(text)),'GET page SQL bridges lid members through trusted TMDB claims');
+assert.equal(lidGet.sql.filter(text=>/FROM watchlist_member/.test(text)&&!/LIMIT 1/.test(text)).length,0,'lid EXISTS is not a watchlist_member dump');
+
+const snapFile=migrated();
+seedPublishedRun(snapFile);
+sql(snapFile,"UPDATE watchlist_authority SET mode='d1'");
+const snapIndex={};
+const snapOpen=[];
+const snapMembers=[];
+for(let n=1;n<=16;n++){
+ const tmdb=3900+n,lid='cur'+tmdb;
+ const item=film('tmdb_'+tmdb,tmdb,[archiveSlot],{title:'Snap '+n});
+ insertPageFilm(snapFile,item,5-(n-1)*0.01,[archiveSlot]);
+ seedTrustedLid(snapFile,tmdb,lid);
+ snapMembers.push("('snap-lid',"+(n-1)+",'"+lid+"','Snap "+n+"','https://letterboxd.com/film/"+lid+"/')");
+ snapIndex[item.id]=current();
+}
+for(let n=1;n<=5;n++){
+ const item=film('tmdb_'+(4000+n),4000+n,[archiveSlot],{title:'Snap-open '+n});
+ insertPageFilm(snapFile,item,4.8-(n-1)*0.01,[archiveSlot]);
+ snapIndex[item.id]=current();
+ snapOpen.push(item.id);
+}
+sql(snapFile,"INSERT INTO watchlist_staging (snapshot_id,attempt_id,expected_count,expected_sha256,started_at) VALUES ('snap-lid','a',16,'"+SHA+"','"+AT+"')");
+sql(snapFile,"INSERT INTO watchlist_snapshot (snapshot_id,version,scan_id,observed_at,committed_at,film_count,list_sha256,prev_version) VALUES ('snap-lid',1,'scan','"+AT+"','"+AT+"',16,'"+SHA+"',0)");
+sql(snapFile,'INSERT INTO watchlist_member (snapshot_id,ordinal,lid,title,url) VALUES '+snapMembers.join(','));
+sql(snapFile,"UPDATE watchlist_current SET version=1,snapshot_id='snap-lid',list_sha256='"+SHA+"',film_count=16,revision=revision+1,updated_at='"+AT+"' WHERE id=1");
+const snapGet=await fetchD1Available(snapFile,snapIndex);
+assert.equal(snapGet.status,200,JSON.stringify(snapGet.body));
+assert.deepEqual(snapGet.body.films.map(item=>item.id),snapOpen,'when the Watchlist marker is d1, 16 current-snapshot lids do not starve LIMIT');
+assert.ok(!snapGet.body.films.some(item=>String(item.id).startsWith('tmdb_390')),'a current-snapshot lid member is not a Find');
+assert.ok(snapGet.sql.some(text=>/watchlist_member/.test(text)&&/film_external_id/.test(text)),'GET uses indexed current-snapshot lid EXISTS, not readCurrent');
+assert.equal(snapGet.sql.filter(text=>/FROM watchlist_member/.test(text)&&!/LIMIT 1/.test(text)).length,0,'current-snapshot EXISTS is not a member dump');
+
 const actorFile=migrated();
 seedPublishedRun(actorFile);
 const actorIndex={};

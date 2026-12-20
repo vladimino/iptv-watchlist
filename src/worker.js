@@ -2143,8 +2143,9 @@ async function watchlistAuthorityState(env){
 const watchlistSameGate=(a,b)=>a.state===b.state&&a.writes===b.writes&&a.generation===b.generation;
 // AIR-903. Finds D1 page path: pin Watchlist authority without dumping the current snapshot or the
 // published EPG watchlist JSON. Membership and watchlist facts are SQL EXISTS before LIMIT
-// (`published_epg_member`, `ratings_view.watchlist`). GET /api/watchlist and GET /api/programme keep
-// `composeWatchlistRead`. A refused pin still skips the catalog snapshot.
+// (`published_epg_member` plus trusted lid↔TMDB, current `watchlist_member` when the marker is
+// `d1`, `ratings_view` on the show id and lid aliases). GET /api/watchlist and GET /api/programme
+// keep `composeWatchlistRead`. A refused pin still skips the catalog snapshot.
 async function pinWatchlistForFinds(env,box){
  const gate=await watchlistAuthorityState(env);
  if(box)box.gate=gate;
