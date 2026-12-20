@@ -381,7 +381,11 @@ export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
 // members are Watchlist lids, discovery shows are `tmdb_<n>`); current snapshot
 // (`watchlist_current` ⋈ `watchlist_member.lid`) through the same claims when the Watchlist
 // marker is `d1` (ADR 0186, not a `readCurrent` dump); `ratings_view` consumed/watchlist facts
-// on the show `film_id` and on lid aliases of that TMDB (ADR 0086 either-value).
+// as a PK lookup on the show `film_id` plus an indexed lid EXISTS (trusted TMDB claim of that
+// show, then `ratings_view.alias_id=lid.value`). Never `FROM ratings_view` with
+// `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show
+// is the live wrap of a D1 ~30s timeout as `published_epg_unavailable` after `pinWatchlistForFinds`
+// (Worker 1552 / #1766).
 // Production is DORMANT_SEAM (`predictionAuthority` omitted / `legacy`): JOIN `prediction_pointer`.
 // At the scoped `film_id` route the page SQL keeps window/channel/watchlist/watched/genre/credits
 // and never names a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds
@@ -395,7 +399,8 @@ const FINDS_TMDB_CLAIM="tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicti
 const FINDS_LID_ON_TMDB="lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0";
 const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN published_epg_member m ON m.programme_run_id=? AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
 const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM watchlist_authority a JOIN watchlist_current c ON c.id=1 AND a.id=1 AND a.mode='d1' JOIN film_external_id tmdb ON "+FINDS_TMDB_CLAIM+" JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN watchlist_member w ON w.snapshot_id=c.snapshot_id AND w.lid=lid.value)";
-const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE (r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL) AND (r.alias_id=s.film_id OR EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" WHERE "+FINDS_TMDB_CLAIM+" AND r.alias_id=lid.value)))";
+const FINDS_FACT="(r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL)";
+const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND "+FINDS_FACT+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN ratings_view r ON r.alias_id=lid.value AND "+FINDS_FACT+" WHERE "+FINDS_TMDB_CLAIM+")";
 function findsAdmissionJsonEach(field,params,needles){
  params.push(JSON.stringify(needles));
  return ` AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.${field}')='array' THEN json_extract(a.payload_json,'$.${field}') ELSE '[]' END) p, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))='person:'||n.value OR 'person:'||trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(CAST(p.value AS TEXT))=n.value))`;

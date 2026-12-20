@@ -52,7 +52,9 @@ assert.match(query.sql,/film_external_id/);
 assert.match(query.sql,/watchlist_member/);
 assert.match(query.sql,/watchlist_current/);
 assert.match(query.sql,/a\.mode='d1'/);
+assert.match(query.sql,/r\.alias_id=s\.film_id/);
 assert.match(query.sql,/r\.alias_id=lid\.value/);
+assert.doesNotMatch(query.sql,/alias_id=s\.film_id OR EXISTS/,'consumed must not nested-loop ratings_view behind OR EXISTS');
 assert.equal(query.params.at(-1),16,'the bound LIMIT is the page, not the window');
 
 function bind(sqlText,params){
@@ -68,6 +70,7 @@ const plan=sqliteSync([file],{input:'EXPLAIN QUERY PLAN '+bind(query.sql,query.p
 assert.equal(plan.status,0,plan.stderr);
 assert.ok(plan.stdout.includes('published_epg_show_by_generation'),plan.stdout);
 assert.match(plan.stdout,/SEARCH/i,plan.stdout);
+assert.doesNotMatch(plan.stdout,/SCAN ratings_view/i,plan.stdout);
 
 const env={DB:d1Standin(file)};
 const page=await PublishedEpg.readFindsPage(env,{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
@@ -221,5 +224,20 @@ seedShows(factFile,['tmdb_7401','tmdb_7402'],id=>id==='tmdb_7401'?4.9:4.8);
 sql(factFile,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('fact7401','fact-7401',NULL,NULL,1,0,'2026-12-20T00:00:00.000Z')");
 const factPage=await PublishedEpg.readFindsPage({DB:d1Standin(factFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
 assert.deepEqual(factPage.tmdbIds,['7402'],'a lid-keyed ratings_view.watchlist fact excludes the bridged tmdb_<n> show');
+
+const scaleFile=migrated();
+seedPublished(scaleFile);
+const scaleIds=[],scaleFacts=[];
+for(let n=1;n<=400;n++)scaleIds.push('tmdb_'+(8000+n));
+seedShows(scaleFile,scaleIds,()=>4.5);
+for(let n=1;n<=3000;n++)scaleFacts.push(`('fact${n}','k${n}',1,NULL,NULL,0,${q(AT)})`);
+sql(scaleFile,'INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES '+scaleFacts.join(','));
+const scaleQuery=PublishedEpg.findsPageQuery({programmeRunId:G1,from,to,now,minRating:4,minProbability:.7,limit:16});
+const scalePlan=sqliteSync([scaleFile],{input:'EXPLAIN QUERY PLAN '+bind(scaleQuery.sql,scaleQuery.params)+';\n',encoding:'utf8'});
+assert.equal(scalePlan.status,0,scalePlan.stderr);
+assert.doesNotMatch(scalePlan.stdout,/SCAN ratings_view/i,scalePlan.stdout);
+assert.match(scalePlan.stdout,/SEARCH r USING|USING INTEGER PRIMARY KEY/i,scalePlan.stdout);
+const scalePage=await PublishedEpg.readFindsPage({DB:d1Standin(scaleFile)},{programmeRunId:G1,generation:1,from,to,now,minRating:4,minProbability:.7,limit:16});
+assert.equal(scalePage.tmdbIds.length,16);
 
 console.log('published-epg-finds-page ok');
