@@ -32,6 +32,23 @@ assert.ok(workerSrc.includes('viewItems(env,ids.slice')||workerSrc.includes('Rat
 assert.ok(workerSrc.includes('PredictionD1.projectItems(env,ids.slice'),'the legacy path overlays forecasts by PK IN, not derivedIndex pages');
 assert.equal(/alias_id>\?/.test(route),false);
 
+const enrichmentSrc=fs.readFileSync('src/enrichment.js','utf8');
+const viewStart=enrichmentSrc.indexOf('async function enrichmentView');
+const viewEnd=enrichmentSrc.indexOf('\nasync function attachEnrichmentPersonal');
+assert.ok(viewStart>0&&viewEnd>viewStart,'enrichmentView is present');
+const viewFn=enrichmentSrc.slice(viewStart,viewEnd);
+assert.ok(viewFn.includes('overlayFindsRatings'),'GET /api/enrichment/view overlays PK IN of programme, watchlist and catalog keys');
+assert.ok(viewFn.includes('readViewIndex(pinned)'),'a world without overlayFindsRatings still derives');
+assert.equal(/\bderivedViewIndex\s*\(/.test(viewFn),false,'the live view GET does not call derivedViewIndex');
+const footerStart=enrichmentSrc.indexOf('async function footerViewIndex');
+const footerEnd=enrichmentSrc.indexOf('\nasync function canonicalFooterIndex');
+assert.ok(footerStart>0&&footerEnd>footerStart,'footerViewIndex is present');
+const footerFn=enrichmentSrc.slice(footerStart,footerEnd);
+assert.ok(footerFn.includes('overlayFindsRatings'),'the footer overlays PK IN when it already has documents');
+assert.ok(footerFn.includes('derivedViewIndex(env,{moodFacet:null})'),'footerViewIndex without documents still derives');
+assert.ok(enrichmentSrc.includes('ratingsViewUserReadRefusal(error)'),'GET /api/enrichment/view maps ratings_/prediction_domain_ throws to typed 503');
+assert.ok(enrichmentSrc.includes('canonicalCatalogReadRefusal(error)'),'GET /api/enrichment/view maps film_person_/canonical_read_ throws to typed 503');
+
 assert.ok(workerSrc.includes('ratingsViewUserReadRefusal'),'a ratings_ throw on this GET is a typed 503, not a raw 502');
 
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},

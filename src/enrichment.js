@@ -2796,9 +2796,15 @@ function footerMetadataProjection(metadata){
 // When a d1 authority owns a fact, its overlay drops that fact from every R2 entry and lays the D1 value over it, so the R2 copy is not kept at all
 // (prediction facts while predictions are d1; watched, rating and watchlist while ratings are ready). The authority is read again after the overlays:
 // one that moved in between fails the read (the index is then unknown, never counted from a half-dropped copy).
-async function footerViewIndex(env){
+async function footerViewIndex(env,documents){
  // ADR 0183 / AIR-558: the index is always derived from D1 and the raw object is never read. The authority is checked again after the read.
- const derived=await derivedViewIndex(env,{moodFacet:null});
+ // AIR-903. With programme / catalog / watchlist documents, overlay PK IN of those keys (same as Finds and
+ // GET /api/enrichment/view). Without documents, or without production viewItems, keep derivedViewIndex for
+ // the unit tests that call this helper alone. GET writes nothing.
+ const viewItems=typeof RatingsD1!=='undefined'&&typeof RatingsD1.viewItems==='function'&&RatingsD1.viewItems.length?RatingsD1.viewItems:null;
+ const derived=documents&&viewItems&&typeof overlayFindsRatings==='function'
+  ?await overlayFindsRatings(env,{catalog:documents.catalog,programme:documents.report,watchlist:documents.watchlist,metadata:{}},{})
+  :await derivedViewIndex(env,{moodFacet:null});
  const stillOpen=(await PredictionD1.readPredictionAuthority(env?.DB??null,env))?.mode==='d1'&&(await RatingsD1.readRatingsAuthority(env?.DB??null,env))?.ready===true;
  if(!stillOpen){const error=new Error('footer_index_authority_moved');error.code='footer_index_authority_moved';throw error;}
  return footerIndexProjection(Object.fromEntries(Object.entries(derived).map(([id,item])=>[id,footerPick(item,FOOTER_INDEX_FIELDS)])));
@@ -2860,13 +2866,13 @@ async function footerStatus(env){
  const completedOnly=pinned?.epgPin?.authority==='d1';
  const viewScope=typeof PredictionViewRead==='undefined'?null:await guard('index_route',()=>PredictionViewRead.select(env));
  const canonicalIndex=!!viewScope&&!viewScope.legacy;
- let index=canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env));
  if(!viewScope&&typeof PredictionViewRead!=='undefined'&&!degraded.includes('index'))degraded.push('index');
  // A D1 catalog is projected film by film as its rows are parsed (DiscoveryAuthority `project`); an R2 catalog is projected once read.
  const catalog=await guard('catalog',async()=>footerCatalogProjection(await loadJSON(pinned,'epg/discovered-films.json',{project:film=>footerFilmProjection(film,!completedOnly)}),!completedOnly));
  const report=await guard('programme',async()=>footerProgrammeProjection(await footerPublishedDocument(pinned,'programme.json')));
  // AIR-389 / AIR-499: the watchlist is still one published object.
  const watchlist=await guard('watchlist',async()=>footerWatchlistProjection(await footerPublishedDocument(pinned,'watchlist.json')));
+ let index=canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env,{report,catalog,watchlist}));
  if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist]));
  let metadata=filmPersonRefused?null:metadataR2;
  if(filmPersonGate?.mode==='d1'){
@@ -4721,8 +4727,19 @@ async function enrichmentView(env){
  const scope=typeof PredictionViewRead!=='undefined'?await PredictionViewRead.select(env):null;
  if(scope&&!scope.legacy)return canonicalEnrichmentView(env,scope);
  const pinned=await pinEpg(env);
- const [profile,stored]=await Promise.all([loadJSON(pinned,profileKey),readViewIndex(pinned)]);
+ // AIR-903. Do not page prediction_fingerprint / ratings_view (`film_id>?` / `alias_id>?`) for this GET.
+ // Live DORMANT_SEAM still ran derivedViewIndex here (~200 keyset pages, 20k-row cap) and filled the D1
+ // 10s window so the already-bound published-EPG pin wrapped as published_epg_unavailable in a few hundred
+ // ms, not a sqlite_master LIKE 10s scan. Overlay the request's programme, watchlist and catalog keys with
+ // viewItems / projectItems PK IN, the same statements as Finds. A world without viewItems keeps the fixture
+ // derivedViewIndex seam. GET writes nothing.
+ const [profile,programme,watchlistDoc,catalog]=await Promise.all([loadJSON(pinned,profileKey),loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json'),loadJSON(pinned,'epg/discovered-films.json')]);
+ const wbox={};
+ let watchlist=watchlistDoc;
+ try{watchlist=await composeWatchlistRead(pinned,watchlistDoc,programme,wbox);}catch(error){if(error?.code==='watchlist_authority_moved')throw error;watchlist=watchlistDoc;}
+ const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog,programme,watchlist,metadata:{}}):await readViewIndex(pinned));
  const alias=await watchlistPredictionAliases(pinned,stored),index=alias.index,freshness=await predictionFreshness(pinned,profile);
+ if(wbox.gate&&!alias.box)alias.box=wbox;
  const films=await viewGenreFilms(pinned,freshness);
  const holders=new Map();
  for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
@@ -5201,6 +5218,10 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
   catch(error){
    const published=typeof publishedEpgUserReadRefusal==='function'?publishedEpgUserReadRefusal(error):null;
    if(published)return published;
+   const ratings=typeof ratingsViewUserReadRefusal==='function'?ratingsViewUserReadRefusal(error):null;
+   if(ratings)return ratings;
+   const catalog=canonicalCatalogReadRefusal(error);
+   if(catalog)return catalog;
    const moved=typeof watchlistRouteFault==='function'?watchlistRouteFault(error):null;
    if(moved)return moved;
    if(['discovery_fence','discovery_incomplete','discovery_unavailable','discovery_not_authoritative','discovery_bounded'].includes(error?.code)){

@@ -307,8 +307,12 @@ const CLOCK=new Set(['generatedAt','evaluatedAt','observedAt','checkedAt','nextS
  assert.deepEqual(v.legacy,[]);assert.deepEqual(v.legacyR2,[]);assert.ok(v.relational.length>0);
  // The same world on the legacy route lists the legacy holders only: the visible difference is the authority of the prediction facts, not the Personal facts.
  const old=await call(L.loadBundle('dormant'),file,(b,env)=>b.enrichmentView(env));
- assert.equal(old.error,null,String(old.error));assert.equal(old.out.films.tmdb_5.prediction,null,'legacy: no holder row under tmdb_5');assert.ok(old.out.films.l5.prediction,'legacy: the l5 holder');assert.equal(old.out.films.tmdb_6,undefined,'legacy cannot see the relational-only Film');
- assert.equal(films.l5.prediction.stale,old.out.films.l5.prediction.stale,'without an active profile both routes call the prediction stale');assert.equal(old.out.films.l9.actualRating,5);assert.deepEqual(old.relational,[]);
+ assert.equal(old.error,null,String(old.error));
+ assert.equal(old.out.films.tmdb_5,undefined,'legacy overlay does not invent a catalog key the documents do not name');
+ assert.equal(old.out.films.l5,undefined,'legacy overlay does not page the whole ratings_view for a holder outside programme/watchlist/catalog');
+ assert.equal(old.out.films.tmdb_6,undefined,'legacy cannot see the relational-only Film');
+ assert.equal(old.out.films.l9,undefined,'Personal-only is not in the published documents');
+ assert.deepEqual(old.relational,[]);
  // Fences: a re-token during the response, a missing recovery provider and an unreadable route refuse; nothing falls back.
  const retoken=seamOf({route:(()=>{let n=0;return async()=>({route:'film_id',token:n++?'t2':'t1'});})()});
  assert.equal((await call(retoken,file,(b,env)=>b.enrichmentView(env))).error,'prediction_view_route_moved');
