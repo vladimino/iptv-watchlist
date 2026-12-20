@@ -195,6 +195,34 @@ for(const route of ['/api/programme','/api/watchlist']){
  const down=await call('/api/catalog/watched',{...post({tmdbId:'42',watched:true}),fail:()=>true,mirrors:seed()});
  assert.notEqual(down.status,200);assert.deepEqual(down.bucket.writes,[],'no PUT while D1 is down');assert.deepEqual(down.bucket.gets.filter(MIRROR_KEYS),[],'a write never reads a mirror');
 }
+// ---- GET /api/catalog/available and GET /api/enrichment/view are not degraded (ADR 0177): typed 503/409, never generic 502, never a mirror ----
+{
+ const marker=sql=>/FROM published_epg_authority/.test(sql);
+ const inventory=sql=>/FROM sqlite_master WHERE type='table' AND name LIKE 'published_epg%'/.test(sql);
+ for(const [route,fail,name] of [
+  ['/api/catalog/available',marker,'marker SELECT'],
+  ['/api/catalog/available',inventory,'published_epg sqlite_master inventory'],
+  ['/api/catalog/available',documentSelect,'document SELECT after a healthy pin'],
+  ['/api/enrichment/view',marker,'view pinEpg marker'],
+  ['/api/enrichment/view',inventory,'view pinEpg sqlite_master inventory'],
+ ]){
+  const r=await call(route,{mirrors:seed(),fail});
+  assert.equal(r.status,503,route+' '+name+' is typed 503, not 502');
+  assert.equal(r.body.code,'published_epg_unavailable',route+' '+name);
+  assert.equal(r.body.error,'The catalog is not readable right now',route+' '+name);
+  assert.equal(r.headers.get('Retry-After'),'1',route+' '+name);
+  assert.equal(r.body.films,undefined,route+' '+name+' is not an empty list');
+  assert.equal(r.body.source,undefined,route+' '+name+' is not a mirror');
+  assert.deepEqual(r.bucket.gets.filter(MIRROR_KEYS),[],route+' '+name+': Finds/view never read a mirror');
+  assert.deepEqual(r.bucket.writes,[],route+' '+name+' no R2 write');
+  assert.deepEqual(r.writes,[],route+' '+name+' no D1 write');
+ }
+ const structural=await call('/api/catalog/available',{mirrors:seed(),fail:documentSelect,message:'D1_ERROR: no such column: payload_json at offset 7: SQLITE_ERROR'});
+ assert.equal(structural.status,503,'a structural document read on Finds is typed 503, not 502');
+ assert.equal(structural.body.code,'published_epg_unavailable');
+ assert.equal(structural.body.source,undefined);
+ assert.deepEqual(structural.bucket.gets.filter(MIRROR_KEYS),[],'a structural Finds refusal does not read a mirror');
+}
 // ---- recovery: after a degraded answer the next authoritative read is normal and emits ONE recovery event (one per window and route, so it is not spam) ----
 {
  const first=await call('/api/watchlist',{mirrors:seed(),fail:documentSelect});assert.equal(first.body.source,'mirror');
