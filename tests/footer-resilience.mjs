@@ -93,7 +93,7 @@ for(const variant of ['ledger seal','pending admission','held cutover']){ // the
  assert.deepEqual([r.body.epgTmdb.recognizedFilms,r.body.epgTmdb.pendingRecognition,r.body.epgTmdb.historicalUnresolved,r.body.epgTmdb.ledgerTotal],[null,null,null,null],variant+': ledger counts are unknown');
  if(r.body.degraded.includes('catalog')){
   assert.deepEqual(Object.values(r.body.coverage),Array(Object.keys(r.body.coverage).length).fill(null),variant+': coverage is unknown without the catalog');
-  assert.equal(r.body.collection.state,'unknown',variant+': the collection is unknown without the catalog');assert.equal(r.body.recommendations.newUnseen.state,'unknown');
+  assert.equal(r.body.collection.state,'ok',variant+': collection facts stay live without the catalog');assert.equal(r.body.recommendations.newUnseen.state,'unknown');
  }
  assert.deepEqual(writes,[],variant+': still no write');
  // AIR-598: the shared Discovery classification of a loading transfer is `unknown` / `authority_loading`; the row presents it as the publication handoff wait
@@ -115,7 +115,7 @@ for(const key of ['enrichment/profile/current.json','enrichment/view-index.json'
  if(key==='enrichment/profile/current.json'||key==='enrichment/view-index.json')for(const field of ['confirmedFilmsTotal','currentPredictionsTotal','windowFilmsTotal','windowCurrentPredictions','localPercent','windowPercent'])assert.equal(r.body.coverage[field],null,key+': coverage.'+field+' is unknown after a failed read');
 }
 // The metadata cache is what links identities: without it the new blocks are unknown, never "ok".
-{const {bucket}=bucketFor({faulty:['metadata.json']});const r=await footer(world,{DB:db,BUCKET:bucket});assert.equal(r.body.collection.state,'unknown');assert.equal(r.body.recommendations.newUnseen.state,'unknown');}
+{const {bucket}=bucketFor({faulty:['metadata.json']});const r=await footer(world,{DB:db,BUCKET:bucket});assert.equal(r.body.collection.state,'ok');assert.equal(r.body.recommendations.newUnseen.state,'unknown');}
 // A source that never answers is cut off at the limit, and the footer answers.
 {
  const {bucket}=bucketFor({silent:['sync.json','enrichment/latest-run.json']});
@@ -154,7 +154,7 @@ const NULL_COVERAGE=['confirmedFilmsTotal','currentPredictionsTotal','windowFilm
   assert.equal(r.status,200,label);
   assert.ok(r.body.degraded.includes(unavailable?'index':name),label+': named in degraded: '+JSON.stringify(r.body.degraded));
   for(const key of NULL_COVERAGE)assert.equal(r.body.coverage[key],null,label+': coverage.'+key+' is unknown, not 0 or 100');
-  assert.equal(r.body.collection.state,'unknown',label+': the collection is unknown');
+  assert.equal(r.body.collection.state,'ok',label+': collection facts stay live without programme/catalog');
   assert.equal(r.body.recommendations.newUnseen.state,'unknown',label+': the new-film count is unknown');
  }
  // B3: the programme takes part in the watchlist exclusion, so without it the new-film count is unknown, never a count that silently includes a watchlisted film.
@@ -196,6 +196,22 @@ const NULL_COVERAGE=['confirmedFilmsTotal','currentPredictionsTotal','windowFilm
  r=await footer(r2,r2Files());assert.equal(r.body.recommendations.newUnseen.rating45plus,1,'the real freshness rule is restored');
 }
 
+// ---- 6. A published-EPG pin failure stubs EPG documents only (HTTP 200, owner 20 Dec 2026) ----
+{
+ const original=vm.runInContext('pinEpg',world);
+ vm.runInContext('pinEpg=async()=>{const e=new Error("published_epg_unavailable");e.code="published_epg_unavailable";throw e;}',world);
+ const {bucket,writes}=bucketFor();
+ const r=await footer(world,{DB:db,BUCKET:bucket});
+ assert.equal(r.status,200,'a pin failure is not a 503 of the whole footer');
+ assert.ok(Array.isArray(r.body.degraded)&&r.body.degraded.includes('publication'),'publication is named: '+JSON.stringify(r.body.degraded));
+ assert.equal(r.body.collection.state,'ok','collection facts stay live when the EPG pin fails');
+ assert.notEqual(r.body.collection.total,null);
+ assert.equal(r.body.recommendations.newUnseen.state,'unknown','new films still need the programme/watchlist exclusion');
+ for(const key of ['confirmedFilmsTotal','currentPredictionsTotal','windowFilmsTotal','windowCurrentPredictions'])assert.equal(r.body.coverage[key],null,'coverage.'+key+' is unknown without the pin');
+ assert.deepEqual(writes,[],'a pin failure still writes nothing');
+ vm.runInContext('pinEpg=__orig',Object.assign(world,{__orig:original}));
+}
+
 // ---- 5. The log line carries only values shaped like an internal code ----
 {
  const failWith=async(error,world=r2)=>{
@@ -223,4 +239,4 @@ const NULL_COVERAGE=['confirmedFilmsTotal','currentPredictionsTotal','windowFilm
  r=await failWith(new TypeError('x is not a function'));assert.equal(r.line.name,'TypeError','the error class is kept');assert.equal(r.line.message,null);
  r=await failWith('a thrown string with a film id tmdb_5');assert.equal(r.status,502);assert.deepEqual([r.line.code,r.line.message,r.line.name],[null,null,null]);assert.ok(!r.raw.includes('tmdb_5'));
 }
-console.log('Footer resilience: a real D1-published generation never writes on a footer GET (missing or stale mirrors), a loading, pending or held Discovery transfer no longer turns the footer into a 502 and leaves ledger-dependent values unknown, failing and silent sources are named and bounded, and freshness or a missing programme/catalog make the new-film count and the coverage unknown, and the route-error log line carries only code-shaped values passed');
+console.log('Footer resilience: a real D1-published generation never writes on a footer GET (missing or stale mirrors), a loading, pending or held Discovery transfer no longer turns the footer into a 502 and leaves ledger-dependent values unknown, failing and silent sources are named and bounded, a published-EPG pin failure stays HTTP 200 with live collection facts, and freshness or a missing programme/catalog make the new-film count and the coverage unknown, and the route-error log line carries only code-shaped values passed');
