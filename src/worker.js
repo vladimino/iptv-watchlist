@@ -658,7 +658,8 @@ function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,pr
   // The same freshness rule as the queue and the view, for the same profile snapshot.
   if(!profile||!freshness.indexed(item,film))continue;
   if(!Array.isArray(film.shows)||film.showsProgrammeRunId!==programmeRunId)continue;
-  const shows=dedupeShows(film.shows).filter(show=>Number(show.start)>from&&Number(show.start)<to).sort((a,b)=>Number(a.start)-Number(b.start)||String(a.channelId||'').localeCompare(String(b.channelId||''),'en'));
+  // Channel scopes the shows before lifecycle, same rule as Finds `findsWindowShows`. Period and lastChance then read that availability, not every 96h completed show.
+  const shows=dedupeShows(film.shows).filter(show=>Number(show.start)>from&&Number(show.start)<to&&availableOnChannel(show,query?.channels)).sort((a,b)=>Number(a.start)-Number(b.start)||String(a.channelId||'').localeCompare(String(b.channelId||''),'en'));
   if(!shows.length)continue;
   // AIR-919: the dry run of the scoped prediction route. It stops here: the film passed every gate that does not need its prediction, so its key is one the real run may offer.
   if(collectCandidates){collectCandidates.add(id);if(id!=='tmdb_'+String(film.tmdbId)){collectCandidates.declared.add('tmdb_'+String(film.tmdbId));collectCandidates.pairs.push([id,'tmdb_'+String(film.tmdbId)]);}continue;}
@@ -671,7 +672,7 @@ function catalogAvailable({catalog,programme,watchlist,index,profile,metadata,pr
    ...lifecycle,nextStart:future.length?Number(future[0].start):null,
    prediction:{predictedRating:prediction.predictedRating,probability4Plus:prediction.probability4Plus??null,confidence:prediction.confidence??null,...(Object.hasOwn(prediction,'confidenceAssessment')?{confidenceAssessment:prediction.confidenceAssessment,fingerprintHash:prediction.fingerprintHash??null}:{}),matchSignals:Array.isArray(prediction.matchSignals)?prediction.matchSignals:[],mainRisk:prediction.mainRisk??null,moodIds:facet.moodIds},
    fingerprint:fingerprint?{plotMechanics:fingerprint.plotMechanics||[],moodIds:facet.moodIds,execution:executionFacet(fingerprint.execution)}:null};
-  // AIR-903: filter and sort by rating before title uniqueness, so the suppressor sees only the page, not the window snapshot.
+  // AIR-903: page filters (including period/lastChance over channel-scoped availability) run before title uniqueness.
   if(query&&!availablePageMatch(entry,query,now))continue;
   posterSource.set(entry,artwork.source);orderOf.set(entry,order);
   pageCatalog[id]=film;
@@ -1347,7 +1348,7 @@ async function presentAvailableTitles(env,answer){
 }
 // AIR-586. `catalogAvailable` offers a catalog film only when it has a show in the window: with a D1 published run the shows come from the completed
 // programme (`completedShowsByTmdb`), otherwise from the record's own `shows`. On that D1 path the snapshot is the window's `catalogFilms` TMDB ids
-// (`availableWindowTmdbIds`), not every completed-show id. Channel is applied to that id set. The identity SEARCH is those ids only (`titleWitness:false`):
+// (`availableWindowTmdbIds`), not every completed-show id. Channel is applied to that id set and to the shows used for lifecycle (period and lastChance). The identity SEARCH is those ids only (`titleWitness:false`):
 // a title-witness UNION ALL of every other current admission still table-scans `discovery_admission` (json_valid on ~15k rows) even when the first arm is
 // eight ids, because there is no title index. After eligibility the route filters (genre, period, year, runtime, credits, facets, search, Finds floor) and
 // sorts by predicted rating, then `findsTitleSuppressor` runs on that page. Uniqueness among the page, rather than among every current admission, is a
@@ -1363,16 +1364,16 @@ const AVAILABLE_MIN_RATING=4,AVAILABLE_MIN_PROBABILITY=.7;
 function logFindsStage(stage,outcome){
  try{console.log(JSON.stringify({event:'finds_stage',stage,outcome}));}catch{/* a stage mark is never part of the answer */}
 }
+function availableOnChannel(show,channels){
+ if(!channels||!channels.size)return true;
+ const name=typeof show?.channel==='string'?show.channel:'';
+ return !!name&&(channels.has(name)||channels.has(name.trim()));
+}
 function availableWindowTmdbIds(programme,now,channels){
  const from=now-CATALOG_ARCHIVE_MS,to=now+CATALOG_FUTURE_MS,ids=[],seen=new Set();
- const onChannel=show=>{
-  if(!channels||!channels.size)return true;
-  const name=typeof show?.channel==='string'?show.channel:'';
-  return !!name&&(channels.has(name)||channels.has(name.trim()));
- };
  for(const entry of programme?.catalogFilms||[]){
   if(entry?.tmdbId==null||!Array.isArray(entry.shows))continue;
-  const shows=entry.shows.filter(show=>Number(show.start)>from&&Number(show.start)<to&&onChannel(show));
+  const shows=entry.shows.filter(show=>Number(show.start)>from&&Number(show.start)<to&&availableOnChannel(show,channels));
   if(!shows.length)continue;
   const text=String(entry.tmdbId);
   if(!/^[1-9]\d{0,11}$/.test(text)||seen.has(text))continue;
