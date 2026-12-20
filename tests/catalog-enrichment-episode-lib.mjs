@@ -1,4 +1,4 @@
-// Test helper: the staged (unnumbered) episode schema applied on top of a migrated scratch database (AIR-737). The file is NOT in the active chain.
+// Test helper: the staged episode DDL (AIR-737 slice (b) / AIR-738). The numbered admission is 0088; this carrier writes no schema_contract row.
 import fs from 'node:fs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migrated} from './prediction-d1-flow-lib.mjs';
@@ -9,6 +9,6 @@ export function withEpisode(file){
  if(result.status!==0)throw new Error(result.stderr||'staged episode schema failed');
  return file;
 }
-// The staged episode file guards on a complete v67; the active chain also holds 0068 (AIR-862), so the base stops at 67 until the candidate is renumbered.
+// The staged carrier is DDL-only. Workflow fixtures still apply it on a complete v67; numbered 0088 guards v87.
 export const migratedEpisode=()=>withEpisode(migrated(67));
 export const migratedEpisodeD1=()=>switchEventsToD1(migratedEpisode());
