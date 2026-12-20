@@ -1206,7 +1206,7 @@ async function auxRouteWrite(env,key,value){
  return {handled:true};
 }
 const auxJournalKey=event=>removalEventKey(event);
-function admitAuxEvent(env,event){if(!event||Number(event.pub)===2)return event;if(typeof publicationAdmits==='function'&&publicationAdmits(env))return {...event,pub:2};return event;}
+function admitAuxEvent(env,event){return event;}
 // One delivery of an outbox row: the journal write (idempotent, keyed by the event id and the original `at`), then `delivered`, only after the journal answered. Three attempts, as before.
 async function auxFlushRow(env,aux,row){
  if(!row)return false;

@@ -1,6 +1,8 @@
-// AIR-714 / AIR-716 / ADR 0230. The publication index, its schema probe and the shared new-mode writer. A proven absence
+// AIR-714 / AIR-716 / ADR 0230. The publication index, its schema probe and the leftover new-mode writer. A proven absence
 // (version below 57, the three carriers present, none of the new objects, no pub_mode column) is inert. Anything partial,
-// mis-shaped or unreadable is a fault, never "absent". The admission flag defaults off: a record with no mode stays on the legacy key.
+// mis-shaped or unreadable is a fault, never "absent". AIR-799: live admission is retired after C2. publicationAdmits and
+// discoveryNewMode are always false; a leftover EVENTS_PUBLICATION value selects no events/pub routing. commitPublishedPayload
+// remains only for an already-stamped pub:2 leftover identity.
 export const PUBLICATION_SCHEMA_VERSION=57;
 export const PUBLICATION_TABLE='event_publication';
 export const PUB_MODE_TABLES=Object.freeze(['letterboxd_slot','canonical_producer_outcome','catalog_enrichment_tick']);
@@ -194,9 +196,8 @@ export async function commitPublishedPayload(env,event,{allowReplace=false,repla
  return 'written';
 }
 
-// AIR-716. `EVENTS_PUBLICATION` admits every type except Discovery. Discovery's mode is the append-only hour-interval list in the
-// same value (`on:YYYYMMDDTHH-YYYYMMDDTHH,YYYYMMDDTHH-` or `off:` with the same list). Absent, empty and `off` admit nothing.
-// A value that is not that grammar throws: callers fail closed and do not guess a key family.
+// AIR-716 grammar, kept so a leftover Cloudflare value can be shown and a dormant drain pin can be checked.
+// AIR-799: the flag admits nothing. `publicationAdmits` / `discoveryNewMode` / `admittedPubMode` are inert.
 const HOUR_KEY=/^\d{8}T\d{2}$/;
 export function publicationConfig(env){
  const raw=env?.EVENTS_PUBLICATION;
@@ -217,12 +218,8 @@ export function publicationConfig(env){
  }
  return {admit:head[1]==='on',intervals};
 }
-export function publicationAdmits(env){return publicationConfig(env).admit;}
-export async function admittedPubMode(env){
- if(!publicationAdmits(env))return null;
- const schema=await readPublicationSchema(env);
- return schema==='active'?2:null;
-}
+export function publicationAdmits(){return false;}
+export async function admittedPubMode(){return null;}
 export function legacyEventKey(event){
  const at=Date.parse(event?.at);
  if(!event?.id||!Number.isFinite(at))return null;
@@ -244,11 +241,7 @@ export function discoveryHourKey(event){
  const work=/^discovery-work-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})\d{4}Z$/.exec(id);
  return work?work[1]:null;
 }
-export function discoveryNewMode(env,event){
- const hour=discoveryHourKey(event);
- if(!hour)return false;
- return publicationConfig(env).intervals.some(interval=>hour>=interval.from&&(interval.until==null||hour<interval.until));
-}
+export function discoveryNewMode(){return false;}
 export async function indexPublishedEvent(env,event){
  if(Number(event?.pub)!==2)return null;
  const payloadKey=eventObjectKey(event);
@@ -264,8 +257,8 @@ export async function indexPublishedEvent(env,event){
 }
 
 // AIR-797 / ADR 0240 decision 10: the merged two-stream GET (`readMergedEventPage`, the `{s,l}` cursor,
-// `events/items/` listing and the R2 payload GET) is retired. Writers still index `event_publication`
-// and the removal settler still reads payload keys. GET /api/events is D1-only (`src/event-record-reader.js`).
+// `events/items/` listing and the R2 payload GET) is retired. AIR-799: new admission never writes
+// `event_publication` or `events/pub/`; leftover rows and objects are evidence. GET /api/events is D1-only.
 export async function readRemovalPublicationRow(env,id){
  if(!env?.DB)return null;
  let verdict;
@@ -310,8 +303,8 @@ export const PUBLICATION_CARRIER_NAMES=Object.freeze(['letterboxd_slot_event','c
 const monitorTime=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?new Date(Date.parse(value)).toISOString():null;
 // Only a non-negative integer number or a non-blank digit string is a count. `Number(null)`, `Number([])`, `Number(' ')` and `Number(false)` are 0 and must never become a known zero.
 const validCount=value=>(typeof value==='number'&&Number.isInteger(value)&&value>=0)||(typeof value==='string'&&/^\d+$/.test(value.trim()));
-function monitorAdmission(env){
- try{const config=publicationConfig(env);return config.admit?'on':'off';}catch{return 'invalid';}
+function monitorAdmission(){
+ return 'off';
 }
 export async function readPublicationMonitorFacts(env,{catalogTicks=undefined}={}){
  const admission=monitorAdmission(env);

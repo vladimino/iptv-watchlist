@@ -75,13 +75,14 @@ const SHA=operatorSha256();
  assert.equal(second.drain.delivered,6);assert.equal(second.after.zero,true);assert.equal(second.drainProof,false,'a sequential zero is not a drain proof');
 }
 
-// 3b. a live-style Discovery hour interval writes the existing pub journal key, still through the same drain
+// 3b. AIR-799: a leftover Discovery hour interval still drains through the items journal, never events/pub
 {
  const w=world();
  seed(w.store,K2,[tupleOf('20261218T10')]);
  const out=await invokeBoundedDrain({env:w.env,eventsPublication:'off:20261218T10-'});
  assert.equal(out.wrote,true);assert.equal(out.drain.delivered,1);assert.equal(out.after.zero,true);assert.equal(out.drainProof,false);
- assert.ok(w.store.puts.some(key=>key.startsWith('events/pub/')),'Discovery hour intervals use the existing pub journal writer');
+ assert.ok(w.store.puts.some(key=>key.startsWith('events/items/')),'leftover intervals drain to the items journal');
+ assert.ok(!w.store.puts.some(key=>key.startsWith('events/pub/')),'AIR-799: leftover intervals admit no pub payload');
 }
 
 // 4. unknown / malformed / filtered STOP and never clean
