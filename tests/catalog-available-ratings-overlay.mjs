@@ -48,7 +48,10 @@ assert.equal(/\bderivedViewIndex\s*\(/.test(viewFn),false,'the live view GET doe
 assert.ok(viewFn.includes('pruneEmptyViewIndex'),'the view body drops empty overlay shells');
 assert.ok(viewFn.includes('findsRatingsOverlayReady'),'empty-shell prune is only the live viewItems overlay');
 assert.ok(workerSrc.includes('WatchlistD1.readCurrentMembers'),'current lids are the lid-only Watchlist SQL');
-assert.ok(workerSrc.includes('overlayFactView'),'Personal keys outside the published documents come from overlayFactView');
+const viewOverlayStart=workerSrc.indexOf('async function overlayViewFactPredictions');
+const viewOverlayEnd=workerSrc.indexOf('\nasync function catalogAvailableRoute');
+assert.ok(viewOverlayStart>0&&viewOverlayEnd>viewOverlayStart,'overlayViewFactPredictions is present');
+assert.equal(/\.overlayFactView\s*\(/.test(workerSrc.slice(viewOverlayStart,viewOverlayEnd)),false,'the view overlay does not dump every ratings_view fact row');
 const footerStart=enrichmentSrc.indexOf('async function footerViewIndex');
 const footerEnd=enrichmentSrc.indexOf('\nasync function canonicalFooterIndex');
 assert.ok(footerStart>0&&footerEnd>footerStart,'footerViewIndex is present');

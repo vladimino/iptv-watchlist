@@ -1159,14 +1159,13 @@ async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{r
  }
  return derivedViewIndex(env,ratingsOnly?{ratingsOnly:true}:{});
 }
-// AIR-903. GET /api/enrichment/view overlays the sealed programme members, the published
-// watchlist document, and current Watchlist member lids. Verified movie TMDB holders of
-// those lids are IN-overlaid so AIR-697 can copy the stored forecast onto the Letterboxd
-// member without the completed assigned-show dump. It does not dump epg/discovered-films.json and
-// does not overlay the completed assigned-show dump (thousands of discovery-assigned
-// non-members). Personal keys outside those documents come from overlayFactView facts
-// only; extras are not projectItems. Catalog-only prediction keys drop from the view
-// body. Finds still overlays its catalog page.
+// AIR-903. GET /api/enrichment/view overlays like Finds: PK IN of the current on-screen
+// set only (sealed programme members, published watchlist, current lids, verified movie
+// TMDB holders of those lids for AIR-697). It does not dump epg/discovered-films.json,
+// does not overlay the completed assigned-show dump, and does not page overlayFactView of
+// every fact-bearing ratings_view row (~4547 live aliases, the remaining ~25 s). The
+// footer still uses overlayFactView for collection totals. Catalog-only prediction keys
+// drop from the view body. Finds still overlays its catalog page.
 async function overlayViewFactPredictions(env,{programme,watchlist,lids}){
  const films=[
   ...(watchlist?.films||[]),
@@ -1183,11 +1182,7 @@ async function overlayViewFactPredictions(env,{programme,watchlist,lids}){
    if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;
   }
  }
- let index=await overlayFindsRatings(env,{catalog:{},programme:{films:programme?.films||[]},watchlist:{films},metadata:{}});
- if(typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()&&typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function'){
-  index=await RatingsD1.overlayFactView(env,index);
- }
- return index;
+ return overlayFindsRatings(env,{catalog:{},programme:{films:programme?.films||[]},watchlist:{films},metadata:{}});
 }
 async function catalogAvailableRoute(env,request){
  const now=Date.now();
@@ -1978,57 +1973,39 @@ async function presentEventFilmTitles(env,events){
  }catch{}
 }
 function shapeListedEvents(events){for(const event of events){if(event.film)event.film=eventFilm(event.film);if(Array.isArray(event.added))event.added=event.added.map(f=>eventFilm(f));if(Array.isArray(event.removed))event.removed=event.removed.map(f=>eventRemovedFilm(f));}}
-async function legacyEventPage(env,cursor){const page=await env.BUCKET.list({prefix:'events/items/',limit:20,...(cursor?{cursor}:{})});const events=await Promise.all(page.objects.map(o=>loadJSON(env,o.key)));const listed=events.filter(Boolean);shapeListedEvents(listed);await presentRatingsEvents(env,listed);await presentEventFilmTitles(env,listed);return {events:listed,cursor:page.truncated?page.cursor:null};}
 async function eventPage(env,cursor,after){
- // AIR-720 (ADR 0240 decision 8): after the switch the D1 feed is the ONE reader. The marker is read per request; `d1` never falls back to the legacy journal, and an unreadable marker or
- // store is an explicit degraded answer (the route's 503), not a legacy page. Before the switch this branch is not taken and the merged reader below is unchanged.
- if(env?.DB&&typeof EventAuthority!=='undefined'&&typeof EventRecordReader!=='undefined'){
-  const route=await eventsRoute(env);
-  if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
-  if(route==='d1'){
-   const degraded=()=>{const wrapped=new Error('event_publication_unavailable');wrapped.code='event_publication_unavailable';return wrapped;};
-   // A page is only ever emitted COMPLETE and of ONE revision: every continuation is pinned to the revision of the first page; a moved revision re-reads the whole page (bounded), a missing or failing continuation is the explicit degraded answer, never a partial success.
-   let page;
-   for(let attempt=1;;attempt++){
-    try{page=after!=null&&after!==''?await EventRecordReader.readEventsAfter(env,{after}):await EventRecordReader.readEventFeed(env,{cursor});}
-    catch(error){if(error?.code==='invalid_cursor')throw error;throw degraded();}
-    try{
-     page.events=await Promise.all(page.events.map(async event=>{
-      let refs=event.refs,more=event.refsMore;
-      while(more){const next=await EventRecordReader.readEventRefs(env,{id:event.id,role:more.role,ord:more.ord,expectRev:event.rev});if(!next)throw degraded();refs=refs.concat(next.refs);more=next.more;}
-      return EventLegacyShape.legacyShape(event,refs);
-     }));
-     break;
-    }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
-   }
-   shapeListedEvents(page.events);
-   await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);
-   return page;
-  }
+ // AIR-797 / ADR 0240 decision 10: GET is D1-only. The merged two-stream reader, the legacy R2 list and `events/bootstrap.json` recovery are retired.
+ // `d1` serves `event_record`; any other marker, a missing EventAuthority module, or an unreadable store is the explicit degraded 503. There is no R2 fallback and no archived-payload GET.
+ const unavailable=()=>{const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;};
+ if(!(env?.DB&&typeof EventAuthority!=='undefined'&&typeof EventRecordReader!=='undefined'))unavailable();
+ const route=await eventsRoute(env);
+ if(route!=='d1')unavailable();
+ const degraded=()=>{const wrapped=new Error('event_publication_unavailable');wrapped.code='event_publication_unavailable';return wrapped;};
+ // A page is only ever emitted COMPLETE and of ONE revision: every continuation is pinned to the revision of the first page; a moved revision re-reads the whole page (bounded), a missing or failing continuation is the explicit degraded answer, never a partial success.
+ let page;
+ for(let attempt=1;;attempt++){
+  try{page=after!=null&&after!==''?await EventRecordReader.readEventsAfter(env,{after}):await EventRecordReader.readEventFeed(env,{cursor});}
+  catch(error){if(error?.code==='invalid_cursor')throw error;throw degraded();}
+  try{
+   page.events=await Promise.all(page.events.map(async event=>{
+    let refs=event.refs,more=event.refsMore;
+    while(more){const next=await EventRecordReader.readEventRefs(env,{id:event.id,role:more.role,ord:more.ord,expectRev:event.rev});if(!next)throw degraded();refs=refs.concat(next.refs);more=next.more;}
+    return EventLegacyShape.legacyShape(event,refs);
+   }));
+   break;
+  }catch(error){if(error?.code==='event_record_moved'&&attempt<3)continue;throw error?.code==='event_publication_unavailable'?error:degraded();}
  }
- // No D1 binding is the legacy-only fixture environment. Production always binds DB. A bound database that cannot be read is not this path: the merged reader answers 503.
- if(typeof readMergedEventPage==='function'&&env?.DB){
-  const merged=await readMergedEventPage(env,{cursor,after,shape:shapeListedEvents});
-  if(merged){await presentRatingsEvents(env,merged.events);await presentEventFilmTitles(env,merged.events);return merged;}
- }
- if(after!=null&&after!==''){const error=new Error('invalid_cursor');error.code='invalid_cursor';throw error;}
- return legacyEventPage(env,cursor);
+ shapeListedEvents(page.events);
+ await presentRatingsEvents(env,page.events);await presentEventFilmTitles(env,page.events);
+ return page;
 }
-// AIR-720 (P1.2): the one-shot baseline writer of the LEGACY journal. After the switch the baseline history IS the imported archive, so there is nothing to bootstrap and the route touches no R2 object; an unreadable marker is the
-// explicit degraded answer. Only the legacy route keeps the original behaviour.
+// AIR-797 / ADR 0240 decision 10: `events/bootstrap.json` is retired. GET /api/events and POST /api/events/bootstrap never create a bootstrap or a recovered Event.
+// After the C2 switch the baseline history is the imported archive. An unreadable Events marker is the explicit degraded answer; every other store is a no-op.
 async function bootstrapEvents(env){
  const route=await eventsRoute(env);
  if(route==='unavailable'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}
- if(route==='d1')return 'retired';
- if(await loadJSON(env,'events/bootstrap.json'))return;
- // Started marks come from the one authority of the request; an unreadable D1 marker or row set stops the bootstrap before any event is written.
- const authority=await startedAuthority(env);let marks=[];
- if(authority.state==='closed')throw new StartedStorageError();
- if(authority.state==='d1'){const read=await StartedD1.listMarks(env);if(!read.ok)throw new StartedStorageError();marks=read.marks;}
- const report=await loadJSON(env,'programme.json'),list=await loadJSON(env,'watchlist.json');if(report)await writeEvent(env,epgEvent(report,'baseline-epg'));if(list)await writeEvent(env,watchlistEvent(null,list,null,report,'baseline-watchlist'));const bootstrapMark=async mark=>{if(mark?.lastEvent){await writeEvent(env,mark.lastEvent);return;}if(mark&&mark.started!==false&&mark.startedAt){const film=report?.films.find(f=>String(f.id)===mark.id)||list?.films.find(f=>String(f.id)===mark.id);if(film)await writeEvent(env,{id:'baseline-started-'+mark.id,type:'started',at:mark.startedAt,film:eventFilm(film,eventTitles(report))});}};
- if(authority.state==='d1'){for(const mark of marks)await bootstrapMark(mark);}
- else{let cursor;do{const page=await env.BUCKET.list({prefix:'started/',...(cursor?{cursor}:{})});for(const o of page.objects)await bootstrapMark(await loadJSON(env,o.key));cursor=page.truncated?page.cursor:undefined;}while(cursor);}
- await saveJSON(env,'events/bootstrap.json',{at:new Date().toISOString()});}
+ return 'retired';
+}
 // AIR-549 stage 2: one store per request, chosen by the D1 marker of Started marks. `legacy` (no binding, or schema 29 absent) and `r2` serve the R2 `started/` objects as before;
 // `d1` serves the rows and never touches R2 `started/`; a marker that cannot be read answers 503 and never falls back to R2. A held marker refuses every mark write.
 async function startedAuthority(env){

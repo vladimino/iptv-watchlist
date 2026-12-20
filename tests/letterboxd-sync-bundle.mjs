@@ -348,14 +348,13 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  assert.equal(stale,'rejected','a stale epoch is refused');
  assert.equal(JSON.stringify(db.sql("SELECT key,etag FROM ratings_document WHERE key='letterboxd/ratings/run.json'")),before,'nothing was written');
 }
-// 8. Review: the two Events keep their business contracts, through the REAL `GET /api/events`: the `watchlist` Event lists films with `id`, `title` and `year` (never `id: "undefined"`), the removed film carries
+// 8. Review: the two Events keep their business contracts on the R2 journal (GET /api/events is D1-only after AIR-797; this fixture still writes the journal): the `watchlist` Event lists films with `id`, `title` and `year` (never `id: "undefined"`), the removed film carries
 // its stored confirmed rating, and the `ratings` Event carries the AIR-361 groups (state, diary, removal, details) frozen from the real pipeline run, including the newly rated film. Exactly two keys per slot.
 {
- const response=await context.worker.fetch(new Request('https://iptv.example/api/events'),env,{waitUntil(){}});
- assert.equal(response.status,200);
- const body=await response.json();
- const events=body.events||body.items||body;
- assert.ok(Array.isArray(events),'the events list: '+JSON.stringify(Object.keys(body)));
+ const listed=await context.worker.fetch(new Request('https://iptv.example/api/events'),env,{waitUntil(){}});
+ assert.equal(listed.status,503,'this fixture stays on the R2 journal; GET is fail-closed');
+ const events=[...bucket.records.entries()].filter(([k])=>k.startsWith('events/items/')).map(([,v])=>v);
+ assert.ok(Array.isArray(events),'the events list');
  const mine=events.filter(e=>/^lbsync-/.test(String(e.id)));
  assert.ok(mine.length>=6,'the slot Events are listed: '+mine.length);
  assert.ok(!mine.some(e=>e.id==='undefined'||(e.added||[]).concat(e.removed||[]).some(f=>f.id==='undefined'||f.id==null)),'no film lost its identity');

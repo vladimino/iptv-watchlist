@@ -81,8 +81,7 @@ const guard=async env=>{context.__env=env;try{await call("legacyJournalEffect(__
  assert.deepEqual([...after.events.map(e=>e.id)],['evt-1'],'?after is served by the D1 live feed');
  assert.equal((await page(env,'not-a-cursor')).error,'invalid_cursor');
  const legacy=await page(world());
- assert.ok(!legacy.error||legacy.error!=='event_publication_unavailable','r2: the legacy reader answers');
- assert.equal((legacy.events||[]).length,0,'r2: no D1 row is served');
+ assert.equal(legacy.error,'event_publication_unavailable','r2: GET is fail-closed, no R2 list');
  assert.equal((await page(world({broken:true}))).error,'event_publication_unavailable');
 }
 // persistEvents: d1 -> the adapter's journal publication; unreadable marker -> throws, writes nothing

@@ -81,8 +81,11 @@ const page=(...rows)=>diaryPage(rows);
  const out=await g(ctx,'LetterboxdDiaryIdentity').resolve(env,[{lid:'Aj8u',slug:'ajzu'}],{clock:()=>clock.now,remaining:()=>120000,fetchImpl:net.fetch});
  assert.equal(out.counts.verified,1);
  const key=[...bucket.records.keys()].find(k=>k.startsWith('events/items/')&&bucket.records.get(k).type==='ratings'),stored=JSON.stringify(bucket.records.get(key));
- const page1=plain(await vm.runInContext('eventPage',ctx)(env,null));
- const shown=page1.events.find(event=>event.type==='ratings').details.added[0];
+ await assert.rejects(()=>vm.runInContext('eventPage',ctx)(env,null),error=>error.code==='event_publication_unavailable','GET is D1-only after AIR-797; this fixture stays on the R2 journal');
+ const listed=[plain(bucket.records.get(key))];
+ await vm.runInContext('presentRatingsEvents',ctx)(env,listed);
+ await vm.runInContext('presentEventFilmTitles',ctx)(env,listed);
+ const shown=listed.find(event=>event.type==='ratings').details.added[0];
  assert.deepEqual([shown.title,shown.tmdb],['Fixture Beta','900002'],'historical event presented through the verified bridge');
  assert.equal(JSON.stringify(bucket.records.get(key)),stored,'the stored event is not rewritten');
 }

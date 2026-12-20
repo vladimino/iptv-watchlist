@@ -148,8 +148,8 @@ const rate=(Facts,env,id,rating,observedAt)=>Facts.recordFilmFacts(env,id,{watch
  await rate(Facts,env,'rated',4.5,at(T0-H));
  await ctx.writeEvent(env,watchlistEvent([{id:'rated',title:'Rated',year:2019}]));
  bucket.log.length=0;
- const page=await ctx.eventPage(env);
- assert.equal(ratingOf(page.events[0],'rated'),undefined,'listing shows what is stored and does not fill a rating in');
+ await assert.rejects(()=>ctx.eventPage(env),error=>error.code==='event_publication_unavailable','GET is D1-only after AIR-797; this fixture stays on the R2 journal');
+ assert.equal(ratingOf(stored(bucket),'rated'),undefined,'listing shows what is stored and does not fill a rating in');
  assert.equal(bucket.log.some(item=>String(item.key).startsWith('letterboxd/facts/')),false,'listing reads no fact');
  assert.equal(net.fetches.length,0);assert.equal(bucket.writes().length,0,'listing writes nothing');
 }
