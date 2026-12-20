@@ -435,32 +435,6 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  assert.deepEqual([clean.zeroDifferences,clean.sortOrphans,clean.termOrphans,clean.orphansComplete],[true,0,0,true]);
 }
 
-// ---- 10. The AIR-664 narrow repair caller: version 2 intents are out of its approved scope, version 1 unchanged ----
-{
- const repair=await load('film-localization-repair.js');
- const {MemoryBucket}=await import(pathToFileURL(path.resolve('tests/memory-bucket.mjs')).href);
- const COHORT_ID='film:tmdb:516486';
- const preflight=async file=>repair.handleFilmLocalizationRepairTool({DB:d1Standin(file),BUCKET:new MemoryBucket()},{},{now:clock});
- const itemOf=(body,id)=>body.items.find(item=>item.id===id);
- // an index-only candidate (healthy projection, missing index): the narrow repair must not derive, accept or broaden to it
- const f1=database();seedFilm(f1,COHORT_ID,'516486');sourceRow(f1,COHORT_ID,'tmdb','Схватка',T1);healthyRow(f1,'Схватка',COHORT_ID);
- const p1=await preflight(f1);
- assert.deepEqual([itemOf(p1.body,COHORT_ID).state,p1.body.decision,p1.body.unavailableByCode[repair.REPAIR_V2_OUT_OF_SCOPE],storedTerms(f1,COHORT_ID).length,revision(f1,COHORT_ID)],['unavailable','blocked',1,0,0],'an index-only v2 candidate is out of the repair scope and writes nothing');
- // a held projection with a stale index: unavailable, never eligible and never applied_moved
- const f2=database();seedFilm(f2,COHORT_ID,'516486','Original');addOwner(f2,{key:'a',link:COHORT_ID,value:'Alpha'});addOwner(f2,{key:'b',link:COHORT_ID,value:'Beta'});
- const p2=await preflight(f2);
- assert.deepEqual([itemOf(p2.body,COHORT_ID).state,p2.body.unavailableByCode[repair.REPAIR_V2_OUT_OF_SCOPE]],[ 'unavailable',1]);
- // a combined stale projection + missing index: also out of scope with the index present
- const f3=database();seedFilm(f3,COHORT_ID,'516486');sourceRow(f3,COHORT_ID,'tmdb','Схватка',T1);
- const p3=await preflight(f3);
- assert.equal(itemOf(p3.body,COHORT_ID).state,'unavailable');
- // with the schema absent the same stale projection is the narrow eligible version 1 repair, unchanged
- const f4=database();seedFilm(f4,COHORT_ID,'516486');sourceRow(f4,COHORT_ID,'tmdb','Схватка',T1);
- let p4;
- hideIndex(f4);p4=await preflight(f4);showIndex(f4);
- assert.equal(itemOf(p4.body,COHORT_ID).state,'eligible','the v1 derive with the schema absent is exactly as before');
-}
-
 // ---- 11. Absent and partial schemas: absent means the legacy reconciler, partial fails closed ----
 {
  // schema absent (pre-0060 chain through v59): the index assessment is absent and intents stay version 1

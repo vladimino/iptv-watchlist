@@ -1,8 +1,7 @@
 // AIR-663 / ADR 0218 decision 3 and stage 4 (D1, Accepted). The SEPARATE, bounded reconciler of a stale effective Film localization row: a Film whose stored `localization` row is no
 // longer the output of the existing resolver, with NO new source observation (a historical applied source receipt, an owner-only change in owner_review_entry, a legacy row).
 // The MUTATION paths are DORMANT, like the other canonical writers: importing this module runs nothing and no Worker route, cron tick or Workflow calls them. The bundle reaches ONLY the READ-ONLY
-// `diagnoseLocalizationCohort` (AIR-683, `film_localization_diagnose`) and, for the one-off AIR-664 operation (`src/film-localization-repair.js`, `film_localization_repair`), the exact-intent
-// `readReconcileIntent`, `recoverLocalizationReconcile`, `resumeLocalizationReconcile` and `restoreLocalizationReconcile`; since AIR-877 the S4 backfill operator
+// `diagnoseLocalizationCohort` (AIR-683, `film_localization_diagnose`) and, since AIR-877, the S4 backfill operator
 // (`src/film-search-backfill.js`, `film_search_backfill`) additionally reaches the replanning `applyLocalizationReconcile` pass, the parity report and the recovery/restore entries, behind its
 // confirmGo-and-pins gate. They reach the database only when an explicit caller invokes them under its own owner GO, and only after assertWritable (marker d1/open).
 // - Same resolver, same precedence: the output is projectionOf() of the projection writer (resolveLocalization unchanged: owner > reviewed > automatic, fixed source order, then the newer

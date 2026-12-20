@@ -319,7 +319,7 @@ async function inner0(w){return w.env.DB.prepare('SELECT (SELECT mode FROM canon
 }
 
 // 15. AIR-916: the consumers that pin state on the exact schema version keep calling the exact `readAuthority` (never the scoped capability path), and pass an operation scope that is warm when they read.
-for(const file of ['src/film-localization-repair.js','src/film-search-backfill.js']){
+for(const file of ['src/film-search-backfill.js']){
  const text=fs.readFileSync(file,'utf8');
  const body=/async function readPins\(env\)\{([\s\S]*?)\n\}/.exec(text)?.[1]||'';
  assert.match(body,/await readAuthority\(env\)/,file+': readPins reads the exact authority');

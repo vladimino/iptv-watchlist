@@ -56,18 +56,16 @@ const CANARY='CANARY-SECRET-ARGUMENT-7731';
 const call=async(name,args)=>{lines.length=0;const response=await mcp(rpc(9,'tools/call',{name,arguments:args}));await response.json();return {status:response.status,logged:toolLines(),all:[...lines]};};
 
 // A registered tool that succeeds: exactly one line, exactly these keys, no argument.
-let outcome=await call('probe_echo',{text:CANARY});
+let outcome=await call('probe_read',{});
 assert.equal(outcome.logged.length,1);
 assert.deepEqual(Object.keys(outcome.logged[0]).sort(),['event','ms','outcome','tool']);
-assert.equal(outcome.logged[0].tool,'probe_echo');assert.equal(outcome.logged[0].outcome,'ok');assert.ok(Number.isInteger(outcome.logged[0].ms)&&outcome.logged[0].ms>=0);
+assert.equal(outcome.logged[0].tool,'probe_read');assert.equal(outcome.logged[0].outcome,'ok');assert.ok(Number.isInteger(outcome.logged[0].ms)&&outcome.logged[0].ms>=0);
 assert.ok(outcome.all.every(line=>!line.includes(CANARY)),'the argument is never logged');
 
 // A registered tool that answers a tool error (bad argument): `tool_error`, still no argument.
-outcome=await call('probe_echo',{text:CANARY,extra:CANARY});
-assert.equal(outcome.logged.length,1);assert.equal(outcome.logged[0].outcome,'tool_error');assert.equal(outcome.logged[0].tool,'probe_echo');
+outcome=await call('probe_read',{text:CANARY,extra:CANARY});
+assert.equal(outcome.logged.length,1);assert.equal(outcome.logged[0].outcome,'tool_error');assert.equal(outcome.logged[0].tool,'probe_read');
 assert.ok(outcome.all.every(line=>!line.includes(CANARY)));
-outcome=await call('probe_read',{});
-assert.equal(outcome.logged[0].outcome,'ok');assert.equal(outcome.logged[0].tool,'probe_read');
 
 // An unregistered name is `rejected` and the caller's string is never echoed into the log.
 outcome=await call('no_such_tool_'+CANARY,{text:CANARY});
@@ -76,7 +74,7 @@ assert.ok(outcome.all.every(line=>!line.includes(CANARY)),'a caller-supplied nam
 
 // Invalid arguments type: rejected, one line, no argument.
 lines.length=0;
-await (await mcp(rpc(9,'tools/call',{name:'probe_echo',arguments:[CANARY]}))).json();
+await (await mcp(rpc(9,'tools/call',{name:'probe_read',arguments:[CANARY]}))).json();
 assert.equal(toolLines().length,1);assert.equal(toolLines()[0].outcome,'rejected');assert.ok(lines.every(line=>!line.includes(CANARY)));
 
 // Nothing else is logged: other methods, a missing name, an unauthenticated call and a malformed request write no tool line.
@@ -84,8 +82,8 @@ lines.length=0;
 await (await mcp(rpc(1,'tools/list'))).json();
 await (await mcp(rpc(2,'ping'))).json();
 await (await mcp(rpc(3,'tools/call',{arguments:{text:CANARY}}))).json();
-await (await mcp(rpc(4,'tools/call',{name:'probe_echo',arguments:{text:CANARY}}),{jwt:null})).text();
-await (await mcp(rpc(5,'tools/call',{name:'probe_echo',arguments:{text:CANARY}}),{jwt:'not-a-jwt'})).text();
+await (await mcp(rpc(4,'tools/call',{name:'probe_read',arguments:{text:CANARY}}),{jwt:null})).text();
+await (await mcp(rpc(5,'tools/call',{name:'probe_read',arguments:{text:CANARY}}),{jwt:'not-a-jwt'})).text();
 await (await mcp('{not json')).text();
 assert.equal(toolLines().length,0,'no tool line for other methods, a missing name, an unauthenticated or a malformed request');
 assert.ok(lines.every(line=>!line.includes(CANARY)));
@@ -100,11 +98,11 @@ for(const name of ['probe_read','epg_status','prediction_pending','prediction_qu
 const originalCallTool=context.mcpCallTool;
 context.mcpCallTool=async()=>{throw new Error(CANARY);};
 lines.length=0;
-const crashed=await mcp(rpc(10,'tools/call',{name:'probe_echo',arguments:{text:CANARY}}));
+const crashed=await mcp(rpc(10,'tools/call',{name:'probe_read',arguments:{text:CANARY}}));
 assert.equal(crashed.status,500);
 assert.equal((await crashed.json()).error.code,-32603);
 assert.equal(toolLines().length,1);
-assert.equal(toolLines()[0].tool,'probe_echo');
+assert.equal(toolLines()[0].tool,'probe_read');
 assert.equal(toolLines()[0].outcome,'failed');
 assert.ok(lines.every(line=>!line.includes(CANARY)),'a thrown message must not be logged');
 context.mcpCallTool=originalCallTool;
@@ -112,6 +110,6 @@ context.mcpCallTool=originalCallTool;
 // The log changes no response: a call answers the same with a logger that throws.
 const throwing={...capture,log(){throw new Error('log sink down');}};
 context.console=throwing;
-const answered=await mcp(rpc(7,'tools/call',{name:'probe_echo',arguments:{text:'x'}}));
-assert.equal(answered.status,200);assert.equal((await answered.json()).result.structuredContent.echo,'x');
+const answered=await mcp(rpc(7,'tools/call',{name:'probe_read',arguments:{}}));
+assert.equal(answered.status,200);assert.equal((await answered.json()).result.structuredContent.status,'ok');
 console.log('MCP tool call log: name, outcome and time only, no argument, unregistered names masked, no line for other methods or failed Access, a failing sink changes no response');
