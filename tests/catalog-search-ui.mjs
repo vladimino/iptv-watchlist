@@ -1,7 +1,7 @@
 // AIR-935 (ADR 0243 S7): the Main «Весь каталог» consumer. Three layers, all offline and over no network:
 //  1. the pure contract of public/catalog-search.js (request, location, presentation model, failure mapping, escaping);
 //  2. its controller over a fake DOM and a fake search route (debounce, sequential continuation, dedup, typed failures, stale cursor, no request storm);
-//  3. app.js with the controller wired in: the consumer switch is dark by default, the programme grid, Finds and the people/plot scopes are untouched, a catalog card
+//  3. app.js with the controller wired in: the consumer switch ships on, a copy with the switch off still creates nothing, the programme grid, Finds and the people/plot scopes are untouched, a catalog card
 //     opens the canonical permalink and the return flow restores the catalog view.
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -16,8 +16,8 @@ const build=fs.readFileSync('build.mjs','utf8');
 const plain=value=>JSON.parse(JSON.stringify(value));
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 
-// ---- 0. the switch is dark and the page is wired for it ----------------------------------------------------------------------
-assert.match(moduleSource,/^ const CONSUMER=false;$/m,'the consumer switch ships off');
+// ---- 0. the switch ships on and the page is wired for it ----------------------------------------------------------------------
+assert.match(moduleSource,/^ const CONSUMER=true;$/m,'the consumer switch ships on');
 assert.equal((moduleSource.match(/CONSUMER=/g)||[]).length,1,'one switch, no second way to turn the surface on');
 assert.match(html,/<div class="catalog-switch" id="catalog-switch" role="group" aria-label="Где искать" hidden>/,'the mode switch is hidden in the markup');
 assert.match(html,/<section class="catalog-search" id="catalog-search" hidden /,'the catalog section is hidden in the markup');
@@ -32,10 +32,11 @@ for(const rule of ['.workspace.is-catalog .results>:not(#catalog-search)','.cata
 
 function load(consumer=true){
  const ctx=vm.createContext({URL,URLSearchParams,AbortController,Promise,Set,Map,JSON,Object,Array,String,Number,Date,Error,setTimeout,clearTimeout});
- vm.runInContext(moduleSource.replace('const CONSUMER=false;',`const CONSUMER=${consumer};`),ctx);
+ vm.runInContext(moduleSource.replace('const CONSUMER=true;',`const CONSUMER=${consumer};`),ctx);
  return vm.runInContext('CatalogSearch',ctx);
 }
 const CS=load(true);
+assert.equal(CS.CONSUMER,true);
 assert.equal(load(false).CONSUMER,false);
 
 // ---- 1. pure contract ----------------------------------------------------------------------------------------------------------
@@ -530,7 +531,7 @@ for(const rule of css.match(/[^{}]*\.workspace\.is-catalog[^{]*\{/g)||[])assert.
     if(text.includes('/api/catalog/film-id/'))return Promise.resolve({status:503,ok:false,json:async()=>({contract:'film-detail/1',verdict:'unavailable'}),headers:{get(){return null;}}});
     return Promise.resolve({ok:false,status:500,json:async()=>({}),headers:{get(){return null;}}});
    }});
-  vm.runInContext(AVAILABILITY_LIB+fs.readFileSync('public/return-home.js','utf8')+moduleSource.replace('const CONSUMER=false;',`const CONSUMER=${consumer};`)+'\n'+app.replace(/init\(\);\s*$/,''),ctx);
+  vm.runInContext(AVAILABILITY_LIB+fs.readFileSync('public/return-home.js','utf8')+moduleSource.replace('const CONSUMER=true;',`const CONSUMER=${consumer};`)+'\n'+app.replace(/init\(\);\s*$/,''),ctx);
   const run=code=>vm.runInContext(code,ctx);
   const films=`[{id:'lid1',title:'Жара',original:'Heat',year:1995,runtime:170,genres:['Драма'],directors:[],actors:[],shows:[],synopsis:''}]`;
   run(`films=${films};report={people:{directors:[],actors:[]},updatedAt:'2026-10-24T12:00:00Z',window:{from:${Date.parse('2026-10-21T12:00:00Z')},to:${Date.parse('2026-10-25T12:00:00Z')}}};enrichment={films:{}};urlReady=true`);

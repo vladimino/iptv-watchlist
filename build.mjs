@@ -8,7 +8,7 @@ assets['/return-home.js']={body:fs.readFileSync('public/return-home.js','utf8'),
 // AIR-433 (ADR 0114): the film availability lifecycle, one pure module for the browser and the Worker; the same source is scoped into the Worker bundle below.
 assets['/film-availability.js']={body:scoped('src/domain/film-availability.js','FilmAvailability'),type:'text/javascript'};
 assets['/status-footer.js']={body:fs.readFileSync('public/status-footer.js','utf8'),type:'text/javascript'};
-// AIR-935 (ADR 0243 S7): the Main catalog search consumer. Dark while `CatalogSearch.CONSUMER` is false; the programme page loads it before app.js.
+// AIR-935 (ADR 0243 S7): the Main catalog search consumer. Live while `CatalogSearch.CONSUMER` is true; the programme page loads it before app.js.
 assets['/catalog-search.js']={body:fs.readFileSync('public/catalog-search.js','utf8'),type:'text/javascript'};
 assets['/admin/actions']={body:fs.readFileSync('public/admin-actions.html','utf8'),type:'text/html'};
 // The guarded action demonstration: the pure contract, the in-memory fixture executor, the presentation layer, the panel and the page script. The Worker never runs them.

@@ -32,7 +32,7 @@ not from this page.
 The mechanisms differ, so they are separate owner GOs. Neither is granted by this page.
 Main and Admin search stay on their current code. This plan does not authorize registration.
 
-**Main consumer switch ([AIR-935](https://trello.com/c/QjnkoWUB)).** The Main consumer ships dark: `CatalogSearch.CONSUMER` in `public/catalog-search.js` is `false` (a code constant, not a Worker flag). While it is `false` the markup stays `hidden`, no controller is created and no request is sent, so the commit that adds the module changes no served behavior. Flipping it is a separate one-line commit under its own owner GO; rollback is flipping it back and redeploying. **The flip is not, by itself, the product acceptance of S7** (next section).
+**Main consumer switch ([AIR-935](https://trello.com/c/QjnkoWUB)).** `CatalogSearch.CONSUMER` in `public/catalog-search.js` is `true` (a code constant, not a Worker flag). While it is `true` the mode switch is shown, the controller is created and catalog reads go to `GET /api/catalog/search`. Rollback is flipping it back to `false` and redeploying. **The flip is not, by itself, the product acceptance of S7** (next section).
 
 ### Main consumer acceptance (AIR-935): what a flip does not prove
 
@@ -41,11 +41,11 @@ Everything below is for the day of a separate owner GO. This PR changes no data 
 | Question | Where it stands |
 | --- | --- |
 | Which title does the consumer show? | The title the reader returns: `ReadModel.displayTitles`, i.e. owner evidence, then `resolveFilmTitle` with its **active** policy `film_russian_first/v1` (`filmTitlePolicyId(ACTIVE_FILM_TITLE_POLICY)`, echoed as `titleResolver.version`). The consumer renders it as-is; `title_conflict` is shown as a conflict and `title_missing` as the labelled original, never a guessed title |
-| Is Russian-first active? | **Yes, as the Film selector.** `ACTIVE_FILM_TITLE_POLICY` is `FILM_TITLE_POLICY_RUSSIAN_FIRST` (`film_russian_first/v1`). Read, write, receipt, reconcile and index default to that constant. Main `CONSUMER` stays false. Stored projection and index rows of untouched Films stay on the previous unit until ordinary writers or a separately authorized bounded reconciliation converge them. ADR 0243 decision 2 makes Russian-first a prerequisite of the **product acceptance** of S7 |
-| What activates Main? | A separate owner-GO commit that sets `CatalogSearch.CONSUMER` true. That flip does not change the title policy. Owner overrides already outrank the automatic tier (owner > reviewed > automatic) |
+| Is Russian-first active? | **Yes, as the Film selector.** `ACTIVE_FILM_TITLE_POLICY` is `FILM_TITLE_POLICY_RUSSIAN_FIRST` (`film_russian_first/v1`). Read, write, receipt, reconcile and index default to that constant. Main `CONSUMER` is true. Stored projection and index rows of untouched Films stay on the previous unit until ordinary writers or a separately authorized bounded reconciliation converge them. ADR 0243 decision 2 makes Russian-first a prerequisite of the **product acceptance** of S7 |
+| What activates Main? | `CatalogSearch.CONSUMER` is true. That flip does not change the title policy. Owner overrides already outrank the automatic tier (owner > reviewed > automatic) |
 | Writer and index consistency | Name terms are rewritten by the owner write itself and by the writers of the inventory test (`tests/film-search-writer-inventory.mjs`); an index-only mismatch is a valid reconcile outcome. Consistency after a policy change is a reconcile and parity read under that slice's own GO |
 
-Acceptance steps, each a separate owner decision: (1) the Film title selector is `film_russian_first/v1`; deploy of that selector, stored-row convergence and Main `CONSUMER` stay separately gated; (2) a read-only check on the day that the deployed search and detail routes answer `film-search/1` and `film-detail/1` for a known Film; (3) the owner's look at the rendered «Весь каталог» surface on desktop and mobile with the switch on in a preview that serves the flipped constant; (4) the Main `CONSUMER` flip; (5) after use, the disposition of the temporary switch (a follow-up card, not a prerequisite of the offline work).
+Acceptance steps, each a separate owner decision: (1) the Film title selector is `film_russian_first/v1`; stored-row convergence stays separately gated; (2) a read-only check on the day that the deployed search and detail routes answer `film-search/1` and `film-detail/1` for a known Film; (3) the owner's look at the rendered «Весь каталог» surface on desktop and mobile after the Main `CONSUMER` deploy; (4) after use, the disposition of the temporary switch (a follow-up card, not a prerequisite of the offline work).
 
 ### Operation A — compatible registration (code deploy)
 
