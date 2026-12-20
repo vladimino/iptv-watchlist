@@ -356,7 +356,7 @@ async function ensureCatalogFilm(tmdb,{refresh=false}={}){
   }
   else catalogFilmReads.set(tmdb,{state:next.state,token:null,transient:true,at:Date.now()});
  }else catalogFilmReads.set(tmdb,{...next,token:null,askedRun});
- if(filmScreen&&routeTmdb(filmScreen)===tmdb)renderFilmShell();
+ if(filmScreenUsesCatalogTmdb(tmdb))renderFilmShell();
 }
 const typedFilmReads=new Map();
 function pageFromTyped(body){
@@ -411,6 +411,22 @@ function typedCurrent(id){const typed=typedFilmReads.get(id);if(!typed||typed.st
 function verifiedClaimValues(body,scheme){
  return new Set((body?.claims||[]).filter(item=>item&&item.scheme===scheme&&item.value!=null).map(item=>String(item.value)));
 }
+// The catalog overlay is keyed by TMDB digits. A `tmdb_<n>` route uses that n when the verdict claims it; a canonical
+// `film:` permalink uses the verdict's single trusted movie TMDB claim so both spellings of the same Film hydrate alike.
+function catalogOverlayTmdb(routeId,body){
+ const movies=verifiedClaimValues(body,'tmdb');
+ const route=routeTmdb(routeId);
+ if(route)return movies.has(route)?route:null;
+ if(movies.size!==1)return null;
+ const [only]=movies;
+ return TMDB_ROUTE_ID.test(only)?only:null;
+}
+function filmScreenUsesCatalogTmdb(tmdb){
+ if(!filmScreen||!tmdb)return false;
+ const body=typedCurrent(filmScreen)?.body;
+ if(body)return catalogOverlayTmdb(filmScreen,body)===tmdb;
+ return routeTmdb(filmScreen)===tmdb;
+}
 function sameCanonicalFilm(film,body){
  if(!film||!body||(body.verdict!=='found'&&body.verdict!=='redirected')||typeof body.filmId!=='string')return false;
  if(String(film.id)===body.filmId)return true;
@@ -435,7 +451,6 @@ function typedFilmView(id){
 // already hold, or the permanent catalog read. `status` is never "missing" while a source is still loading.
 function resolveFilm(routeId){
  const id=String(routeId??'');
- const tmdb=routeTmdb(id);
  const settled=programmeReady||programmeRefreshError||(films||[]).length>0;
  if(!id)return {film:null,source:null,status:settled?'missing':'loading'};
  if(!acceptsTypedDetail(id)){const local=(films||[]).find(item=>String(item.id)===id);return local?{film:local,source:'programme',status:'ready'}:{film:null,source:null,status:'missing'};}
@@ -451,14 +466,14 @@ function resolveFilm(routeId){
  if(matches.length===1)return overlay(matches[0],'programme',String(matches[0].id)!==id);
  const held=(findsSource.films||[]).find(item=>sameCanonicalFilm(item,body));
  if(held&&findsFresh())return overlay(catalogPageFilm(held),'catalog');
- const movies=verifiedClaimValues(body,'tmdb');
- if(tmdb&&movies.has(tmdb)){
-  const cached=catalogFilmReads.get(tmdb);
-  if(!cached||cached.state==='loading')ensureCatalogFilm(tmdb);
-  else if(cached.state==='found'&&cached.film&&String(cached.film.tmdbId)===tmdb){
+ const overlayTmdb=catalogOverlayTmdb(id,body);
+ if(overlayTmdb){
+  const cached=catalogFilmReads.get(overlayTmdb);
+  if(!cached||cached.state==='loading')ensureCatalogFilm(overlayTmdb);
+  else if(cached.state==='found'&&cached.film&&String(cached.film.tmdbId)===overlayTmdb){
    const run=report?.runId??null;
-   if(run&&cached.programmeRunId&&cached.programmeRunId!==run&&cached.askedRun!==run&&!cached.refreshing&&settled)ensureCatalogFilm(tmdb,{refresh:true});
-   if(cached.mirror&&!cached.refreshing&&settled&&Date.now()-(cached.at||0)>15000)ensureCatalogFilm(tmdb,{refresh:true});
+   if(run&&cached.programmeRunId&&cached.programmeRunId!==run&&cached.askedRun!==run&&!cached.refreshing&&settled)ensureCatalogFilm(overlayTmdb,{refresh:true});
+   if(cached.mirror&&!cached.refreshing&&settled&&Date.now()-(cached.at||0)>15000)ensureCatalogFilm(overlayTmdb,{refresh:true});
    return overlay(catalogPageFilm(cached.film),'catalog');
   }
  }
@@ -1556,8 +1571,13 @@ function filmHistoryBody(){
   +(filmHistory.truncated?'<p class="history-warn" role="status">Показана только начальная часть длинной истории.</p>':'')
   +list+(notes?`<details class="history-notes"><summary>Ограничения данных</summary><ul>${notes}</ul></details>`:'');
 }
+function historyFilmIdValid(id){
+ const value=String(id??'');
+ if(/^film:[\x21-\x7e]{1,200}$/.test(value))return true;
+ return /^[a-zA-Z0-9_-]{1,80}$/.test(value);
+}
 function filmHistorySection(film){
- const id=String(film.id),valid=/^[a-zA-Z0-9_-]{1,80}$/.test(id),mine=filmHistory.filmId===id;
+ const id=String(film.id),valid=historyFilmIdValid(id),mine=filmHistory.filmId===id;
  const head='<h2 tabindex="-1">История</h2>';
  if(!valid)return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">История недоступна для этого идентификатора</p></section>`;
  if(!mine||filmHistory.status==='idle')return `<section class="film-section film-history" aria-label="История">${head}<p class="film-missing">Прогнозы, изменения оценки и просмотры из Diary в одной хронологии.</p><button type="button" class="history-action" data-history-action="open">Показать историю</button></section>`;

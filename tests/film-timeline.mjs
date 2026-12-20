@@ -212,8 +212,13 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
 // An id the API would refuse: no request, a plain message.
 requests.length=0;run(`filmScreen='bad.id';renderFilmShell()`);
 assert.match(text(),/История недоступна для этого идентификатора/);assert.doesNotMatch(html(),/data-history-action/);assert.equal(requests.length,0);
+{
+ const section=run("filmHistorySection({id:'film:20o6'})");
+ assert.match(section,/data-history-action="open"/,'a canonical film: id with a colon is a valid history key');
+ assert.doesNotMatch(section,/История недоступна для этого идентификатора/);
+}
 
 // The click handler on the film screen routes the history buttons.
 assert.match(fs.readFileSync('public/app.js','utf8'),/closest\?\.\('\[data-history-action\]'\)/);
 assert.match(fs.readFileSync('public/index.html','utf8'),/<div id="film-screen-score"><\/div>\s*<div id="film-screen-history"><\/div>/);
-console.log('Film timeline: on-demand read, prediction → viewing → rating order, current markers, snapshot rationale, Diary day without time shift, Diary-dated rating, day counts and lower bounds, unknown re-watch, rating at entry kept apart, other lid never shown, TMDB id, identity disagreement, unlinked, missing and unreadable Diary, long history folding, 409 restart without duplicates, errors contained, stale answers dropped, invalid id, legacy log wording for every before/after combination passed');
+console.log('Film timeline: on-demand read, prediction → viewing → rating order, current markers, snapshot rationale, Diary day without time shift, Diary-dated rating, day counts and lower bounds, unknown re-watch, rating at entry kept apart, other lid never shown, TMDB id, identity disagreement, unlinked, missing and unreadable Diary, long history folding, 409 restart without duplicates, errors contained, stale answers dropped, invalid id, film: history id accepted, legacy log wording for every before/after combination passed');

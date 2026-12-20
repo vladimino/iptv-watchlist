@@ -123,6 +123,8 @@ assert.doesNotMatch(card,/<img src=x/,'no raw markup from a title');
 assert.doesNotMatch(card,/onerror=alert\(1\)>/);
 assert.match(card,/&lt;img src=x onerror=alert\(1\)&gt;&quot;&#39;&amp;/);
 assert.match(card,/<a class="film-open" href="\/film\/film%3Ax" data-film-id="film:x">/,'the card is a real link to the canonical permalink');
+assert.equal(CS.filmLink('film:20o6'),'/film/film%3A20o6','catalog search emits the encoded film: permalink');
+assert.notEqual(CS.filmLink('film:20o6'),'/film/tmdb_8292','search never rewrites a film: id to a tmdb_ alias');
 assert.match(card,/<article class="movie-card catalog-card" data-film-id="film:x">/);
 assert.match(card,/<img class="poster" src="https:\/\/p\/x\.jpg"/);
 assert.match(CS.cardHTML({type:'film',key:'film:y',item:filmItem('film:y',{poster:'javascript:alert(1)',year:1999})}),/class="poster no-poster"[^>]*>1999</,'an unsafe poster is not rendered');
