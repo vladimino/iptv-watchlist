@@ -1,5 +1,7 @@
 # Letterboxd claim backfill: read-only preflight, L3 plan and readback (owner approval required)
 
+> **Retired operator (owner decision 20 December 2026, [AIR-971](https://trello.com/c/z5CFPMnS)).** The one-off backfill was applied once on 21 November 2026 ([evidence](../evidence/d1-migration/air-559-letterboxd-claim-backfill-2026-11-21.md)); the producer path stays active. The MCP tool `letterboxd_claim_backfill` named below was removed from the registry, so the `dry_run`, `apply` and readback steps here can no longer be called. `src/letterboxd-claim-backfill.js` keeps only the read-only cohort derivation used by the offline preflight scripts. The sections are kept as the historical record and as the plan to reuse if a new, separately approved delivery is ever made.
+
 Applies to the module `src/canonical-letterboxd-claim.js`, whose producer is active from the AIR-559 activation PR on ([ADR 0184](../adr/0184-ratings-confirmed-letterboxd-claim-on-existing-film.md), Accepted). Nothing here authorizes a production write: the backfill is an L3 operation under [authorization and escalation](../process/authorization-and-escalation.md) and needs an owner-approved plan before it runs, even for a handful of rows.
 
 ## Activation of the producer path

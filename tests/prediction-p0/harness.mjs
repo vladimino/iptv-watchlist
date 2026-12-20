@@ -350,7 +350,7 @@ export const RETIREMENT_INVENTORY=Object.freeze([
  {id:'queue_document',row:'prediction_queue document and its builders',patterns:['prediction-queue.json','buildPredictionQueue','refreshPredictionQueue','mutatePredictionQueue','readQueueHead','settleQueueFilms','guardedSettle','queueAdvanceGate']},
  {id:'queue_writers',row:'queue writers',patterns:['reconcilePredictionOrdering','queue/reconcile','manual_reconcile','resolver_checkpoint','profile_updated','epg_scan']},
  {id:'peReconcileQueue',row:'peReconcileQueue',patterns:['peReconcileQueue'],verifiedAbsent:true},
- {id:'queue_tools',row:'MCP and API queue tools',patterns:['prediction_queue_overview','prediction_film_diagnostics','prediction_pending','prediction_hot_parity','enrichment_queue','queueStatus']},
+ {id:'queue_tools',row:'MCP and API queue tools',patterns:['prediction_queue_overview','prediction_film_diagnostics','prediction_pending','enrichment_queue','queueStatus']},
  {id:'limbo_reader',row:'limbo direct read of the queue mirror',patterns:['enrichment/prediction-queue.json']},
  {id:'recovery_overlay',row:'recovery overlay as a queue input',patterns:['queueRecoveryCandidates']},
  {id:'mutable_mirrors',row:'mutable R2 mirrors',patterns:['mirror(','predictions.json','fingerprint.json']},

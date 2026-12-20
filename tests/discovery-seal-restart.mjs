@@ -1,4 +1,4 @@
-// ADR 0092: an unfinished ledger seal is durable state. A new epg_sync_start must neither replace the run that names it
+// ADR 0092: an unfinished ledger seal is durable state. A new `POST /api/sync/start` must neither replace the run that names it
 // (whatever its age) nor start a run that cannot continue the D1 job. Local sqlite stand-in; nothing calls production.
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';

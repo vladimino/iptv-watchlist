@@ -165,9 +165,6 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   const pic=await picture();
   return {slices:slicesOf(pic),pendingCount:pic.eligible,frontier:frontierOf(pic)};
  }
- function hotParity(nowMs){
-  return {schemaVersion:1,verdict:'not_applicable',reasons:['legacy_only_cutover_parity'],classification:'legacy_only',oracle:false,atomic:false,queueRead:false,cutoff:iso(nowMs),elapsedMs:0};
- }
 
  async function retryByIds(ids){
   const out=new Map();
@@ -457,5 +454,5 @@ export function createComputedDiagnostics({db,facade,planner,context,resolveFilm
   return {computed:true,byStoredId,extras,version,counts:{provenEligible:pic.proven,eligible:pic.eligible,unclassified:pic.unclassified,deferred:pic.retry.deferred,exhausted:pic.retry.exhausted,recoveryWaiting:pic.recoveryWaiting,staged:pic.held,nextRetryAt:pic.retry.nextRetryAt},sample:[],sampleFrontier:[],frontier:frontierOf(pic)};
  }
 
- return {operation,status,footerFacts,counts,monitorInputs,hotParity,filmFacts,pending,healthOverlay,limboOverlay,categoryOfTier:CATEGORY_OF_TIER};
+ return {operation,status,footerFacts,counts,monitorInputs,filmFacts,pending,healthOverlay,limboOverlay,categoryOfTier:CATEGORY_OF_TIER};
 }

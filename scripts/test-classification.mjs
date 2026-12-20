@@ -329,9 +329,6 @@ export const FILES={
  "letterboxd-claim-activation-rehearsal.mjs": {
   "suite": "core"
  },
- "letterboxd-claim-backfill.mjs": {
-  "suite": "core"
- },
  "canonical-letterboxd-claim.mjs": {
   "suite": "core"
  },
@@ -2064,9 +2061,6 @@ export const FILES={
  "film-detail-route.mjs": {
   "suite": "core"
  },
- "film-search-backfill.mjs": {
-  "suite": "core"
- },
  "film-search-parity-roundtrips.mjs": {
   "suite": "core"
  },
@@ -2218,8 +2212,6 @@ export const FILES={
   "suite": "core"
  },
  "film-localization-reconciler-index.mjs": {
-  "suite": "core"
- }, "film-localization-repair.mjs": {
   "suite": "core"
  },
  "film-person-gate-reuse.mjs": {
@@ -3032,11 +3024,6 @@ export const FILES={
  },
  "prediction-queue-cas.mjs": {
   "suite": "core"
- },
- "prediction-hot-parity.mjs": {
-  "suite": "split",
-  "kind": "performance",
-  "note": "Match, mismatch, degraded, unknown, read-only and the window edge stay in core on 48 films. The same checks on 3,200 films, with the statement measurement, are nightly."
  },
  "prediction-hot-reconcile-same-generation.mjs": {
   "suite": "split",

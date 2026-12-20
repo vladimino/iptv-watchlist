@@ -141,13 +141,6 @@ function world(routeMode='film_id',contextValue=CONTEXT){
  assert.equal(missing.found,false);
  assert.equal(missing.lane,'unknown');
  assert.equal(missing.eligibleNow,null);
- const parityTexts=texts.length;
- const parity=reader.hotParity(NOW);
- assert.equal(parity.verdict,'not_applicable');
- assert.deepEqual(parity.reasons,['legacy_only_cutover_parity']);
- assert.equal(parity.classification,'legacy_only');
- assert.equal(parity.queueRead,false);
- assert.equal(texts.length,parityTexts,'hot parity reads no queue and no table');
 }
 
 {

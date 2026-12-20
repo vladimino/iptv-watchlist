@@ -65,7 +65,7 @@ assert.equal(body.id,1);
 assert.equal(body.result.protocolVersion,'2025-11-25');
 assert.deepEqual(body.result.capabilities,{tools:{listChanged:true}});
 assert.equal(body.result.serverInfo.name,'iptv-watchlist-probe');
-assert.match(body.result.instructions,/probe_read and probe_echo/);
+assert.match(body.result.instructions,/probe_read only tests the connection/);
 assert.match(body.result.instructions,/legacy one-film runner v5 \(prediction_start, prediction_next, prediction_submit, prediction_validate\) is retired \(ADR 0167\)/,'the instructions name the retired tools only as retired');
 assert.doesNotMatch(body.result.instructions,/prediction_next returns|then prediction_submit|prediction_start uses/,'no v5 call instruction remains');
 assert.equal((await result(rpc(2,'initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'c',version:'1'}}))).protocolVersion,'2025-06-18');
@@ -76,17 +76,14 @@ response=await mcp({jsonrpc:'2.0',method:'notifications/initialized'});
 assert.equal(response.status,202);assert.equal(await response.text(),'');
 assert.deepEqual(await result(rpc(6,'ping')),{});
 
-// Tool discovery keeps the two probes read-only. Domain tools are covered in tests/mcp-tools.mjs.
+// Tool discovery keeps the probe read-only. Domain tools are covered in tests/mcp-tools.mjs.
 const {tools}=await result(rpc(7,'tools/list'));
-assert.deepEqual(tools.map(tool=>tool.name),['probe_read','probe_echo','feature_flags','epg_status','epg_pipeline_status','enrichment_schema','enrichment_profile','enrichment_runner','enrichment_queue','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_batch_validate','prediction_pending','prediction_hot_parity','film_search_backfill','film_localization_diagnose','prediction_batch_manifest','epg_sync_start','epg_sync_step','ratings_sync_status','prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','watchlist_membership_operator','letterboxd_claim_backfill','producer_chain_operator','film_localization_repair']);
-const probes=tools.filter(tool=>tool.name.startsWith('probe_'));
-for(const tool of probes){
+assert.deepEqual(tools.map(tool=>tool.name),['probe_read','feature_flags','epg_status','epg_pipeline_status','enrichment_schema','enrichment_profile','enrichment_runner','enrichment_queue','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_batch_validate','prediction_pending','film_localization_diagnose','prediction_batch_manifest','ratings_sync_status','prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','watchlist_membership_operator','producer_chain_operator']);
+for(const tool of tools.filter(tool=>tool.name==='probe_read')){
  assert.equal(tool.inputSchema.type,'object');assert.equal(tool.inputSchema.additionalProperties,false);
  assert.deepEqual(tool.annotations,{readOnlyHint:true,destructiveHint:false,idempotentHint:true,openWorldHint:false});
 }
 assert.deepEqual(tools[0].inputSchema.properties,{});
-assert.deepEqual(tools[1].inputSchema.required,['text']);
-assert.equal(tools[1].inputSchema.properties.text.maxLength,200);
 
 // probe_read returns a fixed diagnostic report without identity data.
 let call=await result(rpc(8,'tools/call',{name:'probe_read',arguments:{}}));
@@ -100,21 +97,10 @@ assert.doesNotMatch(JSON.stringify(call),/owner@example\.test|owner-identity/);
 assert.equal((await result(rpc(9,'tools/call',{name:'probe_read'}))).structuredContent.status,'ok');
 assert.equal((await result(rpc(10,'tools/call',{name:'probe_read',arguments:{key:'programme.json'}}))).isError,true);
 
-// probe_echo round-trips through a real MCP HTTP POST.
-const sample='Привет, MCP 👋';
-call=await result(rpc(11,'tools/call',{name:'probe_echo',arguments:{text:sample}}));
-assert.deepEqual(call.content,[{type:'text',text:sample}]);
-assert.deepEqual(call.structuredContent,{echo:sample,length:13});
-assert.equal((await result(rpc(12,'tools/call',{name:'probe_echo',arguments:{text:'😀'.repeat(200)}}))).structuredContent.length,200);
-for(const args of [{},{text:''},{text:'x'.repeat(201)},{text:42},{text:'ok',store:true}]){
- call=await result(rpc(13,'tools/call',{name:'probe_echo',arguments:args}));
- assert.equal(call.isError,true);assert.equal(call.structuredContent,undefined);
-}
-
 // JSON-RPC protocol errors.
 await expectError(await mcp(rpc(14,'tools/call',{name:'sync_start',arguments:{}})),200,-32602);
 await expectError(await mcp(rpc(15,'tools/call',{})),200,-32602);
-await expectError(await mcp(rpc(16,'tools/call',{name:'probe_echo',arguments:['x']})),200,-32602);
+await expectError(await mcp(rpc(16,'tools/call',{name:'probe_read',arguments:['x']})),200,-32602);
 await expectError(await mcp(rpc(17,'tools/call',['probe_read'])),200,-32602);
 body=await expectError(await mcp(rpc(18,'resources/list')),200,-32601);assert.equal(body.id,18);
 
@@ -129,12 +115,12 @@ assert.deepEqual(await result(rpc(22,'ping'),{headers:{Accept:'application/json'
 body=await expectError(await mcp(rpc(23,'tools/list'),{headers:{'MCP-Protocol-Version':'2026-07-28'}}),400,-32600);
 assert.equal(body.id,23);assert.match(body.error.message,/2025-11-25, 2025-06-18/);
 await expectError(await mcp({jsonrpc:'2.0',method:'notifications/initialized'},{headers:{'MCP-Protocol-Version':'1999-01-01'}}),400,-32600);
-for(const message of [rpc(231,'tools/list'),rpc(232,'tools/call',{name:'probe_echo',arguments:{text:'no version'}}),rpc(233,'ping'),{jsonrpc:'2.0',method:'notifications/initialized'}]){
+for(const message of [rpc(231,'tools/list'),rpc(232,'tools/call',{name:'probe_read',arguments:{}}),rpc(233,'ping'),{jsonrpc:'2.0',method:'notifications/initialized'}]){
  body=await expectError(await mcp(message,{headers:{'MCP-Protocol-Version':undefined}}),400,-32600);
  assert.equal(body.id,message.id??null);assert.match(body.error.message,/^Missing MCP-Protocol-Version header/);
 }
 assert.equal((await result(rpc(234,'tools/call',{name:'probe_read'}),{headers:{'MCP-Protocol-Version':'2025-06-18'}})).structuredContent.protocolVersion,'2025-06-18');
-await expectError(await mcp(rpc(24,'tools/call',{name:'probe_echo',arguments:{text:'x'.repeat(70*1024)}})),413,-32000);
+await expectError(await mcp(rpc(24,'tools/call',{name:'probe_read',arguments:{text:'x'.repeat(70*1024)}})),413,-32000);
 for(const method of ['GET','DELETE']){
  response=await mcp(undefined,{method});
  await expectError(response,405,-32000);assert.equal(response.headers.get('Allow'),'POST');
@@ -166,7 +152,7 @@ const denied=[
  ['unknown key id',{jwt:await accessJwt({header:{kid:'kid-unknown'}})}],
 ];
 for(const [label,options] of denied){
- response=await mcp(rpc(27,'tools/call',{name:'probe_echo',arguments:{text:'must not run'}}),options);
+ response=await mcp(rpc(27,'tools/call',{name:'probe_read',arguments:{}}),options);
  assert.equal(response.status,403,label);
  assert.deepEqual(await response.json(),{jsonrpc:'2.0',id:null,error:{code:-32001,message:'Forbidden'}},label);
 }
@@ -202,24 +188,6 @@ assert.equal((await result(rpc(30,'tools/call',{name:'epg_workflow_rollover',arg
 assert.equal(epgRolloverCalls,1,'a valid owner assertion reaches it');
 delete context.handleEpgRolloverTool;
 assert.match((await result(rpc(31,'tools/call',{name:'epg_workflow_rollover',arguments:{mode:'dry_run'}}))).content[0].text,/unavailable/);
-// AIR-559: the owner-only Letterboxd claim backfill operator sits behind the same Access gate; a denied caller never reaches it, a foreign argument (a lid, a movie id, SQL, a URL) is refused first, and a missing operator is unavailable.
-let claimBackfillCalls=0;context.LetterboxdClaimBackfill={handleLetterboxdClaimBackfillTool:async()=>{claimBackfillCalls++;return {status:200,body:{ok:true}};}};
-for(const [label,options] of denied){
- for(const args of [{mode:'dry_run'},{mode:'apply',confirmGo:true,requestId:'denied-request-1',expectedFilmPersonGeneration:2,expectedRatingsGeneration:3,expectedProgrammeRunId:'run',expectedPublicationGeneration:4,expectedWatchlistGeneration:5,expectedCount:1,expectedDigest:'a'.repeat(64)}]){
-  response=await mcp(rpc(28,'tools/call',{name:'letterboxd_claim_backfill',arguments:args}),options);
-  assert.equal(response.status,403,'claim backfill '+label);
- }
-}
-assert.equal(claimBackfillCalls,0,'no denied claim backfill call reaches the operator');
-for(const foreign of [{lid:'AAA1'},{tmdb:'1'},{filmId:'film:tmdb:1'},{sql:'select 1'},{url:'https://example.com'},{pairs:[{lid:'AAA1',tmdb:'1'}]},{key:'letterboxd/facts/links.json'}])
- assert.equal((await result(rpc(29,'tools/call',{name:'letterboxd_claim_backfill',arguments:{mode:'dry_run',...foreign}}))).isError,true,'a foreign argument is refused before the operator: '+Object.keys(foreign));
-assert.equal(claimBackfillCalls,0);
-assert.equal((await result(rpc(30,'tools/call',{name:'letterboxd_claim_backfill',arguments:{mode:'dry_run'}}))).structuredContent.ok,true);
-assert.equal(claimBackfillCalls,1,'a valid owner assertion reaches it');
-assert.equal((await result(rpc(30,'tools/call',{name:'letterboxd_claim_backfill',arguments:{}}))).structuredContent.ok,true,'an omitted mode is valid (the operator answers dry_run)');
-assert.equal(claimBackfillCalls,2);
-delete context.LetterboxdClaimBackfill;
-assert.match((await result(rpc(31,'tools/call',{name:'letterboxd_claim_backfill',arguments:{mode:'dry_run'}}))).content[0].text,/unavailable/);
 // AIR-572: the owner-only Watchlist membership operator sits behind the same Access gate: an unauthenticated or wrong caller never reaches it (so it cannot write), a foreign argument (a Film id, a lid, SQL, a URL) is
 // refused first, a valid owner call reaches it, and a missing operator is unavailable.
 let membershipOperatorCalls=0;context.handleWatchlistMembershipOperatorTool=async()=>{membershipOperatorCalls++;return {status:200,body:{ok:true}};};
@@ -275,4 +243,4 @@ assert.equal(certRequests.get(TEAM+'/cdn-cgi/access/certs'),1);
 assert.deepEqual(unexpectedRequests,[]);
 assert.deepEqual(bucketAccess,[]);
 assert.match(fs.readFileSync('build.mjs','utf8'),/src\/mcp\.js[\s\S]*src\/worker\.js/);
-console.log('MCP: initialize negotiation, initialized notification, tools/list, probe_read and probe_echo over HTTP POST, tool and JSON-RPC validation, transport errors, Access JWT signature/audience/issuer/expiry/identity checks, fail-closed configuration, key caching and no R2 or extra network access passed');
+console.log('MCP: initialize negotiation, initialized notification, tools/list, probe_read over HTTP POST, tool and JSON-RPC validation, transport errors, Access JWT signature/audience/issuer/expiry/identity checks, fail-closed configuration, key caching and no R2 or extra network access passed');

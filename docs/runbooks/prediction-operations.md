@@ -216,14 +216,9 @@ Discovery can add shows to the published EPG generation without a new `programme
 
 Diagnose a suspected stale ranking read-only: compare `prediction_queue_overview` `hotRemaining` with the completed programme's films in the window, and read the writer's log line `prediction_ordering_reconcile` of the last hourly ticks (Workers Observability, `dry: true`): `rebuilt` with its `cause`, `current`, `skipped` with `reason` (`busy` and `busy_at_write`: a start or commit held the lease; `not_current`, `not_same_generation`, `unverified_basis` and `shows_signature_unreadable`: the start's job; `candidate_unverified`, `candidate_basis_changed` and `candidate_not_current`: the rebuilt candidate was refused and nothing was written, usually a signature read that failed during the build; `contended`: five lost compare-and-swaps), `failed` with a `code`. `attempts` appears after a retry. Do not run a manual reconcile POST for this; the next free hourly tick, or the 90-minute bound of the start, performs the rebuild.
 
-## Hot queue parity check
+## Hot queue parity check (retired)
 
-Use `prediction_hot_parity` ([contract](../reference/api/prediction-diagnostics.md#hot-queue-parity)) when the hot lane of the queue may not reflect what is on air, for example after Discovery assignments in a generation, a window edge or a generation rollover. It is read-only and owner-only, and it reads the whole catalog, so call it occasionally, never in a loop and never to decide a start.
-
-1. Read `verdict` first. `match`: nothing to do. `degraded` with `window_transition_deferred`: the accepted 15-minute rate cap; after the cap the next free hourly ordering tick rebuilds (or the next natural start once the queue is older than 90 minutes, ADR 0204). `degraded` with `generation_rollover_pending`: the queue waits for its own refresh on the new generation. `mismatch`: read `reasons` and `diff.causes`; `shows_signature_changed` and `window_transition` are cured by the next free hourly ordering tick or, past 90 minutes, by the next natural start (AIR-588, ADR 0204), `no_longer_outstanding` and `absent_from_queue` that persist across two natural starts are a finding to record. `unknown`: say so; it proves nothing, so repeat later or read the named source.
-2. A repeated `unknown` of the same reason (for example `shows_changed_during_read` while Discovery assigns continuously) is not a failure of the queue; retry between chunks.
-3. Record the verdict, `generation`, `cutoff`, `evaluated.films` and `elapsedMs` in the card or evidence. Do not report `expected.hotOutstanding` as a verified count when the verdict is `unknown` or `degraded`.
-4. Do not respond with a manual `queue/reconcile` POST, a lease reset, a retry reset, a Scheduled Task edit or a model call. The hourly ordering writer and the natural start are the repair paths; a mismatch that outlives both (more than 90 minutes on a generation that owes ordering drift) is a code finding.
+The `prediction_hot_parity` tool and this check were retired by [AIR-971](https://trello.com/c/z5CFPMnS) (owner decision 20 December 2026). Diagnose a suspected stale ranking with `prediction_queue_overview` and `prediction_pending` as above; no manual `queue/reconcile` POST, lease reset, retry reset or Scheduled Task change is a response to it.
 
 ## Prediction Event visibility adapter (AIR-786, inert)
 

@@ -54,6 +54,10 @@ async function tool(environment,name,args,{assertion=jwt,execution={waitUntil(){
  const body=await response.json();
  return {response,body};
 }
+async function httpPost(environment,route,body,{execution={waitUntil(){}}}={}){
+ const response=await context.worker.fetch(new Request(SITE+route,{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json','Cf-Access-Jwt-Assertion':jwt},body:JSON.stringify(body)}),environment,execution);
+ return {status:response.status,body:await response.json()};
+}
 function store(){
  const records=new Map(),etags=new Map();let revision=0;
  const bucket={records,async get(key){return records.has(key)?{etag:etags.get(key),json:async()=>structuredClone(records.get(key))}:null},async put(key,value,options={}){const condition=options.onlyIf;if(condition?.etagDoesNotMatch==='*'&&records.has(key)||condition?.etagMatches&&condition.etagMatches!==etags.get(key))return null;records.set(key,JSON.parse(value));etags.set(key,String(++revision));return {etag:etags.get(key)};},async list({prefix=''}={}){return {objects:[...records.keys()].filter(key=>key.startsWith(prefix)).sort().map(key=>({key})),truncated:false};}};
@@ -95,8 +99,6 @@ assert.equal((await tool(env(),'enrichment_profile',{})).body.result.isError,tru
 
 const forbidden=[
  ['epg_status',{key:'programme.json'}],
- ['epg_sync_start',{url:'https://evil.example/guide.xml'}],
- ['epg_sync_step',{runId:'run-1',chunks:12}],
  ['prediction_batch_start',{trigger:'scheduled',scope:'watchlist_all',mode:'queued'}],
  ['prediction_batch_start',{trigger:'scheduled',batchSize:100}],
  ['prediction_batch_start',{trigger:'scheduled',key:'enrichment/x'}],
@@ -132,8 +134,6 @@ const forbidden=[
  ['prediction_pending',{limit:100}],
  ['prediction_pending',{limit:1,cursor:'not-a-cursor'}],
  ['prediction_pending',{limit:1,prefix:'enrichment/'}],
- ['prediction_hot_parity',{key:'enrichment/prediction-queue.json'}],
- ['prediction_hot_parity',{now:1}],
  ['film_localization_diagnose',{limit:5}],
  ['film_localization_diagnose',{after:'person:x'}],
  ['film_localization_diagnose',{after:'film:'+'x'.repeat(200)}],
@@ -157,7 +157,9 @@ for(const [name,args] of forbidden){
  assert.deepEqual(fetches.filter(url=>url!==TEAM+'/cdn-cgi/access/certs'),[],name);
 }
 // AIR-452 (ADR 0167): the retired one-film v5 tools are unknown tools. A call is a JSON-RPC error, not a tool result, and reads or writes nothing, with or without arguments.
-const RETIRED_TOOLS=[['prediction_start',{trigger:'scheduled'}],['prediction_next',{runId:'run-1'}],['prediction_submit',{runId:'run-1',items:[{filmId:'film-1',failure:{kind:'parse_error'}}]}],['prediction_validate',{prediction:{}}]];
+const RETIRED_TOOLS=[['prediction_start',{trigger:'scheduled'}],['prediction_next',{runId:'run-1'}],['prediction_submit',{runId:'run-1',items:[{filmId:'film-1',failure:{kind:'parse_error'}}]}],['prediction_validate',{prediction:{}}],
+ // AIR-971: tools removed from the registry are unknown too, rejected before any handler.
+ ['probe_echo',{text:'x'}],['film_localization_repair',{mode:'preflight'}],['epg_sync_start',{}],['epg_sync_step',{runId:'run-1'}],['film_search_backfill',{mode:'status'}],['letterboxd_claim_backfill',{mode:'dry_run'}],['prediction_hot_parity',{}]];
 for(const [name,args] of RETIRED_TOOLS){
  const touched=[],environment={BUCKET:{async get(key){touched.push('get '+key);return null;},async put(key){touched.push('put '+key);return {etag:'1'};},async head(key){touched.push('head '+key);return null;},async list(){touched.push('list');return {objects:[],truncated:false};},async delete(key){touched.push('delete '+key);}},MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
  for(const given of [args,{}]){
@@ -185,9 +187,8 @@ for(const route of ['start','next','submit']){
  assert.equal(refused.body.result.isError,true);assert.match(refused.body.result.content[0].text,/over the 57344 byte limit of one call/);assert.match(refused.body.result.content[0].text,/Nothing was submitted: split the group/);assert.equal(environment.BUCKET.objects.size,0,'nothing was read or written');
  const fits=await tool(env(),'prediction_batch_submit',{taskId:'task00',runId:'run-1',epoch:1,items:big.slice(0,3)});assert.ok(!/byte limit of one call/.test(JSON.stringify(fits.body.result.content)),'a smaller group passes the size check and reaches the Worker');
 }
-const mismatch=await tool(env(),'epg_sync_step',{runId:'missing-run'});
-assert.deepEqual(domain(mismatch.body.result),{status:409,body:{error:'Run id mismatch'}});
-assert.equal(mismatch.body.result.isError,true);
+const mismatch=await httpPost(env(),'/api/sync/metadata',{runId:'missing-run'});
+assert.deepEqual(mismatch,{status:409,body:{error:'Run id mismatch'}});
 const unknown=await tool(env(),'prediction_complete',{taskId:'task00',runId:'missing-run'});
 assert.equal(unknown.body.result.structuredContent.httpStatus,404);
 assert.equal(unknown.body.result.isError,true);
@@ -216,9 +217,9 @@ assert.equal(tools.find(item=>item.name==='enrichment_status').annotations.readO
 // AIR-452: the retired v5 tools are not listed; every batch v2 tool and the shared heartbeat and completion stay.
 const toolNames=tools.map(item=>item.name);
 for(const name of ['prediction_start','prediction_next','prediction_submit','prediction_validate'])assert.ok(!toolNames.includes(name),name+' is retired');
-for(const name of ['prediction_batch_start','prediction_batch_manifest','prediction_batch_validate','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete','enrichment_schema','enrichment_runner','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_pending','prediction_hot_parity'])assert.ok(toolNames.includes(name),name+' stays');
+for(const name of ['prediction_batch_start','prediction_batch_manifest','prediction_batch_validate','prediction_batch_hold','prediction_batch_submit','prediction_heartbeat','prediction_complete','enrichment_schema','enrichment_runner','enrichment_status','prediction_queue_overview','prediction_film_diagnostics','prediction_pending'])assert.ok(toolNames.includes(name),name+' stays');
 assert.equal(new Set(toolNames).size,toolNames.length,'each tool is listed once');
-for(const name of ['prediction_queue_overview','prediction_film_diagnostics','prediction_batch_validate','prediction_pending','prediction_hot_parity','prediction_batch_manifest']){
+for(const name of ['prediction_queue_overview','prediction_film_diagnostics','prediction_batch_validate','prediction_pending','prediction_batch_manifest']){
  assert.equal(tools.find(item=>item.name===name).annotations.readOnlyHint,true,name);
  assert.equal(tools.find(item=>item.name===name).annotations.destructiveHint,false,name);
  assert.equal(tools.find(item=>item.name===name).annotations.openWorldHint,false,name);
@@ -244,12 +245,11 @@ for(const [name,args] of [
  assert.equal(environment.BUCKET.objects.size,0,name+' refused before any storage access');
 }
 assert.ok(!(await tool(env(),'prediction_batch_start',{trigger:'scheduled',dryRun:true})).body.result.content[0].text.includes('"taskId" is required'),'a scheduled dry run needs no label');
-for(const name of ['epg_sync_start','epg_sync_step','prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','letterboxd_claim_backfill','film_localization_repair','film_search_backfill']){
+for(const name of ['prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover']){
  assert.equal(tools.find(item=>item.name===name).annotations.readOnlyHint,false,name);
 }
 // AIR-537: the owner-only Film/Person prepared-to-open operator is retired; neither the listing nor the instructions may name it.
 assert.equal(tools.some(item=>item.name==='film_person_open_handoff'),false,'film_person_open_handoff is not listed');
-assert.equal(tools.find(item=>item.name==='epg_sync_step').annotations.openWorldHint,true);
 const faultSchema=tools.find(item=>item.name==='prediction_complete').inputSchema.properties.fault;
 assert.equal(faultSchema.type,'object');
 assert.equal(faultSchema.additionalProperties,false);
@@ -259,28 +259,28 @@ const background=[];
 const execution={waitUntil(work){background.push(Promise.resolve(work));},exports:{DiscoveryContinuation:{async fetch(){return Response.json({ok:true});}}}};
 const sync=store();
 const syncEnv={BUCKET:sync.bucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,LETTERBOXD_USERNAME:'fixture',EPG_XML_URL:'https://epg.test/guide.xml',METADATA_CACHE_DB_OPTIONAL:'standin'}; // ADR 0162: no D1 binding here, so the explicit local metadata-cache stand-in
-const syncStart=await tool(syncEnv,'epg_sync_start',{},{execution});
-assert.equal(syncStart.body.result.isError,undefined);
-assert.equal(syncStart.body.result.structuredContent.stage,'metadata');
-assert.equal(syncStart.body.result.structuredContent.remaining,1);
-const syncRunId=syncStart.body.result.structuredContent.runId;
-assert.equal((await tool(syncEnv,'epg_sync_start',{},{execution})).body.result.structuredContent.runId,syncRunId);
-const metadata=await tool(syncEnv,'epg_sync_step',{runId:syncRunId},{execution});
-assert.equal(metadata.body.result.isError,undefined,JSON.stringify(metadata.body));
-assert.equal(metadata.body.result.structuredContent.stage,'epg');
+const syncStart=await httpPost(syncEnv,'/api/sync/start',{},{execution});
+assert.equal(syncStart.status,200);
+assert.equal(syncStart.body.stage,'metadata');
+assert.equal(syncStart.body.remaining,1);
+const syncRunId=syncStart.body.runId;
+assert.equal((await httpPost(syncEnv,'/api/sync/start',{},{execution})).body.runId,syncRunId);
+const metadata=await httpPost(syncEnv,'/api/sync/metadata',{runId:syncRunId},{execution});
+assert.equal(metadata.status,200,JSON.stringify(metadata.body));
+assert.equal(metadata.body.stage,'epg');
 // AIR-558: this world has no D1 ratings domain, and a Letterboxd projection into the view index now refuses unless RatingsD1 owns it; stand in a domain that owns nothing else and accepts the projection.
 vm.runInContext("globalThis.RatingsD1={ratingsMutableKey:()=>false,ratingsReady:async()=>false,readOwned:async()=>({owned:false}),casOwned:async()=>({owned:false}),projectView:async()=>({owned:true,changed:0}),putOwned:async()=>({owned:false}),routeRead:async()=>({handled:false}),ratingsGate:async()=>({ok:true}),readRatingsAuthority:async()=>({ready:false,mode:'r2'})}",context);
-const committed=await tool(syncEnv,'epg_sync_step',{runId:syncRunId},{execution});
-assert.equal(committed.body.result.isError,undefined,JSON.stringify(committed.body));
-assert.equal(committed.body.result.structuredContent.stage,'complete');
-assert.equal(committed.body.result.structuredContent.discovery.state,'paused');
-assert.equal(committed.body.result.structuredContent.discovery.reason,'delegated');
-assert.equal(committed.body.result.structuredContent.discovery.remainingChunks,12);
-assert.equal(committed.body.result.structuredContent.discovery.nextAction,'wait');
+const committed=await httpPost(syncEnv,'/api/sync/epg',{runId:syncRunId},{execution});
+assert.equal(committed.status,200,JSON.stringify(committed.body));
+assert.equal(committed.body.stage,'complete');
+assert.equal(committed.body.discovery.state,'paused');
+assert.equal(committed.body.discovery.reason,'delegated');
+assert.equal(committed.body.discovery.remainingChunks,12);
+assert.equal(committed.body.discovery.nextAction,'wait');
 assert.equal(background.length,0,'the EPG commit does not dispatch a discovery hop');
 // AIR-151: the commit step leaves a diagnostics entry with the epg_commit branch and the queued contract.
 const commitEntry=sync.records.get('epg/resolver-continuation-diagnostics.json').recent[0];
-assert.equal(commitEntry.caller,'mcp');
+assert.equal(commitEntry.caller,'http');
 assert.equal(commitEntry.route,'/api/sync/epg');
 assert.equal(commitEntry.branch,'epg_commit');
 assert.equal(commitEntry.runStage,'epg');
@@ -293,12 +293,12 @@ assert.equal(programme.watchlistCount,1);
 assert.equal(programme.films[0].shows.length,1);
 assert.ok([...sync.records.keys()].some(key=>key.startsWith('events/items/')));
 const letterboxdCalls=fetches.filter(href=>href.includes('letterboxd.com')).length;
-const follow=await tool(syncEnv,'epg_sync_step',{runId:syncRunId},{execution});
-assert.equal(follow.body.result.isError,undefined,JSON.stringify(follow.body));
-assert.equal(follow.body.result.structuredContent.stage,'complete');
-assert.equal(follow.body.result.structuredContent.discovery.nextAction,'wait');
-assert.equal(follow.body.result.structuredContent.discovery.reason,'delegated');
-assert.equal(follow.body.result.structuredContent.delegated,true);
+const follow=await httpPost(syncEnv,'/api/sync/epg',{runId:syncRunId},{execution});
+assert.equal(follow.status,200,JSON.stringify(follow.body));
+assert.equal(follow.body.stage,'complete');
+assert.equal(follow.body.discovery.nextAction,'wait');
+assert.equal(follow.body.discovery.reason,'delegated');
+assert.equal(follow.body.delegated,true);
 assert.equal(fetches.filter(href=>href.includes('letterboxd.com')).length,letterboxdCalls,'discovery does not retry Letterboxd');
 assert.equal(background.length,0);
 vm.runInContext('delete globalThis.RatingsD1',context);
@@ -426,32 +426,11 @@ const sealedBucket={async get(){denied.push('get');},async put(){denied.push('pu
 const anonymousDiagnostic=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD},'prediction_queue_overview',{},{assertion:null});
 assert.equal(anonymousDiagnostic.response.status,403);
 assert.deepEqual(denied,[]);
-// AIR-536: the parity tool is owner-only like its siblings. The fixture queue is a stub without the full queue shape, so it answers `unknown`, never a match and never a count.
-const anonymousParity=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD},'prediction_hot_parity',{},{assertion:null});
-assert.equal(anonymousParity.response.status,403);assert.deepEqual(denied,[]);
-const hotParity=await tool(diagnosticEnv,'prediction_hot_parity',{});
-assert.equal(hotParity.body.result.isError,undefined);
-assert.equal(hotParity.body.result.structuredContent.verdict,'unknown');
-assert.deepEqual(hotParity.body.result.structuredContent.reasons,['queue_shape_invalid']);
 // AIR-683: the Film localization diagnosis is owner-only like its siblings and needs D1 only: no R2 read or write, and a missing or unproven Film/Person authority is a tool error, never a report.
 const anonymousDiagnose=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD},'film_localization_diagnose',{},{assertion:null});
 assert.equal(anonymousDiagnose.response.status,403);assert.deepEqual(denied,[]);
 const diagnoseNoDb=await tool({BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD},'film_localization_diagnose',{});
 assert.equal(diagnoseNoDb.body.result.isError,true);assert.match(diagnoseNoDb.body.result.content[0].text,/Film localization diagnosis/);assert.deepEqual(denied,[],'the diagnosis never touches R2');
-// AIR-664 (ADR 0225): the one-off repair is owner-only, takes no Film id list, key, SQL or intent body, and without the bundled operation scope it is a tool error that reads no R2.
-const repairEnv={BUCKET:sealedBucket,MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD};
-const anonymousRepair=await tool(repairEnv,'film_localization_repair',{},{assertion:null});
-assert.equal(anonymousRepair.response.status,403);assert.deepEqual(denied,[]);
-for(const foreign of [{filmIds:['film:1XYA']},{key:'x'},{mode:'preflight',sql:'select 1'},{mode:'apply',intent:{}}]){
- const refused=await tool(repairEnv,'film_localization_repair',foreign);
- assert.equal(refused.body.result.isError,true,'a foreign argument is refused before the operator: '+Object.keys(foreign));
-}
-const repairNoDb=await tool(repairEnv,'film_localization_repair',{});
-assert.equal(repairNoDb.body.result.isError,true);assert.match(repairNoDb.body.result.content[0].text,/Film localization repair/,'without the bundled operation scope the tool is a tool error, never a report');
-assert.deepEqual(denied,[],'the tool never touches R2 before the operation runs');
-const repairWriteWithoutGo=await tool(repairEnv,'film_localization_repair',{mode:'apply'});
-assert.equal(repairWriteWithoutGo.body.result.isError,true);assert.deepEqual(denied,[]);
-assert.equal(hotParity.body.result.structuredContent.expected,undefined);
 const diagnosticOverview=await tool(diagnosticEnv,'prediction_queue_overview',{});
 assert.equal(diagnosticOverview.body.result.isError,undefined);
 assert.equal(diagnosticOverview.body.result.structuredContent.state,'temporarily_ineligible');

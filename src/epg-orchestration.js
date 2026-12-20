@@ -277,7 +277,7 @@ const EpgOrchestration=(()=>{
    return {status:200,body:await switchMode(env,body)};
   }catch(error){return {status:200,body:{action:body.action,refused:classifyThrown(error)==='step_failed'?'d1_unavailable':classifyThrown(error)}};}
  }
- // The external path's gate for /api/sync/start|metadata|epg and the MCP tools epg_sync_start and epg_sync_step: `switch_in_progress`
+ // The external path's gate for /api/sync/start|metadata|epg (the MCP tools epg_sync_start and epg_sync_step were retired by AIR-971): `switch_in_progress`
  // while admission is closed, `external_writer_fenced` once the switch to Cloudflare has completed, whatever an old Task prompt
  // sends. The table not applied means the executor does not exist: the external path is unchanged and carries no fence.
  async function externalGate(env){

@@ -20,7 +20,7 @@ Three populations differ and the census measures them separately: the **changed 
 
 1. **Offline slices first**, scoped to the demonstrated needs in section 6; no production effect.
 2. **One-constant switch commit** (its own owner authorization): a normal merge and deployment. Old Worker and Workflow versions finish by natural handover; no forced rollover, no new Task.
-3. **Convergence by the existing operator** (`film_search_backfill`: `apply_page` waves from the first Film, its checkpoint, `status`, `recover`, `resume_intent`): a new run id for this transition.
+3. **Convergence.** The S4 operator `film_search_backfill` was removed by [AIR-971](https://trello.com/c/z5CFPMnS) (owner decision 20 December 2026: not needed). Convergence of stored rows is by the ordinary writers and reads (units written by an old version are superseded on their next change); a catalog-wide wave would be a new, separately approved delivery.
 4. **Late old-policy work is expected and accounted for.** A unit written by an old version after the switch is a consistent, correctable fixed-order unit (an old writer derives its own policy identity and the ordinary path treats a foreign known policy as `superseded`). It shows up in the final parity and is corrected by a **targeted correction** of the listed Films through the same reconciler, repeated until a full proof shows none left.
 5. **Final proof** (section 5), then acceptance.
 

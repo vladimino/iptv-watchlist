@@ -65,7 +65,6 @@ assert.equal(P.ACTIVE_FILM_TITLE_POLICY,P.FILM_TITLE_POLICY,'the census never sw
 assert.match(fs.readFileSync('src/film-title-policy.js','utf8'),/export const ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY;/);
 assert.match(fs.readFileSync('public/catalog-search.js','utf8'),/const CONSUMER=false;/);
 assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8'),/diagnoseFilmRussianFirstCensus|titlePolicy/,'MCP tools stay on the active policy and do not expose the census');
-assert.doesNotMatch(fs.readFileSync('src/film-search-backfill.js','utf8'),/diagnoseFilmRussianFirstCensus/);
 
 // ---- 1. value-bound ru: display cohort, stored divergence and work; counts and ids only; no write ----
 {

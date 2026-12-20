@@ -172,7 +172,7 @@ for(const mode of ['document','emit']){
  assert.equal(await bkt.head('epg/seal/run-new/payload.json'),null);
  assert.equal(run.seal.layout,2);assert.ok(run.seal.publicationEtag);assert.ok(run.seal.etag);assert.notEqual(run.seal.publicationEtag,run.seal.etag);
  // Bounded steps, the same step handler a client calls, until the run is complete.
- // The first call goes through the step handler a client reaches (`epg_sync_step`), with the run read from storage.
+ // The first call goes through the step handler a client reaches (`POST /api/sync/epg`), with the run read from storage.
  {
   const env={DB:d1Standin(file),BUCKET:bkt,discoveryLease:null};
   sql(file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');

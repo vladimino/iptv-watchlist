@@ -3485,8 +3485,7 @@ async function batchTurnedAway(env,body,tally=null,requestId=null,extra={}){
 // Nothing eligible, or no capacity: the ordinary idle outcome of a start (`noop`, or `blocked` for `quota` and `retry_backoff`). No lease is taken and no run exists, so it is not passed
 // through the stop recorder, which would manufacture a stopped run, a stop Event and a `latest-run` for it. The attempt is recorded and the queue's `lastBatch` is kept, as a v5 start does.
 // AIR-529: the read-only statement, in the dry-run answer, that the hot count of a start does NOT rest on a current basis: the cause is named, `hotRemaining` is the queue's own count and may be stale, never a verified 0.
-// It is present only when degraded: the dry-run answer of a current queue is unchanged (the start parity baseline pins its shape). This does NOT recompute hot outstanding from the catalog on a start. The independent comparison is
-// the read-only `prediction_hot_parity` tool (`predictionHotParity`), which runs this very builder in memory instead of keeping a second copy of the rules; a start never pays for it.
+// It is present only when degraded: the dry-run answer of a current queue is unchanged (the start parity baseline pins its shape). This does NOT recompute hot outstanding from the catalog on a start. The independent comparison tool `prediction_hot_parity` (AIR-536) was retired by AIR-971; a start never pays for such a comparison.
 function hotBasisOf(pre){
  const queue=pre.queue||null;
  return {status:'degraded',cause:pre.priorityCause||'programme',hotRemaining:Number.isInteger(queue?.priorityCount)?queue.priorityCount:null,programmeRunId:queue?.programmeRunId??null,showsSignature:queue?.showsSignature??null,nextChangeAt:queue?.priorityNextChangeAt??null};
