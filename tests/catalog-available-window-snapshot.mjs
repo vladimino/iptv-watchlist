@@ -1,12 +1,13 @@
-// AIR-903. GET /api/catalog/available on the D1 published path reads the 96h catalogFilms window
-// (identity SEARCH), not a title-witness UNION ALL of every current discovery_admission. The route
-// then filters, sorts by predicted rating, and applies title uniqueness on that page.
+// AIR-903. GET /api/catalog/available on the D1 published path filters+sorts+LIMIT in SQL (window,
+// channel, watchlist, watched/rated, credits, period lifecycle), then identity SEARCH of that page
+// (~16 ids), never the 96h catalogFilms dump. Title uniqueness runs on that page.
 // Watchlist-only filters skip the catalog snapshot.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import * as Authority from '../src/discovery-authority.js';
+import * as RealPublishedEpg from '../src/published-epg.js';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -18,6 +19,12 @@ assert.match(source,/function availableWindowTmdbIds\(/);
 assert.match(source,/function availableOnChannel\(/);
 assert.match(source,/availableOnChannel\(show,query\?\.channels\)/);
 assert.match(source,/titleWitness:false/);
+assert.match(source,/PublishedEpg\.readFindsPage/);
+assert.match(source,/predictionAuthority:predictionScope\?'film_id':'legacy'/);
+assert.match(source,/actorNeedles:availableCreditNeedles/);
+assert.match(source,/directorNeedles:availableCreditNeedles/);
+assert.match(source,/readSealedDocumentAt/);
+assert.match(source,/pageTmdbIds/);
 assert.doesNotMatch(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true\}:\{\}/);
 assert.match(source,/function presentAvailablePage\(/);
 assert.match(source,/function availablePageQuery\(/);
@@ -94,6 +101,10 @@ assert.deepEqual(r.body.films.map(f=>f.id),['tmdb_7','tmdb_15'],'stored actor cr
 r=await get('?actor=tmdb_actor/missing');
 assert.equal(r.status,200);
 assert.deepEqual(r.body.films,[],'an unknown actor credit yields an empty page');
+
+assert.equal(vm.runInContext('availablePageSqlLimit(availablePageQuery({url:"https://iptv.example/api/catalog/available"}))',context),16,'default GET is the page LIMIT');
+assert.equal(vm.runInContext('availablePageSqlLimit(availablePageQuery({url:"https://iptv.example/api/catalog/available?actor=tmdb_actor/2"}))',context),16,'actor is in SQL so LIMIT stays the page');
+assert.equal(vm.runInContext('availablePageSqlLimit(availablePageQuery({url:"https://iptv.example/api/catalog/available?q=heat"}))',context),80,'extra filters raise the cap, not the 96h dump');
 
 const ids=vm.runInContext(`availableWindowTmdbIds({catalogFilms:[
  {tmdbId:7,shows:[{start:${now-hour},channel:'One'}]},
@@ -188,5 +199,170 @@ assert.equal(admissionSql.filter(text=>text.includes('UNION ALL')).length,0,'GET
 const d1Plan=sqliteSync([d1File],{input:'EXPLAIN QUERY PLAN '+admissionSql[0]+';\n',encoding:'utf8'});
 assert.equal(d1Plan.status,0,d1Plan.stderr);
 assert.ok(d1Plan.stdout.includes('discovery_admission_identity')&&d1Plan.stdout.includes('SEARCH'),d1Plan.stdout);
+
+function jsonEachArrays(text){
+ const out=[];
+ const re=/json_each\('(\[[^']*\])'\)/g;
+ let match;
+ while((match=re.exec(text)))out.push(JSON.parse(match[1]));
+ return out;
+}
+const pageFile=migrated();
+sql(pageFile,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"' WHERE id=1");
+sql(pageFile,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${G1}','published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z')`);
+sql(pageFile,"UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"', generation=1, watchlist_generation=1");
+const pageProgramme={runId:G1,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],stats:{}};
+const pageWatchlist={updatedAt:new Date(now).toISOString(),films:[]};
+sql(pageFile,"INSERT INTO published_epg_document (programme_run_id, kind, ordinal, payload_json) VALUES ('"+G1+"','programme',0,'"+JSON.stringify(pageProgramme).replace(/'/g,"''")+"'),('"+G1+"','watchlist',0,'"+JSON.stringify(pageWatchlist).replace(/'/g,"''")+"')");
+const pageFilms=[],pageShows=[],pagePointers=[],pageIndex={};
+for(let n=1;n<=40;n++){
+ const item=film('tmdb_'+(1000+n),1000+n,[show(now-hour)],{title:'Page '+n});
+ pageFilms.push(item);
+ pageShows.push("('"+G1+"','"+item.id+"','c1',"+Number(item.shows[0].start)+","+(Number(item.shows[0].start)+2*hour)+",'One','discovery','slot')");
+ const rating=5-(n-1)*0.01;
+ pagePointers.push("('"+item.id+"','pv/"+item.id+"','sha','2026-12-20T00:00:00.000Z','"+JSON.stringify({predictedRating:rating,probability4Plus:.8,confidence:'high',stale:false}).replace(/'/g,"''")+"',"+rating+")");
+ pageIndex[item.id]=current();
+}
+for(let n=1;n<=30;n++){
+ const item=film('tmdb_'+(2000+n),2000+n,[show(now-hour)],{title:'Noise '+n});
+ pageFilms.push(item);
+ pageShows.push("('"+G1+"','"+item.id+"','c1',"+Number(item.shows[0].start)+","+(Number(item.shows[0].start)+2*hour)+",'One','discovery','slot')");
+ pagePointers.push("('"+item.id+"','pv/"+item.id+"','sha','2026-12-20T00:00:00.000Z','"+JSON.stringify({predictedRating:3,probability4Plus:.5,confidence:'high',stale:false}).replace(/'/g,"''")+"',3)");
+ pageIndex[item.id]=current();
+}
+sql(pageFile,"INSERT INTO discovery_admission (film_id, tmdb_id, media_kind, canonical_identity, observation_key, programme_run_id, generation, state, payload_json) VALUES "
+ +pageFilms.map(item=>"('"+item.id+"','"+item.tmdbId+"','movie','"+item.canonicalIdentity+"',NULL,'"+G1+"',1,'current','"+JSON.stringify(item).replace(/'/g,"''")+"')").join(','));
+sql(pageFile,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, basis, match_reason) VALUES "+pageShows.join(','));
+sql(pageFile,"INSERT INTO prediction_pointer (film_id, r2_key, content_sha256, updated_at, display_json, predicted_rating) VALUES "+pagePointers.join(','));
+const pageSql=[];
+const pageDb=d1Standin(pageFile,{onQuery:text=>pageSql.push(text)});
+const pageContext=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},DiscoveryAuthority,PublishedEpg:RealPublishedEpg});
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),pageContext);
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),pageContext);
+for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),pageContext);
+installViewIndexFixture(pageContext);
+const pageWorker=pageContext.worker;
+const pageRecords=new Map();
+const pageBucket={
+ async get(key){return pageRecords.has(key)?{etag:'e',json:async()=>structuredClone(pageRecords.get(key))}:null;},
+ async put(key,value){pageRecords.set(key,JSON.parse(value));return {etag:'e'};},
+ async list(){return {objects:[],truncated:false};}
+};
+const pageProfileKey=vm.runInContext('profileKey',pageContext),pageEnrichmentKey=vm.runInContext('ENRICHMENT_KEY',pageContext);
+pageRecords.set(pageProfileKey,profile);
+pageRecords.set('metadata.json',{});
+pageRecords.set(pageEnrichmentKey+'view-index.json',pageIndex);
+const pageResponse=await pageWorker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/available'),{BUCKET:pageBucket,DB:pageDb},{waitUntil(){}});
+const pageBody=await pageResponse.json();
+assert.equal(pageResponse.status,200,JSON.stringify(pageBody));
+assert.ok(pageBody.films.length<=16,pageBody.films.length+' films: GET must not materialize the 96h window');
+assert.ok(pageBody.films.length>=1,'the page is not empty');
+assert.ok(!pageBody.films.some(item=>String(item.id).startsWith('tmdb_200')),'below-floor window films are not in the answer');
+const dumpShows=pageSql.filter(text=>/FROM published_epg_show/.test(text)&&/basis='discovery'/.test(text)&&!/json_each/.test(text)&&!/LIMIT/.test(text)&&!/prediction_pointer/.test(text));
+assert.equal(dumpShows.length,0,'GET does not read every assigned discovery show of the run');
+const pageAdmission=pageSql.filter(text=>text.includes('FROM discovery_admission')&&text.includes("state='current'"));
+assert.ok(pageAdmission.length,'the GET opened a current-admission snapshot');
+assert.equal(pageAdmission.filter(text=>text.includes('UNION ALL')).length,0,'page GET is identity SEARCH, not title-witness UNION ALL');
+for(const text of pageAdmission){
+ const arrays=jsonEachArrays(text).filter(ids=>ids.every(id=>/^[1-9]\d{0,11}$/.test(String(id))));
+ assert.ok(arrays.length,text);
+ for(const ids of arrays)assert.ok(ids.length<=16,'identity SEARCH IN list is the page, not the window: '+ids.length);
+}
+const pagePlan=sqliteSync([pageFile],{input:'EXPLAIN QUERY PLAN '+pageAdmission[0]+';\n',encoding:'utf8'});
+assert.equal(pagePlan.status,0,pagePlan.stderr);
+assert.ok(pagePlan.stdout.includes('discovery_admission_identity')&&pagePlan.stdout.includes('SEARCH'),pagePlan.stdout);
+
+function seedPublishedRun(file){
+ sql(file,"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"' WHERE id=1");
+ sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${G1}','published','2026-12-20T00:00:00Z','x','2026-12-20T00:00:00Z')`);
+ sql(file,"UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='"+G1+"', generation=1, watchlist_generation=1");
+ const programme={runId:G1,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],stats:{}};
+ const watchlist={updatedAt:new Date(now).toISOString(),films:[]};
+ sql(file,"INSERT INTO published_epg_document (programme_run_id, kind, ordinal, payload_json) VALUES ('"+G1+"','programme',0,'"+JSON.stringify(programme).replace(/'/g,"''")+"'),('"+G1+"','watchlist',0,'"+JSON.stringify(watchlist).replace(/'/g,"''")+"')");
+}
+function insertPageFilm(file,item,rating,shows){
+ sql(file,"INSERT INTO discovery_admission (film_id, tmdb_id, media_kind, canonical_identity, observation_key, programme_run_id, generation, state, payload_json) VALUES ('"+item.id+"','"+item.tmdbId+"','movie','"+item.canonicalIdentity+"',NULL,'"+G1+"',1,'current','"+JSON.stringify(item).replace(/'/g,"''")+"')");
+ sql(file,"INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, basis, match_reason) VALUES "+shows.map(s=>"('"+G1+"','"+item.id+"','"+s.channelId+"',"+Number(s.start)+","+Number(s.end)+",'"+s.channel+"','discovery','slot')").join(','));
+ sql(file,"INSERT INTO prediction_pointer (film_id, r2_key, content_sha256, updated_at, display_json, predicted_rating) VALUES ('"+item.id+"','pv/"+item.id+"','sha','2026-12-20T00:00:00.000Z','"+JSON.stringify({predictedRating:rating,probability4Plus:.8,confidence:'high',stale:false}).replace(/'/g,"''")+"',"+rating+")");
+}
+async function fetchD1Available(file,index,search=''){
+ const sqlLog=[];
+ const db=d1Standin(file,{onQuery:text=>sqlLog.push(text)});
+ const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},DiscoveryAuthority,PublishedEpg:RealPublishedEpg});
+ vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
+ vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
+ for(const name of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(name,'utf8').replace('export default','globalThis.worker='),ctx);
+ installViewIndexFixture(ctx);
+ const records=new Map();
+ const bucket={
+  async get(key){return records.has(key)?{etag:'e',json:async()=>structuredClone(records.get(key))}:null;},
+  async put(key,value){records.set(key,JSON.parse(value));return {etag:'e'};},
+  async list(){return {objects:[],truncated:false};}
+ };
+ records.set(vm.runInContext('profileKey',ctx),profile);
+ records.set('metadata.json',{});
+ records.set(vm.runInContext('ENRICHMENT_KEY',ctx)+'view-index.json',index);
+ const response=await ctx.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/available'+search),{BUCKET:bucket,DB:db},{waitUntil(){}});
+ return {status:response.status,body:await response.json(),sql:sqlLog};
+}
+
+const archiveSlot=show(now-hour);
+const watchedFile=migrated();
+seedPublishedRun(watchedFile);
+const watchedIndex={};
+const unwatchedIds=[];
+for(let n=1;n<=16;n++){
+ const item=film('tmdb_'+(3000+n),3000+n,[archiveSlot],{title:'Watched '+n});
+ insertPageFilm(watchedFile,item,5-(n-1)*0.01,[archiveSlot]);
+ watchedIndex[item.id]=current();
+}
+sql(watchedFile,"INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES "
+ +Array.from({length:16},(_,i)=>"('tmdb_"+(3001+i)+"','tmdb-"+(3001+i)+"',1,NULL,NULL,0,'2026-12-20T00:00:00.000Z')").join(','));
+for(let n=1;n<=5;n++){
+ const item=film('tmdb_'+(3100+n),3100+n,[archiveSlot],{title:'Open '+n});
+ insertPageFilm(watchedFile,item,4.8-(n-1)*0.01,[archiveSlot]);
+ watchedIndex[item.id]=current();
+ unwatchedIds.push(item.id);
+}
+const watchedGet=await fetchD1Available(watchedFile,watchedIndex);
+assert.equal(watchedGet.status,200,JSON.stringify(watchedGet.body));
+assert.deepEqual(watchedGet.body.films.map(item=>item.id),unwatchedIds,'16 watched floor-passing films do not starve the 5 unwatched');
+
+const actorFile=migrated();
+seedPublishedRun(actorFile);
+const actorIndex={};
+let actorHit=null;
+for(let n=1;n<=81;n++){
+ const extra=n===81?{title:'Actor hit',actors:[{id:'tmdb_actor/special',name:'Special'}]}:{title:'Actor miss '+n};
+ const item=film('tmdb_'+(3200+n),3200+n,[archiveSlot],extra);
+ insertPageFilm(actorFile,item,5-(n-1)*0.01,[archiveSlot]);
+ actorIndex[item.id]=current();
+ if(n===81)actorHit=item.id;
+}
+const actorGet=await fetchD1Available(actorFile,actorIndex,'?actor=tmdb_actor/special');
+assert.equal(actorGet.status,200,JSON.stringify(actorGet.body));
+assert.deepEqual(actorGet.body.films.map(item=>item.id),[actorHit],'an actor match at predicted-rating rank 81 is in the page');
+
+const periodFile=migrated();
+seedPublishedRun(periodFile);
+const periodIndex={};
+const soonOnly=[];
+const archiveOnB={channelId:'cB',channel:'Beta',start:now-3*hour,end:now-hour};
+const futureOnB={channelId:'cB',channel:'Beta',start:now+12*hour,end:now+14*hour};
+for(let n=1;n<=16;n++){
+ const item=film('tmdb_'+(3300+n),3300+n,[archiveOnB,futureOnB],{title:'Repeat '+n});
+ insertPageFilm(periodFile,item,4.99-(n-1)*0.001,[archiveOnB,futureOnB]);
+ periodIndex[item.id]=current();
+}
+for(let n=1;n<=5;n++){
+ const item=film('tmdb_'+(3400+n),3400+n,[futureOnB],{title:'Soon '+n});
+ insertPageFilm(periodFile,item,4.5-(n-1)*0.01,[futureOnB]);
+ periodIndex[item.id]=current();
+ soonOnly.push(item.id);
+}
+const periodGet=await fetchD1Available(periodFile,periodIndex,'?channel=Beta&period=soon');
+assert.equal(periodGet.status,200,JSON.stringify(periodGet.body));
+assert.deepEqual(periodGet.body.films.map(item=>item.id),soonOnly,'period=soon excludes archive+future on the selected channel before LIMIT');
+assert.ok(!periodGet.body.films.some(item=>String(item.id).startsWith('tmdb_330')),'LIMIT is not spent on archive+future rows');
 
 console.log('catalog-available-window-snapshot ok');

@@ -1,5 +1,5 @@
 // AIR-903. GET /api/catalog/available must not start the Discovery catalog snapshot (identity
-// SEARCH of the window catalogFilms TMDB ids, or an unprojected whole-catalog SELECT) until the
+// SEARCH of the page TMDB ids, or an unprojected whole-catalog SELECT) until the
 // Watchlist pin settles. A refused pin skips that scan. Offline sqlite D1 stand-in; no Cloudflare,
 // TMDB or production.
 import assert from 'node:assert/strict';

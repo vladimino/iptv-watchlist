@@ -1372,7 +1372,7 @@ export const FILES={
  },
  "catalog-available-window-snapshot.mjs": {
   "suite": "core",
-  "note": "AIR-903. GET /api/catalog/available identity SEARCH of the 96h window, then filter/sort, then title uniqueness on that page. Watchlist-only filters skip the catalog snapshot."
+  "note": "AIR-903. GET /api/catalog/available identity SEARCH of the D1 page (filter+sort+LIMIT), never the 96h catalogFilms dump, then title uniqueness on that page. Watchlist-only filters skip the catalog snapshot."
  },
  "catalog-available.mjs": {
   "suite": "core"
@@ -3164,6 +3164,10 @@ export const FILES={
  },
  "published-epg-completed.mjs": {
   "suite": "core"
+ },
+ "published-epg-finds-page.mjs": {
+  "suite": "core",
+  "note": "AIR-903. Finds GET page SQL: published_epg_show window index, prediction floor, LIMIT 16, EXPLAIN SEARCH. Identity SEARCH of those ids only."
  },
  "published-epg-production.mjs": {
   "suite": "core"
