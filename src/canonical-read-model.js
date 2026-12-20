@@ -178,7 +178,7 @@ export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}=
   chunked(db,'SELECT f.id,f.canonical_identity,f.original_title,f.contract_version,COALESCE(r.revision,0) revision,(SELECT 1 FROM watchlist_film w WHERE w.film_id=f.id) in_watchlist FROM film f LEFT JOIN canonical_revision r ON r.kind=\'film\' AND r.id=f.id WHERE f.id IN (/*ids*/)',targets),
   chunked(db,'SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE film_id IN (/*ids*/) ORDER BY film_id,scheme,value',targets),
   chunked(db,'SELECT film_id,kind,value FROM film_alias WHERE film_id IN (/*ids*/) ORDER BY film_id,kind,value',targets),
-  chunked(db,'SELECT film_id,year,runtime,genres_json,url FROM film_metadata WHERE film_id IN (/*ids*/)',targets),
+  chunked(db,'SELECT film_id,year,runtime,genres_json,url,poster,synopsis FROM film_metadata WHERE film_id IN (/*ids*/)',targets),
   chunked(db,'SELECT film_id,person_id,role,ordinal FROM film_person_credit WHERE film_id IN (/*ids*/) ORDER BY film_id,role DESC,ordinal',targets),
   resolved(env,db,'film',targets,policy),
  ]);
@@ -193,7 +193,7 @@ export async function readFilms(env,requested,{policy=ACTIVE_FILM_TITLE_POLICY}=
    title:titles.get(row.id),
    externalIds:(byExternal.get(row.id)||[]).map(item=>({scheme:item.scheme,value:String(item.value),trusted:flag(item.trusted),conflicting:flag(item.conflicting)})),
    aliases:(byAlias.get(row.id)||[]).map(item=>({kind:item.kind,value:item.value})),
-   metadata:meta?{year:meta.year??null,runtime:meta.runtime??null,genres,url:meta.url??null}:null,
+   metadata:meta?{year:meta.year??null,runtime:meta.runtime??null,genres,url:meta.url??null,poster:meta.poster??null,synopsis:meta.synopsis??null}:null,
    inWatchlist:flag(row.in_watchlist),
    credits:(byCredit.get(row.id)||[]).map(item=>({personId:item.person_id,role:item.role,ordinal:item.ordinal,name:people.get(item.person_id)})),
   }];

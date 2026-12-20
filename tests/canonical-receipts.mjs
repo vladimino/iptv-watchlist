@@ -767,6 +767,41 @@ if(on(13)){
   assert.equal(defineOperation({operation:'film_mutation',readback(){},replay(){},atomic:true}).atomic,true);
   assert.equal(defineOperation({operation:'film_mutation',readback(){},replay(){}}).atomic,false);
  }
+ // AIR-973: a post-write read miss of an already-applied atomic receipt is applied, not unknown. The first SELECT throws;
+ // the retry sees applied. A later atomic_mark_missing CAS (if the retry were absent) would fail closed and its re-read is forced to miss.
+ {
+  const file=database('open');
+  const entities=[{kind:'film',id:FILM,expected:0}];
+  let applied=false,sawUnknownMark=false,firstMissed=false;
+  const env=envOf(file,{
+   onBatch:async list=>{
+    const text=list.map(item=>item.text).join(' ');
+    if(/SET state='applied'/.test(text))applied=true;
+    if(/atomic_mark_missing/.test(text)||/SET state='unknown'/.test(text))sawUnknownMark=true;
+   },
+   onQuery:async text=>{
+    if(!applied||!/FROM canonical_write_receipt WHERE request_id/.test(text))return;
+    if(sawUnknownMark)throw new Error('D1_ERROR: network connection lost');
+    if(!firstMissed){firstMissed=true;throw new Error('D1_ERROR: network connection lost');}
+   },
+  });
+  const input=await request('event-atomic-read-miss');
+  const writer=async ctx=>{
+   const statements=fenced.head(ctx.gate,entities);
+   statements.push(['INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (?,?,?,?)',[FILM,1,SECRET_TITLE,T]]);
+   statements.push([fenced.BUMP,['film',FILM,T]]);
+   statements.push(...ctx.appliedStatements());
+   await fenced.commit(env,ctx.gate,statements,entities);
+   return {revision:1};
+  };
+  const done=await receiptedWrite(env,{...input,now:clockAt(0)},{run:writer,readback:readbackFilm,atomic:true});
+  assert.equal(done.state,'applied','a missed first read of an applied receipt is not unknown');
+  assert.equal(firstMissed,true);
+  assert.equal(sawUnknownMark,false,'the retry never takes the atomic_mark_missing path');
+  const stored=await readReceipt(envOf(file),input.requestId);
+  assert.equal(stored.state,'applied');
+  assert.equal(stored.appliedRevision,1);
+ }
 }
 
 // 14. A retry never blindly overwrites: an unrelated writer advanced the entity revision between attempts (direct retry and the reconcile pass).

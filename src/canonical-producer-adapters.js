@@ -10,7 +10,7 @@
 //   - `prePlanFilmFacts(env,...)`     the pure planner of the writer over the stored rows. A NO-OP plan is detected BEFORE any receipt exists (E5): no receipt, no batch, nothing to be atomic with.
 //   - `applyFilmFacts(env,...)`       route gate, pre-plan (a no-op ends here), then `receiptedWrite` in ATOMIC mode: the canonical mutation and the applied receipt are ONE fenced batch. The residual race (identical content landed
 //                                     between the pre-plan and the writer's own read) leaves the receipt `unknown` (`atomic_mark_missing`), visible in `listAttention`, settled by readback and `reconcileReceipts`; this module never opens a
-//                                     second marking batch.
+//                                     second marking batch. A post-write `readReceipt` miss of a receipt that is already `applied` is returned as applied (not unknown): the Producer must not map that miss to pass-level `receipt_state_conflict`.
 //   - `filmFactsOperation(...)`       the registry spec (readback, replay, revalidate, `atomic:true`) for `reconcileReceipts`. A receipt stores no payload, so a replay needs the producer to RE-PLAN the facts from its own source:
 //                                     `replan(receipt)` returns the writer input or null; an input whose digest is not the receipt's is never replayed (the source moved on: the next natural run creates a new request).
 //   - `reconcileOwnOrigin(env,...)`   E2: bounded INLINE reconciliation by the producer's own origin, called by the producer after its own natural run. At most INLINE_RECONCILE_LIMIT receipts per call, only the origin's own, no timer.
@@ -19,7 +19,7 @@
 // Stored: operation kind, origin, target, digests, revisions, state; no payload, title or personal data. The producer's `event` enters the request id only as a digest.
 import {failed} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
-import {RECONCILE_LIMIT_MAX,RETRY_POLICY,defineOperation,digestOf,receiptedWrite,reconcileReceipts,requestIdOf} from './canonical-receipts.js';
+import {RECONCILE_LIMIT_MAX,RETRY_POLICY,defineOperation,digestOf,readReceipt,receiptedWrite,reconcileReceipts,requestIdOf} from './canonical-receipts.js';
 import {planFilmFacts,readFilmSnapshot,writeFilmFacts} from './canonical-film-writers.js';
 
 // The receipts module's canonical digest and the writer's read-only snapshot of one Film, re-exported for the producer layers above this adapter (a producer digests its own source snapshot and reads the stored Film through them,
@@ -158,6 +158,11 @@ export async function applyFilmFacts(env,{origin,event,input,replan,now,policy=R
   revalidate:spec.revalidate,
   run:ctx=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target},measureScope:{origin,operation:FILM_FACTS_OPERATION,leaseId:input.leaseId??null}}),
  });
+ if(outcome.state==='unknown'){
+  let back=null;
+  try{back=await readReceipt(env,requestId);}catch{/* unknown stays */}
+  if(back?.state==='applied')return {ran:outcome.ran!==false,state:'applied',already:outcome.ran===false,receipt:back,requestId,...(outcome.result!==undefined?{result:outcome.result}:{})};
+ }
  return {...outcome,requestId};
 }
 
