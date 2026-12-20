@@ -253,4 +253,28 @@ function productionWorld() {
   assert.equal(sql(world.file, 'SELECT COUNT(*) n FROM prediction_shadow_ack')[0].n, 0);
 }
 
+{
+  assert.equal(P.CORPUS_HTTP_READ_RETRIES, 4);
+  assert.match(fs.readFileSync('scripts/prediction-shadow-operator-production.mjs', 'utf8'), /retries:\s*CORPUS_HTTP_READ_RETRIES/);
+  const world = productionWorld();
+  const keys = await P.holderKeys(world.db);
+  const boom = Object.assign(new Error('D1 DB is overloaded'), {code: 'film_person_unavailable'});
+  const broken = {
+    prepare(sql) {
+      if (/film_person_authority|film_person_baseline/.test(sql)) throw boom;
+      return world.db.prepare(sql);
+    },
+    batch: (...a) => world.db.batch(...a),
+  };
+  await assert.rejects(() => P.loadMapping(broken, keys), error => error instanceof P.OperatorStop && error.code === 'identity_read_unavailable' && /film_person_unavailable/.test(error.message));
+  const snapshot = {
+    prepare(sql) {
+      if (/json_each/.test(sql)) throw new Error('D1 request failed');
+      return world.db.prepare(sql);
+    },
+    batch: (...a) => world.db.batch(...a),
+  };
+  await assert.rejects(() => P.loadMapping(snapshot, keys), error => error instanceof P.OperatorStop && error.code === 'identity_read_unavailable' && /canonical_read_unavailable/.test(error.message));
+}
+
 console.log('prediction-shadow-operator-production: ok');
