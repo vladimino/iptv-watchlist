@@ -1,6 +1,6 @@
-// AIR-790 / ADR 0240 decision 5 (the two `discovery` rows of the per-type matrix) and decision 13, over ADR 0239. INERT: no Worker path imports this module, `src/discovery-workflow.js` still delivers
-// through the R2 journal (`writeDiscoveryEvent`, the fault ledgers) and the executor record, and a deploy changes nothing. It is the per-type visibility adapter of Discovery, ready for a later, separately
-// authorized switch (AIR-720). It adds no table, no queue, no scheduler, no second publisher and no second outbox: the durable witness stays the executor record's own `outbox` (and the legacy `tick`).
+// AIR-790 / ADR 0240 decision 5 (the two `discovery` rows of the per-type matrix) and decision 13, over ADR 0239. Live when the Events marker is `d1`:
+// `src/discovery-workflow.js` delivers through this adapter. Independent notices are a direct Event insert with no R2 fault ledger (AIR-798). It adds no table, no queue,
+// no scheduler, no second publisher and no second outbox: the durable witness stays the executor record's own `outbox` (and the legacy `tick`).
 //
 // 1. NORMAL CLOSE AND START (class (b), same-database witness). The hourly close and the checkpoint that opens an episode keep writing the Event they owe into `record.outbox`, in the SAME compare-and-swap that
 //    attributes the deltas (unchanged: the accumulator close is NOT moved into the Event transaction). The executor record is a D1 row in the SAME database as the Event tables, so publishing an entry is ONE D1 batch built
@@ -25,7 +25,7 @@
 // this module writes the R2 Event journal, and once the Events marker is `d1` no producer may fall back to it. A non-`d1` Events marker refuses the entry and the notice without writing anything.
 //
 // WHAT IS PRESERVED: `resumed` / empty / delta semantics, quiet-hour silence (a quiet close publishes no Event, so it reaches no outbox), identity (`discovery-hour-…`, `discovery-work-…`), the historical `provisional`
-// only as a replay or settled under a final and never admitted new. The legacy ledgers stay until the retirement gate (AIR-798, after C2).
+// only as a replay or settled under a final and never admitted new. Runtime no longer reads or writes the R2 fault ledgers (AIR-798); leftover objects remain evidence until a separate owner decision.
 import {discoveryEventOfD1,publishDiscoveryEventD1} from './event-reference-d1.js';
 import {admissionDigest,discoveryPlan,publishEvent,readEvent,validateEvent} from './event-record-store.js';
 import {planWorkflowWitness,readWorkflow,writeWorkflow} from './discovery-authority.js';

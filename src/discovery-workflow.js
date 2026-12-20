@@ -264,7 +264,10 @@ async function discoveryOwedStart(env,next,programmeRunId,now=discoveryNowMs()){
 // outbox at its limit) leaves the accumulator as it is: the deltas then appear in the next report, whose `from` says how far back it reaches.
 async function closeHourlyDiscoveryReport(env,outcome,options){
  if(options?.scheduled!==true||!Number.isFinite(options.now))return {closed:false,reason:'not_scheduled'};
- await deliverDiscoveryReportFaults(env);
+ // AIR-798: the scheduled close no longer drains `events/discovery-report-faults{,-v2,-v3}.json`. The D1 notice path
+ // (decision 5 class (c), 13(a)) does not use those objects; a leftover ledger is evidence for the dormant census/drain
+ // operators, not a runtime retry spool.
+
  const hourMs=Math.floor(options.now/3600000)*3600000,hourKey=discoveryHourStamp(hourMs),at=new Date(hourMs).toISOString();
  const generationOf=record=>outcome?.programmeRunId||record?.programmeRunId||null;
 
@@ -313,9 +316,9 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  }
  // Not persisted: the hour still gets one truthful line, a compact notice that its REPORT could not be completed (ADR 0118). It carries no counters and no
  // queue facts, so it can neither show unknowns nor imply that Discovery failed (only a Discovery state confirmed by the reconcile is named). The accumulator is
- // untouched, so the next successful report carries the deltas once. The notice does not travel through the record whose write failed: it is put create-only
- // straight into the journal under a stable id per generation and hour, and when the journal refuses it, it waits in a small separate ledger (its own
- // compare-and-swap) that every later scheduled firing drains.
+ // untouched, so the next successful report carries the deltas once. The notice does not travel through the record whose write failed: it is a direct D1 Event
+ // insert (or a create-only journal put on the legacy route) under a stable id per generation and hour. A refused put is `lost`; leftover R2 fault-ledger objects
+ // are not a runtime retry spool.
  const generation=generationOf(record);
  // AIR-595: when the close was refused by the EPG-priority pause and the reconcile of the same firing was refused by that same pause, the pause is the only fact
  // and the notice names no other Discovery state. A different confirmed state (a failure, a wait, another refusal) is still named beside it.
@@ -335,11 +338,9 @@ const DISCOVERY_REPORT_WINDOW_TRIES=3;
 function discoveryReportIsZero(report){return report.chunks===0&&DISCOVERY_REPORT_COUNTERS.every(name=>report[name]===0);}
 const DISCOVERY_REPORT_CLOSE_REASONS=new Set(['no_record','state_unreadable','outbox_full','projector_window','write_conflict','epg_priority']);
 const DISCOVERY_REPORT_FAULT_KEY='events/discovery-report-faults.json';
-// The ledger never evicts: it holds one compact tuple per undelivered hour, up to a year of hours (about 40 bytes each, well under 1 MB). Past that bound the NEWEST
-// notice is refused and logged as `lost`; an older one is never dropped to make room. A drain delivers at most `DISCOVERY_REPORT_FAULT_DRAIN` entries per firing,
-// oldest first, so one invocation's R2 work stays bounded however long the outage was. Since AIR-595 the ledger is stored in two objects (see below, ADR 0209):
-// the per-firing drain bound, the oldest-first order of the set read, no eviction and one visible journal event per hour are strict across both; the 8,760 bound and
-// one entry per hour are checked against both but are best effort under simultaneous writers to different objects and during a rollback.
+// Leftover objects for the dormant census/drain operators (not the scheduled close). The ledger never evicts: one compact tuple per undelivered hour, up to a year
+// of hours. Past that bound the NEWEST notice is refused; an older one is never dropped to make room. A drain delivers at most `DISCOVERY_REPORT_FAULT_DRAIN`
+// entries per invocation, oldest first. AIR-595 stored the ledger in two objects (ADR 0209); AIR-745 added v3. Runtime no longer enqueues or drains them.
 const DISCOVERY_REPORT_FAULT_LIMIT=8760;
 const DISCOVERY_REPORT_FAULT_DRAIN=64;
 const DISCOVERY_REPORT_FAULT_ATTEMPTS=3;
@@ -437,9 +438,9 @@ async function writeDiscoveryReportFaults(env,state,faults){
  return saved!==null;
 }
 const sameFault=(a,b)=>a[0]===b[0]&&a[1]===b[1];
-// Delivers one notice: a create-only put under its canonical id (a repeat, or a report already stored for that hour, is kept as it is), and only when the journal
-// refuses it, a durable entry in the ledger for a later firing. `lost` means the ledger is at its bound (the newest entry is refused, no older one is evicted) or both
-// stores refused (a storage outage): nothing was persisted, and the log line is the trace.
+// Delivers one notice: a create-only put under its canonical id (a repeat, or a report already stored for that hour, is kept as it is). AIR-798 retired the R2
+// fault-ledger retry: a refused journal put is `lost` (decision 13(a)), with the close-failure log line as the trace. No synthetic backfill. The dormant census
+// and drain operators still read leftover objects; this path never writes them.
 async function deliverDiscoveryReportFailure(env,event){
  // On the D1 route the notice is a DIRECT Event insert under its stable id (decision 5 class (c), owner direction 13(a)): no ledger, no backfill. A notice that did not land is `lost` and the log line is the trace.
  const route=await discoveryEventsRoute(env);
@@ -450,27 +451,13 @@ async function deliverDiscoveryReportFailure(env,event){
  }
  const written=await putDiscoveryEvent(env,event);
  if(written==='written'||written==='exists')return 'delivered';
- const tuple=encodeDiscoveryReportFault(event);
- if(!tuple)return 'lost';
- try{
-  const key=discoveryReportFaultKey(tuple);
-  for(let attempt=0;attempt<DISCOVERY_REPORT_FAULT_ATTEMPTS;attempt++){
-   // One logical ledger over the objects (ADR 0209, extended by the v3 carrier): one entry per hour across all of them, and the 8,760 bound counts all, as this writer observes them.
-   const states=await Promise.all(DISCOVERY_REPORT_FAULT_KEYS.map(name=>readDiscoveryReportFaults(env,name)));
-   const own=states.find(state=>state.key===key);
-   if(states.some(state=>state.faults.some(entry=>sameFault(entry,tuple))))return 'queued';
-   if(states.reduce((sum,state)=>sum+state.faults.length,0)>=DISCOVERY_REPORT_FAULT_LIMIT)return 'lost';
-   if(own.unreadable)return 'lost';
-   if(await writeDiscoveryReportFaults(env,own,[...own.faults,tuple]))return 'queued';
-  }
- }catch{}
  return 'lost';
 }
-// Drains the ledger: the oldest entries first, at most DISCOVERY_REPORT_FAULT_DRAIN a firing, each put create-only; an entry leaves the ledger only after a confirmed
-// put (written, or the key already holds the notice or the report of that hour). Never throws.
+// Dormant operator drain of leftover ledger objects (not a Worker scheduled path after AIR-798): the oldest entries first, at most DISCOVERY_REPORT_FAULT_DRAIN a
+// firing, each put create-only; an entry leaves the ledger only after a confirmed put. Never throws. Physical R2 deletion is out of scope.
 async function deliverDiscoveryReportFaults(env){
- // The fault ledgers are the retry of the LEGACY independent notice path only; they are not carried into the D1 contract (ADR 0240 decision 10). On `d1` (and on an unreadable marker) nothing is drained or
- // written to the R2 journal; entries still in a ledger at the switch need the explicit disposition of the C2 plan (docs/runbooks/events-c2-path-matrix.md), never a silent drop.
+ // The fault ledgers are not carried into the D1 contract (ADR 0240 decision 10). On `d1` (and on an unreadable marker) nothing is drained or written to the R2
+ // journal. A leftover object is census evidence; an explicit drain remains a separately authorized operator, never a silent drop from the hourly close.
  if(await discoveryEventsRoute(env)!=='legacy')return {delivered:0,pending:null,attempted:0,skipped:'events_route'};
  // One logical ledger over the two objects (ADR 0118, ADR 0209): the entries of both are merged and drained oldest hour first, at most
  // DISCOVERY_REPORT_FAULT_DRAIN journal puts a firing in total, whatever fails afterwards (the batch is fixed before the first put). Each object is then

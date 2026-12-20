@@ -1,7 +1,7 @@
 // AIR-720 S-ledger: what a failed hourly close does on each side of the switch while the write admission is CLOSED and D1 is responding (the Controller's "live D1 with closed admission is not a full outage").
 // Real migrations on scratch sqlite behind the D1 stand-in, the REAL Events authority marker and admission carrier, the REAL shared publisher, and the Worker's real `deliverDiscoveryReportFailure`
 // (vm-evaluated). The legacy side runs the real guard `guardLegacyEventWrite`. Offline; no production binding. It PROVES the hazard the window rule must exclude, it does not hide it:
-//   before the switch (marker r2, carrier closed)  -> the notice is queued in the R2 ledger, which nothing drains after the switch (decision 10): the census sees it, so a stranded entry is detectable;
+//   before the switch (marker r2, carrier closed)  -> AIR-798: the refused legacy put is `lost`, the R2 ledger is not written, the census stays zero;
 //   after the switch, carrier still closed         -> the direct D1 insert is refused (`event_write_closed`), D1 answers, and the Worker reports `lost` (the collapse of refused/unresolved);
 //   after resume (carrier open)                    -> delivered.
 import assert from 'node:assert/strict';
@@ -34,11 +34,11 @@ const failure=hourKey=>vm.runInContext('(e,h)=>deliverDiscoveryReportFailure(e,d
 {
  const file=migrated();setClosed(file,1);
  envNow={DB:d1Standin(file),BUCKET:bucket};
- assert.equal(await failure('20261218T10'),'queued','a refused legacy put is queued in the R2 ledger');
+ assert.equal(await failure('20261218T10'),'lost','a refused legacy put is lost: runtime never writes the retired ledger');
  assert.equal(legacyJournal.size,0);
  const seen=await ledgerCensus({client:clientOf()});
- assert.equal(seen.summary.zero,false,'the stranded-entry hazard is DETECTABLE by the census');
- assert.ok(Object.values(seen.summary.keys).includes('holds'));
+ assert.equal(seen.summary.zero,true,'AIR-798: no stranded ledger entry');
+ assert.equal(Object.values(seen.summary.keys).includes('holds'),false);
 }
 // ---- after the switch, carrier still closed, D1 answering ----
 {
@@ -55,4 +55,4 @@ const failure=hourKey=>vm.runInContext('(e,h)=>deliverDiscoveryReportFailure(e,d
  assert.equal(await failure('20261218T11'),'delivered');
  assert.equal(sql(file,'SELECT COUNT(*) AS n FROM event_record')[0].n,1);
 }
-console.log('discovery notice closed window: before switch queued (census-visible), after switch lost while closed (hazard), after resume delivered');
+console.log('discovery notice closed window: before switch lost (no ledger), after switch lost while closed (hazard), after resume delivered');

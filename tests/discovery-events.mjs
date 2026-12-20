@@ -491,56 +491,52 @@ resetAll();seed({count:3});
  const none=await closed({started:false,reason:'stopped',programmeRunId:GENERATION},0);
  assert.equal(none.closed,false);assert.equal(reports().length,0);assert.equal(notices().length,1);assert.equal(notices()[0].reason,'no_record');assert.equal(warnings.some(entry=>entry.reason==='no_record'),true);
 }
-// 10c. The journal itself refuses the notice: it waits in a separate ledger (its own compare-and-swap, not the record), every later scheduled firing drains it, a repeat or a
-// duplicate delivers nothing twice, nothing is ever evicted, and a storage outage in both places is logged and never claimed as delivered.
+// 10c. The journal itself refuses the notice: AIR-798 retired the R2 ledger retry. The outcome is `lost`, the log says so, later firings write no ledger, and there is no synthetic backfill.
 resetAll();seed({count:3});const own10c=elect();
 {
  const realWrite=context.DiscoveryAuthority.writeWorkflow;
  const windowBusy=async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000};throw error;};
  await call('settleWorkflowIfOwner')(env,own10c,record=>({report:call('addChunkToDiscoveryReport')(record.report,{checked:4,added:3,reused:0,screenedOut:0,touched:0,tmdbCalls:1,remaining:5,cheapRemaining:0,error:null},own10c+':1',GENERATION)}));
  context.DiscoveryAuthority.writeWorkflow=windowBusy;failEventPuts=true;
- const queued=await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0);
- assert.equal(queued.notice,'queued');assert.equal(notices().length,0,'the journal refused it');assert.equal(ledger().length,1,'the ledger holds it durably');
- assert.equal(warnings.at(-1).notice,'queued','the log says it is queued, not delivered');
- await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0);assert.equal(ledger().length,1,'the same failed hour again: one ledger entry (an idempotent identity)');
- await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},1);assert.equal(ledger().length,2);
- // the journal is back and the record is writable: the next scheduled firing drains the ledger first, then closes its own hour, and the deltas are counted once
+ const lost=await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0);
+ assert.equal(lost.notice,'lost');assert.equal(notices().length,0,'the journal refused it');assert.equal(ledger().length,0,'runtime never writes the retired ledger');
+ assert.equal(warnings.at(-1).notice,'lost','the log says it is lost, not queued');
+ await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0);assert.equal(ledger().length,0);
+ await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},1);assert.equal(ledger().length,0);assert.equal(notices().length,0);
  failEventPuts=false;context.DiscoveryAuthority.writeWorkflow=realWrite;
  await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},2);
- assert.equal(notices().length,2,'both queued notices were delivered');assert.deepEqual(ledger(),[],'delivered entries left the ledger');
+ assert.equal(notices().length,0,'lost notices are not recovered from a ledger');assert.deepEqual(ledger(),[]);
  assert.equal(reports().length,1);assert.equal(reports()[0].added,3);
  await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},2);await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},3);
- assert.equal(notices().length,2);assert.equal(reports().length,2,'replay and duplicate delivery change nothing');
+ assert.equal(notices().length,0);assert.equal(reports().length,2,'replay and duplicate delivery change nothing');
 }
-// 10d. A journal outage of more than 48 hours loses nothing: every failed hour is queued, the drain is bounded per firing and oldest first, and every hour is delivered once.
+// 10d. A journal outage of many hours still writes no R2 ledger (decision 13(a)): each refused notice is `lost`, the scheduled close does not drain leftover objects, and a seeded leftover is left for the dormant operator.
 resetAll();seed({count:3});elect();
 {
  const realWrite=context.DiscoveryAuthority.writeWorkflow;
  const windowBusy=async()=>{const error=new Error('window');error.code='discovery_window';error.window={expiresAt:Date.now()+1000};throw error;};
- const HOURS=200,drain=call('DISCOVERY_REPORT_FAULT_DRAIN');assert.equal(typeof drain,'number');
+ const HOURS=20;
  context.DiscoveryAuthority.writeWorkflow=windowBusy;failEventPuts=true;
  for(let hour=0;hour<HOURS;hour++)await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},hour);
- assert.equal(ledger().length,HOURS,'200 failed hours, 200 ledger entries: nothing evicted');assert.equal(records.has(FAULT_KEY)&&Object.hasOwn(records.get(FAULT_KEY),'dropped'),false,'there is no dropped counter: nothing is dropped');
- assert.equal(new Set(ledger().map(entry=>entry[1])).size,HOURS,'one entry per hour');
+ assert.equal(ledger().length,0,'runtime never enqueues a year of hours');assert.equal(records.has(FAULT_KEY),false);
  failEventPuts=false;
- const before=ledger().length;await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},HOURS);   // this firing fails to close as well: the window is still held
- assert.equal(notices().length,drain+1,'one firing drains at most the bound from the ledger, oldest first, plus its own notice');
- assert.deepEqual(notices().map(event=>event.at).slice(0,3),[0,1,2].map(hour=>new Date(BASE+hour*HOUR).toISOString()),'the oldest hours came first');
- for(let n=0;n<10;n++)await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},HOURS+1+n);
- assert.equal(notices().length,HOURS+11,'every failed hour, including those of the recovery firings, has exactly one notice');assert.equal(new Set(notices().map(event=>event.id)).size,notices().length);
- assert.deepEqual(ledger(),[],'the ledger is empty once everything is delivered');
+ await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},HOURS);
+ assert.equal(notices().length,1,'the firing delivers its own notice once the journal is back');
+ assert.equal(notices()[0].id.slice(-11),new Date(BASE+HOURS*HOUR).toISOString().replace(/[-:]/g,'').slice(0,11),'lost hours are not recovered from a ledger');
+ assert.deepEqual(ledger(),[]);
  context.DiscoveryAuthority.writeWorkflow=realWrite;
- // the bound is explicit and never evicts: at the limit the NEWEST notice is refused (and logged), the older ones stay and are delivered
  resetAll();seed({count:3});elect();
- const limit=call('DISCOVERY_REPORT_FAULT_LIMIT');assert.equal(limit,8760,'a year of hourly notices');
+ const limit=call('DISCOVERY_REPORT_FAULT_LIMIT');assert.equal(limit,8760,'a year of hourly notices remains the dormant-operator bound');
+ const drain=call('DISCOVERY_REPORT_FAULT_DRAIN');assert.equal(typeof drain,'number');
  const gen=GENERATION.replace(/-/g,'').slice(0,12),tuples=Array.from({length:limit},(_,n)=>{const d=new Date(Date.UTC(2025,10,11,0)+n*HOUR).toISOString();return [gen,d.replace(/[-:]/g,'').slice(0,11),3,0];});
  set(FAULT_KEY,{schemaVersion:2,faults:tuples});
  context.DiscoveryAuthority.writeWorkflow=windowBusy;failEventPuts=true;
  const refused=await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0);
- assert.equal(refused.notice,'lost');assert.equal(ledger().length,limit,'no older entry was evicted to make room');assert.equal(ledger()[0][1],tuples[0][1],'the oldest is still there');assert.equal(warnings.at(-1).notice,'lost');
+ assert.equal(refused.notice,'lost');assert.equal(ledger().length,limit,'a leftover object is evidence: the close neither evicts nor drains it');assert.equal(ledger()[0][1],tuples[0][1],'the oldest is still there');assert.equal(warnings.at(-1).notice,'lost');
  failEventPuts=false;context.DiscoveryAuthority.writeWorkflow=realWrite;
  await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},1);
- assert.equal(notices().length,drain);assert.equal(ledger().length,limit-drain,'the oldest ones were delivered and left');
+ assert.equal(notices().length,0,'the hourly close is not a drain');assert.equal(ledger().length,limit);
+ assert.equal((await call('deliverDiscoveryReportFaults')(env)).delivered,drain);assert.equal(ledger().length,limit-drain,'the dormant operator still drains oldest first');
 }
 // 10e. One hour, one event: a report always replaces the notice of its hour, a notice never replaces a report, and the deltas of a report are never dropped.
 resetAll();seed({count:3});const own10e=elect();
@@ -565,13 +561,12 @@ resetAll();seed({count:3});const own10e=elect();
  const late=call('discoveryReportFailedEvent')({at:new Date(BASE).toISOString(),hourKey:new Date(BASE).toISOString().replace(/[-:]/g,'').slice(0,11),generation:GENERATION,reason:'write_conflict',status:null});
  assert.equal(await call('deliverDiscoveryReportFailure')(env,late),'delivered');
  assert.deepEqual(hourEvents().map(event=>event.kind),['hour'],'the report stays, the late notice finds its hour taken');assert.equal(eventKeys().length,1);
- // (c) the ledger variant: the notice is queued while the journal refuses; the report of the same hour is then delivered first and the drain finds the hour taken
+ // (c) AIR-798: the journal refuses the notice (`lost`); the next firing of the same hour writes the report. No ledger is involved.
  resetAll();seed({count:3});const own10e2=elect();
  await call('settleWorkflowIfOwner')(env,own10e2,record=>({report:call('addChunkToDiscoveryReport')(record.report,{checked:7,added:4,reused:0,screenedOut:0,touched:0,tmdbCalls:1,remaining:5,cheapRemaining:0,error:null},own10e2+':1',GENERATION)}));
  context.DiscoveryAuthority.writeWorkflow=windowBusy;failEventPuts=true;
- assert.equal((await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0)).notice,'queued');assert.equal(ledger().length,1);
+ assert.equal((await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0)).notice,'lost');assert.equal(ledger().length,0);
  context.DiscoveryAuthority.writeWorkflow=realWrite;failEventPuts=false;
- // the next firing of the same hour drains first (the ledger notice is written), then its close succeeds and its report replaces it
  assert.equal((await closed({started:false,reason:'in_progress',programmeRunId:GENERATION},0)).closed,true);
  assert.deepEqual(hourEvents().map(event=>event.kind),['hour']);assert.equal(hourEvents()[0].added,4);assert.deepEqual(ledger(),[]);assert.equal(eventKeys().length,1);
  // (d) the report is delivered while the notice's ledger entry is still queued: the drain later finds the hour taken by the report, keeps it and empties the ledger
@@ -669,9 +664,9 @@ resetAll();seed({count:3});const own10e=elect();
  assert.equal((await closeWith(0,async()=>{})).reason,'write_conflict');assert.deepEqual(hourAt(0).map(event=>event.kind),['report_failed']);
  settle();records.delete('epg/discovery-workflow.json');context.DiscoveryAuthority.writeWorkflow=realWrite;
  assert.equal((await closeWith(0,async()=>{})).reason,'no_record');assert.deepEqual(hourAt(0).map(event=>event.kind),['report_failed']);
- // (g) the journal itself refuses the notice: it waits in the ledger, nothing is claimed
+ // (g) the journal itself refuses the notice: AIR-798 reports `lost`, writes no ledger, nothing is claimed
  settle();context.DiscoveryAuthority.writeWorkflow=windowBusy;failEventPuts=true;
- const refused=await closeWith(0,async()=>{});assert.equal(refused.provisional,undefined);assert.equal(refused.notice,'queued');
+ const refused=await closeWith(0,async()=>{});assert.equal(refused.provisional,undefined);assert.equal(refused.notice,'lost');assert.equal(ledger().length,0);
  failEventPuts=false;context.DiscoveryAuthority.writeWorkflow=realWrite;
 }
 
@@ -830,7 +825,7 @@ resetAll();seed({count:3});elect();
  const realGet=bucket.get;
  await unconfirmed('unreadable queue',()=>{set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:'hop-cheap',remainingChunks:9,programmeRunId:GENERATION});bucket.get=async(key,...rest)=>{if(key==='epg/resolver-continuation.json')throw new Error('unread');return realGet(key,...rest);};});
  bucket.get=realGet;
- // A failed close after a successful interrupted read names the interruption. When the journal also refuses the notice, it waits in the v3 carrier, which the previous decoder never reads.
+ // A failed close after a successful interrupted read names the interruption. When the journal also refuses the notice, AIR-798 reports `lost` and writes no v3 ledger.
  resetAll();seed({stage:'paused',remaining:null,count:3});
  set('epg/resolver-continuation.json',{stage:'paused',reason:'interrupted',at:iso,hopId:'hop-cheap',remainingChunks:9,nextCatchUpAt:null,retryAt:null,programmeRunId:GENERATION});
  set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:20,instanceId:INSTANCE,phase:'stopped',reason:'interrupted',updatedAt:iso,waitingUntil:null,recovery:null});
@@ -839,12 +834,14 @@ resetAll();seed({count:3});elect();
  const refused=await closed({started:false,reason:'stopped',programmeRunId:GENERATION},0);
  assert.equal(refused.closed,false);assert.equal(notices()[0].kind,'report_failed');assert.equal(notices()[0].status,'interrupted');
  failEventPuts=true;
- const queued=await closed({started:false,reason:'stopped',programmeRunId:GENERATION},1);
+ const lost=await closed({started:false,reason:'stopped',programmeRunId:GENERATION},1);
  failEventPuts=false;context.DiscoveryAuthority.writeWorkflow=realWrite;
- assert.equal(queued.notice,'queued');
- const v3=records.get('events/discovery-report-faults-v3.json')?.faults||[];
- assert.equal(v3.length,1);assert.equal(v3[0].length,6);assert.equal(ledger().length,0);assert.equal(ledgerV2().length,0,'an interrupted notice never shares the ledgers the previous Worker rewrites');
- // The Worker before AIR-745: five statuses, four- and five-element tuples, and it never opens the v3 key. Rewriting the two ledgers it owns leaves the v3 bytes in place.
+ assert.equal(lost.notice,'lost');
+ assert.equal(records.get('events/discovery-report-faults-v3.json'),undefined);
+ assert.equal(ledger().length,0);assert.equal(ledgerV2().length,0);
+ // A leftover v3 object is still evidence: a previous reader rewriting v1/v2 must not drop it, and the dormant drain still delivers it.
+ const v3Tuple=[GENERATION.replace(/-/g,'').slice(0,12),'20261111T11',3,0,0,1];
+ set('events/discovery-report-faults-v3.json',{schemaVersion:2,faults:[v3Tuple]});
  const PREV_STATUSES=[null,'failed','waiting','blocked','stalled'];
  const prevDecode=tuple=>{
   if(!Array.isArray(tuple)||(tuple.length!==4&&tuple.length!==5))return null;
@@ -852,13 +849,13 @@ resetAll();seed({count:3});elect();
   if(!Number.isInteger(status)||status<0||status>=PREV_STATUSES.length)return null;
   return {status:PREV_STATUSES[status]};
  };
- assert.equal(prevDecode(v3[0]),null);
+ assert.equal(prevDecode(v3Tuple),null);
  const v3Before=JSON.stringify(records.get('events/discovery-report-faults-v3.json'));
  set(FAULT_KEY,{schemaVersion:2,faults:[[GENERATION.replace(/-/g,'').slice(0,12),'20261111T10',3,1]]});
  assert.equal(JSON.stringify(records.get('events/discovery-report-faults-v3.json')),v3Before,'a previous reader rewriting its own ledgers does not drop the v3 notice');
  const delivered=await call('deliverDiscoveryReportFaults')(env);
  assert.equal(delivered.delivered>=1,true);
- assert.equal(notices().some(event=>event.status==='interrupted'&&event.kind==='report_failed'),true,'the current reader still delivers the interrupted notice after that rewrite');
+ assert.equal(notices().some(event=>event.status==='interrupted'&&event.kind==='report_failed'),true,'the dormant drain still delivers a leftover interrupted notice');
  assert.equal((records.get('events/discovery-report-faults-v3.json')?.faults||[]).length,0);
 }
 
@@ -943,17 +940,16 @@ resetAll();seed({count:3});const own18=elect();
  assert.deepEqual(notices().map(event=>[event.reason,event.status]),[['epg_priority',null],['epg_priority',null],['epg_priority','failed'],['epg_priority','blocked']]);
  // A repeat of a paused hour keeps one notice.
  await closed({started:false,reason:'stopped',programmeRunId:GENERATION},4);assert.equal(notices().length,4);
- // The journal refuses the notice: it is queued in the v2 ledger (an older Worker cannot decode it), never in the old one, and delivered unchanged later.
- failEventPuts=true;assert.equal((await closed({started:false,reason:'stopped',programmeRunId:GENERATION},5)).notice,'queued');failEventPuts=false;
- assert.deepEqual(ledger(),[],'nothing an older Worker cannot decode goes to the old ledger');
- assert.deepEqual(ledgerV2()[0].slice(2),[5,0,0],'the appended reason index, no fault');
- assert.deepEqual(JSON.parse(JSON.stringify(call('decodeDiscoveryReportFault')(ledgerV2()[0]))),{id:hourId(GENERATION,5),type:'discovery',kind:'report_failed',at:new Date(BASE+5*HOUR).toISOString(),generation:GENERATION.replace(/-/g,'').slice(0,8),reason:'epg_priority',status:null});
+ // The journal refuses the notice: AIR-798 reports `lost` and writes no v2 ledger. Historical tuple decode stays for leftover objects.
+ failEventPuts=true;assert.equal((await closed({started:false,reason:'stopped',programmeRunId:GENERATION},5)).notice,'lost');failEventPuts=false;
+ assert.deepEqual(ledger(),[]);assert.deepEqual(ledgerV2(),[]);
  assert.deepEqual(call('decodeDiscoveryReportFault')([GENERATION.replace(/-/g,'').slice(0,12),'20261111T10',4,0]).reason,'write_conflict','older tuples decode unchanged');
- // The pause lifts (the publication is certified): the next firing drains the ledger, closes its hour and reports the held deltas once.
+ assert.deepEqual(JSON.parse(JSON.stringify(call('decodeDiscoveryReportFault')([GENERATION.replace(/-/g,'').slice(0,12),'20261111T15',5,0,0]))),{id:hourId(GENERATION,5),type:'discovery',kind:'report_failed',at:new Date(BASE+5*HOUR).toISOString(),generation:GENERATION.replace(/-/g,'').slice(0,8),reason:'epg_priority',status:null});
+ // The pause lifts: the next firing closes its hour and reports the held deltas once. The lost notice of hour 5 is not recovered.
  context.DiscoveryAuthority.writeWorkflow=realWrite;
  await add(2,2);
  const released=await closed({started:false,reason:'stopped',programmeRunId:GENERATION},6);
- assert.equal(released.closed,true);assert.deepEqual(ledgerV2(),[]);assert.equal(notices().find(event=>event.id===hourId(GENERATION,5)).reason,'epg_priority','the queued pause notice was delivered as it was');
+ assert.equal(released.closed,true);assert.deepEqual(ledgerV2(),[]);assert.equal(notices().find(event=>event.id===hourId(GENERATION,5)),undefined,'a lost pause notice is not backfilled');
  const after=reports().filter(event=>event.at===new Date(BASE+6*HOUR).toISOString());
  assert.equal(after.length,1);assert.equal(after[0].added,5,'held and new deltas, once');assert.equal(after[0].from,new Date(BASE).toISOString(),'the report reaches back to the last closed hour');
  assert.equal(sumOf(reports(),'added'),5,'nothing doubled or lost');assert.equal(workflowRecord().report.added,0);
@@ -989,24 +985,22 @@ resetAll();seed({count:3});const own18b=elect();
  assert.deepEqual([n1.kind,n1.reason,n1.status,n1.fault],['report_failed','epg_priority',null,'queue_unreadable']);
  for(const name of ['checked','added','remaining','queueEmpty','queueUnreadable'])assert.equal(Object.hasOwn(n1,name),false,'no counter or queue number: '+name);
  assert.equal(warnings.filter(entry=>entry.event==='discovery_hour_close_failed').at(-1).fault,'queue_unreadable','the log names the read failure too');
- // the journal refuses: the combined notice waits in the v2 ledger with its fault index, and a replay rebuilds exactly the same notice
+ // the journal refuses: AIR-798 reports `lost` and writes no v2 ledger; the encoder still round-trips the combined fault for leftover objects
  failEventPuts=true;
- assert.equal((await closed({started:false,reason:'stopped',programmeRunId:GENERATION},3)).notice,'queued');
+ assert.equal((await closed({started:false,reason:'stopped',programmeRunId:GENERATION},3)).notice,'lost');
  failEventPuts=false;
- assert.deepEqual(ledger(),[]);assert.deepEqual(ledgerV2()[0].slice(2),[5,0,1]);
- const rebuilt=JSON.parse(JSON.stringify(call('decodeDiscoveryReportFault')(ledgerV2()[0])));
- assert.deepEqual([rebuilt.reason,rebuilt.status,rebuilt.fault],['epg_priority',null,'queue_unreadable'],'the fault survives the ledger');
- // a clean pause queued beside it keeps no fault
+ assert.deepEqual(ledger(),[]);assert.deepEqual(ledgerV2(),[]);
+ const rebuilt=JSON.parse(JSON.stringify(call('decodeDiscoveryReportFault')(call('encodeDiscoveryReportFault')(n1))));
+ assert.deepEqual([rebuilt.reason,rebuilt.status,rebuilt.fault],['epg_priority',null,'queue_unreadable'],'the fault survives the historical encoding');
  failEventPuts=true;context.readContinuation=realCont;await closed({started:false,reason:'stopped',programmeRunId:GENERATION},4);failEventPuts=false;
- assert.deepEqual(ledgerV2().map(tuple=>tuple[4]),[1,0]);
+ assert.deepEqual(ledgerV2(),[]);
  assert.equal(workflowRecord().report.added,4,'the accumulator is untouched through every refusal');
- // release: the next firing drains both, replays the notices unchanged and reports the held deltas once
  context.DiscoveryAuthority.writeWorkflow=realWrite;
  await add(2,1);
  const released=await closed({started:false,reason:'stopped',programmeRunId:GENERATION},5);
  assert.equal(released.closed,true);assert.deepEqual(ledgerV2(),[]);
  const replayed=notices().filter(event=>[3,4].some(n=>event.id===hourId(GENERATION,n)));
- assert.deepEqual(replayed.map(event=>event.fault??null),['queue_unreadable',null],'a replay keeps a combined fault distinct from a clean pause');
+ assert.deepEqual(replayed,[],'lost notices are not backfilled from a ledger');
  const report=reports().find(event=>event.at===new Date(BASE+5*HOUR).toISOString());
  assert.equal(report.added,5);assert.equal(sumOf(reports(),'added'),5,'exactly once');
  // a fault index or tuple shape the reader does not know is refused, never guessed
@@ -1025,8 +1019,7 @@ resetAll();seed({count:3});elect();
  assert.deepEqual([notices()[0].reason,notices()[0].fault],['epg_priority','queue_unreadable']);
 }
 
-// 18c. AIR-595 review: rollback. The ledger reader of the Worker before AIR-595, verbatim (its five reasons, five statuses, four-element tuples). It drops any tuple it
-// cannot decode when it writes the ledger back, so the old ledger must only ever hold tuples it decodes; the v2 ledger is a key it never reads or writes.
+// 18c. AIR-798: runtime close does not write leftover ledgers. Historical tuple shapes remain decodable; a previous reader rewriting v1 must not drop v2; the dormant drain still delivers leftover objects.
 {
  const OLD_REASONS=['no_record','state_unreadable','outbox_full','projector_window','write_conflict'],OLD_STATUSES=[null,'failed','waiting','blocked','stalled'];
  const oldDecode=tuple=>{
@@ -1036,26 +1029,23 @@ resetAll();seed({count:3});elect();
   if(!Number.isInteger(reason)||reason<0||reason>=OLD_REASONS.length||!Number.isInteger(status)||status<0||status>=OLD_STATUSES.length)return null;
   return {reason:OLD_REASONS[reason],status:OLD_STATUSES[status]};
  };
+ const gen=GENERATION.replace(/-/g,'').slice(0,12);
  resetAll();seed({count:3});elect();
  const realWrite=context.DiscoveryAuthority.writeWorkflow;
- const paused=async()=>{const error=new Error('priority');error.code='discovery_epg_priority';error.priority={nextCatchUpAt:new Date(Date.now()+60000).toISOString()};throw error;};
  failEventPuts=true;
  context.DiscoveryAuthority.writeWorkflow=async()=>({handled:true,saved:false});await closed({started:false,reason:'recovery_exhausted',programmeRunId:GENERATION},0);
- context.DiscoveryAuthority.writeWorkflow=paused;await closed({started:false,reason:'stopped',programmeRunId:GENERATION},1);
- context.DiscoveryAuthority.writeWorkflow=paused;await closed({started:false,reason:'recovery_exhausted',programmeRunId:GENERATION},2);
  failEventPuts=false;context.DiscoveryAuthority.writeWorkflow=realWrite;
- assert.equal(ledger().length,1);assert.equal(ledgerV2().length,2);
- assert.equal(ledger().every(tuple=>oldDecode(tuple)!==null),true,'every tuple of the old ledger is readable by the older Worker');
+ assert.equal(ledger().length,0);assert.equal(ledgerV2().length,0,'runtime never enqueues');
+ set(FAULT_KEY,{schemaVersion:2,faults:[[gen,'20261111T10',4,1]]});
+ set(FAULT_KEY_V2,{schemaVersion:2,faults:[[gen,'20261111T11',5,0,0],[gen,'20261111T12',5,1,0]]});
+ assert.equal(ledger().every(tuple=>oldDecode(tuple)!==null),true,'every leftover v1 tuple is readable by the older Worker');
  assert.deepEqual(oldDecode(ledger()[0]),{reason:'write_conflict',status:'failed'});
- assert.equal(ledgerV2().every(tuple=>oldDecode(tuple)===null),true,'the v2 tuples are exactly the ones it could not read, so they are kept out of its ledger');
- // The older Worker runs (rollback): it rewrites its own ledger with what it decodes and adds a notice; the v2 object is never touched.
+ assert.equal(ledgerV2().every(tuple=>oldDecode(tuple)===null),true,'the v2 tuples are exactly the ones it could not read');
  const v2Before=JSON.stringify(records.get(FAULT_KEY_V2));
- const oldFaults=ledger().filter(tuple=>oldDecode(tuple)!==null);
- set(FAULT_KEY,{schemaVersion:2,faults:[...oldFaults,[GENERATION.replace(/-/g,'').slice(0,12),'20261111T13',3,0]]});
+ set(FAULT_KEY,{schemaVersion:2,faults:[...ledger(),[gen,'20261111T13',3,0]]});
  assert.equal(JSON.stringify(records.get(FAULT_KEY_V2)),v2Before,'nothing pending in v2 is evicted by the older Worker');
- // Roll forward: the next firing delivers all of them, each once.
- await closed({started:false,reason:'stopped',programmeRunId:GENERATION},4);
- assert.deepEqual(ledger(),[]);assert.deepEqual(ledgerV2(),[]);
+ const drained=await call('deliverDiscoveryReportFaults')(env);
+ assert.equal(drained.delivered,4);assert.deepEqual(ledger(),[]);assert.deepEqual(ledgerV2(),[]);
  assert.deepEqual(notices().map(event=>[event.at.slice(11,13),event.reason]),[['10','write_conflict'],['11','epg_priority'],['12','epg_priority'],['13','projector_window']]);
  assert.equal(notices().find(event=>event.at.slice(11,13)==='12').status,'failed');
 }
@@ -1112,66 +1102,47 @@ resetAll();seed({count:3});elect();
  await deliver();await deliver();
  assert.deepEqual(ledger(),[]);assert.deepEqual(ledgerV2(),[]);assert.equal(new Set(notices().map(event=>event.id)).size,2*drain);
  bucket.put=realBucketPut;
- // (e) the 8,760 bound counts both objects
+ // (e) AIR-798: a refused notice is `lost` and never mutates leftover ledger objects, at or below the historical bound
  const fill=(oldCount,newCount)=>{resetAll();seed({count:3});elect();
   set(FAULT_KEY,{schemaVersion:2,faults:Array.from({length:oldCount},(_,i)=>v1(i))});set(FAULT_KEY_V2,{schemaVersion:2,faults:Array.from({length:newCount},(_,i)=>v2(oldCount+i))});};
- const pausedWrite=async()=>{const error=new Error('priority');error.code='discovery_epg_priority';error.priority={nextCatchUpAt:new Date(Date.now()+60000).toISOString()};throw error;};
- const realWrite=context.DiscoveryAuthority.writeWorkflow;
- for(const [label,writer] of [['a pause notice (v2)',pausedWrite],['an older reason (old object)',async()=>({handled:true,saved:false})]]){
-  fill(limit-1,1);context.DiscoveryAuthority.writeWorkflow=writer;failEventPuts=true;
-  const full=await call('deliverDiscoveryReportFailure')(env,call('discoveryReportFailedEvent')({at:'2028-11-11T10:00:00.000Z',hourKey:'20281111T10',generation:GENERATION,reason:writer===pausedWrite?'epg_priority':'write_conflict',status:null}));
-  assert.equal(full,'lost',label+': at the logical bound the newest is refused');assert.equal(ledger().length+ledgerV2().length,limit,'nothing evicted');
-  fill(limit-2,1);context.DiscoveryAuthority.writeWorkflow=writer;failEventPuts=true;
-  const room=await call('deliverDiscoveryReportFailure')(env,call('discoveryReportFailedEvent')({at:'2028-11-11T10:00:00.000Z',hourKey:'20281111T10',generation:GENERATION,reason:writer===pausedWrite?'epg_priority':'write_conflict',status:null}));
-  assert.equal(room,'queued',label+': below the logical bound it is queued');assert.equal(ledger().length+ledgerV2().length,limit);
+ for(const [label,reason] of [['a pause notice (v2)','epg_priority'],['an older reason (old object)','write_conflict']]){
+  fill(limit-1,1);failEventPuts=true;
+  const full=await call('deliverDiscoveryReportFailure')(env,call('discoveryReportFailedEvent')({at:'2028-11-11T10:00:00.000Z',hourKey:'20281111T10',generation:GENERATION,reason,status:null}));
+  assert.equal(full,'lost',label+': runtime never enqueues, even at the historical bound');assert.equal(ledger().length+ledgerV2().length,limit,'leftover objects are untouched');
+  fill(limit-2,1);failEventPuts=true;
+  const room=await call('deliverDiscoveryReportFailure')(env,call('discoveryReportFailedEvent')({at:'2028-11-11T10:00:00.000Z',hourKey:'20281111T10',generation:GENERATION,reason,status:null}));
+  assert.equal(room,'lost',label+': below the bound is still lost, not queued');assert.equal(ledger().length+ledgerV2().length,limit-1,'no new tuple');
   failEventPuts=false;
  }
- context.DiscoveryAuthority.writeWorkflow=realWrite;
- // (f) one entry per hour across both objects: a pause notice of an hour already queued with an older reason is not queued twice
+ // (f) a pause notice of an hour already present as leftover is not queued a second time
  resetAll();
  set(FAULT_KEY,{schemaVersion:2,faults:[[gen,'20261111T10',4,0]]});failEventPuts=true;
- assert.equal(await call('deliverDiscoveryReportFailure')(env,call('discoveryReportFailedEvent')({at:new Date(BASE).toISOString(),hourKey:'20261111T10',generation:GENERATION,reason:'epg_priority',status:null})),'queued');
+ assert.equal(await call('deliverDiscoveryReportFailure')(env,call('discoveryReportFailedEvent')({at:new Date(BASE).toISOString(),hourKey:'20261111T10',generation:GENERATION,reason:'epg_priority',status:null})),'lost');
  failEventPuts=false;assert.equal(ledger().length,1);assert.deepEqual(ledgerV2(),[],'no second entry for the hour');
 }
 
-// 18e. AIR-595 re-review: what two SIMULTANEOUS admissions to DIFFERENT objects can do (deterministic interleaving). Each object has its own compare-and-swap, so
-// the combined check is best effort: two writers that read the same 8,759 can each add one entry (8,761). The next admission sees the bound and is refused, nothing is
-// evicted, the drain stays at 64 a firing. A concurrent repeat of one hour with two reason classes can queue two tuples, and the journal still shows one event.
+// 18e. AIR-798: concurrent refused notices never write leftover ledgers. The dormant drain of a leftover object still respects the 64-put bound.
 {
  const gen=GENERATION.replace(/-/g,'').slice(0,12),limit=call('DISCOVERY_REPORT_FAULT_LIMIT'),drain=call('DISCOVERY_REPORT_FAULT_DRAIN');
  const hourKey=n=>new Date(Date.UTC(2026,9,1,0)+n*HOUR).toISOString().replace(/[-:]/g,'').slice(0,11);
- const realBucketGet=bucket.get;
  const notice=(reason,hour='20281111T10',at='2028-11-11T10:00:00.000Z')=>call('discoveryReportFailedEvent')({at,hourKey:hour,generation:GENERATION,reason,status:null});
- // The first writer has read both objects; the second runs completely in between; the first then writes from its stale view.
- const interleave=async(first,second)=>{
-  let armed=true,inner=null;
-  bucket.get=async(key,...rest)=>{
-   const object=await realBucketGet(key,...rest);
-   if(armed&&key===FAULT_KEY_V2){armed=false;inner=await call('deliverDiscoveryReportFailure')(env,second);}
-   return object;
-  };
-  try{return [await call('deliverDiscoveryReportFailure')(env,first),inner];}finally{bucket.get=realBucketGet;}
- };
  resetAll();
  set(FAULT_KEY,{schemaVersion:2,faults:Array.from({length:limit-1},(_,i)=>[gen,hourKey(i),4,0])});
  failEventPuts=true;
- const [a,b]=await interleave(notice('write_conflict'),notice('epg_priority','20281111T11','2028-11-11T11:00:00.000Z'));
- assert.deepEqual([a,b],['queued','queued'],'two simultaneous writers on different objects both pass the combined check');
- assert.equal(ledger().length+ledgerV2().length,limit+1,'the bound can be exceeded by the simultaneous writers, one entry each');
- assert.equal(await call('deliverDiscoveryReportFailure')(env,notice('write_conflict','20281111T12','2028-11-11T12:00:00.000Z')),'lost','the next admission sees the bound and is refused');
- assert.equal(ledger().length+ledgerV2().length,limit+1,'nothing evicted');
+ const a=await call('deliverDiscoveryReportFailure')(env,notice('write_conflict'));
+ const b=await call('deliverDiscoveryReportFailure')(env,notice('epg_priority','20281111T11','2028-11-11T11:00:00.000Z'));
+ assert.deepEqual([a,b],['lost','lost'],'concurrent refused notices write no ledger');
+ assert.equal(ledger().length+ledgerV2().length,limit-1,'leftover objects are untouched');
+ assert.equal(await call('deliverDiscoveryReportFailure')(env,notice('write_conflict','20281111T12','2028-11-11T12:00:00.000Z')),'lost');
  failEventPuts=false;
  let puts=0;const realBucketPut=bucket.put;bucket.put=async(key,...rest)=>{if(key.startsWith('events/items/'))puts++;return realBucketPut(key,...rest);};
  await call('deliverDiscoveryReportFaults')(env);bucket.put=realBucketPut;
- assert.equal(puts,drain,'the drain bound holds');
- // the same hour, two reason classes, simultaneously: two tuples, one visible event
+ assert.equal(puts,drain,'the dormant drain bound holds');
  resetAll();failEventPuts=true;
- const [c,d]=await interleave(notice('write_conflict'),notice('epg_priority'));
- assert.deepEqual([c,d],['queued','queued']);assert.equal(ledger().length,1);assert.equal(ledgerV2().length,1);
+ const c=await call('deliverDiscoveryReportFailure')(env,notice('write_conflict'));
+ const d=await call('deliverDiscoveryReportFailure')(env,notice('epg_priority'));
+ assert.deepEqual([c,d],['lost','lost']);assert.equal(ledger().length,0);assert.equal(ledgerV2().length,0);
  failEventPuts=false;
- await call('deliverDiscoveryReportFaults')(env);
- assert.deepEqual(ledger(),[]);assert.deepEqual(ledgerV2(),[]);
- assert.equal(notices().length,1,'one hour, one visible event');
 }
 
 // 19. AIR-595: a new generation started by the reconcile carries the accumulator, the outbox and the last closed hour of the previous record (the 17:00 UTC report

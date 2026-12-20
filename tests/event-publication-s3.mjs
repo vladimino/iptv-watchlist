@@ -145,20 +145,23 @@ for(const fault of ['r2_put_failure','lost_put_reply','insert_failure','lost_ins
 }
 console.log('outbox ok');
 
-// ---- 3. Notices in the three ledgers across activation, rollback and reactivation ----
+// ---- 3. AIR-798: runtime never enqueues; leftover ledger objects still drain into the interval family ----
 {
  reset(OPEN);seedRecord(null);
  failEventPuts=1000;
- // H2 four-element tuple (real close without a record), H3 five-element (epg_priority), H4 six-element (interrupted).
  objects.delete(STATE);
- assert.equal((await close(env,2)).notice,'queued');
- assert.equal(await ctx.deliverDiscoveryReportFailure(env,noticeOf(3,{reason:'epg_priority',status:'blocked'})),'queued');
- assert.equal(await ctx.deliverDiscoveryReportFailure(env,noticeOf(4,{reason:'projector_window',status:'interrupted'})),'queued');
- // The rollback closes the interval at H5; H6 is decided after it (legacy). Reactivation starts at H8; H9 is new-mode.
- assert.equal(await ctx.deliverDiscoveryReportFailure(withConfig(CLOSED),noticeOf(6)),'queued');
- assert.equal(await ctx.deliverDiscoveryReportFailure(withConfig(REACTIVATED),noticeOf(9,{reason:'epg_priority',status:'blocked'})),'queued');
+ assert.equal((await close(env,2)).notice,'lost');
+ assert.equal(await ctx.deliverDiscoveryReportFailure(env,noticeOf(3,{reason:'epg_priority',status:'blocked'})),'lost');
+ assert.equal(await ctx.deliverDiscoveryReportFailure(env,noticeOf(4,{reason:'projector_window',status:'interrupted'})),'lost');
+ assert.equal(await ctx.deliverDiscoveryReportFailure(withConfig(CLOSED),noticeOf(6)),'lost');
+ assert.equal(await ctx.deliverDiscoveryReportFailure(withConfig(REACTIVATED),noticeOf(9,{reason:'epg_priority',status:'blocked'})),'lost');
  const ledger=key=>objects.get(key)?.body.faults.length||0;
- assert.deepEqual([ledger('events/discovery-report-faults.json'),ledger('events/discovery-report-faults-v2.json'),ledger('events/discovery-report-faults-v3.json')],[2,2,1],'one tuple shape per ledger object');
+ assert.deepEqual([ledger('events/discovery-report-faults.json'),ledger('events/discovery-report-faults-v2.json'),ledger('events/discovery-report-faults-v3.json')],[0,0,0],'runtime never writes the retired ledgers');
+ const putLedger=(key,faults)=>objects.set(key,{etag:++etag,body:{schemaVersion:2,faults}});
+ putLedger('events/discovery-report-faults.json',[ctx.encodeDiscoveryReportFault(noticeOf(2)),ctx.encodeDiscoveryReportFault(noticeOf(6))]);
+ putLedger('events/discovery-report-faults-v2.json',[ctx.encodeDiscoveryReportFault(noticeOf(3,{reason:'epg_priority',status:'blocked'})),ctx.encodeDiscoveryReportFault(noticeOf(9,{reason:'epg_priority',status:'blocked'}))]);
+ putLedger('events/discovery-report-faults-v3.json',[ctx.encodeDiscoveryReportFault(noticeOf(4,{reason:'projector_window',status:'interrupted'}))]);
+ assert.deepEqual([ledger('events/discovery-report-faults.json'),ledger('events/discovery-report-faults-v2.json'),ledger('events/discovery-report-faults-v3.json')],[2,2,1],'one leftover tuple shape per ledger object');
  assert.equal(rowCount(),0);
  // The journal is still down: nothing is delivered, nothing is evicted.
  const held=await ctx.deliverDiscoveryReportFaults(withConfig(REACTIVATED));
@@ -197,7 +200,7 @@ console.log('ledgers ok');
  // The replacement arrives after the notice payload and before its index row: the report commits the missing row, the tuple is then found delivered.
  reset(OPEN);objects.delete(STATE);
  failInserts=1;
- assert.equal((await close(env,3)).notice,'queued','the notice payload landed, its index insert failed: the tuple waits');
+ assert.equal((await close(env,3)).notice,'lost','the notice payload landed, its index insert failed: AIR-798 does not queue a ledger tuple');
  assert.equal(objects.get(pubKey(3)).body.kind,'report_failed');assert.equal(rowOf(3),undefined);
  seedRecord(hourKey(2));
  assert.equal((await close(env,3)).closed,true);
@@ -291,18 +294,19 @@ for(const fault of ['insert_failure','acknowledgement_failure']){
 }
 Date.now=realNow;delete ctx.DiscoveryAuthority;
 {
- // Ledger cleanup compare-and-swap failure after the index row is confirmed: pending is unknown (null), the tuple stays, the next drain clears the same row.
+ // Ledger cleanup compare-and-swap failure after the index row is confirmed: pending is unknown (null), the leftover tuple stays, the next drain clears the same row.
  reset(OPEN);objects.delete(STATE);
  failEventPuts=1000;
- assert.equal((await close(env,2)).notice,'queued');
+ assert.equal((await close(env,2)).notice,'lost');
  failEventPuts=0;
+ objects.set('events/discovery-report-faults.json',{etag:++etag,body:{schemaVersion:2,faults:[ctx.encodeDiscoveryReportFault(noticeOf(2))]}});
  failLedgerPuts=50;
  const uncertain=await ctx.deliverDiscoveryReportFaults(env);
  assert.equal(uncertain.pending,null,'a cleanup that cannot be confirmed answers pending null');
  failLedgerPuts=0;
  const confirmed=rowOf(2);
  assert.ok(confirmed,'the row is confirmed');
- assert.equal(objects.get('events/discovery-report-faults.json').body.faults.length,1,'the durable tuple is still present');
+ assert.equal(objects.get('events/discovery-report-faults.json').body.faults.length,1,'the leftover tuple is still present');
  const next=await ctx.deliverDiscoveryReportFaults(env);
  assert.equal(next.pending,0);
  assert.equal(objects.get('events/discovery-report-faults.json').body.faults.length,0,'the next drain clears the same tuple');
@@ -312,11 +316,12 @@ console.log('d1 carrier ok');
 
 // ---- 4c. Pre-FROM hour H0 and replacements across activation, rollback and reactivation ----
 {
- // A tuple owed for H0 before activation: the identity is legacy for ever; after activation it drains to the legacy key with no pub twin.
+ // A leftover tuple owed for H0 before activation: the identity is legacy for ever; after activation the dormant drain writes the legacy key with no pub twin.
  reset(undefined);objects.delete(STATE);
  failEventPuts=1000;
- assert.equal((await close(env,0)).notice,'queued');
+ assert.equal((await close(env,0)).notice,'lost');
  failEventPuts=0;
+ objects.set('events/discovery-report-faults.json',{etag:++etag,body:{schemaVersion:2,faults:[ctx.encodeDiscoveryReportFault(noticeOf(0))]}});
  assert.equal(objects.get('events/discovery-report-faults.json').body.faults.length,1);
  const drained=await ctx.deliverDiscoveryReportFaults(withConfig(REACTIVATED));
  assert.equal(drained.pending,0);
@@ -402,8 +407,9 @@ const closeHeld=(target,n)=>ctx.closeHourlyDiscoveryReport(target,heldOutcome,{s
  reset(OPEN);settle(hourKey(2));armWindowStub(true);
  failEventPuts=1000;
  const refused=await closeHeld(env,3);
- assert.equal(refused.provisional,undefined);assert.equal(refused.notice,'queued');
+ assert.equal(refused.provisional,undefined);assert.equal(refused.notice,'lost');
  failEventPuts=0;
+ objects.set('events/discovery-report-faults.json',{etag:++etag,body:{schemaVersion:2,faults:[ctx.encodeDiscoveryReportFault(noticeOf(3,{reason:'projector_window',status:null}))]}});
  assert.equal(rowCount(),0);assert.equal(has(pubKey(3)),false);
  delete ctx.DiscoveryAuthority;
  assert.equal((await ctx.deliverDiscoveryReportFaults(withConfig(CLOSED))).pending,0);
