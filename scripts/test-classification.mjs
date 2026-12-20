@@ -1353,6 +1353,9 @@ export const FILES={
   "kind": "performance",
   "note": "14 653 admissions, forced GC, and the serialized-byte and heap comparison. Route equivalence on four admissions stays in catalog-available-field-bytes.mjs."
  },
+ "catalog-available-ratings-overlay.mjs": {
+  "suite": "core"
+ },
  "catalog-available-user-facts.mjs": {
   "suite": "core"
  },

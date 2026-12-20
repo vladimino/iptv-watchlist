@@ -12,6 +12,11 @@ function publishedEpgUserReadRefusal(error){
  if(error?.code==='published_epg_unavailable')return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
  return null;
 }
+function ratingsViewUserReadRefusal(error){
+ const code=String(error?.code||'');
+ if(!code.startsWith('ratings_')&&code!=='view_index_d1_unavailable')return null;
+ return json({error:'The catalog is not readable right now',code},503,{'Retry-After':'1'});
+}
 function addGroup(left,right,displayed){const group={compared:(left?.compared||0)+(right?.compared||0),mismatched:(left?.mismatched||0)+(right?.mismatched||0)};if(displayed)group.displayed=(left?.displayed||0)+(right?.displayed||0);return group;}
 function recordLifecycle(run,path,mode,count){if(!run||(mode!=='on'&&mode!=='shadow')||!count?.films)return;const prior=run.lifecycleLocalization?.[path];run.lifecycleLocalization={...(run.lifecycleLocalization||{}),[path]:{mode,films:addGroup(prior?.films,count.films,true),people:addGroup(prior?.people,count.people,true),cache:addGroup(prior?.cache,count.cache,false)}};}
 // `options.item`, for a discovery ledger stored in R2, parses the `items` array one element at a time and keeps what
@@ -1085,6 +1090,34 @@ function programmeCatalogProjection(entries){
  for(const entry of entries||[])if(entry?.tmdbId!=null)wanted.add(String(entry.tmdbId));
  return {project:film=>film&&typeof film==='object'&&film.tmdbId!=null&&wanted.has(String(film.tmdbId))?film:undefined};
 }
+// AIR-903. GET /api/catalog/available at the scoped prediction route must not page `ratings_view`
+// (`alias_id>? ORDER BY alias_id LIMIT 300`). The Film page already reads the owner's facts with
+// `RatingsD1.viewItems` (primary-key IN). Finds uses the same statement for the request's catalog,
+// programme, watchlist and metadata lids that share those TMDB ids. Chunks stay under the ratings
+// domain's 100-parameter batch cap. A world without `viewItems` keeps the ratings-only overlay (tests).
+const FINDS_RATINGS_IN=80;
+function findsRatingsAliasIds(catalog,programme,watchlist,metadata){
+ const ids=new Set(),tmdb=new Set();
+ const add=id=>{if(typeof id==='string'&&id)ids.add(id);};
+ const addFilm=film=>{
+  add(film?.id);
+  if(film?.tmdbId!=null){const n=String(film.tmdbId);tmdb.add(n);add('tmdb_'+n);}
+ };
+ for(const [key,film] of Object.entries(catalog||{})){add(key);addFilm(film);}
+ for(const film of [...(watchlist?.films||[]),...(programme?.films||[])])addFilm(film);
+ for(const [key,record] of Object.entries(metadata||{})){
+  if(record?.tmdbId==null)continue;
+  if(tmdb.has(String(record.tmdbId))){add(key);add(record.id);}
+ }
+ return [...ids];
+}
+async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata}){
+ if(typeof RatingsD1==='undefined'||typeof RatingsD1.viewItems!=='function')return derivedViewIndex(env,{ratingsOnly:true});
+ const ids=findsRatingsAliasIds(catalog,programme,watchlist,metadata);
+ let index={};
+ for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await RatingsD1.viewItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index);
+ return index;
+}
 async function catalogAvailableRoute(env){
  const now=Date.now();
  const wbox={};
@@ -1103,7 +1136,7 @@ async function catalogAvailableRoute(env){
   predictionScope=await viewPredictionSelect(env,routeObservation);
   logFindsStage(findsStage,'end');
   findsStage=null;
-  others=Promise.all([watchlistLoad,predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
+  others=Promise.all([watchlistLoad,predictionScope?Promise.resolve(null):loadJSON(env,ENRICHMENT_KEY+'view-index.json'),loadJSON(env,profileKey),loadFindsTitleExclusion(env,now)]);
   others.catch(()=>{});
   programme=await programmeRead;
   const completedOnly=publication.authority==='d1'&&!!pinnedRunId;
@@ -1119,9 +1152,16 @@ async function catalogAvailableRoute(env){
   logFindsStage(findsStage,'end');
   findsStage=null;
   metadata=read.records;metaGate=read.gate;
+  if(predictionScope){
+   findsStage='ratings';
+   logFindsStage(findsStage,'start');
+   index=await overlayFindsRatings(env,{catalog,programme,watchlist,metadata});
+   logFindsStage(findsStage,'end');
+   findsStage=null;
+  }
  }catch(error){
   if(findsStage)try{logFindsStage(findsStage,'error');}catch{/* the refusal below is the answer */}
-  const refused=publishedEpgUserReadRefusal(error)||discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error);
+  const refused=publishedEpgUserReadRefusal(error)||discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error)||ratingsViewUserReadRefusal(error);
   if(refused)return refused;
   // ADR 0186: a Watchlist authority fault keeps its typed answer (409 moved, 503 otherwise); there is no mirror for this route.
   const faulted=watchlistRouteFault(error)||(error?.watchlistAuthority?json({error:'storage_unavailable',reason:error.code},503):null);
