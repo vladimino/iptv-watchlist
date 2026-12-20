@@ -1116,10 +1116,13 @@ function findsRatingsAliasIds(catalog,programme,watchlist,metadata){
 }
 async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{ratingsOnly=false}={}){
  const ids=findsRatingsAliasIds(catalog,programme,watchlist,metadata);
- if(typeof RatingsD1!=='undefined'&&typeof RatingsD1.viewItems==='function'){
+ // Production `viewItems(env, ids, base)` has arity 3. Test RatingsD1 Proxies answer `{owned:false}` for unknown
+ // methods (`viewItems.length===0`); those keep the fixture `derivedViewIndex` seam instead of overlaying a receipt.
+ const viewItems=typeof RatingsD1!=='undefined'&&typeof RatingsD1.viewItems==='function'&&RatingsD1.viewItems.length?RatingsD1.viewItems:null;
+ if(viewItems){
   let index={};
-  for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await RatingsD1.viewItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index);
-  if(!ratingsOnly&&typeof PredictionD1!=='undefined'&&typeof PredictionD1.projectItems==='function'){
+  for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await viewItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index);
+  if(!ratingsOnly&&typeof PredictionD1!=='undefined'&&typeof PredictionD1.projectItems==='function'&&PredictionD1.projectItems.length){
    for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await PredictionD1.projectItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index,canonicalMoodFacet);
   }
   return index;

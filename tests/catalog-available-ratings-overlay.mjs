@@ -19,7 +19,7 @@ assert.equal(route.includes("loadJSON(env,ENRICHMENT_KEY+'view-index.json')"),fa
 assert.equal(route.includes('derivedViewIndex(env,{ratingsOnly:true})'),false,'Finds GET does not page the ratings-only view');
 assert.ok(route.includes('overlayFindsRatings'),'Finds GET overlays ratings after catalog and metadata');
 assert.ok(route.includes('ratingsOnly:!!predictionScope'),'the live DORMANT_SEAM path still calls overlayFindsRatings');
-assert.ok(workerSrc.includes('RatingsD1.viewItems(env,ids.slice'),'Finds GET uses the bounded viewItems IN');
+assert.ok(workerSrc.includes('viewItems(env,ids.slice')||workerSrc.includes('RatingsD1.viewItems(env,ids.slice'),'Finds GET uses the bounded viewItems IN');
 assert.ok(workerSrc.includes('PredictionD1.projectItems(env,ids.slice'),'the legacy path overlays forecasts by PK IN, not derivedIndex pages');
 assert.equal(/alias_id>\?/.test(route),false);
 
@@ -101,6 +101,23 @@ await vm.runInContext(`overlayFindsRatings({},{
  metadata:{}
 },{ratingsOnly:true})`,context);
 assert.equal(projects,0,'the scoped film_id overlay skips projectItems');
+
+const previousView=context.RatingsD1.viewItems,previousProject=context.PredictionD1.projectItems;
+context.RatingsD1.viewItems=async()=>({owned:false,handled:false,changed:0});
+context.PredictionD1.projectItems=async()=>({owned:false,handled:false,changed:0});
+context.derivedFallback=0;
+vm.runInContext('globalThis.__prevDerived=derivedViewIndex;derivedViewIndex=async function(){derivedFallback++;return {fixture:true};}',context);
+const fixtureSeam=await vm.runInContext(`overlayFindsRatings({},{
+ catalog:{tmdb_593:{id:'tmdb_593',tmdbId:'593'}},
+ programme:{films:[]},
+ watchlist:{films:[]},
+ metadata:{}
+})`,context);
+assert.equal(context.derivedFallback,1,'a zero-arity RatingsD1 Proxy keeps the fixture derivedViewIndex seam');
+assert.equal(fixtureSeam.fixture,true);
+vm.runInContext('derivedViewIndex=globalThis.__prevDerived',context);
+context.RatingsD1.viewItems=previousView;
+context.PredictionD1.projectItems=previousProject;
 
 const ratingsSql=t=>/ratings_view/.test(t);
 const keyset=t=>/alias_id\s*>/.test(t)&&/ORDER BY alias_id/i.test(t);
