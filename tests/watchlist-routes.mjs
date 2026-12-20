@@ -302,7 +302,7 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
 }
 
 
-// ===== 1h. AIR-697: a coherent stored forecast is served on the Letterboxd member, including one added after the sealed EPG =====
+// ===== 1h. AIR-903: GET /api/enrichment/view overlays the Finds page, not Watchlist members (AIR-697 alias copy is not this GET) =====
 {
  const hash='h90';
  const display=JSON.stringify({predictedRating:4.5,probability4Plus:0.89,confidence:'high',fingerprintHash:hash,tasteProfileVersion:1,tasteProfileHash:'p',fingerprintSchemaVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-01T00:00:00.000Z'}).replaceAll("'","''");
@@ -314,116 +314,21 @@ async function call(pathname,made,{fail=null,failBatch=null,message='D1 DB is ov
  made.db.sql("INSERT INTO prediction_profile (version,profile_hash,active,created_at,r2_key,content_sha256) VALUES (1,'p',1,'2026-11-01T00:00:00.000Z','enrichment/profile/current.json','"+createHash('sha256').update(JSON.stringify(canon(profileBody))).digest('hex')+"')");
  const listed=await call('/api/watchlist',made);
  assert.equal(listed.body.films.find(film=>film.id==='new1')?.id,'new1','the addition is on the composed watchlist before the next EPG');
- const view=await call('/api/enrichment/view',made);
+ let lidSelect=false;
+ const view=await call('/api/enrichment/view',made,{after:async text=>{if(/SELECT lid FROM watchlist_member WHERE snapshot_id=/.test(text))lidSelect=true;}});
  assert.equal(view.status,200,'view '+view.status+' '+JSON.stringify(view.body).slice(0,160));
- assert.equal(view.body.films?.new1?.prediction?.predictedRating,4.5,'the member shows the stored forecast');
- assert.deepEqual(view.body.films?.new1?.fingerprint?.plotMechanics,['investigation'],'the fingerprint travels with the forecast');
- assert.equal(view.body.films?.new1?.prediction?.stale,false,'the copied forecast is current for the published profile');
- assert.equal(view.body.films?.tmdb_90?.prediction?.stale,false,'the holder is current under the same film context');
+ assert.equal(lidSelect,false,'the view GET does not dump current lids');
+ assert.equal(view.body.films?.new1,undefined,'a Watchlist member is not on the Finds page overlay');
+ assert.equal(view.body.films?.tmdb_90,undefined,'the member TMDB holder is excluded from Finds (current member EXISTS)');
  assert.deepEqual(view.writes,[]);
- made.db.sql("INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at,cancelled_at) VALUES ('pr_0123456789abcdef01234567','idem-air-697-alias','"+"a".repeat(64)+"','"+"b".repeat(64)+"','prediction_only',1,'active','2026-11-01T00:00:00.000Z','2027-11-01T00:00:00.000Z',NULL)");
- made.db.sql("INSERT INTO prediction_recovery_intent (cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,state,created_at,expires_at,closed_at) VALUES ('pr_0123456789abcdef01234567','tmdb_90','film:tmdb:90','90','new1','prediction_only','2026-11-01T00:00:00.000Z|h90|p',NULL,'active','2026-11-01T00:00:00.000Z','2027-11-01T00:00:00.000Z',NULL)");
- const denied=await call('/api/enrichment/view',made);
- assert.equal(denied.body.films?.new1?.prediction?.stale,true,'a denial of the holder marks the copy stale');
- assert.equal(denied.body.films?.tmdb_90?.prediction?.stale,true,'the holder itself is stale under the same denial');
- assert.deepEqual(denied.writes,[]);
- const bare=await arrange({typed:true});
- bare.db.sql("INSERT INTO prediction_pointer (film_id,r2_key,content_sha256,updated_at,display_json) VALUES ('tmdb_90','pv/tmdb_90','sha','2026-11-01T00:00:00.000Z','"+JSON.stringify({predictedRating:4.5}).replaceAll("'","''")+"')");
- const partial=await call('/api/enrichment/view',bare);
- assert.equal(partial.body.films?.new1?.prediction??null,null,'a pointer without its fingerprint is not reused');
- const own=await arrange({typed:true});own.db.sql(forecast('tmdb_90',4.5));own.db.sql(forecast('new1',2.5));
- const kept=await call('/api/enrichment/view',own);
- assert.equal(kept.body.films?.new1?.prediction?.predictedRating,2.5,'the member keeps its own forecast');
- const blocked=await arrange({typed:true});
- blocked.db.sql("UPDATE film SET canonical_identity='tmdb:91' WHERE id='film:tmdb:90'");
- blocked.db.sql(forecast('tmdb_90',4.5));
- const refused=await call('/api/enrichment/view',blocked);
- assert.equal(refused.status,200);
- assert.equal(refused.body.films?.new1?.prediction??null,null,'a canonical disagreement lends no forecast');
- assert.deepEqual(refused.writes,[]);
- const retired=await arrange({typed:true});
- retired.db.sql("INSERT INTO tmdb_retirement_decision (request_id,film_id,kind,lid,movie_id,tv_id,evidence_json,confirmation_json,origin,payload_json,recorded_at) VALUES ('d1','film:tmdb:90','retire','new1','90','5','{}','{\"by\":\"owner\",\"at\":\"x\",\"source\":\"y\"}','owner_request','{}','2026-11-01T00:00:00.000Z')");
- retired.db.sql(forecast('tmdb_90',4.5));
- const gone=await call('/api/enrichment/view',retired);
- assert.equal(gone.body.films?.new1?.prediction??null,null,'an active retirement lends no forecast');
- assert.deepEqual(gone.writes,[]);
+ assert.deepEqual(view.bucket.writes,[]);
  const rated=await arrange({typed:true});
  rated.db.sql(forecast('tmdb_90',4.5));
  rated.db.sql("INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('new1','fact:new1',1,3.5,1,1,'2026-11-01T00:00:00.000Z')");
  const keptFacts=await call('/api/enrichment/view',rated);
  assert.equal(keptFacts.status,200);
- assert.equal(keptFacts.body.films?.new1?.prediction?.predictedRating,4.5,'the copied forecast does not replace the member rating');
- assert.equal(keptFacts.body.films?.tmdb_90?.prediction?.predictedRating,4.5,'the holder forecast stays beside the member rating');
- assert.equal(keptFacts.body.films?.new1?.actualRating,3.5,'the member rating stays');
- assert.equal(keptFacts.body.films?.new1?.watched,true,'the member watched mark stays');
- assert.equal(keptFacts.body.films?.tmdb_90?.actualRating??null,null,'the holder does not inherit the member rating');
+ assert.equal(keptFacts.body.films?.new1,undefined,'a rated member is not dumped onto the view body');
  assert.deepEqual(keptFacts.writes,[]);assert.deepEqual(keptFacts.bucket.writes,[]);
- const ownPrint=await arrange({typed:true});
- ownPrint.db.sql(forecast('tmdb_90',4.5));
- const beforeOwn=await call('/api/enrichment/view',ownPrint);
- assert.equal(beforeOwn.status,200);assert.equal(beforeOwn.body.films?.new1?.prediction?.predictedRating,4.5,'the alias is served before the destination fingerprint');
- ownPrint.db.sql("INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES ('new1','h-own',1,1,'2026-11-01T00:00:00.000Z',NULL,'fp/new1','"+"b".repeat(64)+"','"+JSON.stringify({fingerprintHash:'h-own',fingerprintSchemaVersion:1,plotMechanics:['own'],execution:{}}).replaceAll("'","''")+"')");
- const separate=await call('/api/enrichment/view',ownPrint);
- assert.equal(separate.status,200);
- assert.equal(separate.body.films?.new1?.prediction??null,null,'a destination fingerprint is not paired with the holder prediction');
- assert.equal(separate.body.films?.tmdb_90?.prediction?.predictedRating,4.5,'the holder forecast stays');
- assert.deepEqual(separate.body.films?.new1?.fingerprint?.plotMechanics,['own'],'the destination fingerprint stays');
- assert.deepEqual(separate.writes,[]);assert.deepEqual(separate.bucket.writes,[]);
- function rewritePinned(db,kind,change){
-  const rows=db.sql("SELECT payload_json FROM published_epg_document WHERE programme_run_id='"+RUN2+"' AND kind='"+kind+"' ORDER BY ordinal");
-  const doc=JSON.parse(rows.map(row=>row.payload_json).join(''));
-  change(doc);
-  const text=JSON.stringify(doc).replaceAll("'","''");
-  db.sql("DELETE FROM published_epg_document WHERE programme_run_id='"+RUN2+"' AND kind='"+kind+"'");
-  db.sql("INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('"+RUN2+"','"+kind+"',0,'"+text+"')");
- }
- const tv=await arrange({typed:true});
- tv.db.sql(forecast('tmdb_90',4.5));
- const tvBefore=await call('/api/enrichment/view',tv);
- assert.equal(tvBefore.status,200);assert.equal(tvBefore.body.films?.new1?.prediction?.predictedRating,4.5,'the alias is served before the programme TV link');
- rewritePinned(tv.db,'programme',doc=>{const film=doc.films.find(item=>item.id==='new1');film.tmdbLink={status:'resolved',reason:null,link:{type:'tv',id:'5'},links:[],attributes:{types:['tv'],ids:['5']}};film.tmdbId='5';});
- const tvView=await call('/api/enrichment/view',tv);
- assert.equal(tvView.status,200);
- assert.equal(tvView.body.films?.new1?.prediction??null,null,'a sealed programme TV link blocks the forecast');
- assert.equal(tvView.body.films?.tmdb_90?.prediction?.predictedRating,4.5,'the holder forecast stays after the TV refusal');
- assert.deepEqual(tvView.writes,[]);assert.deepEqual(tvView.bucket.writes,[]);
- const clash=await arrange({typed:true});
- clash.db.sql(forecast('tmdb_90',4.5));
- const clashBefore=await call('/api/enrichment/view',clash);
- assert.equal(clashBefore.status,200);assert.equal(clashBefore.body.films?.new1?.prediction?.predictedRating,4.5,'the alias is served before the movie ids disagree');
- rewritePinned(clash.db,'programme',doc=>{const film=doc.films.find(item=>item.id==='new1');film.tmdbLink={status:'resolved',reason:null,link:{type:'movie',id:'91'},links:[],attributes:{types:['movie'],ids:['91']}};film.tmdbId='91';});
- const clashView=await call('/api/enrichment/view',clash);
- assert.equal(clashView.status,200);
- assert.equal(clashView.body.films?.new1?.prediction??null,null,'disagreeing sealed movie links block the forecast');
- assert.equal(clashView.body.films?.tmdb_90?.prediction?.predictedRating,4.5,'the holder forecast stays after the disagreement');
- assert.deepEqual(clashView.writes,[]);assert.deepEqual(clashView.bucket.writes,[]);
- const dropped=await arrange({typed:true});
- dropped.db.sql(forecast('tmdb_90',4.5));
- const again=await Watchlist.publishSnapshot(dropped.db,[member('w1','Hot Film')],{scanId:'s2',observedAt:PAST,completedAt:PAST},{now:NOW});
- assert.equal(again.ok,true,JSON.stringify(again));
- const removed=await call('/api/enrichment/view',dropped);
- assert.equal(removed.status,200);
- assert.equal(removed.body.films?.new1?.prediction??null,null,'a removed member does not keep the copied forecast');
- assert.equal(removed.body.films?.tmdb_90?.prediction?.predictedRating,4.5,'the holder forecast stays');
- assert.deepEqual(removed.writes,[]);assert.deepEqual(removed.bucket.writes,[]);
- let early=false;
- const during=await arrange({typed:true});
- during.db.sql(forecast('tmdb_90',4.5));
- const duringMove=await call('/api/enrichment/view',during,{after:async text=>{if(!early&&/SELECT lid FROM watchlist_member WHERE snapshot_id=/.test(text)){early=true;during.db.sql('UPDATE watchlist_authority SET generation=generation+1 WHERE id=1');}}});
- assert.equal(early,true,'the lid-only membership read ran');
- assert.equal(duringMove.status,409,'a marker move during composition is retryable');
- assert.equal(duringMove.body?.error,'watchlist_authority_moved');
- assert.equal(duringMove.body?.retry,true);
- assert.deepEqual(duringMove.writes,[]);assert.deepEqual(duringMove.bucket.writes,[]);
- let bumped=false;
- const shifting=await arrange({typed:true});
- shifting.db.sql(forecast('tmdb_90',4.5));
- const shifted=await call('/api/enrichment/view',shifting,{after:async text=>{if(!bumped&&text.includes("f.canonical_identity")){bumped=true;shifting.db.sql('UPDATE watchlist_authority SET generation=generation+1 WHERE id=1');}}});
- assert.equal(bumped,true,'the alias read ran');
- assert.equal(shifted.status,409,'a marker move after the alias read is retryable');
- assert.equal(shifted.body?.error,'watchlist_authority_moved');
- assert.equal(shifted.body?.retry,true);
- assert.deepEqual(shifted.writes,[]);assert.deepEqual(shifted.bucket.writes,[]);
 }
 
 // ===== 2. P1: a blocked (conflicting) Letterboxd claim is not an identity =====

@@ -91,11 +91,8 @@ async function assertFixtureSite(currentPort){
  // AIR-576: the view, Finds, footer and the admin reads are answered from the local D1 (no 502/503, no raw object).
  const view=await getJson(currentPort,'/api/enrichment/view');
  assert.equal(view.profile.version,1);
- assert.deepEqual(Object.keys(view.films).sort(),['movie-1','movie-2']);
- assert.equal(view.films['movie-1'].actualRating,4.5);
- assert.equal(view.films['movie-1'].fingerprint.execution.pace,'fast');
- assert.equal(view.films['movie-2'].prediction.predictedRating,4);
- assert.equal(view.films['movie-2'].prediction.stale,false);
+ assert.equal(view.films['movie-1'],undefined,'a Watchlist member is not dumped onto the view body');
+ assert.equal(view.films['movie-2'],undefined);
  const available=await getJson(currentPort,'/api/catalog/available');
  assert.equal(available.programmeRunId,'local-fixture');
  assert.equal(available.pinned,true);

@@ -4730,28 +4730,38 @@ async function watchlistPredictionAliases(env,index,{programme,watchlist,memberI
  }
  return {index:next,box:pin.gate?pin:null};
 }
-async function enrichmentView(env){
+async function enrichmentView(env,request){
  const scope=typeof PredictionViewRead!=='undefined'?await PredictionViewRead.select(env):null;
  if(scope&&!scope.legacy)return canonicalEnrichmentView(env,scope);
  const pinned=await pinEpg(env);
  // AIR-903. Do not page prediction_fingerprint / ratings_view (`film_id>?` / `alias_id>?`) for this GET,
  // and do not dump epg/discovered-films.json, composeWatchlistRead, the completed programme
- // catalogFilms, or overlayFactView of every fact-bearing ratings_view row. Overlay the sealed
- // programme members, published watchlist.json, current Watchlist lids (SELECT lid FROM
- // watchlist_member) and verified movie TMDB holders of those lids (AIR-697) with viewItems /
- // projectItems PK IN of that page, like readFindsPage. The footer still pages overlayFactView
- // for collection totals. Empty shells from the live overlay are dropped so the body still lists
- // only keys with a rating, watch, watchlist fact, fingerprint or prediction. Catalog-only
- // prediction keys are not listed. A world without viewItems keeps the fixture derivedViewIndex
- // seam and does not prune planted watched:null shells. GET writes nothing.
- const [profile,programme,watchlistDoc]=await Promise.all([loadJSON(pinned,profileKey),typeof viewSealedProgramme==='function'?viewSealedProgramme(pinned):loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json')]);
+ // catalogFilms, sealed programme members, published watchlist.json, current Watchlist lids, or
+ // overlayFactView of every fact-bearing ratings_view row. Overlay the same filtered
+ // `readFindsPage` as GET /api/catalog/available (window, channel/genre/credits, period/lastChance,
+ // Finds floor, LIMIT ~16) with viewItems / projectItems PK IN of those catalog keys. started /
+ // rewatch / minActual queries are an empty page, as on Finds. The footer still pages
+ // overlayFactView for collection totals. Empty shells from the live overlay are dropped so the
+ // body still lists only keys with a rating, watch, watchlist fact, fingerprint or prediction.
+ // Catalog-only prediction keys are not listed. A world without viewItems keeps the fixture
+ // derivedViewIndex seam and does not prune planted watched:null shells. GET writes nothing.
+ const query=typeof availablePageQuery==='function'?availablePageQuery(request):null;
+ const now=Date.now();
  const wbox={};
- let members={live:false,lids:[]};
- try{members=typeof watchlistViewMembers==='function'?await watchlistViewMembers(pinned,wbox):{live:false,lids:[]};}
- catch(error){if(error?.code==='watchlist_authority_moved')throw error;}
- const memberIds=members.live?members.lids:(watchlistDoc?.films||[]).map(film=>film&&film.id!=null?String(film.id):null).filter(Boolean);
- const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'&&typeof overlayViewFactPredictions==='function'?await overlayViewFactPredictions(pinned,{programme,watchlist:watchlistDoc,lids:members.live?members.lids:[]}):typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog:{},programme:{films:programme?.films||[]},watchlist:watchlistDoc,metadata:{}}):await readViewIndex(pinned));
- const alias=await watchlistPredictionAliases(pinned,stored,{programme,watchlist:watchlistDoc,memberIds,box:wbox});
+ const pin=pinned.epgPin;
+ const d1Page=pin?.authority==='d1'&&!!pin.programmeRunId&&pin.generation!=null&&typeof PublishedEpg!=='undefined'&&typeof PublishedEpg.readFindsPage==='function';
+ let pageFilms=[];
+ if(!(typeof availablePageEmpty==='function'&&availablePageEmpty(query))&&d1Page){
+  if(typeof pinWatchlistForFinds==='function')await pinWatchlistForFinds(pinned,wbox);
+  const predictionScope=scope&&!scope.legacy?scope:null;
+  const page=await PublishedEpg.readFindsPage(pinned,typeof findsPageInput==='function'?findsPageInput(pin,query||{},now,predictionScope):{programmeRunId:pin.programmeRunId,generation:pin.generation,from:now-(typeof CATALOG_ARCHIVE_MS==='number'?CATALOG_ARCHIVE_MS:72*3600000),to:now+(typeof CATALOG_FUTURE_MS==='number'?CATALOG_FUTURE_MS:24*3600000),now,limit:16});
+  pageFilms=typeof findsPageOverlayFilms==='function'?findsPageOverlayFilms(page):(page?.tmdbIds||[]).map(tmdb=>({id:'tmdb_'+tmdb,tmdbId:String(tmdb)}));
+ }
+ const profile=await loadJSON(pinned,profileKey);
+ const programme={films:pageFilms};
+ const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'&&typeof overlayViewFactPredictions==='function'?await overlayViewFactPredictions(pinned,{pageFilms}):typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog:{},programme,watchlist:{films:[]},metadata:{}}):await readViewIndex(pinned));
+ const memberIds=pageFilms.map(film=>film&&film.id!=null?String(film.id):null).filter(Boolean);
+ const alias=await watchlistPredictionAliases(pinned,stored,{programme,watchlist:{films:[]},memberIds,box:wbox});
  // Empty viewItems shells are dropped only on the live overlay. The derivedViewIndex / fixture
  // seam already emits keys with facts, including planted watched:null shells that must stay.
  const index=typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()?pruneEmptyViewIndex(alias.index):alias.index;
@@ -4761,7 +4771,7 @@ async function enrichmentView(env){
  const holders=new Map();
  for(const [id,item] of Object.entries(index||{}))if(item?.aliasHolder){holders.set(id,{holder:item.aliasHolder,genreId:id});if(!holders.has(item.aliasHolder))holders.set(item.aliasHolder,{holder:item.aliasHolder,genreId:id});}
  const body=await attachEnrichmentPersonal(pinned,enrichmentViewBody(index,profile,freshness,id=>filmContext(films,holders,id)));
- if(alias.box)await watchlistStill(pinned,alias.box);
+ if(alias.box&&typeof watchlistStill==='function')await watchlistStill(pinned,alias.box);
  if(scope?.legacy)await scope.still();
  return body;
 }
@@ -5263,7 +5273,7 @@ if(['POST','PUT'].includes(request.method)){try{body=await request.json();}catch
  if(path==='/api/enrichment/moods/diagnostics'&&request.method==='GET')return json(await moodDiagnosticsRead(env));
  if(path==='/api/enrichment/schema'&&request.method==='GET')return json(enrichmentSchemaDocument());
  if(path==='/api/enrichment/view'&&request.method==='GET'){
-  try{return json(await enrichmentView(env));}
+  try{return json(await enrichmentView(env,request));}
   catch(error){
    const published=typeof publishedEpgUserReadRefusal==='function'?publishedEpgUserReadRefusal(error):null;
    if(published)return published;

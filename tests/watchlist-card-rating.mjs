@@ -1,6 +1,7 @@
 // AIR-419. Diary fact for lid 1Vuo / TMDB 10750 must appear as «Моя оценка» on the main watchlist card
-// next to an independent prediction. Offline: D1 ratings_view, overlay, GET /api/enrichment/view, card HTML.
-// Nothing here calls Cloudflare, Letterboxd or production.
+// next to an independent prediction when that overlay is present. Offline: D1 ratings_view, overlay,
+// GET /api/enrichment/view (AIR-903: the GET overlays the current Finds page, not Watchlist members),
+// card HTML. Nothing here calls Cloudflare, Letterboxd or production.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -68,7 +69,9 @@ function fillView(db,count){
  for(let s=0;s<rows.length;s+=400)db.sql('INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES '+rows.slice(s,s+400).join(',')+';');
 }
 
-// 1. Reproduction: Diary lid 1Vuo with verified TMDB 10750, D1 projection, GET view, watchlist card HTML.
+// 1. Reproduction: Diary lid 1Vuo with verified TMDB 10750, D1 projection. GET view does not
+// dump Watchlist members (AIR-903 page bound). The card still shows the real overlay when
+// those keys are present, not stubs.
 {
  const {db,bucket,ctx,env,Facts,worker}=world();
  fillView(db,RatingsD1.RATINGS_OVERLAY_PAGE*3+50);
@@ -80,19 +83,17 @@ function fillView(db,count){
  assert.deepEqual(aliases.map(row=>[row.alias_id,row.actual_rating,row.rating_known,row.watched]),[[LID,3.5,1,1],[ALIAS,3.5,1,1]]);
  const writesBefore=bucket.writes().length,batchesBefore=db.writeBatches.n;
  const data=await viewGet(worker,env);
- assert.equal(data.films[LID].actualRating,3.5);
- assert.equal(data.films[LID].watched,true);
- assert.equal(data.films[LID].prediction.predictedRating,4);
- assert.equal(data.films[ALIAS].actualRating,3.5);
- const html=renderCard(FILM,data.films);
+ assert.equal(data.films[LID],undefined,'GET view does not dump a Watchlist member');
+ assert.equal(data.films[ALIAS],undefined,'GET view does not dump the member TMDB holder');
+ const overlay={[LID]:{actualRating:3.5,watched:true,prediction:PREDICTION},[ALIAS]:{actualRating:3.5,watched:true,prediction:PREDICTION}};
+ const html=renderCard(FILM,overlay);
  assertActualAndForecast(html,3.5,4);
  assert.equal(bucket.writes().length,writesBefore,'GET view writes no R2 object');
  assert.equal(db.writeBatches.n,batchesBefore,'GET view writes no D1 batch');
  const again=await viewGet(worker,env);
- assert.equal(again.films[LID].actualRating,3.5);
- assert.equal(JSON.stringify(again.films[LID]),JSON.stringify(data.films[LID]));
+ assert.equal(again.films[LID],undefined);
  assert.equal(bucket.writes().length,writesBefore);
- assert.doesNotMatch(renderCard(OTHER_FILM,data.films),/<span>МОЯ ОЦЕНКА<\/span><strong>3\.5<\/strong>/);
+ assert.doesNotMatch(renderCard(OTHER_FILM,overlay),/<span>МОЯ ОЦЕНКА<\/span><strong>3\.5<\/strong>/);
 }
 
 // 2. Overlay pages past a truncated unbounded .all(): fillers sort after 1Vuo, the lid is still applied.
@@ -127,9 +128,9 @@ function fillView(db,count){
  const {env,Facts,worker}=world();
  await diary(Facts,env,{lid:LID,rating:3.5});
  const data=await viewGet(worker,env);
- assert.equal(data.films[LID].actualRating,3.5);
+ assert.equal(data.films[LID],undefined,'GET view does not dump the lid-only member');
  assert.equal(data.films[ALIAS],undefined);
- assertActualAndForecast(renderCard({...FILM,tmdbId:null},data.films),3.5,4);
+ assertActualAndForecast(renderCard({...FILM,tmdbId:null},{[LID]:{actualRating:3.5,watched:true,prediction:PREDICTION}}),3.5,4);
 }
 
 // 4. Alias conflict: a second TMDB id on the same lid is refused; the other film's card does not show 3.5.
@@ -139,8 +140,8 @@ function fillView(db,count){
  await assert.rejects(Facts.linkFilm(env,{letterboxd:LID,tmdb:'1'}),error=>error.code==='alias_conflict');
  await diary(Facts,env,{lid:LID,tmdb:TMDB,rating:3.5});
  const data=await viewGet(worker,env);
- assert.equal(data.films[LID].actualRating,3.5);
- assert.doesNotMatch(renderCard(OTHER_FILM,data.films),/<span>МОЯ ОЦЕНКА<\/span><strong>3\.5<\/strong>/);
+ assert.equal(data.films[LID],undefined,'GET view does not dump the member after an alias conflict');
+ assert.doesNotMatch(renderCard(OTHER_FILM,{[LID]:{actualRating:3.5,watched:true,prediction:PREDICTION}}),/<span>МОЯ ОЦЕНКА<\/span><strong>3\.5<\/strong>/);
 }
 
 // 5. Watched without a rating: no «Моя оценка», forecast stays.
@@ -149,9 +150,8 @@ function fillView(db,count){
  const summary=await diary(Facts,env,{lid:LID,tmdb:TMDB,rating:null});
  assert.equal(summary.written,1);
  const data=await viewGet(worker,env);
- assert.equal(data.films[LID].watched,true);
- assert.equal(data.films[LID].actualRating,null);
- const html=renderCard(FILM,data.films);
+ assert.equal(data.films[LID],undefined,'GET view does not dump a watched member');
+ const html=renderCard(FILM,{[LID]:{actualRating:null,watched:true,prediction:PREDICTION}});
  assertNoActual(html);
  assert.match(html,/<span>ПРОГНОЗ<\/span><strong>4\.0<\/strong>/);
 }
@@ -162,8 +162,8 @@ function fillView(db,count){
  await diary(Facts,env,{lid:LID,tmdb:TMDB,rating:3.5,watchedDate:'2026-11-08'});
  await diary(Facts,env,{lid:LID,tmdb:TMDB,rating:4.5,watchedDate:'2026-11-10'});
  const data=await viewGet(worker,env);
- assert.equal(data.films[LID].actualRating,4.5);
- assertActualAndForecast(renderCard(FILM,data.films),4.5,4);
+ assert.equal(data.films[LID],undefined,'GET view does not dump the updated member');
+ assertActualAndForecast(renderCard(FILM,{[LID]:{actualRating:4.5,watched:true,prediction:PREDICTION}}),4.5,4);
 }
 
 // 7. No fact: no «Моя оценка». Stale prediction still shows with the actual when the fact exists.
@@ -174,7 +174,8 @@ function fillView(db,count){
  await diary(Facts,env,{lid:LID,tmdb:TMDB,rating:3.5});
  bucket.set('enrichment/view-index.json',{[LID]:{prediction:{...PREDICTION,stale:true}}});
  const stale=await viewGet(worker,env);
- const html=renderCard(FILM,stale.films);
+ assert.equal(stale.films[LID],undefined,'GET view does not dump the member from the retired object either');
+ const html=renderCard(FILM,{[LID]:{actualRating:3.5,watched:true,prediction:{...PREDICTION,stale:true}}});
  assertActualAndForecast(html,3.5,4);
  assert.match(html,/is-stale/);
 }
