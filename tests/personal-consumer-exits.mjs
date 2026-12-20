@@ -251,7 +251,7 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
  assert.equal(report.compat.state,'observed');assert.equal(report.compat.generation,1,'only the reassignment merge bumped the legacy generation');
  assert.equal(report.exits.bumpRequired,true);
  assert.equal(report.exits.total,CONSUMER_INVENTORY.length);
- assert.deepEqual(report.exits.byDisposition,{'ported-i6b':6,'i6a':5,'retained-compat':22,'bump-producer':5});
+ assert.deepEqual(report.exits.byDisposition,{'ported-i6b':6,'i6a':5,'retained-compat':24,'bump-producer':5});
  const capture=await capturePreview(w.env,['film:y']);
  previewOutcomes(capture,[]);
  await checkPreviewToken(w.env,capture);
@@ -277,7 +277,7 @@ const arch=(value,at,ref='sha-x')=>archivePreviewObservation({factKey:KEY,fact:'
   assert.ok(fs.existsSync(entry.file),entry.file+' exists');
   if(!entry.indirect)assert.ok(/ratings_domain_authority/.test(fs.readFileSync(entry.file,'utf8')),entry.file+' names the legacy marker');
  }
- assert.equal(CONSUMER_INVENTORY.length,38);
+ assert.equal(CONSUMER_INVENTORY.length,40);
  assert.equal(CONSUMER_INVENTORY.filter(entry=>entry.indirect).length,1,'only the archive preview reaches the marker indirectly, through ratingsGate');
  // no path literals banned by the src dormancy scans appear in the src seam (the inventory data lives in scripts/)
  const seam=fs.readFileSync('src/personal-consumer-exits.js','utf8');

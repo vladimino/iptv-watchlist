@@ -1121,6 +1121,9 @@ export const FILES={
  "personal-diary.mjs": {
   "suite": "core"
  },
+ "personal-diary-import.mjs": {
+  "suite": "core"
+ },
  "personal-guards.mjs": {
   "suite": "core"
  },
