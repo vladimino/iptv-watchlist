@@ -171,13 +171,14 @@ export const FENCE_SQL={
  first:"SELECT kind,id,revision FROM canonical_revision WHERE kind IN ('person','film') ORDER BY kind,id LIMIT "+PAGE_SIZE,
  next:"SELECT kind,id,revision FROM canonical_revision WHERE kind IN ('person','film') AND (kind,id)>(?,?) ORDER BY kind,id LIMIT "+PAGE_SIZE,
 };
-const MARKER_SQL={
+export const MARKER_SQL=Object.freeze({
  personAuthority:'SELECT id,mode,generation,updated_at FROM canonical_person_authority',
  filmPerson:'SELECT id,mode,cutover,generation FROM film_person_authority',
  filmBaseline:'SELECT id,state,reference,updated_at FROM film_person_baseline',
  owner:'SELECT id,mode,generation,writes FROM owner_review_authority',
+ // version is recorded on the fence (and in markersDigest for artifact integrity); it is not an invalidation pin (ADR 0263).
  schemaContract:'SELECT id,version FROM schema_contract',
-};
+});
 export const MARKER_TABLES=Object.freeze({
  personAuthority:'canonical_person_authority',
  filmPerson:'film_person_authority',
@@ -185,22 +186,38 @@ export const MARKER_TABLES=Object.freeze({
  owner:'owner_review_authority',
  schemaContract:'schema_contract',
 });
-// O3 retained-vs-live: Canonical Person authority only. schema_contract.version and other domains' markers do not invalidate an accepted V1.
-export const PERSON_AUTHORITY_FENCE_MARKERS=Object.freeze(['personAuthority']);
-export function markerRowsMoved(before,after,keys=Object.keys(MARKER_TABLES)){
- return keys.filter(key=>stableJson(before?.markers?.[key]??null)!==stableJson(after?.markers?.[key]??null)).map(key=>MARKER_TABLES[key]??key);
+export function pinMarkers(markers){
+ const out={};
+ for(const [name,rows] of Object.entries(markers??{})){
+  if(name!=='schemaContract'){out[name]=rows;continue;}
+  out[name]=(Array.isArray(rows)?rows:[]).map(row=>{
+   if(!row||typeof row!=='object'||Array.isArray(row))return row;
+   const pin={};
+   for(const [key,value] of Object.entries(row))if(key!=='version')pin[key]=value;
+   return pin;
+  });
+ }
+ return out;
 }
-export async function readMarkers(binding){
+export const markersDigestOf=markers=>sha256(stableJson(markers??{}));
+export const authorityMarkersDigest=markers=>sha256(stableJson(pinMarkers(markers)));
+export function movedAuthorityMarkers(before,after){
+ const a=pinMarkers(before?.markers),b=pinMarkers(after?.markers);
+ return [...new Set([...Object.keys(a),...Object.keys(b)])].filter(name=>stableJson(a[name]??null)!==stableJson(b[name]??null)).sort();
+}
+async function loadMarkers(binding){
  const markers={};
  for(const [name,sql] of Object.entries(MARKER_SQL))markers[name]=await rowsOf(binding,sql);
- return {markers,markersDigest:sha256(stableJson(markers))};
+ return {markers,markersDigest:markersDigestOf(markers)};
+}
+export async function readMarkers(binding){
+ return loadMarkers(binding);
 }
 export const revisionMapDigest=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
 export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
  const schema=await readPersonSchema({DB:binding});
  if(schema.verdict!=='ready')throw stop('schema_not_ready',{verdict:schema.verdict});
- const markers={};
- for(const [name,sql] of Object.entries(MARKER_SQL))markers[name]=await rowsOf(binding,sql);
+ const {markers,markersDigest}=await loadMarkers(binding);
  // Defense in depth for the writers that carry no revision bump (the O2 seed statements, owner-review entry replacement, offline operator scripts): the row
  // count of every captured table. A bump-less INSERT/DELETE moves it; an in-place UPDATE by such a writer is not detectable here (see the runbook limits).
  const counts={};
@@ -215,7 +232,7 @@ export async function readFence(binding,{now=()=>new Date().toISOString()}={}){
   cursor=[last.kind,last.id];
  }
  const digestOf=revisionMapDigest;
- return {at:now(),markers,markersDigest:sha256(stableJson(markers)),counts,countsDigest:sha256(stableJson(counts)),revisions,
+ return {at:now(),markers,markersDigest,counts,countsDigest:sha256(stableJson(counts)),revisions,
   personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film)};
 }
 export function fenceDiff(before,after){
@@ -229,8 +246,11 @@ export function fenceDiff(before,after){
   }
  }
  const countsMoved=Object.keys(before.counts).filter(name=>before.counts[name]!==after.counts[name]);
- return {markersMoved:before.markersDigest!==after.markersDigest,countsMoved,movedPersons:moved.persons,movedFilms:moved.films,
-  moved:before.markersDigest!==after.markersDigest||countsMoved.length>0||moved.persons.length>0||moved.films.length>0};
+ // Invalidation omits schema_contract.version (ADR 0263). The recorded markersDigest still hashes the full rows.
+ const movedMarkers=movedAuthorityMarkers(before,after);
+ const markersMoved=movedMarkers.length>0;
+ return {markersMoved,movedMarkers,countsMoved,movedPersons:moved.persons,movedFilms:moved.films,
+  moved:markersMoved||countsMoved.length>0||moved.persons.length>0||moved.films.length>0};
 }
 // ---- Film-only movement: recheck the projection the replay actually consumes, never "any Film revision moved" ----
 // What a Film contributes to V1 (traced in docs/runbooks/canonical-person-reconciliation.md and pinned by tests/canonical-person-v1-parity.mjs against the consumer sources):
@@ -466,18 +486,16 @@ async function refreshWhole({live,replica,names}){
 // refresh counts: the caller must derive again). Throws OperatorStop with the caller's reason for a marker/authority movement or a vanished/non-increasing revision,
 // `unexplained_count_movement`/`reconcile_count_mismatch` for an integrity finding and `reconcile_budget_exhausted` when following the movement has cost the whole envelope `budget`
 // ({spent(), limit}: statements the operation may spend, set by the caller to what a restart would cost; exhausting it is not an integrity finding).
-export async function reconcileReplica({live,replica,before,after,reason,now=()=>new Date().toISOString(),observe=()=>{},rules=RECONCILE_RULES,rounds=[],budget=null,authorityMarkerKeys=null}){
+export async function reconcileReplica({live,replica,before,after,reason,now=()=>new Date().toISOString(),observe=()=>{},rules=RECONCILE_RULES,rounds=[],budget=null}){
  let reflected=before,candidate=after;
  const touched={persons:new Set(),films:new Set()};
  let skewReads=0,previous=new Set();
  const startedWith=rounds.length;
- const markerKeys=authorityMarkerKeys??Object.keys(MARKER_TABLES);
  for(let round=1;;round++){
   observe('candidate',candidate);
   const diff=fenceDiff(reflected,candidate);
-  const authorityMoved=markerRowsMoved(reflected,candidate,markerKeys);
-  const detail={round,markersMoved:authorityMoved.length>0,countsMoved:diff.countsMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length};
-  if(authorityMoved.length)throw stop(reason,{...detail,authorityMoved:true,markers:authorityMoved,rounds});
+  const detail={round,markersMoved:diff.markersMoved,countsMoved:diff.countsMoved,movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length};
+  if(diff.markersMoved)throw stop(reason,{...detail,authorityMoved:true,markers:diff.movedMarkers,rounds});
   if(budget&&budget.spent()>budget.limit)throw stop('reconcile_budget_exhausted',{...detail,statements:budget.spent(),limit:budget.limit,rounds});
   const covered=diff.countsMoved.filter(name=>!REFRESH_WHOLE.includes(name));
   if(covered.length&&!diff.movedPersons.length&&!diff.movedFilms.length){
@@ -1408,8 +1426,7 @@ async function readProjection(binding,personId,{first,limits,onRows,state,before
 async function readScopedFence(binding,{persons,films,target,now}){
  const schema=await readPersonSchema({DB:binding});
  if(schema.verdict!=='ready')throw stop('schema_not_ready',{verdict:schema.verdict});
- const markers={};
- for(const [name,sql] of Object.entries(MARKER_SQL))markers[name]=await rowsOf(binding,sql);
+ const {markers,markersDigest}=await loadMarkers(binding);
  const revisions={person:{},film:{}};
  const read=async(kind,ids)=>{
   for(let at=0;at<ids.length;at+=SCOPE_CHUNK){
@@ -1425,7 +1442,7 @@ async function readScopedFence(binding,{persons,films,target,now}){
   counts={records:await count('SELECT COUNT(*) AS n FROM person_record WHERE person_id=?'),creditRecords:await count('SELECT COUNT(*) AS n FROM film_person_credit_record WHERE person_id=?')};
  }
  const digestOf=map=>sha256(stableJson(Object.entries(map).sort(([a],[b])=>(a<b?-1:a>b?1:0))));
- return {at:now(),markers,markersDigest:sha256(stableJson(markers)),counts,revisions,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film),personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length};
+ return {at:now(),markers,markersDigest,counts,revisions,personDigest:digestOf(revisions.person),filmDigest:digestOf(revisions.film),personRows:Object.keys(revisions.person).length,filmRows:Object.keys(revisions.film).length};
 }
 const scopedSummary=fence=>({at:fence.at,markersDigest:fence.markersDigest,personRows:fence.personRows,personDigest:fence.personDigest,filmRows:fence.filmRows,filmDigest:fence.filmDigest,counts:fence.counts});
 // what each side says about the Films, flattened over every page (null when the traversal did not complete without error)
