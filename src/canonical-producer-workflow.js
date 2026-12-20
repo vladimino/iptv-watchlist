@@ -92,6 +92,8 @@ function sourceIdsOf(document,members){
  if(Array.isArray(members)&&members.length)return members.map(row=>String(row.filmId||'')).filter(Boolean);
  return (Array.isArray(document?.films)?document.films:[]).map(film=>String(film?.id||'')).filter(Boolean);
 }
+// Raw Watchlist ids of a sealed snapshot (the owed gate's `listed`). Live `runProducerWorkflow` does not pass them to the stage.
+export const watchlistSourceIds=sourceIdsOf;
 function idsOf(document,members,resolved){return sourceIdsOf(document,members).map(id=>canonicalFilmId(id,resolved)).filter(Boolean);}
 
 // AIR-572. Identity resolution of the source film ids BEFORE any target is formed. An id with a `film:` prefix is an explicit canonical Film key and names its
@@ -1082,6 +1084,7 @@ export async function runProducerWorkflow(env,payload,step,{hold=PRODUCER_DELIVE
     // The acknowledged completion (the run and the chain complete in ONE atomic commit): the streak this epoch CLAIMED is the one that completed, so its recovery observation is built from the claimed row alone. No readback; a lost observation is not recoverable from the log.
     try{if(chain&&Number(chain.owner_epoch)===epoch&&typeof run?.completed_at==='string')emitTelemetry(streakNoticeEvent({before:chain,after:{...chain,owner_state:'complete'}}));}catch{/* telemetry only */}
    },
+   // INERT: GO replaces this drain-only gate with composeOwedPass (drain then the owed stage) plus retainOwn, listed=watchlistSourceIds(snap.watchlist, snap.members), admit/clock/deadline/lease bound to this instance. Do not enable here without the operation GO.
    beforePassComplete:async()=>{
     const done=await drainEpgReceipts(scoped,plan,fence,admit,receiptAck,()=>drainGate(scoped),scope);
     return done?.yield===true?(done.deadline===true?{yield:true,deadline:true}:{yield:true}):undefined;
@@ -1156,6 +1159,7 @@ export async function retryEpgProducerResultsFenced(env,params){
  if(!published?.ready)return {state:'error',code:'producer_generation_superseded'};
  const fence={kind:'retry',programmeRunId:published.programmeRunId,inputGeneration:Number(published.generation)};
  requireFence(fence,['retry']);
+ // INERT: GO attaches the owed retry stage and the no-mint stamp here. Do not enable without the operation GO.
  return retryEpgProducerResults({...env,producerFence:fence},{...params,sourceGeneration:snapshotLabel(published.programmeRunId,published.generation)});
 }
 

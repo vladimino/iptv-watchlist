@@ -104,7 +104,7 @@ export async function applyEpgPersonUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMI
 
 // E2: the origin's own receipts only, ALL its kinds in one bounded pass (the adapter's inline limit). `plan` supplies the re-plan of THIS run's Person and credit units, `filmPlan` (optional) that of the Film units of ADR 0125; a receipt of
 // an earlier run, or of a kind with no plan, is abandoned `producer_source_changed`, backs off or waits: never replayed.
-export async function reconcileEpgRun(env,{plan,filmPlan,limit,now,policy}={}){
+export async function reconcileEpgRun(env,{plan,filmPlan,limit,now,policy,requireExisting}={}){
  // ONE run: the Person/credit plan and the Film plan, when both are supplied, must carry the same source event. Malformed plan metadata or two different runs are refused BEFORE any operation is built or any receipt is read, so an old run's
  // `film_facts` receipt can never be replayed beside another run's Person units.
  const eventOfPlan=value=>{
@@ -114,6 +114,7 @@ export async function reconcileEpgRun(env,{plan,filmPlan,limit,now,policy}={}){
  };
  const personEvent=eventOfPlan(plan),filmEvent=eventOfPlan(filmPlan);
  if(personEvent!==null&&filmEvent!==null&&personEvent!==filmEvent)throw failed('film_person_run_mismatch');
+ if(requireExisting===true&&filmPlan)filmPlan={...filmPlan,requireExisting:true};
  const clock=now?{now}:{};
  const personReplan=epgPersonReplan(plan);
  const operations=new Map([

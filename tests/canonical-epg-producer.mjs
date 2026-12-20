@@ -24,7 +24,7 @@ const {writeFilmFacts}=await load('canonical-film-writers.js');
 const {readAuthority}=await load('film-person-authority.js');
 const {PRODUCER_WIRING,PRODUCER_OPERATIONS}=await load('canonical-producers.js');
 const {producerRequestId,filmFactsDigest,filmFactsContent}=await load('canonical-producer-adapters.js');
-const {planEpgUnits,applyEpgUnits,reconcileEpg,epgReplan,epgUnitCap,EPG_UNIT_HARD_CAP,EPG_UNIT_LIMIT_DEFAULT}=E;
+const {planEpgUnits,applyEpgUnits,reconcileEpg,epgReplan,fenceEpgFilmFacts,epgUnitCap,EPG_UNIT_HARD_CAP,EPG_UNIT_LIMIT_DEFAULT}=E;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-epg-producer-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -387,5 +387,31 @@ if(section('3')){
  assert.ok(refused.counts.provenance.refusals.attributed_kept>=1,'and its refusal is measured: '+JSON.stringify(refused.counts.provenance));
  const replay=await run('refuse-2',80000,123);
  assert.ok(!replay.counts.provenance||replay.counts.provenance.replacements===undefined||replay.counts.provenance.replacements===0,'repeating the same pass counts no committed change');
+}
+
+// 11. AIR-975 inert no-mint stamp: default apply/replan still mint; requireExisting refuses a missing Film before any receipt; digest is unchanged so an old receipt still matches.
+if(section('11')){
+ const p=planEpgUnits({runId:'fence-1',at:T,films:[{id:ID(50),facts:facts('Fenced')}]});
+ const live=database('open');
+ const minted=await applyEpgUnits(envOf(live),{plan:p,now:()=>T});
+ assert.equal(minted.counts.applied,1);
+ assert.equal(filmCount(live,ID(50)),1,'live applyEpgUnits still mints when requireExisting is not passed');
+ const gated=database('open');
+ const refused=await applyEpgUnits(envOf(gated),{plan:p,now:()=>T,requireExisting:true});
+ assert.equal(refused.counts.failed,1);
+ assert.equal(refused.failures[0].code,'film_person_precondition');
+ assert.equal(filmCount(gated,ID(50)),0);
+ assert.equal(receipts(gated).length,0,'no receipt when the missing Film is refused');
+ const own=async()=>{const target={kind:'film',id:ID(50)},contentDigest=await filmFactsDigest(p.units[0].input);return {target,contentDigest,requestId:await producerRequestId({origin:'epg',event:p.event,target,digest:contentDigest})};};
+ const unfenced=await epgReplan(p)(await own());
+ const fenced=await epgReplan({...p,requireExisting:true})(await own());
+ assert.equal(unfenced.requireExisting,undefined);
+ assert.equal(fenced.requireExisting,true);
+ assert.equal(await filmFactsDigest(fenced),await filmFactsDigest(unfenced),'the stamp is not content: an old receipt still matches');
+ assert.equal(fenceEpgFilmFacts({id:ID(50),at:T,release:true,watchlist:false}).requireExisting,undefined,'a release is not stamped');
+ const existing=database('open');
+ assert.equal(sqlite(existing,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID(50)+"',1,'"+T+"')").status,0);
+ const kept=await applyEpgUnits(envOf(existing),{plan:p,now:()=>T,requireExisting:true});
+ assert.equal(kept.counts.applied+kept.counts.noop>=1,true,'an existing Film is still written under the stamp');
 }
 console.log('canonical-epg-producer: ok');
