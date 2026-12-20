@@ -4,6 +4,14 @@ function discoveryUserReadRefusal(error){
  if(!DISCOVERY_USER_READ_CODES.includes(error?.code))return null;
  return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
 }
+// GET /api/catalog/available and GET /api/enrichment/view pin the published generation first (`epgPublication` / `pinEpg` → `currentGeneration` → `readAuthority`).
+// `published_epg_unavailable` (D1 storage, a marker that is not d1/open, a partial install) and `published_epg_fence` are typed user-read refusals, same shape as Discovery.
+// They are not a generation-copy 409, not a mirror fallback (ADR 0177 does not degrade Finds/view) and must not fall through to the outer `route_error` 502.
+function publishedEpgUserReadRefusal(error){
+ if(error?.code==='published_epg_fence')return json({error:'published_epg_fence',retry:true},409);
+ if(error?.code==='published_epg_unavailable')return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
+ return null;
+}
 function addGroup(left,right,displayed){const group={compared:(left?.compared||0)+(right?.compared||0),mismatched:(left?.mismatched||0)+(right?.mismatched||0)};if(displayed)group.displayed=(left?.displayed||0)+(right?.displayed||0);return group;}
 function recordLifecycle(run,path,mode,count){if(!run||(mode!=='on'&&mode!=='shadow')||!count?.films)return;const prior=run.lifecycleLocalization?.[path];run.lifecycleLocalization={...(run.lifecycleLocalization||{}),[path]:{mode,films:addGroup(prior?.films,count.films,true),people:addGroup(prior?.people,count.people,true),cache:addGroup(prior?.cache,count.cache,false)}};}
 // `options.item`, for a discovery ledger stored in R2, parses the `items` array one element at a time and keeps what
@@ -1079,15 +1087,16 @@ function programmeCatalogProjection(entries){
 }
 async function catalogAvailableRoute(env){
  const now=Date.now();
- const publication=await epgPublication(env);
- const pinnedRunId=publication.phase==='published'&&publication.programmeRunId?publication.programmeRunId:null;
- const generationCopy=name=>catalogGenerationCopy(env,publication,pinnedRunId,name);
  const wbox={};
- let watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
- // A refused view route returns before `others` awaits this read.
- watchlistLoad.catch(()=>{});
- let programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,findsStage='catalog';const routeObservation={legacy:null};
+ let publication,pinnedRunId,watchlistLoad,programme,catalog,watchlist,index,profile,metadata,titleExclusion,metaGate=null,predictionScope=null,programmeRead,others,findsStage='catalog';const routeObservation={legacy:null};
  try{
+  // The pin is inside this try: `epgPublication` → `currentGeneration` → `readAuthority` throws `published_epg_unavailable` before any document read.
+  publication=await epgPublication(env);
+  pinnedRunId=publication.phase==='published'&&publication.programmeRunId?publication.programmeRunId:null;
+  const generationCopy=name=>catalogGenerationCopy(env,publication,pinnedRunId,name);
+  watchlistLoad=Promise.resolve(publication.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')).then(document=>composeWatchlistRead(env,document,null,wbox));
+  // A refused view route returns before `others` awaits this read.
+  watchlistLoad.catch(()=>{});
   // AIR-586: the programme is read first, so the catalog can keep whole only the films that air in it (`availableCatalogProjection`).
   programmeRead=pinnedRunId?generationCopy('programme.json'):loadJSON(env,'programme.json');
   findsStage='prediction';logFindsStage(findsStage,'start');
@@ -1112,7 +1121,7 @@ async function catalogAvailableRoute(env){
   metadata=read.records;metaGate=read.gate;
  }catch(error){
   if(findsStage)try{logFindsStage(findsStage,'error');}catch{/* the refusal below is the answer */}
-  const refused=discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error);
+  const refused=publishedEpgUserReadRefusal(error)||discoveryUserReadRefusal(error)||titleReadRefusal(error)||viewPredictionRefusal(error);
   if(refused)return refused;
   // ADR 0186: a Watchlist authority fault keeps its typed answer (409 moved, 503 otherwise); there is no mirror for this route.
   const faulted=watchlistRouteFault(error)||(error?.watchlistAuthority?json({error:'storage_unavailable',reason:error.code},503):null);
