@@ -111,7 +111,7 @@ AIR-974 implements the agreed paths on existing Letterboxd admission and Catalog
 - **Binding drop rule:** ADR 0186 decision 5, bullet Superseded; runtime `removal_enqueue` → `supersedeAdmissions`.
 - **Implementation:** AIR-974 runtime (`removal_enqueue` no longer calls `supersedeAdmissions`; `reopenLeaveSuperseded`; `relevanceFacts` clause 4). No production write.
 - **Dated verification:** not recorded. No production admission of the control lid is claimed.
-- **Uncertainty:** listing-evidence capability may still be `capture` rather than `sealed`; the implementation derives the add observation from whichever indexed Watchlist facts are readable (ledger, change rows, listing evidence) and treats an unreadable source as unknown, never absent.
+- **Uncertainty:** listing-evidence capability may still be `capture` rather than `sealed`; Catalog Enrichment derives the add observation from the admission ledger and `watchlist_change` `added` rows, not from I7 listing evidence (G1 Worker probe allowlist). An unreadable source is unknown, never absent.
 
 ## Follow-ups
 

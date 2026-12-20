@@ -277,7 +277,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
  assert.deepEqual(histDue.live.map(item=>item.filmId),['film:tmdb:4'],'a history-cohort row with an unknown fact is live');
 }
 
-// D2. AIR-974 / ADR 0264 option A: a Watchlist add observation keeps personal/live until core is usable. Control lid 3mQy (not iX7A / film:tmdb:522241). Listing evidence may be absent (readable empty).
+// D2. AIR-974 / ADR 0264 option A: a Watchlist add observation keeps personal/live until core is usable. Control lid 3mQy (not iX7A / film:tmdb:522241). Observation is ledger first-seen or change-row `added` (not I7 listing evidence).
 {
  const w=world();
  const id='film:lid:3mQy';

@@ -56,7 +56,7 @@ export function countingEnv(env){
 // AIR-811 (ADR 0244 decision 5, owner choice O-1b): with `universal` on, the facts are THREE-VALUED and scope-independent.
 //  personal   true: a `watchlist_film` row, a `film_rated_admission` row, a KNOWN unsettled ADR 0232 occurrence of the Film, or (ADR 0264 option A) a Watchlist add observation while core is not yet usable.
 //             false only when every table that could hold those facts was readable and holds none, or when (1)–(3) are absent and the only remaining add observation is for a Film whose core is already usable.
-//             A proven absent listing-evidence table is a readable absence; a partial, unreadable or truncated source is unknown. Otherwise null (unknown).
+//             An unreadable add-observation source is unknown. Otherwise null (unknown).
 //  available  unchanged: true or false from the pinned generation, null when it is not readable.
 //  `occurrences` is the outcome of the injected reader: {state:'absent'} | {state:'present', films:Set, complete} | {state:'unknown'} | null (no reader: unknown). Membership rows are not read and `cohorts` is empty: the cohort is a
 //  retained index key and no input of the class.
@@ -65,7 +65,7 @@ async function optionalTable(handle,sql,params){
  try{return {ok:true,rows:await many(handle,sql,params)};}
  catch(error){return NO_SUCH_TABLE.test(String(error?.message||error?.cause?.message||error))?{ok:true,rows:[],absent:true}:{ok:false,rows:[]};}
 }
-// ADR 0264 clause (4): indexed Watchlist add observation of a Film (letterboxd claim ⋈ ledger first-seen, change-row `added`, or listing evidence). An unreadable source is unknown, never absent.
+// ADR 0264 clause (4): indexed Watchlist add observation of a Film (letterboxd claim ⋈ ledger first-seen or change-row `added`). I7 listing evidence stays on the G1 Worker probe allowlist and is not named here. An unreadable source is unknown, never absent.
 async function watchlistAddObservation(handle,filmIds){
  const json=JSON.stringify(filmIds);
  let claims;
@@ -73,23 +73,17 @@ async function watchlistAddObservation(handle,filmIds){
  catch{return {ok:false,films:new Set()};}
  if(!claims.length)return {ok:true,films:new Set()};
  const lids=JSON.stringify([...new Set(claims.map(row=>row.lid))]);
- const [ledger,changed,listing]=await Promise.all([
+ const [ledger,changed]=await Promise.all([
   optionalTable(handle,"SELECT lid FROM watchlist_admission_pending WHERE lid IN (SELECT value FROM json_each(?))",[lids]),
   optionalTable(handle,"SELECT DISTINCT lid FROM watchlist_change WHERE kind='added' AND lid IN (SELECT value FROM json_each(?))",[lids]),
-  optionalTable(handle,"SELECT source_key FROM watchlist_listing_evidence WHERE source_key IN (SELECT 'letterboxd:'||value FROM json_each(?))",[lids]),
  ]);
- if(!ledger.ok||!changed.ok||!listing.ok){
+ if(!ledger.ok||!changed.ok){
   const known=new Set();
   if(ledger.ok)for(const row of ledger.rows)known.add(row.lid);
   if(changed.ok)for(const row of changed.rows)known.add(row.lid);
-  if(listing.ok)for(const row of listing.rows)known.add(String(row.source_key||'').slice('letterboxd:'.length));
   return {ok:false,films:new Set(claims.filter(row=>known.has(row.lid)).map(row=>row.film_id))};
  }
- const observed=new Set([
-  ...ledger.rows.map(row=>row.lid),
-  ...changed.rows.map(row=>row.lid),
-  ...listing.rows.map(row=>String(row.source_key||'').slice('letterboxd:'.length)),
- ]);
+ const observed=new Set([...ledger.rows.map(row=>row.lid),...changed.rows.map(row=>row.lid)]);
  return {ok:true,films:new Set(claims.filter(row=>observed.has(row.lid)).map(row=>row.film_id))};
 }
 // Indexed usable-core states for clause (4). `ready` ends the add-observation live window; `unsettled` is unknown; anything else keeps personal true.
