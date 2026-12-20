@@ -114,7 +114,23 @@ const resetNet = () => {site = new Map(); movies = new Map(); calls = []; hook =
   assert.deepEqual(viewRow(f.env.DB, 'W1aa'), {watched: 1, actual_rating: 4}, 'the Personal fact row is unchanged by admission');
   assert.deepEqual(viewRow(f.env.DB, 'tmdb_900201'), {watched: 1, actual_rating: 4}, 'the link projection knows the TMDB id');
   const pend = await pendingOf(f.env, 'W1aa');
-  assert.ok(!pend || pend.reason === 'claim_pending', 'entry settled (or handed to the claim step): ' + JSON.stringify(pend));
+  assert.equal(pend, undefined, 'unified admission settles identity without a claim_pending handoff: ' + JSON.stringify(pend));
+}
+
+// ===== 1b. a Ratings alias conflict does not fail the lid claim (S11c) =====
+{
+  resetNet();
+  const f = fresh();
+  await Facts.applyDiaryEvidence(f.env, [{lid: 'C1aa', watchedDate: '2026-12-07', rating: 4, ratingState: 'rated', sourceRef: 'diary:viewing:c1'}]);
+  await Facts.linkFilm(f.env, {letterboxd: 'C1aa', tmdb: '111111'});
+  add('C1aa', 'fixture-c1aa-2001', '900301', 'Fixture C1aa', 2001);
+  const out = await Identity.resolve(f.env, [{lid: 'C1aa', slug: 'fixture-c1aa-2001'}], opts());
+  assert.equal(out.counts.verified, 1, JSON.stringify(out.counts));
+  assert.equal(out.outcomes.get('C1aa')?.class, 'settled', JSON.stringify(out.outcomes.get('C1aa')));
+  assert.deepEqual(claimRows(f).map(r => [r.scheme, r.value, r.trusted]), [['letterboxd', 'C1aa', 1], ['tmdb', '900301', 1]], 'S2 wrote both claims despite the Ratings conflict');
+  const pend = await pendingOf(f.env, 'C1aa');
+  assert.equal(pend, undefined, 'Ratings conflict did not become link_conflict: ' + JSON.stringify(pend));
+  assert.notEqual((await Facts.diaryLinks(f.env, ['C1aa'])).get('C1aa')?.tmdb, '900301', 'Personal ownership is unchanged');
 }
 
 // ===== 2. reservation takeover mid-check rolls the S2 commit back whole (effectGuard) =====
