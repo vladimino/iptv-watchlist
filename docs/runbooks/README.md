@@ -77,6 +77,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Personal G2 Stage A: frozen inventory, create-only baseline import package, chunk readback and delta plan (ADR 0246, AIR-902; offline preparation, the L3 import needs its own owner GO)](personal-baseline-import.md)
 - [Personal G2 Stage C: frozen control inventory, create-only import package, chunk readback and delta plan (ADR 0246, AIR-911; offline preparation, the L3 import needs its own owner GO)](personal-control-import.md)
 - [Personal G3 Stage A: delta catch-up, parity and the atomic flip (ADR 0246, AIR-903; offline preparation, the flip needs its own owner L3 GO)](personal-stage-a-cutover.md)
+- [Personal G3 Stage C: delta catch-up, parity and the atomic flip (ADR 0246, AIR-912; offline preparation, the freeze/import/flip need their own owner L3 GOs)](personal-control-cutover.md)
 - [Letterboxd reverse resolve-or-import (retired by AIR-959; stub only)](letterboxd-reverse-resolve.md)
 - [Watchlist unified LID-first admission: source-specific cutover gate, old-writer fence and rollback (dormant; owner authorization required for this source)](watchlist-unified-admission.md)
 - [Diary bridge unified LID-first admission: activation record, natural verification and rollback (live for the Diary route; owner option A, 2026-12-08)](diary-bridge-unified-admission.md)

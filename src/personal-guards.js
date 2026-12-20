@@ -6,12 +6,11 @@
 // builder, so atomic guards survive a stage flip; each statement below is byte-identical to the one the legacy batch carries
 // (pinned against the legacy constants in tests/personal-guards.mjs), only the builder that assembles the batch changes.
 //
-// OFFLINE and INERT: nothing in the Worker imports this module (build.mjs never names it; `src/personal-facts.js` is its only
-// consumer and is itself dormant). The predicates read only tables of the REAL schema today: the Diary-identity DOCUMENT in
-// `ratings_document` (Stage C still in documents), `canonical_write_receipt` + `film_person_cas`, `letterboxd_sync_mode` +
-// `letterboxd_sync_fence`, and the executor document in `ratings_document`. The Stage C rows form of the reservation predicate
-// is owned by I5b (AIR-841) with its control tables; until those rows exist this module builds only the document form and a
-// caller asking for the rows form is refused (`guard_target_not_ready`), never silently re-pointed at the document.
+// The predicates read the REAL schema: the Diary-identity DOCUMENT in `ratings_document` until Stage C flips, then the
+// I5b `personal_diary_identity` rows (AIR-912 re-points `reservationGuardFor(..., 'rows')`; the wrapper shape is unchanged).
+// Also `canonical_write_receipt` + `film_person_cas`, `letterboxd_sync_mode` + `letterboxd_sync_fence`, and the executor
+// document in `ratings_document`. The document form stays byte-identical; the rows form is refused by the C-open predicate
+// until the Stage C marker is open at its flip generation.
 // Contract: docs/reference/integrations/letterboxd-user-facts.md ("Relational Personal facts"), docs/reference/data/d1-schema.md.
 
 export class PersonalGuardError extends Error{
@@ -30,17 +29,32 @@ export function reservationGuard(checkId){
  const needle='"reservation":{"checkId":"'+checkId+'"',length=needle.length;
  return {sql:RESERVATION_SQL,params:[DIARY_IDENTITY_KEY,needle,DIARY_IDENTITY_KEY,length-1,length-1,needle]};
 }
-// The rows form reads the Stage C control rows of I5b. Those tables are not this node's to create (no duplicate tables), so the
-// target is refused until I5b ships them; the Stage C flip then re-points this one builder, and the wrapper shape is unchanged.
+// The rows form reads I5b `personal_diary_identity.reservation_check_id` (same checkId token as the document needle) and
+// requires Stage C open at its flip generation. The ratings_domain_cas wrapper shape is unchanged. Until C is open the
+// predicate fails closed; after a recorded flip the document form fails closed via `documentGuardsCondition`.
+export const RESERVATION_ROWS_SQL="(EXISTS (SELECT 1 FROM personal_stage WHERE stage='C' AND state='open' AND generation=flip_generation) AND EXISTS (SELECT 1 FROM personal_diary_identity WHERE reservation_check_id=?))";
 export function reservationGuardFor(checkId,target){
  if(target==='document')return reservationGuard(checkId);
- if(target==='rows')throw refuse('guard_target_not_ready','diary_identity_rows_owned_by_i5b');
+ if(target==='rows'){
+  const document=reservationGuard(checkId);
+  if(!document)return null;
+  return {sql:RESERVATION_ROWS_SQL,params:[checkId]};
+ }
  throw refuse('invalid_guard','reservation_target');
 }
 const RESERVATION_WRAPPER='UPDATE ratings_domain_cas SET ok=CASE WHEN '+RESERVATION_SQL+' THEN 1 ELSE 0 END WHERE id=1';
+export const RESERVATION_ROWS_WRAPPER='UPDATE ratings_domain_cas SET ok=CASE WHEN '+RESERVATION_ROWS_SQL+' THEN 1 ELSE 0 END WHERE id=1';
 export function effectGuardStatement(guard){
- if(!guard||typeof guard!=='object'||guard.sql!==RESERVATION_SQL||!Array.isArray(guard.params)||guard.params.length!==6)throw refuse('invalid_guard','effect_guard');
- return [RESERVATION_WRAPPER,[...guard.params]];
+ if(!guard||typeof guard!=='object'||!Array.isArray(guard.params))throw refuse('invalid_guard','effect_guard');
+ if(guard.sql===RESERVATION_SQL){
+  if(guard.params.length!==6)throw refuse('invalid_guard','effect_guard');
+  return [RESERVATION_WRAPPER,[...guard.params]];
+ }
+ if(guard.sql===RESERVATION_ROWS_SQL){
+  if(guard.params.length!==1)throw refuse('invalid_guard','effect_guard');
+  return [RESERVATION_ROWS_WRAPPER,[...guard.params]];
+ }
+ throw refuse('invalid_guard','effect_guard');
 }
 
 // ---- the admission assertions (`admissionGuards`) ----
@@ -175,7 +189,7 @@ export function validateGuardStatements(list){
  return list.map(item=>{
   if(!Array.isArray(item)||typeof item[0]!=='string'||!Array.isArray(item[1])||item[1].length>100)throw refuse('invalid_guard','guard');
   const [sql,params]=item;
-  const ok=sql===RESERVATION_WRAPPER?params.length===6:EXACT_SQL.has(sql)||ADMISSION_GUARD.test(sql)||PERSONAL_GUARD.test(sql);
+  const ok=sql===RESERVATION_WRAPPER?params.length===6:sql===RESERVATION_ROWS_WRAPPER?params.length===1:EXACT_SQL.has(sql)||ADMISSION_GUARD.test(sql)||PERSONAL_GUARD.test(sql);
   if(!ok)throw refuse('invalid_guard','guard_shape');
   return [sql,[...params]];
  });

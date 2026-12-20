@@ -9,7 +9,8 @@
 //  E  baseline chunk: intent before effects, per-item application separate from the terminal receipt (a real I1 fact write between them), seal refusals (planned items, moved history),
 //     counts asserted by trigger, replay, and receipt immutability
 //  F  executor switch retained transitions, run lease ownership/expiry/finish/unknown-close, epoch fences, and the orchestration budget (consecutive/total caps, progress reset, quarantine clear)
-//  G  dormancy: nothing imports the module, the Worker bundle holds none of it, the chain and schema version are untouched, the staged SQL adds only personal_* objects
+//  G  dormancy: nothing imports the I5b module, the Worker bundle holds none of the I5b writers, the chain and schema version are untouched, the staged SQL adds only personal_* objects.
+//     AIR-912's I5a rows-form reservation in personal-guards.js names personal_diary_identity; that table string is therefore in the bundle, the writers are not.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
@@ -660,7 +661,8 @@ const HOUR=3600000,MINUTE=60000;
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
  assert.equal(built.status,0,built.stderr);
  const bundle=fs.readFileSync('dist/server/index.js','utf8');
- for(const name of ['personal_diary_identity','personal_diary_backlog','personal_rated_archive','personal_rated_candidate','personal_import_intent','personal_import_chunk_item','personal_import_receipt','personal_documents_manifest','personal_sync_run','personal_executor','personal_orchestration','PersonalControlError','reserveDiaryCheck','sealImportChunk','applyRatedTerminal','recordOrchestrationFailure'])
+ assert.ok(bundle.includes('personal_diary_identity'),'the I5a rows-form reservation names personal_diary_identity');
+ for(const name of ['personal_diary_backlog','personal_rated_archive','personal_rated_candidate','personal_import_intent','personal_import_chunk_item','personal_import_receipt','personal_documents_manifest','personal_sync_run','personal_executor','personal_orchestration','PersonalControlError','reserveDiaryCheck','sealImportChunk','applyRatedTerminal','recordOrchestrationFailure'])
   assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
  assert.deepEqual(fs.readdirSync('migrations').filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql'],'the numbered G1 file is the only Personal migration; the staged carriers are retired');
 }
