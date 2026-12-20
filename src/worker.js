@@ -1116,6 +1116,9 @@ function programmeCatalogProjection(entries){
 // stay under the ratings-domain 100-parameter cap. A world without `viewItems` keeps `derivedViewIndex`
 // (tests with the R2 fixture seam).
 const FINDS_RATINGS_IN=80;
+function findsRatingsOverlayReady(){
+ return typeof RatingsD1!=='undefined'&&typeof RatingsD1.viewItems==='function'&&!!RatingsD1.viewItems.length;
+}
 function findsRatingsAliasIds(catalog,programme,watchlist,metadata){
  const ids=new Set(),tmdb=new Set();
  const add=id=>{if(typeof id==='string'&&id)ids.add(id);};
@@ -1135,7 +1138,7 @@ async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{r
  const ids=findsRatingsAliasIds(catalog,programme,watchlist,metadata);
  // Production `viewItems(env, ids, base)` has arity 3. Test RatingsD1 Proxies answer `{owned:false}` for unknown
  // methods (`viewItems.length===0`); those keep the fixture `derivedViewIndex` seam instead of overlaying a receipt.
- const viewItems=typeof RatingsD1!=='undefined'&&typeof RatingsD1.viewItems==='function'&&RatingsD1.viewItems.length?RatingsD1.viewItems:null;
+ const viewItems=findsRatingsOverlayReady()?RatingsD1.viewItems:null;
  if(viewItems){
   let index={};
   for(let at=0;at<ids.length;at+=FINDS_RATINGS_IN)index=await viewItems(env,ids.slice(at,at+FINDS_RATINGS_IN),index);
