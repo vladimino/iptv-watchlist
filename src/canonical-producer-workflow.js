@@ -378,6 +378,16 @@ export async function readProducerMonitorFacts(env,{prior=null}={}){
 // The drain of pending rows to the R2 Events Log runs last; R2 never blocks or fails the Producer.
 const producerEventLog=line=>{try{console.log(JSON.stringify(line));}catch{/* a log line is never part of the reconcile */}};
 
+// AIR-698 / ADR 0226, cadence AIR-977 / ADR 0265. One proof-gated restart used by both the hourly reconcile and the two-minute recovery tick.
+// Caps are checked BEFORE the probe. The proof is a fresh read-only sealed snapshot of the same (P,g) whose membership is the sync-owned contract (ADR 0203); only that
+// lets `recoverIdentityChain` run. No evidence is a wait (no write). The due function does not apply: elapsed time is not the gate.
+async function proveAndRecoverIdentity(env,{chain,P,g,at,nowMs}){
+ if(!proofGatedRecoverable(chain,g))return {state:ledgerStateOf(chain)==='invalid'?'schema_invalid':'capped'};
+ const probe=await acquireSealedSnapshot(env,P).catch(()=>({ok:false,code:'producer_identity_unreadable'}));
+ if(!(probe.ok&&probe.membershipOwned===true&&Number(probe.generation)===g))return {state:'wait',code:probe.code||'identity_unresolved'};
+ return recoverIdentityChain(env,{chain,generation:g,at,nowMs});
+}
+
 // `clock` is the real execution clock: the decision and the CAS of a new-schema recover/takeover read it at that moment (never the time taken before the publication/chain/outcome reads); `now` pins it for a test.
 export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold=PRODUCER_DELIVERY_HOLD}={}){
  if(hold!==false)return {ran:false,reason:HELD_BY_DELIVERY};
@@ -448,24 +458,18 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
   }else if(chain.owner_state==='complete'||chain.owner_state==='stopped'){
    const quiet=chain.updated_at&&(now-Date.parse(chain.updated_at)>=CHAIN_QUIET_MS);
    if(chain.owner_state==='stopped'&&chain.stopped_by===IDENTITY_RECOVERY_CODE&&chain.recovery_class==='fail_closed'&&Number(chain.input_generation)===g){
-    // AIR-698 (ADR 0226): caps are checked BEFORE the probe; a capped chain is a returned `held` (a persisted `held` outcome exists only when the immutable stop row was eligible).
-    if(!proofGatedRecoverable(chain,g)){
+    // AIR-698 / ADR 0226, cadence AIR-977 / ADR 0265: the same proof-and-restart as the two-minute path. Caps are checked BEFORE the probe; a capped chain is a returned `held` (a persisted `held` outcome exists only when the immutable stop row was eligible).
+    const t=await proveAndRecoverIdentity(env,{chain,P,g,at,nowMs:now});
+    if(t.state==='capped'||t.state==='schema_invalid'){
      // ADR 0238 decision 1: a partial or unreadable progress schema is reported as such, never as a capped chain; a capped or ledger-vetoed chain is `identityCapped`.
-     if(ledgerStateOf(chain)==='invalid')counts.progressSchemaInvalid=(counts.progressSchemaInvalid||0)+1;else counts.identityCapped=(counts.identityCapped||0)+1;
+     if(t.state==='schema_invalid')counts.progressSchemaInvalid=(counts.progressSchemaInvalid||0)+1;else counts.identityCapped=(counts.identityCapped||0)+1;
      await held(chain);
-    }
-    else{
-     // One bounded, read-only probe of the same (P,g). The proof is the actual acquisition's own membership mode: only the sync-owned contract (ADR 0203) proves anything.
-     const probe=await acquireSealedSnapshot(env,P).catch(()=>({ok:false,code:'producer_identity_unreadable'}));
-     if(probe.ok&&probe.membershipOwned===true&&Number(probe.generation)===g){
-      const t=await recoverIdentityChain(env,{chain,generation:g,at,nowMs:now});
-      if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});tele('identity_restart',t);await start(t);}
-      if(t.state==='held'){
-       // typed fail-closed results of the restart itself: the schema went invalid, or the schema trigger refused the restart (the ledger bound)
-       if(t.code==='progress_schema_invalid')counts.progressSchemaInvalid=(counts.progressSchemaInvalid||0)+1;else counts.identityCapped=(counts.identityCapped||0)+1;
-       await held(chain);
-      }
-     }else counts.identityWait=(counts.identityWait||0)+1;
+    }else if(t.state==='wait'||t.state==='skip')counts.identityWait=(counts.identityWait||0)+1;
+    else if(t.state==='pending'){counts.recover++;counts.identity=(counts.identity||0)+1;producerEventLog({event:'canonical_producer_identity_recovered',epoch:t.epoch});tele('identity_restart',t);await start(t);}
+    else if(t.state==='held'){
+     // typed fail-closed results of the restart itself: the schema went invalid, or the schema trigger refused the restart (the ledger bound)
+     if(t.code==='progress_schema_invalid')counts.progressSchemaInvalid=(counts.progressSchemaInvalid||0)+1;else counts.identityCapped=(counts.identityCapped||0)+1;
+     await held(chain);
     }
    }else if(chain.owner_state==='stopped'&&(chain.recovery_class==='transient'||chain.recovery_class==='receipt'||chain.recovery_class==='authority')){
     const t=await recoverChain(env,{chain,generation:g,at,nowMs:now,run:dueRun});if(t.state==='pending'){counts.recover++;tele('recover',t);await start(t);}
@@ -488,17 +492,23 @@ export async function reconcileProducerChain(env,{now:nowPin,clock=Date.now,hold
  }
 }
 
-// ADR 0238 decision 6 (stage 3): the fast Producer path on the existing `1-59/2 * * * *` tick. It reads, in order and stopping at the first "nothing to do": the delivery hold and the Workflow
-// binding, the Film/Person marker, the published pointer (P, g) and `readChain(P)` by key. No scan of nonterminal chains, no snapshot, no plan, no outcome-schema probe, no drain; an idle
-// tick writes nothing. Every write goes through the existing recover/takeover CAS (the due function decides there too) or is a bare create of the deterministic successor id, revalidated
-// immediately before. Only a PROVEN new schema takes part: under old/invalid the hourly path keeps today's rules. The eligibility rules are those of ADR 0238 6.3, in that order.
+// ADR 0238 decision 6 (stage 3), identity cadence qualified by ADR 0265: the fast Producer path on the existing `1-59/2 * * * *` tick. It reads, in order and stopping at the first
+// "nothing to do": the delivery hold and the Workflow binding, the Film/Person marker, the published pointer (P, g) and `readChain(P)` by key. No scan of nonterminal chains, no plan,
+// no outcome-schema probe, no drain; an idle tick (nothing identity-stopped) writes nothing and acquires no snapshot. A proof-gated identity stop acquires one sealed snapshot of the
+// same (P, g) and otherwise writes nothing. Every write goes through the existing recover/takeover/identity CAS (the due function decides recover/takeover; identity is proof-gated,
+// not due-gated) or is a bare create of the deterministic successor id, revalidated immediately before. Only a PROVEN new schema takes part: under old/invalid the hourly path keeps
+// today's rules. The eligibility rules are those of ADR 0238 6.3 as qualified by ADR 0265, in that order.
 export const PRODUCER_FAST_TICK_MS=120000;
 export function fastProducerRule(chain,nowMs,{notBefore=null}={}){
  if(!chain)return {rule:1,action:'noop',reason:'no_chain'};
  const state=chain.owner_state;
  if(state==='released'||state==='complete'||state==='superseded')return {rule:1,action:'noop',reason:state};
  if(state==='stopped'){
-  if(chain.stopped_by===IDENTITY_RECOVERY_CODE)return {rule:2,action:'noop',reason:'identity_gated'};
+  if(chain.stopped_by===IDENTITY_RECOVERY_CODE){
+   // ADR 0265: only the fail_closed identity stop is proof-gated on this tick. Any other class with this code is not a recoverChain candidate.
+   if(chain.recovery_class==='fail_closed')return {rule:2,action:'identity'};
+   return {rule:2,action:'noop',reason:'identity_gated'};
+  }
   const cls=chain.recovery_class;
   if(cls!=='transient'&&cls!=='receipt')return {rule:2,action:'noop',reason:'class_'+String(cls||'none')};
   if(!Number.isFinite(notBefore))return {rule:4,action:'noop',reason:'due_unknown'};
@@ -565,6 +575,17 @@ export async function reconcileProducerRecovery(env,{now,clock=Date.now,hold=PRO
   const verdict=fastProducerRule(chain,decidedAt,{notBefore});
   if(verdict.action==='noop')return {ran:true,fast:true,action:'noop',rule:verdict.rule,reason:verdict.reason};
   const tele=(transition,result)=>{try{emitTelemetry(recoveryTransitionEvent({transition,before:chain,after:result?.chain,marginMs:CHAIN_BOUNDARY_MARGIN_MS,notBeforeMs:notBefore}));emitTelemetry(streakNoticeEvent({before:chain,after:result?.chain}));}catch{/* telemetry is never part of the tick */}};
+  if(verdict.action==='identity'){
+   const casAt=tick();
+   const t=await proveAndRecoverIdentity(env,{chain,P,g,at:iso(casAt),nowMs:casAt});
+   if(t.state==='wait'||t.state==='skip')return {ran:true,fast:true,action:'noop',rule:2,reason:'identity_wait'};
+   if(t.state==='capped'||t.state==='schema_invalid')return {ran:true,fast:true,action:'noop',rule:2,reason:t.state==='schema_invalid'?'progress_schema_invalid':'identity_capped'};
+   if(t.state!=='pending')return {ran:true,fast:true,action:'identity',rule:2,result:String(t.state||t.code||'refused')};
+   tele('identity_restart',t);
+   const id=t.instanceId||producerInstanceId(P,t.epoch);
+   const created=await createInstance(env,id,{programmeRunId:P,epoch:t.epoch},{revalidate:fastSuccessorCheck(env,{P,g,epoch:t.epoch,id,clock:tick}),revalidateFirst:true});
+   return {ran:true,fast:true,action:'identity',rule:2,result:'pending',epoch:t.epoch,created:created.reason};
+  }
   if(verdict.action==='recover'||verdict.action==='takeover'){
    // The CAS time is the real clock AT the CAS (the reads above took time); the due function inside the chain function decides again on it.
    const casAt=tick();
