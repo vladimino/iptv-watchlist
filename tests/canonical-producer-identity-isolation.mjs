@@ -121,6 +121,33 @@ const identityRows=file=>rows(file,"SELECT unit_id,state,code,kind FROM canonica
 
 {
  const file=database();syncOwned(file);receipts(file);
+ addFilm(file,'film:tmdb:70');addClaim(file,'film:tmdb:70','healthy');
+ publish(file,['healthy',MNFO],{films:[{id:'healthy',title:'Healthy'},{id:MNFO,title:'The Get Out 2026',directors:[{id:'tmdb:1',name:'Director'}]}]});
+ const created=[];
+ const env={...envOf(file),PRODUCER_WORKFLOW:{create:async({id})=>{created.push(id);}}};
+ const launched=await Chain.launchChain(env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});
+ assert.equal((await runEpoch(env,launched.epoch||1,'chd')).state,'complete');
+ assert.equal(identityRows(file)[0].state,'refused_recoverable');
+ addFilm(file,'film:tmdb:90');addClaim(file,'film:tmdb:90',MNFO);
+ sqlite(file,"INSERT INTO person (id,role_id,contract_version,updated_at) VALUES ('person:other','director/tmdb:1',1,'"+AT+"')");
+ created.length=0;
+ const repair=await reconcileProducerRecovery(env,{now:Date.parse(AT)+240000,hold:false});
+ assert.deepEqual([repair.action,repair.result,repair.epoch],['identity_repair','pending',2],JSON.stringify(repair));
+ const second=await runEpoch(env,2,'chf');
+ assert.equal(second.state,'complete');
+ assert.equal(second.repair,true);
+ assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'complete');
+ const identity=identityRows(file)[0];
+ assert.equal(identity.state,'refused_recoverable','a failed person/credit child leaves the identity obligation live');
+ assert.equal(identity.code,'producer_identity_unresolved');
+ assert.equal(one(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE kind IN ('film_credits','person_mutation','person_state')"),0,'no child result rows');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='passed'")),1,'no second passed');
+ assert.equal((await readCanonicalFreshness(env,{publishedGeneration:P+':'+G})).freshness,'partial');
+ assert.equal((await Store.epgRunForGeneration(env,{sourceGeneration:P+':'+G,coverage:true})).repairOpen,1);
+}
+
+{
+ const file=database();syncOwned(file);receipts(file);
  publish(file,[MNFO,'nobody'],{films:[{id:MNFO,title:'The Get Out 2026'},{id:'nobody',title:'Nobody'}]});
  const env={...envOf(file),PRODUCER_WORKFLOW:{create:async()=>{}}};
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:G,at:AT,nowMs:Date.parse(AT)});

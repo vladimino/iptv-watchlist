@@ -453,6 +453,16 @@ async function applyRepairUnit(env,kind,unit,at){
   :await applyEpgPersonUnits(env,{plan:{event,units:[{kind,id:unit.id,input:unit.input}]},cursor:0,limit:1,now:at});
  return interpretApply(result);
 }
+// ADR 0266 D3 / ADR 0228 D9: a recoverable or permanent child failure maps to the Film target(s) of this repair plan
+// (Person unit ids are `person:`) so film_identity is not settled. Planner refusals are the same gate.
+function repairFilmTargets(unit,credits,fallback){
+ if(unit.kind==='film_facts'||unit.kind==='film_credits')return typeof unit.id==='string'&&unit.id?[unit.id]:[...fallback];
+ const hits=[];
+ for(const item of credits){
+  if((item.credits||[]).some(row=>row.personId===unit.id))hits.push(item.filmId);
+ }
+ return hits.length?hits:[...fallback];
+}
 async function runIdentityRepair(env,{snap,fence,at,P,epoch,chain,noteEnd,stopWithReadback,completeRepair}){
  const runKey=producerRunKey(snap.label);
  const live=await liveFilmIdentityResults(env,{runKey});
@@ -482,12 +492,17 @@ async function runIdentityRepair(env,{snap,fence,at,P,epoch,chain,noteEnd,stopWi
   ...personPlan.units.map(unit=>({kind:unit.kind,id:unit.id,input:unit.input,event:personPlan.event})),
  ];
  const blocked=new Set();
+ const blockChild=unit=>{for(const id of repairFilmTargets(unit,credits,targets))blocked.add(id);};
+ for(const unit of [...(filmPlan.refused||[]),...(personPlan.refused||[])]){
+  if(classifyProducerError(unit.code).action==='stop')return stopWithReadback(env,unit.code||'unclassified');
+  blockChild(unit);
+ }
  for(const unit of units){
   const verdict=await applyRepairUnit(env,unit.kind,unit,at);
   if(verdict.type==='stop')return stopWithReadback(env,verdict.code||'canonical_producer_invalid');
   if(verdict.type==='failed'){
    if(classifyProducerError(verdict.error?.code).action==='stop')return stopWithReadback(env,verdict.error?.code||'unclassified');
-   if(unit.kind==='film_facts')blocked.add(unit.id);
+   blockChild(unit);
    continue;
   }
  }
