@@ -304,7 +304,7 @@ const assigned = rows("SELECT COUNT(*) AS n FROM published_epg_show WHERE progra
 assert.equal(assigned, 0, 'the due lap does not assign a film the discovery admission does not hold');
 assert.ok(dueLap.assignment.film_absent >= 1, 'the due lap reports the missing discovery admission: ' + JSON.stringify(dueLap.assignment));
 
-// G. The real Sync.run reaches the wake before close. Capture on, one admitted successor while the slot is still open, then a busy refusal that still closes the slot.
+// G. The real Sync.run reaches the wake before close. A proven-empty item queue stays idle; remaining items still admit a successor while the slot is open; a busy refusal still closes the slot.
 const wakeLogs = [];
 context.console = {log(line) { wakeLogs.push(String(line)); }, error() {}, warn() {}};
 const syncEpoch = rows("SELECT epoch FROM letterboxd_sync_mode WHERE id=1")[0].epoch;
@@ -320,20 +320,31 @@ airEnv.DISCOVERY_WORKFLOW = {
   async get() { return {status: async () => ({status: 'running'})}; }
 };
 context.__env = airEnv;
+async function persistDrainedOwner() {
+  await run("DiscoveryAuthority.writeContinuation(__env," + JSON.stringify({stage: 'complete', reason: null, at: '2026-11-30T09:00:00.000Z', hopId: 'hop-drain', remainingChunks: 0, nextCatchUpAt: null, retryAt: null, programmeRunId: AIR}) + ",null)");
+  await run("DiscoveryAuthority.writeWorkflow(__env," + JSON.stringify({schemaVersion: 1, programmeRunId: AIR, series: 0, instanceId: 'discovery_' + AIR + '_0', phase: 'stopped', reason: 'complete', updatedAt: '2026-11-30T09:00:00.000Z', waitingUntil: null, chunksThisInstance: 1, lastProgress: null, recovery: null}) + ",null)");
+}
 db.sql("UPDATE discovery_status SET programme_run_id='" + AIR + "', payload_json='" + JSON.stringify({programmeRunId: AIR, hopId: 'hop-drain', remaining: 0, cheapRemaining: 0, deferred: 0, waitingRetry: 0}).replace(/'/g, "''") + "' WHERE id=1");
-await run("DiscoveryAuthority.writeContinuation(__env," + JSON.stringify({stage: 'complete', reason: null, at: '2026-11-30T09:00:00.000Z', hopId: 'hop-drain', remainingChunks: 0, nextCatchUpAt: null, retryAt: null, programmeRunId: AIR}) + ",null)");
-await run("DiscoveryAuthority.writeWorkflow(__env," + JSON.stringify({schemaVersion: 1, programmeRunId: AIR, series: 0, instanceId: 'discovery_' + AIR + '_0', phase: 'stopped', reason: 'complete', updatedAt: '2026-11-30T09:00:00.000Z', waitingUntil: null, chunksThisInstance: 1, lastProgress: null, recovery: null}) + ",null)");
+await persistDrainedOwner();
 env.DISCOVERY_WORKFLOW = airEnv.DISCOVERY_WORKFLOW;
 addFilm('N3', 'wake-film', '8103', 'Wake Film', 2026);
 list = [...list, 'N3'];
-const wakeSlot = await slot(T('2026-11-30T16:00:00Z'));
+const emptyQueueSlot = await slot(T('2026-11-30T16:00:00Z'));
+assert.equal(emptyQueueSlot.result.reason, 'complete', JSON.stringify(emptyQueueSlot.result));
+assert.equal(createdDuring.length, 0, 'a proven-empty item queue does not invent a successor: ' + JSON.stringify(createdDuring));
+assert.equal(rows("SELECT closed_at IS NOT NULL AS closed FROM letterboxd_slot WHERE slot_key='" + emptyQueueSlot.started.slot + "'")[0].closed, 1);
+db.sql("UPDATE discovery_status SET programme_run_id='" + AIR + "', payload_json='" + JSON.stringify({programmeRunId: AIR, hopId: 'hop-drain', remaining: 4, cheapRemaining: 0, deferred: 0, waitingRetry: 0}).replace(/'/g, "''") + "' WHERE id=1");
+await persistDrainedOwner();
+addFilm('N4', 'wake-film-remaining', '8104', 'Wake Remaining', 2026);
+list = [...list, 'N4'];
+const wakeSlot = await slot(T('2026-11-30T22:00:00Z'));
 assert.equal(wakeSlot.result.reason, 'complete', JSON.stringify(wakeSlot.result));
 assert.equal(createdDuring.length, 1, 'one admitted successor: ' + JSON.stringify(createdDuring));
 assert.equal(createdDuring[0].openSlots, 1, 'the successor is created while the Sync slot is still open');
 assert.equal(rows("SELECT closed_at IS NOT NULL AS closed FROM letterboxd_slot WHERE slot_key='" + wakeSlot.started.slot + "'")[0].closed, 1);
 const heldWake = createdDuring.length;
-db.sql("UPDATE discovery_lease SET lease_id='foreign', expires_at=" + (T('2026-11-30T22:00:00Z') + 600000) + " WHERE id=1");
-const refusedSlot = await slot(T('2026-11-30T22:00:00Z'));
+db.sql("UPDATE discovery_lease SET lease_id='foreign', expires_at=" + (T('2026-12-01T04:00:00Z') + 600000) + " WHERE id=1");
+const refusedSlot = await slot(T('2026-12-01T04:00:00Z'));
 assert.equal(refusedSlot.result.reason, 'complete', JSON.stringify(refusedSlot.result));
 assert.equal(createdDuring.length, heldWake, 'a busy wake creates nothing');
 assert.ok(wakeLogs.some(line => line.includes('"outcome":"refused"') && line.includes('"reason":"busy"')), wakeLogs.join('\n'));
