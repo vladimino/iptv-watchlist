@@ -329,7 +329,7 @@ function catalogBridgeIds({catalog,programme,watchlist,index,film}){
  for(const id of Object.keys(index||{}))ids.push(String(id));
  return ids;
 }
-// One identity resolution of the consumer ids (airing admissions, programme, watchlist, view index). A claim conflict on an airing film is still the value walk of that film's own claims. Rich poster, year and Letterboxd URL are read by those film ids. There is no second claim resolution, no synthetic `tmdb_<n>`, and no identity resolution of a non-airing admission. Those rows stay title and alias witnesses only.
+// One identity resolution of the consumer ids (airing admissions, programme, watchlist, view index). A claim conflict on an airing film is still the value walk of that film's own claims. Rich poster, year and Letterboxd URL are read by those film ids. There is no second claim resolution and no synthetic `tmdb_<n>`. A physical `tmdb_<n>` claim-source id the indexed TMDB lookup names for an airing film is identity-resolved even when it is outside the window snapshot.
 function findsOffered(film,airing){
  return airing?film?.tmdbId!=null&&(airing.get(String(film.tmdbId))||[]).length>0:Array.isArray(film?.shows)&&film.shows.length>0;
 }
@@ -382,10 +382,10 @@ async function findsCatalogMetadata(env,catalog,programme,watchlist,index,airing
  const gate=await CanonicalCatalogReader.catalogReaderGate(env);
  if(gate.mode!=='d1'){try{console.log(JSON.stringify(shape));}catch{/* a count is not part of the answer */}return catalogMetadataRead(env,findsConsumerIds(catalog,programme,watchlist,index,airing));}
  const ids=new Set(findsConsumerIds(catalog,programme,watchlist,index,airing).map(String));
- // After the gate, and only in d1 mode: a non-airing admission can carry the current claim of an airing TMDB while its stored tmdb_id is stale. The same gate is checked around this lookup. Only an id that is already an admission is added.
+ // After the gate, and only in d1 mode: a non-airing row can carry the current claim of an airing TMDB while its stored tmdb_id is stale. The lookup is the indexed TMDB claim (`catalogClaimSourceIds`), not a title-witness scan. A physical `tmdb_<n>` id joins the identity read even when it is outside the window snapshot. A Letterboxd lid is added only when it is already in that snapshot, so a watched lid that is not an admission does not consume the airing film.
  if(CanonicalCatalogReader.catalogClaimSourceIds){
   const present=new Set(Object.keys(catalog||{}));
-  for(const id of await CanonicalCatalogReader.catalogClaimSourceIds(env,[...findsAiringTmdb(catalog,airing)],gate))if(present.has(id))ids.add(id);
+  for(const id of await CanonicalCatalogReader.catalogClaimSourceIds(env,[...findsAiringTmdb(catalog,airing)],gate))if(present.has(id)||/^tmdb_[1-9]\d{0,11}$/.test(id))ids.add(id);
  }
  const allIds=[...ids];
  const resolvedFilmIds=new Map();
