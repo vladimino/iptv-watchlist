@@ -4727,15 +4727,20 @@ async function enrichmentView(env){
  // Live DORMANT_SEAM still ran derivedViewIndex here (~200 keyset pages, 20k-row cap) and filled the D1
  // 10s window so the already-bound published-EPG pin wrapped as published_epg_unavailable in a few hundred
  // ms, not a sqlite_master LIKE 10s scan. Overlay the request's programme, watchlist and catalog keys with
- // viewItems / projectItems PK IN, the same statements as Finds. Empty programme/catalog shells are dropped
- // so the body still lists only keys with a rating, watch, watchlist fact, fingerprint or prediction. A world
- // without viewItems keeps the fixture derivedViewIndex seam. GET writes nothing.
+ // viewItems / projectItems PK IN, the same statements as Finds. Empty programme/catalog shells from
+ // the live overlay are dropped so the body still lists only keys with a rating, watch, watchlist fact,
+ // fingerprint or prediction. A world without viewItems keeps the fixture derivedViewIndex seam and
+ // does not prune planted watched:null shells. GET writes nothing.
  const [profile,programme,watchlistDoc,catalog]=await Promise.all([loadJSON(pinned,profileKey),loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json'),loadJSON(pinned,'epg/discovered-films.json')]);
  const wbox={};
  let watchlist=watchlistDoc;
  try{watchlist=await composeWatchlistRead(pinned,watchlistDoc,programme,wbox);}catch(error){if(error?.code==='watchlist_authority_moved')throw error;watchlist=watchlistDoc;}
  const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog,programme,watchlist,metadata:{}}):await readViewIndex(pinned));
- const alias=await watchlistPredictionAliases(pinned,stored),index=pruneEmptyViewIndex(alias.index),freshness=await predictionFreshness(pinned,profile);
+ const alias=await watchlistPredictionAliases(pinned,stored);
+ // Empty viewItems shells are dropped only on the live overlay. The derivedViewIndex / fixture
+ // seam already emits keys with facts, including planted watched:null shells that must stay.
+ const index=typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()?pruneEmptyViewIndex(alias.index):alias.index;
+ const freshness=await predictionFreshness(pinned,profile);
  if(wbox.gate&&!alias.box)alias.box=wbox;
  const films=await viewGenreFilms(pinned,freshness,programme,catalog);
  const holders=new Map();
@@ -4909,9 +4914,10 @@ function applyRatingsSeed(index){
  for(const [id,rating] of Object.entries(typeof INITIAL_PERSONAL_RATINGS==='undefined'?{}:INITIAL_PERSONAL_RATINGS))if(!Object.hasOwn(index[id]||{},'actualRating')){index[id]={...(index[id]||{}),actualRating:rating};changed=true;}
  return changed;
 }
-// viewItems / projectItems answer a slot for every requested id. The view body lists only keys that
-// carry a rating, watch, watchlist fact, fingerprint or prediction — the same set derivedViewIndex
-// used to emit. Empty programme/catalog shells must not appear as films.
+// viewItems / projectItems answer a slot for every requested id. On that live overlay the view body
+// lists only keys that carry a rating, watch, watchlist fact, fingerprint or prediction — the same
+// set derivedViewIndex used to emit. Empty programme/catalog shells must not appear as films. The
+// derivedViewIndex / fixture seam is not pruned: watched:null and empty planted keys stay.
 function pruneEmptyViewIndex(index){
  const next={};
  for(const [id,item] of Object.entries(index||{})){

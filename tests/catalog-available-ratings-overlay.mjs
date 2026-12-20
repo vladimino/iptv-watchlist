@@ -41,6 +41,7 @@ assert.ok(viewFn.includes('overlayFindsRatings'),'GET /api/enrichment/view overl
 assert.ok(viewFn.includes('readViewIndex(pinned)'),'a world without overlayFindsRatings still derives');
 assert.equal(/\bderivedViewIndex\s*\(/.test(viewFn),false,'the live view GET does not call derivedViewIndex');
 assert.ok(viewFn.includes('pruneEmptyViewIndex'),'the view body drops empty overlay shells');
+assert.ok(viewFn.includes('findsRatingsOverlayReady'),'empty-shell prune is only the live viewItems overlay');
 const footerStart=enrichmentSrc.indexOf('async function footerViewIndex');
 const footerEnd=enrichmentSrc.indexOf('\nasync function canonicalFooterIndex');
 assert.ok(footerStart>0&&footerEnd>footerStart,'footerViewIndex is present');
@@ -181,5 +182,17 @@ assert.equal(index['zzz-noise-0'],undefined,'aliases outside the request IN set 
 const derivedEnv=L.envOf(file);
 await bundle.derivedViewIndex(derivedEnv.env);
 assert.ok(derivedEnv.texts.filter(ratingsSql).some(keyset),'derivedViewIndex still keysets; live Finds must not use it');
+
+const pruned=vm.runInContext(`pruneEmptyViewIndex({
+ seen:{watched:true},denied:{watched:false},unknown:{watched:null},absent:{},junk:{watched:'yes',actualRating:null},ratedUnseen:{watched:false,actualRating:4},shell:{},pred:{prediction:{predictedRating:4}}
+})`,context);
+assert.equal(pruned.seen.watched,true);
+assert.equal(pruned.denied.watched,false);
+assert.equal(pruned.unknown,undefined,'watched:null is not a fact on the overlay path');
+assert.equal(pruned.absent,undefined);
+assert.equal(pruned.junk,undefined);
+assert.equal(pruned.ratedUnseen.actualRating,4);
+assert.equal(pruned.pred.prediction.predictedRating,4);
+assert.equal(pruned.shell,undefined);
 
 console.log('catalog-available ratings overlay: DORMANT_SEAM production bundle uses viewItems IN, not ratings_view keyset');
