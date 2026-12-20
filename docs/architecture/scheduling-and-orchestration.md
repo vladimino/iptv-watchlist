@@ -429,7 +429,7 @@ The streak is accounted **inside the epoch-creating CAS** (restart adds one with
 
 ### Catalog Enrichment fast recovery on the existing two-minute tick ([ADR 0259](../adr/0259-catalog-enrichment-fast-recovery-on-the-existing-two-minute-tick.md), AIR-814)
 
-The existing `1-59/2 * * * *` firing additionally starts `CatalogEnrichmentRunner.reconcileFast` as a **third independent promise with its own catch**, next to `reconcileDiscoveryRecovery` and `reconcileProducerRecovery`. There is no new cron, Scheduled Task, flag, schema or checkpoint protocol, and the periodic `11-59/15` reconcile (runnable check, outbox delivery, episode sealing) is unchanged and not run more often. Only an **eligible `running` record** (a dead or unstarted owner behind a running record) is recovered earlier; a parked or retired record, an absent or malformed one and an unknown authority keep the existing fallback and its latency. Every outcome is typed (`idle`, `held`, `refused`, `recovered`, `uncertain`) and logged as one `catalog_enrichment_fast_tick` line; an outage is `refused`, never a healthy idle.
+The existing `1-59/2 * * * *` firing additionally starts `CatalogEnrichmentRunner.reconcileFast` as a **third independent promise with its own catch**, next to `reconcileDiscoveryRecovery` and `reconcileProducerRecovery`. There is no new cron, Scheduled Task, flag, schema or checkpoint protocol, and the periodic `11-59/15` reconcile (runnable check, outbox delivery, episode sealing) is unchanged and not run more often. An **eligible named-owner record** (`running`, or `parked` whose platform status is terminal) is recovered earlier; a live parked wait, a retired record, an absent or malformed one and an unknown authority keep the existing fallback and its latency. A failed `hold_park` ends the instance without waiting; leftover `started` ticks are not rewritten. Every outcome is typed (`idle`, `held`, `refused`, `recovered`, `uncertain`) and logged as one `catalog_enrichment_fast_tick` line; an outage is `refused`, never a healthy idle.
 
 ```mermaid
 flowchart TD
@@ -439,8 +439,8 @@ flowchart TD
     fast --> ctl{"control active?"}
     ctl -->|"no"| held["held"]
     ctl -->|"unreadable"| refused["refused (logged)"]
-    ctl -->|"yes"| rec{"run record valid, running,<br/>older than the 120 s grace?"}
-    rec -->|"absent, parked, retired,<br/>younger than grace"| held
+    ctl -->|"yes"| rec{"run record valid, running or parked,<br/>older than the 120 s grace?"}
+    rec -->|"absent, retired,<br/>younger than grace"| held
     rec -->|"malformed or unreadable"| refused
     rec -->|"yes"| lease{"drainer lease known<br/>absent or expired?"}
     lease -->|"live"| held

@@ -69,10 +69,9 @@ const nowIso=clock=>typeof clock==='function'?clock():new Date().toISOString();
 const text=value=>JSON.stringify(value);
 
 // ---- the orchestration failure boundary (AIR-814; ADR 0219 decision 2, ADR 0244 decision 3, ADR 0247 D2) ----
-// A storage error thrown by an ORCHESTRATION call of the instance body (the control and run-record reads, the park, retire and resume moves, the handover compare-and-swap, the runnable re-checks) used to escape `run`: the platform
+// A storage error thrown by an ORCHESTRATION call of the instance body (the control and run-record reads, the park, retire and resume moves, the handover compare-and-swap, the runnable re-checks, the yield/error_backoff hold park and resume) used to escape `run`: the platform
 // ended the instance as `errored` 100-240 ms after its last successful step (D1 "overloaded", six of six instances inspected), leaving the tick it had just worked unfinished. These calls are now guarded: the failure is logged
-// by PHASE (a fixed vocabulary and a failure class, never the message) and the instance ENDS with a typed phase error. It adds no wait, no branch and no step after a failure; no replay equivalence of the non-step body is claimed, only that a failure leaves no later branch of this body to diverge on. The ending writes nothing. The standing recovery (the reconcile cron and `kick`, which read the run record, the lease and its
-// grace window) yields to a fresh instance; the drain step's own failures keep their `error_backoff` tiers. The handover swap is made only over a record naming this instance, and an unknown swap outcome never creates a
+// by PHASE (a fixed vocabulary and a failure class, never the message) and the instance ENDS with a typed phase error. It adds no wait, no branch and no step after a failure; no replay equivalence of the non-step body is claimed, only that a failure leaves no later branch of this body to diverge on. The ending writes nothing. The standing recovery (reconcileFast on the two-minute tick for a dead `running` or dead `parked` owner, and the reconcile cron and `kick`) yields to a fresh instance; the drain step's own failures keep their `error_backoff` tiers. The handover swap is made only over a record naming this instance, and an unknown swap outcome never creates a
 // successor on a guess. An UNKNOWN runnable verdict never answers idle, seals or parks. No tick is closed or rewritten here: an unfinished tick stays `started` and its totals stay UNKNOWN (ADR 0247).
 export const ORCHESTRATION_PHASES=Object.freeze(['run_record_read','control','retire','park','park_recheck','hold_park','hold_resume','handover_read','handover_cas','handover_readback','idle_retire','idle_recheck','idle_resume','park_resume']);const failureClass=error=>{let message='';try{message=String(error&&typeof error==='object'?error.message??'':'')+' '+String(error&&typeof error==='object'&&error.cause&&typeof error.cause==='object'?error.cause.message??'':'');}catch{message='';}return /overloaded/i.test(message)?'d1_overloaded':/D1_|\bD1\b|SQLITE|database/i.test(message)?'d1_error':'other';};
 function logOrchestrationFailure(phase,instance,round,error){
@@ -99,6 +98,7 @@ export async function readRunRecord(env){
 const CLAIM_GUARD=" AND NOT EXISTS (SELECT 1 FROM projection_run l WHERE l.projection='catalog_enrichment' AND l.lease_id IS NOT NULL AND NOT COALESCE((typeof(l.lease_until)='text' AND strftime('%Y-%m-%dT%H:%M:%fZ',l.lease_until)=l.lease_until AND l.lease_until<=?),0)) AND EXISTS (SELECT 1 FROM catalog_enrichment_control c WHERE c.id=1 AND c.state='active' AND c.generation=?)";
 // A GUARDED claim (recovery) needs POSITIVE mutation evidence: its own RETURNING row. Reading the body back is not enough, because two claimants that compute the same body (same millisecond, same cursor) would both read the winner's row and both
 // believe they won. A known no-op (a successful reply with no returned row) loses; a reply that carries no readable rows is unknown and throws, so the caller treats it as uncertain and never retries the claim on a guess.
+// The next instance is the successor; this claim never rewrites a leftover `started` tick (ADR 0247).
 async function claimRunRecord(env,before,next,claim){
  const body=text(next);
  const stmt=before.exists
@@ -190,6 +190,8 @@ export async function reconcile(env,{clock}={}){
 // ---- reconcileFast (ADR 0259): the domain-owned recovery path on the shared two-minute firing ----
 // Cheap, addressed and typed. It runs no runnable check, no outbox delivery, no sealing and no scan, and writes nothing unless it claims. Every outcome is typed (idle | held | refused | recovered | uncertain); an outage or an unreadable
 // authority is `refused`, never a healthy idle. The decision clock is the real execution time taken after the reads.
+// Eligible owner: a validated `running` OR `parked` record past grace whose lease is gone and whose platform status is terminal.
+// A live parked wait (`waiting` / `paused` / …) stays held. `retired` stays held (no idle spin). No leftover `started` tick is closed (ADR 0247).
 const LIVE_STATUSES=new Set(['queued','running','paused','waiting','waitingForPause']);
 const TERMINAL_STATUSES=new Set(['complete','errored','terminated']);
 const CANONICAL_INSTANT=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -208,18 +210,21 @@ export async function platformClass(env,id){
   return 'unknown';
  }catch{return 'unknown';}
 }
-// A strict reading of the stored record text (readRunRecord normalises; this validates). -> {kind:'running',record,raw} | {kind:'held',reason} | {kind:'refused',reason}
+// A strict reading of the stored record text (readRunRecord normalises; this validates).
+// -> {kind:'owner',record,raw} | {kind:'held',reason} | {kind:'refused',reason}
+// `running` and `parked` are named-owner records. A live parked wait is held later by platform_live;
+// a dead parked owner (hold_park committed, then the instance ended) is eligible the same as a dead running owner.
+// `retired` stays held: recovering it every two minutes would spin idle instances; the periodic reconcile and `kick` keep that case.
 function strictRecord(raw){
  let record;
  try{record=JSON.parse(raw);}catch{return {kind:'refused',reason:'record_malformed'};}
  if(!record||typeof record!=='object'||Array.isArray(record))return {kind:'refused',reason:'record_malformed'};
- if(record.phase==='parked')return {kind:'held',reason:'parked'};
  if(record.phase==='retired')return {kind:'held',reason:'retired'};
- if(record.phase!=='running')return {kind:'refused',reason:'record_phase_unsupported'};
+ if(record.phase!=='running'&&record.phase!=='parked')return {kind:'refused',reason:'record_phase_unsupported'};
  if(record.successor!=null)return {kind:'refused',reason:'record_successor_set'};
  if(!Number.isSafeInteger(record.seq)||record.seq<1||!Number.isSafeInteger(record.seq+1)||record.instance!==instanceId(record.seq))return {kind:'refused',reason:'record_identity_invalid'};
  if(typeof record.at!=='string'||!Number.isFinite(Date.parse(record.at)))return {kind:'refused',reason:'record_time_invalid'};
- return {kind:'running',record,raw};
+ return {kind:'owner',record,raw};
 }
 export async function reconcileFast(env,{clock=Date.now}={}){
  const out=(result,reason,extra={})=>{
@@ -234,7 +239,7 @@ export async function reconcileFast(env,{clock=Date.now}={}){
  try{row=await env.DB.prepare('SELECT summary_json FROM projection_run WHERE projection=?').bind(RUN_PROJECTION).first();}catch{return out('refused','record_unreadable');}
  if(!row)return out('held','no_record');
  const strict=strictRecord(row.summary_json);
- if(strict.kind!=='running')return out(strict.kind,strict.reason);
+ if(strict.kind!=='owner')return out(strict.kind,strict.reason);
  const {record}=strict;
  // the decision clock is the real time AFTER the reads that precede it; the lease is read only for a record already past its grace
  const graceUntil=Date.parse(record.at)+OWNER_GRACE_MS;
@@ -300,7 +305,7 @@ export async function run(rawEnv,payload,step,deps={}){
  // One orchestration call under the failure boundary: -> {ok:true,value} | {ok:false,error}. It never throws and issues nothing of its own.
  const guarded=async(phase,round,call)=>{try{return {ok:true,value:await call()};}catch(error){logOrchestrationFailure(phase,id,round,error);return {ok:false,error};}};
  // A failed orchestration call ENDS the instance (logged by phase): no wait, no branch and no step is added after a failure (no replay equivalence of the non-step body is claimed), and the standing recovery
- // (the reconcile cron and `kick`: the run record, the lease, the grace window) yields to a fresh instance. Nothing is written by the ending itself.
+ // (reconcileFast for a dead running or dead parked owner; the reconcile cron and `kick`) yields to a fresh instance. Nothing is written by the ending itself.
  const ended=(round,phase)=>{const error=new Error('catalog_enrichment_orchestration_failed:'+phase);error.phase=phase;error.round=round;throw error;};
  // A REQUIRED orchestration write (a retire or a resume of the durable intent): a failure ends the instance with the typed phase error, and `false` (the record names another owner) is `superseded`, never permission to continue.
  const required=async(phase,round,call)=>{const out=await guarded(phase,round,call);if(!out.ok)ended(round,phase);return out.value;};
@@ -386,10 +391,15 @@ export async function run(rawEnv,payload,step,deps={}){
    errorRounds=result.stop==='error_backoff'?errorRounds+1:0;
    const now=Date.parse(nowIso(clock));
    const until=result.stop==='yield'&&result.wakeAt?Date.parse(result.wakeAt):now+DEFER_MINUTES[Math.min(errorRounds-1,DEFER_MINUTES.length-1)]*60000;
-   // The park is the announced intent for a kick; the hold itself (a platform event wait) does not depend on it, so a park that cannot be written is logged and the instance still holds.
-   await guarded('hold_park',round,()=>settle(env,id,'parked',{wakeAt:new Date(until).toISOString()}));
+   // The park is the announced intent for a kick. A park that cannot be written is not an intent: the instance ENDS
+   // (honest `errored`) without waiting. A leftover `started` tick stays `started` (ADR 0247: unknown totals, never a guessed close).
+   // If the park did not commit, the record stays `running` and reconcileFast recovers the dead owner after grace and lease.
+   // If it committed (lost reply), the record is `parked` and the same path recovers a dead parked owner; a live wait stays held by platform_live.
+   const parked=await guarded('hold_park',round,()=>settle(env,id,'parked',{wakeAt:new Date(until).toISOString()}));
+   if(!parked.ok)ended(round,'hold_park');
+   if(parked.value===false)return {stop:'superseded',rounds:round+1};
    await sleepFor('hold-'+round,Math.max(1000,until-now),null);
-   await guarded('hold_resume',round,()=>settle(env,id,'running'));
+   if(await required('hold_resume',round,()=>settle(env,id,'running'))===false)return {stop:'superseded',rounds:round+1};
    continue;
   }
   errorRounds=0;
