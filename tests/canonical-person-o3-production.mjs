@@ -83,6 +83,7 @@ const authority = copy => sql(copy, 'SELECT mode,generation FROM canonical_perso
 const claims = copy => JSON.stringify(sql(copy, 'SELECT scheme,value,person_id,revision FROM person_key_claim ORDER BY scheme,value'));
 const writeEvidence = (copy, personId, recordId, value) => Store.writeRecordEvidence({DB: d1Standin(copy)}, {at: AT, personId, expectedRevision: revision(copy, 'person', personId), records: [{recordId, source: 'tmdb', externalIds: (Array.isArray(value) ? value : [value]).map(item => ({scheme: 'imdb_nm', value: item, trusted: true, source: 'tmdb', obtained: 'external_ids', observedAt: AT}))}]});
 const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_record WHERE record_id='${recordId}'`)[0].person_id;
+const bypass = (copy, tables, body) => { const triggers = sql(copy, `SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN (${tables.map(name => `'${name}'`).join(',')})`); exec(copy, triggers.map(row => `DROP TRIGGER IF EXISTS ${row.name};`).join('\n') + '\n' + body + '\n' + triggers.map(row => row.sql + ';').join('\n')); };
 
 // ---- consumer readiness is pinned against the code ----
 {
@@ -461,6 +462,34 @@ for (const [tag, change] of [['count', copy => exec(copy, `INSERT INTO person_re
   assert.equal(flipped, true);
   assert.deepEqual(authority(copy), {mode: 'canonical', generation: 1});
   assert.equal(sql(copy, "SELECT COUNT(*) n FROM person_record_external_id WHERE value='nm0000777'")[0].n, 0, 'the stale batch wrote nothing');
+}
+
+// ---- retained-vs-live Person authority fence: schema_contract / other domains do not refuse; Person authority does and is named ----
+{
+  assert.deepEqual([...V1.PERSON_AUTHORITY_FENCE_MARKERS], ['personAuthority']);
+  assert.equal(V1.MARKER_TABLES.personAuthority, 'canonical_person_authority');
+  const schema = world();
+  const beforeVersion = Number(sql(schema, 'SELECT version FROM schema_contract WHERE id=1')[0].version);
+  exec(schema, `UPDATE schema_contract SET version=version+3 WHERE id=1;`);
+  const schemaOut = await plan(schema);
+  assert.equal(schemaOut.writes, false);
+  assert.equal(schemaOut.plan.authority.generation, 0);
+  assert.equal(schemaOut.plan.validated.markers.schemaContract[0].version, beforeVersion + 3, 'the plan records the live schema version after refresh');
+  const other = world();
+  bypass(other, ['film_person_authority'], `UPDATE film_person_authority SET generation=generation+7 WHERE id=1;`);
+  exec(other, `UPDATE owner_review_authority SET generation=generation+7 WHERE id=1;`);
+  const otherOut = await plan(other);
+  assert.equal(otherOut.writes, false);
+  assert.equal(otherOut.plan.authority.mode, 'legacy');
+  const moved = world();
+  bypass(moved, ['canonical_person_authority'], `UPDATE canonical_person_authority SET generation=generation+1,updated_at='${AT}';`);
+  const stopped = await reason(plan(moved), 'retained_authority_moved');
+  assert.deepEqual(stopped.details.markers, ['canonical_person_authority']);
+  const cli = await O3.runCanonicalPersonO3Production({argv: ['node', 'o3', '--preflight', '--target', 'iptv', '--operator-sha256', sha, '--proof-sha256', proof, '--retained-dir', retain, '--accepted-evidence-sha256', accepted, '--report-file', report, '--approved-operator-sha256', V1.operatorSha256(), '--approved-tree', TREE, '--state-dir', stateDir, '--work-dir', path.join(tmp('cli-wc'), 'wc'), '--plan-file', path.join(tmp('cli-plan'), 'plan.json'), '--statement-budget', String(BUDGET)], deps: {binding: d1Standin(moved), now}});
+  assert.equal(cli.exit, 1);
+  assert.equal(cli.result.reason, 'retained_authority_moved');
+  assert.deepEqual(cli.result.details.markers, ['canonical_person_authority']);
+  assert.equal(cli.result.writes, false);
 }
 
 // ---- refusals before any write: artifact, anchor, plan integrity ----
