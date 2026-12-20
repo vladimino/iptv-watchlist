@@ -6,8 +6,9 @@
 //
 // A batch is ONE HTTP request with `{batch:[{sql,params}]}`, which D1 runs as one transaction. A failed statement rejects the whole batch with its message, as the binding does (the publisher classifies by message).
 // A write whose outcome is unknown (the connection failed after sending, a transient status, a success body that does not prove every statement) is NEVER retried here: it throws `write_uncertain`.
-// A SQL read that is refused as transient (HTTP 429/5xx, transport/timeout, provider overloaded/busy) may be retried when `retries` is a positive integer. Each attempt is budgeted before it is sent.
-// Default `retries` is 0 (Events staging: nothing is redispatched). Metadata is never retried. Credential refusals and ordinary SQL rejections are never retried.
+// A statement is a read when it is SELECT, or WITH / WITH RECURSIVE whose remaining text has no INSERT/UPDATE/DELETE/REPLACE/DROP/ALTER/ATTACH/PRAGMA/CREATE (the prediction lineage key seek is this shape).
+// WITH … INSERT/UPDATE and every other mutating statement stay writes and are never retried. A SQL read that is refused as transient (HTTP 429/5xx, transport/timeout, provider overloaded/busy) may be retried
+// when `retries` is a positive integer. Each attempt is budgeted before it is sent. Default `retries` is 0 (Events staging: nothing is redispatched). Metadata is never retried. Credential refusals and ordinary SQL rejections are never retried.
 export class BudgetExceeded extends Error{constructor(what,limit,used){super('events staging budget exceeded: '+what+' '+used+'/'+limit);this.name='BudgetExceeded';this.what=what;this.limit=limit;this.used=used;}}
 export class WriteUncertain extends Error{constructor(message){super(message);this.name='WriteUncertain';this.code='write_uncertain';}}
 
@@ -174,7 +175,13 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   if(!response.ok||payload?.success!==true||!payload.result||typeof payload.result!=='object'){record({kind:'metadata',write:false,statements:0,values:0,bytes:0},{httpStatus:response.status,providerCode:payload?.errors?.[0]?.code,category:response.status===429?'rate_limited':response.status>=500?'server_error':'provider_refused',outcome:'read_no_effect'});throw new Error('the provider metadata of the database could not be read');}
   return {uuid:payload.result.uuid??null,name:payload.result.name??null};
  }
- const isWrite=sql=>!/^\s*select\b/i.test(sql);
+ const WRITE_VERBS=/\b(insert|update|delete|replace|drop|alter|attach|pragma|create)\b/i;
+ const isWrite=sql=>{
+  const text=String(sql||'');
+  if(/^\s*select\b/i.test(text))return false;
+  if(/^\s*with\b/i.test(text)&&!WRITE_VERBS.test(text))return false;
+  return true;
+ };
  const statementOf=(sql,params)=>({sql,params,
   async first(){const [result]=await send([{sql,params}],{write:isWrite(sql)});return (result.results??[])[0]??null;},
   async all(){const [result]=await send([{sql,params}],{write:isWrite(sql)});return {results:result.results??[],meta:result.meta};},

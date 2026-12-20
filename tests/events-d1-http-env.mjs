@@ -597,4 +597,56 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  }
 }
 
+// WITH RECURSIVE lineage key seeks are SQL reads: a transient HTTP outcome retries. WITH … INSERT/UPDATE never retry.
+{
+ const resp=(status,payload)=>({ok:status>=200&&status<300,status,json:async()=>{if(payload===undefined)throw new Error('not json');return payload;}});
+ const good=()=>resp(200,{success:true,result:[{success:true,results:[{n:1}],meta:{rows_read:1,rows_written:0}}]});
+ const mk=(handler,{retries=4}={})=>{let n=0;const sent=[];const fetchImpl=async(url,init)=>{n++;sent.push(init.body?JSON.parse(init.body):null);return handler(n,init);};return {...createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{},retries,sleep:async()=>{}}),sent};};
+ const attempt=async fn=>{try{return await fn();}catch(error){return error;}};
+ const LINEAGE='WITH RECURSIVE k(key) AS (SELECT min(film_id) FROM prediction_lineage WHERE film_id>? UNION ALL SELECT (SELECT min(film_id) FROM prediction_lineage WHERE film_id>k.key) FROM k WHERE k.key IS NOT NULL LIMIT ?) SELECT key FROM k WHERE key IS NOT NULL';
+ assert.ok(fs.readFileSync(new URL('../src/prediction-legacy-holder-loader.js',import.meta.url),'utf8').includes(LINEAGE));
+ {
+  const h=mk(n=>n===1?resp(503,{success:false,errors:[{code:7500,message:'D1 DB is overloaded'}]}):good());
+  assert.deepEqual(await h.env.DB.prepare(LINEAGE).bind('',50).first(),{n:1});
+  assert.equal(h.sent.length,2,'a WITH RECURSIVE SELECT retries');assert.equal(h.stats.retries,1);
+  assert.equal(h.diagnostics.last.access,'read');assert.notEqual(h.diagnostics.last.outcome,'unknown');
+ }
+ {
+  const h=mk(n=>n===1?resp(429,{success:false,errors:[{code:971,message:'rate limited'}]}):good());
+  assert.deepEqual(await h.env.DB.prepare(LINEAGE).bind('',50).all(),{results:[{n:1}],meta:{rows_read:1,rows_written:0}});
+  assert.equal(h.sent.length,2);assert.equal(h.stats.retries,1);
+ }
+ {
+  let resets=0;const h=mk(n=>{if(n===1){resets++;const e=new TypeError('fetch failed');e.cause={code:'ECONNRESET'};throw e;}return good();});
+  assert.deepEqual(await h.env.DB.prepare(LINEAGE).bind('',50).first(),{n:1});
+  assert.equal(h.sent.length,2);assert.equal(resets,1);
+ }
+ {
+  const h=mk(n=>n===1?resp(503,{success:false,errors:[{code:1,message:'x'}]}):good());
+  const out=await h.env.DB.batch([h.env.DB.prepare(LINEAGE).bind('',50)]);
+  assert.equal(out[0].success,true);assert.equal(h.sent.length,2);assert.equal(h.stats.retries,1);
+ }
+ {
+  const h=mk(()=>resp(503,{success:false,errors:[{code:1,message:'x'}]}));
+  const error=await attempt(()=>h.env.DB.prepare('WITH RECURSIVE n(i) AS (SELECT 1) INSERT INTO t (a) VALUES (1)').run());
+  assert.equal(error?.code,'write_uncertain');assert.equal(h.sent.length,1,'WITH … INSERT is never retried');assert.equal(h.stats.retries,0);
+  assert.equal(h.diagnostics.last.access,'write');assert.equal(h.diagnostics.last.outcome,'unknown');
+ }
+ {
+  const h=mk(()=>resp(503,{success:false,errors:[{code:1,message:'x'}]}));
+  const error=await attempt(()=>h.env.DB.prepare('UPDATE t SET a=1').run());
+  assert.equal(error?.code,'write_uncertain');assert.equal(h.sent.length,1,'UPDATE is never retried');assert.equal(h.stats.retries,0);
+ }
+ {
+  const h=mk(()=>resp(503,{success:false,errors:[{code:1,message:'x'}]}));
+  const error=await attempt(()=>h.env.DB.prepare('INSERT INTO t (a) VALUES (1)').run());
+  assert.equal(error?.code,'write_uncertain');assert.equal(h.sent.length,1,'INSERT is never retried');
+ }
+ {
+  const h=mk(()=>resp(408,{success:false,errors:[{code:1,message:'x'}]}));
+  const error=await attempt(()=>h.env.DB.prepare(LINEAGE).bind('',50).first());
+  assert.ok(error);assert.notEqual(error.code,'write_uncertain');assert.equal(h.diagnostics.last.access,'read');assert.equal(h.diagnostics.last.outcome,'read_no_effect');
+ }
+}
+
 console.log('events-d1-http-env: ok');
