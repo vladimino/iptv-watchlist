@@ -194,6 +194,9 @@ export function outcomeEvent(row){
 }
 
 // ---- delivery (the hourly reconcile only) --------------------------------------------------------------------------------------
+// AIR-801: the transport ack columns (`state`, `attempts`, `next_attempt_at`, `delivered_at`) stay. They are the indexed pending
+// marker and the one-hour backoff of this drain, not a duplicate of `event_record`. Absence of an Event row is never owed
+// (ADR 0240 decision 2: no history anti-join). Outcome facts and terminal dispositions stay on this table. No cadence change.
 // At most OUTCOME_DRAIN_MAX due pending rows a tick, oldest retry first (indexed). Each is put create-only under the key of its frozen id and `at` (a put that finds
 // the key counts as delivered), then marked `delivered` by a compare-and-swap on `attempts`. A failed put moves the row one hour back (attempts + 1), so a row that
 // keeps failing cannot starve the others. A pending row is never evicted; no row is ever deleted. R2 never blocks the Producer: nothing here is on a Producer path.
