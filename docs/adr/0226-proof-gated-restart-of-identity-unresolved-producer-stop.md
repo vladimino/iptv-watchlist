@@ -6,7 +6,7 @@
 **Approval source:** [Product Owner final disposition, relayed by the Delivery Controller](https://github.com/vladimino/iptv-watchlist/pull/1104#issuecomment-7245657776)  
 **Related work:** [AIR-698](https://trello.com/c/8JP73qby), [PR #1104](https://github.com/vladimino/iptv-watchlist/pull/1104)  
 **Supersedes:** None  
-**Superseded by:** None (qualifies [ADR 0141](0141-producer-workflow-chain-protocol.md) D3R/I-24/T-39 and [ADR 0208](0208-producer-outcome-events-delivery-store.md) decision 3 for one code)
+**Superseded by:** None (qualifies [ADR 0141](0141-producer-workflow-chain-protocol.md) D3R/I-24/T-39 and [ADR 0208](0208-producer-outcome-events-delivery-store.md) decision 3 for one code). **Amended by [ADR 0265](0265-producer-identity-restart-on-the-two-minute-tick.md)** (Accepted 2026-12-20, AIR-977): decision 2 cadence only — the same proof-gated restart also runs on the existing two-minute `reconcileProducerRecovery`; the hourly reconcile remains the residual fallback. Proof, sync-owned membership, fences, same `(P, g)` and the ledger cap stay.
 
 ## Context
 
@@ -15,7 +15,7 @@
 ## Decision
 
 1. `producer_identity_unresolved` stays `fail_closed` and stays a critical Monitor issue. It becomes **conditionally, proof-gated automatically restartable**; no other identity code (`ambiguous`, `redirect_chain`, `bounded`, `unreadable`) changes.
-2. The hourly reconcile restarts such a chain only when a fresh read-only `acquireSealedSnapshot` of exactly the same published (P,g) resolves every listed id, membership is read as `sync` (ADR 0203; legacy or unreadable mode is a wait) and the restart passes the existing fences. The restart is the existing `restart` (new epoch, marker fence, authority pin, revision CAS); the terminal Workflow instance id is never reused.
+2. The reconcile restarts such a chain only when a fresh read-only `acquireSealedSnapshot` of exactly the same published (P,g) resolves every listed id, membership is read as `sync` (ADR 0203; legacy or unreadable mode is a wait) and the restart passes the existing fences. The restart is the existing `restart` (new epoch, marker fence, authority pin, revision CAS); the terminal Workflow instance id is never reused. **Cadence (ADR 0265):** the existing two-minute `reconcileProducerRecovery` is the primary actor; the hourly `reconcileProducerChain` keeps the same helper as fallback. Overlap is the revision CAS.
 3. Bounds: it consumes one `recovery_attempts` of `CHAIN_RECOVERY_ATTEMPT_CAP` and respects `CHAIN_EPOCH_CAP`; at either cap the result is `held` with no create. No counter is reset. The elapsed-time `CHAIN_RECOVERY_WINDOW_MS` is **not** applied to this code, because the restart needs new evidence, not elapsed time; the attempt and epoch caps are its only bound.
 4. Consumers use one policy: `stopRecovery` records `eligible` (or `owner` at a cap) for NEW stops with this code; the operator/switch-gate "open chain" predicates count such a stop as open while the caps allow; the Monitor and Telegram text say it resumes only after the identity is resolved. Historical stop outcomes are immutable and stay `owner`. A persisted `held` outcome exists only when the stop row was `eligible`; at a cap the reconcile returns `held` without it for an `owner` stop. All consumers share one definition of the bound (`proofGatedRecoverable` / `PROOF_GATED_OPEN_SQL`).
 

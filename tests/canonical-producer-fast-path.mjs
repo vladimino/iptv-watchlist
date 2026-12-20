@@ -1,5 +1,6 @@
-// ADR 0238 decisions 6 and 8 (AIR-772 stage 3): the fast Producer path on the existing two-minute tick. Eligibility rules 1-11 (pure table and the real path on a real schema), the idle tick
-// (statement ceiling 40, zero writes), recover/takeover through the existing CAS, ensure-successor with revalidation, old/invalid schema = noop, and the worker wiring on the existing cron.
+// ADR 0238 decisions 6 and 8 (AIR-772 stage 3) and ADR 0265 (AIR-977): the fast Producer path on the existing two-minute tick. Eligibility rules 1-11 (pure table and the real path on a real schema),
+// the idle tick (statement ceiling 40, zero writes), recover/takeover through the existing CAS, ensure-successor with revalidation, a proof-gated identity restart of the same published generation,
+// old/invalid schema = noop, and the worker wiring on the existing cron.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -23,7 +24,9 @@ const quiet=async fn=>{const log=console.log;console.log=()=>{};try{return await
  assert.equal(rule(null),'1:noop');
  for(const s of ['released','complete','superseded'])assert.equal(rule({...base,owner_state:s}),'1:noop',s);
  for(const cls of ['fail_closed','terminal','exhausted','authority'])assert.equal(rule({...base,owner_state:'stopped',recovery_class:cls}),'2:noop','class '+cls);
- assert.equal(rule({...base,owner_state:'stopped',recovery_class:'transient',stopped_by:'producer_identity_unresolved'}),'2:noop','identity stop');
+ assert.equal(rule({...base,owner_state:'stopped',recovery_class:'fail_closed',stopped_by:'producer_identity_unresolved'}),'2:identity','proof-gated identity stop is a fast identity restart');
+ assert.equal(rule({...base,owner_state:'stopped',recovery_class:'fail_closed',stopped_by:'producer_identity_unresolved'},now,now+1),'2:identity','identity is not due-gated');
+ assert.equal(rule({...base,owner_state:'stopped',recovery_class:'transient',stopped_by:'producer_identity_unresolved'}),'2:noop','identity code without fail_closed is not recoverChain');
  assert.equal(rule({...base,owner_state:'stopped',recovery_class:'transient'}),'3:recover');
  assert.equal(rule({...base,owner_state:'stopped',recovery_class:'receipt'}),'3:recover');
  assert.equal(rule({...base,owner_state:'stopped',recovery_class:'transient'},now,now+1),'4:noop');
@@ -310,4 +313,77 @@ const tick=(i)=>Date.parse(AT)+i*60000;
  assert.ok(!/reconcileProducerRecovery\(env,\{now/.test(block),'the nominal fire time is never passed to the Producer path');
  assert.ok(!/cron[^\n]*reconcileProducerRecovery/i.test(fs.readFileSync('wrangler.jsonc','utf8')),'no new cron entry');
 }
-console.log('canonical-producer-fast-path: rules 1-11, idle zero-write under the statement ceiling, recover/takeover through the existing CAS, revalidated ensure-successor, old schema noop, independent promise on the existing tick');
+{
+ // ADR 0265 / AIR-977: a fail_closed identity stop is proof-gated on this tick of the same generation. Unresolved lids wait with no write; listed lids that resolve restart; the due function does not apply; the ledger cap is checked before the probe.
+ const IDENTITY='producer_identity_unresolved';
+ const publishWatch=(file,lids)=>{
+  const sha='f'.repeat(64);
+  const films=lids.map(id=>'{"id":"'+id+'","title":"T '+id+'"}').join(',');
+  const members=lids.map((id,i)=>"('"+P+"','watchlist',"+i+",'"+id+"')").join(',');
+  sqlite(file,"INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('"+P+"','published','"+AT+"','"+sha+"','"+AT+"');"+
+   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('"+P+"','programme',0,'{\"films\":[]}'),('"+P+"','watchlist',0,'{\"films\":["+films+"]}');"+
+   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES "+members+";");
+ };
+ const addFilm=(file,id)=>sqlite(file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('"+id+"',1,'"+id+"','"+AT+"')");
+ const addClaim=(file,filmId,lid,trusted=1,conflicting=0)=>sqlite(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('"+filmId+"','letterboxd','"+lid+"',"+trusted+","+conflicting+")");
+ const syncOwned=file=>sqlite(file,"UPDATE watchlist_membership_authority SET mode='sync',generation=1 WHERE id=1");
+ const stopIdentity=async(w)=>{
+  const claimed=await launchAndClaim(w);
+  return (await Chain.stopChain(w.env,{fence:fenceOf(claimed),revision:claimed.revision,at:at(1),stoppedBy:IDENTITY,recoveryClass:'fail_closed'})).chain;
+ };
+ {
+  const w=world(NEW);await stopIdentity(w);syncOwned(w.file);publishWatch(w.file,['idA','idB']);
+  const before=dumpChain(w.file);created.length=0;
+  const wait=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1),hold:false}));
+  assert.deepEqual([wait.action,wait.rule,wait.reason],['noop',2,'identity_wait'],JSON.stringify(wait));
+  assert.equal(dumpChain(w.file),before,'no write while any listed lid is unresolved');
+  assert.equal(created.length,0);
+  addFilm(w.file,'film:tmdb:71');addClaim(w.file,'film:tmdb:71','idA');
+  assert.equal((await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1)+1,hold:false}))).reason,'identity_wait','partial resolution still waits');
+  addFilm(w.file,'film:tmdb:72');addClaim(w.file,'film:tmdb:72','idB',0,0);
+  assert.equal((await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1)+2,hold:false}))).reason,'identity_wait','an untrusted claim is not proof');
+  sqlite(w.file,"UPDATE film_external_id SET trusted=1,conflicting=0 WHERE film_id='film:tmdb:72'");
+  created.length=0;
+  const out=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1)+3,hold:false}));
+  assert.deepEqual([out.action,out.result,out.epoch],['identity','pending',2],JSON.stringify(out));
+  assert.deepEqual(created,[Fence.producerInstanceId(P,2)]);
+  const row=chainRow(w.file);
+  assert.deepEqual([row.owner_state,Number(row.owner_epoch),Number(row.input_generation),Number(row.identity_restarts)],['pending',2,G,1],'same published generation, one ledger restart');
+  const again=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1)+4,hold:false}));
+  assert.equal(again.action,'noop','the successor is pending (rule 8)');
+  assert.equal(created.length,1);
+ }
+ {
+  // membership not sync-owned is a wait; the due floor of a recover never applies
+  const w=world(NEW);await stopIdentity(w);publishWatch(w.file,['idA']);
+  addFilm(w.file,'film:tmdb:80');addClaim(w.file,'film:tmdb:80','idA');
+  created.length=0;
+  const out=await quiet(()=>reconcileProducerRecovery(w.env,{now:tick(1),hold:false}));
+  assert.equal(out.reason,'identity_wait','legacy membership is never a proof');
+  assert.equal(created.length,0);
+  assert.equal(chainRow(w.file).owner_state,'stopped');
+ }
+ {
+  // the ledger cap is checked before the probe: a broken identity read is never reached
+  const w=world(NEW);await stopIdentity(w);syncOwned(w.file);publishWatch(w.file,['idA']);
+  addFilm(w.file,'film:tmdb:81');addClaim(w.file,'film:tmdb:81','idA');
+  sqlite(w.file,'DROP TRIGGER '+Fence.LEDGER_TRIGGER+";UPDATE canonical_producer_chain SET identity_restarts=5,revision=revision+1;"+Fence.LEDGER_TRIGGER_SQL+';');
+  const before=dumpChain(w.file);created.length=0;
+  const broken={...w.env,DB:d1Standin(w.file,{onQuery:async t=>{if(/film_external_id/.test(t))throw new Error('x');}})};
+  const out=await quiet(()=>reconcileProducerRecovery(broken,{now:tick(1),hold:false}));
+  assert.deepEqual([out.action,out.reason],['noop','identity_capped'],JSON.stringify(out));
+  assert.equal(dumpChain(w.file),before);
+  assert.equal(created.length,0);
+ }
+ {
+  // overlapping fast and hourly identity restart: exactly one fenced writer
+  const w=world(NEW);await stopIdentity(w);syncOwned(w.file);publishWatch(w.file,['idA']);
+  addFilm(w.file,'film:tmdb:82');addClaim(w.file,'film:tmdb:82','idA');
+  created.length=0;
+  const {reconcileProducerChain}=await import('../src/canonical-producer-workflow.js');
+  const results=await quiet(()=>Promise.all([reconcileProducerRecovery(w.env,{now:tick(1),hold:false}),reconcileProducerChain(w.env,{now:tick(1),hold:false})]));
+  assert.equal(Number(chainRow(w.file).owner_epoch),2,'one identity successor, never two: '+JSON.stringify(results));
+  assert.equal(new Set(created).size,created.length>0?1:0,'one deterministic id');
+ }
+}
+console.log('canonical-producer-fast-path: rules 1-11, idle zero-write under the statement ceiling, recover/takeover through the existing CAS, revalidated ensure-successor, old schema noop, proof-gated identity restart on the same generation, independent promise on the existing tick');
