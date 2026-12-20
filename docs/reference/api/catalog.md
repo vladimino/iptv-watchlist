@@ -260,7 +260,7 @@ Before `open` the page is built from the receipt's stored title, year, runtime, 
 | `503` | `unavailable` | Held cutover, a held, open or unreadable Film/Person authority for the archive fallback, a catalog or decision load in progress, an admission still pending, an unreadable or inconsistent authority, or a missing shared catalog object in R2 mode (`reason` names it); never reported as `absent` |
 | `500` | `error` | Any other failure |
 
-**Consumer.** The film page (`public/app.js`, `resolveFilm`) asks only for a TMDB route that no loaded source holds, caches the answer per session and refreshes it once per loaded generation; see [UI and read models](../../architecture/ui-and-read-models.md#one-permanent-film-url-air-387).
+**Consumer.** The film page (`public/app.js`, `resolveFilm`) asks only for a TMDB route that no loaded source holds, caches the answer per session and refreshes it once per loaded generation; see [UI and read models](../../architecture/ui-and-read-models.md#one-permanent-film-url-air-387). The owner Admin canonical Film card, when its typed verdict carries exactly one trusted movie TMDB claim, GETs the same numeric route so scores, people and shows match that overlay; a failed overlay leaves the identity panel.
 
 ## Prediction facts at the `film_id` route (AIR-919, dormant)
 

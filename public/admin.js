@@ -268,7 +268,63 @@ function adminCanonicalPanel(detail) {
     ? '<p class="muted admin-outside-note">Фильма нет в опубликованной программе: действия владельца над названием и метаданными недоступны, показано только каноническое чтение.</p>'
     : (detail.review && detail.review.state === 'unavailable' ? `<p class="muted admin-outside-note" data-admin-review-unavailable="${adminEscape(detail.review.reason || '')}">Запись владельца недоступна (${adminEscape(detail.review.reason || '')}): действия владельца скрыты, каноническое чтение показано.</p>` : '');
   const head = `<p class="eyebrow">ФИЛЬМ · ${adminEscape(verdictText)}</p>${titleLine}`;
-  return `<section class="admin-canonical" data-admin-canonical="found">${head}${original ? `<p class="admin-original">Оригинал: ${adminEscape(original)}</p>` : ''}${conflict}${aliases}${redirected}<dl><div><dt>film.id</dt><dd>${adminEscape(detail.filmId)}</dd></div>${claims ? `<div><dt>подтверждённые id</dt><dd>${claims}</dd></div>` : ''}</dl>${outside}</section>`;
+  return `<section class="admin-canonical" data-admin-canonical="found">${head}${original ? `<p class="admin-original">Оригинал: ${adminEscape(original)}</p>` : ''}${conflict}${aliases}${redirected}<dl><div><dt>film.id</dt><dd>${adminEscape(detail.filmId)}</dd></div>${claims ? `<div><dt>подтверждённые id</dt><dd>${claims}</dd></div>` : ''}</dl>${adminCatalogOverlayMarkup(detail.catalogOverlay)}${outside}</section>`;
+}
+
+function adminCatalogOverlayMarkup(overlay) {
+  const state = overlay && overlay.state ? overlay.state : 'missing';
+  const film = overlay && overlay.state === 'found' ? overlay.film : null;
+  return adminCatalogScoreMarkup(film, state) + adminCatalogPeopleMarkup(film, state) + adminCatalogShowsMarkup(film, state);
+}
+
+function adminCatalogScoreMarkup(film, overlayState) {
+  if (!film) {
+    return `<section class="admin-catalog-score" data-admin-catalog-overlay="${adminEscape(overlayState)}" aria-label="Оценка и прогноз"><h3>Оценка и прогноз</h3><p class="muted">Оценка и прогноз для этой страницы не собраны</p></section>`;
+  }
+  const actual = film.actualRating;
+  const rated = actual !== null && actual !== undefined && Number.isFinite(Number(actual));
+  const prediction = film.prediction && Number.isFinite(Number(film.prediction.predictedRating)) ? film.prediction : null;
+  const chance = prediction && Number.isFinite(Number(prediction.probability4Plus)) ? ` · ${Math.round(Number(prediction.probability4Plus) * 100)}%` : '';
+  const rating = rated
+    ? `<div><dt>оценка Letterboxd</dt><dd>${Number(actual).toFixed(1)}${film.watched === true ? ' · просмотрен' : ''}</dd></div>`
+    : '<div><dt>оценка Letterboxd</dt><dd>нет</dd></div>';
+  const forecast = prediction
+    ? `<div><dt>прогноз</dt><dd>${Number(prediction.predictedRating).toFixed(1)}${chance}</dd></div>`
+    : '<div><dt>прогноз</dt><dd>нет</dd></div>';
+  return `<section class="admin-catalog-score" data-admin-catalog-overlay="found" aria-label="Оценка и прогноз"><h3>Оценка и прогноз</h3><dl>${rating}${forecast}</dl></section>`;
+}
+
+function adminCatalogPeopleMarkup(film, overlayState) {
+  if (!film) {
+    return `<section class="admin-catalog-people" data-admin-catalog-people="${adminEscape(overlayState)}" aria-label="Люди"><h3>Люди</h3><p class="muted">Сведения о людях недоступны</p></section>`;
+  }
+  const names = list => (Array.isArray(list) ? list : []).map(person => (person && (person.name || person.id)) || '').filter(Boolean).map(adminEscape);
+  const directors = names(film.directors);
+  const actors = names(film.actors);
+  if (!directors.length && !actors.length) {
+    return '<section class="admin-catalog-people" data-admin-catalog-people="found" aria-label="Люди"><h3>Люди</h3><p class="muted">Режиссёр и актёры не указаны</p></section>';
+  }
+  const rows = [];
+  if (directors.length) rows.push(`<div><dt>${directors.length > 1 ? 'Режиссёры' : 'Режиссёр'}</dt><dd>${directors.join(', ')}</dd></div>`);
+  if (actors.length) rows.push(`<div><dt>В ролях</dt><dd>${actors.join(', ')}</dd></div>`);
+  return `<section class="admin-catalog-people" data-admin-catalog-people="found" aria-label="Люди"><h3>Люди</h3><dl>${rows.join('')}</dl></section>`;
+}
+
+function adminCatalogShowsMarkup(film, overlayState) {
+  if (!film) {
+    return `<section class="admin-catalog-shows" data-admin-catalog-shows="${adminEscape(overlayState)}" aria-label="Показы"><h3>Показы</h3><p class="muted">Показы для этой страницы не собраны</p></section>`;
+  }
+  const shows = Array.isArray(film.shows) ? film.shows : [];
+  if (!shows.length) {
+    return '<section class="admin-catalog-shows" data-admin-catalog-shows="found" aria-label="Показы"><h3>Показы</h3><p class="muted">Нет показов в текущем окне программы</p></section>';
+  }
+  const rows = shows.slice(0, 8).map(show => {
+    const channel = adminEscape(show && show.channel ? show.channel : 'канал');
+    const when = adminMadridWhen(show && show.start) || adminEscape(String(show && show.start != null ? show.start : ''));
+    return `<div><dt>${channel}</dt><dd>${when}</dd></div>`;
+  }).join('');
+  const more = shows.length > 8 ? `<p class="muted">ещё ${shows.length - 8}</p>` : '';
+  return `<section class="admin-catalog-shows" data-admin-catalog-shows="found" aria-label="Показы"><h3>Показы</h3><dl>${rows}</dl>${more}</section>`;
 }
 
 function adminFacts(record, kind) {
