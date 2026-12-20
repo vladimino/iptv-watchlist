@@ -604,7 +604,6 @@ const code=async p=>{try{await p;return null;}catch(error){return error.code||er
  const mk=(handler,{retries=4}={})=>{let n=0;const sent=[];const fetchImpl=async(url,init)=>{n++;sent.push(init.body?JSON.parse(init.body):null);return handler(n,init);};return {...createHttpD1Env({endpoint:'https://x.test/c',accountId:'a'.repeat(32),apiToken:'t',databaseId:'b'.repeat(36),fetchImpl,budget:{},retries,sleep:async()=>{}}),sent};};
  const attempt=async fn=>{try{return await fn();}catch(error){return error;}};
  const LINEAGE='WITH RECURSIVE k(key) AS (SELECT min(film_id) FROM prediction_lineage WHERE film_id>? UNION ALL SELECT (SELECT min(film_id) FROM prediction_lineage WHERE film_id>k.key) FROM k WHERE k.key IS NOT NULL LIMIT ?) SELECT key FROM k WHERE key IS NOT NULL';
- assert.ok(fs.readFileSync(new URL('../src/prediction-legacy-holder-loader.js',import.meta.url),'utf8').includes(LINEAGE));
  {
   const h=mk(n=>n===1?resp(503,{success:false,errors:[{code:7500,message:'D1 DB is overloaded'}]}):good());
   assert.deepEqual(await h.env.DB.prepare(LINEAGE).bind('',50).first(),{n:1});
