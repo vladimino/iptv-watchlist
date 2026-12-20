@@ -1,21 +1,26 @@
-// AIR-903. GET /api/catalog/available at the scoped prediction route overlays ratings_view by
-// primary-key IN of the request's own keys (catalog, programme, watchlist, metadata lids that share
-// those TMDB ids). It does not page alias_id>? ORDER BY alias_id LIMIT 300. GET writes nothing.
+// AIR-903. GET /api/catalog/available overlays ratings_view by primary-key IN of the request's own
+// keys (catalog, programme, watchlist, metadata lids that share those TMDB ids), including the
+// production DORMANT_SEAM legacy path. It does not page alias_id>? ORDER BY alias_id LIMIT 300 and
+// does not loadJSON enrichment/view-index.json. GET writes nothing.
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {scoped} from '../scripts/bundle-scope.mjs';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
+import * as L from './prediction-p17e-bundle-lib.mjs';
 
 const workerSrc=fs.readFileSync('src/worker.js','utf8');
 const start=workerSrc.indexOf('async function catalogAvailableRoute');
 const end=workerSrc.indexOf('\nasync function personReaderMark');
 assert.ok(start>0&&end>start,'catalogAvailableRoute is present');
 const route=workerSrc.slice(start,end);
+assert.equal(route.includes("loadJSON(env,ENRICHMENT_KEY+'view-index.json')"),false,'legacy Finds GET does not loadJSON the derived view');
 assert.equal(route.includes('derivedViewIndex(env,{ratingsOnly:true})'),false,'Finds GET does not page the ratings-only view');
 assert.ok(route.includes('overlayFindsRatings'),'Finds GET overlays ratings after catalog and metadata');
+assert.ok(route.includes('ratingsOnly:!!predictionScope'),'the live DORMANT_SEAM path still calls overlayFindsRatings');
 assert.ok(workerSrc.includes('RatingsD1.viewItems(env,ids.slice'),'Finds GET uses the bounded viewItems IN');
+assert.ok(workerSrc.includes('PredictionD1.projectItems(env,ids.slice'),'the legacy path overlays forecasts by PK IN, not derivedIndex pages');
 assert.equal(/alias_id>\?/.test(route),false);
 
 assert.ok(workerSrc.includes('ratingsViewUserReadRefusal'),'a ratings_ throw on this GET is a typed 503, not a raw 502');
@@ -75,6 +80,62 @@ assert.equal(calls.view[1].length,5);
 const refused=vm.runInContext("ratingsViewUserReadRefusal(Object.assign(new Error('ratings_domain_unavailable'),{code:'ratings_domain_unavailable'}))",context);
 assert.equal(refused.status,503);
 assert.equal((await refused.json()).code,'ratings_domain_unavailable');
+const predictionRefused=vm.runInContext("ratingsViewUserReadRefusal(Object.assign(new Error('prediction_domain_unavailable'),{code:'prediction_domain_unavailable'}))",context);
+assert.equal(predictionRefused.status,503);
 assert.equal(vm.runInContext("ratingsViewUserReadRefusal(new Error('D1 DB is overloaded'))",context),null);
 
-console.log('catalog-available ratings overlay: bounded viewItems IN, no ratings_view keyset page');
+let projects=0;
+context.PredictionD1={projectItems:async(env,chunk,base)=>{projects++;return base;}};
+await vm.runInContext(`overlayFindsRatings({},{
+ catalog:{tmdb_593:{id:'tmdb_593',tmdbId:'593'}},
+ programme:{films:[]},
+ watchlist:{films:[]},
+ metadata:{}
+})`,context);
+assert.ok(projects>0,'the live DORMANT_SEAM overlay also projectItems');
+projects=0;
+await vm.runInContext(`overlayFindsRatings({},{
+ catalog:{tmdb_593:{id:'tmdb_593',tmdbId:'593'}},
+ programme:{films:[]},
+ watchlist:{films:[]},
+ metadata:{}
+},{ratingsOnly:true})`,context);
+assert.equal(projects,0,'the scoped film_id overlay skips projectItems');
+
+const ratingsSql=t=>/ratings_view/.test(t);
+const keyset=t=>/alias_id\s*>/.test(t)&&/ORDER BY alias_id/i.test(t);
+const pkIn=t=>/alias_id\s+IN\s*\(/i.test(t);
+const file=await L.baseWorld();
+for(let i=0;i<24;i++)L.view(file,'zzz-noise-'+i,'tmdb-5',{watched:1,rating:1,known:1});
+const bundle=L.loadBundle('dormant');
+assert.equal(typeof bundle.overlayFindsRatings,'function','the production bundle keeps overlayFindsRatings');
+assert.equal(typeof bundle.catalogAvailableRoute,'function');
+assert.equal(typeof bundle.viewRead.select,'function');
+const pin=L.envOf(file);
+const selected=await bundle.viewRead.select(pin.env);
+assert.equal(selected.legacy,true,'DORMANT_SEAM select is legacy, so predictionScope is null');
+assert.equal(selected.token,'dormant');
+const routeSrc=bundle.catalogAvailableRoute.toString();
+assert.equal(/view-index\.json/.test(routeSrc),false,'production catalogAvailableRoute does not loadJSON the derived view');
+assert.ok(/overlayFindsRatings/.test(routeSrc),'production catalogAvailableRoute always calls overlayFindsRatings');
+
+const overlayEnv=L.envOf(file);
+const index=await bundle.overlayFindsRatings(overlayEnv.env,{
+ catalog:{tmdb_5:{id:'tmdb_5',tmdbId:'5'}},
+ programme:{films:[]},
+ watchlist:{films:[]},
+ metadata:{l5:{id:'l5',tmdbId:'5'}}
+});
+const overlayRatings=overlayEnv.texts.filter(ratingsSql);
+assert.ok(overlayRatings.some(pkIn),'DORMANT_SEAM overlay reads ratings_view by PK IN');
+assert.equal(overlayRatings.some(keyset),false,'DORMANT_SEAM overlay does not page overlayViewRows');
+assert.ok(overlayEnv.texts.some(t=>/prediction_pointer[\s\S]*film_id IN \(/i.test(t)||/FROM prediction_pointer WHERE film_id IN \(/i.test(t)),'legacy overlay also projectItems by PK IN');
+assert.equal(index.tmdb_5.actualRating,4);
+assert.equal(index.l5.actualRating,4);
+assert.equal(index['zzz-noise-0'],undefined,'aliases outside the request IN set are not loaded');
+
+const derivedEnv=L.envOf(file);
+await bundle.derivedViewIndex(derivedEnv.env);
+assert.ok(derivedEnv.texts.filter(ratingsSql).some(keyset),'derivedViewIndex still keysets; live Finds must not use it');
+
+console.log('catalog-available ratings overlay: DORMANT_SEAM production bundle uses viewItems IN, not ratings_view keyset');
