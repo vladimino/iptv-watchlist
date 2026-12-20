@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
+import {migrationFiles, migrationHead} from './migration-head.mjs';
 import * as C from '../scripts/prediction-shadow-schema-candidate.mjs';
 
 const apply = (file, text) => {
@@ -14,8 +15,10 @@ const version = file => Number(sql(file, 'SELECT version FROM schema_contract WH
 
 {
   const head = C.chainHead();
-  assert.equal(head.version, 86);
-  assert.equal(head.file, '0086_prediction_recovery_canonical_owner.sql');
+  // AIR-926 package identity is 0084–0086. The live chain head may grow (0087 AIR-800); do not pin HEAD as 0086.
+  assert.equal(head.version, migrationHead());
+  assert.equal(head.file, migrationFiles().at(-1));
+  assert.ok(head.version >= 87, '0087 is on the chain; AIR-926 stays 0084-0086');
   assert.equal(C.numberedPackagePresent(), true);
   const pack = C.buildPackage();
   assert.equal(pack.assigned, true);
@@ -24,7 +27,7 @@ const version = file => Number(sql(file, 'SELECT version FROM schema_contract WH
   assert.deepEqual(pack.numbersNeeded.map(item => item.number), [84, 85, 86]);
   assert.equal(pack.candidates.length, 3);
   const numbered = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort();
-  assert.equal(numbered.at(-1), '0086_prediction_recovery_canonical_owner.sql');
+  assert.equal(numbered.at(-1), '0087_event_publication_split_retirement.sql');
   assert.deepEqual(C.numberedHits().map(item => item.hits), [
     ['0084_prediction_shadow_artifact_witness.sql'],
     ['0085_film_prediction_reconciliation_decision.sql'],
@@ -63,7 +66,7 @@ const version = file => Number(sql(file, 'SELECT version FROM schema_contract WH
   const pk = sql(file, "SELECT sql FROM sqlite_master WHERE name='prediction_recovery_intent'")[0].sql;
   assert.match(pk, /PRIMARY KEY \(cohort_id, canonical_film_id\)/);
   const full = migrated();
-  assert.equal(version(full), 86);
+  assert.equal(version(full), migrationHead());
   assert.equal(sql(full, "SELECT sql FROM sqlite_master WHERE name='prediction_recovery_intent'")[0].sql, pk);
   assert.throws(() => apply(file, pack.candidates[0].text), /refused|CHECK|constraint|schema_contract/i);
 }
