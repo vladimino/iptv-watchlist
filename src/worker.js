@@ -5,6 +5,7 @@ function discoveryUserReadRefusal(error){
  return json({error:'The catalog is not readable right now',code:error.code},503,{'Retry-After':'1'});
 }
 // GET /api/catalog/available and GET /api/enrichment/view pin the published generation first (`epgPublication` / `pinEpg` → `currentGeneration` → `readAuthority`).
+// That pin is the bound `published_epg_authority` row; it does not scan `sqlite_master LIKE 'published_epg%'` on an installed domain.
 // `published_epg_unavailable` (D1 storage, a marker that is not d1/open, a partial install) and `published_epg_fence` are typed user-read refusals, same shape as Discovery.
 // They are not a generation-copy 409, not a mirror fallback (ADR 0177 does not degrade Finds/view) and must not fall through to the outer `route_error` 502.
 function publishedEpgUserReadRefusal(error){
@@ -872,14 +873,30 @@ async function catalogFilmRoute(env,tmdbId){
  const degraded=[],optional=async(name,load)=>{try{return await load();}catch{degraded.push(name);return null;}};
  const publication=await optional('publication',()=>epgPublicationReadOnly(env));
  const pinnedRunId=publication?.phase==='published'&&publication.programmeRunId?publication.programmeRunId:null;
- // AIR-919: at the `film_id` prediction route the page reads the ratings-only index and exactly its own two keys through the scoped reader; the default (legacy, or no seam) is the unchanged whole-index read.
+ // AIR-919 / AIR-903: at the `film_id` prediction route the page starts from an empty seed and overlays its own two keys; the default (legacy, or no seam) skips derivedViewIndex while ratings and prediction are d1.
  let predictionScope=null;const routeObservation={legacy:null};
  try{predictionScope=await viewPredictionSelect(env,routeObservation);}
  catch(error){if(viewPredictionRefusal(error))return json({status:'unavailable',error:'The catalog is not readable right now',reason:error.code},503);throw error;}
  const [programme,watchlist,index,profile]=await Promise.all([
   pinnedRunId?optional('programme',()=>catalogGenerationCopy(env,publication,pinnedRunId,'programme.json')):null,
   optional('watchlist',async()=>composeWatchlistRead(env,await(publication?.authority==='d1'&&pinnedRunId?PublishedEpg.readDocumentAt(env,pinnedRunId,'watchlist',publication.generation):loadJSON(env,'watchlist.json')),null)),
-  optional('index',()=>predictionScope?derivedViewIndex(env,{ratingsOnly:true}):loadJSON(env,ENRICHMENT_KEY+'view-index.json')),
+  // AIR-903. Do not page overlayViewRows / derivedViewIndex for this one Film while ratings are ready and
+  // prediction is d1: viewItems + projectItems overlay the verified keys below. An uninstalled prediction
+  // domain still takes the derived seed (the local fixture / R2 stand-in).
+  optional('index',async()=>{
+   if(predictionScope)return {};
+   let ratingsLive=false;
+   if(typeof RatingsD1!=='undefined'&&typeof RatingsD1.ratingsReady==='function'){
+    try{ratingsLive=!!await RatingsD1.ratingsReady(env);}catch{ratingsLive=false;}
+   }
+   if(ratingsLive&&typeof PredictionD1!=='undefined'&&typeof PredictionD1.readPredictionAuthority==='function'){
+    try{
+     const authority=await PredictionD1.readPredictionAuthority(env?.DB??null,env);
+     if(authority?.mode==='d1')return {};
+    }catch{/* an uninstalled prediction domain still needs the derived seed */}
+   }
+   return derivedViewIndex(env);
+  }),
   optional('profile',()=>loadJSON(env,profileKey)),
  ]);
  let metadata=null,metaGate=null;

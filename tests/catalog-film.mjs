@@ -626,6 +626,7 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  // 1. No R2 view index at all: the D1 domains alone supply everything.
  records.delete(indexKey);statements.length=0;
  let r=await ask('1423191');assert.equal(r.status,200,JSON.stringify(r.body));
+ assert.equal(statements.some(text=>/alias_id>\?/.test(text)),false,'the film page does not page overlayViewRows when ratings and prediction are d1');
  assert.deepEqual([r.body.film.prediction.predictedRating,r.body.film.prediction.compatibility,r.body.film.actualRating,r.body.film.watched],[4.5,'current',4.5,true],'SEXE: forecast, rating and watched mark from D1 with no R2 index');
  assert.deepEqual(r.body.film.fingerprint.plotMechanics,['investigation'],'the D1 fingerprint is shown');
  // 2. An unrated film with only a D1 forecast (no ratings row at all): the forecast is shown, rating unknown, not watched.
