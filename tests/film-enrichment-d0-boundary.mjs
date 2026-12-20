@@ -120,6 +120,7 @@ const revision=(file,id)=>Number(one(file,"SELECT revision FROM canonical_revisi
 const receipt=(file,requestId)=>rows(file,"SELECT state,attempts,applied_revision,error_class,planned_revision FROM canonical_write_receipt WHERE request_id='"+requestId+"'")[0];
 const pendingRow=(file,requestId,{operation='film_facts',id,digest,planned=0,nextAt=AT})=>assert.equal(sqlite(file,"INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES ('"+requestId+"','"+operation+"','epg','film','"+id+"','"+digest+"',"+planned+",2,'pending',1,'"+nextAt+"','"+AT+"','"+AT+"')").status,0);
 const FACTS=id=>({id,at:AT,film:{contractVersion:1,originalTitle:'Fixture '+id,source:'tmdb'}});
+const seedFilm=(file,id)=>assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+id+"',1,'"+AT+"')").status,0);
 
 // B0. The schema facts D0 depends on. AIR-725 (node D1) has REPLACED the three D1 transition assertions (GAP-W, GAP-M, GAP-G) by their post-state: the witness columns, the measurement columns and the gate now exist and are inert
 // (tests/film-enrichment-d1-measurement.mjs proves the rules). They name the objects D0 depends on and do not pin the migration number, the trigger count or unrelated columns.
@@ -152,6 +153,7 @@ await schemaFacts(database());
  const batches=[];
  const env=envOf(file,{onBatch:async statements=>{batches.push(statements.map(item=>item.text));}});
  const input=FACTS('film:tmdb:101');
+ seedFilm(file,input.id);
  const digest=await filmFactsDigest(input);
  const requestId=await producerRequestId({origin:'epg',event:'epg:d0',target:{kind:'film',id:input.id},digest});
  const outcome=await receiptedWrite(env,{requestId,operation:'film_facts',origin:'epg',target:{kind:'film',id:input.id},expectedRevision:0,digest,now:()=>AT},{
@@ -170,10 +172,19 @@ await schemaFacts(database());
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM film WHERE id='"+input.id+"'")),1);
 }
 
+// B1b. AIR-956: a missing Film is refused; no Film row, no applied receipt.
+{
+ const file=database();
+ await assert.rejects(()=>applyFilmFacts(envOf(file),{origin:'epg',event:'e-missing',input:FACTS('film:tmdb:199'),now:AT}),error=>error.code==='film_person_precondition');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:199'")),0);
+ assert.equal(Number(one(file,'SELECT COUNT(*) FROM canonical_write_receipt')),0);
+}
+
 // B2. POSITIVE: a plan with no change opens no batch; the receipt ends `unknown` (atomic_mark_missing), never applied. A second request for facts the Film already holds is the same path.
 {
  const file=database();
  const input=FACTS('film:tmdb:102');
+ seedFilm(file,input.id);
  assert.equal((await applyFilmFacts(envOf(file),{origin:'epg',event:'e1',input,now:AT})).state,'applied');
  // the pre-plan sees a no-op: no receipt, no batch (the producer-side E5 rule)
  const again=await applyFilmFacts(envOf(file),{origin:'epg',event:'e2',input,now:AT});
@@ -251,6 +262,7 @@ await schemaFacts(database());
 {
  const file=database();
  const input=FACTS('film:tmdb:106');
+ seedFilm(file,input.id);
  assert.equal((await applyFilmFacts(envOf(file),{origin:'epg',event:'e1',input,now:AT})).state,'applied');
  const digest=await filmFactsDigest(input);
  const requestId=await producerRequestId({origin:'epg',event:'e-stale',target:{kind:'film',id:input.id},digest});
@@ -330,6 +342,7 @@ await schemaFacts(database());
     seen.add(capability);
     const file=database();
     const input=FACTS('film:tmdb:9'+n);
+    seedFilm(file,input.id);
     assert.equal((await applyFilmFacts(envOf(file),{origin:'epg',event:'drift-'+n,input,now:AT})).state,'applied',label);
     assert.equal(revision(file,input.id),1,label);
    }finally{template=original;}

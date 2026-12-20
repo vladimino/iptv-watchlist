@@ -76,6 +76,7 @@ const receipt=file=>requestId=>rows(file,'SELECT state,attempts,planned_revision
 const sqlString=value=>"'"+String(value).replace(/'/g,"''")+"'";
 const countersOf=file=>requestId=>{const row=rows(file,'SELECT '+M.COUNTER_COLUMNS.join(',')+' FROM canonical_write_receipt WHERE request_id='+sqlString(requestId))[0];return row?M.COUNTER_COLUMNS.map(c=>row[c]):null;};
 const T='2026-12-05T10:00:00.000Z';
+const seedFilm=(file,...ids)=>{for(const id of ids)assert.equal(sqlite(file,"INSERT OR IGNORE INTO film (id,contract_version,updated_at) VALUES ("+sqlString(id)+",1,'"+T+"')").status,0);};
 const at=iso=>iso;
 const META=(over={})=>({schemaVersion:1,year:1999,runtime:136,synopsis:'A hacker learns the truth.',poster:'/p.jpg',url:'https://example.test/m',genres:['sci-fi'],peopleVersion:2,payload:{k:'v'},r2Key:null,contentSha256:null,updatedAt:T,...over});
 const facts=(id,over={})=>({id,at:T,film:{contractVersion:1,originalTitle:'Title A',source:'tmdb'},metadata:META(),sync:{metadataAt:T},...over});
@@ -90,6 +91,7 @@ const seedChain=file=>{
 // ---- 1. EPG retry write: measured, lineage-attributed, counters are the FINAL plan's ----
 {
  const file=world();setMode(file,'enforce');seedAuthority(file);
+ seedFilm(file,'film:tmdb:601');
  const env={...envOf(file),producerFence:retryFence};
  const out=await applyFilmFacts(env,{origin:'epg',event:'run-a-pass1',input:facts('film:tmdb:601'),now:()=>T});
  assert.equal(out.state,'applied',JSON.stringify(out));
@@ -110,6 +112,7 @@ const seedChain=file=>{
 // ---- 2. EPG chain write: epoch-proven lineage key, same lineage ----
 {
  const file=world();setMode(file,'enforce');seedAuthority(file);seedChain(file);
+ seedFilm(file,'film:tmdb:602');
  const env={...envOf(file),producerFence:chainFence};
  const out=await applyFilmFacts(env,{origin:'epg',event:'run-a-chain1',input:facts('film:tmdb:602'),now:()=>T});
  assert.equal(out.state,'applied',JSON.stringify(out));
@@ -124,7 +127,10 @@ const seedChain=file=>{
 // ---- 3. Mode off -> unmeasured/mode_off (counters NULL, never zero); gate require refuses the legacy path atomically ----
 {
  const file=world();seedAuthority(file); // mode shipped `off`
+ seedFilm(file,'film:tmdb:603','film:tmdb:604','film:tmdb:605');
  const env={...envOf(file),producerFence:retryFence};
+ await assert.rejects(()=>applyFilmFacts(env,{origin:'epg',event:'run-a-missing',input:facts('film:tmdb:699'),now:()=>T}),error=>error.code==='film_person_precondition');
+ assert.equal(one(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:699'"),0);
  const out=await applyFilmFacts(env,{origin:'epg',event:'run-a-off',input:facts('film:tmdb:603'),now:()=>T});
  assert.equal(out.state,'applied');
  const row=receipt(file)(out.requestId);
@@ -141,7 +147,9 @@ const seedChain=file=>{
  const stuck=receipt(file)(requestId);
  assert.equal(stuck.state,'unknown','the whole old-code batch rolled back; the receipt is not applied (unknown outcome for the new code to retry)');
  assert.equal(stuck.measure_state,null);
- assert.equal(one(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:604'"),0,'no partial effect committed');
+ assert.equal(one(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:604'"),1,'the seeded Film remains; the refused batch did not mint');
+ assert.equal(Number(one(file,"SELECT revision FROM canonical_revision WHERE kind='film' AND id='film:tmdb:604'")??0),0,'no partial effect: revision did not move');
+ assert.equal(one(file,"SELECT original_title FROM film WHERE id='film:tmdb:604'"),null,'the refused batch did not rewrite the seeded Film');
  // and the measured path still applies under require
  const measured=await applyFilmFacts(env,{origin:'epg',event:'run-a-req',input:facts('film:tmdb:605'),now:()=>T});
  assert.equal(measured.state,'applied');
@@ -151,6 +159,7 @@ const seedChain=file=>{
 // ---- 4. No-metadata call: measured zero vector, fenced; a control move mid-flight refuses the whole batch ----
 {
  const file=world();setMode(file,'enforce');seedAuthority(file);
+ seedFilm(file,'film:tmdb:606','film:tmdb:607');
  const env={...envOf(file),producerFence:retryFence};
  const syncOnly={id:'film:tmdb:606',at:T,film:{contractVersion:1},sync:{metadataAt:'2026-12-05T11:00:00.000Z'}};
  const out=await applyFilmFacts(env,{origin:'epg',event:'run-a-sync',input:syncOnly,now:()=>T});
@@ -169,6 +178,7 @@ const seedChain=file=>{
 // ---- 5. Scoped exclusions: film_sync_state and credits stay unmeasured under require; dictionary is measured unattributed ----
 {
  const file=world();setMode(file,'enforce');setGate(file,'require');
+ seedFilm(file,'film:tmdb:609');
  const syncFile=world();setMode(syncFile,'enforce');setGate(syncFile,'require');
  // a real film row for the sync unit (requireExisting)
  assert.equal(sqlite(syncFile,"INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:608',1,NULL,NULL,'"+T+"')").status,0);
@@ -232,7 +242,7 @@ const seedChain=file=>{
  assert.deepEqual([opened.opened,opened.lowerGen],[true,1]);
  const T0='2026-12-06T10:00:00.000Z';
  assert.equal(sqlite(file,"INSERT INTO projection_run (projection,lease_id,lease_until,started_at,attempt_gen) VALUES ('catalog_enrichment','lease-ep','2026-12-06T11:00:00.000Z','"+T0+"',1)").status,0);
- const c1Write=async(id,event)=>applyFilmFacts(env,{origin:'catalog_enrichment',event,input:{...facts(id),leaseId:'lease-ep'},now:()=>T0});
+ const c1Write=async(id,event)=>{seedFilm(file,id);return applyFilmFacts(env,{origin:'catalog_enrichment',event,input:{...facts(id),leaseId:'lease-ep'},now:()=>T0});};
  const first=await c1Write('film:tmdb:621','c1-g1');
  assert.equal(first.state,'applied',JSON.stringify(first));
  assert.equal(receipt(file)(first.requestId).measure_gen,1);
@@ -253,6 +263,7 @@ const seedChain=file=>{
  assert.deepEqual([live.receipts,live.measured],[2,2],'live interval grew by the late receipt (residual = live - frozen)');
  // the next generation is disjoint: gen 2 belongs to the next episode interval only
  assert.equal(sqlite(file,"UPDATE projection_run SET lease_id='lease-ep2',lease_until='2026-12-07T10:00:00.000Z',attempt_gen=2 WHERE projection='catalog_enrichment'").status,0);
+ seedFilm(file,'film:tmdb:623');
  const next=await applyFilmFacts(env,{origin:'catalog_enrichment',event:'c1-g2',input:{...facts('film:tmdb:623'),leaseId:'lease-ep2'},now:()=>T0});
  assert.equal(next.state,'applied');
  assert.equal(receipt(file)(next.requestId).measure_gen,2);
@@ -300,6 +311,7 @@ const seedChain=file=>{
  assert.deepEqual(report.outcomes.map(o=>[o.outcome,o.delta]),[['stopped',null],['passed',null]],'the legacy payload-less outcome and the pass after it both keep unknown delta');
  const frozenBefore=report.frozen;
  // late repair with a PRE-BOUND clock earlier than the outcome's at: committed after the freeze batch, so it is residual only
+ seedFilm(file,'film:tmdb:633');
  const late=await applyFilmFacts({...envOf(file),producerFence:retryFence},{origin:'epg',event:'a-late-prebound',input:facts('film:tmdb:633'),now:()=>'2026-12-05T10:00:00.000Z'});
  assert.equal(late.state,'applied',JSON.stringify(late));
  report=await M.epgLineageReport(db,{programmeRunId:'run-a',inputGeneration:7});
@@ -331,12 +343,14 @@ const seedChain=file=>{
  const nonceC='cccccccc-cccc-cccc-cccc-cccccccccccc';
  const claimed=await CH.claimChain(wfEnv(),{programmeRunId:'run-c',epoch:launched.chain.owner_epoch,instanceId:launched.chain.owner_instance,nonce:nonceC,generation:7,revision:launched.chain.revision,at:T8,nowMs:Date.parse(T8)});
  const fenceC={kind:'chain',programmeRunId:'run-c',epoch:claimed.chain.owner_epoch,nonce:nonceC,inputGeneration:7,revision:claimed.chain.revision,outcomes:true,outcomeProvenance:true};
+ seedFilm(file,'film:tmdb:634');
  const c1=await applyFilmFacts({...envOf(file),producerFence:fenceC},{origin:'epg',event:'c-stop-1',input:facts('film:tmdb:634'),now:()=>T8});
  assert.equal(c1.state,'applied',JSON.stringify(c1));
  await CH.stopChain(wfEnv(),{fence:fenceC,revision:claimed.chain.revision,at:'2026-12-05T11:00:00.000Z',stoppedBy:'test_stop',recoveryClass:'transient',nowMs:Date.parse('2026-12-05T11:00:00.000Z')});
  // the lineage's FIRST stored freeze carries the explicit zero baseline (empty sum = 0), distinct from a payload-less prior
  const zeroAgg={receipts:0,measured:0,attributed:0,unattributed:0,settled:0,unmeasured:0,unknown:0,counts:{fills:0,adoptions:0,replacements:0,agreed:0,refusals:{owner_kept:0,stored_differs:0,disagreement:0,anchor_changed:0,attributed_kept:0,hold:0,language_kept:0},source_absent:0,same_rank_conflict:0,agreement_stale:0,provenance_mismatch:0,history:0,owner_actions:0}};
  assert.deepEqual(JSON.parse(rows(file,"SELECT provenance_json FROM canonical_producer_outcome WHERE programme_run_id='run-c' AND outcome='stopped' AND owner_epoch=1")[0].provenance_json).previous,zeroAgg,'no prior outcome stores the zero baseline, not NULL');
+ seedFilm(file,'film:tmdb:635');
  const c2=await applyFilmFacts({...envOf(file),producerFence:{kind:'retry',programmeRunId:'run-c',inputGeneration:7}},{origin:'epg',event:'c-held-1',input:facts('film:tmdb:635'),now:()=>'2026-12-05T10:30:00.000Z'});
  assert.equal(c2.state,'applied',JSON.stringify(c2));
  const chainC=await CH.readChain(wfEnv(),'run-c');
@@ -349,6 +363,7 @@ const seedChain=file=>{
  const nonceC2='dddddddd-dddd-dddd-dddd-dddddddddddd';
  const claimed2=await CH.claimChain(wfEnv(),{programmeRunId:'run-c',epoch:recovered.chain.owner_epoch,instanceId:recovered.chain.owner_instance,nonce:nonceC2,generation:7,revision:recovered.chain.revision,at:'2026-12-05T13:00:00.000Z',nowMs:Date.parse('2026-12-05T13:00:00.000Z')});
  const fenceC2={kind:'chain',programmeRunId:'run-c',epoch:claimed2.chain.owner_epoch,nonce:nonceC2,inputGeneration:7,revision:claimed2.chain.revision,outcomes:true,outcomeProvenance:true};
+ seedFilm(file,'film:tmdb:636');
  const c3=await applyFilmFacts({...envOf(file),producerFence:fenceC2},{origin:'epg',event:'c-held-2',input:facts('film:tmdb:636'),now:()=>'2026-12-05T13:00:00.000Z'});
  assert.equal(c3.state,'applied',JSON.stringify(c3));
  await CH.stopChain(wfEnv(),{fence:fenceC2,revision:claimed2.chain.revision,at:'2026-12-05T11:00:00.000Z',stoppedBy:'test_stop',recoveryClass:'transient',nowMs:Date.parse('2026-12-05T11:00:00.000Z')});
@@ -394,6 +409,7 @@ const seedChain=file=>{
 // ---- 10. Legacy compatibility: pre-0063 schema, gate off, the scoped writer keeps the old batch ----
 {
  const file=world(templatePre63);setMode(file,'enforce');
+ seedFilm(file,'film:tmdb:650');
  const out=await applyFilmFacts(envOf(file),{origin:'epg',event:'legacy-1',input:facts('film:tmdb:650'),now:()=>T});
  assert.equal(out.state,'applied',JSON.stringify(out));
  assert.equal(rows(file,"SELECT name FROM pragma_table_info('canonical_write_receipt') WHERE name='measure_state'").length,0);
@@ -405,6 +421,7 @@ const seedChain=file=>{
 // ---- 11. Lifetime buckets (unknown beside totals), the Admin view, and EXPLAIN cost evidence ----
 {
  const file=world();setMode(file,'enforce');seedAuthority(file);
+ seedFilm(file,'film:tmdb:660','film:tmdb:661','film:tmdb:662');
  // legacy applied row: plain writer, no scope -> measure_state NULL (unknown coverage)
  const legacyReq='legacy-null-0001';
  const digest=await filmFactsDigest(facts('film:tmdb:660'));

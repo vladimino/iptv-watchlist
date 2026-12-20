@@ -46,6 +46,7 @@ function open(source=template){
 }
 const envOf=(file,options)=>({DB:d1Standin(file,options)});
 const AT='2026-12-05T10:00:00.000Z',LATER='2026-12-05T12:00:00.000Z';
+const seedFilm=(file,id)=>assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+id+"',1,'"+AT+"')").status,0);
 const control=file=>rows(file,'SELECT mode,revision,measure_gate AS gate,measure_gate_revision AS gateRevision FROM film_metadata_provenance_control WHERE id=1')[0];
 // Control moves: the 0049 machine (off -> enforce -> hold -> enforce) and the gate, each raising `revision` by one, the gate also its own counter.
 const setMode=(file,mode)=>assert.equal(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='"+mode+"',revision=revision+1 WHERE id=1").status,0);
@@ -413,6 +414,7 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
 // ---------------------------------------------------------------------------------------------------------------- 8. An OLD-code batch in flight at the gate flip: the whole batch is rejected, the receipt stays pending
 {
  const {file,id,requestId}=await fresh({mode:'enforce'});
+ seedFilm(file,id);
  const env=envOf(file,{onBatch:async()=>{setGate(file,'require');}});
  // the unchanged writer (no measurement) built its batch while the gate was off; the flip lands before the batch runs
  const input={id,at:AT,requestId,expectedRevision:0,film:{contractVersion:1,originalTitle:'Old code',source:'tmdb'}};
@@ -421,7 +423,8 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
  void gate;
  assert.equal(control(file).gate,'require');
  assert.deepEqual([receipt(file,requestId).state,receipt(file,requestId).measure_state],['pending',null],'the receipt stays pending for the new code');
- assert.equal(Number(one(file,"SELECT COUNT(*) FROM film WHERE id='"+id+"'")),0,'no partial effect: the Film row of the batch is not there');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM film WHERE id='"+id+"'")),1,'the seeded Film remains; the refused batch did not mint');
+ assert.equal(one(file,"SELECT original_title FROM film WHERE id='"+id+"'"),null,'no partial effect: the seeded Film was not rewritten');
  assert.equal(revisionOf(file,id),0,'and the revision did not move');
  // while the gate is `off` the same old-code write commits (unknown legacy coverage), and the same old-code write is refused only for the scoped receipt
  setGate(file,'off');
@@ -481,6 +484,7 @@ const measuredFor=(file,patch={},extra={})=>{const c=control(file);return M.meas
  }
  // the real unscoped writers under `require`, through the real receipt: unchanged
  const file=open();setMode(file,'enforce');setGate(file,'require');
+ seedFilm(file,'film:tmdb:6003');
  const env=envOf(file);
  const markOf=(requestId,target,attempt=1)=>({requestId,attempt,now:AT,target});
  const through=async(operation,origin,target,expected,run)=>{

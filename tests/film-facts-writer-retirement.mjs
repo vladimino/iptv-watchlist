@@ -15,7 +15,8 @@ import {planFilmWrite,dispatch} from '../src/canonical-producers.js';
 import {mutateFilm} from '../src/canonical-mutations.js';
 
 const strip=text=>text.replace(/\/\*[\s\S]*?\*\//g,'').replace(/\/\/.*$/gm,'');
-const sources=fs.readdirSync('src',{recursive:true}).filter(name=>String(name).endsWith('.js')).map(name=>path.join('src',String(name)));
+const walk=(dir,ext)=>fs.readdirSync(dir,{recursive:true}).filter(name=>String(name).endsWith(ext)).map(name=>path.join(dir,String(name)));
+const sources=walk('src','.js');
 
 const writer=strip(fs.readFileSync('src/canonical-film-writers.js','utf8'));
 assert.ok(writer.includes("if(!snapshot.film)throw failed('film_person_precondition')"),'writeFilmFacts always pre-checks a missing Film');
@@ -54,6 +55,18 @@ for(const file of sources){
 
 const mutations=strip(fs.readFileSync('src/canonical-mutations.js','utf8'));
 assert.ok(mutations.includes("if(input.requireExisting===true)statements.push("),'mutateFilm keeps an opt-in requireExisting; it is not this retirement');
+
+const invertedFixtures=[
+ 'tests/film-enrichment-d0-boundary.mjs',
+ 'tests/film-enrichment-d1-measurement.mjs',
+ 'tests/film-enrichment-d3-measured-writer.mjs',
+ 'tests/film-person-e6-measure.mjs',
+ 'tests/canonical-producer-chain.mjs',
+];
+for(const file of invertedFixtures){
+ const text=fs.readFileSync(file,'utf8');
+ assert.match(text,/INSERT (OR IGNORE )?INTO film \(id,contract_version/,file+' inverted mint fixture must seed an existing Film');
+}
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-s11a-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});

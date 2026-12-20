@@ -20,7 +20,7 @@ No unprepared live consumer of the mint branch was found. AIR-957 (alias-only re
 
 ## Real-schema regression
 
-`tests/film-facts-writer-retirement.mjs` plus inverted mint contracts in `tests/canonical-film-writers.mjs` section 13, `tests/canonical-dictionary-producer.mjs` 10b, `tests/canonical-epg-producer.mjs` section 11, and seeded EPG/adapter/dry-run/m2b fixtures.
+`tests/film-facts-writer-retirement.mjs` plus inverted mint contracts in `tests/canonical-film-writers.mjs` section 13, `tests/canonical-dictionary-producer.mjs` 10b, `tests/canonical-epg-producer.mjs` section 11, seeded EPG/adapter/dry-run/m2b fixtures, and inverted enrichment/chain mint fixtures (`tests/film-enrichment-d0-boundary.mjs`, `tests/film-enrichment-d1-measurement.mjs`, `tests/film-enrichment-d3-measured-writer.mjs`, `tests/film-person-e6-measure.mjs`, `tests/canonical-producer-chain.mjs`). The retirement search walks `src/` for `requireExisting: true` and `tests/` for inverted fixtures (seed existing Film or expect `film_person_precondition`).
 
 - Missing target: `writeFilmFacts`, `prePlanFilmFacts`, `applyFilmFacts` and default `applyEpgUnits` fail closed (`film_person_precondition`), zero receipts, zero Film rows.
 - Admitted Film: `writeFilmFacts` and `planFilmWrite`/`dispatch` still write.
