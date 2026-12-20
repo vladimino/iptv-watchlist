@@ -23,7 +23,8 @@ const sameJson=(a,b)=>stableJson(a)===stableJson(b);
 const exactKeys=(value,keys)=>value&&typeof value==='object'&&!Array.isArray(value)&&sameJson(Object.keys(value).sort(),[...keys].sort());
 
 // The consuming implementation's own compatibility envelope, computed from the repository migrations it was built with (a fresh scratch replica; no production). The APPROVED pins of the original
-// V1 run (operator SHA-256 and tree, recorded with the Controller-accepted report) are supplied separately: the consuming code need not equal the V1 code that produced the artifact.
+// V1 run (operator SHA-256 and tree, recorded with the Controller-accepted report) are supplied separately: the consuming code need not equal the V1 code that produced the artifact. The envelope
+// still records the whole numbered chain identity and schema_contract.version as facts of this checkout; verifyRetained does not refuse an accepted V1 when only those whole-chain pins differ.
 export async function currentCompatibility({migrationsDir}={}){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'v1-compat-'));
  try{
@@ -90,9 +91,9 @@ export function verifyRetained({dir,acceptedEvidenceSha256,reportFile,expected})
  // compatibility: the approved original pins and the consuming implementation, all explicit (an unsupported value is a refusal, never ignored)
  const c=expected.consumer,a=expected.approved;
  if(body.pins?.operatorSha256!==a.operatorSha256||body.pins?.tree!==a.tree)throw refuse('retained_pins_incompatible',{pin:'approved_operator_tree'});
+ // Person-relevant schema objects only. The whole numbered chain identity and schema_contract.version are not V1-invalidation
+ // pins: a later unrelated migration (for example Predictions P8 shadow tables) must not force a recapture.
  if(body.schema?.objectsSha256!==c.schemaObjectsSha256)throw refuse('retained_schema_incompatible',{pin:'objects'});
- if(!sameJson(body.schema?.migrationsIdentity,c.migrationsIdentity))throw refuse('retained_schema_incompatible',{pin:'migrations_identity'});
- if(body.schema?.version!==c.schemaVersion)throw refuse('retained_schema_incompatible',{pin:'version'});
  if(body.scope?.harnessVersion!==c.harnessVersion||body.scope?.reportVersion!==c.reportVersion)throw refuse('retained_contract_incompatible',{pin:'harness_report_version'});
  if(!sameJson(body.scope?.tables,c.tables)||body.scope?.target!==PRODUCTION_DATABASE_NAME)throw refuse('retained_contract_incompatible',{pin:'scope_tables'});
  validateTerminalFence(body.fence,c.tables);

@@ -3,8 +3,9 @@
 // transition. O3 flips ONE marker, canonical_person_authority.mode legacy -> canonical (generation +1), creates no claim (ADR 0242:
 // claims are already a derived shadow) and pauses no writer. DORMANT until the owner's operation-specific GO: merging this file
 // authorizes no production read or write. Every command except --status names --operator-sha256 (this exact file) and --proof-sha256 (the
-// SQL and proof-input files this run executes: the operator import graph and the migration chain). A later unrelated merge does not
-// change that digest. A write also needs --confirm <command> and --at <ISO time>.
+// SQL and proof-input files this run executes: the operator import graph and the Person-relevant numbered SQL, not the whole migration
+// chain). A later unrelated numbered migration does not change that digest and does not invalidate an accepted V1. A write also needs
+// --confirm <command> and --at <ISO time>.
 //
 //   --status     strictly read-only: the authority marker, the operator pin, the proof-input pin and the consumer readiness registry.
 //   --preflight  strictly read-only on production, within the approved --statement-budget (logical statements, enforced at the binding):
@@ -36,7 +37,7 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {pacedFetch,readFacts,readSnapshot,runValidation} from './canonical-person-o2-production.mjs';
-import {EXTRACT_TABLES,counted,fenceDiff,ground,loadO2State,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
+import {EXTRACT_TABLES,counted,fenceDiff,ground,loadO2State,personRelevantMigrationFiles,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
 import {RetainedRefusal,currentCompatibility,discardWorkingCopy,openWorkingCopy,refreshWorkingCopy} from './canonical-person-v1-retained.mjs';
 import {d1Standin} from '../tests/d1-standin.mjs';
 import {nativeKeyOf,stableJson,validKey} from '../src/canonical-person-key.js';
@@ -65,7 +66,8 @@ function resolveLocal(fromRel,spec){
  if(resolved.startsWith('..'))throw stop('proof_input_unreadable',{path:resolved});
  return resolved;
 }
-// The files this operator actually executes: its local import graph, plus every numbered migration the compatibility replica applies.
+// The files this operator actually executes: its local import graph, plus the numbered SQL that defines the V1/O3 Person
+// schema objects. Unrelated later files in the numbered chain are outside the digest.
 export function proofInputFiles({root=ROOT}={}){
  const seen=new Set(),queue=['scripts/canonical-person-o3-production.mjs'];
  while(queue.length){
@@ -77,12 +79,11 @@ export function proofInputFiles({root=ROOT}={}){
   seen.add(rel);
   for(const spec of localSpecs(text))queue.push(resolveLocal(rel,spec));
  }
- const migrations=path.join(root,'migrations');
- let names;
- try{names=fs.readdirSync(migrations).filter(name=>/^\d{4}_.+\.sql$/.test(name)).sort();}
+ let relevant;
+ try{relevant=personRelevantMigrationFiles({root});}
  catch{throw stop('proof_input_unreadable',{path:'migrations'});}
- if(!names.length)throw stop('proof_input_unreadable',{path:'migrations'});
- for(const name of names)seen.add(path.join('migrations',name));
+ if(!relevant.length)throw stop('proof_input_unreadable',{path:'migrations'});
+ for(const rel of relevant)seen.add(rel);
  return [...seen].sort();
 }
 export function proofSha256({root=ROOT,files=proofInputFiles({root})}={}){
@@ -403,9 +404,9 @@ export async function rollback({binding,expectedGeneration,at,ctx={track:()=>{}}
  return {operation:'rollback',writes:true,writeState:'committed',operatorSha256:operatorSha256(),authority};
 }
 
-// The executable this operation runs is the agreed one: this file by digest, and the SQL/proof inputs it executes by digest. The whole
-// main tree and commit are not pins: an unrelated later merge must not invalidate an approved run. A plan is bound to the proof digest
-// that produced it and a write runs only against that digest.
+// The executable this operation runs is the agreed one: this file by digest, and the Person-relevant SQL/proof inputs it executes by
+// digest. The whole main tree, commit and numbered migration chain are not pins: an unrelated later numbered migration must not
+// invalidate an approved run or an accepted V1. A plan is bound to the proof digest that produced it and a write runs only against that digest.
 function executablePins(params){
  if(params.operatorSha256!==operatorSha256())throw stop('operator_sha256_mismatch');
  const proof=proofSha256();

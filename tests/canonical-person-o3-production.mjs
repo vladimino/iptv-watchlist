@@ -165,6 +165,8 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
   // the executable is pinned: the operator digest and the SQL/proof-input digest. The whole tree is not a pin.
   await reason(O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir, proofSha256: '0'.repeat(64)}, now}), 'proof_sha256_mismatch');
   await reason(O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir, operatorSha256: '0'.repeat(64)}, now}), 'operator_sha256_mismatch');
+  const unrelatedChain = {approved: expected.approved, consumer: {...expected.consumer, migrationsIdentity: 'd51e5119e0517f64778a1cecb170ee6c8c2a354062a607f699b4db02f56e172c', schemaVersion: 83}};
+  assert.equal(Retained.verifyRetained({...retained({expected: unrelatedChain})}).evidenceSha256, accepted, 'an unrelated numbered-chain identity does not invalidate an accepted V1');
   const good = await O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir}, now, consumers: READY});
   assert.equal(JSON.parse(fs.readFileSync(planFile, 'utf8')).planSha256, good.planSha256);
   assert.equal((fs.statSync(planFile).mode & 0o777), 0o600);
@@ -184,7 +186,13 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
   assert.ok(files.includes('scripts/canonical-person-o3-production.mjs'));
   assert.ok(files.includes('scripts/canonical-person-v1-parity.mjs'));
   assert.ok(files.includes('src/canonical-person-reader.js'));
-  assert.ok(files.some(name => name.startsWith('migrations/') && name.endsWith('.sql')));
+  assert.equal(V1.personRelevantSql(fs.readFileSync('migrations/0058_canonical_person.sql', 'utf8')), true);
+  assert.equal(V1.personRelevantSql(fs.readFileSync('migrations/0084_prediction_shadow_artifact_witness.sql', 'utf8')), false);
+  assert.ok(files.includes('migrations/0058_canonical_person.sql'));
+  assert.ok(files.includes('migrations/0080_film_person_credit_record_rank.sql'));
+  assert.equal(files.includes('migrations/0084_prediction_shadow_artifact_witness.sql'), false);
+  assert.equal(files.includes('migrations/0085_film_prediction_reconciliation_decision.sql'), false);
+  assert.equal(files.includes('migrations/0086_prediction_recovery_canonical_owner.sql'), false);
   assert.equal(files.includes('src/watchlist-d1.js'), false);
   assert.equal(files.includes('src/letterboxd-diary-identity.js'), false);
   const root = tmp('proof');
@@ -195,6 +203,12 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
   assert.equal(O3.proofSha256({root}), proof);
   fs.writeFileSync(path.join(root, 'unrelated-later-merge.txt'), 'not a proof input\n');
   assert.equal(O3.proofSha256({root}), proof, 'an unrelated file does not change the proof digest');
+  fs.mkdirSync(path.join(root, 'migrations'), {recursive: true});
+  fs.writeFileSync(path.join(root, 'migrations/0087_unrelated_prediction_shadow.sql'), 'CREATE TABLE o3_unrelated_proof_pin (id TEXT PRIMARY KEY NOT NULL) STRICT;\n');
+  assert.equal(O3.proofSha256({root}), proof, 'an unrelated numbered migration does not change the proof digest');
+  fs.appendFileSync(path.join(root, 'migrations/0058_canonical_person.sql'), '\n');
+  assert.notEqual(O3.proofSha256({root}), proof, 'a Person-relevant SQL byte change refuses');
+  fs.copyFileSync('migrations/0058_canonical_person.sql', path.join(root, 'migrations/0058_canonical_person.sql'));
   fs.appendFileSync(path.join(root, 'src/canonical-person-reader.js'), '\n');
   assert.notEqual(O3.proofSha256({root}), proof, 'a proof-input byte change refuses');
 }

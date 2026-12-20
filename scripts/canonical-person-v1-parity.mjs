@@ -571,8 +571,25 @@ export function insertSql(table,rows){
  return 'INSERT INTO '+table+' ('+columns.join(',')+') VALUES '+rows.map(row=>'('+columns.map(column=>literal(row[column])).join(',')+')').join(',')+';\n';
 }
 const normalizeSql=text=>String(text??'').replace(/--[^\n]*/g,'').replace(/\s+/g,' ').replace(/\s*([(),])\s*/g,'$1').trim().toLowerCase();
-const SCHEMA_TABLES=[...EXTRACT_TABLES.map(spec=>spec.name),...SINGLETON_TABLES,'canonical_revision'];
+export const SCHEMA_TABLES=[...EXTRACT_TABLES.map(spec=>spec.name),...SINGLETON_TABLES,'canonical_revision'];
 export const schemaObjectsSql="SELECT type,name,tbl_name,sql FROM sqlite_master WHERE tbl_name IN ("+SCHEMA_TABLES.map(name=>"'"+name+"'").join(',')+") AND name NOT LIKE 'sqlite_%' ORDER BY type,name";
+// Numbered SQL that creates, alters or indexes the V1/O3 Person schema objects. A later unrelated file (Predictions
+// shadow tables, a schema_contract version bump) is not a Person proof input and must not invalidate an accepted V1.
+export function personRelevantSql(text){
+ const stripped=String(text).replace(/--[^\n]*/g,'').replace(/\/\*[\s\S]*?\*\//g,'');
+ for(const name of SCHEMA_TABLES){
+  if(name==='schema_contract')continue;
+  const id=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  if(new RegExp(String.raw`\b(?:CREATE|ALTER|DROP)\s+(?:TEMP(?:ORARY)?\s+)?TABLE(?:\s+IF\s+(?:NOT\s+)?EXISTS)?\s+["']?${id}["']?\b`,'i').test(stripped))return true;
+  if(new RegExp(String.raw`\bON\s+["']?${id}["']?\s*(?:\s|\()`,'i').test(stripped))return true;
+ }
+ return false;
+}
+export function personRelevantMigrationFiles({root=ROOT}={}){
+ const directory=path.join(root,'migrations');
+ const names=fs.readdirSync(directory).filter(name=>/^\d{4}_.+\.sql$/.test(name)).sort();
+ return names.filter(name=>personRelevantSql(fs.readFileSync(path.join(directory,name),'utf8'))).map(name=>path.join('migrations',name));
+}
 // The live definitions of every relevant table, index and trigger against the replica's (built from the repository migrations): a different definition means the
 // repository checkout is not the deployed schema, and the replica would not be a faithful reader of the live data.
 export function compareSchema(live,replica){
