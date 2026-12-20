@@ -41,6 +41,11 @@ assert.match(status, /return 200/, 'a missing FilmDetailRoute fails closed as HT
 assert.match(worker, /^const findsTitleKey=/m, 'Finds suppression is retained');
 
 assert.match(read('src/domain/admin-query.js'), /export function searchFilms/, 'queue snapshot search is retained');
+const leftoverScopedAdminQuery = walk('tests').filter(file => {
+  const text = read(file);
+  return /scoped\(\s*['"]src\/domain\/admin-query\.js['"]/.test(text) || /\['src\/domain\/admin-query\.js','AdminQuery'\]/.test(text);
+});
+assert.deepEqual(leftoverScopedAdminQuery, [], 'AdminQuery tests must use scopedImports with FilmSearch: ' + leftoverScopedAdminQuery.join('; '));
 assert.match(read('src/published-epg.js'), /export async function memberTmdbOwners/, 'EPG owner map is retained');
 
 const adminRead = read('src/admin/read.js');
