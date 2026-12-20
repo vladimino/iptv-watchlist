@@ -413,7 +413,7 @@ async function overlayViewRows(db){
 // AIR-903. Fact-bearing `ratings_view` rows only (watched, a known rating, or a watchlist boolean).
 // Empty shells stay out of the Worker. The footer collection union needs Personal keys that are not
 // in the published programme/catalog/watchlist; Finds/view do not. Same page/cap as overlayViewRows.
-// Not `alias_id>?` of every row and not `personal_fact`. Read only.
+// Not `alias_id>?` of every row. Read only; the Ratings overlay never pages a Personal-domain table.
 const RATINGS_FACT_VIEW_SQL='SELECT alias_id, watched, actual_rating, watchlist, rating_known FROM ratings_view WHERE alias_id>? AND (watched=1 OR rating_known=1 OR watchlist IS NOT NULL) ORDER BY alias_id LIMIT ?';
 async function overlayFactRows(db){
  const rows=[];let after='',total=0;

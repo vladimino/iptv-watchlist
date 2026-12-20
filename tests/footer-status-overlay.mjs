@@ -25,6 +25,7 @@ assert.ok(viewIndex.includes('overlayFactView'),'Personal-only collection keys c
 assert.ok(viewIndex.includes('derivedViewIndex(env,{moodFacet:null})'),'the fixture seam still derives the whole index');
 
 assert.ok(ratings.includes('export async function overlayFactView'),'RatingsD1 exposes overlayFactView');
+assert.equal(ratings.includes('personal_fact'),false,'overlayFactView stays on ratings_view; the G1 fence forbids that identifier here');
 assert.ok(ratings.includes('watched=1 OR rating_known=1 OR watchlist IS NOT NULL'),'overlayFactView pages fact-bearing rows only');
 assert.ok(ratings.includes("WHERE alias_id>? ORDER BY alias_id LIMIT ?"),'overlayViewRows of every alias stays for the remaining whole-index readers');
 assert.equal((ratings.match(/watched=1 OR rating_known=1 OR watchlist IS NOT NULL/g)||[]).length,1);
