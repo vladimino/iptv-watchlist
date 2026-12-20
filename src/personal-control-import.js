@@ -203,7 +203,7 @@ function planArchives(docs,excluded){
 function chunkNo(raw){const n=Number(raw);return Number.isInteger(n)&&n>=0&&n<=10000?n:null;}
 async function planChunks(docs,excluded,pendingList){
  const intents=[],items=[],itemFacts=[],receipts=[];
- const intentBy=new Map(),receiptBy=new Map();
+ const intentBy=new Map(),receiptBy=new Map(),matchedReceipt=new Set();
  for(const key of Object.keys(docs).sort(text)){
   if(CHUNK_CANDIDATES.test(key)){exclude(excluded,key,'candidates_json_no_table');continue;}
   let m=key.match(CHUNK_INTENT);
@@ -258,9 +258,9 @@ async function planChunks(docs,excluded,pendingList){
    }
   }
   receipts.push({archiveSha256:intent.sha,chunkNo:n,itemsHash:doc.itemsHash,committedAt,itemCount,conflictCount:conflicts});
-  receiptBy.delete(id);
+  matchedReceipt.add(id);
  }
- for(const leftover of receiptBy.values())exclude(excluded,leftover.key,'receipt_without_intent');
+ for(const [id,leftover] of receiptBy)if(!matchedReceipt.has(id))exclude(excluded,leftover.key,'receipt_without_intent');
  return {intents,items,itemFacts,receipts};
 }
 async function planManifest(docs,excluded){
