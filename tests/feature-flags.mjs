@@ -233,3 +233,13 @@ console.log('Feature flags (ADR 0039): feature_flags lists the registered flags 
  assert.deepEqual([absent.state,absent.valid,absent.issue,absent.effective,absent.retired],['absent',true,null,null,true],'absent reads back retired and inert');
  for(const value of ['on','off']){const item=await policy(value);assert.deepEqual([item.state,item.raw,item.valid,item.issue,item.effective],['set',value,false,'retired',null],value+' is retired and inert');}
 }
+
+// AIR-799: EVENTS_PUBLICATION is retired after C2. Any leftover value, including the Discovery hour-interval grammar, is inert and admits nothing.
+{
+ const publication=async value=>(await flags(value===undefined?{}:{EVENTS_PUBLICATION:value})).report.flags.find(item=>item.name==='EVENTS_PUBLICATION');
+ const absent=await publication(undefined);
+ assert.deepEqual([absent.state,absent.valid,absent.issue,absent.effective,absent.retired],['absent',true,null,null,true],'absent reads back retired and inert');
+ for(const value of ['on','off']){const item=await publication(value);assert.deepEqual([item.state,item.raw,item.valid,item.issue,item.effective],['set',value,false,'retired',null],value+' is retired and inert');}
+ const leftover=await publication('off:20261129T01-');
+ assert.deepEqual([leftover.state,leftover.raw,leftover.valid,leftover.issue,leftover.effective,leftover.retired],['set','off:20261129T01-',false,'retired',null,true],'leftover hour-interval grammar is shown literally and admits nothing');
+}

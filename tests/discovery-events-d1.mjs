@@ -107,8 +107,8 @@ for(const mode of ['legacy','pub2']){
  assert.deepEqual(await outboxOf(environment),[],mode+': delivered');
  const all=[...records.entries()].filter(([key])=>key.includes(pending[0].id));
  assert.equal(all.length>=1,true,mode+': the start is stored under its own identity: '+pending[0].id);
- if(mode==='pub2')assert.equal(records.has('events/pub/'+pending[0].id+'.json'),true,'admitted to the D1 index family by its hour');
- else assert.equal(eventKeys().some(key=>key.endsWith(pending[0].id+'.json')),true,'legacy R2 family');
+ assert.equal(records.has('events/pub/'+pending[0].id+'.json'),false,mode+': AIR-799 leftover intervals admit no pub');
+ assert.equal(eventKeys().some(key=>key.startsWith('events/items/')&&key.endsWith(pending[0].id+'.json')),true,mode+': the start is on the items key');
  // the next hour reports the work with its deltas, in the same mode; then the proven-empty hour that ends it, then silence
  queueProof={...queueProof,remaining:5,empty:false};
  assert.equal((await closed(environment,8)).closed,true);

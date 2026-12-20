@@ -72,7 +72,7 @@ const store=async(file,{onQuery=null}={})=>Store.readMonitorFacts({DB:d1Standin(
 {
  const queries=[];const db=d1Standin(migrated(57),{onQuery:text=>queries.push(text)});
  const facts=await Publication.readPublicationMonitorFacts({DB:db,EVENTS_PUBLICATION:'on'});
- assert.equal(facts.active,true);assert.equal(facts.readable,true);assert.equal(facts.admission,'on');
+ assert.equal(facts.active,true);assert.equal(facts.readable,true);assert.equal(facts.admission,'off','AIR-799: a leftover on is shown as off');
  assert.deepEqual(facts.head,{seq:0,publishedAt:null});
  assert.deepEqual(facts.pending,{known:0,oldestAt:null,byCarrier:{letterboxd_slot_event:0,canonical_producer_outcome:0,prediction_event_outbox:0},unknown:['catalog_enrichment_tick']});
  assert.equal(facts.partial,true);assert.deepEqual(facts.uncounted,[...Publication.PUBLICATION_UNCOUNTED_CARRIERS]);
@@ -164,7 +164,7 @@ for(const version of [56,57]){
  const head=await Publication.readPublicationMonitorFacts({DB:d1Standin(file,{onQuery:text=>{if(/ORDER BY seq DESC LIMIT 1/.test(text)&&!/MAX/.test(text))throw new Error('d1 down');}})});
  assert.deepEqual(head,{active:true,readable:false,reason:'event_publication_head_unreadable',admission:'off'});
  const one=await Publication.readPublicationMonitorFacts({DB:d1Standin(file,{onQuery:text=>{if(/FROM canonical_producer_outcome/.test(text))throw new Error('d1 down');}}),EVENTS_PUBLICATION:'bogus'});
- assert.equal(one.readable,true);assert.equal(one.admission,'invalid');
+ assert.equal(one.readable,true);assert.equal(one.admission,'off','AIR-799: a leftover bogus value is not an admission');
  assert.equal(one.pending.byCarrier.canonical_producer_outcome,undefined,'no number is invented for an unread carrier');
  assert.deepEqual(one.pending.unknown,['canonical_producer_outcome','catalog_enrichment_tick']);assert.equal(one.pending.known,0);
  // a mis-shaped schema is a fault, never absent

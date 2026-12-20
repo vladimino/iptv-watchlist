@@ -160,5 +160,5 @@ With the hourly cron an actionable alert follows publication by about 2 to 3 hou
 | `partial: true`, `uncounted` | Always while the index is installed: parked events that live in a run record or an R2 checkpoint (`run_record_events`, `started_mark`, `catalog_posters`, `taste_profile`, `discovery_outbox_and_ledgers`) are **not** counted, so `known` is a known lower bound, never a claim that nothing is owed. |
 | `active: null`, `readable: false`, `reason` | The schema was **not proven**: D1 or the probe failed or the schema is mis-shaped (`event_publication_no_database`, `event_publication_schema_unreadable`, `event_publication_schema_invalid`, `event_publication_unreadable`). Typed degraded visibility, not an alert; never read as «absent». |
 
-`admission` is `on`, `off` or `invalid` (the shape of the `EVENTS_PUBLICATION` configuration, read without changing it). The fact says nothing about whether the flag should be on.
+`admission` is always `off` after AIR-799: leftover `EVENTS_PUBLICATION` (including `on` and invalid grammar) admits nothing. The fact still shows the leftover `event_publication` index for owner disposition; it says nothing about whether the binding should be removed.
 The monitor never retries, resets a lease or repairs data. A synthetic test message needs its own approval.

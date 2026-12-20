@@ -24,8 +24,8 @@ const FEATURE_FLAGS=[
  // AIR-565 (ADR 0198, supersedes the flag of ADR 0191): retired. The Channel policy applies to every EPG scan unconditionally (filtered, or degraded when the snapshot is unusable); a set value, `off` included, selects nothing and cannot restore an unfiltered scan. Removing the Cloudflare binding is a separate owner operation, read back as absent
  {name:'EPG_CHANNEL_POLICY',modes:[],default:null,tokens:['off','on'],retired:true,effective:()=>null,note:'AIR-565: retired and inert. The Channel policy is always applied; a binding changes nothing. After the owner removes the binding, readback must show state=absent and retired=true'},
  {name:'MONITOR_TRANSPORT',modes:['webhook','telegram'],default:'webhook',tokens:['webhook','telegram'],effective:env=>{const value=env?.MONITOR_TRANSPORT;return value===undefined||value===null||value===''||value==='webhook'?'webhook':value==='telegram'?'telegram':'invalid';},note:'AIR-365: which channel the monitor delivers to. Absent or webhook is the generic JSON webhook; telegram is the Telegram Bot API; any other value is invalid and delivery fails closed. The Telegram bot token (a Worker secret) and chat id (a Worker variable) are not flags and are never registered or read out here'},
- // AIR-716 / ADR 0230. Off until a separate activation GO. `on` admits new-mode events other than Discovery. An interval list in the same value (`on:` or `off:` plus hour ranges) is Discovery's mode and is not changed by flipping the bare flag. A value outside that grammar is invalid and writers fail closed.
- {name:'EVENTS_PUBLICATION',modes:['off','on'],default:'off',tokens:['off','on'],effective:env=>{const value=env?.EVENTS_PUBLICATION;if(value===undefined||value===null||value===''||value==='off')return 'off';if(value==='on')return 'on';if(typeof publicationConfig!=='function')return 'invalid';try{return publicationConfig(env).admit?'on':'off';}catch{return 'invalid';}},note:'AIR-716: admission of new-mode Events other than Discovery. Absent or off keeps every new admission legacy. Discovery hour intervals, when present in the same value, stay in force while the flag is off. Deployment sets nothing'},
+ // Retired (AIR-799, ADR 0240 decision 10): after C2 the Events authority marker is the only switch. The binding is ignored; leftover hour-interval grammar admits nothing.
+ {name:'EVENTS_PUBLICATION',modes:[],default:null,tokens:['off','on'],retired:true,effective:()=>null,note:'AIR-799: retired after the C2 switch. A set value, including on and the Discovery hour-interval grammar, admits nothing and selects no events/pub routing. Removing the Cloudflare binding needs a separate owner approval; keep_vars leaves a leftover in place'},
  // AIR-846 / ADR 0248 decision 12, temporary. Off until a separate activation GO after the staged schema apply. `on` lets the EPG publisher stage and Discovery's slot insert write the typed source references, and ONLY when the staged columns are present: the setting alone and the columns alone each write nothing. Removal card: https://trello.com/c/yucHCReo (E6d).
  {name:'AVAILABILITY_SOURCE_REFS',modes:['off','on'],default:'off',tokens:['off','on'],effective:env=>env?.AVAILABILITY_SOURCE_REFS==='on'?'on':'off',note:'AIR-846, ADR 0248: temporary rollout setting for the typed source references of published show rows. Absent or any other value is off. Deployment sets nothing; the references are written only when it is on and the staged migration columns exist. Removal is the E6d card (https://trello.com/c/yucHCReo)'},
  // ADR 0183 (AIR-552), temporary: the read source of the view index. d1 derives the key set and the fields from D1 and never reads the raw R2 object; the raw writers are not behind it.
@@ -46,17 +46,34 @@ const FEATURE_FLAGS=[
  {name:'LETTERBOXD_FACTS',modes:[],default:null,tokens:['off','on'],retired:true,effective:()=>null},
 ];
 const featureFlagNames=()=>FEATURE_FLAGS.map(flag=>flag.name);
+const EVENTS_PUBLICATION_HOUR=/^\d{8}T\d{2}$/;
+function eventsPublicationGrammar(value){
+ if(value==='on'||value==='off')return true;
+ const head=/^(on|off):(.*)$/.exec(value);
+ if(!head||!head[2])return false;
+ const intervals=[];
+ for(const part of head[2].split(',')){
+  const match=/^(\d{8}T\d{2})-(\d{8}T\d{2})?$/.exec(part);
+  if(!match||!EVENTS_PUBLICATION_HOUR.test(match[1])||(match[2]&&!EVENTS_PUBLICATION_HOUR.test(match[2])))return false;
+  const from=match[1],until=match[2]||null;
+  if(until&&until<=from)return false;
+  const previous=intervals[intervals.length-1];
+  if(previous&&(previous.until==null||from<previous.until))return false;
+  intervals.push({from,until});
+ }
+ return true;
+}
 function featureFlagRaw(flag,value){
  if(typeof value!=='string')return {raw:null,redacted:true,shape:{type:Array.isArray(value)?'array':value===null?'null':typeof value}};
  const known=[...flag.tokens,...(flag.retiredTokens||[])];
  const parts=flag.list?value.split(','):[value];
  const literal=value.length<=FEATURE_FLAG_RAW_MAX&&parts.every(part=>known.includes(part.trim())||(flag.list&&part.trim()===''));
- return literal?{raw:value,redacted:false,shape:null}:{raw:null,redacted:true,shape:{type:'string',length:value.length}};
+ if(literal)return {raw:value,redacted:false,shape:null};
+ // Leftover hour-interval grammar stays visible so the owner can dispose of the binding; it selects nothing.
+ if(flag.name==='EVENTS_PUBLICATION'&&value.length<=FEATURE_FLAG_RAW_MAX&&eventsPublicationGrammar(value))return {raw:value,redacted:false,shape:null};
+ return {raw:null,redacted:true,shape:{type:'string',length:value.length}};
 }
 function featureFlagIssue(flag,value){
- if(flag.name==='EVENTS_PUBLICATION'&&typeof value==='string'&&value!=='off'&&value!=='on'&&typeof publicationConfig==='function'){
-  try{publicationConfig({EVENTS_PUBLICATION:value});return null;}catch{return 'unrecognized';}
- }
  if(value===undefined)return null;
  if(typeof value!=='string')return 'not_string';
  if(flag.list){

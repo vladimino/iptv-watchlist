@@ -1701,7 +1701,7 @@ async function ratingsFilmLabels(env,ids){
 const eventTitles=report=>new Map((report?.films||[]).map(f=>[String(f.id),f.title]));
 function removalEventKey(event){if(Number(event?.pub)===2&&event?.id)return 'events/pub/'+event.id+'.json';return 'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';}
 async function finishPublication(env,event){if(Number(event?.pub)!==2)return;if(typeof indexPublishedEvent!=='function'){const error=new Error('event_publication_unavailable');error.code='event_publication_unavailable';throw error;}await indexPublishedEvent(env,event);}
-function admitJournalEvent(env,event){if(!event||Number(event.pub)===2)return event;if(typeof publicationAdmits==='function'&&publicationAdmits(env))return {...event,pub:2};return event;}
+function admitJournalEvent(env,event){return event;}
 function freezeJournalEvent(env,prior,built){if(prior)return Number(prior.pub)===2?{...built,pub:2}:built;return admitJournalEvent(env,built);}
 // AIR-720 (review of PR 1434, P1.2): "is this frozen run-record Event visible" is decided by the ONE Events authority. `d1` asks the exact-visibility proof of the run-record adapter (a typed error for a conflicting,
 // corrupt or unreadable store, never "not visible"); an unreadable marker is an explicit refusal; only the legacy route reads the R2 journal. No journal get, head or list happens after the switch.
@@ -1748,18 +1748,7 @@ async function enrichRecentRemovalRatings(env,ratings,observedAt){
    }
   }catch{}
  }
- // The 100 newest indexed watchlist rows, by seq, at their stable key. A legacy-scan failure does not skip this window.
- try{
-  if(typeof recentWatchlistPayloadKeys!=='function')return;
-  for(const row of await recentWatchlistPayloadKeys(env)){
-   if(row.payload_key!=='events/pub/'+row.id+'.json'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}
-   const stored=await loadJSON(env,row.payload_key);
-   if(!stored||String(stored.id)!==row.id||String(stored.type)!==row.type){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}
-   const next=withRemovalRatings(stored,source,observedAt);
-   if(!next)continue;
-   try{await writeEvent(env,next,row.payload_key,{id:row.id,type:row.type});}catch(error){if(error?.code==='event_identity'||error?.code==='event_missing'||error?.code==='event_publication_identity'){try{console.log(JSON.stringify({event:'removal_event_identity',family:'pub'}));}catch{}continue;}throw error;}
-  }
- }catch{}
+ // AIR-799: leftover events/pub objects and event_publication rows are evidence. The recent-rating pass does not mutate them.
 }
 // AIR-565 (ADR 0198, supersedes the flag of ADR 0191): the Channel policy mode of one EPG scan is unconditional; no Worker variable selects it and an unfiltered `legacy` scan cannot be started.
 // ONE snapshot read, materialized into an in-memory map: `filtered` when it is available, non-empty and consistent; `degraded` otherwise (every channel known_only, a warning, no applied revision or digest). A Channel
@@ -1860,6 +1849,7 @@ async function writeDiscoveryEvent(env,event){
  catch(error){if(error&&error.discoveryCommitFailed===true)return 'failed';throw error;}
 }
 async function writeDiscoveryEventLegacy(env,event){
+ // AIR-799: Discovery hour-interval admission is retired. New Discovery Events never take events/pub.
  const hourAdmitted=typeof discoveryNewMode==='function'&&discoveryNewMode(env,event);
  event=hourAdmitted?{...event,pub:2}:{...event};
  if(!hourAdmitted)delete event.pub;
