@@ -120,6 +120,16 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'final', st
 assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 0}}))})`), 'итог работы, единиц: 104, SQL: 0');
 assert.equal(run(`eventToastDetail(${JSON.stringify(episode({report: 'final', stop: 'quiescence', counts: {units: 104, filmSteps: 30, errors: 0, failedStatements: 352}}))})`), 'итог работы, единиц: 104, SQL: 352');
 assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработан пакет, единиц: 7');
+{
+  const progress = episode({id: 'ceep-10-hour-20261129t21', report: 'progress', hour: '20261129t21', counts: {units: 12, filmSteps: 4, errors: 0, failedStatements: 0}});
+  const htmlProgress = html(progress);
+  assert.match(htmlProgress, /Обогащение метаданных: прогресс за час/);
+  assert.match(htmlProgress, /дельта завершённого часа UTC/);
+  assert.match(htmlProgress, /<dt>Обработано единиц<\/dt><dd>12<\/dd>/);
+  assert.doesNotMatch(htmlProgress, /итог работы/);
+  assert.equal(run(`eventPresentationStatus(${JSON.stringify(progress)})`), 'success');
+  assert.equal(run(`eventToastDetail(${JSON.stringify(progress)})`), 'прогресс за час, единиц: 12, SQL: 0');
+}
 
 // The real loadEvents / renderActivity / noteEventsForToasts path. A final can be on the page while its transition is still owed.
 {

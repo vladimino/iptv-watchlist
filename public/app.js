@@ -812,7 +812,7 @@ function eventPresentationStatus(event){
   case 'catalog_enrichment':{
    const counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:null,int=v=>Number.isInteger(v)&&v>=0;
    if(event.report==='transition')return event.transition==='sql_warning'?'warning':event.transition==='enrichment_error'?'error':null;
-   if(event.report==='final'){
+   if(event.report==='final'||event.report==='progress'){
     if(!counts)return null;
     if((int(counts.errors)&&counts.errors>0)||(int(counts.failedStatements)&&counts.failedStatements>0))return 'warning';
     return ['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]))?'success':null;
@@ -3348,21 +3348,28 @@ function catalogEnrichmentEpisodeHTML(event){
  const stops={quiescence:'подтверждённое окончание без ожидающей работы',stopped:'остановлено управлением',paused:'приостановлено управлением',not_active:'управление неактивно или переключилось'};
  const title=event.report==='transition'
   ?(transition==='sql_warning'?'Обогащение метаданных: неудачные SQL-операции':transition==='enrichment_error'?'Обогащение метаданных: ошибка обогащения':'Обогащение метаданных: отчёт запуска')
+  :event.report==='progress'
+  ?(!known?'Обогащение метаданных: прогресс за час не подтверждён':positive?'Обогащение метаданных: прогресс за час с предупреждением':'Обогащение метаданных: прогресс за час')
   :(stop==='stopped'||stop==='paused'||stop==='not_active'?'Обогащение метаданных: остановлено':!known?'Обогащение метаданных: итог не подтверждён':positive?'Обогащение метаданных: итог с предупреждением':'Обогащение метаданных: итог работы');
  const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма',num(counts.filmSteps)],['Ошибки',num(counts.errors)]];
- const notes=[`<p class="event-note">«Обработок фильма» — сумма шагов за эпизод, не число разных фильмов.</p>`];
- if(int(counts.failedStatements))notes.push(`<p class="event-note">Неудачных SQL-операций: ${num(counts.failedStatements)}.${counts.failedStatements>0?` Это сумма за эпизод, не число фильмов с ошибкой${int(counts.errors)&&counts.errors===0?'; ошибок обогащения нет':int(counts.errors)?'; ошибки обогащения указаны отдельно':'; число ошибок обогащения неизвестно'}`:' Это подтверждённый ноль, не неизвестное число'}.</p>`);
- else notes.push(`<p class="event-note">Неудачных SQL-операций: неизвестно.${observed('failedStatements')!=null?` Наблюдались неудачные SQL-операции: ${num(observed('failedStatements'))}. Это наблюдение по неполному шагу, не сумма за эпизод и не число фильмов`:''}</p>`);
+ const notes=[event.report==='progress'
+  ?`<p class="event-note">«Обработок фильма» — сумма шагов за завершённый час UTC, не число разных фильмов и не итог эпизода.</p>`
+  :`<p class="event-note">«Обработок фильма» — сумма шагов за эпизод, не число разных фильмов.</p>`];
+ const scope=event.report==='progress'?'час':'эпизод';
+ if(int(counts.failedStatements))notes.push(`<p class="event-note">Неудачных SQL-операций: ${num(counts.failedStatements)}.${counts.failedStatements>0?` Это сумма за ${scope}, не число фильмов с ошибкой${int(counts.errors)&&counts.errors===0?'; ошибок обогащения нет':int(counts.errors)?'; ошибки обогащения указаны отдельно':'; число ошибок обогащения неизвестно'}`:' Это подтверждённый ноль, не неизвестное число'}.</p>`);
+ else notes.push(`<p class="event-note">Неудачных SQL-операций: неизвестно.${observed('failedStatements')!=null?` Наблюдались неудачные SQL-операции: ${num(observed('failedStatements'))}. Это наблюдение по неполному шагу, не сумма за ${scope} и не число фильмов`:''}</p>`);
  if(counts.errors==null&&observed('errors')!=null)notes.push(`<p class="event-note">Наблюдались ошибки обогащения: ${num(observed('errors'))}. Это наблюдение по неполному шагу, не сумма за эпизод.</p>`);
+ if(event.report==='progress')notes.push('<p class="event-note">Счётчики — дельта завершённого часа UTC, не накопленный итог эпизода. Итог эпизода — отдельное событие. Предупреждение и ошибка эпизода не повторяются здесь.</p>');
  if(event.report==='final'&&(positive||observed('failedStatements')!=null||observed('errors')!=null))notes.push('<p class="event-note">Предупреждение и ошибка этого эпизода — отдельные события. Этот итог хранит историческую сумму или наблюдение и не создаёт из них повтор или восстановление. Итог не сообщает, опубликовано ли отдельное событие.</p>');
- const tech=[`<p class="event-note">Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.</p>`];
+ const tech=event.report==='progress'?[]:[`<p class="event-note">Причина остановки: ${stop?`<code>${stop}</code>${stops[stop]?` — ${stops[stop]}`:''}`:'не указана'}.</p>`];
  const bySource=event.bySource&&typeof event.bySource==='object'&&!Array.isArray(event.bySource)?event.bySource:{};
  const sources=Object.keys(bySource).filter(key=>/^[a-z]+$/.test(key)&&bySource[key]&&typeof bySource[key]==='object').map(key=>{const e=bySource[key];return `${key}: запросов ${num(e.requests)}, транспорт ${num(e.transport)}, отказов ${num(e.failed)}, пропусков по паузе ${num(e.cooldownSkips)}`;});
  if(sources.length)tech.push(`<p class="event-note">По источникам — ${sources.join('; ')}.</p>`);
- return `<p>${title}</p><dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>${notes.join('')}<details class="event-group"><summary><h3>Технические подробности</h3></summary>${tech.join('')}</details>`;
+ const details=tech.length?`<details class="event-group"><summary><h3>Технические подробности</h3></summary>${tech.join('')}</details>`:'';
+ return `<p>${title}</p><dl>${rows.map(([label,value])=>`<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>${notes.join('')}${details}`;
 }
 function catalogEnrichmentEventHTML(event){
- if(event.report==='transition'||event.report==='final')return catalogEnrichmentEpisodeHTML(event);
+ if(event.report==='transition'||event.report==='final'||event.report==='progress')return catalogEnrichmentEpisodeHTML(event);
  const int=v=>Number.isInteger(v)&&v>=0,counts=event.counts&&typeof event.counts==='object'?event.counts:{},num=v=>int(v)?v.toLocaleString('ru'):'неизвестно';
  const stops={error:'запуск прервался исключением',not_active:'управление неактивно или переключилось',handover:'пакет обработан, работа продолжится следующим запуском',idle:'работы нет',parked:'остальное отложено до срока повтора',yield:'уступил публикации программы',paused:'приостановлено управлением',generation_moved:'вышла новая программа',lease_lost:'потеряна аренда запуска',lease_held:'запуск уже выполняется',error_backoff:'остановлен после повторных ошибок'};
  const stop=typeof event.stop==='string'&&/^[a-z][a-z_0-9]{0,39}$/.test(event.stop)?event.stop:null;
@@ -3579,13 +3586,18 @@ function eventToastDetail(event){
   case 'ratings':{const d=event.diary&&typeof event.diary==='object'?event.diary:null;return d&&int(d.written)?`новых фактов: ${d.written}`:'';}
   case 'catalog_enrichment':{
    const counts=event.counts&&typeof event.counts==='object'&&!Array.isArray(event.counts)?event.counts:{};
-   if(event.report==='transition'||event.report==='final'){
+   if(event.report==='transition'||event.report==='final'||event.report==='progress'){
     const observation=event.observation&&typeof event.observation==='object'&&!Array.isArray(event.observation)?event.observation:{};
     const sql=int(counts.failedStatements)?`SQL: ${counts.failedStatements}`:int(observation.failedStatements)&&observation.failedStatements>0?`наблюдение SQL: ${observation.failedStatements}, сумма неизвестна`:'SQL: неизвестно';
     const err=int(counts.errors)&&counts.errors>0?`ошибок: ${counts.errors}`:!int(counts.errors)&&int(observation.errors)&&observation.errors>0?`наблюдение ошибок: ${observation.errors}, сумма неизвестна`:'';
     if(event.report==='transition'){
      const head=event.transition==='sql_warning'?'неудачные SQL-операции':event.transition==='enrichment_error'?'ошибка обогащения':'';
      return [head,sql,err].filter(Boolean).join(', ');
+    }
+    if(event.report==='progress'){
+     const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
+     const head=!known?'прогресс за час не подтверждён':'прогресс за час';
+     return [head,int(counts.units)?`единиц: ${counts.units}`:'',sql,err].filter(Boolean).join(', ');
     }
     const known=['units','filmSteps','errors','failedStatements'].every(key=>int(counts[key]));
     const head=event.stop==='stopped'||event.stop==='paused'||event.stop==='not_active'?'остановлено':!known?'итог не подтверждён':'итог работы';

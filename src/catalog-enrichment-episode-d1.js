@@ -1,8 +1,9 @@
-// AIR-737 slice (b), ADR 0247 (Accepted): the Catalog Enrichment EPISODE as a small domain entity on D1. INERT: nothing here runs until the staged episode schema is applied AND an owner-gated activation inserts the first open episode row
-// (`openAdmission`, called by no code path in this change). Without the schema every function reports `absent` and writes nothing; per-tick delivery of slice (a) stays the only reporting path.
+// AIR-737 slice (b), ADR 0247 (Accepted), AIR-739 / ADR 0268: the Catalog Enrichment EPISODE as a small domain entity on D1. INERT until the numbered episode schema is applied AND an owner-gated activation inserts the first open episode row
+// (`openAdmission`, called by no Worker path; the dormant admission operator is a separate module the Worker never imports). Without the schema every function reports `absent` and writes nothing.
 //   - reportTick: the terminal tick update and the first-positive pointer in ONE best-effort reporting batch, separate from the effects. A failed batch is an honest partial observation, never recovered from memory.
 //   - sealEpisode: ONE guarded batch. It refuses unless `projection_run.attempt_gen` is the generation it read and no lease is live, freezes the result from the ticks of [lower_gen, closed_through] (unknown stays NULL),
 //     and inserts the next open row at closed_through+1 unless admission is being stopped.
+//   - closeHourlyEpisodeProgress: create-only hourly progress Events from completed UTC hours that had useful work, computed from ticks (no new column, scheduler or flag). Silence on an empty hour. Residual of the close hour stays on the final.
 //   - deliverEpisodes: owed warning / error / final Events through `publishEvent` with a witness that marks the delivered column in the same batch; oldest due first, bounded, per-row backoff.
 import {database,many,one} from './film-person-authority.js';
 import {publishEvent} from './event-record-store.js';
@@ -115,6 +116,57 @@ export function freeze(ticks,lower,upper){
  return result;
 }
 
+// Hourly progress (ADR 0268): freeze ONLY the ticks that finished in that hour. A generation that finished in another hour is not a gap in this hour.
+export function freezeHour(ticks){
+ const parsed=[];
+ let complete=true;
+ for(const t of [...ticks].sort((a,b)=>a.attempt_gen-b.attempt_gen)){
+  const counts=t&&['finished','stopped'].includes(t.state)?stopOf(t.counts_json):null;
+  if(!counts||counts.stop==='error'||counts.stop===undefined){complete=false;parsed.push(null);continue;}
+  parsed.push(counts);
+ }
+ const result={units:null,film_steps:null,errors:null,failed_statements:null,by_source_json:null,complete};
+ if(complete&&parsed.length){
+  for(const [column,key] of SUM_KEYS){
+   const values=parsed.map(c=>whole(c[key]));
+   result[column]=values.every(v=>v!==null)?values.reduce((a,b)=>a+b,0):null;
+  }
+  const merged={};let known=true;
+  for(const c of parsed){
+   if(!c.bySource||typeof c.bySource!=='object'||Array.isArray(c.bySource)){known=false;break;}
+   for(const [name,entry] of Object.entries(c.bySource)){
+    if(!entry||typeof entry!=='object'||Array.isArray(entry)){known=false;break;}
+    const into=merged[name]||={requests:0,transport:0,failed:0,cooldownSkips:0};
+    for(const key of SOURCE_KEYS){const v=whole(entry[key]);if(v===null){known=false;break;}into[key]+=v;}
+    if(!known)break;
+   }
+   if(!known)break;
+  }
+  result.by_source_json=known?JSON.stringify(merged):null;
+ }
+ return result;
+}
+export const HOUR_MS=3600000;
+export const HOUR_KEY=/^(\d{4})(\d{2})(\d{2})t(\d{2})$/;
+export function hourKeyOf(iso){
+ if(typeof iso!=='string'||!ISO.test(iso))return null;
+ return iso.slice(0,4)+iso.slice(5,7)+iso.slice(8,10)+'t'+iso.slice(11,13);
+}
+export function hourStartOf(key){
+ const m=HOUR_KEY.exec(String(key||''));
+ if(!m)return null;
+ const iso=`${m[1]}-${m[2]}-${m[3]}T${m[4]}:00:00.000Z`;
+ return ISO.test(iso)&&new Date(iso).toISOString()===iso?iso:null;
+}
+export const episodeHourEventId=(lower,key)=>`ceep-${lower}-hour-${key}`;
+export function ticksHaveProgress(ticks){
+ for(const t of ticks){
+  const c=stopOf(t.counts_json);
+  if(whole(c?.units)>0||whole(c?.steps)>0||whole(c?.errors)>0||whole(c?.failedStatements)>0)return true;
+ }
+ return false;
+}
+
 // ---- seal: one guarded batch ----
 // Closes the open episode at the generation read from the DB NOW, which the caller obtains at its idle recheck or at a confirmed stopped control. Guards inside the batch: `attempt_gen` is still that generation, no lease is live,
 // and (with `requireStopped`) the control is not active. A taken generation with no persisted observation is UNKNOWN, not empty: the episode still closes, with unknown totals. Provenance is the one measured C1 freeze of
@@ -209,6 +261,15 @@ export function finalEventInput(row){
   details:{report:'final',episode:{lowerGen:row.lower_gen,closedThrough:row.closed_through},counts:{units:row.units,filmSteps:row.film_steps,errors:row.errors,failedStatements:row.failed_statements},
    stop:row.close_reason==='stopped'?'stopped':'quiescence',bySource:row.by_source_json?JSON.parse(row.by_source_json):null,provenance:stopOf(row.provenance_json)},refs:[],sources:[]};
 }
+export function progressEventInput(row,hourKey,frozen){
+ const from=hourStartOf(hourKey);
+ if(!from||!frozen)return null;
+ const until=new Date(Date.parse(from)+HOUR_MS).toISOString();
+ return {id:episodeHourEventId(row.lower_gen,hourKey),type:EPISODE_EVENT_TYPE,occurredAt:from,
+  details:{report:'progress',episode:{lowerGen:row.lower_gen},hour:hourKey,from,until,
+   counts:{units:frozen.units,filmSteps:frozen.film_steps,errors:frozen.errors,failedStatements:frozen.failed_statements},
+   bySource:frozen.by_source_json?JSON.parse(frozen.by_source_json):null},refs:[],sources:[]};
+}
 // The owed predicate, the same text as the partial index of the staged episode schema: a proven zero-work interval owes no final (its row stays as history).
 const OWED_WHERE="((first_warning_gen IS NOT NULL AND warning_delivered_at IS NULL) OR (first_error_gen IS NOT NULL AND error_delivered_at IS NULL) OR (closed_through IS NOT NULL AND final_delivered_at IS NULL AND NOT (units IS 0 AND film_steps IS 0 AND errors IS 0 AND failed_statements IS 0)))";
 export const OWED_EPISODES_QUERY=`SELECT lower_gen,closed_through,closed_at,close_reason,units,film_steps,errors,failed_statements,by_source_json,provenance_json,first_warning_gen,first_error_gen,warning_delivered_at,error_delivered_at,final_delivered_at,attempts,next_attempt_at FROM catalog_enrichment_episode WHERE ${OWED_WHERE} AND next_attempt_at<=? ORDER BY next_attempt_at,lower_gen LIMIT ?`;
@@ -248,6 +309,61 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
   }
   if(!allOk){
    try{await handle.prepare('UPDATE catalog_enrichment_episode SET attempts=attempts+1,next_attempt_at=? WHERE lower_gen=? AND attempts=?').bind(nowMs+EPISODE_RETRY_MS*(row.attempts+1),row.lower_gen,row.attempts).run();}catch{/* the row stays due */}
+  }
+ }
+ return stats;
+}
+
+// ---- hourly progress (ADR 0268) ----
+// Create-only Events for each completed UTC hour that had useful work, computed from ticks of the open episode and of the latest sealed one.
+// The Event row is the witness: an existing id is never rebuilt. The current hour of an open episode, and the close hour of a sealed one, are residual and stay on the final (or wait until the hour completes).
+// An hour of only idle zeros publishes nothing. No new column, scheduler or flag; the existing reconcile / drain delivery path calls this.
+const HOUR_EPISODES_QUERY="SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE closed_through IS NULL UNION ALL SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE lower_gen=(SELECT MAX(lower_gen) FROM catalog_enrichment_episode WHERE closed_through IS NOT NULL)";
+const HOUR_TICKS_QUERY="SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped')";
+export async function closeHourlyEpisodeProgress(env,{nowMs=Date.now(),limit=EPISODE_DELIVERY_MAX}={}){
+ const stats={taken:0,delivered:0,failed:0};
+ const handle=database(env);
+ if(await episodeSchema(handle)!=='active')return {...stats,skipped:'absent'};
+ let route;
+ try{route=eventRoute(await readEventAuthority(env));}catch{return {...stats,skipped:'authority_unavailable'};}
+ if(route!=='d1')return {...stats,skipped:'authority_not_d1'};
+ const currentHour=hourKeyOf(new Date(nowMs).toISOString());
+ let rows;
+ try{
+  const raw=await many(handle,HOUR_EPISODES_QUERY,[]);
+  const seen=new Set();
+  rows=[];
+  for(const row of raw){if(!seen.has(row.lower_gen)){seen.add(row.lower_gen);rows.push(row);}}
+ }catch{return {...stats,skipped:'unavailable'};}
+ const cap=Math.max(1,Math.min(EPISODE_DELIVERY_MAX,Number(limit)||EPISODE_DELIVERY_MAX));
+ for(const row of rows){
+  const residual=row.closed_at?hourKeyOf(row.closed_at):currentHour;
+  let ticks;
+  try{ticks=await many(handle,HOUR_TICKS_QUERY,[row.lower_gen,row.closed_through,row.closed_through]);}catch{stats.failed++;continue;}
+  const byHour=new Map();
+  for(const tick of ticks){
+   const key=hourKeyOf(tick.finished_at);
+   if(!key||(residual&&key>=residual))continue;
+   const list=byHour.get(key);
+   if(list)list.push(tick);else byHour.set(key,[tick]);
+  }
+  for(const hour of [...byHour.keys()].sort()){
+   if(stats.taken>=cap)return stats;
+   const hourTicks=byHour.get(hour);
+   if(!ticksHaveProgress(hourTicks))continue;
+   const frozen=freezeHour(hourTicks);
+   const input=progressEventInput(row,hour,frozen);
+   if(!input)continue;
+   stats.taken++;
+   let existing=null;
+   try{existing=await one(handle,'SELECT id FROM event_record WHERE id=?',[input.id]);}catch{stats.failed++;continue;}
+   if(existing){stats.delivered++;continue;}
+   let ok=false;
+   try{await publishEvent(env,input);ok=true;}
+   catch{
+    try{ok=!!(await one(handle,'SELECT id FROM event_record WHERE id=?',[input.id]));}catch{ok=false;}
+   }
+   if(ok)stats.delivered++;else stats.failed++;
   }
  }
  return stats;

@@ -161,20 +161,22 @@ flowchart LR
     journal --> api["GET /api/events<br/>read-only"]
 ```
 
-## Catalog Enrichment user events (AIR-733, AIR-737)
+## Catalog Enrichment user events (AIR-733, AIR-737, AIR-739)
 
-The deployed Worker still publishes one `catalog_enrichment` journal event per terminal tick, including a handover and an empty idle. The target is [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) (product semantics: one final per busy episode, one warning and one error at the first observation, unknown stays unknown, the Monitor independent) with the physical shape and publication path of [ADR 0247](../adr/0247-catalog-enrichment-episode-is-a-domain-entity-with-one-generation-counter.md), Accepted 2026-12-06 and not deployed: one `attempt_gen`, the existing tick row as the best-effort observation, one episode row sealed once, and direct publication through the shared D1 publisher (target D1, not R2). The earlier carriers of ADR 0233 (migration `0061`: lease interval columns, notes, immutable reports, stored cutoff, `emission`) are superseded; `0061` stays on hold as history. The diagram is the accepted target, not the deployed topology. The Monitor stream stays on the same D1 facts and keeps its own recovery notifications. No second detector and no hourly report are added. A missing observation stays an honest unknown and never erases the owed final.
+The product contract is [ADR 0233](../adr/0233-catalog-enrichment-episode-report.md) (one warning and one error at first observation, one final per busy episode, unknown stays unknown, the Monitor independent) with the physical shape and publication path of [ADR 0247](../adr/0247-catalog-enrichment-episode-is-a-domain-entity-with-one-generation-counter.md), plus [ADR 0268](../adr/0268-catalog-enrichment-hourly-episode-progress.md) (Proposed): one create-only hourly progress Event per completed UTC hour of useful work, computed from ticks on the existing drain and reconcile path; an empty hour publishes nothing; the incomplete hour and the seal’s close hour stay on the final. Schema 0088 is applied on production D1 `iptv`; nothing publishes until the first open episode row exists (AIR-739, a separate owner L3 GO). Per-tick `catalog_enrichment` Events stay retired ([ADR 0254](../adr/0254-technical-catalog-enrichment-tick-is-diagnostics-not-an-event.md)). The earlier carriers of ADR 0233 (migration `0061`) stay on hold as history. The Monitor stream stays on the same D1 facts and keeps its own recovery notifications. No new scheduler, column or Worker flag. A missing observation stays an honest unknown and never erases the owed final.
 
 ```mermaid
 flowchart LR
     lease["Free-lease acquire<br/>returns attempt_gen"] --> work["Canonical effects<br/>no reporting statement"]
     work --> tick["Best-effort tick batch in finally<br/>terminal tick and first warning or error"]
     tick --> warn["Warning or error Event<br/>at the first observation"]
+    tick --> hour["Hourly progress Event<br/>completed UTC hour with work"]
     tick --> seal["Seal at confirmed idle or control stop<br/>one batch, frozen result"]
     seal --> final["Final Event<br/>built from the episode row"]
-    warn --> pub["Shared D1 publisher<br/>Event insert and delivered mark in one batch"]
+    warn --> pub["Shared D1 publisher<br/>create-only Event row"]
+    hour --> pub
     final --> pub
-    pend["Reconcile delivers only owed rows<br/>indexed, oldest due first"] --> pub
+    pend["Drain and reconcile deliverOwed<br/>hourly then warning error final"] --> pub
     mon["Monitor recovery stays on the Monitor"]
 ```
 

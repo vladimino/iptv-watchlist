@@ -291,7 +291,7 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  const result=await W.reconcile(env,{clock:()=>iso(T0+6*HOUR)});
  assert.deepEqual(result,{reconciled:false,reason:'not_active'});
  assert.deepEqual(episodes(file).map(r=>[r.lower_gen,r.closed_through]),[[1,1],[2,null]],'sealed with a successor at the confirmed paused control');
- assert.deepEqual(events(file).map(e=>e.id).filter(id=>id.startsWith('ceep-')),['ceep-1-sql_warning-1','ceep-1-final']);
+ assert.deepEqual(events(file).map(e=>e.id).filter(id=>id.startsWith('ceep-')),['ceep-1-hour-20261206t10','ceep-1-sql_warning-1','ceep-1-final']);
  tick(file,2);setRun(file,2,'lease-live-2');
  await W.reconcile(env,{clock:()=>iso(T0+7*HOUR)});
  assert.equal(episodes(file)[1].closed_through,null,'a live lease: nothing sealed even at a paused control');
@@ -325,5 +325,50 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
  assert.deepEqual(sql(file,"SELECT state,finished_at,covered FROM catalog_enrichment_tick WHERE tick_id='p-g1'"),[{state:'started',finished_at:null,covered:null}],'an honest partial observation: no terminal write');
  await W.reconcile({DB:real},{clock:()=>iso(T0+HOUR)});
  assert.equal(events(file).length,0);
+}
+// ---- hourly progress (ADR 0268): completed hours with work, silence on empty, residual on the final ----
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ setRun(file,3);
+ await E.openAdmission(env,{now:NOW});
+ tick(file,4,{counts:{units:3,steps:1,errors:0,failedStatements:0},end:T0+2*60000});
+ tick(file,5,{counts:{units:0,steps:0,errors:0,failedStatements:0},end:T0+HOUR+60000});
+ setRun(file,5);
+ const stats=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+2*HOUR});
+ assert.deepEqual([stats.taken,stats.delivered,stats.failed],[1,1,0],'the idle hour is silent; only the hour with units publishes');
+ assert.deepEqual(events(file).map(e=>e.id),['ceep-4-hour-20261206t10']);
+ const body=JSON.parse(events(file)[0].details);
+ assert.equal(body.report,'progress');
+ assert.equal(body.hour,'20261206t10');
+ assert.deepEqual(body.counts,{units:3,filmSteps:1,errors:0,failedStatements:0});
+ assert.equal(events(file)[0].occurred_at,'2026-12-06T10:00:00.000Z');
+ tick(file,6,{counts:{units:4,steps:1,errors:0,failedStatements:0},end:T0+HOUR+5*60000});
+ setRun(file,6);
+ const second=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+2*HOUR});
+ assert.deepEqual([second.taken,second.delivered],[2,2],'hour 10 is replayed create-only; hour 11 is new');
+ assert.deepEqual(events(file).map(e=>e.id),['ceep-4-hour-20261206t10','ceep-4-hour-20261206t11']);
+ assert.deepEqual(JSON.parse(events(file)[1].details).counts,{units:4,filmSteps:1,errors:0,failedStatements:0});
+}
+{
+ const file=migratedEpisodeD1();const env=run(file);
+ await E.openAdmission(env,{now:iso(T0)});
+ tick(file,1,{counts:{units:5,steps:1,errors:0,failedStatements:0},end:T0+40*60000});
+ setRun(file,1);
+ const same=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+50*60000});
+ assert.equal(same.taken,0,'the current incomplete hour is residual');
+ await E.sealEpisode(env,{now:iso(T0+50*60000)});
+ const after=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+50*60000});
+ assert.equal(after.taken,0,'the close hour stays on the final');
+ await E.deliverEpisodes(env,{nowMs:T0+50*60000});
+ assert.deepEqual(events(file).map(e=>e.id),['ceep-1-final'],'a short episode keeps the full final and no hourly');
+ assert.equal(JSON.parse(events(file)[0].details).report,'final');
+ assert.equal(JSON.parse(events(file)[0].details).counts.units,5);
+}
+{
+ assert.equal(E.hourKeyOf('2026-12-06T10:32:00.000Z'),'20261206t10');
+ assert.equal(E.hourStartOf('20261206t10'),'2026-12-06T10:00:00.000Z');
+ assert.equal(E.episodeHourEventId(4,'20261206t10'),'ceep-4-hour-20261206t10');
+ assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({units:0,steps:0,errors:0,failedStatements:0})}]),false);
+ assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({units:1})}]),true);
 }
 console.log('catalog-enrichment-episode-d1: ok');

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {historicalTick,historicalTickKey as tickEventKey} from './events-per-tick-historical-fixtures.mjs';
-import {episodeEventId,finalEventInput,transitionEventInput} from '../src/catalog-enrichment-episode-d1.js';
+import {episodeEventId,finalEventInput,progressEventInput,transitionEventInput} from '../src/catalog-enrichment-episode-d1.js';
 import {CLASS,classifyObject,keyFacts} from '../src/events-per-tick-cohort.js';
 import {aggregate,dirSource,inventory,listingDelta,main,r2Source} from '../scripts/events-per-tick-inventory.mjs';
 
@@ -30,7 +30,8 @@ assert.equal(classifyObject(put(legacy).key,Buffer.from(put(legacy).bytes)).clas
 // --- the episode report is KEPT, in every shape it can take, even when it sits under a legacy-looking key
 const final=finalEventInput({lower_gen:7,closed_through:9,closed_at:'2026-11-02T10:00:00.000Z',close_reason:'quiescence',units:5,film_steps:6,errors:0,failed_statements:0,by_source_json:null,provenance_json:null});
 const transition=transitionEventInput({lower_gen:7},'enrichment_error',{finished_at:'2026-11-02T10:00:00.000Z',attempt_gen:8,counts_json:JSON.stringify({errors:2})});
-for(const input of [final,transition]){
+const progress=progressEventInput({lower_gen:7},'20261102t10',{units:3,film_steps:2,errors:0,failed_statements:0,by_source_json:null});
+for(const input of [final,transition,progress]){
  const body={id:input.id,type:input.type,at:input.occurredAt,details:input.details};
  const verdict=classifyObject('events/items/'+String(9999999999999-Date.parse(input.occurredAt)).padStart(13,'0')+'-'+input.id+'.json',JSON.stringify(body));
  assert.equal(verdict.class,CLASS.EPISODE_REPORT,input.id);
@@ -38,6 +39,7 @@ for(const input of [final,transition]){
 }
 assert.equal(episodeEventId(7,'final'),final.id);
 assert.equal(classifyObject('events/pub/x.json',JSON.stringify({id:'anything',type:'catalog_enrichment',report:'final'})).class,CLASS.EPISODE_REPORT,'a flattened report marker alone keeps the object');
+assert.equal(classifyObject('events/pub/x.json',JSON.stringify({id:'anything',type:'catalog_enrichment',report:'progress'})).class,CLASS.EPISODE_REPORT,'a flattened hourly progress marker keeps the object');
 assert.equal(classifyObject('events/pub/ceep-1-final.json',JSON.stringify({id:'ceep-1-final',type:'catalog_enrichment'})).class,CLASS.EPISODE_REPORT,'the ceep- id alone keeps the object');
 
 // --- other types are never in the cohort; unreadable and ambiguous are never silently deleted
