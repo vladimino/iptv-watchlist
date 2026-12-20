@@ -40,6 +40,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Events C2: the exact E4 L3 plan, prepared and not executed (AIR-720)](events-c2-e4-plan.md)
 - [Letterboxd resource-class cooldown carrier, migration 0083: applied 16 Dec 2026 (AIR-951)](upstream-cooldown-resource-class-apply.md)
 - [Predictions P8 schema, migrations 0084–0086: applied 20 Dec 2026 (AIR-926)](prediction-shadow-schema-0084-0086-apply.md)
+- [Events publication split retirement, migration 0087: prepared, not applied (AIR-800)](events-split-retirement-apply.md)
 - [Catalog Enrichment repair index, migration 0077: applied 14 Dec 2026 20:13:06 UTC (AIR-946 O2b; no repeat)](catalog-enrichment-repair-index-0077-apply.md)
 - [Receipt effect measurement schema, migration 0063: prerequisites, readback, gate order and forward-only rollback (applied 7 Dec 2026 under AIR-873; ADR 0244), and the node D4 gate flip preparation (AIR-729)](receipt-effect-measurement-apply.md)
 - [Canonical Producer outcome measured-freeze payload schema: admission, exact GO, apply and readback (numbered 0072, AIR-727 against v71, applied 9 Dec 2026; ADR 0244 decision 20)](canonical-producer-outcome-provenance-apply.md)

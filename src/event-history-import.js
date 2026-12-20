@@ -709,6 +709,7 @@ const switchError=(code,detail)=>Object.assign(new Error(code),{code,...(detail?
 // (`seedSeqCounter`, run AFTER the positive drain (H-2/H-2a) and BEFORE H-4 inside the same exact C2 envelope, from a fresh `seqContinuity` read after the drain, never inside the switch batch and never by a synthetic Event).
 // H-0 only REPORTS the served high-water: a legacy writer may still publish during H-1/H-2, so the final target is read after the drain, and the seed batch carries a commit-time `served <= target` fence.
 const COUNTER="max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_record'),0),coalesce((SELECT max(seq) FROM event_record),0))";
+// AIR-800 leftover: C2 H-0 still names event_publication. SQLite prepares both CASE arms, so a CASE over sqlite_master still fails after 0087 DROP. Operator tests stay on schema 86.
 const SERVED="max(coalesce((SELECT seq FROM sqlite_sequence WHERE name='event_publication'),0),coalesce((SELECT max(seq) FROM event_publication),0))";
 export const SEQ_CONTINUITY=SERVED+"<="+COUNTER;
 // Read-only H-0 report: the legacy served high-water, the D1 record counter and whether the counter is behind.

@@ -24,8 +24,8 @@ function bucket(){
  return {objects,puts,async put(key,value,options={}){if(options.onlyIf?.etagDoesNotMatch==='*'&&objects.has(key))throw new Error('412 precondition');puts.push(key);objects.set(key,JSON.parse(value));return {};}};
 }
 // A scratch database with the real migrations, the Film/Person marker open (the producer tables write only then) and, when asked, the Events marker switched to d1.
-function world({d1=true,withBucket=false}={}){
- const file=migrated();
+function world({d1=true,withBucket=false,upTo=Infinity}={}){
+ const file=migrated(upTo);
  sql(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
  if(d1)switchEventsToD1(file);
  const store=bucket();
@@ -367,14 +367,14 @@ const events=file=>sql(file,'SELECT id,type,origin,occurred_at,child_count,sourc
  globalThis.commitPublishedPayload=async(environment,event)=>{spy.push(event.id);};
  try{
   // marker still r2: the guard passes and the retained commit runs once
-  const open=world({d1:false,withBucket:true});
+  const open=world({d1:false,withBucket:true,upTo:86});
   const id=seed(open.file,{pubMode:2});
   assert.deepEqual(await Events.drainOutcomes(open.env,{nowMs:NOW}),{taken:1,delivered:1,failed:0,conflicts:0});
   assert.deepEqual(spy,[id],'the retained pub:2 commit ran once under an r2 marker');
   assert.equal(open.store.puts.length,0,'no R2 put on the pub:2 path');
   // the switch lands between the due read and the effect: refusal BEFORE the pub:2 commit, row untouched
   spy.length=0;
-  const {file,env}=world({d1:false,withBucket:true});
+  const {file,env}=world({d1:false,withBucket:true,upTo:86});
   const held=seed(file,{pubMode:2});
   const real=env.DB.prepare.bind(env.DB);
   env.DB.prepare=text=>{

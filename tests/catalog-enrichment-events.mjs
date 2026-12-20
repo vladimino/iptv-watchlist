@@ -15,7 +15,8 @@ const sql=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const bucket=()=>({objects:new Map(),puts:0,async put(key,body){this.puts++;this.objects.set(key,body);}});
 const COUNTS=JSON.stringify({films:3,signals:3,units:12,steps:6,statements:420,failedStatements:1,errors:1,stop:'idle',bySource:{tmdb:{requests:3,transport:0,failed:0,cooldownSkips:0}}});
-const put=(file,id,{end=Tms+60000,state='finished',attempts=0,pub=null}={})=>sql(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,delivery_attempts${pub?',pub_mode':''}) VALUES ('${id}','${iso(end-60000)}',${state==='started'?'NULL':`'${iso(end)}'`},'${state}','${COUNTS}',${attempts}${pub?','+pub:''})`);
+const hasPub=file=>Number(rows(file,"SELECT COUNT(*) AS n FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'")[0].n)>0;
+const put=(file,id,{end=Tms+60000,state='finished',attempts=0,pub=null}={})=>{const usePub=pub!=null&&hasPub(file);sql(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,delivery_attempts${usePub?',pub_mode':''}) VALUES ('${id}','${iso(end-60000)}',${state==='started'?'NULL':`'${iso(end)}'`},'${state}','${COUNTS}',${attempts}${usePub?','+pub:''})`);};
 const snapshot=file=>JSON.stringify(rows(file,'SELECT tick_id,state,finished_at,counts_json,delivered_at,delivery_attempts FROM catalog_enrichment_tick ORDER BY tick_id'));
 
 // ---- the retired delivery surface is gone ----

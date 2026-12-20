@@ -14,7 +14,8 @@ const CARRIER=fs.readFileSync(new URL('../migrations/staged/event-write-admissio
 const AT='2026-12-12T10:00:00.000Z';
 const FENCE={changedAt:AT,reason:'c2'};
 const world=({closed=true,pass=true}={})=>{
- const file=migrated();
+ // AIR-800: 0087 drops event_publication. C2 seq-continuity fixtures still seed that table, so this protocol suite stays on the v86 predecessor.
+ const file=migrated(86);
  const r=installCarrier(file);assert.equal(r.status,0,r.stderr);
  if(closed)sql(file,`UPDATE event_write_admission SET closed=1,changed_at='${AT}',reason='c2' WHERE id=1`);
  if(pass)sql(file,`INSERT INTO event_import_pass (kind,state,tool_version,pages,listed,new_count,changed_count,unchanged_count,absent_count,started_at,completed_at) VALUES ('final','complete','${Import.CLOSURE_STAMP}${AT}',1,0,0,0,0,0,'${AT}','${AT}')`);

@@ -604,6 +604,10 @@ export const FILES={
  "migration-0057-event-publication.mjs": {
   "suite": "core"
  },
+ "migration-0087-event-publication-split-retirement.mjs": {
+  "suite": "core",
+  "note": "AIR-800. Offline scratch proof of numbered 0087 (assigned, not applied): pin equality, empty-family DROP of the 0057 split, refusals before any object is dropped, and publicationSchemaVerdict absent after a complete DROP."
+ },
  "migration-0060-repair-outcome.mjs": {
   "suite": "core"
  },
@@ -733,6 +737,10 @@ export const FILES={
  "d1-migration-window-v83.mjs": {
   "suite": "core",
   "note": "AIR-926. The shared operator window v83 to v86 for the numbered P8 package 0084-0086: pins and reference, status, one apply that keeps every recovery row, stop at 84, refusals before any write, alias conflict refused before the rebuild, atomicity, a lost response that still landed, and an unreadable landing."
+ },
+ "d1-migration-window-v86.mjs": {
+  "suite": "core",
+  "note": "AIR-800. The shared operator window v86 to v87 for numbered 0087 (Events publication split DROP, assigned, not applied): pins and reference, status, one apply that keeps carrier rows and the Events marker, refusals before any write including a non-empty family, atomicity, a lost response that still landed, and an unreadable landing."
  },
  "events-d1-http-env.mjs": {
   "suite": "core",

@@ -9,7 +9,9 @@ import {runEventsHistoryImportProduction,operatorSha256 as importSha} from '../s
 import {operatorSha256,parseArgs,runEventsAuthoritySwitchProduction,pinReport} from '../scripts/events-authority-switch-production.mjs';
 import {PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID} from '../scripts/published-epg-production.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
+import {legacy,memorySource,putLegacy,world as importWorld} from './event-history-import-lib.mjs';
+// AIR-800: 0087 drops event_publication. This C2 operator still seeds that table for H-0 seq continuity.
+const world=(opts={})=>importWorld({schema:86,...opts});
 import {installCarrier} from './support/event-carrier.mjs';
 
 const T=minute=>new Date(Date.UTC(2026,10,1,10,minute)).toISOString();

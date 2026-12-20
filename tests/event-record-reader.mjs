@@ -396,8 +396,8 @@ const drain=async(env,options={})=>{const ids=[],pages=[];let cursor=null;for(le
  const {env,file}=world();
  await live(env,'new-1');archive(file,'arch-1','2026-04-01T00:00:00.000Z');
  const {readPublicationSchema}=await import('../src/event-publication.js');
- assert.equal(await readPublicationSchema(env),'active','0057 is untouched and the merged reader keeps working');
- assert.equal(Number(sql(file,'SELECT count(*) AS n FROM event_publication')[0].n),0,'event_record rows are not in the 0057 index the merged reader reads');
+ assert.equal(await readPublicationSchema(env),'absent','AIR-800: a complete DROP of 0057 is proven absence; the D1 Event reader does not need the index');
+ assert.equal(Number(sql(file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='event_publication'")[0].n),0,'event_record rows are not in a retired 0057 index');
 }
 
 console.log('event-record-reader: ok');

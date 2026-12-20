@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import * as Import from '../src/event-history-import.js';
 import {operatorSha256,parseArgs,runEventsAuthoritySwitchProduction,stopReport,PINNED_FILES} from '../scripts/events-authority-switch-production.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {world} from './event-history-import-lib.mjs';
+import {world as importWorld} from './event-history-import-lib.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
 import {installCarrier} from './support/event-carrier.mjs';
+// AIR-800: 0087 drops event_publication. This C2 operator still names that table in H-0 seq continuity; SQLite prepare fails after the DROP. Sibling C2 tests stay on the v86 predecessor.
+const world=(opts={})=>importWorld({schema:86,...opts});
 
 const GO='https://example.test/owner-go-air720-admission';
 const SHA=operatorSha256();

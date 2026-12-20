@@ -327,7 +327,7 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  assert.equal(marks(pair.file)[0].started,1);
  const owed=JSON.parse(marks(pair.file)[0].last_event_json);
  assert.equal(owed.pub,undefined,'AIR-799: on does not freeze pub 2');
- assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
+ assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='event_publication'")[0].n===0?0:rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
  assert.ok(!puts.some(key=>String(key).startsWith('events/pub/')),'no events/pub Started payload');
  assert.ok(puts.some(key=>String(key).startsWith('events/items/')),'the Started event is on the items key');
  const legacy=database('open');reset();
@@ -335,7 +335,7 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  assert.equal((await call('POST',{id:'one',started:true},r2)).status,200);
  assert.equal((await call('POST',{id:'one',started:false},r2)).status,200);
  assert.ok(journal().every(event=>event.pub===undefined),'R2 authority writes no pub event while the leftover flag is on');
- assert.equal(rows(legacy.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
+ assert.equal(rows(legacy.file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='event_publication'")[0].n===0?0:rows(legacy.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
 }
 
 // ===== 4. the offline SQL generator =====
