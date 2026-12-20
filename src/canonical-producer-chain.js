@@ -227,6 +227,13 @@ export async function reopenChain(env,{chain,generation,at,nowMs,quiet=false}={}
  return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:[chain.owner_state],setSql:extra,setParams:[],countField:'reopen_count',ledger:ledgerStateOf(chain),inputGeneration:Number(chain.input_generation)});
 }
 
+// ADR 0266: reopen a complete chain of the SAME (P,g) so identity repair can apply newly resolved quarantined films. Does not write a second passed outcome (the successor uses completeRepairChain).
+export async function reopenRepairChain(env,{chain,generation,at,nowMs}={}){
+ if(chain.owner_state!=='complete'||Number(chain.input_generation)!==generation)return {state:'skip',chain};
+ if(chain.recovery_class==='exhausted'||chain.recovery_class==='terminal'||chain.recovery_class==='fail_closed')return {state:'held',chain};
+ return restart(env,{programmeRunId:chain.programme_run_id,generation,revision:chain.revision,epoch:chain.owner_epoch,at,nowMs,fromStates:['complete'],setSql:'stopped_by=NULL,recovery_class=NULL,',setParams:[],countField:'reopen_count',ledger:ledgerStateOf(chain),inputGeneration:Number(chain.input_generation)});
+}
+
 export async function recoverChain(env,{chain,generation,at,nowMs,run}={}){
  if(chain.owner_state!=='stopped')return {state:'skip',chain};
  const now=nowMs??Date.parse(at);
@@ -287,6 +294,17 @@ export async function completeChain(env,{fence:f,revision,at}={}){
  const chain=await readChain(env,f.programmeRunId);
  if(Number.isInteger(Number(chain?.revision)))f.revision=Number(chain.revision);
  return {state:'complete',chain};
+}
+
+// ADR 0266: return a repair epoch to complete without inserting a second passed outcome (the original (P,g) passed row stays).
+export async function completeRepairChain(env,{fence:f,revision,at}={}){
+ requireFence(f,['chain']);
+ const gate=await routeOf(env);
+ if(!gate.open)return SKIPPED;
+ await commit(env,gate,[fence(gate),...fenceStatements(f),...completeChainStatements(f,at,revision)]);
+ const chain=await readChain(env,f.programmeRunId);
+ if(Number.isInteger(Number(chain?.revision)))f.revision=Number(chain.revision);
+ return {state:'complete',chain,repair:true};
 }
 
 export function completeChainStatements(fence,at,revision){

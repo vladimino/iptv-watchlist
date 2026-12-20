@@ -32,7 +32,7 @@ const sortedEq=(actual,expected,message)=>assert.deepEqual([...actual].sort(),[.
  const byClass=cls=>Object.entries(R.ERROR_CLASSES).filter(([,value])=>value===cls).map(([code])=>code);
  sortedEq(byClass(CLASS.UNIT),['film_metadata_locked','film_metadata_attributed','film_metadata_hold','film_person_revision_conflict','film_person_precondition','film_person_membership_owned','film_person_membership_closed','identity_collision','person_role_collision','credit_ordinal_conflict','film_person_identity_conflict','film_person_data_conflict','film_person_redirect_conflict','film_person_retirement_history','film_person_metadata_locked','localization_owner_moved','person_key_claim_conflict','person_credit_conflict','localization_inputs_moved'],'unit-specific');
  sortedEq(byClass(CLASS.PERMANENT),['film_person_invalid','film_person_bounded','dictionary_source_ambiguous','localization_replay_mismatch','localization_invalid','film_metadata_rejected'],'permanent');
- sortedEq(byClass(CLASS.RECOVERABLE),['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent'],'recoverable');
+ sortedEq(byClass(CLASS.RECOVERABLE),['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent','producer_identity_unresolved','producer_identity_ambiguous','producer_identity_redirect_chain'],'recoverable');
  sortedEq(byClass(CLASS.KEPT),['owner_kept','reviewed_kept','unranked_kept','identity_mismatch','snapshot_already_applied','absent','credits_absent_from_source'],'kept');
  sortedEq(byClass(CLASS.UNCLASSIFIED),['unclassified'],'unclassified');
  for(const code of ['film_person_unavailable','film_person_held','film_person_not_open','film_person_fence','film_person_run_mismatch','producer_store_missing','producer_run_unreadable','producer_cas_lost','producer_source_generation_mismatch','producer_slice_commit_failed','producer_strike_commit_failed','producer_marker_unreadable','producer_transport','producer_timeout','producer_storage','owner_review_check_failed','localization_owner_unavailable','localization_source_unavailable'])assert.equal(R.ERROR_CLASSES[code],CLASS.SYSTEMIC,code+' is systemic');
@@ -64,7 +64,7 @@ const sortedEq=(actual,expected,message)=>assert.deepEqual([...actual].sort(),[.
  assert.equal(verdict({code:'film_person_revision_conflict'}).replanFirst,true);
  assert.equal(verdict({code:'identity_collision'}).replanFirst,false);
  assert.deepEqual(['film_person_bounded','film_person_invalid','dictionary_source_ambiguous'].map(code=>verdict(code).action),['refuse_permanent','refuse_permanent','refuse_permanent']);
- assert.deepEqual(['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent'].map(code=>verdict(code).action),Array(6).fill('refuse_recoverable'));
+ assert.deepEqual(['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent','producer_identity_unresolved','producer_identity_ambiguous','producer_identity_redirect_chain'].map(code=>verdict(code).action),Array(9).fill('refuse_recoverable'));
  assert.deepEqual(['owner_kept','reviewed_kept','unranked_kept'].map(code=>verdict(code).action),['keep','keep','keep']);
  assert.equal(R.OUTCOME_CODES.redirected,'film_person_redirect');
  assert.equal(verdict(R.OUTCOME_CODES.redirected).action,'refuse_recoverable');
@@ -304,6 +304,9 @@ const creditsOf=n=>Array.from({length:n},(_,i)=>({personId:'person:'+(i+1),role:
   film_person_redirect:{film:it('film:1',4),redirect:it('film:9',2)},
   dictionary_identity_ambiguous:{film:it('film:1',4),claims:[it('claim:a',1),it('claim:b',1)],identities:[it('identity:x',2)]},
   owner_review_inconsistent:{film:it('film:1',4),entry:it('review:1',5),materialised:[it('dim:1',2)]},
+  producer_identity_unresolved:{source:it('lid1',null),claims:[],redirects:[]},
+  producer_identity_ambiguous:{source:it('lid1',null),claims:[it('film:tmdb:7',0)],redirects:[]},
+  producer_identity_redirect_chain:{source:it('lid1',null),claims:[it('film:tmdb:7',1)],redirects:[it('film:tmdb:7',null)]},
  };
  const moved={
   no_identity_row:[s=>({...s,identity:it('identity:1',1)}),s=>({...s,film:it('film:1',5)}),s=>({...s,film:it('film:2',4)})],
@@ -312,6 +315,9 @@ const creditsOf=n=>Array.from({length:n},(_,i)=>({personId:'person:'+(i+1),role:
   film_person_redirect:[s=>({...s,redirect:it('film:9',3)}),s=>({...s,redirect:it('film:8',2)}),s=>({...s,redirect:null})],
   dictionary_identity_ambiguous:[s=>({...s,claims:[it('claim:a',2),it('claim:b',1)]}),s=>({...s,identities:[]})],
   owner_review_inconsistent:[s=>({...s,entry:it('review:1',6)}),s=>({...s,entry:null}),s=>({...s,materialised:[it('dim:1',3)]}),s=>({...s,materialised:[]})],
+  producer_identity_unresolved:[s=>({...s,claims:[it('film:tmdb:7',1)]}),s=>({...s,source:it('lid2',null)})],
+  producer_identity_ambiguous:[s=>({...s,claims:[it('film:tmdb:7',1)]}),s=>({...s,redirects:[it('film:tmdb:7',null)]})],
+  producer_identity_redirect_chain:[s=>({...s,redirects:[]}),s=>({...s,claims:[it('film:tmdb:8',1)]})],
  };
  assert.deepEqual(Object.keys(R.PREREQ_FIELDS).sort(),Object.keys(snaps).sort(),'one stamp per recoverable code');
  sortedEq(Object.keys(R.PREREQ_FIELDS),Object.entries(R.ERROR_CLASSES).filter(([,cls])=>cls===CLASS.RECOVERABLE).map(([code])=>code),'every recoverable code has a stamp spec and nothing else does');
@@ -323,13 +329,17 @@ const creditsOf=n=>Array.from({length:n},(_,i)=>({personId:'person:'+(i+1),role:
   for(const change of moved[code])assert.notEqual(await R.prereqStamp(code,change(snap)),stamp,code+': a prerequisite change moves the stamp');
   // identifiers and revisions only
   assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,content:'a title'})),'film_person_invalid','no extra field');
-  const {film:_film,...without}=snap;assert.equal(await codeOfAsync(()=>R.prereqStamp(code,without)),'film_person_invalid','no missing field');
-  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:{id:'film:1',revision:4,title:'Heat'}})),'film_person_invalid','no content in an item');
-  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:{id:'Heat (1995) a title',revision:4}})),'film_person_invalid','an id is an identifier, not text');
-  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:{id:'film:1',revision:'4'}})),'film_person_invalid');
-  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:null})),'film_person_invalid','the Film itself is never absent from its own stamp');
+  const required=code.startsWith('producer_identity_')?'source':'film';
+  const {[required]:_drop,...without}=snap;assert.equal(await codeOfAsync(()=>R.prereqStamp(code,without)),'film_person_invalid','no missing field');
+  const extraItem=required==='film'?{...snap,film:{id:'film:1',revision:4,title:'Heat'}}:{...snap,source:{id:'lid1',revision:null,title:'Heat'}};
+  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,extraItem)),'film_person_invalid','no content in an item');
+  const textId=required==='film'?{...snap,film:{id:'Heat (1995) a title',revision:4}}:{...snap,source:{id:'Heat (1995) a title',revision:null}};
+  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,textId)),'film_person_invalid','an id is an identifier, not text');
+  const badRev=required==='film'?{...snap,film:{id:'film:1',revision:'4'}}:{...snap,source:{id:'lid1',revision:'4'}};
+  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,badRev)),'film_person_invalid');
+  if(required==='film')assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:null})),'film_person_invalid','the Film itself is never absent from its own stamp');
  }
- assert.equal(seen.size,6,'every code gives another stamp');
+ assert.equal(seen.size,9,'every code gives another stamp');
  // order independence of a set, duplicates refused
  assert.equal(await R.prereqStamp('film_person_reference',{film:it('film:1',4),persons:[it('person:2',3),it('person:1',null)]}),await R.prereqStamp('film_person_reference',snaps.film_person_reference));
  assert.equal(await codeOfAsync(()=>R.prereqStamp('film_person_reference',{film:it('film:1',4),persons:[it('person:1',1),it('person:1',2)]})),'film_person_invalid');
