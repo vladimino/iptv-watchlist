@@ -391,6 +391,9 @@ export const FILES={
  "alias-identity-reader-retirement.mjs": {
   "suite": "core"
  },
+ "ratings-link-lid-claim-retirement.mjs": {
+  "suite": "core"
+ },
  "canonical-handoff-readiness.mjs": {
   "suite": "core"
  },

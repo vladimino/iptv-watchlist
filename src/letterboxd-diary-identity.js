@@ -365,12 +365,27 @@ const LetterboxdDiaryIdentity=(()=>{
     stored.films[item.lid]=value;base.set(item.lid,JSON.stringify(value));return true;
    }catch{counts.persistFailed=1;return false;}
   };
-  // AIR-559 (review of PR #966): the bridge-to-claim HANDOFF. While the claim module is active, a pair this step just verified and linked does not lose its durable
-  // intent: in the same compare-and-swap that removes the link intent, it becomes a `claim_pending` entry for that exact pair (attempts 0, due now), and that
-  // entry is removed only after the claim step proved the claim (written or already). A kill or a lost write anywhere between the bridge and the claim
-  // therefore leaves either the link intent (repaired below into the same handoff) or the pending claim, never nothing. Inactive: the entry is cleared as before
-  // and nothing about claims is stored.
+  // AIR-559 (review of PR #966): the bridge-to-claim HANDOFF. Historical repair only: a pair whose Ratings link is durable and whose lid claim is not yet
+  // proved. Live unified LID-first admission writes the claim in the S2 batch and does not hand off (ADR 0241 decision 10). While the claim module is
+  // active, a repaired already-linked pair does not lose its durable intent: in the same compare-and-swap that removes the link intent, it becomes a
+  // `claim_pending` entry for that exact pair (attempts 0, due now), and that entry is removed only after the claim step proved the claim (written or
+  // already). Inactive: the entry is cleared as before and nothing about claims is stored.
   const claimLive=typeof CanonicalLetterboxdClaim!=='undefined'&&CanonicalLetterboxdClaim.LETTERBOXD_CLAIM_ACTIVATED===true;
+  // ADR 0241 decision 10: a live unified LID-first commit already wrote the lid claim. Identity settles without a Ratings
+  // link. Personal Ratings (`bridgeDiaryFilm`) is a best-effort write after that commit and never fails the claim.
+  const settleUnifiedLidClaim=async(item,tmdb,src)=>{
+   const id=item.lid;
+   counts.verified++;
+   settled.set(id,'verified');
+   clear.push(id);
+   const tv=src?.pair?.scheme==='tmdb_tv'||src?.scheme==='tmdb_tv';
+   labels.set(id,{title:src?.pair?.title??src?.title??null,year:src?.pair?.year??src?.year??null,tmdb,...(tv?{scheme:'tmdb_tv'}:{})});
+   if(tv)return;
+   try{
+    if(late()||!guarded(id))return;
+    await LetterboxdFacts.bridgeDiaryFilm(guarded(id),{lid:id,tmdb});
+   }catch{/* Personal Ratings is independent of the verified lid claim */}
+  };
   // `root` (AIR-618): the page-check digest of a check THIS step performed and verified for this pair, handed over with the link; the other callers of `handoff` made no check here and pass none (rootless).
   const handoff=(lid,tmdb,root=null)=>{
    claimPairs.push({lid,tmdb:String(tmdb),...(root?{root}:{})});
@@ -467,13 +482,7 @@ const LetterboxdDiaryIdentity=(()=>{
    // the ACTUAL returned envelope, tagged verbatim — never reconstructed from mutable entry fields
    const persistEnvelope=(pair,evidence,source,reason='deferred')=>record(item,reason,{admissionEnvelope:{v:1,pair,evidence,source:source??null}});
    const linkSettled=async(tmdb,src)=>{
-    if(intended===null&&!(await intend(item,tmdb))){defer(item,prior);return;}
-    if(src?.pair?.scheme==='tmdb_tv'||src?.scheme==='tmdb_tv'){
-     counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src.evidenceRoot||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src.pair?.title??null,year:src.pair?.year??null,tmdb,scheme:'tmdb_tv'});return;
-    }
-    const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb}).catch(()=>({state:'error'}));
-    if(linked.state==='linked'){counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src.evidenceRoot||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src.pair?.title??null,year:src.pair?.year??null,tmdb});return;}
-    record(item,linked.state==='conflict'?'link_conflict':'link_failed',linked.state==='conflict'?{}:{tmdb});
+    await settleUnifiedLidClaim(item,tmdb,src);
    };
    let out;
    try{
@@ -601,13 +610,7 @@ const LetterboxdDiaryIdentity=(()=>{
    // the ACTUAL returned envelope, tagged verbatim — never reconstructed from mutable entry fields
    const persistEnvelope=(pair,evidence,src,reason='deferred')=>record(item,reason,{admissionEnvelope:{v:1,route:'watchlist_admission',pair,evidence,source:src??null}});
    const linkSettled=async(tmdb,src)=>{
-    if(intended===null&&!(await intend(item,tmdb))){defer(item,prior);return;}
-    if(src?.pair?.scheme==='tmdb_tv'||src?.scheme==='tmdb_tv'){
-     counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src?.pair?.proofDigest||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src?.pair?.title??null,year:src?.pair?.year??null,tmdb,scheme:'tmdb_tv'});return;
-    }
-    const linked=await LetterboxdFacts.bridgeDiaryFilm(guarded(lid),{lid,tmdb}).catch(()=>({state:'error'}));
-    if(linked.state==='linked'){counts.verified++;settled.set(lid,'verified');handoff(lid,tmdb,src?.pair?.proofDigest||tagged?.evidence?.row?.sourceRoot||null);labels.set(lid,{title:src?.pair?.title??null,year:src?.pair?.year??null,tmdb});return;}
-    record(item,linked.state==='conflict'?'link_conflict':'link_failed',linked.state==='conflict'?{}:{tmdb});
+    await settleUnifiedLidClaim(item,tmdb,src);
    };
    const watchlistCheck=async()=>{
     if(stopped||fetched>=STEP_LIMIT||STEP_BUDGET_MS>remaining())return {fetched:{stop:'deferred'}};
