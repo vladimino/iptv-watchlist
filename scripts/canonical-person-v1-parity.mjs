@@ -80,13 +80,14 @@ export function readOnlyFetch(fetchImpl){
 // `counts.guard`, when set, runs BEFORE each statement is sent and may throw: the work envelope is enforced at the binding, so no statement beyond it is ever sent. A guard stop is also kept in
 // `counts.guardStop`, because a reader may normalize any error into its own answer; the caller re-raises the kept stop so the distinct reason survives.
 export function counted(binding){
- const counts={statements:0,rows:0,guard:null,guardStop:null};
+ const counts={statements:0,rows:0,guard:null,guardStop:null,phase:null,byPhase:{}};
  const admit=()=>{if(counts.guard){try{counts.guard();}catch(error){counts.guardStop??=error;throw error;}}};
+ const tick=()=>{if(counts.phase)counts.byPhase[counts.phase]=(counts.byPhase[counts.phase]??0)+1;};
  const wrap=sql=>({bind:(...params)=>{
   const inner=binding.prepare(sql).bind(...params);
   return {...inner,
-   async all(){admit();counts.statements++;const out=await inner.all();counts.rows+=Array.isArray(out?.results)?out.results.length:0;return out;},
-   async first(){admit();counts.statements++;const row=await inner.first();counts.rows+=row?1:0;return row;},
+   async all(){admit();counts.statements++;tick();const out=await inner.all();counts.rows+=Array.isArray(out?.results)?out.results.length:0;return out;},
+   async first(){admit();counts.statements++;tick();const row=await inner.first();counts.rows+=row?1:0;return row;},
   };
  }});
  return {binding:{...binding,prepare:wrap},counts};
@@ -252,6 +253,10 @@ export function fenceDiff(before,after){
  return {markersMoved,movedMarkers,countsMoved,movedPersons:moved.persons,movedFilms:moved.films,
   moved:markersMoved||countsMoved.length>0||moved.persons.length>0||moved.films.length>0};
 }
+// Person revision, authority/owner markers (ADR 0263: schema_contract.version is not a pin) and per-table counts. Film-only revision growth is not covered: the caller rechecks the consumed projection.
+export function coveredFenceMoved(diff){
+ return Boolean(diff?.markersMoved)||(Array.isArray(diff?.countsMoved)&&diff.countsMoved.length>0)||(Array.isArray(diff?.movedPersons)&&diff.movedPersons.length>0);
+}
 // ---- Film-only movement: recheck the projection the replay actually consumes, never "any Film revision moved" ----
 // What a Film contributes to V1 (traced in docs/runbooks/canonical-person-reconciliation.md and pinned by tests/canonical-person-v1-parity.mjs against the consumer sources):
 // S7 (readPersonFilmography) reads film_redirect (from_id,to_film_id) and the credit tables; O2 readSnapshot/verifiedFilms (the S8 `films` input) reads film.id,
@@ -285,6 +290,14 @@ export async function filmProjectionDigests(binding,ids){
  const digests=new Map();
  for(const id of sorted)digests.set(id,sha256(stableJson(slot(id))));
  return digests;
+}
+// The same per-Film digests `adjudicateAgainstProof` uses: live versus the replica (or any other binding that holds the consumed projection).
+export async function filmsWithChangedProjection(live,replica,ids){
+ const sorted=[...new Set(ids)].sort();
+ if(!sorted.length)return [];
+ const fromLive=await filmProjectionDigests(live,sorted);
+ const fromReplica=await filmProjectionDigests(replica,sorted);
+ return sorted.filter(id=>fromLive.get(id)!==fromReplica.get(id));
 }
 const EMPTY_FILM_DIGEST=sha256(stableJson(Object.fromEntries(FILM_PROJECTION.map(spec=>[spec.name,[]]))));
 // Judges a fence movement. Anything but Film revisions that appeared or increased is a stop with the caller's reason. A Film-only movement is accepted only when the
@@ -486,11 +499,13 @@ async function refreshWhole({live,replica,names}){
 // refresh counts: the caller must derive again). Throws OperatorStop with the caller's reason for a marker/authority movement or a vanished/non-increasing revision,
 // `unexplained_count_movement`/`reconcile_count_mismatch` for an integrity finding and `reconcile_budget_exhausted` when following the movement has cost the whole envelope `budget`
 // ({spent(), limit}: statements the operation may spend, set by the caller to what a restart would cost; exhausting it is not an integrity finding).
-export async function reconcileReplica({live,replica,before,after,reason,now=()=>new Date().toISOString(),observe=()=>{},rules=RECONCILE_RULES,rounds=[],budget=null}){
+// `filmFollow`: `'all'` (V1 default) re-reads every Film whose revision appeared or increased; `'projection'` (O3) follows only Films whose consumed projection differs from the replica — Film-only revision growth with an equal projection is not `moved`. Person revision, authority/owner markers and count movement stay fail-closed. `budget.setPhase(name)` is optional accounting (`readFence` vs `refreshClosure`).
+export async function reconcileReplica({live,replica,before,after,reason,now=()=>new Date().toISOString(),observe=()=>{},rules=RECONCILE_RULES,rounds=[],budget=null,filmFollow='all'}){
  let reflected=before,candidate=after;
  const touched={persons:new Set(),films:new Set()};
  let skewReads=0,previous=new Set();
  const startedWith=rounds.length;
+ const setPhase=name=>{if(typeof budget?.setPhase==='function')budget.setPhase(name);};
  for(let round=1;;round++){
   observe('candidate',candidate);
   const diff=fenceDiff(reflected,candidate);
@@ -506,13 +521,20 @@ export async function reconcileReplica({live,replica,before,after,reason,now=()=
    const differing=Object.fromEntries(covered.filter(name=>have[name]!==candidate.counts[name]).map(name=>[name,{live:candidate.counts[name],replica:have[name]}]));
    if(Object.keys(differing).length){
     if(++skewReads>rules.skewReads)throw stop('unexplained_count_movement',{...detail,tables:differing,rounds});
+    setPhase('readFence');
     candidate=await readFence(live,{now});
     continue;
    }
   }
   const regressed=[...diff.movedPersons.filter(id=>{const a=reflected.revisions.person[id],b=candidate.revisions.person[id];return b===undefined||(a!==undefined&&b<=a);}),...diff.movedFilms.filter(id=>{const a=reflected.revisions.film[id],b=candidate.revisions.film[id];return b===undefined||(a!==undefined&&b<=a);})];
   if(regressed.length)throw stop(reason,{...detail,revisionRegressed:regressed.length,rounds});
-  const size=diff.movedPersons.length+diff.movedFilms.length;
+  let followFilms=diff.movedFilms;
+  if(filmFollow==='projection'&&diff.movedFilms.length){
+   setPhase('readFence');
+   followFilms=await filmsWithChangedProjection(live,replica.db,diff.movedFilms);
+  }
+  const size=diff.movedPersons.length+followFilms.length;
+  setPhase('refreshClosure');
   const whole=await refreshWhole({live,replica,names:[...ALWAYS_WHOLE,...diff.countsMoved.filter(name=>REFRESH_WHOLE.includes(name)&&!ALWAYS_WHOLE.includes(name))]});
   if(!size&&!whole.length){
    // converged: what the replica holds must equal what the converged fence counted, table by table
@@ -521,14 +543,15 @@ export async function reconcileReplica({live,replica,before,after,reason,now=()=
    if(Object.keys(differing).length)throw stop('reconcile_count_mismatch',{...detail,tables:differing,rounds});
    return {fence:candidate,rounds,touched:{persons:[...touched.persons].sort(),films:[...touched.films].sort()},changed:rounds.length>startedWith};
   }
-  const moved=new Set([...diff.movedPersons,...diff.movedFilms]);
+  const moved=new Set([...diff.movedPersons,...followFilms]);
   const repeated=[...moved].filter(id=>previous.has(id)).length;
-  const refreshed=size?await refreshClosure({live,replica,persons:diff.movedPersons,films:diff.movedFilms,fence:candidate}):{persons:0,films:0,records:0,keys:0,rows:{}};
+  const refreshed=size?await refreshClosure({live,replica,persons:diff.movedPersons,films:followFilms,fence:candidate}):{persons:0,films:0,records:0,keys:0,rows:{}};
   for(const id of diff.movedPersons)touched.persons.add(id);
-  for(const id of diff.movedFilms)touched.films.add(id);
-  rounds.push({round,at:now(),movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length,newArrivals:moved.size-repeated,repeatedFromPreviousRound:repeated,countsMoved:diff.countsMoved,refreshed,wholeTablesReplaced:whole,statementsSpent:budget?budget.spent():null});
+  for(const id of followFilms)touched.films.add(id);
+  rounds.push({round,at:now(),movedPersons:diff.movedPersons.length,movedFilms:diff.movedFilms.length,followedFilms:followFilms.length,newArrivals:moved.size-repeated,repeatedFromPreviousRound:repeated,countsMoved:diff.countsMoved,refreshed,wholeTablesReplaced:whole,statementsSpent:budget?budget.spent():null});
   previous=moved;
   reflected=candidate;
+  setPhase('readFence');
   candidate=await readFence(live,{now});
  }
 }

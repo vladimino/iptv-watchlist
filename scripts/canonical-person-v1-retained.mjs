@@ -183,13 +183,13 @@ export function causalDelta(reflectedFence,freshFence){
 // Refreshes the closure of everything that moved since the REFLECTED fence into the working copy with the runner's own reconcile (same closure rules, row-count equality and stops). `live` is a
 // read-only binding. A refresh that fails leaves a possibly partial copy: it is discarded and can never be used or refreshed again; a validated copy needs a fresh verified copy. A successful
 // refresh advances `reflected` to the converged fence, so a later regression is judged against what the copy really holds.
-export async function refreshWorkingCopy({live,working,freshFence,now,observe,budget=null,reason='retained_delta_moved'}){
+export async function refreshWorkingCopy({live,working,freshFence,now,observe,budget=null,reason='retained_delta_moved',filmFollow='all'}){
  if(working.invalid)throw refuse('working_copy_invalid');
  try{
   const delta=causalDelta(working.reflected,freshFence);
   if(delta.refusals.length)throw refuse(delta.refusals[0].reason,{refusals:delta.refusals.slice(0,20),count:delta.refusals.length});
   if(delta.markersMoved)throw refuse('retained_authority_moved',{markers:delta.movedMarkers});
-  const out=await reconcileReplica({live,replica:{db:working.db,file:working.file,triggers:working.triggers},before:working.reflected,after:freshFence,reason,...(now?{now}:{}),...(observe?{observe}:{}),budget});
+  const out=await reconcileReplica({live,replica:{db:working.db,file:working.file,triggers:working.triggers},before:working.reflected,after:freshFence,reason,...(now?{now}:{}),...(observe?{observe}:{}),budget,filmFollow});
   working.reflected=structuredClone(out.fence);
   return {delta,fence:out.fence,rounds:out.rounds,touched:out.touched,changed:out.changed};
  }catch(error){
