@@ -6,7 +6,9 @@
 **Approval source:** [Product Owner decision recorded by the Delivery Controller, 2026-12-16: option B Accepted («принимаю»)](https://github.com/vladimino/iptv-watchlist/pull/1640#issuecomment-7763814996)  
 **Amendment:** 2026-12-19, owner-approved bounded trial (E1/E2 no longer a mandatory pre-activation gate; see "Amendment 2026-12-19"). The original approval above is unchanged.  
 **Amendment approval source:** [Product Owner decision, 2026-12-19: option B approved («конечно B»), recorded by the Delivery Controller](https://trello.com/c/8afyVxpR#comment-6b26ca6373bb2cfa28057e0d)  
-**Related work:** [AIR-951](https://trello.com/c/8afyVxpR); [Concept Brief](https://trello.com/c/8afyVxpR#comment-6b21e0061c706fd8d1879626); offline characterization [PR 1639](https://github.com/vladimino/iptv-watchlist/pull/1639) (independently reviewed and merged; offline fixtures only)  
+**Amendment:** 2026-12-20, Watchlist admission reads of `boxd.it` and the film page are Watchlist reads, not general, while only the Diary cooldown is active (see "Amendment 2026-12-20"). Status remains **Accepted**. The original 2026-12-16 approval and the 2026-12-19 amendment are unchanged.  
+**Amendment approval source:** Product Owner decision of 2026-12-20, 08:17 Madrid: the owner's choice in this Project chat. Durable card record: [AIR-954 comment, 20.12.2026 08:17 Madrid](https://trello.com/c/SiHxLAFZ#comment-6b27812192378a77f2431b31).  
+**Related work:** [AIR-951](https://trello.com/c/8afyVxpR); [Concept Brief](https://trello.com/c/8afyVxpR#comment-6b21e0061c706fd8d1879626); offline characterization [PR 1639](https://github.com/vladimino/iptv-watchlist/pull/1639) (independently reviewed and merged; offline fixtures only); [AIR-954](https://trello.com/c/SiHxLAFZ) (Watchlist admission Diary-cooldown defect)  
 **Supersedes:** None. It narrowly amends [ADR 0211](0211-catalog-enrichment-producer.md) decision 5 and [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) decision 7 (one `letterboxd` scope); everything else in both stays.  
 **Superseded by:** None
 
@@ -30,7 +32,7 @@ The cascade makes an available resource wait for an unrelated blocked one. It ma
 ### 1. Terms
 
 - **Scope** stays the three access scopes of `scopeOfUrl`; it is unchanged and every log, mode and caller keeps using it.
-- **Cooldown key** is the row key: a scope or `scope:class`. The closed class list is `letterboxd:diary` (`/<user>/diary/…`) and `letterboxd:watchlist` (`/<user>/watchlist/…`). Every other Letterboxd URL (boxd.it, film, member film, list, search, anything unknown) is **general**.
+- **Cooldown key** is the row key: a scope or `scope:class`. The closed class list is `letterboxd:diary` (`/<user>/diary/…`) and `letterboxd:watchlist` (`/<user>/watchlist/…`). Every other Letterboxd URL (boxd.it, film, member film, list, search, anything unknown) is **general**. *Amended 2026-12-20: Watchlist admission reads of `boxd.it` and the film page are Watchlist reads, not general, while only the Diary cooldown is active; see the Amendment. `classOfUrl` and writes stay as written here.*
 - **Writable class.** Initially only `letterboxd:diary` can be **written**: a challenge on a Watchlist URL stays general. `letterboxd:watchlist` is a **read** class (its requests are not blocked by a Diary row) and stays non-writable until its own evidence and a separate owner decision. This is the direction for which evidence can exist (decision 2).
 - **Effective deadline** of a request = the maximum `until_at` over the rows that block it (decision 4).
 
@@ -54,6 +56,8 @@ The number of slots and the window are **not** fixed here: a threshold is the ow
 ### 4. Reading (independent of the switch)
 
 In `enforce`, a request is skipped while **any** row that blocks it is active, **whatever the switch says**: a class request (Diary or Watchlist page) → the general row or its own class row; a general request → the general row **or any class row**. The switch gates only **new class writes** (decision 7); it never lowers the protection of an existing class row, so `on → off`, the rollback wait and the fold keep enforcing every active row. One statement reads the keys that apply (`WHERE scope IN (…)`, primary-key lookups, at most three rows) and the decision returns `{key, reason, until}` from **that read**; a skip's cause and expiry come from it, never from a later row. Moving the **mode** out of `enforce` is the existing owner operation and, as today, stops all enforcement; a rollback receipt (decision 10) is valid only while the mode stays `enforce`. TMDB and Wikidata are untouched.
+
+*Amended 2026-12-20: a Watchlist admission read of `boxd.it` or the film page is a Watchlist-class request, so a Diary-only class row does not skip it; a general `letterboxd` row still does. See the Amendment.*
 
 ### 5. Writing: signals, classification, escalation (atomic)
 
@@ -97,6 +101,8 @@ A read-only script (L0) over **existing durable facts**: `letterboxd_slot` outco
 
 Source health and the last genuine success stay per source. A skip never advances a success; a stale Watchlist is the absence of a new genuine success. The product benefit is **limited to the named independent classes**: Catalog, identity checks, removal lookups and every other **general** URL remain blocked by any class row.
 
+*Amended 2026-12-20: Watchlist admission reads of `boxd.it` and the film page are Watchlist reads. Other identity checks and Catalog film-page reads stay general and remain blocked by any class row. See the Amendment.*
+
 **Not decided:** the migration number, any production apply, mode or switch change, schedule or flag; Ratings/Diary parsing or retry policy; request order or volume; the real WAF area; classes for TMDB or Wikidata.
 
 ## Amendment 2026-12-19: owner-approved bounded trial replaces the E1/E2 pre-activation gate
@@ -115,6 +121,23 @@ Source health and the last genuine success stay per source. A skip never advance
 **What does not change.** The classifier, fences, schema, schedules, modes and the operator's guards are unchanged. The general guard stays the only guard for everything but a plain Diary challenge. The trial never authorizes a bypass of a challenge on the Diary or of a known general restriction, any forced or extra probe, a forced sync, a retry, a change of egress, or a change of mode, flag, Task or Access. **Any evidence of a general restriction (a raw 429, a `Retry-After`, a Watchlist challenge or 403, or access denied) means the switch is not turned on, and after it was turned on the existing conservative escalation and automatic durable revocation apply unchanged; there is no re-enable after a revocation without a new owner operation.** An undetermined outcome is never reported as success: it is reported at once and the switch is set `off` by agreement with the owner, and the trial is not continued as successful.
 
 **Not authorized by this amendment.** It is not the production switch-on: the operation needs its own explicit owner GO on the concrete command, exact predecessor revision and operator SHA-256. Ratings (Diary) recovery is decided separately through permitted access or an official export; the Watchlist is not held hostage to the Diary.
+
+## Amendment 2026-12-20: Watchlist admission film-page reads are Watchlist reads
+
+**Approval source:** Product Owner decision of 2026-12-20, 08:17 Madrid: the owner's choice in this Project chat. Selected option: allow Watchlist admission to read the film page while only the Diary cooldown is active. Diary reads stay blocked by `letterboxd:diary`. A general `letterboxd` cooldown still blocks the follow. If the film page itself challenges, existing escalation to the general row stays. Durable card record: [AIR-954 comment, 20.12.2026 08:17 Madrid](https://trello.com/c/SiHxLAFZ#comment-6b27812192378a77f2431b31). Status remains **Accepted**. The original 2026-12-16 approval of option B and the 2026-12-19 bounded-trial amendment are kept and not reconsidered.
+
+**Why.** After resource isolation was on, a Diary challenge wrote `letterboxd:diary`. Watchlist listing succeeded as `letterboxd:watchlist`. Watchlist admission then followed `https://boxd.it/<lid>` and the film page. Decisions 1, 4 and 11 classified those URLs as general reads, so any class row skipped them. That skip was transport `upstream_cooldown` and stopped the admission pass. The owner chose to treat those admission follows as Watchlist work.
+
+**What changes.**
+
+- Watchlist admission reads of `boxd.it` and the film page are **Watchlist reads** (`letterboxd:watchlist`), not general, while only the Diary cooldown is active. A Diary-only class row does not skip that follow.
+- This is a narrow owner-approved exception to decisions 1, 4 and 11 for those admission reads only. It is not a general caller-selected class and does not reopen Alternative D for other producers.
+- `classOfUrl` is unchanged: `boxd.it` and film pages remain general for classification and for writes.
+- Diary reads stay blocked by `letterboxd:diary`. Other identity checks, Catalog film-page reads, removal lookups and every other general URL stay general and remain blocked by any class row.
+- A general `letterboxd` cooldown still blocks the Watchlist admission follow.
+- Writes stay URL-bound (decision 3). A challenge on that film page still writes the general row. If that challenge happens while a Diary class row is active, the existing escalation of decision 5 writes the general row, folds the class deadline and revokes the switch.
+
+**What does not change.** The classifier, fences, schema, class-write rules, Diary isolation, general guard, modes, operator, schedules and Access. Lid-only admission, ADR 0262 TV admission, and the owner's Watchlist are out of scope. This amendment authorizes no production write, forced sync, flag change, switch operation or S8c activation.
 
 ## Risk disposition for the owner (R1, R2)
 
