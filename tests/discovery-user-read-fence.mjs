@@ -131,7 +131,9 @@ const current={prediction:{predictedRating:4.5,probability4Plus:.9,confidence:'h
 function seedBucket(){
  records.clear();
  records.set('epg/published-generation.json',{phase:'published',programmeRunId:RUN});
- for(const key of ['programme.json','epg/generations/'+RUN+'/programme.json'])records.set(key,{runId:RUN,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],stats:{}});
+ // On-screen programme films so GET /api/enrichment/view still identity-SEARCHes
+ // (readAdmissionsById) after the view stopped overlaying catalogFilms / extras.
+ for(const key of ['programme.json','epg/generations/'+RUN+'/programme.json'])records.set(key,{runId:RUN,updatedAt:new Date(now).toISOString(),watchlistCount:2,films:[film(10),film(11)],stats:{}});
  records.set('watchlist.json',{films:[]});
  records.set(constant('profileKey'),{version:1,profileHash:'p1'});
  records.set(constant('ENRICHMENT_KEY')+'view-index.json',{tmdb_10:current,tmdb_11:current});

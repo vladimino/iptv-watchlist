@@ -1159,25 +1159,33 @@ async function overlayFindsRatings(env,{catalog,programme,watchlist,metadata},{r
  }
  return derivedViewIndex(env,ratingsOnly?{ratingsOnly:true}:{});
 }
-// AIR-903. GET /api/enrichment/view overlays the pinned programme, the published watchlist
-// document, that programme's catalogFilms, and current Watchlist member lids. It does not
-// dump epg/discovered-films.json (Finds still pages that catalog). Personal keys outside
-// those documents come from overlayFactView, then projectItems of the keys that overlay
-// added. Catalog-only prediction keys drop from the view body.
+// AIR-903. GET /api/enrichment/view overlays the sealed programme members, the published
+// watchlist document, and current Watchlist member lids. Verified movie TMDB holders of
+// those lids are IN-overlaid so AIR-697 can copy the stored forecast onto the Letterboxd
+// member without the completed assigned-show dump. It does not dump epg/discovered-films.json and
+// does not overlay the completed assigned-show dump (thousands of discovery-assigned
+// non-members). Personal keys outside those documents come from overlayFactView facts
+// only; extras are not projectItems. Catalog-only prediction keys drop from the view
+// body. Finds still overlays its catalog page.
 async function overlayViewFactPredictions(env,{programme,watchlist,lids}){
  const films=[
   ...(watchlist?.films||[]),
-  ...(Array.isArray(programme?.catalogFilms)?programme.catalogFilms:[]),
   ...(lids||[]).map(id=>({id}))
  ];
- let index=await overlayFindsRatings(env,{catalog:{},programme,watchlist:{films},metadata:{}});
- if(typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()&&typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function'){
-  const before=new Set(Object.keys(index||{}));
-  index=await RatingsD1.overlayFactView(env,index);
-  const extra=Object.keys(index).filter(id=>!before.has(id));
-  if(extra.length&&typeof PredictionD1!=='undefined'&&typeof PredictionD1.projectItems==='function'&&PredictionD1.projectItems.length){
-   for(let at=0;at<extra.length;at+=FINDS_RATINGS_IN)index=await PredictionD1.projectItems(env,extra.slice(at,at+FINDS_RATINGS_IN),index,canonicalMoodFacet);
+ if((lids||[]).length&&env?.DB&&typeof CanonicalCatalogReader!=='undefined'&&typeof CanonicalCatalogReader.verifiedLetterboxdMovies==='function'){
+  try{
+   const verified=await CanonicalCatalogReader.verifiedLetterboxdMovies(env,lids);
+   for(const [,tmdb] of verified){
+    if(/^[1-9]\d{0,11}$/.test(String(tmdb)))films.push({id:'tmdb_'+tmdb,tmdbId:String(tmdb)});
+   }
+  }catch(error){
+   const code=String(error?.code||'');
+   if(code.startsWith('film_person_')||code==='canonical_read_unavailable')throw error;
   }
+ }
+ let index=await overlayFindsRatings(env,{catalog:{},programme:{films:programme?.films||[]},watchlist:{films},metadata:{}});
+ if(typeof findsRatingsOverlayReady==='function'&&findsRatingsOverlayReady()&&typeof RatingsD1!=='undefined'&&typeof RatingsD1.overlayFactView==='function'){
+  index=await RatingsD1.overlayFactView(env,index);
  }
  return index;
 }
@@ -2186,6 +2194,21 @@ async function watchlistViewMembers(env,box=null){
   return {live:false,lids:[]};
  }
  return {live:true,lids:[...out.lids]};
+}
+// AIR-903. GET /api/enrichment/view reads the sealed programme (members only). loadJSON of
+// programme.json is the completed read: assigned discovery shows become catalogFilms of every
+// non-member in the generation. GET /api/programme still uses that completed document.
+async function viewSealedProgramme(env){
+ if(typeof PublishedEpg!=='undefined'&&typeof PublishedEpg.readSealedDocumentAt==='function'){
+  const pin=env?.epgPin;
+  if(pin?.authority==='d1'&&pin.programmeRunId&&pin.generation!=null){
+   const document=await PublishedEpg.readSealedDocumentAt(env,pin.programmeRunId,'programme',pin.generation);
+   if(!document){const error=new Error('published_epg_unavailable');error.code='published_epg_unavailable';throw error;}
+   if(typeof document==='object')PROGRAMME_READ_FENCE.set(document,{run:pin.programmeRunId,generation:pin.generation});
+   return document;
+  }
+ }
+ return loadJSON(env,'programme.json');
 }
 // The one read of the EPG run start: the ordered list and the pin of the last COMPLETE snapshot. No wait, no Letterboxd call, no TTL; fail-closed only when no snapshot exists or it is unreadable.
 // -> null (legacy: fetch Letterboxd as before) | {films,run,observedAt}

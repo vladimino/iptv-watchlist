@@ -1720,7 +1720,7 @@ export const FILES={
  },
  "enrichment-view-bounded.mjs": {
   "suite": "core",
-  "note": "AIR-903. GET /api/enrichment/view overlays programme, published watchlist, catalogFilms and current lids; it does not dump discovered-films.json or composeWatchlistRead."
+  "note": "AIR-903. GET /api/enrichment/view overlays sealed programme members, published watchlist, current lids and verified movie TMDB holders of those lids; it does not dump discovered-films.json, composeWatchlistRead, or completed catalogFilms."
  },
  "letterboxd-claim-provenance-d1.mjs": {
   "suite": "core"
