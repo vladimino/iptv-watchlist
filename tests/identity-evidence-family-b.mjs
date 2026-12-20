@@ -467,7 +467,7 @@ const applied=async payload=>({state:'applied',decisionHash:await decisionHash(p
  // A Discovery write while the tables are paged (the generation moves): incoherent, and the dry run REFUSES to certify a manifest.
  const moving=copy();insertHistory(moving,hist(1,1,'resolver_chunk',verified()));
  const movingDb=d1Standin(moving);let bumped=false;
- const watched={prepare:sql=>{if(!bumped&&/FROM discovery_decision /.test(sql)){bumped=true;ok(moving,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');}return movingDb.prepare(sql);},batch:movingDb.batch.bind(movingDb)};
+ const watched={prepare:sql=>{if(!bumped&&/FROM discovery_decision /.test(sql)&&!/FROM discovery_decision LIMIT 1/.test(sql)){bumped=true;ok(moving,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');}return movingDb.prepare(sql);},batch:movingDb.batch.bind(movingDb)};
  const incoherent=await readFamilyBSources(watched);
  assert.equal(incoherent.acquisition.coherent,false);assert.equal(incoherent.acquisition.reason,'generation_moved');
  const refused=await dryRunFamilyB({runId:'run-x',cohortAt:COHORT,sources:incoherent,planManifest});
@@ -475,7 +475,7 @@ const applied=async payload=>({state:'applied',decisionHash:await decisionHash(p
  // A record backdated during the acquisition (its own written_at is old, but a Discovery write moved the generation) is caught by the same fence.
  const backdate=copy();insertHistory(backdate,hist(1,1,'resolver_chunk',verified()));
  const backdateDb=d1Standin(backdate);let inserted=false;
- const backdated={prepare:sql=>{if(!inserted&&/FROM discovery_intent /.test(sql)){inserted=true;insertHistory(backdate,hist(2,1,'resolver_chunk',verified({tmdbId:200}),at(-86400000)));ok(backdate,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');}return backdateDb.prepare(sql);},batch:backdateDb.batch.bind(backdateDb)};
+ const backdated={prepare:sql=>{if(!inserted&&/FROM discovery_intent /.test(sql)&&!/FROM discovery_intent LIMIT 1/.test(sql)){inserted=true;insertHistory(backdate,hist(2,1,'resolver_chunk',verified({tmdbId:200}),at(-86400000)));ok(backdate,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');}return backdateDb.prepare(sql);},batch:backdateDb.batch.bind(backdateDb)};
  assert.equal((await readFamilyBSources(backdated)).acquisition.reason,'generation_moved');
  // A held or not-d1 authority is not a coherent source either.
  const held=copy();ok(held,"UPDATE discovery_authority SET cutover='held' WHERE id=1");

@@ -9,6 +9,8 @@ import {migrated,sql} from './discovery-paged-write.mjs';
 import {MemoryBucket} from './memory-bucket.mjs';
 
 const BIG_TABLES=/FROM\s+(discovery_observation|discovery_observation_show|discovery_decision|discovery_decision_history|discovery_admission|discovery_segment|discovery_score|discovery_intent)\b|JOIN\s+discovery_(observation|decision|admission)/i;
+// AIR-903. The Discovery marker pin names those tables only as `(SELECT 1 FROM <sibling> LIMIT 1) AS sN` schema probes, not ledger reads.
+const ledgerSql=text=>BIG_TABLES.test(text)&&!/AS s0\b/.test(text);
 // 0012-0018 on top of the discovery chain, so the projector window and the seal tables exist as in production.
 const later=['0012_discovery_seal','0013_film_person_authority','0014_localization_source','0015_film_admission','0016_tmdb_retirement_decision','0017_epg_orchestration','0018_projector_window'];
 function world({ledger=0,mode='d1'}={}){
@@ -17,7 +19,7 @@ function world({ledger=0,mode='d1'}={}){
  sql(file,"UPDATE discovery_authority SET mode='"+mode+"', cutover='open' WHERE id=1");
  const seen={statements:[],queries:0,batched:0,storm:false,writes:0};
  const db=d1Standin(file,{
-  onQuery:text=>{seen.queries++;seen.statements.push(text);if(!/^\s*SELECT/i.test(text))seen.writes++;if(seen.storm&&BIG_TABLES.test(text))sql(file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');},
+  onQuery:text=>{seen.queries++;seen.statements.push(text);if(!/^\s*SELECT/i.test(text))seen.writes++;if(seen.storm&&ledgerSql(text))sql(file,'UPDATE discovery_authority SET generation=generation+1 WHERE id=1');},
   onBatch:statements=>{for(const item of statements){seen.batched++;seen.statements.push(item.text);if(!/^\s*SELECT/i.test(item.text))seen.writes++;}},
  });
  return {file,db,seen,ledger};
@@ -68,7 +70,7 @@ for(const ledger of [3,1500]){
  assert.equal(body.backlog.chunks.state,'known');assert.equal(body.backlog.chunks.source,'continuation');assert.equal(body.backlog.chunks.remainingChunks,7);assert.equal(body.backlog.ledger.state,'known');assert.equal(body.backlog.ledger.source,'status');assert.equal(body.backlog.ledger.remaining,480);assert.equal(body.backlog.ledger.cheapRemaining,120);assert.equal(body.backlog.ledger.observedAt,iso(at-61000),'the ledger counts carry the time of the chunk that stored them');assert.equal(body.backlog.chunks.observedAt,iso(at-60000),'the chunk budget carries the continuation time');assert.equal(body.executor.workflowSource,'snapshot');
  assert.equal(body.executor.phase,'running');assert.equal(body.executor.series,3);
  assert.equal(body.unavailable.length,0,JSON.stringify(body.unavailable));
- assert.ok(!w.seen.statements.some(text=>BIG_TABLES.test(text)),'no statement touches the ledger, decisions, catalog or segments: '+w.seen.statements.filter(text=>BIG_TABLES.test(text)).slice(0,2).join(' | '));
+ assert.ok(!w.seen.statements.some(ledgerSql),'no statement touches the ledger, decisions, catalog or segments: '+w.seen.statements.filter(ledgerSql).slice(0,2).join(' | '));
  assert.equal(w.seen.writes,0,'every statement is a read');
  assert.equal(h.bucket.putCount??0,0);
  measures[ledger]={queries:w.seen.queries+w.seen.batched,batched:w.seen.batched,ms};
@@ -189,7 +191,7 @@ assert.ok(measures[1500].detailedQueries>measures[3].detailedQueries,'the detail
  assert.equal(r.status,200,JSON.stringify(r.data).slice(0,300));assert.equal(lookups,1,'the platform is asked once, for the snapshot\'s instance');
  assert.equal(r.data.executor.instanceId,'wf-A');assert.equal(r.data.executor.series,1,'the executor is the record of the snapshot, not the one written meanwhile');
  assert.equal(r.data.executor.workflowSource,'snapshot');assert.equal(r.data.executor.liveness,'running');assert.equal(r.data.executor.livenessObserved.source,'workflow_binding');assert.equal(r.data.executor.livenessObserved.atomicWithSnapshot,false);
- assert.equal(w.seen.statements.filter(text=>/FROM\s+discovery_workflow/i.test(text)).length,1,'the Workflow table is read once, in the snapshot batch');
+ assert.equal(w.seen.statements.filter(text=>/FROM\s+discovery_workflow/i.test(text)&&!/AS s0\b/.test(text)).length,1,'the Workflow table is read once, in the snapshot batch');
  // The next read sees the new record, again as one snapshot.
  const next=await h.get(OPERATIONAL);assert.equal(next.data.executor.instanceId,'wf-B');assert.equal(next.data.executor.series,2);
 }

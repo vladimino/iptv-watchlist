@@ -56,7 +56,7 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
  const scope=createGateReuse({ttlMs:50,now:()=>clock});
  const w=world(scope);
  await readWriterGate(w.env);const first=w.counter.statements;
- assert.ok(first>=3,'the first read is the full gate read');
+ assert.ok(first>=2,'the first read is the full gate read');
  await readWriterGate(w.env);await readWriterGate(w.env);
  assert.equal(w.counter.statements,first,'inside the TTL no gate statement is issued');
  clock+=49;await readWriterGate(w.env);
@@ -175,7 +175,7 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
  await readWriterGate(a.env);
  const before=b.counter.statements;
  await readWriterGate(b.env);
- assert.ok(b.counter.statements-before>=3);
+ assert.ok(b.counter.statements-before>=2);
 }
 
 // 11. AIR-916: the ROUTING and writer reads (the minimum-capability path) keep the marker, fence and baseline fresh but skip the monotonic table inventory and contract version after one positive answer. They never claim an exact version.
@@ -186,7 +186,7 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
  const base=w.counter.statements;
  const first=await readRouteGate(w.env);
  const firstCost=w.counter.statements-base;
- assert.equal(firstCost,3,'the first routing read is inventory + version + marker');
+ assert.equal(firstCost,2,'the first routing read is marker + version');
  assert.ok(Number.isFinite(first.version),'a fresh read reports the exact version');
  const second=await readRouteGate(w.env);
  assert.equal(w.counter.statements-base-firstCost,1,'the next routing read is the marker alone');
@@ -195,7 +195,7 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
  // the EXACT public read is never served from the scope: the contract advancing inside the TTL is seen by it at once (Search backfill and Localization repair pin their moved-state detection on it)
  const before=w.counter.statements;
  const pinned=await readAuthority(w.env);
- assert.equal(w.counter.statements-before,3,'the exact read costs the full three statements even in a warm scope');
+ assert.equal(w.counter.statements-before,2,'the exact read costs marker + version even in a warm scope');
  assert.equal(pinned.version,first.version);
  sqlite(w.file,'UPDATE schema_contract SET version=version+1 WHERE id=1');
  const advanced=await readAuthority(w.env);
@@ -213,14 +213,14 @@ const gateReads=sql=>/film_person_authority|schema_contract|sqlite_master/.test(
  assert.equal(w.counter.statements-mark,1);
  clock+=60000;mark=w.counter.statements;
  await readRouteGate(w.env);
- assert.equal(w.counter.statements-mark,3,'after the TTL the inventory and version are read again');
+ assert.equal(w.counter.statements-mark,2,'after the TTL the marker and version are read again');
  dropGateReuse(w.env);mark=w.counter.statements;
  await readRouteGate(w.env);
- assert.equal(w.counter.statements-mark,3,'after a drop the inventory and version are read again');
+ assert.equal(w.counter.statements-mark,2,'after a drop the marker and version are read again');
  // without a scope nothing is reused
  const plain=world(null);
  const p0=plain.counter.statements;await readAuthority(plain.env);await readAuthority(plain.env);
- assert.equal(plain.counter.statements-p0,6,'no scope: every call reads all three');
+ assert.equal(plain.counter.statements-p0,4,'no scope: every call reads marker + version');
 }
 
 // 12. AIR-916: a low contract version is not kept, and the exact read fails closed on it.

@@ -19,6 +19,11 @@ export const decisionAfterRevalidation=revalidatedDecision;
 const TABLES=['discovery_authority','discovery_cas','discovery_transfer','discovery_lease','discovery_continuation','discovery_status','discovery_checkpoint','discovery_workflow','discovery_observation','discovery_observation_show','discovery_decision','discovery_decision_history','discovery_admission','discovery_segment','discovery_score','discovery_intent'];
 export const DISCOVERY_TABLES=TABLES;
 export const DISCOVERY_INVENTORY_SQL="SELECT CASE WHEN name='published_epg_authority' THEN 'col:finalized_run_id' ELSE name END AS name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window' OR (name='published_epg_authority' AND sql LIKE '%finalized_run_id%'))";
+const NO_SUCH_TABLE=/no such table/i;
+const NO_SUCH_COLUMN=/no such column/i;
+const SIBLINGS=TABLES.filter(name=>name!=='discovery_authority'&&name!=='discovery_transfer');
+// Sibling LIMIT 1 probes prove the sixteen Discovery tables without scanning sqlite_master. A missing sibling throws `no such table` and inventories.
+const MARKER_SQL='SELECT mode, cutover, programme_run_id AS programmeRunId, generation, published_programme_run_id AS publishedProgrammeRunId, (SELECT state FROM discovery_transfer WHERE id=1) AS transferState, (SELECT batches FROM discovery_transfer WHERE id=1) AS transferBatches'+SIBLINGS.map((name,i)=>', (SELECT 1 FROM '+name+' LIMIT 1) AS s'+i).join('')+' FROM discovery_authority WHERE id=1';
 const FENCE_SQL='UPDATE discovery_cas SET ok=changes() WHERE id=1';
 // AIR-687: recognises (never builds) the generation fence statement of a batch; it is a pattern, not a generation bump.
 const GENERATION_FENCE_PATTERN=/^UPDATE discovery_authority SET generation\s*=\s*generation\+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=\?/;
@@ -516,6 +521,28 @@ function withReadSchemaScope(env){
 function rethrowLedgerBudget(error){
  if(error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout')throw error;
 }
+function namesFromPin(extras){
+ const names=[...TABLES];
+ if(extras.windowTable)names.push('projector_window');
+ if(extras.priorityTable)names.push(PRIORITY_TABLE);
+ if(extras.certColumn)names.push('col:finalized_run_id');
+ return names;
+}
+function servePinned(pin,names,numeric){
+ if(!pin||pin.mode!=='d1'||pin.cutover!=='open')throw failed('discovery_unavailable');
+ if(!pin.transferState||!['idle','loading','committed'].includes(pin.transferState))throw failed('discovery_unavailable');
+ const priorityTable=names.includes(PRIORITY_TABLE);
+ const certColumn=priorityTable?names.includes('col:finalized_run_id'):false;
+ return {ready:true,held:false,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:pin.mode,cutover:pin.cutover,version:numeric,generation:Number(pin.generation),programmeRunId:pin.programmeRunId??null,publishedProgrammeRunId:pin.publishedProgrammeRunId??null,transfer:pin.transferState,transferBatches:Number(pin.transferBatches)||0};
+}
+// AIR-903. Optional extras are one bound pragma_table_info SELECT (missing table/column is COUNT 0, never a sqlite_master scan).
+// `-- col:finalized_run_id` keeps the certificate probe interceptable; an unreadable probe still fails the whole gate.
+const OPTIONAL_SQL="SELECT (SELECT COUNT(*) FROM pragma_table_info('projector_window')) AS window_cols,(SELECT COUNT(*) FROM pragma_table_info('discovery_epg_priority')) AS priority_cols,(SELECT COUNT(*) FROM pragma_table_info('published_epg_authority') WHERE name='finalized_run_id') AS cert_col -- col:finalized_run_id";
+async function readOptionalFacts(db,options){
+ ledgerBudgetExpired(options);
+ const row=await one(db,OPTIONAL_SQL);
+ return {windowTable:Number(row?.window_cols)>0,priorityTable:Number(row?.priority_cols)>0,certColumn:Number(row?.cert_col)>0};
+}
 export async function readAuthority(env,options={}){
  const db=database(env);
  // ADR 0162: a missing binding, a missing schema_contract, a contract below 11 and a database without the tables are refused. Only the explicit local stand-in
@@ -525,39 +552,63 @@ export async function readAuthority(env,options={}){
   if(standin)return closed();
   throw failed('discovery_unavailable');
  }
- // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
- // AIR-968: a complete installed inventory and a contract at 11 or later only move FORWARD. Inside an operation-scoped `env.gateReuse` that positive answer is reused for the scope TTL; absent, partial, unknown or failing answers keep nothing. The marker and transfer rows below stay fresh.
- // One sqlite_master scan returns the same names as the previous UNION ALL of two scans, including the synthetic `col:finalized_run_id` certificate fact.
+ // AIR-968: a complete installed schema and a contract at 11 or later only move FORWARD. Inside an operation-scoped `env.gateReuse` that positive answer is reused for the scope TTL; absent, partial, unknown or failing answers keep nothing. The marker and transfer rows below stay fresh.
+ // AIR-903. Producer pins through this function on every Discovery tick. sqlite_master LIKE 'discovery_%' scans the whole catalogue (~1000 rows_read) and fills the 10s window so a Finds GET bound Watchlist pin is refused as watchlist_unavailable. The installed production pin is one bound SELECT (authority PK, transfer fields, LIMIT 1 on each sibling) plus one pragma_table_info extras SELECT and schema_contract. sqlite_master inventories only on `no such table`.
  let names,numeric;
  const reused=peekSchemaFact(env,'discovery_schema');
  if(reused&&reused.installed===true&&Number.isFinite(reused.version)&&reused.version>=11&&Array.isArray(reused.names)){
   names=reused.names;
   numeric=reused.version;
- }else{
   ledgerBudgetExpired(options);
-  try{names=(await many(db,DISCOVERY_INVENTORY_SQL)).map(row=>row.name);}
+  let pin;
+  try{pin=await one(db,MARKER_SQL);}
   catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
-  const installed=TABLES.every(name=>names.includes(name));
-  if(!installed&&names.some(name=>name.startsWith('discovery_')))throw failed('discovery_unavailable');
-  let version;
   ledgerBudgetExpired(options);
-  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
-  catch(error){
-   rethrowLedgerBudget(error);
-   if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return closed();
-   throw failed('discovery_unavailable',error);
-  }
-  numeric=Number(version);
-  if(!installed){
-   if(!standin)throw failed('discovery_unavailable');
-   if(!Number.isFinite(numeric))return {...closed(),version:null};
-   // A contract at 11 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
-   if(numeric>=11)throw failed('discovery_unavailable');
-   return {...closed(),version:numeric};
-  }
-  if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
-  rememberSchemaFact(env,'discovery_schema',{installed:true,version:numeric,names:[...names]});
+  return servePinned(pin,names,numeric);
  }
+ try{
+  ledgerBudgetExpired(options);
+  const pin=await one(db,MARKER_SQL);
+  ledgerBudgetExpired(options);
+  const extras=await readOptionalFacts(db,options);
+  ledgerBudgetExpired(options);
+  let version;
+  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+  catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
+  numeric=Number(version);
+  if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
+  names=namesFromPin(extras);
+  rememberSchemaFact(env,'discovery_schema',{installed:true,version:numeric,names:[...names]});
+  return servePinned(pin,names,numeric);
+ }catch(error){
+  rethrowLedgerBudget(error);
+  if(error?.code==='discovery_unavailable')throw error;
+  if(!NO_SUCH_TABLE.test(String(error?.message||error?.cause?.message||error)))throw failed('discovery_unavailable',error);
+ }
+ // The tables are inventoried only when a Discovery table is absent, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
+ ledgerBudgetExpired(options);
+ try{names=(await many(db,DISCOVERY_INVENTORY_SQL)).map(row=>row.name);}
+ catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
+ const installed=TABLES.every(name=>names.includes(name));
+ if(!installed&&names.some(name=>name.startsWith('discovery_')))throw failed('discovery_unavailable');
+ let version;
+ ledgerBudgetExpired(options);
+ try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+ catch(error){
+  rethrowLedgerBudget(error);
+  if(!installed&&standin&&NO_SUCH_TABLE.test(String(error?.message||error)))return closed();
+  throw failed('discovery_unavailable',error);
+ }
+ numeric=Number(version);
+ if(!installed){
+  if(!standin)throw failed('discovery_unavailable');
+  if(!Number.isFinite(numeric))return {...closed(),version:null};
+  // A contract at 11 or later declares the domain installed: none of its tables is a broken install, not an uninstalled domain.
+  if(numeric>=11)throw failed('discovery_unavailable');
+  return {...closed(),version:numeric};
+ }
+ if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
+ rememberSchemaFact(env,'discovery_schema',{installed:true,version:numeric,names:[...names]});
  let row,transfer;
  ledgerBudgetExpired(options);
  try{
@@ -565,14 +616,11 @@ export async function readAuthority(env,options={}){
   ledgerBudgetExpired(options);
   transfer=await one(db,'SELECT state, batches FROM discovery_transfer WHERE id=1');
  }catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
- // ADR 0162: only mode d1 with cutover open is served. A marker in mode r2 (the migration inserts it) or with cutover held is refused, never read as the R2 objects.
  if(!row||row.mode!=='d1'||row.cutover!=='open')throw failed('discovery_unavailable');
  if(!transfer||!['idle','loading','committed'].includes(transfer.state))throw failed('discovery_unavailable');
- const ready=true,held=false;
- // ADR 0175: `true` the certificate column is present, `false` it is verified absent (today's behaviour). An unreadable inventory is the existing `discovery_unavailable` above.
  const priorityTable=names.includes(PRIORITY_TABLE);
  const certColumn=priorityTable?names.includes('col:finalized_run_id'):false;
- return {ready,held,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:row.mode,cutover:row.cutover,version:numeric,generation:Number(row.generation),programmeRunId:row.programmeRunId??null,publishedProgrammeRunId:row.publishedProgrammeRunId??null,transfer:transfer.state,transferBatches:Number(transfer.batches)||0};
+ return {ready:true,held:false,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:row.mode,cutover:row.cutover,version:numeric,generation:Number(row.generation),programmeRunId:row.programmeRunId??null,publishedProgrammeRunId:row.publishedProgrammeRunId??null,transfer:transfer.state,transferBatches:Number(transfer.batches)||0};
 }
 
 function assertOpen(gate){

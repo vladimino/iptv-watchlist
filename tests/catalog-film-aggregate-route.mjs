@@ -70,7 +70,7 @@ assert.equal(belowBody.aggregate,undefined,'seam on, Film/Person not open: the l
 assert.notEqual(belowBody.film?.predictionUnknown,true);
 
 let markerReads=0;
-const schemaDb=d1Standin(world.dbFile,{onQuery(text){if(String(text).includes('AS marker_rows')&&++markerReads===11)throw new Error('no such table: film_aggregate_schema');}});
+const schemaDb=d1Standin(world.dbFile,{onQuery(text){if(String(text).includes('AS marker_rows')&&++markerReads===11)throw new Error('D1_ERROR: no such column: film_aggregate_schema');}});
 globalThis.catalogFilmAggregateConsumer=true;
 const missedResponse=await bundle.worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/5'),{DB:schemaDb,BUCKET:env.BUCKET},{waitUntil(){}});
 const missed=await missedResponse.json();

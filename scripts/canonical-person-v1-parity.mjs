@@ -1314,7 +1314,7 @@ export const DIAGNOSTIC_VERDICTS=Object.freeze(['non_reproduction','live_transpo
 const SCOPE_CHUNK=500;
 export const SCOPE_LIMITS=Object.freeze({creditRecords:20000,films:10000});
 const chunksOf=count=>Math.ceil(count/SCOPE_CHUNK);
-const SCHEMA_READS=2,AUTHORITY_READS=3,GATE_READS=SCHEMA_READS+AUTHORITY_READS,MARKER_READS=Object.keys(MARKER_SQL).length;
+const SCHEMA_READS=2,AUTHORITY_READS=2,GATE_READS=SCHEMA_READS+AUTHORITY_READS,MARKER_READS=Object.keys(MARKER_SQL).length; // AUTHORITY_READS is bound marker + schema_contract (AIR-903); sqlite_master inventory is only on no-such-table
 const MAX_HOPS=9; // resolvePersonId reads at most maxDepth(8)+1 redirect rows
 // The exact LOGICAL statement count of each phase as a function of the scope shape, and the bounds derived from it. These are ENFORCED before a request is sent (see
 // budgetedBinding and physicalGuard), not only reported. tests/canonical-person-v1-parity.mjs measures a real run equal to the formula.

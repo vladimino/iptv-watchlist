@@ -41,7 +41,7 @@ const read=db=>Authority.routeRead(env(db),'epg/discovery-resolution.json');
 // Memory and query budget at 25000: pages of DECISION_PAGE rows, queries ceil(rows/page)+1 at most, never one SELECT of the table.
 {
  const seen=[];
- const {db,fill}=fresh(0,{onQuery:text=>{if(/FROM discovery_decision/.test(text))seen.push(text);}});
+ const {db,fill}=fresh(0,{onQuery:text=>{if(/FROM discovery_decision/.test(text)&&!/FROM discovery_decision LIMIT 1/.test(text))seen.push(text);}});
  let have=0;
  for(const size of [0,1,999,1000,1001,20000,20001,25000,45000]){
   await fill(size-have,have);have=size;seen.length=0;

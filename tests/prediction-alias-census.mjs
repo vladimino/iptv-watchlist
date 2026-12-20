@@ -84,7 +84,7 @@ for(const link of ['absent','bad']){
 // 4. Non-progress paging.
 {
  const q=asQuery(world());
- const query=async(sql,p)=>{if(/FROM discovery_admission/.test(sql))return [{film_id:'b'},{film_id:'a'}];return q(sql,p);};
+ const query=async(sql,p)=>{if(/FROM discovery_admission/.test(sql)&&!/FROM discovery_admission LIMIT 1/.test(sql))return [{film_id:'b'},{film_id:'a'}];return q(sql,p);};
  await assert.rejects(runCensus({query,budget:{page:2}}),/no progress/);
 }
 // 5. restQuery demands exactly one successful result with zero-write accounting.

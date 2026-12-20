@@ -288,7 +288,7 @@ const faulty=(env,pattern)=>({DB:new Proxy(env.DB,{get(target,prop){if(prop==='p
   flag(w.file,true);
   const base={signal:sig,generation:generationOf(w.file),leaseId:'x',now:clock()};
   assert.equal((await S.consumeSignal(w.env,{...base,universal:false})).reason,'mode_mismatch','mode differing from the pick');
-  sql(w.file,'DROP TRIGGER catalog_enrichment_film_present;');
+  sql(w.file,'DROP TABLE catalog_enrichment_catchup;');
   assert.equal((await S.consumeSignal(w.env,{...base,universal:true})).reason,'universal_malformed','a partial schema is unknown, not legacy');
  }
  flag(w.file,true);
@@ -569,9 +569,9 @@ const enriched=file=>rows(file,'SELECT film_id FROM film_metadata ORDER BY updat
  const first=await drain(w,upstream(),{maxFilms:0});
  assert.equal(first.counts.signals,2);
  assert.equal(probes.length,1,'signal consumption and moot cleanup share the pick proof');
- const plan=sql(w.file,'EXPLAIN QUERY PLAN '+probes[0]+';').stdout;
- assert.equal((plan.match(/SCAN sqlite_master/g)||[]).length,1,plan);
- sql(w.file,tmdbFilm(183)+'DROP TRIGGER catalog_enrichment_film_present;');
+ assert.match(probes[0],/pragma_table_info/);
+ assert.doesNotMatch(probes[0],/FROM sqlite_master/,'the capability pin is pragma_table_info, not a sqlite_master catalogue scan');
+ sql(w.file,tmdbFilm(183)+'DROP TABLE catalog_enrichment_catchup;');
  const next=await drain(w,upstream(),{maxFilms:0});
  assert.deepEqual([next.stop,next.counts.lastError,next.counts.signals],['error_backoff','universal_malformed',0]);
  assert.equal(probes.length,2);
