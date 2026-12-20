@@ -89,6 +89,7 @@
  "prediction-queue-discovery-independence.mjs": 16,
  "prediction-event-visibility-d1.mjs": 16,
  "personal-baseline-import.mjs": 16,
+ "personal-control-import.mjs": 12,
  "d1-migration-window-v76.mjs": 16,
  "view-index-d1-export.mjs": 16,
  "canonical-letterboxd-claim.mjs": 16,

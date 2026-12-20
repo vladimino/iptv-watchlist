@@ -74,6 +74,7 @@ These pages describe maintained operational boundaries under [authorization leve
 - [Letterboxd baseline import (owner approval required)](letterboxd-baseline-import.md)
 - [Personal baseline dry run over a frozen export (ADR 0246 node I3; offline planner, no live mode; producing the export and G2/G3 stay owner-gated)](personal-baseline-dry-run.md)
 - [Personal G2 Stage A: frozen inventory, create-only baseline import package, chunk readback and delta plan (ADR 0246, AIR-902; offline preparation, the L3 import needs its own owner GO)](personal-baseline-import.md)
+- [Personal G2 Stage C: frozen control inventory, create-only import package, chunk readback and delta plan (ADR 0246, AIR-911; offline preparation, the L3 import needs its own owner GO)](personal-control-import.md)
 - [Personal G3 Stage A: delta catch-up, parity and the atomic flip (ADR 0246, AIR-903; offline preparation, the flip needs its own owner L3 GO)](personal-stage-a-cutover.md)
 - [Letterboxd reverse resolve-or-import (retired by AIR-959; stub only)](letterboxd-reverse-resolve.md)
 - [Watchlist unified LID-first admission: source-specific cutover gate, old-writer fence and rollback (dormant; owner authorization required for this source)](watchlist-unified-admission.md)
