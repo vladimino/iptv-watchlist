@@ -304,6 +304,23 @@ The `step.do.bind(step)` call that failed every Producer Workflow instance at it
 
 After a complete Watchlist scan commits a new snapshot version, each new Letterboxd id is resolved by the bounded same-run check of the Diary bridge (the Letterboxd film page and the TMDB movie or TV document of the page's published id must agree, at most three ids per step). The only outcomes are an admitted Film with a verified TMDB identity, written through the existing admission and retention writers (and the proof-gated claim where it applies), or an id kept in a durable pending-admission ledger with its provenance, backoff and a terminal state (every run retries the due rows, including after no-op scans). Since AIR-599 the Diary phase and this step share one retry contract and one attempt count (transport failures are never charged, a 404 is; age never ends a row; terminal only at the cap or by the owner), and the admission batch asserts the Letterboxd Sync epoch ([contract](../reference/integrations/letterboxd-ratings.md#one-retry-contract-for-both-callers-air-599-adr-0207-decision-4b)). A title or year match never admits a Film. A membership commit is not rolled back by a failed admission, and the admission work list lives with the Letterboxd run rather than the EPG checkpoint. A watched or rated mark may explain a removal but is never read as its proven cause.
 
+**Current runtime:** an unresolved id that leaves the current snapshot is marked `superseded` by `removal_enqueue` and is not retried until a later add reopens the row.
+
+**Accepted target ([ADR 0264](../adr/0264-lid-first-pending-survives-leave-and-watchlist-add-keeps-personal-enrichment.md), not current behavior):** leaving the current snapshot does not cancel LID-first pending. `removal_enqueue` stays O3 Ratings enqueue. The ledger row stays `pending` and due on the existing three-per-step pass, including no-op scans. A later re-add is not required. After the Film exists, a Watchlist add observation keeps Catalog Enrichment `personal` / `live` until core is usable. Producer `film_facts` targets stay listed ids; ADR 0241 decision 9 fail-closed stays. No Watchlist edit.
+
+```mermaid
+flowchart TD
+  add["Watchlist add<br/>promotion inserts pending"]
+  leave["Leave current snapshot<br/>removal_enqueue O3 only"]
+  due["dueAdmissions<br/>state pending"]
+  admit["LID-first admit"]
+  live["personal live<br/>until core usable"]
+  add --> due
+  leave --> due
+  due --> admit
+  admit --> live
+```
+
 ### Lid-only admission: the dormant coordinator kind ([ADR 0217](../adr/0217-source-independent-film-admission.md) step 3, AIR-672; **dormant, not live behavior**)
 
 Accepted ADR 0217 lets a verified Letterboxd film with no TMDB movie be admitted as the Film `film:lb:<lid>` through the ADR 0207 coordinator. Step 3 delivers the dormant core: the H1 page proof, the `lid_only` kind under the one key `admission:lid:<lid>`, the symmetric predicates and the immutable proof row `film_lid_admission` (migration `0048`, **not applied**). Nothing calls it from a live path: it runs only at the admission marker `d1` with the table present, H1's rules ship empty (fail closed until the real markup is shown on permitted captures), and the TMDB-proved path is unchanged. Contract: [Letterboxd ratings](../reference/integrations/letterboxd-ratings.md#the-lid-only-page-proof-and-the-lid_only-coordinator-kind-air-672-adr-0217-decisions-2-to-7-delivery-step-3-dormant). Step 5 ([AIR-674](https://trello.com/c/nJmlZeQS), dormant) makes `mergeFilms` move the `film_lid_admission` row to the survivor in the same batch as the redirect: only `film_id` changes, a survivor holding a different admission refuses the merge, and no live merge caller exists.
