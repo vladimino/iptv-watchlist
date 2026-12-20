@@ -1,9 +1,9 @@
 # ADR 0264: LID-first Watchlist pending is not cancelled by leave; a Watchlist add observation keeps personal enrichment live until core is usable
 
-**Status:** Proposed  
-**Original decision date:** pending Product Owner disposition of this record  
-**Recorded at:** 2026-12-20, from `main` `5b801ab0` (contracts and code read at that head; no production write, no Watchlist edit, no S8c). The Product Owner already chose the two product options on 20 December 2026 (keep pending after leave; 0244 option A). This record stays Proposed until the ADR merge gate records an explicit Accept or Reject of ADR 0264.  
-**Approval source:** pending — this PR remains open until the Product Owner records an explicit ADR-specific decision (selected option, date) and the Delivery Controller writes it on the PR  
+**Status:** Accepted  
+**Original decision date:** 2026-12-20 (Product Owner: keep pending after leave; ADR 0244 option A — live personal from a Watchlist add observation until core is usable)  
+**Recorded at:** 2026-12-20, from `main` `5b801ab0` (contracts and code read at that head; no production write, no Watchlist edit, no S8c).  
+**Approval source:** [Product Owner Accept recorded on PR #1758](https://github.com/vladimino/iptv-watchlist/pull/1758#issuecomment-7885976942). Owner decision of 20 December 2026, 12:36 Europe/Madrid, in the Film Admission Project chat. Authorizes the agreed implementation; no production operation.  
 **Related work:** [AIR-974](https://trello.com/c/XAatOgZp) (parent [AIR-775](https://trello.com/c/JrqUlFXd)); [ADR 0186](0186-letterboxd-sync-and-independent-watchlist-authority.md) decision 5; [ADR 0244](0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md) `personal` predicate; [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) decision 9 wording  
 **Supersedes:** None. It **amends** only the clauses listed in decision 5. The original texts of those Accepted records stay as history; the amendment takes effect through the later implementation delivery.  
 **Superseded by:** None
@@ -95,10 +95,11 @@ No runtime code, schema, migration, flag, Scheduled Task, backfill, import, cuto
 
 ## Consequences
 
-- After Acceptance and implementation, an unresolved lid that leaves the current snapshot stays due on the existing three-per-step Watchlist admission pass, including no-op scans. Control lid `3mQy` is in that class.
+- After implementation, an unresolved lid that leaves the current snapshot stays due on the existing three-per-step Watchlist admission pass, including no-op scans. Control lid `3mQy` is in that class.
 - After admit, that Film is `live` for Catalog Enrichment at least until core is usable, even when it is no longer a current Watchlist member and has no EPG availability.
 - Removal remains membership-only (O3). Ratings enqueue still runs. Catalog Film, once admitted, is not deleted.
 - `superseded` on the admission ledger stops being written by leave. Historical leave-superseded rows are reopened as `pending` by the implementation. Identity-inventory `history` for `superseded` remains valid for any leftover historical rows.
+- Leave-superseded rows that stay `pending` (and historical rows the implementation reopens) occupy ADR 0186's `pending` cap. Reopen must not fill the cap and then refuse new Watchlist promotions (`admission_ledger_full`) without a visible, bounded plan. Exact reopen batch shape is engineering.
 - Until implementation is delivered, live Sync still supersedes pending on remove.
 
 ## Recovery and migration boundary
@@ -108,7 +109,7 @@ This record writes no data and changes no runtime. Implementation is a later del
 ## Evidence
 
 - **Product direction:** owner decisions of 20 December 2026 on AIR-974: (1) keep `watchlist_admission_pending` after leave; (2) Watchlist add observation keeps personal / live enrichment until core is usable (0244 A). Durable card: [AIR-974](https://trello.com/c/XAatOgZp).
-- **ADR Accept:** pending the merge-gate owner disposition of this record.
+- **ADR Accept:** [Product Owner Accept](https://github.com/vladimino/iptv-watchlist/pull/1758#issuecomment-7885976942), 2026-12-20, keep pending after leave and 0244 option A.
 - **Binding drop rule:** ADR 0186 decision 5, bullet Superseded; runtime `removal_enqueue` → `supersedeAdmissions`.
 - **Implementation:** not started. This PR is documentation only.
 - **Dated verification:** not recorded. No production admission of the control lid is claimed.

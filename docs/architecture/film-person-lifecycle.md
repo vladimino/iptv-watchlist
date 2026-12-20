@@ -306,7 +306,7 @@ After a complete Watchlist scan commits a new snapshot version, each new Letterb
 
 **Current runtime:** an unresolved id that leaves the current snapshot is marked `superseded` by `removal_enqueue` and is not retried until a later add reopens the row.
 
-**Proposed target ([ADR 0264](../adr/0264-lid-first-pending-survives-leave-and-watchlist-add-keeps-personal-enrichment.md), not current behavior):** leaving the current snapshot does not cancel LID-first pending. `removal_enqueue` stays O3 Ratings enqueue. The ledger row stays `pending` and due on the existing three-per-step pass, including no-op scans. A later re-add is not required. After the Film exists, a Watchlist add observation keeps Catalog Enrichment `personal` / `live` until core is usable. Producer `film_facts` targets stay listed ids; ADR 0241 decision 9 fail-closed stays. No Watchlist edit.
+**Accepted target ([ADR 0264](../adr/0264-lid-first-pending-survives-leave-and-watchlist-add-keeps-personal-enrichment.md), not current behavior):** leaving the current snapshot does not cancel LID-first pending. `removal_enqueue` stays O3 Ratings enqueue. The ledger row stays `pending` and due on the existing three-per-step pass, including no-op scans. A later re-add is not required. After the Film exists, a Watchlist add observation keeps Catalog Enrichment `personal` / `live` until core is usable. Producer `film_facts` targets stay listed ids; ADR 0241 decision 9 fail-closed stays. No Watchlist edit.
 
 ```mermaid
 flowchart TD
