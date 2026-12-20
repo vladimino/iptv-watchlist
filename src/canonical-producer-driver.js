@@ -597,6 +597,7 @@ export async function runDictionaryProducerPass(env,params={}){
 // The retry pass (decision 8): bounded, one owner per result, no scheduler.
 // ---------------------------------------------------------------------------------------------------------------------------------
 // params: the inputs of the CURRENT plan (as `runEpgProducerPass`: runId, at, films, departed, persons, credits, personRows), limit (rows, 1..DUE_LIMIT_MAX), sliceDeadlineMs, prerequisites, now?, clock?, applyOptions?, appliers?, reconcile? (default true).
+// Optional inert owed seams (absent on the live `retryEpgProducerResultsFenced` path): `beforeDue({run})` runs first (the owed stage), `retainOwn(row)` keeps an owed unit out of ordinary due disposition so retry never supersedes it `left_plan` / `source_changed`.
 // Takes the due live results of origin `epg` owned by the unit, decides each with `retryDecision` against the current plan, applies through the same appliers and settles only after write proof. The receipt-owned results are left to the own-origin reconcile,
 // which this call runs once at the end within the same limit. Returns {state:'skipped'} | {state:'invalid_parameters'} | {state:'done'|'stopped', counts, reconcile} | {state:'error', code}. Never throws.
 export async function retryEpgProducerResults(env,params={}){
@@ -606,13 +607,26 @@ export async function retryEpgProducerResults(env,params={}){
   if(typeof params.runId!=='string'||!params.runId||typeof params.at!=='string'||!params.at)return {state:'invalid_parameters',field:'run'};
   if(!(await producerRouteOpen(env)))return {state:'skipped',reason:'film_person_route_not_open'};
   const clock=clockOf(params),now=nowOf(params),t0=clock();
-  const rows=await dueResults(env,{now:now(),limit:params.limit,origin:'epg'});
   const counts={taken:0,settled:0,superseded:0,abandoned:0,deferred:0,updated:0,unchanged:0,other_origin:0,not_proven:0};
+  if(typeof params.beforeDue==='function'&&typeof params.sourceGeneration==='string'&&params.sourceGeneration){
+   const current=await epgRunForGeneration(env,{sourceGeneration:params.sourceGeneration});
+   if(current){
+    const answer=await params.beforeDue({run:current});
+    if(answer?.stop===true)return {state:'stopped',code:answer.code||'unclassified',counts,reconcile:{state:'not_run'}};
+    if(answer?.yield===true)return {state:'done',counts,reconcile:{state:'not_run'}};
+   }
+  }
+  const rows=await dueResults(env,{now:now(),limit:params.limit,origin:'epg'});
   let plan=null,stopCode=null;
   const ctx={origin:'epg',prerequisites:params.prerequisites,appliers:applierOf(params),applyOptions:applyOptionsOf(params),at:params.at};
   for(const row of rows){
    if(clock()-t0>=params.sliceDeadlineMs)break;
    if(row.origin!=='epg'){counts.other_origin++;continue;}
+   if(typeof params.retainOwn==='function'){
+    let keep=false;
+    try{keep=(await params.retainOwn(row))===true;}catch{keep=true;}
+    if(keep){counts.unchanged++;continue;}
+   }
    if(plan===null)plan=await buildEpgPlan(env,params);
    counts.taken++;
    const entry=plan.entries.find(item=>item.kind===row.kind&&item.id===row.unit_id)||null;

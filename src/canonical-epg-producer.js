@@ -50,15 +50,24 @@ export function planEpgUnits({runId,at,films=[],departed=[]}={}){
 // receipt's target and its content digest and must equal the receipt's own (a digest alone does not encode the event, so a receipt of run A would otherwise replay from run B that observed the same facts). null otherwise (no unit, another
 // run, a malformed receipt): the receipts module then treats it as no re-plan (counted retry with backoff, abandoned by attempts or expiry; never abandoned merely because another run is planned). A release-only unit is resolved
 // against the stored Film through `env`; with no `env` or no stored Film it cannot be re-planned (a release never creates a Film).
+// Opt-in no-mint stamp for a non-release film_facts input. `requireExisting` is not content (it is absent from filmFactsDigest), so an
+// old receipt still matches. Live `applyEpgUnits` / `epgReplan` do not stamp unless the caller passes `requireExisting: true` or the plan
+// carries that flag; the Producer Workflow does not. A release never mints and is left alone.
+export function fenceEpgFilmFacts(input){
+ if(!plain(input)||input.release===true)return input;
+ return {...input,requireExisting:true};
+}
+
 export function epgReplan(plan,env){
  const byId=new Map((plan?.units||[]).map(unit=>[unit.id,unit]));
+ const fence=plan?.requireExisting===true;
  return async receipt=>{
   const unit=byId.get(receipt?.target?.id);
   if(!unit||typeof plan?.event!=='string')return null;
   let expected=null;
   try{expected=await producerRequestId({origin:EPG_ORIGIN,event:plan.event,target:receipt.target,digest:receipt.contentDigest});}catch{return null;}
   if(expected!==receipt.requestId)return null;
-  if(!unit.release)return unit.input;
+  if(!unit.release)return fence?fenceEpgFilmFacts(unit.input):unit.input;
   return env?resolveReleaseInput(env,unit.input):null;
  };
 }
@@ -75,9 +84,10 @@ const emptyCounts=()=>({applied:0,noop:0,already:0,unknown:0,failed:0,absent:0,p
 // cursor: index of the next unit (resumable; persist it in the run state). limit: units per call. Returns
 //   {skipped:true, reason:'film_person_route_not_open'}                                      marker not open: one marker read, nothing else;
 //   {skipped:false, cursor, done, counts:{...}, failures:[{id,code}], stoppedBy}       a bounded pass; `done` when every unit was visited; `stoppedBy` is the held code when the pass stopped on it.
-export async function applyEpgUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMIT_DEFAULT,now,policy,onError}={}){
+export async function applyEpgUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMIT_DEFAULT,now,policy,onError,requireExisting}={}){
  if(!plan||!Array.isArray(plan.units)||typeof plan.event!=='string'||!Number.isInteger(cursor)||cursor<0)throw failed('film_person_invalid');
  const cap=epgUnitCap(limit);
+ const fence=requireExisting===true||plan.requireExisting===true;
  // One marker read through the adapter's own gate: an empty pass at a non-open marker costs exactly that read.
  if(!(await producerRouteOpen(env)))return {skipped:true,reason:'film_person_route_not_open',cursor,done:false,counts:emptyCounts(),failures:[]};
  const counts=emptyCounts(),failures=[];
@@ -90,7 +100,7 @@ export async function applyEpgUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMIT_DEFA
     // A release never creates a Film and never rewrites one: it is resolved against the STORED Film row (its own contract version and updated_at, no identity or title), so only membership and the revision change. No stored row: nothing to release.
     input=await resolveReleaseInput(env,unit.input);
     if(!input){counts.absent++;continue;}
-   }
+   }else if(fence)input=fenceEpgFilmFacts(input);
    const outcome=await applyFilmFacts(env,{origin:EPG_ORIGIN,event:plan.event,input,...(now?{now}:{}),...(policy?{policy}:{})});
    // ADR 0214 decision 13 (AIR-633): the writer's per-field outcome counts of an EPG unit (these callers are undeclared, so refusals such as attributed_kept or hold are the evidence); the key exists only when the writer reported any
    {const measured=outcome.state==='noop'?outcome.provenance:outcome.already===true?null:outcome.result?.provenance;if(measured)counts.provenance=sumProvenance(counts.provenance||{refusals:{}},measured);} // a refusal-only no-op reports its pre-plan refusals; an already-applied replay counts nothing
@@ -111,7 +121,8 @@ export async function applyEpgUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMIT_DEFA
 }
 
 // E2: the producer's own receipts only, at most the adapter's inline bound per call. `plan` supplies the re-plan of THIS run; a receipt of an earlier run is then abandoned `producer_source_changed` or backs off, never replayed.
-export async function reconcileEpg(env,{plan,limit,now,policy}={}){
+export async function reconcileEpg(env,{plan,limit,now,policy,requireExisting}={}){
+ if(requireExisting===true&&plan)plan={...plan,requireExisting:true};
  const operations=new Map([[FILM_FACTS_OPERATION,filmFactsOperation({replan:epgReplan(plan,env),...(now?{now}:{})})]]);
  return reconcileOwnOrigin(env,{origin:EPG_ORIGIN,operations,...(limit!==undefined?{limit}:{}),...(now?{now}:{}),...(policy?{policy}:{})});
 }
