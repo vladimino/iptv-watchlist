@@ -24,6 +24,9 @@ const now = () => AT;
 const sha = O3.operatorSha256();
 assert.match(sha, /^[0-9a-f]{64}$/);
 assert.notEqual(sha, V1.operatorSha256());
+const proof = O3.proofSha256();
+assert.match(proof, /^[0-9a-f]{64}$/);
+assert.notEqual(proof, sha);
 const exec = (file, statements) => { const result = sqliteSync(['-bail', file], {input: 'PRAGMA foreign_keys=ON;\n' + statements, encoding: 'utf8', maxBuffer: 1 << 28}); if (result.status !== 0) throw new Error(result.stderr); };
 const reason = async (promise, expected) => { try { await promise; } catch (error) { assert.equal(error.reason, expected, String(error.reason) + ' ' + String(error.stack).slice(0, 500)); return error; } assert.fail('expected ' + expected); };
 const LA = s => 'person:actor/' + s, LD = s => 'person:director/' + s, TA = n => 'person:tmdb_actor/' + n, TD = n => 'person:tmdb_director/' + n;
@@ -74,7 +77,7 @@ const world = () => { const copy = file.replace(/\.sqlite$/, '-o3-' + (copies++)
 const READY = O3.CONSUMERS.map(item => ({...item, ready: true}));
 const BUDGET = 100000;
 const measured = {};
-const plan = (copy, extra = {}) => O3.preflight({live: d1Standin(copy), retained: retained(), o2, workDir: path.join(tmp('wc'), 'wc'), statementBudget: BUDGET, consumers: READY, now, sleep: async () => {}, pins: {tree: TREE, commit: 'b'.repeat(40)}, ...extra});
+const plan = (copy, extra = {}) => O3.preflight({live: d1Standin(copy), retained: retained(), o2, workDir: path.join(tmp('wc'), 'wc'), statementBudget: BUDGET, consumers: READY, now, sleep: async () => {}, pins: {proofSha256: proof}, ...extra});
 const revision = (copy, kind, id) => Number(sql(copy, `SELECT COALESCE((SELECT revision FROM canonical_revision WHERE kind='${kind}' AND id='${id}'),0) r`)[0].r);
 const authority = copy => sql(copy, 'SELECT mode,generation FROM canonical_person_authority')[0];
 const claims = copy => JSON.stringify(sql(copy, 'SELECT scheme,value,person_id,revision FROM person_key_claim ORDER BY scheme,value'));
@@ -120,7 +123,7 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
 {
   const copy = world();
   const status = await O3.execute('status', {binding: d1Standin(copy)});
-  assert.deepEqual([status.writes, status.authority.mode, status.authority.generation, status.operatorSha256], [false, 'legacy', 0, sha]);
+  assert.deepEqual([status.writes, status.authority.mode, status.authority.generation, status.operatorSha256, status.proofSha256], [false, 'legacy', 0, sha, proof]);
   const before = fs.readFileSync(copy);
   const out = await plan(copy, {consumers: undefined});
   assert.ok(before.equals(fs.readFileSync(copy)), 'preflight writes nothing to the live database');
@@ -128,7 +131,9 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
   assert.equal(out.plan.validation.ok, true);
   assert.equal(out.plan.parity.passed, true);
   assert.equal(out.plan.consumers.ready, true);
-  assert.equal(out.plan.tree, TREE);
+  assert.equal(out.plan.proofSha256, proof);
+  assert.equal(out.plan.tree, undefined);
+  assert.equal(out.plan.contract, 'canonical-person-o3-plan/2');
   assert.ok(out.plan.budget.spent > 0 && out.plan.budget.spent <= BUDGET);
   measured.quiet = out.plan.budget.spent;
   assert.equal(out.planSha256, crypto.createHash('sha256').update(stableJson(out.plan)).digest('hex'));
@@ -154,20 +159,44 @@ const holderOf = (copy, recordId) => sql(copy, `SELECT person_id FROM person_rec
   const planFile = path.join(tmp('pf'), 'plan.json'), emptyState = tmp('o2e');
   for (const name of ['baseline.json', 'facts.json']) fs.copyFileSync(path.join(stateDir, name), path.join(emptyState, name));
   fs.writeFileSync(path.join(emptyState, 'facts.json'), JSON.stringify({records: [], externalIds: [], aliases: [], credits: []}));
-  const params = {operatorSha256: sha, tree: TREE, retainedDir: retain, acceptedEvidenceSha256: accepted, reportFile: report, approvedOperatorSha256: V1.operatorSha256(), approvedTree: TREE, stateDir: emptyState, workDir: path.join(tmp('wc'), 'wc'), planFile, statementBudget: BUDGET};
-  const probe = (over = {}) => () => ({tree: TREE, commit: 'b'.repeat(40), clean: true, ...over});
-  await reason(O3.execute('preflight', {binding: d1Standin(copy), params, now, gitProbe: probe()}), 'o3_o2_state_mismatch');
+  const params = {operatorSha256: sha, proofSha256: proof, retainedDir: retain, acceptedEvidenceSha256: accepted, reportFile: report, approvedOperatorSha256: V1.operatorSha256(), approvedTree: TREE, stateDir: emptyState, workDir: path.join(tmp('wc'), 'wc'), planFile, statementBudget: BUDGET};
+  await reason(O3.execute('preflight', {binding: d1Standin(copy), params, now}), 'o3_o2_state_mismatch');
   assert.equal(fs.existsSync(planFile), false);
-  // the executable is pinned: the operator digest, the tree and a clean worktree
-  await reason(O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir}, now, gitProbe: probe({tree: 'c'.repeat(40)})}), 'tree_mismatch');
-  await reason(O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir}, now, gitProbe: probe({clean: false})}), 'worktree_not_clean');
-  await reason(O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir, operatorSha256: '0'.repeat(64)}, now, gitProbe: probe()}), 'operator_sha256_mismatch');
-  const good = await O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir}, now, gitProbe: probe(), consumers: READY});
+  // the executable is pinned: the operator digest and the SQL/proof-input digest. The whole tree is not a pin.
+  await reason(O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir, proofSha256: '0'.repeat(64)}, now}), 'proof_sha256_mismatch');
+  await reason(O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir, operatorSha256: '0'.repeat(64)}, now}), 'operator_sha256_mismatch');
+  const good = await O3.execute('preflight', {binding: d1Standin(copy), params: {...params, stateDir}, now, consumers: READY});
   assert.equal(JSON.parse(fs.readFileSync(planFile, 'utf8')).planSha256, good.planSha256);
   assert.equal((fs.statSync(planFile).mode & 0o777), 0o600);
-  // a plan runs only from the tree that produced it
-  await reason(O3.execute('cutover', {binding: d1Standin(copy), params: {operatorSha256: sha, tree: 'd'.repeat(40), at: AT, planFile, planSha256: good.planSha256}, consumers: READY, gitProbe: probe({tree: 'd'.repeat(40)})}), 'o3_plan_tree_mismatch');
+  assert.equal(good.plan.proofSha256, proof);
+  // a plan runs only against the proof inputs that produced it
+  const drifted = structuredClone(good.plan); drifted.proofSha256 = 'd'.repeat(64);
+  const driftedSha = crypto.createHash('sha256').update(stableJson(drifted)).digest('hex');
+  fs.writeFileSync(planFile, JSON.stringify({plan: drifted, planSha256: driftedSha}));
+  await reason(O3.execute('cutover', {binding: d1Standin(copy), params: {operatorSha256: sha, proofSha256: proof, at: AT, planFile, planSha256: driftedSha}, consumers: READY}), 'o3_plan_proof_mismatch');
+  fs.writeFileSync(planFile, JSON.stringify({plan: good.plan, planSha256: good.planSha256}));
   assert.deepEqual(authority(copy), {mode: 'legacy', generation: 0});
+}
+
+// ---- proof inputs: an unrelated file is outside the digest; a proof-input byte change is not ----
+{
+  const files = O3.proofInputFiles();
+  assert.ok(files.includes('scripts/canonical-person-o3-production.mjs'));
+  assert.ok(files.includes('scripts/canonical-person-v1-parity.mjs'));
+  assert.ok(files.includes('src/canonical-person-reader.js'));
+  assert.ok(files.some(name => name.startsWith('migrations/') && name.endsWith('.sql')));
+  assert.equal(files.includes('src/watchlist-d1.js'), false);
+  assert.equal(files.includes('src/letterboxd-diary-identity.js'), false);
+  const root = tmp('proof');
+  for (const rel of files) {
+    fs.mkdirSync(path.join(root, path.dirname(rel)), {recursive: true});
+    fs.copyFileSync(rel, path.join(root, rel));
+  }
+  assert.equal(O3.proofSha256({root}), proof);
+  fs.writeFileSync(path.join(root, 'unrelated-later-merge.txt'), 'not a proof input\n');
+  assert.equal(O3.proofSha256({root}), proof, 'an unrelated file does not change the proof digest');
+  fs.appendFileSync(path.join(root, 'src/canonical-person-reader.js'), '\n');
+  assert.notEqual(O3.proofSha256({root}), proof, 'a proof-input byte change refuses');
 }
 
 // ---- natural writes after V1: closure, scoped S8, complete grounding, then the one-batch CAS flips the mode and creates no claim ----
@@ -432,10 +461,10 @@ for (const [tag, change] of [['count', copy => exec(copy, `INSERT INTO person_re
   const foreign = structuredClone(out.plan); foreign.operatorSha256 = '0'.repeat(64);
   const foreignSha = crypto.createHash('sha256').update(stableJson(foreign)).digest('hex');
   await reason(O3.cutover({binding: d1Standin(copy), plan: foreign, planSha256: foreignSha, at: AT, consumers: READY}), 'o3_plan_operator_mismatch');
-  const treeless = structuredClone(out.plan); treeless.tree = null;
-  await reason(O3.cutover({binding: d1Standin(copy), plan: treeless, planSha256: crypto.createHash('sha256').update(stableJson(treeless)).digest('hex'), at: AT, consumers: READY}), 'o3_plan_invalid');
+  const proofless = structuredClone(out.plan); proofless.proofSha256 = null;
+  await reason(O3.cutover({binding: d1Standin(copy), plan: proofless, planSha256: crypto.createHash('sha256').update(stableJson(proofless)).digest('hex'), at: AT, consumers: READY}), 'o3_plan_invalid');
   assert.deepEqual(authority(copy), {mode: 'legacy', generation: 0});
-  await reason(O3.execute('cutover', {binding: d1Standin(copy), params: {operatorSha256: '0'.repeat(64), tree: TREE}, gitProbe: () => ({tree: TREE, commit: 'b'.repeat(40), clean: true})}), 'operator_sha256_mismatch');
+  await reason(O3.execute('cutover', {binding: d1Standin(copy), params: {operatorSha256: '0'.repeat(64), proofSha256: proof}}), 'operator_sha256_mismatch');
   assert.equal(artifactDigest(), originalDigest);
 }
 // a validation failure on the working copy (a claim the derived map does not explain, written past the writers) stops before any plan
@@ -451,18 +480,20 @@ for (const [tag, change] of [['count', copy => exec(copy, `INSERT INTO person_re
   const P = (...args) => O3.parseArgs(['node', 'o3', ...args]);
   assert.deepEqual(P().report, {configured: false, writes: false, writeState: 'none'});
   assert.throws(() => P('--target', 'other'), error => error.reason === 'target_invalid');
-  assert.throws(() => P('--cutover', '--target', 'iptv', '--confirm', 'rollback', '--operator-sha256', sha, '--tree', TREE, '--at', AT, '--plan-file', '/x', '--plan-sha256', 'a'.repeat(64)), error => error.reason === 'confirm');
+  assert.throws(() => P('--cutover', '--target', 'iptv', '--confirm', 'rollback', '--operator-sha256', sha, '--proof-sha256', proof, '--at', AT, '--plan-file', '/x', '--plan-sha256', 'a'.repeat(64)), error => error.reason === 'confirm');
   assert.throws(() => P('--status', '--target', 'iptv', '--at', AT), error => error.reason === 'usage', 'read commands take no write options');
   assert.throws(() => P('--preflight', '--target', 'iptv'), error => error.reason === 'usage');
-  assert.throws(() => P('--rollback', '--target', 'iptv', '--confirm', 'rollback', '--operator-sha256', sha, '--at', AT, '--expected-generation', '1'), error => error.reason === 'usage', 'a write names the tree');
-  assert.deepEqual(P('--rollback', '--target', 'iptv', '--confirm', 'rollback', '--operator-sha256', sha, '--tree', TREE, '--at', AT, '--expected-generation', '1').params, {operatorSha256: sha, tree: TREE, at: AT, expectedGeneration: 1});
-  const pre = ['--preflight', '--target', 'iptv', '--operator-sha256', sha, '--tree', TREE, '--retained-dir', '/r', '--accepted-evidence-sha256', 'a'.repeat(64), '--report-file', '/p', '--approved-operator-sha256', 'b'.repeat(64), '--approved-tree', TREE, '--state-dir', '/s', '--work-dir', '/w', '--plan-file', '/f'];
+  assert.throws(() => P('--rollback', '--target', 'iptv', '--confirm', 'rollback', '--operator-sha256', sha, '--at', AT, '--expected-generation', '1'), error => error.reason === 'usage', 'a write names the proof digest');
+  assert.throws(() => P('--rollback', '--target', 'iptv', '--confirm', 'rollback', '--operator-sha256', sha, '--tree', TREE, '--proof-sha256', proof, '--at', AT, '--expected-generation', '1'), error => error.reason === 'usage', 'the whole tree is not an O3 pin');
+  assert.deepEqual(P('--rollback', '--target', 'iptv', '--confirm', 'rollback', '--operator-sha256', sha, '--proof-sha256', proof, '--at', AT, '--expected-generation', '1').params, {operatorSha256: sha, proofSha256: proof, at: AT, expectedGeneration: 1});
+  const pre = ['--preflight', '--target', 'iptv', '--operator-sha256', sha, '--proof-sha256', proof, '--retained-dir', '/r', '--accepted-evidence-sha256', 'a'.repeat(64), '--report-file', '/p', '--approved-operator-sha256', 'b'.repeat(64), '--approved-tree', TREE, '--state-dir', '/s', '--work-dir', '/w', '--plan-file', '/f'];
   assert.throws(() => P(...pre), error => error.reason === 'usage', 'the statement budget is mandatory');
   assert.throws(() => P(...pre, '--statement-budget', '0'), error => error.reason === 'usage');
   assert.equal(P(...pre, '--statement-budget', '5000').params.statementBudget, 5000);
   const cli = await O3.runCanonicalPersonO3Production({argv: ['node', 'o3', '--status', '--target', 'iptv'], deps: {binding: d1Standin(world())}});
   assert.equal(cli.exit, 0);
   assert.equal(cli.result.consumers.ready, true);
+  assert.equal(cli.result.proofSha256, proof);
 }
 
 console.log('canonical-person-o3-production: ok', JSON.stringify({measuredLogicalStatements: measured}));

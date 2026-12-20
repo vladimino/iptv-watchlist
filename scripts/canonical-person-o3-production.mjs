@@ -2,10 +2,11 @@
 // Owner-only operator of Canonical Person O3 (AIR-764, ADR 0236 decision 11 steps 6-7, ADR 0242, ADR 0253): the atomic authority
 // transition. O3 flips ONE marker, canonical_person_authority.mode legacy -> canonical (generation +1), creates no claim (ADR 0242:
 // claims are already a derived shadow) and pauses no writer. DORMANT until the owner's operation-specific GO: merging this file
-// authorizes no production read or write. Every command except --status names --operator-sha256 (this exact file) and --tree (the clean
-// committed tree it runs from, checked by the V1 git probe); a write also needs --confirm <command> and --at <ISO time>.
+// authorizes no production read or write. Every command except --status names --operator-sha256 (this exact file) and --proof-sha256 (the
+// SQL and proof-input files this run executes: the operator import graph and the migration chain). A later unrelated merge does not
+// change that digest. A write also needs --confirm <command> and --at <ISO time>.
 //
-//   --status     strictly read-only: the authority marker, the operator pin and the consumer readiness registry.
+//   --status     strictly read-only: the authority marker, the operator pin, the proof-input pin and the consumer readiness registry.
 //   --preflight  strictly read-only on production, within the approved --statement-budget (logical statements, enforced at the binding):
 //                verifies the retained V1 artifact against the Controller-accepted evidence anchor, binds the supplied O2 state to the
 //                manifest (both file digests and the baseline watermark), copies the artifact to a private working copy, follows the
@@ -13,7 +14,7 @@
 //                real S7 reader and resolves every key of the delta closure (old AND new side of each refresh, every touched key) against S8,
 //                and grounds that closure live with complete observation. A fence that moved meanwhile is followed again (bounded rounds).
 //                It writes a plan naming the validated watermark: the Person/Film revision fingerprint, the markers, the per-table counts
-//                and the authority generation, bound to the operator digest and the tree.
+//                and the authority generation, bound to the operator digest and the proof-input digest.
 //   --cutover    ONE D1 batch: CAS on the authority (legacy, the planned generation), on the validated revision fingerprint (count and sum
 //                per kind: every revision writer only inserts 1 or increments, none deletes or lowers a row, so equal count+sum means no
 //                revision moved; pinned by the test over the writer inventory), on every other marker and every captured table count, then
@@ -35,7 +36,7 @@ import {createD1Adapter} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {pacedFetch,readFacts,readSnapshot,runValidation} from './canonical-person-o2-production.mjs';
-import {EXTRACT_TABLES,counted,defaultGitProbe,fenceDiff,ground,loadO2State,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
+import {EXTRACT_TABLES,counted,fenceDiff,ground,loadO2State,readFence,readLegacyInput,readOnlyFetch,replayHolder} from './canonical-person-v1-parity.mjs';
 import {RetainedRefusal,currentCompatibility,discardWorkingCopy,openWorkingCopy,refreshWorkingCopy} from './canonical-person-v1-retained.mjs';
 import {d1Standin} from '../tests/d1-standin.mjs';
 import {nativeKeyOf,stableJson,validKey} from '../src/canonical-person-key.js';
@@ -48,7 +49,51 @@ const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const OPERATOR_PATH=path.join(ROOT,'scripts/canonical-person-o3-production.mjs');
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 export const operatorSha256=(bytes=fs.readFileSync(OPERATOR_PATH))=>sha256(bytes);
-export const O3_CONTRACT='canonical-person-o3-plan/1';
+export const O3_CONTRACT='canonical-person-o3-plan/2';
+const LOCAL_FROM=/\b(?:import|export)\b[^;]*?\bfrom\s+['"]([^'"]+)['"]/g;
+const LOCAL_SIDE=/\bimport\s+['"]([^'"]+)['"]/g;
+const LOCAL_DYNAMIC=/\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
+function localSpecs(text){
+ const specs=[];
+ for(const match of text.matchAll(LOCAL_FROM))specs.push(match[1]);
+ for(const match of text.matchAll(LOCAL_SIDE))specs.push(match[1]);
+ for(const match of text.matchAll(LOCAL_DYNAMIC))specs.push(match[1]);
+ return specs.filter(spec=>spec.startsWith('.'));
+}
+function resolveLocal(fromRel,spec){
+ const resolved=path.normalize(path.join(path.dirname(fromRel),spec));
+ if(resolved.startsWith('..'))throw stop('proof_input_unreadable',{path:resolved});
+ return resolved;
+}
+// The files this operator actually executes: its local import graph, plus every numbered migration the compatibility replica applies.
+export function proofInputFiles({root=ROOT}={}){
+ const seen=new Set(),queue=['scripts/canonical-person-o3-production.mjs'];
+ while(queue.length){
+  const rel=queue.shift();
+  if(seen.has(rel))continue;
+  const abs=path.join(root,rel);
+  let text;
+  try{text=fs.readFileSync(abs,'utf8');}catch{throw stop('proof_input_unreadable',{path:rel});}
+  seen.add(rel);
+  for(const spec of localSpecs(text))queue.push(resolveLocal(rel,spec));
+ }
+ const migrations=path.join(root,'migrations');
+ let names;
+ try{names=fs.readdirSync(migrations).filter(name=>/^\d{4}_.+\.sql$/.test(name)).sort();}
+ catch{throw stop('proof_input_unreadable',{path:'migrations'});}
+ if(!names.length)throw stop('proof_input_unreadable',{path:'migrations'});
+ for(const name of names)seen.add(path.join('migrations',name));
+ return [...seen].sort();
+}
+export function proofSha256({root=ROOT,files=proofInputFiles({root})}={}){
+ const hash=createHash('sha256');
+ for(const rel of files){
+  let bytes;
+  try{bytes=fs.readFileSync(path.join(root,rel));}catch{throw stop('proof_input_unreadable',{path:rel});}
+  hash.update(rel+'\0'+sha256(bytes)+'\0');
+ }
+ return hash.digest('hex');
+}
 export const DEFAULT_MAX_ROUNDS=3;
 const stop=(reason,details)=>new OperatorStop(reason,1,details);
 const HEX64=/^[0-9a-f]{64}$/,HEX40=/^[0-9a-f]{40}$/,ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/;
@@ -297,7 +342,7 @@ export async function preflight({live,retained,o2,workDir,statementBudget,consum
    const personAuthority=fence.markers.personAuthority?.[0];
    if(!personAuthority||personAuthority.mode!=='legacy'||Number(personAuthority.generation)!==authority.generation)throw stop('o3_authority_moved');
    const plan={
-    contract:O3_CONTRACT,operatorSha256:operatorSha256(),tree:pins.tree??null,commit:pins.commit??null,
+    contract:O3_CONTRACT,operatorSha256:operatorSha256(),proofSha256:pins.proofSha256??null,
     retained:{evidenceSha256:working.evidenceSha256,manifestBodySha256:working.manifestBodySha256,fileSha256:working.fileSha256},
     o2:{baselineFileSha256:o2.baselineFileSha256,factsFileSha256:o2.factsFileSha256},
     authority:{mode:'legacy',generation:authority.generation},
@@ -318,7 +363,8 @@ function validatePlan(plan,planSha256){
  if(!HEX64.test(planSha256||'')||sha256(stableJson(plan))!==planSha256)throw stop('o3_plan_digest_mismatch');
  if(plan?.contract!==O3_CONTRACT)throw stop('o3_plan_contract_incompatible');
  if(plan.operatorSha256!==operatorSha256())throw stop('o3_plan_operator_mismatch');
- if(!HEX40.test(plan.tree||''))throw stop('o3_plan_invalid',{field:'tree'});
+ if(!HEX64.test(plan.proofSha256||''))throw stop('o3_plan_invalid',{field:'proofSha256'});
+ if(plan.proofSha256!==proofSha256())throw stop('o3_plan_proof_mismatch',{plan:plan.proofSha256,running:proofSha256()});
  if(plan.authority?.mode!=='legacy'||!Number.isSafeInteger(plan.authority?.generation))throw stop('o3_plan_invalid',{field:'authority'});
  if(plan.validation?.ok!==true||plan.parity?.passed!==true||plan.grounding?.failures!==0||plan.grounding?.complete!==true)throw stop('o3_plan_invalid',{field:'validation'});
  for(const spec of EXTRACT_TABLES)if(!Number.isSafeInteger(plan.validated?.counts?.[spec.name]))throw stop('o3_plan_invalid',{field:'counts'});
@@ -357,20 +403,20 @@ export async function rollback({binding,expectedGeneration,at,ctx={track:()=>{}}
  return {operation:'rollback',writes:true,writeState:'committed',operatorSha256:operatorSha256(),authority};
 }
 
-// The executable this operation runs is the agreed one: this file by digest and the whole committed tree (scripts, src, migrations, tests: every imported proof module) clean at the
-// named tree, by the same git probe the V1 runner pins its run with. A plan is bound to the tree that produced it and a write runs only from that tree.
-function executablePins(params,gitProbe){
+// The executable this operation runs is the agreed one: this file by digest, and the SQL/proof inputs it executes by digest. The whole
+// main tree and commit are not pins: an unrelated later merge must not invalidate an approved run. A plan is bound to the proof digest
+// that produced it and a write runs only against that digest.
+function executablePins(params){
  if(params.operatorSha256!==operatorSha256())throw stop('operator_sha256_mismatch');
- const probe=gitProbe();
- if(!probe||probe.tree!==params.tree)throw stop('tree_mismatch',{expected:params.tree,actual:probe?.tree??null});
- if(!probe.clean)throw stop('worktree_not_clean');
- return {tree:probe.tree,commit:probe.commit};
+ const proof=proofSha256();
+ if(params.proofSha256!==proof)throw stop('proof_sha256_mismatch',{expected:params.proofSha256,actual:proof});
+ return {proofSha256:proof};
 }
-export async function execute(command,{binding,params={},ctx={track:()=>{}},now=()=>new Date().toISOString(),sleep,consumers=CONSUMERS,migrationsDir,gitProbe=defaultGitProbe,replay,resolveKey}={}){
+export async function execute(command,{binding,params={},ctx={track:()=>{}},now=()=>new Date().toISOString(),sleep,consumers=CONSUMERS,migrationsDir,replay,resolveKey}={}){
  if(command==='status'){
-  return {operation:'status',writes:false,writeState:'none',operatorSha256:operatorSha256(),authority:await readAuthority(binding),consumers:consumerReadiness(consumers)};
+  return {operation:'status',writes:false,writeState:'none',operatorSha256:operatorSha256(),proofSha256:proofSha256(),authority:await readAuthority(binding),consumers:consumerReadiness(consumers)};
  }
- const pins=executablePins(params,gitProbe);
+ const pins=executablePins(params);
  if(command==='preflight'){
   const expected={approved:{operatorSha256:params.approvedOperatorSha256,tree:params.approvedTree},consumer:await currentCompatibility({migrationsDir})};
   const out=await preflight({live:binding,retained:{dir:params.retainedDir,acceptedEvidenceSha256:params.acceptedEvidenceSha256,reportFile:params.reportFile,expected},o2:loadO2State(params.stateDir),workDir:params.workDir,statementBudget:params.statementBudget,consumers,now,sleep,pins,...(replay?{replay}:{}),...(resolveKey?{resolveKey}:{})});
@@ -383,7 +429,7 @@ export async function execute(command,{binding,params={},ctx={track:()=>{}},now=
  if(command==='cutover'){
   let saved;try{saved=JSON.parse(fs.readFileSync(params.planFile,'utf8'));}catch{throw stop('o3_plan_unreadable');}
   if(saved.planSha256!==params.planSha256)throw stop('o3_plan_digest_mismatch');
-  if(saved.plan?.tree!==pins.tree)throw stop('o3_plan_tree_mismatch',{plan:saved.plan?.tree??null,running:pins.tree});
+  if(saved.plan?.proofSha256!==pins.proofSha256)throw stop('o3_plan_proof_mismatch',{plan:saved.plan?.proofSha256??null,running:pins.proofSha256});
   return cutover({binding,plan:saved.plan,planSha256:params.planSha256,at:params.at,consumers,ctx});
  }
  if(command==='rollback')return rollback({binding,expectedGeneration:params.expectedGeneration,at:params.at,ctx});
@@ -391,10 +437,10 @@ export async function execute(command,{binding,params={},ctx={track:()=>{}},now=
 }
 
 // ---- arguments ----
-const OPTIONS={'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--at':'at','--plan-file':'planFile','--plan-sha256':'planSha256','--expected-generation':'expectedGeneration',
- '--retained-dir':'retainedDir','--accepted-evidence-sha256':'acceptedEvidenceSha256','--report-file':'reportFile','--approved-operator-sha256':'approvedOperatorSha256','--approved-tree':'approvedTree','--state-dir':'stateDir','--work-dir':'workDir','--tree':'tree','--statement-budget':'statementBudget'};
+const OPTIONS={'--target':'target','--confirm':'confirm','--operator-sha256':'operatorSha256','--proof-sha256':'proofSha256','--at':'at','--plan-file':'planFile','--plan-sha256':'planSha256','--expected-generation':'expectedGeneration',
+ '--retained-dir':'retainedDir','--accepted-evidence-sha256':'acceptedEvidenceSha256','--report-file':'reportFile','--approved-operator-sha256':'approvedOperatorSha256','--approved-tree':'approvedTree','--state-dir':'stateDir','--work-dir':'workDir','--statement-budget':'statementBudget'};
 const COMMANDS=['--status','--preflight','--cutover','--rollback'];
-const ALLOWED={status:[],preflight:['operatorSha256','tree','retainedDir','acceptedEvidenceSha256','reportFile','approvedOperatorSha256','approvedTree','stateDir','workDir','planFile','statementBudget'],cutover:['confirm','operatorSha256','tree','at','planFile','planSha256'],rollback:['confirm','operatorSha256','tree','at','expectedGeneration']};
+const ALLOWED={status:[],preflight:['operatorSha256','proofSha256','retainedDir','acceptedEvidenceSha256','reportFile','approvedOperatorSha256','approvedTree','stateDir','workDir','planFile','statementBudget'],cutover:['confirm','operatorSha256','proofSha256','at','planFile','planSha256'],rollback:['confirm','operatorSha256','proofSha256','at','expectedGeneration']};
 export function parseArgs(argv){
  const usage=()=>{throw new OperatorStop('usage',2);};
  const args=argv.slice(2);
@@ -420,10 +466,10 @@ export function parseArgs(argv){
  const params={...rest};
  if(command==='preflight'){
   for(const key of ALLOWED.preflight)if(params[key]===undefined)usage();
-  if(!HEX64.test(params.operatorSha256)||!HEX64.test(params.acceptedEvidenceSha256)||!HEX64.test(params.approvedOperatorSha256)||!HEX40.test(params.approvedTree)||!/^[1-9]\d*$/.test(params.statementBudget))usage();
+  if(!HEX64.test(params.operatorSha256)||!HEX64.test(params.proofSha256)||!HEX64.test(params.acceptedEvidenceSha256)||!HEX64.test(params.approvedOperatorSha256)||!HEX40.test(params.approvedTree)||!/^[1-9]\d*$/.test(params.statementBudget))usage();
   params.statementBudget=Number(params.statementBudget);
  }
- if(command!=='status'&&!HEX40.test(params.tree||''))usage();
+ if(command!=='status'&&!HEX64.test(params.proofSha256||''))usage();
  if(command==='cutover'||command==='rollback'){
   if(params.confirm!==command)throw new OperatorStop('confirm',2);
   if(!HEX64.test(params.operatorSha256||'')||!ISO.test(params.at||''))usage();
@@ -455,7 +501,7 @@ export async function runCanonicalPersonO3Production({argv=process.argv,env=proc
    if(described.uuid!==PRODUCTION_DATABASE_ID||described.name!==PRODUCTION_DATABASE_NAME)throw stop('target_identity_mismatch');
    binding=exactBinding(createPublishedBinding(trackProductionWrites(adapter,{writeState:'none'})),adapter);
   }
-  const result=await execute(parsed.command,{binding,params:parsed.params,ctx,now:deps?.now,sleep:deps?.sleep,consumers:deps?.consumers,migrationsDir:deps?.migrationsDir,gitProbe:deps?.gitProbe});
+  const result=await execute(parsed.command,{binding,params:parsed.params,ctx,now:deps?.now,sleep:deps?.sleep,consumers:deps?.consumers,migrationsDir:deps?.migrationsDir});
   return {exit:0,result};
  }catch(error){
   const stopError=normalize(error);
