@@ -157,6 +157,16 @@ await second;
 run('stopLiveRefresh()');
 
 resetTraffic();
+run('state.startedOnly=true');
+const startedRefresh=run('runLiveRefresh()');
+await untilIdle();
+await startedRefresh;
+assert.equal(calls.filter(url=>url==='/api/catalog/available').length,0,'started=1 does not GET Finds');
+assert.ok(calls.includes('/api/programme'));
+assert.ok(calls.includes('/api/started'));
+run('state.startedOnly=false;stopLiveRefresh()');
+
+resetTraffic();
 document.hidden=false;
 run('startLiveRefresh()');
 const tick=timer.fn;

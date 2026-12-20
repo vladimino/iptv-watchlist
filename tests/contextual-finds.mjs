@@ -98,8 +98,8 @@ set(`state.query='обычное'`);assert.deepEqual(finds(credited),['tmdb_30']
 // Without a confirmed identity, a person filter still leaves no find. A catalog credit id is not a match.
 reset();set(`state.directors='lb_director/1'`);assert.deepEqual(finds(credited),[]);
 reset();set(`state.actors='tmdb_actor/2'`);assert.deepEqual(finds(credited),[],'not even a catalog credit with the same id');
-reset();set(`state.startedOnly=true`);assert.deepEqual(finds(catalog),[]);
-reset();set(`state.viewing='rewatch'`);assert.deepEqual(finds(catalog),[]);
+reset();set(`state.startedOnly=true`);assert.deepEqual(finds(catalog),[]);assert.equal(vm.runInContext('findsWatchlistBlocked()',ui),true);
+reset();set(`state.viewing='rewatch'`);assert.deepEqual(finds(catalog),[]);assert.equal(vm.runInContext('findsWatchlistBlocked()',ui),true);
 reset();set(`state.viewing='new'`);assert.deepEqual(finds(catalog),baseline(catalog),'«Новые» keeps every unrated find');
 
 // Ranking: mechanics and moods above genres, then predictedRating → probability4Plus → urgency.

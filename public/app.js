@@ -628,6 +628,7 @@ function restoreUrl(){
  updateFacetOptions();
  for(const key of ['directors','actors']){const input=$('#'+key+'-input');const known=report?.people?.[key]?.find(person=>person.id===state[key]);input.value=known?.name||state[key]||'';input.setAttribute('aria-expanded','false');input.removeAttribute('aria-activedescendant');$('#'+key+'-options').hidden=true;}
  render();urlRestoring=false;
+ ensureFindsCatalog();
 }
 let films = [];
 let eventCursor=null,eventLoading=false,eventLoadingMore=false,activityShownCount=0;const loadedEvents=new Map();
@@ -1989,6 +1990,9 @@ function findsContext(){
  return {valid:validYear&&validRuntime,query:searchTokens(state.query),scopes:activeSearchScopes(state.searchScopes),genres:new Set(state.genres),genreKeys:findsGenreKeys(state.genres),mechanics:new Set(state.mechanics),moods:new Set(state.moods),execution:Object.fromEntries(EXECUTION_FILTERS.map(dimension=>[dimension.id,new Set(state.execution[dimension.id]||[])])),from:state.from,to:state.to,maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,minActualRating:state.minActualRating,viewing:state.viewing,startedOnly:state.startedOnly,lastChanceOnly:state.lastChanceOnly,person,people:person?findsPersonView():null};
 }
 function findsContextActive(context){return !!context&&(context.query.tokens.length>0||context.genres.size>0||context.mechanics.size>0||context.moods.size>0||Object.values(context.execution).some(selected=>selected.size)||context.from!==1900||context.to!==MAX_YEAR||context.maxRuntime!==null||context.minPrediction!==null||context.minProbability!==null||context.minActualRating!==null||context.lastChanceOnly||context.viewing!=='any'||context.startedOnly||context.person);}
+// Watchlist-only filters already yield no find (no find is started, rewatched or rated). The started list is programme + started + view, not Finds.
+function findsWatchlistBlocked(context=findsContext()){return !context.valid||context.startedOnly||context.viewing==='rewatch'||context.minActualRating!==null;}
+function ensureFindsCatalog(){if(!programmeReady||findsWatchlistBlocked()||findsSource.ready||findsLoading)return;return loadCatalog();}
 // Genres are matched by canonical key, not by label: the watchlist carries the Letterboxd labels mapped by GENRE_MAP («Криминал»,
 // «Фантастика», «Исторический»), the catalog carries the TMDB ru-RU names («криминал», «фантастика», «история»). FINDS_GENRE_KEYS is a
 // copy of PROFILE_GENRE_ALIASES in src/domain/prediction-compatibility.js (a test keeps them equal); a name outside it matches only the
@@ -2017,7 +2021,7 @@ function findsSearchRank(film,context){
 function findsPersonHit(film,context){return !!context?.people?.ready&&context.people.ids.has(String(film.id));}
 function findsMatchesContext(film,context,now,scope){
  if(!context)return true;
- if(!context.valid||context.startedOnly||context.viewing==='rewatch'||context.minActualRating!==null)return false;
+ if(findsWatchlistBlocked(context))return false;
  if(context.person&&!findsPersonHit(film,context))return false;
  const p=film.prediction,facets=findsFacets(film),year=Number(film.year),runtime=Number(film.runtime);
  if(context.minPrediction!==null&&!(p.predictedRating>=context.minPrediction))return false;
@@ -2451,7 +2455,7 @@ function renderFinds(now=nowMs()){
  const person=context.people,blocked=!context.valid||context.startedOnly||context.viewing==='rewatch';
  const shown=!!(person?.active&&findsFresh()&&!blocked);
  const pending=shown&&person.pending;
- const catalogUnavailable=findsSource.error&&!findsSource.ready;
+ const catalogUnavailable=findsSource.error&&!findsSource.ready&&!findsWatchlistBlocked(context);
  const status=catalogUnavailable?'<p class="finds-person-status" role="alert">Каталог сейчас недоступен. Это не пустой список.</p>':!shown?'':person.reason==='checking'?'<p class="finds-person-status" role="status">Проверяем фильмы этого человека…</p>':person.reason==='error'?'<p class="finds-person-status" role="alert">Не удалось проверить фильмы этого человека. Список watchlist не изменён.</p>':person.reason==='refused'?'<p class="finds-person-status" role="status">Связь этого человека с каталогом не подтверждена. Список watchlist не изменён.</p>':person.ready&&list.length===0?'<p class="finds-person-status" role="status">В «Находках» нет подходящих фильмов этого человека. Список watchlist не изменён.</p>':'';
  // A re-render replaces the buttons; keyboard focus on a mark or undo button is put back on its replacement.
  const active=document.activeElement,refocus=active?.dataset?.findsWatched?`[data-finds-watched="${active.dataset.findsWatched}"]`:active?.dataset?.findsUndo?`[data-finds-undo="${active.dataset.findsUndo}"]`:null;
@@ -2482,6 +2486,7 @@ async function fetchUserRead(url,{signal}={}){
 function loadCatalog(){return heavyTurn('catalog',signal=>loadCatalogNow(signal));}
 async function loadCatalogNow(signal){
  if(findsLoading)return 'busy';
+ if(findsWatchlistBlocked()){renderFinds();return true;}
  findsLoading=true;
  try{
   const response=await fetchUserRead('/api/catalog/available',{signal});
@@ -2542,7 +2547,7 @@ function render(){
   noteTimeView(valid?visible:[]);
   return {period:state.period,query:state.query,genres:[...state.genres],mechanics:[...state.mechanics],moods:[...state.moods],years:[state.from,state.to],maxRuntime:state.maxRuntime,minPrediction:state.minPrediction,minProbability:state.minProbability,minActualRating:state.minActualRating,films:visible.map(f=>({id:f.id,title:f.title,year:f.year,shows:periodShows(f)}))};
 }
-function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.minActualRating=null;state.includeUnscheduled=false;$('#include-unscheduled').checked=false;state.startedOnly=false;$('#started-only').checked=false;state.lastChanceOnly=false;$('#last-chance-only').checked=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();}
+function reset(){state.shortlistMode='available';state.viewing='any';state.minPrediction=null;state.minProbability=null;state.minActualRating=null;state.includeUnscheduled=false;$('#include-unscheduled').checked=false;state.startedOnly=false;$('#started-only').checked=false;state.lastChanceOnly=false;$('#last-chance-only').checked=false;for(const key of ['directors','actors']){state[key]='';$('#'+key+'-input').value='';$('#'+key+'-options').hidden=true;$('#'+key+'-input').setAttribute('aria-expanded','false');}state.period='all';state.sort='personal';state.sortExplicit=false;state.query='';state.searchScopes=defaultSearchScopes();state.genres.clear();state.mechanics.clear();state.moods.clear();state.channels.clear();for(const selected of Object.values(state.execution))selected.clear();closeFacet();state.from=1900;state.to=MAX_YEAR;state.maxRuntime=null;$('#year-from').value=1900;$('#year-to').value=MAX_YEAR;$('#runtime-max').value='';for(const selector of ['#genres input','#mechanics input','#moods input','#execution input'])document.querySelectorAll(selector).forEach(i=>i.checked=false);render();ensureFindsCatalog();}
 function applyFilters(input){
  if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('Expected a filters object');
  if(input.includeUnscheduled!==undefined&&typeof input.includeUnscheduled!=='boolean')throw new Error('Invalid watchlist scope');
@@ -2572,7 +2577,9 @@ function applyFilters(input){
  document.querySelectorAll('#genres input').forEach(i=>i.checked=state.genres.has(i.value));
  document.querySelectorAll('#mechanics input').forEach(i=>i.checked=state.mechanics.has(i.value));
  document.querySelectorAll('#moods input').forEach(i=>i.checked=state.moods.has(i.value));
- return render();
+ const result=render();
+ ensureFindsCatalog();
+ return result;
 }
 const LIVE_REFRESH_MS=60000;
 let programmeKey='',programmeSeen=false,programmeReady=false,programmeLoading=false;
@@ -2756,12 +2763,12 @@ function bindControls(){
  controlsReady=true;
  window.addEventListener('popstate',onHistoryNavigation);
  $('#include-unscheduled').addEventListener('change',e=>{state.includeUnscheduled=e.target.checked;render();});
- $('#started-only').addEventListener('change',e=>{state.startedOnly=e.target.checked;render();});
+ $('#started-only').addEventListener('change',e=>{state.startedOnly=e.target.checked;render();ensureFindsCatalog();});
  $('#last-chance-only').addEventListener('change',e=>{state.lastChanceOnly=e.target.checked;render();});
- document.querySelectorAll('[data-viewing]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.viewing=b.dataset.viewing;render();}}));
+ document.querySelectorAll('[data-viewing]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.viewing=b.dataset.viewing;render();ensureFindsCatalog();}}));
  document.querySelectorAll('[data-min-prediction]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minPrediction=b.dataset.minPrediction==='any'?null:Number(b.dataset.minPrediction);render();}}));
   document.querySelectorAll('[data-min-probability]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minProbability=b.dataset.minProbability==='any'?null:Number(b.dataset.minProbability);render();}}));
- document.querySelectorAll('[data-min-actual-rating]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minActualRating=b.dataset.minActualRating==='any'?null:Number(b.dataset.minActualRating);render();}}));
+ document.querySelectorAll('[data-min-actual-rating]').forEach(b=>b.addEventListener('click',()=>{if(!b.disabled){state.minActualRating=b.dataset.minActualRating==='any'?null:Number(b.dataset.minActualRating);render();ensureFindsCatalog();}}));
  $('#progress-retry').addEventListener('click',()=>loadStarted());
  // AIR-541: the neutral film shell's retry asks for the same film again; it never turns "cannot read" into "absent".
  $('#film-screen-retry')?.addEventListener('click',()=>{const id=filmScreen||'';if(id&&acceptsTypedDetail(id))ensureTypedFilm(id,{refresh:true});else loadProgramme({quiet:true});});

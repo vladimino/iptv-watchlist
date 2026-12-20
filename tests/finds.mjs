@@ -260,6 +260,32 @@ assert.equal(await run('loadCatalog()',null),false);
 assert.equal(nodes['#finds'].hidden,false,'an unavailable catalog is shown, not hidden as empty');
 assert.match(nodes['#finds-cards'].innerHTML,/Каталог сейчас недоступен/);
 assert.equal(shown(),0);
+// Watchlist-only filters already yield no find: do not GET /api/catalog/available and do not paint its 503 as a Finds banner on the started list.
+{
+ let catalogGets=0;
+ ui.fetch=async()=>{catalogGets++;return {ok:false,status:503,headers:{get(){return null;}},json:async()=>({error:'The catalog is not readable right now',code:'discovery_unavailable'})};};
+ vm.runInContext("state.startedOnly=true;findsLoading=false;findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false};report={runId:'G1',films:[]};",ui);
+ assert.equal(await run('loadCatalog()',null),true);
+ assert.equal(catalogGets,0,'started=1 does not GET /api/catalog/available');
+ assert.equal(nodes['#finds'].hidden,true,'the Finds section stays hidden: this is not an empty Finds list');
+ assert.doesNotMatch(nodes['#finds-cards'].innerHTML||'',/Каталог сейчас недоступен/);
+ vm.runInContext("state.startedOnly=false;state.viewing='rewatch';",ui);
+ assert.equal(await run('loadCatalog()',null),true);
+ assert.equal(catalogGets,0,'Пересмотр does not GET the catalog');
+ vm.runInContext("state.viewing='any';state.minActualRating=4;",ui);
+ assert.equal(await run('loadCatalog()',null),true);
+ assert.equal(catalogGets,0,'Моя оценка does not GET the catalog');
+ vm.runInContext("state.minActualRating=null;findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:true};renderFinds(now);",ui);
+ assert.match(nodes['#finds-cards'].innerHTML,/Каталог сейчас недоступен/,'an unblocked failed load still names unavailability');
+ vm.runInContext("state.startedOnly=true;renderFinds(now);",ui);
+ assert.doesNotMatch(nodes['#finds-cards'].innerHTML||'',/Каталог сейчас недоступен/,'started=1 does not show the Finds catalog banner');
+ assert.equal(nodes['#finds'].hidden,true);
+ vm.runInContext("state.startedOnly=false;programmeReady=true;findsLoading=false;findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false};",ui);
+ assert.equal(await run('ensureFindsCatalog()',null),false,'clearing the filter requests the catalog');
+ assert.equal(catalogGets,1);
+ vm.runInContext('state.startedOnly=false;state.viewing="any";state.minActualRating=null;findsLoading=false;',ui);
+}
+assert.match(app,/if\(findsWatchlistBlocked\(\)\)\{renderFinds\(\);return true;\}/,'the catalog loader returns before fetchUserRead when Finds is watchlist-blocked');
 // One Retry-After on 503 is retried once; a later 200 is success.
 let userReads=0;
 const retryFetch=async()=>{
