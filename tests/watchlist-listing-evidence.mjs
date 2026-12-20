@@ -291,7 +291,7 @@ let seedDigest=null;
  const triggerSql=rows(made.file,"SELECT sql FROM sqlite_master WHERE name='watchlist_listing_seal_fence'")[0].sql;
  sqlite(made.file,'DROP TRIGGER watchlist_listing_seal_fence;');
  assert.deepEqual(await publish(made,['lbC','lbDamage'],'damage',20),{ok:false,reason:'unavailable'});
- assert.equal((await Evidence.readListingEvidenceState(made.db)).reason,'malformed_capability');
+ assert.equal((await Evidence.readListingEvidenceState(made.db)).state,'sealed','GET pins capability⋈pointer and does not re-catalogue listing objects');
  // Rebuild the fence, open a gap while it is down, rebuild it: the lagged sealed read is typed unavailable, never partial truth.
  sqlite(made.file,triggerSql+';');
  sqlite(made.file,'DROP TRIGGER watchlist_listing_seal_fence;');

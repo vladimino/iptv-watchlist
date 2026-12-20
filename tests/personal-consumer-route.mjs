@@ -4,9 +4,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {world,sql,rows,one,claimSql,clock,obs,STAMP} from './personal-facts-support.mjs';
+import {d1Standin} from './d1-standin.mjs';
 import {writeObservation} from '../src/personal-facts.js';
 import {LISTING_SQL} from './personal-g1-numbered.mjs';
 import {findsPersonalRoute,filmPagePersonalRoute,attachViewPersonalRoute,footerPersonalRoute,freezePersonalRoute,resolveConsumerItems} from '../src/personal-consumer-route.js';
+import {LISTING_CATALOGUE_SQL} from '../src/watchlist-d1.js';
+import {LISTING_PIN_SQL} from '../src/watchlist-listing-evidence.js';
 
 const tick=clock();
 const OPEN_FILM_PERSON="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;";
@@ -83,6 +86,33 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
 }
 
 {
+ const listingCatalogue=sql=>/sqlite_master/i.test(sql)&&/watchlist_listing_/i.test(sql);
+ const writes=sql=>/^\s*(INSERT|UPDATE|DELETE|REPLACE)\b/i.test(sql);
+ const w=openWorld(['film:new','film:rated','film:listed']);
+ sql(w.file,claimSql('film:new','tmdb','101')+claimSql('film:rated','tmdb','102')+claimSql('film:listed','tmdb','103'));
+ sealListing(w,{evidence:['tmdb:103']});
+ const catalog={tmdb_101:catalogFilm('tmdb_101',101),tmdb_102:catalogFilm('tmdb_102',102),tmdb_103:catalogFilm('tmdb_103',103)};
+ const findsSeen=[];
+ w.env.DB=d1Standin(w.file,{onQuery:text=>findsSeen.push(text)});
+ const found=await findsPersonalRoute(w.env,catalog);
+ assert.equal(found.state,'ok');
+ assert.equal(found.excluded.has('tmdb_103'),true);
+ assert.equal(findsSeen.some(listingCatalogue),false,'GET Finds does not scan sqlite_master for listing objects');
+ assert.equal(findsSeen.some(sql=>sql.includes(LISTING_CATALOGUE_SQL)),false);
+ assert.ok(findsSeen.some(sql=>sql===LISTING_PIN_SQL||sql.includes(LISTING_PIN_SQL)),'GET Finds pins capability⋈pointer');
+ assert.ok(findsSeen.some(sql=>/watchlist_listing_evidence WHERE source_key IN/i.test(sql)),'everListed IN remains');
+ assert.equal(findsSeen.some(writes),false,'GET Finds listing pin is write-free');
+ const viewSeen=[];
+ w.env.DB=d1Standin(w.file,{onQuery:text=>viewSeen.push(text)});
+ const view=await attachViewPersonalRoute(w.env,{tmdb_101:{actualRating:5,watched:true},tmdb_103:{actualRating:1}});
+ assert.equal(view.state,'ok');
+ assert.equal(viewSeen.some(listingCatalogue),false,'GET view attach does not scan sqlite_master for listing objects');
+ assert.equal(viewSeen.some(sql=>sql.includes(LISTING_CATALOGUE_SQL)),false);
+ assert.equal(viewSeen.some(sql=>/watchlist_listing_evidence WHERE source_key IN/i.test(sql)),false,'view attach does not page everListed');
+ assert.equal(viewSeen.some(writes),false,'GET view attach is write-free');
+}
+
+{
  const moved=openWorld(['film:a']);
  sql(moved.file,claimSql('film:a','tmdb','101')+"UPDATE personal_stage SET state='held',generation=2 WHERE stage='A';");
  sealListing(moved);
@@ -111,7 +141,11 @@ const catalogFilm=(id,tmdbId)=>({id,tmdbId:String(tmdbId),canonicalIdentity:'tmd
   assert.ok(!/personal_fact|personal_stage/.test(text),file+' does not name Personal tables');
  }
  assert.ok(fs.readFileSync('src/worker.js','utf8').includes('catalogConsumed'),'legacy Finds readers stay for the later retirement');
- assert.equal(fs.readFileSync('src/worker.js','utf8').includes('paintFacts'),false,'derivedViewIndex does not overlay every personal_fact row');
+ const worker=fs.readFileSync('src/worker.js','utf8');
+ assert.equal(worker.includes('paintFacts'),false,'derivedViewIndex does not overlay every personal_fact row');
+ assert.equal(worker.includes('LISTING_CATALOGUE_SQL'),false);
+ assert.equal(/sqlite_master[\s\S]{0,200}watchlist_listing_/.test(worker),false,'derivedViewIndex does not catalogue listing objects');
+ assert.ok(worker.includes('findsPersonalRoute'),'GET catalog/available uses the Finds consumer route');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('personal-consumers.js'));
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('watchlist-listing-evidence.js'));
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
