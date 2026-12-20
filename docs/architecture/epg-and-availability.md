@@ -85,6 +85,19 @@ Retention and display are separate from hot processing ([EPG horizons](../refere
 
 **Historical executor-recovery design.** Under the shared reliability contract ([ADR 0089](../adr/0089-shared-orchestration-reliability-contract.md), Accepted), an EPG executor publishes at most once per Europe/Madrid date after 17:00 local time. The "not activated" wording is the state before the 8 November cutover linked above. A failure before the D1 pointer switch leaves the earlier generation published; after a lost response, reading the pointer decides whether this run is already published. Mirror repair writes R2 mirrors only from the currently published D1 generation. Publication may queue Discovery's fenced intent as a fast path, but not in one transaction with the pointer switch; Discovery's `ensure` reconstructs the intent from the published generation if it is missing, and EPG never waits for it. The flowchart above is unchanged; the executor is drawn on the [scheduling page](scheduling-and-orchestration.md#proposed-cloudflare-executors-and-shared-recovery). Contract: [orchestration reliability](../reference/orchestration-reliability.md#epg).
 
+## Proposed: Finds carry-over between the pin and the replay ([ADR 0265](../adr/0265-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md), Proposed; not current behavior)
+
+**Current (observed 20 Dec 2026):** the pin switches the Finds readers to the new run at once; its discovery slots are empty until replay after the certificate, so `GET /api/catalog/available` can return no films ([evidence](../evidence/discovery/air-976-pin-empties-finds-2026-12-20.md)). **Target:** while the pinned run has not replayed, the readers add the rows of the last replayed run that are not occupied in the pinned run; the carry-over ends when the pinned run's replay is complete. No write, no second pointer.
+
+```mermaid
+flowchart LR
+    pin["Pointer moves to run B"] --> read["Finds / catalogFilms read"]
+    read --> own["B discovery rows (always)"]
+    read --> check{"B replay complete?"}
+    check -->|no| carry["plus rows of last replayed run A<br/>whose channel and start are not occupied in B"]
+    check -->|yes| only["B only"]
+```
+
 ## Completed programme read ([ADR 0142](../adr/0142-epg-owned-generation-addressed-discovery-slots.md), stage 4a)
 
 The published programme has two reads. The **sealed read** (`PublishedEpg.readDocument`) returns the document the EPG sync stored; it is internal to publication (staging, the publish commit, the watchlist part, membership checks). The **completed read** (`PublishedEpg.readCompletedProgramme`, and `readDocumentAt` for the `programme` kind) adds the rows Discovery assigned to the run (`published_epg_show.basis = 'discovery'`) with one statement: each member's `shows` are completed and sorted by `(start, channelId)` with `availableUntil` recomputed, and the Films of the run that are not members are listed in the additive `catalogFilms` (identity and shows only; no Film data yet). With no assigned row the completed programme equals the sealed document. Assigned rows never change `published_epg_authority.generation`, the members or the watchlist document, so the existing generation check around a read still proves the sealed part, and every Discovery writer changes the assigned rows of an observation in one transaction.
