@@ -1,6 +1,6 @@
-// AIR-953 / ADR 0241 decision 9, S8b. Offline proof on the real migration chain that the S8a owed-admission handoff works INSIDE the Producer pass:
+// AIR-953 / ADR 0241 decision 9, S8b, remaining inert work AIR-975. Offline proof on the real migration chain that the S8a owed-admission handoff works INSIDE the Producer pass:
 // every scenario drives runEpgProducerPass (the production-shaped entrypoint) with the inert owedAdmissionGate as its `beforePassComplete`. Nothing here is wired
-// into the Worker; the last assertions pin that.
+// into the Worker; the last assertions pin that. AIR-975 adds ordinary-plan-to-owed: a listed missing-owner plan unit, with requireExisting injected through params.appliers (live applyEpgUnits is unchanged), becomes the durable owed unit.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,7 +16,12 @@ const H=await load('canonical-producer-admission-handoff.js');
 const {generationOrder}=await load('canonical-producer-fence.js');
 const {runEpgProducerPass,readCanonicalFreshness,buildEpgPlan}=D;
 const {drainEpgReceipts}=await load('canonical-producer-workflow.js');
+const {applyEpgUnits}=await load('canonical-epg-producer.js');
 const {owedAdmissionGate,retainOwedUnit,owedClassifier}=G;
+const fencedFilm=async(env,args)=>{
+ const units=(args.plan?.units||[]).map(unit=>unit.release===true?unit:{...unit,input:{...unit.input,requireExisting:true}});
+ return applyEpgUnits(env,{...args,plan:{...args.plan,units}});
+};
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-air953-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -80,6 +85,14 @@ async function untilDone(run,{max=12,progress}={}){
   if(result.state!=='partial')return {result,attempts:i+1};
  }
  throw new Error('AIR-953: the stage did not finish within '+max+' continuations');
+}
+// A fenced ordinary plan unit is strike-eligible (`film_person_precondition`). The first two strikes end the step with no result row; the third writes the durable open unit. Continue through `struck` so the gate can see it.
+async function untilPlanDone(file,options,{max=16}={}){
+ for(let i=0;i<max;i++){
+  const result=await pass(file,options);
+  if(result.state!=='partial'&&result.state!=='struck')return result;
+ }
+ throw new Error('AIR-975: the fenced plan did not finish within '+max+' continuations');
 }
 
 // 1. Missing owner, Discovery source: durable owed -> unified admission -> original facts -> settled once, composed with the ordinary receipt drain.
@@ -673,6 +686,48 @@ async function rolled({year=1986,mutate=null,films=[],hook=null}={}){
  assert.equal(done.openAtCompletion,0);
  assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1986);
  assert.equal((await readCanonicalFreshness(envOf(file),{publishedGeneration:GEN2})).freshness,'current');
+}
+
+// 21. AIR-975 ordinary-plan-to-owed. Listed missing-owner on the EPG plan, requireExisting injected (not live applyEpgUnits): ordinary refusal, durable owed, original facts, settle once. Sibling with a Film stays ordinary. Unresolved raw lid is not a unit.
+{
+ const file=fresh();
+ store(file,'44',{year:1944});
+ sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:22',1,'"+AT+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:22','tmdb','22',1,0);");
+ const facts=title=>({film:{contractVersion:1,originalTitle:title}});
+ const options={
+  listed:['tmdb_44','tmdb_22','unresolved-lid'],
+  films:[{id:'film:tmdb:22',facts:facts('Plan 22')},{id:'film:tmdb:44',facts:facts('Plan 44')}],
+  extra:{appliers:{film:fencedFilm}},
+ };
+ const result=await untilPlanDone(file,options);
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.equal(rows(file,"SELECT year FROM film_metadata WHERE film_id='film:tmdb:44'")[0].year,1944);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE operation='film_facts' AND state='applied' AND target_id='film:tmdb:44'"),1);
+ const owed=rows(file,"SELECT * FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:44' AND state='settled'")[0];
+ assert.equal(await H.isOwedUnit(envOf(file),owed),true);
+ assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:22'"),1);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:22' AND code='film_person_precondition'"),0);
+ assert.equal(n(file,"SELECT COUNT(*) FROM canonical_producer_unit_result WHERE unit_id='unresolved-lid'"),0);
+ noReceipts(file);
+}
+{
+ const file=fresh();
+ const result=await untilPlanDone(file,{films:[{id:'film:tmdb:900',facts:{film:{contractVersion:1,originalTitle:'EPG only'}}}],extra:{appliers:{film:fencedFilm}}});
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:900'"),0);
+ const epgOnly=rows(file,"SELECT * FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:900' ORDER BY pass_no DESC")[0];
+ assert.equal(epgOnly.code,'film_person_precondition');
+ assert.equal(await H.isOwedUnit(envOf(file),epgOnly),false,'EPG-only ownerless stays an ordinary refusal');
+}
+{
+ const file=fresh();
+ const result=await untilPlanDone(file,{listed:['tmdb_10750'],films:[{id:'film:tmdb:10750',facts:{film:{contractVersion:1,originalTitle:'Listed'}}}],extra:{appliers:{film:fencedFilm}}});
+ assert.equal(result.state,'complete',JSON.stringify(result));
+ assert.equal(result.openAtCompletion,1);
+ assert.equal(n(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:10750'"),0);
+ const row=rows(file,"SELECT * FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:10750' AND state='open'")[0];
+ assert.equal(await H.isOwedUnit(envOf(file),row),true,'listed missing-owner ordinary refusal becomes the owed unit');
+ noReceipts(file);
 }
 
 // 14. Inert: the Worker, the workflow and the Discovery sweep do not import the stage or the handoff; the pass without the gate is unchanged.

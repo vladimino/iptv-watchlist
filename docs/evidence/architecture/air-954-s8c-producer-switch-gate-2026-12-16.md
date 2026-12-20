@@ -2,7 +2,9 @@
 
 16 Dec 2026. Read-only. This page separates **observed facts** (live reads and static code reading) from **proposed** implementation and acceptance steps. **Nothing was activated, run, reset, superseded or written.** This page and its merge authorize no production operation; the switch is one bounded owner-approved plan with the holdpoints below, and each production operation inside it keeps its existing authorization boundary.
 
-Card: https://trello.com/c/SiHxLAFZ. Builds on [AIR-949 S8a](air-949-s8a-owed-admission-handoff-2026-12-15.md) and [AIR-953 S8b](air-953-s8b-owed-admission-producer-integration-2026-12-16.md); the inert envelope is in the [owed admission runbook](../../runbooks/canonical-producer-owed-admission.md).
+**Successor (20 Dec 2026):** AIR-954 closed as TV-admission, not the Producer switch. Remaining inert code and the operation GO live on [AIR-975](https://trello.com/c/N5U8HWb9). The dated observations below are unchanged.
+
+Card: https://trello.com/c/SiHxLAFZ (historical). Builds on [AIR-949 S8a](air-949-s8a-owed-admission-handoff-2026-12-15.md) and [AIR-953 S8b](air-953-s8b-owed-admission-producer-integration-2026-12-16.md); the inert envelope is in the [owed admission runbook](../../runbooks/canonical-producer-owed-admission.md).
 
 ## Part 1 — Observed facts
 
@@ -36,7 +38,7 @@ Other `film_facts` producers (dictionary, external ids, metadata sync, catalog e
 
 ### Static finding: the S8b stage does not yet compose with a fenced ordinary plan
 
-`owedAdmissionGate` adds every live `film_facts` target of the run to `liveTargets` (`src/canonical-producer-owed-stage.js`, around lines 111–116) and excludes them from both selections; the resume classifier recognizes only the owed digest. The driver executes the ordinary plan units first, writes durable failures with the ordinary plan digest, and only then calls `beforePassComplete`; `film_person_precondition` is strike-eligible. Once the old writer cannot mint (`requireExisting: true`), a listed Watchlist movie with no Film leaves a live **ordinary** `film_facts` result, which the stage would neither select nor resume. The S8b scenarios exercised an empty or covered plan and so did not reach this path. This is an integration gap to fix in AIR-954 within the reviewed S8b mechanism; no new queue or authority.
+`owedAdmissionGate` adds every live `film_facts` target of the run to `liveTargets` (`src/canonical-producer-owed-stage.js`, around lines 111–116) and excludes them from both selections; the resume classifier recognizes only the owed digest. The driver executes the ordinary plan units first, writes durable failures with the ordinary plan digest, and only then calls `beforePassComplete`; `film_person_precondition` is strike-eligible. Once the old writer cannot mint (`requireExisting: true`), a listed Watchlist movie with no Film leaves a live **ordinary** `film_facts` result, which the stage would neither select nor resume. The S8b scenarios exercised an empty or covered plan and so did not reach this path. This is an integration gap to fix on AIR-975 within the reviewed S8b mechanism; no new queue or authority.
 
 ## Part 2 — Proposed implementation and acceptance (not done)
 
