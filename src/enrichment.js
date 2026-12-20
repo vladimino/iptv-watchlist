@@ -2796,15 +2796,11 @@ function footerMetadataProjection(metadata){
 // When a d1 authority owns a fact, its overlay drops that fact from every R2 entry and lays the D1 value over it, so the R2 copy is not kept at all
 // (prediction facts while predictions are d1; watched, rating and watchlist while ratings are ready). The authority is read again after the overlays:
 // one that moved in between fails the read (the index is then unknown, never counted from a half-dropped copy).
-async function footerViewIndex(env,documents){
+async function footerViewIndex(env){
  // ADR 0183 / AIR-558: the index is always derived from D1 and the raw object is never read. The authority is checked again after the read.
- // AIR-903. With programme / catalog / watchlist documents, overlay PK IN of those keys (same as Finds and
- // GET /api/enrichment/view). Without documents, or without production viewItems, keep derivedViewIndex for
- // the unit tests that call this helper alone. GET writes nothing.
- const viewItems=typeof RatingsD1!=='undefined'&&typeof RatingsD1.viewItems==='function'&&RatingsD1.viewItems.length?RatingsD1.viewItems:null;
- const derived=documents&&viewItems&&typeof overlayFindsRatings==='function'
-  ?await overlayFindsRatings(env,{catalog:documents.catalog,programme:documents.report,watchlist:documents.watchlist,metadata:{}},{})
-  :await derivedViewIndex(env,{moodFacet:null});
+ // Collection totals include Personal watched/rated keys that are not in the published programme, catalog
+ // or watchlist, so this reader keeps derivedViewIndex. GET /api/enrichment/view is the bounded overlay.
+ const derived=await derivedViewIndex(env,{moodFacet:null});
  const stillOpen=(await PredictionD1.readPredictionAuthority(env?.DB??null,env))?.mode==='d1'&&(await RatingsD1.readRatingsAuthority(env?.DB??null,env))?.ready===true;
  if(!stillOpen){const error=new Error('footer_index_authority_moved');error.code='footer_index_authority_moved';throw error;}
  return footerIndexProjection(Object.fromEntries(Object.entries(derived).map(([id,item])=>[id,footerPick(item,FOOTER_INDEX_FIELDS)])));
@@ -2872,7 +2868,7 @@ async function footerStatus(env){
  const report=await guard('programme',async()=>footerProgrammeProjection(await footerPublishedDocument(pinned,'programme.json')));
  // AIR-389 / AIR-499: the watchlist is still one published object.
  const watchlist=await guard('watchlist',async()=>footerWatchlistProjection(await footerPublishedDocument(pinned,'watchlist.json')));
- let index=canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env,{report,catalog,watchlist}));
+ let index=canonicalIndex||(typeof PredictionViewRead!=='undefined'&&!viewScope)?null:await guard('index',()=>footerViewIndex(env));
  if(canonicalIndex)index=await guard('index',()=>canonicalFooterIndex(env,viewScope,[report,catalog,watchlist]));
  let metadata=filmPersonRefused?null:metadataR2;
  if(filmPersonGate?.mode==='d1'){
@@ -4731,14 +4727,15 @@ async function enrichmentView(env){
  // Live DORMANT_SEAM still ran derivedViewIndex here (~200 keyset pages, 20k-row cap) and filled the D1
  // 10s window so the already-bound published-EPG pin wrapped as published_epg_unavailable in a few hundred
  // ms, not a sqlite_master LIKE 10s scan. Overlay the request's programme, watchlist and catalog keys with
- // viewItems / projectItems PK IN, the same statements as Finds. A world without viewItems keeps the fixture
- // derivedViewIndex seam. GET writes nothing.
+ // viewItems / projectItems PK IN, the same statements as Finds. Empty programme/catalog shells are dropped
+ // so the body still lists only keys with a rating, watch, watchlist fact, fingerprint or prediction. A world
+ // without viewItems keeps the fixture derivedViewIndex seam. GET writes nothing.
  const [profile,programme,watchlistDoc,catalog]=await Promise.all([loadJSON(pinned,profileKey),loadJSON(pinned,'programme.json'),loadJSON(pinned,'watchlist.json'),loadJSON(pinned,'epg/discovered-films.json')]);
  const wbox={};
  let watchlist=watchlistDoc;
  try{watchlist=await composeWatchlistRead(pinned,watchlistDoc,programme,wbox);}catch(error){if(error?.code==='watchlist_authority_moved')throw error;watchlist=watchlistDoc;}
  const stored=overlayRatingsSeed(typeof overlayFindsRatings==='function'?await overlayFindsRatings(pinned,{catalog,programme,watchlist,metadata:{}}):await readViewIndex(pinned));
- const alias=await watchlistPredictionAliases(pinned,stored),index=alias.index,freshness=await predictionFreshness(pinned,profile);
+ const alias=await watchlistPredictionAliases(pinned,stored),index=pruneEmptyViewIndex(alias.index),freshness=await predictionFreshness(pinned,profile);
  if(wbox.gate&&!alias.box)alias.box=wbox;
  const films=await viewGenreFilms(pinned,freshness);
  const holders=new Map();
@@ -4910,6 +4907,16 @@ function applyRatingsSeed(index){
  let changed=false;
  for(const [id,rating] of Object.entries(typeof INITIAL_PERSONAL_RATINGS==='undefined'?{}:INITIAL_PERSONAL_RATINGS))if(!Object.hasOwn(index[id]||{},'actualRating')){index[id]={...(index[id]||{}),actualRating:rating};changed=true;}
  return changed;
+}
+// viewItems / projectItems answer a slot for every requested id. The view body lists only keys that
+// carry a rating, watch, watchlist fact, fingerprint or prediction — the same set derivedViewIndex
+// used to emit. Empty programme/catalog shells must not appear as films.
+function pruneEmptyViewIndex(index){
+ const next={};
+ for(const [id,item] of Object.entries(index||{})){
+  if(item&&(item.prediction||item.fingerprint||item.actualRating!=null||item.watched===true||item.watched===false||item.watchlist===true||item.watchlist===false))next[id]=item;
+ }
+ return next;
 }
 function overlayRatingsSeed(index){
  const next=cloneJSON(index||{});

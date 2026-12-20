@@ -40,12 +40,13 @@ const viewFn=enrichmentSrc.slice(viewStart,viewEnd);
 assert.ok(viewFn.includes('overlayFindsRatings'),'GET /api/enrichment/view overlays PK IN of programme, watchlist and catalog keys');
 assert.ok(viewFn.includes('readViewIndex(pinned)'),'a world without overlayFindsRatings still derives');
 assert.equal(/\bderivedViewIndex\s*\(/.test(viewFn),false,'the live view GET does not call derivedViewIndex');
+assert.ok(viewFn.includes('pruneEmptyViewIndex'),'the view body drops empty overlay shells');
 const footerStart=enrichmentSrc.indexOf('async function footerViewIndex');
 const footerEnd=enrichmentSrc.indexOf('\nasync function canonicalFooterIndex');
 assert.ok(footerStart>0&&footerEnd>footerStart,'footerViewIndex is present');
 const footerFn=enrichmentSrc.slice(footerStart,footerEnd);
-assert.ok(footerFn.includes('overlayFindsRatings'),'the footer overlays PK IN when it already has documents');
-assert.ok(footerFn.includes('derivedViewIndex(env,{moodFacet:null})'),'footerViewIndex without documents still derives');
+assert.ok(footerFn.includes('derivedViewIndex(env,{moodFacet:null})'),'the footer keeps derivedViewIndex so collection totals include Personal-only keys');
+assert.equal(footerFn.includes('overlayFindsRatings'),false,'the footer does not overlay only published documents');
 assert.ok(enrichmentSrc.includes('ratingsViewUserReadRefusal(error)'),'GET /api/enrichment/view maps ratings_/prediction_domain_ throws to typed 503');
 assert.ok(enrichmentSrc.includes('canonicalCatalogReadRefusal(error)'),'GET /api/enrichment/view maps film_person_/canonical_read_ throws to typed 503');
 

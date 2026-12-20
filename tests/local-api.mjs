@@ -108,7 +108,7 @@ await importFixtures(tamperedBucket,catalog);
 for(const [key,item] of bucket.objects)if(!tamperedBucket.objects.has(key))tamperedBucket.objects.set(key,{...item});
 tamperedBucket.objects.set('enrichment/profile/versions/1.json',{text:JSON.stringify({version:1,profileHash:'local-fixture',createdAt:'tampered'}),customMetadata:{}});
 const mismatch=await refused('a changed profile body',{BUCKET:tamperedBucket,DB:db});
-assert.match(mismatch.error,/prediction_domain_body_mismatch/);
+assert.equal(mismatch.code,'prediction_domain_body_mismatch');
 // Reads stay answered with the stand-in absent in production: the published programme itself comes from D1.
 const emptyFile=path.join(os.tmpdir(),'iptv-local-empty-'+process.pid+'.sqlite');
 fs.rmSync(emptyFile,{force:true});
