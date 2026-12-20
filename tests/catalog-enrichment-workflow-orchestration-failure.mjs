@@ -1,7 +1,7 @@
 // AIR-814: the ORCHESTRATION FAILURE BOUNDARY of the Catalog Enrichment Workflow body (src/catalog-enrichment-workflow.js `run`; ADR 0219 decision 2, ADR 0244, ADR 0247). Production evidence: six instances ended `errored` with
 // "D1 DB is overloaded" 100-240 ms after their last successful `drain-N` step, i.e. the error escaped from an orchestration call outside the step callback. These cases inject that error on the real migrated schema, on EACH
-// orchestration phase and in both shapes (before the statement ran, and AFTER it committed with the reply lost), and assert: the instance does not die, it holds on the existing tiers through a platform wait that writes nothing,
-// it continues from FRESH reads, no compare-and-swap / create / drain step is repeated blindly, nothing already committed is replayed, an unknown outcome never seals, and the normal path issues no extra statement or upstream call.
+// orchestration phase and in both shapes (before the statement ran, and AFTER it committed with the reply lost), and assert: the instance ENDS with a typed phase error (no wait or extra step after the failure),
+// a leftover `started` tick is never rewritten (ADR 0247), no compare-and-swap / create / drain step is repeated blindly, nothing already committed is replayed, an unknown outcome never seals, and kick / reconcileFast name a successor.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -318,8 +318,8 @@ const fast=(w,at)=>quiet(()=>W.reconcileFast(w.env,{clock:()=>at}));
  const cases=[
   ['control_not_active',w=>sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1"),w=>w.at0+GRACE+1000,'held'],
   ['grace',()=>{},w=>w.at0+GRACE-1,'held'],
-  ['parked',w=>putRecord(w.file,{...record(w.file),phase:'parked'}),w=>w.at0+GRACE+9999,'held'],
   ['retired',w=>putRecord(w.file,{...record(w.file),phase:'retired',instance:null}),w=>w.at0+GRACE+9999,'held'],
+  ['grace',w=>putRecord(w.file,{...record(w.file),phase:'parked'}),w=>w.at0+GRACE-1,'held'],
   ['lease_live',w=>liveLease(w.file,'lease-ce-00000001-0',new Date(Date.parse(T)+7200000).toISOString()),w=>w.at0+GRACE+1000,'held'],
   ['record_malformed',w=>putRecord(w.file,'{not json'),w=>w.at0+GRACE+1000,'refused'],
   ['record_phase_unsupported',w=>putRecord(w.file,{...record(w.file),phase:'weird'}),w=>w.at0+GRACE+1000,'refused'],
@@ -362,6 +362,22 @@ const fast=(w,at)=>quiet(()=>W.reconcileFast(w.env,{clock:()=>at}));
   assert.deepEqual([out.result,out.instance],['recovered','ce-00000002'],answer);
   assert.equal(record(w.file).instance,'ce-00000002');assert.equal(record(w.file).seq,2);assert.equal(record(w.file).occAfter,'cursor-7','the occurrence cursor is carried exactly as a handover does');assert.deepEqual(w.created,['ce-00000001','ce-00000002'],answer);
   assert.equal(lines.at(-1).result,'recovered');
+ }
+ // a dead parked owner is recovered the same way; a live parked wait stays held (platform_live)
+ {
+  const w=fastSetup();await W.kick(w.env,{clock});putRecord(w.file,{...record(w.file),phase:'parked',occAfter:'cursor-park'});setStatus(w,'errored');
+  sqlite(w.file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES ('leftover-started','${T}','started','{}')`);
+  const {out}=await fast(w,atOf(w.file)+GRACE+1000);
+  assert.deepEqual([out.result,out.instance],['recovered','ce-00000002']);
+  assert.equal(record(w.file).instance,'ce-00000002');assert.equal(record(w.file).phase,'running');assert.equal(record(w.file).occAfter,'cursor-park');
+  assert.equal(rows(w.file,"SELECT state FROM catalog_enrichment_tick WHERE tick_id='leftover-started'")[0].state,'started','fast recovery does not close a leftover started tick');
+ }
+ {
+  const w=fastSetup();await W.kick(w.env,{clock});putRecord(w.file,{...record(w.file),phase:'parked'});setStatus(w,'waiting');
+  const old=record(w.file);
+  const {out}=await fast(w,atOf(w.file)+GRACE+1000);
+  assert.deepEqual([out.result,out.reason,w.statusCalls],['held','platform_live',1]);
+  assert.deepEqual(record(w.file),old);
  }
  // the eligibility instant is NEVER known: an expired lease does not say when the status changed, and a delayed create completes later
  {
@@ -491,16 +507,50 @@ for(const phase of ['park','park_recheck']){
  if(phase==='park_recheck')assert.equal(record(w.file).phase,'retired','the park intent was withdrawn');
 }
 
-// ---- yield / error backoff hold: the wait does not depend on a successful park write ----
+// ---- yield / error backoff hold: a hold_park that cannot be written ENDS the instance; leftover started ticks stay started (ADR 0247) ----
 {
+ const leftover=(file)=>sqlite(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES ('leftover-started','${T}','started','{}')`);
+ for(const mode of ['before','after']){
+  const w=world({films:2});await W.kick(w.env,{clock});leftover(w.file);
+  const step=mockStep();let yields=0;
+  const until=Date.parse(T)+600000;
+  const stats=inject(w,[{when:(sql,params)=>runRecordWrite(sql,params)&&/"phase":"parked"/.test(params.map(String).join(' ')),mode,times:1}]);
+  const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{shouldYield:async()=>yields++<1?{until}:null})));
+  assert.equal(stats.fired,1,mode);
+  assert.deepEqual([out.stop,out.phase],['orchestration_failed','hold_park'],mode);
+  assert.deepEqual(events.map(event=>event.phase),['hold_park'],mode);
+  assert.equal(holds(step).length,0,mode+': no wait after a failed hold_park');
+  assert.equal(rows(w.file,"SELECT state FROM catalog_enrichment_tick WHERE tick_id='leftover-started'")[0].state,'started',mode+': leftover started is not rewritten');
+  if(mode==='before'){
+   assert.equal(record(w.file).phase,'running',mode);
+   await recovers(w,'ce-00000002');
+  }
+  if(mode==='after'){
+   assert.equal(record(w.file).phase,'parked',mode);
+   setStatus(w,'errored');
+   const {out:fastOut}=await fast(w,Date.parse(record(w.file).at)+GRACE+1000);
+   assert.deepEqual([fastOut.result,fastOut.reason,fastOut.instance],['recovered','started','ce-00000002'],mode);
+   assert.equal(rows(w.file,"SELECT state FROM catalog_enrichment_tick WHERE tick_id='leftover-started'")[0].state,'started',mode+': recovery does not close the leftover tick');
+  }
+ }
+}
+{
+ // hold_resume is required: a failed resume ends the instance; leftover started stays started
  const w=world({films:2});await W.kick(w.env,{clock});
- const step=mockStep();let yields=0;
+ sqlite(w.file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,state,counts_json) VALUES ('leftover-started','${T}','started','{}')`);
+ const step=mockStep();let yields=0,parked=false;
  const until=Date.parse(T)+600000;
- inject(w,[{when:(sql,params)=>runRecordWrite(sql,params)&&/"phase":"parked"/.test(params.map(String).join(' ')),mode:'before',times:1}]);
+ const body=params=>params.map(String).join(' ');
+ inject(w,[
+  {when:(sql,params)=>runRecordWrite(sql,params)&&/"phase":"parked"/.test(body(params)),hook:()=>{parked=true;},times:1},
+  {when:(sql,params)=>parked&&runRecordWrite(sql,params)&&/"phase":"running"/.test(body(params)),mode:'before',times:1},
+ ]);
  const {out,events}=await logged(()=>W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{shouldYield:async()=>yields++<1?{until}:null})));
- assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),2);
- assert.deepEqual(events.map(event=>event.phase),['hold_park']);
- assert.ok(step.log.some(entry=>entry[0]==='wait'&&entry[1]==='hold-0'&&entry[2].timeout>=1000),'the hold itself still happened');
+ assert.deepEqual([out.stop,out.phase],['orchestration_failed','hold_resume']);
+ assert.deepEqual(events.map(event=>event.phase),['hold_resume']);
+ assert.ok(step.log.some(entry=>entry[0]==='wait'&&String(entry[1]).startsWith('hold-')));
+ assert.equal(rows(w.file,"SELECT state FROM catalog_enrichment_tick WHERE tick_id='leftover-started'")[0].state,'started');
+ assert.equal(record(w.file).phase,'parked');
 }
 
 // ---- a permanent outage is bounded: every attempt ends at once, no work, no upstream call, no error out of the instance ----
