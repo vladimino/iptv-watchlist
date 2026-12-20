@@ -1,6 +1,6 @@
-# Predictions P8 schema, migrations 0084–0086: numbered, not applied (AIR-926)
+# Predictions P8 schema, migrations 0084–0086: applied 20 Dec 2026 (AIR-926)
 
-**Status:** the Product Owner assigned 0084, 0085 and 0086 on 20 Dec 2026 after a complete version 83. Assignment is not an apply GO. A merge and a deploy apply nothing. This page authorizes no production read or write, no ENABLE, no shadow operator run and no L3 request.
+**Status:** the Product Owner assigned 0084, 0085 and 0086 on 20 Dec 2026 after a complete version 83. The package was delivered (#1734) and **applied to production D1 `iptv` on 20 Dec 2026 at 07:12:02–07:12:18 UTC** under the owner apply GO; see the [apply evidence](../evidence/d1-migration/air-926-0084-0086-apply-2026-12-20.md). The Controller independently accepted it ([record](https://trello.com/c/5osYjpA7#comment-6b27804f99f3d17a29724775)). The apply authorizes no ENABLE, no shadow operator run and no L3 request, and no repeat apply is authorized. A merge and a deploy apply nothing. This page authorizes no production read or write. The rest of this page is the plan the apply followed.
 
 Executor: the responsible stream's Executor, after a separate owner apply GO. Controller: independently verifies the live predecessor and the apply readback. Work item: [AIR-926](https://trello.com/c/5osYjpA7). Predecessor: migration 0083, applied and accepted 16 Dec 2026 ([evidence](../evidence/d1-migration/air-951-0083-apply-2026-12-16.md)).
 
@@ -49,7 +49,7 @@ A code rollback does not revert D1 schema. After 0086 there is no destructive ro
 
 ## Command
 
-`--status` writes nothing. `--apply` waits for the separate owner GO that names the digests. The live schema version is read at that GO, never from this page.
+`--status` writes nothing. The apply that landed on 20 Dec 2026 used the owner GO that named the digests. A later `--apply` is not authorized. The live schema version is read live, never from this page.
 
 ```
 node scripts/d1-migration-window-production.mjs --target iptv --window v83 --status
@@ -75,4 +75,4 @@ node tests/d1-migration-window-v83.mjs
 
 ## Boundaries
 
-Numbered delivery only. No production apply, no shadow operator, no ENABLE, no L3 request. The later apply needs its own owner GO naming the delivered pins.
+The numbered files are applied. No repeat apply, no shadow operator, no ENABLE, no L3 request. Shadow consume, decision history and canonical-only recovery remain separately gated operations.

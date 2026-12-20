@@ -521,4 +521,44 @@ const CLASSROW = until => `INSERT INTO upstream_cooldown VALUES ('letterboxd:dia
   const status = await Op.execute('status', {binding: w.db, now: NOW}); assert.equal(status.receipt.valid, false, 'the receipt does not exist while the switch is on');
 }
 
+// ---- Watchlist admission follow: a Diary-only class row must not skip the film-page read; a general row still does ----
+{
+  const probeAs = async (env, url, caller, extra = {}) => {
+    try {await U.createCoordinator(env, {caller, now: () => NOW, traffic: false, ...extra}).guard(async () => answer(url, 200))(url, {}); return null;}
+    catch (e) {if (e.code !== 'upstream_cooldown') throw e; return e;}
+  };
+  const diaryOnly = world({isolation: 'on', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 900000}, 'challenge', NULL, 'diary', ${NOW})`});
+  const admission = {letterboxdReadClass: 'letterboxd:watchlist'};
+  assert.equal(U.classOfUrl(FILM), null, 'a film page stays general for classOfUrl');
+  assert.equal(U.classOfUrl(BOXD), null, 'boxd.it stays general for classOfUrl');
+  assert.equal(U.isWatchlistAdmissionFollowUrl(BOXD), true);
+  assert.equal(U.isWatchlistAdmissionFollowUrl(FILM), true);
+  assert.equal(U.isWatchlistAdmissionFollowUrl('https://letterboxd.com/demo-user/'), false, 'a member page is not an admission follow URL');
+  assert.equal(await probeAs(diaryOnly.env, BOXD, 'letterboxd-identity:watchlist_admission'), null, 'a Diary-only cooldown does not skip the Watchlist admission follow of boxd.it');
+  assert.equal(await probeAs(diaryOnly.env, FILM, 'letterboxd-identity:watchlist_admission'), null, 'nor the film page that follow lands on');
+  assert.equal(await probeAs(diaryOnly.env, BOXD, 'other', admission), null, 'the explicit Watchlist read class is enough without the admission caller name');
+  assert.equal((await probeAs(diaryOnly.env, 'https://letterboxd.com/demo-user/', 'letterboxd-identity:watchlist_admission'))?.key, 'letterboxd:diary', 'another general URL on the admission coordinator stays blocked by the Diary class row');
+  assert.equal((await probeAs(diaryOnly.env, BOXD, 'letterboxd-identity:ratings_diary'))?.key, 'letterboxd:diary', 'a Diary challenge still blocks Diary identity reads');
+  assert.equal((await probeAs(diaryOnly.env, FILM, 'catalog_enrichment'))?.key, 'letterboxd:diary', 'a Catalog film-page read stays blocked by the Diary class row');
+  assert.equal((await probeAs(diaryOnly.env, DIARY, 'letterboxd-diary'))?.key, 'letterboxd:diary', 'a Diary challenge still blocks Diary page reads');
+  assert.equal((await probeAs(diaryOnly.env, BOXD, 'probe'))?.key, 'letterboxd:diary', 'a general Letterboxd read stays blocked by the Diary class row');
+  assert.equal(await probeAs(diaryOnly.env, WATCH, 'letterboxd-watchlist-scan'), null, 'Watchlist listing stays its own class');
+  const general = world({isolation: 'on', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd', ${NOW + 900000}, 'challenge', NULL, 'general', ${NOW})`});
+  assert.equal((await probeAs(general.env, BOXD, 'letterboxd-identity:watchlist_admission'))?.key, 'letterboxd', 'a general letterboxd cooldown still skips the Watchlist admission follow');
+  assert.equal((await probeAs(general.env, FILM, 'letterboxd-identity:watchlist_admission'))?.key, 'letterboxd');
+  const identity = fs.readFileSync('src/letterboxd-diary-identity.js', 'utf8');
+  assert.match(identity, /route==='watchlist_admission'\?\{letterboxdReadClass:'letterboxd:watchlist'\}:\{\}/, 'Watchlist admission wires the Watchlist read class onto its identity coordinator');
+  // writes stay URL-bound: a challenge on the admission film page is still a general signal
+  const writeWorld = world({isolation: 'on'});
+  const written = await request(writeWorld.env, FILM, answer(FILM, 403, CHALLENGE), 'letterboxd-identity:watchlist_admission');
+  assert.equal(written.signal.reason, 'challenge');
+  assert.deepEqual(rows(writeWorld.file).map(x => x.scope), ['letterboxd'], 'a film-page challenge writes the general row, never a Watchlist class row');
+  // a film-page challenge while only the Diary class row is active still escalates to the general row
+  const escalate = world({isolation: 'on', rows: `INSERT INTO upstream_cooldown VALUES ('letterboxd:diary', ${NOW + 800000}, 'challenge', NULL, 'diary', ${NOW})`});
+  const escalated = await request(escalate.env, FILM, answer(FILM, 403, CHALLENGE), 'letterboxd-identity:watchlist_admission');
+  assert.equal(escalated.skip, null, 'the admission film-page request is sent while only the Diary class row is active');
+  assert.equal(rows(escalate.file).find(x => x.scope === 'letterboxd').until_at, NOW + 900000, 'the film-page challenge escalates to the general row');
+  assert.equal(iso(escalate.file).resource_isolation, 'off', 'that escalation still revokes the switch');
+}
+
 console.log('upstream-cooldown-resource-class: ok');

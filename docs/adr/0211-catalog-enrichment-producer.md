@@ -420,7 +420,7 @@ That makes 11 in all.
 
 ### 5. Operational contract and shared upstream coordination (0211-5 = C)
 
-> **Amended by [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md) (Accepted 2026-12-16, dormant):** the single `letterboxd` scope of this decision gains a conservative general guard plus, only under the owner-attested evidence and switch of that ADR, a Diary-only resource-class cooldown. Everything else in this decision stays. Activation, migration apply and mode changes remain separate owner operations.
+> **Amended by [ADR 0260](0260-letterboxd-resource-class-cooldown-with-a-conservative-general-guard.md) (Accepted 2026-12-16, dormant):** the single `letterboxd` scope of this decision gains a conservative general guard plus, only under the owner-attested evidence and switch of that ADR, a Diary-only resource-class cooldown. Everything else in this decision stays. Activation, migration apply and mode changes remain separate owner operations. **Amended 2026-12-20** (ADR 0260 remains Accepted): Watchlist admission reads of `boxd.it` and the film page are Watchlist reads while only the Diary cooldown is active; Catalog film-page reads stay general.
 
 **Lease.** One `projection_run` row (`projection = 'catalog_enrichment'`) with a fresh random `lease_id` per acquisition. Every write batch asserts that its own `lease_id` is current and that `lease_until` is still ahead (one guard). Overlapping ticks are impossible, and a stale tick cannot write.
 
