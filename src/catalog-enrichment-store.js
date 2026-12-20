@@ -462,6 +462,17 @@ export async function catchupResidual(env){
   return {noFilmRow,marked,missingPart,held,total:noFilmRow+marked+missingPart+held};
  }catch{return {unavailable:true};}
 }
+// TEMPORARY catch-up drain order: prefer Films that still carry `check_anchors` (the D6 marked residual) while the
+// catch-up row is open and at least one such Film exists. An absent, closed or unreadable row, or a zero marked
+// residual, is false: the pick falls back to oldest-first. One EXISTS of the same MARKED_ROW fragment the close
+// statement uses; not a flag, not a window change, not a second owner.
+export async function catchupMarkedPreference(env){
+ try{
+  const catchup=await readCatchup(env);
+  if(catchup.state!=='open')return false;
+  return !!(await one(db(env),`SELECT 1 AS n FROM (${MARKED_ROW}) LIMIT 1`));
+ }catch{return false;}
+}
 // Opens the first pass or REOPENS a closed row into a new pass (reactivation, decision 9). Needs the `present` trigger proven in the catalogue in the same statement, which is the witness, AND the universal control
 // predicate (active control, flag on) in the SAME statement: a flag clear or pause between a caller's read and the batch writes nothing. An owner operation (D6): nothing in the runtime calls it.
 // `predecessor` binds the open to the state the owner approved: `{state:'absent'}` (the first pass) or `{state:'closed',pass,revision}` (a deliberate reopen of exactly that closed pass). The durable row proves the rest:
