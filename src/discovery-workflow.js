@@ -316,9 +316,9 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
  }
  // Not persisted: the hour still gets one truthful line, a compact notice that its REPORT could not be completed (ADR 0118). It carries no counters and no
  // queue facts, so it can neither show unknowns nor imply that Discovery failed (only a Discovery state confirmed by the reconcile is named). The accumulator is
- // untouched, so the next successful report carries the deltas once. The notice does not travel through the record whose write failed: it is put create-only
- // straight into the journal under a stable id per generation and hour, and when the journal refuses it, it waits in a small separate ledger (its own
- // compare-and-swap) that every later scheduled firing drains.
+ // untouched, so the next successful report carries the deltas once. The notice does not travel through the record whose write failed: it is a direct D1 Event
+ // insert (or a create-only journal put on the legacy route) under a stable id per generation and hour. A refused put is `lost`; leftover R2 fault-ledger objects
+ // are not a runtime retry spool.
  const generation=generationOf(record);
  // AIR-595: when the close was refused by the EPG-priority pause and the reconcile of the same firing was refused by that same pause, the pause is the only fact
  // and the notice names no other Discovery state. A different confirmed state (a failure, a wait, another refusal) is still named beside it.
@@ -338,11 +338,9 @@ const DISCOVERY_REPORT_WINDOW_TRIES=3;
 function discoveryReportIsZero(report){return report.chunks===0&&DISCOVERY_REPORT_COUNTERS.every(name=>report[name]===0);}
 const DISCOVERY_REPORT_CLOSE_REASONS=new Set(['no_record','state_unreadable','outbox_full','projector_window','write_conflict','epg_priority']);
 const DISCOVERY_REPORT_FAULT_KEY='events/discovery-report-faults.json';
-// The ledger never evicts: it holds one compact tuple per undelivered hour, up to a year of hours (about 40 bytes each, well under 1 MB). Past that bound the NEWEST
-// notice is refused and logged as `lost`; an older one is never dropped to make room. A drain delivers at most `DISCOVERY_REPORT_FAULT_DRAIN` entries per firing,
-// oldest first, so one invocation's R2 work stays bounded however long the outage was. Since AIR-595 the ledger is stored in two objects (see below, ADR 0209):
-// the per-firing drain bound, the oldest-first order of the set read, no eviction and one visible journal event per hour are strict across both; the 8,760 bound and
-// one entry per hour are checked against both but are best effort under simultaneous writers to different objects and during a rollback.
+// Leftover objects for the dormant census/drain operators (not the scheduled close). The ledger never evicts: one compact tuple per undelivered hour, up to a year
+// of hours. Past that bound the NEWEST notice is refused; an older one is never dropped to make room. A drain delivers at most `DISCOVERY_REPORT_FAULT_DRAIN`
+// entries per invocation, oldest first. AIR-595 stored the ledger in two objects (ADR 0209); AIR-745 added v3. Runtime no longer enqueues or drains them.
 const DISCOVERY_REPORT_FAULT_LIMIT=8760;
 const DISCOVERY_REPORT_FAULT_DRAIN=64;
 const DISCOVERY_REPORT_FAULT_ATTEMPTS=3;

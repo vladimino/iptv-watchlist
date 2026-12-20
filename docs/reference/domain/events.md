@@ -424,7 +424,7 @@ Proof: `tests/letterboxd-slot-close-d1-events.mjs` on the real migrations 0001 t
 
 Proof: `tests/prediction-event-visibility-d1.mjs` on the real migrations and the real shared publisher, aux module and Events authority: one-batch visibility and `delivered`, exact replay, lost reply before and after commit, wrong fence, stale aux generation, non-`d1` Events authority, concurrent twin, conflicting identity, superseded, quarantine and explicit replay, lease-free skipped under the cap and refusal at 256, compaction after 14 days and replay of a compacted identity, a tampered payload, the sizing gate and an oversize payload, active P18 journaling and its rollback, and the inertness of the Worker.
 
-### Delivered inert: D1 visibility adapter of Discovery (AIR-790, ADR 0240 decisions 5 and 13, over ADR 0239)
+### D1 visibility adapter of Discovery (AIR-790, ADR 0240 decisions 5 and 13, over ADR 0239)
 
 `src/discovery-event-visibility-d1.js` is the live Discovery Events path when the Events authority marker is `d1`. The hourly close, the quiet-hour fence, the `resumed` start, the cadence and every cap are unchanged. It adds no table, no queue and no second outbox: the durable witness stays the executor record's own `outbox`. Runtime no longer reads or writes `discovery-report-faults{,-v2,-v3}.json`.
 
