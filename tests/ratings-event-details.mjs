@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,migrated,QUEUE,RUN,SEPARATE,H,DAY,eventKeyOf,plain,g} from './ratings-harness.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const T0=Date.parse('2026-11-09T15:37:00.000Z');
 const at=ms=>new Date(ms).toISOString();
@@ -356,7 +357,7 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
 {
  const ctx=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,console,document:{querySelector(){return null;},querySelectorAll(){return [];},documentElement:{classList:{toggle(){}}}},window:{history:{state:null,pushState(){},replaceState(){}},location:{href:'https://iptv.local/',pathname:'/',search:'',hash:''},addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})},localStorage:{getItem(){return null;},setItem(){}},fetch:async()=>({ok:false,json:async()=>({})}),setTimeout,clearTimeout});
  try{
-  vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
+  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
  }catch(error){throw error;}
  const base={id:'r-ratings',type:'ratings',at:'2026-11-09T16:00:00.000Z',runId:'r',trigger:'scheduled',state:'finished',cause:null,coverage:'recent_window',diary:{pages:1,rows:50,added:1,updated:0,written:1,unchanged:49,skipped:0,conflicts:0},removal:{pending:0,checked:0,rated:1,resolved:1}};
  ctx.ev=base;const html=details=>{ctx.ev={...base,...(details?{details}:{})};return vm.runInContext('eventHTML(ev)',ctx);};

@@ -5,9 +5,10 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const context=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams});
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),context);
 const run=code=>vm.runInContext(code,context);
 const read=url=>run(`readUrlState(new URL(${JSON.stringify(url)}))`);
 const write=(url,patch)=>{run(`Object.assign(state,{sort:'personal',sortExplicit:false,query:''},${JSON.stringify(patch)})`);return new URL(run(`urlForState(new URL(${JSON.stringify(url)})).href`)).searchParams.get('sort');};

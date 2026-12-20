@@ -1,4 +1,5 @@
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 // Film page timeline: the UI reads GET /api/enrichment/history on demand and renders predictions, rating observations and
 // Diary viewings in the API's order. The backend here is the real Worker route over an in-memory R2, so the UI is checked
@@ -24,7 +25,7 @@ const ui=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,Promise,
  window:{scrollY:0,scrollTo(){},location:{href:'https://iptv.example/film/dia'},history:{state:null,pushState(){},replaceState(){},back(){}}},
  document:{documentElement:{classList:{toggle(){},add(){},remove(){}}},querySelector:query,querySelectorAll(){return [];},addEventListener(){}},
  async fetch(url){requests.push(String(url));const text=String(url);if(text.includes('/api/catalog/film-id/')){const segment=decodeURIComponent(text.split('/film-id/')[1]||'');return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]})};}if(scripted)return scripted(text);return server.worker.fetch(new Request('https://iptv.example'+url),env,{waitUntil(){throw new Error('no background work');}});}});
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
 const run=code=>vm.runInContext(code,ui);
 const html=()=>query('#film-screen-history').innerHTML;
 const text=()=>html().replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');

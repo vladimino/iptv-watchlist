@@ -6,6 +6,7 @@
 // arithmetic is covered by the footer and Event tests).
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';
 import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
 const w=await flowWorld({films:3});const records=w.records,ctx=w.ctx,env=w.env;ctx.env=env;
 vm.runInContext('footerViewIndex=async function(env){const derived=await derivedViewIndex(env,{moodFacet:null});return footerIndexProjection(Object.fromEntries(Object.entries(derived).map(([id,item])=>[id,footerPick(item,FOOTER_INDEX_FIELDS)])));}',ctx);// AIR-558: the footer index is derived from the prediction domain's own D1 rows (this world has no ratings authority to check)
 let revision=0;{const bucket=env.BUCKET,put=bucket.put;bucket.put=async(key,value,options)=>{const saved=await put.call(bucket,key,value,options);if(saved)revision++;return saved;};}
@@ -13,7 +14,7 @@ const call=code=>vm.runInContext(code,ctx),plain=value=>JSON.parse(JSON.stringif
 async function api(path,body,method='POST'){const r=await ctx.worker.fetch(new Request('https://site.example/api/enrichment/'+path,{method,headers:{'Content-Type':'application/json'},...(body===undefined?{}:{body:JSON.stringify(body)})}),env);return {status:r.status,data:await r.json()};}
 const queueDoc=async()=>plain(await call('loadJSON(env,predictionQueueKey)'));
 const setRetryAt=(id,at)=>call('mutatePredictionQueue(env,q=>{q.retries['+JSON.stringify(id)+'].retryAt='+at+';return q;},"test")');
-const ui=vm.createContext({Date,Intl,URL,Set,Map});vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
+const ui=vm.createContext({Date,Intl,URL,Set,Map});vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
 const render=(fn,value)=>{ui.value=value;return vm.runInContext(fn+'(value)',ui);};
 const fingerprint=w.fingerprint,prediction=w.prediction;
 const FORBIDDEN=/обработана полностью|очередь обработана|пакет завершён/i;

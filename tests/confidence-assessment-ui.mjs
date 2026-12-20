@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const app=fs.readFileSync('public/app.js','utf8');
 const css=fs.readFileSync('public/styles.css','utf8');
@@ -11,7 +12,7 @@ assert.match(css,/\.evidence-confidence-level strong\{[^}]*font-size:12px/);
 assert.match(css,/\.evidence-confidence\[data-level=high\]/);
 assert.match(css,/\.evidence-confidence\[data-level=low\]/);
 assert.doesNotMatch(css,/\.evidence-confidence\{[^}]*display:\s*none/);
-const source=app.replace(/init\(\);\s*$/,'');
+const source=scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,'');
 const live=vm.createContext({
  Date,Intl,Set,Map,URL,URLSearchParams,JSON,window:{location:{href:'https://iptv.example/film/heat-1995'},history:{pushState(){},replaceState(){},back(){},forward(){}}},
  document:{documentElement:{classList:{toggle(){},add(){},remove(){}}},querySelector(){return null;},querySelectorAll(){return [];},addEventListener(){}},

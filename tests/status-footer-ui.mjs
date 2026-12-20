@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const html=fs.readFileSync('public/index.html','utf8'),css=fs.readFileSync('public/styles.css','utf8'),app=fs.readFileSync('public/app.js','utf8'),footerScript=fs.readFileSync('public/status-footer.js','utf8');
 for(const label of ["ratings_unreadable:'хранилище оценок не ответило'","ratings_held:'хранилище оценок удержано'"]){assert.match(app,new RegExp(label),label);assert.match(footerScript,new RegExp(label),label);}
@@ -58,7 +59,7 @@ assert.match(css,/#status-integration-list \[hidden\]\{display:none\}/,'a hidden
 assert.match(css,/@media\(max-width:520px\)[\s\S]*\.status-row>span[^}]*text-align:left/,'stacked labels return to left alignment');
 
 const context=vm.createContext({Date,Intl,URL,Set,Map});
-vm.runInContext(app.replace(/init\(\);\s*$/,''),context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),context);
 context.input={generatedAt:'2026-10-13T09:30:00Z',profile:{version:7,updatedAt:'2026-10-12T18:00:00Z'},coverage:{confirmedFilmsTotal:100,currentPredictionsTotal:75,windowFilmsTotal:20,windowCurrentPredictions:18,cacheOffWindowTotal:80,localPercent:75,windowPercent:90},predictions:{pendingHot:2,pendingCold:25,pendingOffWindow:23,nextBatchSize:12,nextScheduledRun:'2026-10-13T10:00:00Z'},epgTmdb:{},watchlist:{},lastRun:{status:'completed',reason:'queue_empty',startedAt:'2026-10-13T09:00:00Z',added:12,failed:0}};
 const text=vm.runInContext('footerStatusText(input)',context);
 assert.match(text.local,/75\/100 с актуальным прогнозом · 75%/);

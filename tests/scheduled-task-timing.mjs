@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 // The Worker does not encode the ChatGPT Predictions Task recurrence. Discovery `wait` still uses its
 // own gate (nextCatchUpAt). Prediction wire fields keep the old names as null. Resolver stall grace is
@@ -98,7 +99,7 @@ assert.equal(step.discovery.nextAction,'wait');assert.equal(step.discovery.nextC
 assert.equal(records.get('epg/resolver-continuation.json').nextCatchUpAt,'2026-10-28T06:00:00.000Z','a report-only read leaves the stored gate as it was');
 
 const app=fs.readFileSync('public/app.js','utf8'),ui=vm.createContext({Date,Intl,URL,Set,Map});
-vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
 ui.input={...footer,lastRun:null};
 assert.equal(vm.runInContext('footerStatusText(input)',ui).nextLine,'Следующий запуск по расписанию: —');
 assert.equal(vm.runInContext('footerStatusText(input)',ui).nextRun,'—');

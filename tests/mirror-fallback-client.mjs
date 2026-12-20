@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import {scoped} from '../scripts/bundle-scope.mjs';
 
 
-const source=fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,'');
+const source=scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,'');
 const nodes=new Map(),classes=new Set(),stack=[],fetches=[];let index=-1;
 const element=selector=>({selector,innerHTML:'',textContent:'',hidden:false,value:'',checked:false,disabled:false,open:false,dataset:{},style:{},classList:{toggle(){},add(){},remove(){},contains(){return false;}},setAttribute(){},getAttribute(){return null;},removeAttribute(){},addEventListener(){},removeEventListener(){},focus(){},querySelector(){return null;},querySelectorAll(){return [];},closest(){return null;},contains(){return false;},appendChild(){},remove(){}});
 const query=selector=>{if(!nodes.has(selector))nodes.set(selector,element(selector));return nodes.get(selector);};
@@ -46,7 +46,6 @@ const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,d
   return Promise.resolve({ok:status>=200&&status<300,status,json:async()=>body,headers:{get(){return null;}}});
  }});
 vm.runInContext(source,live);
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),live);
 const run=(code,input)=>{live.input=input;return vm.runInContext(code,live);};
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 const html=id=>query(id).innerHTML;

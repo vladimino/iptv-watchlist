@@ -1,11 +1,12 @@
 // AIR-721: the REAL browser renderer (eventHTML of public/app.js) and the REAL toast code (loadEvents, eventToastDetail) in a vm, for tests that feed them a response of the real Events route. Offline. The same harness code as tests/event-film-titles-ui.mjs.
 import fs from 'node:fs';
 import vm from 'node:vm';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 export function uiHarness(){
  const app=fs.readFileSync('public/app.js','utf8');
  const page=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
- vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),page);
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),page);
  const card=event=>{page.ev=event;return vm.runInContext('eventHTML(ev)',page);};
  const hrefs=html=>[...html.matchAll(/<a href="([^"]+)">/g)].map(m=>m[1]);
  const grab=(from,to)=>app.slice(app.indexOf(from),app.indexOf(to,app.indexOf(from)));

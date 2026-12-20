@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const html = fs.readFileSync('public/index.html', 'utf8');
 const css = fs.readFileSync('public/styles.css', 'utf8');
@@ -83,7 +84,7 @@ const context = vm.createContext({Date, Intl, URL, URLSearchParams, Set, Map, JS
     presetData = [...presetData, {id: '33333333-3333-4333-8333-333333333333', name: body.name, query: body.query}];
     return new Response(JSON.stringify({schemaVersion: 1, presets: presetData}), {status: 201, headers: {ETag: '"2"'}});
   }});
-vm.runInContext(fs.readFileSync('public/return-home.js', 'utf8') + '\n' + app.replace(/init\(\);\s*$/, ''), context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js', 'utf8') + '\n' + app.replace(/init\(\);\s*$/, ''), context);
 const run = code => vm.runInContext(code, context);
 
 // Empty list: one line, no form, one "save" action.

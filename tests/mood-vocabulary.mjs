@@ -1,4 +1,5 @@
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';import {installViewIndexFixture} from './view-index-fixture.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
 const records=new Map(),env={BUCKET:{async get(key){return records.has(key)?{etag:'1',json:async()=>structuredClone(records.get(key))}:null},async put(key,value){records.set(key,JSON.parse(value));return {etag:'1'}},async list({prefix,cursor,limit}){const keys=[...records.keys()].filter(k=>k.startsWith(prefix)&&(!cursor||k>cursor)).sort();const page=keys.slice(0,limit);return {objects:page.map(key=>({key})),truncated:keys.length>page.length,cursor:page.at(-1)}}}};
 const ctx=vm.createContext({Response,Request,URL,Date,Intl,Map,Set,JSON,TextEncoder,crypto:webcrypto,console});vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);installViewIndexFixture(ctx);
 const mapping=value=>JSON.parse(vm.runInContext('JSON.stringify(mapRawMood('+JSON.stringify(value)+'))',ctx));
@@ -37,7 +38,7 @@ const schema=await api('schema');assert.equal(schema.fingerprint.fingerprintSche
 assert.equal([...records.keys()].some(key=>/\/mood-facet\.json$/.test(key)),false,'no mood-facet.json is written');
 const body={innerHTML:'',querySelectorAll(){return []},contains(){return false}};
 const ui=vm.createContext({Date,Intl,Set,Map,URL,document:{querySelector(sel){return {'#facet-body':body,'#facet-search':{value:''}}[sel]||null;},querySelectorAll(){return [];},activeElement:null}});
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(MOOD_LABELS)',ui)),labels);
 assert.deepEqual(JSON.parse(vm.runInContext('JSON.stringify(MOOD_GROUPS)',ui)),view.moodVocabulary.groups);
 function chipIds(film,item){return JSON.parse(vm.runInContext('film='+JSON.stringify(film)+';enrichment={films:{[film.id]:'+JSON.stringify(item)+'}};JSON.stringify(presentationChips(film).map(chip=>chip.id||chip.label))',ui));}

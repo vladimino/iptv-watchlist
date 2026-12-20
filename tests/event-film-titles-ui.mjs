@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {world,eventsOf,seed,route,by} from './event-film-titles-lib.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const fetchPage=async open=>{const file=world({open}),{body}=await route(file,await seed(file,eventsOf())).get();return body;};
 const localized=await fetchPage(true),plain=await fetchPage(false);
@@ -11,7 +12,7 @@ const localized=await fetchPage(true),plain=await fetchPage(false);
 // ---- the journal renderer: the one eventHTML the compact feed and the /events screen both call
 const app=fs.readFileSync('public/app.js','utf8');
 const page=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),page);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),page);
 const card=event=>{page.ev=event;return vm.runInContext('eventHTML(ev)',page);};
 const hrefs=html=>[...html.matchAll(/<a href="([^"]+)">/g)].map(m=>m[1]);
 for(const id of ['st','wl']){

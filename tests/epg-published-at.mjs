@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const records=new Map();
 const env={BUCKET:{
@@ -202,7 +203,7 @@ assert.equal(context.epgPublicationState({runId:NEW_RUN,stage:'complete',complet
 now=Date.parse('2026-11-10T17:40:00Z');
 
 const ui=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,console,document:{querySelector(){return null;},querySelectorAll(){return [];},documentElement:{classList:{toggle(){}}}},window:{history:{state:null,pushState(){},replaceState(){}},location:{href:'https://iptv.example/'}}});
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
 const stamp=iso=>ui.madridStamp(Date.parse(iso));
 assert.equal(stamp(START),'10 нояб., 17:00');
 assert.equal(stamp(DONE),'10 нояб., 18:36');

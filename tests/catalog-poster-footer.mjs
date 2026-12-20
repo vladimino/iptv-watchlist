@@ -100,13 +100,13 @@ for(const [source,first,second] of expectations){
  assert.equal(a,b,'the two footer renderers agree for '+source.code);assert.match(a,first);assert.match(a,second);
 }
 {
- const context=vm.createContext({Date,Intl,URL,Set,Map});vm.runInContext(app.replace(/init\(\);\s*$/,''),context);
+ const context=vm.createContext({Date,Intl,URL,Set,Map});vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),context);
  context.input={generatedAt:'2026-11-17T10:00:00Z',integrations:{aggregate:'healthy',sources:[]}};
  assert.equal(vm.runInContext('footerStatusText(input)',context).integrations.posters,'','an older server without the source hides the row rather than inventing one');
 }
 
 // Events: card, filter and detail for completed, deferred and failed; nothing stored reaches the page as markup.
-const ctx=vm.createContext({Date,Intl,URL,Set,Map});vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+app.replace(/init\(\);\s*$/,''),ctx);
+const ctx=vm.createContext({Date,Intl,URL,Set,Map});vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+app.replace(/init\(\);\s*$/,''),ctx);
 const base={id:'catalog_posters:2026-11-15T00:00:00.000Z:final',type:'catalog_posters',at:'2026-11-15T03:30:00.000Z',outcome:'completed',final:true,weekStart:'2026-11-15T00:00:00.000Z',runId:'catalog_posters-2026-11-15',scanned:9,due:5,checked:5,hydrated:2,noPoster:3,retryable:0,deferredBusy:0,pending:0,rateLimit:false,durationMs:1200};
 const card=event=>{ctx.ev=event;return vm.runInContext('eventHTML(ev)',ctx);};
 let card1=card(base);

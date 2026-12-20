@@ -13,6 +13,7 @@ import * as Chain from '../src/canonical-producer-chain.js';
 import * as Store from '../src/canonical-producer-store.js';
 import * as Events from '../src/canonical-producer-events.js';
 import {reconcileProducerChain,runProducerWorkflow} from '../src/canonical-producer-workflow.js';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const H=3600000,iso=ms=>new Date(ms).toISOString();
 const AT='2026-11-25T08:00:00.000Z',T0=Date.parse(AT);
@@ -433,7 +434,7 @@ async function claimed(env,{nonce='bbbbbbbb-0000-0000-0000-000000000000',generat
 {
  const app=fs.readFileSync('public/app.js','utf8'),html=fs.readFileSync('public/index.html','utf8');
  const ctx=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
- vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),ctx);
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),ctx);
  const status=event=>vm.runInContext('eventPresentationStatus('+JSON.stringify(event)+')',ctx);
  const card=event=>{ctx.ev=event;return vm.runInContext('eventHTML(ev)',ctx);};
  const rowOf=over=>({id:'canonical_producer-x-g10-passed',programme_run_id:'4562e2d8-14f7-4497-a4d7-270e0a975fe9',input_generation:10,outcome:'passed',owner_epoch:3,at:'2026-11-25T08:55:00.000Z',run_recorded:1,pass_no:1,unit_count:10,
