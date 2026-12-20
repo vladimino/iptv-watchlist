@@ -181,7 +181,8 @@ export async function catalogMemberProjectionsFromD1(env,lids,gate,thinRecords=n
 
 // AIR-475. The verified identity bridge behind the film history: one stored spelling of a Film (a Letterboxd lid or tmdb_<n>) -> the storage ids its predictions can lie under.
 // Only D1 identity claims decide: the typed claim must be the one owner's trusted, non-conflicting row, the owner must not be a redirect source, and its own tmdb and letterboxd
-// claims must be one trusted value each with no other Film claiming that value in any form. Never a title, a year or a slug. Called only when the marker is open (the
+// claims must be one trusted value each with no other Film claiming that value in any form. Never a title, a year or a slug. A `film_alias` of kind `letterboxd_short_code` is
+// navigation, display or source evidence, never this proof (ADR 0241 decision 10). Called only when the marker is open (the
 // caller reads the gate); another state throws before a statement. {state:'ok',filmId,tmdb,lid}|{state:'absent'|'conflict'|'retired'}.
 const LID=/^[A-Za-z0-9_-]{1,80}$/;
 export async function catalogFilmIdentityBridge(env,id){
@@ -1087,8 +1088,8 @@ const META_SQL=`SELECT f.id AS film_id,f.original_title AS original_title,m.year
 const IDENTITY_SQL=`SELECT f.id AS film_id FROM film f WHERE f.id IN (SELECT value FROM json_each(?)) LIMIT ?`;
 const EXT_FILM_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND film_id IN (SELECT value FROM json_each(?))`;
 const EXT_VALUE_SQL=`SELECT film_id,scheme,value,trusted,conflicting FROM film_external_id WHERE scheme IN ('tmdb','letterboxd') AND value IN (SELECT value FROM json_each(?))`;
-// Letterboxd values of every Film that holds a TMDB claim for one of the given movie ids, trusted or not. The lookup is the scheme/value index. It does not scan admissions.
-const CLAIM_SOURCE_SQL=`SELECT tmdb.film_id AS film_id, lid.value AS lid FROM film_external_id tmdb LEFT JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' WHERE tmdb.scheme='tmdb' AND tmdb.value IN (SELECT value FROM json_each(?))`;
+// Letterboxd values of every Film that holds a TMDB claim for one of the given movie ids. A lid is returned only as a trusted, non-conflicting `letterboxd` claim (ADR 0241 decision 10). The lookup is the scheme/value index. It does not scan admissions or `film_alias`.
+const CLAIM_SOURCE_SQL=`SELECT tmdb.film_id AS film_id, lid.value AS lid FROM film_external_id tmdb LEFT JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0 WHERE tmdb.scheme='tmdb' AND tmdb.value IN (SELECT value FROM json_each(?))`;
 // A physical Film id is an admission id only in the two spellings catalogMetadataFromD1 already resolves: film:tmdb:<n> and film:tmdb_<n>.
 function claimAdmissionId(filmId){
  if(typeof filmId!=='string'||!filmId.startsWith('film:'))return null;
@@ -1097,7 +1098,7 @@ function claimAdmissionId(filmId){
  if(/^tmdb_\d+$/.test(rest))return rest;
  return null;
 }
-// Letterboxd values and physical TMDB admission ids of every Film that holds a TMDB claim for one of the given movie ids, trusted or conflicting. The caller passes the gate it already opened. This read checks that gate before and after the lookup.
+// Physical TMDB admission ids of every Film that holds a TMDB claim for one of the given movie ids, plus that Film's trusted, non-conflicting Letterboxd claim when it has one. An untrusted, conflicting or alias-only lid is not a source id. The caller passes the gate it already opened. This read checks that gate before and after the lookup.
 export async function catalogClaimSourceIds(env,tmdbValues,gate){
  if(gate?.mode!=='d1')throw failed('canonical_read_not_authoritative');
  await catalogReaderStill(env,gate);
@@ -1190,6 +1191,7 @@ export async function catalogMetadataFromD1(env,ids,gate,options={}){
  // AIR-519: the claims of one typed value, in the order the rows were read. identityClaim keeps only the rows of its scheme and value, so handing it
  // that group gives the same verdict as the whole list. Scanning every external row once per requested id was quadratic: tens of seconds of CPU on
  // the real catalogue, which kept the footer's large objects alive long enough for overlapping requests to exceed the Worker memory limit.
+ // `film_alias` is never consulted: a `letterboxd_short_code` is not a lid claim (ADR 0241 decision 10). The `film:<id>` row is a physical Film, not a verified lid.
  const byValue=new Map();
  for(const row of externals){const key=row.scheme+'\u0000'+String(row.value);if(!byValue.has(key))byValue.set(key,[]);byValue.get(key).push(row);}
  const claimOf=(scheme,value)=>identityClaim(byValue.get(scheme+'\u0000'+String(value))||[],scheme,value);

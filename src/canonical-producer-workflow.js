@@ -106,6 +106,7 @@ const LOCAL_IDENTITY=new Set(['producer_identity_unresolved','producer_identity_
 // Film directly (a one-hop redirect is followed to the survivor). A typed movie reference (`tmdb_<n>`, `tmdb:<n>`, AIR-671) is resolved from the claims of the movie id (see below).
 // A bare Letterboxd lid is NEVER turned into `film:<lid>` by spelling: it is
 // resolved through the one trusted, non-conflicting `film_external_id` (scheme `letterboxd`) claim, else through an EXISTING Film `film:<lid>`.
+// A `film_alias` of kind `letterboxd_short_code` is not a claim and is not read here (ADR 0241 decision 10).
 // A lid with a competing/untrusted claim, a redirect chain longer than one hop, or neither a claim nor an existing Film is refused by name:
 // the Producer never creates a second Film from a spelling and never guesses from title or year (a legitimate new Film is admitted by the
 // admission paths, not here). Reads are bounded: at most IDENTITY_LOOKUP_CAP distinct lids (the cap is on lids only: the supported Watchlist is larger and its typed movie references are read in the same IDENTITY_CHUNK-sized

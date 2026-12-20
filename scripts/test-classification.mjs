@@ -388,6 +388,9 @@ export const FILES={
  "film-facts-writer-retirement.mjs": {
   "suite": "core"
  },
+ "alias-identity-reader-retirement.mjs": {
+  "suite": "core"
+ },
  "canonical-handoff-readiness.mjs": {
   "suite": "core"
  },
