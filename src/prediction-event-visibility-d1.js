@@ -1,5 +1,7 @@
-// AIR-786 / ADR 0240 decision 5 (the `enrichment` row of the per-type matrix, class (b), same-D1 witness) over ADR 0194 decisions 6 to 8. INERT: no Worker path imports this module, no drainer calls it and the
-// legacy delivery (`writeEvent` to the R2 journal, then `settleOutbox`) is untouched. It is the per-type visibility adapter of the prediction event outbox, ready for a later, separately authorized switch.
+// AIR-786 / ADR 0240 decision 5 (the `enrichment` row of the per-type matrix, class (b), same-D1 witness) over ADR 0194 decisions 6 to 8.
+// AIR-720 (C2) wired `auxFlushRow` on the Events marker `d1` (bundle scope, not an ES import). AIR-803 keep: `state`, `attempts`, `since`,
+// `settled_at` and `last_attempt_at` stay; owed work is `state='pending'`, not absence of `event_record`. The leftover `r2` loop
+// (`writeEvent` then `settleOutbox`) is retained while the marker is not `d1`.
 //
 // WHAT IT DOES. The witness of a prediction terminal Event is a row of `prediction_event_outbox` in the SAME D1 database as the Event tables. Publishing one row is therefore ONE D1 batch:
 //   [aux fences, the conditional `pending -> delivered` UPDATE with its `changes()=1` postcondition, (stop rows) the run-not-superseded guard, the shared publisher's first-visibility statements, P18 journal tail].
@@ -14,10 +16,10 @@
 // ADR 0194 decision 8 is unchanged: the `event_json` copy is NOT compacted at the flip; `compactSettled` removes it 14 days after `settled_at`, the key, event id, original `at`, state, `payload_digest` and
 // `attempts` stay. A compacted row carries no payload and is settled by construction, so the adapter never rebuilds an Event from it.
 //
-// THE SEAM (review of PR 1397). This module is ONE ATOMIC PUBLICATION PRIMITIVE, not a drain. The orchestration stays where it is (`auxDeliverPending`, `auxFlushRow`, `recordRunStop` in src/enrichment.js): the latest-row
-// reconstruction, the partial-stop path through `recordRunStop`, the three attempts per delivery (ADR 0194 decision 6), the non-throwing outer boundary, the bounded `failOutbox` accounting and `compactSettled`. The exact future wiring
-// (a later, separately authorized slice) replaces ONLY the two statements inside the attempt loop of `auxFlushRow`, `writeEvent(env,event)` then `settleOutbox(...,'delivered')`, by ONE call of `publishOutboxRow`, and treats
-// the outcomes `published`, `confirmed`, `already_delivered`, `superseded` and `compacted` as delivered (a settled row), every thrown error as a failed attempt, exactly as the loop treats a throw today. The caller passes a FRESH
+// THE SEAM. This module is ONE ATOMIC PUBLICATION PRIMITIVE, not a drain. The orchestration stays in `auxDeliverPending`, `auxFlushRow`, `recordRunStop` in src/enrichment.js: the latest-row
+// reconstruction, the partial-stop path through `recordRunStop`, the three attempts per delivery (ADR 0194 decision 6), the non-throwing outer boundary, the bounded `failOutbox` accounting and `compactSettled`. AIR-720 replaced
+// ONLY the two statements inside the `d1` attempt loop of `auxFlushRow` (`writeEvent` then `settleOutbox(...,'delivered')`) by ONE call of `publishOutboxRow`, and treats `published`, `confirmed`, `already_delivered`, `superseded`
+// and `compacted` as delivered (a settled row), every thrown error as a failed attempt. The leftover `r2` loop is unchanged. The caller passes a FRESH
 // authority per row (`requireAuxD1`): with active P18 journaling a successful settle moves the aux generation, and a row delivered under the previous snapshot is refused (`prediction_aux_cas`), never written.
 //
 // WHAT IT DOES NOT DO. It never truncates, stages or invents: an Event whose mapped details exceed the shared publisher's inline bound is REFUSED (`event_inline_bound_exceeded`), the row stays `pending` and the

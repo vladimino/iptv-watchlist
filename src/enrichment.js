@@ -1212,8 +1212,9 @@ async function auxFlushRow(env,aux,row){
  if(!row)return false;
  if(row.compacted||row.state==='delivered'||row.state==='superseded')return true;
  // AIR-720 (ADR 0240 decision 5, Predictions): the delivery takes the route of the ONE Events authority marker. `d1` publishes through the delivered outbox adapter, whose settlement is the same
- // batch as the Event (a lost reply is a proven replay); an unreadable marker delivers nothing and the row stays pending, never a legacy default. `legacy` is the unchanged R2 loop below
- // (its writeEvent takes the fresh marker precheck). The three attempts and the caller's failure accounting are the same on both routes.
+ // batch as the Event (a lost reply is a proven replay); an unreadable marker delivers nothing and the row stays pending, never a legacy default. `legacy` is the leftover R2 loop below
+ // (its writeEvent takes the fresh marker precheck). AIR-803 keep: owed work is the outbox `pending` marker (`state`, `attempts`, `since`, `settled_at`), not absence of `event_record`.
+ // The three attempts and the caller's failure accounting are the same on both routes.
  let route='legacy';
  if(typeof EventAuthority!=='undefined'&&typeof PredictionEventVisibilityD1!=='undefined'){
   try{route=EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env));}catch{return false;}

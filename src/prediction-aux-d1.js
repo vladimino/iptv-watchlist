@@ -618,6 +618,7 @@ export async function failOutbox(db,authority,row,{guard=null,writer=null,fence=
  return state;
 }
 // The drain order: the records of the latest run first, then pending oldest-first by (since, key); quarantined rows never take a slot. Bounded by an index, never a listing of history.
+// AIR-803 keep: owed work is `state='pending'` (`attempts`, `since`, `last_attempt_at`, `settled_at` stay). Absence of `event_record` is not owed (ADR 0240 decision 2).
 export async function pendingOutbox(db,{runId=null,limit=AUX_LIMITS.drainLimit}={}){
  const first=runId?await many(db,"SELECT "+OUTBOX_COLUMNS+" FROM prediction_event_outbox WHERE run_id=? AND state='pending' ORDER BY event_key LIMIT ?",[runId,limit]):[];
  const rest=await many(db,"SELECT "+OUTBOX_COLUMNS+" FROM prediction_event_outbox WHERE state='pending'"+(first.length?" AND event_key NOT IN ("+first.map(()=>'?').join(',')+")":'')+" ORDER BY since, event_key LIMIT ?",[...first.map(row=>row.eventKey),Math.max(0,limit-first.length)]);
