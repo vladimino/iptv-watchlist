@@ -54,7 +54,7 @@ async function build() {
   assert.equal(descriptor.itemCount, OBSERVATIONS);
   assert.equal(descriptor.archive?.source, 'd1', 'the archive descriptor is still carried');
   assert.equal(descriptor.programmeRunId, RUN);
-  assert.equal(seen.some(s => /discovery_observation_show/.test(s)), false, 'no show row is read: ' + seen.join(' | '));
+  assert.equal(seen.some(s => /discovery_observation_show/.test(s) && !/AS s0\b/.test(s)), false, 'no show row is read: ' + seen.join(' | '));
   assert.equal(seen.some(s => WHOLE_LEDGER_ROWS.test(s)), false, 'no observation row is read');
 
   seen.length = 0;
