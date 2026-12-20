@@ -239,12 +239,21 @@ function discoveryEpisodePatch(record,patch,outcome,pinned,now=discoveryNowMs())
 // AIR-598 proof of NEW owed work, reused from the Discovery queue classification (`readDiscoveryQueue`, bounded small records, no ledger or catalog scan): the admission of this
 // record is for the generation just published, its continuation was read back committed, and the shared classification says work is owed under a confirmed admission
 // (`backlog`) or a live writer already holds the generation (`running`). A new generation, an unreadable or unproven queue, a held pause, a recorded error or a block is NOT owed work.
-// The remaining count is the stored reading or `null` (a chunk budget is not an item count); it is never invented as 0. The checkpoint of the first useful chunk stays the fallback.
+// A leftover remainingChunks budget is not an item remainder (AIR-970 / ADR 0239): a proven-zero reading opens nothing. The remaining count is the stored reading or `null`
+// (a chunk budget is not an item count); it is never invented as 0. The checkpoint of the first useful chunk stays the fallback.
+function discoveryItemRemainder(queue){
+ if(!queue||typeof queue!=='object')return null;
+ const parts=[queue.remaining,queue.cheapRemaining,queue.deferred,queue.waitingRetry];
+ if(parts.some(value=>value>0))return true;
+ if(parts.every(value=>value===0))return false;
+ return null;
+}
 async function discoveryOwedStart(env,next,programmeRunId,now=discoveryNowMs()){
  if(typeof readDiscoveryQueue!=='function')return null;
  try{
   const {queue}=await readDiscoveryQueue(env,{now});
   if(!queue||queue.programmeRunId!==programmeRunId||queue.owed!==true||!['backlog','running'].includes(queue.state))return null;
+  if(discoveryItemRemainder(queue)===false)return null;
   return openDiscoveryEpisode(next,programmeRunId,queue.remaining,now);
  }catch{return null;}
 }

@@ -62,7 +62,7 @@ async function persist(name,record){
  assert.equal(saved.saved,true,name+' '+JSON.stringify(saved));
 }
 const terminal={stage:'complete',reason:null,at:PAST,hopId:'hop-drain',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN,report:{hour:'h',checked:1},outbox:[{id:'pending'}],rollover:{request:'kept'}};
-db.sql("UPDATE discovery_status SET payload_json='"+JSON.stringify({programmeRunId:RUN,hopId:'hop-drain',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0}).replace(/'/g,"''")+"' WHERE id=1");
+db.sql("UPDATE discovery_status SET payload_json='"+JSON.stringify({programmeRunId:RUN,hopId:'hop-drain',remaining:4,cheapRemaining:0,deferred:0,waitingRetry:0}).replace(/'/g,"''")+"' WHERE id=1");
 await persist('Continuation',terminal);
 await persist('Workflow',{schemaVersion:1,programmeRunId:RUN,series:2,instanceId:instance,phase:'stopped',reason:'complete',updatedAt:PAST,waitingUntil:null,chunksThisInstance:3,lastProgress:null,recovery:null,report:terminal.report,outbox:terminal.outbox,rollover:terminal.rollover});
 const before=json(await run('DiscoveryAuthority.readWorkflow(__env)'));
@@ -242,4 +242,20 @@ await persist('Workflow',{schemaVersion:1,programmeRunId:RUN,series:2,instanceId
 created.splice(0,created.length);
 const dueWake=json(await run('ensureDiscoveryWorkflow(__env)'));
 assert.equal(dueWake.started,true,JSON.stringify(dueWake));
-assert.equal(created.length,1,'a drained due-only backlog creates one successor');
+assert.equal(created.length,1,'a drained due-only backlog with remaining items creates one successor');
+db.sql("UPDATE discovery_status SET payload_json='"+JSON.stringify({programmeRunId:RUN,hopId:'hop-drain',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0}).replace(/'/g,"''")+"' WHERE id=1");
+await persist('Continuation',terminal);
+await persist('Workflow',{schemaVersion:1,programmeRunId:RUN,series:2,instanceId:instance,phase:'stopped',reason:'complete',updatedAt:PAST,waitingUntil:null,chunksThisInstance:3,lastProgress:null,recovery:null,report:terminal.report,outbox:terminal.outbox,rollover:terminal.rollover});
+created.splice(0,created.length);
+const emptyQueue=json(await run('ensureWatchlistDiscovery(__env,Date.now())'));
+assert.equal(emptyQueue.started,false,JSON.stringify(emptyQueue));
+assert.equal(emptyQueue.action,'idle',JSON.stringify(emptyQueue));
+assert.equal(emptyQueue.reason,'queue_empty');
+assert.equal(created.length,0,'a proven-empty item queue does not invent remainingChunks or create a successor');
+assert.equal(json(await run('DiscoveryAuthority.readContinuation(__env)')).record.remainingChunks,0,'remainingChunks stays 0');
+assert.equal(json(await run('DiscoveryAuthority.readWorkflow(__env)')).record.phase,'stopped','the drained owner is left stopped');
+const emptyCont=json(await run('DiscoveryAuthority.readContinuation(__env)'));
+const emptyWf=json(await run('DiscoveryAuthority.readWorkflow(__env)'));
+const emptyRearm=json(await run('DiscoveryAuthority.rearmWatchlistDiscovery(__env,'+JSON.stringify({programmeRunId:RUN,continuationEtag:emptyCont.etag,workflowEtag:emptyWf.etag,continuationRecord:{...emptyCont.record,stage:'scheduled',reason:'watchlist_admission',programmeRunId:RUN,remainingChunks:1,retryAt:null,nextCatchUpAt:null},workflowRecord:{...emptyWf.record,ownerKind:'watchlist',phase:'starting',series:3,instanceId:owed,reason:null,chunksThisInstance:0,recovery:null},captureGeneration:dueSummary.captureGeneration,now:Date.now()})+')'));
+assert.equal(emptyRearm.saved,false,'the D1 batch refuses a proven-empty item queue');
+assert.equal(json(await run('DiscoveryAuthority.readContinuation(__env)')).record.remainingChunks,0,'a refused batch leaves remainingChunks at 0');

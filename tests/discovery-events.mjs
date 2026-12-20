@@ -1525,8 +1525,12 @@ assert.deepEqual(JSON.parse(JSON.stringify(record.rollover)),{requestId:'r-1'});
  }
  for(const [label,arrange] of [
   ['a recorded error',()=>set('epg/resolver-continuation.json',{stage:'error',reason:'tmdb_unavailable',at:iso,hopId:null,remainingChunks:12,nextCatchUpAt:null,retryAt:null,programmeRunId:OTHER})],
-  ['a drained queue',()=>{set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:iso,hopId:'hop-c',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:OTHER});}],
- ]){
+ ['a drained queue',()=>{set('epg/resolver-continuation.json',{stage:'complete',reason:null,at:iso,hopId:'hop-c',remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:OTHER});}],
+ ['a leftover chunk budget with a proven-empty item queue',()=>{
+  set('epg/resolver-continuation.json',{stage:'paused',reason:'chunk_budget',at:iso,hopId:'hop-c',remainingChunks:4,nextCatchUpAt:null,retryAt:null,programmeRunId:OTHER});
+  set('epg/discovery-status.json',{schemaVersion:2,stage:'complete',programmeRunId:OTHER,hopId:'hop-c',remaining:0,cheapRemaining:0,deferred:0,waitingRetry:0,checked:0,error:null,at:iso});
+ }],
+]){
   fresh();seed({count:3,programmeRunId:OTHER,published:OTHER,remaining:12,reason:'epg_committed'});armWorkflowAdmission(OTHER);arrange();
   set('epg/discovery-workflow.json',{schemaVersion:1,programmeRunId:GENERATION,series:0,instanceId:INSTANCE,phase:'stopped',reason:'backlog_empty',updatedAt:iso,waitingUntil:null,recovery:null,report:{...call('newDiscoveryReport')(iso),lastClosedHour:call('discoveryHourStamp')(BASE),lastStatus:'empty',episodeOpen:false},outbox:[]});
   const attempt=await call('ensureDiscoveryWorkflow')(env);void attempt;
