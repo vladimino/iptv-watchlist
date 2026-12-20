@@ -11,7 +11,7 @@ import {d1Standin} from '../tests/d1-standin.mjs';
 import {stableJson} from '../src/canonical-person-key.js';
 import {PARITY_VERSION} from '../src/domain/canonical-person-parity.js';
 import {applyMigrations,migrationsIdentity} from './local-d1.mjs';
-import {EXTRACT_TABLES,PERSON_AUTHORITY_FENCE_MARKERS,REPORT_VERSION,RETAINED_CONTRACT,RETAINED_NAMES,assertNoSymlinkComponents,evidenceSha256,fenceDiff,insideRepository,markerRowsMoved,pathsOverlap,readMarkers,reconcileReplica,revisionMapDigest,schemaObjectsDigest,schemaObjectsSql} from './canonical-person-v1-parity.mjs';
+import {EXTRACT_TABLES,REPORT_VERSION,RETAINED_CONTRACT,RETAINED_NAMES,assertNoSymlinkComponents,evidenceSha256,fenceDiff,insideRepository,pathsOverlap,readMarkers,reconcileReplica,revisionMapDigest,schemaObjectsDigest,schemaObjectsSql} from './canonical-person-v1-parity.mjs';
 
 const sha256=value=>crypto.createHash('sha256').update(value).digest('hex');
 export class RetainedRefusal extends Error{
@@ -177,11 +177,10 @@ export function causalDelta(reflectedFence,freshFence){
   for(const id of Object.keys(freshFence.revisions[kind]))if(!Object.hasOwn(reflectedFence.revisions[kind],id))appeared[key].push(id);
  }
  const diff=fenceDiff(reflectedFence,freshFence);
- const personMarkersMoved=markerRowsMoved(reflectedFence,freshFence,PERSON_AUTHORITY_FENCE_MARKERS);
- return {appeared,increased,markersMoved:diff.markersMoved,personMarkersMoved,countsMoved:diff.countsMoved,refusals,moved:diff.moved};
+ return {appeared,increased,markersMoved:diff.markersMoved,movedMarkers:diff.movedMarkers,countsMoved:diff.countsMoved,refusals,moved:diff.moved};
 }
 
-// Refreshes the closure of everything that moved since the REFLECTED fence into the working copy with the runner's own reconcile (same closure rules and row-count equality). Canonical Person authority movement refuses and names the marker; schema_contract and other domains do not. `live` is a
+// Refreshes the closure of everything that moved since the REFLECTED fence into the working copy with the runner's own reconcile (same closure rules, row-count equality and stops). `live` is a
 // read-only binding. A refresh that fails leaves a possibly partial copy: it is discarded and can never be used or refreshed again; a validated copy needs a fresh verified copy. A successful
 // refresh advances `reflected` to the converged fence, so a later regression is judged against what the copy really holds.
 export async function refreshWorkingCopy({live,working,freshFence,now,observe,budget=null,reason='retained_delta_moved'}){
@@ -189,8 +188,8 @@ export async function refreshWorkingCopy({live,working,freshFence,now,observe,bu
  try{
   const delta=causalDelta(working.reflected,freshFence);
   if(delta.refusals.length)throw refuse(delta.refusals[0].reason,{refusals:delta.refusals.slice(0,20),count:delta.refusals.length});
-  if(delta.personMarkersMoved.length)throw refuse('retained_authority_moved',{markers:delta.personMarkersMoved});
-  const out=await reconcileReplica({live,replica:{db:working.db,file:working.file,triggers:working.triggers},before:working.reflected,after:freshFence,reason,...(now?{now}:{}),...(observe?{observe}:{}),budget,authorityMarkerKeys:PERSON_AUTHORITY_FENCE_MARKERS});
+  if(delta.markersMoved)throw refuse('retained_authority_moved',{markers:delta.movedMarkers});
+  const out=await reconcileReplica({live,replica:{db:working.db,file:working.file,triggers:working.triggers},before:working.reflected,after:freshFence,reason,...(now?{now}:{}),...(observe?{observe}:{}),budget});
   working.reflected=structuredClone(out.fence);
   return {delta,fence:out.fence,rounds:out.rounds,touched:out.touched,changed:out.changed};
  }catch(error){
