@@ -87,13 +87,13 @@ reset();seed(K2,[tupleOf(1)]);failLedgerCas=50;
 const uncertain=await drain();assert.equal(uncertain.pending,null);assert.equal(entries(K2),1);assert.equal((await census()).zero,false);
 failLedgerCas=0;const settled=await drain();assert.equal(settled.pending,0);assert.equal(entries(K2),0);assert.equal(journalWrites,1,'the entry was written once');
 
-// 8. late enqueue: a zero census before the close does not exclude a notice enqueued after it; only a later census sees it
+// 8. AIR-798: a refused notice is `lost` and never appears as a late ledger enqueue after a zero census
 reset();
 assert.equal((await census()).zero,true);
 journalMode='down';
 const late=await run('(e)=>deliverDiscoveryReportFailure(e,discoveryReportFailedEvent({at:"2026-12-18T10:00:00.000Z",hourKey:"20261218T10",generation:"g1",reason:"epg_priority",status:"failed",fault:null}))')(env);
-assert.equal(late,'queued');
-const after=await census();assert.equal(after.zero,false);assert.equal(after.total,1);
+assert.equal(late,'lost');
+const after=await census();assert.equal(after.zero,true);assert.equal(after.total,0);
 // 9. a ledger body the writer cannot parse (not JSON, or `faults` not an array) is evidence, never overwritten by an enqueue; the notice is `lost` and the census keeps reporting `malformed`
 const enqueue='(e)=>deliverDiscoveryReportFailure(e,discoveryReportFailedEvent({at:"2026-12-18T10:00:00.000Z",hourKey:"20261218T10",generation:"g1",reason:"epg_priority",status:"failed",fault:null}))';
 const ownKey=JSON.parse(JSON.stringify(run('(()=>{const t=encodeDiscoveryReportFault(discoveryReportFailedEvent({at:"2026-12-18T10:00:00.000Z",hourKey:"20261218T10",generation:"g1",reason:"epg_priority",status:"failed",fault:null}));return discoveryReportFaultKey(t);})()')));
@@ -108,4 +108,4 @@ for(const shape of ['notjson','notarray']){
  assert.equal((await drain()).delivered,0);assert.deepEqual(objects.get(ownKey),kept);
 }
 
-console.log('discovery ledger drain window: known zero writes nothing; bounded, idempotent drain; undecodable carried forward; uncertain CAS not clean; late enqueue visible only to a later census');
+console.log('discovery ledger drain window: known zero writes nothing; bounded, idempotent drain; undecodable carried forward; uncertain CAS not clean; refused notice is lost with no late enqueue');
