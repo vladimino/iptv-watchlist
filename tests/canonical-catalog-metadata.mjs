@@ -72,7 +72,7 @@ function seedCatalog(){
  records.set('metadata.json',{'heat-1995':{id:'heat-1995',tmdbId:'7',poster:'https://r2.example/stale.jpg',url:'https://letterboxd.com/film/heat-1995/',year:1995,title:'Stale'}});
  records.set('titles.json',{'heat-1995':{title:'From titles',tmdbId:'7',status:'provisional',sources:null}});
  records.set(vm.runInContext('profileKey',ctx),{version:1,profileHash:'p1'});
- records.set(vm.runInContext('ENRICHMENT_KEY',ctx)+'view-index.json',{tmdb_7:{prediction:{predictedRating:4,probability4Plus:.5,confidence:'high',matchSignals:[],mainRisk:null,tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1},fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint:{fingerprintHash:'f',plotMechanics:[],moodLabels:[],execution:{}}}});
+ records.set(vm.runInContext('ENRICHMENT_KEY',ctx)+'view-index.json',{tmdb_7:{prediction:{predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:[],mainRisk:null,tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1},fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint:{fingerprintHash:'f',plotMechanics:[],moodLabels:[],execution:{}}}});
 }
 
 const ask=async(route,env)=>{const r=await worker.fetch(new Request('https://iptv.vladimino.workers.dev'+route),{BUCKET:bucket,...env},{waitUntil(){}});return {status:r.status,body:await r.json()};};

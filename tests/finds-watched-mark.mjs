@@ -189,7 +189,7 @@ assert.doesNotMatch(fs.readFileSync('src/mcp.js','utf8'),/catalog\/watched|recor
 {
  const doc={nodes:new Map(),querySelector(sel){if(!this.nodes.has(sel))this.nodes.set(sel,{hidden:false,innerHTML:'',textContent:'',addEventListener(){},focus(){}});return this.nodes.get(sel);},querySelectorAll(){return [];}};
  const calls=[];let reply=async()=>({ok:true,json:async()=>({outcome:'saved',watched:true})});
- const ctx=vm.createContext({Date,Intl,Set,Map,JSON,Promise,setTimeout,document:doc,fetch:async(url,init)=>{calls.push({url,init});if(url==='/api/catalog/available')return {ok:true,json:async()=>catalogAnswer};return reply(url,init);}});
+ const ctx=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,Promise,setTimeout,document:doc,fetch:async(url,init)=>{calls.push({url,init});if(String(url).split('?')[0]==='/api/catalog/available')return {ok:true,json:async()=>catalogAnswer};return reply(url,init);}});
  let catalogAnswer=null;
  vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
  const run=code=>vm.runInContext(code,ctx);

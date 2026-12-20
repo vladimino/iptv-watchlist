@@ -12,7 +12,7 @@ assert.ok(listed,'Finds names its catalog fields');
 const fields=JSON.parse(listed[1].replaceAll("'",'"'));
 assert.equal(fields.length,16);
 assert.ok(!fields.includes('shows'),'show history is not a selected column on the published path');
-assert.match(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:true\}:\{\}/);
+assert.match(source,/completedOnly\?\{fields:AVAILABLE_CATALOG_FIELDS,wideFields:AVAILABLE_WIDE_FIELDS,wideTmdbIds,onlyTmdbIds:wideTmdbIds,titleWitness:false\}:\{\}/);
 
 const world=await flowWorld({films:4,extra:()=>({overview:'A story',shows:[{start:1,channelId:'c',channel:'C'}],discoveredAt:'CANARY-UNUSED',synopsis:'A synopsis'})});
 const statements=[];
@@ -64,6 +64,17 @@ assert.ok(union[0].includes("media_kind='movie'")&&union[0].includes("media_kind
 const plan=sqliteSync([world.file],{input:'EXPLAIN QUERY PLAN '+union[0]+';\n',encoding:'utf8'});
 assert.equal(plan.status,0,plan.stderr);
 assert.ok(plan.stdout.includes('discovery_admission_identity')&&plan.stdout.includes('SEARCH'),plan.stdout);
+const identityStatements=[];
+world.hooks.query=text=>{identityStatements.push(text);if(previous)previous(text);};
+const identity=await Authority.routeRead(world.env,'epg/discovered-films.json',{fields,onlyTmdbIds:['1'],titleWitness:false,project:film=>film});
+assert.equal(Object.keys(identity.value).length,1,'identity SEARCH reads only the window ids');
+assert.equal(identity.value.tmdb_1.overview,'A story');
+const identityCatalog=identityStatements.filter(text=>text.includes('FROM discovery_admission')&&text.includes("state='current'"));
+assert.equal(identityCatalog.filter(text=>text.includes('UNION ALL')).length,0,'titleWitness:false is not a title-witness UNION ALL');
+const identityPlan=sqliteSync([world.file],{input:'EXPLAIN QUERY PLAN '+identityCatalog[0]+';\n',encoding:'utf8'});
+assert.equal(identityPlan.status,0,identityPlan.stderr);
+assert.ok(identityPlan.stdout.includes('discovery_admission_identity')&&identityPlan.stdout.includes('SEARCH'),identityPlan.stdout);
+world.hooks.query=previous;
 const readOptions={fields,onlyTmdbIds:['1'],titleWitness:true,project:film=>film};
 sql(world.file,"UPDATE discovery_transfer SET state='loading', programme_run_id='seal-other' WHERE id=1");
 const sealed=await Authority.routeRead(world.env,'epg/discovered-films.json',readOptions);
