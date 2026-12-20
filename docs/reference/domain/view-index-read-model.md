@@ -15,8 +15,8 @@ Every entry is built from D1 rows only. The key set is the union of the film ids
 | `fingerprintHash` | Hash binding the entry to its fingerprint | `prediction_fingerprint.features_json` | Built from the row |
 | `impactFeatures` | Raw execution values and schema of the exact fingerprint for selective compatibility | `prediction_fingerprint.features_json` | Built from the row |
 | `moodFacet` | Canonical mood ids, groups and unmapped labels | Computed by `canonicalMoodFacet(fingerprint, prediction)` | Recomputed from the derived fingerprint and prediction; the footer reader derives without it |
-| `watched` | Confirmed watched mark | `ratings_view.watched` | From the row; an absent row leaves it absent |
-| `actualRating` | Owner's half-star rating, or an explicit `null` | `ratings_view.actual_rating` with `rating_known`; the compiled seed fills it only where the key is absent after the derivation | `rating_known=1` with a null rating gives an own `null`; `rating_known=0` leaves it absent |
+| `watched` | Confirmed watched mark | `ratings_view.watched` | From the row; an absent row leaves it absent. After Stage A, user surfaces (Finds, Film page, enrichment view) read typed Personal facts through `PersonalConsumerRoute`, not by overlaying `personal_fact` onto this index |
+| `actualRating` | Owner's half-star rating, or an explicit `null` | `ratings_view.actual_rating` with `rating_known`; the compiled seed fills it only where the key is absent after the derivation | `rating_known=1` with a null rating gives an own `null`; `rating_known=0` leaves it absent. `derivedViewIndex` does not page `personal_fact` ⨝ `film_external_id` |
 | `watchlist` | Watchlist membership history (a boolean, either value, means the film was on the list); not a watched mark | `ratings_view.watchlist` | From the row |
 | `id` | Redundant film id inside the entry | The map key | Informational only |
 

@@ -66,7 +66,7 @@ export async function readPersonalConsumerAuthority(env){
 // AIR-844 requires); one state check gates the batch, then the keys are looked up through `everListed` in chunks of its own
 // key bound, so a lagged or unsealed evidence set refuses the whole batch rather than reading as empty.
 const validKey=key=>typeof key==='string'&&key.length>=6&&key.length<=111&&(key.startsWith('letterboxd:')||key.startsWith('tmdb:'));
-export async function readPersonalConsumerTerms(env,items){
+export async function readPersonalConsumerTerms(env,items,{needListing=true}={}){
  if(!Array.isArray(items))throw refuse('invalid_items','items');
  const authority=await readPersonalConsumerAuthority(env);
  if(authority.authority==='legacy')return {state:'legacy'};
@@ -101,7 +101,9 @@ export async function readPersonalConsumerTerms(env,items){
   if(!keys.length||keys.some(key=>!validKey(key))){listedUnknown.add(item.key);continue;}
   for(const key of new Set(keys))flat.push([item.key,key]);
  }
- if(flat.length){
+ // Listing evidence is a Finds/footer exclusion. The Film page and enrichment view only need the typed read; paging
+ // everListed (20 keys per round trip) over a whole view index overloads D1 the same way paintFacts did.
+ if(needListing&&flat.length){
   const state=await readListingEvidenceState(env,{expectedGeneration:generation});
   if(state.state!=='sealed')return {state:'unavailable',reason:state.reason};
   for(let at=0;at<flat.length;at+=EVER_LISTED_MAX_KEYS){
