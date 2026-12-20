@@ -361,8 +361,9 @@ async function predictionWorld(flag){
  return {w,runId:started.start.data.runId};
 }
 const predRow=w=>outboxRows(w)[0];
-const predIndex=(w,runId)=>sql(w.file,"SELECT seq,occurred_at,published_at,payload_key FROM event_publication WHERE id='enrichment-"+runId+"'")[0];
-const predCount=w=>Number(sql(w.file,'SELECT COUNT(*) AS n FROM event_publication')[0].n);
+const hasPubTable=file=>Number(sql(file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='event_publication'")[0].n)>0;
+const predIndex=(w,runId)=>hasPubTable(w.file)?sql(w.file,"SELECT seq,occurred_at,published_at,payload_key FROM event_publication WHERE id='enrichment-"+runId+"'")[0]:undefined;
+const predCount=w=>hasPubTable(w.file)?Number(sql(w.file,'SELECT COUNT(*) AS n FROM event_publication')[0].n):0;
 const predPub=(w,runId)=>w.records.has('events/pub/enrichment-'+runId+'.json');
 const predItems=w=>[...w.records.keys()].filter(key=>key.startsWith('events/items/'));
 const retry=w=>w.reconcileAndStart({manifestSize:2});

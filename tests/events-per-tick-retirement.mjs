@@ -14,7 +14,9 @@ import * as Import from '../src/event-history-import.js';
 import {historicalTick} from './events-per-tick-historical-fixtures.mjs';
 import {CLASS,classifyObject} from '../src/events-per-tick-cohort.js';
 import {IMAGE_PAGE,IMAGE_TABLES,MAX_COHORT,RETIREMENT_GUARDS,RetirementRefused,captureState,cohortJson,imageProblems,interpretState,reconcile,retirementBatch,stateStatements} from '../src/events-per-tick-retirement.js';
-import {keyOf,legacy,memorySource,putLegacy,world} from './event-history-import-lib.mjs';
+import {keyOf,legacy,memorySource,putLegacy,world as importWorld} from './event-history-import-lib.mjs';
+// AIR-800: 0087 drops event_publication; this prototype still images that table.
+const world=(opts={})=>importWorld({schema:86,...opts});
 
 const T=(minute,second=0)=>new Date(Date.UTC(2026,10,1,10,minute,second)).toISOString();
 const exec=(file,text)=>{const result=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<28});if(result.status!==0)throw new Error(result.stderr);};

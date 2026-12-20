@@ -12,7 +12,8 @@ const HOUR=3600000;
 const T0=Date.parse('2026-12-11T10:00:00.000Z');
 const iso=ms=>new Date(ms).toISOString();
 const counts=JSON.stringify({films:3,signals:3,units:12,steps:6,statements:420,failedStatements:1,errors:1,stop:'idle',bySource:{tmdb:{requests:3,transport:0,failed:0,cooldownSkips:0}}});
-const tick=(file,id,{end=T0+60000,state='finished',attempts=0,pub=null}={})=>sql(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,delivery_attempts${pub?',pub_mode':''}) VALUES ('${id}','${iso(end-60000)}',${state==='started'?'NULL':`'${iso(end)}'`},'${state}','${counts}',${attempts}${pub?','+pub:''})`);
+const hasPub=file=>Number(sql(file,"SELECT COUNT(*) AS n FROM pragma_table_info('catalog_enrichment_tick') WHERE name='pub_mode'")[0].n)>0;
+const tick=(file,id,{end=T0+60000,state='finished',attempts=0,pub=null}={})=>{const usePub=pub!=null&&hasPub(file);sql(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,delivery_attempts${usePub?',pub_mode':''}) VALUES ('${id}','${iso(end-60000)}',${state==='started'?'NULL':`'${iso(end)}'`},'${state}','${counts}',${attempts}${usePub?','+pub:''})`);};
 const events=file=>sql(file,'SELECT id,type FROM event_record ORDER BY seq');
 const ticks=file=>JSON.stringify(sql(file,'SELECT tick_id,state,delivered_at,delivery_attempts FROM catalog_enrichment_tick ORDER BY tick_id'));
 

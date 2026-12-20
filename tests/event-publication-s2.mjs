@@ -26,7 +26,8 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}}
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
-sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+// Leftover 0057 drain assertions read pub_mode and event_publication. AIR-800 drops them at 0087; that DROP is proven on the current chain in tests/migration-0087-event-publication-split-retirement.mjs and tests/d1-migration-window-v86.mjs.
+sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=86).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 const T='2026-11-26T10:00:00.000Z',HOUR=3600000;
 let n=0;
 function world(){

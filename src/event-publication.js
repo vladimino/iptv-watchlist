@@ -1,8 +1,8 @@
 // AIR-714 / AIR-716 / ADR 0230. The publication index, its schema probe and the leftover new-mode writer. A proven absence
-// (version below 57, the three carriers present, none of the new objects, no pub_mode column) is inert. Anything partial,
-// mis-shaped or unreadable is a fault, never "absent". AIR-799: live admission is retired after C2. publicationAdmits and
-// discoveryNewMode are always false; a leftover EVENTS_PUBLICATION value selects no events/pub routing. commitPublishedPayload
-// remains only for an already-stamped pub:2 leftover identity.
+// (none of the 0057 objects, no pub_mode column, the three carriers present) is inert, including after the AIR-800 DROP
+// (migration 0087, version 87). Anything partial, mis-shaped or unreadable is a fault, never "absent". AIR-799: live
+// admission is retired after C2. publicationAdmits and discoveryNewMode are always false; a leftover EVENTS_PUBLICATION
+// value selects no events/pub routing. commitPublishedPayload remains only for an already-stamped pub:2 leftover identity.
 export const PUBLICATION_SCHEMA_VERSION=57;
 export const PUBLICATION_TABLE='event_publication';
 export const PUB_MODE_TABLES=Object.freeze(['letterboxd_slot','canonical_producer_outcome','catalog_enrichment_tick']);
@@ -91,7 +91,12 @@ export function publicationSchemaVerdict(row){
  if(!Number.isInteger(Number(row.reserved)))return 'invalid';
  const version=Number(row.version),reserved=Number(row.reserved);
  const carriersAreTables=PUB_MODE_TABLES.every(name=>row[name+'_kind']==='table'&&Number(row[name+'_cols'])>0);
- if(version<PUBLICATION_SCHEMA_VERSION)return reserved===0&&carriersAreTables&&PUB_MODE_TABLES.every(name=>pubMode(row,name)==='missing')?'absent':'invalid';
+ const pubModesMissing=PUB_MODE_TABLES.every(name=>pubMode(row,name)==='missing');
+ const objectsGone=!row.table_sql&&!row.index_sql&&PUBLICATION_TRIGGERS.every(name=>!row[name+'_sql']);
+ // AIR-800: a complete DROP (version 87, or any later version with zero reserved 0057 objects) is the same
+ // proven absence as a database that never installed 0057. A partial drop stays invalid.
+ if(reserved===0&&carriersAreTables&&pubModesMissing&&objectsGone)return 'absent';
+ if(version<PUBLICATION_SCHEMA_VERSION)return 'invalid';
  if(reserved!==PUBLICATION_RESERVED.length||!carriersAreTables)return 'invalid';
  if(publicationNorm(row.table_sql)!==PUBLICATION_TABLE_SQL||publicationNorm(row.index_sql)!==PUBLICATION_INDEX_SQL)return 'invalid';
  for(const name of PUBLICATION_TRIGGERS){

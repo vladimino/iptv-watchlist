@@ -38,7 +38,7 @@ assert.equal(Authority.archiveVisible('legacy'), false, 'archive rows are hidden
 assert.equal(Authority.archiveVisible('d1'), true);
 
 // ---- Legacy parity: the marker absent (below 0062) and explicit r2 -------------------------------------------------------------
-for (const [label, file, proof] of [['absent (schema 61)', migrated(61), 'not_installed'], ['explicit r2 (schema 62)', migrated(), 'explicit_r2']]) {
+for (const [label, file, proof] of [['absent (schema 61)', migrated(61), 'not_installed'], ['explicit r2 (schema 62)', migrated(62), 'explicit_r2']]) {
   const e = env(file);
   const authority = await Authority.readEventAuthority(e);
   assert.equal(authority.mode, 'r2', label); assert.equal(authority.proof, proof, label); assert.equal(authority.generation, 0, label);
