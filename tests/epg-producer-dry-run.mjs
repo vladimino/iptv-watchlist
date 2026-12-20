@@ -37,9 +37,10 @@ const META=()=>({schemaVersion:1,year:1999,runtime:136,synopsis:'S',poster:'/p.j
 const facts=title=>({film:{contractVersion:1,originalTitle:title,source:'tmdb'},metadata:META(),sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T},watchlist:true});
 const code=expected=>error=>error.code===expected;
 
-// The stored state: Film 1 is already canonical (the real apply path wrote it), Film 2 is new, Film 9 is departed and absent, Film 3's facts are malformed.
+// The stored state: Film 1 is already canonical (the real apply path wrote it), Film 2 exists with no facts yet, Film 9 is departed and absent, Film 3's facts are malformed.
 async function seeded(){
  const file=openDatabase();
+ assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID(1)+"',1,'"+T+"'),('"+ID(2)+"',1,'"+T+"')").status,0);
  const first=await applyEpgUnits({DB:d1Standin(file)},{plan:planEpgUnits({runId:'seed',at:T,films:[{id:ID(1),facts:facts('A')}]}),now:()=>T});
  assert.equal(first.counts.applied,1);
  return file;
@@ -143,7 +144,8 @@ const steady=()=>{let t=0;return ()=>(t+=2);};
  for(const statement of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1"])assert.equal(sqlite(file,statement).status,0);
  const before=sha(file);
  const out=await dryRun({env:{DB:d1Standin(file)},...inputs,clock:steady()});
- assert.equal(out.byKind.film_facts.changed,2,'nothing is stored: both observed Films would change');
+ assert.equal(out.byKind.film_facts.failed,2,'nothing is stored: both observed Films are missing and refused');
+ assert.deepEqual(out.failedByCode,{film_person_precondition:2});
  assert.equal(sha(file),before);
 }
 

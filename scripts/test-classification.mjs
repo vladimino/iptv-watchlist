@@ -385,6 +385,9 @@ export const FILES={
  "canonical-film-writers.mjs": {
   "suite": "core"
  },
+ "film-facts-writer-retirement.mjs": {
+  "suite": "core"
+ },
  "canonical-handoff-readiness.mjs": {
   "suite": "core"
  },
