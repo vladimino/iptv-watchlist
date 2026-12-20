@@ -16,7 +16,9 @@ Plans: the single statement and the completed read use `SEARCH s USING INDEX pub
 
 ## Consistency of the page and its shows (review finding 1)
 
-With B empty, the page selects 16 Films. Between the page and its shows B takes the addresses of those 16 Films with different Films (what a replay chunk or a revalidation does). The two-statement read with an unchanged pair returns **16 shows before and 0 after** (asserted), and the route drops Films with no shows (`catalogAvailable`, shared with `GET /api/enrichment/view`). The single statement returns 16 Films and shows for 16 of them (asserted); it reads ids and shows from one snapshot, so no interleaving exists, including a mark written after the pair was resolved because the pair is bound into the one statement.
+With B empty of discovery rows, the page selects 16 Films. The other address of each selected Film is already held by a B title-match row, so the **16 free addresses** are the ones the first read returned. Between the page and its shows B takes exactly those 16 addresses with 16 other qualifying Films (`tmdb_1300` to `tmdb_1315`, each with a prediction pointer); the script asserts 16 replacements, B grows by 16 rows with every address still unique (416 distinct addresses of 416 rows), and that the replacements are the eligible Finds of B (the current page SQL over B alone returns exactly them). The two-statement read with an unchanged pair returns **16 shows before and 0 after** (asserted), and the route drops Films with no shows (`catalogAvailable`, shared with `GET /api/enrichment/view`). A fresh single statement returns 16 Films, with shows for 16 of them (asserted), from one snapshot, so no interleaving between ids and shows exists.
+
+The mark between pair resolution and execution (asserted): the pair resolves to carry-over A; B is then marked (one change); the bound statement still serves A (16 Films, each with shows, including Films B does not hold); a fresh resolution gives no carry-over and the fresh read serves B only (the 16 replacement Films, each with shows).
 
 ## Film identity (review finding 2)
 

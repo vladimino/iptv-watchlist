@@ -84,16 +84,25 @@ fillB(0);assertDisjointB();
  const d=open(),pair=effectiveParams(A);
  const p1=pageNew(A),first=run(d,p1.sql,p1.params,1).out.sort((a,b)=>b.k1-a.k1||b.k2-a.k2||String(a.film_id).localeCompare(String(b.film_id))).map(r=>r.film_id);
  assert.equal(first.length,16);
- const before=run(d,showsTwoStatement,[...pair,from,to,JSON.stringify(first)],1).rows;
+ const beforeRows=run(d,showsTwoStatement,[...pair,from,to,JSON.stringify(first)],1).out;
+ const before=beforeRows.length;
  d.close();
- // B takes the addresses of the 16 selected Films between the two statements, with different eligible Films (a replay chunk or a revalidation does this).
- const taken=sql(file,`SELECT channel_id,start_ms FROM published_epg_show WHERE programme_run_id=${q(A)} AND basis='discovery' AND film_id IN (${first.map(q).join(',')})`);
- sql(file,'INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason) VALUES '+taken.map((r,i)=>`(${q(B)},${q('tmdb_'+(7000+i))},${q(r.channel_id)},${r.start_ms},${r.start_ms+2*hour},'x','discovery','slot')`).join(','));
+ // The free addresses are the ones the first read actually returned (the other address of each selected Film is already held by a B title-match row).
+ // Between the two statements B takes exactly those 16 addresses with 16 OTHER qualifying Films (they have prediction pointers): what a replay chunk or a revalidation does.
+ assert.equal(beforeRows.length,16);
+ const bBefore=assertDisjointB();
+ const replacements=beforeRows.map((r,i)=>({film:'tmdb_'+(1300+i),channel:r.channel_id,start:r.start_ms}));
+ sql(file,'INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,basis,match_reason) VALUES '+replacements.map(r=>`(${q(B)},${q(r.film)},${q(r.channel)},${r.start},${r.start+2*hour},'x','discovery','slot')`).join(','));
+ assert.equal(replacements.length,16);
+ assert.equal(assertDisjointB(),bBefore+16,'B has 16 more rows and every B address is still unique');
  const d2=open();
  const after=run(d2,showsTwoStatement,[...pair,from,to,JSON.stringify(first)],1).rows;
  const fresh=split(run(d2,combined(A).sql,combined(A).params,1).out);
+ // The replacements are eligible Films: the current page SQL over B alone (its only discovery rows are these 16) returns exactly them.
+ const eligible=run(d2,current.sql,current.params,1).out.map(r=>r.film_id).sort();
  d2.close();
- assert.equal(before>0,true);
+ assert.deepEqual(eligible,replacements.map(r=>r.film).sort(),'the 16 replacement Films are eligible Finds of B');
+ assert.equal(before,16);
  assert.equal(after,0,'the two-statement read loses every show of the selected Films when B takes their addresses between the statements (review finding 1)');
  assert.equal(fresh.page.length,16);
  assert.ok(fresh.page.every(id=>fresh.shows.some(s=>s.film_id===id)),'the single statement returns every page Film with a show');
@@ -121,6 +130,21 @@ fillB(0);assertDisjointB();
  assert.equal(Number(c1),1,'the COALESCE form still reports one matched row after the mark (review finding 3)');
  assert.equal(d.prepare('SELECT discovery_replayed_at AS t FROM published_epg_generation WHERE programme_run_id=?').get(B).t,'2026-12-20T16:00:00Z','the first mark is kept');
  const notPinned=d.prepare(GUARDED).run('t',A).changes;assert.equal(Number(notPinned),0,'only the pinned run can be marked');
+
+ // The mark between pair resolution and execution: the pair is resolved (B pinned, unmarked, so A); B is then marked; the bound statement still serves A (and stays self-consistent);
+ // a fresh resolution gives no carry-over and the fresh read serves B only (here the 16 replacement Films that B holds).
+ d.exec(`UPDATE published_epg_generation SET discovery_replayed_at=NULL; UPDATE published_epg_generation SET discovery_replayed_at='t' WHERE programme_run_id=${q(A)}`);
+ const PICK="SELECT CASE WHEN (SELECT discovery_replayed_at FROM published_epg_generation WHERE programme_run_id=?1) IS NOT NULL THEN NULL ELSE (SELECT g.programme_run_id FROM published_epg_generation g WHERE g.discovery_replayed_at IS NOT NULL AND (g.created_at,g.programme_run_id)<(SELECT created_at,programme_run_id FROM published_epg_generation WHERE programme_run_id=?1) ORDER BY g.created_at DESC,g.programme_run_id DESC LIMIT 1) END AS carry";
+ const resolved=d.prepare(PICK).get(B).carry;assert.equal(resolved,A);
+ assert.equal(Number(d.prepare(GUARDED).run('2026-12-20T16:30:00Z',B).changes),1,'B is marked after the pair was resolved');
+ const bound=split(d.prepare(combined(resolved).sql).all(...combined(resolved).params));
+ assert.equal(bound.page.length,16);assert.ok(bound.page.every(id=>bound.shows.some(s=>s.film_id===id)),'the bound read is self-consistent');
+ assert.ok(bound.page.some(id=>!id.startsWith('tmdb_13')),'the bound read still serves A: it includes Films B does not hold');
+ const freshCarry=d.prepare(PICK).get(B).carry;assert.equal(freshCarry,null,'a fresh resolution after the mark gives no carry-over');
+ const freshRead=split(d.prepare(combined(freshCarry).sql).all(...combined(freshCarry).params));
+ assert.deepEqual([...freshRead.page].sort(),Array.from({length:16},(_,i)=>'tmdb_'+(1300+i)),'a fresh read serves B only');
+ assert.ok(freshRead.page.every(id=>freshRead.shows.some(s=>s.film_id===id)));
+ report.consistency.markBetweenPairAndExecution={resolvedCarry:'A',boundReadPage:bound.page.length,boundReadServesAFilms:true,freshResolution:null,freshReadFilms:freshRead.page.length,freshReadServesBOnly:true};
  // selection: one statement resolves (pinned mark, carry run)
  const SELECT_CARRY="SELECT CASE WHEN (SELECT discovery_replayed_at FROM published_epg_generation WHERE programme_run_id=?1) IS NOT NULL THEN NULL ELSE (SELECT g.programme_run_id FROM published_epg_generation g WHERE g.discovery_replayed_at IS NOT NULL AND (g.created_at,g.programme_run_id)<(SELECT created_at,programme_run_id FROM published_epg_generation WHERE programme_run_id=?1) ORDER BY g.created_at DESC,g.programme_run_id DESC LIMIT 1) END AS carry";
  const pick=run_=>d.prepare(SELECT_CARRY).get(run_).carry;
