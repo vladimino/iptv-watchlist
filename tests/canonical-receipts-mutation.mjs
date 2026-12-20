@@ -81,6 +81,7 @@ const MUTANTS=[
  ['an unregistered operation is guessed','js',"if(!operation){missing.add(row.requestId);result.waiting.push({requestId:row.requestId,reason:'operation_unregistered'});continue;}","",'10.1'],
  ["an unproven content match is marked applied",'js',"if(action.action==='needs_review'){await transition(env,gate,row,{kind:'abandoned',errorClass:action.reason},now);","if(action.action==='needs_review'){await transition(env,gate,row,{kind:'applied',revision:0},now);",'13'],
  ["an atomic writer is marked applied by a second batch",'js',"if(atomic){\n  try{","if(false){\n  try{",'13'],
+ ["a post-write applied receipt is unknown after one read miss",'js'," if(after==null){\n  try{after=await readReceipt(env,row.requestId);}catch{/* settled below */}\n }\n if(after?.state==='applied')return {ran:true,state:'applied',result,receipt:after};"," if(after?.state==='applied')return {ran:true,state:'applied',result,receipt:after};",'13'],
  ["a stale revision is retried without revalidation",'js',"if(currentRevision!==row.plannedRevision){\n  const verdict","if(false){\n  const verdict",'14'],
  ["a revalidation answer other than proceed is ignored",'js',"if(verdict!=='proceed'){\n   const reason","if(false){\n   const reason",'14'],
  ["a superseded receipt is reported as needing repair",'js',"const reason=verdict==='superseded'?'superseded_by_newer_revision':'stale_revision_needs_repair';","const reason='stale_revision_needs_repair';",'14'],

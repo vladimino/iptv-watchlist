@@ -104,7 +104,7 @@ async function detailSections(env,filmId,readFilms=canonicalReadFilms){
  const item=read?.items?.get?.(filmId);
  if(!item||item.state==='cycle'||item.state==='too_deep'||item.redirect||item.id!==filmId)return {metadata:{state:'unavailable',reason:'survivor_moved'},credits:{state:'unavailable',reason:'survivor_moved'}};
  const meta=item.metadata;
- return {metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null}:{state:'unavailable',reason:'metadata_absent'},credits:Array.isArray(item.credits)?{state:'resolved',people:item.credits}:{state:'unavailable',reason:'credits_absent'}};
+ return {metadata:meta||item.originalTitle?{state:'resolved',year:meta?.year??null,runtime:meta?.runtime??null,genres:Array.isArray(meta?.genres)?meta.genres:[],url:meta?.url??null,originalTitle:item.originalTitle??null,poster:meta?.poster??null,synopsis:meta?.synopsis??null}:{state:'unavailable',reason:'metadata_absent'},credits:Array.isArray(item.credits)?{state:'resolved',people:item.credits}:{state:'unavailable',reason:'credits_absent'}};
 }
 
 // The detail verdict of one raw segment. `deps.identity` is the typed identity read (default the existing resolver over `env`);
