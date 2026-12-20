@@ -1,6 +1,6 @@
 // AIR-935 (ADR 0243 decision 2, AIR-781): the Film-only `film_russian_first` integration, on real SQLite (the sqlite3-CLI D1 stand-in) over the real migration chain.
 // One policy/version is exercised end to end OFFLINE: value-bound source provenance -> resolver -> projection / receipt identity -> index terms and sort -> read (displayTitles) and
-// bounded reconcile, for historical `fixed_order/v1` and the ACTIVE `film_russian_first/v1`. Main CONSUMER stays false. These fixtures prove the mechanics only and are NOT production parity.
+// bounded reconcile, for historical `fixed_order/v1` and the ACTIVE `film_russian_first/v1`. These fixtures prove the mechanics only and are NOT production parity.
 // No Worker, R2, D1, model, TMDB or production access.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -203,7 +203,7 @@ const seedPair=(file,ru)=>{seedFilm(file);sourceRow(file,FID,'tmdb','Heat',T1);r
 {
  const fs2=await import('node:fs');
  assert.match(fs2.readFileSync('src/film-title-policy.js','utf8'),/export const ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST;/,'the single activation line selects film_russian_first/v1');
- assert.match(fs2.readFileSync('public/catalog-search.js','utf8'),/const CONSUMER=false;/,'Main CONSUMER stays off');
+ assert.match(fs2.readFileSync('public/catalog-search.js','utf8'),/const CONSUMER=true;/,'Main CONSUMER ships on');
  for(const name of fs2.readdirSync('src')){if(!name.endsWith('.js')||name==='film-title-policy.js')continue;assert.doesNotMatch(fs2.readFileSync('src/'+name,'utf8'),/policy:\s*FILM_TITLE_POLICY_RUSSIAN_FIRST|ACTIVE_FILM_TITLE_POLICY=FILM_TITLE_POLICY_RUSSIAN_FIRST/,name+' never selects the candidate except through the active constant');}
 }
 

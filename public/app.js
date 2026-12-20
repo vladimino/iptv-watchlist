@@ -3007,7 +3007,8 @@ function stopLiveRefresh(){
  document.removeEventListener('visibilitychange',liveHandlers.onVisibility);
  liveHandlers=null;
 }
-// AIR-935 (ADR 0243 S7): the Main catalog search. DARK: `CatalogSearch.CONSUMER` is false, so nothing below runs, the switch stays hidden and the programme page is unchanged.
+// AIR-935 (ADR 0243 S7): the Main catalog search. `CatalogSearch.CONSUMER` is true, so the controller is created and the «Весь каталог» switch is shown.
+// A script that is not loaded, or a copy with the switch off, creates nothing and leaves the programme page unchanged.
 // A script that is not loaded (older test harnesses, the admin pages) is the same as the switch being off.
 let catalogSearch=null;
 function initCatalogSearch(){

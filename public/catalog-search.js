@@ -3,9 +3,10 @@
 // no ranking, no cap and no storage of its own: every Film, its order, its typed title state and its match provenance come from the reader, and this file only
 // asks for pages and presents them.
 //
-// DARK. `CONSUMER` is the consumer switch. While it is `false` the script defines nothing visible: `app.js` never creates a controller, the markup stays `hidden` and
-// the programme grid, Finds, Watchlist and the people/plot scopes are exactly what they were. Flipping it is a separate owner-authorized commit (AIR-935 handoff); the
-// switch is not a Worker variable and no data changes with it. Rolling back is flipping it back.
+// `CONSUMER` is the consumer switch. While it is `true` the Main «Весь каталог» surface is live: `app.js` creates the controller, the mode switch is shown and
+// catalog reads go to `GET /api/catalog/search`. While it is `false` the script defines nothing visible: `app.js` never creates a controller, the markup stays `hidden` and
+// the programme grid, Finds, Watchlist and the people/plot scopes are exactly what they were. The switch is not a Worker variable and no data changes with it.
+// Rolling back is flipping it back.
 //
 // What the surface promises (each line is the Accepted ADR, not an invention):
 //  - one result per Film: pages are merged by `film.id`; the live keyset can repeat a moved Film and the client drops the repeat (ADR decision 4, pagination semantics);
@@ -17,7 +18,7 @@
 //  - a 503 or a network fault is «недоступно», never an empty catalog; a moved authority (409) restarts the list once, loudly;
 //  - unavailable facets are not offered (no domain filter or sort is shown), so nothing can broaden silently.
 const CatalogSearch=(()=>{
- const CONSUMER=false;
+ const CONSUMER=true;
  const PATH='/api/catalog/search',LIMIT=25,DEBOUNCE_MS=300,AUTO_CONTINUE_MAX=3,QUERY_MAX_CHARS=200;
  const SORTS=['relevance','alphabetical'];
  // The order options are built here, not in the page markup: the programme page keeps no `relevance` sort in its markup (AIR-626), this is the catalog's own order.
