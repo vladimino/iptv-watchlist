@@ -1373,6 +1373,10 @@ export const FILES={
   "suite": "core",
   "note": "AIR-903. After the title-witness UNION ALL, routeRead closes with readFenceState, not MARKER_SQL sibling probes. Title-witness stays."
  },
+ "catalog-available-window-snapshot.mjs": {
+  "suite": "core",
+  "note": "AIR-903. GET /api/catalog/available identity SEARCH of the 96h window, then filter/sort, then title uniqueness on that page. Watchlist-only filters skip the catalog snapshot."
+ },
  "catalog-available.mjs": {
   "suite": "core"
  },
