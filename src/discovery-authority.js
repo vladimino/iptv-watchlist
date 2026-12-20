@@ -295,10 +295,12 @@ export async function readFilmAdmission(env,tmdbId){
 // 20 films must not fail because an unrelated Discovery chunk moved the generation between two statements. It fails closed like
 // `routeRead` for a held cutover or a catalog/decision load in progress; `{handled:false}` means "not D1 authority" (R2 serves).
 export const ADMISSION_IDS_PER_QUERY=80;
-// The close of a catalog or by-id read needs only the fields `closeReadFence` compares, so it is one statement (a full
-// `readAuthority` is MARKER_SQL with a LIMIT 1 probe per sibling table). After a Finds title-witness UNION ALL (~15k
-// `json_valid` rows, ~9.5 s) that sibling pin is refused as `discovery_unavailable` even though the snapshot succeeded.
-// Opening `readAuthority` already proved the tables. ADR 0162 still refuses a marker that is not d1/open.
+// The close of a by-id read, and of a catalog read that can still talk to D1, needs only the fields `closeReadFence`
+// compares, so it is one statement (a full `readAuthority` is MARKER_SQL with a LIMIT 1 probe per sibling table). After
+// a Finds title-witness UNION ALL (~15k `json_valid` rows, ~9.3 s) that close is still a D1 round-trip: a 10 s window
+// refuse wraps it as `discovery_unavailable` even though the snapshot succeeded. `routeRead` keeps the catalog snapshot
+// on a temporary refuse of this pin. Opening `readAuthority` already proved the tables. ADR 0162 still refuses a marker
+// that is not d1/open.
 const FENCE_STATE_SQL='SELECT a.mode AS mode, a.cutover AS cutover, a.programme_run_id AS programmeRunId, a.generation AS generation, t.state AS transfer, t.batches AS transferBatches FROM discovery_authority a JOIN discovery_transfer t ON t.id=1 WHERE a.id=1';
 async function readFenceState(env){
  let row;
@@ -641,12 +643,16 @@ function sealSafeKey(key){return SEAL_SAFE_KEYS.has(key)||(generationRequest(key
 // authority generation fence. Single-statement catalog and payload reads are one SQLite snapshot: continuation, status and
 // Workflow writes still bump `discovery_authority.generation` but do not tear those rows, so fencing them on generation
 // turns a live Discovery Workflow into a user-facing 502. Catalog replacement does bump `discovery_transfer.batches`
-// (loading and committed), so snapshot reads compare that epoch and refuse an ABA empty catalog. Held cutover, a
-// loading transfer that is not a ledger seal, a programme-run change and a lost D1 authority still fail closed.
+// (loading and committed), so snapshot reads compare that epoch and refuse an ABA empty catalog when the close pin can
+// run. Held cutover, a loading transfer that is not a ledger seal, a programme-run change and a lost D1 authority still
+// fail closed. A temporary D1 refuse of that close after a completed catalog SELECT does not discard the snapshot.
 function generationFencedKey(key){
  if(key==='epg/discovery-resolution.json'||key==='epg/discovery-latest.json'||key==='epg/discovery-score-preview.json')return true;
  const requested=generationRequest(key);
  return !!(requested&&key.endsWith('discovery-latest.json'));
+}
+function catalogSnapshotKey(key){
+ return key==='epg/discovered-films.json'||(generationRequest(key)!==null&&key.endsWith('discovered-films.json'));
 }
 function closeReadFence(opened,closed,{sealing=false,generationFence=true}={}){
  const epochMoved=closed.transferBatches!==opened.transferBatches;
@@ -679,7 +685,21 @@ export async function routeRead(env,key,options=null){
  const requested=generationRequest(key);
  if(sealing&&requested&&requested!==opened.programmeRunId)return {handled:true,value:null,transfer:'loading'};
  const value=await readKey(env,key,opened,options);
- const closedGate=await readFenceState(env);
+ let closedGate;
+ try{
+  closedGate=await readFenceState(env);
+ }catch(error){
+  // AIR-903. The Finds title-witness UNION ALL is one SQLite snapshot (~9.3 s of json_valid on
+  // ~15k payloads). After it, even the cheap `readFenceState` PK join is refused as
+  // `discovery_unavailable` when the 10 s D1 window is exhausted (Worker fa18df0b / 1543, ray
+  // a6ce308bc8c3ae9d). That wrap is not overlay, not a second EPG pin, not Worker CPU. Opening
+  // pin already proved siblings and d1/open. Keep the snapshot; a real epoch/programme/loading
+  // move that the close can observe still refuses. Ledger/decision/score walks do not swallow.
+  if(catalogSnapshotKey(key)&&error?.code==='discovery_unavailable'&&error.temporary===true){
+   return sealing?{handled:true,value,transfer:'loading'}:{handled:true,value};
+  }
+  throw error;
+ }
  // A seal moves the generation with every batch; that does not touch these keys, so a sealing read is stable while the
  // authority, the programme and the loading state hold, and a finished or restarted seal fails the read.
  if(sealing){

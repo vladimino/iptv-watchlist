@@ -1,7 +1,7 @@
 // AIR-903. After the title-witness UNION ALL of current discovery_admission rows, routeRead
-// closes with readFenceState (discovery_authority ⋈ discovery_transfer), not MARKER_SQL
-// sibling LIMIT 1 probes. A refused sibling inventory after a successful snapshot must not
-// wrap it as discovery_unavailable. Title-witness stays one UNION ALL. Offline sqlite only.
+// still attempts readFenceState (discovery_authority ⋈ discovery_transfer), not MARKER_SQL
+// sibling LIMIT 1 probes. A temporary D1 refuse of that close after a successful snapshot
+// must not wrap it as discovery_unavailable. Title-witness stays one UNION ALL. Offline sqlite only.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import * as Authority from '../src/discovery-authority.js';
@@ -15,8 +15,10 @@ assert.equal(/DiscoveryAuthority\.readAuthority/.test(copySrc),false,'catalogGen
 assert.match(copySrc,/if\(routed\.handled\)return routed\.value/);
 
 const authority=fs.readFileSync('src/discovery-authority.js','utf8');
+assert.match(authority,/catalogSnapshotKey\(key\)&&error\?\.code==='discovery_unavailable'&&error\.temporary===true/);
 assert.match(authority,/const closedGate=await readFenceState\(env\)/);
 assert.match(authority,/FROM discovery_authority a JOIN discovery_transfer t ON t.id=1 WHERE a.id=1/);
+assert.match(authority,/function catalogSnapshotKey\(key\)/);
 
 const listed=source.match(/const AVAILABLE_CATALOG_FIELDS=(\[[^\]]+\])/);
 assert.ok(listed,'Finds names its catalog fields');
@@ -44,19 +46,36 @@ const after=order.slice(unionAt+1);
 assert.equal(after.some(text=>SIBLING.test(text)),false,'the closing pin does not inventory Discovery siblings');
 assert.ok(after.some(text=>FENCE.test(text)),'the closing pin is the authority ⋈ transfer fence SELECT');
 
-let catalogDone=false,siblingAfter=0;
+let catalogDone=false,fenceAfter=0,siblingAfter=0;
 world.hooks.query=text=>{
  if(UNION(text))catalogDone=true;
  if(catalogDone&&SIBLING.test(text)){
   siblingAfter++;
   throw new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');
  }
+ if(catalogDone&&FENCE.test(text)){
+  fenceAfter++;
+  throw new Error('D1_ERROR: D1 DB is overloaded. Too many resources consumed within a 10 second window.');
+ }
  if(previous)return previous(text);
 };
 const survived=await Authority.routeRead(world.env,'epg/discovered-films.json',readOptions);
-assert.equal(survived.handled,true,'a refused sibling inventory after the snapshot does not drop the catalog');
+assert.equal(survived.handled,true,'a refused close pin after the snapshot does not drop the catalog');
 assert.equal(survived.value.tmdb_1.title,ok.value.tmdb_1.title);
 assert.equal(siblingAfter,0,'close never issues MARKER_SQL after the UNION ALL');
+assert.equal(fenceAfter,1,'close still attempts the fence SELECT');
+
+catalogDone=false;
+world.hooks.query=text=>{
+ if(UNION(text))catalogDone=true;
+ if(catalogDone&&FENCE.test(text))throw new Error('D1_ERROR: no such table: discovery_authority');
+ if(previous)return previous(text);
+};
+await assert.rejects(
+ ()=>Authority.routeRead(world.env,'epg/discovered-films.json',readOptions),
+ error=>error.code==='discovery_unavailable'&&error.temporary!==true,
+ 'a structural close failure after the snapshot still refuses'
+);
 
 world.hooks.query=text=>{
  if(UNION(text))sql(world.file,'UPDATE discovery_transfer SET batches=batches+1 WHERE id=1');
