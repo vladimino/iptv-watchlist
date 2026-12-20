@@ -2071,6 +2071,9 @@ export const FILES={
  "admin-canonical-client.mjs": {
   "suite": "core"
  },
+ "admin-canonical-overlay.mjs": {
+  "suite": "core"
+ },
  "admin-canonical-page.mjs": {
   "suite": "core"
  },
