@@ -1,5 +1,5 @@
 // AIR-800: migration 0087 drops the retired 0057 event_publication split (empty table, empty pub_mode).
-// Offline scratch sqlite only. Number 0087 is the expected next after applied 0086; the Product Owner assigns it.
+// Offline scratch sqlite only. Number 0087 assigned by the Product Owner on 20 Dec 2026. Assignment is not an apply GO.
 // This file does not apply production D1, mutate a flag, or delete R2.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -11,8 +11,8 @@ import * as Publication from '../src/event-publication.js';
 import * as Op from '../scripts/d1-migration-window-production.mjs';
 
 const M87 = fs.readFileSync('migrations/0087_event_publication_split_retirement.sql');
-const SHA = '1264dd36ae3c0183a9bc12b1446803f843937f068bc4ee56fe4dde4cb3c8f5a3';
-const BLOB = 'effcfe365adbe32a4993372d1e61a0ab2b75f30b';
+const SHA = '16b8759f41bf345ce1aec06e6a31bfe10fee893cc8107c5fb64ec0b8b416fdbd';
+const BLOB = '04fb128e8b05d31a05af10949ae873e9ae081b2c';
 assert.equal(crypto.createHash('sha256').update(M87).digest('hex'), SHA, '0087 SHA-256 is the operator pin');
 assert.equal(Op.V86_MANIFEST[0].sha256, SHA);
 assert.equal(Op.V86_MANIFEST[0].blob, BLOB);

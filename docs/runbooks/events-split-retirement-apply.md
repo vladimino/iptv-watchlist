@@ -1,6 +1,6 @@
 # Events publication split retirement, migration 0087: prepared, not applied (AIR-800)
 
-**Status:** numbered package in the repository. **Not applied.** Number 0087 is the expected next after applied 0086; the Product Owner assigns the number. Assignment is not an apply GO. A merge and a deploy apply nothing. This page authorizes no production write, no Cloudflare flag mutation, no R2 delete and no C2 reverse.
+**Status:** numbered package in the repository. **Not applied.** Number 0087 assigned by the Product Owner on 20 Dec 2026 ([assignment](https://github.com/vladimino/iptv-watchlist/pull/1786#issuecomment-7892334703)). Assignment is not an apply GO. A merge and a deploy apply nothing. This page authorizes no production write, no Cloudflare flag mutation, no R2 delete and no C2 reverse.
 
 Executor: the responsible stream's Executor, after a separate owner apply GO that names this envelope. Controller: independently verifies the live predecessor and the apply readback. Work item: [AIR-800](https://trello.com/c/wX1q7kFa). Predecessor: migration 0086, applied and accepted 20 Dec 2026 ([evidence](../evidence/d1-migration/air-926-0084-0086-apply-2026-12-20.md)). Probe deploy of this package at 100% is a hard apply holdpoint.
 
@@ -24,8 +24,8 @@ It does **not** touch AIR-801 Canonical Producer transport ack columns (`state`,
 | Item | Value |
 | --- | --- |
 | File | `migrations/0087_event_publication_split_retirement.sql` |
-| SHA-256 | `1264dd36ae3c0183a9bc12b1446803f843937f068bc4ee56fe4dde4cb3c8f5a3` |
-| git blob | `effcfe365adbe32a4993372d1e61a0ab2b75f30b` |
+| SHA-256 | `16b8759f41bf345ce1aec06e6a31bfe10fee893cc8107c5fb64ec0b8b416fdbd` |
+| git blob | `04fb128e8b05d31a05af10949ae873e9ae081b2c` |
 | Window | `--window v86`, reference `scripts/d1-migration-window-v86-reference.json` (`buildV86Reference()` from the real chain 0001..0087 on scratch SQLite) |
 | Target | production D1 `iptv`, UUID `3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb` |
 | Risk | Elevated / High: `DROP TABLE` plus three `ALTER TABLE DROP COLUMN` (the Catalog Enrichment tick table held 12,655 rows at the 20 Dec 2026 L0) |

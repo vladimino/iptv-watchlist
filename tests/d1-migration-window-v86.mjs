@@ -1,5 +1,5 @@
 // AIR-800: the v86 window of the existing migration operator (0087, the Events publication split DROP).
-// Offline scratch sqlite. No production apply. Number 0087 is the expected next after applied 0086; the Product Owner assigns it.
+// Offline scratch sqlite. No production apply. Number 0087 assigned by the Product Owner on 20 Dec 2026. Assignment is not an apply GO.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';

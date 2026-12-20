@@ -1,5 +1,5 @@
 -- Schema v87: physical DROP of the retired 0057 Events publication split (AIR-800; ADR 0240 decision 10).
--- Expected next number after applied 0086. The Product Owner assigns the number; assignment is not an apply GO.
+-- Number 0087 assigned by the Product Owner on 20 Dec 2026. Assignment is not an apply GO. Not applied.
 -- NEVER applied by a deploy. Applying it is a separate owner L3 GO after the Worker that treats a proven
 -- post-57 absence as `absent` (not `invalid`) is serving at 100%. A code rollback does not restore the objects.
 --

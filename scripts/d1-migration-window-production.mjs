@@ -4504,13 +4504,13 @@ export async function executeV83(command,{binding,ctx={track:()=>{},applied:[]},
 
 
 // ---- AIR-800: one-file window v86 -> v87 (0087 event_publication split retirement). Same operator, not a second one.
-// Number 0087 is the expected next after applied 0086; the Product Owner assigns it. Assignment is not an apply GO.
+// Number 0087 assigned by the Product Owner on 20 Dec 2026. Assignment is not an apply GO. Not applied.
 export const V86_BASE=86;
 export const V86_END=87;
 export const V86_TARGETS=[87];
 export const V86_REFERENCE_FILE='scripts/d1-migration-window-v86-reference.json';
 export const V86_MANIFEST=[
- step(87,'event_publication_split_retirement','effcfe365adbe32a4993372d1e61a0ab2b75f30b','1264dd36ae3c0183a9bc12b1446803f843937f068bc4ee56fe4dde4cb3c8f5a3','AIR-800'),
+ step(87,'event_publication_split_retirement','04fb128e8b05d31a05af10949ae873e9ae081b2c','16b8759f41bf345ce1aec06e6a31bfe10fee893cc8107c5fb64ec0b8b416fdbd','AIR-800'),
 ];
 const PUBLICATION_SPLIT_OBJECTS=Object.freeze([
  'event_publication','event_publication_by_type',
