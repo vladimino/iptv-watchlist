@@ -761,14 +761,20 @@ const journalFor=(f,{holder,over={},only=null}={})=>async({key,hash,schema,promp
  // unresolved sources are typed and deferred, never certified: a fenced spelling and ambiguous retry records leave `mappingResolved` false although the inventory is complete
  assert.equal(control.retry.complete,true);assert.equal(control.retry.mappingResolved,false);assert.ok(control.retry.deferred.some(d=>d.key==='tmdb_9'&&/^fenced:/.test(d.reason))&&control.retry.deferred.some(d=>d.reason==='ambiguous_retry_records'));
  assert.ok(control.recovery.deferred.some(d=>d.key==='tmdb_4'&&d.reason==='canonical_film_contradiction'));
- // the SAME pinned mapping observation covers the control read: a moved or unreadable mapping is typed and nothing is read
+ // the SAME pinned mapping observation covers the control read: digest inequality is `mapping_moved`; a throw from the re-read is `mapping_read_failed`
  {
   const moved=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>'other-mapping')});assert.deepEqual(moved.accounting.problems,['mapping_moved']);assert.equal(moved.retry,null);assert.equal(moved.recovery,null);
   let calls=0;const late=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>++calls>1?'moved-late':MAPPING)});assert.ok(late.accounting.problems.includes('mapping_moved'),'re-read at the end');
+  const startThrow=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>{throw new Error('mapping remint failed');})});
+  assert.deepEqual(startThrow.accounting.problems,['mapping_read_failed']);assert.equal(startThrow.retry,null);assert.equal(startThrow.recovery,null);assert.ok(!startThrow.accounting.problems.includes('mapping_moved'));
   // P1.4c: a failed CLOSING observation withdraws every certified mapping (raw facts stay for diagnosis); the inventory and the mapping validity are distinct
   const clean=await L.loadControlState({db:w.db,resolve,pin});assert.ok(clean.retry.mapped.length>0&&clean.recovery.intents.mapped.length>0,'the unmoved read certifies mappings');
   assert.equal(late.retry.mapped.length,0);assert.equal(late.retry.mappingResolved,false);assert.equal(late.retry.complete,false);assert.equal(late.retry.withdrawn,'mapping_moved');assert.ok(late.retry.facts.length>0,'raw facts stay');assert.ok(late.retry.withdrawnMapped.length>0);
   assert.equal(late.recovery.intents.mapped.length,0);assert.equal(late.recovery.mappingResolved,false);assert.equal(late.recovery.complete,false);assert.ok(late.recovery.facts.length>0);
+  let closeCalls=0;const lateThrow=await L.loadControlState({db:w.db,resolve,pin:await pinOf(w,MAPPING,()=>{if(++closeCalls>1)throw new Error('mapping remint failed');return MAPPING;})});
+  assert.ok(lateThrow.accounting.problems.includes('mapping_read_failed'),'closing re-read throw');assert.ok(!lateThrow.accounting.problems.includes('mapping_moved'));
+  assert.equal(lateThrow.retry.mapped.length,0);assert.equal(lateThrow.retry.mappingResolved,false);assert.equal(lateThrow.retry.complete,false);assert.equal(lateThrow.retry.withdrawn,'mapping_read_failed');assert.ok(lateThrow.retry.facts.length>0,'raw facts stay');assert.ok(lateThrow.retry.withdrawnMapped.length>0);
+  assert.equal(lateThrow.recovery.intents.mapped.length,0);assert.equal(lateThrow.recovery.mappingResolved,false);assert.equal(lateThrow.recovery.complete,false);assert.equal(lateThrow.recovery.withdrawn,'mapping_read_failed');assert.ok(lateThrow.recovery.facts.length>0);
   // the final recovery revision read is inside the byte allowance: one byte short of the whole control read withdraws the certification
   const full=await L.loadControlState({db:w.db,resolve,pin}),tight=await L.loadControlState({db:w.db,resolve,pin,limits:{maxControlBytes:full.accounting.sqlBytes-1}});
   assert.ok(tight.accounting.problems.includes('control_byte_budget'));assert.equal(tight.recovery.complete,false);assert.equal(tight.recovery.intents.mapped.length,0);assert.equal(tight.retry.complete,false);

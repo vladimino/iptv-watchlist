@@ -658,12 +658,12 @@ export async function loadControlState({db,resolve,limits={},pin=null}){
  // control state is a PINNED inventory taken under the SAME pin as the holder inventory: the identity (queue generation, authority, recovery revision) and the mapping observation (digest and its re-read) are mandatory
  // and the mapping is compared at the start and the end of the read
  const pinned=pinOf(pin),identity=pinned.identity;
- let mappingMoved=false;
- const mappingNow=async()=>{try{return String(await pinned.readMappingDigest())!==pinned.mappingDigest;}catch{return true;}};
- if(await mappingNow())mappingMoved=true;
+ // digest inequality is `mapping_moved`; a throw from the re-read is `mapping_read_failed`, never movement
+ const mappingNow=async()=>{try{return String(await pinned.readMappingDigest())!==pinned.mappingDigest?'mapping_moved':null;}catch{return 'mapping_read_failed';}};
+ const startProblem=await mappingNow();
  const accounting={mappingDigest:pinned.mappingDigest,queueDecodes:0,queueChunks:0,queueBytes:0,queueGeneration:null,retryRecords:0,recoveryRevision:null,intentRows:0,intentPages:0,cohortRows:0,statements:0,sqlBytes:0,controlBytes:0,problems:[],notInventoried:[...NOT_INVENTORIED]};
  const out={retry:null,recovery:null,accounting};
- if(mappingMoved){accounting.problems.push('mapping_moved');return out;}
+ if(startProblem){accounting.problems.push(startProblem);return out;}
  const problem=code=>{if(!accounting.problems.includes(code))accounting.problems.push(code);};
  const overBytes=()=>work.sqlBytes>lim.maxControlBytes;
  // ---- the queue document: an exact pinned read. The aggregate proves contiguity, one generation, the pinned generation and the size BEFORE a chunk is materialized; the chunk read carries each chunk's generation, sequence and byte
@@ -768,14 +768,14 @@ export async function loadControlState({db,resolve,limits={},pin=null}){
   }
  }catch(error){problem(/no such table/i.test(String(error?.message))?'recovery_not_installed':'recovery_read_failed');}
 
- // a failed closing observation (the mapping moved, or the closing reads left the byte allowance) withdraws every certified mapping: the raw facts stay for diagnosis, but no result can certify coverage or attribution
- const closingMoved=await mappingNow();
- if(closingMoved)problem('mapping_moved');
- if(closingMoved||overBytes()){
+ // a failed closing observation (digest inequality, a throw from the re-read, or the closing reads left the byte allowance) withdraws every certified mapping: the raw facts stay for diagnosis, but no result can certify coverage or attribution
+ const closingProblem=await mappingNow();
+ if(closingProblem)problem(closingProblem);
+ if(closingProblem||overBytes()){
   if(overBytes())problem('control_byte_budget');
-  const why=closingMoved?'mapping_moved':'control_byte_budget';
+  const why=closingProblem||'control_byte_budget';
   if(out.retry)out.retry={...out.retry,withdrawnMapped:out.retry.mapped,mapped:[],mappingResolved:false,complete:false,withdrawn:why};
-  if(out.recovery)out.recovery={...out.recovery,intents:{...out.recovery.intents,withdrawnMapped:out.recovery.intents.mapped,mapped:[]},inventoryComplete:closingMoved?out.recovery.inventoryComplete:false,mappingResolved:false,complete:false,withdrawn:why};
+  if(out.recovery)out.recovery={...out.recovery,intents:{...out.recovery.intents,withdrawnMapped:out.recovery.intents.mapped,mapped:[]},inventoryComplete:closingProblem?out.recovery.inventoryComplete:false,mappingResolved:false,complete:false,withdrawn:why};
  }
  accounting.statements=work.statements;accounting.sqlBytes=work.sqlBytes;accounting.controlBytes=work.sqlBytes;
  return out;

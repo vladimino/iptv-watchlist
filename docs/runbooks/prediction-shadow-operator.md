@@ -6,7 +6,7 @@ The production caller talks to D1 through [`createHttpD1Env`](../../scripts/even
 
 ## What the cycle does
 
-1. **Pin.** `readInventoryIdentity` on the injected legacy handle. `readMappingDigest` is called and must be a function; if it differs from `mappingDigest` the cycle returns `mapping_moved` and writes nothing.
+1. **Pin.** `readInventoryIdentity` on the injected legacy handle. `readMappingDigest` is called and must be a function; if it differs from `mappingDigest` the cycle returns `mapping_moved` and writes nothing. A throw from that pin re-read propagates. A later throw from the control-state mapping re-read is `mapping_read_failed` (the commit stops as `control_unproven` with that code), not `mapping_moved`.
 2. **Dry-run.** One loader pass through the reconciler and `baselineCountsOf`. A problem (`loader_incomplete`, `loader_coverage_unproven`, `loader_rows_unbalanced`, `loader_p4_unbalanced`) or a page holdpoint returns with `receipt: null` and no write. The checkpoint resumes the next pass.
 3. **Bind, without a receipt.** A complete proven pass binds `snapshotToken` and `operationBinding`. `completedReceipt` and `goTemplate` run only after a later confirming pass has the same manifest and the same counts. The limits in the binding are the only budgets; a different budget is a different operation (`snapshot_moved`, no write).
 4. **Stored ack before writes.** If `prediction_shadow_ack` already holds this pass, its `binding_digest` must equal the supplied operation. A mismatch returns `binding_mismatch` and writes nothing. Catch-up keeps that operation; it does not mint a new token from counters the journal has already moved.
@@ -17,7 +17,7 @@ A resume of an import page passes the same `operation` and the import checkpoint
 
 ## Stop, recovery, readback
 
-Stop on `plan_blocked`, `replan_refused`, `binding_mismatch`, `ack_unknown`, `applied_vector_invalid`, `applied_vector_mismatch`, `generation_out_of_order`, or any status other than `acknowledged_to_watermark` that the consumption report names (`holdpoint`, `resource_limited`, `refused`, `journal_moved`, `binding_changed`, `coverage_incomplete`). `cutoverReady` is always false.
+Stop on `plan_blocked`, `replan_refused`, `binding_mismatch`, `ack_unknown`, `applied_vector_invalid`, `applied_vector_mismatch`, `generation_out_of_order`, or any status other than `acknowledged_to_watermark` that the consumption report names (`holdpoint`, `resource_limited`, `refused`, `journal_moved`, `binding_changed`, `coverage_incomplete`). `cutoverReady` is always false. A commit that stops as `control_unproven` with `codes: ['mapping_read_failed']` is a transient mapping re-read failure: the same binding may be retried under a new owner GO. `mapping_moved` (inventory pin or control digest inequality) still requires a fresh `--review`.
 
 Recovery is forward reconciliation from the stored `prediction_shadow_ack` row of that pass: read it, resume `consumeJournal` with the same operation, and do not delete shadow rows. There is no destructive rollback and no automatic retry.
 

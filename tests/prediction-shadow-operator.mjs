@@ -123,6 +123,16 @@ assert.equal(again.review.operation.digest, reviewed.review.operation.digest);
 const moved = await OP.runOfflineCycle({...ctx, readMappingDigest: async () => 'other-digest'});
 assert.equal(moved.problem, 'mapping_moved');
 assert.equal(pointers(), 0);
+{
+ let n = 0;
+ const readFailed = await OP.runOfflineCycle({...ctx, operation: reviewed.review.operation, commit: true, consume: true, readMappingDigest: async () => { if(++n === 1) return MAPPING; throw new Error('mapping remint failed'); }});
+ assert.equal(readFailed.problem, 'control_unproven', JSON.stringify({problem: readFailed.problem, control: readFailed.control}));
+ assert.deepEqual(readFailed.control.codes, ['mapping_read_failed']);
+ assert.equal(readFailed.wrote, false);
+ assert.equal(readFailed.receipt, null);
+ assert.equal(pointers(), 0);
+ assert.equal(ackCount(), 0);
+}
 
 const page = await OP.runOfflineCycle({...ctx, maxPages: 1, loaderLimits: {pageKeys: 1}});
 assert.equal(page.dry.status, 'holdpoint', JSON.stringify(page.dry));
