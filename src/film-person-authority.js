@@ -71,9 +71,9 @@ function causedByNoSuchTable(error){
  return false;
 }
 const INVENTORY_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+FILM_PERSON_TABLES.map(name=>"'"+name+"'").join(',')+")";
-// Sibling `canonical_revision` is a bound LIMIT 1 probe so a partial install still throws `no such table`
+// Sibling `canonical_revision` is a bound PK COUNT so a partial install still throws `no such table`
 // and inventories. The probes never scan sqlite_master.
-const MARKER_ROWS_SQL="SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference,(SELECT 1 FROM canonical_revision LIMIT 1) AS revision_probe";
+const MARKER_ROWS_SQL="SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference,(SELECT COUNT(*) FROM canonical_revision WHERE kind='film' AND id='') AS revision_probe";
 async function markerRows(db){
  try{return await one(db,MARKER_ROWS_SQL);}
  catch(error){throw failed('film_person_unavailable',error);}
@@ -111,7 +111,7 @@ async function readState(env,{servedOnly,reuse=false}){
  // AIR-903. Catalog Enrichment / Film-Person producers pin through this function hundreds of times per D1 window.
  // sqlite_master IN of the four tables scans the whole catalogue (~1000 rows_read) on every pin and fills the 10s
  // window so a Finds GET bound Watchlist pin is refused as watchlist_unavailable. The installed production pin is
- // one bound SELECT (authority/fence/baseline rows plus LIMIT 1 on canonical_revision). A missing sibling table
+ // one bound SELECT (authority/fence/baseline rows plus a PK COUNT of canonical_revision). A missing sibling table
  // throws `no such table` and inventories so partial-install stays unavailable. A D1 overload without `no such table`
  // is film_person_unavailable, not a catalogue scan.
  try{

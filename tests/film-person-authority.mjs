@@ -160,7 +160,7 @@ const refused=(file,text,pattern)=>{const r=sqlite(file,text);assert.notEqual(r.
  assert.throws(()=>Authority.readSource({state:'unknown'}),error=>error.code==='film_person_unavailable');
 }
 
-// AIR-903. Installed pin is the bound marker SELECT (with LIMIT 1 on canonical_revision); sqlite_master inventory only when a Film/Person table is absent.
+// AIR-903. Installed pin is the bound marker SELECT (with a PK COUNT of canonical_revision); sqlite_master inventory only when a Film/Person table is absent.
 {
  const file=database();
  sqlite(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
@@ -168,7 +168,7 @@ const refused=(file,text,pattern)=>{const r=sqlite(file,text);assert.notEqual(r.
  const env={DB:d1Standin(file,{onQuery:async text=>seen.push(text)})};
  assert.equal((await Authority.readAuthority(env)).state,'open');
  assert.equal(seen.some(text=>/sqlite_master/.test(text)),false,'an installed Film/Person pin does not inventory sqlite_master');
- assert.ok(seen.some(text=>/FROM canonical_revision LIMIT 1/.test(text)),'the pin probes canonical_revision without sqlite_master');
+ assert.ok(seen.some(text=>/FROM canonical_revision WHERE kind='film' AND id=''/.test(text)),'the pin probes canonical_revision without sqlite_master');
  const inventory=[];
  const v12=database(chain.length,false);
  await assert.rejects(()=>Authority.readAuthority({DB:d1Standin(v12,{onQuery:async text=>inventory.push(text)})}),error=>error.code==='film_person_unavailable');

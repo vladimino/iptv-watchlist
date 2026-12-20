@@ -557,8 +557,8 @@ assert.deepEqual([G1.recordParts,G1.recordBytes,G1.linksParts,G1.linksBytes],[FA
  const memberCount=plans.find(item=>item.sql.includes('FROM watchlist_member WHERE'));
  assert.ok(memberCount.plan.some(line=>/^SEARCH watchlist_member USING (COVERING )?(INDEX sqlite_autoindex_watchlist_member_\d+|PRIMARY KEY) \(snapshot_id=\?\)/.test(line)),'the member count is a key-prefix search on the snapshot id\n'+memberCount.plan.join('\n'));
  for(const item of plans){
-  // schema_contract is a one-row table read under LIMIT 3 (its plan is a scan of at most three rows); sqlite_master has no key; canonical_revision LIMIT 1 is a covering-index sibling probe; everything else must be a search.
-  const scans=item.plan.filter(line=>/^SCAN /.test(line)&&!/^SCAN (?:(?:sqlite_master|schema_contract|canonical_revision|CONSTANT ROW|b|g|j)\b|\(subquery-\d+\))/.test(line)&&!/json_each/.test(line));
+  // schema_contract is a one-row table read under LIMIT 3 (its plan is a scan of at most three rows); sqlite_master has no key; everything else must be a search.
+  const scans=item.plan.filter(line=>/^SCAN /.test(line)&&!/^SCAN (?:(?:sqlite_master|schema_contract|CONSTANT ROW|b|g|j)\b|\(subquery-\d+\))/.test(line)&&!/json_each/.test(line));
   if(isCount(item.sql)){assert.ok(/LIMIT \d+\)$/.test(item.sql.replace(/;$/,'')),'a count is bounded by a LIMIT subquery: '+item.sql);continue;}
   if(item.sql.includes('FROM watchlist_member WHERE')&&/COUNT\(\*\)/.test(item.sql)){assert.ok(/LIMIT \d+\)$/.test(item.sql.replace(/;$/,'')));continue;}
   assert.deepEqual(scans,[],'no unbounded table scan in '+item.sql.slice(0,120)+'\n'+item.plan.join('\n'));
