@@ -3,6 +3,7 @@
 // marker and the REAL `drainOutcomes`. INERT: the route is `d1` only after the Events marker switch (an owner L3 operation); with the marker on `r2` the legacy R2 delivery is
 // asserted unchanged first. No production binding is read or written.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {switchEventsToD1} from './event-authority-lib.mjs';
@@ -46,6 +47,27 @@ function seed(file,{outcome='passed',n=null,at=AT,due=AT,extra='',pubMode=null}=
  return id;
 }
 const events=file=>sql(file,'SELECT id,type,origin,occurred_at,child_count,source_count,seq,details FROM event_record ORDER BY id');
+
+// ---- keep: owed work is the pending marker, not absence of event_record (ADR 0240 decision 2) --------------------------------------
+{
+ const source=fs.readFileSync('src/canonical-producer-events.js','utf8');
+ const drain=source.split('export async function drainOutcomes')[1].split('export async function readOutcomeDelivery')[0];
+ const monitor=source.split('export async function readOutcomeDelivery')[1];
+ assert.ok(drain.includes("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND next_attempt_at<=?"),'the drain reads the pending index');
+ assert.ok(!/FROM\s+event_record/i.test(drain),'the drain never anti-joins event_record');
+ assert.ok(drain.includes("UPDATE canonical_producer_outcome SET attempts=attempts+1,next_attempt_at=?"),'a failed row still backs off on attempts and next_attempt_at');
+ assert.ok(monitor.includes("SELECT COUNT(*) AS pending,MIN(at) AS oldest FROM canonical_producer_outcome WHERE state='pending'"),'the Monitor counts pending rows, not missing Events');
+}
+{
+ const {file,env}=world();
+ const delivered=seed(file,{due:AT});
+ sql(file,`UPDATE canonical_producer_outcome SET state='delivered',delivered_at='${iso(NOW)}',attempts=1 WHERE id='${delivered}'`);
+ const later=seed(file,{due:iso(NOW+H)});
+ assert.equal(count(file,'event_record'),0,'neither row has an Event');
+ assert.deepEqual(await Events.drainOutcomes(env,{nowMs:NOW}),{taken:0,delivered:0,failed:0,conflicts:0},'a delivered row with no Event is not owed; a pending row not yet due is not owed');
+ assert.equal(count(file,'event_record'),0);
+ assert.deepEqual(await Events.readOutcomeDelivery(env),{active:true,readable:true,pending:1,oldestPendingAt:row(file,later).at},'the Monitor counts the pending row, not the Event gap');
+}
 
 // ---- the legacy route (marker r2) is unchanged: one R2 object, no D1 Event --------------------------------------------------------
 {
@@ -411,4 +433,4 @@ const events=file=>sql(file,'SELECT id,type,origin,occurred_at,child_count,sourc
 }
 assert.equal(await code(Promise.resolve(Events.producerEventInput({id:'x',type:'canonical_producer',at:AT}))),null);
 
-console.log('canonical-producer-outcome-d1-events: the outcome Event and its delivered marker are one D1 batch on the d1 route (terminal dispositions, zero-row flip, concurrent replay, peer-settled, lost reply, retry, foreign identity, fairness), the r2 route is unchanged, and an unprovable marker never guesses');
+console.log('canonical-producer-outcome-d1-events: the outcome Event and its delivered marker are one D1 batch on the d1 route (terminal dispositions, zero-row flip, concurrent replay, peer-settled, lost reply, retry, foreign identity, fairness), the r2 route is unchanged, an unprovable marker never guesses, and owed work stays the pending marker not an event_record anti-join');
