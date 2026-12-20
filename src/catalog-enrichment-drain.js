@@ -6,7 +6,7 @@
 // There are NO throughput quotas here (no 2-Film bound, no tick deadline): the only budgets are safety budgets: statements (failing and replayed calls included), steps and the lease. A local stop never counts toward the
 // 72 h fallback and sets no cooldown: the producer step handles outcomes, this module only schedules.
 import {createGateReuse,database,many,one} from './film-person-authority.js';
-import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
+import {ANCHOR_WHERE,DISAGREES,LOCKED_CORE,RUNNABLE_PART_WHERE,UNIVERSAL_SQL,acquireLease,catchupMarkedPreference,catchupStep,consumeSignal,justifiedFilms,mootPending,mootPresent,readCatchup,readControl,readUniversal,releaseLease,renewLease,runnableSignals,seedAhead} from './catalog-enrichment-store.js';
 import {anchorDigest,applicableSources,computeAnchors,nextClass,priorityClass,universalPriorityClass} from './catalog-enrichment-plan.js';
 import {usableCoreField,usableCoreReadiness} from './film-readiness.js';
 import {reportTick,admissionOpen} from './catalog-enrichment-episode-d1.js';
@@ -220,7 +220,7 @@ export async function readAllOccurrences(reader,{limit=BUDGET.window,source=null
 // (run-after time, due since, Film, part, source, slot). A page reads at most `window` index rows; the rows read ARE the examined work (reported exactly), whatever the filters then do to them, so a head of blocked rows, of
 // repeated slots of one Film or of Films skipped in this run can neither hide the rows behind it nor make the work unbounded: paging goes on (at most MAX_PAGES pages per stream) until `window` distinct runnable Films are found.
 // A backed-off item has its run-after time in the future, so it is not in the scanned range at all. The authoritative facts are read only for the Films found. Rows held back by an owner lock or an identity disagreement are
-// returned in `blocked` so the drainer can defer them DURABLY (they then leave the head). -> {live, background, blocked, examined:{live,history}, pages}, oldest first within a class.
+// returned in `blocked` so the drainer can defer them DURABLY (they then leave the head). -> {live, background, blocked, examined:{live,history}, pages, preferMarked}, oldest first within a class except the temporary catch-up marked preference.
 export const MAX_PAGES=4;
 // The units an addressed pick may run: identity (the anchor check) and the required core. Credits, localization and every other due row stay due for the ordinary service.
 export const ADDRESSED_PARTS=Object.freeze(['core']);
@@ -228,6 +228,11 @@ const STREAMS=Object.freeze({
  runnable:{where:RUNNABLE_PART_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id,s.part,s.source,s.slot',cursor:['','','','','',0],extra:`, ${LOCKED_CORE} AS locked, ${DISAGREES} AS disagree`},
  anchor:{where:ANCHOR_WHERE,key:'COALESCE(s.retry_at,\'\'),s.due_since,s.film_id',cursor:['','',''],extra:', 0 AS locked, 0 AS disagree'},
 });
+const byDueSince=(a,b)=>a.dueSince<b.dueSince?-1:a.dueSince>b.dueSince?1:a.filmId<b.filmId?-1:1;
+function orderDueEntries(entries,preferMarked){
+ if(!preferMarked)return [...entries].sort(byDueSince);
+ return [...entries].sort((a,b)=>(b.marked?1:0)-(a.marked?1:0)||byDueSince(a,b));
+}
 // RANGE EXHAUSTED is distinguished from PAGE BUDGET EXHAUSTED: `incomplete` is true when a stream stopped at its page budget with more of its range unread and found nothing, so "nothing found" is not "nothing there". The caller keeps a
 // `cursors` map for the run: an incomplete stream continues from its cursor at the next pick (real forward progress past a head of rows that are not runnable), and a stream that found work or exhausted its range starts again at its head.
 export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addressedSkip=new Set(),maxPages=MAX_PAGES,cursors=null,universal=false,occurrences=null}){
@@ -237,6 +242,7 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
  for(const cohort of ['live','history']){
   for(const stream of Object.values(STREAMS)){
    const cursorKey=cohort+':'+(stream===STREAMS.runnable?'runnable':'anchor');
+   const fromAnchor=stream===STREAMS.anchor;
    let cursor=cursors?.get(cursorKey)||stream.cursor,found=0,exhausted=false;
    for(let page=0;page<maxPages&&found<window;page++){
     const tuple=cursor.map(()=>'?').join(',');
@@ -248,8 +254,13 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
      if(!Number(row.enabled)||skip.has(row.film_id))continue; // a disabled scope holds its work; a Film skipped in this run stays out of the run
      if(Number(row.disagree)||Number(row.locked)){blocked.push({filmId:row.film_id,part:row.part,why:Number(row.disagree)?'identity_disagreement':'owner_locked'});continue;}
      const known=picked.get(row.film_id);
-     if(!known)found++; // DISTINCT Films: the repeated slots of one Film are one Film
-     if(!known||row.due_since<known.dueSince)picked.set(row.film_id,{filmId:row.film_id,dueSince:row.due_since});
+     if(!known){ // DISTINCT Films: the repeated slots of one Film are one Film
+      found++;
+      picked.set(row.film_id,{filmId:row.film_id,dueSince:row.due_since,marked:fromAnchor});
+     }else{
+      if(row.due_since<known.dueSince)known.dueSince=row.due_since;
+      if(fromAnchor)known.marked=true;
+     }
     }
     if(rows.length<window){exhausted=true;break;} // the index range is exhausted
     const last=rows[rows.length-1];
@@ -258,12 +269,13 @@ export async function dueFilms(env,{now,window=BUDGET.window,skip=new Set(),addr
    if(!exhausted&&found===0){incomplete=true;cursors?.set(cursorKey,cursor);}else cursors?.delete(cursorKey);
   }
  }
+ const preferMarked=universal&&picked.size>0&&await catchupMarkedPreference(env);
  const facts=await relevanceFacts(handle,[...picked.keys()],{universal,occurrences});
- const out={live:[],background:[],blocked,examined,pages,incomplete,addressed:[]};
- for(const entry of [...picked.values()].sort((a,b)=>a.dueSince<b.dueSince?-1:a.dueSince>b.dueSince?1:a.filmId<b.filmId?-1:1)){
+ const out={live:[],background:[],blocked,examined,pages,incomplete,addressed:[],preferMarked};
+ for(const entry of orderDueEntries(picked.values(),preferMarked)){
   const fact=facts.get(entry.filmId);
   const klass=universal?universalPriorityClass({personal:fact.personal,available:fact.available}):priorityClass({cohorts:fact.cohorts,personal:fact.personal,available:fact.available});
-  out[klass].push({...entry,personal:fact.personal,available:fact.available});
+  out[klass].push({filmId:entry.filmId,dueSince:entry.dueSince,personal:fact.personal,available:fact.available});
  }
  // AIR-811 (O-2a): addressed obligations are selected by film_id AHEAD of the window; the caller works them first and then continues with the ordinary classes in the same pick (work-conserving).
  if(universal)out.addressed=await addressedFilms(handle,{now,occurrences,skip:new Set([...skip,...addressedSkip]),limit:window});
