@@ -66,8 +66,8 @@ export async function readFacts(env,{now,sharedLane=null,deep=false}={}){
  }catch(error){facts.state={read:absent(error)?'missing_schema':'unreadable'};return facts;}
  try{
   const s=await one(handle,QUERIES.signals,[CAP+1]);
-  facts.signals={pending:Math.min(Number(s?.n??0),CAP),oldestAt:s?.oldest??null,capped:Number(s?.n??0)>CAP};
- }catch{facts.signals={pending:null,oldestAt:null};}
+  facts.signals={pending:Math.min(Number(s?.n??0),CAP),oldestAt:s?.oldest??null,capped:Number(s?.n??0)>CAP,read:'ok'};
+ }catch{facts.signals={pending:null,oldestAt:null,read:'unreadable'};}
  if(deep)await readDeep(handle,facts);
  return facts;
 }
@@ -111,6 +111,8 @@ export function classify(facts,thresholds=THRESHOLDS){
  const backlog=facts.backlog?.total??null;
  const failingRows=(facts.backlog?.name?.failing??0)+(facts.backlog?.portrait?.failing??0);
  const work=Boolean(head.dueNow)||signals>0||bootstrapOpen;
+ // an unreadable inbox is never "no pending signal": idle needs pending===0, otherwise only already-known work can be judged
+ if(!work&&signals===null)return result('unknown','signals_unreadable');
  if(!work){
   if(backlog>0&&failingRows>0)return result('failing','retry_backoff');
   return result('idle',backlog>0?'backoff_wait':'no_work');
@@ -118,10 +120,12 @@ export function classify(facts,thresholds=THRESHOLDS){
  const leaseLive=shared?.leaseUntil!=null&&ms(shared.leaseUntil)!==null&&now!==null&&ms(shared.leaseUntil)>now;
  const progress=ms(facts.lastProgressAt);
  const age=progress!==null&&now!==null?now-progress:null;
- if(leaseLive||shared?.filmHold){
+ const hold=shared?.filmHold;
+ const holdActive=hold!=null&&hold!==false&&(typeof hold!=='object'||hold.until==null||(ms(hold.until)!==null&&now!==null&&ms(hold.until)>now));
+ if(leaseLive||holdActive){
   // an honest Film wait (a held slot, a Film hold or a normal lease) is never a failure; recent Person progress under the lease is simply active
   if(age!==null&&age<=thresholds.activeMs)return result(bootstrapOpen?'bootstrapping':'active','progressing');
-  return result('waiting_film',shared?.filmHold?'film_hold':'lease_held');
+  return result('waiting_film',holdActive?'film_hold':'lease_held');
  }
  // work is due and the lease is free
  if(age!==null){
@@ -149,7 +153,8 @@ export function present(facts,verdict=classify(facts)){
   readable:verdict.state!=='unknown',
   names:{backlog:known?nm.backlog:null,complete:d?.names.complete??null,gaps:d?.names.gaps??null,failing:failName},
   portraits:{backlog:known?pt.backlog:null,presentPersons:d?.portraits.presentPersons??null,absentPersons:d?.portraits.absentPersons??null,unusablePersons:d?.portraits.unusablePersons??null,failing:known?failPortrait:null},
-  bounds:{cap:CAP,capped:Boolean(facts.backlog?.capped),deep:Boolean(d)},
+  // capped: names.backlog and portraits.backlog are LOWER BOUNDS (the capped subquery has no ORDER BY, so the per-part split is arbitrary)
+  bounds:{cap:CAP,capped:Boolean(facts.backlog?.capped),lowerBound:Boolean(facts.backlog?.capped),deep:Boolean(d)},
   lastProgressAt:facts.lastProgressAt??null,
   oldestDueAt:facts.head?.oldestDueAt??null,
   nextRetryAt:facts.head?.nextRetryAt??null,

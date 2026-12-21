@@ -66,6 +66,12 @@ s=await read(world({rows:[{status:'deferred_repair',failures:3,retry:T(20*MIN)},
 assert.deepEqual([s.state,s.reasonCode,s.names.failing,s.portraits.failing,s.nextRetryAt],['failing','retry_backoff',1,1,T(10*MIN)]);
 // backed off without failures is a wait, not a failure
 s=await read(world({rows:[{status:'due',retry:T(20*MIN)}]}),{sharedLane:lane()});assert.deepEqual([s.state,s.reasonCode],['idle','backoff_wait']);
+// -- an unreadable inbox is unknown, never idle; known work is still judged
+{const file=world();const env={DB:d1Standin(file,{onQuery:async t=>{if(/enrichment_signal/.test(t))throw new Error('D1_ERROR: boom');}})};
+ s=await Status.readPersonEnrichmentStatus(env,{now:NOW,sharedLane:lane()});assert.deepEqual([s.state,s.reasonCode,s.inbox.pending],['unknown','signals_unreadable',null]);
+ const f2=world({rows:due(2)});s=await Status.readPersonEnrichmentStatus({DB:d1Standin(f2,{onQuery:async t=>{if(/enrichment_signal/.test(t))throw new Error('x');}})},{now:NOW,sharedLane:lane()});assert.equal(s.state,'active');}
+// -- an expired Film hold is not a wait
+s=await read(world({rows:due(2)}),{sharedLane:lane({filmHold:{until:T(-MIN)}})});assert.equal(s.state,'active');
 // -- inbox work counts as work
 s=await read(world({signals:2}),{sharedLane:lane()});assert.deepEqual([s.state,s.inbox.pending],['active',2]);
 // -- deep portrait coverage: per Person, effective class; unknown without the table
@@ -98,6 +104,7 @@ assert.deepEqual(s.deltas,{known:false});
  const shallowSeen=[];await Status.readPersonEnrichmentStatus({DB:d1Standin(file,{onQuery:async t=>{shallowSeen.push(t);}})},{now:NOW,sharedLane:lane()});
  assert.ok(!shallowSeen.some(t=>/GROUP BY part,status|MAX\(updated_at\)|person_portrait_source/.test(t)),'shallow read has no unbounded query');
 }
+{const big=world({rows:due(4)});s=await read(big,{sharedLane:lane()});assert.equal(s.bounds.lowerBound,false);}
 // -- classify is pure and total
 assert.equal(Status.classify({now:NOW,scope:{read:'ok',present:true,activated:1,enabled:1,bootstrapState:'done'},state:{read:'ok'},backlog:{total:0,name:{failing:0},portrait:{failing:0}},head:{},signals:{pending:0},shared:null}).state,'idle');
 for(const st of Status.STATES)assert.equal(typeof st,'string');
