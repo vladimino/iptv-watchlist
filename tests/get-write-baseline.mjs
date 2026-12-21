@@ -28,21 +28,20 @@ export const PREFIX_ROUTES={
  '/api/enrichment/':[],
  // AIR-648: the internal FilmAggregateV1 read (path-only route behind the Worker-side Access check; the generic audit asks it without a credential, so it must answer 403 and touch nothing; the credentialed GET/HEAD, every verdict and every storage world are audited by tests/film-aggregate-route-audit.mjs).
  '/api/internal/film-aggregate':['/api/internal/film-aggregate?id=tmdb_5','/api/internal/film-aggregate?id=l5'],
- '/api/letterboxd/baseline/':['/api/letterboxd/baseline/validate'],
  '/api/ui/filter-presets/':['/api/ui/filter-presets/abc'],
 };
 // Reads the dispatcher serves through a pattern, not a prefix: the permanent catalog film lookup (AIR-387), and the operational Discovery status view (AIR-430), a query variant of two audited routes.
-export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/film/42','/api/catalog/film/999','/api/catalog/film/abc','/api/catalog/film/0'];
+export const SAMPLES=['/api/enrichment/pipeline/status?view=operational','/api/enrichment/discovery/status?view=operational','/api/catalog/film/42','/api/catalog/film/999','/api/catalog/film/abc','/api/catalog/film/0','/api/catalog/search?limit=1','/api/catalog/film-id/tmdb_11','/api/catalog/film-id/12345678'];
 // A query a route needs to reach its real code (without it the route answers 400).
 export const QUERY={'/api/enrichment/history':'?filmId=w1','/api/letterboxd/diary':'?filmId=w1'};
 // Static pages: assets, never storage.
 export const PAGES=['/','/admin','/admin/health','/admin/limb','/admin/limbo','/admin/identity','/admin/posters','/admin/channels','/admin/settings','/admin/letterboxd','/admin/actions','/events','/film/w1','/styles.css','/app.js','/admin.js','/return-home.js','/status-footer.js'];
 // MCP: every tool in tools/list is one of these. A read tool is called with these arguments in every scenario; a write tool is never called (it writes by contract).
 export const MCP_READ_TOOLS={
- probe_read:{},probe_echo:{arguments:{text:'audit'}},feature_flags:{},epg_status:{},epg_pipeline_status:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},
- prediction_queue_overview:{},prediction_film_diagnostics:{arguments:{filmId:'w1'}},prediction_batch_validate:{arguments:{items:[{filmId:'w1',prediction:{}}]}},prediction_pending:{},prediction_hot_parity:{},film_localization_diagnose:{},prediction_batch_manifest:{arguments:{runId:'w1'}},prediction_batch_key:{},ratings_sync_status:{},
+ probe_read:{},feature_flags:{},epg_status:{},epg_pipeline_status:{},enrichment_schema:{},enrichment_profile:{},enrichment_runner:{},enrichment_queue:{},enrichment_status:{},
+ prediction_queue_overview:{},prediction_film_diagnostics:{arguments:{filmId:'w1'}},prediction_batch_validate:{arguments:{items:[{filmId:'w1',prediction:{}}]}},prediction_pending:{},film_localization_diagnose:{},prediction_batch_manifest:{arguments:{runId:'w1'}},ratings_sync_status:{},
 };
-export const MCP_WRITE_TOOLS=['epg_sync_start','epg_sync_step','prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','letterboxd_claim_backfill','watchlist_membership_operator','producer_chain_operator','film_localization_repair'];
+export const MCP_WRITE_TOOLS=['prediction_batch_start','prediction_batch_submit','prediction_batch_hold','prediction_heartbeat','prediction_complete','discovery_workflow_rollover','epg_workflow_rollover','watchlist_membership_operator','producer_chain_operator'];
 
 // ---- baseline ----
 // Every entry is an effect a read has today. After AIR-413 to AIR-416 no read writes storage: the only entry left is the registered outbound read. `effects` is the exact ordered effect list per scenario

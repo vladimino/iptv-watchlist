@@ -128,40 +128,9 @@ The diagram above is one invocation. Four independent hourly Tasks run it (`:00`
 
 The four hourly Tasks carry a fixed label (`task00`, `task15`, `task30`, `task45`) that the Worker stores on the runner lease and the run next to `runId` and `epoch`. A start by a Task claims the lease before the heavy work (the early claim of ADR 0188). A repeat of the **same** label within its live lease and with the same arguments returns the same stored manifest (or `start_pending` while the first start prepares it) and creates no run; another label is `already_running`; a labelled run is operated, read back and completed only by its own label (`wrong_owner` otherwise, before any write). `runId`, the epoch and the compare-and-swap still fence every write; an expired or released lease starts a new run, never the old one. The start sequence above shows the early claim and the three Task outcomes; the Mermaid rendering of this page is checked on GitHub itself (see the PR). The deferred start below and ADR 0188's per-invocation key remain in code but are no longer the target of the Tasks.
 
-### Deferred start ([ADR 0193](../adr/0193-deferred-batch-start-with-server-issued-key.md), Accepted 2026-11-30; superseded in part by [ADR 0195](../adr/0195-scheduled-task-id-as-run-owner-label.md) as the Tasks' protocol)
+### Deferred start (ADR 0193): retired
 
-**Historical protocol, reachable code.** ADR 0195 (Accepted) is the protocol of the four Tasks. This deferred start is not that protocol. The code stays reachable: `writeCreateOnly` still puts `enrichment/batch-start/` attempt and outcome receipts, and those objects are not a second prediction authority. The manifest of a deferred run is D1. The diagram's store is that D1 manifest plus the R2 create-only receipts. No Task is on this protocol. The synchronous start of the diagram above takes 75–90 s in production, longer than a Scheduled Task reliably waits, so this design moved the Tasks to a **deferred start**. The Task first asks the Worker for a key (`prediction_batch_key`, stateless: no lease, no run, no storage). The start then answers a receipt within seconds after taking the ADR 0188 claim and creating a Workflow instance; the preparation (the same keyed start of ADR 0188, with its fencing) runs in that instance and ends in an immutable stored manifest or a typed final outcome; the Task reads the manifest through the existing `prediction_batch_manifest` parts and heartbeats at once, because the preparation holds only a 180 s lease until the client's first heartbeat or submit. The run id is derived from the issued key and one attempt per key is enforced by a create-only marker written before the Workflow instance is created, so a retry whose receipt was lost finds its attempt, its terminal outcome or its live claim and never starts a second preparation (a claim that finds the marker already written releases itself and dispatches nothing); the manifest is stored before, but served only after, one owner-fenced readiness edit of the lease.
-
-```mermaid
-sequenceDiagram
-    actor Task as Scheduled Task
-    participant MCP as Worker MCP tools
-    participant Lease as Runner lease (claim, then run)
-    participant WF as Workflow iptv-prediction-start
-    participant Store as D1 manifest plus R2 create-only receipts
-    Task->>MCP: prediction_batch_key
-    MCP-->>Task: dk1 key (nothing stored)
-    Task->>MCP: prediction_batch_start deferred with the key
-    MCP->>Lease: Take the 180 s claim (key hash, argument hash)
-    alt A live holder exists
-        MCP-->>Task: same key and arguments: the same receipt. Otherwise already_running
-    else Claim taken
-        MCP->>Store: Write the create-only attempt marker first
-        MCP->>WF: Create the instance (id is the run id)
-        MCP-->>Task: accepted receipt (runId, epoch, preparing)
-        WF->>Lease: Renew the claim at each stage, convert under the same epoch
-        WF->>Store: Fenced persist, then the manifest or a terminal outcome
-        WF->>Lease: Hold the 180 s lease throughout, then one fenced readiness edit
-    end
-    loop Until ready, refused or failed
-        Task->>MCP: prediction_batch_manifest runId
-        MCP-->>Task: manifest_pending, the envelope, start_refused or start_failed
-    end
-    Task->>MCP: prediction_heartbeat renews to the full TTL, then generate and submit as before
-```
-
-A caller that disappears after the receipt blocks the runner for about 3 minutes, not a whole runner lease (15 minutes when this was designed, 12 since AIR-588), and the next start recovers the abandoned run through the existing `recovered_stale_lease` path. The synchronous start, the keyed synchronous start and `dryRun` stay for the transition. Offline cost (see [the evidence](../evidence/prediction/air-573-deferred-start-offline-2026-11-21.md)): the key 0 D1 and 0 R2 operations, the receipt 5 D1 and 4 R2, readback 4 D1 and 2 R2; the preparation is off the caller's path.
-
+Removed in runtime by AIR-835 (P14, [ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) decision 10) after the live Scheduled Task registry read of 6 December 2026 found no user ([evidence](../evidence/prediction/air-835-deferred-start-caller-trace-2026-12-05.md)). The issued key, the receipt, the Workflow preparation and the `enrichment/batch-start/` records are gone from the ordinary runtime; the standing protocol is the Task label start above. The earlier sequence diagram of this path is deleted with it.
 
 ### Auxiliary state: stage, sources, manifest and outbox ([ADR 0194](../adr/0194-prediction-auxiliary-state-d1-checkpoint-and-outbox.md), Accepted; D1 is the only authority and the legacy R2 code is retired)
 
@@ -252,3 +221,87 @@ A film the owner watched leaves the watchlist, so the admitted catalogue holds i
 ### Recovery slots in the batch manifest (ADR 0197, Accepted)
 
 The selection step of the batch start ([ADR 0197](../adr/0197-recovery-slots-in-the-ordinary-batch-manifest.md)) reads the same intent overlay as the freshness rule. Before the ordinary hot-first order it fills at most `max(1, floor(N * 0.4))` of the `N` manifest slots (none for `N = 1`) with films that have an active, owner-confirmed intent and are queued in either lane, oldest confirmed cohort first, each only while its stored version is still the one the intent denies. The ordinary order then fills the remaining slots, with the fingerprint migration share applied to those; the quota is a hard cap, so films with an active intent that did not take a recovery slot stay out of the ordinary fill, and recovery probing has its own read bound. The selection reads the queue and writes nothing: lane, priority, retry records and queue membership are the rebuild's own, and the lease, validation, durable hold, idempotent submit and immutable lineage that follow the manifest are unchanged. Retry backoff and an exhausted budget are never bypassed, a pinned call is not reordered, and an unreadable recovery store ends the start before any manifest. The sequence above shows the preflight; the share is a rule inside its selection step, so no other diagram changes.
+
+## Target prediction ownership (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+The pipeline above describes current behavior. The accepted target has one logical current prediction per canonical Film, read and written by `film.id`, independent of a personal rating and of an EPG show. Historical storage holders are used to reconcile into that one prediction and are not a normal planner input. The detailed ownership and transition contract belongs to a separate prediction ownership decision; this section fixes only the boundary.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: film.id")]
+    meta["Film metadata: targeted read by film.id"]
+    current[("One current prediction per Film, with lineage")]
+    select["Selection: derived from indexed facts for the chosen Films"]
+    rating["Personal rating: not required"]
+    epg["EPG show: priority only, not required"]
+    holders["Historical holders: reconciliation and lineage only"]
+    film --> meta --> select --> current
+    holders -.-> current
+    rating -.->|"not a precondition"| select
+    epg -.->|"priority"| select
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class holders future
+```
+
+## Accepted D1-native target (ADR 0245, Accepted, not delivered)
+
+[ADR 0245](../adr/0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) is **Accepted** (2026-12-05) as design only: the runtime is unchanged until its cards deliver it. Delivered so far as dormant modules with no live caller: the relational repository ([P2](../reference/data/film-prediction-repository.md)), the computed selection planner ([P5](../reference/data/film-prediction-selection.md), AIR-885), the runner and submit contract ([P6](../reference/data/film-prediction-runner.md), AIR-886), and the computed diagnostics reader for the ordinary queue consumers ([P17d](../evidence/prediction/air-920-p17d-computed-diagnostics-2026-12-12.md), AIR-920). Since P17e ([AIR-921](../evidence/prediction/air-921-p17e-bundle-integration-2026-12-13.md)) the readers of P17a–d, the read facade, the repository's read projection and the planner are in the Worker bundle behind ONE route seam (`PredictionWiring`, `scripts/bundle-scope.mjs`). The seam answers `legacy` and supplies no planner providers until P11 replaces it with the persisted marker seam. Every ordinary reader therefore still reads the legacy authority, and the diagrams below are unchanged. Under a non-`legacy` route no ordinary reader reads the old authority: it answers from `film.id`, or with a typed refusal where P11 or an open decision is still missing. Everything above this section is the current contract. The two diagrams below separate **current** (traced at `main` `2c5a063`, [trace](../evidence/prediction/air-768-actual-state-trace-2026-12-05.md)) from **target** (accepted, not delivered). Neither is a production-state claim. The target diagram summarizes the priority groups; the normative P2/U1 order is Hot, Watchlist, proven unwatched, unknown, then proven watched (ADR 0245 decision 6).
+
+**Current.** The queue is one JSON document rebuilt from the whole catalog, programme and view index and rewritten whole; selection reads it whole; model input comes from the EPG programme copy or the admission payload; predictions are owned by a legacy storage key and their bodies are verified in R2 on every save.
+
+```mermaid
+flowchart TD
+    subgraph writers["Queue writers"]
+        w1["Runner settle and retry"]
+        w2["EPG commit tail and epg_scan"]
+        w3["Profile publication and resolver checkpoint"]
+        w4["queue/reconcile and hourly ordering writer"]
+    end
+    doc[("prediction_queue: one JSON document, chunks rewritten whole")]
+    r2m[("R2 mirrors: queue, predictions.json, fingerprint.json")]
+    sel["Batch start: decode whole document, take hot lane else cold lane"]
+    prog["programme.json or admission payload or watchlist.json: model metadata"]
+    man[("Manifest and stage in D1")]
+    sub["Submit: verify R2 bodies, one guarded D1 batch"]
+    ptr[("Pointer, fingerprint, lineage keyed by storage key")]
+    bod[("R2 immutable bodies keyed by storage key")]
+    writers --> doc
+    doc -.-> r2m
+    doc --> sel
+    prog --> sel
+    sel --> man
+    man --> sub
+    sub --> ptr
+    sub --> bod
+    bod -.->|"read to verify on save and read"| sub
+```
+
+**Target (proposed).** No stored queue. Selection is an indexed, bounded read of facts owned by their domains. One current prediction per `film.id`; versions, fingerprints, profile versions and assessments are D1 rows written in one guarded batch; historical holders are reconciled once into evidence by a deterministic comparator.
+
+```mermaid
+flowchart TD
+    film[("Canonical Film: film.id, typed identity, metadata, credits")]
+    avail[("Availability: last authoritative publication, by film.id")]
+    wl[("Watchlist membership, by film.id")]
+    pers[("Personal watched fact, by film.id, or unknown")]
+    ctl[("Control: retry or hold, lease, epoch, recovery intents")]
+    plan["Selection planner: ready predicate in SQL, categories Hot, Watchlist, Unwatched, Watched, composition R2 and M2, bounded candidate page"]
+    man[("Manifest and stage in D1")]
+    sub["Submit: one guarded D1 batch, version rows, pointer move, lineage"]
+    cur[("Current pointer per film.id, versions, fingerprints, lineage, input basis")]
+    rec["Reconciler, one time: version-level inventory, comparator, parity report"]
+    hold[("Historical holders and R2 objects: evidence only")]
+    film --> plan
+    avail --> plan
+    wl --> plan
+    pers -.-> plan
+    ctl --> plan
+    cur --> plan
+    plan --> man
+    man --> sub
+    sub --> cur
+    hold --> rec
+    rec --> cur
+```
+
+The selection order and the composition of a manifest (strict category priority, missing before refresh within a category, a protected recovery share with work-conserving fill, a migration share with work-conserving fill) are decisions 6 of the ADR. The delivery graph and the cutover boundary are its decisions 12 and 16.

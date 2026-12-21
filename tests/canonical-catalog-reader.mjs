@@ -23,7 +23,7 @@ const ONLY=process.env.CANONICAL_CATALOG_READER_ONLY||'';
 const reader=await import(MODULE||'../src/canonical-catalog-reader.js');
 const READER_FILE=MODULE?fileURLToPath(MODULE):'src/canonical-catalog-reader.js';
 const D1_FILE=process.env.CATALOG_D1_MODULE?fileURLToPath(process.env.CATALOG_D1_MODULE):'src/catalog-d1.js';
-const IMPORT='const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n';
+const IMPORT='const {CANONICAL_CREDIT_SELECTION_SQL,CREDIT_SELECTION_SQL,PERSON_NAME_FACTS_SQL,PERSON_ORIGINAL_SQL,database,failed,many,one,readAuthority,readBatch,readServedMarker,readSource}=FilmPersonAuthority;\nconst {resolvePersonId}=PersonKeys;\nconst {declaredLanguage}=LocalizationSources;\nconst {canonicalCreditName}=CanonicalPersonReadModel;\nconst {FILMOGRAPHY_MAX_LIMIT,readCanonicalPerson,readPersonFilmography}=CanonicalPersonReader;\n';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-canonical-catalog-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -212,10 +212,44 @@ WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<${count-1})
  await assert.rejects(()=>readAdmissions({DB:d1Standin(database('held'))},['film:tmdb:300']),code('film_person_held'));
 }
 
+// 2b. ADR 0262: a TV Film is read by tmdb_tv, never by writing that number into the movie scheme.
+if(ONLY!=='route'){
+ const T='2026-12-19T10:00:00.000Z';
+ const file=database('open');
+ sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb_tv:61859',1,'tmdb_tv:61859','Chernobyl','${T}'),('film:tmdb:90',1,'tmdb:90','Movie Ninety','${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb_tv:61859','tmdb_tv','61859',1,0,NULL),('film:tmdb_tv:61859','letterboxd','dsfS',1,0,NULL),('film:tmdb:90','tmdb','90',1,0,NULL),('film:tmdb:90','letterboxd','new1',1,0,NULL);
+INSERT INTO film_metadata (film_id,schema_version,year,poster,url,genres_json,payload_json,updated_at) VALUES ('film:tmdb_tv:61859',1,2019,'/tv.jpg','https://letterboxd.com/film/dsfS/','["Drama"]','{}','${T}');
+INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('film:tmdb_tv:61859','localization','provisional','wikidata','v1',NULL,'Чернобыль',NULL,'${T}');`);
+ const env={DB:d1Standin(file)};
+ const movie=await reader.catalogCanonicalFilmFromD1(env,'61859');
+ assert.equal(movie.state,'absent','a movie lookup of a TV number stays absent unless a movie Film owns that movie id');
+ const tv=await reader.catalogCanonicalFilmFromD1(env,'61859',{scheme:'tmdb_tv',synopsis:true});
+ assert.equal(tv.state,'found');
+ assert.deepEqual([tv.film.id,tv.film.tmdbId,tv.film.tmdbTv,tv.film.canonicalIdentity,tv.film.title,tv.owner],['tmdb_tv_61859',null,'61859','tmdb_tv:61859','Чернобыль','film:tmdb_tv:61859']);
+ const projections=await reader.catalogMemberProjectionsFromD1(env,['dsfS','new1']);
+ assert.equal(projections.get('dsfS').state,'found');
+ assert.deepEqual([projections.get('dsfS').tmdbId,projections.get('dsfS').tmdbTv,projections.get('dsfS').film.tmdbTv,projections.get('dsfS').filmId],[null,'61859','61859','film:tmdb_tv:61859']);
+ assert.equal(projections.get('new1').state,'found');
+ assert.equal(String(projections.get('new1').tmdbId),'90');
+ const proofs=await reader.catalogFilmIdentityProofs(env,['film:tmdb_tv:61859','film:tmdb:90']);
+ assert.deepEqual([proofs.get('film:tmdb_tv:61859').state,proofs.get('film:tmdb_tv:61859').tmdb,proofs.get('film:tmdb_tv:61859').tmdbTv,proofs.get('film:tmdb_tv:61859').lid],['ok',null,'61859','dsfS']);
+ assert.deepEqual([proofs.get('film:tmdb:90').state,proofs.get('film:tmdb:90').tmdb,proofs.get('film:tmdb:90').tmdbTv],['ok','90',null]);
+ assert.deepEqual(await reader.verifiedLetterboxdMovies(env,['dsfS','new1']),[['new1','90']],'a TV Film lends no movie prediction alias');
+ const titles=await reader.catalogTitlesFromD1(env,[{id:'dsfS',tmdbId:null,tmdbTv:'61859',tmdbLink:{status:'resolved',link:{type:'tv',id:'61859'}}}],{mode:'d1',state:'open',generation:2});
+ assert.equal(titles.dsfS.title,'Чернобыль');
+ assert.equal(titles.dsfS.tmdbTv,'61859');
+ assert.equal(titles.dsfS.tmdbId,undefined);
+ sqlite(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:both',1,'tmdb:61859','Both','${T}');
+INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:both','tmdb','61859',1,0,NULL),('film:both','tmdb_tv','1',1,0,NULL);`);
+ assert.equal((await reader.catalogFilmIdentityProofs(env,['film:both'])).get('film:both').state,'conflict','a trusted movie claim and a trusted TV claim on one Film are two identities');
+}
+
 // 3. The /api/d1/* gate in the Worker scope: the route module is loaded as the Worker bundle loads it (owner-review overlay is reachable only through this route).
 if(ONLY!=='reader'){
 const ctx=vm.createContext({Response,Request,URL,JSON,Promise,Number,String,Math,Map,Set,Error});
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
+// The /api/d1/* route reads no credit; the two name-policy scopes the reader preamble names are present as inert stand-ins.
+vm.runInContext("const LocalizationSources={declaredLanguage:()=>null};const CanonicalPersonReadModel={canonicalCreditName:()=>{throw new Error('not reached');}};const PersonKeys={resolvePersonId:async()=>{throw new Error('not reached');},externalIdProjection:async()=>[]};const CanonicalPersonReader={FILMOGRAPHY_MAX_LIMIT:90,readCanonicalPerson:async()=>{throw new Error('not reached');},readPersonFilmography:async()=>{throw new Error('not reached');}};const PERSON_NAME_FACTS_SQL=()=>'NULL';const PERSON_ORIGINAL_SQL=()=>'NULL';",ctx);
 vm.runInContext(scopedReplacing(READER_FILE,'CanonicalCatalogReader',IMPORT),ctx);
 vm.runInContext("const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json; charset=utf-8'}});\n"+fs.readFileSync('src/d1-enrichment.js','utf8')+'\n'+scopePersonIdentity(['src/domain/canonical-person.js','src/domain/person-identity-projection.js'])+'\n'+fs.readFileSync(D1_FILE,'utf8')+'\nglobalThis.route=catalogD1Route;',ctx);
 const T0='2026-10-29T00:00:00.000Z',PATHS=['status','persons/director/michael-mann/identity','persons/actor/solo/identity','nothing'],RETIRED=['persons','persons/review','persons/director/michael-mann','films/tmdb:1','films/tmdb:9','persons/actor/%zz'];
@@ -288,13 +322,15 @@ for(const state of STATES)for(const p of RETIRED){assert.equal(answers[state][p]
 if(!ONLY){
  const build=fs.readFileSync('build.mjs','utf8');
  assert.match(build,/scopedReplacing\('src\/canonical-catalog-reader\.js','CanonicalCatalogReader'/,'build.mjs bundles the reader');
- for(const unbundled of ['canonical-producers','canonical-read-model','tmdb-retirement-decisions'])assert.ok(!build.includes('src/'+unbundled+'.js'),unbundled+' stays out of the bundle');
+ // AIR-721: the canonical read model is now bundled for ONE consumer, the Events title presentation (tests/canonical-read-model.mjs pins the single call site).
+ for(const unbundled of ['canonical-producers','tmdb-retirement-decisions'])assert.ok(!build.includes('src/'+unbundled+'.js'),unbundled+' stays out of the bundle');
+ assert.ok(build.includes("scopedImports('src/canonical-read-model.js','CanonicalReadModel'"),'AIR-721 bundles the read model for the Events titles');
  assert.ok(build.includes("scopedImports('src/film-admission.js','CanonicalFilmAdmission'"),'AIR-499 bundles film-admission for rated_admission_retention');
  const importers=needle=>{const out=[];const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes(needle))out.push(full);}};walk('src');return out.sort();};
- assert.deepEqual(importers("from './canonical-catalog-reader.js'"),['src/canonical-producers.js','src/canonical-read-model.js','src/film-admission.js','src/letterboxd-claim-backfill.js'],'the explicit allowlist of the reader\'s importers (the owner-only claim backfill operator imports only the read-only `catalogStartedFilm` for its readback)');
- assert.deepEqual(importers('canonical-read-model'),[],'nothing in src imports the bulk read model, which is not bundled');
+ assert.deepEqual(importers("from './canonical-catalog-reader.js'"),['src/canonical-producers.js','src/canonical-read-model.js','src/film-admission.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'the explicit allowlist of the reader\'s importers (the dormant prediction model-input adapter, AIR-833, imports only the read-only bulk identity seam `catalogFilmIdentityProofs`; the Ratings bridge, AIR-939, imports the marker gate and the metadata read for year and the TMDB claim)');
+ assert.deepEqual(importers('canonical-read-model'),['src/film-detail-route.js','src/film-search-reader.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unbundled Film search reader (AIR-809), the dormant prediction model-input adapter (AIR-833) and the Ratings bridge (AIR-939) import the bulk read model');
  const text=fs.readFileSync(READER_FILE,'utf8').replace(/\/\/.*$/gm,'');
  assert.ok(!/\b(INSERT|UPDATE|DELETE|REPLACE)\b\s+(INTO|FROM)?\s*\w/.test(text)&&!/R2|BUCKET|fetch\(/.test(text),'the reader has no write statement and no R2 or network access');
- if(!MODULE)assert.deepEqual([...text.matchAll(/^import\s.*from\s+'([^']+)'/gm)].map(match=>match[1]),['./film-person-authority.js'],'it imports only the marker reader');
+ if(!MODULE)assert.deepEqual([...text.matchAll(/^import\s.*from\s+'([^']+)'/gm)].map(match=>match[1]),['./film-person-authority.js','./canonical-person-key.js','./localization-sources.js','./domain/canonical-person-read-model.js','./canonical-person-reader.js'],'it imports the marker reader, the person-key resolver, the pure name policy and the S7 Person reader (AIR-764)');
 }
 console.log('canonical-catalog-reader: the gate reads D1 only at open and fails closed (503, typed reason) for legacy, r2, prepared, held and every unknown state (ADR 0162; the explicit local stand-in is the only non-open answer); the D1 fallback reads admissions, identity claims, redirects and the retirement ledger with no R2 handle and refuses a marker that moves; /api/d1/* answers byte-identically before open and says authoritative:true only at open; the module is read-only and only the allowlisted importers name it');

@@ -21,7 +21,7 @@ const NOW=Date.parse('2026-10-20T12:00:00.000Z');
 const DAY=86400000;
 const FRESH=new Date(NOW-2*DAY).toISOString();
 const titles=JSON.parse(fs.readFileSync('data/film-titles.json','utf8'));
-const names=JSON.parse(fs.readFileSync('data/person-names.json','utf8'));
+const names=JSON.parse(fs.readFileSync('tests/fixtures/person-names-sample.json','utf8'));
 const zorro=titles.find(film=>film.id==='28nq');
 const provisional=names.find(person=>person.status==='provisional');
 assert.equal(zorro.title,'Легенда Зорро');
@@ -34,8 +34,6 @@ const store={
  titles:{},
  people:{[provisional.id]:{name:'Автоимя',original:'Original'}},
  filmTitles:[zorro],
- personNames:names,
- personOverrides:{'actor/chris-pratt':{name:'Крис Прэтт',aliases:['Крис Пратт'],status:'verified',source:'https://ru.wikipedia.org/wiki/Прэтт,_Крис'}},
  discoveryLatest:{items:[{key:'news|2024',title:'News'},{key:'heat|1995',title:'Heat'},{key:'duel|2005',title:'Duel'}]},
  discoveryResolution:{'news|2024':{status:'excluded_nonfilm',reason:'show_label'},'heat|1995':{status:'ambiguous',tmdbId:'1656',retryAt:new Date(NOW+DAY).toISOString(),attempts:2},'duel|2005':{status:'verified',conflictingTmdbIds:['20','10']},__canonicalizedAt:'2026-10-20T00:00:00.000Z'},
  discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',title:'The Legend of Zorro',original:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[]},tmdb_999:{id:'tmdb_999',tmdbId:'999',title:'Heat',original:'Heat',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[{id:'actor/chris-pratt',name:'Chris Pratt',original:'Chris Pratt'}]}},
@@ -93,10 +91,11 @@ assert.equal(view.films.includes(conflict),false);
 assert.equal(view.people.length,2);
 const person=view.people.find(item=>item.roleId===provisional.id);
 assert.equal(person.localization.status,'provisional');
-assert.equal(person.localization.sourceVersion,'provisional_transcription');
+assert.equal(person.localization.source,'wikidata');
+assert.equal(person.localization.value,'Автоимя');
 const pratt=view.people.find(item=>item.roleId==='actor/chris-pratt');
-assert.equal(pratt.localization.status,'reviewed');
-assert.equal(pratt.localization.value,'Крис Прэтт');
+assert.equal(pratt.localization.status,'missing','AIR-980: no static Person dictionary or override channel; only a stored fact or the provisional cache names a Person');
+assert.equal(JSON.stringify(view.people).includes('"dictionary"'),false);
 assert.notEqual(person.id,pratt.id);
 assert.equal(view.sidecars['watchlist.lifecycle.json']['28nq'].localization.value,'Легенда Зорро');
 assert.equal(view.sidecars['metadata.lifecycle.json'].abc.metadata.status,'failed');
@@ -117,7 +116,7 @@ for(const key of Object.keys(view.sidecars)){
 assert.equal(view.sidecars['programme.lifecycle.json'],undefined);
 assert.equal(view.sidecars['epg/discovery-latest.lifecycle.json'],undefined);
 
-const ambiguousStore={programme:{films:[{id:'28nq',tmdbId:'1656',original:'The Legend of Zorro',title:'The Legend of Zorro'}]},metadata:{'28nq':{tmdbId:'1656',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Текст',synopsisFetchedAt:FRESH}},discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',original:'The Legend of Zorro',title:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview'}},discoveryResolution:{'heat|1995':{status:'ambiguous',tmdbId:'1656',filmId:'tmdb_1656',retryAt:new Date(NOW+DAY).toISOString()}},filmTitles:[],personNames:[],now:NOW};
+const ambiguousStore={programme:{films:[{id:'28nq',tmdbId:'1656',original:'The Legend of Zorro',title:'The Legend of Zorro'}]},metadata:{'28nq':{tmdbId:'1656',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Текст',synopsisFetchedAt:FRESH}},discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',original:'The Legend of Zorro',title:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview'}},discoveryResolution:{'heat|1995':{status:'ambiguous',tmdbId:'1656',filmId:'tmdb_1656',retryAt:new Date(NOW+DAY).toISOString()}},filmTitles:[],now:NOW};
 const split=readLifecycle(ambiguousStore,NOW);
 assert.equal(split.parity.ok,false);
 assert.equal(JSON.stringify(split.parity.extra),JSON.stringify(['tmdb_1656']));
@@ -134,13 +133,13 @@ assert.equal(mismatch.ok,false);
 assert.equal(JSON.stringify(mismatch.missing),JSON.stringify(['tmdb_999']));
 assert.equal(JSON.stringify(mismatch.extra),JSON.stringify([]));
 
-const partial={programme:{films:[{id:'28nq',tmdbId:'1656',original:'The Legend of Zorro',title:'Зорро по программе',titleRu:'Легенда Зорро',titleStatus:'verified'}]},metadata:{'28nq':{id:'28nq',tmdbId:null,original:'The Legend of Zorro',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Текст',synopsisFetchedAt:FRESH}},filmTitles:[],personNames:[]};
+const partial={programme:{films:[{id:'28nq',tmdbId:'1656',original:'The Legend of Zorro',title:'Зорро по программе',titleRu:'Легенда Зорро',titleStatus:'verified'}]},metadata:{'28nq':{id:'28nq',tmdbId:null,original:'The Legend of Zorro',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Текст',synopsisFetchedAt:FRESH}},filmTitles:[]};
 const recovered=readLifecycle(partial,NOW).films.find(item=>item.id==='film:28nq');
 assert.equal(recovered.identity.status,'resolved');
 assert.equal(recovered.canonicalIdentity,'tmdb:1656');
 assert.equal(recovered.localization.status,'reviewed');
 assert.equal(recovered.localization.value,'Легенда Зорро');
-const clash=readLifecycle({programme:{films:[{id:'28nq',tmdbId:'1656',original:'The Legend of Zorro'}]},metadata:{'28nq':{tmdbId:'111',original:'The Legend of Zorro',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Текст',synopsisFetchedAt:FRESH}},filmTitles:[],personNames:[]},NOW).films[0];
+const clash=readLifecycle({programme:{films:[{id:'28nq',tmdbId:'1656',original:'The Legend of Zorro'}]},metadata:{'28nq':{tmdbId:'111',original:'The Legend of Zorro',metadataAt:FRESH,peopleVersion:1,peopleNamesVersion:2,synopsis:'Текст',synopsisFetchedAt:FRESH}},filmTitles:[]},NOW).films[0];
 assert.equal(clash.canonicalIdentity,null);
 assert.equal(clash.identity.status,'ambiguous');
 assert.equal(clash.identity.nextAction,'surface_conflict');
@@ -158,7 +157,7 @@ assert.equal(downgrades.some(item=>item.id==='28nq'&&item.field==='predictionRea
 
 function deepFreeze(value){if(!value||typeof value!=='object'||Object.isFrozen(value))return value;for(const item of Object.values(value))deepFreeze(item);return Object.freeze(value);}
 const catalog=[{id:'tmdb_2',tmdbId:'2',title:'Second',original:'Second',discoveredAt:FRESH,synopsis:'Overview'},{id:'tmdb_1',tmdbId:'1',title:'First',original:'First',discoveredAt:FRESH,synopsis:'Overview'}];
-const frozen=deepFreeze({discoveredFilms:catalog,programme:{films:[]},filmTitles:[],personNames:[]});
+const frozen=deepFreeze({discoveredFilms:catalog,programme:{films:[]},filmTitles:[]});
 const frozenOrder=frozen.discoveredFilms.map(item=>item.id).join();
 const frozenView=readLifecycle(frozen,NOW);
 assert.equal(frozen.discoveredFilms.map(item=>item.id).join(),frozenOrder);
@@ -166,21 +165,21 @@ assert.equal(frozenView.parity.ok,true);
 assert.equal(JSON.stringify(frozenView.parity.lifecycle),JSON.stringify(['tmdb_1','tmdb_2']));
 
 function titleMismatch(store,id){return readLifecycle(store,NOW).parity.mismatches.find(item=>item.id===id&&item.field==='title')||null;}
-const epgOnly={programme:{films:[{id:'epg1',original:'English Original',title:'Русское название из EPG'}]},filmTitles:[],personNames:[]};
+const epgOnly={programme:{films:[{id:'epg1',original:'English Original',title:'Русское название из EPG'}]},filmTitles:[]};
 const epgGap=titleMismatch(epgOnly,'epg1');
 assert.equal(epgGap.legacy,'Русское название из EPG');
 assert.equal(epgGap.lifecycle,'English Original');
-const draftTitle={programme:{films:[{id:'epg2',original:'English Original',title:'Русское название из EPG',titleRu:'Черновой перевод',titleStatus:'provisional',tmdbId:'42'}]},filmTitles:[],personNames:[]};
+const draftTitle={programme:{films:[{id:'epg2',original:'English Original',title:'Русское название из EPG',titleRu:'Черновой перевод',titleStatus:'provisional',tmdbId:'42'}]},filmTitles:[]};
 const draftGap=titleMismatch(draftTitle,'epg2');
 assert.equal(draftGap.legacy,'Русское название из EPG');
 assert.equal(draftGap.lifecycle,'English Original');
 assert.notEqual(draftGap.legacy,'Черновой перевод');
-const cached={programme:{films:[{id:'epg3',original:'English Original',title:'Русское название из EPG',tmdbId:'42'}]},titles:{epg3:{tmdbId:'42',title:'Черновой перевод',status:'provisional'}},filmTitles:[],personNames:[]};
+const cached={programme:{films:[{id:'epg3',original:'English Original',title:'Русское название из EPG',tmdbId:'42'}]},titles:{epg3:{tmdbId:'42',title:'Черновой перевод',status:'provisional'}},filmTitles:[]};
 const cachedView=readLifecycle(cached,NOW);
 assert.equal(titleMismatch(cached,'epg3'),null);
 assert.equal(cachedView.films[0].localization.value,'Черновой перевод');
 assert.equal(cachedView.films[0].localization.status,'provisional');
-const reviewed={programme:{films:[{id:'28nq',original:'The Legend of Zorro',title:'Зорро по программе',tmdbId:'1656'}]},filmTitles:[zorro],personNames:[]};
+const reviewed={programme:{films:[{id:'28nq',original:'The Legend of Zorro',title:'Зорро по программе',tmdbId:'1656'}]},filmTitles:[zorro]};
 const reviewedView=readLifecycle(reviewed,NOW);
 assert.equal(titleMismatch(reviewed,'28nq'),null);
 assert.equal(reviewedView.films[0].localization.status,'reviewed');
@@ -188,12 +187,12 @@ assert.equal(reviewedView.films[0].localization.value,'Легенда Зорро
 
 function hotOf(store,id){return readLifecycle(store,NOW).films.find(item=>item.id==='film:'+id)?.availability.hot;}
 const windowShow={start:NOW-3600000};
-assert.equal(hotOf({programme:{runId:'run-b',films:[{id:'empty',original:'Empty',title:'Empty',shows:[],epgLastAiring:NOW}]},filmTitles:[],personNames:[]},'empty'),false);
-assert.equal(hotOf({programme:{runId:'run-b',films:[{id:'legacy',original:'Legacy',title:'Legacy',epgLastAiring:NOW}]},filmTitles:[],personNames:[]},'legacy'),false);
-assert.equal(hotOf({programme:{films:[{id:'pre',original:'Pre',title:'Pre',epgLastAiring:NOW}]},filmTitles:[],personNames:[]},'pre'),true);
-assert.equal(hotOf({programme:{runId:'run-b',films:[{id:'stale',original:'Stale',title:'Stale',shows:[windowShow],showsProgrammeRunId:'run-a',epgLastAiring:NOW}]},filmTitles:[],personNames:[]},'stale'),false);
-assert.equal(hotOf({programme:{runId:'run-b',films:[{id:'current',original:'Current',title:'Current',shows:[windowShow],showsProgrammeRunId:'run-b'}]},filmTitles:[],personNames:[]},'current'),true);
-function catalogHot(store,filmId){return readLifecycle({filmTitles:[],personNames:[],...store},NOW).films.find(item=>item.id===filmId)?.availability.hot;}
+assert.equal(hotOf({programme:{runId:'run-b',films:[{id:'empty',original:'Empty',title:'Empty',shows:[],epgLastAiring:NOW}]},filmTitles:[]},'empty'),false);
+assert.equal(hotOf({programme:{runId:'run-b',films:[{id:'legacy',original:'Legacy',title:'Legacy',epgLastAiring:NOW}]},filmTitles:[]},'legacy'),false);
+assert.equal(hotOf({programme:{films:[{id:'pre',original:'Pre',title:'Pre',epgLastAiring:NOW}]},filmTitles:[]},'pre'),true);
+assert.equal(hotOf({programme:{runId:'run-b',films:[{id:'stale',original:'Stale',title:'Stale',shows:[windowShow],showsProgrammeRunId:'run-a',epgLastAiring:NOW}]},filmTitles:[]},'stale'),false);
+assert.equal(hotOf({programme:{runId:'run-b',films:[{id:'current',original:'Current',title:'Current',shows:[windowShow],showsProgrammeRunId:'run-b'}]},filmTitles:[]},'current'),true);
+function catalogHot(store,filmId){return readLifecycle({filmTitles:[],...store},NOW).films.find(item=>item.id===filmId)?.availability.hot;}
 assert.equal(catalogHot({programme:{runId:'run-b',films:[],catalogFilms:[{id:'tmdb_9',tmdbId:'9',shows:[windowShow]}]},discoveredFilms:{tmdb_9:{id:'tmdb_9',tmdbId:'9',original:'Catalog',title:'Catalog',discoveredAt:FRESH,shows:[{start:NOW-DAY}]}}},'film:tmdb:9'),true,'completed catalogFilms are the show source');
 assert.equal(catalogHot({programme:{runId:'run-b',films:[{id:'28nq',tmdbId:'9',original:'Watchlist',title:'Watchlist'}],catalogFilms:[{id:'tmdb_9',tmdbId:'9',shows:[windowShow]}]}},'film:28nq'),true,'a watchlist Film matches catalogFilms by TMDB id');
 assert.equal(catalogHot({programme:{runId:'run-b',films:[{id:'28nq',tmdbId:'9',original:'Empty',title:'Empty',shows:[]}],catalogFilms:[{id:'tmdb_9',tmdbId:'9',shows:[windowShow]}]}},'film:28nq'),false,'an explicit empty member show list is not replaced by catalogFilms');
@@ -202,20 +201,26 @@ assert.equal(catalogHot({programme:{runId:'run-b',films:[]},discoveredFilms:{tmd
 assert.equal(catalogHot({programme:{runId:'run-b',films:[{id:'a',tmdbId:'9',original:'Shown',title:'Shown',shows:[windowShow]},{id:'b',tmdbId:'9',original:'Empty',title:'Empty',shows:[]}],catalogFilms:[]}},'film:b'),false,'exact-id empty shows beat another member with the same TMDB');
 assert.equal(catalogHot({programme:{runId:'run-b',films:[{id:'b',tmdbId:'9',original:'Empty',title:'Empty',shows:[]},{id:'a',tmdbId:'9',original:'Shown',title:'Shown',shows:[windowShow]}],catalogFilms:[]}},'film:b'),false,'exact-id empty shows still win when that member is listed first');
 assert.match(reader,/function completedSlots\(store\)\{[\s\S]*readerIndex\(store\.programme/);
-{
- const n=2500,films=[],catalogFilms=[],discoveredFilms={};
+function catalogProgramme(n){
+ const films=[],catalogFilms=[],discoveredFilms={};
  for(let i=0;i<n;i++){
   films.push({id:'m'+i,original:'M'+i,title:'M'+i,shows:[]});
   catalogFilms.push({id:'tmdb_'+(1000+i),tmdbId:String(1000+i),shows:i===n-1?[windowShow]:[]});
   discoveredFilms['tmdb_'+(1000+i)]={id:'tmdb_'+(1000+i),tmdbId:String(1000+i),original:'C'+i,title:'C'+i,discoveredAt:FRESH};
  }
- const at=Date.now();
- const view=readLifecycle({programme:{runId:'run-b',films,catalogFilms},discoveredFilms,filmTitles:[],personNames:[]},NOW);
- nonFunctional('film-person-reader-completed-slots-index',()=>{
-  assert.equal(Date.now()-at<8000,true,'completed slots are indexed once, not scanned per Film');
- });
- assert.equal(view.films.find(item=>item.id==='film:tmdb:'+(1000+n-1))?.availability.hot,true);
+ return {programme:{runId:'run-b',films,catalogFilms},discoveredFilms,filmTitles:[]};
 }
+{
+ const view=readLifecycle(catalogProgramme(2),NOW);
+ assert.equal(view.films.find(item=>item.id==='film:tmdb:1001')?.availability.hot,true,'the last catalog item is hot');
+}
+await nonFunctional('film-person-reader-completed-slots-index',async()=>{
+ const n=2500;
+ const at=Date.now();
+ const view=readLifecycle(catalogProgramme(n),NOW);
+ assert.equal(Date.now()-at<8000,true,'completed slots are indexed once, not scanned per Film');
+ assert.equal(view.films.find(item=>item.id==='film:tmdb:'+(1000+n-1))?.availability.hot,true);
+});
 
 // A verdict of the shared compatibility evaluator, when the store supplies one, replaces the strict comparison in both the
 // lifecycle dimension and the legacy status, and a carried prediction keeps its own profile provenance.

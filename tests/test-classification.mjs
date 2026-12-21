@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import {readdirSync,readFileSync} from 'node:fs';
 import path from 'node:path';
-import {CORE_REASON,FILES,SUITES,selectSuite} from '../scripts/test-classification.mjs';
+import {CORE_REASON,FILES,NON_FUNCTIONAL_KINDS,SUITES,selectSuite} from '../scripts/test-classification.mjs';
 import {FIXTURE_DEPENDENT,planTests} from '../scripts/run-tests.mjs';
 import {nonFunctional} from './suite-gate.mjs';
 
@@ -13,16 +13,46 @@ const SCENARIOS={
  'discovery-chunk-budget-replay-page':{file:'discovery-chunk-budget.mjs',marker:'before.totalMs+batchMs'},
  'discovery-user-read-fence-slow-catalog':{file:'discovery-user-read-fence.mjs',marker:'Date.now()-started>=80'},
  'film-person-reader-completed-slots-index':{file:'film-person-reader.mjs',marker:'Date.now()-at<8000'},
+ 'film-prediction-computed-diagnostics-heap':{file:'film-prediction-computed-diagnostics.mjs',marker:'new-path limbo heap delta'},
+ 'historical-inferred-claim-runner-cohort':{file:'historical-inferred-claim-runner.mjs',marker:'HISTORICAL_RUN_CAP+5'},
+ 'historical-inferred-claim-bundle-cohort':{file:'historical-inferred-claim-bundle.mjs',marker:'HISTORICAL_RUN_CAP+3'},
  'footer-memory-production-size':{file:'footer-memory.mjs',marker:'result.cpuMs<8*10000'},
  'footer-resilience-hung-freshness':{file:'footer-resilience.mjs',marker:'Date.now()-started<3000'},
  'footer-resilience-silent-source':{file:'footer-resilience.mjs',marker:'took<3000'},
  'owner-limbo-memory-production-size':{file:'footer-memory.mjs',marker:'result.d1Queries<=400'},
+ 'prediction-p17e-production-size':{file:'prediction-p17e-profile.mjs',marker:"under 1,000 D1 queries per invocation: '+result.d1Invocations"},
+ 'canonical-producer-budget-narrow-3200':{file:'canonical-producer-budget.mjs',marker:'await lostReceipts(3200)'},
+ 'canonical-producer-budget-boundary-2300':{file:'canonical-producer-budget-boundaries.mjs',marker:'boundaryShapes(await boundaryAt(2300))'},
+ 'canonical-producer-stage3-long-walk':{file:'canonical-producer-stage3-matrix.mjs',marker:'more than 70 healthy hand-offs'},
+ 'canonical-producer-stage3-credit-reset':{file:'canonical-producer-stage3-matrix.mjs',marker:'more than three hand-offs'},
+ 'film-aggregate-ancestry-scale':{file:'film-aggregate.mjs',marker:'the work grows with the fan-out'},
+ 'film-search-r2-harness-prove':{file:'film-search-r2-harness.mjs',marker:'lifecycle export spanned'},
+ 'film-search-index-unit-budget-heavy':{file:'film-search-index-unit-budget.mjs',marker:'closure-1000-owners-200'},
+ 'epg-r2-known-length-full':{file:'epg-r2-known-length.mjs',marker:'full active ledger'},
+ 'local-dev-smoke-rehearsal':{file:'local-dev-smoke.mjs',marker:'an-older-chain'},
+ 'run-tests-runner-capture-sweep':{file:'run-tests-runner.mjs',marker:'5 * TAIL_LIMIT + 7'},
+ 'run-tests-runner-noisy-capture':{file:'run-tests-runner.mjs',marker:'70000'},
+ 'run-tests-runner-wide-concurrency':{file:'run-tests-runner.mjs',marker:'8 files'},
+ 'prediction-hot-reconcile-scale':{file:'prediction-hot-reconcile-same-generation.mjs',marker:'batchCatalog(3200,3100'},
+ 'generation-stage-scaled':{file:'generation-stage.mjs',marker:'1.25x staged generation'},
  'prediction-batch-start-keyed-join-bound':{file:'prediction-batch-start-keyed.mjs',marker:'waited>=9000'},
  'prediction-task-id-join-bound':{file:'prediction-task-id.mjs',marker:'waited>=9000'},
+ 'availability-source-refs-byte-sweep':{file:'availability-source-refs.mjs',marker:'the sweep crosses the boundary'},
+ 'availability-source-refs-statement-step':{file:'availability-source-refs.mjs',marker:'the 10-byte walk stops on the grid'},
+ 'availability-source-refs-production-payload':{file:'availability-source-refs.mjs',marker:'every show carries its LID at pad'},
+ 'availability-source-refs-wide-sweep':{file:'availability-source-refs.mjs',marker:'the sweep crosses several layouts'},
+ 'film-history-work-rss':{file:'film-history-work.mjs',marker:'baselineRssKb'},
+ 'film-prediction-selection-vm-scale':{file:'film-prediction-selection.mjs',marker:'a manifest filled by Hot never scans'},
+ 'film-prediction-selection-research-6k':{file:'film-prediction-selection.mjs',marker:'the research single pass ranks the same Cold prefix'},
+ 'film-prediction-selection-catalog-scale':{file:'film-prediction-selection.mjs',marker:'early fill is independent of the catalog size'},
+ 'identity-work-archive-15k-noise':{file:'identity-work-archive-evidence.mjs',marker:'decided after'},
+ 'identity-work-archive-2mib-continuation':{file:'identity-work-archive-evidence.mjs',marker:'identity-work-archive-evidence continuation'},
  'prediction-batch-submit-wall':{file:'prediction-batch-submit.mjs',marker:'ms<15000'},
  'prediction-batch-validate-p95':{file:'prediction-batch-validate.mjs',marker:'p95<100'},
  'prediction-step-timing-overhead':{file:'prediction-step-timing.mjs',marker:'timed-base<0.25'},
- 'user-reads-memory-production-size':{file:'user-read-memory.mjs',marker:"'--max-old-space-size=92'"},
+ 'user-reads-memory-production-size':{file:'user-read-memory.mjs',marker:'livePeakHeapMB<=88'},
+ 'epg-publication-window':{file:'catalog-enrichment-drain.mjs',marker:'epgWindowPlanRow>'},
+ 'watchlist-cast-cohort':{file:'watchlist-routes.mjs',marker:'cohortCastRows>'},
 };
 
 const names=readdirSync('tests').filter(file=>file.endsWith('.mjs')).sort();
@@ -99,16 +129,94 @@ for(const [id,spec] of Object.entries(SCENARIOS)){
  assert.ok(!(source.slice(0,span.start)+source.slice(span.end+1)).includes(spec.marker),id+' is not also asserted in the core path');
 }
 
+// #1622 cleanup: a marker names the real gated call, so removing that call (leaving the callback body otherwise intact) must be caught by the same check the loop above applies.
+for(const id of ['canonical-producer-budget-narrow-3200','canonical-producer-budget-boundary-2300']){
+ const spec=SCENARIOS[id];
+ assert.ok(!/assert\.ok\(true/.test(spec.marker),id+' marker is a call, not a placeholder assertion');
+ const source=readFileSync(path.join('tests',spec.file),'utf8');
+ const span=callback(source,id);
+ const mutated=source.slice(0,span.start)+'{}'+source.slice(span.end+1);
+ const mutatedSpan=callback(mutated,id);
+ assert.ok(!mutatedSpan.body.includes(spec.marker),id+' mutant: the real call is gone');
+ assert.ok(span.body.includes(spec.marker),id+' original keeps the real call');
+}
+
+// Known core-path shapes only. This is not a JavaScript parser and does not detect an arbitrary expensive workload.
+// A line matches when it is a runner wall-clock assertion, a heap comparison assertion, a forced GC call, a self-reexec under --expose-gc, or a mutant child loop.
+// Ordinary data edits, a numeric bound and a timeout that is part of the product contract do not match. Gated callback bodies are not the core path.
 const wall=/assert\.(?:ok|equal|notEqual|deepEqual)\([^;\n]*(?:Date\.now\(\)\s*-|performance\.now\(\)|hrtime|p95\s*<)/;
-for(const file of by('core')){
- readFileSync(path.join('tests',file),'utf8').split('\n').forEach((line,index)=>{
-  assert.ok(!wall.test(line),`${file}:${index+1} is a runner wall-clock assertion in the core suite`);
+const heapAssert=/assert\.(?:ok|equal|notEqual|deepEqual)\([^;\n]*(?:heap[^;\n]{0,40}<[^;\n]{0,40}heap|livePeakHeapMB\s*<=)/;
+const forcedGc=/global\.gc\(\)/;
+const exposeChild=/spawnSync\(process\.execPath,\['--expose-gc'/;
+const mutantLoop=/READINESS_CLASSES_MUTANT|mutant survived|runMutationPart\(|for\(const mutant of/;
+function heavyReason(line){
+ if(wall.test(line))return 'wall-clock';
+ if(heapAssert.test(line))return 'heap';
+ if(forcedGc.test(line))return 'forced-gc';
+ if(exposeChild.test(line))return 'expose-gc-child';
+ if(mutantLoop.test(line))return 'mutant-loop';
+ return null;
+}
+function withoutGated(source){
+ let rest=source;
+ for(const id of [...source.matchAll(/nonFunctional\('([^']+)'/g)].map(match=>match[1])){
+  const span=callback(source,id);
+  rest=rest.replace(span.body,'');
+ }
+ return rest;
+}
+for(const sample of [
+ 'assert.ok(Date.now()-started<3000)',
+ 'assert.ok(slim.heap<full.heap)',
+ 'global.gc();',
+ "spawnSync(process.execPath,['--expose-gc',process.argv[1]])",
+ "for(const mutant of edits)spawnSync(process.execPath,[file])",
+])assert.ok(heavyReason(sample),sample);
+for(const sample of [
+ "assert.equal(mutated.title,'next')",
+ 'assert.ok(result.d1Queries<=400)',
+ "assert.equal(error.code,'timeout')",
+])assert.equal(heavyReason(sample),null,sample);
+for(const file of [...by('core'),...by('split')]){
+ if(file==='test-classification.mjs')continue;
+ const source=readFileSync(path.join('tests',file),'utf8');
+ const visible=FILES[file].suite==='split'?withoutGated(source):source;
+ visible.split('\n').forEach((line,index)=>{
+  const reason=heavyReason(line);
+  assert.equal(reason,null,`${file}:${index+1} is a ${reason} check on the core path`);
  });
 }
-for(const file of by('non-functional')){
- const source=readFileSync(path.join('tests',file),'utf8');
- assert.ok(/mutants that no test kills|runMutationPart\(/.test(source),file+' is a mutant-kill check');
- assert.equal([...source.matchAll(/nonFunctional\('/g)].length,0,file+' is wholly non-functional');
+function kindLegal(suite,kind){
+ if(suite==='split')return kind==='performance';
+ if(suite==='non-functional')return NON_FUNCTIONAL_KINDS.includes(kind);
+ return kind===undefined;
 }
+for(const [suite,kind,ok] of [
+ ['non-functional','mutation',true],
+ ['non-functional','performance',true],
+ ['non-functional','rehearsal',true],
+ ['non-functional',undefined,false],
+ ['non-functional','benchmark',false],
+ ['split','performance',true],
+ ['split','mutation',false],
+ ['core','mutation',false],
+ ['core',undefined,true],
+])assert.equal(kindLegal(suite,kind),ok,suite+' '+kind);
+const registrySource=readFileSync('scripts/test-classification.mjs','utf8');
+for(const [file,entry] of Object.entries(FILES)){
+ assert.equal(kindLegal(entry.suite,entry.kind),true,file+' kind '+entry.kind);
+ if(entry.suite!=='non-functional'&&entry.suite!=='split')continue;
+ const at=registrySource.indexOf('"'+file+'": {');
+ const entryText=registrySource.slice(at,registrySource.indexOf('\n },',at));
+ assert.ok(entryText.includes('"kind": "'+entry.kind+'"'),file+' names its kind in the registry');
+ if(entry.suite==='non-functional')assert.equal([...readFileSync(path.join('tests',file),'utf8').matchAll(/nonFunctional\('/g)].length,0,file+' runs as itself');
+}
+const listed=names.filter(file=>FILES[file].suite!=='support'&&FILES[file].suite!=='fixture');
+const nightFiles=[...new Set([...by('non-functional'),...by('split')])].sort();
+const groups=NON_FUNCTIONAL_KINDS.map(kind=>[...planTests({directory:'tests',suite:'non-functional',kind}).parallel,...planTests({directory:'tests',suite:'non-functional',kind}).serial].sort());
+assert.deepEqual(groups.flat().sort(),nightFiles,'the three kinds are the nightly plan once');
+for(let i=0;i<groups.length;i++)for(let j=i+1;j<groups.length;j++)assert.deepEqual(groups[i].filter(file=>groups[j].includes(file)),[],'kinds are disjoint');
+assert.throws(()=>planTests({directory:'tests',suite:'non-functional',kind:'benchmark'}),/unknown test kind/);
+assert.ok(listed.includes('catalog-available-field-bytes.mjs'));
 
 console.log(`test classification: ${names.length} files, core ${by('core').length}, non-functional ${by('non-functional').length}, split ${split.size}, ${Object.keys(SCENARIOS).length} gated checks`);

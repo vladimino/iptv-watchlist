@@ -92,6 +92,7 @@ export function activationStatements({programmeRunId}={}){
   "UPDATE started_authority SET mode='d1', generation=1 WHERE id=1",
   "UPDATE epg_checkpoint_authority SET mode='d1', generation=1 WHERE id=1",
   "UPDATE published_epg_authority SET mode='d1', cutover='open' WHERE id=1",
+  "UPDATE event_authority SET mode='d1', generation=1, switched_at='"+LOCAL_AT+"' WHERE id=1",
  ];
  if(programmeRunId)statements.push({sql:"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id=?, published_programme_run_id=? WHERE id=1",params:[programmeRunId,programmeRunId]});
  return statements;
@@ -215,7 +216,28 @@ export async function installLocalD1(env,{catalog=null,statements=[],canonical=[
  await run(db,activationStatements({}));
  const programmeRunId=await publishFromBucket(env);
  await run(db,[{sql:"UPDATE discovery_authority SET mode='d1', cutover='open', programme_run_id=?, published_programme_run_id=? WHERE id=1",params:[programmeRunId,programmeRunId]}]);
+ if(catalog)await seedLocalEvents(env,{catalog,at});
  return {schemaVersion:migrated.version,migrations:migrated.files,rows:rows.length,programmeRunId};
+}
+
+// AIR-797: local GET /api/events is D1-only. Publish the dummy journal as live Event rows after the Events marker is d1.
+// The matching R2 `events/items/` objects stay as offline evidence and are not listed by GET.
+export async function seedLocalEvents(env,{catalog,at=new Date().toISOString(),now=Date.parse(at)}={}){
+ const Store=await import(pathToFileURL(path.join(root,'src/event-record-store.js')).href);
+ const occurred=ms=>{const text=new Date(ms).toISOString();return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(text)?text:text.slice(0,19)+'.000Z';};
+ const films=catalog?.films||[];
+ const unique=films.filter(film=>(film.shows||[]).length).length;
+ const broadcasts=films.reduce((count,film)=>count+(film.shows||[]).length,0);
+ const stamp=Number.isFinite(now)?now:Date.parse(at);
+ await Store.publishEvent(env,{id:'local-fixture-epg',type:'epg',occurredAt:occurred(stamp),details:{films:unique,archive:1,future:2,broadcasts},refs:[],sources:[]});
+ await Store.publishEvent(env,{id:'local-fixture-watchlist',type:'watchlist',occurredAt:occurred(stamp-60000),details:{total:films.length},refs:[
+  {role:'added',ord:0,sourceKind:'letterboxd',sourceRef:'movie-2',title:'Movie2',year:2018},
+  {role:'added',ord:1,sourceKind:'letterboxd',sourceRef:'long-title',title:'A Very Long Watchlist Title That Should Wrap Cleanly On A Narrow Phone Screen Without Horizontal Overflow',year:2021},
+  {role:'removed',ord:0,sourceKind:'letterboxd',sourceRef:'movie-1',title:'Movie1',year:2020,tmdb:'900001',rating:4.5},
+  {role:'removed',ord:1,sourceKind:'letterboxd',sourceRef:'movie-3',title:'Movie3',year:2024},
+ ],sources:[]});
+ await Store.publishEvent(env,{id:'local-fixture-started',type:'started',occurredAt:occurred(stamp-30000),details:{},refs:[{role:'film',ord:0,sourceKind:'letterboxd',sourceRef:'movie-1',title:'Movie1',year:2020,tmdb:'900001'}],sources:[]});
+ await Store.publishEvent(env,{id:'local-fixture-unstarted',type:'unstarted',occurredAt:occurred(stamp-15000),details:{},refs:[{role:'film',ord:0,sourceKind:'letterboxd',sourceRef:'movie-2',title:'Movie2',year:2018}],sources:[]});
 }
 
 // A readiness check for a store that is about to be reused: the schema is complete and every domain the stack reads is still at its marker. A partial or
@@ -231,6 +253,7 @@ export async function readLocalD1Ready(env,{directory=MIGRATIONS_DIRECTORY}={}){
    ['film_person_authority',"mode='d1' AND cutover='open'"],['prediction_domain_authority',"mode='d1'"],['owner_review_authority',"mode='d1'"],['ratings_domain_authority',"mode='d1' AND cutover='open'"],
    ['metadata_cache_authority',"mode='d1'"],['filter_preset_authority',"mode='d1'"],['started_authority',"mode='d1'"],['epg_checkpoint_authority',"mode='d1'"],
    ['published_epg_authority',"mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL"],['discovery_authority',"mode='d1' AND cutover='open' AND programme_run_id IS NOT NULL"],
+   ['event_authority',"mode='d1' AND generation=1"],
   ];
   for(const [table,where] of checks)if(!await first(db,`SELECT 1 AS ok FROM ${table} WHERE id=1 AND ${where}`))return false;
   const pointer=await first(db,'SELECT programme_run_id FROM published_epg_authority WHERE id=1');

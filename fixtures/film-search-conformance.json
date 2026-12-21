@@ -1,0 +1,101 @@
+{
+  "schema": "film_search_conformance_v1",
+  "source": "AIR-779, ADR 0243 decisions 2 and 4 (S1). One fixture for the Worker, the browser and Admin: every consumer that folds or matches Film search text must reproduce it.",
+  "normalize": [
+    {"in": "  Café,  ёжик! ", "out": "cafe ежик", "why": "Latin diacritic dropped, ё as е, case fold, punctuation and whitespace collapse"},
+    {"in": "Ёлки–Палки!", "out": "елки палки", "why": "capital Ё, en dash is a separator"},
+    {"in": "Ё", "out": "е", "why": "ё in any case"},
+    {"in": "ЁЖ", "out": "еж"},
+    {"in": "Amélie", "out": "amelie", "why": "Latin diacritic; findsTitleKey keeps it"},
+    {"in": "Café", "out": "cafe", "why": "decomposed Latin input gives the same key as the composed form"},
+    {"in": "İstanbul", "out": "istanbul", "why": "marks are removed before the locale case fold, so no dotted i artefact"},
+    {"in": "Naïve Müller", "out": "naive muller"},
+    {"in": "Йорк", "out": "йорк", "why": "Cyrillic й is not folded to и"},
+    {"in": "Dr. Strangelove…", "out": "dr strangelove"},
+    {"in": "Sci-Fi/Horror", "out": "sci fi horror"},
+    {"in": "The  Raid: Redemption", "out": "the raid redemption"},
+    {"in": "28 дней спустя", "out": "28 дней спустя", "why": "digits are kept"},
+    {"in": "8½", "out": "8½", "why": "a number character is kept; findsTitleKey (NFKC) turns it into «81 2»"},
+    {"in": "  ", "out": ""},
+    {"in": "", "out": ""},
+    {"in": null, "out": ""},
+    {"in": 28, "out": "28", "why": "non-string values are stringified; null and undefined are empty"},
+    {"in": "ＦＵＬＬ　ＷＩＤＴＨ", "out": "ｆｕｌｌ ｗｉｄｔｈ", "why": "RETAINED existing behaviour: no NFKC, full-width Latin stays full-width (findsTitleKey gives «full width»)", "retained": true},
+    {"in": "ударе́ние", "out": "ударе ние", "why": "RETAINED existing behaviour: a combining mark on a non-Latin letter is a separator", "retained": true},
+    {"in": "Zażółć gęślą", "out": "zazołc gesla", "why": "RETAINED existing behaviour: ł has no decomposition and stays", "retained": true}
+  ],
+  "findsSuppressionDiffers": ["  Café,  ёжик! ", "Amélie", "Naïve Müller", "İstanbul", "ＦＵＬＬ　ＷＩＤＴＨ", "8½", "Zażółć gęślą"],
+  "parse": [
+    {"in": "  Ёжик  ", "normalized": "ежик", "tokens": ["ежик"], "truncated": false},
+    {"in": "The Raid", "normalized": "the raid", "tokens": ["the", "raid"], "truncated": false},
+    {"in": "!!!", "normalized": "", "tokens": [], "truncated": false},
+    {"in": "a b c d e f g h", "normalized": "a b c d e f g h", "tokens": ["a", "b", "c", "d", "e", "f", "g", "h"], "truncated": false},
+    {"in": "a b c d e f g h i", "normalized": "a b c d e f g h i", "tokens": ["a", "b", "c", "d", "e", "f", "g", "h"], "truncated": true}
+  ],
+  "names": [
+    {"in": ["Ёжик в тумане", "Hedgehog in the Fog", "ежик в тумане", " ", null, 5, "Hedgehog, in the fog!"], "out": ["ежик в тумане", "hedgehog in the fog"], "why": "distinct normalized names, first-seen order, blanks and non-strings dropped"}
+  ],
+  "match": [
+    {"name": "ежик в тумане", "query": "ежик", "tokens": ["ежик"], "matches": true, "tier": 2, "why": "prefix of the whole name"},
+    {"name": "ежик в тумане", "query": "Ёжик в тумане", "matches": true, "tier": 1, "why": "equal after the fold"},
+    {"name": "ежик в тумане", "query": "туман", "matches": true, "tier": 3, "why": "word-prefix substring of three or more characters"},
+    {"name": "ежик в тумане", "query": "уман", "matches": true, "tier": 3, "why": "mid-word substring of three or more characters"},
+    {"name": "ежик в тумане", "query": "ман", "matches": true, "tier": 3, "why": "exactly three characters: substring"},
+    {"name": "ежик в тумане", "query": "ум", "matches": false, "tier": null, "why": "two characters are a word PREFIX only: «ум» is inside «тумане» but starts no word"},
+    {"name": "ежик в тумане", "query": "ту", "matches": true, "tier": 3, "why": "two characters that start the word «тумане»"},
+    {"name": "ежик в тумане", "query": "в", "matches": true, "tier": 3, "why": "one character that is a whole word"},
+    {"name": "ежик в тумане", "query": "и", "matches": false, "tier": null, "why": "one character inside words but starting none"},
+    {"name": "ежик в тумане", "query": "ж", "matches": false, "tier": null, "why": "one character inside a word, not a word start"},
+    {"name": "ежик в тумане", "query": "ежик ман", "matches": true, "tier": 3, "why": "every token inside this one name, one long and one by substring"},
+    {"name": "ежик в тумане", "query": "ман ежик", "matches": true, "tier": 3, "why": "token order is free"},
+    {"name": "ежик в тумане", "query": "ежик xyz", "matches": false, "tier": null, "why": "one token absent: no match"},
+    {"name": "ежик в тумане", "query": "тумане ежик в", "matches": true, "tier": 3},
+    {"name": "ежик в тумане", "query": "ик в", "matches": false, "tier": null, "why": "«ик» is two characters inside «ежик» and starts no word, so one failing token rejects the name even though «в» matches"},
+    {"name": "hedgehog in the fog", "query": "hog fog", "matches": true, "tier": 3, "why": "two substrings of one name"},
+    {"name": "hedgehog in the fog", "query": "hedgehog", "matches": true, "tier": 2},
+    {"name": "hedgehog in the fog", "query": "hedgehog in the fog", "matches": true, "tier": 1},
+    {"name": "amelie", "query": "Amélie", "matches": true, "tier": 1, "why": "diacritic folded on both sides"},
+    {"name": "amelie", "query": "amélie", "matches": true, "tier": 1},
+    {"name": "28 дней спустя", "query": "28", "matches": true, "tier": 2, "why": "a numeric token of two characters is a word prefix"},
+    {"name": "28 дней спустя", "query": "8", "matches": false, "tier": null, "why": "one digit inside «28» starts no word"},
+    {"name": "28 дней спустя", "query": "дней 28", "matches": true, "tier": 3},
+    {"name": "the raid redemption", "query": "the", "matches": true, "tier": 2},
+    {"name": "the raid redemption", "query": "rai", "matches": true, "tier": 3},
+    {"name": "the raid redemption", "query": "aid", "matches": true, "tier": 3, "why": "mid-word substring"},
+    {"name": "the raid redemption", "query": "raid emption", "matches": true, "tier": 3},
+    {"name": "the raid redemption", "query": "raidemption", "matches": false, "tier": null, "why": "tokens do not span a word boundary"},
+    {"name": "the raid redemption", "query": "", "matches": false, "tier": null, "why": "an empty query is browse, not a text match"},
+    {"name": "", "query": "raid", "matches": false, "tier": null, "why": "an empty name matches nothing"}
+  ],
+  "sameName": [
+    {
+      "why": "ADR 0243 decision 4 / C1.1 B and C1.5 B: all tokens within ONE name of the Film, never across the names of one Film or across Films",
+      "films": {
+        "f1": ["Ёжик в тумане", "Hedgehog in the Fog"],
+        "f2": ["Hedgehog", "Туман"],
+        "f3": ["Fog City"]
+      },
+      "cases": [
+        {"query": "ежик hedgehog", "matches": []},
+        {"query": "ежик туман", "matches": ["f1"]},
+        {"query": "hedgehog туман", "matches": []},
+        {"query": "hedgehog fog", "matches": ["f1"]},
+        {"query": "fog", "matches": ["f1", "f3"]},
+        {"query": "fog city", "matches": ["f3"]},
+        {"query": "hedgehog city", "matches": []},
+        {"query": "туман", "matches": ["f1", "f2"]},
+        {"query": "тум", "matches": ["f1", "f2"]},
+        {"query": "ум", "matches": []},
+        {"query": "ту", "matches": ["f1", "f2"]}
+      ]
+    }
+  ],
+  "bestMatch": [
+    {"names": ["ежик в тумане", "hedgehog in the fog"], "query": "hedgehog in the fog", "best": {"tier": 1, "name": "hedgehog in the fog", "nameIndex": 1}, "why": "the lowest tier wins over an earlier name"},
+    {"names": ["the fog", "fog"], "query": "fog", "best": {"tier": 1, "name": "fog", "nameIndex": 1}},
+    {"names": ["a fog", "fog bank"], "query": "fog", "best": {"tier": 2, "name": "fog bank", "nameIndex": 1}},
+    {"names": ["a fogg", "x fog"], "query": "fog", "best": {"tier": 3, "name": "a fogg", "nameIndex": 0}, "why": "equal tiers: the lowest index, one result per Film"},
+    {"names": ["alpha", "beta"], "query": "gamma", "best": null},
+    {"names": ["alpha"], "query": "", "best": null}
+  ]
+}

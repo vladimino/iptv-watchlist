@@ -12,11 +12,12 @@ import * as Sync from '../src/letterboxd-sync.js';
 import * as Phase from '../src/letterboxd-sync-watchlist.js';
 import {watchlistRepository} from '../src/letterboxd-sync-repository.js';
 import * as WatchlistD1 from '../src/watchlist-d1.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-lbrepo-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const T=s=>Date.parse(s);
-const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL;
 const base=path.join(root,'base.sqlite');
 {const r=sqliteSync(['-bail',base],{input:'PRAGMA foreign_keys=ON;\n'+chain});if(r.status!==0)throw new Error(r.stderr);}
 let copies=0;
@@ -59,8 +60,8 @@ const slotRows=(f,key)=>f.db.sql("SELECT watchlist_outcome,status FROM letterbox
  const r1=await slotRun(env,{now:T('2026-11-21T09:40:00Z'),list:[film(0),film(1),film(2),film(3)]});
  assert.equal(r1.result.reason,'complete');assert.equal(slotRows(f,'2026-11-21T1030').watchlist_outcome,'committed');
  assert.equal(f.db.sql('SELECT version,film_count FROM watchlist_current')[0].version,1);
- assert.deepEqual(receipts.splice(0),['scan_facts:1','retention:1','removal_enqueue:1'],'the effects of a promotion are applied in the same run, in order (before phase 3)');
- // 2. The next slot first drains version 1's causal effects (scan_facts, retention, removal_enqueue), in order, then scans: an unchanged list is a no-op.
+ assert.deepEqual(receipts.splice(0),['retention:1','removal_enqueue:1'],'the live effects of a promotion are applied in the same run, in order (before phase 3)');
+ // 2. The next slot first drains version 1's causal effects (retention, removal_enqueue), in order, then scans: an unchanged list is a no-op.
  const r2=await slotRun(env,{now:T('2026-11-21T15:40:00Z'),list:[film(0),film(1),film(2),film(3)]});
  assert.deepEqual(receipts.splice(0),[],'nothing is left to drain: a no-op slot applies nothing and writes no snapshot');
  assert.equal(slotRows(f,'2026-11-21T1630').watchlist_outcome,'no_change');assert.equal(f.db.sql('SELECT version,effects_drained_version FROM watchlist_current')[0].effects_drained_version,1);
@@ -77,10 +78,10 @@ const slotRows=(f,key)=>f.db.sql("SELECT watchlist_outcome,status FROM letterbox
 {
  const f=open(),b=bucket(),wf=workflow(),env={DB:f.db,BUCKET:b,LETTERBOXD_WORKFLOW:wf};
  await Sync.switchMode(env,{action:'close_admission',target:'cloudflare'},{},T('2026-11-21T09:39:00Z'));await Sync.switchMode(env,{action:'complete'},GOOD,T('2026-11-21T09:39:00Z'));
- const partial={scan_facts:writers.scan_facts};
+ const partial={retention:writers.retention};
  await slotRun(env,{now:T('2026-11-21T09:40:00Z'),list:[film(0),film(1)],effectWriters:partial});
  assert.equal(slotRows(f,'2026-11-21T1030').watchlist_outcome,'committed','the scan itself committed');
- assert.equal(f.db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n,2,'retention and removal_enqueue stay pending, the facts were applied');
+ assert.equal(f.db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n,1,'removal_enqueue stays pending after retention ran');
  await slotRun(env,{now:T('2026-11-21T15:40:00Z'),list:[film(0),film(5)],effectWriters:partial});
  assert.equal(slotRows(f,'2026-11-21T1630').watchlist_outcome,'error','the next scan is held while an older effect is undone');
  assert.equal(f.db.sql('SELECT version FROM watchlist_current')[0].version,1,'no new version while an older effect is undone');

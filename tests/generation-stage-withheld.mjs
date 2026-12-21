@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createEpgRepository} from '../src/epg-repository.js';
 import {DEFAULT_CHUNK_BYTES,DEFAULT_CHUNK_STATEMENTS,MAX_ROW_STATEMENT_BYTES,STAGE_CLAIM_TTL_MS,STAGE_TABLES,StageStop,chunkStatements,claimStage,commitStage,discardStage,failStage,openStage,planGeneration,publishStaged,readStage,renderedBytes,stageChunk,validateStage} from '../src/generation-stage.js';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import {expectedStatements,measureGenerationUnit,syntheticGeneration} from '../scripts/d1-generation-size.mjs';
 import {DAY,FINAL,PRODUCTION,SCALED,adapter,at,cleanup,context,database,dump,filmIds,ok,one,openSqlite,openSqliteStreaming,root,rows,schema,seedAttempts,sha256,sqlite,stopReason,withPrior} from './generation-stage-lib.mjs';
 

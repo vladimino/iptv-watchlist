@@ -5,6 +5,7 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';
 import * as Watchlist from '../src/watchlist-d1.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-watchlist-d1-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -12,7 +13,7 @@ const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA fore
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);return r.stdout.trim()?JSON.parse(r.stdout):[];};
 const refuses=(file,text,pattern)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});assert.notEqual(r.status,0,'must be refused: '+text.slice(0,70));if(pattern)assert.match(r.stderr,pattern);};
 const chain=upTo=>names.filter(name=>name<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
-const base=path.join(root,'base.sqlite');sqlite(base,chain('9999'));
+const base=path.join(root,'base.sqlite');sqlite(base,chain('9999')+'\n'+POST_G1_CAPTURE_SQL);
 const NOW=Date.parse('2026-11-21T10:00:00.000Z');
 const T=new Date(NOW).toISOString();
 let copies=0;
@@ -55,7 +56,7 @@ const drain=async(made,at)=>{for(;;){const todo=await Watchlist.pendingEffects(m
  refuses(raw.file,"UPDATE watchlist_current SET last_success_at='2020-01-01T00:00:00.000Z',revision=revision+1 WHERE id=1",/watchlist_current_regress/);
  const first=(await Watchlist.pendingEffects(raw.db)).effects[0];
  await Watchlist.completeEffect(raw.db,{snapshotId:first.snapshotId,effect:first.effect,receipt:'r'},ctx());
- refuses(raw.file,"UPDATE watchlist_effect SET status='pending',done_at=NULL WHERE effect='scan_facts'",/watchlist_effect_regress|CHECK/);
+ refuses(raw.file,"UPDATE watchlist_effect SET status='pending',done_at=NULL WHERE effect='retention'",/watchlist_effect_regress|CHECK/);
 }
 
 // ===== 2. T16: the authority states =====
@@ -100,6 +101,28 @@ const drain=async(made,at)=>{for(;;){const todo=await Watchlist.pendingEffects(m
  assert.deepEqual(await Watchlist.readAuthority(flaky),{state:'closed',reason:'unavailable'},'a storage error is retryable, never a contradiction');
 }
 
+// AIR-903. Installed GET pin is the bound marker SELECT; sqlite_master inventory only when the marker table is absent.
+{
+ const installed=open();
+ const seen=[];
+ const db=d1Standin(installed.file,{onQuery:async text=>seen.push(text)});
+ assert.deepEqual(await Watchlist.readAuthority(db),{state:'d1',writes:'open',generation:1});
+ assert.equal(seen.some(text=>/sqlite_master/.test(text)),false,'an installed Watchlist pin does not inventory sqlite_master');
+ assert.ok(seen.some(text=>/FROM watchlist_authority WHERE id=1/.test(text)),'the pin is the bound marker SELECT');
+ assert.ok(seen.some(text=>/FROM watchlist_effect LIMIT 1/.test(text)),'the pin probes sibling tables without sqlite_master');
+ const legacyFile=path.join(root,'pin-legacy.sqlite');sqlite(legacyFile,chain('0030_epg_checkpoint_authority.sql'));
+ const inventory=[];
+ const absent=d1Standin(legacyFile,{onQuery:async text=>inventory.push(text)});
+ assert.deepEqual(await Watchlist.readAuthority(absent),{state:'legacy'});
+ assert.ok(inventory.some(text=>/sqlite_master/.test(text)&&/watchlist_authority/.test(text)),'an absent marker table still inventories');
+ const partial=open();
+ sqlite(partial.file,'DROP TABLE watchlist_effect');
+ const partialSeen=[];
+ const partialDb=d1Standin(partial.file,{onQuery:async text=>partialSeen.push(text)});
+ assert.deepEqual(await Watchlist.readAuthority(partialDb),{state:'closed',reason:'contradiction'});
+ assert.ok(partialSeen.some(text=>/sqlite_master/.test(text)),'a partial install inventories after the marker pin misses a sibling table');
+}
+
 // ===== 3. publish, read, 1-for-1, no-op (T6, T10) =====
 {
  const made=open();
@@ -109,7 +132,7 @@ const drain=async(made,at)=>{for(;;){const todo=await Watchlist.pendingEffects(m
  assert.equal(read.ok,true);assert.equal(read.snapshot.version,1);assert.equal(read.snapshot.filmCount,395);assert.equal(read.snapshot.films[394].lid,'lb394');
  assert.equal(read.snapshot.films[0].ordinal,0);assert.equal(read.snapshot.stale,false);
  const c1=counts(made.file);
- assert.deepEqual(c1,{staging:1,snapshot:1,member:395,change:395,effect:3,pending:395});
+ assert.deepEqual(c1,{staging:1,snapshot:1,member:395,change:395,effect:2,pending:395});
  // T10: the identical ordered list writes no snapshot, member, change or effect row; it needs the effects drained first
  const early=await Watchlist.publishSnapshot(made.db,list(395),scan('s2'),ctx());
  assert.deepEqual([early.ok,early.reason],[false,'effects_pending'],'a no-op repairs first: it never advances success over undone effects');
@@ -213,20 +236,19 @@ const drain=async(made,at)=>{for(;;){const todo=await Watchlist.pendingEffects(m
  const v1=await publish(made,list(3),'s1');
  // the crash window: the pointer is switched and no effect ran. The rows are durable, pending, and named.
  let pending=await Watchlist.pendingEffects(made.db);
- assert.deepEqual(pending.effects.map(e=>[e.version,e.effect]),[[1,'scan_facts'],[1,'retention'],[1,'removal_enqueue']]);
+ assert.deepEqual(pending.effects.map(e=>[e.version,e.effect]),[[1,'retention'],[1,'removal_enqueue']]);
  assert.equal(current(made.file).effects_drained_version,0);
  // effects run in order inside a version
- assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'retention',receipt:'r'},ctx())).reason,'out_of_order');
- assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'scan_facts',receipt:'r1'},ctx())).drained,false);
+ assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'removal_enqueue',receipt:'r'},ctx())).reason,'out_of_order');
+ assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'retention',receipt:'r1'},ctx())).drained,false);
  // a second promotion cannot happen over undone effects of a no-op, but a CHANGED list may promote (membership is an observation)
  const v2=await publish(made,list(4),'s2');
  assert.equal(v2.version,2,'a changed complete scan is published even while older effects are pending');
  pending=await Watchlist.pendingEffects(made.db);
- assert.deepEqual(pending.effects.map(e=>[e.version,e.effect]),[[1,'retention'],[1,'removal_enqueue'],[2,'scan_facts'],[2,'retention'],[2,'removal_enqueue']],'oldest version first');
+ assert.deepEqual(pending.effects.map(e=>[e.version,e.effect]),[[1,'removal_enqueue'],[2,'retention'],[2,'removal_enqueue']],'oldest version first');
  // T19: the newer version's retention cannot run ahead of the older version's undone effect
- await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'retention',receipt:'r'},ctx());
- assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v2.snapshotId,effect:'scan_facts',receipt:'x'},ctx())).reason,'out_of_order');
  assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v2.snapshotId,effect:'retention',receipt:'x'},ctx())).reason,'out_of_order');
+ assert.equal((await Watchlist.completeEffect(made.db,{snapshotId:v2.snapshotId,effect:'removal_enqueue',receipt:'x'},ctx())).reason,'out_of_order');
  const last=await Watchlist.completeEffect(made.db,{snapshotId:v1.snapshotId,effect:'removal_enqueue',receipt:'r'},ctx());
  assert.deepEqual([last.ok,last.drained],[true,true]);
  assert.equal(current(made.file).effects_drained_version,1,'advances in the batch that marks the last effect of the version done');

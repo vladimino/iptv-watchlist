@@ -11,7 +11,9 @@ import {readDimensionParity} from '../src/film-dimension-parity.js';
 
 const load=name=>import(pathToFileURL(path.resolve('src',name)).href);
 const R=await load('film-dimension-retirement.js');
-const {protectedReasons}=await load('canonical-repository.js');
+const {DIMENSION_STATUSES,protectedReasons}=await load('film-dimension-protection.js');
+const {KNOWN_STATUSES}=await load('domain/film-dimension-parity.js');
+assert.deepEqual(JSON.parse(JSON.stringify(DIMENSION_STATUSES)),JSON.parse(JSON.stringify(KNOWN_STATUSES)),'the protection statuses are the parity classifier statuses');
 const {OPERATION_KINDS}=await load('canonical-receipts.js');
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-dimension-retirement-'));

@@ -8,6 +8,7 @@
 **Supersedes:** None  
 **Amends:** [ADR 0165](0165-scoped-prediction-recovery-intent.md) decision 6 only for stored Letterboxd ids whose Film is already in the admitted catalog; the rest of decision 6 is unchanged  
 **Superseded by:** None. [ADR 0229](0229-ordinary-prediction-work-uses-the-proven-storage-key.md), Accepted 2026-11-30, extends the stored-id rule from owner recovery cohorts to ordinary prediction work. The recovery decisions and the 2026-11-22 disposition above are unchanged.
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): the recovery intent is keyed by `film.id`; the stored Letterboxd id is a source reference.  
 
 ## Context
 

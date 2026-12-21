@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
-import {copyOf,envOf,fresh,opened,root,sqlite} from './canonical-differential-helper.mjs';
+import {copyOf,envOf,fresh,opened,root,sqlite} from './canonical-test-database.mjs';
 import {P6_DIFFERENTIAL_EXCEPTIONS} from '../src/canonical-film-writers.js';
 import {EXTRA_EXCEPTIONS,DIFFERENTIAL_COVERAGE} from '../src/canonical-differential-registry.js';
 import {OPERATION_KINDS,operationRegistry,recordBaseline} from '../src/canonical-receipts.js';
@@ -95,7 +95,7 @@ if(on('2')){
  }
  const plain=new Map([...registryOf(OPERATION_KINDS)].map(([key,spec])=>[key,{...spec,atomic:false}]));
  assert.deepEqual((await run(base,{...good(),operations:plain})).blockers,['receipts_protocol_unregistered',...PRODUCER_WIRING.map(item=>'producer_not_wired:'+item.name)],'a non-atomic operation neither registers the protocol nor wires a producer');
- const NEEDS={film_mutation:['discovery_admission'],film_facts:['epg_commit'],person_mutation:['epg_commit'],person_state:['epg_commit'],film_credits:['epg_commit'],film_metadata:['metadata_sync'],film_sync_state:['metadata_sync'],localization_source:['metadata_sync'],localization_conflict:['metadata_sync'],film_admission:['rated_admission_retention'],film_retention:['rated_admission_retention']};
+ const NEEDS={film_mutation:['discovery_admission'],film_facts:['epg_commit'],person_mutation:['epg_commit'],person_state:['epg_commit'],film_credits:[],film_metadata:['metadata_sync'],film_sync_state:['metadata_sync'],localization_source:['metadata_sync'],localization_conflict:['metadata_sync'],film_admission:['rated_admission_retention'],film_retention:['rated_admission_retention']};
  for(const [kind,names] of Object.entries(NEEDS))assert.deepEqual((await run(base,{...good(),operations:registryOf(OPERATION_KINDS.filter(k=>k!==kind))})).blockers,names.map(name=>'producer_not_wired:'+name),kind+' is needed by exactly '+names);
  // the activation baseline is recorded after the flip: at open it is required, sealed it verifies, and what follows is read
  const opened1=opened(base);

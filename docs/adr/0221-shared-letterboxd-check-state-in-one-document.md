@@ -6,7 +6,8 @@
 **Approval source:** [Product Owner decision of 25 Nov 2026 on PR #1009](https://github.com/vladimino/iptv-watchlist/pull/1009#issuecomment-7170630750): option A approved (combine the documents), with a formal record of the architectural change and an explicit reference to the superseded part of ADR 0207 decision 4b. This is architecture approval only, not a review PASS and not a production GO.  
 **Related work:** [AIR-599](https://trello.com/c/vj7WPo27), [PR #1009](https://github.com/vladimino/iptv-watchlist/pull/1009) (card D0 of the [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) delivery graph)  
 **Supersedes:** In part [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) decision 4b, [«Refused ids stay recoverable»](0207-letterboxd-admissions-coordinated-in-d1-only.md#4b-both-callers-of-the-diary-check-one-retry-policy-fences-and-visibility-0207-u3--b): only the storage layout it requires (a **second** bounded document, `diary-identity-backlog`) and the atomic-transition and compare-and-swap-token wording of the same decision that presumes two documents (the owner `requeue` / `dismiss` tokens «the Diary document's stored version for an entry or a backlog id»). Everything else in 4b stays binding and ADR 0207 stays Accepted, its text preserved.  
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by ADR 0246:** Amended in part by [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (Accepted 2026-12-06; accepted design only, the runtime described here is unchanged until its cards deliver it): reservation ownership is retained; the single-document storage becomes rows with a direct reservation predicate (Stage C).
 
 ## Context
 

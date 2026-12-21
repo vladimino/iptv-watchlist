@@ -88,6 +88,8 @@ async function readRows(cdb,budget,name,sql,params,cap){
 }
 // The AIR-647 atomic document statement (src/film-aggregate.js BOUNDED_DOCUMENTS_SQL): the measure is computed server-side and the body is joined only when parts, bytes and etag are within the caps, in ONE statement, so a document
 // replaced after a separate count cannot be materialized. A guard below fails if the source statement drifts.
+// The capture reads the four stable columns of canonical_revision by name, never `SELECT *`: additive columns of later migrations (the request-id witness) do not exist on a schema that has not applied them and are not part of the capture contract.
+export const REVISION_READ_SQL="SELECT kind,id,revision,updated_at FROM canonical_revision WHERE kind='film' AND id IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?";
 export const BOUNDED_DOCUMENTS_SQL='WITH g AS (SELECT key,COUNT(*) AS parts,COALESCE(SUM(length(CAST(body AS BLOB))),0) AS bytes,COUNT(DISTINCT etag) AS etags,MIN(etag) AS etag FROM ratings_document WHERE key IN (SELECT value FROM json_each(?)) GROUP BY key) '
  +'SELECT g.key AS key,g.parts AS parts,g.bytes AS bytes,g.etags AS etags,g.etag AS etag,d.part AS part,d.body AS body FROM g LEFT JOIN ratings_document d ON d.key=g.key AND g.parts<=? AND g.bytes<=? AND g.etags=1 ORDER BY g.key,d.part';
 async function readDocuments(cdb,budget,keys,maxParts,maxBytes){
@@ -168,7 +170,7 @@ async function captureB(cdb,budget,caps,subjects){
   out.claims.push(...claims1,...claims2);
   if(owners.length){
    out.films.push(...await readRows(cdb,budget,'films','SELECT * FROM film WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?',[O],caps.list));
-   out.revisions.push(...await readRows(cdb,budget,'revisions',"SELECT * FROM canonical_revision WHERE kind='film' AND id IN (SELECT value FROM json_each(?)) ORDER BY id LIMIT ?",[O],caps.list));
+   out.revisions.push(...await readRows(cdb,budget,'revisions',REVISION_READ_SQL,[O],caps.list));
    out.redirects.push(...await readRows(cdb,budget,'redirects','SELECT * FROM film_redirect WHERE from_id IN (SELECT value FROM json_each(?)) ORDER BY from_id LIMIT ?',[O],caps.list));
   }
   if(movies.length){

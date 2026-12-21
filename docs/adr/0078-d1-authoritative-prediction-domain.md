@@ -7,6 +7,7 @@
 **Related work:** [AIR-317](https://trello.com/c/jj45y0JW), [ADR 0073](0073-metadata-cache-d1-authority.md), [ADR 0064](0064-prediction-queue-conditional-writes.md), [ADR 0051](0051-d1-domain-r2-blobs.md), [ADR 0015](0015-queued-prediction-recovery.md)  
 **Supersedes:** [ADR 0064](0064-prediction-queue-conditional-writes.md) for the queue fence only while `prediction_domain_authority.mode` is `d1`: the compare-and-swap is the D1 generation, and the object etag is the mirror. [ADR 0002](0002-cloudflare-worker-r2-authority.md) for mutable prediction state only, in that same mode. Immutable fingerprint bodies, prediction version objects and profile version objects stay in R2. The rest of each record stands.  
 **Superseded by:** in part [ADR 0162](0162-d1-only-authority-retire-rollback-toolchain.md): the `r2` mode with its write claim and intent, and the load, activate, release, reconcile and revert procedures are retired; the table schema, the generation fences, the immutable-body rule and the D1 authority decision stay.
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): decisions 1, 4 and 5 in part: keyed by `film.id`, D1 bodies, no whole-document queue; marker, fence, lease, hash and guard protections preserved.  
 
 ## Context
 

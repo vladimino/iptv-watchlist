@@ -69,9 +69,9 @@ const MUTANTS=[
  ["an equal reviewed or owner-authority title is claimed", "canonical-dictionary-producer.js", "if(identity&&!strong&&storedSource!==null", "if(identity&&storedSource!==null"],
  ["an equal dictionary title is restated", "canonical-dictionary-producer.js", "&&storedSource!=='owner'&&storedSource!==DICTIONARY_SOURCE)send();", "&&storedSource!=='owner')send();"],
  ["the dictionary unit does not require the Film", "canonical-dictionary-producer.js", "film,requireExisting:true};", "film};"],
- ["the writer does not assert the Film inside its batch", "canonical-film-writers.js", " if(input.requireExisting===true)statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?)'),[id]]);\n", ""],
- ["the writer does not pre-check the Film", "canonical-film-writers.js", " if(input.requireExisting===true&&!snapshot.film)throw failed('film_person_precondition');\n", ""],
- ["the adapter pre-plan does not pre-check the Film", "canonical-producer-adapters.js", " if(input.requireExisting===true&&!snapshot.film)throw failed('film_person_precondition');\n", ""],
+ ["the writer does not assert the Film inside its batch", "canonical-film-writers.js", " statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?)'),[id]]);\n", ""],
+ ["the writer does not pre-check the Film", "canonical-film-writers.js", " if(!snapshot.film)throw failed('film_person_precondition');\n", ""],
+ ["the adapter pre-plan does not pre-check the Film", "canonical-producer-adapters.js", " if(!snapshot.film)throw failed('film_person_precondition');\n", ""],
  ["a non-true requireExisting is accepted", "canonical-film-writers.js", " if(input.requireExisting!==undefined&&input.requireExisting!==true)throw failed('film_person_invalid');\n", ""],
  ["a read failure in a re-plan is a missing re-plan", "canonical-producer-adapters.js", "catch(error){if(READ_FAILURES.has(error?.code))throw error;input=null;}", "catch(error){input=null;}"],
  ["every re-plan error propagates", "canonical-producer-adapters.js", "catch(error){if(READ_FAILURES.has(error?.code))throw error;input=null;}", "catch(error){throw error;}"],
@@ -255,6 +255,7 @@ try{
  const template=path.join(dir,'template.sqlite');
  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+ sqliteSync(['-bail',template],{input:"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",encoding:'utf8'});
  // AIR-374: a mutant first runs only the numbered section of the test that killed it when the hints were learned (HINTS: mutant name to section id); a mutant that passes that run is run
  // against the WHOLE file before it is called a survivor, so a stale or wrong hint costs time and never hides a survivor. Every distinct lean run of the UNMUTATED test must pass too, or a
  // lean run could "kill" for a reason of its own. DICT_LEARN=1 runs every mutant whole and prints HINTS for the file.

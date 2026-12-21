@@ -13,7 +13,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Op from '../scripts/letterboxd-admission-cutover-production.mjs';
 import * as Audit from '../scripts/letterboxd-admission-freeze-audit.mjs';
-import {createD1Adapter} from '../scripts/d1-backfill.mjs';
+import {createD1Adapter} from '../scripts/d1-adapter.mjs';
 import {createS3Store} from '../scripts/r2-s3-store.mjs';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-admission-cutover-'));

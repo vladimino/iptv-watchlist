@@ -160,6 +160,26 @@ const refused=(file,text,pattern)=>{const r=sqlite(file,text);assert.notEqual(r.
  assert.throws(()=>Authority.readSource({state:'unknown'}),error=>error.code==='film_person_unavailable');
 }
 
+// AIR-903. Installed pin is the bound marker SELECT (with a PK COUNT of canonical_revision); sqlite_master inventory only when a Film/Person table is absent.
+{
+ const file=database();
+ sqlite(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
+ const seen=[];
+ const env={DB:d1Standin(file,{onQuery:async text=>seen.push(text)})};
+ assert.equal((await Authority.readAuthority(env)).state,'open');
+ assert.equal(seen.some(text=>/sqlite_master/.test(text)),false,'an installed Film/Person pin does not inventory sqlite_master');
+ assert.ok(seen.some(text=>/FROM canonical_revision WHERE kind='film' AND id=''/.test(text)),'the pin probes canonical_revision without sqlite_master');
+ const inventory=[];
+ const v12=database(chain.length,false);
+ await assert.rejects(()=>Authority.readAuthority({DB:d1Standin(v12,{onQuery:async text=>inventory.push(text)})}),error=>error.code==='film_person_unavailable');
+ assert.ok(inventory.some(text=>/sqlite_master/.test(text)&&/film_person_authority/.test(text)),'an absent marker table still inventories');
+ const partial=database();
+ sqlite(partial,'DROP TABLE canonical_revision');
+ const partialSeen=[];
+ await assert.rejects(()=>Authority.readAuthority({DB:d1Standin(partial,{onQuery:async text=>partialSeen.push(text)})}),error=>error.code==='film_person_unavailable');
+ assert.ok(partialSeen.some(text=>/sqlite_master/.test(text)),'a partial install inventories after the marker pin misses a sibling table');
+}
+
 // 4. transitionAuthority: the same machine from code, from the generation the caller read.
 {
  const file=database();
@@ -251,7 +271,7 @@ const filmInput=(id,expectedRevision,extra={})=>({id,expectedRevision,at:AT,film
  assert.deepEqual(rows(file,'SELECT * FROM film_alias ORDER BY value'),content);assert.equal(revision(file,'film','film:tmdb:603'),5);
  // Bounded work: the number of reads does not grow with the roster.
  const queries=db.calls.queries;
- await mutateFilm(env,filmInput('film:tmdb:603',5));
+ await mutateFilm(env,filmInput('film:tmdb:603',5,{credits:{upsert:[{personId:'person:actor/a1',role:'actor'}]}})); // a credit write reads the Person shadow plan once (AIR-755), so the baseline writes one credit too
  const small=db.calls.queries-queries;
  const many=Array.from({length:30},(_,index)=>({personId:'person:actor/a1',role:'actor'}));
  const q2=db.calls.queries;
@@ -526,8 +546,8 @@ const filmInput=(id,expectedRevision,extra={})=>({id,expectedRevision,at:AT,film
  // AIR-409: only the marker READER is bundled (the catalog film route gates its R2 receipt fallback on it); no mutation module is.
  // AIR-374 P3c: the Discovery admission unit needs the fenced writer, so build.mjs carries it in ONE named scope and nowhere else.
  { const build=fs.readFileSync('build.mjs','utf8'); assert.equal(build.split('src/canonical-mutations.js').length-1,1); assert.ok(build.includes("scopedImports('src/canonical-mutations.js','CanonicalMutations'")); }
- for(const file of ['src/worker.js','src/d1-enrichment.js','src/canonical-repository.js','src/catalog-d1.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/canonical-mutations/,file);
- for(const file of ['src/d1-enrichment.js','src/canonical-repository.js','src/catalog-d1.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/film-person-authority/,file);
+ for(const file of ['src/worker.js','src/d1-enrichment.js','src/catalog-d1.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/canonical-mutations/,file);
+   for(const file of ['src/d1-enrichment.js','src/catalog-d1.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/film-person-authority/,file);
  assert.match(fs.readFileSync('src/worker.js','utf8'),/FilmPersonAuthority\.readAuthority/);
  assert.doesNotMatch(fs.readFileSync('src/worker.js','utf8'),/FilmPersonAuthority\.(assertWritable|transitionAuthority)/,'the Worker reads the marker, it never writes or moves it');
  assert.doesNotMatch(mutations+authority,/\bBUCKET\b|\bfetch\b|wrangler/);

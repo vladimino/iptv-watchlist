@@ -78,7 +78,7 @@ export const TABLE_COLUMNS=Object.freeze({
  film_person_cas:['id','ok'],film_person_baseline:['id','state','reference','updated_at'],film_person_authority:['id','mode','cutover','generation'],
  tmdb_retirement_decision:['seq','request_id','film_id','kind','lid','movie_id','tv_id','evidence_json','confirmation_json','origin','input_sha256','supersedes_seq','payload_json','recorded_at'],
  film_redirect:['from_id','to_film_id','at'],film_rated_admission:['film_id','tmdb','source_code','archive_sha256','title','year','receipt_key','receipt_film_key','verified_at','request_id','updated_at'],
- film:['id','contract_version','canonical_identity','original_title','updated_at'],canonical_revision:['kind','id','revision','updated_at'],ratings_view:['alias_id','fact_key','watched','actual_rating','watchlist','rating_known','updated_at'],
+ film:['id','contract_version','canonical_identity','original_title','updated_at','discovered_at_ms','discovery_source','discovery_generation','discovery_programme_run_id','discovery_proof_digest'],canonical_revision:['kind','id','revision','updated_at'],ratings_view:['alias_id','fact_key','watched','actual_rating','watchlist','rating_known','updated_at'],
 });
 const WORST_LIST_READ=(DEFAULT_CAPS.list+1)*Math.max(...Object.values(TABLE_COLUMNS).map(columns=>columns.reduce((sum,name)=>sum+columnBytes(name),2)));
 export const readLimits=pairs=>({statements:1000+250*pairs,rows:20000+1000*pairs,bytes:2*WORST_LIST_READ+pairs*3*(docBytes(LINK_DOCUMENT_MAX_PARTS,LINK_DOCUMENT_MAX_BYTES)+docBytes(FACT_RECORD_MAX_PARTS,FACT_RECORD_MAX_BYTES))});
@@ -238,7 +238,9 @@ export async function trackWrites(adapter,ctx){
  const {trackProductionWrites}=await import('./published-epg-production.mjs');
  const tracked=trackProductionWrites(adapter,ctx);
  const guarded=run=>async(...args)=>{try{return await run(...args);}catch(error){ctx.everUncertain=true;throw error;}};
- return {...tracked,run:guarded(tracked.run),executeRendered:guarded(tracked.executeRendered)};
+ // AIR-930: the published binding of main may offer `executeEntries` (bound statements, AIR-720). This operator sends rendered statements only, and that path would bypass the uncertainty latch: it is never exposed here.
+ const {executeEntries:_bound,...rest}=tracked;
+ return {...rest,run:guarded(tracked.run),executeRendered:guarded(tracked.executeRendered)};
 }
 export const writeStateOf=ctx=>ctx?.everUncertain?'unknown':(ctx?.writeState??'none');
 
@@ -498,6 +500,8 @@ export function meteredFetch(fetchImpl,stats={requests:0,rowsRead:0,rowsWritten:
  return async(url,init={})=>{
   stats.requests++;
   const response=await fetchImpl(url,init);
+  // An HTTP 429 LATCHES at this boundary, whatever a caller later does with the error: `halted` is never cleared inside a run.
+  if(response?.status===429){stats.halted=true;stats.rateLimited=(stats.rateLimited||0)+1;}
   try{
    const payload=await response.clone().json();
    for(const item of Array.isArray(payload?.result)?payload.result:[]){stats.rowsRead+=Number(item?.meta?.rows_read||0);stats.rowsWritten+=Number(item?.meta?.rows_written||0);}
@@ -505,8 +509,8 @@ export function meteredFetch(fetchImpl,stats={requests:0,rowsRead:0,rowsWritten:
   return response;
  };
 }
-async function openProductionBinding(env,fetchImpl){
- const {createD1Adapter}=await import('./d1-backfill.mjs');
+export async function openProductionBinding(env,fetchImpl){
+ const {createD1Adapter}=await import('./d1-adapter.mjs');
  const {productionTarget,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,OperatorStop}=await import('./published-epg-production.mjs');
  const ctx={writeState:'none',transport:{requests:0,rowsRead:0,rowsWritten:0}};
  const adapter=await trackWrites(createD1Adapter({target:productionTarget(env),databaseId:PRODUCTION_DATABASE_ID,fetchImpl:meteredFetch(fetchImpl,ctx.transport),retries:0}),ctx);

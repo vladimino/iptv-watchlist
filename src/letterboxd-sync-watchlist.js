@@ -49,7 +49,12 @@ export async function scanWatchlist({fetchPage, parse, firstUrl, username, maxPa
 export function classifyScanFailure(error) {
   if (error?.code === 'incomplete') return {outcome: 'incomplete', reason: error.reason || 'incomplete'};
   // AIR-604 (ADR 0211 decision 5): an enforced shared Letterboxd cooldown sent no request. The existing non-charging `rate_limited` outcome, reason `upstream_cooldown`.
-  if (error?.code === 'upstream_cooldown') return {outcome: 'rate_limited', reason: 'upstream_cooldown'};
+  if (error?.code === 'upstream_cooldown') {
+    // ADR 0260 decision 8: the blocking key and deadline of the skip (bounded; absent when the error carries none).
+    const key = /^[a-z]{3,20}(:[a-z]{3,20})?$/.test(String(error.key || '')) ? error.key : null, until = Number.isSafeInteger(error.until) ? new Date(error.until).toISOString() : null, reason = /^[a-z][a-z0-9_]{1,31}$/.test(String(error.reason || '')) ? error.reason : 'unknown';
+    return {outcome: 'rate_limited', reason: 'upstream_cooldown', ...(key && until ? {block: {key, reason, until}} : {})};
+  }
+  if (error?.code === 'challenge') return {outcome: 'unavailable', reason: 'challenge'};
   // `getHTML` reports the HTTP status in its message ("Source HTTP 429: /path"); a typed `status` wins when present. Only the number is read, the message is never stored.
   const typed = Number.isInteger(error?.status) ? error.status : null;
   const parsed = /^Source HTTP (\d{3}):/.exec(String(error?.message || ''));
@@ -75,10 +80,10 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
     // watchlist and never changes a slot outcome. It returns the WHOLE step result (counts, resolved, terminal and the pending total as read after the step) so the slot keeps an honest aggregate (ADR 0207 4b).
     // `more` is true only on DURABLE progress (a resolved or terminal row, or a row whose settlement was confirmed: `counts.moved`) with rows remaining, and never after a transport stop, a cooldown or an error:
     // a check that was merely attempted (`counts.checked`) while the same rows stay due proves nothing and ends it with `no_progress`.
-    async continueAdmission(ctx) {
+    async continueAdmission(ctx, {cursor = null} = {}) {
       if (!repository || typeof repository.admitNew !== 'function') return {more: false, reason: 'repository_absent', resolved: 0, terminal: 0, pending: null, counts: null};
       const admittedAt = Date.now();
-      const out = await repository.admitNew(ctx, {limit: 3, now: ctx.now()}).catch(() => ({resolved: 0, pending: null, error: true}));
+      const out = await repository.admitNew(ctx, {limit: 3, now: ctx.now(), ...(Array.isArray(cursor) && cursor.length ? {exclude: cursor} : {})}).catch(() => ({resolved: 0, pending: null, error: true}));
       try { console.log(JSON.stringify({event: 'letterboxd_phase', phase: 'admission', ms: Date.now() - admittedAt, outcome: out?.error ? 'failed' : 'done'})); } catch { /* the step result is unchanged */ }
       if (typeof repository.reconcileMembership === 'function') {
         const reconciledAt = Date.now();
@@ -89,9 +94,11 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       const resolved = Number(out?.resolved) || 0, terminal = Number(out?.terminal) || 0;
       const pending = Number.isFinite(out?.pending) ? out.pending : null;
       const durable = resolved + terminal + (Number(counts?.moved) || 0) > 0;
+      // ADR 0252 decision 5: a pass the step's resource envelope cut short (`stopped: budget`, due rows remain, its cursor of offered ids) is NOT a completed non-moving pass: the slot continues from the cursor instead of closing as `no_progress`.
+      const incomplete = out?.stopped === 'budget' && Array.isArray(out.cursor) && out.cursor.length > 0 && Number(pending) > 0;
       // An unknown pending total is an explicit typed stop: it is never read as "drained", whatever progress the step made.
-      const reason = out?.error ? String(out.error === true ? 'admission_failed' : out.error).slice(0, 60) : (Number(counts?.transport) || 0) > 0 ? 'transport' : pending === null ? 'pending_unknown' : pending === 0 ? 'drained' : !durable ? 'no_progress' : null;
-      return {more: reason === null, ...(reason ? {reason} : {}), resolved, terminal, pending, counts};
+      const reason = out?.error ? String(out.error === true ? 'admission_failed' : out.error).slice(0, 60) : (Number(counts?.transport) || 0) > 0 ? 'transport' : pending === null ? 'pending_unknown' : pending === 0 ? 'drained' : !durable && !incomplete ? 'no_progress' : null;
+      return {more: reason === null, ...(reason ? {reason} : {}), resolved, terminal, pending, counts, ...(incomplete ? {cursor: out.cursor} : {})};
     },
     // The final authoritative read of the ledger (the pending total and the overdue gauges after every settlement), or null when it is unreadable. Read only.
     async admissionStatus(ctx) {
@@ -102,10 +109,11 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       const at = () => new Date(ctx.now()).toISOString();
       const ready = repository && typeof repository.ready === 'function' ? await repository.ready(ctx).catch(() => ({ready: false})) : {ready: false};
       if (!ready.ready) return {done: true, outcome: 'disabled', at: at(), reason: 'watchlist_repository_absent'};
-      const attempt = async (outcome, code) => { try { await repository.recordAttempt(ctx, {outcome, at: at(), slotKey: ctx.slotKey, code: code ?? null}); } catch { /* the slot Event still reports the outcome */ } };
+      const attempt = async (outcome, code, stamp) => { try { await repository.recordAttempt(ctx, {outcome, at: stamp, slotKey: ctx.slotKey, code: code ?? null}); } catch { /* the slot Event still reports the outcome */ } };
+      const failed = async (outcome, code, block) => { const stamp = at(); await attempt(outcome, code, stamp); return {done: true, outcome, at: stamp, reason: code, ...(block ? {block} : {})}; };
       // Pending causal effects of earlier versions first, oldest first. A persistent failure is a visible outcome, not a silent skip.
       const drain = await repository.drainEffects(ctx, {now: ctx.now()}).catch(() => ({drained: false, code: 'effects_failed'}));
-      if (!drain.drained) { await attempt('error', drain.code || 'effects_pending'); return {done: true, outcome: 'error', at: at(), reason: drain.code || 'effects_pending'}; }
+      if (!drain.drained) return failed('error', drain.code || 'effects_pending');
       // AIR-571 D2: in drain mode the effects above are applied but no new scan starts (nothing is fetched, nothing is recorded as an attempt).
       if (typeof scanOpen === 'function') {
         const open = await scanOpen(ctx.env).catch(() => ({open: false}));
@@ -113,15 +121,13 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       }
       let scanned;
       try { scanned = await scanWatchlist({fetchPage, parse, firstUrl, username}); }
-      catch (error) { const failure = classifyScanFailure(error); await attempt(failure.outcome, failure.reason); return {done: true, outcome: failure.outcome, at: at(), reason: failure.reason}; }
+      catch (error) { const failure = classifyScanFailure(error); return failed(failure.outcome, failure.reason, failure.block); }
       let committed;
       try { committed = await repository.commitScan(ctx, {members: scanned.members, scan: {scanId: ctx.runId + ':watchlist', slotKey: ctx.slotKey, runId: ctx.runId, observedAt: at()}}); }
-      catch (error) { await attempt('error', String(error?.code || 'commit_failed').slice(0, 60)); return {done: true, outcome: 'error', at: at(), reason: String(error?.code || 'commit_failed').slice(0, 60)}; }
-      // AIR-697 / ADR 0186 decision 1: the facts of the snapshot just promoted are applied BEFORE admission. The identity check of a new id needs its fact record (`own.factKey`); without it the check
-      // answers `not_now` with no attempt and the id would wait for the next slot. Only `scan_facts` is applied here; retention and the removal hand-over stay after the slot's Event (`afterRecorded`).
-      // A failure here is not fatal: the admission step then answers `not_now` for the ids that lack facts, and `afterRecorded` retries the same idempotent effect.
-      let facts = null;
-      if (committed.outcome === 'committed' && typeof repository.drainEffects === 'function') facts = await repository.drainEffects(ctx, {now: ctx.now(), only: ['scan_facts']}).catch(() => ({drained: false, code: 'effects_failed'}));
+      catch (error) { return failed('error', String(error?.code || 'commit_failed').slice(0, 60)); }
+      // AIR-905 / ADR 0246 G5: S5a (AIR-826) removed the pre-admission `scan_facts` drain. Identity is Film-domain
+      // claims (`diaryLinks` after Stage A open); a new Watchlist lid with no Personal factKey still takes the LID-first page check. Retention and the removal hand-over stay after the slot's Event.
+      const facts = null;
       // Admission of new ids is a separate, bounded, deduplicated step: its failure never undoes the committed snapshot (decision 5).
       let admission = null;
       if (typeof repository.admitNew === 'function') {
@@ -144,8 +150,7 @@ export function watchlistPhase({repository, fetchPage, parse, firstUrl, username
       const outcome = committed.outcome === 'committed' ? 'committed' : 'no_change';
       return {done: true, outcome, at: at(), snapshotVersion: committed.version ?? null, lastSuccessAt: committed.lastSuccessAt ?? at(), total: committed.total ?? scanned.total, baseline: committed.baseline === true,
         added, removed, addedCount: (committed.added || []).length, removedCount: (committed.removed || []).length, admission,
-        // AIR-697: the early facts step is diagnosable and never makes a committed snapshot a failure: `drained` false with its code means the ids without facts were deferred by admission and `afterRecorded` retries.
-        facts: facts ? {drained: facts.drained === true, ...(facts.code ? {code: String(facts.code).slice(0, 60)} : {})} : null};
+        facts};
     }
   };
 }

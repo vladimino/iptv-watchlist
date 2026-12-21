@@ -28,6 +28,7 @@ if(process.env.FILM_EXT_TEMPLATE)fs.copyFileSync(process.env.FILM_EXT_TEMPLATE,t
 else{
  const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
  assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 }
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -352,8 +353,8 @@ for(const stage of ['legacy','r2','prepared']){
  const code_=text.split('\n').filter(line=>!line.trim().startsWith('//')).join('\n');
  assert.ok(!/\b(INSERT|UPDATE|DELETE)\b\s/i.test(code_.replace(/SELECT[^'`"]*/g,'')),'no write SQL of its own');
  for(const word of ['fetch(','setTimeout','setInterval','env.BUCKET','R2','cron','waitUntil'])assert.ok(!code_.includes(word),word);
- // AIR-559 (ADR 0184, Proposed): the dormant Letterboxd claim module is the ONLY importer, and it is itself imported by nothing (tests/canonical-letterboxd-claim.mjs), so the unit is still not reachable from the Worker.
- for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-film-external-ids-producer.js'&&name!=='canonical-letterboxd-claim.js'))assert.ok(!fs.readFileSync('src/'+file,'utf8').includes('canonical-film-external-ids-producer'),file+' does not import the unit');
+ // AIR-559 (ADR 0184, Proposed): the dormant Letterboxd claim module and the dormant historical-inferred planner of AIR-930 (ADR 0255) are the ONLY importers, and it is itself imported by nothing (tests/canonical-letterboxd-claim.mjs), so the unit is still not reachable from the Worker.
+ for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='canonical-film-external-ids-producer.js'&&name!=='canonical-letterboxd-claim.js'&&name!=='historical-inferred-claim.js'))assert.ok(!fs.readFileSync('src/'+file,'utf8').includes('canonical-film-external-ids-producer'),file+' does not import the unit');
  // The unit is bundled ONLY as the dependency of the gated Letterboxd claim module (ADR 0184): that module's activation constant is false, so no Worker path calls it (tests/canonical-letterboxd-claim.mjs).
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('canonical-letterboxd-claim.js'),'bundled with its gated caller');
  // ACTIVATION DIFF (runbook activation plan): the activation PR changes this literal together with the constant and tests/canonical-letterboxd-claim.mjs.

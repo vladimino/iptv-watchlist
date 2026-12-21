@@ -13,12 +13,13 @@ const COMMIT="await fenced.commit(env,gate,statements,entities,tail);";
 const PLAIN="await fenced.commit(env,gate,statements,entities);";
 const writerCommit=(file,name,hint,from=COMMIT,to=PLAIN)=>['the receipt tail of '+name+' is not appended',file,from,to,hint];
 // [name, file, text, replacement, whether it must occur once]
+// AIR-727 D3: writeFilmFacts now validates the mark against the target up front (the measured path builds its own tail), so the former tail-argument mutant was equivalent; the rule is mutated where it lives.
 const MUTANTS=[
- ['commit ignores the receipt tail',MUT,"db.batch([...statements,...tail].map(","db.batch([...statements].map("],
- ['the tail comes before the writer statements',MUT,"db.batch([...statements,...tail].map(","db.batch([...tail,...statements].map("],
- ['the tail counts against the writer cap',MUT,"if(statements.length>MUTATION_STATEMENT_CAP||tail.length>2)","if(statements.length+tail.length>MUTATION_STATEMENT_CAP||tail.length>2)"],
+ ['commit ignores the receipt tail',MUT,"db.batch([...placed,...tail].map(","db.batch([...placed].map("],
+ ['the tail comes before the writer statements',MUT,"db.batch([...placed,...tail].map(","db.batch([...tail,...placed].map("],
+ ['the tail counts against the writer cap',MUT,"if(statements.length>cap||tail.length>2)","if(statements.length+tail.length>cap||tail.length>2)"],
  ['the tail length is not bounded',MUT,"||tail.length>2)throw failed('film_person_bounded');","||false)throw failed('film_person_bounded');"],
- ['the writer cap is not enforced',MUT,"if(statements.length>MUTATION_STATEMENT_CAP||tail.length>2)","if(tail.length>2)"],
+ ['the writer cap is not enforced',MUT,"if(statements.length>cap||tail.length>2)","if(tail.length>2)"],
  ['the applied update does not check the attempt',MUT,"AND state=? AND attempts=? AND target_kind","AND state=? AND ?>0 AND target_kind"],
  ['the applied update does not check the pending state',MUT,"WHERE request_id=? AND state=? AND attempts=? AND target_kind","WHERE request_id=? AND ?='pending' AND attempts=? AND target_kind"],
  ['the applied update does not check the request id',MUT,"WHERE request_id=? AND state=?","WHERE ?<>'' AND state=?"],
@@ -42,17 +43,18 @@ const MUTANTS=[
  ['an invalid mark is ignored',MUT,"if(!ok)throw failed('film_person_invalid');\n return appliedTail","if(!ok)return [];\n return appliedTail"],
  ['an absent mark yields a tail',MUT,"if(mark===undefined||mark===null)return [];","if(false)return [];"],
  ['the receipt module builds its own tail',"canonical-receipts.js","return fenced.appliedTail({requestId,attempt,target,now});","return [];"],
- ['mutateFilm drops the tail',MUT,"await commit(env,gate,statements,entities,tail);\n return {id,revision:expected+1};\n}\n\n// One Person","await commit(env,gate,statements,entities);\n return {id,revision:expected+1};\n}\n\n// One Person"],
- ['mutatePerson drops the tail',MUT,"statements.push([BUMP,['person',id,at]]);\n await commit(env,gate,statements,entities,tail);","statements.push([BUMP,['person',id,at]]);\n await commit(env,gate,statements,entities);"],
+ ['mutateFilm drops the tail',MUT,"await commit(env,gate,statements,entities,tail,index?index.statements:[],MUTATION_STATEMENT_CAP+shadow.length);\n return {id,revision:expected+1};\n}\n\n// One Person","await commit(env,gate,statements,entities,[],index?index.statements:[],MUTATION_STATEMENT_CAP+shadow.length);\n return {id,revision:expected+1};\n}\n\n// One Person"],
+ ['mutatePerson drops the tail',MUT,"statements.push([BUMP,['person',id,at]]);\n await commit(env,gate,statements,entities,tail,[],MUTATION_STATEMENT_CAP+shadow.length);","statements.push([BUMP,['person',id,at]]);\n await commit(env,gate,statements,entities,[],[],MUTATION_STATEMENT_CAP+shadow.length);"],
  ['mutateFilm validates no mark',MUT,"const tail=receiptTail(input.receiptMark,{kind:'film',id});","const tail=[];"],
  ['mutatePerson validates no mark',MUT,"const tail=receiptTail(input.receiptMark,{kind:'person',id});","const tail=[];"],
- writerCommit('canonical-film-writers.js','writeFilmFacts','x',"await fenced.commit(env,gate,statements,entities,tail);\n return {id,revision:expected+1,written:true","await fenced.commit(env,gate,statements,entities);\n return {id,revision:expected+1,written:true"),
- ['writeFilmFacts checks the mark against another entity','canonical-film-writers.js',"fenced.receiptTail(input.receiptMark,{kind:'film',id})","fenced.receiptTail(input.receiptMark,{kind:'film',id:input.receiptMark?.target?.id})"],
- ['recordPersonState drops the tail','canonical-person-state.js',"statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities,tail);","statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities);"],
+ writerCommit('canonical-film-writers.js','writeFilmFacts','x',"await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);\n return {id,revision:expected+1,written:true","await fenced.commit(env,gate,statements,entities,[],index?index.statements:[]);\n return {id,revision:expected+1,written:true"),
+ // Two edits (from/to as arrays): the entity check lives in the up-front validation AND in the legacy tail; either alone is redundant, so the mutant removes both.
+ ['writeFilmFacts checks the mark against another entity','canonical-film-writers.js',["&&mark.target&&mark.target.kind==='film'&&mark.target.id===id;\n  if(!ok)throw failed('film_person_invalid');","fenced.receiptTail(input.receiptMark,{kind:'film',id})"],["&&mark.target&&mark.target.kind==='film';\n  if(!ok)throw failed('film_person_invalid');","fenced.receiptTail(input.receiptMark,{kind:'film',id:input.receiptMark?.target?.id})"]],
+ ['recordPersonState drops the tail','canonical-person-state.js',"statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities,tail,[],fenced.MUTATION_STATEMENT_CAP+shadow.length);","statements.push([fenced.BUMP,['person',id,at]]);\n await fenced.commit(env,gate,statements,entities,[],[],fenced.MUTATION_STATEMENT_CAP+shadow.length);"],
  ['recordLocalizationConflicts drops the tail','canonical-person-state.js',"statements.push([fenced.BUMP,[kind,id,at]]);\n await fenced.commit(env,gate,statements,entities,tail);","statements.push([fenced.BUMP,[kind,id,at]]);\n await fenced.commit(env,gate,statements,entities);"],
- ['recordLocalizationSources drops the tail','localization-sources.js',COMMIT,PLAIN],
+ ['recordLocalizationSources drops the tail','localization-sources.js',"await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);","await fenced.commit(env,gate,statements,entities,[],index?index.statements:[]);"],
  ['recordLocalizationSources checks the wrong kind','localization-sources.js',"fenced.receiptTail(input.receiptMark,{kind:spec.entity,id})","fenced.receiptTail(input.receiptMark,{kind:input.receiptMark?.target?.kind,id})"],
- ['admitRatedFilm drops the tail','film-admission.js',"try{await writeFenced(env,gate,statements,entities,tail);}","try{await writeFenced(env,gate,statements,entities);}"],
+ ['admitRatedFilm drops the tail','film-admission.js',"try{await writeFenced(env,gate,statements,entities,tail,placeIndex(statements,index));}","try{await writeFenced(env,gate,statements,entities,[],placeIndex(statements,index));}"],
  ['retainFilm drops the tail','film-admission.js',"await writeFenced(env,gate,statements,entities,tail);\n return {id,revision:expected+1,retained:true,written:true};","await writeFenced(env,gate,statements,entities);\n return {id,revision:expected+1,retained:true,written:true};"],
  ['recordRetirementDecision drops the tail','tmdb-retirement-decisions.js',"try{await fenced.commit(env,gate,statements,entities,tail);}","try{await fenced.commit(env,gate,statements,entities);}"],
  ['recordRetirementDecision checks no entity','tmdb-retirement-decisions.js',"fenced.receiptTail(input.receiptMark,{kind:'film',id:decision.filmId})","fenced.receiptTail(input.receiptMark,{kind:'film',id:input.receiptMark?.target?.id})"],
@@ -105,11 +107,12 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'receipted-writers-mutants-'));
 try{
  const sources=new Map();
  const text=file=>{if(!sources.has(file))sources.set(file,fs.readFileSync(path.join('src',file),'utf8'));return sources.get(file);};
- for(const [name,file,from] of MUTANTS)assert.equal(text(file).split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in src/'+file);
+ for(const [name,file,from] of MUTANTS)for(const piece of [].concat(from))assert.equal(text(file).split(piece).length,2,'the mutation text of "'+name+'" must occur exactly once in src/'+file);
  // One shared template database (the whole migration chain), built once.
  const template=path.join(dir,'template.sqlite');
  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+ sqliteSync(['-bail',template],{input:"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",encoding:'utf8'});
  // AIR-374: a mutant first runs only the section (and writer) of tests/canonical-receipted-writers.mjs that killed it when the hints were learned (HINTS: mutant name to [section, writer]);
  // a mutant that passes that run is run against the WHOLE file before it is called a survivor, so a stale or wrong hint costs time and never hides a survivor. Every distinct lean run of the
  // UNMUTATED test must pass too, or a lean run could "kill" for a reason of its own. RECEIPTED_LEARN=1 runs every mutant whole and prints HINTS for the file.
@@ -128,7 +131,7 @@ try{
  const queue=MUTANTS.map(([name,file,from,to],index)=>{
   const copy=path.join(dir,'src'+index);
   fs.cpSync('src',copy,{recursive:true});
-  fs.writeFileSync(path.join(copy,file),text(file).replace(from,()=>to));
+  fs.writeFileSync(path.join(copy,file),[].concat(from).reduce((acc,piece,at)=>acc.replace(piece,()=>[].concat(to)[at]),text(file)));
   return {name,env:{RECEIPTED_SRC:copy},hint:LEARN?null:HINTS[name]};
  });
  const survivors=[];let fallbacks=0;

@@ -1,6 +1,7 @@
 # ADR 0057: A TMDB TV entry is a typed `tmdb_tv` identity, and a confirmed retired TMDB movie id leaves the trusted identity
 
 **Status:** Accepted  
+**Amended by ADR 0262:** [ADR 0262](0262-letterboxd-first-admission-may-verify-a-tmdb-tv-id.md) (Accepted 2026-12-19, as written; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1713#issuecomment-7874435058)) amends decision 2 and the open question whether `tmdb_tv` is ever derived without an owner confirmation, for Letterboxd-first admission only. Movie-id retirement stays owner-confirmed. The original decision remains historical and binding except for that path; the amendment takes effect through its later implementation delivery.  
 **Original decision date:** 2026-10-30 (owner selected the typed TV identity architecture for [AIR-290](https://trello.com/c/70ldvbUB))  
 **Recorded at:** 2026-10-30  
 **Approval source:** explicit owner acceptance in the AIR-290 PR #251 conversation on 2026-10-30, following positive independent review of HEAD `c864a3f68919d70335b55091fb93668b107a132c` ([review](https://github.com/vladimino/iptv-watchlist/pull/251#pullrequestreview-5714516473)). Acceptance approves the architecture and offline tooling only; no R2/D1 production writes, runtime identity correction, snapshot, flag change or migration is authorized.  

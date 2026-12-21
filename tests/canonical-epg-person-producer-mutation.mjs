@@ -31,7 +31,6 @@ const MUTANTS=[
  ["Films are not sorted", "canonical-epg-person-producer.js", "[...films.values()].sort(byId)", "[...films.values()]"],
  ["a duplicate Person is accepted", "canonical-epg-person-producer.js", "||people.has(item.id))throw", ")throw"],
  ["a duplicate Film is accepted", "canonical-epg-person-producer.js", "||films.has(item.filmId))throw", ")throw"],
- ["an oversized credit list is accepted", "canonical-epg-person-producer.js", "if(item.credits.length>CREDITS_PER_UNIT_MAX)throw failed('film_person_bounded');", ""],
  ["the run id is not the event", "canonical-epg-person-producer.js", "const event=epgEvent(runId);", "const event='epg:fixed';"],
  ["the write clock is not validated", "canonical-epg-person-producer.js", "if(typeof at!=='string'||!at||", "if("],
  ["a Person state is not validated", "canonical-epg-person-producer.js", "  personStateContent(input);\n", ""],
@@ -53,7 +52,6 @@ const MUTANTS=[
  ["the receipt is planned at revision 0", "canonical-person-adapters.js", "expectedRevision:plan.revision,digest", "expectedRevision:0,digest"],
  ["a Person state without facts is accepted", "canonical-person-adapters.js", "||(!input.person.identity&&!input.person.localization))throw", ")throw"],
  ["a Person state may have a non-person id", "canonical-person-adapters.js", "||!input.id.startsWith('person:')||!plain(input.person)", "||!plain(input.person)"],
- ["the credit bound is lifted", "canonical-person-adapters.js", "input.credits.length>CREDITS_PER_UNIT_MAX", "input.credits.length>1000"],
  ["an unknown role is accepted", "canonical-person-adapters.js", "||!ROLES.has(credit.role))throw", ")throw"],
  ["a duplicate credit is accepted", "canonical-person-adapters.js", "if(seen.has(key))throw failed('film_person_invalid');", ""],
  ["credits are digested in sorted order", "canonical-person-adapters.js", "return out;\n}\nconst CONTENT", "return out.sort((a,b)=>a.personId<b.personId?-1:1);\n}\nconst CONTENT"],
@@ -113,7 +111,6 @@ const HINTS={
  "Films are not sorted":"1",
  "a duplicate Person is accepted":"1",
  "a duplicate Film is accepted":"1",
- "an oversized credit list is accepted":"1",
  "the run id is not the event":"1",
  "the write clock is not validated":"1",
  "a Person state is not validated":"1",
@@ -135,7 +132,6 @@ const HINTS={
  "the receipt is planned at revision 0":"3",
  "a Person state without facts is accepted":"1",
  "a Person state may have a non-person id":"1",
- "the credit bound is lifted":"9d",
  "an unknown role is accepted":"1",
  "a duplicate credit is accepted":"1",
  "credits are digested in sorted order":"1",
@@ -181,6 +177,7 @@ try{
  const template=path.join(dir,'template.sqlite');
  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+ sqliteSync(['-bail',template],{input:"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",encoding:'utf8'});
  // AIR-374: a mutant first runs only the numbered section of the test that killed it when the hints were learned (HINTS: mutant name to section id); a mutant that passes that run is run
  // against the WHOLE file before it is called a survivor, so a stale or wrong hint costs time and never hides a survivor. Every distinct lean run of the UNMUTATED test must pass too, or a
  // lean run could "kill" for a reason of its own. EPGPERSON_LEARN=1 runs every mutant whole and prints HINTS for the file.

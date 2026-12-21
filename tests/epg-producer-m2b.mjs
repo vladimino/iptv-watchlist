@@ -40,6 +40,7 @@ async function production(){
  if(seededFile){const copy=path.join(work,'prod-'+(n++)+'.sqlite');fs.copyFileSync(seededFile,copy);return copy;}
  const file=path.join(root,'seeded.sqlite');fs.copyFileSync(template,file);
  for(const s of ["UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1","INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+T+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','"+T+"');"])sqlite(file,s);
+ sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES "+[1,2,3,4,5].map(k=>"('"+ID(k)+"',1,'"+T+"')").join(',')+";");
  const list=[1,2,3,4,5].map(k=>({id:ID(k),facts:{...facts('Title '+k),watchlist:k!==5}}));
  const applied=await applyEpgUnits({DB:d1Standin(file)},{plan:planEpgUnits({runId:'seed',at:T,films:list}),now:()=>T});
  assert.equal(applied.counts.applied,5);
@@ -169,7 +170,7 @@ const results=read(prod);
  await dryRun({env:{DB:db},at:T,runId:'probe',films:[{id:ID(1),facts:facts('Title 1')},{id:ID(6),facts:facts('New')}],departed:[ID(9),ID(1)],personRows:[{id:'person:tmdb:1',roleId:'role:1',contractVersion:1}],credits:[{filmId:ID(1),credits:[{personId:'person:tmdb:1',role:'director'}]}],clock:steady()});
  const planned=new Set(COPY_PLAN.map(item=>item.table));
  // AIR-631: every Film snapshot probes the provenance control row; the schema-21 scratch copy has no such table, which the writer reads as `absent` (today's behaviour), so it is probed on purpose and carried nowhere.
- const PROBED_ABSENT=new Set(['film_metadata_provenance_control']);
+ const PROBED_ABSENT=new Set(['film_metadata_provenance_control','json_each']); // json_each is the SQLite table-valued function of a bound JSON list (ADR 0249), not a table
  assert.deepEqual([...seen].filter(table=>!planned.has(table)&&!PROBED_ABSENT.has(table)),[],'the harness reads a table the copy plan does not carry');
 }
 

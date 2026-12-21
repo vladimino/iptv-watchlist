@@ -10,14 +10,17 @@ function watchlistInstanceId(programmeRunId,series){
  const n=Number.isInteger(series)&&series>=0?series:0;
  return `discovery_${compact}_${n}`;
 }
-function zeroQueueStatus(status,continuation,published){
- return !!status&&status.programmeRunId===published&&typeof continuation?.hopId==='string'&&continuation.hopId&&status.hopId===continuation.hopId&&!status.error&&['remaining','cheapRemaining','deferred','waitingRetry'].every(name=>status[name]===0);
+function itemRemainder(status){
+ return !!status&&['remaining','cheapRemaining','deferred','waitingRetry'].some(name=>status[name]>0);
 }
-function terminalContinuation(workflow,continuation,status,published){
+function statusPinnedToHop(status,continuation,published){
+ return !!status&&status.programmeRunId===published&&typeof continuation?.hopId==='string'&&continuation.hopId&&status.hopId===continuation.hopId&&!status.error;
+}
+function drainedContinuation(workflow,continuation,published){
  if(!continuation||continuation.programmeRunId!==published||continuation.retryAt||continuation.stage==='interrupted'||continuation.stage==='error')return false;
  if(['backoff','interrupted','error'].includes(continuation.reason))return false;
- if(workflow?.reason==='complete')return continuation.stage==='complete'&&continuation.reason==null&&continuation.remainingChunks===0&&zeroQueueStatus(status,continuation,published);
- if(workflow?.reason==='backlog_empty')return continuation.stage==='paused'&&continuation.reason==='chunk_budget'&&continuation.remainingChunks===0&&zeroQueueStatus(status,continuation,published);
+ if(workflow?.reason==='complete')return continuation.stage==='complete'&&continuation.reason==null&&continuation.remainingChunks===0;
+ if(workflow?.reason==='backlog_empty')return continuation.stage==='paused'&&continuation.reason==='chunk_budget'&&continuation.remainingChunks===0;
  return false;
 }
 function admittedSuccessor(workflow,continuation,published){
@@ -42,8 +45,12 @@ function classifyWatchlistWake({capture,sourceAhead,pendingHandoff,watermark,cur
  if((phase==='starting'||phase==='uncertain')&&admittedSuccessor(workflow,continuation,published))return {action:phase==='uncertain'?'reconcile':'attach',reason:phase==='uncertain'?'lost_create':'admitted',instanceId:workflow.instanceId,series:workflow.series};
  if(['running','waiting'].includes(phase)&&workflow.instanceId)return {action:'reuse',reason:'live_owner',instanceId:workflow.instanceId,series:workflow.series??0};
  if(phase==='starting'||phase==='uncertain')return {action:'fail_closed',reason:'owner_unreadable'};
- if(!terminalContinuation(workflow,continuation,status,published))return {action:'fail_closed',reason:'continuation_guard'};
+ if(!drainedContinuation(workflow,continuation,published))return {action:'fail_closed',reason:'continuation_guard'};
  if(phase==='stopped'&&WATCHLIST_REARM_REASONS.has(workflow.reason)){
+  // AIR-970: a drained complete / backlog_empty owner is not owed work. Watchlist must not invent a
+  // remainingChunks ≥ 1 hop until the item queue has a real remainder. A leftover chunk budget is not that remainder.
+  if(!itemRemainder(status))return {action:'idle',reason:'queue_empty'};
+  if(!statusPinnedToHop(status,continuation,published))return {action:'fail_closed',reason:'continuation_guard'};
   const series=(Number.isInteger(workflow.series)?workflow.series:0)+1;
   return {action:'rearm',reason:due&&!sourceAhead&&!pendingHandoff?'due_retry':'source_ahead',series};
  }
@@ -54,6 +61,39 @@ function watchlistRefusal(error){
  if(error?.code==='discovery_window')return {started:false,action:'fail_closed',reason:'projector_window',windowUntil:error.window?.expiresAt??null};
  if(error?.code==='discovery_epg_priority')return {started:false,action:'fail_closed',reason:'epg_priority',windowUntil:Number.isFinite(Date.parse(error?.priority?.nextCatchUpAt))?Date.parse(error.priority.nextCatchUpAt):null};
  return null;
+}
+
+// AIR-697 / ADR 0232 decisions 2 and 7: a proven-empty item queue must not invent a hop (AIR-970), but a pending
+// handoff, a source-ahead version or a due acknowledgement still needs receipts and targeted settlement. The
+// existing chunk path is the only writer today; this lease is the same Discovery fence those writes already use,
+// then it is released. Busy, a foreign holder, a window and the EPG pause leave the rows pending for the next tick.
+async function settleIdleWatchlistHandoff(env,summary,programmeRunId,now){
+ const owed=summary.sourceAhead===true||summary.pendingHandoff===true||(typeof summary.nextDue==='string'&&Number.isFinite(Date.parse(summary.nextDue))&&Date.parse(summary.nextDue)<=now);
+ if(!owed)return {ok:true,outcome:'idle'};
+ const record=typeof recordPendingReceipts==='function'?recordPendingReceipts:(typeof WatchlistDiscoveryAck!=='undefined'?WatchlistDiscoveryAck.recordPendingReceipts:null);
+ if(typeof DiscoveryAuthority?.acquireLease!=='function'||typeof record!=='function')return {ok:false,reason:'workflow_unavailable'};
+ let taken;
+ try{taken=await DiscoveryAuthority.acquireLease(env,{programmeRunId});}
+ catch(error){return watchlistRefusal(error)||{ok:false,reason:'continuation_unconfirmed'};}
+ if(!taken?.lease?.id)return {ok:true,outcome:'busy'};
+ try{
+  try{await record(env,{leaseId:taken.lease.id,programmeGeneration:programmeRunId,clock:()=>now});}catch{}
+  const settle=typeof settleReadyReceipts==='function'?settleReadyReceipts:(typeof WatchlistDiscoverySettle!=='undefined'?WatchlistDiscoverySettle.settleReadyReceipts:null);
+  if(typeof settle==='function'){
+   const normalize=typeof epgTitleParts==='function'?text=>epgTitleParts(text).normalizedTitle:undefined;
+   const binding=typeof AvailabilityBinding!=='undefined'?AvailabilityBinding:null;
+   const candidatesFor=typeof WatchlistDiscoveryCoverage!=='undefined'&&normalize?filmId=>WatchlistDiscoveryCoverage.lookupCoverage(env,{filmId,programmeGeneration:programmeRunId,normalize,binding}):null;
+   const assign=typeof DiscoveryAuthority.assignObservationSlots==='function'
+    ?(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId,expectedFilmId:filmId},{lease:taken.lease})
+    :async()=>({outcomes:{},skipped:[],reason:null});
+   try{await settle(env,{leaseId:taken.lease.id,programmeGeneration:programmeRunId,candidatesFor,binding,assign,clock:()=>now});}catch{}
+  }
+  const advance=typeof advanceHandoff==='function'?advanceHandoff:(typeof WatchlistDiscoveryAck!=='undefined'?WatchlistDiscoveryAck.advanceHandoff:null);
+  if(typeof advance==='function')try{await advance(env,{now});}catch{}
+  return {ok:true,outcome:'settled'};
+ }finally{
+  if(typeof DiscoveryAuthority.releaseLease==='function')try{await DiscoveryAuthority.releaseLease(env,taken.lease);}catch{}
+ }
 }
 
 async function ensureWatchlistDiscovery(env,nowMs){
@@ -91,7 +131,15 @@ async function ensureWatchlistDiscovery(env,nowMs){
  let status=null;
  try{status=typeof loadJSON==='function'?await loadJSON(env,'epg/discovery-status.json'):null;}catch{return {started:false,action:'fail_closed',reason:'watchlist_unreadable'};}
  const plan=classifyWatchlistWake({capture:'capture',sourceAhead:summary.sourceAhead===true,pendingHandoff:summary.pendingHandoff===true,watermark:summary.watermark,current:summary.current,nextDue:summary.nextDue,workflow:state.record,continuation:stored.record,status,now,published:admitted.programmeRunId});
- if(!['rearm','reconcile','attach'].includes(plan.action))return {started:false,...plan};
+ if(!['rearm','reconcile','attach'].includes(plan.action)){
+  if(plan.action==='idle'&&plan.reason==='queue_empty'){
+   let idle;
+   try{idle=await settleIdleWatchlistHandoff(env,summary,admitted.programmeRunId,now);}
+   catch(error){return watchlistRefusal(error)||{started:false,...plan};}
+   if(idle?.action==='fail_closed')return {started:false,...idle};
+  }
+  return {started:false,...plan};
+ }
  const workflow=state.record;
  if(plan.action==='reconcile'||plan.action==='attach'){
   return claimAdmittedInstance(env,{programmeRunId:admitted.programmeRunId,instanceId:plan.instanceId,series:plan.series,captureGeneration:summary.captureGeneration,workflowRevision:workflowRevisionOf(state.etag),continuationRevision:continuationRevisionOf(stored.etag),workflowRecord:workflow,recovery:workflow.recovery||null,now});

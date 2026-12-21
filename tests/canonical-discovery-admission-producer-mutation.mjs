@@ -25,7 +25,7 @@ const MUTANTS=[
  ["the receipt plans revision zero", "canonical-discovery-admission-producer.js", "expectedRevision:plan.revision,digest", "expectedRevision:0,digest"],
  ["an entry without the verified identity is admitted", "canonical-discovery-admission-producer.js", "||entry.canonicalIdentity!=='tmdb:'+match[1]", ""],
  ["a tv entry is admitted", "canonical-discovery-admission-producer.js", "||entry.mediaType==='tv'||entry.kind==='tv')return null", "){return null;}"],
- ["the per-call cap is ignored", "canonical-discovery-admission-producer.js", "||out.applied+out.noop+out.refused+out.failed>=admitLimit", ""],
+ ["the per-call cap is ignored", "canonical-discovery-admission-producer.js", "||attempts>=admitLimit", ""],
  ["the deadline is ignored", "canonical-discovery-admission-producer.js", "const late=()=>Number.isFinite(deadline)&&Date.now()>=deadline;", "const late=()=>false;"],
  ["the sweep takes superseded admissions", "canonical-discovery-admission-producer.js", "WHERE a.state='current' AND a.media_kind='movie'", "WHERE a.media_kind='movie'"],
  ["the sweep takes tv admissions", "canonical-discovery-admission-producer.js", "WHERE a.state='current' AND a.media_kind='movie'", "WHERE a.state='current'"],
@@ -33,7 +33,9 @@ const MUTANTS=[
  ["a refusal escapes the call site", "canonical-discovery-admission-producer.js", "if(DISCOVERY_ADMISSION_REFUSALS.has(error?.code))out.refused++;else out.failed++;", "throw error;"],
  ["a moved source is replayed", "canonical-discovery-admission-producer.js", "if(!found.ok)throw failed('film_person_invalid');", ""],
  ["a moved source is not abandoned by readback", "canonical-discovery-admission-producer.js", "if(found&&!found.ok)return {disposition:'abandon',errorClass:SOURCE_CHANGED};", ""],
- ["revalidate always proceeds", "canonical-discovery-admission-producer.js", "return plan.noop?'superseded':'proceed';", "return 'proceed';"],
+ ["revalidate always proceeds", "canonical-discovery-admission-producer.js", "if(plan?.noop)return 'superseded';", "if(plan?.noop)return 'proceed';"],
+ ["a moved redirect is abandoned as stale", "canonical-discovery-admission-producer.js", "if(refusal==='film_person_redirect')return 'proceed';", "if(refusal==='film_person_redirect')return 'stale';"],
+ ["a missing source is abandoned as stale", "canonical-discovery-admission-producer.js", "if(!found)return 'proceed';", "if(!found)return 'stale';"],
  ["every planner error is a missing plan", "canonical-discovery-admission-producer.js", "if(DISCOVERY_ADMISSION_REFUSALS.has(error?.code))return null;throw error;}};\n return defineOperation", "return null;}};\n return defineOperation"],
  ["the replan ignores the current admission", "canonical-discovery-admission-producer.js", "AND state='current'\",[String(tmdbId)]", "\",[String(tmdbId)]"],
  ["the call site is not guarded", "discovery-authority.js", "if(typeof CanonicalDiscoveryAdmission!=='undefined'){\n  const budget", "if(true){\n  const budget"],
@@ -56,6 +58,7 @@ try{
  const template=path.join(dir,'template.sqlite');
  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+ sqliteSync(['-bail',template],{input:"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",encoding:'utf8'});
  const run=(env)=>new Promise(resolve=>{
   const child=spawn(process.execPath,['tests/canonical-discovery-admission-producer.mjs'],{env:{...process.env,DISCOVERY_ADM_TEMPLATE:template,...env},stdio:['ignore','ignore','pipe']});
   let err='';child.stderr.on('data',chunk=>{err+=chunk;});

@@ -3,7 +3,7 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import * as Boot from '../scripts/watchlist-bootstrap-production.mjs';
 import * as Op from '../scripts/watchlist-cutover-production.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
@@ -12,6 +12,7 @@ import {listDigest,normalizeFilms,readCurrent,pinForEpg,readAuthority,publishSna
 import {membershipDigest} from '../src/watchlist-bootstrap.js';
 import {transitionStatements,exportGuards,TRANSITIONS} from '../src/watchlist-cutover.js';
 import * as LbSync from '../src/letterboxd-sync.js';
+import {postG1CaptureSql} from './personal-g1-numbered.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-wl-cut-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -55,6 +56,8 @@ async function imported(){
  const db=d1Standin(file);
  const done=await Boot.execute('bootstrap',{binding:db,args:{run:RUN,epgGeneration:515,count:30,membersSha256:MEMBERS,sha256:SHA},now:NOW,ctx:{snapshotId:'snap-1'}});
  assert.equal(done.writeState,'committed');
+ // production after G1: the capture row is inserted by the G1 batch at the then-current pointer version (here the bootstrap import's version)
+ sqlite(file,postG1CaptureSql(Number(rows(file,'SELECT version FROM watchlist_current WHERE id=1')[0].version)));
  // O4: the forward path needs the EPG checkpoint authority cut over to d1 and open first.
  sqlite(file,"UPDATE epg_checkpoint_authority SET mode='d1'");
  // the root watchlist mirror in R2 (the list the EPG published) and a write-store factory that allows only that key
@@ -486,7 +489,7 @@ const wrap=(env,mutate)=>({prepare:sql=>env.db.prepare(sql),batch:async statemen
  await injected('the marker is released',"UPDATE watchlist_authority SET writes='open'");
  await injected('the marker is reverted',"UPDATE watchlist_authority SET mode='epg'");
  await injected('the publication is uncertified',"UPDATE published_epg_authority SET finalized_run_id=NULL");
- await injected('a causal effect reopens',"DROP TRIGGER watchlist_effect_monotonic;UPDATE watchlist_effect SET status='pending', receipt=NULL, done_at=NULL WHERE snapshot_id='snap-2' AND effect='scan_facts'");
+ await injected('a causal effect reopens',"DROP TRIGGER watchlist_effect_monotonic;UPDATE watchlist_effect SET status='pending', receipt=NULL, done_at=NULL WHERE snapshot_id='snap-2' AND effect='retention'");
  // ---- P2: a failure after successful staging is not "no writes"; a failure of the first batch is
  {
   const {e,snap2}=await setup();await run(e,'hold-rollback',{generation:2,...snap2});

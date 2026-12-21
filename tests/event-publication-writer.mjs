@@ -9,13 +9,20 @@ const event={id:'epg-run-1',type:'epg',at,pub:2,films:1};
 
 assert.deepEqual(Publication.publicationConfig({}),{admit:false,intervals:[]});
 assert.deepEqual(Publication.publicationConfig({EVENTS_PUBLICATION:'off'}),{admit:false,intervals:[]});
-assert.equal(Publication.publicationAdmits({EVENTS_PUBLICATION:'on'}),true);
+assert.equal(Publication.publicationAdmits({EVENTS_PUBLICATION:'on'}),false,'AIR-799: on admits nothing');
 assert.equal(Publication.discoveryNewMode({EVENTS_PUBLICATION:'on'},{id:'discovery-hour-abcd1234-2026112913'}),false);
 const intervals={EVENTS_PUBLICATION:'off:20261129T00-20261129T05,20261129T08-'};
 assert.equal(Publication.publicationAdmits(intervals),false);
-assert.equal(Publication.discoveryNewMode(intervals,{id:'discovery-hour-abcd1234-20261129T02'}),true);
+assert.equal(Publication.discoveryNewMode(intervals,{id:'discovery-hour-abcd1234-20261129T02'}),false,'AIR-799: leftover intervals admit no Discovery hour');
 assert.equal(Publication.discoveryNewMode(intervals,{id:'discovery-hour-abcd1234-20261129T05'}),false);
-assert.equal(Publication.discoveryNewMode(intervals,{id:'discovery-hour-abcd1234-20261129T09'}),true);
+assert.equal(Publication.discoveryNewMode(intervals,{id:'discovery-hour-abcd1234-20261129T09'}),false);
+// ADR 0239: a work-episode start still maps to the hour that contains its UTC second; AIR-799 never admits that hour.
+assert.equal(Publication.discoveryHourKey({id:'discovery-work-abcd1234ef01-20261129T020000Z'}),'20261129T02');
+assert.equal(Publication.discoveryNewMode(intervals,{id:'discovery-work-abcd1234ef01-20261129T025959Z'}),false);
+assert.equal(Publication.discoveryNewMode(intervals,{id:'discovery-work-abcd1234ef01-20261129T050000Z'}),false);
+assert.equal(Publication.discoveryNewMode(intervals,{id:'discovery-work-abcd1234ef01-20261129T090000Z'}),false);
+assert.equal(Publication.discoveryNewMode({EVENTS_PUBLICATION:'on'},{id:'discovery-work-abcd1234ef01-20261129T020000Z'}),false);
+for(const junk of ['discovery-work-abcd-2026112902','discovery-work--20261129T020000Z','discovery-work-abcd-20261129T020000','discovery-work-abcd-20261129T0200000Z'])assert.equal(Publication.discoveryHourKey({id:junk}),null,junk);
 assert.throws(()=>Publication.publicationConfig({EVENTS_PUBLICATION:'on:nope'}),error=>error.code==='event_publication_config_invalid');
 assert.throws(()=>Publication.publicationConfig({EVENTS_PUBLICATION:'on:20261129T08-,20261129T10-'}),error=>error.code==='event_publication_config_invalid');
 
@@ -34,7 +41,7 @@ const bucket={
 const env={DB:d1Standin(migrated(57)),BUCKET:bucket,EVENTS_PUBLICATION:'off'};
 assert.equal(await Publication.admittedPubMode(env),null);
 env.EVENTS_PUBLICATION='on';
-assert.equal(await Publication.admittedPubMode(env),2);
+assert.equal(await Publication.admittedPubMode(env),null,'AIR-799: on with an installed 0057 schema still admits nothing');
 env.EVENTS_PUBLICATION='off';
 
 const put=await env.BUCKET.put(Publication.eventObjectKey(event),JSON.stringify(event),{onlyIf:{etagDoesNotMatch:'*'}});

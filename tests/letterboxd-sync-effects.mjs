@@ -10,10 +10,11 @@ import {d1Standin} from './d1-standin.mjs';
 import * as WatchlistD1 from '../src/watchlist-d1.js';
 import {effectWriters,RETENTION_SLICES_PER_CALL} from '../src/letterboxd-sync-effects.js';
 import {watchlistRepository} from '../src/letterboxd-sync-repository.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-lbeff-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
-const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL;
 const base=path.join(root,'base.sqlite');
 {const r=sqliteSync(['-bail',base],{input:'PRAGMA foreign_keys=ON;\n'+chain});if(r.status!==0)throw new Error(r.stderr);}
 let n=0;
@@ -43,16 +44,14 @@ const pendingOf=async env=>(await WatchlistD1.pendingEffects(env)).effects;
  const {file,db}=open(),env={DB:db};
  const v1=await publish(env,[film(0),film(1),film(2)],'s1','2026-11-21T09:40:00.000Z');
  const v2=await publish(env,[film(0),film(1),film(9)],'s2','2026-11-21T15:40:00.000Z');
- // version 2 was promoted while version 1's effects are still pending: the order is version, then scan_facts, retention, removal_enqueue
- assert.deepEqual((await pendingOf(env)).map(e=>e.version+':'+e.effect).slice(0,3),['1:scan_facts','1:retention','1:removal_enqueue']);
+ // version 2 was promoted while version 1's effects are still pending: the order is version, then retention, removal_enqueue
+ assert.deepEqual((await pendingOf(env)).map(e=>e.version+':'+e.effect).slice(0,2),['1:retention','1:removal_enqueue']);
  const {log,writers}=deps();
  const repo=watchlistRepository(WatchlistD1,{epochGuard:e=>[ 'INSERT INTO watchlist_cas (id, ok) SELECT 1, 1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok',[]],effectWriters:writers});
  const drained=await repo.drainEffects(ctx(env),{now:Date.parse('2026-11-21T12:00:00Z')});
  assert.deepEqual(drained,{drained:true});
  const kinds=log.map(x=>x[0]);
- assert.equal(kinds.filter(k=>k==='facts').length,2,'one scan of facts per promoted version');
- // version 1: facts for the three listed ids with the TMDB id where the cache has one
- assert.deepEqual(log[0],['facts','s1','f0:603,f1:null,f2:null']);
+ assert.equal(kinds.filter(k=>k==='facts').length,0,'scan_facts is retired: applyWatchlistScan is not called');
  // retention of version 1: 3 listed, no departed; UNIT_CAP 2 -> two slices, cursor-keyed event ids
  assert.deepEqual(log.filter(x=>x[0]==='retain'&&x[1].startsWith('watchlist:s1')).map(x=>x[1]+'|'+x[2]),['watchlist:s1:0|f0+,f1+','watchlist:s1:2|f2+']);
  // version 1 removed nothing, so nothing is enqueued for it; version 2 enqueues the removed film with the url of its PREDECESSOR member
@@ -61,27 +60,24 @@ const pendingOf=async env=>(await WatchlistD1.pendingEffects(env)).effects;
  assert.ok(log.some(x=>x[0]==='retain'&&x[1].startsWith('watchlist:s2')&&x[2].includes('f2-')));
  assert.equal((await pendingOf(env)).length,0);
  assert.equal(db.sql('SELECT effects_drained_version AS v FROM watchlist_current')[0].v,2);
- // O3: nothing here touched a Film, a show or a rating: the only collaborators called were facts, retention (transitions) and the lookup queue.
- assert.deepEqual([...new Set(kinds)].sort(),['enqueue','facts','retain']);
+ assert.equal(db.sql("SELECT state FROM watchlist_admission_pending WHERE lid='f2'")[0].state,'pending','ADR 0264: leave keeps pending; removal_enqueue does not supersede');
+ assert.deepEqual([...new Set(kinds)].sort(),['enqueue','retain']);
 }
-// 1c. AIR-697: `only` applies just scan_facts of the promoted version and stops without failure at the next effect; the later full drain finishes the rest in order.
+// 1c. AIR-905 leftover: a pending scan_facts row still drains without calling applyWatchlistScan; `only` stops at the next live effect.
 {
- const {db}=open(),env={DB:db};
- await publish(env,[film(0),film(1),film(2)],'s1','2026-11-21T09:40:00.000Z');
- await publish(env,[film(0),film(1),film(9)],'s2','2026-11-21T15:40:00.000Z');
+ const {file,db}=open(),env={DB:db};
+ const v1=await publish(env,[film(0),film(1),film(2)],'s1','2026-11-21T09:40:00.000Z');
+ db.sql("INSERT INTO watchlist_effect (snapshot_id,effect,status,receipt,attempts,done_at) VALUES ('"+v1.snapshotId+"','scan_facts','pending',NULL,0,NULL)");
  const {log,writers}=deps();
  const repo=watchlistRepository(WatchlistD1,{epochGuard:()=>['INSERT INTO watchlist_cas (id, ok) SELECT 1, 1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok',[]],effectWriters:writers});
  const first=await repo.drainEffects(ctx(env),{now:1,only:['scan_facts']});
  assert.deepEqual(first,{drained:true,held:'retention'});
- assert.deepEqual(log.map(x=>x[0]),['facts'],'only the facts of the oldest version were applied');
+ assert.deepEqual(log.map(x=>x[0]),[],'the retired writer does not call applyWatchlistScan');
  assert.deepEqual((await pendingOf(env)).map(e=>e.version+':'+e.effect).slice(0,2),['1:retention','1:removal_enqueue']);
- // replay is idempotent: a second facts-only drain applies nothing more
- assert.deepEqual(await repo.drainEffects(ctx(env),{now:2,only:['scan_facts']}),{drained:true,held:'retention'});
- assert.equal(log.filter(x=>x[0]==='facts').length,1);
- // the unrestricted drain still completes everything in order
+ assert.equal(db.sql("SELECT status,receipt FROM watchlist_effect WHERE effect='scan_facts'")[0].status,'done');
+ assert.match(db.sql("SELECT receipt FROM watchlist_effect WHERE effect='scan_facts'")[0].receipt,/^facts:retired:/);
  assert.deepEqual(await repo.drainEffects(ctx(env),{now:3}),{drained:true});
  assert.equal((await pendingOf(env)).length,0);
- assert.equal(log.filter(x=>x[0]==='facts').length,2);
 }
 // 2. Holds: each hold leaves the effect pending and is retried; nothing is marked done without a receipt.
 {
@@ -97,9 +93,9 @@ const pendingOf=async env=>(await WatchlistD1.pendingEffects(env)).effects;
  // the removal Event not yet stored: version 2's removal_enqueue holds, the rest stays done
  env=await mk();r=await run(env,{removalRef:async()=>null});
  assert.deepEqual(r.out,{drained:false,code:'effect_failed'});assert.deepEqual((await pendingOf(env)).map(e=>e.version+':'+e.effect),['2:removal_enqueue']);
- // the facts module throws: held at scan_facts
- env=await mk();r=await run(env,{facts:{applyWatchlistScan:async()=>{throw new Error('r2');}}});
- assert.deepEqual(r.out,{drained:false,code:'effect_failed'});assert.equal((await pendingOf(env))[0].effect,'scan_facts');
+ // a missing retention Event holds at retention (scan_facts is retired and is not pending)
+ env=await mk();r=await run(env,{retention:{...deps().retention,writerOpen:async()=>{throw new Error('r2');}}});
+ assert.deepEqual(r.out,{drained:false,code:'effect_failed'});assert.equal((await pendingOf(env))[0].effect,'retention');
  // the retention work is bounded: more slices than the per-call bound hold the effect for the next tick instead of looping
  env=await mk();r=await run(env,{retention:{...deps().retention,UNIT_CAP:1,work:()=>Array.from({length:RETENTION_SLICES_PER_CALL+5},(_,i)=>({lid:'x'+i,watchlist:true}))}});
  assert.equal(r.out.drained,false);
@@ -123,21 +119,22 @@ const NOW0=Date.parse('2026-11-21T12:00:00Z');
  const fenceEnv=(e,epoch)=>({...e,fenced:true,epoch});
  const epochGuard=()=>['INSERT INTO watchlist_cas (id, ok) SELECT 1, 1 WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok',[]];
  const d={epochGuard,
-  facts:{applyWatchlistScan:async(e)=>{seen.push(['facts',e.fenced===true,e.epoch]);return {};}},
+  facts:{applyWatchlistScan:async(e)=>{seen.push(['facts',e.fenced===true,e.epoch]);throw new Error('scan_facts must not write');}},
   retention:{UNIT_CAP:2,writerOpen:async(e)=>{seen.push(['open',e.fenced===true]);return true;},work:()=>[{lid:'f0',watchlist:true}],apply:async(e)=>{seen.push(['apply',e.fenced===true]);return {state:'ok'};},carry:()=>[],settled:()=>true},
   removal:{enqueue:async(e)=>{seen.push(['enqueue',e.fenced===true]);}},
   tmdbOf:async(e)=>{seen.push(['tmdb',e.fenced===true]);return new Map();}};
  const writers=effectWriters({repository:WatchlistD1,facts:d.facts,retention:d.retention,removal:d.removal,tmdbOf:d.tmdbOf,removalRef:async(e,s)=>({eventKey:'events/items/0000000000001-x.json',sourceRunId:s.runId,at:s.observedAt}),epochGuard:d.epochGuard,fenceEnv});
  for(let i=0;i<20;i++){const next=(await WatchlistD1.pendingEffects(env)).effects[0];if(!next)break;const receipt=await writers[next.effect]({env,epoch:7,now:()=>NOW0},next);assert.ok(receipt);await WatchlistD1.completeEffect(env,{snapshotId:next.snapshotId,effect:next.effect,receipt},{now:NOW0,guards:[d.epochGuard()]});}
  for(const [kind,fenced] of seen)if(kind!=='tmdb')assert.equal(fenced,true,kind+' ran with the fenced env');
- assert.ok(seen.some(x=>x[0]==='facts')&&seen.some(x=>x[0]==='apply')&&seen.some(x=>x[0]==='enqueue'),'every writer ran');
+ assert.ok(seen.some(x=>x[0]==='apply')&&seen.some(x=>x[0]==='enqueue'),'live writers ran');
+ assert.equal(seen.some(x=>x[0]==='facts'),false,'scan_facts does not call applyWatchlistScan');
  assert.ok(seen.filter(x=>x[0]==='tmdb').every(x=>x[1]===false),'a read keeps the plain env');
- assert.ok(seen.filter(x=>x[0]==='facts').every(x=>x[2]===7),'the epoch of the step is the one fenced');
 }
 // 4. The module holds no SQL and does not name EPG, Discovery, Film or show tables.
 {
  const text=fs.readFileSync('src/letterboxd-sync-effects.js','utf8');
  assert.doesNotMatch(text,/\b(SELECT|INSERT|UPDATE|DELETE)\b\s+(INTO|FROM)|prepare\(|BUCKET|env\.DB|published_epg|discovery_|film_(fact|admission)/i);
+ assert.equal(text.includes('supersedeAdmissions'),false,'removal_enqueue no longer calls supersedeAdmissions (ADR 0264)');
 }
 // 5. AIR-571 (22 Nov 2026): a LIST LARGER THAN ONE CALL. The retention effect used to restart from its first film on every call, so a list of more than UNIT_CAP x RETENTION_SLICES_PER_CALL films (288 in production, the
 // first real scan had 394) never completed: every call ended `null`, the drain failed before every later scan. The resume point is now kept on the pending effect and the drain continues from it.
@@ -179,8 +176,7 @@ const NOW0=Date.parse('2026-11-21T12:00:00Z');
  {
   const {env,writers}=await setup(5);
   const next=(await pendingOf(env)).find(e=>e.effect==='retention');
-  const first=(await pendingOf(env)).find(e=>e.effect==='scan_facts');
-  assert.ok(first);await WatchlistD1.completeEffect(env,{snapshotId:first.snapshotId,effect:'scan_facts',receipt:'f'},{now:Date.parse('2026-11-22T21:32:00Z'),guards:[GUARD]});
+  assert.ok(next);
   const bad=await writers.retention(ctx(env),{...next,progress:'garbage'});assert.equal(typeof bad,'string','an unreadable point restarts from 0 and completes');
   const far=await writers.retention(ctx(env),{...next,progress:'retention-cursor:999999'});assert.equal(typeof far,'string','an out-of-range point restarts from 0');
  }
@@ -209,12 +205,12 @@ const NOW0=Date.parse('2026-11-21T12:00:00Z');
   const held=watchlistRepository(failing,{epochGuard:()=>guard,effectWriters:writers});
   const stopped=await held.drainEffects(ctx(env),{now:1});
   assert.equal(stopped.drained,false);
-  assert.equal((await pendingOf(env)).some(effect=>effect.effect==='scan_facts'),true,'a failed completion does not ack the effect');
+  assert.equal((await pendingOf(env)).some(effect=>effect.effect==='retention'),true,'a failed completion does not ack the effect');
   assert.ok(lines.some(line=>JSON.parse(line).event==='letterboxd_effect'&&JSON.parse(line).outcome==='failed'));
   lines.length=0;
   const repo=watchlistRepository(WatchlistD1,{epochGuard:()=>guard,effectWriters:writers});
   assert.equal((await repo.drainEffects(ctx(env),{now:2})).drained,true);
-  assert.ok(lines.some(line=>JSON.parse(line).outcome==='done'&&JSON.parse(line).effect==='scan_facts'));
+  assert.ok(lines.some(line=>JSON.parse(line).outcome==='done'&&JSON.parse(line).effect==='retention'));
  } finally { console.log=previous; }
 }
 

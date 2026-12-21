@@ -6,7 +6,8 @@
 **Approval source:** [Product Owner decision of 26 Nov 2026 on PR #1018](https://github.com/vladimino/iptv-watchlist/pull/1018#issuecomment-7177238271): option B (move both R2 terminal-writer documents into D1) selected over option A (keyed D1 terminal-disposition receipt plus an idempotent R2 projection) and option C (repair on read). This is architecture approval only, not a review PASS, not a final technical acceptance and not a production GO.  
 **Related work:** [AIR-602](https://trello.com/c/7W5kAMK9) (card A1), [PR #1018](https://github.com/vladimino/iptv-watchlist/pull/1018); delivery cards [AIR-603](https://trello.com/c/wc7pHJTB) (M1, the cumulative migration window) and [AIR-608](https://trello.com/c/MSlOAAGR) (A2, the first `d1` activation) of the [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) delivery graph  
 **Supersedes:** None. It **amends** [ADR 0207](0207-letterboxd-admissions-coordinated-in-d1-only.md) decisions 1, 3, 4 and 7 (see «Decision» for the exact clauses) and the document-key list of the Ratings ownership contract in [ADR 0084](0084-d1-authoritative-ratings.md) decision 1, as extended by [ADR 0221](0221-shared-letterboxd-check-state-in-one-document.md). Historical text of those records is preserved.  
-**Superseded by:** None
+**Superseded by:** None  
+**Amended by ADR 0246:** Amended in part by [ADR 0246](0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (Accepted 2026-12-06; accepted design only, the runtime described here is unchanged until its cards deliver it): the documents-in-D1 storage becomes rows (Stage C); the cutover template, atomic terminal disposition, history assertion and guards are retained.
 
 ## Context
 

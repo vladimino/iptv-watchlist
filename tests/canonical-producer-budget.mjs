@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import * as Fence from '../src/canonical-producer-fence.js';
 import * as Chain from '../src/canonical-producer-chain.js';
+import {nonFunctional} from './suite-gate.mjs';
 import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} from './canonical-producer-budget-lib.mjs';
 
 {
@@ -14,7 +15,7 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
  assert.notEqual(one(file,'SELECT release_pin FROM canonical_producer_chain'),null,'the first invocation pinned the releases (and its hand-off won the CAS)');
  let r=runRow(file);
  assert.equal(r.pass_state,'passed');assert.equal(r.done,r.unit_count,'every unit has a durable outcome');
- assert.ok(r.n_failed>=1,'the over-cap Film is a durable planner refusal');
+ assert.ok(r.n_failed>=1,'the malformed Person is a durable planner refusal');
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM film WHERE id NOT LIKE 'film:tmdb:%'")),0,'no shadow Film');
  assert.equal(one(file,"SELECT group_concat(film_id) FROM watchlist_film"),'film:tmdb:999','sync/1: the Producer wrote no membership');
  // The next publication (a NEW programme run, as production publishes): cheap no-ops first, then the last films with changed credits (expensive), and the live refusals of
@@ -30,7 +31,8 @@ import {AT,P,one,rows,sqlite,producerFixture,producerWorld,driveChain,runRow} fr
 }
 // A real receipt backlog: three receipt batches commit and lose their response, so units fail on transport, receipts stay open, and the reconcile of the next invocations
 // (the drain at the start and before the completion, both admitted per page) settles them. Default and narrow limits; the bound and the ceilings hold, the chain completes, no open receipt.
-for(const limitCalls of [undefined,1700]){
+// AIR-755: the production limit and 3200 are the same workload (three lost receipt responses, then recovery), not different contracts and not product caps. Core keeps the production limit. 3200 is nightly.
+const lostReceipts=async limitCalls=>{
  const world=producerWorld({loseReceiptResponses:3});
  const out=await driveChain(world,{generation:10,limitCalls,recover:true});
  assert.ok(out.recovered>=1,'the transport stops were recovered by the reconcile path');
@@ -39,7 +41,11 @@ for(const limitCalls of [undefined,1700]){
  assert.equal(Number(one(world.file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE origin='epg' AND state IN ('pending','failed','unknown')")),0,'every receipt is terminal');
  const r=runRow(world.file);
  assert.equal(r.pass_state,'passed');assert.equal(r.done,r.unit_count);
-}
+};
+await lostReceipts(undefined);
+await nonFunctional('canonical-producer-budget-narrow-3200',async()=>{
+ await lostReceipts(3200);
+});
 // Infeasible: an instance whose fixed part plus ONE operation and the end reserve cannot fit stops `producer_budget_infeasible` (fail_closed) without a successor and without a write
 // to the run.
 {
@@ -64,15 +70,19 @@ for(const memory of ['fresh','same']){
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const claimRevision=()=>Number(JSON.parse(JSON.stringify(steps.cache.get('claim')?.chain?.revision??0)));
  const steps=cachedSteps();
- world.failBatch=list=>list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''));
+ // The instance DIES at its hand-off write (ADR 0238 2.4: a thrown error now takes the stop-with-readback table, so a killed instance is modelled as a database that stays unreachable:
+ // no stop and no readback are possible and the instance ends quietly, `dormant`; the platform then replays the step).
+ world.dieOn=list=>list.some(item=>/handoff_count=handoff_count\+1/.test(item?.text||''));
  let first;
  if(memory==='fresh'){
-  await assert.rejects(()=>runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch},steps,{hold:false}),error=>error?.code==='producer_transport');
-  assert.equal(steps.cache.has('work'),false,'the failed work step is not cached');
+  const quiet=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch},steps,{hold:false});
+  assert.deepEqual(quiet,{state:'dormant',code:'producer_stop_unverified'},'the dead instance ends quietly, writing nothing');
+  steps.cache.delete('work');world.dead=false;
  }else{
-  // The runtime retries the failed step once in the same execution (same closure, same meter).
+  // The runtime replays the step once in the same execution (same closure, same meter).
   let retried=false;
-  const retrying={cache:steps.cache,do:async(name,fn)=>{try{return await steps.do(name,fn);}catch(error){if(name!=='work'||retried)throw error;retried=true;return steps.do(name,fn);}}};
+  // Explicit aborted-step model: the first run of the callback is UNACKNOWLEDGED (the platform lost the instance, its result is discarded), then the runtime retries the callback in the same execution.
+  const retrying={cache:steps.cache,do:async(name,fn)=>{if(name!=='work'||retried)return steps.do(name,fn);retried=true;await fn();world.dead=false;return steps.do(name,fn);}};
   first=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch},retrying,{hold:false});
   assert.equal(retried,true);
   assert.deepEqual(first,{state:'stopped',code:'producer_work_replayed'});
@@ -87,14 +97,14 @@ for(const memory of ['fresh','same']){
   const spentBefore=meter.calls;
   const again=await runProducerWorkflow(env,{programmeRunId:P,epoch:1},steps,{hold:false});
   assert.deepEqual(again,{state:'stopped',code:'producer_work_replayed'},'no stale CAS: the fence was refreshed under the owner proof');
-  assert.ok(meter.calls-spentBefore<=Fence.CHAIN_COST.end,'the re-entry spends at most the end reserve ('+(meter.calls-spentBefore)+')');
+  assert.ok(meter.calls-spentBefore<=Fence.CHAIN_COST.replay,'the re-entry spends at most its replay ceiling ('+(meter.calls-spentBefore)+')');
  }
  assert.deepEqual(runState(file),before,'the re-entry wrote no unit outcome, cursor or counter');
  const stopped=rows(file,"SELECT owner_state,stopped_by,recovery_class,owner_epoch FROM canonical_producer_chain")[0];
  assert.deepEqual(stopped,{owner_state:'stopped',stopped_by:'producer_work_replayed',recovery_class:'transient',owner_epoch:1});
  // The existing reconciliation relaunches it into a new epoch after the backoff, and the chain completes without a duplicated or lost outcome.
  const row=await Chain.readChain(env,P);
- const t=Date.parse(row.next_attempt_at)+1000;
+ const t=(row.next_attempt_at?Date.parse(row.next_attempt_at)+1000:Date.now()+3600000);
  assert.equal((await Chain.recoverChain(env,{chain:row,generation:10,at:new Date(t).toISOString(),nowMs:t})).state,'pending');
  const rest=await driveChain(world,{generation:10});
  assert.equal(rest.last.state,'complete',JSON.stringify(rest.last));

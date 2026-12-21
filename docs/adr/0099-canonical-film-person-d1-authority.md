@@ -7,6 +7,7 @@
 **Related work:** [AIR-321](https://trello.com/c/KHJM2gnK), [AIR-275](https://trello.com/c/4x7hH0gI), [AIR-343](https://trello.com/c/hCy6fLne), [ADR 0009](0009-canonical-film-person-identity.md), [ADR 0056](0056-d1-enrichment-write-through.md), [ADR 0058](0058-canonical-person-grouping.md), [ADR 0073](0073-d1-authoritative-metadata-cache.md), [ADR 0079](0079-d1-authoritative-published-epg.md), [ADR 0081](0081-d1-authoritative-owner-reviews.md), [ADR 0085](0085-d1-authoritative-discovery-ledger.md), [ADR 0086](0086-watchlist-fact-keeps-the-film.md), [ADR 0087](0087-rated-archive-admission.md), [audit and decomposition](../evidence/d1-migration/air-321-canonical-film-person-audit-2026-11-07.md)  
 **Supersedes:** None (it would amend, not rewrite, the single-writer boundary of ADR 0056 once Accepted)  
 **Superseded by:** None (section 6 recovery and mirror policy refined in part by [ADR 0117](0117-film-person-d1-handoff-owner-decisions.md), 2026-11-11)
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): Person units resolve identity first and the Person writers gain merge, split and external-id lookup; the marker fence is unchanged.  
 
 ## Context
 

@@ -7,7 +7,6 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {SCHEMA_VERSION} from '../scripts/d1-backfill.mjs';
 import {commitMetadataCache,loadMetadataWorkingSet,mergeWatchlistFilm,metadataCacheColumns,metadataPending,readAuthority,saveMetadataWorkingSet,METADATA_FRESH_MS} from '../src/metadata-cache.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
@@ -15,7 +14,7 @@ import {d1Standin} from './d1-standin.mjs';
 const worker=fs.readFileSync('src/worker.js','utf8');
 assert.doesNotMatch(worker,/env\.DB\b/);
 assert.doesNotMatch(worker,/film_sync_state/);
-assert.equal(SCHEMA_VERSION,4,'a reload still stops on every schema after v4');
+assert.equal(fs.existsSync('scripts/d1-backfill.mjs'),false,'the frozen schema-4 backfill executor is retired; no reload path stops on schema versions');
 assert.match(fs.readFileSync('build.mjs','utf8'),/scoped\('src\/metadata-cache\.js','MetadataCache'\)/);
 // ADR 0162: the explicit stand-in exists only for local development and the harness.
 assert.doesNotMatch(worker,/METADATA_CACHE_DB_OPTIONAL/);

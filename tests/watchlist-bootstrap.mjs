@@ -3,7 +3,7 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import vm from 'node:vm';
 import * as Op from '../scripts/watchlist-bootstrap-production.mjs';
 import {listDigest,normalizeFilms,readCurrent,pinForEpg} from '../src/watchlist-d1.js';
@@ -176,8 +176,7 @@ const counts=file=>rows(file,"SELECT (SELECT COUNT(*) FROM watchlist_staging) AS
 {
  // The real presentLocalized of src/sources.js (the function GET /api/watchlist applies), loaded the way tests/film-person-localize.mjs loads it.
  const titles=JSON.parse(fs.readFileSync('data/film-titles.json','utf8'));
- const names=JSON.parse(fs.readFileSync('data/person-names.json','utf8'));
- const context=vm.createContext({FILM_TITLE_DICTIONARY:titles,PERSON_NAME_DICTIONARY:names,Date,Map,Set,JSON,Object,URL,URLSearchParams,AbortSignal,structuredClone,fetch:async()=>({ok:true,json:async()=>({results:{bindings:[]}})})});
+ const context=vm.createContext({FILM_TITLE_DICTIONARY:titles,Date,Map,Set,JSON,Object,URL,URLSearchParams,AbortSignal,structuredClone,fetch:async()=>({ok:true,json:async()=>({results:{bindings:[]}})})});
  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8')+'\n'+fs.readFileSync('src/sources.js','utf8'),context);
  const reviewed=titles.find(film=>film.id==='28nq');
  // A published generation whose stored title differs from the title the route presents (a reviewed title applied after publication, no new generation).

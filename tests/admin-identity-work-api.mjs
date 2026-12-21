@@ -1,4 +1,4 @@
-// AIR-527 (ADR 0170): GET /api/admin/identity-work over a fake R2 and a fake D1. Covers the first import into an empty registry,
+// AIR-527 (ADR 0170): GET /api/admin/identity-work over a fake R2 and a fake D1. Covers leftover registry reads,
 // unindexed archives, registry orphans, registry_stale, oversized and unreadable documents, a truncated listing, admission proof by
 // archive AND short code, per-archive paging with one candidate document per request, stale_cursor / stale_pin, lane order with the Limbo
 // lanes, and the read-only boundary: no put, no delete, one delimiter list, only SELECT statements, no outbound request.
@@ -58,11 +58,11 @@ context.__stub = {
 };
 vm.runInContext(`
 var adminLimboLoad = (env, hasPin) => __stub.load(env, hasPin);
-var limboEvaluate = (snapshot, nowMs) => ({now: nowMs, scope: {coverage: {films: 'partial'}, subjects: {films: [1, 2], observations: [1]}}});
+var limboEvaluateItems = (snapshot, nowMs) => ({summary: {now: nowMs, coverage: {films: 'partial'}, filmsObserved: 2, observationsObserved: 1}, items: __stub.items(nowMs)});
 var limboIndexReadable = index => ['fresh', 'stale'].includes(index?.state);
 var limboEncodePin = () => __stub.pin();
 var limboObservationCoverage = () => ({available: true, state: 'fresh', complete: false});
-var LimboInventory = {limboItems: health => __stub.items(health.now)};
+var LimboInventory = {};
 var FilmPersonAuthority = {database: env => env.DB, many: (db, sql, params) => db.rows(sql, params)};
 `, context);
 vm.runInContext(scoped('src/domain/identity-work-inventory.js', 'IdentityWorkInventory'), context);
@@ -106,7 +106,7 @@ assert.equal(tally.gets.length + tally.lists.length, 0, 'a refused query reads n
   assert.equal(result.body.coverage.film, undefined, 'a lane that was not asked for has no coverage entry');
 }
 
-// ---- the first new import into an empty registry (through the real writer hook), then a read ----
+// ---- a candidate write no longer creates the retired registry; the archive is listed unindexed ----
 reset();
 await Candidates.registerCandidates({BUCKET: {...bucket, put: async (key, value, options) => {const current = records.get(key); if (options?.onlyIf?.etagMatches && current?.etag !== options.onlyIf.etagMatches) return null; if (options?.onlyIf?.etagDoesNotMatch === '*' && current) return null; const etag = 'w' + (++version); records.set(key, {text: value, etag}); return {etag};}}}, {sha: SHA.A, generatedAt: iso(11), chunk: 0, rows: [{code: 'Aa1', disposition: 'pending', reason: null, rating: 4, name: 'First', year: 2020}]});
 {
@@ -114,9 +114,11 @@ await Candidates.registerCandidates({BUCKET: {...bucket, put: async (key, value,
   const result = await lbc();
   assert.equal(result.status, 200);
   const lane = result.body.coverage.letterboxd_rated_candidate;
+  assert.equal(records.has(REGISTRY), false, 'candidate writers do not create letterboxd/imports/registry.json');
   assert.deepEqual(result.body.rows.map(row => row.key), ['lbc:' + SHA.A + ':Aa1']);
-  assert.deepEqual([lane.enumeration.state, lane.enumeration.registered, lane.enumeration.listed, lane.enumeration.unindexed], ['complete', 1, 1, 0]);
-  assert.deepEqual([lane.page.state, lane.page.indexed, lane.page.archiveSha256, lane.counts.byStatus.pending, lane.counts.state], ['read_whole', true, SHA.A, 1, 'estimate']);
+  assert.deepEqual([lane.enumeration.state, lane.enumeration.registered, lane.enumeration.listed, lane.enumeration.unindexed], ['partial', 0, 1, 1]);
+  assert.deepEqual([lane.page.state, lane.page.indexed, lane.page.archiveSha256], ['read_whole', false, SHA.A]);
+  assert.equal(lane.counts.state, 'absent');
   assert.equal(lane.page.documentEtag, records.get(docKey(SHA.A)).etag);
   assert.equal(result.body.nextCursor, null);
   assert.equal(docReads().length, 1);

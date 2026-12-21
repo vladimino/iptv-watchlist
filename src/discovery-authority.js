@@ -12,11 +12,18 @@ import {planDomainEvidence,domainEvidenceStatements,readWriter,WRITER_ACTIVE_SQL
 import {historyFence,openFence,readFenceStatus} from './identity-evidence-fence.js';
 import {planOwnerEvidence,ownerFenceStatements,OWNER_WRITER} from './discovery-owner-evidence.js';
 import {slotEligibility,slotScanConfirmation,decisionAnchor,slotMinutes,revalidationPlan,revalidatedDecision,REVALIDATION_LIMIT as SLOT_REVALIDATION_LIMIT} from './domain/slot-evidence.js';
+import {createGateReuse,peekSchemaFact,rememberSchemaFact} from './film-person-authority.js';
 export const planRevalidation=revalidationPlan;
 export const REVALIDATION_LIMIT=SLOT_REVALIDATION_LIMIT;
 export const decisionAfterRevalidation=revalidatedDecision;
 const TABLES=['discovery_authority','discovery_cas','discovery_transfer','discovery_lease','discovery_continuation','discovery_status','discovery_checkpoint','discovery_workflow','discovery_observation','discovery_observation_show','discovery_decision','discovery_decision_history','discovery_admission','discovery_segment','discovery_score','discovery_intent'];
 export const DISCOVERY_TABLES=TABLES;
+export const DISCOVERY_INVENTORY_SQL="SELECT CASE WHEN name='published_epg_authority' THEN 'col:finalized_run_id' ELSE name END AS name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window' OR (name='published_epg_authority' AND sql LIKE '%finalized_run_id%'))";
+const NO_SUCH_TABLE=/no such table/i;
+const NO_SUCH_COLUMN=/no such column/i;
+const SIBLINGS=TABLES.filter(name=>name!=='discovery_authority'&&name!=='discovery_transfer');
+// Sibling LIMIT 1 probes prove the sixteen Discovery tables without scanning sqlite_master. A missing sibling throws `no such table` and inventories.
+const MARKER_SQL='SELECT mode, cutover, programme_run_id AS programmeRunId, generation, published_programme_run_id AS publishedProgrammeRunId, (SELECT state FROM discovery_transfer WHERE id=1) AS transferState, (SELECT batches FROM discovery_transfer WHERE id=1) AS transferBatches'+SIBLINGS.map((name,i)=>', (SELECT 1 FROM '+name+' LIMIT 1) AS s'+i).join('')+' FROM discovery_authority WHERE id=1';
 const FENCE_SQL='UPDATE discovery_cas SET ok=changes() WHERE id=1';
 // AIR-687: recognises (never builds) the generation fence statement of a batch; it is a pattern, not a generation bump.
 const GENERATION_FENCE_PATTERN=/^UPDATE discovery_authority SET generation\s*=\s*generation\+1 WHERE id=1 AND mode='d1' AND cutover='open' AND generation=\?/;
@@ -262,6 +269,7 @@ function closed(){return {ready:false,held:false,tables:false,windowTable:false,
 export async function readFilmAdmission(env,tmdbId){
  const id=String(tmdbId);
  if(!/^[1-9]\d{0,11}$/.test(id))throw failed('discovery_conflict');
+ env=withReadSchemaScope(env);
  const opened=await readAuthority(env);
  if(!opened.ready)return {handled:false};
  let sealing=false;
@@ -273,7 +281,7 @@ export async function readFilmAdmission(env,tmdbId){
  let rows;
  try{rows=await many(database(env),"SELECT film_id, payload_json, canonical_identity, tmdb_id, state FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=? ORDER BY film_id",[id]);}
  catch(error){throw error?.code?error:failed('discovery_unavailable',error);}
- const closedGate=await readAuthority(env);
+ const closedGate=await readFenceState(env);
  closeReadFence(opened,closedGate,{sealing,generationFence:false});
  const records=[];
  for(const row of rows){
@@ -287,14 +295,44 @@ export async function readFilmAdmission(env,tmdbId){
 // 20 films must not fail because an unrelated Discovery chunk moved the generation between two statements. It fails closed like
 // `routeRead` for a held cutover or a catalog/decision load in progress; `{handled:false}` means "not D1 authority" (R2 serves).
 export const ADMISSION_IDS_PER_QUERY=80;
-// The close of a by-id read needs only the fields `closeReadFence` compares, so it is one statement (a full `readAuthority` is several round trips and a start reads by id more than once). It keeps the
-// ADR 0162 refusal of a marker that is not d1/open.
+// The close of a catalog or by-id read needs only the fields `closeReadFence` compares, so it is one statement (a full
+// `readAuthority` is MARKER_SQL with a LIMIT 1 probe per sibling table). After a Finds title-witness UNION ALL (~15k
+// `json_valid` rows, ~9.5 s) that sibling pin is refused as `discovery_unavailable` even though the snapshot succeeded.
+// Opening `readAuthority` already proved the tables. ADR 0162 still refuses a marker that is not d1/open.
+const FENCE_STATE_SQL='SELECT a.mode AS mode, a.cutover AS cutover, a.programme_run_id AS programmeRunId, a.generation AS generation, t.state AS transfer, t.batches AS transferBatches FROM discovery_authority a JOIN discovery_transfer t ON t.id=1 WHERE a.id=1';
 async function readFenceState(env){
  let row;
- try{row=await one(database(env),'SELECT a.mode AS mode, a.cutover AS cutover, a.programme_run_id AS programmeRunId, t.state AS transfer, t.batches AS transferBatches FROM discovery_authority a JOIN discovery_transfer t ON t.id=1 WHERE a.id=1');}
+ try{row=await one(database(env),FENCE_STATE_SQL);}
  catch(error){throw failed('discovery_unavailable',error);}
  if(!row||row.mode!=='d1'||row.cutover!=='open'||!['idle','loading','committed'].includes(row.transfer))throw failed('discovery_unavailable');
- return {ready:true,programmeRunId:row.programmeRunId??null,transfer:row.transfer,transferBatches:Number(row.transferBatches)};
+ return {ready:true,programmeRunId:row.programmeRunId??null,generation:Number(row.generation),transfer:row.transfer,transferBatches:Number(row.transferBatches)};
+}
+// AIR-746: the stored records of the named current admissions for a caller that holds the Discovery lease (the resolver chunk reads a projection of the catalog and then a few Films in full).
+// The statement carries the fence of the writes next to the rows: `lease_ok` is the lease check of `fence()` (the lease row names this lease and has not expired) and `gate_ok` is the gate
+// of every admission write (`ADMISSION_FENCE_SQL`: authority `d1`/`open`, the programme of the lease, no catalog load in progress). A lease that was lost is the typed `discovery_lease`, a gate that moved is
+// the typed `discovery_fence`, and a Film the caller knows but this read does not return is the caller's `discovery_fence` too, never an absence it may settle. No authority or transfer statement is read apart from that.
+// Why that is the whole fence: every writer of `discovery_admission` (`upsertAdmissions`, `replaceCatalog`, `supersedeAdmissions`, `applyPosters`, `ownerPolicyExclude`) fences on `fence()`, so it must hold
+// the one lease row, and a lease id never returns to that row once another holder took it; a chunk whose lease is current at its write has therefore seen no other writer since it took the lease.
+// Each row passes the identity check of the whole-catalog read. `readAdmissionsById` above stays the reader for a caller without a lease; it costs about five statements more.
+export async function readAdmissionRecords(env,ids,context={}){
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ const wanted=[...new Set((ids||[]).map(String).filter(Boolean))];
+ const films=new Map();
+ const fenceSql=", EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>?) AS lease_ok, EXISTS (SELECT 1 FROM discovery_authority WHERE id=1 AND mode='d1' AND cutover='open'"+ADMISSION_FENCE_SQL+") AS gate_ok";
+ for(let at=0;at<wanted.length;at+=ADMISSION_IDS_PER_QUERY){
+  const slice=wanted.slice(at,at+ADMISSION_IDS_PER_QUERY);
+  const rows=await many(database(env),"SELECT film_id, payload_json, canonical_identity, tmdb_id"+fenceSql+" FROM discovery_admission WHERE state='current' AND film_id IN ("+slice.map(()=>'?').join(',')+')',[lease.id,nowMs(),...slice]);
+  for(const row of rows){
+   if(!Number(row.lease_ok))throw failed('discovery_lease');
+   if(!Number(row.gate_ok))throw failed('discovery_fence');
+   let film;try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
+   row.payload_json=null;
+   if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
+   films.set(String(row.film_id),film);
+  }
+ }
+ return films;
 }
 export async function readAdmissionsById(env,ids){
  const wanted=[...new Set((ids||[]).map(String).filter(Boolean))];
@@ -466,7 +504,49 @@ export async function readDiscoveryGates(env,now=nowMs()){
  return out;
 }
 
-export async function readAuthority(env){
+// AIR-849 (ADR 0248 decision 6, review P1.4): the published-EPG pin an availability correction must re-check at commit: the exact pinned run and generation the
+// owner correction's fenced decision was addressed to, read before that batch. Null when the published marker is not `d1`/`open` with a pinned run (or unreadable).
+export async function readPublishedPin(env){
+ try{
+  const row=await one(database(env),"SELECT programme_run_id AS programmeRunId, generation FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
+  return row&&typeof row.programmeRunId==='string'&&row.programmeRunId.length>0&&Number.isSafeInteger(Number(row.generation))?{programmeRunId:row.programmeRunId,generation:Number(row.generation)}:null;
+ }catch{return null;}
+}
+
+function ledgerBudgetExpired(options){
+ if(Number.isFinite(options?.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
+}
+// AIR-968: a read that opens and closes the Discovery authority inventories twice. A local operation scope reuses the positive inventory for that read only. The copy is not written back onto the caller's env, so a later canonical writer still takes a fresh writer gate. Marker and transfer rows stay fresh.
+function withReadSchemaScope(env){
+ if(!env||env.gateReuse)return env;
+ return {...env,gateReuse:createGateReuse()};
+}
+function rethrowLedgerBudget(error){
+ if(error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout')throw error;
+}
+function namesFromPin(extras){
+ const names=[...TABLES];
+ if(extras.windowTable)names.push('projector_window');
+ if(extras.priorityTable)names.push(PRIORITY_TABLE);
+ if(extras.certColumn)names.push('col:finalized_run_id');
+ return names;
+}
+function servePinned(pin,names,numeric){
+ if(!pin||pin.mode!=='d1'||pin.cutover!=='open')throw failed('discovery_unavailable');
+ if(!pin.transferState||!['idle','loading','committed'].includes(pin.transferState))throw failed('discovery_unavailable');
+ const priorityTable=names.includes(PRIORITY_TABLE);
+ const certColumn=priorityTable?names.includes('col:finalized_run_id'):false;
+ return {ready:true,held:false,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:pin.mode,cutover:pin.cutover,version:numeric,generation:Number(pin.generation),programmeRunId:pin.programmeRunId??null,publishedProgrammeRunId:pin.publishedProgrammeRunId??null,transfer:pin.transferState,transferBatches:Number(pin.transferBatches)||0};
+}
+// AIR-903. Optional extras are one bound pragma_table_info SELECT (missing table/column is COUNT 0, never a sqlite_master scan).
+// `-- col:finalized_run_id` keeps the certificate probe interceptable; an unreadable probe still fails the whole gate.
+const OPTIONAL_SQL="SELECT (SELECT COUNT(*) FROM pragma_table_info('projector_window')) AS window_cols,(SELECT COUNT(*) FROM pragma_table_info('discovery_epg_priority')) AS priority_cols,(SELECT COUNT(*) FROM pragma_table_info('published_epg_authority') WHERE name='finalized_run_id') AS cert_col -- col:finalized_run_id";
+async function readOptionalFacts(db,options){
+ ledgerBudgetExpired(options);
+ const row=await one(db,OPTIONAL_SQL);
+ return {windowTable:Number(row?.window_cols)>0,priorityTable:Number(row?.priority_cols)>0,certColumn:Number(row?.cert_col)>0};
+}
+export async function readAuthority(env,options={}){
  const db=database(env);
  // ADR 0162: a missing binding, a missing schema_contract, a contract below 11 and a database without the tables are refused. Only the explicit local stand-in
  // (DISCOVERY_DB_OPTIONAL set to standin, never set by wrangler.jsonc) serves the R2 objects, and only for a domain that is not installed at all.
@@ -475,20 +555,54 @@ export async function readAuthority(env){
   if(standin)return closed();
   throw failed('discovery_unavailable');
  }
- // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
- let names;
- // ADR 0175: the certificate column is detected in the same round trip (the stored CREATE text of the table names it after the ALTER), so the gate read costs no extra D1 call.
- try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'discovery\\_%' ESCAPE '\\' OR name='projector_window') UNION ALL SELECT 'col:finalized_run_id' FROM sqlite_master WHERE type='table' AND name='published_epg_authority' AND sql LIKE '%finalized_run_id%'")).map(row=>row.name);}
- catch(error){throw failed('discovery_unavailable',error);}
+ // AIR-968: a complete installed schema and a contract at 11 or later only move FORWARD. Inside an operation-scoped `env.gateReuse` that positive answer is reused for the scope TTL; absent, partial, unknown or failing answers keep nothing. The marker and transfer rows below stay fresh.
+ // AIR-903. Producer pins through this function on every Discovery tick. sqlite_master LIKE 'discovery_%' scans the whole catalogue (~1000 rows_read) and fills the 10s window so a Finds GET bound Watchlist pin is refused as watchlist_unavailable. The installed production pin is one bound SELECT (authority PK, transfer fields, LIMIT 1 on each sibling) plus one pragma_table_info extras SELECT and schema_contract. sqlite_master inventories only on `no such table`.
+ let names,numeric;
+ const reused=peekSchemaFact(env,'discovery_schema');
+ if(reused&&reused.installed===true&&Number.isFinite(reused.version)&&reused.version>=11&&Array.isArray(reused.names)){
+  names=reused.names;
+  numeric=reused.version;
+  ledgerBudgetExpired(options);
+  let pin;
+  try{pin=await one(db,MARKER_SQL);}
+  catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
+  ledgerBudgetExpired(options);
+  return servePinned(pin,names,numeric);
+ }
+ try{
+  ledgerBudgetExpired(options);
+  const pin=await one(db,MARKER_SQL);
+  ledgerBudgetExpired(options);
+  const extras=await readOptionalFacts(db,options);
+  ledgerBudgetExpired(options);
+  let version;
+  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+  catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
+  numeric=Number(version);
+  if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
+  names=namesFromPin(extras);
+  rememberSchemaFact(env,'discovery_schema',{installed:true,version:numeric,names:[...names]});
+  return servePinned(pin,names,numeric);
+ }catch(error){
+  rethrowLedgerBudget(error);
+  if(error?.code==='discovery_unavailable')throw error;
+  if(!NO_SUCH_TABLE.test(String(error?.message||error?.cause?.message||error)))throw failed('discovery_unavailable',error);
+ }
+ // The tables are inventoried only when a Discovery table is absent, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
+ ledgerBudgetExpired(options);
+ try{names=(await many(db,DISCOVERY_INVENTORY_SQL)).map(row=>row.name);}
+ catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
  const installed=TABLES.every(name=>names.includes(name));
  if(!installed&&names.some(name=>name.startsWith('discovery_')))throw failed('discovery_unavailable');
  let version;
+ ledgerBudgetExpired(options);
  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
  catch(error){
-  if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return closed();
+  rethrowLedgerBudget(error);
+  if(!installed&&standin&&NO_SUCH_TABLE.test(String(error?.message||error)))return closed();
   throw failed('discovery_unavailable',error);
  }
- const numeric=Number(version);
+ numeric=Number(version);
  if(!installed){
   if(!standin)throw failed('discovery_unavailable');
   if(!Number.isFinite(numeric))return {...closed(),version:null};
@@ -497,19 +611,19 @@ export async function readAuthority(env){
   return {...closed(),version:numeric};
  }
  if(!Number.isFinite(numeric)||numeric<11)throw failed('discovery_unavailable');
+ rememberSchemaFact(env,'discovery_schema',{installed:true,version:numeric,names:[...names]});
  let row,transfer;
+ ledgerBudgetExpired(options);
  try{
   row=await one(db,'SELECT mode, cutover, programme_run_id AS programmeRunId, generation, published_programme_run_id AS publishedProgrammeRunId FROM discovery_authority WHERE id=1');
+  ledgerBudgetExpired(options);
   transfer=await one(db,'SELECT state, batches FROM discovery_transfer WHERE id=1');
- }catch(error){throw failed('discovery_unavailable',error);}
- // ADR 0162: only mode d1 with cutover open is served. A marker in mode r2 (the migration inserts it) or with cutover held is refused, never read as the R2 objects.
+ }catch(error){rethrowLedgerBudget(error);throw failed('discovery_unavailable',error);}
  if(!row||row.mode!=='d1'||row.cutover!=='open')throw failed('discovery_unavailable');
  if(!transfer||!['idle','loading','committed'].includes(transfer.state))throw failed('discovery_unavailable');
- const ready=true,held=false;
- // ADR 0175: `true` the certificate column is present, `false` it is verified absent (today's behaviour). An unreadable inventory is the existing `discovery_unavailable` above.
  const priorityTable=names.includes(PRIORITY_TABLE);
  const certColumn=priorityTable?names.includes('col:finalized_run_id'):false;
- return {ready,held,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:row.mode,cutover:row.cutover,version:numeric,generation:Number(row.generation),programmeRunId:row.programmeRunId??null,publishedProgrammeRunId:row.publishedProgrammeRunId??null,transfer:transfer.state,transferBatches:Number(transfer.batches)||0};
+ return {ready:true,held:false,tables:true,windowTable:names.includes('projector_window'),priorityTable,certColumn,mode:row.mode,cutover:row.cutover,version:numeric,generation:Number(row.generation),programmeRunId:row.programmeRunId??null,publishedProgrammeRunId:row.publishedProgrammeRunId??null,transfer:transfer.state,transferBatches:Number(transfer.batches)||0};
 }
 
 function assertOpen(gate){
@@ -554,6 +668,7 @@ export async function loadingIsLedgerSeal(env){
 // every payload whole; a projection that answers `undefined` leaves that film out (AIR-586); without it the catalog is the stored payloads, as before.
 export async function routeRead(env,key,options=null){
  if(!ownsKey(key))return {handled:false};
+ env=withReadSchemaScope(env);
  const opened=await readAuthority(env);
  if(!opened.ready)return {handled:false};
  let sealing=false;
@@ -564,7 +679,7 @@ export async function routeRead(env,key,options=null){
  const requested=generationRequest(key);
  if(sealing&&requested&&requested!==opened.programmeRunId)return {handled:true,value:null,transfer:'loading'};
  const value=await readKey(env,key,opened,options);
- const closedGate=await readAuthority(env);
+ const closedGate=await readFenceState(env);
  // A seal moves the generation with every batch; that does not touch these keys, so a sealing read is stable while the
  // authority, the programme and the loading state hold, and a finished or restarted seal fails the read.
  if(sealing){
@@ -580,7 +695,7 @@ async function readKey(env,key,gate,options=null){
  if(requested&&requested!==gate.programmeRunId)return null;
  if(key==='epg/discovery-resolution.json')return readDecisions(env,gate);
  if(key==='epg/discovered-films.json'||requested&&key.endsWith('discovered-films.json'))return readCatalog(env,gate,options);
- if(key==='epg/discovery-latest.json'||requested&&key.endsWith('discovery-latest.json'))return readLedger(env,gate);
+ if(key==='epg/discovery-latest.json'||requested&&key.endsWith('discovery-latest.json'))return readLedger(env,gate,options);
  if(key==='epg/discovery-status.json')return readPayload(env,'discovery_status');
  if(key==='epg/discovery-score-preview.json')return readScores(env,gate);
  if(key==='epg/resolver-continuation.json')return (await readContinuation(env)).record;
@@ -928,9 +1043,12 @@ export async function ingestLedger(env,spec){
  }catch(error){throw error.code?error:failed('discovery_unavailable',error);}
  return {handled:true,items:count};
 }
-async function ledgerArchive(env){
+async function ledgerArchive(env,options={}){
+ ledgerBudgetExpired(options);
  const archive=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE residence=\'archive\' AND observation_key NOT IN (SELECT observation_key FROM discovery_observation WHERE residence=\'active\')');
+ ledgerBudgetExpired(options);
  const unreferenced=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE residence=\'unreferenced\'');
+ ledgerBudgetExpired(options);
  const segments=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_segment WHERE residence=\'archive\'');
  // These are D1 rows only. The immutable archive lives in R2 segments and may never have been imported, so a zero here is not an
  // empty archive: the counts are named for what they are and never stand for the archive as a whole.
@@ -942,12 +1060,14 @@ async function ledgerArchive(env){
 const LEDGER_MODE_UNPROVEN='unknown';
 // The completed seal of a generation: which R2 document was sealed, its etag, and the byte offset just past its last item. One read,
 // no authority gate (the caller already holds a consistent read of the ledger); null when the table or the row is not there.
-export async function sealSource(env){
+export async function sealSource(env,options={}){
  const db=database(env);
  if(!db)return null;
  let row;
+ ledgerBudgetExpired(options);
  try{row=await one(db,'SELECT programme_run_id, source_key, source_etag, item_total, cursor_items, cursor_bytes, phase FROM discovery_seal WHERE id=1');}
  catch(error){
+  rethrowLedgerBudget(error);
   if(/no such table/i.test(String(error?.message||error)))return null;
   throw failed('discovery_unavailable',error);
  }
@@ -984,12 +1104,14 @@ async function loadPageDecisions(env,after,lastKey,pageKeys){
  }
  return decisions;
 }
-async function visitActivePage(env,after,limit,visit){
+async function visitActivePage(env,after,limit,visit,options){
  const rows=await many(database(env),'SELECT observation_key, payload_json FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key>? ORDER BY observation_key LIMIT ?',[after,limit]);
  if(!rows.length)return {after,count:0};
  const lastKey=rows[rows.length-1].observation_key;
  const pageKeys=pageKeySet(rows);
+ ledgerBudgetExpired(options);
  const shows=await loadPageShows(env,after,lastKey,pageKeys);
+ ledgerBudgetExpired(options);
  const decisions=await loadPageDecisions(env,after,lastKey,pageKeys);
  for(const row of rows)await visit(observationFromRow(row,shows.get(row.observation_key)||[]),decisions.get(row.observation_key)||null);
  return {after:lastKey,count:rows.length};
@@ -999,34 +1121,48 @@ async function visitActivePage(env,after,limit,visit){
 // page are a two-bind key range, then filtered to the page keys, so a query
 // stays at or under BIND_CAP (D1's 100 bound parameters). READ_CAP stays the
 // bound for a whole-document read; this walk is not that read and does not raise it.
-export async function streamActiveLedger(env,visit){
- const opened=await readAuthority(env);
+export async function streamActiveLedger(env,visit,options={}){
+ ledgerBudgetExpired(options);
+ env=withReadSchemaScope(env);
+ const opened=await readAuthority(env,options);
  if(!opened.ready)return {handled:false};
  if(opened.transfer==='loading')throw failed('discovery_incomplete');
+ ledgerBudgetExpired(options);
  const counted=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\'');
  const itemCount=Number(counted?.n||0);
- const archive=await ledgerArchive(env);
+ ledgerBudgetExpired(options);
+ const archive=await ledgerArchive(env,options);
  let after='';
  for(;;){
-  const page=await visitActivePage(env,after,LEDGER_PAGE,visit);
+  // The deadline stops the next storage call. A query already sent to D1 is not cancelled. A partial page is not returned as a complete count.
+  ledgerBudgetExpired(options);
+  const page=await visitActivePage(env,after,LEDGER_PAGE,visit,options);
   if(!page.count)break;
   after=page.after;
   if(page.count<LEDGER_PAGE)break;
  }
- const closedGate=await readAuthority(env);
+ ledgerBudgetExpired(options);
+ const closedGate=await readAuthority(env,options);
  if(!closedGate.ready||closedGate.generation!==opened.generation||closedGate.programmeRunId!==opened.programmeRunId||closedGate.transfer==='loading')throw failed('discovery_fence');
  return {handled:true,programmeRunId:opened.programmeRunId,itemCount,ledgerMode:opened.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive};
 }
-async function readLedger(env,gate){
+// AIR-746. `options.descriptor` is the paged chunk's request: it needs the ledger's size, never its rows. It gets the descriptor the reader gives above READ_CAP
+// whatever the size, so the 13.9k observations and their 25.9k show rows are not materialized (about 28 MB of live heap beside the chunk's own state) only to be dropped.
+// AIR-946 O4a. The archive counts are status facts. A read skips them only when the caller passes `archiveCounts:false`: the resolver preflight, or a caller that does not read `archive`. That holds for a descriptor, a ledger above READ_CAP and a whole-document read alike. Without the option every read still counts, and so does the status walk (`streamActiveLedger`). A skipped answer is null, never a fabricated zero. The gate, the fences, the rows and their parsing, and so their errors, are the same either way; only the three archive statements are left out (an error from one of those statements is deliberately not observed).
+async function readLedger(env,gate,options=null){
  const counted=await one(database(env),'SELECT COUNT(*) AS n FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\'');
  const itemCount=Number(counted?.n||0);
- if(itemCount>READ_CAP)return {programmeRunId:gate.programmeRunId,paged:true,itemCount,items:null,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:await ledgerArchive(env)};
+ const skipArchive=options?.archiveCounts===false;
+ if(itemCount>READ_CAP||options?.descriptor===true){
+  const archive=skipArchive?null:await ledgerArchive(env);
+  return {programmeRunId:gate.programmeRunId,paged:true,itemCount,items:null,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive};
+ }
  const rows=await many(database(env),'SELECT observation_key, payload_json, evidence_key, seen_in_latest, last_seen_at, last_airing, confirmed_tmdb_id FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' ORDER BY observation_key');
  const showRows=await many(database(env),'SELECT observation_key, ordinal, channel_id, channel, start_ms, end_ms FROM discovery_observation_show WHERE source_key=\'active\' ORDER BY observation_key, ordinal');
  const shows=new Map();
  for(const show of showRows){const list=shows.get(show.observation_key)||[];list.push({channelId:show.channel_id,channel:show.channel,start:show.start_ms,end:show.end_ms});shows.set(show.observation_key,list);}
  const items=rows.map(row=>observationFromRow(row,shows.get(row.observation_key)||[]));
- return {programmeRunId:gate.programmeRunId,items,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:await ledgerArchive(env)};
+ return {programmeRunId:gate.programmeRunId,items,ledgerMode:gate.programmeRunId?LEDGER_MODE_UNPROVEN:null,archive:skipArchive?null:await ledgerArchive(env)};
 }
 function observationFromRow(row,shows){
  let payload;try{payload=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
@@ -1535,6 +1671,14 @@ export async function replaceCatalog(env,films,context={}){
 // the lease and generation fence, and it lands only if the stored decision is still the one the chunk read (`previous`,
 // or none): a decision the owner changed in the meantime wins and the chunk skips that key. A batch that fails is
 // diagnosed from the stored rows, so a write that landed and lost its response counts as written, not as a conflict.
+// AIR-952: a settlement read that fails after a rejected commit (the next read after a resource failure, for example) would replace the commit's own exception with the read's. The first exception stays reachable,
+// in memory only and not enumerable, as `firstError`; only the Workflow's failure log reads it (a fixed-vocabulary fingerprint, never its text). Settlement, fence, retry and recovery do not read it.
+export function keepFirstFailure(secondary,first){
+ try{
+  if(secondary&&typeof secondary==='object'&&first&&secondary!==first&&secondary.cause!==first&&!Object.prototype.hasOwnProperty.call(secondary,'firstError'))Object.defineProperty(secondary,'firstError',{value:first,enumerable:false,configurable:true});
+ }catch{}
+ return secondary;
+}
 export const DECISION_DELTA_CAP=64;
 export async function writeDecisionDelta(env,changes,context={}){
  const lease=context.lease||leaseOf(env);
@@ -1573,15 +1717,17 @@ export async function writeDecisionDelta(env,changes,context={}){
    gate={...gate,generation};
    written.push(key);
   }catch(error){
-   const after=await readAuthority(env);
-   assertOpen(after);
-   const stored=await one(db,'SELECT decision_hash FROM discovery_decision WHERE observation_key=?',[key]);
-   if(stored?.decision_hash===hash){gate=after;written.push(key);continue;}
-   const observation=await one(db,'SELECT evidence_key FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=?',[key]);
-   if(!observation){gate=after;skipped.push({key,reason:'observation_gone'});continue;}
-   if(evidence!=null&&observation.evidence_key!=null&&observation.evidence_key!==evidence){gate=after;skipped.push({key,reason:'evidence_changed'});continue;}
-   if((stored?.decision_hash??null)!==expected){gate=after;skipped.push({key,reason:'conflict'});continue;}
-   throw error.code?error:failed('discovery_unavailable',error);
+   try{
+     const after=await readAuthority(env);
+     assertOpen(after);
+     const stored=await one(db,'SELECT decision_hash FROM discovery_decision WHERE observation_key=?',[key]);
+     if(stored?.decision_hash===hash){gate=after;written.push(key);continue;}
+     const observation=await one(db,'SELECT evidence_key FROM discovery_observation WHERE source_key=\'active\' AND residence=\'active\' AND observation_key=?',[key]);
+     if(!observation){gate=after;skipped.push({key,reason:'observation_gone'});continue;}
+     if(evidence!=null&&observation.evidence_key!=null&&observation.evidence_key!==evidence){gate=after;skipped.push({key,reason:'evidence_changed'});continue;}
+     if((stored?.decision_hash??null)!==expected){gate=after;skipped.push({key,reason:'conflict'});continue;}
+     throw error.code?error:failed('discovery_unavailable',error);
+   }catch(secondary){throw keepFirstFailure(secondary,error);}
   }
  }
  return {written,skipped};
@@ -1592,8 +1738,70 @@ export async function writeDecisionDelta(env,changes,context={}){
 // catalog id `tmdb_<id>` with a current admission); and no row of any Film holds the slot. The coordinates are copied from the observation's slot row. The batch runs under the
 // Discovery lease and fence: it moves `discovery_authority.generation` and never the published generation, the document or the members.
 export const SLOT_INSERT_SQL="INSERT INTO published_epg_show (programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ? FROM discovery_observation o JOIN discovery_observation_show s ON s.source_key=o.source_key AND s.observation_key=o.observation_key WHERE o.source_key='active' AND o.residence='active' AND o.seen_in_latest=1 AND o.programme_run_id=? AND o.observation_key=? AND s.channel_id=? AND s.start_ms=? AND s.end_ms IS ? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open' AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_decision WHERE observation_key=? AND status='verified' AND media_kind='movie' AND tmdb_id=? AND decision_hash=? AND film_id=?) AND (EXISTS (SELECT 1 FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id=?) OR (?=('tmdb_'||?) AND EXISTS (SELECT 1 FROM discovery_admission WHERE film_id=? AND media_kind='movie' AND tmdb_id=? AND state='current'))) AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY published_epg_show_by_generation WHERE programme_run_id=? AND channel_id=? AND start_ms=?)";
+// AIR-846 / ADR 0248 decisions 2, 4 and 12. The same guarded statement, writing the typed source references `source_lid` and `source_tmdb` after `match_reason`. It is used ONLY when
+// the Worker setting `AVAILABILITY_SOURCE_REFS` is `on` AND the additive columns of the staged availability-source-refs migration are present; otherwise `SLOT_INSERT_SQL` is sent byte for byte. Every guard, the slot
+// address, the uniqueness and the decision hash are the same text. `source_tmdb` is the verified decision's TMDB id; `source_lid` is set only when the row is assigned to a programme
+// member (whose `film_id` is its Letterboxd id). `canonical_film_id` is never written here (binding is E1b), and a Film test is not widened here.
+const SLOT_INSERT_HEAD="(programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ? FROM";
+export const SLOT_INSERT_REFS_SQL=SLOT_INSERT_SQL.replace(SLOT_INSERT_HEAD,"(programme_run_id, film_id, channel_id, start_ms, end_ms, channel, epg_title, basis, match_reason, source_lid, source_tmdb) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ? FROM");
+export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
+// AIR-846 (review P1): `source_lid` is a typed Letterboxd id, never a membership fact. It is set only when the assigned Film's id is a member id of the Letterboxd grammar (the same rule as
+// `memberSourceRefs` of `src/published-epg.js`: alphanumeric, so `tmdb_<n>` and any other id with a separator is never a LID); otherwise it stays NULL and only `source_tmdb` is recorded.
+export const SOURCE_LID_GRAMMAR=/^[A-Za-z0-9]+$/;
+const evidencedLid=(isMember,film)=>isMember&&SOURCE_LID_GRAMMAR.test(String(film))?String(film):null;
+async function sourceRefsActive(env,db){
+ if(env?.AVAILABILITY_SOURCE_REFS!=='on')return false;
+ return Number((await one(db,SOURCE_REFS_PROBE_SQL))?.n)===2;
+}
+// AIR-848 / ADR 0248 decisions 3, 4, 5 and 12. Two separate things, never one predicate:
+//  1. ELIGIBILITY (decisions 3 and 4), decided when the verified decision's references are RESOLVED: while the setting is `on`, the columns are present and the binding module is in scope, a verified decision
+//     is assignable exactly when the shared resolver settles its references (the verified TMDB id, and the member Letterboxd id when the Film is a programme member) to ONE canonical Film. The legacy Film-record test
+//     (a programme member, or a `tmdb_<n>` catalog id with a current admission) is NOT an alternative authority there; it stays only on the off / absent-schema / absent-module path, byte for byte.
+//  2. ATTACHMENT (decision 5), decided inside the statement: `canonical_film_id = CASE WHEN every capture of the plan still passes its full guard THEN survivor ELSE NULL`. The guard is NOT in the WHERE: an identity that
+//     moved between the resolution and the write writes the row with NULL (the binder attaches it later), it never loses the slot and never aborts the batch.
+// The stored row keeps the LEGACY STORAGE KEY contract (`storageKey`: the member Letterboxd id, else `tmdb_<n>`); the decision's own `film_id` is only what the decision guard compares. The binding module is bundled AFTER
+// this one, so it is reached late (`availabilityBindingApi()` in the Worker, `context.availabilityBinding` offline) and never at module evaluation.
+const FILM_TEST_CLAUSE="AND (EXISTS (SELECT 1 FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id=?) OR (?=('tmdb_'||?) AND EXISTS (SELECT 1 FROM discovery_admission WHERE film_id=? AND media_kind='movie' AND tmdb_id=? AND state='current'))) AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY";
+const boundSqlMemo=new WeakMap();
+export function boundSlotInsertSql(binding){
+ let sql=boundSqlMemo.get(binding);
+ if(sql)return sql;
+ const refsHead="source_lid, source_tmdb) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ? FROM";
+ if(SLOT_INSERT_REFS_SQL.split(refsHead).length!==2||SLOT_INSERT_REFS_SQL.split(FILM_TEST_CLAUSE).length!==2)throw new Error('slot insert statement shape changed');
+ sql='WITH g(ok) AS MATERIALIZED (SELECT CASE WHEN '+binding.singlePlanValiditySql('?')+' THEN 1 ELSE 0 END) '
+  +SLOT_INSERT_REFS_SQL
+   .replace(refsHead,"source_lid, source_tmdb, canonical_film_id) SELECT ?, ?, s.channel_id, s.start_ms, s.end_ms, s.channel, NULL, 'discovery', ?, ?, ?, CASE WHEN (SELECT ok FROM g)=1 THEN ? ELSE NULL END FROM")
+   .replace(FILM_TEST_CLAUSE,"AND NOT EXISTS (SELECT 1 FROM published_epg_show INDEXED BY");
+ boundSqlMemo.set(binding,sql);
+ return sql;
+}
+const bindingOf=context=>context?.availabilityBinding||(typeof availabilityBindingApi==='function'?availabilityBindingApi():null);
+// The reference tuple of an assigned row: the Letterboxd id only for a programme member, the verified TMDB id always.
+export const slotTuple=(isMember,film,tmdb)=>({lid:evidencedLid(isMember,film),tmdb:String(tmdb)});
+// The legacy storage key of the row: the member's Letterboxd id, else `tmdb_<n>` (never the decision's film id when that is neither).
+export const storageKeyOf=(isMember,film,tmdb)=>isMember?String(film):'tmdb_'+String(tmdb);
+// The ACTUAL bound slot statement (SQL plus its real parameters) is measured by `slotStatementFits` before it is submitted.
+async function resolveSlotTuples(env,binding,tuples){
+ const out=new Map();
+ if(!binding||!tuples.length)return out;
+ try{
+  const {attached}=await binding.resolveAttachments(env,tuples);
+  for(const item of attached){
+   const plan=binding.singlePlan(item);
+   if(plan===null)continue;                                              // a plan that cannot fit alone: the tuple is not resolved, nothing oversize is ever sent
+   out.set(JSON.stringify([item.lid??null,item.tmdb??null]),{survivor:item.survivor,plan});
+  }
+ }catch{/* an unreadable resolver is no resolution, never an abort */}
+ return out;
+}
+const tupleId=tuple=>JSON.stringify([tuple.lid??null,tuple.tmdb??null]);
+// A bound slot statement is submitted only when its actual encoded size is within the cap; otherwise the slot is deferred (not written, nothing aborts, every fence unchanged) and counted `statement_deferred`.
+const slotStatementFits=(statement,refs)=>!refs?.bound||refs.binding.statementBytes(statement)<=refs.binding.ATTACH_STATEMENT_BYTES;
 const SLOT_BATCH=STATEMENT_CAP-2;
-function slotInsert(run,film,key,tmdb,hash,slot){
+// `refs.bound` (resolver-eligible rows of the active path): `film` is the STORAGE key; `refs.decisionFilm` is the decision's film id for the decision guard.
+function slotInsert(run,film,key,tmdb,hash,slot,refs=null){
+ if(refs?.bound)return [boundSlotInsertSql(refs.binding),[refs.bound.plan,run,film,key,refs.lid,tmdb,refs.bound.survivor,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,refs.decisionFilm,run,slot.channelId,slot.startMs]];
+ if(refs)return [SLOT_INSERT_REFS_SQL,[run,film,key,refs.lid,tmdb,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,film,run,film,film,tmdb,film,tmdb,run,slot.channelId,slot.startMs]];
  return [SLOT_INSERT_SQL,[run,film,key,run,key,slot.channelId,slot.startMs,slot.endMs,run,key,tmdb,hash,film,run,film,film,tmdb,film,tmdb,run,slot.channelId,slot.startMs]];
 }
 // ADR 0142 decision 4: `published_epg_member` has no TMDB column, so the link between a member and its TMDB id comes from the sealed programme document of the run.
@@ -1626,7 +1834,7 @@ export async function assignObservationSlots(env,spec,context={}){
  const lease=context.lease||leaseOf(env);
  if(!lease)throw failed('discovery_lease');
  const db=database(env),key=String(spec?.observationKey??'');
- const outcomes={assigned:0,present:0,evidence_drift:0,slot_taken:0,film_absent:0,stale_run:0,decision_changed:0,observation_inactive:0,slot_absent:0};
+ const outcomes={assigned:0,present:0,evidence_drift:0,slot_taken:0,film_absent:0,stale_run:0,decision_changed:0,observation_inactive:0,slot_absent:0,statement_deferred:0};
  const result={assigned:[],skipped:[],outcomes,reason:null};
  const stop=reason=>{result.reason=reason;return result;};
  let gate=await readAuthority(env);
@@ -1652,27 +1860,52 @@ export async function assignObservationSlots(env,spec,context={}){
  const confirmation=payload&&Array.isArray(payload.confirmedSlots)?payload:{confirmedTmdbId:observation.confirmed_tmdb_id};
  const slots=(await many(db,"SELECT channel_id, start_ms, end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key=? ORDER BY ordinal",[key])).map(item=>({channelId:item.channel_id,startMs:item.start_ms,endMs:item.end_ms}));
  const held=await heldSlotRows(db,run,key,slots);
+ // Active path (setting on, columns present, binding in scope): the typed Letterboxd id and the storage key come from the ACTUAL programme membership of the decision's film (never from the legacy sealed-TMDB match, which
+ // would drop a member's id before the shared resolver can compare both references), and duplicate detection uses that same storage key. Otherwise everything is the legacy path, byte for byte.
+ const refsOn=await sourceRefsActive(env,db);
+ const binding=refsOn?bindingOf(context):null;
+ const isMember=!!member;
+ const storage=binding?storageKeyOf(isMember,film,tmdb):film;
  const pending=[];
  for(const slot of slots){
-  if(held.get(slot.channelId+':'+slot.startMs)===film){outcomes.present++;continue;}
+  if(held.get(slot.channelId+':'+slot.startMs)===storage){outcomes.present++;continue;}
   if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'evidence_drift',minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
   pending.push(slot);
  }
  if(!pending.length)return result;
- if(!filmPresent){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
+ // ELIGIBILITY is the shared resolver's verdict alone on the active path; otherwise the legacy Film test decides, as before.
+ const tuple=slotTuple(isMember,film,tmdb);
+ const resolved=binding?(await resolveSlotTuples(env,binding,[tuple])).get(tupleId(tuple))||null:null;
+ const eligible=binding?resolved!==null:filmPresent;
+ if(!eligible){outcomes.film_absent+=pending.length;for(const slot of pending)result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'film_absent'});return stop('film_absent');}
  const hash=row.decision_hash;
- for(let index=0;index<pending.length;index+=SLOT_BATCH){
-  const group=pending.slice(index,index+SLOT_BATCH);
-  await commit(db,[
+ const refs=refsOn?{lid:tuple.lid,...(binding?{bound:resolved,binding,decisionFilm:film}:{})}:null;
+ // The ACTUAL statements (SQL plus real parameters) are built here and a slot whose statement does not fit the cap is deferred, not written.
+ const built=[],writable=[];
+ for(const slot of pending){
+  const statement=slotInsert(run,storage,key,tmdb,hash,slot,refs);
+  if(!slotStatementFits(statement,refs)){outcomes.statement_deferred++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'statement_deferred'});continue;}
+  built.push(statement);writable.push(slot);
+ }
+ const budgetStop=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
+ const timed=typeof spec.timedCommit==='function'?spec.timedCommit:write=>write();
+ const sent=[];
+ for(let index=0;index<built.length;index+=SLOT_BATCH){
+  if(budgetStop()){result.reason='stopped';return result;}
+  if(typeof spec.beforeBatch==='function')await spec.beforeBatch();
+  if(budgetStop()){result.reason='stopped';return result;}
+  await timed(()=>commit(db,[
    fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),
    [FENCE_SQL,[]],
-   ...group.map(slot=>slotInsert(run,film,key,tmdb,hash,slot)),
-  ]);
+   ...built.slice(index,index+SLOT_BATCH),
+  ]));
   gate={...gate,generation:gate.generation+1};
+  sent.push(...writable.slice(index,index+SLOT_BATCH));
  }
- const after=await heldSlotRows(db,run,key,pending);
- for(const slot of pending){
-  if(after.get(slot.channelId+':'+slot.startMs)===film){outcomes.assigned++;result.assigned.push({channelId:slot.channelId,startMs:slot.startMs});continue;}
+ if(!sent.length)return result;
+ const after=await heldSlotRows(db,run,key,sent);
+ for(const slot of sent){
+  if(after.get(slot.channelId+':'+slot.startMs)===storage){outcomes.assigned++;result.assigned.push({channelId:slot.channelId,startMs:slot.startMs});continue;}
   const holder=await one(db,'SELECT film_id FROM published_epg_show WHERE programme_run_id=? AND channel_id=? AND start_ms=?',[run,slot.channelId,slot.startMs]);
   if(holder){outcomes.slot_taken++;result.skipped.push({channelId:slot.channelId,startMs:slot.startMs,reason:'slot_taken'});continue;}
   const live=await one(db,"SELECT end_ms FROM discovery_observation_show WHERE source_key='active' AND observation_key=? AND channel_id=? AND start_ms=?",[key,slot.channelId,slot.startMs]);
@@ -1713,7 +1946,7 @@ export async function replayUnassignedSlots(env,spec={},context={}){
  const startAfter=typeof spec.after==='string'?spec.after:'';
  const stop=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
  const timed=typeof spec.timedCommit==='function'?spec.timedCommit:write=>write();
- const outcomes={assigned:0,present:0,evidence_drift:0,film_absent:0,guard_skipped:0};
+ const outcomes={assigned:0,present:0,evidence_drift:0,film_absent:0,guard_skipped:0,statement_deferred:0};
  const result={observations:0,pages:0,after:startAfter,complete:false,stale:false,outcomes,drifts:[]};
  let gate=await readAuthority(env);
  assertOpen(gate);
@@ -1736,6 +1969,13 @@ export async function replayUnassignedSlots(env,spec={},context={}){
   const members=new Set((await many(db,"SELECT film_id FROM published_epg_member WHERE programme_run_id=? AND kind='programme' AND film_id IN ("+marks(films.length)+")",[run,...films])).map(item=>String(item.film_id)));
   const admitted=new Map((await many(db,"SELECT film_id, tmdb_id FROM discovery_admission WHERE media_kind='movie' AND state='current' AND film_id IN ("+marks(films.length)+")",films)).map(item=>[String(item.film_id),String(item.tmdb_id)]));
   const sealed=members.size?await sealedMemberTmdb(db,run):null;
+  const refsOn=await sourceRefsActive(env,db);
+  const binding=refsOn?bindingOf(context):null;
+  // One resolution of the page's distinct reference tuples (shared statement budget); a tuple the resolver does not settle keeps the E1a row with no attachment.
+  const tuples=new Map();
+  // Active path: ACTUAL programme membership gives the typed Letterboxd id and the storage key (the sealed-TMDB match is the legacy test only).
+  if(binding)for(const row of rows){const tuple=slotTuple(members.has(String(row.film_id)),String(row.film_id),row.tmdb_id);tuples.set(tupleId(tuple),tuple);}
+  const resolvedTuples=await resolveSlotTuples(env,binding,[...tuples.values()]);
   const statements=[];
   for(const row of rows){
    result.observations++;
@@ -1748,8 +1988,13 @@ export async function replayUnassignedSlots(env,spec={},context={}){
    const free=freeSlots.get(key)||[];
    for(const slot of free){
     if(!slotEligibility(decision,{start:slot.startMs,end:slot.endMs},slotScanConfirmation(confirmation,{channelId:slot.channelId,start:slot.startMs})).eligible){outcomes.evidence_drift++;if(result.drifts.length<500&&Number.isFinite(slotMinutes(slot.startMs,slot.endMs)))result.drifts.push({key,minutes:slotMinutes(slot.startMs,slot.endMs)});continue;}
-    if(!filmPresent){outcomes.film_absent++;continue;}
-    statements.push(slotInsert(run,film,key,tmdb,row.decision_hash,slot));
+    // Active path: eligibility is the resolver's verdict alone and the row keeps the legacy storage key; otherwise the legacy Film test decides, as before.
+    const isMember=members.has(film),tuple=slotTuple(isMember,film,tmdb),resolved=binding?resolvedTuples.get(tupleId(tuple))||null:null;
+    if(binding?resolved===null:!filmPresent){outcomes.film_absent++;continue;}
+    const refs=refsOn?{lid:tuple.lid,...(binding?{bound:resolved,binding,decisionFilm:film}:{})}:null;
+    const statement=slotInsert(run,binding?storageKeyOf(isMember,film,tmdb):film,key,tmdb,row.decision_hash,slot,refs);
+    if(!slotStatementFits(statement,refs)){outcomes.statement_deferred++;continue;}      // the ACTUAL statement does not fit the cap: deferred, not written
+    statements.push(statement);
    }
   }
   // The reads above may have used the replay slice up: a page with rows to write that has no time left writes nothing and keeps the cursor where the page began.
@@ -1774,6 +2019,104 @@ export async function replayUnassignedSlots(env,spec={},context={}){
   if(rows.length<limit){cursor='';result.complete=true;break;}
  }
  result.after=cursor;
+ return result;
+}
+// AIR-976 / ADR 0267 decision 2. The durable, write-once mark that the pinned run has completed its own first actual Discovery replay lap. Written by the Discovery cheap pass under its lease
+// and fences, only for the run the published authority points at (`d1`, `open`) AND the run the lease and the Discovery authority are bound to, and only once: `discovery_replayed_at IS NULL` keeps the
+// first value. A repeat, an off-pin call, an uncertified run (the ADR 0175 certificate, when its column exists) or an absent column is decided by READS and writes nothing at all, not even the generation
+// fence; only the real transition runs the atomic fence batch. It never clears the mark and writes nothing else.
+export const REPLAYED_MARK_PRESENT_SQL="SELECT (SELECT COUNT(*) FROM pragma_table_info('published_epg_generation') WHERE name='discovery_replayed_at') AS mark, (SELECT COUNT(*) FROM pragma_table_info('published_epg_authority') WHERE name='finalized_run_id') AS cert";
+export const REPLAYED_STATE_SQL="SELECT g.discovery_replayed_at AS at, e.mode AS mode, e.cutover AS cutover, e.programme_run_id AS pinned, l.programme_run_id AS lease_run, a.programme_run_id AS authority_run FROM published_epg_generation g LEFT JOIN published_epg_authority e ON e.id=1 LEFT JOIN discovery_lease l ON l.id=1 LEFT JOIN discovery_authority a ON a.id=1 WHERE g.programme_run_id=?";
+export const REPLAYED_MARK_SQL="UPDATE published_epg_generation SET discovery_replayed_at=? WHERE programme_run_id=? AND discovery_replayed_at IS NULL AND programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open')";
+// The replay lap of a chunk ended for real: the end of the key space, not a resting slice, not a stale or refused pass.
+export function replayLapEnded(result){return !!result&&result.complete===true&&result.skipped!==true&&result.stale!==true&&result.refused!==true;}
+export async function markRunReplayed(env,spec={},context={}){
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ const run=spec.programmeRunId;
+ if(!run)return {marked:false,reason:'no_run'};
+ const db=database(env);
+ const probe=await one(db,REPLAYED_MARK_PRESENT_SQL);
+ if(Number(probe?.mark)!==1)return {marked:false,reason:'column_absent'};
+ const state=await one(db,REPLAYED_STATE_SQL,[run]);
+ if(!state)return {marked:false,reason:'no_run'};
+ if(state.mode!=='d1'||state.cutover!=='open'||state.pinned!==run)return {marked:false,reason:'not_pinned'};
+ if(state.lease_run!==run||state.authority_run!==run)return {marked:false,reason:'lease_run'};
+ if(Number(probe.cert)===1){
+  const cert=await one(db,'SELECT finalized_run_id AS id FROM published_epg_authority WHERE id=1');
+  if(cert?.id!==run)return {marked:false,reason:'not_certified'};
+ }
+ if(state.at)return {marked:false,reason:'already_marked',at:state.at};
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const stamp=typeof spec.at==='string'&&Number.isFinite(Date.parse(spec.at))?spec.at:new Date().toISOString();
+ await commit(db,[fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1) AND programme_run_id=?',[run]),[FENCE_SQL,[]],[REPLAYED_MARK_SQL,[stamp,run]]]);
+ const stored=await one(db,'SELECT discovery_replayed_at AS at FROM published_epg_generation WHERE programme_run_id=?',[run]);
+ return {marked:stored?.at===stamp,at:stored?.at??null,reason:stored?.at===stamp?null:'not_marked'};
+}
+// AIR-848 / ADR 0248 decisions 4, 5 and 12. The late attachment: rows the published run holds with typed references and NO canonical Film (`canonical_film_id IS NULL`) are attached when the shared resolver now settles
+// their reference tuple. It runs in the existing cheap pass on the run the published authority points at, pages by keyset over the partial unbound indexes (a TMDB phase, then a Letterboxd-only phase) and writes
+// ONLY `canonical_film_id = survivor WHERE canonical_film_id IS NULL`: never a reassignment, never an unbind (no NULL is ever written), never a slot, decision, title or Film. Each statement carries the plan of its tuple
+// and writes only while every capture of it still passes the full guard and the authority still points at the run. Inert (`inert: true`, no statement of any kind) unless the Worker setting is `on`, the staged columns are present
+// and the binding module is in scope. `after` is `tmdb:<value>` | `lid:<value>` | '' (start); `complete` means the lap ended.
+export const BIND_PAGE=16;
+export const BIND_TMDB_KEYS_SQL="SELECT source_tmdb AS ref FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND source_tmdb IS NOT NULL AND source_tmdb>? GROUP BY source_tmdb ORDER BY source_tmdb LIMIT ?";
+export const BIND_LID_KEYS_SQL="SELECT source_lid AS ref FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND source_lid IS NOT NULL AND source_tmdb IS NULL AND source_lid>? GROUP BY source_lid ORDER BY source_lid LIMIT ?";
+const bindTuplesSql=count=>"SELECT DISTINCT source_tmdb, source_lid FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND source_tmdb IS NOT NULL AND source_tmdb IN ("+marks(count)+")";
+const bindRemainingSql=(column,count)=>"SELECT COUNT(*) AS n FROM published_epg_show WHERE programme_run_id=? AND canonical_film_id IS NULL AND "+column+" IS NOT NULL"+(column==='source_lid'?" AND source_tmdb IS NULL":'')+" AND "+column+" IN ("+marks(count)+")";
+export async function bindUnattachedRows(env,spec={},context={}){
+ const result={inert:true,pages:0,tuples:0,attached:0,unattached:0,oversize:0,written:0,after:'',complete:false,stale:false};
+ const db=database(env);
+ if(!await sourceRefsActive(env,db))return result;
+ const binding=bindingOf(context);
+ if(!binding)return result;
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ result.inert=false;
+ const limit=Math.max(1,Math.min(BIND_PAGE,Number.isInteger(spec.limit)&&spec.limit>0?spec.limit:BIND_PAGE));
+ const stop=typeof spec.shouldStop==='function'?spec.shouldStop:()=>false;
+ const timed=typeof spec.timedCommit==='function'?spec.timedCommit:write=>write();
+ let gate=await readAuthority(env);
+ assertOpen(gate);
+ const published=await one(db,"SELECT programme_run_id FROM published_epg_authority WHERE id=1 AND mode='d1' AND cutover='open'");
+ const run=published?.programme_run_id??null;
+ if(!run||(spec.programmeRunId&&spec.programmeRunId!==run)){result.stale=true;result.complete=true;return result;}
+ const cursor=typeof spec.after==='string'&&/^(tmdb|lid):/.test(spec.after)?spec.after:'';
+ let phase=cursor.startsWith('lid:')?'lid':'tmdb',after=cursor?cursor.slice(cursor.indexOf(':')+1):'';
+ result.after=cursor;
+ while(!stop()){
+  if(typeof spec.beforePage==='function')await spec.beforePage({page:result.pages,after:phase+':'+after});
+  const refs=(await many(db,phase==='tmdb'?BIND_TMDB_KEYS_SQL:BIND_LID_KEYS_SQL,[run,after,limit])).map(item=>String(item.ref));
+  result.pages++;
+  if(refs.length){
+   const tuples=phase==='tmdb'
+    ?(await many(db,bindTuplesSql(refs.length),[run,...refs])).map(item=>({lid:item.source_lid==null?null:String(item.source_lid),tmdb:String(item.source_tmdb)}))
+    :refs.map(ref=>({lid:ref,tmdb:null}));
+   const column=phase==='tmdb'?'source_tmdb':'source_lid';
+   const remainingBefore=Number((await one(db,bindRemainingSql(column,refs.length),[run,...refs]))?.n||0);
+   let resolution={attached:[],unattached:tuples};
+   try{resolution=await binding.resolveAttachments(env,tuples);}catch{resolution={attached:[],unattached:tuples};}
+   result.tuples+=tuples.length;result.attached+=resolution.attached.length;result.unattached+=resolution.unattached.length;
+   // A tuple whose plan or actual statement cannot fit the byte cap alone yields no statement (the rows stay unattached); nothing oversize is ever submitted.
+   const built=resolution.attached.map(item=>binding.binderStatement(run,item));
+   result.oversize+=built.filter(statement=>statement===null).length;
+   const statements=built.filter(statement=>statement!==null);
+   if(statements.length&&stop())break;
+   for(let index=0;index<statements.length;index+=SLOT_BATCH){
+    if(stop())return{...result,after:phase+':'+after};
+    const group=statements.slice(index,index+SLOT_BATCH);
+    await timed(()=>commit(db,[fence(gate,lease,' AND programme_run_id IS (SELECT programme_run_id FROM discovery_lease WHERE id=1)'),[FENCE_SQL,[]],...group]));
+    gate={...gate,generation:gate.generation+1};
+   }
+   if(statements.length)result.written+=Math.max(0,remainingBefore-Number((await one(db,bindRemainingSql(column,refs.length),[run,...refs]))?.n||0));
+   after=refs[refs.length-1];
+  }
+  if(refs.length<limit){
+   if(phase==='tmdb'){phase='lid';after='';result.after='lid:';continue;}
+   result.after='';result.complete=true;return result;
+  }
+  result.after=phase+':'+after;
+ }
  return result;
 }
 // Admissions the chunk made or touched, in batches. Each batch is behind the lease and generation fence; a film whose
@@ -1862,6 +2205,45 @@ export async function applyPosters(env,rows,context={}){
   else status[row.filmId]=after[row.filmId]==='written'?'written':after[row.filmId]==='open'?'changed':after[row.filmId];
  }
  return {status,batches:1};
+}
+// AIR-721 (prepared single-target repair, NOT reachable from any route, tool, Workflow or Task: no caller outside tests). The one D1 writer of a Discovery title PROOF onto an existing admission. It sets `titleSource` inside the current admission payload of ONE
+// Film and nothing else, and it moves the row to a NEW generation (the invariant of every proof-changing writer, so the commit-time source fence of the localization unit sees the change). It sits behind the same lease and generation fence as every Discovery writer and
+// touches the row only while it is still `current`, a movie, the same TMDB id and canonical identity, at exactly the generation the caller read, with the same stored title and no proof yet. Statuses: `written`, `present` (the same proof is stored: a lost reply or a
+// repeat), `changed` (superseded, another identity, another generation or title, or a different proof). A second proof is never overwritten here.
+const TITLE_PROOF_UPDATE_SQL="UPDATE discovery_admission SET payload_json=json_set(payload_json,'$.titleSource',json(?)), generation=? WHERE film_id=? AND state='current' AND media_kind='movie' AND tmdb_id=? AND canonical_identity=? AND generation=? AND json_extract(payload_json,'$.title')=? AND json_extract(payload_json,'$.titleSource') IS NULL";
+const sameProof=(left,right)=>canonicalJson(left)===canonicalJson(right);
+async function titleProofStatus(db,row){
+ const stored=await one(db,"SELECT generation, canonical_identity, media_kind, payload_json FROM discovery_admission WHERE state='current' AND film_id=? AND tmdb_id=?",[row.filmId,row.tmdbId]);
+ if(!stored||stored.media_kind!=='movie'||stored.canonical_identity!=='tmdb:'+row.tmdbId)return {status:'changed'};
+ let payload=null;try{payload=JSON.parse(stored.payload_json);}catch{return {status:'changed'};}
+ if(payload?.titleSource!=null)return {status:sameProof(payload.titleSource,row.titleSource)&&payload.title===row.title?'present':'changed',generation:Number(stored.generation)};
+ return {status:Number(stored.generation)===row.expectedGeneration&&payload?.title===row.title?'open':'changed',generation:Number(stored.generation)};
+}
+// AIR-721 (P1.5b): the shared pre-flight of the title-proof writer. The same gate and lease the writer's commit-time fence binds (`assertOpen` plus a live, unexpired holder), read BEFORE a caller spends a provider request.
+// It is advisory (the fence of `applyTitleProof` stays the commit-time truth) and writes nothing.
+export async function assertTitleProofLease(env,lease){
+ if(!lease||typeof lease.id!=='string'||!lease.id)throw failed('discovery_lease');
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ const live=await readLeaseValue(env,gate);
+ if(!live||live.id!==lease.id||!(live.expiresAt>nowMs()))throw failed('discovery_lease');
+ return {generation:gate.generation,programmeRunId:gate.programmeRunId??null};
+}
+export async function applyTitleProof(env,row,context={}){
+ const lease=context.lease||leaseOf(env);
+ if(!lease)throw failed('discovery_lease');
+ if(!row||typeof row.filmId!=='string'||!/^[1-9]\d{0,11}$/.test(String(row.tmdbId))||typeof row.title!=='string'||!row.title||!Number.isSafeInteger(row.expectedGeneration)||!row.titleSource||typeof row.titleSource!=='object'||row.titleSource.languageValue!==row.title)throw failed('discovery_conflict');
+ const target={filmId:row.filmId,tmdbId:String(row.tmdbId),title:row.title,expectedGeneration:row.expectedGeneration,titleSource:row.titleSource};
+ const gate=await readAuthority(env);
+ assertOpen(gate);
+ if(context.programmeRunId!==undefined&&(gate.programmeRunId??null)!==(context.programmeRunId??null))throw failed('discovery_fence');
+ const db=database(env);
+ const before=await titleProofStatus(db,target);
+ if(before.status!=='open')return {status:before.status==='present'?'present':'changed',generation:before.generation??null,batches:0};
+ const statements=[fence(gate,lease,ADMISSION_FENCE_SQL+' AND programme_run_id IS ?',[gate.programmeRunId]),[FENCE_SQL,[]],[TITLE_PROOF_UPDATE_SQL,[JSON.stringify(target.titleSource),gate.generation+1,target.filmId,target.tmdbId,'tmdb:'+target.tmdbId,target.expectedGeneration,target.title]]];
+ await commit(db,statements);
+ const after=await titleProofStatus(db,target);
+ return {status:after.status==='present'?'written':'changed',generation:after.generation??null,batches:1};
 }
 // AIR-515: the conflict clause keeps a stored https poster when the incoming same-identity film has none, so a landed admission is not byte-equal to
 // what was sent. It has landed when the stored payload is the incoming film with only that preserved poster added: any other difference is not a match.
@@ -1973,21 +2355,128 @@ export async function upsertAdmissions(env,films,context={}){
 function logCatalogRead(rows,started,projected){
  try{console.log(JSON.stringify({event:'discovery_catalog_read',rows,ms:Math.max(0,Date.now()-started),projected}));}catch{/* a log line is never part of the read */}
 }
+// AIR-937. The title-witness select is a separate statement from the indexed airing read. Same redaction: rows returned and elapsed time, never an id or a title.
+function logCatalogWitness(rows,started){
+ try{console.log(JSON.stringify({event:'discovery_catalog_witness',rows,ms:Math.max(0,Date.now()-started)}));}catch{/* a log line is never part of the read */}
+}
+// AIR-746. `options.fields` (with `options.project`) names the top-level fields a projecting reader needs. D1 then extracts only those from each stored payload (`json_type` says whether a field is
+// present, absent or null; `json_extract` its value), so the 32 MB of payload text of the whole catalog (two-byte strings, parsed whole only to keep nine fields) never reaches the Worker: about 1 MB of rows
+// instead, and about 65% of a steady chunk's allocation volume gone. The film built from those columns has exactly the own properties of the parsed payload for those fields, so `project` and the identity
+// check see what they saw before. The names are code constants checked against an allowlist pattern, never caller data.
+const CATALOG_FIELD_NAME=/^[A-Za-z][A-Za-z0-9]{0,31}$/;
+function catalogFieldsOf(options){
+ const fields=options?.fields;
+ if(!Array.isArray(fields)||!fields.length||fields.length>16||!fields.every(name=>typeof name==='string'&&CATALOG_FIELD_NAME.test(name)))return null;
+ const names=[...new Set([...fields,'canonicalIdentity','tmdbId'])];
+ const requested=options?.wideFields;
+ if(requested==null)return {names,wide:null,needle:null};
+ // A wide list that is not a subset of the named fields keeps every named field. Dropping it would change the film.
+ if(!Array.isArray(requested)||!requested.every(name=>typeof name==='string'&&names.includes(name)))return {names,wide:null,needle:null};
+ const ids=options?.wideTmdbIds;
+ if(!Array.isArray(ids))return {names,wide:null,needle:null};
+ const clean=[];const seen=new Set();
+ for(const id of ids){
+  const text=String(id);
+  if(!/^[1-9]\d{0,11}$/.test(text)||seen.has(text))continue;
+  seen.add(text);clean.push(text);
+  // Above this the candidate list is no longer a small programme set. Extract every named field so the answer stays the same.
+  if(clean.length>8000)return {names,wide:null,needle:null};
+ }
+ return {names,wide:new Set(requested),needle:','+clean.join(',')+','};
+}
+// `json_valid` (one argument) accepts RFC 8259 text only, never the JSON5 that json_extract would also read; the CASE keeps json_type/json_extract from raising on a row it rejects, so one bad payload is a typed
+// per-row failure below, never a statement error and never a reason to read the whole catalog. Supported invariant: stored payloads are JSON.stringify output (the only writer).
+// `wide` columns are extracted only when `tmdb_id` sits in the comma-wrapped candidate list. One statement, so the catalog snapshot fence is unchanged. The needle is bound once per wide column.
+function catalogFieldColumns(fields,wide,needle){
+ const params=[];
+ const sql=fields.map((name,index)=>{
+  const gated=wide&&wide.has(name);
+  const gate=gated?"json_valid(payload_json) AND instr(?, ',' || CAST(tmdb_id AS TEXT) || ',')>0":'json_valid(payload_json)';
+  if(gated){params.push(needle,needle);}
+  return `CASE WHEN ${gate} THEN json_type(payload_json,'$.${name}') END AS t${index}, CASE WHEN ${gate} THEN json_extract(payload_json,'$.${name}') END AS v${index}`;
+ }).join(', ');
+ return {sql:'json_valid(payload_json) AS ok, '+sql,params};
+}
+function filmFromFields(row,fields){
+ if(row.ok!==1)throw new Error('payload is not strict JSON');
+ const film={};
+ for(const [index,name] of fields.entries()){
+  const type=row['t'+index];
+  if(type===null||type===undefined)continue;
+  const value=row['v'+index];
+  film[name]=type==='null'?null:type==='true'?true:type==='false'?false:type==='array'||type==='object'?JSON.parse(value):value;
+ }
+ return film;
+}
+// A caller-supplied TMDB id list (Finds: the published programme's airing ids). Validated like the wide gate. Above 8000, or when the property is absent, the statement stays the whole current catalog.
+function catalogTmdbFilter(value){
+ if(!Array.isArray(value))return null;
+ const clean=[];const seen=new Set();
+ for(const id of value){
+  const text=String(id);
+  if(!/^[1-9]\d{0,11}$/.test(text)||seen.has(text))continue;
+  seen.add(text);clean.push(text);
+  if(clean.length>8000)return null;
+ }
+ return clean;
+}
+// Both legal media kinds, each with the leading column of discovery_admission_identity constrained, so the airing half can SEARCH that index.
+function catalogKindSql(exclude){
+ const op=exclude?'NOT IN':'IN';
+ return "(media_kind='movie' AND tmdb_id "+op+" (SELECT value FROM json_each(?))) OR (media_kind='tv' AND tmdb_id "+op+" (SELECT value FROM json_each(?)))";
+}
+function catalogWitnessColumns(fields){
+ const keep=new Set(['id','title','original','aliases','year','canonicalIdentity','tmdbId']);
+ const sql=fields.map((name,index)=>keep.has(name)
+  ?`CASE WHEN json_valid(payload_json) THEN json_type(payload_json,'$.${name}') END AS t${index}, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.${name}') END AS v${index}`
+  :`NULL AS t${index}, NULL AS v${index}`).join(', ');
+ return 'json_valid(payload_json) AS ok, '+sql;
+}
 async function readCatalog(env,gate,options=null){
+ void gate;
  const started=Date.now();
- const rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
+ // The SQL projection is chosen from plain data properties only (a descriptor read runs no accessor): an over-cap read still does not look at the options (a getter is not run), as before.
+ const own=name=>{const descriptor=options&&typeof options==='object'?Object.getOwnPropertyDescriptor(options,name):null;return descriptor&&'value' in descriptor?descriptor.value:undefined;};
+ const projectedFields=typeof own('project')==='function'?catalogFieldsOf({fields:own('fields'),wideFields:own('wideFields'),wideTmdbIds:own('wideTmdbIds')}):null;
+ const fields=projectedFields?.names||null;
+ const filter=catalogTmdbFilter(own('onlyTmdbIds'));
+ const witness=fields&&filter&&filter.length>0&&own('titleWitness')===true;
+ let rows=null;
+ // A failed projected statement (availability, resource or response limit) is a typed failure, never a retry of the whole 32 MB catalog: that would rebuild the allocation this projection removes, during the failure.
+ // The airing rows and the title witness are one UNION ALL, so an admission upsert cannot commit between them. The catalog fence stays the single-statement fence, including a ledger seal.
+ if(fields){
+  try{
+   const columns=catalogFieldColumns(fields,projectedFields.wide,projectedFields.needle);
+   if(!filter)rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' ORDER BY film_id',columns.params);
+   else if(!witness)rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(false)+') ORDER BY film_id',[...columns.params,JSON.stringify(filter),JSON.stringify(filter)]);
+   else rows=await many(database(env),'SELECT film_id, canonical_identity, tmdb_id, media_kind, '+columns.sql+' FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(false)+') UNION ALL SELECT film_id, canonical_identity, tmdb_id, media_kind, '+catalogWitnessColumns(fields)+' FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(true)+') ORDER BY film_id',[...columns.params,JSON.stringify(filter),JSON.stringify(filter),JSON.stringify(filter),JSON.stringify(filter)]);
+  }catch(error){throw failed('discovery_unavailable',error);}
+ }
+ const projected=rows!==null;
+ if(!projected){
+  if(!filter)rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' ORDER BY film_id');
+  else rows=await many(database(env),'SELECT film_id, payload_json, canonical_identity, tmdb_id, media_kind FROM discovery_admission WHERE state=\'current\' AND ('+catalogKindSql(false)+') ORDER BY film_id',[JSON.stringify(filter),JSON.stringify(filter)]);
+ }
  if(rows.length>READ_CAP){logCatalogRead(rows.length,started,null);throw failed('discovery_bounded');}
  const catalog={},project=typeof options?.project==='function'?options.project:null;
  logCatalogRead(rows.length,started,project!==null);
+ const wanted=filter?new Set(filter):null;
+ let witnessRows=0;
  for(const row of rows){
-  let film;try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
-  // AIR-586: the raw text is released as soon as it is parsed, so a whole-catalog read never holds every payload twice (text and object).
-  row.payload_json=null;
+  if(wanted&&!wanted.has(String(row.tmdb_id)))witnessRows++;
+  let film;
+  if(projected){try{film=filmFromFields(row,fields);}catch{throw failed('discovery_unavailable');}
+   for(const key of Object.keys(row))if(key==='ok'||/^t\d+$/.test(key)||/^v\d+$/.test(key))row[key]=null;
+  }
+  else{
+   try{film=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}
+   row.payload_json=null;
+  }
   if(film.canonicalIdentity!==row.canonical_identity||String(film.tmdbId)!==row.tmdb_id)throw failed('discovery_unavailable');
-  // A projection that answers `undefined` leaves the film out (AIR-586: a reader that needs a few films keeps only those).
   if(project){const value=project(film);if(value!==undefined)catalog[row.film_id]=value;}
   else catalog[row.film_id]=film;
  }
+ if(witness)logCatalogWitness(witnessRows,started);
  return catalog;
 }
 
@@ -2220,12 +2709,13 @@ export async function readContinuation(env){
  if(row?.payload_json){try{record=JSON.parse(row.payload_json);}catch{throw failed('discovery_unavailable');}}
  return {handled:true,record,etag:'d1:'+Number(row?.revision||0)};
 }
-// ADR 0232 decision 5. One batch admits a captured handoff: both selected revisions, the published programme triple,
+// ADR 0232 decision 5 / AIR-970. One batch admits a captured handoff: both selected revisions, the published programme triple,
 // an eligible terminal owner, no live lease, the existing window and priority guards, and capture with demand.
 // A continuation that is interrupted or waiting out a backoff is not eligible, so a complete owner cannot erase it.
+// The item queue of the same hop must have a real remainder. A leftover remainingChunks budget is not that remainder.
 const REARM_DB_NOW="(CAST(strftime('%s','now') AS INTEGER)*1000+CAST(substr(strftime('%f','now'),4,3) AS INTEGER))";
-const REARM_ZERO_STATUS="EXISTS (SELECT 1 FROM discovery_status WHERE id=1 AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.hopId')=json_extract(discovery_continuation.payload_json,'$.hopId') AND json_extract(payload_json,'$.error') IS NULL AND json_extract(payload_json,'$.remaining')=0 AND json_extract(payload_json,'$.cheapRemaining')=0 AND json_extract(payload_json,'$.deferred')=0 AND json_extract(payload_json,'$.waitingRetry')=0)";
-const REARM_CONTINUATION_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND COALESCE(json_extract(payload_json,'$.stage'),'') NOT IN ('interrupted','error') AND COALESCE(json_extract(payload_json,'$.reason'),'') NOT IN ('backoff','interrupted','error') AND json_extract(payload_json,'$.retryAt') IS NULL AND ((json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='complete' AND json_extract(payload_json,'$.stage')='complete' AND json_extract(payload_json,'$.reason') IS NULL AND json_extract(payload_json,'$.remainingChunks')=0 AND "+REARM_ZERO_STATUS+") OR (json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='backlog_empty' AND json_extract(payload_json,'$.stage')='paused' AND json_extract(payload_json,'$.reason')='chunk_budget' AND json_extract(payload_json,'$.remainingChunks')=0 AND json_type(payload_json,'$.hopId')='text' AND length(json_extract(payload_json,'$.hopId'))>0 AND "+REARM_ZERO_STATUS+"))";
+const REARM_ITEM_REMAINDER="EXISTS (SELECT 1 FROM discovery_status WHERE id=1 AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.hopId')=json_extract(discovery_continuation.payload_json,'$.hopId') AND json_extract(payload_json,'$.error') IS NULL AND (json_extract(payload_json,'$.remaining')>0 OR json_extract(payload_json,'$.cheapRemaining')>0 OR json_extract(payload_json,'$.deferred')>0 OR json_extract(payload_json,'$.waitingRetry')>0))";
+const REARM_CONTINUATION_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND COALESCE(json_extract(payload_json,'$.stage'),'') NOT IN ('interrupted','error') AND COALESCE(json_extract(payload_json,'$.reason'),'') NOT IN ('backoff','interrupted','error') AND json_extract(payload_json,'$.retryAt') IS NULL AND ((json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='complete' AND json_extract(payload_json,'$.stage')='complete' AND json_extract(payload_json,'$.reason') IS NULL AND json_extract(payload_json,'$.remainingChunks')=0 AND "+REARM_ITEM_REMAINDER+") OR (json_extract((SELECT payload_json FROM discovery_workflow WHERE id=1),'$.reason')='backlog_empty' AND json_extract(payload_json,'$.stage')='paused' AND json_extract(payload_json,'$.reason')='chunk_budget' AND json_extract(payload_json,'$.remainingChunks')=0 AND json_type(payload_json,'$.hopId')='text' AND length(json_extract(payload_json,'$.hopId'))>0 AND "+REARM_ITEM_REMAINDER+"))";
 const REARM_WORKFLOW_SQL="id=1 AND revision=? AND programme_run_id=? AND json_extract(payload_json,'$.programmeRunId')=? AND json_extract(payload_json,'$.phase')='stopped' AND json_extract(payload_json,'$.reason') IN ('complete','backlog_empty')";
 const REARM_DEMAND_SQL=" AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?) AND EXISTS (SELECT 1 FROM discovery_transfer WHERE id=1 AND state IN ('idle','committed')) AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL AND expires_at>"+REARM_DB_NOW+") AND EXISTS (SELECT 1 FROM watchlist_discovery_wake WHERE id=1 AND mode='capture' AND generation=?) AND EXISTS (SELECT 1 FROM watchlist_discovery_watermark w JOIN watchlist_current c ON c.id=1 WHERE w.id=1 AND w.version<=c.version) AND (EXISTS (SELECT 1 FROM watchlist_current c JOIN watchlist_discovery_watermark w ON w.id=1 WHERE c.id=1 AND c.version>w.version) OR EXISTS (SELECT 1 FROM watchlist_effect WHERE effect='discovery_handoff' AND status<>'done') OR EXISTS (SELECT 1 FROM watchlist_discovery_ack WHERE state='pending' AND due_at<=strftime('%Y-%m-%dT%H:%M:%fZ','now')))";
 function rearmWindowSql(gate){return gate?.windowTable?[" AND NOT EXISTS (SELECT 1 FROM projector_window WHERE state='held' AND expires_at>"+REARM_DB_NOW+")",[]]:[ '',[]];}
@@ -2273,11 +2763,13 @@ export async function confirmWatchlistAdmission(env,{programmeRunId,instanceId,s
  }
  return {handled:true,saved:true};
 }
-export async function writeContinuation(env,record,etag){
+export async function writeContinuation(env,record,etag,options={}){
  const gate=await readAuthority(env);
  if(!gate.ready)return {handled:false,saved:false};
+ const recoveryPins=options?.recoveryPins===undefined?null:recoveryPinSql(options.recoveryPins);
  const expected=etag==null?null:etag.startsWith('d1:')?Number(etag.slice(3)):NaN;
  if(etag!=null&&!Number.isInteger(expected))return {handled:true,saved:false};
+ if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation||!pinnedRevisionMatches(options.recoveryPins,expected,'continuationRevision')))return {handled:true,saved:false,pinConflict:true};
  const text=JSON.stringify(record??null);
  const revisionSql=expected==null?'id=1':'id=1 AND revision=?';
  const params=expected==null?[record?.programmeRunId??null,text]:[record?.programmeRunId??null,text,expected];
@@ -2286,10 +2778,10 @@ export async function writeContinuation(env,record,etag){
  try{
   await commit(database(env),[
    [`UPDATE discovery_continuation SET programme_run_id=?, payload_json=?, revision=revision+1 WHERE ${revisionSql}`,params],
-   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...windowHeldGuard(gate)[1],...gatePriority[1]]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
    [FENCE_SQL,[]],
   ]);
- }catch(error){if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});return {handled:true,saved:false};}throw error;}
+ }catch(error){if(error.code==='discovery_fence'){await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});return {handled:true,saved:false,...(recoveryPins?{pinConflict:true}:{})};}throw error;}
  return {handled:true,saved:true};
 }
 export async function readWorkflow(env){
@@ -2335,42 +2827,144 @@ export async function readOperationalSnapshot(env){
   window:rows.window?{state:rows.window.state,owner:rows.window.owner,requestedAt:rows.window.requestedAt==null?null:Number(rows.window.requestedAt),expiresAt:rows.window.expiresAt==null?null:Number(rows.window.expiresAt)}:null,
  }};
 }
+// AIR-881 (ADR 0251). The coherent recovery-proof snapshot: one `batch` of primary-key lookups (D1 runs a batch in one transaction), run only
+// after the legacy proof refused with `status_generation`. The two publication rows are selected INSIDE the batch by subqueries on the status
+// row and on the published pointer, so neither id is chosen by the caller from an earlier read. Read-only. `handled: false` means R2 is the
+// authority and the shape is not available; a record that cannot be parsed is `null` and listed in `unreadable`.
+export async function readRecoveryProofSnapshot(env){
+ const opened=await readAuthority(env);
+ if(!opened.ready)return {handled:false};
+ const db=database(env),wanted=[
+  ['authority','SELECT mode, cutover, programme_run_id AS programmeRunId, generation, published_programme_run_id AS publishedProgrammeRunId FROM discovery_authority WHERE id=1'],
+  ['transfer','SELECT state FROM discovery_transfer WHERE id=1'],
+  ['status','SELECT programme_run_id AS programmeRunId, generation, payload_json FROM discovery_status WHERE id=1'],
+  ['checkpoint','SELECT programme_run_id AS programmeRunId, generation, hop_id AS hopId, payload_json FROM discovery_checkpoint WHERE id=1'],
+  ['continuation','SELECT revision, programme_run_id AS programmeRunId, payload_json FROM discovery_continuation WHERE id=1'],
+  ['workflow','SELECT revision, instance_id AS instanceId, programme_run_id AS programmeRunId, series, payload_json FROM discovery_workflow WHERE id=1'],
+  ['lease','SELECT lease_id, expires_at FROM discovery_lease WHERE id=1'],
+  ['pointer','SELECT mode, cutover, programme_run_id AS programmeRunId, generation FROM published_epg_authority WHERE id=1'],
+  ['prior','SELECT programme_run_id AS programmeRunId, phase, published_at AS publishedAt, created_at AS createdAt FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM discovery_status WHERE id=1)'],
+  ['current','SELECT programme_run_id AS programmeRunId, phase, published_at AS publishedAt, created_at AS createdAt FROM published_epg_generation WHERE programme_run_id=(SELECT programme_run_id FROM published_epg_authority WHERE id=1)'],
+ ];
+ if(opened.windowTable)wanted.push(['window','SELECT state, expires_at AS expiresAt FROM projector_window WHERE id=1']);
+ let results;
+ try{
+  // ADR 0251 decision 2: only a coherent batch is a snapshot; sequential SELECTs are not an equivalent and are never used here.
+  if(!(binding(db)&&typeof db.batch==='function'))throw failed('discovery_unavailable');
+  results=(await db.batch(wanted.map(([,sql])=>db.prepare(sql).bind()))).map(item=>item.results||[]);
+ }catch(error){throw failed('discovery_unavailable',error);}
+ const rows=Object.fromEntries(wanted.map(([name],index)=>[name,results[index]?.[0]??null])),unreadable=[];
+ const parse=(name,row)=>{if(!row?.payload_json)return null;try{return JSON.parse(row.payload_json);}catch{unreadable.push(name);return null;}};
+ if(!rows.authority||!rows.transfer||rows.authority.mode!=='d1'||rows.authority.cutover!=='open')throw failed('discovery_unavailable');
+ // A missing or malformed lease singleton is not a free lease: `leaseValid` lets the evidence fail closed.
+ const leaseValid=!!rows.lease&&Number.isFinite(Number(rows.lease.expires_at))&&(rows.lease.lease_id==null||typeof rows.lease.lease_id==='string');
+ const lease=rows.lease?.lease_id?{id:rows.lease.lease_id,expiresAt:Number(rows.lease.expires_at)}:null;
+ return {handled:true,statements:wanted.length,unreadable,
+  authority:{generation:Number(rows.authority.generation),programmeRunId:rows.authority.programmeRunId??null,publishedProgrammeRunId:rows.authority.publishedProgrammeRunId??null,transfer:rows.transfer.state},
+  status:rows.status?{programmeRunId:rows.status.programmeRunId??null,generation:Number(rows.status.generation),record:parse('status',rows.status)}:null,
+  checkpoint:rows.checkpoint?{programmeRunId:rows.checkpoint.programmeRunId??null,generation:Number(rows.checkpoint.generation),hopId:rows.checkpoint.hopId??null,record:parse('checkpoint',rows.checkpoint),text:rows.checkpoint.payload_json??null}:null,
+  statusText:rows.status?.payload_json??null,
+  continuation:rows.continuation?{revision:Number(rows.continuation.revision),programmeRunId:rows.continuation.programmeRunId??null,record:parse('continuation',rows.continuation)}:null,
+  workflow:rows.workflow?{revision:Number(rows.workflow.revision),instanceId:rows.workflow.instanceId??null,programmeRunId:rows.workflow.programmeRunId??null,series:rows.workflow.series==null?null:Number(rows.workflow.series),record:parse('workflow',rows.workflow)}:null,
+  lease,leaseValid,
+  pointer:rows.pointer?{mode:rows.pointer.mode,cutover:rows.pointer.cutover,programmeRunId:rows.pointer.programmeRunId??null,generation:Number(rows.pointer.generation)}:null,
+  prior:rows.prior??null,current:rows.current??null,
+  window:rows.window?{state:rows.window.state,expiresAt:rows.window.expiresAt==null?null:Number(rows.window.expiresAt)}:null};
+}
+// ADR 0251 decision 4. The pins of a `prior_generation_settled` write, appended to the authority statement that already carries the discovery
+// generation compare (so they commit or fail with the record write): the published pointer's run AND generation, the lease condition (no live lease,
+// or exactly the lease the caller holds), and the owner's Workflow identity (instance, series, no hold, not quarantined). Any other write passes no
+// pins and is byte for byte what it was. Returns [sql, params] and the generation the batch must compare.
+function recoveryPinSql(pins){
+ // The evaluated record revisions are part of the pin set; `etagMatchesPin` (below) requires the write's own compare-and-swap to be over exactly them.
+ if(!pins||typeof pins!=='object')return ['',[],null];
+ const pointer=pins.pointer;
+ if(!Number.isInteger(pins.generation)||typeof pointer?.programmeRunId!=='string'||!pointer.programmeRunId||!Number.isInteger(pointer.generation))return null;
+ let sql=" AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=? AND generation=?)",params=[pointer.programmeRunId,pointer.generation];
+ if(typeof pins.leaseId==='string'&&pins.leaseId){sql+=" AND EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id=? AND expires_at>"+REARM_DB_NOW+")";params.push(pins.leaseId);}
+ else if(pins.noLiveLease===true)sql+=" AND NOT EXISTS (SELECT 1 FROM discovery_lease WHERE id=1 AND lease_id IS NOT NULL AND expires_at>"+REARM_DB_NOW+")";
+ else return null;
+ if(pins.owner){
+  if(typeof pins.owner.instanceId!=='string'||!pins.owner.instanceId||!Number.isInteger(pins.owner.series))return null;
+  sql+=" AND EXISTS (SELECT 1 FROM discovery_workflow WHERE id=1 AND instance_id=? AND series=? AND COALESCE(json_extract(payload_json,'$.recovery.hold'),0)=0 AND COALESCE(json_extract(payload_json,'$.recovery.quarantined'),0)=0)";
+  params.push(pins.owner.instanceId,pins.owner.series);
+ }
+ return [sql,params,pins.generation];
+}
+// The caller's compare-and-swap etag must be over exactly the revision the evidence was evaluated on; a pin set that names a revision the write is not
+// compare-and-swapping on is a conflict, never carried unused.
+function pinnedRevisionMatches(pins,expected,field){return pins&&Number.isInteger(pins[field])&&expected===pins[field];}
+
 // AIR-524 (ADR 0164). `options.expectedProgrammeRunId` is the controlled rollover's generation pin: the same statement that moves the authority
 // generation (and so commits the executor-record compare-and-swap) also requires that the Discovery programme, the Discovery published pin and
 // the published EPG pointer all still name that run. A publication between the operator's preflight and its swap fails the whole batch, writes
 // nothing and answers `stale: true`. Routine record writes pass no option and are byte-for-byte what they were.
 const WORKFLOW_GENERATION_PIN_SQL=" AND programme_run_id=? AND published_programme_run_id=? AND EXISTS (SELECT 1 FROM published_epg_authority WHERE id=1 AND programme_run_id=?)";
-export async function writeWorkflow(env,record,etag,options={}){
+// Shared pre-flight of every executor-record write: the authority gate, the expected revision, the bound parameters and the in-statement guards (pause, window, pins). One place, so the plain write
+// and the witness plan of AIR-790 can never disagree about what a legitimate write is. Returns `{early}` (the answer, nothing to commit) or the parts.
+async function workflowWriteParts(env,record,etag,options){
  const gate=await readAuthority(env);
- if(!gate.ready)return {handled:false,saved:false};
+ if(!gate.ready)return {early:{handled:false,saved:false}};
+ const recoveryPins=options?.recoveryPins===undefined?null:recoveryPinSql(options.recoveryPins);
  const expected=etag==null?null:String(etag).startsWith('d1:workflow:')?Number(String(etag).slice('d1:workflow:'.length)):NaN;
- if(etag!=null&&!Number.isInteger(expected))return {handled:true,saved:false};
+ if(etag!=null&&!Number.isInteger(expected))return {early:{handled:true,saved:false}};
+ if(options?.recoveryPins!==undefined&&(!recoveryPins||recoveryPins[2]!==gate.generation||!pinnedRevisionMatches(options.recoveryPins,expected,'workflowRevision')))return {early:{handled:true,saved:false,pinConflict:true}};
  const text=JSON.stringify(record??null);
  const where=expected==null?'id=1':'id=1 AND revision=?';
  const params=expected==null?[record?.instanceId??null,record?.programmeRunId??null,Number.isInteger(record?.series)?record.series:null,text]:[record?.instanceId??null,record?.programmeRunId??null,Number.isInteger(record?.series)?record.series:null,text,expected];
  // ADR 0135: the writer that holds the live lease (an in-flight chunk) finishes; a lease-free writer is refused while the pause is open.
  const gatePriority=priorityGuard(gate,admissionBounds(nowMs()),record?.programmeRunId??null,leaseOf(env));
  const pin=typeof options?.expectedProgrammeRunId==='string'&&options.expectedProgrammeRunId?options.expectedProgrammeRunId:null;
- if(options?.expectedProgrammeRunId!==undefined&&!pin)return {handled:true,saved:false,stale:true};
+ if(options?.expectedProgrammeRunId!==undefined&&!pin)return {early:{handled:true,saved:false,stale:true}};
+ return {gate,recoveryPins,expected,where,params,gatePriority,pin};
+}
+// The answer of a refused write, shared by the plain write and the witness diagnosis: a held projector window and the EPG pause are TYPED refusals (thrown), a pinned write names a moved generation as `stale`,
+// anything else is an ordinary lost compare-and-swap.
+async function workflowRefusal(env,parts,record,error){
+ const {gate,pin,recoveryPins}=parts;
+ await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});
+ if(recoveryPins)return {handled:true,saved:false,pinConflict:true};
+ if(pin){
+  // The answer says why the pinned write failed: a moved generation is `stale`, anything else stays an ordinary lost compare-and-swap.
+  let now=null;try{now=await one(database(env),'SELECT a.programme_run_id AS programmeRunId, a.published_programme_run_id AS publishedProgrammeRunId, e.programme_run_id AS epgProgrammeRunId FROM discovery_authority a, published_epg_authority e WHERE a.id=1 AND e.id=1');}catch{}
+  if(!now||now.programmeRunId!==pin||now.publishedProgrammeRunId!==pin||now.epgProgrammeRunId!==pin)return {handled:true,saved:false,stale:true};
+ }
+ return {handled:true,saved:false};
+}
+export async function writeWorkflow(env,record,etag,options={}){
+ const parts=await workflowWriteParts(env,record,etag,options);
+ if(parts.early)return parts.early;
+ const {gate,recoveryPins,where,params,gatePriority,pin}=parts;
  try{
   await commit(database(env),[
    [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${where}`,params],
-   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...(pin?[pin,pin,pin]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
+   ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND changes()=1'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
    [FENCE_SQL,[]],
   ]);
  }catch(error){
-  if(error.code==='discovery_fence'){
-   await throwIfWindowHeld(env,gate,error);await throwIfPriorityPaused(env,gate,error,{programmeRunId:record?.programmeRunId??null});
-   if(pin){
-    // The answer says why the pinned write failed: a moved generation is `stale`, anything else stays an ordinary lost compare-and-swap.
-    let now=null;try{now=await one(database(env),'SELECT a.programme_run_id AS programmeRunId, a.published_programme_run_id AS publishedProgrammeRunId, e.programme_run_id AS epgProgrammeRunId FROM discovery_authority a, published_epg_authority e WHERE a.id=1 AND e.id=1');}catch{}
-    if(!now||now.programmeRunId!==pin||now.publishedProgrammeRunId!==pin||now.epgProgrammeRunId!==pin)return {handled:true,saved:false,stale:true};
-   }
-   return {handled:true,saved:false};
-  }
+  if(error.code==='discovery_fence')return workflowRefusal(env,parts,record,error);
   throw error;
  }
  return {handled:true,saved:true};
+}
+// AIR-790 (ADR 0240 decision 5, class (b), same database). The executor-record write as WITNESS statements of the shared Events publisher: `publishEvent(env,event,{witness})` appends them to ITS batch and asserts
+// each one's change count at commit, so the Event (first visibility, a replay, `report_failed -> final`, a stale outcome) and the record that stops carrying its outbox entry commit or roll back together.
+// The same guards as `writeWorkflow` (the revision compare-and-swap, the generation compare, the pause, the projector window, the pins), with ONE difference forced by the sink: the publisher's assertion
+// INSERT resets `changes()`, so the `changes()=1` chain and the `discovery_cas` statement are replaced by the explicit revision condition and the publisher's own per-statement postcondition.
+// A write without an etag or with a malformed one is not planned. Never executes anything. `diagnose(error)` turns a refused batch into the same TYPED refusals as the plain write
+// (it THROWS `discovery_window` or `discovery_epg_priority`) or answers `{stale|pinConflict|saved:false}`.
+export async function planWorkflowWitness(env,record,etag,options={}){
+ if(etag==null)return {handled:true,saved:false};
+ const parts=await workflowWriteParts(env,record,etag,options);
+ if(parts.early)return parts.early;
+ const {gate,recoveryPins,where,params,gatePriority,pin,expected}=parts;
+ const db=database(env);
+ if(!binding(db))return {handled:true,saved:false};
+ const statements=[
+  [`UPDATE discovery_workflow SET instance_id=?, programme_run_id=?, series=?, payload_json=?, revision=revision+1 WHERE ${where}`,params],
+  ['UPDATE discovery_authority SET generation=generation+1 WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND EXISTS (SELECT 1 FROM discovery_workflow WHERE id=1 AND revision=?)'+(pin?WORKFLOW_GENERATION_PIN_SQL:'')+(recoveryPins?recoveryPins[0]:'')+windowHeldGuard(gate)[0]+gatePriority[0],[gate.generation,expected+1,...(pin?[pin,pin,pin]:[]),...(recoveryPins?recoveryPins[1]:[]),...windowHeldGuard(gate)[1],...gatePriority[1]]],
+ ];
+ return {handled:true,saved:false,planned:true,witness:statements.map(([sql,binds])=>({statement:db.prepare(sql).bind(...binds),changes:1})),diagnose:error=>workflowRefusal(env,parts,record,error)};
 }
 
 export async function readObservationIndex(env,options={}){

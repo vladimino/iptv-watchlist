@@ -4,6 +4,7 @@
 // poison units (strike 1, 2, third), a systemic failure at count 1, the immediate re-plan, permanent and recoverable refusals, planner refusals (a malformed unit, more than 50 credits), a plan change, a concurrent step, a moved marker, an unresolved receipt,
 // the slice statement cap, the partial pass, exception isolation, the retry pass (due, not due, left plan, source changed, abandoned, recoverable unchanged and changed, still failing, systemic), the dictionary pass (resolver, owner-review cases, resume),
 // freshness at the consumer boundary, and the static dormancy. DRIVER_SRC points the file at a mutant copy of src/; DRIVER_TEMPLATE at a prebuilt template database.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -28,8 +29,8 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const template=path.join(root,'template.sqlite');
 if(process.env.DRIVER_TEMPLATE)fs.copyFileSync(process.env.DRIVER_TEMPLATE,template);
 else{
- const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
- assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ const chain=holdNames();
+ assert.equal(sqlite(template,chain.map(name=>holdRead(name)).join('\n')).status,0);
 }
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 let n=0;
@@ -298,19 +299,31 @@ for(const stage of ['legacy','r2','prepared']){
  const unknown=await runEpgProducerPass(envOf(unknownFile),params({film:scripted({[ID(2)]:()=>FAIL('totally_new_code')})}));
  assert.deepEqual([unknown.state,unknown.code],['stopped','unclassified']);
 }
-// 8b. Planner refusals: a malformed Film unit and a credit list over 50 are per-unit results; the rest of the plan survives.
+// 8b. Planner refusals: a malformed Film unit is a per-unit result (a long list is not refused, ADR 0249). After ADR 0269 Recovery step 2, duplicated credits are not an EPG film_credits unit.
 {
  const file=database('open'),film=scripted(),person=scripted();
- const credits=[{filmId:ID(2),credits:Array.from({length:51},(_,i)=>({personId:'person:tmdb:'+i,role:'actor'}))},{filmId:ID(3),credits:[{personId:'person:tmdb:1',role:'director'}]}];
+ const credits=[{filmId:ID(2),credits:[...Array.from({length:3},(_,i)=>({personId:'person:tmdb:'+i,role:'actor'})),{personId:'person:tmdb:0',role:'actor'}]},{filmId:ID(3),credits:[{personId:'person:tmdb:1',role:'director'}]}];
  const input=films(4);input[1]={id:ID(1),facts:'not an object'};
  const out=await runEpgProducerPass(envOf(file),params({film,films:input,credits,appliers:{film:film.apply,person:person.apply}}));
  assert.equal(out.state,'complete');
  const list=results(file);
- assert.deepEqual(list.map(row=>[row.kind,row.unit_id,row.state,row.code]),[['film_credits',ID(2),'refused_permanent','film_person_bounded'],['film_facts',ID(1),'refused_permanent','film_person_invalid']].sort((a,b)=>a[0]<b[0]?-1:a[0]>b[0]?1:a[1]<b[1]?-1:1));
+ assert.deepEqual(list.map(row=>[row.kind,row.unit_id,row.state,row.code]),[['film_facts',ID(1),'refused_permanent','film_person_invalid']]);
  assert.equal(film.log.includes(ID(1)),false,'a refused unit is never applied');
- assert.deepEqual(person.log,[ID(3)],'the credit unit that is fine survives');
- assert.equal(out.counts.failed,2);
+ assert.equal(list.some(row=>row.kind==='film_credits'),false,'EPG film_credits is not emitted');
+ assert.deepEqual(person.log,[],'no EPG credit unit is applied');
+ assert.equal(out.counts.failed,1);
  assert.equal(await S.liveMembershipCount(envOf(file)),1,'only the film_facts result affects membership');
+}
+// 8c. Person units remain on the EPG pass; credits in the source do not emit film_credits.
+{
+ const file=database('open'),film=scripted(),person=scripted();
+ const pid='person:tmdb:1';
+ const personRows=[{id:pid,roleId:'director/tmdb:1',contractVersion:1}];
+ const credits=[{filmId:ID(0),credits:[{personId:pid,role:'director'}]}];
+ const out=await runEpgProducerPass(envOf(file),params({film,films:films(1),personRows,credits,appliers:{film:film.apply,person:person.apply}}));
+ assert.equal(out.state,'complete');
+ assert.equal(results(file).some(row=>row.kind==='film_credits'),false,'EPG film_credits is not emitted');
+ assert.deepEqual(person.log,[pid],'Person units still apply');
 }
 
 // 9. A plan change under the same run: replay from the start (pass_no + 1), the full plan revisited.
@@ -388,7 +401,7 @@ for(const stage of ['legacy','r2','prepared']){
  const clock=()=>{ms+=1000;return ms;};
  const cut=await runEpgProducerPass(envOf(timed),params({clock,sliceDeadlineMs:3500}));
  assert.deepEqual([cut.state,cut.reason],['partial','deadline']);
- assert.equal(runRow(timed).cursor_id,ID(2),'the units visited before the deadline are committed');
+ assert.equal(runRow(timed).cursor_id,ID(2),'the units visited before the deadline are committed (the clock is read once for t0 and once at each unit gate; the setup phase gates read it only when a phase or unit deadline is configured, so with none they consume no tick: three units fit 3500 ms)');
 }
 
 // 12. Exception isolation: nothing thrown reaches the caller, whatever fails and wherever.
@@ -760,6 +773,42 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.deepEqual([cut.state,cut.reason],['partial','deadline']);
  assert.equal(runRow(late).applied_generation,null);
  assert.equal((await runEpgProducerPass(envOf(late),params({film:scripted(),films:films(3),sliceSize:5}))).state,'complete');
+ // ADR 0238 2.1: the deadline passes DURING the caller's completion gate (the final receipt drain): the claim is a NEW operation and is refused, with the typed beforeClaim answer
+ const gated=database('open');
+ let clock3=0;
+ const claimCut=await runEpgProducerPass(envOf(gated),params({film:scripted(),clock:()=>clock3,deadlineAt:5e8,films:films(3),sliceSize:5,beforePassComplete:async()=>{clock3=1e9;}}));
+ assert.deepEqual([claimCut.state,claimCut.reason,claimCut.beforeClaim],['partial','deadline',true]);
+ assert.equal(runRow(gated).applied_generation,null,'no completion claim after the deadline passed in the gate');
+ assert.equal((await runEpgProducerPass(envOf(gated),params({film:scripted(),films:films(3),sliceSize:5}))).state,'complete','the next step resumes and completes');
+ // ADR 0238 2.1: the deadline passes while the run is being opened: the slices are never set up (no unit evaluated, no held read), and the next step resumes from the open run
+ const opening=database('open');
+ let clock4=0,opened4=false;
+ const opened=await runEpgProducerPass(envOf(opening,{onBatch:async statements=>{if(!opened4&&statements.some(item=>/canonical_producer_run/.test(item.text)&&/INSERT|UPDATE/.test(item.text))){opened4=true;clock4=1e9;}}}),params({film:scripted(),clock:()=>clock4,deadlineAt:5e8,films:films(3),sliceSize:5}));
+ assert.deepEqual([opened.state,opened.reason],['partial','deadline']);
+ assert.equal(runRow(opening).n_applied||0,0,'no unit was evaluated after the run open consumed the allowance');
+ assert.equal((await runEpgProducerPass(envOf(opening),params({film:scripted(),films:films(3),sliceSize:5}))).state,'complete');
+ // ADR 0238 2.1: the deadline passes DURING the resume of a stopped run: no held-results read and no unit after it; the next step completes
+ const stoppedFile=database('open'),resFilm=scripted();
+ let failOnce=true;
+ await runEpgProducerPass(envOf(stoppedFile,{onBatch:async statements=>{if(failOnce&&statements.some(item=>/n_applied=n_applied\+/.test(item.text))){failOnce=false;throw new Error('D1_ERROR: network connection lost');}}}),params({film:resFilm}));
+ assert.equal(runRow(stoppedFile).pass_state,'stopped');
+ const before=resFilm.log.length;
+ let clock5=0,resumed5=false,heldReads=0;
+ const resumeCut=await runEpgProducerPass(envOf(stoppedFile,{onBatch:async statements=>{if(!resumed5&&statements.some(item=>/pass_state\s*=\s*'passing'/.test(item.text))){resumed5=true;clock5=1e9;}},onQuery:async text=>{if(resumed5&&/canonical_producer_unit_result/.test(text))heldReads++;}}),params({film:resFilm,clock:()=>clock5,deadlineAt:5e8}));
+ assert.ok(resumed5,'the resume write happened');
+ assert.deepEqual([resumeCut.state,resumeCut.reason],['partial','deadline']);
+ assert.equal(resFilm.log.length,before,'no unit evaluated after the resume consumed the allowance');
+ assert.equal(heldReads,0,'no held-results read after the resume');
+ assert.equal((await runEpgProducerPass(envOf(stoppedFile),params({film:resFilm}))).state,'complete');
+ // ADR 0238 2.1: expiry and a budget refusal at the same sweep boundary: the answer is the deadline, never a budget stop
+ const swp=database('open');
+ const failSwp=scripted(Object.fromEntries(Array.from({length:3},(_,i)=>[ID(i),()=>FAIL('film_person_bounded')])));
+ await runEpgProducerPass(envOf(swp),params({runId:'R1',sourceGeneration:'gen-285',films:films(3),sliceSize:5,film:failSwp}));
+ let tS=0,sweepAdmits=0;
+ // the first sweep read is admitted and takes the rest of the allowance; every later sweep operation is both out of time and refused by the budget
+ const swept=await runEpgProducerPass(envOf(swp,{onQuery:async()=>{if(sweepAdmits===1)tS=1e9;}}),params({runId:'R2',sourceGeneration:'gen-286',films:films(3),sliceSize:5,film:scripted(),clock:()=>tS,deadlineAt:5e8,now:mkNow('2026-11-14T10:00:00.000Z'),admit:op=>{if(op==='sweep_read'||op==='sweep_settle')return ++sweepAdmits===1;return true;}}));
+ assert.equal(sweepAdmits,1,'the budget was not even asked after the time boundary');
+ assert.deepEqual([swept.state,swept.reason,swept.detail],['partial','supersession_pending','deadline'],'time wins over a coincident budget refusal at the sweep');
  // the bound of the sweep is a reviewed constant: a larger override cannot raise it, a smaller one lowers it
  const pages=database('open'),penv=envOf(pages);
  await runEpgProducerPass(penv,params({runId:'R1',sourceGeneration:'gen-285',films:films(60),sliceSize:50,film:fail60}));
@@ -958,6 +1007,11 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  const slow=envOf(file,{onBatch:async statements=>{if(statements.some(item=>/'left_plan'/.test(item.text)))tj=1e9;}});
  const cut=await runEpgProducerPass(slow,params({films:small,film:scripted(),inputProvenance:PROV,sameRunPage:2,supersedeMaxPages:50,clock:()=>tj,now:mkNow('2026-11-14T09:00:00.000Z')}));
  assert.deepEqual([cut.state,cut.detail,cut.leftPlan],['partial','deadline',1]);
+ // ADR 0238 2.1: time that runs out on the LAST settlement of an own page: the next page is never read
+ let tk=0,nk=0,readsAfter=0;
+ const paging=envOf(file,{onBatch:async statements=>{if(statements.some(item=>/'left_plan'/.test(item.text))&&++nk===2)tk=1e9;},onQuery:async text=>{if(tk>0&&/canonical_producer_unit_result/.test(text))readsAfter++;}});
+ const cut2=await runEpgProducerPass(paging,params({films:small,film:scripted(),inputProvenance:PROV,sameRunPage:2,supersedeMaxPages:50,clock:()=>tk,now:mkNow('2026-11-14T09:30:00.000Z')}));
+ assert.deepEqual([cut2.state,cut2.detail,readsAfter],['partial','deadline',0],'no own-page read after the deadline');
  let last=null,calls=0;
  const seen=[];
  do{
@@ -1017,7 +1071,7 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.ok(!/\b(INSERT INTO|UPDATE|DELETE FROM)\b/.test(code_),'the driver writes through the store only');
  assert.ok(!/worker\.js/.test(code_),'no import from worker.js');
  const imports=[...text.matchAll(/from '(\.\/[^']+)'/g)].map(match=>match[1]).sort();
- assert.deepEqual(imports,['./canonical-dictionary-producer.js','./canonical-epg-person-producer.js','./canonical-epg-producer.js','./canonical-person-adapters.js','./canonical-person-mutation-producer.js','./canonical-producer-adapters.js','./canonical-producer-run.js','./canonical-producer-store.js']);
+ assert.deepEqual(imports,['./canonical-dictionary-producer.js','./canonical-epg-person-producer.js','./canonical-epg-producer.js','./canonical-person-adapters.js','./canonical-person-mutation-producer.js','./canonical-producer-adapters.js','./canonical-producer-required-children.js','./canonical-producer-run.js','./canonical-producer-store.js']);
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&entry.name!=='canonical-producer-driver.js'&&fs.readFileSync(full,'utf8').includes('canonical-producer-driver'))importers.push(full.replace(/\\/g,'/'));}};
  walk('src');
@@ -1054,10 +1108,11 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  const at=ms=>new Date(Date.parse(T)+ms).toISOString();
  const pass=(file,gen,runtime,ms,over={})=>runEpgProducerPass(envOf(file),{...params({films:real(runtime),sliceSize:2,sourceGeneration:gen,runId:'R-'+gen,at:at(ms),now:mkNow(at(ms))}),appliers:{},...over});
  const receipts=file=>rows(file,'SELECT request_id,operation,target_id,state,applied_revision FROM canonical_write_receipt ORDER BY request_id');
- const revisions=file=>rows(file,'SELECT id,revision FROM canonical_revision WHERE kind="film" ORDER BY id');
+ const revisions=file=>rows(file,"SELECT id,revision FROM canonical_revision WHERE kind='film' ORDER BY id");
  const fresh=(file,gen)=>readCanonicalFreshness(envOf(file),{publishedGeneration:gen});
  const file=database('open');
  assert.equal(sqlite(file,BASELINE8).status,0);
+ assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID(40)+"',1,'"+T+"'),('"+ID(50)+"',1,'"+T+"'),('"+ID(51)+"',1,'"+T+"')").status,0);
  const seen=[];
  const spy=async(env,args)=>{const reply=await applyEpgUnits(env,args);seen.push(reply);return reply;};
  const off=await pass(file,'gen-1',100,0);
@@ -1096,6 +1151,7 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  // refusal-only verified noop through the driver: a declared write attributes the runtime, the undeclared EPG value that differs is refused in a no-op pre-plan
  const nf=database('open');
  assert.equal(sqlite(nf,BASELINE8).status,0);
+ assert.equal(sqlite(nf,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID(60)+"',1,'"+T+"')").status,0);
  const first=await pass(nf,'gen-5',100,0,{films:real(100,ID(60)),appliers:{film:spy}});
  assert.equal(first.state,'complete');
  control(nf,'enforce',2);
@@ -1157,4 +1213,275 @@ const retry=(file,over={})=>retryEpgProducerResults(envOf(file),{...params(over)
  assert.equal(migrated.unannounced,1,'one of them has no outcome id');
  assert.equal(migrated.unannouncedOlder,1,'the older generation rolls over as unannounced');
 }
+// ADR 0266 D11-lite: with a sealed listed-id witness, an absent id is left_plan; a listed id that is now a Film unit stays live for repair-lite. Without the witness Stage 0 still leaves film_identity live (AIR-708 above).
+{
+ const file=database('open'),env=envOf(file);
+ const done=await runEpgProducerPass(env,params({film:scripted()}));
+ assert.equal(done.state,'complete');
+ const older="INSERT INTO canonical_producer_run (origin,run_key,source_generation,pass_no,plan_version,fingerprint,unit_count,pass_state,marker_generation,revision,created_at,updated_at) SELECT 'epg','epg:AAA','Aaa',1,plan_version,fingerprint,0,'passing',marker_generation,1,created_at,updated_at FROM canonical_producer_run LIMIT 1;"
+  +"INSERT INTO canonical_producer_unit_result (origin,run_key,pass_no,kind,unit_id,fingerprint,unit_digest,state,retry_owner,request_id,code,attempts,prereq_stamp,next_attempt_at,settled_by,created_at,updated_at,settled_at) VALUES ('epg','epg:AAA',1,'film_identity','src-gone','"+hex('7')+"','"+hex('8')+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL),('epg','epg:AAA',1,'film_identity','src-kept','"+hex('9')+"','"+hex('a')+"','open','unit',NULL,'producer_identity_unresolved',1,NULL,'"+T+"',NULL,'"+T+"','"+T+"',NULL);";
+ assert.equal(sqlite(file,older).status,0);
+ const lite=await runEpgProducerPass(env,params({
+  runId:'R-lite',sourceGeneration:'Bbb',film:scripted(),now:mkNow('2026-11-15T10:00:00.000Z'),
+  identityWitness:['src-kept'],
+  inputProvenance:{complete:true,committed:true,sealed:true,publishedGeneration:'Bbb'},
+ }));
+ assert.equal(lite.state,'complete',JSON.stringify(lite));
+ const gone=rows(file,"SELECT state,settled_by FROM canonical_producer_unit_result WHERE unit_id='src-gone'")[0];
+ assert.deepEqual([gone.state,gone.settled_by],['superseded','left_plan'],'an unlisted identity obligation is left_plan once the witness is present');
+ assert.equal(rows(file,"SELECT state FROM canonical_producer_unit_result WHERE unit_id='src-kept'")[0].state,'open','a listed id that is now a Film unit stays live for repair-lite');
+}
+// 13. ADR 0238 2.6: the two lease gates are distinct. The PASS phases (second plan, fingerprint, run open, slice setup) ask the PHASE gate; only the units ask the UNIT gate. 45-59 s of lease left fits a
+// unit (45 s bound) but not a phase (60 s bound), so the phase gate is what keeps a new phase from being admitted; the unit gate alone never blocks the setup, and an observer never changes the pass.
+{
+ const gatedPhase=database('open');
+ const phaseOut=await runEpgProducerPass(envOf(gatedPhase),params({film:scripted(),films:films(3),leasePhaseGate:()=>false,leaseGate:()=>true}));
+ assert.deepEqual([phaseOut.state,phaseOut.reason],['partial','deadline'],'a short phase gate ends the pass before any phase');
+ assert.equal(runRow(gatedPhase),null,'the run was not opened');assert.equal(count(gatedPhase,'canonical_producer_unit_result'),0);
+ const gatedUnit=database('open');
+ const unitOut=await runEpgProducerPass(envOf(gatedUnit),params({film:scripted(),films:films(3),leasePhaseGate:()=>true,leaseGate:()=>false}));
+ assert.deepEqual([unitOut.state,unitOut.reason],['partial','deadline'],'a short unit gate ends the slice at a durable boundary');
+ assert.ok(runRow(gatedUnit),'the phases ran (the run is open): the unit gate does not stop the pass phases');
+ assert.equal(count(gatedUnit,'canonical_producer_unit_result'),0,'no unit was admitted');
+ const open=database('open');
+ const timings=[];
+ const okOut=await runEpgProducerPass(envOf(open),params({film:scripted(),films:films(3),leasePhaseGate:()=>true,leaseGate:()=>true,onTiming:(kind,ms)=>{timings.push(kind);if(kind==='unit')throw new Error('an observer must not change the pass');}}));
+ assert.equal(okOut.state,'complete','gates that fit change nothing; a throwing observer is ignored');
+ assert.ok(timings.includes('unit')&&timings.includes('flush'),'unit evaluations and slice flushes are reported: '+timings);
+}
+// 14. ADR 0238 2.6, the PHASE rule at EVERY phase entry of the pass, wall time and lease asked independently, with real awaited phases advancing the clock. D is the attempt deadline; the unit deadline is
+// D-45 s, the phase deadline D-60 s. A preceding await that leaves 45-59 s admits a unit but NOT a new phase.
+{
+ const D=2e9,PHASE=60000,UNIT=45000;
+ const seenKinds=[];
+ const run=async(over,hook)=>{
+  const file=database('open');let c=D-PHASE-20000;seenKinds.length=0;
+  const out=await runEpgProducerPass(envOf(file),params({film:scripted(),films:films(3),sliceSize:5,clock:()=>c,deadlineAt:D-UNIT,phaseDeadlineAt:D-PHASE,onTiming:(kind,ms,ok)=>{seenKinds.push(kind+':'+ok);hook?.(kind,v=>{c=v;},()=>c);},...over}));
+  return {out,file,seen:[...seenKinds]};
+ };
+ // (a) WALL TIME. The second plan consumed the allowance: 50 s are left, over the 45 s unit deadline but under the 60 s phase floor. The pass ends BEFORE the fingerprint and the run open.
+ {
+  const {out,file,seen}=await run({},(kind,set)=>{if(kind==='plan2')set(D-50000);});
+  assert.deepEqual([out.state,out.reason],['partial','deadline']);
+  assert.deepEqual(seen,['plan2:true'],'no fingerprint and no open after the plan consumed the phase allowance: '+seen);
+  assert.equal(runRow(file),null,'the run was not opened');
+  // control: with only the UNIT deadline (the former behaviour) the same 50 s admit the next phases
+  const old=await run({phaseDeadlineAt:undefined},(kind,set)=>{if(kind==='plan2')set(D-50000);});
+  assert.ok(old.seen.includes('fingerprint:true')&&old.seen.includes('open:true'),'the unit deadline alone would have admitted them: '+old.seen);
+ }
+ // (b) the same after the FINGERPRINT (before the run open) and after the OPEN (before the slice setup).
+ {
+  const {out,seen,file}=await run({},(kind,set)=>{if(kind==='fingerprint')set(D-50000);});
+  assert.deepEqual([out.state,out.reason,seen.includes('open:true')],['partial','deadline',false]);assert.equal(runRow(file),null);
+  const afterOpen=await run({},(kind,set)=>{if(kind==='open')set(D-50000);});
+  assert.deepEqual([afterOpen.out.state,afterOpen.out.reason],['partial','deadline']);
+  assert.ok(runRow(afterOpen.file),'the run was opened');assert.ok(!afterOpen.seen.some(item=>item.startsWith('unit')||item.startsWith('held_read')),'no setup read and no unit after the open consumed the phase allowance: '+afterOpen.seen);
+ }
+ // (c) LEASE, independently of the wall time (the clock never moves, the deadlines are far): the phase gate answers false after the second plan, and again after the fingerprint; the unit gate stays true.
+ for(const stage of ['plan2','fingerprint']){
+  let leaseShort=false;
+  const {out,seen,file}=await run({phaseDeadlineAt:undefined,deadlineAt:undefined,leasePhaseGate:()=>!leaseShort,leaseGate:()=>true},kind=>{if(kind===stage)leaseShort=true;});
+  assert.deepEqual([out.state,out.reason],['partial','deadline'],stage);
+  assert.equal(runRow(file),null,stage+': the run was not opened');
+  assert.ok(!seen.some(item=>item.startsWith('open')),stage+': '+seen);
+ }
+ // (d) SETUP of a resumed (stopped) run: the resume consumed the phase allowance, so the held-results read and every unit are skipped; wall time and lease are each sufficient.
+ for(const kindOfLate of ['wall','lease']){
+  const stoppedFile=database('open'),film=scripted();
+  let failOnce=true;
+  await runEpgProducerPass(envOf(stoppedFile,{onBatch:async statements=>{if(failOnce&&statements.some(item=>/n_applied=n_applied\+/.test(item.text))){failOnce=false;throw new Error('D1_ERROR: network connection lost');}}}),params({film}));
+  assert.equal(runRow(stoppedFile).pass_state,'stopped');
+  const before=film.log.length;let c=D-PHASE-20000,short=false;const kinds=[];
+  const out=await runEpgProducerPass(envOf(stoppedFile),params({film,clock:()=>c,deadlineAt:D-UNIT,phaseDeadlineAt:D-PHASE,leasePhaseGate:()=>!short,leaseGate:()=>true,onTiming:kind=>{kinds.push(kind);if(kind==='setup'){if(kindOfLate==='wall')c=D-50000;else short=true;}}}));
+  assert.deepEqual([out.state,out.reason],['partial','deadline'],kindOfLate);
+  assert.ok(kinds.includes('setup')&&!kinds.includes('held_read')&&!kinds.includes('unit'),kindOfLate+': '+kinds);
+  assert.equal(film.log.length,before,'no unit evaluated');
+  assert.equal((await runEpgProducerPass(envOf(stoppedFile),params({film}))).state,'complete','the next step resumes and completes');
+ }
+}
+
+// 15. ADR 0238 2.6 observation: every ACTUAL awaited operation is a timed scope, also when it throws or is slow AFTER the evaluation, so a violation cannot hide in a neighbouring bucket.
+{
+ // (a) a slow post-evaluate operation of a unit: the live-result lookup of a refused unit takes 40 s; the evaluation itself is instant. The COMPLETE unit is the scope.
+ {
+  const file=database('open');let c=0,armed=false;const rec=[];
+  const behaviour={[ID(0)]:()=>FAIL('film_person_bounded')};
+  const out=await runEpgProducerPass(envOf(file,{onQuery:async text=>{if(armed&&/canonical_producer_unit_result/.test(text)){armed=false;c+=40000;}}}),params({film:scripted(behaviour),films:films(1),sliceSize:5,clock:()=>c,onTiming:(kind,ms,ok)=>{rec.push([kind,ms,ok]);if(kind==='held_read')armed=true;}}));
+  assert.equal(out.state,'complete');
+  const unit=rec.filter(item=>item[0]==='unit');
+  assert.equal(unit.length,1);assert.ok(unit[0][1]>=40000&&unit[0][2]===true,'the unit scope includes its late lookup: '+JSON.stringify(rec));
+  assert.ok(rec.filter(item=>item[0]==='flush').every(item=>item[1]<40000),'the neighbouring flush bucket is not charged');
+ }
+ // (b) the awaited scopes of a whole healthy pass, in order, each reported once with ok=true; a pass that never reaches a scope reports nothing for it.
+ {
+  const file=database('open');const rec=[];
+  const out=await runEpgProducerPass(envOf(file),params({film:scripted(),films:films(3),sliceSize:5,onTiming:(kind,ms,ok)=>rec.push(kind+':'+ok)}));
+  assert.equal(out.state,'complete');
+  assert.deepEqual([...new Set(rec)],['plan2:true','fingerprint:true','open:true','held_read:true','unit:true','flush:true','sweep:true','coverage:true','complete:true']);
+  const partial=database('open');const some=[];
+  await runEpgProducerPass(envOf(partial),params({film:scripted(),films:films(3),sliceSize:5,deadlineAt:-1,onTiming:kind=>some.push(kind)}));
+  assert.ok(!some.includes('unit')&&!some.includes('complete'),'unreached scopes are not reported');
+ }
+ // (c) a FAILING awaited operation (the run open throws) is reported with ok=false and the pass still never throws.
+ {
+  const file=database('open');const rec=[];let boom=true;
+  const out=await runEpgProducerPass(envOf(file,{onBatch:async statements=>{if(boom&&statements.some(item=>/INSERT/.test(item.text)&&/canonical_producer_run/.test(item.text))){boom=false;throw new Error('D1_ERROR: network connection lost');}}}),params({film:scripted(),films:films(2),onTiming:(kind,ms,ok)=>rec.push(kind+':'+ok)}));
+  assert.equal(out.state,'error');
+  assert.ok(rec.includes('open:false'),'the failed scope is recorded: '+rec);
+ }
+ // (c2) a unit whose late lookup THROWS is reported with ok=false (the scope is closed by the finally) and the pass stops through the existing path.
+ {
+  const file=database('open');let armed=false;const rec=[];
+  const out=await runEpgProducerPass(envOf(file,{onQuery:async text=>{if(armed&&/canonical_producer_unit_result/.test(text)){armed=false;throw new Error('D1_ERROR: network connection lost');}}}),params({film:scripted({[ID(0)]:()=>FAIL('film_person_bounded')}),films:films(1),sliceSize:5,onTiming:(kind,ms,ok)=>{rec.push(kind+':'+ok);if(kind==='held_read')armed=true;}}));
+  assert.notEqual(out.state,'complete');
+  assert.ok(rec.includes('unit:false'),'the failed unit scope is recorded: '+rec);
+ }
+ // (d) an observer that throws never changes the pass (now also on the new scopes).
+ {
+  const file=database('open');
+  const out=await runEpgProducerPass(envOf(file),params({film:scripted(),films:films(3),sliceSize:5,onTiming:()=>{throw new Error('observer');}}));
+  assert.equal(out.state,'complete');
+ }
+}
+// 16. ADR 0238 2.7 (slice 7): the FIRST CAUSE at the unit boundary. A unit failure that ends the pass or the step is logged once, where the raw error is still known; a unit that is merely recorded as a refusal is not a cause.
+{
+ const {createCauseRecorder,diagnoseFailure,MAX_CAUSE_LINES}=await import('../src/canonical-producer-driver.js');
+ const capture=async fn=>{const log=console.log;const lines=[];console.log=line=>lines.push(String(line));try{return {out:await fn(),lines};}finally{console.log=log;}};
+ const causes=lines=>lines.filter(line=>line.includes('canonical_producer_failure_cause')).map(line=>JSON.parse(line));
+ const INSTANCE='pw_0123abcd_3';
+ const ALLOWED=['event','phase','name','d1','kind','passNo','mapped','epoch','instance','first','firstMapped','firstPhase'];
+ // (a) a real THROW of the applier: one line, phase `unit`, the raw error's name and D1 category, the unit kind, pass, epoch and instance; nothing from the message, id or SQL.
+ {
+  const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+  const boom=()=>{throw Object.assign(new TypeError('D1_ERROR: secret SELECT film:tmdb:100 Bearer abc'),{code:'producer_transport'});};
+  const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({film:scripted({[ID(0)]:boom}),films:films(2),sliceSize:5,cause:rec})));
+  assert.equal(out.state,'stopped');assert.equal(out.code,'producer_transport','the stopped_by mapping is unchanged');
+  const found=causes(lines);
+  assert.equal(found.length,1,'exactly one first-cause line: '+lines.join('|').slice(0,400));
+  assert.deepEqual({phase:found[0].phase,name:found[0].name,d1:found[0].d1,kind:found[0].kind,passNo:found[0].passNo,mapped:found[0].mapped,epoch:found[0].epoch,instance:found[0].instance,first:found[0].first},{phase:'unit',name:'TypeError',d1:'D1_ERROR',kind:'film_facts',passNo:1,mapped:'producer_transport',epoch:3,instance:INSTANCE,first:true});
+  assert.ok(Object.keys(found[0]).every(key=>ALLOWED.includes(key)),'allowlisted keys only');
+  const text=lines.join('');assert.ok(!/secret|film:tmdb|SELECT|Bearer/.test(text),'no message, id or SQL text');
+  assert.deepEqual(rec.first,{mapped:'producer_transport',phase:'unit'});
+ }
+ // (b) a CLASSIFIED failure code (no throw) that ends the step: a known class keeps its code, a code outside the classification is reported as the class marker `unclassified` (the stop itself keeps the existing transient mapping); each is one line.
+ for(const [code,expected] of [['film_person_held','film_person_held'],['film_person_unavailable','film_person_unavailable'],['totally_unknown_code','unclassified']]){
+  const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+  const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({film:scripted({[ID(0)]:()=>FAIL(code)}),films:films(2),sliceSize:5,cause:rec})));
+  const found=causes(lines);
+  assert.equal(found.length,1,code);assert.equal(found[0].mapped,expected,code);assert.equal(found[0].phase,'unit');
+  assert.ok(!lines.join('').includes('totally_unknown_code'),'a raw code outside the classification is never copied');
+  assert.equal(out.state,'stopped',code);
+ }
+ // (c) a unit that is only RECORDED as a refusal (bounded, invalid) is not a first cause: no line, so a later real failure still is the first one.
+ for(const code of ['film_person_bounded','film_person_invalid']){
+  const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+  const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({film:scripted({[ID(0)]:()=>FAIL(code)}),films:films(2),sliceSize:5,cause:rec})));
+  assert.equal(out.state,'complete',code);assert.equal(causes(lines).length,0,code+' is a recorded refusal, not a cause');assert.equal(rec.first,null);
+ }
+ // (d) the second apply of a replan-first unit does not duplicate the line (one throw, two attempts, one first cause).
+ {
+  const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});let n=0;
+  const {lines}=await capture(()=>runEpgProducerPass(envOf(file),params({film:scripted({[ID(0)]:()=>{n++;throw Object.assign(new Error('x'),{code:'producer_transport'});}}),films:films(1),sliceSize:5,cause:rec})));
+  assert.equal(causes(lines).length,1,'attempts '+n);
+ }
+ // (d2) the REAL applier seam (ADR 0238 2.7, review of slice 7): the one-unit appliers catch a writer error and return only `{id,code}` or `stoppedBy`; the private `onError` seam hands the raw error to the driver, which logs it ONCE
+ // after the disposition is known. Stand-in appliers here follow the real appliers' catch exactly (call `onError`, return the unchanged result shape); the REAL Film and Person writers are covered with D1 fault injection in
+ // canonical-producer-first-cause.mjs.
+ {
+  const rawError=()=>Object.assign(new TypeError('D1_ERROR: secret SELECT film:tmdb:100 Bearer abc'),{code:'film_person_revision_conflict'});
+  const failing=(counter,code)=>async(env,{plan,onError})=>{counter.n++;try{throw rawError();}catch(error){onError?.(error);}return {skipped:false,cursor:1,done:true,counts:{failed:1},failures:[{id:plan.units[0].id,code}],stoppedBy:null};};
+  // true REPLAN_FIRST: two actual attempts of the same unit, one first cause (the raw error of the LAST attempt), the stopped_by mapping unchanged.
+  {
+   const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});const counter={n:0};
+   const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({appliers:{film:failing(counter,'film_person_revision_conflict')},films:films(1),sliceSize:5,cause:rec})));
+   assert.equal(counter.n,2,'the replan-first unit is attempted twice');
+   const found=causes(lines);
+   for(const line of found.slice(0,1))assert.deepEqual([line.phase,line.name,line.d1,line.kind,line.first],['unit','TypeError','D1_ERROR','film_facts',true]);
+   assert.ok(!/secret|film:tmdb|SELECT|Bearer/.test(lines.join('')));
+   assert.equal(out.state,'struck');assert.equal(out.code,'film_person_revision_conflict');
+   assert.equal(found.length,1,'exactly one diagnostic for the two attempts');
+   const stored=runRow(file);
+   assert.deepEqual([stored.strike_kind,stored.strike_id,stored.strike_class,stored.strike_count,stored.cursor_kind,stored.cursor_id],['film_facts','film:tmdb:100','film_person_revision_conflict',1,null,null],'the strike is recorded on the unit and the cursor did not move');
+   // a LATER distinct terminal failure of the SAME execution (same recorder) after the earlier strike is still diagnosed, as a follow-up naming the original
+   const held=async(env,{onError})=>{try{throw Object.assign(new RangeError('D1_ERROR: later'),{code:'film_person_held'});}catch(error){onError?.(error);}return {skipped:false,cursor:0,done:false,counts:{},failures:[],stoppedBy:'film_person_held'};};
+   const second=await capture(()=>runEpgProducerPass(envOf(file),params({appliers:{film:held},films:films(1),sliceSize:5,cause:rec})));
+   assert.equal(second.out.state,'stopped');
+   const later=causes(second.lines);
+   assert.equal(later.length,1);assert.deepEqual([later[0].first,later[0].phase,later[0].name,later[0].firstPhase],[false,'unit','RangeError','unit']);
+   assert.ok(rec.lines<=MAX_CAUSE_LINES);
+  }
+  // the SECONDARY recovery-flush failure: unit 0 is done (a pending slice), unit 1's durable-result lookup throws (first cause, phase `pass`), and the recovery flush of the pending slice then fails too; the swallowed
+  // flush error is a bounded follow-up (`slice`) naming the original, never the first cause. The stop mapping is unchanged.
+  {
+   const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+   const env=envOf(file);const inner=env.DB;let lookupFailed=false,flushFailed=0;
+   env.DB=new Proxy(inner,{get(d,p){
+    if(p==='prepare')return sql=>{
+     if(!lookupFailed&&/FROM canonical_producer_unit_result WHERE origin=\? AND run_key=\? AND kind=\? AND unit_id=\?/.test(sql)){lookupFailed=true;throw new TypeError('D1_ERROR: lookup secret');}
+     if(lookupFailed&&flushFailed<1&&/UPDATE canonical_producer_run SET/.test(sql)){flushFailed++;throw new TypeError('D1_ERROR: flush secret');}
+     return d.prepare(sql);
+    };
+    const v=d[p];return typeof v==='function'?v.bind(d):v;
+   }});
+   const {out,lines}=await capture(()=>runEpgProducerPass(env,params({film:scripted({[ID(1)]:()=>FAIL('film_person_invalid')}),films:films(3),sliceSize:5,cause:rec})));
+   const found=causes(lines);
+   assert.ok(lookupFailed&&flushFailed===1,'both faults fired: '+[lookupFailed,flushFailed]);
+   assert.equal(out.state,'stopped');
+   assert.deepEqual([found[0].first,found[0].phase,found[0].name,found[0].d1],[true,'pass','TypeError','D1_ERROR'],JSON.stringify(found));
+   const follow=found.find(line=>line.first===false&&line.phase==='slice');
+   assert.ok(follow,'the swallowed recovery-flush error is a follow-up: '+JSON.stringify(found));
+   assert.deepEqual([follow.firstPhase],['pass']);
+   assert.ok(!lines.join('').includes('secret'));
+  }
+  // a typed `stoppedBy` (a held code the writer threw) keeps the raw name and D1 category and is logged BEFORE the stop; the stop code is unchanged.
+  {
+   const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+   const held=async(env,{onError})=>{try{throw Object.assign(new TypeError('D1_ERROR: x'),{code:'film_person_held'});}catch(error){onError?.(error);}return {skipped:false,cursor:0,done:false,counts:{},failures:[],stoppedBy:'film_person_held'};};
+   const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({appliers:{film:held},films:films(1),sliceSize:5,cause:rec})));
+   const found=causes(lines);
+   assert.equal(out.state,'stopped');assert.equal(out.code,'film_person_held');
+   assert.equal(found.length,1);assert.deepEqual([found[0].phase,found[0].name,found[0].d1,found[0].mapped,found[0].first],['unit','TypeError','D1_ERROR','film_person_held',true]);
+  }
+  // a typed stop without any raw error (skipped writer, unresolved or malformed answer) is still a first cause, from the classified code.
+  for(const [label,result,code] of [['skipped',{skipped:true},'film_person_not_open'],['unresolved',{skipped:false,cursor:1,done:true,counts:{unknown:1},failures:[],stoppedBy:null},'receipt_state_conflict'],['malformed',{nonsense:true},null]]){
+   const file=database('open');const rec=createCauseRecorder({epoch:3,instance:INSTANCE});
+   const {out,lines}=await capture(()=>runEpgProducerPass(envOf(file),params({appliers:{film:async()=>result},films:films(1),sliceSize:5,cause:rec})));
+   const found=causes(lines);
+   assert.equal(out.state,'stopped',label);if(code)assert.equal(out.code,code,label);
+   assert.equal(found.length,1,label+': '+lines.join('|').slice(0,300));assert.equal(found[0].phase,'unit',label);assert.equal(found[0].first,true,label);
+  }
+ }
+ // (e) the recorder: the first failure is the first cause, a later failure is a bounded follow-up that NAMES the original, a unit failure is never a follow-up, and the lines are capped.
+ {
+  const rec=createCauseRecorder({epoch:7,instance:INSTANCE});
+  const {lines}=await capture(async()=>{
+   diagnoseFailure(Object.assign(new Error('a'),{code:'producer_transport'}),{phase:'step',recorder:rec});
+   diagnoseFailure({code:'film_person_held'},{phase:'unit',kind:'film_facts',recorder:rec,followup:false});
+   for(let i=0;i<10;i++)diagnoseFailure({code:'producer_cas_lost'},{phase:'stop',recorder:rec});
+  });
+  const found=causes(lines);
+  assert.equal(found.length,MAX_CAUSE_LINES,'capped');
+  assert.deepEqual([found[0].first,found[0].mapped,found[0].phase],[true,'producer_transport','step']);
+  for(const follow of found.slice(1))assert.deepEqual([follow.first,follow.firstMapped,follow.firstPhase],[false,'producer_transport','step'],'the original cause is named, never replaced');
+  assert.equal(rec.first.mapped,'producer_transport');
+  // every actual EPG unit kind is allowlisted, an arbitrary kind is never copied
+  for(const kind of ['film_facts','person_mutation','person_state','film_credits']){
+   const {lines:kl}=await capture(async()=>diagnoseFailure({code:'film_person_held'},{phase:'unit',kind,recorder:createCauseRecorder({epoch:1,instance:INSTANCE})}));
+   assert.equal(causes(kl)[0].kind,kind,kind);
+  }
+  {const {lines:kl}=await capture(async()=>diagnoseFailure({code:'film_person_held'},{phase:'unit',kind:'film:tmdb:100; DROP',recorder:createCauseRecorder({epoch:1,instance:INSTANCE})}));assert.ok(!('kind' in causes(kl)[0]));assert.ok(!kl.join('').includes('DROP'));}
+  // deduplication belongs to the recorder: the SAME error object logs once per execution, and an independent execution (a new recorder) still logs its own first cause; a suppressed object is never marked
+  {
+   const shared=new Error('x');const a=createCauseRecorder({epoch:1,instance:INSTANCE}),b=createCauseRecorder({epoch:2,instance:INSTANCE});
+   const {lines:dl}=await capture(async()=>{diagnoseFailure(shared,{phase:'step',recorder:a});diagnoseFailure(shared,{phase:'stop',recorder:a});diagnoseFailure(shared,{phase:'step',recorder:b});});
+   const found=causes(dl);
+   assert.deepEqual(found.map(line=>[line.epoch,line.first]),[[1,true],[2,true]],'once per execution, never suppressing another execution');
+  }
+  // an invalid instance or epoch never reaches the line
+  const bad=createCauseRecorder({epoch:-1,instance:'pw_x; DROP TABLE'});
+  const {lines:badLines}=await capture(async()=>diagnoseFailure(new Error('x'),{phase:'step',recorder:bad}));
+  const [one]=causes(badLines);assert.ok(!('epoch' in one)&&!('instance' in one)&&one.first===true);
+ }
+}
+
 console.log('canonical-producer-driver: ok');

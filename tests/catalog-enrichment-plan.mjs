@@ -135,7 +135,10 @@ function CORE_ALL(waiting,reason){return P.CORE_FIELDS.every(field=>waiting[fiel
  assert.deepEqual(P.creditSource(['person:actor/a'],['letterboxd','tmdb']),{source:'letterboxd',gap:null},'the namespace of the existing credits decides');
  assert.deepEqual(P.creditSource(['person:tmdb_actor/1'],['letterboxd','tmdb']),{source:'tmdb',gap:null});
  assert.deepEqual(P.creditSource(['person:tmdb_actor/1'],['letterboxd']),{source:null,gap:null},'that source is not applicable: nothing is written');
- assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['letterboxd','tmdb']),{source:null,gap:'credits_other_namespace'},'both namespaces: nothing written, gap visible');
+ assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['letterboxd','tmdb']),{source:'letterboxd',gap:'credits_other_namespace'},'mixed extras: Letterboxd when applicable, gap visible, writes not frozen');
+ assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['letterboxd','tmdb'],{publishedSource:'tmdb'}),{source:'tmdb',gap:'credits_other_namespace'},'a published C1 plan is not switched because extras of the other namespace exist');
+ assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['tmdb']),{source:'tmdb',gap:'credits_other_namespace'},'mixed extras: the only applicable source');
+ assert.deepEqual(P.creditSource(['person:actor/a','person:tmdb_director/2'],['wikidata']),{source:null,gap:'credits_other_namespace'},'mixed extras with no applicable credit source stay a typed gap');
  const exp=P.expectedCredits('letterboxd',[...lb(3),{role:'director',key:'dir',name:'D'},{role:'actor',key:null,name:'Name Only',nameOnly:true},{role:'actor',key:'slug0'},{role:'producer',key:'p'}]);
  assert.deepEqual(exp.items.map(item=>item.personId+'|'+item.role),['person:actor/slug0|actor','person:actor/slug1|actor','person:actor/slug2|actor','person:director/dir|director']);
  assert.deepEqual(exp.gaps,[{gap:'name_only_credit',name:'Name Only'}],'a name-only credit is a gap, never written; duplicates and other roles dropped');
@@ -223,7 +226,7 @@ function CORE_ALL(waiting,reason){return P.CORE_FIELDS.every(field=>waiting[fiel
  run(`INSERT INTO projection_run (projection,lease_id,lease_until) VALUES ('catalog_enrichment','L1','2026-11-26T11:00:00.000Z');`);
  assert.equal(holds(P.leaseGuard('L1',T0)),true);assert.equal(holds(P.leaseGuard('L2',T0)),false,'another lease id');assert.equal(holds(P.leaseGuard('L1','2026-11-26T12:00:00.000Z')),false,'an expired lease');
  assert.equal(holds(P.controlGuard(1)),false,'no control row: not active');
- run(`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T0}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
+ run(`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T0}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
  assert.equal(holds(P.controlGuard(1)),true);
  run("UPDATE catalog_enrichment_control SET state='paused',generation=2,revision=3;");
  assert.equal(holds(P.controlGuard(1)),false,'a pause fails every in-flight batch');

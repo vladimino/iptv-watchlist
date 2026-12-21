@@ -182,7 +182,7 @@ function parseArgs(argv){
 }
 
 async function openProductionBinding(env,fetchImpl){
- const {createD1Adapter}=await import('./d1-backfill.mjs');
+ const {createD1Adapter}=await import('./d1-adapter.mjs');
  const {createPublishedBinding,productionTarget,trackProductionWrites,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,OperatorStop}=await import('./published-epg-production.mjs');
  const ctx={writeState:'none'};
  const adapter=trackProductionWrites(createD1Adapter({target:productionTarget(env),databaseId:PRODUCTION_DATABASE_ID,fetchImpl}),ctx);

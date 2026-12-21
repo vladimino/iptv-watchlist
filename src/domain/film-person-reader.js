@@ -362,8 +362,8 @@ function filmForCatalogRecord(filmList,record){
  return filmList.find(item=>(item.redirects||[]).some(redirect=>redirect.from===minted||redirect.from==='film:'+id))||null;
 }
 function personFacts(person,store,now){
- const roleId=person.id,dictionary=store.personOverrides?.[roleId]||store.personNameIndex?.[roleId]||null,cache=store.people?.[roleId]||null;
- return {roleId,original:person.original||cache?.original||null,dictionary,cacheName:cache?.name||null,now};
+ const roleId=person.id,cache=store.people?.[roleId]||null;
+ return {roleId,original:person.original||cache?.original||null,cacheName:cache?.name||null,now};
 }
 // AIR-402: the catalog merge asks, for each catalog record, for the first Film of the map (in map order) that carries a trusted, non-conflicting
 // TMDB id equal to the record's, and for the first Film whose stored id is the record's. Scanning a copy of the map for each record made the
@@ -399,8 +399,8 @@ function orderedFilmIndex(films){
 // options.entitiesOnly returns the Films and People alone, without the sidecars and the legacy parity: the D1 enrichment projector
 // (AIR-275 phase 2, ADR 0056) needs nothing else, and building the rest roughly doubles the memory of one view.
 function readLifecycle(store,now,options={}){
- const filmTitleIndex=store.filmTitleIndex||indexRecords(store.filmTitles,'id'),personNameIndex=store.personNameIndex||indexRecords(store.personNames,'id');
- const context={...store,filmTitleIndex,personNameIndex,diarySlugs:diarySlugIndex(store.diaryHistory)};
+ const filmTitleIndex=store.filmTitleIndex||indexRecords(store.filmTitles,'id');
+ const context={...store,filmTitleIndex,diarySlugs:diarySlugIndex(store.diaryHistory)};
  const resolution=store.discoveryResolution||{};
  const films=new Map();
  const primary=store.programme?.films||store.watchlist?.films||[];

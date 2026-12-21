@@ -1,4 +1,5 @@
 import fs from 'node:fs';import vm from 'node:vm';import assert from 'node:assert/strict';import {webcrypto} from 'node:crypto';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 // Film page timeline: the UI reads GET /api/enrichment/history on demand and renders predictions, rating observations and
 // Diary viewings in the API's order. The backend here is the real Worker route over an in-memory R2, so the UI is checked
@@ -23,13 +24,14 @@ const requests=[];let scripted=null;
 const ui=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,Promise,
  window:{scrollY:0,scrollTo(){},location:{href:'https://iptv.example/film/dia'},history:{state:null,pushState(){},replaceState(){},back(){}}},
  document:{documentElement:{classList:{toggle(){},add(){},remove(){}}},querySelector:query,querySelectorAll(){return [];},addEventListener(){}},
- async fetch(url){requests.push(String(url));if(scripted)return scripted(String(url));return server.worker.fetch(new Request('https://iptv.example'+url),env,{waitUntil(){throw new Error('no background work');}});}});
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
+ async fetch(url){requests.push(String(url));const text=String(url);if(text.includes('/api/catalog/film-id/')){const segment=decodeURIComponent(text.split('/film-id/')[1]||'');return {ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]})};}if(scripted)return scripted(text);return server.worker.fetch(new Request('https://iptv.example'+url),env,{waitUntil(){throw new Error('no background work');}});}});
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ui);
 const run=code=>vm.runInContext(code,ui);
 const html=()=>query('#film-screen-history').innerHTML;
 const text=()=>html().replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
 const order=(...parts)=>{const page=text();let at=-1;for(const part of parts){const next=page.indexOf(part,at+1);assert.ok(next>at,'"'+part+'" after the previous part in: '+page);at=next;}};
-const open=async id=>{run(`filmScreen=${JSON.stringify(id)};renderFilmShell()`);await run('loadFilmHistory(String(filmScreen))');};
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+const open=async id=>{run(`filmScreen=${JSON.stringify(id)};renderFilmShell()`);await tick();await tick();await run('loadFilmHistory(String(filmScreen))');};
 
 // Film `dia` (lid) with TMDB 501: two predictions, a rating first seen from the Diary and changed by the owner, Diary entries.
 const d=(day,h=10)=>'2026-09-'+String(day).padStart(2,'0')+'T'+String(h).padStart(2,'0')+':00:00.000Z';
@@ -55,12 +57,13 @@ run(`films=filmsSeed;enrichment={films:{dia:{actualRating:4.5,prediction:{predic
 
 // The page renders without the history: a button, no request.
 run(`filmScreen='dia';renderFilmShell()`);
-assert.equal(requests.length,0,'rendering the film page does not fetch the history');
+assert.deepEqual(requests,['/api/catalog/film-id/dia'],'rendering the film page reads the typed verdict and not the history');
+await tick();await tick();
 assert.match(html(),/data-history-action="open"/);assert.match(query('#film-screen-score').innerHTML,/4\.5/);
 
 // Prediction → Diary viewing → rating observation in one chronology, in the API's order.
 await run(`filmHistoryAction('open')`);
-assert.deepEqual(requests,['/api/enrichment/history?filmId=dia&limit=100']);
+assert.deepEqual(requests,['/api/catalog/film-id/dia','/api/enrichment/history?filmId=dia&limit=100']);
 order('Прогноз 3.0','5 сент. 2026','Просмотр','Оценка 4.0 впервые замечена','Прогноз 4.0','20 сент. 2026','2 просмотра за день','Оценка 4.0 → 4.5','25 сент. 2026','Просмотр','возможно, больше');
 {
  const page=html(),plain=text();
@@ -186,7 +189,7 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
   {filmId:'other',before:null,after:1,observedAt:t(5),source:'letterboxd_public_films'}]);
  run(`films.push({id:'leg',title:'Легаси',genres:[],directors:[],actors:[],shows:[]})`);
  requests.length=0;await open('leg');
- assert.deepEqual(requests,['/api/enrichment/history?filmId=leg&limit=100']);
+ assert.deepEqual(requests,['/api/catalog/film-id/leg','/api/enrichment/history?filmId=leg&limit=100']);
  order('Зафиксирована оценка 4.0 (ранее данных не было)','Повторно зафиксирована оценка 4.0','Оценка 4.0 → 4.5','При проверке оценка не обнаружена (ранее 4.5)','При проверке оценка не зафиксирована');
  const plain=text(),page=html();
  assert.equal((page.match(/<li class="history-event history-legacy_rating/g)||[]).length,5,'every legacy entry of the film stays an event, never another film');
@@ -210,8 +213,13 @@ assert.match(text(),/Событий в истории нет/);assert.match(text
 // An id the API would refuse: no request, a plain message.
 requests.length=0;run(`filmScreen='bad.id';renderFilmShell()`);
 assert.match(text(),/История недоступна для этого идентификатора/);assert.doesNotMatch(html(),/data-history-action/);assert.equal(requests.length,0);
+{
+ const section=run("filmHistorySection({id:'film:20o6'})");
+ assert.match(section,/data-history-action="open"/,'a canonical film: id with a colon is a valid history key');
+ assert.doesNotMatch(section,/История недоступна для этого идентификатора/);
+}
 
 // The click handler on the film screen routes the history buttons.
 assert.match(fs.readFileSync('public/app.js','utf8'),/closest\?\.\('\[data-history-action\]'\)/);
 assert.match(fs.readFileSync('public/index.html','utf8'),/<div id="film-screen-score"><\/div>\s*<div id="film-screen-history"><\/div>/);
-console.log('Film timeline: on-demand read, prediction → viewing → rating order, current markers, snapshot rationale, Diary day without time shift, Diary-dated rating, day counts and lower bounds, unknown re-watch, rating at entry kept apart, other lid never shown, TMDB id, identity disagreement, unlinked, missing and unreadable Diary, long history folding, 409 restart without duplicates, errors contained, stale answers dropped, invalid id, legacy log wording for every before/after combination passed');
+console.log('Film timeline: on-demand read, prediction → viewing → rating order, current markers, snapshot rationale, Diary day without time shift, Diary-dated rating, day counts and lower bounds, unknown re-watch, rating at entry kept apart, other lid never shown, TMDB id, identity disagreement, unlinked, missing and unreadable Diary, long history folding, 409 restart without duplicates, errors contained, stale answers dropped, invalid id, film: history id accepted, legacy log wording for every before/after combination passed');

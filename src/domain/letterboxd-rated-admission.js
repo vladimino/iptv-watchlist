@@ -22,7 +22,7 @@ export function classifyRow(film, match, historicalAlias) {
   const historicalTmdb = historicalAlias && TMDB.test(String(historicalAlias.tmdb || '')) ? String(historicalAlias.tmdb) : null;
   const base = {rating: film.rating, name: film.name || null, year: film.year ?? null, historicalTmdb};
   const status = match?.status || 'unmatched';
-  if (match?.tmdbScheme === 'tmdb_tv' || match?.reason === 'tmdb_tv') return row(code, 'needs_review', 'tmdb_tv', base);
+  if (match?.tmdbScheme === 'tmdb_tv' || match?.reason === 'tmdb_tv') return row(code, 'pending', 'tmdb_tv', base);
   if (status === 'accepted' && historicalTmdb && match?.tmdbId != null && String(match.tmdbId) !== historicalTmdb) return row(code, 'needs_review', 'historical_alias_conflict', base);
   if (status === 'accepted') return row(code, 'matched', null, {...base, tmdb: match?.tmdbId != null ? String(match.tmdbId) : null});
   if (status === 'conflict' || status === 'ambiguous' || status === 'candidate' || status === 'provisional' || match?.method === 'title_year') return row(code, 'needs_review', match?.reason || status, base);
@@ -211,13 +211,27 @@ export function movieDetailAgrees(detail, tmdbId, title, year) {
   return {ok: true};
 }
 
+// ADR 0262: the TMDB TV document must be that TV id and must agree on name and first-air year. A movie document is not a TV proof.
+export function tvDetailAgrees(detail, tmdbId, title, year) {
+  if (!detail || typeof detail !== 'object') return {ok: false, reason: 'detail_missing'};
+  if ((detail.media_type === 'movie' || detail.kind === 'movie' || detail.title || detail.release_date) && !(detail.name || detail.original_name || detail.first_air_date)) return {ok: false, reason: 'tmdb_not_tv'};
+  if (String(detail.id) !== String(tmdbId)) return {ok: false, reason: 'detail_id_mismatch'};
+  if (detail.media_type && detail.media_type !== 'tv') return {ok: false, reason: 'tmdb_not_tv'};
+  const titles = [detail.name, detail.original_name].filter(Boolean).map(norm);
+  if (title && !titles.includes(norm(title))) return {ok: false, reason: 'detail_title_mismatch'};
+  const aired = Number(String(detail.first_air_date || '').slice(0, 4));
+  if (year && Number.isFinite(aired) && Math.abs(aired - Number(year)) > 1) return {ok: false, reason: 'detail_year_mismatch'};
+  return {ok: true};
+}
+
 // ADR 0217 decision 3 (AIR-670), pure and dormant: the typed TMDB state of one check and its outcome. Nothing calls it from a live path; `tmdb_none` (H1, lid-only admission) is a later delivery step and is
 // never produced here, so no state is ever downgraded to it. `retryClass` is the class the EXISTING classifier (`LetterboxdDiaryIdentity.classify`, ADR 0207 decision 4b, AIR-599) gives the `outcome`: `transport`
 // keeps the queue place and charges no attempt, `definite` and `gone` charge one attempt with the review backoff. The outcomes are chosen so that the existing classifier gives exactly this class; a test checks it.
 export const TMDB_STATES = Object.freeze({
   tmdb_movie: {outcome: null, retryClass: null, admits: true}, // reached only by `tmdbCheckState`, after the page AND an agreeing TMDB document
+  tmdb_tv_verified: {outcome: null, retryClass: null, admits: true}, // ADR 0262: Letterboxd-first TV proof after the page AND an agreeing TMDB TV document
   tmdb_disagrees: {outcome: 'detail_mismatch', retryClass: 'definite', admits: false}, // the outcome is the existing `detail_*` reason of movieDetailAgrees
-  tmdb_tv: {outcome: 'tmdb_not_movie', retryClass: 'definite', admits: false},
+  tmdb_tv: {outcome: 'tmdb_not_movie', retryClass: 'definite', admits: false}, // a movie check that received a TV document, not a Letterboxd-first TV proof
   tmdb_missing: {outcome: 'tmdb_contradiction', retryClass: 'definite', admits: false},
   tmdb_unavailable: {outcome: 'tmdb_unavailable', retryClass: 'transport', admits: false}, // the outcome is the transport reason itself (rate_limited, upstream_5xx, network_error, ...)
   tmdb_failed: {outcome: 'tmdb_fetch_failed', retryClass: 'definite', admits: false},
@@ -240,9 +254,19 @@ function unavailable(reason, answer) {
 // The raw value of every occurrence of an attribute, read from the HTML itself: `pageEvidence` keeps only well-formed numeric ids and lowercase alphabetic types, so a malformed value would otherwise vanish.
 const rawValues = (html, name) => [...html.matchAll(new RegExp('\\b' + name + '\\s*=\\s*(?:"([^"]*)"|\'([^\']*)\'|([^\\s>"\']*))', 'gi'))].map(match => match[1] ?? match[2] ?? match[3] ?? '');
 
+// Visible TMDB anchors of a film page. Only an href the page shows counts (ADR 0057 / ADR 0262).
+export function visibleTmdbLinks(html) {
+  return [...new Map([...String(html ?? '').matchAll(/<a\b[^>]*?\shref="https:\/\/(?:www\.)?themoviedb\.org\/(movie|tv)\/(\d+)(?:[/?#][^"]*)?"/g)].map(match => [match[1] + '/' + match[2], {type: match[1], id: match[2]}])).values()];
+}
+
+const pageTv = tmdbId => ({state: 'page_tv', outcome: null, retryClass: null, admits: false, tmdbId, scheme: 'tmdb_tv'});
+const pageMovie = tmdbId => ({state: 'page_movie', outcome: null, retryClass: null, admits: false, tmdbId, scheme: 'tmdb'});
+const linkRefuse = () => typed('tmdb_unreadable');
+
 // What the film page says about TMDB: an observation of the page, never an admission. `fetched` is the follow result ({html} or {stop} or {review, status}); `evidence` is pageEvidence of it.
-// A page that is incomplete (no closing html tag), not parseable, has no id block, several ids, a malformed or doubled id or type value anywhere in its raw markup, or an unknown type is `tmdb_unreadable`,
-// never "no TMDB". A page that names exactly one movie id is `page_movie` (not admitting: the TMDB document still has to agree), one TV id is `tmdb_tv`.
+// A page that is incomplete (no closing html tag), not parseable, has several ids, a malformed or doubled id or type value anywhere in its raw markup, or an unknown type is `tmdb_unreadable`,
+// never "no TMDB". A page that names exactly one movie id is `page_movie` (not admitting: the TMDB document still has to agree).
+// ADR 0262: a page that names exactly one TMDB TV id — numeric `data-tmdb-id` with type `tv`, or an empty `data-tmdb-id` with exactly one visible `tv/<id>` link — is `page_tv`.
 export function pageTmdbObservation(fetched, evidence) {
   if (!fetched) return typed('tmdb_unreadable');
   if (fetched.stop) {
@@ -260,15 +284,34 @@ export function pageTmdbObservation(fetched, evidence) {
   if (!evidence || evidence.kind !== 'page') return typed('tmdb_unreadable');
   const ids = new Set(rawValues(html, 'data-tmdb-id'));
   const types = new Set(rawValues(html, 'data-tmdb-type'));
-  if (ids.size !== 1 || ![...ids].every(id => TMDB.test(id))) return typed('tmdb_unreadable');
-  const [id] = ids;
-  const parsed = Array.isArray(evidence.tmdbIds) ? evidence.tmdbIds.map(String) : [];
-  if (parsed.length !== 1 || parsed[0] !== id) return typed('tmdb_unreadable');
-  if (types.size !== 1) return typed('tmdb_unreadable');
-  const [type] = types;
-  if (type === 'tv') return typed('tmdb_tv', {tmdbId: id});
-  if (type !== 'movie') return typed('tmdb_unreadable');
-  return {state: 'page_movie', outcome: null, retryClass: null, admits: false, tmdbId: id};
+  const links = visibleTmdbLinks(html);
+  if ([...ids].some(id => id !== '' && !TMDB.test(id))) return typed('tmdb_unreadable');
+  const numericIds = [...ids].filter(id => TMDB.test(id));
+  if (numericIds.length > 1 || ids.size > 1) return typed('tmdb_unreadable');
+  if (types.size > 1) return typed('tmdb_unreadable');
+  if (numericIds.length === 1) {
+    const id = numericIds[0];
+    const parsed = Array.isArray(evidence.tmdbIds) ? evidence.tmdbIds.map(String) : [];
+    if (parsed.length !== 1 || parsed[0] !== id) return typed('tmdb_unreadable');
+    if (types.size !== 1) return typed('tmdb_unreadable');
+    const [type] = types;
+    if (type === 'tv') {
+      if (links.length > 1) return linkRefuse();
+      if (links.length === 1 && (links[0].type !== 'tv' || links[0].id !== id)) return linkRefuse();
+      return pageTv(id);
+    }
+    if (type !== 'movie') return typed('tmdb_unreadable');
+    // A numeric movie id stays on the movie path. A TV link or several links is a disagreement, never a conversion to TV.
+    if (links.length > 1 || links.some(link => link.type === 'tv')) return linkRefuse();
+    if (links.length === 1 && (links[0].type !== 'movie' || links[0].id !== id)) return linkRefuse();
+    return pageMovie(id);
+  }
+  // Empty `data-tmdb-id`: `data-tmdb-type="movie"` is not a movie identity. Exactly one visible TV link is the published TV id.
+  if (ids.size === 1 && [...ids][0] === '') {
+    if (links.length !== 1 || links[0].type !== 'tv' || !TMDB.test(links[0].id)) return links.some(link => link.type === 'movie') || links.length > 1 ? linkRefuse() : typed('tmdb_unreadable');
+    return pageTv(links[0].id);
+  }
+  return typed('tmdb_unreadable');
 }
 
 // What TMDB says about the movie id: `result` is the movieDetail answer. The answers keep their established classes (AIR-599): a 5xx is the transport reason `upstream_5xx`, a transport stop keeps `network` and `until`,
@@ -289,18 +332,35 @@ function detailTmdbState(result, tmdbId, title, year) {
   return agree.reason === 'tmdb_tv' ? typed('tmdb_tv') : typed('tmdb_disagrees', {outcome: agree.reason});
 }
 
-// The one composition of a check: the final state is admitting (`tmdb_movie`) only when the page names one movie id, the page carries the evidence the existing movie path requires, AND the TMDB document for that id
-// agrees. The movie path's page evidence is the one `LetterboxdDiaryIdentity.verifyPage` already demands: a non-empty title and exactly one page year (`title_missing`, `page_year_inconsistent`, `page_year_missing`, the
+function detailTvState(result, tmdbId, title, year) {
+  if (!result) return typed('tmdb_failed');
+  if (result.stop) {
+    const reason = stopReason(result);
+    return TRANSPORT_STOPS.has(reason) ? unavailable(reason, result) : typed('tmdb_failed');
+  }
+  if (result.review) {
+    const status = result.status;
+    if (status === 404 || result.state === 'tmdb_missing') return typed('tmdb_missing');
+    return Number.isInteger(status) && status >= 500 ? unavailable('upstream_5xx', result) : typed('tmdb_failed');
+  }
+  const agree = tvDetailAgrees(result.detail, tmdbId, title, year);
+  if (agree.ok) return typed('tmdb_tv_verified', {scheme: 'tmdb_tv'});
+  return typed('tmdb_disagrees', {outcome: agree.reason, scheme: 'tmdb_tv'});
+}
+
+// The one composition of a check: the final state is admitting (`tmdb_movie` or, for a Letterboxd-first TV proof, `tmdb_tv_verified`) only when the page names one TMDB id of that kind, the page carries the evidence the existing path requires, AND the TMDB document for that id
+// agrees. The path's page evidence is the one `LetterboxdDiaryIdentity.verifyPage` already demands: a non-empty title and exactly one page year (`title_missing`, `page_year_inconsistent`, `page_year_missing`, the
 // existing reasons, `definite`). Only a lid-only admission may omit the year (ADR 0217 decision 2), and that is not this function. There is no caller fallback: a title or year the page did not show is never evidence of
-// agreement. Such a page is `page_refused` before TMDB is asked, as in the live check; while the document has not been fetched (`detail` undefined) a page that passes is the non-admitting `page_movie`.
+// agreement. Such a page is `page_refused` before TMDB is asked, as in the live check; while the document has not been fetched (`detail` undefined) a page that passes is the non-admitting `page_movie` or `page_tv`.
 export function tmdbCheckState({fetched, evidence, detail}) {
   const page = pageTmdbObservation(fetched, evidence);
-  if (page.state !== 'page_movie') return page;
+  if (page.state !== 'page_movie' && page.state !== 'page_tv') return page;
   const years = Array.isArray(evidence.years) ? evidence.years : [];
   const refusal = !evidence.title ? 'title_missing' : years.length !== 1 ? (years.length ? 'page_year_inconsistent' : 'page_year_missing') : null;
-  if (refusal) return {state: 'page_refused', outcome: refusal, retryClass: 'definite', admits: false, tmdbId: page.tmdbId};
+  if (refusal) return {state: 'page_refused', outcome: refusal, retryClass: 'definite', admits: false, tmdbId: page.tmdbId, scheme: page.scheme};
   if (detail === undefined) return page;
-  return {...detailTmdbState(detail, page.tmdbId, evidence.title, years[0]), tmdbId: page.tmdbId};
+  if (page.state === 'page_tv') return {...detailTvState(detail, page.tmdbId, evidence.title, years[0]), tmdbId: page.tmdbId, scheme: 'tmdb_tv'};
+  return {...detailTmdbState(detail, page.tmdbId, evidence.title, years[0]), tmdbId: page.tmdbId, scheme: 'tmdb'};
 }
 
 // The Film id is the verified movie id. No watchlist field is stored.

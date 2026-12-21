@@ -36,12 +36,13 @@ if(process.env.ADAPTER_TEMPLATE)fs.copyFileSync(process.env.ADAPTER_TEMPLATE,tem
 else{
  const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
  assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 }
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
 let n=0;
-function database(stage='open',{baseline=true}={}){
+function database(stage='open',{baseline=true,seed=baseline}={}){
  const file=path.join(root,'a-'+(n++)+'.sqlite');
  fs.copyFileSync(template,file);
  if(['r2','prepared','open','held'].includes(stage))assert.equal(sqlite(file,VERIFY).status,0);
@@ -49,6 +50,7 @@ function database(stage='open',{baseline=true}={}){
  if(stage==='open'||stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
  if(stage==='open'&&baseline)assert.equal(sqlite(file,BASELINE).status,0);
  if(stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").status,0);
+ if((stage==='open'||stage==='held')&&seed)assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:603',1,'2026-11-11T10:00:00.000Z')").status,0);
  return file;
 }
 const envOf=(file,options)=>({DB:d1Standin(file,options)});
@@ -145,6 +147,7 @@ if(section('3')){
 // 3b. The writer stores the receipt's own request id on the localization source rows it writes (the request id the adapter handed over is the receipt's, not another).
 if(section('3b')){
  const file=database('open'),env=envOf(file);
+ assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:700',1,'"+T+"')").status,0);
  const input=facts({id:'film:tmdb:700',localization:{sources:[{source:'wikidata',value:'Value',sourceVersion:'v1',provenance:{},observedAt:T}]}});
  const done=await apply(env,{input});
  assert.equal(done.state,'applied');
@@ -168,12 +171,12 @@ if(section('4')){
  assert.equal(dump(file),before);
 }
 
-// 5. Without the activation baseline the adapter writes nothing (no receipt can exist, so nothing canonical may be written).
+// 5. Without the activation baseline the adapter writes nothing (no receipt can exist, so nothing canonical may be written). The Film must already exist (AIR-956: the writer never mints).
 if(section('5')){
- const file=database('open',{baseline:false}),before=dump(file);
+ const file=database('open',{baseline:false,seed:true}),before=dump(file);
  await assert.rejects(()=>apply(envOf(file)),code('receipt_baseline_missing'));
  assert.equal(dump(file),before);
- assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),0);
+ assert.equal(Number(one(file,'SELECT COUNT(*) FROM film')),1);
 }
 
 // 6. A source event is never replaced by content: A, then B, then A again under NEW events is three requests (three receipts, final content A). The same event id for the second A is the producer's bug: it is an already
@@ -222,6 +225,32 @@ if(section('7')){
  assert.equal(revision(file),1,'reconcile wrote nothing');
  assert.equal(receipts(file)[0].error_class,'content_match_unproven');
  raced=row[0].request_id;
+}
+
+// 7b. AIR-973: finishAttempt can still answer unknown after every post-write read of an already-applied receipt misses. applyFilmFacts re-reads and returns applied, never a pass-level unknown.
+if(section('7b')){
+ const file=database('open');
+ let applied=false,sawUnknownMark=false,postMarkMissed=false,misses=0;
+ const env=envOf(file,{
+  onBatch:async list=>{
+   const text=list.map(item=>item.text).join(' ');
+   if(/SET state='applied'/.test(text))applied=true;
+   if(/atomic_mark_missing/.test(text)||/SET state='unknown'/.test(text))sawUnknownMark=true;
+  },
+  onQuery:async text=>{
+   if(!applied||!/FROM canonical_write_receipt WHERE request_id/.test(text))return;
+   misses++;
+   if(!sawUnknownMark)throw new Error('D1_ERROR: network connection lost');
+   if(!postMarkMissed){postMarkMissed=true;throw new Error('D1_ERROR: network connection lost');}
+  },
+ });
+ const done=await apply(env);
+ assert.equal(done.state,'applied','an already-applied film_facts receipt is not unknown after a read miss');
+ assert.ok(misses>=3,'finishAttempt missed, then applyFilmFacts re-read');
+ assert.equal(sawUnknownMark,true,'the CAS to unknown was attempted and lost');
+ assert.equal(receipts(file)[0].state,'applied');
+ assert.equal(receipts(file)[0].error_class,null);
+ assert.equal(revision(file),1);
 }
 
 // 8. A stale revision. Another actor changes the Film between the pre-plan and the writer's batch: the batch is refused whole (`failed`, retryable, the revision conflict is thrown after the receipt is marked). The inline reconcile
@@ -407,7 +436,7 @@ if(section('12')){
  assert.deepEqual(seen[0],['unknown',2,'producer_replan_unavailable'],'the first unavailable pass counts an attempt and backs off');
  assert.deepEqual(seen.at(-1),['abandoned',5,'attempts_exhausted'],JSON.stringify(seen));
  assert.ok(seen.length<=5);
- assert.equal(title(file),undefined);assert.equal(revision(file),0,'no write');
+ assert.equal(title(file),null);assert.equal(revision(file),0,'no write');
  assert.equal(receipts(file).length,1);
  void row;
 }
@@ -443,7 +472,7 @@ if(section('11')){
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&full!==adapters&&fs.readFileSync(full,'utf8').includes('canonical-producer-adapters'))importers.push(full);}};
  walk('src');
-  assert.deepEqual(importers,['src/canonical-dictionary-producer.js','src/canonical-discovery-admission-producer.js','src/canonical-epg-person-producer.js','src/canonical-epg-producer.js','src/canonical-film-external-ids-producer.js','src/canonical-metadata-sync-producer.js','src/canonical-person-adapters.js','src/canonical-person-mutation-producer.js','src/canonical-producer-driver.js','src/canonical-producers.js','src/canonical-rated-admission-producer.js','src/catalog-enrichment-units.js'],'producer layers, Person adapters, units, driver, producers registry, rated_admission_retention and the dormant Catalog Enrichment units (AIR-605) import the adapter');
+  assert.deepEqual(importers,['src/canonical-dictionary-producer.js','src/canonical-discovery-admission-producer.js','src/canonical-epg-person-producer.js','src/canonical-epg-producer.js','src/canonical-film-external-ids-producer.js','src/canonical-metadata-sync-producer.js','src/canonical-person-adapters.js','src/canonical-person-mutation-producer.js','src/canonical-person-owner-commands.js','src/canonical-person-owner-editor.js','src/canonical-producer-admission-handoff.js','src/canonical-producer-driver.js','src/canonical-producers.js','src/canonical-rated-admission-producer.js','src/catalog-enrichment-units.js','src/person-enrichment-writer.js'],'producer layers, Person adapters, units, driver, producers registry, rated_admission_retention and the dormant Catalog Enrichment units (AIR-605) import the adapter');
  for(const file of ['package.json','wrangler.toml','wrangler.jsonc'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-producer-adapters'),file+' does not bundle it');
  // AIR-374 P3c: the Discovery admission unit needs this module, so build.mjs carries it in ONE named scope (and nowhere else).
  { const build=fs.readFileSync('build.mjs','utf8'); assert.equal(build.split('src/canonical-producer-adapters.js').length-1,1,'one bundle scope'); assert.ok(build.includes("scopedImports('src/canonical-producer-adapters.js','CanonicalProducerAdapters'"),'the scope is CanonicalProducerAdapters'); }

@@ -58,7 +58,10 @@ const LetterboxdRatings=(()=>{
   const authority=await authorityState(env);
   if(authority!=='open')return {supported:false,authority,queueV2:false,cursorV2:false,queue:null,cursor:null};
   const [queue,cursor]=await Promise.all([read(env,REMOVAL_LOOKUP_KEY),read(env,LetterboxdDiary.KEYS.state)]);
-  const queueV2=removalQueueV2(queue.value),cursorV2=LetterboxdDiary.cursorMigrated(cursor.value);
+  // AIR-909 / ADR 0246 B G5: once Stage B is open the queue and cursor are I4 rows, which have no version-1 form. The
+  // document version guard is replaced by that schema; an absent cursor row is a Diary that has not run, not a version 1 cursor.
+  const rows=typeof PersonalStageB!=='undefined'&&typeof PersonalStageB.stageBMarker==='function'&&(await PersonalStageB.stageBMarker(env)).authority==='d1';
+  const queueV2=rows||removalQueueV2(queue.value),cursorV2=rows||LetterboxdDiary.cursorMigrated(cursor.value);
   return {supported:queueV2&&cursorV2,authority,queueV2,cursorV2,queue:queue.value,cursor:cursor.value};
  }
  const storageOf=state=>({supported:state.supported,authority:state.authority,queueV2:state.queueV2,cursorV2:state.cursorV2});
@@ -87,10 +90,13 @@ const LetterboxdRatings=(()=>{
   return withRecent({...run,state:'unknown',cause,interruptedPhase:run.phase,closedAt:at,updatedAt:at,lease:{step:null,expiresAt:null},isolation});
  }
  function finish(run,now){
-  const at=iso(now),diaryOutcome=run.diary?.outcome??null,failed=DIARY_ERRORS.includes(diaryOutcome);
+  const at=iso(now),diaryOutcome=run.diary?.outcome??null,pages=run.checkpoint?.diaryPagesRead??0;
+  // A Diary that confirmed no page is not a success, including a summary that is not one of the named errors. `partial` is a step budget, not a completed empty read.
+  const empty=pages===0&&!!diaryOutcome&&diaryOutcome!=='partial'&&!DIARY_ERRORS.includes(diaryOutcome);
+  const failed=DIARY_ERRORS.includes(diaryOutcome)||empty;
   // A recorded diary outcome is the cause when it failed, and null when the page was read. `diary_off` is only a
   // missing summary. The retired binding does not take that path (ADR 0075).
-  return withRecent({...run,state:failed?'error':'finished',phase:'done',outcome:diaryOutcome,cause:failed?diaryOutcome:diaryOutcome?null:'diary_off',finishedAt:at,updatedAt:at,lease:{step:null,expiresAt:null}});
+  return withRecent({...run,state:failed?'error':'finished',phase:'done',outcome:diaryOutcome,cause:failed?(DIARY_ERRORS.includes(diaryOutcome)?diaryOutcome:'failed'):diaryOutcome?null:'diary_off',finishedAt:at,updatedAt:at,lease:{step:null,expiresAt:null}});
  }
 
  // AIR-361: one aggregated `ratings` event per terminal run, in the shared Events Log (R2). The run record in D1 is the durable
@@ -141,7 +147,7 @@ const LetterboxdRatings=(()=>{
   const incomplete=pages.some(page=>page.incomplete===true)||Object.values(merged.more).some(count=>count>0);
   const shown={},more={};
   for(const group of CHANGE_GROUPS){
-   const list=merged[group];if(list.length)shown[group]=list.slice(0,CHANGES_CAP);
+   const list=merged[group];if(list.length)shown[group]=list.slice(0,CHANGES_CAP).map(({titleLocked,...item})=>item);
    const rest=list.length-Math.min(list.length,CHANGES_CAP)+(merged.more[group]||0);if(rest>0)more[group]=rest;
   }
   if(!Object.keys(shown).length&&!Object.keys(more).length)return incomplete?{details:{incomplete:true}}:{};
@@ -288,7 +294,9 @@ const LetterboxdRatings=(()=>{
   const id=String(raw?.id??'').trim();if(!id||id.length>64)return null;
   const title=typeof raw.title==='string'&&raw.title.trim()?raw.title.trim().slice(0,200):null,year=Number.isInteger(raw.year)&&raw.year>=1888&&raw.year<=2100?raw.year:null;
   const tmdb=/^[1-9]\d{0,11}$/.test(String(raw.tmdb??''))?String(raw.tmdb):null,rating=half(raw.rating),from=half(raw.from);
-  return {id,title,year,tmdb,rating,...(raw.from!==undefined?{from}:{})};
+  // titleLocked stays on the run plan so a later identity label cannot fill a typed empty title. detailsOf drops it;
+  // the published event stays {id, title, year, tmdb, rating, from}.
+  return {id,title,year,tmdb,rating,...(raw.from!==undefined?{from}:{}),...(raw.titleLocked===true?{titleLocked:true}:{})};
  }
  function mergeChanges(base,incoming,cap=CHANGES_CAP){
   const out={added:[],updated:[],rated:[],resolved:[],more:{}};
@@ -318,6 +326,16 @@ const LetterboxdRatings=(()=>{
   }catch{}
   return {title:null,year:null};
  }
+ // The title a change may store. A resolved canonical title wins over a prefilled title. A conflict, a missing tier and a
+ // withheld redirect store no title and take nothing from the change, a removal event or a later identity label
+ // (`titleLocked`). An unresolved id keeps the historical order: its own title, then the removal event, then a label.
+ function ratingsChangeLabel(item,known,removal){
+  const state=known?.titleState,text=value=>typeof value==='string'&&value.trim()?value.trim():null;
+  const locked=state==='title_conflict'||state==='title_missing'||state==='withheld';
+  if(locked)return {title:null,year:Number.isInteger(known.year)?known.year:null,tmdb:known.tmdb||null,titleLocked:true};
+  if(state==='resolved'&&text(known.title))return {title:text(known.title),year:Number.isInteger(known.year)?known.year:null,tmdb:known.tmdb||null,titleLocked:true};
+  return {title:text(item?.title)||text(removal?.title)||text(known?.title),year:Number.isInteger(item?.year)?item.year:Number.isInteger(removal?.year)?removal.year:Number.isInteger(known?.year)?known.year:null,tmdb:item?.tmdb||known?.tmdb||null,titleLocked:false};
+ }
  async function labelledChanges(env,groups){
   const ids=CHANGE_GROUPS.flatMap(group=>(groups[group]||[]).map(item=>item.id));
   let labels=new Map();
@@ -326,15 +344,19 @@ const LetterboxdRatings=(()=>{
   for(const group of CHANGE_GROUPS){
    out[group]=[];
    for(const [index,item] of (groups[group]||[]).entries()){
-    // Only the films an event can show (the first 25 of a group) are looked up by their removal event; the rest are only counted.
-    const known=labels.get(String(item.id))||{},own=item.title?{title:item.title,year:item.year??null}:(group==='added'||group==='rated'||group==='resolved')&&!known.title&&index<CHANGES_CAP?await removedLabel(env,item.id):{};
-    out[group].push({...item,title:item.title||own.title||known.title||null,year:item.year??own.year??known.year??null,tmdb:item.tmdb||known.tmdb||null});
+    const known=labels.get(String(item.id))||{};
+    const state=known.titleState,open=state!=='title_conflict'&&state!=='title_missing'&&state!=='withheld'&&state!=='resolved';
+    // Only an unresolved id an event can show (the first 25 of a group) is named from its removal event.
+    const removal=open&&!item.title&&(group==='added'||group==='rated'||group==='resolved')&&index<CHANGES_CAP?await removedLabel(env,item.id):{};
+    const chosen=ratingsChangeLabel(item,known,removal);
+    out[group].push({...item,...chosen});
    }
   }
   return out;
  }
- // AIR-489: a label the verified source check found, put on the planned films of the page before the event is finalised. Never replaces a title already known.
- const withIdentityLabels=(plan,labels)=>{const fix=list=>(list||[]).map(item=>{const known=labels.get(item.id);if(!known)return item;return {...item,title:item.title||known.title||null,year:item.year??known.year??null,tmdb:item.tmdb||known.tmdb||null};});return {...plan,added:fix(plan.added),updated:fix(plan.updated),rated:fix(plan.rated)};};
+ // AIR-489: a label the verified source check found, put on the planned films of the page before the event is finalised.
+ // It fills an unresolved id only. A resolved title, a conflict, a missing tier and a withheld redirect stay as labelled.
+ const withIdentityLabels=(plan,labels)=>{const fix=list=>(list||[]).map(item=>{if(item?.titleLocked)return item;const known=labels.get(item.id);if(!known)return item;return {...item,title:item.title||known.title||null,year:item.year??known.year??null,tmdb:item.tmdb||known.tmdb||null};});return {...plan,added:fix(plan.added),updated:fix(plan.updated),rated:fix(plan.rated)};};
  function addCounts(left,right){
   const out={...(left||{})};
   for(const [key,value] of Object.entries(right||{}))out[key]=typeof value==='number'?(out[key]||0)+value:value;
@@ -567,8 +589,17 @@ const LetterboxdRatings=(()=>{
   if(!run)return {...base,state:'unknown',code:'no_data'};
   const stale=staleness(run,now);
   if(run.isolation||stale||run.state==='unknown')return {...base,state:'degraded',code:'ratings_pending'};
+  // A Diary failure is known as soon as the summary is stored, while removal is still running. Waiting for the run to close hid it behind "running" and a later false slot success.
+  const diaryStop=String(run.diary?.stopReason||'');
+  if(run.state==='running'&&DIARY_ERRORS.includes(run.diary?.outcome)&&run.phase==='removal'){
+   const code=run.diary.outcome==='blocked'?(diaryStop.startsWith('challenge')?'ratings_challenge':'ratings_blocked'):run.diary.outcome==='rate_limited'?(diaryStop.startsWith('upstream_cooldown')?'ratings_cooldown':'ratings_rate_limit'):'ratings_failed';
+   return {...base,state:run.diary.outcome==='failed'?'failed':'degraded',code,lastFailureAt:run.diary.at||base.lastFailureAt};
+  }
   if(run.state==='running')return {...base,state:'running',code:'running'};
-  if(run.state==='error')return {...base,state:run.cause==='failed'?'failed':'degraded',code:run.cause==='blocked'?'ratings_blocked':run.cause==='rate_limited'?'ratings_rate_limit':'ratings_failed'};
+  if(run.state==='error'){
+   const code=run.cause==='blocked'?(diaryStop.startsWith('challenge')?'ratings_challenge':'ratings_blocked'):run.cause==='rate_limited'?(diaryStop.startsWith('upstream_cooldown')?'ratings_cooldown':'ratings_rate_limit'):'ratings_failed';
+   return {...base,state:run.cause==='failed'?'failed':'degraded',code};
+  }
   return {...base,state:'ok',code:'ok'};
  }
  // The request contract of the `handle` adapter: a JSON object with only the listed fields. No HTTP route and no MCP tool reaches `handle` any more; it stays for the fence tests and the external-path gate.
@@ -600,5 +631,5 @@ const LetterboxdRatings=(()=>{
   const fe=gated.fenceEnv;
   return {status:200,body:await (action==='start'?start(fe,body):step(fe,body))};
  }
- return {KEYS,CONTRACT_VERSION,readDocument:read,writeDocument:put,ratingsEventOf,reconcileEvent,mergeChanges,detailsOf,removalChangeFields,validate,handle,LEASE_MS,LEASE_MARGIN_MS,ABANDONED_MS,STEP_LOOKUPS,SETTLE_PER_STEP,storageState,staleness,start,step,status,health,syncHandover,readRun:async env=>(await read(env,KEYS.run)).value};
+ return {KEYS,CONTRACT_VERSION,readDocument:read,writeDocument:put,ratingsEventOf,reconcileEvent,mergeChanges,detailsOf,labelledChanges,withIdentityLabels,removalChangeFields,validate,handle,LEASE_MS,LEASE_MARGIN_MS,ABANDONED_MS,STEP_LOOKUPS,SETTLE_PER_STEP,storageState,staleness,start,step,status,health,syncHandover,readRun:async env=>(await read(env,KEYS.run)).value};
 })();

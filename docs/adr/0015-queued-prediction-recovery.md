@@ -6,6 +6,7 @@
 **Approval source:** [Continuous prediction runner v5](../reference/api/prediction-runner.md)  
 **Supersedes:** None documented  
 **Superseded by:** None documented
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): cold work no longer waits for all hot work: strict category priority with work-conserving selection (decision 6).  
 
 ## Context
 

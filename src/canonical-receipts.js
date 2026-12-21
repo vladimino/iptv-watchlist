@@ -40,6 +40,9 @@
 // is about the state of an operation (abandon instead of retry), not about deleting rows. Retention and lifecycle are an owner decision that returns later, after growth and cost are measured.
 import {assertWritable,database,dropGateReuse,failed,many,one,readAuthority,readWriterGate,reuseSchemaFact} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {canonicalJson,digestOf} from './canonical-digest.js';
+export {canonicalJson,digestOf};
+import {isMeasuredScope,measureSchemaPresent,settledMeasure} from './canonical-receipt-measure.js';
 
 export const RECEIPT_MIN_VERSION=19;
 export const RECEIPT_STATES=Object.freeze(['pending','applied','failed','unknown','abandoned']);
@@ -56,30 +59,21 @@ export const BASELINE_CAP=5000;
 export const APPROVED_EXCEPTIONS=Object.freeze([]);
 // The closed set of operation kinds the P2a/P2b writers and the P3 producers register under. The SQL column accepts any lowercase identifier; this list is the code-reviewed set.
 // `identity_evidence` (AIR-601, ADR 0213 decision 4): the evidence-only operation of the identity evidence ledger (src/identity-evidence.js, dormant), target the bound Film.
-export const OPERATION_KINDS=Object.freeze(['film_mutation','film_merge','film_facts','film_credits','film_metadata','film_dimension','film_sync_state','film_membership','person_mutation','film_external_ids','person_state','localization_conflict','localization_source','film_admission','film_retention','tmdb_retirement','identity_evidence','film_localization_projection','film_localization_reconcile','film_dimension_retire']);
+// `person_enrichment_portrait` (AIR-757, ADR 0236 decision 8): the portrait source row of the Person Enrichment writer port, target the canonical Person, beside `person_enrichment_name`.
+export const OPERATION_KINDS=Object.freeze(['film_mutation','film_merge','film_facts','film_credits','film_metadata','film_dimension','film_sync_state','film_membership','person_mutation','film_external_ids','person_state','localization_conflict','localization_source','film_admission','film_retention','tmdb_retirement','identity_evidence','film_localization_projection','film_localization_reconcile','film_dimension_retire','person_owner_command','person_enrichment_name','person_enrichment_portrait']);
 const IDENT=/^[a-z][a-z0-9_]{0,63}$/;
 const REQUEST_ID=/^[A-Za-z0-9:._/=+@-]{1,200}$/;
 const DIGEST=/^[0-9a-f]{64}$/;
 // Definite refusals that retrying the same content cannot fix: the receipt is abandoned at once (it needs a person or a repair, and says so).
 // `identity_evidence_present` (ADR 0213): the evidence-only batch rolled back because ANOTHER request recorded the same evidence key; nothing of this receipt landed and a replay
 // could never land it, so the receipt is abandoned with that class, never applied.
-const PERMANENT=new Set(['film_person_invalid','film_person_redirect','identity_collision','person_role_collision','credit_ordinal_conflict','film_person_reference','film_person_bounded','identity_evidence_present']);
+const PERMANENT=new Set(['film_person_invalid','film_person_redirect','identity_collision','person_role_collision','credit_ordinal_conflict','film_person_reference','film_person_bounded','identity_evidence_present','person_key_claim_conflict','person_credit_conflict']);
 // Definite not-applied refusals that a re-read and a replay can fix (the batch rolled back whole).
-const RETRYABLE=new Set(['film_person_fence','film_person_revision_conflict','film_person_precondition','film_person_held','film_person_not_open','localization_owner_moved','localization_owner_unavailable','localization_inputs_moved']);
+const RETRYABLE=new Set(['film_person_fence','film_person_revision_conflict','film_person_precondition','film_person_held','film_person_not_open','localization_owner_moved','localization_owner_unavailable','localization_inputs_moved','canonical_person_schema']);
 
 // ---- pure helpers ----
 
 // Canonical JSON: object keys sorted, undefined dropped. The planned-content digest and the readback digest must be computed through this ONE function.
-export function canonicalJson(value){
- if(value===undefined)return 'null';
- if(value===null||typeof value!=='object')return JSON.stringify(value)??'null';
- if(Array.isArray(value))return '['+value.map(canonicalJson).join(',')+']';
- return '{'+Object.keys(value).filter(key=>value[key]!==undefined).sort().map(key=>JSON.stringify(key)+':'+canonicalJson(value[key])).join(',')+'}';
-}
-export async function digestOf(value){
- const bytes=new TextEncoder().encode(canonicalJson(value));
- return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
-}
 // The stable request id: the same source event gives the same id on every attempt. `source` is whatever identifies the event in its own domain (a key, a run id and a position);
 // only its digest enters the id, so the stored id carries no source text.
 export async function requestIdOf({origin,operation,source}){
@@ -251,18 +245,16 @@ export async function receiptsAvailable(env){return (await receiptsStatus(env))!
 // request id, target or digest. The protocol that reads, settles and reserves under a key is src/receipt-operation-key.js; this module only writes the key with the receipt it inserts, under an
 // assertion of the key's observed history. A receipt written WITHOUT a key is exactly what it was before schema 39 (no statement, column or check of a keyed write applies to it).
 export const OPERATION_KEY_MIN_VERSION=39;
-// The most receipts one key may hold. A reservation is refused BEFORE it would exceed it (`operation_key_history_exhausted`, no row, no writer run), so every accepted reservation stays readable
-// by the protocol's history read, which accepts exactly this many and refuses more (`operation_key_history_oversized`). At the cap, reconciliation, applied validation and a terminal outcome
-// that reserves nothing still work; only a new attempt is refused, for a person to look at the item.
-export const OPERATION_KEY_HISTORY_CAP=100;
+// ADR 0252: a key has NO lifetime capacity (the former cap of 100 and its refusal `operation_key_history_exhausted` are removed). Growth is bounded by the callers' retry cadence, and reads are bounded by the protocol, never by the total.
 // Whether the receipt table has the operation key column (schema 39). An unreadable catalog throws (the caller's own query would fail the same way).
-async function keyedColumn(db){
- return Number((await one(db,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt' AND sql LIKE '%operation_key%'"))?.n)===1;
+async function keyedColumn(env){
+ // A present column only moves forward. A positive answer is reused inside an existing gateReuse; absence is read every time and kept nowhere.
+ return reuseSchemaFact(env,'receipt_keyed_column',async()=>Number((await one(database(env),"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt' AND sql LIKE '%operation_key%'"))?.n)===1,value=>value===true);
 }
 // The operation key of a stored receipt, or null (no key, or no such column).
-async function operationKeyOfReceipt(db,requestId){
- if(!(await keyedColumn(db)))return null;
- return (await one(db,'SELECT operation_key FROM canonical_write_receipt WHERE request_id=?',[requestId]))?.operation_key??null;
+async function operationKeyOfReceipt(env,requestId){
+ if(!(await keyedColumn(env)))return null;
+ return (await one(database(env),'SELECT operation_key FROM canonical_write_receipt WHERE request_id=?',[requestId]))?.operation_key??null;
 }
 // A lowercase namespace, a colon, then the request id alphabet; at most 200. An identifier, never a payload (the SQL CHECK is the same rule, the namespace length aside).
 const OPERATION_KEY=/^[a-z][a-z0-9_]{0,31}:[A-Za-z0-9:._/=+@-]+$/;
@@ -279,14 +271,35 @@ export function normalizeFingerprint(value){
 }
 // `ready` (schema 39 or later with the column, its unique index and its trigger), `absent` (below 39 with none of them: today's schema; legacy receipts work, keyed ones are refused) or `invalid`
 // (anything in between: a partial apply). An unreadable probe throws `film_person_unavailable`; a keyed caller writes nothing unless this answers `ready`.
+// AIR-965: one `sqlite_master` scan of the four named objects, plus the contract version. The previous statement counted the same catalog three times. Classification is unchanged.
+export const OPERATION_KEY_PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT json_group_array(json_object('type',type,'name',name,'sql',sql)) FROM sqlite_master WHERE name IN ('canonical_write_receipt','canonical_write_receipt_operation_unresolved','canonical_write_receipt_operation_history','canonical_write_receipt_operation_key_immutable')) AS objects";
+const OPERATION_KEY_INDEXES=new Set(['canonical_write_receipt_operation_unresolved','canonical_write_receipt_operation_history']);
+function operationKeyObjects(raw){
+ let list=raw;
+ if(typeof raw==='string'){
+  try{list=JSON.parse(raw);}catch{throw failed('film_person_unavailable');}
+ }
+ if(list==null)list=[];
+ if(!Array.isArray(list))throw failed('film_person_unavailable');
+ let col=0,idx=0,trg=0;
+ for(const item of list){
+  if(!item||typeof item!=='object')throw failed('film_person_unavailable');
+  if(item.type==='table'&&item.name==='canonical_write_receipt'&&String(item.sql||'').includes('operation_key'))col=1;
+  else if(item.type==='index'&&OPERATION_KEY_INDEXES.has(item.name))idx++;
+  else if(item.type==='trigger'&&item.name==='canonical_write_receipt_operation_key_immutable')trg=1;
+ }
+ return col+idx+trg;
+}
 export async function operationKeyStatus(env){
  const db=database(env);
  if(!db)throw failed('film_person_unavailable');
  let row;
  try{
-  row=await one(db,"SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='canonical_write_receipt' AND sql LIKE '%operation_key%') AS col,(SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('canonical_write_receipt_operation_unresolved','canonical_write_receipt_operation_history')) AS idx,(SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='canonical_write_receipt_operation_key_immutable') AS trg");
+  row=await one(db,OPERATION_KEY_PROBE_SQL);
  }catch(error){throw failed('film_person_unavailable',error);}
- const version=Number(row?.version),objects=Number(row?.col)+Number(row?.idx)+Number(row?.trg);
+ let objects;
+ try{objects=operationKeyObjects(row?.objects);}catch(error){throw failed('film_person_unavailable',error);}
+ const version=Number(row?.version);
  if(version>=OPERATION_KEY_MIN_VERSION&&objects===4)return 'ready';
  if(Number.isFinite(version)&&version<OPERATION_KEY_MIN_VERSION&&objects===0)return 'absent';
  return 'invalid';
@@ -342,7 +355,7 @@ export async function listReceipts(env,{states=NON_TERMINAL,dueBefore=null,limit
  if(!list.length)return [];
  // AIR-600 (PR #995 review): a receipt with an operation key belongs to the keyed protocol (src/receipt-operation-key.js), which abandons and reserves anew; the legacy reconciler never selects,
  // replays, settles or abandons one, and keyed rows never use up its bounded window. Below schema 39 there is no such column and the list is exactly what it was.
- const where=(await keyedColumn(db)?'operation_key IS NULL AND ':'')+'state IN ('+list.map(()=>'?').join(',')+')'+(dueBefore?' AND next_attempt_at<=?':'')+(origin!==null?' AND origin=?':'');
+ const where=(await keyedColumn(env)?'operation_key IS NULL AND ':'')+'state IN ('+list.map(()=>'?').join(',')+')'+(dueBefore?' AND next_attempt_at<=?':'')+(origin!==null?' AND origin=?':'');
  return (await many(db,'SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE '+where+' ORDER BY next_attempt_at,request_id LIMIT ?',[...list,...(dueBefore?[dueBefore]:[]),...(origin!==null?[origin]:[]),cap])).map(view);
 }
 
@@ -482,7 +495,8 @@ export async function recordBaseline(env,{now=()=>new Date().toISOString(),cap=B
 async function transition(env,gate,row,change,now){
  const where=[row.requestId,row.state,row.attempts];
  const statements={
-  applied:()=>[["UPDATE canonical_write_receipt SET state='applied',applied_revision=?,error_class=NULL,next_attempt_at=NULL,updated_at=?,settled_at=? "+FROM,[change.revision,now,now,...where]]],
+  // ADR 0244 (node D1): `settle` writes the exact-proof `settled` measurement with the applied move, for a scoped receipt only. Without it the statement is unchanged (the columns need the receipt measurement migration, applied by node D2).
+  applied:()=>{const measure=change.settle===true&&isMeasuredScope(row.origin,row.operation)?settledMeasure():null;return [["UPDATE canonical_write_receipt SET state='applied',applied_revision=?,error_class=NULL,next_attempt_at=NULL,updated_at=?,settled_at=?"+(measure?','+measure.sets:'')+" "+FROM,[change.revision,now,now,...(measure?measure.values:[]),...where]]];},
   failed:()=>[["UPDATE canonical_write_receipt SET state=?,error_class=?,next_attempt_at=?,updated_at=? "+FROM,[change.state,change.errorClass,change.nextAttemptAt,now,...where]]],
   abandoned:()=>[["UPDATE canonical_write_receipt SET state='abandoned',error_class=?,next_attempt_at=NULL,updated_at=?,settled_at=? "+FROM,[change.errorClass,now,now,...where]]],
   retry:()=>[["UPDATE canonical_write_receipt SET state='pending',planned_revision=?,marker_generation=?,attempts=attempts+1,next_attempt_at=?,updated_at=? "+FROM,[change.plannedRevision,gate.generation,change.nextAttemptAt,now,...where]]],
@@ -508,9 +522,25 @@ async function finishAttempt(env,{gate,row,attempt,run,clock,policy,atomic=false
  }
  let after=null;
  try{after=await readReceipt(env,row.requestId);}catch{/* settled below */}
+ // A post-write read miss (throw or empty) of an already-applied atomic receipt is applied, not unknown. Retry once on a miss only: a pending row is the non-atomic path, not a miss.
+ if(after==null){
+  try{after=await readReceipt(env,row.requestId);}catch{/* settled below */}
+ }
  if(after?.state==='applied')return {ran:true,state:'applied',result,receipt:after};
+ // AIR-807: an explicit, VERIFIED release. A writer that deliberately did not apply its receipt returns `{released:true, errorClass}`; the receipt is abandoned here by a fenced transition (changes()>=1) and read back. Only that
+ // explicit result takes this path: every other non-applied atomic result is still `atomic_mark_missing`, and a release that cannot be confirmed by the readback is `release_unconfirmed` (unknown, needs review), never a clean abandon.
+ if(atomic&&result&&result.released===true&&typeof result.errorClass==='string'){
+  let back=null;
+  // The transition and its readback are SEPARATE attempts: a committed transition whose reply is lost still reads back as released, and only an unavailable readback is unknown.
+  try{await transition(env,gate,{...row,state:'pending',attempts:attempt},{kind:'abandoned',errorClass:result.errorClass},clock());}catch{/* the reply may be lost after a commit: the readback decides */}
+  try{back=await readReceipt(env,row.requestId);}catch{/* unconfirmed below */}
+  if(back?.state==='abandoned'&&back.errorClass===result.errorClass&&back.attempts===attempt)return {ran:true,state:'abandoned',released:true,errorClass:result.errorClass,result,receipt:back};
+  return {ran:true,state:'unknown',result,needsReview:true,errorClass:'release_unconfirmed'};
+ }
  if(atomic){
-  try{const now=clock();await transition(env,gate,{...row,state:'pending',attempts:attempt},{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(attempt,policy))},now);}catch{/* stays pending */}
+  try{const now=clock();await transition(env,gate,{...row,state:'pending',attempts:attempt},{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(attempt,policy))},now);}catch{/* stays pending, or already applied */}
+  try{after=await readReceipt(env,row.requestId);}catch{/* unknown below */}
+  if(after?.state==='applied')return {ran:true,state:'applied',result,receipt:after};
   return {ran:true,state:'unknown',result,needsReview:true,errorClass:'atomic_mark_missing'};
  }
  let revision=Number.isInteger(result?.revision)&&result.revision>=0?result.revision:null;
@@ -523,9 +553,37 @@ async function finishAttempt(env,{gate,row,attempt,run,clock,policy,atomic=false
 
 // Applies one planned action to a due receipt. A `replay` first reads the CURRENT revision: unchanged since planning, the retry proceeds; moved by an unrelated writer, it proceeds only when the
 // operation's `revalidate` says so (the writer re-checked its preconditions), otherwise the receipt is abandoned for repair or as superseded. Returns {state,...} or {retry:{currentRevision}}.
-async function applyAction(env,gate,row,action,{revalidate,observed,clock,policy}){
+async function applyAction(env,gate,row,action,{revalidate,observed,clock,policy,settle=false}){
  const now=clock();
- if(action.action==='mark_applied'){await transition(env,gate,row,{kind:'applied',revision:action.revision},now);return {state:'applied',settled:'readback'};}
+ if(action.action==='mark_applied'){
+  // Default (every caller before node D3, and every receipt outside the measured scope): ONE transition, exactly as before ADR 0244 node D1, on a pre-apply and on a migrated gate-off schema alike.
+  if(!(settle===true&&isMeasuredScope(row.origin,row.operation))){
+   await transition(env,gate,row,{kind:'applied',revision:action.revision,settle},now);
+   return {state:'applied',settled:'readback'};
+  }
+  // OPT-IN scoped settle (node D3 enables it; ADR 0244 decision 15, D0 finding F1), for EVERY state a settle can start from. Each transition is decided from a RE-READ of the actual receipt, never from a copy of the row held across a
+  // CAS: a lost race, a new attempt (the proof belongs to ONE attempt and is never reused for another), an independent actor that already settled this attempt (confirmed by the readback, never by a second write) or a lost reply
+  // after a commit is classified by what the database now holds. Only a stale `pending` receipt needs the separator: it first moves to `unknown` through the existing `atomic_mark_missing` path, so a settle is never a move
+  // from `pending` (the transition table is not widened). A receipt that is already `failed` or `unknown` (the normal historical exact-proof settle) goes straight to the final transition.
+  const sameAttempt=back=>back!==null&&back.requestId===row.requestId&&back.attempts===row.attempts&&back.plannedRevision===row.plannedRevision&&back.target.kind===row.target.kind&&back.target.id===row.target.id;
+  const appliedAs=back=>sameAttempt(back)&&back.state==='applied'&&back.appliedRevision===action.revision;
+  let current=row;
+  if(row.state==='pending'){
+   try{await transition(env,gate,row,{kind:'failed',state:'unknown',errorClass:'atomic_mark_missing',nextAttemptAt:plus(now,backoffMs(row.attempts,policy))},now);}catch{/* the reply may be lost after a commit, or the CAS was lost: the re-read decides */}
+   const middle=await readReceipt(env,row.requestId);
+   if(appliedAs(middle))return {state:'applied',settled:'readback'};
+   if(!sameAttempt(middle)||middle.state!=='unknown')throw failed('film_person_transition');
+   current=middle;
+  }
+  try{await transition(env,gate,current,{kind:'applied',revision:action.revision,settle},now);}
+  catch(error){
+   let after=null;
+   try{after=await readReceipt(env,row.requestId);}catch{throw error;}
+   if(appliedAs(after))return {state:'applied',settled:'readback'};
+   throw error;
+  }
+  return {state:'applied',settled:'readback'};
+ }
  if(action.action==='needs_review'){await transition(env,gate,row,{kind:'abandoned',errorClass:action.reason},now);return {state:'abandoned',reason:action.reason,needsReview:true};}
  if(action.action==='abandon'){await transition(env,gate,row,{kind:'abandoned',errorClass:action.reason},now);return {state:'abandoned',reason:action.reason};}
  const currentRevision=await currentRevisionOf(env,row.target);
@@ -554,8 +612,6 @@ export async function receiptedWrite(env,input,hooks){
  const keyed=keyedOf(input);
  const reserveExtra=reserveExtraOf(input);
  if(reserveExtra.length&&!keyed)throw failed('film_person_invalid');
- // A reservation at the history cap would make the key's own history unreadable: refused before anything is read or written.
- if(keyed&&keyed.history.count>=OPERATION_KEY_HISTORY_CAP)throw failed('operation_key_history_exhausted');
  // Atomic mode is the only mode unless the hooks carry an approved named exception (see APPROVED_EXCEPTIONS); this is checked before anything is read or written.
  const atomic=hooks?.atomic===true;
  if(!atomic)exceptionOf({exception:hooks?.exception},hooks?.approvedExceptions||APPROVED_EXCEPTIONS);
@@ -595,7 +651,7 @@ export async function receiptedWrite(env,input,hooks){
  // Under a key an id that already exists is another caller's reservation of the same content at the same history: this attempt is the loser.
  if(keyed&&!created)throw failed('operation_key_moved');
  // Without a key, an existing receipt that HAS one is never replayed, settled or abandoned here: it belongs to the keyed protocol.
- if(!keyed&&!created&&(await operationKeyOfReceipt(database(env),row.requestId))!==null)throw failed('receipt_conflict');
+ if(!keyed&&!created&&(await operationKeyOfReceipt(env,row.requestId))!==null)throw failed('receipt_conflict');
  if(!sameRequest(row,request))throw failed('receipt_conflict');
  if(row.state==='applied')return {ran:false,state:'applied',already:true,receipt:row};
  if(row.state==='abandoned')return {ran:false,state:'abandoned',receipt:row};
@@ -611,7 +667,10 @@ export async function receiptedWrite(env,input,hooks){
   const observed=(await hooks.readback(env,row.target,row))??null;
   const declared=abandonOf(observed);
   const action=declared?{action:'abandon',reason:declared}:reconcilePlan({receipts:[row],observed:{[row.requestId]:observed},marker:gate,now,policy}).actions[0];
-  const outcome=await applyAction(env,guarded,row,action,{revalidate:hooks.revalidate,observed,clock,policy});
+  // ADR 0244 node D3: the scoped exact settle is taken only on a schema that actually carries the measurement columns, probed lazily on this
+  // existing-request branch (the hot new-request path pays no probe); on a pre-0063 schema the settle stays the single pre-D1 transition.
+  const settleOn=input.settle===true&&await measureSchemaPresent(database(env));
+  const outcome=await applyAction(env,guarded,row,action,{revalidate:hooks.revalidate,observed,clock,policy,settle:settleOn});
   if(!outcome.retry)return {ran:false,...outcome};
   attempt=row.attempts+1;currentRevision=outcome.retry.currentRevision;
  }
@@ -624,13 +683,15 @@ export async function receiptedWrite(env,input,hooks){
 // registered operation, applies the pure plan (mark applied on proof, needs review, abandon, replay with the same request id after the stale-revision check) and returns what it did. `now` is
 // passed in; there is no timer.
 // `origin` (P3-0b) restricts the pass to the receipts of ONE producer (a producer reconciles only what it created, inline, after its own run); without it the pass covers every origin.
-export async function reconcileReceipts(env,{operations,now=()=>new Date().toISOString(),limit=20,policy=RETRY_POLICY,origin=null}={}){
+export async function reconcileReceipts(env,{operations,now=()=>new Date().toISOString(),limit=20,policy=RETRY_POLICY,origin=null,settle=false}={}){
  if(origin!==null&&!IDENT.test(origin||''))throw failed('film_person_invalid');
  await assertReceiptsAvailable(env);
  const clock=typeof now==='function'?now:()=>now;
  const at=clock();
  // AIR-599: a reconcile pass running through the Letterboxd Sync's fenced env settles receipts only under the running Sync epoch.
  const gate=fenced.bindLetterboxdFence(env,await readAuthority(env));
+ // Node D3 capability gate, as in `receiptedWrite`: without the measurement schema a requested settle is the legacy single transition.
+ const settleOn=settle===true&&await measureSchemaPresent(database(env));
  const due=await listReceipts(env,{dueBefore:at,limit,origin});
  const result={marker:gate.state,origin,considered:due.length,applied:[],replayed:[],abandoned:[],needsReview:[],waiting:[],failed:[]};
  if(gate.state!=='open'){result.waiting=due.map(row=>({requestId:row.requestId,reason:'marker_not_open'}));return result;}
@@ -661,7 +722,7 @@ export async function reconcileReceipts(env,{operations,now=()=>new Date().toISO
   const row=byId.get(action.requestId);
   const operation=operations.get(row.operation);
   try{
-   const outcome=await applyAction(env,gate,row,action,{revalidate:operation.revalidate,observed:observed[row.requestId],clock,policy});
+   const outcome=await applyAction(env,gate,row,action,{revalidate:operation.revalidate,observed:observed[row.requestId],clock,policy,settle:settleOn});
    if(outcome.retry){
     const run=ctx=>operation.replay(env,row,ctx);
     const finished=await finishAttempt(env,{gate,row,attempt:row.attempts+1,run,clock,policy,atomic:operation.atomic,currentRevision:outcome.retry.currentRevision});
@@ -675,4 +736,35 @@ export async function reconcileReceipts(env,{operations,now=()=>new Date().toISO
  result.waiting.push(...plan.waiting);
  result.attention=plan.attention;
  return result;
+}
+
+// AIR-930 (Controller decision B1): bounded recovery of ONE orphaned attempt. An owner-run operation passes `noReplay`, so a receipt whose attempt died before its atomic batch (a killed operator) stays `pending` and is met as
+// `receipt_prior_attempt`; the owner recovers it explicitly. This is NOT a sweep and NOT a replay: it addresses ONE request id, verifies the receipt is exactly the one the caller expects (operation, origin, target and any
+// further pinned field), refuses a keyed receipt (it belongs to the keyed protocol), refuses while the attempt window is still open or the marker is not open at the receipt's generation, and then performs the existing fenced
+// exact CAS transition to `abandoned` (`WHERE request_id=? AND state=? AND attempts=?`). A late commit of the dead attempt is impossible afterwards: the writer's own batch asserts that the receipt is still this attempt's pending
+// row (`appliedStatements`), so the whole batch rolls back. The row is never deleted and `attempts` is never reset. A lost reply is classified by a re-read: an abandoned receipt of this exact class and attempt is the same
+// success, never a second write. -> {state:'abandoned',already?}|{state:'applied'}|{state:'waiting',reason}|{state:'refused',reason}|{state:'absent'}.
+export async function abandonOrphanReceipt(env,{requestId,expect,errorClass='operator_orphan_attempt',now=()=>new Date().toISOString(),policy=RETRY_POLICY}={}){
+ if(typeof requestId!=='string'||!requestId||!IDENT.test(errorClass)||!expect||typeof expect.operation!=='string'||typeof expect.origin!=='string'||!expect.target||typeof expect.target.kind!=='string'||typeof expect.target.id!=='string')throw failed('film_person_invalid');
+ await assertReceiptsAvailable(env);
+ const clock=typeof now==='function'?now:()=>now;
+ const gate=fenced.bindLetterboxdFence(env,assertWritable(await readWriterGate(env)));
+ const row=await readReceipt(env,requestId);
+ if(!row)return {state:'absent'};
+ const exact=row.operation===expect.operation&&row.origin===expect.origin&&row.target.kind===expect.target.kind&&row.target.id===expect.target.id
+  &&(expect.digest===undefined||row.contentDigest===expect.digest)&&(expect.attempts===undefined||row.attempts===expect.attempts)&&(expect.markerGeneration===undefined||row.markerGeneration===expect.markerGeneration);
+ if(!exact)return {state:'refused',reason:'receipt_not_exact'};
+ if((await operationKeyOfReceipt(env,row.requestId))!==null)return {state:'refused',reason:'keyed_receipt'};
+ if(row.state==='applied')return {state:'applied',receipt:row};
+ if(row.state==='abandoned')return row.errorClass===errorClass?{state:'abandoned',already:true,receipt:row}:{state:'refused',reason:'abandoned_other_class'};
+ if(row.state!=='pending'&&row.state!=='unknown'&&row.state!=='failed')return {state:'refused',reason:'state_not_recoverable'};
+ const at=clock();
+ if(gate.state!=='open'||gate.generation!==row.markerGeneration)return {state:'refused',reason:'marker_moved'};
+ if(timeOf(at)<timeOf(row.nextAttemptAt))return {state:'waiting',reason:'attempt_window_open',nextAttemptAt:row.nextAttemptAt};
+ let thrown=null;
+ try{await transition(env,gate,row,{kind:'abandoned',errorClass},at);}catch(error){thrown=error;}
+ const after=await readReceipt(env,requestId);
+ if(after&&after.requestId===row.requestId&&after.attempts===row.attempts&&after.state==='abandoned'&&after.errorClass===errorClass)return {state:'abandoned',receipt:after};
+ if(after&&after.state==='applied')return {state:'applied',receipt:after};
+ throw thrown||failed('film_person_transition');
 }

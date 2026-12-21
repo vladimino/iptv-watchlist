@@ -108,7 +108,7 @@ assert.ok(isChallenge(200,headers({}),'<html><title>Just a moment...</title></ht
 assert.ok(isChallenge(503,headers({}),'<script src="/cdn-cgi/challenge-platform/x"></script>'));
 assert.ok(!isChallenge(200,headers({}),page({code:'Zq01',title:'Invented Alpha',year:2001,tmdb:'1',slug:'a'})));
 const evidence=pageEvidence(page({code:'Zq09',title:'Original Name',year:2009,tmdb:'900009',aliases:['Invented Alias'],slug:'s'}),new URL('https://letterboxd.com/film/s/'),tools);
-assert.deepEqual({...evidence},{kind:'page',path:'/film/s/',shortCode:'Zq09',shortlinkPresent:true,canonicalPath:'/film/s/',tmdbIds:['900009'],tmdbTypes:['movie'],title:'Original Name',aliases:['Invented Alias'],years:[2009]});
+assert.deepEqual({...evidence},{kind:'page',path:'/film/s/',shortCode:'Zq09',shortlinkPresent:true,canonicalPath:'/film/s/',boxdCode:null,boxdCodeState:'absent',ogPath:null,ogPathState:'absent',tmdbIds:['900009'],tmdbTypes:['movie'],title:'Original Name',aliases:['Invented Alias'],years:[2009]});
 assert.equal(parseBoxdCode('https://boxd.it/103U/'),'103U');
 assert.equal(parseBoxdCode('//boxd.it/10TQ',new URL('https://letterboxd.com/film/x/')),'10TQ');
 assert.equal(parseBoxdCode('http://boxd.it/103U'),null);

@@ -76,7 +76,17 @@ export async function casDocument(env,key,empty,apply,{extra=[],authority}={}){
  for(let attempt=0;attempt<5;attempt++){
   const fresh=authority||(await LetterboxdAdmissionAuthority.admissionRouteNow(env)).authority;
   const condition=LetterboxdAdmissionAuthority.d1BatchCondition(fresh);
-  const guards=[LetterboxdAdmissionAuthority.authorityAssertion(ratingsAssert,condition),[ratingsAssert(MANIFEST_PRESENT),[MANIFEST_KEY]]];
+  // After Stage C is open the complete-import manifest is the I5b row, not a leftover `ratings_document`. A held or moved C marker fails closed.
+  let manifestGuard=[ratingsAssert(MANIFEST_PRESENT),[MANIFEST_KEY]];
+  if(typeof PersonalStageC!=='undefined'&&typeof PersonalStageC.stageCMarker==='function'){
+   const marker=await PersonalStageC.stageCMarker(env);
+   if(marker.authority==='unavailable')throw failed('ratings_domain_unavailable');
+   if(marker.authority==='d1'){
+    if(typeof PersonalStageC.stageCManifestGuard!=='function')throw failed('ratings_domain_unavailable');
+    manifestGuard=PersonalStageC.stageCManifestGuard();
+   }
+  }
+  const guards=[LetterboxdAdmissionAuthority.authorityAssertion(ratingsAssert,condition),manifestGuard];
   const current=await RatingsD1.readOwned(env,key,{admission:true});
   if(!current.owned)throw failed('admission_documents_unavailable');
   if((current.value===null||current.value===undefined)&&listed.has(key))throw failed('admission_document_missing');

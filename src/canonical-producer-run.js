@@ -19,7 +19,7 @@ import {RETRY_POLICY,backoffMs,canonicalJson,digestOf} from './canonical-receipt
 export const PRODUCER_PLAN_VERSION=1;
 export const STRIKE_LIMIT=3;
 // The order of the kinds inside one plan: the Film facts of ADR 0125, then the Person states and the credits of ADR 0126. The cursor key is (kind rank, id).
-export const KIND_RANK=Object.freeze({film_facts:1,person_mutation:2,person_state:3,film_credits:4});
+export const KIND_RANK=Object.freeze({film_facts:1,person_mutation:2,person_state:3,film_credits:4,film_identity:5});
 export const ORIGINS=Object.freeze(['epg','dictionary']);
 export const RESULT_STATES=Object.freeze(['open','refused_permanent','refused_recoverable','settled','superseded','abandoned']);
 export const LIVE_STATES=Object.freeze(['open','refused_permanent','refused_recoverable']);
@@ -63,9 +63,11 @@ export const ERROR_CLASSES=Object.freeze(Object.fromEntries([
  // ADR 0218 D1 (AIR-662): a replayed request id with other content, and an invalid projection input, are the unit's own permanent refusals.
  ...rows(CLASS.PERMANENT,['localization_replay_mismatch','localization_invalid']),
  // RECOVERABLE prerequisite refusals: they depend on canonical state another writer may legitimately change without the source digest changing.
- ...rows(CLASS.RECOVERABLE,['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent']),
+ ...rows(CLASS.RECOVERABLE,['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent','producer_identity_unresolved','producer_identity_ambiguous','producer_identity_redirect_chain']),
  // NAMED KEPT OUTCOMES of the dictionary and credit layers: counted by reason, no result row, no retry (a retry cannot change them).
  ...rows(CLASS.KEPT,['owner_kept','reviewed_kept','unranked_kept','identity_mismatch','snapshot_already_applied','absent','credits_absent_from_source']),
+ // AIR-755 (ADR 0236 S4): the Person shadow's refusals. A second owner of a claimed key depends on shadow state a membership writer may change (strike-eligible).
+ ...rows(CLASS.UNIT,['person_key_claim_conflict','person_credit_conflict']),
  ...rows(CLASS.UNCLASSIFIED,['unclassified']),
 ]));
 // A unit-specific code that is re-planned once, at once, before it counts as a strike.
@@ -377,6 +379,9 @@ export const PREREQ_FIELDS=Object.freeze({
  film_person_redirect:{one:['film','redirect'],many:[]},
  dictionary_identity_ambiguous:{one:['film'],many:['claims','identities']},
  owner_review_inconsistent:{one:['film','entry'],many:['materialised']},
+ producer_identity_unresolved:{one:['source'],many:['claims','redirects']},
+ producer_identity_ambiguous:{one:['source'],many:['claims','redirects']},
+ producer_identity_redirect_chain:{one:['source'],many:['claims','redirects']},
 });
 function item(value){
  if(value===null)return null;

@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import {migrated,sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import * as Op from '../scripts/producer-outcome-0038-production.mjs';
 import {OUTCOME_TRIGGERS} from '../src/canonical-producer-events.js';
 

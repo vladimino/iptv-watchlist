@@ -20,7 +20,7 @@ const catalogAbsentTable=error=>/no such table/i.test(String(error?.cause?.messa
 // Every read is bounded and honest about its coverage: the history reads at most PROVENANCE_HISTORY_CAP rows (`capped` says so), the outcome sum reads at most PROVENANCE_RUNS_CAP finished entries (`coverage` says how many were summed, how many
 // carried counts and whether older ones were left out), and a failed read is `unavailable`, never zero. Read-only counts; schema absent -> {configured:false}. No Film id, value or field text.
 const PROVENANCE_HISTORY_CAP=100000,PROVENANCE_RUNS_CAP=500;
-async function catalogProvenanceTotals(first,all){
+async function catalogProvenanceTotals(first,all,db){
  let control;
  try{control=await first('SELECT mode,revision FROM film_metadata_provenance_control WHERE id=1');}
  catch(error){if(catalogAbsentTable(error))return {configured:false,reason:'schema_missing'};throw error;}
@@ -49,7 +49,46 @@ async function catalogProvenanceTotals(first,all){
   }
   outcomes={...totals,coverage:{finishedRunsSummed:summed,runsWithCounts:withCounts,olderRunsNotSummed:rows.length>PROVENANCE_RUNS_CAP,window:PROVENANCE_RUNS_CAP}};
  }catch{/* reported as unavailable */}
- return {configured:true,mode:control.mode,revision:Number(control.revision),history,languageUpgradesWaiting:waiting,outcomes};
+ // ADR 0244 node D3 (AIR-727): the receipt-derived lifetime beside the tick attempts above. Measurement is separate from attribution and from
+ // attempts (decision 21): buckets are measured (attributed/unattributed), settled, unmeasured (mode off) and unknown (measure_state NULL: old
+ // code or a gate-off interval) — unknown is beside the totals, never inside them, and never read as zero. One bounded aggregate by origin over
+ // the partial attribution index; schema absent is honest `available:false`, a failed read stays unavailable.
+ let receipts={unavailable:true};
+ try{
+  if(typeof CanonicalReceiptMeasure!=='undefined'&&db){
+   const lifetime=await CanonicalReceiptMeasure.receiptLifetime(db);
+   if(lifetime.available){
+    const report={available:true,gate:await CanonicalReceiptMeasure.measureGateState(db),origins:lifetime.origins};
+    // Bounded stored-freeze windows (ADR 0244 decision 20): the newest three EPG lineages by outcome time (stored cumulative
+    // freezes + live residual, no recomputation by caller clock) and the newest closed C1 episode (stored seal freeze vs live
+    // interval sum). Each is independently best-effort: a failed section reads null/unknown, never a guessed total.
+    try{
+     const latest=await all('SELECT programme_run_id,input_generation,at,id FROM canonical_producer_outcome ORDER BY rowid DESC LIMIT 24',[]);
+     const seen=new Set(),epg=[];
+     for(const row of latest){
+      const key=row.programme_run_id+':'+row.input_generation;
+      if(seen.has(key))continue;seen.add(key);
+      const rep=await CanonicalReceiptMeasure.epgLineageReport(db,{programmeRunId:row.programme_run_id,inputGeneration:Number(row.input_generation)});
+      if(rep.available)epg.push({lineage:rep.lineage,payloadPresent:rep.payloadPresent,frozen:rep.frozen,live:rep.live,residual:rep.residual,lastOutcome:rep.outcomes.at(-1)??null});
+      if(epg.length>=3)break;
+     }
+     report.epg=epg;
+    }catch{report.epg=null;}
+    try{
+     if(typeof CatalogEnrichmentEpisodeD1!=='undefined'&&await CatalogEnrichmentEpisodeD1.episodeSchema(db)==='active'){
+      const episode=await first('SELECT lower_gen,closed_through,provenance_json,closed_at FROM catalog_enrichment_episode WHERE closed_through IS NOT NULL ORDER BY closed_through DESC LIMIT 1');
+      if(episode){
+       let frozen=null;try{frozen=episode.provenance_json?JSON.parse(episode.provenance_json):null;}catch{frozen=null;}
+       const live=await CanonicalReceiptMeasure.episodeProvenance(db,{lower:Number(episode.lower_gen),upper:Number(episode.closed_through)});
+       report.c1Episode={lowerGen:Number(episode.lower_gen),closedThrough:Number(episode.closed_through),closedAt:episode.closed_at,frozen,live:live.available?live:null,residual:frozen&&frozen.counts&&live.available?CanonicalReceiptMeasure.provenanceMinus(live,frozen):null};
+      }else report.c1Episode=null;
+     }else report.c1Episode=null;
+    }catch{report.c1Episode=null;}
+    receipts=report;
+   }else receipts={available:false,reason:lifetime.reason||'unavailable'};
+  }
+ }catch{/* reported as unavailable */}
+ return {configured:true,mode:control.mode,revision:Number(control.revision),history,languageUpgradesWaiting:waiting,outcomes,receipts};
 }
 async function catalogEnrichmentEffective(env){
  const db=env.DB;
@@ -68,6 +107,8 @@ async function catalogEnrichmentEffective(env){
  out.draining=out.control.state==='paused'&&!!out.lastRun&&out.lastRun.state==='started'?{leaseUntil:lease?.lease_until??null}:null;
  out.signals=await first("SELECT COUNT(*) AS pending,MIN(armed_at) AS oldest FROM enrichment_signal WHERE state='pending'").then(row=>({pending:Number(row?.pending??0),oldestArmedAt:row?.oldest??null})).catch(()=>null);
  out.due=await first("SELECT COUNT(DISTINCT film_id) AS films,MIN(due_since) AS oldest FROM catalog_enrichment_state WHERE part<>'film' AND status IN ('due','deferred_repair')").then(row=>({films:Number(row?.films??0),oldestDueSince:row?.oldest??null})).catch(()=>null);
+ // ADR 0260: the owner switch of the Letterboxd resource-class cooldown, read apart from the mode (an absent column or row is null: isolation is off); class rows are listed with their `scope` key like any other.
+ out.resourceIsolation=await all('SELECT resource_isolation FROM upstream_coordination WHERE id = 1').then(rows=>rows[0]?.resource_isolation??null).catch(()=>null);
  out.cooldowns=await all('SELECT scope,until_at,reason FROM upstream_cooldown ORDER BY scope').then(rows=>rows.map(row=>({scope:row.scope,untilAt:Number(row.until_at),reason:row.reason}))).catch(()=>[]);
  const attention=await all(`SELECT film_id,part,source,slot,status,reason,failure_class,failure_signature,failures,transport_streak,pending_since,retry_at,updated_at,film_json FROM catalog_enrichment_state WHERE status IN ('identity_disagreement','needs_attention','deferred_repair') ORDER BY updated_at DESC,film_id LIMIT ?`,[CATALOG_ENRICHMENT_ATTENTION_LIMIT+1]).catch(()=>[]);
  out.attention=attention.slice(0,CATALOG_ENRICHMENT_ATTENTION_LIMIT).map(row=>{
@@ -76,7 +117,7 @@ async function catalogEnrichmentEffective(env){
    lists:film?{fallbackFill:film.fallbackFill||[],unconfirmedAgreement:film.unconfirmedAgreement||[],writtenUnderSupersededAnchor:film.writtenUnderSupersededAnchor||[],supersededKept:film.supersededKept||[],disagreement:film.disagreement||null}:null,retry:{action:'retry',filmId:row.film_id,part:row.part==='film'?undefined:row.part,source:row.source==='*'?undefined:row.source}};
  });
  out.attentionTruncated=attention.length>CATALOG_ENRICHMENT_ATTENTION_LIMIT;
- out.provenance=await catalogProvenanceTotals(first,all);
+ out.provenance=await catalogProvenanceTotals(first,all,db);
  return out;
 }
 

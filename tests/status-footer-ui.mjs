@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
-const html=fs.readFileSync('public/index.html','utf8'),css=fs.readFileSync('public/styles.css','utf8'),app=fs.readFileSync('public/app.js','utf8');
+const html=fs.readFileSync('public/index.html','utf8'),css=fs.readFileSync('public/styles.css','utf8'),app=fs.readFileSync('public/app.js','utf8'),footerScript=fs.readFileSync('public/status-footer.js','utf8');
+for(const label of ["ratings_unreadable:'хранилище оценок не ответило'","ratings_held:'хранилище оценок удержано'"]){assert.match(app,new RegExp(label),label);assert.match(footerScript,new RegExp(label),label);}
 const footer=html.match(/<footer class="status-footer"[\s\S]*?<\/footer>/)?.[0]||'';
 // AIR-389: five meaning-first indicators, in this order, and four thematic groups of details.
 assert.equal((footer.match(/class="status-row(?: [^"]*)?"/g)||[]).length,5,'the collapsed status has exactly five indicators');
@@ -18,8 +20,9 @@ assert.ok(footer.indexOf('id="status-details-label"')<footer.indexOf('class="foo
 const headings=[...detailsBlock.matchAll(/<h3[^>]*>([^<]+)<\/h3>/g)].map(match=>match[1]);
 assert.deepEqual(headings,['Моя коллекция','Рекомендации','Кинопрограмма','Автоматизация'],'exactly four visible groups, in this order');
 const detailRows=(detailsBlock.replace(/<div data-integration="metadata" hidden>[\s\S]*?<\/div>/,'').match(/<dt\b/g)||[]).length;
-assert.ok(detailRows>=15&&detailRows<=20,'about fifteen to twenty readable rows (AIR-543 adds the Постеры integration row, AIR-593 Обогащение каталога) instead of the old thirty-three: '+detailRows);
+assert.ok(detailRows>=15&&detailRows<=21,'about fifteen to twenty-one readable rows (AIR-543 adds the Постеры integration row, AIR-593 Обогащение каталога, AIR-981 Обогащение персон) instead of the old thirty-three: '+detailRows);
 assert.match(footer,/data-integration="metadata" hidden/);
+assert.match(footer,/data-integration="person_enrichment" hidden><dt[^>]*>Обогащение персон<\/dt><dd id="integration-person">/,'AIR-981: a separate «Обогащение персон» row (details in tests/footer-person-enrichment.mjs)');
 assert.match(footer,/id="status-integrations-events" href="\/events" data-return-carry>События/,'AIR-376: a real /events link, not an in-page anchor');
 assert.match(footer,/id="status-health-link" href="\/admin\/health" data-return-carry>Диагностика/,'AIR-389: a link to the exact diagnostics in Admin Health');
 assert.doesNotMatch(footer,/wikidata|token|stack/i);
@@ -57,7 +60,7 @@ assert.match(css,/#status-integration-list \[hidden\]\{display:none\}/,'a hidden
 assert.match(css,/@media\(max-width:520px\)[\s\S]*\.status-row>span[^}]*text-align:left/,'stacked labels return to left alignment');
 
 const context=vm.createContext({Date,Intl,URL,Set,Map});
-vm.runInContext(app.replace(/init\(\);\s*$/,''),context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),context);
 context.input={generatedAt:'2026-10-13T09:30:00Z',profile:{version:7,updatedAt:'2026-10-12T18:00:00Z'},coverage:{confirmedFilmsTotal:100,currentPredictionsTotal:75,windowFilmsTotal:20,windowCurrentPredictions:18,cacheOffWindowTotal:80,localPercent:75,windowPercent:90},predictions:{pendingHot:2,pendingCold:25,pendingOffWindow:23,nextBatchSize:12,nextScheduledRun:'2026-10-13T10:00:00Z'},epgTmdb:{},watchlist:{},lastRun:{status:'completed',reason:'queue_empty',startedAt:'2026-10-13T09:00:00Z',added:12,failed:0}};
 const text=vm.runInContext('footerStatusText(input)',context);
 assert.match(text.local,/75\/100 с актуальным прогнозом · 75%/);
@@ -162,12 +165,15 @@ context.unknownRatings={integrations:{aggregate:'attention',attentionCount:1,sou
 assert.equal(vm.runInContext('footerStatusText(unknownRatings)',context).integrations.letterboxd_ratings,'нет данных');
 context.pendingRatings={integrations:{aggregate:'attention',attentionCount:1,sources:[{id:'letterboxd_ratings',state:'degraded',code:'ratings_pending',pendingSince:'2026-10-29T04:50:00Z',lastSuccessAt:null,lastFailureAt:null,manualRefreshEnabled:false,retiredRefresh:{state:'retired',lastOutcome:'failed',code:'ratings_blocked',lastSuccessAt:null,lastFailureAt:'2026-10-29T04:57:00Z'}}]}};
 const pendingLine=vm.runInContext('footerStatusText(pendingRatings)',context).integrations.letterboxd_ratings;
-assert.equal(pendingLine,'требует внимания · чтение оценок не завершилось, причина неизвестна · синхронизация 29 окт., 05:50 · отдельное обновление снято, последний сбой 29 окт., 05:57');
+assert.equal(pendingLine,'требует внимания · чтение оценок не завершилось, причина неизвестна · синхронизация 29 окт., 05:50');
 assert.doesNotMatch(pendingLine,/временно недоступен|успех/,'pending is not shown as blocked or as a success');
 context.failedRatings={integrations:{aggregate:'failed',failedCount:1,attentionCount:1,sources:[{id:'letterboxd_ratings',state:'failed',code:'ratings_failed',lastSuccessAt:'2026-10-28T04:00:00Z',lastFailureAt:'2026-10-29T04:50:00Z',retiredRefresh:null}]}};
 assert.equal(vm.runInContext('footerStatusText(failedRatings)',context).integrations.letterboxd_ratings,'сбой · оценки прочитать не удалось · ошибка 29 окт., 05:50 · успех 28 окт., 05:00');
 context.retiredOk={integrations:{aggregate:'attention',attentionCount:1,sources:[{id:'letterboxd_ratings',state:'unknown',code:'no_data',retiredRefresh:{state:'retired',lastOutcome:'unknown',code:null,lastSuccessAt:null,lastFailureAt:null}}]}};
-assert.equal(vm.runInContext('footerStatusText(retiredOk)',context).integrations.letterboxd_ratings,'нет данных · отдельное обновление снято');
+assert.equal(vm.runInContext('footerStatusText(retiredOk)',context).integrations.letterboxd_ratings,'нет данных');
+context.watchlistCooldown={integrations:{aggregate:'attention',attentionCount:1,sources:[{id:'letterboxd_watchlist',state:'degraded',code:'watchlist_cooldown',lastSuccessAt:'2026-12-14T21:32:49.000Z',lastFailureAt:'2026-12-15T15:31:09.000Z'}]}};
+assert.match(vm.runInContext('footerStatusText(watchlistCooldown)',context).integrations.letterboxd_watchlist,/cooldown/);
+assert.match(vm.runInContext('footerStatusText(watchlistCooldown)',context).integrations.letterboxd_watchlist,/ошибка /);
 context.many={integrations:{aggregate:'attention',attentionCount:21,sources:[]}};
 assert.equal(vm.runInContext('footerStatusText(many)',context).integrationAggregate,'21 требует внимания');
 context.few={integrations:{aggregate:'attention',attentionCount:2,sources:[]}};

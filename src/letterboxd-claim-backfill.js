@@ -1,21 +1,15 @@
-// AIR-559 (ADR 0184, Accepted). The owner-only operator of the bounded backfill of trusted `letterboxd` claims for published lids that lack one. It is the body of the MCP tool `letterboxd_claim_backfill`, reached only through the
-// existing owner-only MCP gate (Cloudflare Access plus the signed JWT); it adds no route, binding, Cron or Task and takes no lid, movie id, Film id, SQL, URL, key or list from the caller.
-// THE COHORT IS DERIVED BY THE SERVER: the lids of the current published programme/watchlist run that are not tmdb-spelled and hold no trusted, non-conflicting `letterboxd` claim, each paired with the movie id that the AUTHORITATIVE Ratings
-// link index gives it (never a title, a year, a slug or `ratings_view`). Every pair is judged by the real read-only `planLetterboxdClaim`. dry_run writes nothing. apply writes only through `applyLetterboxdClaim` (the existing fenced
-// `film_external_ids` unit in `addOnly` mode with its receipt, revision CAS and write-time guards) and only when the freshly derived cohort equals the caller's pins. Responses carry counts, reasons, generations and a digest, never a lid-to-movie mapping.
-// A merge of this module or the tool listing is NOT a production GO: `confirmGo` is a technical safeguard, the owner's separate explicit GO on a frozen cohort is the authority.
+// AIR-559 (ADR 0184, Accepted). The read-only cohort derivation of the one-off backfill of trusted `letterboxd` claims for published lids that lack one, kept for the offline AIR-652/653 preflight scripts and tests.
+// The one-off backfill was applied once on 21 November 2026 (docs/evidence/d1-migration/air-559-letterboxd-claim-backfill-2026-11-21.md) and the MCP tool `letterboxd_claim_backfill`, with its apply path, was retired by AIR-971.
+// The module is not bundled into the Worker. THE COHORT IS DERIVED FROM STORED STATE ONLY: the lids of the current published programme/watchlist run that are not tmdb-spelled and hold no trusted, non-conflicting `letterboxd` claim, each paired with the movie id that the AUTHORITATIVE Ratings
+// link index gives it (never a title, a year, a slug or `ratings_view`). Every pair is judged by the real read-only `planLetterboxdClaim`. Nothing here writes.
 import {database,failed,many,one,readAuthority} from './film-person-authority.js';
-import {LETTERBOXD_CLAIM_UNIT_CAP,applyLetterboxdClaim,planLetterboxdClaim} from './canonical-letterboxd-claim.js';
+import {LETTERBOXD_CLAIM_UNIT_CAP,planLetterboxdClaim} from './canonical-letterboxd-claim.js';
 import {readOwned} from './ratings-d1.js';
-import {catalogStartedFilm} from './canonical-catalog-reader.js';
 
 export const BACKFILL_MAX=LETTERBOXD_CLAIM_UNIT_CAP;
-export const BACKFILL_REQUEST_ID=/^[A-Za-z0-9_-]{8,64}$/;
-const LINKS_KEY='letterboxd/facts/links.json';
-const HEX64=/^[0-9a-f]{64}$/;
 const RUN_ID=/^[A-Za-z0-9_.:-]{1,100}$/;
+const LINKS_KEY='letterboxd/facts/links.json';
 const CANDIDATE_SQL="SELECT DISTINCT m.film_id AS lid FROM published_epg_member m WHERE m.programme_run_id=? AND m.film_id NOT LIKE 'tmdb\\_%' ESCAPE '\\' AND NOT EXISTS (SELECT 1 FROM film_external_id e WHERE e.scheme='letterboxd' AND e.value=m.film_id AND e.trusted=1 AND e.conflicting=0) ORDER BY m.film_id LIMIT ?";
-const COUNT_TABLES=['film_external_id','film_alias','ratings_view','started_mark'];
 const bump=(map,key,by=1)=>{map[key]=(map[key]||0)+by;};
 const blockerList=map=>Object.keys(map).sort().map(reason=>({reason,count:map[reason]}));
 
@@ -127,89 +121,4 @@ async function settle(out,env,db,markers,reasons){
  out.blockers=blockerList(reasons);
  if(!sameMarkers(markers,again)){out.decision='unknown';bump(reasons,'state_moved_during_read');out.blockers=blockerList(reasons);out.expect=null;out.pairs=[];}
  return out;
-}
-
-const publicView=cohort=>({decision:cohort.decision,authorities:cohort.authorities,publication:cohort.publication,counts:cohort.counts,blockers:cohort.blockers,expect:cohort.expect});
-
-async function sideCounts(db){
- const out={};
- for(const table of COUNT_TABLES){
-  try{out[table]=Number((await one(db,'SELECT COUNT(*) AS n FROM '+table))?.n);}
-  catch(error){if(/no such table/i.test(String(error?.message||error)))out[table]=null;else throw failed('film_person_unavailable',error);}
- }
- return out;
-}
-
-// args: {mode?:'dry_run'|'apply' (omitted means dry_run: only an explicit 'apply' can write), confirmGo?, requestId?, expectedFilmPersonGeneration?, expectedRatingsGeneration?, expectedProgrammeRunId?, expectedPublicationGeneration?,
-// expectedWatchlistGeneration?, expectedCount?, expectedDigest?}. Returns {status, body}.
-const PIN_NAMES=['filmPersonGeneration','ratingsGeneration','programmeRunId','publicationGeneration','watchlistGeneration','count','digest'];
-export async function handleLetterboxdClaimBackfillTool(env,args={},{now}={}){
- if(!args||typeof args!=='object'||Array.isArray(args))return {status:400,body:{ok:false,reason:'invalid'}};
- const mode=args.mode===undefined?'dry_run':args.mode;
- if(mode!=='dry_run'&&mode!=='apply')return {status:400,body:{ok:false,reason:'invalid_mode'}};
- if(args.confirmGo!==undefined&&typeof args.confirmGo!=='boolean')return {status:400,body:{ok:false,reason:'invalid_confirm'}};
- if(mode==='dry_run'){
-  const cohort=await deriveBackfillCohort(env);
-  return {status:200,body:{ok:true,mode:'dry_run',sideEffects:'none',...publicView(cohort)}};
- }
- if(args.confirmGo!==true)return {status:400,body:{ok:false,reason:'confirm_required'}};
- if(typeof args.requestId!=='string'||!BACKFILL_REQUEST_ID.test(args.requestId))return {status:400,body:{ok:false,reason:'invalid_request_id'}};
- const generation=value=>Number.isInteger(value)&&value>=0;
- if(!generation(args.expectedFilmPersonGeneration))return {status:400,body:{ok:false,reason:'invalid_expected_film_person_generation'}};
- if(!generation(args.expectedRatingsGeneration))return {status:400,body:{ok:false,reason:'invalid_expected_ratings_generation'}};
- if(typeof args.expectedProgrammeRunId!=='string'||!RUN_ID.test(args.expectedProgrammeRunId))return {status:400,body:{ok:false,reason:'invalid_expected_programme_run_id'}};
- if(!generation(args.expectedPublicationGeneration))return {status:400,body:{ok:false,reason:'invalid_expected_publication_generation'}};
- if(!generation(args.expectedWatchlistGeneration))return {status:400,body:{ok:false,reason:'invalid_expected_watchlist_generation'}};
- if(!Number.isInteger(args.expectedCount)||args.expectedCount<1||args.expectedCount>BACKFILL_MAX)return {status:400,body:{ok:false,reason:'invalid_expected_count'}};
- if(typeof args.expectedDigest!=='string'||!HEX64.test(args.expectedDigest))return {status:400,body:{ok:false,reason:'invalid_expected_digest'}};
- const wanted={filmPersonGeneration:args.expectedFilmPersonGeneration,ratingsGeneration:args.expectedRatingsGeneration,programmeRunId:args.expectedProgrammeRunId,publicationGeneration:args.expectedPublicationGeneration,watchlistGeneration:args.expectedWatchlistGeneration,count:args.expectedCount,digest:args.expectedDigest};
- // The cohort and every proof are derived AGAIN, right now; nothing is written unless it equals the pins.
- const cohort=await deriveBackfillCohort(env);
- if(cohort.decision!=='eligible')return {status:409,body:{ok:false,reason:'not_eligible',writes:0,...publicView(cohort)}};
- const mismatched=PIN_NAMES.filter(name=>cohort.expect[name]!==wanted[name]);
- if(mismatched.length)return {status:409,body:{ok:false,reason:'pins_mismatch',writes:0,mismatched,...publicView(cohort)}};
- const db=database(env);
- // The pins are checked ONCE MORE immediately before the first write (the scan above made several reads): zero writes if any authority or the publication moved since. After the first write the same snapshot is asserted before every pair and,
- // through the extra guards, INSIDE every fenced batch, so a pair never lands under a state the owner did not approve.
- const frozen=cohort.markers;
- const holds=async()=>{try{return sameMarkers(frozen,await readMarkers(env,db));}catch{return false;}};
- if(!(await holds()))return {status:409,body:{ok:false,reason:'state_moved',writes:0,...publicView(cohort)}};
- let before;
- try{before=await sideCounts(db);}catch(error){return {status:503,body:{ok:false,reason:error?.code||'film_person_unavailable',writes:0}};}
- // One stable event for this frozen cohort and request: the same request replays idempotently (receipts) and never writes twice.
- const event='backfill:'+args.requestId+':'+cohort.expect.digest.slice(0,16);
- const extraGuards=guardsOf(frozen);
- const counts={written:0,already:0,refused:0,unknown:0,deferred:0,failed:0,notAttempted:0};
- const items=[];let stopped=null;
- for(const pair of cohort.pairs){
-  if(stopped){counts.notAttempted++;items.push({state:'not_attempted',reason:stopped});continue;}
-  if(!(await holds())){stopped='state_moved';counts.notAttempted++;items.push({state:'not_attempted',reason:'state_moved'});continue;}
-  try{
-   const result=await applyLetterboxdClaim(env,{event,lid:pair.lid,tmdb:pair.tmdb,now,extraGuards});
-   if(result.state==='written')counts.written++;
-   else if(result.state==='already')counts.already++;
-   else if(result.state==='refused')counts.refused++;
-   else if(result.state==='unknown')counts.unknown++;
-   else counts.deferred++;
-   items.push({state:result.state,reason:result.reason||null});
-   // Any outcome that is not a proved claim stops the run: no blind retry, no attempt on the rest.
-   if(result.state!=='written'&&result.state!=='already')stopped='previous_pair_not_proved';
-  }catch(error){
-   counts.failed++;items.push({state:'failed',reason:error?.code||'unclassified'});stopped='previous_pair_failed';
-  }
- }
- // Authoritative readback: the reader that served the 404 now finds each proved pair, the cohort that is still missing, and the rows that must not move.
- let found=0;
- for(let at=0;at<cohort.pairs.length;at++){
-  if(items[at].state!=='written'&&items[at].state!=='already')continue;
-  try{if((await catalogStartedFilm(env,cohort.pairs[at].lid)).state==='found')found++;}catch{/* counted as not found */}
- }
- let after=null,remaining=null;
- try{after=await sideCounts(db);remaining=(await deriveBackfillCohort(env)).counts.cohort;}catch{/* reported as not read */}
- const delta={};
- for(const table of COUNT_TABLES)delta[table]=after&&before[table]!=null&&after[table]!=null?after[table]-before[table]:null;
- const proved=counts.written+counts.already;
- const unexpected=delta.film_external_id!==counts.written||delta.film_alias!==0||delta.ratings_view!==0||(delta.started_mark!==null&&delta.started_mark!==0);
- const complete=proved===cohort.pairs.length&&found===proved&&remaining===0&&!unexpected;
- return {status:200,body:{ok:complete,mode:'apply',outcome:complete?'complete':'partial',writes:counts.written,requestId:args.requestId,digest:cohort.expect.digest,counts,items,readback:{found,remaining,delta,unexpectedChange:unexpected},authorities:cohort.authorities,publication:cohort.publication}};
 }

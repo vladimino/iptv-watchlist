@@ -39,7 +39,7 @@ The Letterboxd claim planner ([ADR 0184](../adr/0184-ratings-confirmed-letterbox
 node --input-type=module -e "
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
-import {createD1Adapter} from './scripts/d1-backfill.mjs';
+import {createD1Adapter} from './scripts/d1-adapter.mjs';
 import {createPublishedBinding,migrationStatements,productionTarget,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './scripts/published-epg-production.mjs';
 const file='migrations/0055_ratings_view_fact_key_index.sql',bytes=fs.readFileSync(file);
 if(createHash('sha256').update(bytes).digest('hex')!==process.env.GO_SHA256)throw new Error('file digest differs from the GO');

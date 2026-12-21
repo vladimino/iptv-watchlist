@@ -9,6 +9,7 @@ import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import * as Slots from '../src/domain/letterboxd-slots.js';
 import * as Sync from '../src/letterboxd-sync.js';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-lbsync-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -210,6 +211,10 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  // the early facts diagnostic is persisted with its code and never turns the outcome into a failure
  order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[],{facts:{drained:false,code:'effect_failed'},effects:{drained:true}}),reconcile:mkp('reconcile')});
  assert.deepEqual(summaryOf(r).facts,{drained:false,code:'effect_failed'});assert.equal(r.result.status,'finished');
+ // a budget-cut step's cursor reaches the NEXT admission step and is dropped when a step returns none
+ {const seen=[];const cuts=[done({more:true,pending:5,cursor:['a','b']}),done({more:true,resolved:1,pending:3,counts:{moved:1}}),done({more:false,reason:'drained',pending:0})];
+  order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:{...wl('committed',[]),continueAdmission:async(c,o)=>{seen.push(o?.cursor??null);return cuts.shift();}},reconcile:mkp('reconcile')});
+  assert.deepEqual(seen,[null,['a','b'],null],'cursor carried one step, then reset');}
  // an unobserved value stays unknown: a failing step leaves `pending` null, records the code and ends the continuation (never reported as drained)
  order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:true,resolved:3,pending:3,counts:{moved:3}}),new Error('d1')]),reconcile:mkp('reconcile')});
  sum=summaryOf(r).admission;assert.equal(r.result.reason,'complete');assert.deepEqual([sum.pending,sum.stop,sum.steps,sum.resolved],[null,'admission_failed',2,6]);assert.ok(order.includes('reconcile'));
@@ -226,8 +231,8 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  }
  // legitimate backoff progress (rows settled as pending with their retry time, nothing resolved yet) continues
  order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:false,reason:'drained'})],{admission:adm({resolved:0,counts:{moved:3,checked:3}})}),reconcile:mkp('reconcile')});assert.ok(order.includes('admission'));
- // bounded recovery: the facts were missing at admission time, nothing moved, and the effects drain has now succeeded: one more step is allowed; if the effects did not drain it is not
- order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:false,reason:'drained'})],{admission:adm({resolved:0,counts:{moved:0,notNow:3}}),facts:{drained:false,code:'effect_failed'},effects:{drained:true}}),reconcile:mkp('reconcile')});assert.ok(order.includes('admission'),'facts recovery');
+ // AIR-905: the retired scan_facts drain is not an admission recovery; a non-moving initial step stays no_progress even when leftover facts diagnostic is present
+ order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:false,reason:'drained'})],{admission:adm({resolved:0,counts:{moved:0,notNow:3}}),facts:{drained:false,code:'effect_failed'},effects:{drained:true}}),reconcile:mkp('reconcile')});assert.ok(!order.includes('admission'),'retired facts recovery does not continue');assert.equal(summaryOf(r).admission.stop,'no_progress');
  order.length=0;r=await wholeRun({ratings:mkp('ratings'),watchlist:wl('committed',[done({more:true})],{admission:adm({resolved:0,counts:{moved:0,notNow:3}}),facts:{drained:false,code:'effect_failed'},effects:{drained:false}}),reconcile:mkp('reconcile')});assert.ok(!order.includes('admission'));assert.equal(summaryOf(r).admission.stop,'no_progress');
  // a no_change scan drains a standing backlog (the no-change recovery); a failed, disabled or incomplete scan does not
  order.length=0;await wholeRun({ratings:mkp('ratings'),watchlist:wl('no_change',[done({more:false,reason:'drained'})]),reconcile:mkp('reconcile')});assert.ok(order.includes('admission'));
@@ -237,6 +242,23 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  // the pure helpers
  assert.deepEqual(Sync.aggregateAdmission(null,[],null),null);
  assert.deepEqual(Sync.continuationGate(adm(),null,null),{go:true});
+ // P1.3c: an INITIAL step cut short by its budget (zero movement, rows remain, a cursor) opens the continuation with that cursor; error, transport and unknown pending still close first.
+ {const cut=adm({resolved:0,terminal:0,pending:5,stopped:'budget',cursor:['a','b','c'],counts:{moved:0,checked:12,transport:0}});
+  assert.deepEqual(Sync.continuationGate(cut,null,null),{go:true,cursor:['a','b','c']});
+  assert.equal(Sync.continuationGate({...cut,counts:{moved:0,transport:1}},null,null).reason,'transport');
+  assert.equal(Sync.continuationGate({...cut,error:'admission_failed'},null,null).go,false);
+  assert.equal(Sync.continuationGate({...cut,pending:null},null,null).reason,'pending_unknown');
+  assert.equal(Sync.continuationGate({...cut,pending:0},null,null).reason,'drained');
+  assert.equal(Sync.continuationGate({...cut,stopped:'moved'},null,null).reason,'no_progress','only a budget cut is incomplete');
+  assert.equal(Sync.continuationGate({...cut,cursor:[]},null,null).reason,'no_progress','without a cursor nothing is carried');
+  // end to end through the real slot: initial scan -> budget-cut admission -> actual continuation(cursor) -> healthy tail
+  const seen=[];const steps=[{more:true,resolved:1,pending:0,counts:{moved:1}}];
+  const w2={run:async()=>({done:true,outcome:'committed',admission:cut,facts:null,snapshotVersion:5,total:9}),afterRecorded:async()=>({drained:true}),
+   continueAdmission:async(c,o)=>{seen.push(o?.cursor??null);return steps.shift()||{more:false,reason:'drained',resolved:0,terminal:0,pending:0,counts:{}};}};
+  const r2=await wholeRun({ratings:mkp('ratings'),watchlist:w2,reconcile:mkp('reconcile')});
+  assert.deepEqual(seen[0],['a','b','c'],'the first continuation is seeded from the initial cursor');
+  const s2=JSON.parse(r2.f.db.sql("SELECT watchlist_summary AS s FROM letterboxd_slot")[0].s).admission;
+  assert.notEqual(s2.stop,'no_progress','the slot does not close as no_progress before the healthy tail is offered');assert.ok(s2.resolved>=1);}
 }
 // 5c4. AIR-697 (review of PR #1101, second round): the final state is an AUTHORITATIVE read of the ledger, and an unknown value is typed and never read as drained. Everything below goes through the real close path.
 {
@@ -433,7 +455,7 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  const {scoped,scopedImports}=await import('../scripts/bundle-scope.mjs');
  const vm=await import('node:vm');
  const stub="const LetterboxdRatings={readDocument:async(env,key)=>/executor/.test(key)&&globalThis.__ratingsCloudflare?{object:{etag:'m'},value:{schemaVersion:1,mode:'cloudflare',epoch:1,drain:null}}:{object:null,value:null},writeDocument:async()=>({etag:'x'}),KEYS:{run:'r'},readRun:async()=>null,start:async()=>({created:false}),step:async()=>({}),reconcileEvent:async()=>null};\n";
- const code=scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+stub+scopedImports('src/domain/letterboxd-slots.js','LetterboxdSlots','const {madridDayKey,madridInstant}=OrchestrationPolicy;')+'\n'+scopedImports('src/letterboxd-sync.js','LetterboxdSync','const {applyFailure,cooldownMs}=OrchestrationPolicy;\nconst {latestDueSlot,nextSlot,previousSlot,slotInstanceId,slotEventKey,parseSlotKey}=LetterboxdSlots;')+'\n'+fs.readFileSync('src/ratings-orchestration.js','utf8')+'\n;({RatingsOrchestration,LetterboxdSync})';
+ const code=scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+stub+scopedImports('src/domain/letterboxd-slots.js','LetterboxdSlots','const {madridDayKey,madridInstant}=OrchestrationPolicy;')+'\n'+scopedImports('src/letterboxd-sync.js','LetterboxdSync','const {applyFailure,cooldownMs}=OrchestrationPolicy;\nconst {latestDueSlot,nextSlot,previousSlot,slotInstanceId,slotEventKey,parseSlotKey}=LetterboxdSlots;\n'+"const readEventAuthority=async()=>({mode:'r2',proof:'not_installed',generation:0,installed:false}),eventRoute=()=>'legacy',withLegacyEventWrite=async()=>({}),legacyBatchCondition=()=>null,fenceStatement=()=>null,FENCE_VIOLATION=/^$/,planEventInsert=null,publishEvent=null;")+'\n'+fs.readFileSync('src/ratings-orchestration.js','utf8')+'\n;({RatingsOrchestration,LetterboxdSync})';
  const ctx={console,crypto,Date,Promise,Math,Object,Array,JSON,Number,String,Error,RegExp,Intl,Map,Set};
  const mods=vm.runInNewContext(code,ctx);
  const {RatingsOrchestration,LetterboxdSync}=mods;
@@ -834,7 +856,7 @@ async function wholeRun({ratings,watchlist,reconcile=okPort('done'),now=T('2026-
  const fakeApi=run=>({async readRun(){return structuredClone(run.current);},async start(){return {created:false,reason:'busy'};},async step(){return run.reply;},ratingsEventOf:(r,o)=>R.ratingsEventOf(JSON.parse(JSON.stringify(r)),o)});
  const portsOf=run=>({ratings:ratingsSlotPhase({ratings:fakeApi(run),fenceGuard:guard,phase:'diary'}),reconcile:ratingsSlotPhase({ratings:fakeApi(run),fenceGuard:guard,phase:'removal'})});
  const html=vm.createContext({URL,URLSearchParams,Set,Map,Date,Intl,document:{querySelector:()=>null,querySelectorAll:()=>[]},window:{location:{href:'https://iptv.example/'}}});
- vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),html);
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),html);
  const drawn=async(b)=>{const key=[...b.map.keys()].find(k=>k.includes('ratings'));const ev=JSON.parse(typeof b.map.get(key)==='string'?b.map.get(key):b.map.get(key).body??b.map.get(key));html.ev=ev;return {ev,card:vm.runInContext('eventHTML(ev)',html),interrupted:vm.runInContext("eventMatchesFilters(ev,'ratings','interrupted')",html),error:vm.runInContext("eventMatchesFilters(ev,'ratings','error')",html)};};
  // (a) The incident: the Diary port loses its lease, the run is then closed as unknown, the reconciliation port reads the closed run and hands back the REAL contract.
  {

@@ -117,6 +117,7 @@ const headers429 = seconds => ({status: 429, headers: {'Retry-After': String(sec
   const watchlist = await import('../src/letterboxd-sync-watchlist.js');
   assert.deepEqual(watchlist.classifyScanFailure(Object.assign(new Error('x'), {code: 'upstream_cooldown'})), {outcome: 'rate_limited', reason: 'upstream_cooldown'});
   assert.deepEqual(watchlist.classifyScanFailure(new Error('Source HTTP 429: /x')), {outcome: 'rate_limited', reason: 'http_429'}, 'today\'s 429 is unchanged');
+  assert.deepEqual(watchlist.classifyScanFailure(Object.assign(new Error('Source HTTP 403: /x'), {code: 'challenge', status: 403})), {outcome: 'unavailable', reason: 'challenge'});
   // without a coordinator (null) the request is today's
   sent = []; answer = () => new Response('<html></html>', {status: 200});
   assert.equal(await run("getHTML('https://letterboxd.com/demo/watchlist/')"), '<html></html>'); assert.equal(sent.length, 1);
@@ -263,7 +264,7 @@ const headers429 = seconds => ({status: 429, headers: {'Retry-After': String(sec
   context.c = run("upstreamCoordinator(env,'discovery')");
   for (let i = 0; i < 5; i++) assert.equal((await run('c.peek("tmdb")')).skip, false, 'observe skips nothing');
   assert.equal(context.c.stats.wouldSkip, 5);
-  assert.deepEqual(plain(context.c.snapshot()), {skipped: 0, wouldSkip: 5, written: 0, writeFailed: 0});
+  assert.deepEqual(plain(context.c.snapshot()), {skipped: 0, wouldSkip: 5, written: 0, writeFailed: 0, fallbackWritten: 0});
   const wouldSkip = logs.filter(l => l.decision === 'would_skip');
   assert.deepEqual(wouldSkip.map(l => l.count), [1, 2, 4], 'logged at the 1st, 2nd and 4th occurrence: logarithmic volume');
   assert.ok(wouldSkip.every(l => l.caller === 'discovery' && l.scope === 'tmdb'), 'per caller and scope, bounded cardinality');

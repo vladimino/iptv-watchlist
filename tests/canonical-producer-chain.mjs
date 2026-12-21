@@ -1,6 +1,6 @@
 // AIR-497 / ADR 0141: dormant canonical_producer_chain store, GATE, launch/claim/handoff/takeover, RETRY_GATE, marker dormancy.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
-import {migrationHead} from './migration-head.mjs';
 import fs from 'node:fs';
 import os from 'os';
 import path from 'node:path';
@@ -18,10 +18,11 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}}
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
-const chainFiles=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
+// AIR-770: this proof exercises the historical chain with the on-hold 0058-0060 files, so its head is the last file of that chain, not migrationHead().
+const chainFiles=holdNames();
 const template=path.join(root,'t.sqlite');
-assert.equal(sqlite(template,chainFiles.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
-assert.equal(Number(one(template,'SELECT version FROM schema_contract WHERE id=1')),migrationHead(),'the whole chain up to the head of the migration manifest (0054 retired legacy identity tables, empty; 0053 other-language provenance, dormant; 0050 Discovery enrichment scope, dormant; 0049 provenance, dormant): 0023, 0024 (dormant prediction recovery intent), 0025 (retention scan watermark), 0026 (EPG run certificate), 0027 (identity revoke intent kind) then 0028 (dormant Filter presets authority) then 0029 (dormant Started marks authority) then 0030 (dormant EPG checkpoint authority) then 0031 (dormant Watchlist authority) then 0032 (dormant EPG Channel authority), 0035 (dormant import receipts), 0036 (lookup indexes), 0037 (dormant Watchlist membership projection), 0038 (Producer outcome outbox, ADR 0208), 0039 (dormant receipt operation key, AIR-600), 0040 (retirement ledger movie_id index, AIR-667), 0041 (dormant identity evidence ledger, ADR 0213), 0042 (dormant identity evidence writer control, ADR 0215), 0043 (film_redirect target index, AIR-647)');
+assert.equal(sqlite(template,chainFiles.map(name=>holdRead(name)).join('\n')).status,0);
+assert.equal(Number(one(template,'SELECT version FROM schema_contract WHERE id=1')),Number(chainFiles.at(-1).slice(0,4)),'the whole chain up to the head of the migration manifest (0054 retired legacy identity tables, empty; 0053 other-language provenance, dormant; 0050 Discovery enrichment scope, dormant; 0049 provenance, dormant): 0023, 0024 (dormant prediction recovery intent), 0025 (retention scan watermark), 0026 (EPG run certificate), 0027 (identity revoke intent kind) then 0028 (dormant Filter presets authority) then 0029 (dormant Started marks authority) then 0030 (dormant EPG checkpoint authority) then 0031 (dormant Watchlist authority) then 0032 (dormant EPG Channel authority), 0035 (dormant import receipts), 0036 (lookup indexes), 0037 (dormant Watchlist membership projection), 0038 (Producer outcome outbox, ADR 0208), 0039 (dormant receipt operation key, AIR-600), 0040 (retirement ledger movie_id index, AIR-667), 0041 (dormant identity evidence ledger, ADR 0213), 0042 (dormant identity evidence writer control, ADR 0215), 0043 (film_redirect target index, AIR-647)');
 assert.equal(Number(one(template,'SELECT COUNT(*) FROM canonical_producer_chain')),0);
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 let n=0;
@@ -36,6 +37,7 @@ function database(stage='open'){
 }
 const envOf=file=>({DB:d1Standin(file)});
 const AT='2026-11-16T10:00:00.000Z';
+const seedTmdb1=file=>assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdb:1',1,'A','"+AT+"')").status,0);
 // The stuck receipt of the stop test must be a LIVE pending one: the driver abandons a receipt older than `RETRY_POLICY.abandonAfterMs` (7 days) by the REAL clock, so a receipt stamped with the fixed `AT`
 // stopped being live at 2026-11-23T10:00Z (AT + 7 days) and the chain completed instead of stopping. It is stamped one hour before the run, so the test no longer depends on the date it runs on.
 const STUCK=new Date(Date.now()-3600000).toISOString();
@@ -152,7 +154,7 @@ const P='run-p';
  // AIR-572 (production 24 Nov 2026): a large measured invocation hands over; infeasibility is the FLOOR plus the end reserve against the headroom (ADR 0141 D5), never a measured invocation.
  assert.deepEqual(Fence.successorDecision({spentCalls:37000,spentStatements:37000,estimateCalls:37000,estimateStatements:37000}),{continue:false,reason:'handoff'});
  assert.equal(Fence.successorDecision({spentCalls:0,spentStatements:0,estimateCalls:9000,estimateStatements:9000}).reason,'handoff');
- assert.equal(Fence.successorDecision({limitCalls:500}).reason,'producer_budget_infeasible','floor 200 + reserve 80 do not fit half of 500');
+ assert.equal(Fence.successorDecision({limitCalls:500}).reason,'producer_budget_infeasible','floor 200 + reserve 200 do not fit half of 500');
  // A-priori operation ceilings: a unit by kind and credits (two applies plus the slice commit), the end reserve kept on every admission, unknown operations never admitted.
  const C=Fence.CHAIN_COST;
  assert.equal(Fence.operationCost('unit',{kind:'person_mutation'}),2*C.unit.person_mutation+C.flush);
@@ -161,9 +163,11 @@ const P='run-p';
  assert.equal(Fence.operationCost('unit',{kind:'film_facts',refusal:true}),C.unit.refusal+C.flush);
  assert.equal(Fence.operationCost('teleport'),Infinity);
  const cap=Fence.CHAIN_HEADROOM*Fence.CHAIN_SUBREQUEST_LIMIT;
- assert.equal(Fence.admitOperation({spentCalls:cap-C.end-500,spentStatements:0,cost:500}),true,'exactly at the headroom with the end reserve');
- assert.equal(Fence.admitOperation({spentCalls:cap-C.end-499,spentStatements:0,cost:500}),false);
- assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-C.end-499,cost:500}),false,'statements are bounded too');
+ const R=Fence.CHAIN_END_RESERVE;
+ assert.equal(Fence.admitOperation({spentCalls:cap-R.calls-500,spentStatements:0,cost:500}),true,'exactly at the headroom with the end reserve');
+ assert.equal(Fence.admitOperation({spentCalls:cap-R.calls-499,spentStatements:0,cost:500}),false);
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-R.statements-500,cost:500}),true,'statements: exactly at the headroom with the statement reserve');
+ assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:cap-R.statements-499,cost:500}),false,'statements are bounded too');
  assert.equal(Fence.admitOperation({spentCalls:0,spentStatements:0,cost:Infinity}),false);
  assert.equal(Fence.admitOperation({spentCalls:NaN,spentStatements:0,cost:1}),false);
 }
@@ -207,6 +211,7 @@ assert.equal(Fence.CHAIN_LEASE_MS,5*60000);
   "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+sha+"','"+AT+"');"+
   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}');"+
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_1'),('run-p','programme',0,'tmdb_1')");
+ seedTmdb1(file);
  const env=envOf(file);
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('33333333-3333-3333-3333-333333333333'):fn()},{hold:false});
@@ -264,6 +269,7 @@ assert.equal(Fence.CHAIN_LEASE_MS,5*60000);
   "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+sha+"','"+AT+"');"+
   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}');"+
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_1'),('run-p','programme',0,'tmdb_1')");
+ seedTmdb1(file);
  const env=envOf(file);
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const snap=await acquireSealedSnapshot(env,P);
@@ -338,13 +344,14 @@ function rpcStep(){
   "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+sha+"','"+AT+"');"+
   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}');"+
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_1'),('run-p','programme',0,'tmdb_1')");
+ seedTmdb1(file);
  const env=envOf(file);
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const {stub,seen}=rpcStep();
  const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},stub,{hold:false});
  assert.equal(result.state,'complete','the Workflow runs through an RPC-shaped step');
  assert.deepEqual(seen.slice(0,2),['nonce','claim'],'the first steps are the nonce and the claim, in order');
- assert.equal(seen.at(-1),'work');
+ assert.equal(seen.at(-1),'work','no extra platform step: the observation travels with the work result');
  assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'complete');
 }
 
@@ -366,7 +373,7 @@ function rpcStep(){
  const sha='e'.repeat(64);
  const empty='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
  sqlite(file,"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+AT+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+empty+"','"+empty+"','"+AT+"');"+
-  "INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdb:3',1,'Gone','"+AT+"');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:3','"+AT+"');"+
+  "INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdb:3',1,'Gone','"+AT+"'),('film:tmdb:1',1,'A','"+AT+"');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:3','"+AT+"');"+
   "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+sha+"','"+AT+"');"+
   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}');"+
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_1'),('run-p','programme',0,'tmdb_1')");
@@ -391,6 +398,7 @@ function rpcStep(){
   "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+sha+"','"+AT+"');"+
   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}');"+
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_1'),('run-p','programme',0,'tmdb_1')");
+ seedTmdb1(file);
  const inserts=[];
  for(let i=0;i<21;i++){
   const digest=i.toString(16).padStart(64,'0');
@@ -414,6 +422,7 @@ function rpcStep(){
   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}');"+
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_1'),('run-p','programme',0,'tmdb_1');"+
   "INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES ('epg:stuck','film_facts','epg','film','film:tmdb:stuck','"+'b'.repeat(64)+"',0,2,'pending',1,'2020-01-01T00:00:00.000Z','"+STUCK+"','"+STUCK+"')");
+ seedTmdb1(file);
  const env=envOf(file);
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('99999999-9999-9999-9999-999999999999'):fn()},{hold:false});
@@ -428,7 +437,7 @@ function rpcStep(){
  const sha='2'.repeat(64);
  const empty='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
  sqlite(file,"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'"+AT+"');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+empty+"','"+empty+"','"+AT+"');"+
-  "INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdb:3',1,'Gone','"+AT+"');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:3','"+AT+"');"+
+  "INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:tmdb:3',1,'Gone','"+AT+"'),('film:tmdb:1',1,'A','"+AT+"');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:3','"+AT+"');"+
   "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+sha+"','"+AT+"');"+
   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}');"+
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_1'),('run-p','programme',0,'tmdb_1')");
@@ -458,6 +467,7 @@ function rpcStep(){
   "INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+sha+"','"+AT+"');"+
   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}');"+
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_1'),('run-p','programme',0,'tmdb_1')");
+ seedTmdb1(file);
  const env=envOf(file);
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const first=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('cccccccc-cccc-cccc-cccc-cccccccccccc'):fn()},{hold:false});
@@ -480,6 +490,7 @@ function rpcStep(){
   "INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_1\",\"title\":\"A\"}]}');"+
   "INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_1'),('run-p','programme',0,'tmdb_1');"+
   "INSERT INTO canonical_write_receipt (request_id,operation,origin,target_kind,target_id,content_digest,planned_revision,marker_generation,state,attempts,next_attempt_at,created_at,updated_at) VALUES ('epg:future','film_facts','epg','film','film:tmdb:stuck','"+'c'.repeat(64)+"',0,2,'pending',1,'"+tomorrow+"','"+STUCK+"','"+STUCK+"')");
+ seedTmdb1(file);
  const env=envOf(file);
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
  const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('dddddddd-dddd-dddd-dddd-dddddddddddd'):fn()},{hold:false});
@@ -595,7 +606,22 @@ for(const [label,setup,expected] of [
  publish(file,['nobody']);
  const env=envOf(file);
  const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- const result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('14141414-1414-1414-1414-141414141414'):fn()},{hold:false});
+ // AIR-772 stage 2, decision 9: the REAL workflow emits ONE claim event and ONE epoch end event for a certified stop: typed, bounded, durable timestamps, no asserted notice, no raw id. The scenarios
+ // (progress, replay, lost acknowledgement, hand-off without a successor) are in tests/canonical-producer-telemetry.mjs.
+ const telemetry=[];
+ const realLog=console.log;
+ console.log=line=>{try{const o=JSON.parse(line);if(['canonical_producer_claimed','canonical_producer_epoch_end','canonical_producer_recovery_transition'].includes(o?.event))telemetry.push(o);}catch{}};
+ let result;
+ try{result=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('14141414-1414-1414-1414-141414141414'):fn()},{hold:false});}finally{console.log=realLog;}
+ assert.deepEqual(telemetry.map(o=>o.event),['canonical_producer_claimed','canonical_producer_epoch_end'],'one claim and one epoch end, in order');
+ assert.deepEqual([telemetry[0].epoch,telemetry[0].ledger,telemetry[0].progressMark],[1,'old',null]);
+ assert.equal(telemetry[0].claimObserved,false);
+ assert.deepEqual([telemetry[1].transition,telemetry[1].endObserved,'notice' in telemetry[1]],['stopped',false,false],'a certified stop, no asserted notice');
+ const storedStop=one(file,'SELECT updated_at FROM canonical_producer_chain');
+ assert.equal(telemetry[1].at,storedStop,'the end time is the stored stop time, not the summary clock');
+ assert.equal(telemetry[0].eid.split(':')[0],telemetry[1].eid.split(':')[0],'the events of one epoch share the correlation key');
+ assert.notEqual(telemetry[0].eid,telemetry[1].eid);
+ for(const o of telemetry){assert.ok(JSON.stringify(o).length<1100);assert.ok(!JSON.stringify(o).includes(P),'no raw programme run id');}
  assert.equal(result.state,'stopped');
  assert.equal(result.code,'producer_identity_unresolved');
  assert.equal(one(file,'SELECT owner_state FROM canonical_producer_chain'),'stopped');
@@ -604,7 +630,14 @@ for(const [label,setup,expected] of [
  assert.equal(one(file,'SELECT COUNT(*) FROM watchlist_film'),0);
 }
 
-// ---- AIR-698 (ADR 0226): the hourly reconcile restarts a chain stopped `producer_identity_unresolved` only after a fresh read-only snapshot of the SAME (P,g) resolves EVERY id.
+// ---- AIR-698 (ADR 0226) qualified by ADR 0266: a historical fail_closed identity stop restarts from a systemic-ok snapshot of the same (P,g) (sync, readable, same generation). Remaining local quarantines are not a wait.
+async function stopIdentityFailClosed(env){
+ const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
+ const nonce='16161616-1616-1616-1616-161616161616';
+ const claimed=await Chain.claimChain(env,{programmeRunId:P,epoch:launched.epoch||1,instanceId:launched.instanceId,nonce,generation:10,revision:launched.chain.revision,at:AT,nowMs:Date.parse(AT)});
+ const fence={kind:'chain',programmeRunId:P,epoch:claimed.chain.owner_epoch,nonce,inputGeneration:10,revision:claimed.chain.revision,outcomes:true};
+ return (await Chain.stopChain(env,{fence,revision:fence.revision,at:AT,stoppedBy:'producer_identity_unresolved',recoveryClass:'fail_closed'})).chain;
+}
 {
  const empty='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
  const file=database();
@@ -613,9 +646,8 @@ for(const [label,setup,expected] of [
  publish(file,['idA','idB','idC'],{films:['idA','idB','idC'].map(id=>({id,title:'T '+id,directors:[{id:'p-'+id,name:'D'}]}))});
  const created=[];
  const env={...envOf(file),PRODUCER_WORKFLOW:{create:async({id})=>{created.push(id);}}};
- const launched=await Chain.launchChain(env,{programmeRunId:P,generation:10,at:AT,nowMs:Date.parse(AT)});
- const stopped=await runProducerWorkflow(env,{programmeRunId:P,epoch:launched.epoch||1},{do:(name,fn)=>name==='nonce'?Promise.resolve('16161616-1616-1616-1616-161616161616'):fn()},{hold:false});
- assert.equal(stopped.code,'producer_identity_unresolved');
+ const stopped=await stopIdentityFailClosed(env);
+ assert.equal(stopped.stopped_by,'producer_identity_unresolved');
  assert.equal(one(file,"SELECT recovery FROM canonical_producer_outcome WHERE id LIKE '%-e1-stopped'"),'eligible','a new proof-gated stop is eligible for the automatic restart');
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_chain WHERE "+Chain.PRODUCER_OPEN_CHAIN_PREDICATE)),1,'the operator predicate counts the proof-gated stop as open');
  const {PRODUCER_OPEN_CHAINS_SQL}=await import('../src/watchlist-membership.js');
@@ -625,20 +657,15 @@ for(const [label,setup,expected] of [
  const state=()=>[one(file,'SELECT owner_state FROM canonical_producer_chain'),Number(one(file,'SELECT owner_epoch FROM canonical_producer_chain')),Number(one(file,'SELECT recovery_attempts FROM canonical_producer_chain'))];
  const before=rev();
  const tick=async(i,e=env)=>reconcileProducerChain(e,{now:base+i*3600000,hold:false});
- for(let i=0;i<2;i++){const out=await tick(i);assert.equal(out.identity,undefined);assert.equal(out.identityWait,1);}
- // Partial resolution: one of three ids resolves, the other two do not: no restart.
- addFilm(file,'film:tmdb:71');addClaim(file,'film:tmdb:71','idA');
- assert.equal((await tick(2)).identityWait,1);
- // A conflicting claim on another id and an unreadable proof also wait.
- addFilm(file,'film:tmdb:72');addClaim(file,'film:tmdb:72','idB',0,0);
- assert.equal((await tick(3)).identityWait,1);
  const base2=envOf(file).DB;
  const broken={...env,DB:{prepare:sql=>{if(/film_external_id/.test(sql))throw new Error('x');return base2.prepare(sql);},batch:s=>base2.batch(s)}};
- assert.equal((await tick(4,broken)).identityWait,1,'an unreadable proof is a wait');
+ assert.equal((await tick(0,broken)).identityWait,1,'an unreadable proof is a wait');
  assert.deepEqual(state(),['stopped',1,0]);
- assert.equal(rev(),before,'no write while any blocker stands');
+ assert.equal(rev(),before,'no write while the snapshot is unreadable');
  assert.equal(created.length,0);
- // Everything resolves.
+ // ADR 0266: a systemic-ok snapshot (sync, same generation) restarts even while some listed lids stay unresolved.
+ addFilm(file,'film:tmdb:71');addClaim(file,'film:tmdb:71','idA');
+ addFilm(file,'film:tmdb:72');addClaim(file,'film:tmdb:72','idB',0,0);
  sqlite(file,"UPDATE film_external_id SET trusted=1,conflicting=0 WHERE film_id='film:tmdb:72'");
  addFilm(file,'film:tmdb:73');addClaim(file,'film:tmdb:73','idC');
  // A stale chain read between the probe and the restart loses the revision CAS and creates nothing.
@@ -662,6 +689,36 @@ for(const [label,setup,expected] of [
   assert.equal(out.identityCapped,1);assert.equal(out.identityWait,undefined);assert.equal(created.length,0);
   assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_producer_outcome WHERE outcome='held'")),1,'the stop row was eligible, so the persisted held outcome exists once');
   assert.equal(sqlite(file,"UPDATE canonical_producer_chain SET recovery_attempts=0,revision=revision+1").status,0);
+ }
+ // AIR-772 stage 2: the SAME real reconcile with the real proof on the NEW ledger schema (on a copy of this stopped chain, so the rest of this proof is untouched). The migration body after its guard is applied to the stopped
+ // chain (a drained interval). The trigger refuses the proof restart batch itself (a stricter body swapped in right before the batch): the reconcile reports identityCapped, creates nothing and moves neither counter;
+ // with the exact trigger restored the restart advances BOTH counters in one UPDATE.
+ {
+  const copy=file+'.ledger';
+  fs.copyFileSync(file,copy);
+  const ledgerSql=fs.readFileSync('migrations/0067_producer_progress_identity_ledger.sql','utf8');
+  const body=ledgerSql.slice(ledgerSql.indexOf('ALTER TABLE canonical_producer_chain ADD COLUMN progress_generation')).replace(/UPDATE schema_contract[^;]*;/,'');
+  const strict="DROP TRIGGER canonical_producer_chain_identity_ledger;CREATE TRIGGER canonical_producer_chain_identity_ledger BEFORE UPDATE ON canonical_producer_chain FOR EACH ROW WHEN NEW.identity_restarts > OLD.identity_restarts BEGIN SELECT RAISE(ABORT, 'producer_identity_ledger_refused'); END;";
+  assert.equal(sqlite(copy,body).status,0,'the ledger body applies to the stopped chain');
+  const cenv={...env,DB:d1Standin(copy)};
+  assert.equal(Fence.ledgerStateOf(await Chain.readChain(cenv,P)),'new');
+  const cstate=()=>[one(copy,'SELECT revision FROM canonical_producer_chain'),one(copy,'SELECT owner_state FROM canonical_producer_chain'),Number(one(copy,'SELECT recovery_attempts FROM canonical_producer_chain')),Number(one(copy,'SELECT identity_restarts FROM canonical_producer_chain'))];
+  const before=cstate();
+  const createdBefore=created.length;
+  let armed=true;
+  const refusingEnv={...cenv,DB:d1Standin(copy,{onBatch:async statements=>{if(armed&&statements.some(item=>/identity_restarts=identity_restarts\+1/.test(item.text))){armed=false;sqlite(copy,strict);}}})};
+  const refused=await tick(5,refusingEnv);
+  assert.equal(armed,false,'the refusal was injected at the real proof restart batch');
+  assert.equal(refused.identityCapped,1,JSON.stringify(refused));
+  assert.equal(created.length,createdBefore,'no instance created');
+  assert.deepEqual(cstate(),before,'nothing moved');
+  sqlite(copy,"DROP TRIGGER canonical_producer_chain_identity_ledger;"+Fence.LEDGER_TRIGGER_SQL+';');
+  const proof=await tick(5,cenv);
+  assert.equal(proof.identity,1,JSON.stringify(proof));
+  assert.deepEqual(cstate().slice(1),['pending',1,1],'both counters advanced together');
+  assert.equal(created.length,createdBefore+1);
+  // the created count moved by one for the copy; restore the counter the rest of this proof expects
+  created.pop();
  }
  const out=await tick(5);
  assert.equal(out.identity,1);
@@ -773,15 +830,15 @@ for(const [label,setup,expected] of [
   assert.equal(raced,true);assert.notEqual(result.state,'complete');
   assert.equal(one(file,'SELECT COUNT(*) FROM watchlist_film'),0);
  }
- // 4b. The credits write (a later unit; film_facts already applied) carries the same proof: a claim that changes right before the credit batch blocks it.
+ // 4b. After ADR 0269 Recovery step 2, EPG does not emit film_credits. Identity proof on Film writes is the film_facts batch (cases 1–4). A later credit batch is not reached.
  {
   const {file,result,raced}=await race('claim changes before credits',{sources:['racel6'],
    films:f=>{addFilm(f,'film:tmdb:77');addClaim(f,'film:tmdb:77','racel6');},
    trigger:/INSERT INTO film_person_credit /,
    change:f=>{addFilm(f,'film:tmdb:78');addClaim(f,'film:tmdb:78','racel6',0,1);}});
-  assert.equal(raced,true,'the credit batch was reached');
-  assert.notEqual(result.state,'complete');
-  assert.equal(one(file,'SELECT COUNT(*) FROM film_person_credit'),0,'no credit written under a changed claim');
+  assert.equal(raced,false,'EPG film_credits is not emitted');
+  assert.equal(result.state,'complete');
+  assert.equal(one(file,'SELECT COUNT(*) FROM film_person_credit'),0,'no EPG credit write');
  }
  // 5. Control: with no change the same pass completes and writes the owner (so the guards above are what blocked it).
  {
@@ -811,7 +868,7 @@ for(const [label,setup,expected] of [
 {
  const {readProducerMonitorFacts}=await import('../src/canonical-producer-workflow.js');
  const beforeRepair=path.join(root,'before-0059.sqlite');
- sqlite(beforeRepair,chainFiles.filter(name=>name<'0060_canonical_producer_repair_outcome.sql').map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+ sqlite(beforeRepair,chainFiles.filter(name=>name<'0060_canonical_producer_repair_outcome.sql').map(name=>holdRead(name)).join('\n'));
  const file=path.join(root,'monitor-floor.sqlite');
  fs.copyFileSync(beforeRepair,file);
  assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE published_epg_authority SET mode='d1',cutover='open',programme_run_id='run-p',generation=10 WHERE id=1").status,0);
@@ -823,7 +880,7 @@ for(const [label,setup,expected] of [
  assert.equal(seen.length,3,'authority row (with its generation), chain by primary key, run by index: three statements, got '+seen.length);
  assert.ok(seen.every(text=>/^\s*SELECT/i.test(text)),'every statement is a read');
  assert.ok(!seen.some(text=>/schema_contract/i.test(text)),'no schema_contract read');
- assert.ok(seen.filter(text=>/sqlite_master/i.test(text)).every(text=>/published_epg_authority/.test(text)&&/instr\(IFNULL\(\(SELECT sql FROM sqlite_master/.test(text)),'sqlite_master is only the column probe inside the authority statement');
+ assert.ok(seen.filter(text=>/sqlite_master/i.test(text)).every(text=>(/published_epg_authority/.test(text)&&/instr\(IFNULL\(\(SELECT sql FROM sqlite_master/.test(text))||(/canonical_producer_chain_identity_ledger/.test(text)&&/FROM canonical_producer_chain WHERE/.test(text))),'sqlite_master is only the authority column probe and the ledger probe folded into the chain read (no extra statement)');
  assert.ok(!seen.some(text=>/u\.resolved_target|repair_outcome_id IS/.test(text)),'the stock run statement does not name Stage M columns');
  assert.equal(idle.liveCoverage,0,'an empty catalogue is an affirmative zero');
  assert.equal(idle.repair.open,0);

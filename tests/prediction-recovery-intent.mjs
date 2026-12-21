@@ -7,7 +7,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped, scopedImports} from '../scripts/bundle-scope.mjs';
 import {flowWorld,sql} from './prediction-d1-flow-lib.mjs';
 import * as Intent from '../src/prediction-recovery-intent.js';
 import * as FilmPersonAuthority from '../src/film-person-authority.js';
@@ -60,7 +60,8 @@ async function world(films=6,options={}){
  const w=await flowWorld({films,...options});
  Object.assign(w.ctx,{PredictionRecoveryIntent:Intent,FilmPersonAuthority,CanonicalCatalogReader,Headers,Uint32Array,DataView,atob,btoa,structuredClone,TextDecoder,
   ASSETS:{},INITIAL_PERSONAL_RATINGS:{},FILM_TITLE_DICTIONARY:[],PERSON_NAME_DICTIONARY:[]});
- for(const [file,name] of [['src/domain/admin-query.js','AdminQuery'],['src/domain/data-health.js','DataHealth'],['src/domain/limbo-inventory.js','LimboInventory'],['src/domain/prediction-recovery.js','PredictionRecovery']])vm.runInContext(scoped(file,name),w.ctx);
+ vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),w.ctx);
+ for(const [file,name] of [['src/domain/data-health.js','DataHealth'],['src/domain/limbo-inventory.js','LimboInventory'],['src/domain/prediction-recovery.js','PredictionRecovery']])vm.runInContext(scoped(file,name),w.ctx);
  for(const file of ['src/admin/owner-reviews.js','src/admin/read.js','src/admin/limbo.js','src/prediction-diagnostics.js','src/admin/prediction-recovery.js','src/admin/prediction-recovery-intent.js'])vm.runInContext(fs.readFileSync(file,'utf8'),w.ctx);
  // Canonical identities: tmdb_1..n trusted; the last one is retired by a redirect, the one before it carries a conflicting claim.
  sql(w.file,VERIFY);
@@ -350,7 +351,7 @@ for(const writes of ['open','held']){
 }
 for(const [label,change] of [
  ['d1 -> r2 inside the batch',w=>sql(w.file,"UPDATE prediction_domain_authority SET mode='r2' WHERE id=1")],
- ['marker row unreadable inside the batch',w=>sql(w.file,'DELETE FROM prediction_domain_authority')],
+ ['marker row unreadable inside the batch',w=>sql(w.file,'DROP TRIGGER IF EXISTS prediction_domain_authority_keep;DELETE FROM prediction_domain_authority')],   // migration 0068 makes the row permanent; the fixture models an unreadable marker by removing that guard first
 ]){
  const w=await scoredWorld(4);
  const p=await w.admin('preview?films=tmdb_1,tmdb_2');assert.equal(p.data.counts.eligible,2,label);
@@ -537,6 +538,6 @@ for(const [label,change] of [
  assert.match(recovery,/PREDICTION_RECOVERY_WRITER = Object\.freeze\(\{exists: false, decision: 'no_go'\}\)|PREDICTION_RECOVERY_WRITER=Object\.freeze\(\{exists:false,decision:'no_go'\}\)/,'the read-only assessment keeps saying no targeted writer exists');
  assert.match(fs.readFileSync('src/worker.js','utf8'),/url\.pathname\.startsWith\('\/api\/admin\/prediction-recovery-intent\/'\)\)return await adminPredictionRecoveryIntentRoute\(request,env,url\)/);
  const build=fs.readFileSync('build.mjs','utf8');
- assert.ok(build.indexOf("scoped('src/prediction-recovery-intent.js','PredictionRecoveryIntent')")<build.indexOf("fs.readFileSync('src/enrichment.js','utf8')"),'the store precedes the freshness rule in the bundle');
+ assert.ok(build.indexOf("scopedImports('src/prediction-recovery-intent.js','PredictionRecoveryIntent'")<build.indexOf("fs.readFileSync('src/enrichment.js','utf8')"),'the store precedes the freshness rule in the bundle');
 }
 console.log('prediction recovery intent: ok');

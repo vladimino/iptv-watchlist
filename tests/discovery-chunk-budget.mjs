@@ -40,6 +40,11 @@ const HOT=[
  {key:'h-e',year:null,lastAiring:hotStart+20000},
 ];
 const hotItem=(spec)=>({key:spec.key,title:'Film '+spec.key,normalizedTitle:'film '+spec.key,year:spec.year,durations:[100],shows:[{channelId:'c',channel:'C',start:spec.lastAiring,end:spec.lastAiring+1000}],seenInLatestSnapshot:true,lastAiring:spec.lastAiring});
+// AIR-903 producer pins are bound PK / pragma probes, not modelled 50 ms work reads. Charging them as work
+// exhausts the 32 s candidate window, writes wall_budget retryAt, and later hops never start TMDB.
+function isSchemaPinSql(text){
+ return /AS s0\b/.test(text)||/pragma_table_info\('projector_window'\)/.test(text)||/AS marker_rows/.test(text)||/FROM schema_contract WHERE id=1/.test(text);
+}
 
 // One migrated, opened, loaded database. `extraHot` adds more actionable candidates; `decisions` is the stored map.
 async function fixture({latencyMs=0,onQuery=null,extraHot=0,mix=0,decisions={},decided=[],catalog={},items=[]}={}){
@@ -264,25 +269,25 @@ async function lostLease({failAt,mutate,budget}){
 }
 {
  // Expired during the walk: found at the next heartbeat, before the TMDB phase.
- const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
  assert.equal(lost.error.timings.renewals,1,'the first batch renewed; the next found the lease gone');
  assert.equal(Number(leaseRow(lost.file).expires_at),1,'an expired lease stays expired');
 }
 {
  // AIR-682: the same loss under the Workflow's 300 s budget still fails closed at the heartbeat.
- const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,'UPDATE discovery_lease SET expires_at=1 WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
  assert.equal(Number(leaseRow(lost.file).expires_at),1,'an expired lease stays expired under a 300 s budget');
 }
 {
  // AIR-682: another hop took the lease under a 300 s budget: this hop cannot renew or write.
- const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({budget:300000,failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
 }
 {
  // Another hop took the lease during the walk: this hop cannot renew or write.
- const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
+ const lost=await lostLease({failAt:'heartbeat',mutate:(text,state)=>{if(/FROM discovery_observation_show/.test(text)&&!/FROM discovery_observation_show LIMIT 1/.test(text)){sql(state.file,"UPDATE discovery_lease SET lease_id='other-hop', expires_at="+(Date.now()+80000)+' WHERE id=1');state.lease.expiresAt=Date.now()+30000;return true;}return false;}});
  assert.equal(lost.error.timings.failedAt,'heartbeat');
  assert.equal(leaseRow(lost.file).lease_id,'other-hop');
 }
@@ -328,7 +333,7 @@ const knownFilm=index=>{const key='mix'+String(index).padStart(2,'0'),tmdb=1000+
  let numbered=0;
  const env={...base.env,DB:d1Standin(base.file,{onQuery(text){
   if(/ROW_NUMBER/.test(text))numbered++;
-  if(/FROM discovery_observation/.test(text))clock.offset+=2000;
+  if(/FROM discovery_observation/.test(text)&&!/FROM discovery_observation\S* LIMIT 1/.test(text))clock.offset+=2000;
  }})};
  const {context,searched}=chunkContext({clock});
  const lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
@@ -1210,6 +1215,80 @@ try{
  const fresh=await runHop();
  assert.equal(fresh.result.assignment.bulkResting,false,'another run starts with a lap');
 }finally{restoreClock();}
+// 25b. AIR-848 review (P2): the availability binder inside the REAL cheap pass (`resolveDiscoveryChunk`). The setting is on and the staged columns are present. The replay (legacy path, no binding) writes unattached rows;
+// the binder (given the binding module) pages over them with its OWN keyset cursor and lap clock, carried in the status of the run. Proved here: progress across chunks under the existing budget (one page per chunk),
+// the cursor survives, a completed lap is stored and RESTS (the stored clock is carried forward unchanged by a chunk that skips the binder), a refused guarded call keeps the stored state, a lap starts again only after the rest,
+// another run starts clean, the setting off writes no field, and the replay is not starved.
+try{
+ // The typed-reference columns come from the numbered migration 0069's DDL statements (this fixture's chain ends at 0011, so that file's predecessor guard cannot apply here).
+ const NUMBERED_REFS=fs.readFileSync('migrations/0069_availability_source_refs.sql','utf8').split('\n').filter(line=>/^ALTER TABLE|^CREATE INDEX/.test(line)).join('\n');
+ const Binding=await import('../src/availability-binding.js');
+ const decided=[],decisions={},catalog={};
+ for(let index=0;index<9;index++){
+  const key='bnd'+String(index).padStart(3,'0'),tmdb=String(7000+index);
+  decided.push(key);decisions[key]={status:'verified',filmId:'tmdb_'+tmdb,tmdbId:tmdb,identitySource:'owner'};
+  catalog['tmdb_'+tmdb]={id:'tmdb_'+tmdb,tmdbId:tmdb,canonicalIdentity:'tmdb:'+tmdb,title:'Film '+key,original:'Film '+key,year:2005};
+ }
+ const {file,env}=await fixture({decided,decisions,catalog,extraHot:30});
+ sql(file,NUMBERED_REFS);
+ sql(file,`INSERT INTO published_epg_generation (programme_run_id, phase, published_at, payload_sha256, created_at) VALUES ('${RUN}','published','2026-12-07T00:00:00Z','x','2026-12-07T00:00:00Z')`);
+ sql(file,`UPDATE published_epg_authority SET mode='d1', cutover='open', programme_run_id='${RUN}', generation=7`);
+ const clock={offset:0};
+ let bindCalls=0,refuse=false;
+ // One page per chunk, two TMDB ids per page; `refuse` makes the guarded call fail its fence (it is retried and finally refused).
+ const authority=new Proxy(Authority,{get:(target,prop)=>prop==='bindUnattachedRows'?(e,spec,ctx)=>{
+  bindCalls++;
+  if(refuse){const error=new Error('discovery_fence');error.code='discovery_fence';throw error;}
+  let pages=0;
+  return target.bindUnattachedRows(e,{...spec,limit:2,shouldStop:()=>spec.shouldStop()||pages++>=1},{...ctx,availabilityBinding:Binding});
+ }:target[prop]});
+ const runHop=async({setting='on'}={})=>{
+  const {context}=chunkContext({clock,authority,respond:()=>({results:[]})});
+  const hopEnv={...env,...(setting===null?{}:{AVAILABILITY_SOURCE_REFS:setting}),DB:d1Standin(file,{onBatch(){clock.offset+=2800;}})};
+  const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
+  const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease);
+  await Authority.releaseLease(hopEnv,lease.lease);
+  return {result,status:JSON.parse(statusPayload(file))};
+ };
+ // The replay is not starved: the first chunk restores the unattached rows.
+ const first=await runHop();
+ assert.ok(first.result.assignment.bulkObservations>0,'the replay still runs first');
+ assert.ok(Number(sql(file,"SELECT COUNT(*) AS n FROM published_epg_show WHERE basis='discovery' AND canonical_film_id IS NULL AND source_tmdb IS NOT NULL")[0].n)>=9,'the rows carry typed references and no Film');
+ // The binder advances one page per chunk; its cursor survives every chunk and is never lost; the lap ends with a stored clock.
+ let status=first.status,last='',hops=1;
+ for(;!status.bindLapAt&&hops<20;hops++){
+  if(status.bindAfter){assert.match(status.bindAfter,/^(tmdb|lid):/);assert.ok(status.bindAfter>=last||status.bindAfter.startsWith('lid:'),'the cursor does not move backwards');last=status.bindAfter;}
+  status=(await runHop()).status;
+ }
+ assert.ok(status.bindLapAt,'a completed lap is stored with the run after '+hops+' chunks');
+ assert.equal(status.bindAfter,'','a completed lap resets the cursor');
+ assert.ok(status.binding&&status.binding.complete===true&&status.binding.tuples>=0,'the chunk reports the binder');
+ assert.ok(bindCalls>=3,'the lap needed several chunks (one page each): '+bindCalls);
+ const lapAt=status.bindLapAt;
+ // The lap rests: the next chunks skip the binder and carry the stored clock unchanged, the call is not made.
+ const callsBefore=bindCalls;
+ for(let hop=0;hop<2;hop++){
+  const rested=await runHop();
+  assert.equal(rested.status.bindLapAt,lapAt,'the lap clock is carried through a resting chunk');
+  assert.equal(rested.status.bindAfter,'');
+  assert.equal(rested.status.binding,undefined,'no binder report while resting');
+ }
+ assert.equal(bindCalls,callsBefore,'a resting lap does not call the binder');
+ // 31 minutes later the lap runs again (the clock was not lost), and a refused guarded call keeps the stored state.
+ clock.offset+=31*60*1000;
+ refuse=true;
+ const refused=await runHop();
+ assert.equal(refused.status.bindLapAt,lapAt,'a refused guarded call keeps the stored lap clock');
+ refuse=false;
+ const again=await runHop();
+ assert.ok(again.status.binding,'after the rest the binder runs again');
+ // Another run starts clean; the setting off carries no binder field at all.
+ sql(file,"UPDATE discovery_status SET payload_json=json_set(payload_json,'$.programmeRunId','run-previous')");
+ const fresh=await runHop();
+ assert.ok(fresh.status.bindAfter!==undefined&&fresh.status.bindLapAt!==lapAt,'a new run does not inherit the lap clock');
+ const off=await runHop({setting:'off'});
+ assert.equal('bindAfter' in off.status||'bindLapAt' in off.status||'binding' in off.status,false,'the setting off: no binder state in the summary');
+}finally{restoreClock();}
 // 26. AIR-535 review: the page of the replay against the TMDB work of the SAME full 40-second hop. Both page sizes run the same mixed fixture (verified observations that need replay plus 30
 // unresolved candidates) on the same modelled D1 (a read costs `readMs`, a write batch `batchMs`, on the fake clock). Compared: TMDB requests started, candidates checked, the
 // time TMDB and the replay each took, the rows restored and the hop's wall. Modelled, not measured.
@@ -1228,7 +1307,7 @@ try{
   const clock={offset:0};
   const authority=new Proxy(Authority,{get:(target,prop)=>prop==='replayUnassignedSlots'?(e,spec,ctx)=>target.replayUnassignedSlots(e,{...spec,limit:page},ctx):target[prop]});
   const {context,searched}=chunkContext({clock,authority,respond:()=>({results:[]})});
-  const hopEnv={...env,DB:d1Standin(file,{onQuery(){clock.offset+=readMs;},onBatch(){clock.offset+=batchMs;}})};
+  const hopEnv={...env,DB:d1Standin(file,{onQuery(text){if(!isSchemaPinSql(text))clock.offset+=readMs;},onBatch(){clock.offset+=batchMs;}})};
   const lease=await Authority.acquireLease(hopEnv,{programmeRunId:RUN});hopEnv.discoveryLease=lease.lease;
   const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease,null,null,budget);
   await Authority.releaseLease(hopEnv,lease.lease);
@@ -1242,7 +1321,7 @@ try{
   while(hops<maxHops&&tmdb===0){
    const {context,searched}=chunkContext({clock:first.clock,authority:first.authority,respond:()=>({results:[]})});
    const lease=await Authority.acquireLease(first.env,{programmeRunId:RUN});
-   const hopEnv={...first.env,discoveryLease:lease.lease,DB:d1Standin(first.file,{onQuery(){first.clock.offset+=readMs;},onBatch(){first.clock.offset+=batchMs;}})};
+   const hopEnv={...first.env,discoveryLease:lease.lease,DB:d1Standin(first.file,{onQuery(text){if(!isSchemaPinSql(text))first.clock.offset+=readMs;},onBatch(){first.clock.offset+=batchMs;}})};
    const result=await context.resolveDiscoveryChunk(hopEnv,{films:[]},24,lease.lease,null,null,budget);
    await Authority.releaseLease(hopEnv,lease.lease);
    tmdb+=searched.length;checked+=result.checked;hops++;
@@ -1385,6 +1464,61 @@ for(const [name,disturb] of [
  assert.equal(decisionCount(run.base.file),run.state.decisionsAtFire,name+': no decision is written after the disturbance');
  const storedStatus=statusPayload(run.base.file);
  if(name!=='the programme generation changes late'&&storedStatus!==run.state.statusBefore)assert.equal(JSON.parse(storedStatus).checkpoint,'cheap_pass',name+': no final status after the lease is lost');
+}
+
+// 13. AIR-880 (ADR 0250 proposed): prior_settled replay on the real D1 paged path. A settled chunk
+// lands screened decisions; the next hop lands one more cheap-decision batch and then dies before
+// writing any status of its own (the old settled status is retained); advanceDiscovery
+// (recoverInterrupted:true) then resumes under prior_settled, the landed decisions are neither
+// duplicated nor lost, and the recovery chunk writes its own status.
+{
+ const items=[];for(let index=0;index<45;index++)items.push({...hotItem({key:'nf'+String(index).padStart(2,'0'),year:null,lastAiring:hotStart+200000+index}),title:'Show: episode '+index,normalizedTitle:'show episode '+index});
+ items.push({...hotItem({key:'alias1',year:1999,lastAiring:hotStart+300000}),title:'Known Alias',normalizedTitle:'known alias',confirmedTmdbId:'777'});
+ items.push(hotItem({key:'touch1',year:1998,lastAiring:hotStart+310000}));
+ const touchFilm={id:'tmdb_2000',tmdbId:'2000',canonicalIdentity:'tmdb:2000',title:'Film touch1',original:'Film touch1',year:1998};
+ const {file,env}=await fixture({items,catalog:{tmdb_2000:touchFilm}});
+ const first=chunkContext({clock:{offset:0},respond:()=>({results:[]})});
+ let lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
+ const one=await first.context.resolveDiscoveryChunk(env,{films:[]},24,lease.lease);
+ assert.equal(one.error,null,JSON.stringify(one));
+ assert.equal(one.screenedOut,39,'the settled chunk wrote the first cheap-pass batch');
+ assert.equal(one.reused,1);
+ const settled=JSON.parse(statusPayload(file));
+ assert.equal(settled.hopId,lease.lease.id,'the first chunk settled under its own hop');
+ assert.equal(typeof settled.finishedAt,'string');
+ const keysAfterFirst=new Set(sql(file,'SELECT observation_key AS k FROM discovery_decision').map(row=>row.k));
+ assert.ok(keysAfterFirst.size>=40,'the settled chunk decided at least the first cheap-pass batch');
+ await Authority.releaseLease(env,lease.lease);
+ // The dying hop: its first cheap-decision batch lands for real, then the write throws a limit error,
+ // before the cheap_pass status (which is written only after the cheap pass) or any final status.
+ const landedAuthority={...Authority,writeDecisionDelta:async(...args)=>{const written=await Authority.writeDecisionDelta(...args);throw Object.assign(new Error('D1 DB: too many SQL statements in a batch'),{code:'discovery_unavailable',written});}};
+ const dying=chunkContext({clock:{offset:0},respond:()=>({results:[]}),authority:landedAuthority});
+ lease=await Authority.acquireLease(env,{programmeRunId:RUN});env.discoveryLease=lease.lease;
+ const dyingLease=lease.lease;let died=null;
+ try{await dying.context.resolveDiscoveryChunk(env,{films:[]},24,lease.lease);}catch(e){died=e;}
+ assert.ok(died,'the dying hop chunk threw');
+ assert.equal(died.failedAt,'cheap_decision',String(died.failedAt));
+ const landedByDying=sql(file,'SELECT observation_key, payload_json FROM discovery_decision').filter(row=>!keysAfterFirst.has(row.observation_key));
+ assert.ok(landedByDying.length>=1,'the dying hop landed at least one keyed decision before dying');
+ const landedPayloads=Object.fromEntries(landedByDying.map(row=>[row.observation_key,row.payload_json]));
+ const landedHistory=new Map(landedByDying.map(row=>[row.observation_key,Number(sql(file,`SELECT COUNT(*) AS n FROM discovery_decision_history WHERE observation_key='${row.observation_key}'`)[0].n)]));
+ assert.equal(JSON.parse(statusPayload(file)).hopId,settled.hopId,'the dying hop wrote no status of its own');
+ sql(file,'UPDATE discovery_lease SET expires_at=0 WHERE id=1');
+ sql(file,"UPDATE discovery_authority SET programme_run_id='"+RUN+"', published_programme_run_id='"+RUN+"' WHERE id=1");
+ const interruptedAt=new Date().toISOString();
+ sql(file,"UPDATE discovery_continuation SET revision=1, programme_run_id='"+RUN+"', payload_json='"+JSON.stringify({stage:'paused',reason:'interrupted',at:interruptedAt,hopId:dyingLease.id,remainingChunks:4,nextCatchUpAt:null,retryAt:null,programmeRunId:RUN,interruptions:2}).replaceAll("'","''")+"' WHERE id=1");
+ const recovery=chunkContext({clock:{offset:0},respond:()=>({results:[]}),sync:{runId:'sync-1',stage:'complete',updatedAt:interruptedAt}});
+ const resumed=await recovery.context.advanceDiscovery(env,{caller:'internal',recoverInterrupted:true});
+ assert.equal(resumed.recovery?.permit,'eligible',JSON.stringify(resumed.recovery));
+ assert.equal(resumed.recovery?.proof,'prior_settled',JSON.stringify(resumed.recovery));
+ for(const row of landedByDying){
+  const now=sql(file,`SELECT payload_json FROM discovery_decision WHERE observation_key='${row.observation_key}'`);
+  assert.equal(now.length,1,'the landed decision is still there exactly once: '+row.observation_key);
+  assert.equal(now[0].payload_json,landedPayloads[row.observation_key],'the landed decision was not rewritten: '+row.observation_key);
+  assert.equal(Number(sql(file,`SELECT COUNT(*) AS n FROM discovery_decision_history WHERE observation_key='${row.observation_key}'`)[0].n),landedHistory.get(row.observation_key),'no duplicate history for the landed decision: '+row.observation_key);
+ }
+ assert.notEqual(JSON.parse(statusPayload(file)).hopId,settled.hopId,'the recovery chunk wrote its own status');
+ assert.ok(resumed.discovery,'the recovery chunk settled a contract');
 }
 
 restoreClock();

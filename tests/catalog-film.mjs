@@ -1,5 +1,6 @@
 // AIR-387: the permanent catalog film lookup `GET /api/catalog/film/<tmdbId>`. One verified TMDB movie of the catalog, whatever its shows,
 // prediction or the watchlist say. Read-only: no R2/D1 write, no outbound request. Local stand-ins only, nothing calls Cloudflare, TMDB or production.
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -10,9 +11,16 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {webcrypto,createHash} from 'node:crypto';
 import * as Authority from '../src/discovery-authority.js';
 import {d1Standin} from './d1-standin.mjs';
-import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports,scopedReplacing} from '../scripts/bundle-scope.mjs';
 import * as PublishedEpgModule from '../src/published-epg.js';
 import {sqliteSync} from './sqlite-session.mjs';
+import * as PR from '../src/film-prediction-repository.js';
+import {createPredictionReadFacade} from '../src/film-prediction-read-facade.js';
+import {createPredictionViewRead} from '../src/prediction-view-reader.js';
+import {sha256Hex as sha256HexOf} from '../src/sha256-sync.js';
+import {canonicalJson as canonicalJsonOf} from '../src/catalog-enrichment-plan.js';
+import {migrated as migratedFull,sql as sqlFull} from './prediction-d1-flow-lib.mjs';
+const PH=sha256HexOf('profile-p1'),OLDH=sha256HexOf('profile-old');
 
 // ---- 1. readFilmAdmission against a real schema (sqlite stand-in) ----
 // ADR 0162: a ratings marker that is not d1/open is refused, so the full-chain fixtures serve the (empty) ratings domain from D1.
@@ -51,7 +59,7 @@ const env=db=>({DB:db,BUCKET:{async get(){throw new Error('R2 must not be read b
  assert.deepEqual((await Authority.readFilmAdmission(env(db),'9')).records,[],'a TV id of the same number is another namespace');
  // Only one indexed row is read: the one table read is filtered by media kind and TMDB id, never a scan of the catalog.
  seen.length=0;await Authority.readFilmAdmission(env(db),'7');
- const admissionReads=seen.filter(text=>/FROM discovery_admission/.test(text)&&!/state='pending' LIMIT 1/.test(text));
+ const admissionReads=seen.filter(text=>/FROM discovery_admission/.test(text)&&!/FROM discovery_admission LIMIT 1/.test(text)&&!/state='pending' LIMIT 1/.test(text));
  assert.equal(admissionReads.length,1,'one catalog read');
  assert.match(admissionReads[0],/WHERE media_kind='movie' AND tmdb_id='7'/,'by identity');
  assert.ok(seen.every(text=>!/^\s*(INSERT|UPDATE|DELETE)/i.test(text)),'only reads');
@@ -81,18 +89,19 @@ const bucket={
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},
  fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
-vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n'),ctx);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
-vm.runInContext(scoped('src/prediction-d1.js','PredictionD1'),ctx);vm.runInContext(scoped('src/ratings-d1.js','RatingsD1'),ctx);
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);vm.runInContext(catalogReaderScope(ctx),ctx);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
+vm.runInContext(scoped('src/sha256-sync.js','Sha256Sync')+scopedImports('src/prediction-migration-control.js','PredictionMigrationControl','const {sha256Hex}=Sha256Sync;')+scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),ctx);vm.runInContext(scoped('src/ratings-d1.js','RatingsD1'),ctx);
 for(const file of ['src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js',process.env.CATALOG_WORKER_FILE||'src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
 installViewIndexFixture(ctx);
 const worker=ctx.worker,constant=name=>vm.runInContext(name,ctx);
 const envW={BUCKET:bucket,FILM_PERSON_DB_OPTIONAL:'standin'};
 const get=async id=>{const r=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/api/catalog/film/'+id),envW,{waitUntil(){}});return {status:r.status,body:await r.json()};};
 const hour=3600000,now=Date.now(),G1='22222222-2222-4222-8222-222222222222',G0='11111111-1111-4111-8111-111111111111';
-const profile={version:1,profileHash:'p1'};
-const prediction=(extra={})=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:'f',fingerprintSchemaVersion:1,predictionPromptVersion:1,...extra});
-const fingerprint={fingerprintHash:'f',plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
-const stored=(extra={})=>({prediction:prediction(extra),fingerprintHash:'f',impactFeatures:{fingerprintHash:'f',fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint});
+const profile={version:1,profileHash:PH};
+const FP=PR.fingerprintIdentityOf({fingerprintSchemaVersion:1,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}}),FPH=FP.fingerprintHash;
+const prediction=(extra={})=>({predictedRating:4.5,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:PH,fingerprintHash:FPH,fingerprintSchemaVersion:1,predictionPromptVersion:1,...extra});
+const fingerprint={fingerprintHash:FPH,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
+const stored=(extra={})=>({prediction:prediction(extra),fingerprintHash:FPH,impactFeatures:{fingerprintHash:FPH,fingerprintSchemaVersion:1,fingerprintPromptVersion:1},fingerprint});
 const show=(start,extra={})=>({channelId:'c1',channel:'One',start,end:start+2*hour,...extra});
 const catalogFilm=(id,tmdb,extra={})=>({id,tmdbId:String(tmdb),canonicalIdentity:'tmdb:'+tmdb,title:'Film '+id,original:'Original '+id,year:2020,runtime:100,genres:['Драма'],poster:'https://image.tmdb.org/t/p/w342/'+id+'.jpg',url:'https://www.themoviedb.org/movie/'+tmdb,directors:[{id:'tmdb_director/1',name:'Режиссёр'}],actors:[{id:'tmdb_actor/2',name:'Актёр'}],shows:[],showsProgrammeRunId:G1,...extra});
 function seed(catalog){
@@ -101,7 +110,7 @@ function seed(catalog){
  for(const key of ['programme.json','epg/generations/'+G1+'/programme.json'])records.set(key,{runId:G1,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],stats:{}});
  records.set('watchlist.json',{updatedAt:new Date(now).toISOString(),films:[]});
  records.set(constant('profileKey'),profile);
- records.set(constant('ENRICHMENT_KEY')+'view-index.json',{tmdb_7:stored(),tmdb_8:stored({tasteProfileHash:'old'}),tmdb_13:stored()});
+ records.set(constant('ENRICHMENT_KEY')+'view-index.json',{tmdb_7:stored(),tmdb_8:stored({tasteProfileHash:OLDH}),tmdb_13:stored()});
  for(const key of ['epg/discovered-films.json','epg/generations/'+G1+'/discovered-films.json'])records.set(key,structuredClone(catalog));
 }
 const base={
@@ -149,15 +158,17 @@ const base={
  r=await get('11');assert.deepEqual([r.status,r.body.status],[409,'conflict'],'a record that does not verify its identity fails closed');
  r=await get('13');assert.equal(r.status,409,'two current records of one identity are not guessed between');
 
- // AIR-531: the HTML document `/film/<id>` carries the status the page will show. Same read-only lookup as the API, GET and HEAD alike, no write.
+ // AIR-531 / AIR-940: this harness loads worker.js without FilmDetailRoute, so HTML `/film/<id>` fails closed as 200 (absence is not proven). Identity HTML status is tests/film-detail-route.mjs.
  vm.runInContext("var ASSETS={'/':{type:'text/html',body:'<!doctype html><title>shell</title>'}};",ctx);
  {
   const doc=async(id,method='GET')=>{const r=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id,{method}),envW,{waitUntil(){}});return {status:r.status,text:await r.text(),cache:r.headers.get('Cache-Control')};};
   for(const method of ['GET','HEAD']){
-   let d=await doc('tmdb_999',method);assert.equal(d.status,404,method+': an absent TMDB permalink is 404');assert.equal(d.text.includes('shell'),method==='GET','the shell is served on GET only');assert.equal(d.cache,'no-store');
-   d=await doc('tmdb_11',method);assert.equal(d.status,409,method+': a conflicting identity is 409');
-   d=await doc('tmdb_7',method);assert.equal(d.status,200,method+': a verified catalog Film is 200');assert.equal(d.cache,'no-cache');
-   d=await doc('tmdb_0',method);assert.equal(d.status,404,method+': a malformed TMDB permalink is 404');
+   for(const id of ['tmdb_999','tmdb_11','tmdb_7','tmdb_0']){
+    const d=await doc(id,method);
+    assert.equal(d.status,200,method+': '+id+' fails closed as 200 without FilmDetailRoute');
+    assert.equal(d.text.includes('shell'),method==='GET','the shell is served on GET only');
+    assert.equal(d.cache,'no-cache');
+   }
   }
  }
  for(const bad of ['0','abc','-1','7.5','007','1234567890123','%E0%A4%A']){r=await get(bad);assert.deepEqual([r.status,r.body.status],[400,'invalid'],'invalid: '+bad);}
@@ -183,7 +194,7 @@ const base={
  answer(true,[rec('tmdb_7','current')]);let r=await get('7');assert.equal(r.status,200);assert.equal(r.body.film.id,'tmdb_7');
  answer(true,[]);r=await get('7');assert.deepEqual([r.status,r.body.status],[404,'absent']);
  answer(true,[rec('tmdb_7','superseded')]);r=await get('7');assert.deepEqual([r.status,r.body.status],[410,'retired']);
- {const r2=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/tmdb_7'),envW,{waitUntil(){}});assert.equal(r2.status,410,'AIR-531: a retired Film permalink document is 410');const r3=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/tmdb_7',{method:'HEAD'}),envW,{waitUntil(){}});assert.equal(r3.status,410,'HEAD is 410 too');}
+ {const r2=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/tmdb_7'),envW,{waitUntil(){}});assert.equal(r2.status,200,'AIR-940: without FilmDetailRoute a retired Film permalink fails closed as 200');const r3=await worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/tmdb_7',{method:'HEAD'}),envW,{waitUntil(){}});assert.equal(r3.status,200,'HEAD is 200 too');}
  answer(true,[rec('tmdb_7','superseded'),rec('tmdb_7b','current')]);r=await get('7');assert.deepEqual([r.status,r.body.film?.id],[200,'tmdb_7b'],'the current record is the film; a superseded sibling is history');
  answer(true,[{...rec('other-id','current'),film:catalogFilm('tmdb_7',7)}]);r=await get('7');assert.equal(r.status,409,'a payload whose own id is not the row id is a conflict');
  answer(true,[rec('tmdb_7','current',7,{canonicalIdentity:'tmdb:8'})]);r=await get('7');assert.equal(r.status,409,'a payload whose identity disagrees with the row');
@@ -233,7 +244,7 @@ const base={
   const spy={async get(key){return mem.has(key)?{etag:'e',json:async()=>structuredClone(mem.get(key))}:null;},async put(key){writes.push('put:'+key);throw new Error('R2 write in a GET: '+key);},async delete(key){writes.push('delete:'+key);throw new Error('R2 delete in a GET: '+key);},async list(){return {objects:[],truncated:false};},async head(key){return mem.has(key)?{etag:'e'}:null;}};
   const world=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},
    fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
-  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n'),world);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
+  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);vm.runInContext(catalogReaderScope(world),world);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
   vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);
   vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
   for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),world);
@@ -250,8 +261,8 @@ const base={
   assert.deepEqual(fetches,[],'no provider request');
  }
 
- // AIR-531 review: the HTML document status against a real D1-published generation. Members of both kinds are 200 whatever the catalog says (the SPA resolves them first),
- // an id that is no member is 404, a TMDB permalink with no member falls to the bounded catalog identity (absent 404), and an unreadable generation or catalog is 200 (never absence).
+ // AIR-940: this harness loads worker.js without FilmDetailRoute, so every HTML `/film/<id>` fails closed as 200. Membership and memberTmdbOwners are not the HTTP decision.
+ // Identity HTML status against a published generation is tests/film-detail-route.mjs. memberTmdbOwners stays for EPG.
  {
   const {db:docDb,statementsSeen:docSeen}=mkdb('published-doc');
   docDb.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
@@ -265,47 +276,35 @@ const base={
   assert.equal(docPublished.pointed,true);
   const world=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,ASSETS:{'/':{type:'text/html',body:'<!doctype html><title>shell</title>'}},INITIAL_PERSONAL_RATINGS:{},
    fetch:async input=>{fetches.push(String(input instanceof Request?input.url:input));return new Response('unexpected',{status:599});}});
-  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n'),world);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
+  vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);vm.runInContext(catalogReaderScope(world),world);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
   vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);
   vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
   for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),world);
   world.DiscoveryAuthority=Authority;
   const doc=async(id,method='GET',env={DB:docDb,BUCKET:docBucket})=>{const r=await world.worker.fetch(new Request('https://iptv.vladimino.workers.dev/film/'+id,{method}),env,{waitUntil(){}});return {status:r.status,text:await r.text()};};
   for(const method of ['GET','HEAD']){
-   assert.equal((await doc('heat-1995',method)).status,200,method+': a programme member is 200');
-   assert.equal((await doc('only-watchlist',method)).status,200,method+': a watchlist member is 200');
-   assert.equal((await doc('tmdb_555',method)).status,200,method+': a programme member that is a TMDB permalink is 200 although the catalog does not hold it');
-   assert.equal((await doc('tmdb_556',method)).status,200,method+': a watchlist member that is a TMDB permalink is 200');
-   assert.equal((await doc('tmdb_777',method)).status,200,method+': a published film that owns the TMDB id through its trusted link is 200 although the catalog holds no such film');
-   assert.equal((await doc('tmdb_888',method)).status,409,method+': two published owners of one TMDB id are a conflict, as in the page');
-   assert.equal((await doc('tmdb_889',method)).status,404,method+': an untrusted link is no owner');
-   assert.equal((await doc('blablabla',method)).status,404,method+': an id that is no member is 404');
-   assert.equal((await doc('tmdb_999',method)).status,404,method+': an absent TMDB permalink with no member is 404');
+   for(const id of ['heat-1995','only-watchlist','tmdb_555','tmdb_556','tmdb_777','tmdb_888','tmdb_889','blablabla','tmdb_999']){
+    assert.equal((await doc(id,method)).status,200,method+': '+id+' fails closed as 200 without FilmDetailRoute');
+   }
   }
-  // AIR-531 review 2: the sealed documents change in place within one run (`saveWatchlist`, `patchProgramme`) and advance the generation; the owner map and the status follow.
+  // EPG still pins the snapshot and fences a stale generation. HTML status does not follow the owner map.
   {
    const PE=vm.runInContext('PublishedEpg',world),env={DB:docDb,BUCKET:docBucket};
    const linked=(id,t)=>({...member(id),tmdbId:t,tmdbLink:{status:'resolved',link:{type:'movie',id:t}}});
    const watch=films=>({updatedAt:new Date(now).toISOString(),films});
-   assert.equal((await doc('tmdb_777')).status,200,'warm: one owner');
+   assert.equal((await doc('tmdb_777')).status,200,'HTML status is not membership');
    const gen0=(await PE.currentGeneration(env)).generation;
    const saved=await PE.saveWatchlist(env,watch([member('only-watchlist'),member('tmdb_556'),linked('twin-777','777')]),{now});
    assert.ok(saved,'the watchlist is replaced in place');
    assert.ok((await PE.currentGeneration(env)).generation>gen0,'a replacement in the same run advances the generation');
-   assert.equal((await doc('tmdb_777')).status,409,'same run, new owner: the cached map is not served; two owners are a conflict');
-   // The page answers a conflict of two owners before the catalog: a Film the catalog holds (tmdb_7) is 409 too.
+   assert.equal((await doc('tmdb_777')).status,200,'two programme owners of one TMDB id are not an HTML 409');
    await PE.saveWatchlist(env,watch([member('only-watchlist'),member('tmdb_556'),linked('twin-7a','7'),linked('twin-7b','7')]),{now});
-   assert.equal((await doc('tmdb_7')).status,409,'two owners and a catalog hit: 409, as the page');
-   assert.equal((await doc('tmdb_777')).status,200,'the removed second owner leaves one owner (the programme film): 200');
+   assert.equal((await doc('tmdb_7')).status,200,'two owners and a catalog hit still fail closed as 200 here');
    await PE.saveWatchlist(env,watch([member('only-watchlist'),member('tmdb_556')]),{now});
-   assert.equal((await doc('tmdb_7')).status,200,'no owner: the catalog Film is 200 again');
-   // A read that sees the generation move is unknown, never an absence.
    const live=await PE.currentGeneration(env);
    await assert.rejects(()=>PE.memberTmdbOwners(env,live.programmeRunId,live.generation-1),/published_epg_fence/,'a stale generation is fenced');
   }
   assert.ok((await doc('heat-1995')).text.includes('shell'),'the shell is still served on GET');
-  // An unreadable catalog is no proof of absence either: the same published generation with Film/Person not open (the fixture state that hid this once) answers 200 for an absent TMDB id,
-  // while an id that is a known non-member (the published side was read completely) is still 404.
   {
    const {db:closedDb}=mkdb('published-doc-closed');
    closedDb.sql("UPDATE published_epg_authority SET mode='d1' WHERE id=1");
@@ -318,18 +317,13 @@ const base={
    assert.deepEqual([api.status,(await api.json()).reason],[503,'film_person_unavailable'],'the fixture state: the catalog cannot answer');
    assert.equal((await doc('tmdb_889','GET',closedEnv)).status,200,'an unreadable catalog is unknown: 200, not 404');
    assert.equal((await doc('tmdb_889','HEAD',closedEnv)).status,200,'HEAD too');
-   assert.equal((await doc('blablabla','GET',closedEnv)).status,404,'a complete published read still proves a non-member');
+   assert.equal((await doc('blablabla','GET',closedEnv)).status,200,'without FilmDetailRoute a non-member also fails closed as 200');
   }
-  // A generation that cannot be read is no proof of absence: the shell is served and the page decides.
-  assert.equal((await doc('blablabla','GET',{DB:{prepare(){throw new Error('d1 down');}},BUCKET:docBucket})).status,200,'an unreadable generation fails open for a programme id');
-  // The owners are asked before the catalog (as the page does), so the first TMDB request of a generation reads the sealed documents once; a warm one reads no document row.
-  const documentReads=()=>docSeen.filter(text=>/published_epg_document/.test(text)).length;
+  assert.equal((await doc('blablabla','GET',{DB:{prepare(){throw new Error('d1 down');}},BUCKET:docBucket})).status,200,'an unreadable generation fails closed as 200');
   docSeen.length=0;assert.equal((await doc('tmdb_7')).status,200,'a catalog Film is 200');
-  const cold=documentReads();assert.ok(cold>0,'cold: the sealed documents are read for the owner map');
-  assert.equal((await doc('tmdb_7')).status,200);assert.equal(documentReads(),cold,'warm: no further document read for the same generation');
+  assert.equal(docSeen.filter(text=>/published_epg_document/.test(text)).length,0,'HTML status does not read the sealed documents');
+  assert.equal(docSeen.filter(text=>/published_epg_member/.test(text)).length,0,'HTML status does not probe membership');
   assert.ok(docSeen.every(text=>/^\s*(SELECT|PRAGMA|WITH)\b/i.test(text)),'only reads reached D1');
-  const memberProbe=docSeen.filter(text=>/SELECT 1 AS hit FROM published_epg_member/.test(text));
-  assert.ok(memberProbe.length>0&&memberProbe.every(text=>/kind IN/.test(text)),'the membership probe names both kinds so it follows the (run, kind, film) index');
  }
 }
 
@@ -555,7 +549,7 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  const indexKey=constant('ENRICHMENT_KEY')+'view-index.json';
  // The R2 view index as production has it: the TMDB spellings hold only watchlist facts, the lids hold the forecasts, the ratings and the watched marks.
  records.set(indexKey,{tmdb_1423191:{watchlist:true},tmdb_22004:{watchlist:true},tmdb_1272837:{watchlist:true},
-  SEXE:{...stored(),actualRating:4.5,watched:true},'1BbQ':{...stored({tasteProfileHash:'old'}),actualRating:3.5,watched:true},MwlA:{...stored(),watched:true},LID10750:{...stored(),actualRating:2,watched:true}});
+  SEXE:{...stored(),actualRating:4.5,watched:true},'1BbQ':{...stored({tasteProfileHash:OLDH}),actualRating:3.5,watched:true},MwlA:{...stored(),watched:true},LID10750:{...stored(),actualRating:2,watched:true}});
  // ADR 0162: ratings are D1 (d1/open), so the watched marks, ratings and watchlist facts of the view come from ratings_view, as in
  // production; the R2 view index keeps only the forecasts. These rows mirror the facts above.
  const view=(alias,fact,{watched=null,rating,watchlist=null}={})=>`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES ('${alias}','${fact}',${watched===null?'NULL':watched?1:0},${rating===undefined?'NULL':rating},${watchlist===null?'NULL':watchlist?1:0},${rating===undefined?0:1},'${T}');`;
@@ -595,10 +589,10 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  const lid=(id,value)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:${id}','letterboxd','${value}',1,0);`;
  // The D1 forecast of a lid: pointer (display facts), fingerprint features and the immutable version body in R2.
  const forecast=(lidId,rating,hash='f')=>{
-  const display={predictedRating:rating,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:'p1',fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-10T10:00:00.000Z',filmId:lidId,runId:'run-'+lidId,trigger:'scheduled'};
+  const display={predictedRating:rating,probability4Plus:.74,confidence:'high',matchSignals:['Investigation'],mainRisk:'Slow start',moodLabels:['мрачный','напряжённый'],tasteProfileVersion:1,tasteProfileHash:PH,fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,predictionPromptVersion:1,generatedAt:'2026-11-10T10:00:00.000Z',filmId:lidId,runId:'run-'+lidId,trigger:'scheduled'};
   const text=ctx.predictionVersionText(display),digest=sha(text),key=ctx.predictionVersionKey(lidId,digest);records.set(key,JSON.parse(text));
   const features={fingerprintHash:hash,fingerprintSchemaVersion:1,fingerprintPromptVersion:1,invalidatedAt:null,plotMechanics:['investigation'],moodLabels:['мрачный'],execution:{payoff:'strong',pacing:'unknown'}};
-  return `INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(lidId)},1,'p1',${q(hash)},1,1,${rating},'${key}','${digest}','${T}',${q(JSON.stringify(display))});INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(lidId)},${q(hash)},1,1,'${T}',NULL,'fp/${lidId}','${'a'.repeat(64)}',${q(JSON.stringify(features))});`;
+  return `INSERT INTO prediction_pointer (film_id,taste_profile_version,taste_profile_hash,fingerprint_hash,fingerprint_schema_version,prediction_prompt_version,predicted_rating,r2_key,content_sha256,updated_at,display_json) VALUES (${q(lidId)},1,'${PH}',${q(hash)},1,1,${rating},'${key}','${digest}','${T}',${q(JSON.stringify(display))});INSERT INTO prediction_fingerprint (film_id,fingerprint_hash,schema_version,prompt_version,generated_at,invalidated_at,r2_key,content_sha256,features_json) VALUES (${q(lidId)},${q(hash)},1,1,'${T}',NULL,'fp/${lidId}','${'a'.repeat(64)}',${q(JSON.stringify(features))});`;
  };
  const view=(alias,watched,rating,known)=>`INSERT INTO ratings_view (alias_id,fact_key,watched,actual_rating,watchlist,rating_known,updated_at) VALUES (${q(alias)},'tmdb-x',${watched},${rating},NULL,${known},'${T}');`;
  const docs=(lidId,tmdb)=>{const put=(key,value)=>{const body=JSON.stringify(value);return `INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('${key}',0,${q(body)},'${sha(body)}','${T}');`;};
@@ -607,8 +601,8 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
   +film(10750,'Игрушечные солдатики','Toy Soldiers')+lid(10750,'LID10750')+`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:rival',1,NULL,'Rival','${T}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:rival','letterboxd','LID10750',0,0);`;
  seed({tmdb_10750:catalogFilm('tmdb_10750',10750,{title:'Игрушечные солдатики'})}); // clears the in-memory R2: every body below is written after it
  // The taste profile is a prediction-domain document too: with the domain d1 the active profile is the D1 row (its immutable body in R2), never the R2 current.json.
- const profileText=JSON.stringify({profileHash:'p1',version:1}),profileKey='enrichment/profile/versions/1.json';records.set(profileKey,JSON.parse(profileText));
- const PROFILE=`INSERT INTO prediction_profile (version,profile_hash,created_at,r2_key,content_sha256,lineage_json,active) VALUES (1,'p1','${T}','${profileKey}','${sha(profileText)}',NULL,1);`;
+ const profileText=JSON.stringify({profileHash:PH,version:1}),profileKey='enrichment/profile/versions/1.json';records.set(profileKey,JSON.parse(profileText));
+ const PROFILE=`INSERT INTO prediction_profile (version,profile_hash,created_at,r2_key,content_sha256,lineage_json,active) VALUES (1,'${PH}','${T}','${profileKey}','${sha(profileText)}',NULL,1);`;
  const D1=PROFILE+forecast('SEXE',4.5)+view('SEXE',1,4.5,1)+docs('SEXE',1423191)+forecast('1BbQ',3.5)+forecast('MwlA',4)+view('MwlA',1,'NULL',0)+forecast('LID10750',5)+view('LID10750',1,5,1);
  const file=path.join(root,'domains-'+Math.random().toString(36).slice(2)+'.sqlite');fs.copyFileSync(base,file);sql(file,SEED+D1+OPEN+DOMAINS);
  const statements=[],db=d1Standin(file,{onQuery:async text=>{statements.push(text);}});
@@ -617,6 +611,7 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  // 1. No R2 view index at all: the D1 domains alone supply everything.
  records.delete(indexKey);statements.length=0;
  let r=await ask('1423191');assert.equal(r.status,200,JSON.stringify(r.body));
+ assert.equal(statements.some(text=>/alias_id>\?/.test(text)),false,'the film page does not page overlayViewRows when ratings and prediction are d1');
  assert.deepEqual([r.body.film.prediction.predictedRating,r.body.film.prediction.compatibility,r.body.film.actualRating,r.body.film.watched],[4.5,'current',4.5,true],'SEXE: forecast, rating and watched mark from D1 with no R2 index');
  assert.deepEqual(r.body.film.fingerprint.plotMechanics,['investigation'],'the D1 fingerprint is shown');
  // 2. An unrated film with only a D1 forecast (no ratings row at all): the forecast is shown, rating unknown, not watched.
@@ -646,6 +641,77 @@ INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:1272837','f
  }
  assert.deepEqual(puts,[]);
 }
+// ---- 5. AIR-919 (P17c): the page at the scoped prediction route (the REAL reader over the relational tables) equals the whole-index page, reads only its own Films, and refuses typed ----
+{
+ const PRED=['prediction','fingerprint','fingerprintHash','impactFeatures','moodFacet'];
+ vm.runInContext(`{
+  const key='enrichment/view-index.json',strip=${JSON.stringify(PRED)};
+  const read=async env=>{const object=await env.BUCKET.get(key);return object?object.json():{};};
+  derivedViewIndex=async function(env,options){const index=await read(env);if(!options?.ratingsOnly)return index;const out={};for(const [id,item] of Object.entries(index)){const rest={};for(const [k,v] of Object.entries(item))if(!strip.includes(k))rest[k]=v;if(Object.keys(rest).length)out[id]=rest;}return out;};
+ }`,ctx);
+ const T2='2026-12-10T10:00:00.000Z',q2=value=>value==null?'NULL':typeof value==='number'?String(value):"'"+String(value).replace(/'/g,"''")+"'";
+ const file=migratedFull();
+ sqlFull(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1");
+ for(const n of ['7','8','9','10','13']){
+  sqlFull(file,`INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:t${n}',1,'t${n}','${T2}')`);
+  sqlFull(file,`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:t${n}','tmdb','${n}',1,0)`);
+ }
+ const index0=structuredClone(records.get(constant('ENRICHMENT_KEY')+'view-index.json'))||{};
+ const world={tmdb_7:stored(),tmdb_8:stored({tasteProfileHash:OLDH}),tmdb_13:stored()};
+ for(const [key,item] of Object.entries(world)){
+  const f='film:t'+key.slice(5),eventId='g:'+key,payload={...item.prediction,filmId:key,runId:null},json=canonicalJsonOf(payload),versionId=sha256HexOf(json);
+  sqlFull(file,`INSERT INTO film_prediction_fingerprint (film_id,fingerprint_hash,features_json,content_sha256,created_at) VALUES (${q2(f)},${q2(FPH)},${q2(FP.featuresJson)},${q2(FP.contentSha256)},'${T2}')`);
+  sqlFull(file,`INSERT INTO film_prediction_fingerprint_generation (film_id,generation_event_id,fingerprint_hash,schema_version,prompt_version,origin,produced,generated_at,invalidated_at,created_at) VALUES (${q2(f)},${q2(eventId)},${q2(FPH)},1,1,'legacy_import','generated','${T2}',NULL,'${T2}')`);
+  sqlFull(file,`INSERT INTO film_prediction_version (film_id,version_id,predicted_rating,probability_4plus,confidence,profile_version,profile_hash,prediction_prompt_version,bound_fingerprint_generation_id,bound_fingerprint_hash,bound_fingerprint_schema_version,payload_json,payload_sha256,created_at) VALUES (${q2(f)},${q2(versionId)},${payload.predictedRating},${payload.probability4Plus},${q2(payload.confidence)},${payload.tasteProfileVersion},${q2(payload.tasteProfileHash)},${payload.predictionPromptVersion},${q2(eventId)},${q2(FPH)},1,${q2(json)},${q2(sha256HexOf(json))},'${T2}')`);
+  sqlFull(file,`INSERT INTO film_prediction_pointer (film_id,state,version_id,current_fingerprint_generation_id,updated_at) VALUES (${q2(f)},'present',${q2(versionId)},${q2(eventId)},'${T2}')`);
+ }
+ void index0;
+ const sdb=d1Standin(file);
+ let mode='legacy',asked=[],routeCalls=0,moveRouteAt=Infinity,recoveryFor=null,legacyOverlayCalls=0,afterRead=null;
+ const repoSpy={readViewFacts:async ids=>{asked.push(...ids);const answer=await PR.createFilmPredictionRepository(sdb).readViewFacts(ids);if(afterRead){const hook=afterRead;afterRead=null;hook();}return answer;}};
+ const facade=createPredictionReadFacade({repository:repoSpy,readRoute:async()=>({route:'film_id',token:++routeCalls>=moveRouteAt?'moved':'t1'})});
+ const recoveryState={revision:'canonical:1',denied:[],stale:[],staleVerdict:undefined};
+ const noRecovery=async()=>({coverage:'canonical',ready:true,revision:recoveryState.revision,size:0,deniesPrediction:f=>recoveryState.denied.includes(f.filmId),deniesFingerprint:()=>false,materiallyStale:f=>recoveryState.staleVerdict!==undefined?recoveryState.staleVerdict:recoveryState.stale.includes(f.filmId),observe:async()=>({coverage:'canonical',ready:true,revision:recoveryState.revision})});
+ recoveryFor=noRecovery;
+ ctx.PredictionViewRead={select:async()=>mode==='legacy'?null:createPredictionViewRead({facadeFor:()=>facade,recoveryFor}).select({DB:sdb})};
+ ctx.PredictionRecoveryIntent={readOverlay:async()=>{legacyOverlayCalls++;return {ready:true,revision:'legacy:1',size:0,deniesPrediction:()=>false,deniesFingerprint:()=>false,modeOf:()=>null,activeIds:()=>[],confirmedAtOf:()=>null};}};
+ const seedWorld=()=>{seed(base);const key=constant('ENRICHMENT_KEY')+'view-index.json';records.set(key,structuredClone(world));};
+ const norm=body=>{const copy=structuredClone(body);delete copy.generatedAt;return copy;};
+ for(const id of ['7','8','9','10','13']){
+  seedWorld();mode='legacy';const legacy=await get(id);
+  seedWorld();mode='scoped';asked=[];legacyOverlayCalls=0;const scopedAnswer=await get(id);
+  assert.equal(scopedAnswer.status,legacy.status,'status of '+id);
+  assert.deepEqual(norm(scopedAnswer.body),norm(legacy.body),'the scoped page of '+id+' equals the whole-index page');
+  assert.ok(asked.every(film=>film==='film:t'+id),'only the page\'s own Film is read: '+asked);
+  assert.equal(legacyOverlayCalls,0,'the new branch never reads the old recovery authority');
+ }
+ // without canonical recovery facts the currency answer is unavailable, typed (never the old overlay, never "no recovery")
+ seedWorld();mode='scoped';recoveryFor=null;
+ let refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_recovery_unproven');recoveryFor=noRecovery;
+ // AIR-919 second review P1.1a: the provider is keyed by the canonical Film; an unproved material verdict and a moved revision are typed refusals
+ seedWorld();recoveryState.denied=['film:t7'];
+ const deniedPage=await get('7');assert.equal(deniedPage.status,200);
+ const plainPage=(recoveryState.denied=[],await get('7'));
+ assert.notDeepEqual(deniedPage.body.film.prediction??null,plainPage.body.film.prediction??null,'a canonical denial of film:t7 changes the prediction of its page');
+ recoveryState.staleVerdict='maybe';refused=await get('7');recoveryState.staleVerdict=undefined;
+ assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_recovery_unproven');
+ assert.equal((await get('7')).status,200);
+ // a contested identity (a second owner of tmdb 7) is neither absence nor a prediction conflict
+ sqlFull(file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:rival',1,'rival','"+T2+"')");
+ sqlFull(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:rival','tmdb','7',0,0)");
+ seedWorld();refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_identity_unproved');
+ sqlFull(file,"DELETE FROM film_external_id WHERE film_id='film:rival'");
+ // movement in the LAST awaited phase (after the Ratings overlay and the metadata closing check, with the page composed) refuses
+ seedWorld();routeCalls=0;moveRouteAt=4;refused=await get('7');moveRouteAt=Infinity;
+ assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_route_moved');
+ seedWorld();afterRead=()=>sqlFull(file,"INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:t7','letterboxd','lateAlias',1,0)");
+ refused=await get('7');assert.equal(refused.status,503);assert.equal(refused.body.reason,'prediction_view_identity_moved');
+ sqlFull(file,"DELETE FROM film_external_id WHERE value='lateAlias'");
+ mode='legacy';delete ctx.PredictionViewRead;
+ seedWorld();assert.equal((await get('7')).status,200,'no seam: the unchanged page');
+}
 const source=fs.readFileSync('src/worker.js','utf8');
+// AIR-919: with the dormant FilmReadiness aggregate active the aggregate owns the prediction facts of the page, so the scoped merge is skipped (one authority, not two)
+assert.match(source,/if\(predictionScope&&!aggregateActive\)facts=await viewPredictionMerge\(/,'the scoped merge yields to the aggregate path');
 assert.match(source,/\/api\\\/catalog\\\/film\\\/\(\[\^\/\]\+\)\$/,'one prefix route, one id segment');
 console.log('Catalog film: one indexed row, every state (found, absent, retired, conflict, unavailable, error, invalid), no window or eligibility rule, honest shows and prediction, optional Letterboxd proof, fail closed on a held, loading or broken authority, and no write or request passed');

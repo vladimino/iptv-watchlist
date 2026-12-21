@@ -7,7 +7,7 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {migrated, sql} from './prediction-d1-flow-lib.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {D1Error} from '../scripts/d1-backfill.mjs';
+import {D1Error} from '../scripts/d1-adapter.mjs';
 import * as Op from '../scripts/upstream-cooldown-mode-production.mjs';
 import * as Report from '../scripts/upstream-cooldown-evidence-report.mjs';
 import {createCoordinator} from '../src/upstream-cooldown.js';
@@ -205,7 +205,7 @@ const set = (env, to, expectRevision, extra = {}) => Op.execute('set', {binding:
 // ===== 6c. the production reads are strict (review P1-C): a malformed answer stops the status and the set BEFORE any write =====
 {
   const {PRODUCTION_ACCOUNT_ID, PRODUCTION_DATABASE_ID} = await import('../scripts/published-epg-production.mjs');
-  const {createD1Adapter} = await import('../scripts/d1-backfill.mjs');
+  const {createD1Adapter} = await import('../scripts/d1-adapter.mjs');
   const {sqliteSync} = await import('./sqlite-session.mjs');
   const adapterTarget = {accountId: 'a'.repeat(32), apiToken: 't', endpoint: 'https://example.test/client/v4', maxBatchStatements: 2000, maxBatchBytes: 8388608};
   const answer = body => async () => ({ok: true, status: 200, json: async () => body});
@@ -264,9 +264,13 @@ const set = (env, to, expectRevision, extra = {}) => Op.execute('set', {binding:
 {
   const text = fs.readFileSync('scripts/upstream-cooldown-mode-production.mjs', 'utf8');
   const statements = [...text.matchAll(/`((?:INSERT|UPDATE|DELETE|DROP|CREATE|ALTER)[^`]*)`/g)].map(m => m[1]);
-  assert.equal(statements.length, 2);
-  assert.equal(statements.every(s => /upstream_coordination/.test(s)), true, 'only the mode table is written');
-  assert.equal(/upstream_cooldown\s*\(|INSERT INTO upstream_cooldown|DELETE FROM|enforce'\s*[,}]/.test(statements.join('\n')), false);
+  // ADR 0260: the mode write (2 statements), the switch write and the guarded fold. Only the fold writes the cooldown table, and it is the only statement that does.
+  assert.equal(statements.length, 4);
+  const cooldownWriters = statements.filter(s => /INSERT INTO upstream_cooldown/.test(s));
+  assert.equal(cooldownWriters.length, 1, 'only the guarded fold writes a cooldown row');
+  assert.match(cooldownWriters[0], /mode = 'enforce' AND resource_isolation = 'off' AND revision = /, 'the fold is fenced on the switch being off at the receipt revision');
+  assert.equal(statements.filter(s => !/INSERT INTO upstream_cooldown/.test(s)).every(s => /upstream_coordination/.test(s)), true, 'every other statement writes only the control table');
+  assert.equal(/DELETE FROM/.test(statements.join('\n')), false);
   assert.equal(/fetch\(|api\.themoviedb|letterboxd\.com|query\.wikidata/.test(text.replace(/\/\/.*$/gm, '')), false, 'no upstream request');
 }
 

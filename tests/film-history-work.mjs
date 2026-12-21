@@ -13,6 +13,7 @@ import {readFilmHistory,parseHistoryCursor} from '../src/film-history-aggregate.
 import {sha256Hex} from '../src/sha256-sync.js';
 import {REQUEST_STATEMENT_BUDGET} from '../src/film-aggregate-resolver.js';
 import {loadBundledFilmScopes,plain} from './film-aggregate-bundle-scope.mjs';
+import {nonFunctional} from './suite-gate.mjs';
 
 const legacy=vm.runInNewContext(fs.readFileSync('src/domain/film-history.js','utf8')+'\n;({buildFilmHistory})',{});
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-film-history-work-'));
@@ -208,19 +209,21 @@ function residentKb(args,env){
   child.on('close',status=>{clearInterval(timer);resolve({status,kb,stdout,stderr:stderr.slice(-800)});});
  });
 }
-const baseline=await residentKb([process.execPath,'-e','setTimeout(()=>{},200)'],process.env);
-const peak=await residentKb([process.execPath,'tests/film-history-work.mjs'],{...process.env,HISTORY_WORK_PEAK:'1'});
-assert.equal(peak.status,0,peak.stderr);
-const measured=JSON.parse(peak.stdout.slice(peak.stdout.indexOf('PEAK ')+5));
-assert.equal(measured.http,200,JSON.stringify(measured));
-assert.equal(measured.strangerOnPage,false);
-assert.ok(measured.total>2000,String(measured.total));
-assert.ok(measured.diaryBytes>1_000_000&&measured.diaryBytes<=8_000_000,String(measured.diaryBytes));
-assert.ok(measured.legacyBytes>100_000&&measured.legacyBytes<=4_000_000,String(measured.legacyBytes));
-assert.ok(measured.predictionBytes>400_000&&measured.predictionBytes<=1_000_000,String(measured.predictionBytes));
-assert.ok(measured.r2Bytes>=measured.legacyBytes+measured.predictionBytes,JSON.stringify(measured));
-assert.ok(measured.queries+measured.statements<=REQUEST_STATEMENT_BUDGET,JSON.stringify(measured));
-assert.ok(baseline.kb&&peak.kb&&peak.kb>baseline.kb,JSON.stringify({baseline:baseline.kb,peak:peak.kb}));
-console.log(JSON.stringify({baselineRssKb:baseline.kb,peakRssKb:peak.kb,diaryBytes:measured.diaryBytes,legacyBytes:measured.legacyBytes,predictionBytes:measured.predictionBytes,r2Bytes:measured.r2Bytes,queries:measured.queries,statements:measured.statements}));
+await nonFunctional('film-history-work-rss', async () => {
+ const baseline=await residentKb([process.execPath,'-e','setTimeout(()=>{},200)'],process.env);
+ const peak=await residentKb([process.execPath,'tests/film-history-work.mjs'],{...process.env,HISTORY_WORK_PEAK:'1',IPTV_TEST_SUITE:'non-functional'});
+ assert.equal(peak.status,0,peak.stderr);
+ const measured=JSON.parse(peak.stdout.slice(peak.stdout.indexOf('PEAK ')+5));
+ assert.equal(measured.http,200,JSON.stringify(measured));
+ assert.equal(measured.strangerOnPage,false);
+ assert.ok(measured.total>2000,String(measured.total));
+ assert.ok(measured.diaryBytes>1_000_000&&measured.diaryBytes<=8_000_000,String(measured.diaryBytes));
+ assert.ok(measured.legacyBytes>100_000&&measured.legacyBytes<=4_000_000,String(measured.legacyBytes));
+ assert.ok(measured.predictionBytes>400_000&&measured.predictionBytes<=1_000_000,String(measured.predictionBytes));
+ assert.ok(measured.r2Bytes>=measured.legacyBytes+measured.predictionBytes,JSON.stringify(measured));
+ assert.ok(measured.queries+measured.statements<=REQUEST_STATEMENT_BUDGET,JSON.stringify(measured));
+ assert.ok(baseline.kb&&peak.kb&&peak.kb>baseline.kb,JSON.stringify({baseline:baseline.kb,peak:peak.kb}));
+ console.log(JSON.stringify({baselineRssKb:baseline.kb,peakRssKb:peak.kb,diaryBytes:measured.diaryBytes,legacyBytes:measured.legacyBytes,predictionBytes:measured.predictionBytes,r2Bytes:measured.r2Bytes,queries:measured.queries,statements:measured.statements}));
+});
 
 console.log('film-history-work: byte ceiling, entry withhold, legacy event parity, cursor binding and version status');

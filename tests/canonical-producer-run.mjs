@@ -12,7 +12,7 @@ const SRC=process.env.RUN_SRC?path.resolve(process.env.RUN_SRC):path.resolve('sr
 const R=await import(pathToFileURL(path.join(SRC,'canonical-producer-run.js')).href);
 const real=name=>import(pathToFileURL(path.resolve('src',name)).href);
 const {filmFactsDigest}=await real('canonical-producer-adapters.js');
-const {unitDigest,CREDITS_PER_UNIT_MAX}=await real('canonical-person-adapters.js');
+const {unitDigest}=await real('canonical-person-adapters.js');
 const planners=name=>import(pathToFileURL(path.join(SRC,name)).href);
 const {planEpgUnits,planEpgUnitsWithRefusals}=await planners('canonical-epg-producer.js');
 const {planEpgPersonUnits,planEpgPersonUnitsWithRefusals}=await planners('canonical-epg-person-producer.js');
@@ -30,9 +30,9 @@ const sortedEq=(actual,expected,message)=>assert.deepEqual([...actual].sort(),[.
 // ---- 1. The classification table ----
 {
  const byClass=cls=>Object.entries(R.ERROR_CLASSES).filter(([,value])=>value===cls).map(([code])=>code);
- sortedEq(byClass(CLASS.UNIT),['film_metadata_locked','film_metadata_attributed','film_metadata_hold','film_person_revision_conflict','film_person_precondition','film_person_membership_owned','film_person_membership_closed','identity_collision','person_role_collision','credit_ordinal_conflict','film_person_identity_conflict','film_person_data_conflict','film_person_redirect_conflict','film_person_retirement_history','film_person_metadata_locked','localization_owner_moved','localization_inputs_moved'],'unit-specific');
+ sortedEq(byClass(CLASS.UNIT),['film_metadata_locked','film_metadata_attributed','film_metadata_hold','film_person_revision_conflict','film_person_precondition','film_person_membership_owned','film_person_membership_closed','identity_collision','person_role_collision','credit_ordinal_conflict','film_person_identity_conflict','film_person_data_conflict','film_person_redirect_conflict','film_person_retirement_history','film_person_metadata_locked','localization_owner_moved','person_key_claim_conflict','person_credit_conflict','localization_inputs_moved'],'unit-specific');
  sortedEq(byClass(CLASS.PERMANENT),['film_person_invalid','film_person_bounded','dictionary_source_ambiguous','localization_replay_mismatch','localization_invalid','film_metadata_rejected'],'permanent');
- sortedEq(byClass(CLASS.RECOVERABLE),['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent'],'recoverable');
+ sortedEq(byClass(CLASS.RECOVERABLE),['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent','producer_identity_unresolved','producer_identity_ambiguous','producer_identity_redirect_chain'],'recoverable');
  sortedEq(byClass(CLASS.KEPT),['owner_kept','reviewed_kept','unranked_kept','identity_mismatch','snapshot_already_applied','absent','credits_absent_from_source'],'kept');
  sortedEq(byClass(CLASS.UNCLASSIFIED),['unclassified'],'unclassified');
  for(const code of ['film_person_unavailable','film_person_held','film_person_not_open','film_person_fence','film_person_run_mismatch','producer_store_missing','producer_run_unreadable','producer_cas_lost','producer_source_generation_mismatch','producer_slice_commit_failed','producer_strike_commit_failed','producer_marker_unreadable','producer_transport','producer_timeout','producer_storage','owner_review_check_failed','localization_owner_unavailable','localization_source_unavailable'])assert.equal(R.ERROR_CLASSES[code],CLASS.SYSTEMIC,code+' is systemic');
@@ -64,7 +64,7 @@ const sortedEq=(actual,expected,message)=>assert.deepEqual([...actual].sort(),[.
  assert.equal(verdict({code:'film_person_revision_conflict'}).replanFirst,true);
  assert.equal(verdict({code:'identity_collision'}).replanFirst,false);
  assert.deepEqual(['film_person_bounded','film_person_invalid','dictionary_source_ambiguous'].map(code=>verdict(code).action),['refuse_permanent','refuse_permanent','refuse_permanent']);
- assert.deepEqual(['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent'].map(code=>verdict(code).action),Array(6).fill('refuse_recoverable'));
+ assert.deepEqual(['no_identity_row','needs_trusted_tmdb_id','film_person_reference','film_person_redirect','dictionary_identity_ambiguous','owner_review_inconsistent','producer_identity_unresolved','producer_identity_ambiguous','producer_identity_redirect_chain'].map(code=>verdict(code).action),Array(9).fill('refuse_recoverable'));
  assert.deepEqual(['owner_kept','reviewed_kept','unranked_kept'].map(code=>verdict(code).action),['keep','keep','keep']);
  assert.equal(R.OUTCOME_CODES.redirected,'film_person_redirect');
  assert.equal(verdict(R.OUTCOME_CODES.redirected).action,'refuse_recoverable');
@@ -208,6 +208,8 @@ const fail=(run,unit,code)=>R.strikeStep(run,{type:'unit_failed',unit,error:{cod
 // ---- 3. Plan identity: the unit digests (asserted source-only), the fingerprint, the cursor order ----
 const factsOf=extra=>({film:{contractVersion:1,original_title:'Heat',year:1995},metadata:{tmdb:{id:949}},watchlist:true,...extra});
 const people=[{id:'person:2',state:{identity:{tmdbId:2,name:'B'},localization:{value:'Б',updatedAt:'2026-01-01T00:00:00.000Z'}}},{id:'person:1',state:{identity:{tmdbId:1,name:'A'}}}];
+// ADR 0249: a list is no longer refused for its length; a duplicated credit is the per-unit refusal these planner tests exercise.
+const dupOf=n=>{const list=creditsOf(n);return [...list,list[0]];};
 const creditsOf=n=>Array.from({length:n},(_,i)=>({personId:'person:'+(i+1),role:i%2?'actor':'director'}));
 {
  // film_facts (ADR 0125): the unit input is the SOURCE facts plus id and the write clock; the adapter digest drops the clocks.
@@ -302,6 +304,9 @@ const creditsOf=n=>Array.from({length:n},(_,i)=>({personId:'person:'+(i+1),role:
   film_person_redirect:{film:it('film:1',4),redirect:it('film:9',2)},
   dictionary_identity_ambiguous:{film:it('film:1',4),claims:[it('claim:a',1),it('claim:b',1)],identities:[it('identity:x',2)]},
   owner_review_inconsistent:{film:it('film:1',4),entry:it('review:1',5),materialised:[it('dim:1',2)]},
+  producer_identity_unresolved:{source:it('lid1',null),claims:[],redirects:[]},
+  producer_identity_ambiguous:{source:it('lid1',null),claims:[it('film:tmdb:7',0)],redirects:[]},
+  producer_identity_redirect_chain:{source:it('lid1',null),claims:[it('film:tmdb:7',1)],redirects:[it('film:tmdb:7',null)]},
  };
  const moved={
   no_identity_row:[s=>({...s,identity:it('identity:1',1)}),s=>({...s,film:it('film:1',5)}),s=>({...s,film:it('film:2',4)})],
@@ -310,6 +315,9 @@ const creditsOf=n=>Array.from({length:n},(_,i)=>({personId:'person:'+(i+1),role:
   film_person_redirect:[s=>({...s,redirect:it('film:9',3)}),s=>({...s,redirect:it('film:8',2)}),s=>({...s,redirect:null})],
   dictionary_identity_ambiguous:[s=>({...s,claims:[it('claim:a',2),it('claim:b',1)]}),s=>({...s,identities:[]})],
   owner_review_inconsistent:[s=>({...s,entry:it('review:1',6)}),s=>({...s,entry:null}),s=>({...s,materialised:[it('dim:1',3)]}),s=>({...s,materialised:[]})],
+  producer_identity_unresolved:[s=>({...s,claims:[it('film:tmdb:7',1)]}),s=>({...s,source:it('lid2',null)})],
+  producer_identity_ambiguous:[s=>({...s,claims:[it('film:tmdb:7',1)]}),s=>({...s,redirects:[it('film:tmdb:7',null)]})],
+  producer_identity_redirect_chain:[s=>({...s,redirects:[]}),s=>({...s,claims:[it('film:tmdb:8',1)]})],
  };
  assert.deepEqual(Object.keys(R.PREREQ_FIELDS).sort(),Object.keys(snaps).sort(),'one stamp per recoverable code');
  sortedEq(Object.keys(R.PREREQ_FIELDS),Object.entries(R.ERROR_CLASSES).filter(([,cls])=>cls===CLASS.RECOVERABLE).map(([code])=>code),'every recoverable code has a stamp spec and nothing else does');
@@ -321,13 +329,17 @@ const creditsOf=n=>Array.from({length:n},(_,i)=>({personId:'person:'+(i+1),role:
   for(const change of moved[code])assert.notEqual(await R.prereqStamp(code,change(snap)),stamp,code+': a prerequisite change moves the stamp');
   // identifiers and revisions only
   assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,content:'a title'})),'film_person_invalid','no extra field');
-  const {film:_film,...without}=snap;assert.equal(await codeOfAsync(()=>R.prereqStamp(code,without)),'film_person_invalid','no missing field');
-  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:{id:'film:1',revision:4,title:'Heat'}})),'film_person_invalid','no content in an item');
-  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:{id:'Heat (1995) a title',revision:4}})),'film_person_invalid','an id is an identifier, not text');
-  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:{id:'film:1',revision:'4'}})),'film_person_invalid');
-  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:null})),'film_person_invalid','the Film itself is never absent from its own stamp');
+  const required=code.startsWith('producer_identity_')?'source':'film';
+  const {[required]:_drop,...without}=snap;assert.equal(await codeOfAsync(()=>R.prereqStamp(code,without)),'film_person_invalid','no missing field');
+  const extraItem=required==='film'?{...snap,film:{id:'film:1',revision:4,title:'Heat'}}:{...snap,source:{id:'lid1',revision:null,title:'Heat'}};
+  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,extraItem)),'film_person_invalid','no content in an item');
+  const textId=required==='film'?{...snap,film:{id:'Heat (1995) a title',revision:4}}:{...snap,source:{id:'Heat (1995) a title',revision:null}};
+  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,textId)),'film_person_invalid','an id is an identifier, not text');
+  const badRev=required==='film'?{...snap,film:{id:'film:1',revision:'4'}}:{...snap,source:{id:'lid1',revision:'4'}};
+  assert.equal(await codeOfAsync(()=>R.prereqStamp(code,badRev)),'film_person_invalid');
+  if(required==='film')assert.equal(await codeOfAsync(()=>R.prereqStamp(code,{...snap,film:null})),'film_person_invalid','the Film itself is never absent from its own stamp');
  }
- assert.equal(seen.size,6,'every code gives another stamp');
+ assert.equal(seen.size,9,'every code gives another stamp');
  // order independence of a set, duplicates refused
  assert.equal(await R.prereqStamp('film_person_reference',{film:it('film:1',4),persons:[it('person:2',3),it('person:1',null)]}),await R.prereqStamp('film_person_reference',snaps.film_person_reference));
  assert.equal(await codeOfAsync(()=>R.prereqStamp('film_person_reference',{film:it('film:1',4),persons:[it('person:1',1),it('person:1',2)]})),'film_person_invalid');
@@ -611,27 +623,27 @@ const rowOf=(extra={})=>R.resultRow({...PASS,state:'open',attempts:3,...extra});
  assert.equal(await R.planFingerprint({origin:'epg',event:credits2.event,units:[fpUnit({...cunit,digest:await unitDigest('film_credits',creditUnit2.input)})]}),cfp);
  const settled=R.afterRetry(crow,{kind:'proof',proof:'applied_receipt'},{nowMs:NOW});assert.equal(settled.patch.settled_by,'prerequisite_resolved');
 
- // (c) a list over 50 stays refused_permanent and visible, never truncated; the rest of the plan survives
- const big=creditsOf(CREDITS_PER_UNIT_MAX+1);
- assert.equal(codeOf(()=>planEpgPersonUnits({runId:'r1',at:AT,persons:[],credits:[{filmId:'film:1',credits:big}]})),'film_person_bounded','the default planner still refuses the whole plan');
+ // (c) an invalid list stays refused_permanent and visible, never truncated; the rest of the plan survives
+ const big=dupOf(3);
+ assert.equal(codeOf(()=>planEpgPersonUnits({runId:'r1',at:AT,persons:[],credits:[{filmId:'film:1',credits:big}]})),'film_person_invalid','the default planner still refuses the whole plan');
  const plan=planEpgPersonUnitsWithRefusals({runId:'r1',at:AT,persons:people,credits:[{filmId:'film:1',credits:big},{filmId:'film:2',credits:creditsOf(2)}]});
  assert.deepEqual(plan.units.map(unit=>unit.kind+':'+unit.id),['person_state:person:1','person_state:person:2','film_credits:film:2'],'the rest of the plan survives');
- assert.equal(plan.refused.length,1);assert.deepEqual([plan.refused[0].kind,plan.refused[0].id,plan.refused[0].code],['film_credits','film:1','film_person_bounded']);
- assert.equal(plan.refused[0].source.length,CREDITS_PER_UNIT_MAX+1,'the incoming list is carried whole: never truncated');
+ assert.equal(plan.refused.length,1);assert.deepEqual([plan.refused[0].kind,plan.refused[0].id,plan.refused[0].code],['film_credits','film:1','film_person_invalid']);
+ assert.equal(plan.refused[0].source.length,big.length,'the incoming list is carried whole: never truncated');
  assert.deepEqual(planEpgPersonUnitsWithRefusals({runId:'r1',at:AT,persons:people,credits:[{filmId:'film:2',credits:creditsOf(2)}]}).refused,[],'no refusal when nothing is oversized');
  assert.equal(planEpgPersonUnits({runId:'r1',at:AT,persons:[],credits:[{filmId:'film:2',credits:creditsOf(2)}]}).refused,undefined,'the default result shape is unchanged');
  const bigDigest=await R.refusedUnitDigest(plan.refused[0]);
- assert.equal(bigDigest,await R.refusedUnitDigest({...plan.refused[0]}));assert.notEqual(bigDigest,await R.refusedUnitDigest({...plan.refused[0],source:big.slice(0,CREDITS_PER_UNIT_MAX)}),'the digest is the digest of the incoming list');
+ assert.equal(bigDigest,await R.refusedUnitDigest({...plan.refused[0]}));assert.notEqual(bigDigest,await R.refusedUnitDigest({...plan.refused[0],source:big.slice(0,3)}),'the digest is the digest of the incoming list');
  const refusedStep=fail(fresh(),{kind:'film_credits',id:'film:1',digest:bigDigest},plan.refused[0].code);
  assert.deepEqual([refusedStep.action,refusedStep.result.state,refusedStep.run.cursor_id,refusedStep.run.strike_count],['refuse_permanent','refused_permanent','film:1',0],'durable at first observation, no strike');
  // ONE ordered plan covers the units AND the refused unit: its fingerprint is the real one of that plan
  const planUnits=await Promise.all(plan.units.map(async unit=>({kind:unit.kind,id:unit.id,unitDigest:await unitDigest(unit.kind,unit.input)})));
  const entries=await R.buildPlanEntries({units:planUnits,refused:plan.refused});
  const planFp=await R.planFingerprint({origin:'epg',event:plan.event,units:entries});
- const brow=R.resultRow({origin:'epg',runKey:'epg:r1',passNo:1,fingerprint:planFp,unit:{kind:'film_credits',id:'film:1',digest:bigDigest},state:'refused_permanent',code:'film_person_bounded',at:AT});
+ const brow=R.resultRow({origin:'epg',runKey:'epg:r1',passNo:1,fingerprint:planFp,unit:{kind:'film_credits',id:'film:1',digest:bigDigest},state:'refused_permanent',code:'film_person_invalid',at:AT});
  for(const nowMs of [NOW+1,NOW+RETRY_POLICY.abandonAfterMs*3])assert.deepEqual(R.retryDecision(brow,{nowMs,currentUnitDigest:bigDigest,trigger:'due'}),{action:'none',reason:'permanent_never_retried'},'never retried, never abandoned, still live (visible)');
  assert.ok(R.LIVE_STATES.includes(brow.state),'it stays a live row: visible and blocking');
- const shrunk=R.retryDecision(brow,{nowMs:NOW,currentUnitDigest:await R.refusedUnitDigest({...plan.refused[0],source:big.slice(0,CREDITS_PER_UNIT_MAX)}),trigger:'reobserved'});
+ const shrunk=R.retryDecision(brow,{nowMs:NOW,currentUnitDigest:await R.refusedUnitDigest({...plan.refused[0],source:big.slice(0,3)}),trigger:'reobserved'});
  assert.deepEqual([shrunk.action,shrunk.patch.settled_by],['supersede','source_changed'],'only a changed list clears it');
  // unranked_kept and credits_absent_from_source are NAMED kept outcomes: counted, no row, no retry
  for(const code of ['unranked_kept','credits_absent_from_source','owner_kept','reviewed_kept'])assert.equal(R.classifyProducerError(code).action,'keep');
@@ -645,7 +657,7 @@ const rowOf=(extra={})=>R.resultRow({...PASS,state:'open',attempts:3,...extra});
 // ---- 10b. The planner wrappers: per-unit refusals, in both orders, and the ONE ordered plan ----
 {
  const W=input=>planEpgPersonUnitsWithRefusals({runId:'r1',at:AT,persons:[],...input});
- const big=creditsOf(CREDITS_PER_UNIT_MAX+1),small=creditsOf(2);
+ const big=dupOf(3),small=creditsOf(2);
  // an id already used by ANY other entry, refused or not, in either order, refuses the plan
  assert.equal(codeOf(()=>W({credits:[{filmId:'film:1',credits:big},{filmId:'film:1',credits:small}]})),'film_person_invalid','oversized then valid');
  assert.equal(codeOf(()=>W({credits:[{filmId:'film:1',credits:small},{filmId:'film:1',credits:big}]})),'film_person_invalid','valid then oversized');
@@ -678,12 +690,12 @@ const rowOf=(extra={})=>R.resultRow({...PASS,state:'open',attempts:3,...extra});
  const only=W({credits:[{filmId:'film:1',credits:big}]});
  assert.equal(only.units.length,0);
  const e51=await R.buildPlanEntries({units:[],refused:only.refused});
- assert.deepEqual(e51.map(entry=>[entry.kind,entry.id,entry.refusal]),[['film_credits','film:1','film_person_bounded']]);
+ assert.deepEqual(e51.map(entry=>[entry.kind,entry.id,entry.refusal]),[['film_credits','film:1','film_person_invalid']]);
  const fp=entries=>R.planFingerprint({origin:'epg',event:only.event,units:entries});
  const empty=await fp([]),fp51=await fp(e51);
  assert.notEqual(fp51,empty,'a plan with only a refused unit is not the empty plan');
  // (c) 51 -> 52 credits under the same event: the unit digest and the fingerprint move
- const only52=W({credits:[{filmId:'film:1',credits:creditsOf(CREDITS_PER_UNIT_MAX+2)}]});
+ const only52=W({credits:[{filmId:'film:1',credits:dupOf(4)}]});
  const e52=await R.buildPlanEntries({units:[],refused:only52.refused});
  assert.equal(only52.event,only.event);assert.notEqual(e52[0].unitDigest,e51[0].unitDigest);assert.notEqual(await fp(e52),fp51,'a changed refused list moves the fingerprint');
  assert.equal(await fp(await R.buildPlanEntries({units:[],refused:W({credits:[{filmId:'film:1',credits:big}]}).refused})),fp51,'reproducible');
@@ -691,7 +703,7 @@ const rowOf=(extra={})=>R.resultRow({...PASS,state:'open',attempts:3,...extra});
  const mixedPlan=W({persons:[{id:'person:2',state:{}},...people.slice(1)],credits:[{filmId:'film:3',credits:big},{filmId:'film:1',credits:small}]});
  const digested=await Promise.all(mixedPlan.units.map(async unit=>({kind:unit.kind,id:unit.id,unitDigest:await unitDigest(unit.kind,unit.input)})));
  const mixed=await R.buildPlanEntries({units:digested,refused:mixedPlan.refused});
- assert.deepEqual(mixed.map(entry=>entry.kind+':'+entry.id+':'+(entry.refusal??'')),['person_state:person:1:','person_state:person:2:film_person_invalid','film_credits:film:1:','film_credits:film:3:film_person_bounded']);
+ assert.deepEqual(mixed.map(entry=>entry.kind+':'+entry.id+':'+(entry.refusal??'')),['person_state:person:1:','person_state:person:2:film_person_invalid','film_credits:film:1:','film_credits:film:3:film_person_invalid']);
  assert.equal(R.resumeIndex(mixed,{kind:'person_state',id:'person:1'}),1,'the refused entry is visited');
  assert.equal(R.resumeIndex(mixed,{kind:'person_state',id:'person:2'}),2);
  assert.equal(R.resumeIndex(mixed,{kind:'film_credits',id:'film:1'}),3,'the cursor reaches the refused entry before the end');
@@ -703,11 +715,11 @@ const rowOf=(extra={})=>R.resultRow({...PASS,state:'open',attempts:3,...extra});
  function planUnitsOnly(){return [{kind:'film_facts',id:'film:1',unitDigest:H('a')}];}
  assert.equal(await R.planFingerprint({origin:'epg',event:'e',units:planUnitsOnly()}),await digestOf({planVersion:R.PRODUCER_PLAN_VERSION,origin:'epg',event:'e',units:[{kind:'film_facts',id:'film:1',unitDigest:H('a')}]}));
  // (d) the refusal disappears when the list becomes valid: the entry is a normal one with another digest, and the live row is superseded
- const valid=W({credits:[{filmId:'film:1',credits:creditsOf(CREDITS_PER_UNIT_MAX)}]});
+ const valid=W({credits:[{filmId:'film:1',credits:creditsOf(3)}]});
  assert.deepEqual([valid.refused.length,valid.units.length],[0,1]);
  const validEntries=await R.buildPlanEntries({units:[{kind:'film_credits',id:'film:1',unitDigest:await unitDigest('film_credits',valid.units[0].input)}],refused:[]});
  assert.equal(validEntries[0].refusal,undefined);assert.notEqual(await fp(validEntries),fp51);
- const liveRow=R.resultRow({origin:'epg',runKey:'epg:r1',passNo:1,fingerprint:fp51,unit:{kind:'film_credits',id:'film:1',digest:e51[0].unitDigest},state:'refused_permanent',code:'film_person_bounded',at:AT});
+ const liveRow=R.resultRow({origin:'epg',runKey:'epg:r1',passNo:1,fingerprint:fp51,unit:{kind:'film_credits',id:'film:1',digest:e51[0].unitDigest},state:'refused_permanent',code:'film_person_invalid',at:AT});
  const cleared=R.retryDecision(liveRow,{nowMs:NOW,currentUnitDigest:validEntries[0].unitDigest,trigger:'reobserved'});
  assert.deepEqual([cleared.action,cleared.patch.settled_by],['supersede','source_changed']);
  assert.equal(R.retryDecision(liveRow,{nowMs:NOW,currentUnitDigest:null,trigger:'reobserved'}).patch.settled_by,'left_plan');
@@ -771,7 +783,7 @@ const rowOf=(extra={})=>R.resultRow({...PASS,state:'open',attempts:3,...extra});
  walk('src');
  // AIR-374 S4-3: the dormant store (src/canonical-producer-store.js) is the one module that turns its decisions into batches; it is itself unimported and unbundled (tests/canonical-producer-store.mjs).
  // AIR-374 S4-4: the dormant driver (src/canonical-producer-driver.js) composes the pure module with the store; it is itself unimported and unbundled (tests/canonical-producer-driver.mjs).
- assert.deepEqual(importers.sort(),['src/canonical-producer-driver.js','src/canonical-producer-store.js'],'only the store and the driver import the pure producer-run module');
+ assert.deepEqual(importers.sort(),['src/canonical-producer-admission-handoff.js','src/canonical-producer-driver.js','src/canonical-producer-store.js'],'only the store, the driver and the inert AIR-949 admission handoff import the pure producer-run module');
  for(const file of ['package.json','wrangler.toml','wrangler.jsonc'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-producer-run'),file+' does not name it');
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('canonical-producer-run'),'AIR-497 bundles the pure run module');
  assert.ok(!fs.readFileSync('src/worker.js','utf8').includes('canonical-producer-run'),'the Worker does not name it');

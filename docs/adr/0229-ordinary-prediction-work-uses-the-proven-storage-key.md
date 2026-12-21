@@ -8,6 +8,7 @@
 **Supersedes:** None  
 **Amends:** [ADR 0201](0201-recovery-admits-stored-letterboxd-id-via-catalog-film.md) is extended from owner recovery cohorts to ordinary work. The meaning of its recovery text and its 2026-11-22 disposition do not change. [ADR 0216](0216-canonical-film-lifecycle-and-unified-read-contract.md) G1 identity and coverage **read** contract is applied unchanged. Decision 6 is the **write-specific qualification** of its 6b attribution claim for the prediction write path (D6-A). The implementation owes updates to [prediction-runner](../reference/api/prediction-runner.md), the MCP reference, [prediction operations](../runbooks/prediction-operations.md) and, if the flow changes, the [prediction pipeline diagram](../architecture/prediction-pipeline.md). None of those are changed by this design record.
 **Superseded by:** None
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): in part: the D6-A intent survives; the work-key bridge, multi-holder deferral and ratings-index precondition are replaced by ownership by `film.id` and reconciliation.  
 
 ## Context
 

@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const html=fs.readFileSync('public/index.html','utf8');
 const app=fs.readFileSync('public/app.js','utf8');
 const snapshot=JSON.parse(fs.readFileSync('../sources/cloud-programme.json','utf8'));
 const ctx=vm.createContext({console,Intl,Date,Set,Map});
-vm.runInContext(app.replace(/init\(\);\s*$/,''),ctx);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),ctx);
 ctx.snapshot=snapshot;
 const window=vm.runInContext('programmeWindow(snapshot)',ctx);
 assert.equal(window.start,snapshot.window.from);

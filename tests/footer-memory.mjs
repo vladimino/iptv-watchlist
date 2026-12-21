@@ -6,6 +6,7 @@
 //  2. canonicalCoverageSummary equals the clone-based version it replaced, with and without the completed-only rule;
 //  3. the footer's projected blocks equal the same functions run on the whole documents, and the footer writes nothing;
 //  4. (non-functional) the production-sized reproduction answers within a bounded heap and CPU, several requests at once (scripts/footer-memory-profile.mjs).
+import {catalogReaderScope,CATALOG_READER_PREAMBLE} from './support/catalog-reader-scope.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,11 +16,11 @@ import {spawnSync} from 'node:child_process';
 import {webcrypto} from 'node:crypto';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {d1Standin} from './d1-standin.mjs';
-import {scoped,scopedReplacing,scopedEpgPriority,scopedDiscoveryAuthority,loadDiscoveryAuthority} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports,scopedReplacing,scopedEpgPriority,scopedDiscoveryAuthority,loadDiscoveryAuthority} from '../scripts/bundle-scope.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {nodeSqliteOrSkip,nonFunctional} from './suite-gate.mjs';
 
-const IMPORT='const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n';
+const IMPORT=CATALOG_READER_PREAMBLE;
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-footer-memory-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -53,10 +54,10 @@ sqlite(file,seed);seed=null;
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('the footer makes no request');}});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
-vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader',IMPORT),ctx);
+vm.runInContext(catalogReaderScope(ctx),ctx);
 // The pre-AIR-519 metadata read: the same source with the two replacements undone (every claim scans all external rows; `missing` scans the key list).
 const reader=fs.readFileSync('src/canonical-catalog-reader.js','utf8');
-const legacySource=reader.replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,IMPORT)
+const legacySource=reader.replace(/^\s*import\s+\{[^}]+\}\s+from\s+['"][^'"]+['"];?\r?\n/gm,(first=>()=>{const out=first?IMPORT:'';first=false;return out;})(true))
  .replace('const asked=new Set(unique),missing=[...new Set(extra.map(row=>row.film_id).filter(id=>!asked.has(id)))];','const missing=[...new Set(extra.map(row=>row.film_id).filter(id=>!unique.includes(id)))];')
  .replace(/claimOf\(/g,'identityClaim(externals,');
 assert.notEqual(legacySource,reader,'the legacy oracle differs from the current reader');
@@ -235,9 +236,9 @@ assert.equal(counted.body.lastRun.added,2);assert.equal(counted.body.lastRun.fai
  assert.equal((await PublishedEpgModule.publishGeneration({DB:d1Standin(file2),BUCKET:bucket2},{programmeRunId:G1,phase:'published',expectedProgrammeRunId:null,programme,watchlist},{now})).pointed,true);
  const world=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,ReadableStream,crypto:webcrypto,console:{log(){},warn(){},error(){}},setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>{throw new Error('the footer makes no request');}});
  vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),world);
- vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader',IMPORT),world);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
+ vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),world);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),world);vm.runInContext(catalogReaderScope(world),world);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),world);
  vm.runInContext(scoped('src/published-epg.js','PublishedEpg'),world);vm.runInContext(scopedEpgPriority(),world);loadDiscoveryAuthority(script=>vm.runInContext(script,world));
- vm.runInContext(scoped('src/prediction-d1.js','PredictionD1'),world);vm.runInContext(scoped('src/ratings-d1.js','RatingsD1'),world);
+ vm.runInContext(scoped('src/sha256-sync.js','Sha256Sync')+scopedImports('src/prediction-migration-control.js','PredictionMigrationControl','const {sha256Hex}=Sha256Sync;')+scopedImports('src/prediction-d1.js','PredictionD1','const {writerGuardStatement,commitHeadStatement,eventStatements}=PredictionMigrationControl;'),world);vm.runInContext(scoped('src/ratings-d1.js','RatingsD1'),world);
  for(const source of ['src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/letterboxd-facts.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js','src/worker.js'])vm.runInContext(fs.readFileSync(source,'utf8').replace('export default','globalThis.worker='),world);
  const reads2=[];
  const db2=d1Standin(file2,{onQuery:async text=>{reads2.push(text);}});
@@ -297,7 +298,7 @@ nonFunctional('footer-memory-production-size',()=>{
 // 9,944 candidates) each read took one statement per observation for the shows (3,079 statements, 37-49 s of wall on the live page), and the page asked both routes
 // at once: two independent loads need 82 MB of old space on the fixtures against 58 MB one after the other, and the live isolate ran out of memory
 // (docs/evidence/owner-limbo-memory-air-528-2026-11-18.md). The shows are now read in chunks (117 statements) and the page serialises the two reads, so the isolate
-// never holds two loads for the page's sake. 66 MB leaves the sequential pair about 8 MB of room and fails the concurrent pair.
+// never holds two loads for the page's sake. 70 MB (66 MB until AIR-756 bundled the Person owner path, about 2-3 MB of extra baseline heap in the isolate; measured: main passes at 64, this tree needs 70) leaves the sequential pair room and still fails the concurrent pair (82 MB).
 nonFunctional('owner-limbo-memory-production-size',()=>{
  if(!nodeSqliteOrSkip('owner-limbo-memory-production-size'))return;
  const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8'});
@@ -306,7 +307,7 @@ nonFunctional('owner-limbo-memory-production-size',()=>{
  const build=spawnSync(process.execPath,['--no-warnings',script,'--build','--fixtures',fixtures],{encoding:'utf8',maxBuffer:1<<24});
  assert.equal(build.status,0,build.stderr);
  const paths='/api/admin/limbo?limit=25&attention=now,/api/admin/identity-work?limit=25';
- const run=spawnSync(process.execPath,['--no-warnings','--max-semi-space-size=1','--max-old-space-size=66',script,'--fixtures',fixtures,'--paths',paths,'--sequential','--freeze'],{encoding:'utf8',maxBuffer:1<<24,timeout:240000});
+ const run=spawnSync(process.execPath,['--no-warnings','--max-semi-space-size=1','--max-old-space-size=70',script,'--fixtures',fixtures,'--paths',paths,'--sequential','--freeze'],{encoding:'utf8',maxBuffer:1<<24,timeout:240000});
  assert.equal(run.status,0,run.stderr);
  const result=JSON.parse(run.stdout.trim().split('\n').at(-1));
  assert.deepEqual(result.statuses,[200,200]);

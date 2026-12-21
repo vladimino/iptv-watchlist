@@ -37,7 +37,7 @@ async function seed(db,bucket,document){
  return saved;
 }
 
-assert.match(fs.readFileSync('build.mjs','utf8'),/scoped\('src\/owner-review-d1\.js','OwnerReview'\)/);
+assert.match(fs.readFileSync('build.mjs','utf8'),/scopedImports\('src\/owner-review-d1\.js','OwnerReview','const \{planOwnerIndexUnits\}=FilmSearchIndexUnit;'\)/);
 assert.equal(fs.existsSync('scripts/owner-review-authority.mjs'),false,'the import, activate and revert script is retired (ADR 0162)');
 assert.match(fs.readFileSync('migrations/0009_owner_review_authority.sql','utf8'),/version >= 8 AND version < 9/);
 assert.match(fs.readFileSync('src/admin/film-title-route.js','utf8'),/owner_review_too_large[\s\S]{0,240},413\)/);

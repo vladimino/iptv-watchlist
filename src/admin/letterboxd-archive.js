@@ -197,16 +197,32 @@ async function lbaCompare(env,parsed,origin){
   items.push(item);
  }
  items.sort((a,b)=>a.lid<b.lid?-1:a.lid>b.lid?1:0);
+ // The stage marker is read once. Open stage compares rating and watched from the relational rows and does not require the legacy record. Before a flip the record loop below is unchanged.
+ let archiveFacts=null;
+ if(typeof PersonalStageA!=='undefined'&&PersonalStageA.previewArchiveFacts)archiveFacts=await PersonalStageA.previewArchiveFacts(env,items.filter(item=>item.state==='compared').map(item=>({letterboxd:item.lid,tmdb:item.tmdb})));
+ const stageOpen=archiveFacts&&archiveFacts.authority==='d1';
+ let personalPreview=null;
+ if(stageOpen&&typeof PersonalConsumerExits!=='undefined'&&typeof PersonalConsumerExits.capturePreview==='function'){
+  const filmIds=[...new Set(Object.values(archiveFacts.byKey||{}).map(item=>item&&item.filmId).filter(Boolean))];
+  personalPreview=await PersonalConsumerExits.capturePreview(env,filmIds);
+ }
+ if(archiveFacts&&archiveFacts.authority==='unavailable'){for(const item of items)if(item.state==='compared'){item.state='unverified';item.reason=archiveFacts.reason||'stage_a_unavailable';}}
  // Which films have a record: a record key exists only behind a link index alias, so a film none of whose aliases is in
  // the index has no record to read and meets only the scan summaries.
  const toRead=[];
- for(const item of items){
+ if(!stageOpen&&!(archiveFacts&&archiveFacts.authority==='unavailable'))for(const item of items){
   if(item.state!=='compared')continue;
   if(!factsReadable){item.state='unverified';item.reason='links_unavailable';continue;}
   const links_={letterboxd:item.lid,tmdb:item.tmdb},factKey=LetterboxdFacts.plannedKey(linkIndex,links_);
   if(!factKey){item.state='alias_conflict';continue;}
   item.factKey=factKey;
   if(LetterboxdFacts.aliasesOf(links_).some(alias=>linkIndex[alias]))toRead.push(item);
+ }
+ if(stageOpen)for(const item of items){
+  if(item.state!=='compared'||item.factKey)continue;
+  const factKey=LetterboxdFacts.plannedKey(linkIndex,{letterboxd:item.lid,tmdb:item.tmdb});
+  if(!factKey){item.state='alias_conflict';continue;}
+  item.factKey=factKey;
  }
  // One request-wide cap on fact-record GETs. A redirect hop counts. The budget is reserved synchronously before each
  // GET, six films at a time, and a film whose hop does not fit is unverified: the stub is not compared.
@@ -251,7 +267,14 @@ async function lbaCompare(env,parsed,origin){
   const record=value?JSON.parse(JSON.stringify(value)):LetterboxdFacts.emptyRecord(item.factKey,{letterboxd:item.lid,tmdb:item.tmdb});
   record.factKey=record.factKey||item.factKey;
   const floors={...await LetterboxdFacts.summaryObservations('films-list',floorsSource.filmsList,item.lid,record.factKey),...await LetterboxdFacts.summaryObservations('watchlist',floorsSource.watchlist,item.lid,record.factKey)};
+  if(stageOpen){
+   const personal=archiveFacts.byKey[item.lid+'\0'+(item.tmdb==null?'':String(item.tmdb))];
+   if(!personal||personal.reason){item.state='unverified';item.reason=personal?.reason||'stage_a_film_unresolved';item.outcomes=Object.keys(item.facts).map(fact=>({fact,outcome:'unverified',tie:false,current:null}));continue;}
+   if('rating' in item.facts){if(personal.rating)record.rating=personal.rating;else delete record.rating;if(personal.ratingFloor)floors.rating=personal.ratingFloor;else delete floors.rating;}
+   if('watched' in item.facts){if(personal.watched)record.watched=personal.watched;else delete record.watched;if(personal.watchedFloor)floors.watched=personal.watchedFloor;else delete floors.watched;}
+  }
   item.outcomes=await lbaOutcomes(item,record,floors,origin);
+  if(stageOpen)item.outcomes=item.outcomes.map(entry=>entry.fact==='watchlist'?{...entry,outcome:'not_applied',tie:false}:entry);
   delete item.factKey;
  }
  for(const item of items)delete item.factKey;
@@ -261,7 +284,13 @@ async function lbaCompare(env,parsed,origin){
  const again=await Promise.all(fenced.map(key=>lbaVersion(env,key)));
  const changed=fenced.filter((key,i)=>first.get(key)!==again[i]);
  // ADR 0162: a held cutover is refused like a broken marker; its documents are not read from R2.
- if(ratingsGate.error||ratingsGate.held)changed.push('ratings_domain_unavailable');
+ if(stageOpen&&personalPreview!=null&&typeof PersonalConsumerExits!=='undefined'&&typeof PersonalConsumerExits.checkPreviewToken==='function'){
+  if(personalPreview.state!=='captured')changed.push('personal_preview_unavailable');
+  else{
+   const check=await PersonalConsumerExits.checkPreviewToken(env,personalPreview);
+   if(check.status!=='stable')changed.push(...(Array.isArray(check.changed)&&check.changed.length?check.changed:['personal_facts_revision']));
+  }
+ }else if(ratingsGate.error||ratingsGate.held)changed.push('ratings_domain_unavailable');
  else if(ratingsGate.ready){
   const later=await lbaRatingsGate(env);
   if(later.error||!later.ready||later.generation!==ratingsGate.generation)changed.push('ratings_domain_generation');
@@ -272,9 +301,13 @@ async function lbaCompare(env,parsed,origin){
   if(!later||later.fence!==publishedFence)changed.push('published_epg_authority');
  }
  if(filmPersonGate)await CanonicalCatalogReader.catalogReaderStill(env,filmPersonGate);
+ if(stageOpen&&typeof PersonalStageA!=='undefined'&&PersonalStageA.stageAMarker){
+  const later=await PersonalStageA.stageAMarker(env);
+  if(later.authority!=='d1'||later.generation!==archiveFacts.generation)changed.push('stage_a_marker');
+ }
  const ratedAdmission=typeof LetterboxdRatedAdmission==='undefined'?null:LetterboxdRatedAdmission.classifyArchive({films:parsed.films,matches});
  return {
-  filmPersonGate,sources,omitted:LBA_OMITTED,receipt:receiptState,matches,hypothesis,indexSummary:index.summary,items,ratedAdmission,
+  filmPersonGate,sources,omitted:LBA_OMITTED,receipt:receiptState,matches,hypothesis,indexSummary:index.summary,items,personalOnly:stageOpen===true,ratedAdmission,
   recordReads:{limit,needed:toRead.length,done:recordReads},
   consistency:{status:changed.length?'drift':'stable',changed},
   reads:[...versions.keys()],

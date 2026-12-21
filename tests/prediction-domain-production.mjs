@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {createD1Adapter} from '../scripts/d1-backfill.mjs';
+import {createD1Adapter} from '../scripts/d1-adapter.mjs';
 import {createPredictionBinding, runPredictionDomainProduction} from '../scripts/prediction-domain-production.mjs';
 import {PRODUCTION_ACCOUNT_ID} from '../scripts/metadata-cache-production.mjs';
 import {fingerprintContentHash, fingerprintPointerAgrees, openLease, openQueue, writeLease, writeQueue} from '../src/prediction-d1.js';

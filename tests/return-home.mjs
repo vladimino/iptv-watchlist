@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const helperSource = fs.readFileSync('public/return-home.js', 'utf8');
 const helperContext = vm.createContext({URL, URLSearchParams});
@@ -204,7 +205,7 @@ const window = {
 };
 const context = vm.createContext({Date, Intl, URL, URLSearchParams, Set, Map, JSON, document, window, console,
   sessionStorage: {getItem: () => null, setItem() {}}, localStorage: {getItem: () => null, setItem() {}}});
-vm.runInContext(helperSource + '\n' + fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, ''), context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+helperSource + '\n' + fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, ''), context);
 const run = code => vm.runInContext(code, context);
 const where = () => {const url = new URL(window.location.href); return url.pathname + url.search + url.hash;};
 const homeHref = stack[0].href;

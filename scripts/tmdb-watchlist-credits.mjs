@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import vm from 'node:vm';
-import {D1Error,DEFAULT_ENDPOINT,DEFAULT_MAX_BATCH_BYTES,DEFAULT_MAX_BATCH_STATEMENTS,TARGET_DATABASE_NAME,createD1Adapter,endpointFor} from './d1-backfill.mjs';
+import {D1Error,DEFAULT_ENDPOINT,DEFAULT_MAX_BATCH_BYTES,DEFAULT_MAX_BATCH_STATEMENTS,TARGET_DATABASE_NAME,createD1Adapter,endpointFor} from './d1-adapter.mjs';
 
 const REPO_ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
 export const PEOPLE_PER_ROLE=10;
@@ -280,6 +280,9 @@ if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.ur
    console.log(JSON.stringify({mode:'plan',...plan.totals,coCreditNow:review.totals.coCredit}));
   }
   if(mode[0]==='--apply'){
+   // AIR-755: this script writes the legacy Person and credit rows with no Person shadow. Once the person schema exists (migration 0058) it fails closed: use the fenced writers.
+   const shadowed=await db.all("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('person_record','canonical_person_authority')");
+   if(Number(shadowed[0]?.n)>0)throw new CreditsStop('canonical_person_schema',{reason:'the person schema exists; this script has no identity-first shadow'});
    const plan=await buildPlan({db,dir});
    if(plan.missing.length)throw new CreditsStop('artifact_incomplete',{missing:plan.missing.length});
    const before=await coCreditReview(db),bookmark=plan.films.length?await timeTravelBookmark(target):null;

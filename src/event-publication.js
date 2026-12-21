@@ -1,6 +1,8 @@
-// AIR-714 / AIR-716 / ADR 0230. The publication index, its schema probe and the shared new-mode writer. A proven absence
-// (version below 57, the three carriers present, none of the new objects, no pub_mode column) is inert. Anything partial,
-// mis-shaped or unreadable is a fault, never "absent". The admission flag defaults off: a record with no mode stays on the legacy key.
+// AIR-714 / AIR-716 / ADR 0230. The publication index, its schema probe and the leftover new-mode writer. A proven absence
+// (none of the 0057 objects, no pub_mode column, the three carriers present) is inert, including after the AIR-800 DROP
+// (migration 0087, version 87). Anything partial, mis-shaped or unreadable is a fault, never "absent". AIR-799: live
+// admission is retired after C2. publicationAdmits and discoveryNewMode are always false; a leftover EVENTS_PUBLICATION
+// value selects no events/pub routing. commitPublishedPayload remains only for an already-stamped pub:2 leftover identity.
 export const PUBLICATION_SCHEMA_VERSION=57;
 export const PUBLICATION_TABLE='event_publication';
 export const PUB_MODE_TABLES=Object.freeze(['letterboxd_slot','canonical_producer_outcome','catalog_enrichment_tick']);
@@ -89,7 +91,12 @@ export function publicationSchemaVerdict(row){
  if(!Number.isInteger(Number(row.reserved)))return 'invalid';
  const version=Number(row.version),reserved=Number(row.reserved);
  const carriersAreTables=PUB_MODE_TABLES.every(name=>row[name+'_kind']==='table'&&Number(row[name+'_cols'])>0);
- if(version<PUBLICATION_SCHEMA_VERSION)return reserved===0&&carriersAreTables&&PUB_MODE_TABLES.every(name=>pubMode(row,name)==='missing')?'absent':'invalid';
+ const pubModesMissing=PUB_MODE_TABLES.every(name=>pubMode(row,name)==='missing');
+ const objectsGone=!row.table_sql&&!row.index_sql&&PUBLICATION_TRIGGERS.every(name=>!row[name+'_sql']);
+ // AIR-800: a complete DROP (version 87, or any later version with zero reserved 0057 objects) is the same
+ // proven absence as a database that never installed 0057. A partial drop stays invalid.
+ if(reserved===0&&carriersAreTables&&pubModesMissing&&objectsGone)return 'absent';
+ if(version<PUBLICATION_SCHEMA_VERSION)return 'invalid';
  if(reserved!==PUBLICATION_RESERVED.length||!carriersAreTables)return 'invalid';
  if(publicationNorm(row.table_sql)!==PUBLICATION_TABLE_SQL||publicationNorm(row.index_sql)!==PUBLICATION_INDEX_SQL)return 'invalid';
  for(const name of PUBLICATION_TRIGGERS){
@@ -194,9 +201,8 @@ export async function commitPublishedPayload(env,event,{allowReplace=false,repla
  return 'written';
 }
 
-// AIR-716. `EVENTS_PUBLICATION` admits every type except Discovery. Discovery's mode is the append-only hour-interval list in the
-// same value (`on:YYYYMMDDTHH-YYYYMMDDTHH,YYYYMMDDTHH-` or `off:` with the same list). Absent, empty and `off` admit nothing.
-// A value that is not that grammar throws: callers fail closed and do not guess a key family.
+// AIR-716 grammar, kept so a leftover Cloudflare value can be shown and a dormant drain pin can be checked.
+// AIR-799: the flag admits nothing. `publicationAdmits` / `discoveryNewMode` / `admittedPubMode` are inert.
 const HOUR_KEY=/^\d{8}T\d{2}$/;
 export function publicationConfig(env){
  const raw=env?.EVENTS_PUBLICATION;
@@ -217,12 +223,8 @@ export function publicationConfig(env){
  }
  return {admit:head[1]==='on',intervals};
 }
-export function publicationAdmits(env){return publicationConfig(env).admit;}
-export async function admittedPubMode(env){
- if(!publicationAdmits(env))return null;
- const schema=await readPublicationSchema(env);
- return schema==='active'?2:null;
-}
+export function publicationAdmits(){return false;}
+export async function admittedPubMode(){return null;}
 export function legacyEventKey(event){
  const at=Date.parse(event?.at);
  if(!event?.id||!Number.isFinite(at))return null;
@@ -237,14 +239,14 @@ export function eventObjectKey(event){
  return legacyEventKey(event);
 }
 export function discoveryHourKey(event){
- const match=/^discovery-hour-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})$/.exec(String(event?.id||''));
- return match?match[1]:null;
+ const id=String(event?.id||'');
+ const hour=/^discovery-hour-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})$/.exec(id);
+ if(hour)return hour[1];
+ // A work-episode start (`discovery-work-<generation>-<UTC second>`) follows the same hour-interval admission as the reports of its hour.
+ const work=/^discovery-work-[0-9A-Za-z]{1,12}-(\d{8}T\d{2})\d{4}Z$/.exec(id);
+ return work?work[1]:null;
 }
-export function discoveryNewMode(env,event){
- const hour=discoveryHourKey(event);
- if(!hour)return false;
- return publicationConfig(env).intervals.some(interval=>hour>=interval.from&&(interval.until==null||hour<interval.until));
-}
+export function discoveryNewMode(){return false;}
 export async function indexPublishedEvent(env,event){
  if(Number(event?.pub)!==2)return null;
  const payloadKey=eventObjectKey(event);
@@ -259,122 +261,9 @@ export async function indexPublishedEvent(env,event){
  return recordPublication(env,{id:String(event.id),type:String(event.type),occurredAt:event.at,payloadKey});
 }
 
-// AIR-715 / ADR 0230 decisions 4, 7 and 8. The merged read. Writers do not call this. A proven absence returns null so the caller keeps the
-// legacy page. An active index never falls back to that page: a failed read is `event_publication_unavailable`, and a payload that cannot be
-// read is `event_payload_unreadable` (the cursor does not pass that row). `?after` is the ascending seq catch-up and stops before a bad payload.
-export const FEED_WINDOW=20,FEED_ROUNDS=4;
-const LEGACY_PREFIX='events/items/';
-const feedFault=(code)=>{const error=new Error(code);error.code=code;return error;};
-const feedStamp=value=>{
- const text=String(value??'');
- if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(text))return text;
- if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(text))return text.slice(0,19)+'.000Z';
- return text;
-};
-function compareFeed(a,b){
- if(a.time!==b.time)return a.time<b.time?1:-1;
- if(a.kind!==b.kind)return a.kind==='index'?-1:1;
- if(a.kind==='index')return b.seq-a.seq;
- return a.key<b.key?-1:a.key>b.key?1:0;
-}
-const safeAgainst=(item,other,otherDone)=>!other.length?otherDone:compareFeed(item,other[other.length-1])<=0;
-export function encodeFeedCursor(state){
- const json=JSON.stringify({s:state.s??null,l:state.l??null});
- const bytes=new TextEncoder().encode(json);
- let binary='';
- for(const byte of bytes)binary+=String.fromCharCode(byte);
- return btoa(binary).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
-}
-export function decodeFeedCursor(cursor){
- if(cursor==null||cursor==='')return {s:null,l:null};
- let text;
- try{
-  const padded=String(cursor).replace(/-/g,'+').replace(/_/g,'/');
-  const binary=atob(padded+'==='.slice((padded.length+3)%4));
-  const bytes=Uint8Array.from(binary,char=>char.charCodeAt(0));
-  text=new TextDecoder().decode(bytes);
- }catch{throw feedFault('invalid_cursor');}
- let parsed;
- try{parsed=JSON.parse(text);}catch{throw feedFault('invalid_cursor');}
- const seq=parsed?.s;
- const key=parsed?.l;
- if(!(seq===null||Number.isInteger(seq)&&seq>=0)||!(key===null||typeof key==='string'&&key.startsWith(LEGACY_PREFIX)&&key.length<=220)||parsed.s===undefined||parsed.l===undefined)throw feedFault('invalid_cursor');
- return {s:seq,l:key};
-}
-function publicationSession(env){
- const db=env?.DB;
- if(!db)throw feedFault('event_publication_unavailable');
- if(typeof db.withSession!=='function')return db;
- try{return db.withSession('first-primary');}catch{throw feedFault('event_publication_unavailable');}
-}
-async function selectAll(db,sql,binds=[]){
- let result;
- try{result=await db.prepare(sql).bind(...binds).all();}catch{throw feedFault('event_publication_unavailable');}
- if(!result||result.success===false||result.error||!Array.isArray(result.results))throw feedFault('event_publication_unavailable');
- return result.results;
-}
-async function selectHead(db){
- const rows=await selectAll(db,'SELECT MAX(seq) AS head_seq FROM event_publication');
- const seq=rows[0]?.head_seq;
- return seq==null?null:Number(seq);
-}
-async function fetchIndex(db,before,head){
- if(head==null)return [];
- const binds=[head],where=['seq <= ?'];
- if(before!=null){where.push('seq < ?');binds.push(before);}
- return selectAll(db,'SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication WHERE '+where.join(' AND ')+' ORDER BY seq DESC LIMIT '+FEED_WINDOW,binds);
-}
-async function fetchAfter(db,after,head){
- if(head==null)return [];
- return selectAll(db,'SELECT seq, id, type, occurred_at, published_at, payload_key FROM event_publication WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT '+FEED_WINDOW,[after,head]);
-}
-async function indexedIds(db,ids,head){
- if(!ids.length||head==null)return new Set();
- const rows=await selectAll(db,'SELECT id FROM event_publication WHERE seq <= ? AND id IN ('+ids.map(()=>'?').join(',')+')',[head,...ids]);
- return new Set(rows.map(row=>String(row.id)));
-}
-async function readStoredEvent(env,key){
- try{
-  const object=await env.BUCKET.get(key);
-  if(!object)return null;
-  const event=typeof object.json==='function'?await object.json():JSON.parse(await object.text());
-  return event&&typeof event==='object'&&!Array.isArray(event)?event:null;
- }catch{return null;}
-}
-function indexItem(row){
- return {kind:'index',seq:Number(row.seq),id:String(row.id),type:String(row.type),time:feedStamp(row.published_at),occurredAt:String(row.occurred_at),key:String(row.payload_key)};
-}
-function indexedEvent(event,item){
- if(!event||String(event.id)!==item.id||String(event.type)!==item.type)return null;
- return {...event,at:item.time,occurredAt:event.at,seq:item.seq};
-}
-function legacyCandidate(key){
- const match=/^events\/items\/(\d{13})-([A-Za-z0-9_.:-]{1,160})\.json$/.exec(String(key||''));
- if(!match)return {kind:'legacy',key:String(key||''),id:'',time:'',unreadable:true};
- const ms=9999999999999-Number(match[1]);
- if(!Number.isFinite(ms))return {kind:'legacy',key:String(key),id:match[2],time:'',unreadable:true};
- return {kind:'legacy',key:String(key),id:match[2],time:new Date(ms).toISOString(),unreadable:false};
-}
-async function listLegacy(env,afterKey){
- try{
-  return await env.BUCKET.list({prefix:LEGACY_PREFIX,limit:FEED_WINDOW,...(afterKey?{startAfter:afterKey}:{})});
- }catch{throw feedFault('event_publication_unavailable');}
-}
-function shapePage(events,shape){
- const list=events.filter(Boolean);
- if(typeof shape==='function')shape(list);
- return list;
-}
-async function readAfterPage(db,env,after,shape){
- const head=await selectHead(db),rows=await fetchAfter(db,after,head),events=[];
- for(const row of rows){
-  const item=indexItem(row);
-  const event=indexedEvent(await readStoredEvent(env,item.key),item);
-  if(!event)return {events:shapePage(events,shape),cursor:null,head:{seq:head},incomplete:true};
-  events.push(event);
- }
- return {events:shapePage(events,shape),cursor:null,head:{seq:head},incomplete:false};
-}
+// AIR-797 / ADR 0240 decision 10: the merged two-stream GET (`readMergedEventPage`, the `{s,l}` cursor,
+// `events/items/` listing and the R2 payload GET) is retired. AIR-799: new admission never writes
+// `event_publication` or `events/pub/`; leftover rows and objects are evidence. GET /api/events is D1-only.
 export async function readRemovalPublicationRow(env,id){
  if(!env?.DB)return null;
  let verdict;
@@ -396,97 +285,57 @@ export async function recentWatchlistPayloadKeys(env){
   return result.results.filter(row=>row&&row.id!=null&&typeof row.payload_key==='string').map(row=>({id:String(row.id),type:String(row.type),payload_key:row.payload_key}));
  }catch{return [];}
 }
-export async function readMergedEventPage(env,{cursor=null,after=null,shape=null}={}){
- if(!env?.DB)throw feedFault('event_publication_unavailable');
- const db=publicationSession(env);
- let verdict;
- try{verdict=await readPublicationSchema({DB:db});}catch(error){
-  if(error?.code==='event_publication_schema_unreadable'||error?.code==='event_publication_schema_invalid')throw feedFault('event_publication_unavailable');
-  throw error;
- }
- if(verdict!=='active')return null;
- if(after!=null&&after!==''){
-  if(!/^\d+$/.test(String(after))||Number(after)>Number.MAX_SAFE_INTEGER)throw feedFault('invalid_cursor');
-  return readAfterPage(db,env,Number(after),shape);
- }
- const state=decodeFeedCursor(cursor);
- let indexBefore=state.s,legacyAfter=state.l,indexDone=false,legacyDone=false,extend=null;
- let indexBuf=[],legacyBuf=[],emitted=[],rounds=0;
- const head=await selectHead(db);
- const startLegacy=state.l;
- let consumedSeq=false;
- while(emitted.length<FEED_WINDOW&&rounds<FEED_ROUNDS){
-  rounds++;
-  if(extend==='index'||!indexBuf.length&&!indexDone){
-   const rows=await fetchIndex(db,indexBefore,head);
-   if(rows.length<FEED_WINDOW)indexDone=true;
-   if(rows.length)indexBefore=Number(rows[rows.length-1].seq);
-   const items=rows.map(indexItem);
-   if(extend==='index')indexBuf.push(...items);else indexBuf=items;
-   extend=null;
-  }
-  if(extend==='legacy'||!legacyBuf.length&&!legacyDone){
-   const page=await listLegacy(env,legacyAfter);
-   const objects=page?.objects||[];
-   if(page?.truncated!==true)legacyDone=true;
-   const items=objects.map(object=>legacyCandidate(object.key));
-   if(extend==='legacy')legacyBuf.push(...items);else legacyBuf=items;
-   extend=null;
-  }
-  let bodyGets=0,heldForBudget=false;
-  for(const item of legacyBuf){
-   if(!item.unreadable)continue;
-   if(bodyGets>=FEED_WINDOW)break;
-   const event=await readStoredEvent(env,item.key);
-   bodyGets++;
-   if(!event)throw feedFault('event_payload_unreadable');
-   item.unreadable=false;
-   item.id=event.id==null?'':String(event.id);
-   item.time=feedStamp(event.at);
-   item.event=event;
-  }
-  const known=await indexedIds(db,[...new Set(legacyBuf.map(item=>item.id).filter(id=>id))],head);
-  while(emitted.length<FEED_WINDOW){
-   while(legacyBuf.length&&known.has(legacyBuf[0].id)){legacyAfter=legacyBuf.shift().key;state.l=legacyAfter;}
-   if(legacyBuf[0]?.unreadable)break;
-   const indexHead=indexBuf[0],legacyHead=legacyBuf[0];
-   if(!indexHead&&!legacyHead)break;
-   const pick=!legacyHead?'index':!indexHead?'legacy':compareFeed(indexHead,legacyHead)<=0?'index':'legacy';
-   const item=pick==='index'?indexHead:legacyHead;
-   const other=pick==='index'?legacyBuf:indexBuf;
-   const otherDone=pick==='index'?legacyDone:indexDone;
-   if(!safeAgainst(item,other,otherDone))break;
-   if((pick==='index'||!item.event)&&bodyGets>=FEED_WINDOW){heldForBudget=true;break;}
-   if(pick==='index'){
-    const event=indexedEvent(await readStoredEvent(env,item.key),item);
-    if(!event)throw feedFault('event_payload_unreadable');
-    bodyGets++;
-    emitted.push(event);
-    state.s=item.seq;
-    consumedSeq=true;
-    indexBuf.shift();
-   }else{
-    if(legacyHead.unreadable)throw feedFault('event_payload_unreadable');
-    let event=legacyHead.event;
-    if(!event){event=await readStoredEvent(env,legacyHead.key);bodyGets++;}
-    if(!event)throw feedFault('event_payload_unreadable');
-    emitted.push(event);
-    legacyAfter=legacyHead.key;
-    state.l=legacyHead.key;
-    legacyBuf.shift();
-   }
-  }
-  const done=!indexBuf.length&&!legacyBuf.length&&indexDone&&legacyDone;
-  if(emitted.length>=FEED_WINDOW||done)break;
-  if(legacyBuf[0]&&!safeAgainst(legacyBuf[0],indexBuf,indexDone)&&!indexDone){extend='index';continue;}
-  if(indexBuf[0]&&!safeAgainst(indexBuf[0],legacyBuf,legacyDone)&&!legacyDone){extend='legacy';continue;}
-  if(!indexBuf.length&&!indexDone){extend='index';continue;}
-  if(!legacyBuf.length&&!legacyDone){extend='legacy';continue;}
-  if(heldForBudget)continue;
-  break;
- }
- const exhausted=!indexBuf.length&&!legacyBuf.length&&indexDone&&legacyDone;
- const advanced=consumedSeq||state.l!==startLegacy;
- if(!exhausted&&!advanced&&emitted.length<FEED_WINDOW)throw feedFault('event_publication_unavailable');
- return {events:shapePage(emitted,shape),cursor:exhausted?null:encodeFeedCursor({s:state.s,l:state.l}),head:{seq:head}};
+// AIR-718 / ADR 0230 decision 10. The Monitor's read-only VISIBILITY fact for the publication index: readability, the head `seq` and the number of
+// events still owed to it by the durable D1 outbox carriers in their ACTIVE PENDING state (a prediction row that is `quarantined` or `superseded` is
+// not pending and is not counted: this is not a total of every undelivered event). It is shown, never judged (the rule of `outcomeDelivery`): no state,
+// issue, alert, reminder or Telegram message reads it, and it is a publication status, not a domain outcome (a finished run stays finished while its event waits).
+// Bounded: one schema probe, one head row by primary key and three counts over the pending ranges of carriers that have a pending index
+// (`letterboxd_slot_event_pending`, `canonical_producer_outcome_pending`, `prediction_event_outbox_pending`). The fourth carrier, `catalog_enrichment_tick`, has
+// NO pending index and an undeleted history, so this reader never queries it. Since AIR-927 its per-tick obligation is RETIRED: the catalog read hands `options.catalogTicks`
+// as `{retired:true}`, the carrier is listed in `pending.retired` and is neither counted nor unknown; a legacy `{count, oldestAt}` is still read as a count, and absent or unreadable it is `unknown`. No second scan, counter or
+// sweeper. It never lists or counts R2 objects, writes, repairs or retries. The carriers whose parked event lives in a run record or an R2 checkpoint (EPG and
+// Watchlist runs, Started marks, Ratings runs, catalog posters, taste profile, the Discovery outbox and fault ledgers) are named in `uncounted` and are NOT
+// counted: the answer is a known lower bound, `partial: true`, never a claim that nothing is owed. A carrier whose count cannot be read, or whose aggregate is
+// malformed, is `unknown`, so a number is never invented for it. Facts are typed codes and counts, never payloads, ids or keys.
+export const PUBLICATION_UNCOUNTED_CARRIERS=Object.freeze(['run_record_events','started_mark','catalog_posters','taste_profile','discovery_outbox_and_ledgers']);
+const PENDING_CARRIERS=Object.freeze([
+ ['letterboxd_slot_event',"SELECT COUNT(*) AS n, MIN(e.at) AS oldest FROM letterboxd_slot_event e JOIN letterboxd_slot s ON s.slot_key=e.slot_key WHERE e.status='pending' AND s.pub_mode=2"],
+ ['canonical_producer_outcome',"SELECT COUNT(*) AS n, MIN(at) AS oldest FROM canonical_producer_outcome WHERE state='pending' AND pub_mode=2"],
+ ['prediction_event_outbox',"SELECT COUNT(*) AS n, MIN(since) AS oldest FROM prediction_event_outbox WHERE state='pending' AND journal_key LIKE 'events/pub/%'"],
+]);
+export const PUBLICATION_MONITOR_SQL=Object.freeze(Object.fromEntries(PENDING_CARRIERS));
+export const PUBLICATION_CARRIER_NAMES=Object.freeze(['letterboxd_slot_event','canonical_producer_outcome','catalog_enrichment_tick','prediction_event_outbox']);
+const monitorTime=value=>typeof value==='string'&&Number.isFinite(Date.parse(value))?new Date(Date.parse(value)).toISOString():null;
+// Only a non-negative integer number or a non-blank digit string is a count. `Number(null)`, `Number([])`, `Number(' ')` and `Number(false)` are 0 and must never become a known zero.
+const validCount=value=>(typeof value==='number'&&Number.isInteger(value)&&value>=0)||(typeof value==='string'&&/^\d+$/.test(value.trim()));
+function monitorAdmission(){
+ return 'off';
+}
+export async function readPublicationMonitorFacts(env,{catalogTicks=undefined}={}){
+ const admission=monitorAdmission(env);
+ if(!env?.DB)return {active:null,readable:false,reason:'event_publication_no_database',admission};
+ let schema;
+ try{schema=await readPublicationSchema(env);}catch(error){return {active:null,readable:false,reason:error?.code||'event_publication_schema_unreadable',admission};}
+ if(schema==='absent')return {active:false,readable:true,admission,head:null,pending:null,partial:false,uncounted:[]};
+ let head;
+ try{head=await env.DB.prepare("SELECT seq, published_at FROM event_publication ORDER BY seq DESC LIMIT 1").first();}
+ catch{return {active:true,readable:false,reason:'event_publication_head_unreadable',admission};}
+ if(head&&!validCount(head.seq))return {active:true,readable:false,reason:'event_publication_head_unreadable',admission};
+ const counted=await Promise.all(PENDING_CARRIERS.map(async([name,statement])=>{
+  try{const row=await env.DB.prepare(statement).first();return validCount(row?.n)?{name,count:Number(row.n),oldestAt:monitorTime(row.oldest)}:{name,count:null,oldestAt:null};}
+  catch{return {name,count:null,oldestAt:null};}
+ }));
+ // AIR-927: the tick carrier is RETIRED when the catalog read says so: it is neither counted nor unknown, it is named in `pending.retired` so it can never read as a delivered zero.
+ const retired=catalogTicks&&typeof catalogTicks==='object'&&catalogTicks.retired===true;
+ if(!retired)counted.push(catalogTicks&&typeof catalogTicks==='object'&&validCount(catalogTicks.count)
+  ?{name:'catalog_enrichment_tick',count:Number(catalogTicks.count),oldestAt:monitorTime(catalogTicks.oldestAt)}
+  :{name:'catalog_enrichment_tick',count:null,oldestAt:null});
+ counted.sort((a,b)=>PUBLICATION_CARRIER_NAMES.indexOf(a.name)-PUBLICATION_CARRIER_NAMES.indexOf(b.name));
+ const known=counted.filter(item=>item.count!==null),unknown=counted.filter(item=>item.count===null).map(item=>item.name);
+ const oldest=known.filter(item=>item.count>0&&item.oldestAt).map(item=>item.oldestAt).sort()[0]||null;
+ return {active:true,readable:true,admission,
+  head:head?{seq:Number(head.seq),publishedAt:monitorTime(head.published_at)}:{seq:0,publishedAt:null},
+  pending:{known:known.reduce((sum,item)=>sum+item.count,0),oldestAt:oldest,byCarrier:Object.fromEntries(known.map(item=>[item.name,item.count])),unknown,...(retired?{retired:['catalog_enrichment_tick']}:{})},
+  // `partial` is always true while an uncounted carrier exists: `pending.known` is then a lower bound, not the whole debt.
+  partial:true,uncounted:[...PUBLICATION_UNCOUNTED_CARRIERS]};
 }

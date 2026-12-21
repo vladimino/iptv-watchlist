@@ -28,6 +28,7 @@ const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:'PRAGM
 const files=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'template.sqlite');
 sqlite(template,files.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"
  +"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');"
@@ -282,7 +283,7 @@ await refusal(file=>sqlite(file,"UPDATE film_external_id SET trusted=0 WHERE sch
  const none=fresh();const r=await recheck(none);assert.deepEqual([r.out.outcome,r.out.reason],['admission_conflict','lid_only_film_missing']);
 }
 // every non-admitting state of the check is a terminal outcome with no canonical write; transport states are not terminal
-for(const [state,outcome] of [['tmdb_none','still_none'],['tmdb_tv','tmdb_tv'],['tmdb_unreadable','tmdb_unreadable'],['tmdb_missing','tmdb_missing'],['tmdb_disagrees','tmdb_disagrees'],['tmdb_failed','tmdb_failed'],['page_not_read','page_not_read'],['page_refused','page_refused']])
+for(const [state,outcome] of [['tmdb_none','still_none'],['tmdb_tv','tmdb_tv'],['page_tv','tmdb_tv'],['tmdb_unreadable','tmdb_unreadable'],['tmdb_missing','tmdb_missing'],['tmdb_disagrees','tmdb_disagrees'],['tmdb_failed','tmdb_failed'],['page_not_read','page_not_read'],['page_refused','page_refused']])
  await refusal(null,outcome,{answer:{ok:true,state}});
 {
  const file=fresh();await mint(file);await assert.rejects(()=>recheck(file,{answer:{ok:true,state:'surprise'}}),code('film_person_invalid'));

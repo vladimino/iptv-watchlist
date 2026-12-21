@@ -3,8 +3,9 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
-const app = fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
+const app = scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/app.js', 'utf8').replace(/init\(\);\s*$/, '');
 function harness() {
   const requests = [];
   let script = [], responder = null;
@@ -72,11 +73,12 @@ const ids = list => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map
   assert.equal(await live.loadEvents(false, {quiet: true}), true);
   vm.runInContext('toastPending=["gap-v56"];eventCursor="v56";', live);
   requests.length = 0;
+  // All-indexed first page does not start a legacy gap. The owed `gap-v56` still rebases onto merged-1.
   setScript([
     {status: 400},
     {events: [indexed(2)], cursor: 'merged-1', head: {seq: 2}},
-    {events: [ev('missed-legacy', 2e5), ev('boundary', 1e5)], cursor: null, head: {seq: 2}},
     {status: 400},
+    {events: [ev('missed-legacy', 2e5), ev('boundary', 1e5)], cursor: null, head: {seq: 2}},
     {events: [indexed(2)], head: {seq: 2}}
   ]);
   assert.equal(await live.loadEvents(true, {quiet: true}), true);
@@ -133,19 +135,26 @@ const ids = list => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map
   assert.equal(announced.join(), ['A1', 'A10', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8', 'A9', 'M1', 'M2', 'M3'].sort().join(), 'each id once, B and the archive never announced');
 }
 
-// A seen indexed-only first page must not hide new legacy rows below it.
+// D1: a seen all-indexed first page is not a legacy gap. Imported archive below it is silent; a new live seq is announced via ?after=.
 {
-  const {live, setScript} = harness();
+  const {live, requests, setScript} = harness();
   setScript([{events: [ev('i1', 5e6, {seq: 1}), ev('B', 1e5)], cursor: null, head: {seq: 1}}]);
   assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  requests.length = 0;
   setScript([{events: [ev('i1', 5e6, {seq: 1})], cursor: 'c2', head: {seq: 1}}, {events: [ev('Lnew', 4e6), ev('B', 1e5)], cursor: null, head: {seq: 1}}]);
   assert.equal(await live.loadEvents(false, {quiet: true}), true);
-  const announced = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live);
-  assert.equal(announced.join(), 'Lnew');
+  let announced = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live);
+  assert.equal(announced.join(), '', 'archive below an indexed prefix is not toasted');
+  assert.equal(requests.length, 1, 'no cursor walk into archive');
+  requests.length = 0;
+  setScript([{events: [ev('i2', 6e6, {seq: 2}), ev('i1', 5e6, {seq: 1})], cursor: 'c2', head: {seq: 2}}, {events: [ev('i2', 6e6, {seq: 2})], head: {seq: 2}}]);
+  assert.equal(await live.loadEvents(false, {quiet: true}), true);
+  announced = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live);
+  assert.equal(announced.join(), 'i2');
+  assert.ok(requests.includes('/api/events?after=1'));
 }
 
-// One refresh has five requests for two streams. A long indexed-only prefix on an unchanged feed must not make the legacy scan restart ahead of its own continuation,
-// and neither it nor the seq catch-up may starve the other: both finish over a few refreshes, every seq once, no archive toast.
+// One refresh has five requests. A long indexed-only D1 prefix uses seq catch-up only: imported archive below it is not a toast gap, every new seq once, no archive toast.
 {
   const {live, requests, setResponder} = harness();
   const row = n => ev('s' + n, 4e6 + n * 1e3, {seq: n});
@@ -181,12 +190,11 @@ const ids = list => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map
   }
   assert.ok(per.every(n => n <= 5), 'five-request total per refresh: ' + per.join());
   assert.equal(vm.runInContext('toastSeq', live), 120, 'seq catch-up completed');
-  assert.equal(vm.runInContext('toastPending.join()', live), '', 'legacy continuation completed');
+  assert.equal(vm.runInContext('toastPending.join()', live), '', 'no archive gap was opened');
   const announced = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live);
-  assert.equal(announced.length, 120, 'seq 2..120 and Lnew once each');
-  assert.equal(new Set(announced).size, 120);
-  assert.ok(announced.includes('Lnew') && !announced.includes('B') && !announced.includes('s1'));
-  // A stable first cursor and head do not prove the legacy rows below the indexed prefix are unchanged: a late legacy row between the prefix and B is still announced, once.
+  assert.equal(announced.length, 119, 'seq 2..120 once each, imported archive silent');
+  assert.equal(new Set(announced).size, 119);
+  assert.ok(!announced.includes('Lnew') && !announced.includes('B') && !announced.includes('s1'));
   feed['/api/events?cursor=c5'] = {...pageOf(20, 2, null, [ev('Lnew2', 3.5e6), ev('Lnew', 3e6), ev('B', 1e5)])};
   const late = [];
   for (let i = 0; i < 4; i++) {
@@ -196,9 +204,9 @@ const ids = list => [...list.innerHTML.matchAll(/data-event-id="([^"]+)"/g)].map
   }
   assert.ok(late.every(n => n <= 5), 'bounded re-probe: ' + late.join());
   const after = vm.runInContext('[...toastActive.keys(),...toastQueue.map(e=>e.id)]', live);
-  assert.equal(after.length, 121, 'Lnew2 announced exactly once, nothing replayed');
-  assert.equal(new Set(after).size, 121);
-  assert.ok(after.includes('Lnew2') && !after.includes('B') && !after.includes('s1'));
+  assert.equal(after.length, 119, 'late archive below the indexed prefix stays silent');
+  assert.equal(new Set(after).size, 119);
+  assert.ok(!after.includes('Lnew2') && !after.includes('B') && !after.includes('s1'));
   assert.equal(vm.runInContext('toastSeq', live), 120);
 }
 

@@ -17,9 +17,13 @@ import {database,failed,many,one,readAuthority} from './film-person-authority.js
 import {fenced} from './canonical-mutations.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {LIVE_STATES,NO_STRIKE,ORIGINS,PRODUCER_PLAN_VERSION,TERMINAL_STATES,canTransition,keyOfRow,mintDictionaryVersion,resumeDecision} from './canonical-producer-run.js';
-import {fenceStatements} from './canonical-producer-fence.js';
+import {fenceStatements,recordLeaseRenewal} from './canonical-producer-fence.js';
 import {completeChainStatements,leaseRenewStatements,passedOutcomeStatements,readChain} from './canonical-producer-chain.js';
 
+// A selection that already holds a live film_facts unit of the run (alias `a` carries tmdb_id; binds the run key).
+export const LIVE_FILM_FACTS_UNIT_CLAUSE=" AND NOT EXISTS (SELECT 1 FROM canonical_producer_unit_result u WHERE u.origin='epg' AND u.run_key=? AND u.kind='film_facts' AND u.unit_id='film:'||'tmdb:'||a.tmdb_id AND u.state IN ('open','refused_permanent','refused_recoverable'))";
+// The retirement witness of a transferred owed unit: asserted inside the terminal settle batch of the OLD unit, it proves a successor film_facts unit of the target is durably held by the given (current) run.
+export const successorCoverageGuard=(runKey,unitId)=>({sql:"EXISTS (SELECT 1 FROM canonical_producer_unit_result WHERE origin='epg' AND run_key=? AND kind='film_facts' AND unit_id=? AND state IN ('open','refused_permanent','refused_recoverable','settled'))",params:[runKey,unitId]});
 export const SLICE_STATEMENT_CAP=48;
 export const DUE_LIMIT_MAX=50;
 const {assertSql,FENCE}=fenced;
@@ -39,7 +43,8 @@ function producerExtras(env,gate,{at,renew=false,complete=false,ownerOnly=false}
  if(renew&&f.kind==='chain'&&Number.isInteger(f.revision)){
   out.push(...leaseRenewStatements(f,at,undefined,f.revision+bump));
   bump+=1;
- }
+  f._pendingRenewAtMs=Date.parse(at);
+ }else f._pendingRenewAtMs=0;
  if(complete&&f.kind==='chain'&&Number.isInteger(f.revision)){
   out.push(...completeChainStatements(f,at,f.revision+bump));
   bump+=1;
@@ -51,7 +56,9 @@ function confirmFence(env){
  const f=env?.producerFence;
  const n=Number(f?._pendingBump||0);
  if(f&&n&&Number.isInteger(f.revision))f.revision+=n;
- if(f)f._pendingBump=0;
+ // ADR 0238 2.6: the acknowledged renewal's build time is the lease anchor (the stored lease is that time plus CHAIN_LEASE_MS).
+ if(f&&n&&Number(f._pendingRenewAtMs)>0)recordLeaseRenewal(f,f._pendingRenewAtMs);
+ if(f){f._pendingBump=0;f._pendingRenewAtMs=0;}
 }
 async function restoreFence(env){
  const f=env?.producerFence;
@@ -118,14 +125,21 @@ export async function latestDictionaryRun(env){
 export async function liveResult(env,{origin,runKey,kind,unitId}){
  return (await one(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND kind=? AND unit_id=? AND state IN ('+LIVE_STATES.map(()=>'?').join(',')+')',[origin,runKey,kind,unitId,...LIVE_STATES]))||null;
 }
+// Any state of one exact unit key, including pass_no. A lost settle reply reads this attempt, not another pass of the same film.
+export async function readResult(env,{origin,runKey,passNo,kind,unitId}){
+ if(!ORIGINS.includes(origin)||typeof runKey!=='string'||!Number.isInteger(passNo)||typeof kind!=='string'||typeof unitId!=='string')throw invalid();
+ return (await one(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND pass_no=? AND kind=? AND unit_id=?',[origin,runKey,passNo,kind,unitId]))||null;
+}
 // The due LIVE results the retry pass may take: owner `unit`, state open or recoverable, next_attempt_at <= now, ordered by next_attempt_at then key. At most DUE_LIMIT_MAX. Read-only.
 // `origin` (S4-4, optional) restricts the selection to ONE origin in SQL, BEFORE the limit: a caller that handles one origin never has its bounded budget filled by rows of the other.
-export async function dueResults(env,{now,limit=DUE_LIMIT_MAX,origin}={}){
+export async function dueResults(env,{now,limit=DUE_LIMIT_MAX,origin,after=null}={}){
  if(typeof now!=='string'||!Number.isFinite(Date.parse(now))||(origin!==undefined&&!ORIGINS.includes(origin)))throw invalid();
+ if(after!==null&&(!plain(after)||typeof after.next_attempt_at!=='string'||!ORIGINS.includes(after.origin)||typeof after.run_key!=='string'||!Number.isInteger(after.pass_no)||typeof after.kind!=='string'||typeof after.unit_id!=='string'))throw invalid();
  const cap=Math.min(Math.max(Number(limit)||1,1),DUE_LIMIT_MAX);
  try{
   // ADR 0228 D8/D14: film_identity is owned by identity repair, which Stage 0 does not run. The general retry never takes those rows.
-  return await many(database(env),"SELECT "+RESULT_COLUMNS+" FROM canonical_producer_unit_result WHERE retry_owner='unit'"+(origin?' AND origin=?':'')+" AND kind<>'film_identity' AND state IN ('open','refused_recoverable') AND next_attempt_at<=? ORDER BY next_attempt_at,origin,run_key,pass_no,kind,unit_id LIMIT ?",[...(origin?[origin]:[]),now,cap]);
+  // `after` is the last key of the previous page, in the same order as the ORDER BY, so a full page of rows this caller skips cannot hide the next one.
+  return await many(database(env),"SELECT "+RESULT_COLUMNS+" FROM canonical_producer_unit_result WHERE retry_owner='unit'"+(origin?' AND origin=?':'')+" AND kind<>'film_identity' AND state IN ('open','refused_recoverable') AND next_attempt_at<=?"+(after?' AND (next_attempt_at,origin,run_key,pass_no,kind,unit_id)>(?,?,?,?,?,?)':'')+' ORDER BY next_attempt_at,origin,run_key,pass_no,kind,unit_id LIMIT ?',[...(origin?[origin]:[]),now,...(after?[after.next_attempt_at,after.origin,after.run_key,after.pass_no,after.kind,after.unit_id]:[]),cap]);
  }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
 }
 
@@ -208,6 +222,13 @@ export async function liveRunResults(env,{origin,runKey,after=null,limit=200}={}
  }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
 }
 // S4-4: the number of LIVE membership-affecting results (kind `film_facts`, origin `epg`, any run): the third input of `canonicalFreshness` and the `open_at_completion` of a pass. Read-only.
+export async function liveRunFilmFactsCount(env,{runKey}={}){
+ if(typeof runKey!=='string'||!runKey)throw invalid();
+ try{
+  const row=await one(database(env),"SELECT COUNT(*) AS n FROM canonical_producer_unit_result WHERE origin='epg' AND run_key=? AND kind='film_facts' AND state IN ("+LIVE_IN+')',[runKey,...LIVE_STATES]);
+  return Number(row?.n??0);
+ }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
+}
 export async function liveMembershipCount(env){
  try{
   const row=await one(database(env),"SELECT COUNT(*) AS n FROM canonical_producer_unit_result WHERE origin='epg' AND kind='film_facts' AND state IN ("+LIVE_IN+')',[...LIVE_STATES]);
@@ -219,6 +240,13 @@ export async function liveCoverageObligations(env){
  try{
   const row=await one(database(env),'SELECT '+COVERAGE_COUNT+' AS n',[...LIVE_STATES]);
   return countOrNull(row?.n);
+ }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
+}
+// ADR 0266: live film_identity rows of one run (the repair-lite owner). Stage 0 dueResults still skip this kind.
+export async function liveFilmIdentityResults(env,{runKey,limit=200}={}){
+ if(typeof runKey!=='string'||!runKey||!Number.isInteger(limit)||limit<1||limit>500)throw invalid();
+ try{
+  return await many(database(env),'SELECT '+RESULT_COLUMNS+' FROM canonical_producer_unit_result WHERE origin=? AND run_key=? AND kind=? AND state IN ('+LIVE_IN+') ORDER BY pass_no,unit_id LIMIT ?',['epg',runKey,'film_identity',...LIVE_STATES,limit]);
  }catch(error){throw /no such table/i.test(String(error?.message))?failed('producer_store_missing',error):failed('producer_run_unreadable',error);}
 }
 
@@ -301,8 +329,8 @@ function resultStatements(write){
 }
 // THE SLICE COMMIT (decision 5): one batch. run: the stored run row read for this slice; next: {cursor_kind, cursor_id, strike_kind?, strike_id?, strike_digest?, strike_class?, strike_count?} the new cursor and strike columns (the `run` of the `strikeStep`
 // outcomes, folded over the slice); writes: the outputs of `failureWrite` ({insert}|{update}|{supersede,insert}|{none}); counts: {applied, noop, kept, failed}. A slice with no durable outcome is refused (the cursor only advances).
-export async function commitSlice(env,{run,next,writes=[],counts={},at}={}){
- if(!plain(run)||!plain(next)||typeof next.cursor_kind!=='string'||typeof next.cursor_id!=='string'||!Array.isArray(writes)||typeof at!=='string')throw invalid();
+export async function commitSlice(env,{run,next,writes=[],counts={},at,alongside=[]}={}){
+ if(!plain(run)||!plain(next)||typeof next.cursor_kind!=='string'||typeof next.cursor_id!=='string'||!Array.isArray(writes)||!Array.isArray(alongside)||typeof at!=='string')throw invalid();
  const delta={applied:0,noop:0,kept:0,failed:0,...counts};
  for(const value of Object.values(delta))if(!Number.isInteger(value)||value<0)throw invalid();
  const gate=await routeOf(env);
@@ -311,6 +339,10 @@ export async function commitSlice(env,{run,next,writes=[],counts={},at}={}){
  for(const write of writes){
   if(!plain(write))throw invalid();
   for(const statement of resultStatements(write))statements.push(statement);
+ }
+ for(const statement of alongside){
+  if(!Array.isArray(statement)||typeof statement[0]!=='string'||!Array.isArray(statement[1]))throw invalid();
+  statements.push(statement);
  }
  const strike=next.strike_count===undefined?{...NO_STRIKE}:next;
  statements.push(['UPDATE canonical_producer_run SET cursor_kind=?,cursor_id=?,'+STRIKE_SET+',n_applied=n_applied+?,n_noop=n_noop+?,n_kept=n_kept+?,n_failed=n_failed+?,revision=revision+1,updated_at=? WHERE origin=? AND run_key=? AND revision=?',
@@ -328,7 +360,7 @@ export async function commitPassComplete(env,{run,openAtCompletion,at}={}){
  await commit(env,gate,[fence(gate),...producerExtras(env,gate,{at,renew:true,complete:true}),casRun(run),
   ["UPDATE canonical_producer_run SET pass_state='passed',applied_generation=source_generation,open_at_completion=?,completed_at=?,stopped_by=NULL,revision=revision+1,updated_at=? WHERE origin=? AND run_key=? AND revision=?",[openAtCompletion,at,at,run.origin,run.run_key,run.revision]],changesOne(),
   // ADR 0208: the `passed` outcome row LAST, after the chain completion (producerExtras) and this run update with their assertions, so it reads both as written.
-  ...(env?.producerFence?.kind==='chain'?passedOutcomeStatements(env.producerFence,at,typeof admittedPubMode==='function'?await admittedPubMode(env):null):[])],'slice',run);
+  ...(env?.producerFence?.kind==='chain'?passedOutcomeStatements(env.producerFence,at,typeof admittedPubMode==='function'?await admittedPubMode(env):null,env.producerFence.outcomeProvenance===true):[])],'slice',run);
  return {state:'committed',run:await readRun(env,{origin:run.origin,runKey:run.run_key})};
 }
 
@@ -344,12 +376,13 @@ export async function commitStop(env,{run,stoppedBy,at}={}){
 
 // ---- result settle ----
 // The terminal settle of ONE live result, compare-and-set on its state and attempts (a row another path moved is refused, `producer_cas_lost`). state: settled | superseded | abandoned.
-export async function settleResult(env,{row,state,settledBy,at}={}){
+export async function settleResult(env,{row,state,settledBy,at,asserts=[]}={}){
  if(!plain(row)||!TERMINAL_STATES.includes(state)||!canTransition(row.state,state)||typeof settledBy!=='string'||!/^[a-z][a-z_0-9]{0,63}$/.test(settledBy)||typeof at!=='string')throw invalid();
+ if(!Array.isArray(asserts)||asserts.length>12||asserts.some(guard=>!guard||typeof guard.sql!=='string'||!guard.sql||!Array.isArray(guard.params)))throw invalid();
  const gate=await routeOf(env);
  if(!gate.open)return SKIPPED;
  const key=keyOfRow(row);
- await commit(env,gate,[fence(gate),...producerExtras(env,gate,{at}),
+ await commit(env,gate,[fence(gate),...producerExtras(env,gate,{at}),...asserts.map(guard=>[assertSql(guard.sql),guard.params]),
   ["UPDATE canonical_producer_unit_result SET state=?,settled_by=?,settled_at=?,updated_at=?,next_attempt_at=NULL WHERE origin=? AND run_key=? AND pass_no=? AND kind=? AND unit_id=? AND state=? AND attempts=?",[state,settledBy,at,at,key.origin,key.run_key,key.pass_no,key.kind,key.unit_id,row.state,row.attempts]],changesOne()],'cas');
  return {state:'committed'};
 }

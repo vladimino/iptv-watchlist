@@ -15,16 +15,15 @@ const MUTANTS=[
  ["external ids are digested unsorted", "canonical-person-mutation-producer.js", "externalIds.sort((a,b)=>byKey(JSON.stringify([a.scheme,a.value]),JSON.stringify([b.scheme,b.value])));", ""],
  ["a blank role id is accepted", "canonical-person-mutation-producer.js", "!filled(person.roleId)||", ""],
  ["a duplicate external id is accepted", "canonical-person-mutation-producer.js", "if(seenIds.has(key))throw failed('film_person_invalid');", ""],
- ["the unit size is unbounded", "canonical-person-mutation-producer.js", "if(externalIds.length+aliases.length>PERSON_ITEMS_PER_UNIT_MAX)throw failed('film_person_bounded');", ""],
  ["mode existing creates", "canonical-person-mutation-producer.js", "if(content.mode==='existing')return {absent:true", "if(false)return {absent:true"],
- ["a role held by another Person is not refused", "canonical-person-mutation-producer.js", "if(await one(db,'SELECT 1 AS x FROM person WHERE role_id=?',[content.roleId]))throw failed('person_role_collision');", ""],
+ ["a role held by another Person is not refused", "canonical-person-mutation-producer.js", "if(head?.role_taken)throw failed('person_role_collision');", ""],
  ["a stored role id mismatch is not refused", "canonical-person-mutation-producer.js", "if(row.role_id!==content.roleId)throw failed('person_role_collision');", ""],
  ["stored external ids are rewritten", "canonical-person-mutation-producer.js", "content.externalIds.filter(item=>!haveIds.has(", "content.externalIds.filter(item=>true||!haveIds.has("],
  ["a trusted clash is not refused", "canonical-person-mutation-producer.js", "if(item.trusted&&stored.some(", "if(false&&stored.some("],
  ["every alias is missing", "canonical-person-mutation-producer.js", "content.aliases.filter(item=>!haveAliases.has(", "content.aliases.filter(item=>true||!haveAliases.has("],
  ["nothing is ever a no-op", "canonical-person-mutation-producer.js", "const noop=externalIds.length===0&&aliases.length===0;", "const noop=false;"],
  ["the stored contract version is overwritten", "canonical-person-mutation-producer.js", "contractVersion:row.contract_version,externalIds,aliases}", "contractVersion:content.contractVersion,externalIds,aliases}"],
- ["the pre-plan revision is zero", "canonical-person-mutation-producer.js", "const revision=await revisionOf(db,input.id);", "const revision=0;"],
+ ["the pre-plan revision is zero", "canonical-person-mutation-producer.js", "const revision=Number(head?.revision??0);", "const revision=0;"],
  ["the batch does not prove presence", "canonical-person-mutation-producer.js", "presence:plan.action==='create'?'absent':'existing'", "presence:undefined"],
  ["a vanished Person of mode existing is written", "canonical-person-mutation-producer.js", "if(plan.absent)throw failed('film_person_reference');", ""],
  ["a credit-free no-op still writes", "canonical-person-mutation-producer.js", "if(plan.noop)return {id:input.id,revision:plan.revision,already:true};", ""],
@@ -44,19 +43,18 @@ const MUTANTS=[
  ["the apply map has no person_mutation", "canonical-epg-person-producer.js", "[PERSON_MUTATION_OPERATION]:applyPersonMutation}", "}"],
  ["the reconcile has no person_mutation", "canonical-epg-person-producer.js", "  [PERSON_MUTATION_OPERATION,personMutationOperation({replan:personReplan,...clock})],\n", ""],
  ["a Person row mode is dropped", "canonical-epg-person-producer.js", "...(item.mode!==undefined?{mode:item.mode}:{}),", ""],
- ["another Person's trusted id is not refused (update)", "canonical-person-mutation-producer.js", "for(const item of externalIds)if(item.trusted&&stored.some(have=>have.scheme===item.scheme&&have.trusted===1&&have.conflicting===0&&have.value!==item.value))throw failed('identity_collision');\n await assertNoOtherOwner(db,input.id,externalIds);", "for(const item of externalIds)if(item.trusted&&stored.some(have=>have.scheme===item.scheme&&have.trusted===1&&have.conflicting===0&&have.value!==item.value))throw failed('identity_collision');"],
- ["another Person's trusted id is not refused (create)", "canonical-person-mutation-producer.js", "await assertNoOtherOwner(db,input.id,content.externalIds);\n  return", "return"],
- ["a conflicting or untrusted copy counts as an owner", "canonical-person-mutation-producer.js", "if(item.trusted&&await one(db,'SELECT 1 AS x FROM person_external_id WHERE scheme=? AND value=? AND trusted=1 AND conflicting=0 AND person_id<>?'", "if(await one(db,'SELECT 1 AS x FROM person_external_id WHERE scheme=? AND value=? AND person_id<>?'"],
+ ["another Person's trusted id is not refused (update)", "canonical-person-mutation-producer.js", "for(const item of externalIds)if(item.trusted&&stored.some(have=>have.scheme===item.scheme&&have.trusted===1&&have.conflicting===0&&have.value!==item.value))throw failed('identity_collision');\n await assertNoOtherOwner(db,input.id,externalIds,()=>holderOf(env,input.id,externalIds));", "for(const item of externalIds)if(item.trusted&&stored.some(have=>have.scheme===item.scheme&&have.trusted===1&&have.conflicting===0&&have.value!==item.value))throw failed('identity_collision');"],
+ ["another Person's trusted id is not refused (create)", "canonical-person-mutation-producer.js", "await assertNoOtherOwner(db,input.id,content.externalIds,()=>holderOf(env,input.id,content.externalIds));\n  return", "return"],
+ ["a conflicting or untrusted copy counts as an owner", "canonical-person-mutation-producer.js", "if(item.trusted&&await one(db,'SELECT 1 AS x FROM person_external_id e WHERE e.scheme=? AND e.value=? AND e.trusted=1 AND e.conflicting=0 AND e.person_id<>?'", "if(await one(db,'SELECT 1 AS x FROM person_external_id e WHERE e.scheme=? AND e.value=? AND e.person_id<>?'"],
  ["the write does not ask for the trusted-owner proof", "canonical-person-mutation-producer.js", "uniqueTrusted:true,", ""],
  ["the writer does not prove the trusted owner", "canonical-mutations.js", "if(input.uniqueTrusted===true){", "if(false){"],
  ["the writer accepts any uniqueTrusted", "canonical-mutations.js", "if(input.uniqueTrusted!==undefined&&input.uniqueTrusted!==true)throw failed('film_person_invalid');", ""],
  ["a duplicate Person row is accepted by the wrapper", "canonical-epg-person-producer.js", "if(seenRows.has(item.id))throw failed('film_person_invalid');", ""],
  ["a Person row shares the Person id set", "canonical-epg-person-producer.js", "if(seenRows.has(item.id))throw failed('film_person_invalid');\n   seenRows.add(item.id);", "if(seen.has(item.id))throw failed('film_person_invalid');\n   seen.add(item.id);"],
- ["a bounded Person row is not a per-unit refusal", "canonical-epg-person-producer.js", "if(error?.code!=='film_person_invalid'&&error?.code!=='film_person_bounded')throw error;code=error.code;", "if(error?.code!=='film_person_invalid')throw error;code=error.code;"],
  ["the wrapper drops the Person rows", "canonical-epg-person-producer.js", "personRows:keepRows});", "});"],
  ["a refused Person row is kept in the plan", "canonical-epg-person-producer.js", "if(code){refused.push({kind:PERSON_MUTATION_OPERATION,id:item.id,code,source:source(item)});continue;}", "if(code){refused.push({kind:PERSON_MUTATION_OPERATION,id:item.id,code,source:source(item)});}"],
- ["person_mutation is not a cursor kind", "canonical-producer-run.js", "person_mutation:2,person_state:3,film_credits:4}", "person_state:3,film_credits:4}"],
- ["person_mutation ranks after person_state", "canonical-producer-run.js", "person_mutation:2,person_state:3,film_credits:4}", "person_mutation:3.5,person_state:3,film_credits:4}"]
+ ["person_mutation is not a cursor kind", "canonical-producer-run.js", "person_mutation:2,person_state:3,film_credits:4,film_identity:5}", "person_state:3,film_credits:4,film_identity:5}"],
+ ["person_mutation ranks after person_state", "canonical-producer-run.js", "person_mutation:2,person_state:3,film_credits:4,film_identity:5}", "person_mutation:3.5,person_state:3,film_credits:4,film_identity:5}"]
 ];
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'person-mutation-mutants-'));
 try{
@@ -67,6 +65,7 @@ try{
  const template=path.join(dir,'template.sqlite');
  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+ sqliteSync(['-bail',template],{input:"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",encoding:'utf8'});
  const run=(env)=>new Promise(resolve=>{
   const child=spawn(process.execPath,['tests/canonical-person-mutation-producer.mjs'],{env:{...process.env,EPG_TEMPLATE:template,...env},stdio:['ignore','ignore','pipe']});
   let err='';child.stderr.on('data',chunk=>{err+=chunk;});

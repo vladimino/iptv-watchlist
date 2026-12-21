@@ -30,6 +30,8 @@ function database({owner='d1'}={}){
  fs.copyFileSync(template,file);
  exec(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;"+BASELINE);
  if(owner==='d1')exec(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+ // These suites pin the legacy (v1) reconciler and writer behaviour, which is exactly what an absent 0060 schema keeps (AIR-877 S4 stage 1); the maintained index path is covered by film-localization-reconciler-index.mjs.
+ exec(file,'ALTER TABLE film_search_term RENAME TO hidden_film_search_term;ALTER TABLE film_search_sort RENAME TO hidden_film_search_sort');
  return file;
 }
 const q=value=>value==null?'NULL':"'"+String(value).replace(/'/g,"''")+"'";
@@ -296,7 +298,8 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
 
  // the NEXT Film fails to read after the first committed: the first pre-image is not lost
  const file4=database();staleFilm(file4,'film:tmdb:1','1');staleFilm(file4,'film:tmdb:2','2');
- const db4=d1Standin(file4,{onQuery:async text=>{if(/FROM film WHERE id='film:tmdb:2'/.test(text))throw new Error('D1_ERROR: boom');}});
+ const boom4=text=>{if(/FROM film WHERE id='film:tmdb:2'/.test(text))throw new Error('D1_ERROR: boom');};
+ const db4=d1Standin(file4,{onQuery:async text=>boom4(text),onBatch:async statements=>{for(const item of statements)boom4(item.text);}});
  const p4=memory();
  const part=await R.applyLocalizationReconcile({DB:db4},{runId:'part',checkpoint:p4,now:clock});
  assert.deepEqual([part.written.map(x=>x.id),part.cursor,part.failedId,part.error.code,part.uncertain.length],[['film:tmdb:1'],'film:tmdb:1','film:tmdb:2','film_person_unavailable',0],'the committed Film keeps its intent and the failed Film is the resume point');
@@ -321,7 +324,8 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  assert.equal(revision(file6),1);
  // a failure on Film 2 of a three-Film FINAL page still reports a continuation; the examined count keeps the refused-record Film
  const file7=database();for(const [i,id] of ['film:tmdb:1','film:tmdb:2','film:tmdb:3'].entries())staleFilm(file7,id,String(i+1));
- const db7=d1Standin(file7,{onQuery:async text=>{if(/FROM film WHERE id='film:tmdb:2'/.test(text))throw new Error('D1_ERROR: boom');}});
+ const boom7=text=>{if(/FROM film WHERE id='film:tmdb:2'/.test(text))throw new Error('D1_ERROR: boom');};
+ const db7=d1Standin(file7,{onQuery:async text=>boom7(text),onBatch:async statements=>{for(const item of statements)boom7(item.text);}});
  const last=await R.applyLocalizationReconcile({DB:db7},{runId:'final',checkpoint:memory(),limit:5,now:clock});
  assert.deepEqual([last.written.map(x=>x.id),last.cursor,last.failedId,last.hasMore,last.stopped],[['film:tmdb:1'],'film:tmdb:1','film:tmdb:2',true,'film_person_unavailable'],'Film 3 is unexamined, so the page is not final');
  const file8=database();staleFilm(file8,FID,'1656');
@@ -444,12 +448,9 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
   for(const file of walk(dir))if(!file.endsWith('src/film-localization-reconciler.js')&&/\.(js|mjs|yml|yaml|json|html)$/.test(file)&&fs.readFileSync(file,'utf8').includes('film-localization-reconciler.js'))importers.push(file);
  }
  // AIR-666: the dormant stage-6 retirement reuses the reconciler's counted D1 binding (`countedEnv`) instead of a second copy; it is itself imported by nothing (its own test).
- // AIR-664: the one-off operation module is the only other importer; it takes the exact-intent entries and never the replanning pass.
- assert.deepEqual(importers.map(file=>file.replace(/\\/g,'/')).sort(),['src/film-dimension-retirement.js','src/film-localization-repair.js'],'no Worker, route, MCP tool, Workflow, cron, script or workflow imports the reconciler, except the dormant retirement that reuses its D1 query counter and the AIR-664 one-off operation');
- const repairImport=fs.readFileSync('src/film-localization-repair.js','utf8').match(/import \{([^}]*)\} from '\.\/film-localization-reconciler\.js'/);
- assert.deepEqual(repairImport[1].split(',').map(name=>name.trim()).sort(),['checkIntent','countedEnv','proveAppliedLocalizationNow','proveRecoveryNow','readReconcileIntent','recoverLocalizationReconcile','recoverRestoreLocalization','restoreLocalizationReconcile','resumeLocalizationReconcile'],'the AIR-664 operation reaches the exact-intent entries only, never applyLocalizationReconcile');
- assert.ok(!/applyLocalizationReconcile/.test(fs.readFileSync('src/film-localization-repair.js','utf8').replace(/\/\/.*$/gm,'')),'the replanning pass is not referenced by code of the operation');
- // AIR-683: the build bundles the module, but the ONLY entry the Worker calls DIRECTLY is the read-only diagnosis (the owner-only MCP tool); the mutation entries are reached only through the AIR-664 operation module (asserted above).
+ // AIR-877 S4 (Controller disposition D): scripts/film-search-parity-profile.mjs is an OFFLINE measurement script over throwaway SQLite fixtures (no Worker, no production binding, no writer).
+ assert.deepEqual(importers.map(file=>file.replace(/\\/g,'/')).sort(),['scripts/film-search-parity-profile.mjs','src/film-dimension-retirement.js'],'no Worker, route, MCP tool, Workflow, cron, script or workflow imports the reconciler, except the dormant retirement that reuses its counter');
+ // AIR-683: the build bundles the module, but the ONLY entry the Worker calls DIRECTLY is the read-only diagnosis (the owner-only MCP tool); the mutation entries have no Worker caller (the AIR-877 S4 backfill operator was retired by AIR-971).
  assert.ok(fs.readFileSync('build.mjs','utf8').includes('film-localization-reconciler.js'),'the build bundles the module for the read-only diagnosis');
  const workerCalls=[];
  for(const file of fs.readdirSync('src').filter(name=>name.endsWith('.js')&&name!=='film-localization-reconciler.js'))for(const match of fs.readFileSync('src/'+file,'utf8').matchAll(/FilmLocalizationReconciler\.([A-Za-z]+)/g))workerCalls.push(file+':'+match[1]);
@@ -493,7 +494,7 @@ const lossy=file=>{const db=d1Standin(file),real=db.batch.bind(db);let armed=tru
  const calls=[],sum={examined:0,stale:[],held:{},noop:0,absent:0,unavailable:0};
  for(let cursor='';;){
   const db=d1Standin(file);
-  const report=await R.diagnoseLocalizationCohort({DB:db},{after:cursor,now:clock});
+  const report=await R.diagnoseLocalizationCohort({DB:db},{after:cursor,now:clock,queryBudget:400});
   const used=db.calls.queries+db.calls.batches;
   assert.equal(report.d1Queries,used,'the call counts exactly the D1 executions the binding saw');
   assert.ok(used<=R.DIAGNOSE_D1_QUERY_LIMIT,'a call stays inside the 1,000 D1 queries of an invocation (including the closing pin reads): '+used);

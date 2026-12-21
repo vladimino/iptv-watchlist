@@ -60,7 +60,8 @@ const Monitor=(()=>{
  const letterboxdFacts=(env,now)=>guarded(async()=>{
   if(typeof LetterboxdSync==='undefined'||!env?.DB)return null;
   const model=await LetterboxdSync.readModel(env,{now});
-  return model.mode==='external'?null:{...model,identityCheck:await identityCheckFacts(env,now)};
+  // A CONFIRMED external selection is a fact of its own (`{mode:'external'}`), distinct from absent facts (null: no reader or no database) and from an unreadable model (an error).
+  return model.mode==='external'?{mode:'external'}:{...model,identityCheck:await identityCheckFacts(env,now)};
  });
  // AIR-599 / ADR 0207 decision 4b: ONE fact reader of the shared Letterboxd check (both callers), read only: the newest real check that got an answer, the due Diary entries, the backlog (a cap refusal only when the document has no free place for it: `capFull`; at its bound: `backlog_full`), the due ledger rows and the ledger rows pending longer than 14 days. A missing `lastCheckAt` falls back to the newest charged
  // check of the entries; with neither, the age is unknown and not reported as stale.
@@ -71,8 +72,8 @@ const Monitor=(()=>{
    const doc=await LetterboxdFacts.readDiaryIdentity(env),backlog={ids:doc.backlog||{}};
    const D=LetterboxdDiaryIdentity,cap=D.MAX_ATTEMPTS;
    const entries=Object.values(doc.films||{}).filter(Boolean).filter(entry=>entry.reason!=='owner_dismissed');
-   // Work still owed an answer: an entry below the cap that is due now, or retained after a transport or not-now outcome (its retry time may be in the future: it is waiting, not done).
-   const owed=entries.filter(entry=>(Number(entry.attempts)||0)<cap&&(!(Date.parse(entry.nextAttemptAt)>now)||['transport','not_now','intent'].includes(D.classify(entry.reason))));
+   // Work still owed an answer (ADR 0252: the attempt cap ends nothing, so an entry past the former cap is owed too): an entry that is due now, or retained after a transport or not-now outcome (its retry time may be in the future: it is waiting, not done).
+   const owed=entries.filter(entry=>(!(Date.parse(entry.nextAttemptAt)>now)||['transport','not_now','intent'].includes(D.classify(entry.reason))));
    const stamp=entry=>String(entry.queuedAt||entry.lastAttemptAt||'');
    const charged=entries.filter(entry=>['gone','definite'].includes(D.classify(entry.reason))).map(entry=>String(entry.lastAttemptAt||'')).filter(Boolean).sort();
    const ledger=typeof WatchlistD1!=='undefined'&&typeof WatchlistD1.admissionReport==='function'?await WatchlistD1.admissionReport(env,{now,overdueBefore:new Date(now-14*86400000).toISOString(),retainedReasons:[...D.TRANSPORT_REASONS]}):{ok:false};
@@ -92,16 +93,28 @@ const Monitor=(()=>{
  // processed counter (it says a run completed since the last tick, not when) and a lost monitor document are never progress, and an unknown time is never "now":
  // without any evidence the clock starts at the first tick that saw eligible work (`unknownSince`, persisted), so the silence is bounded, not hidden.
  const predictionFacts=(env,now,previous)=>guarded(async()=>{
-  const queue=await loadJSON(env,predictionQueueKey);
-  if(!queue)return {present:false};
+  let queue,computed=null;
+  if(typeof PredictionComputedDiagnostics==='undefined'){
+   queue=await loadJSON(env,predictionQueueKey);
+   if(!queue)return {present:false};
+  }else{
+   const reader=PredictionComputedDiagnostics.readerFor(env);
+   if(!reader)throw new Error('prediction_computed_diagnostics_unavailable');
+   const loaded=await reader.operation({
+    legacy:async()=>({computed:false,queue:await loadJSON(env,predictionQueueKey)}),
+    filmId:async()=>({computed:true,inputs:await reader.monitorInputs()}),
+   });
+   if(!loaded.computed){queue=loaded.queue;if(!queue)return {present:false};}
+   else computed=loaded.inputs;
+  }
   const [latest,runs,lease]=await Promise.all([
    loadJSON(env,ENRICHMENT_KEY+'latest-run.json').catch(()=>null),
    diagnosticHistory(env,20).then(history=>history.runs).catch(()=>null),
    loadJSON(env,RUNNER_LEASE_KEY).catch(()=>null)]);
-  const shared=predictionProgressFacts({queue,runs,latestRun:latest,lease,now});
+  const shared=computed?predictionProgressFacts({queue:{lastBatch:null,pending:null},runs,latestRun:latest,lease,now,slices:computed.slices}):predictionProgressFacts({queue,runs,latestRun:latest,lease,now});
   const slices=shared.slices;
   const evidenceAt=shared.lastProgressAt?Date.parse(shared.lastProgressAt):null;
-  const processedTotal=Number.isInteger(queue.metrics?.hotProcessedTotal)?queue.metrics.hotProcessedTotal:null;
+  const processedTotal=computed?null:Number.isInteger(queue.metrics?.hotProcessedTotal)?queue.metrics.hotProcessedTotal:null;
   // Only a stored progress time that came from evidence is carried over: an earlier build stamped `now` when it had none.
   const known=Date.parse(predictionStoredClockAt(previous,now)||'');
   const candidates=[evidenceAt,Number.isFinite(known)?known:null].filter(value=>Number.isFinite(value)&&value<=now+300000);
@@ -113,9 +126,9 @@ const Monitor=(()=>{
   // The orphan chain is counted after the progress time actually used, so a carried clock does not re-count starts that an evicted success preceded.
   const orphanStarts=predictionOrphansAfter(predictionRunEvidence({run:latest,recentRuns:runs,now}),lastProgressMs??-Infinity,now);
   const stall=predictionStallAssessment({now,sinceMs:lastProgressMs,eligibleNow:shared.eligibleNow,nextRetryAtMs:slices.nextRetryAt?Date.parse(slices.nextRetryAt):null,activeRun:shared.activeRun,activeStartedAtMs:shared.activeStartedAtMs,observedSinceMs:unknownSince?Date.parse(unknownSince):null,orphanStarts});
-  return {present:true,pendingCount:Array.isArray(queue.pending)?queue.pending.length:null,processedTotal,lastProgressAt:lastProgressMs===null?null:iso(lastProgressMs),unknownSince,
+  return {present:true,pendingCount:computed?computed.pendingCount:Array.isArray(queue.pending)?queue.pending.length:null,processedTotal,lastProgressAt:lastProgressMs===null?null:iso(lastProgressMs),unknownSince,
    eligibleNow:shared.eligibleNow,outstanding:slices.outstanding,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,stall,activeRun:shared.activeRun,
-   blockedReason:queue.lastBatch?.stage==='blocked'?String(queue.lastBatch.reason||'').slice(0,40):null};
+   blockedReason:computed?null:queue.lastBatch?.stage==='blocked'?String(queue.lastBatch.reason||'').slice(0,40):null};
  });
  // AIR-543 / ADR 0179: one bounded read of the poster checkpoint plus the Monitor's two write-once markers. The markers are written only by this
  // tick (never by a GET), are never cleared, and the first valid checkpoint fixes `seenAt` so a later loss is `lost`, not a new first-run grace.
@@ -155,10 +168,25 @@ const Monitor=(()=>{
   if(typeof CatalogEnrichmentStore==='undefined'||!env?.DB)return null;
   return CatalogEnrichmentStore.readMonitorFacts(env,{now});
  });
+ // AIR-981 U3: the Person Enrichment status from the SAME shared read model as Events and the footer (`PersonEnrichmentStatus.readPersonEnrichmentStatus`), SHALLOW only (index-bounded; `deep` is an unindexed scan and never runs here).
+// The shared lane is the catalog read above, handed in and never re-read; `tickProgressAt` is its bounded `personProgressAt`. Zero writes. Null when the module is not bundled, {error:true} when the read throws.
+const personEnrichmentFacts=(env,now,catalogEnrichment)=>guarded(async()=>{
+ if(typeof PersonEnrichmentStatus==='undefined'||!env?.DB)return null;
+ const lane=catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment:null;
+ return PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:lane,tickProgressAt:typeof lane?.personProgressAt==='string'?lane.personProgressAt:null});
+});
+ // AIR-718 / ADR 0230: the Events publication index as a read-only VISIBILITY fact (head seq, readability, pending by the D1 outbox carriers). It is stored and shown beside
+ // the streams, never as a stream: no state, issue, alert or Telegram message reads it, and the schema absent is the inert `{active:false}`. A read that throws is `readable:false`.
+ // The catalog tick carrier is RETIRED (AIR-927): the catalog read hands `delivery.publication` as `{retired:true}`, which the fact lists in `pending.retired`; nothing is counted or scanned for it.
+ const eventPublicationFacts=(env,catalogEnrichment)=>guarded(async()=>{
+  if(typeof readPublicationMonitorFacts!=='function')return null;
+  try{return await readPublicationMonitorFacts(env,{catalogTicks:catalogEnrichment&&!catalogEnrichment.error?catalogEnrichment.delivery?.publication:undefined});}catch{return {active:null,readable:false,reason:'event_publication_unreadable'};}
+ });
  async function collect(env,now,state){
   const epg=await epgFacts(env,now,state?.epgSeen||null);
   const [discovery,ratings,predictions,catalogPosters,letterboxd,canonicalProducer,catalogEnrichment]=await Promise.all([discoveryFacts(env,now,epg?.publishedRunId||null),ratingsFacts(env,now),predictionFacts(env,now,state?.predictions||null),catalogPosterFacts(env,now,state),letterboxdFacts(env,now),canonicalProducerFacts(env,now,state?.canonicalProducer||null),catalogEnrichmentFacts(env,now)]);
-  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment})};
+  const [eventPublication,personEnrichment]=await Promise.all([eventPublicationFacts(env,catalogEnrichment),personEnrichmentFacts(env,now,catalogEnrichment)]);
+  return {epg,discovery,ratings,predictions,...(catalogPosters===null?{}:{catalogPosters}),...(letterboxd?.mode==='external'?{letterboxdExternal:true}:letterboxd===null?{}:{letterboxd}),...(canonicalProducer===null?{}:{canonicalProducer}),...(catalogEnrichment===null?{}:{catalogEnrichment}),...(eventPublication===null?{}:{eventPublication}),...(personEnrichment===null?{}:{personEnrichment})};
  }
 
  // ---- delivery: one transport chosen by deliberate configuration. `MONITOR_TRANSPORT` absent or `webhook` is the generic JSON webhook
@@ -229,10 +257,11 @@ const Monitor=(()=>{
    const discoveryKey=['discovery_stalled','discovery_unconfirmed'].find(key=>doc?.alerts?.issues?.[key])||null;
    const openDiscovery=discoveryKey?{key:discoveryKey,...doc.alerts.issues[discoveryKey]}:null;
    const evaluation=policy().evaluateAll(facts,{predictions:{...(doc?.predictions||{}),noProgressOpenSince:openPrediction?.firstSeenAt||null,openMetrics:openPrediction?.metrics||null,openMetricsAt:openPrediction?.metricsAt||null},
+    alertsOpen:doc?.alerts?.issues||{},legacy:doc?.legacy||null,
     discovery:{open:openDiscovery,unknownSince:doc?.discovery?.unknownSince||null},
     // AIR-692: the open canonical Producer no-progress incident is carried through an unready/unreadable tick or a stop without newer progress (no spurious recovery).
     canonicalProducer:{open:doc?.alerts?.issues?.canonical_producer_no_progress?{key:'canonical_producer_no_progress',...doc.alerts.issues.canonical_producer_no_progress}:null}},now,{dailyDue:OrchestrationPolicy.dailyDue});
-   const plan=policy().planAlerts(evaluation.issues,doc?.alerts||{issues:{}},now);
+   const plan=policy().planAlerts(evaluation.issues,doc?.alerts||{issues:{}},now,{retiredKeys:evaluation.retiredKeys});
    // Claim before delivery. The planned messages are committed to `monitor/state.json` (as the plan's alert state and an outbox with stable
    // ids) with a compare-and-swap first; only the tick that wins that commit sends them, so ticks reading the same snapshot never both
    // send. A message that is not delivered stays in the outbox and is retried with the same id. Delivery is at-least-once: a crash after
@@ -249,6 +278,8 @@ const Monitor=(()=>{
    // that is active again is superseded (the new alert replaces it), so an obsolete "Recovered" is never sent.
    for(let index=outbox.length-1;index>=0;index--){
     const item=outbox[index];
+    // AIR-951: a message of a key retired by a confirmed authority (the legacy daily Ratings issues) is dropped from the queue without delivery: neither its alert nor its recovery is evidence about the data.
+    if((evaluation.retiredKeys||[]).includes(item.key)||(evaluation.retiredKeyPrefixes||[]).some(prefix=>String(item.key).startsWith(prefix))){outbox.splice(index,1);continue;}
     if(item.kind==='recovery'){if(alerts.issues[item.key])outbox.splice(index,1);}
     else if(!alerts.issues[item.key]){outbox.splice(index,1);cancelled++;}
    }
@@ -272,11 +303,13 @@ const Monitor=(()=>{
    const queued=outbox;
    const publishedRunId=facts.epg?.publishedRunId||null,predictions=facts.predictions?.present?{pendingCount:facts.predictions.pendingCount,processedTotal:facts.predictions.processedTotal,progressAt:facts.predictions.lastProgressAt,progressBasis:'evidence',unknownSince:facts.predictions.unknownSince}:doc?.predictions||null;
    const next={schemaVersion:SCHEMA_VERSION,updatedAt:iso(now),heartbeatAt:iso(now),mode:current,overall:evaluation.overall,
+    ...(evaluation.legacy?{legacy:evaluation.legacy}:{}),
     streams:evaluation.streams.map(stream=>({stream:stream.stream,state:stream.state,facts:stream.facts,issues:stream.issues.map(item=>({key:item.key,severity:item.severity,critical:item.critical===true}))})),
     alerts,outbox:queued,cancelledUndelivered:cancelled,holdUntil:doc?.holdUntil||null,lastDeliveryFailure:doc?.lastDeliveryFailure||null,predictions,
     discovery:{unknownSince:evaluation.streams.find(stream=>stream.stream==='discovery')?.facts?.unknownSince??null},
     canonicalProducer:facts.canonicalProducer&&!facts.canonicalProducer.error?(facts.canonicalProducer.clock||null):doc?.canonicalProducer||null,
     epgSeen:publishedRunId&&doc?.epgSeen?.runId!==publishedRunId?{runId:publishedRunId,at:iso(now)}:doc?.epgSeen||null,lastTestAt:doc?.lastTestAt||null,
+    ...(facts.eventPublication?{eventPublication:facts.eventPublication}:{}),
     catalogPostersBaselineAt:facts.catalogPosters?.markers?.baselineAt??doc?.catalogPostersBaselineAt??null,catalogPostersSeenAt:facts.catalogPosters?.markers?.seenAt??doc?.catalogPostersSeenAt??null};
    const claimed=await writeState(env,object,next);
    if(!claimed){log({mode:'on',overall:evaluation.overall,claimed:false});return {ran:true,mode:'on',overall:evaluation.overall,sent:0,failed:0,saved:false};}
@@ -326,6 +359,7 @@ const Monitor=(()=>{
    outbox:Array.isArray(doc?.outbox)?doc.outbox.length:0,outboxOldestAt:(doc?.outbox||[]).map(item=>item.queuedAt).sort()[0]||null,cancelledUndelivered:doc?.cancelledUndelivered||0,overall:doc?.overall==null?null:sev(doc.overall),
    streams:Array.isArray(doc?.streams)?doc.streams.map(stream=>({...stream,state:sev(stream?.state),issues:Array.isArray(stream?.issues)?stream.issues.map(item=>({...item,severity:sev(item?.severity),critical:policy().isCritical(item)})):stream?.issues})):[],
    openIssues:Object.entries(doc?.alerts?.issues||{}).map(([key,entry])=>({key,severity:sev(entry.severity),critical:policy().isCritical(entry),firstSeenAt:entry.firstSeenAt,sendCount:entry.sendCount})),
+   ...(doc?.eventPublication&&typeof doc.eventPublication==='object'?{eventPublication:doc.eventPublication}:{}),
    transport:transportName(env),alerting:channelReady(env),holdUntil:doc?.holdUntil||null,lastDeliveryFailure:doc?.lastDeliveryFailure||null,deadman:!!httpsUrl(env?.MONITOR_HEARTBEAT_URL),sideEffects:'none'};
  }
 

@@ -10,7 +10,7 @@
 //   - `prePlanFilmFacts(env,...)`     the pure planner of the writer over the stored rows. A NO-OP plan is detected BEFORE any receipt exists (E5): no receipt, no batch, nothing to be atomic with.
 //   - `applyFilmFacts(env,...)`       route gate, pre-plan (a no-op ends here), then `receiptedWrite` in ATOMIC mode: the canonical mutation and the applied receipt are ONE fenced batch. The residual race (identical content landed
 //                                     between the pre-plan and the writer's own read) leaves the receipt `unknown` (`atomic_mark_missing`), visible in `listAttention`, settled by readback and `reconcileReceipts`; this module never opens a
-//                                     second marking batch.
+//                                     second marking batch. A post-write `readReceipt` miss of a receipt that is already `applied` is returned as applied (not unknown): the Producer must not map that miss to pass-level `receipt_state_conflict`.
 //   - `filmFactsOperation(...)`       the registry spec (readback, replay, revalidate, `atomic:true`) for `reconcileReceipts`. A receipt stores no payload, so a replay needs the producer to RE-PLAN the facts from its own source:
 //                                     `replan(receipt)` returns the writer input or null; an input whose digest is not the receipt's is never replayed (the source moved on: the next natural run creates a new request).
 //   - `reconcileOwnOrigin(env,...)`   E2: bounded INLINE reconciliation by the producer's own origin, called by the producer after its own natural run. At most INLINE_RECONCILE_LIMIT receipts per call, only the origin's own, no timer.
@@ -19,7 +19,7 @@
 // Stored: operation kind, origin, target, digests, revisions, state; no payload, title or personal data. The producer's `event` enters the request id only as a digest.
 import {failed} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
-import {RECONCILE_LIMIT_MAX,RETRY_POLICY,defineOperation,digestOf,receiptedWrite,reconcileReceipts,requestIdOf} from './canonical-receipts.js';
+import {RECONCILE_LIMIT_MAX,RETRY_POLICY,defineOperation,digestOf,readReceipt,receiptedWrite,reconcileReceipts,requestIdOf} from './canonical-receipts.js';
 import {planFilmFacts,readFilmSnapshot,writeFilmFacts} from './canonical-film-writers.js';
 
 // The receipts module's canonical digest and the writer's read-only snapshot of one Film, re-exported for the producer layers above this adapter (a producer digests its own source snapshot and reads the stored Film through them,
@@ -72,8 +72,8 @@ export async function producerRequestId({origin,operation=FILM_FACTS_OPERATION,e
 export async function prePlanFilmFacts(env,{input,requestId}){
  const snapshot=await readFilmSnapshot(env,input?.id);
  const plan=planFilmFacts(snapshot,{...input,requestId});
- // A producer that never creates a Film (`requireExisting:true`, ADR 0127) refuses a missing one before any receipt exists; the writer asserts it again inside its batch.
- if(input.requireExisting===true&&!snapshot.film)throw failed('film_person_precondition');
+ // AIR-956 / ADR 0241 decision 10: a missing Film is refused before any receipt exists; the writer asserts it again inside its batch.
+ if(!snapshot.film)throw failed('film_person_precondition');
  return {noop:plan.noop,expectedRevision:snapshot.revision,changes:plan.changes,skipped:plan.skipped,redirect:snapshot.redirect,...(plan.counts?{counts:plan.counts}:{})};
 }
 
@@ -109,7 +109,7 @@ export function filmFactsOperation({replan,now=()=>new Date().toISOString()}={})
    const found=await planned(receipt);
    if(!found)throw failed('producer_replan_unavailable');
    if(!found.ok)throw failed('film_person_invalid');
-   return writeFilmFacts(env,{...found.input,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now(),target:ctx.target}});
+   return writeFilmFacts(env,{...found.input,requireExisting:true,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now(),target:ctx.target},measureScope:{origin:receipt.origin,operation:FILM_FACTS_OPERATION,leaseId:found.input.leaseId??null}});
   },
   // Called only when the revision moved since planning: proceed when the facts would still change something, superseded when they would not (or the Film was redirected); no re-plan: repair.
   revalidate:async(env,receipt)=>{
@@ -152,12 +152,17 @@ export async function applyFilmFacts(env,{origin,event,input,replan,now,policy=R
  const plan=await prePlanFilmFacts(env,{input,requestId});
  if(plan.noop)return {state:'noop',receipt:false,requestId,skipped:plan.skipped,...(plan.counts?{provenance:plan.counts}:{})}; // the pre-plan's per-field outcome counts (ADR 0214 decision 13): a refusal-only plan commits nothing and keeps no receipt, but its refusals are measured
  const spec=filmFactsOperation({replan:replan||(async()=>input),now:clock});
- const outcome=await receiptedWrite(env,{requestId,operation:FILM_FACTS_OPERATION,origin,target,expectedRevision:plan.expectedRevision,digest,now:clock,policy},{
+ const outcome=await receiptedWrite(env,{requestId,operation:FILM_FACTS_OPERATION,origin,target,expectedRevision:plan.expectedRevision,digest,now:clock,policy,settle:true},{
   atomic:true,
   readback:spec.readback,
   revalidate:spec.revalidate,
-  run:ctx=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target}}),
+  run:ctx=>writeFilmFacts(env,{...input,requireExisting:true,requestId,expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target},measureScope:{origin,operation:FILM_FACTS_OPERATION,leaseId:input.leaseId??null}}),
  });
+ if(outcome.state==='unknown'){
+  let back=null;
+  try{back=await readReceipt(env,requestId);}catch{/* unknown stays */}
+  if(back?.state==='applied')return {ran:outcome.ran!==false,state:'applied',already:outcome.ran===false,receipt:back,requestId,...(outcome.result!==undefined?{result:outcome.result}:{})};
+ }
  return {...outcome,requestId};
 }
 
@@ -168,5 +173,5 @@ export async function reconcileOwnOrigin(env,{origin,operations,limit=INLINE_REC
  const route=await writerRoute(env);
  if(route.writer!=='canonical')return {skipped:true,reason:'film_person_route_not_open',origin,considered:0};
  const cap=Math.min(Math.max(Number(limit)||1,1),INLINE_RECONCILE_LIMIT,RECONCILE_LIMIT_MAX);
- return reconcileReceipts(env,{operations,origin,limit:cap,policy,...(now?{now}:{})});
+ return reconcileReceipts(env,{operations,origin,limit:cap,policy,settle:true,...(now?{now}:{})});
 }

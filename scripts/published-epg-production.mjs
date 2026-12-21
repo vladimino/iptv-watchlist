@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
-import {createD1Adapter, D1Error, DEFAULT_ENDPOINT, renderSql} from './d1-backfill.mjs';
+import {createD1Adapter, D1Error, DEFAULT_ENDPOINT, renderSql} from './d1-adapter.mjs';
 import {ExportError} from './migration-export.mjs';
 import {createReadOnlyClient, readCredentials, rfc3986, signRequest} from './r2-snapshot-export.mjs';
 
@@ -114,13 +114,24 @@ export function applyDecision(snapshot){
  return 'apply';
 }
 
-export function createPublishedBinding(adapter){
+// `boundStatements`: the exact SQL texts (a Set) of the narrowly scoped statements that may travel as prepared statements with bound parameters when their rendered literal would exceed the 100 KB statement bound
+// (AIR-720: the archive parent INSERT of an Event whose mapped details exceed one literal statement). Nothing else changes transport: every other statement is rendered and refused above the bound, as before.
+export function createPublishedBinding(adapter,{boundStatements=null}={}){
  return {
   prepare(sql){
    return {bind(...params){
     if(params.length>100)throw new OperatorStop('batch_too_large',3);
-    const text=renderSql(sql,params);
-    if(Buffer.byteLength(text,'utf8')>STATEMENT_BYTES)throw new OperatorStop('batch_too_large',3);
+    let text=null;
+    try{text=renderSql(sql,params);}catch(error){if(!(boundStatements?.has(sql)))throw error;}
+    if(text!==null&&Buffer.byteLength(text,'utf8')>STATEMENT_BYTES){
+     if(!(boundStatements?.has(sql)))throw new OperatorStop('batch_too_large',3);
+     text=null;
+    }
+    if(text===null){
+     if(Buffer.byteLength(sql,'utf8')>STATEMENT_BYTES||params.some(value=>!(value===null||value===undefined||typeof value==='string'||(typeof value==='number'&&Number.isFinite(value)))))throw new OperatorStop('batch_too_large',3);
+     return {text:null,sql,params:params.map(value=>value===undefined?null:value),bound:true,
+      async first(){return (await adapter.get(sql,params))??null;},async all(){return {results:await adapter.all(sql,params)};},async run(){throw new OperatorStop('batch_too_large',3);}};
+    }
     return {
      text,
      async first(){return (await adapter.get(sql,params))??null;},
@@ -130,23 +141,34 @@ export function createPublishedBinding(adapter){
    }};
   },
   async batch(statements){
-   let bytes=0;
-   const texts=[];
+   let bytes=0,anyBound=false;
+   const entries=[];
    for(const item of statements){
+    if(item?.bound===true){
+     anyBound=true;
+     bytes+=Buffer.byteLength(item.sql,'utf8')+Buffer.byteLength(JSON.stringify(item.params),'utf8');
+     entries.push({sql:item.sql,params:item.params});
+     continue;
+    }
     const text=String(item?.text||'');
     const size=Buffer.byteLength(text,'utf8');
     if(size>STATEMENT_BYTES)throw new OperatorStop('batch_too_large',3);
     bytes+=size;
-    texts.push(text);
+    entries.push(text);
    }
-   if(!texts.length)return;
-   if(texts.length>BATCH_STATEMENTS||bytes>BATCH_BYTES)throw new OperatorStop('batch_too_large',3);
+   if(!entries.length)return;
+   if(entries.length>BATCH_STATEMENTS||bytes>BATCH_BYTES)throw new OperatorStop('batch_too_large',3);
+   if(anyBound){
+    if(typeof adapter.executeEntries!=='function')throw new OperatorStop('batch_too_large',3);
+    await adapter.executeEntries(entries);
+    return;
+   }
    // The repository reads (loadRun, readIngest) go through db.batch of SELECTs and need each statement's rows back.
-   if(texts.every(text=>/^\s*select\b/i.test(text))){
-    const rows=await adapter.readBatch(texts);
+   if(entries.every(text=>/^\s*select\b/i.test(text))){
+    const rows=await adapter.readBatch(entries);
     return rows.map(results=>({success:true,results}));
    }
-   await adapter.executeRendered(texts);
+   await adapter.executeRendered(entries);
   },
  };
 }
@@ -336,6 +358,7 @@ export function trackProductionWrites(adapter, ctx){
   readBatch:statements=>adapter.readBatch(statements),
   run:(sql,params)=>attempt(()=>adapter.run(sql,params)),
   executeRendered:statements=>attempt(()=>adapter.executeRendered(statements)),
+  ...(typeof adapter.executeEntries==='function'?{executeEntries:entries=>attempt(()=>adapter.executeEntries(entries))}:{}),
  };
 }
 

@@ -44,6 +44,7 @@ if(process.env.RECEIPTED_TEMPLATE)fs.copyFileSync(process.env.RECEIPTED_TEMPLATE
 else{
  const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
  assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 }
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -64,7 +65,7 @@ const AT='2026-11-11T10:00:00.000Z';
 const iso=ms=>new Date(Date.parse(AT)+ms).toISOString();
 const revision=(file,kind,id)=>Number(one(file,"SELECT revision FROM canonical_revision WHERE kind='"+kind+"' AND id='"+id+"'")??0);
 const receipts=file=>rows(file,'SELECT request_id,operation,state,attempts,applied_revision,error_class FROM canonical_write_receipt ORDER BY request_id');
-const dump=file=>JSON.stringify(['film','film_external_id','film_alias','film_dimension','film_sync_state','film_metadata','watchlist_film','person','person_dimension','person_localization_source','film_localization_source','localization_conflict','film_rated_admission','film_retention','tmdb_retirement_decision','canonical_revision','canonical_write_receipt'].map(table=>rows(file,'SELECT * FROM '+table+' ORDER BY 1,2')));
+const dump=file=>JSON.stringify(['film','film_external_id','film_alias','film_dimension','film_sync_state','film_metadata','watchlist_film','person','person_dimension','person_localization_source','film_localization_source','film_search_term','film_search_sort','localization_conflict','film_rated_admission','film_retention','tmdb_retirement_decision','canonical_revision','canonical_write_receipt'].map(table=>rows(file,'SELECT * FROM '+table+' ORDER BY 1,2')));
 
 const PERSON='person:director/1';
 const [ODYSSEY]=CONFIRMED_RETIREMENTS;
@@ -77,7 +78,7 @@ const rated=tmdb=>({tmdb:String(tmdb),sourceCode:'sc'+tmdb,archiveSha256:'a'.rep
 const SCENARIOS=[
  {name:'mutateFilm',operation:'film_mutation',target:{kind:'film',id:'film:tmdb:1'},expected:0,seed:async()=>{},call:(env,mark)=>mutateFilm(env,{id:'film:tmdb:1',expectedRevision:0,at:AT,receiptMark:mark,film:{contractVersion:1,originalTitle:'One'}})},
  {name:'mutatePerson',operation:'person_mutation',target:{kind:'person',id:PERSON},expected:0,seed:async()=>{},call:(env,mark)=>mutatePerson(env,{id:PERSON,expectedRevision:0,at:AT,receiptMark:mark,person:{roleId:'director/1',contractVersion:1}})},
- {name:'writeFilmFacts',operation:'film_metadata',target:{kind:'film',id:'film:tmdb:2'},expected:0,seed:async()=>{},call:(env,mark)=>writeFilmFacts(env,{id:'film:tmdb:2',expectedRevision:0,at:AT,requestId:'req-facts',receiptMark:mark,film:{contractVersion:1,originalTitle:'Two',source:'tmdb'},watchlist:true})},
+ {name:'writeFilmFacts',operation:'film_metadata',target:{kind:'film',id:'film:tmdb:2'},expected:1,seed:async env=>{await mutateFilm(env,{id:'film:tmdb:2',expectedRevision:0,at:AT,film:{contractVersion:1,originalTitle:'Two'}});},call:(env,mark)=>writeFilmFacts(env,{id:'film:tmdb:2',expectedRevision:1,at:AT,requestId:'req-facts',receiptMark:mark,film:{contractVersion:1,originalTitle:'Two',source:'tmdb'},watchlist:true})},
  {name:'recordPersonState',operation:'person_state',target:{kind:'person',id:PERSON},expected:1,seed:async env=>{await mutatePerson(env,{id:PERSON,expectedRevision:0,at:AT,person:{roleId:'director/1',contractVersion:1}});},call:(env,mark)=>recordPersonState(env,{id:PERSON,expectedRevision:1,at:AT,requestId:'req-state',receiptMark:mark,person:{identity:dim('identity'),localization:loc()}})},
  {name:'recordLocalizationConflicts',operation:'localization_conflict',target:{kind:'person',id:PERSON},expected:1,seed:async env=>{await mutatePerson(env,{id:PERSON,expectedRevision:0,at:AT,person:{roleId:'director/1',contractVersion:1}});},call:(env,mark)=>recordLocalizationConflicts(env,{kind:'person',id:PERSON,expectedRevision:1,at:AT,requestId:'req-conflict',receiptMark:mark,conflicts:[{value:'v',reason:'owner_kept',at:AT}]})},
  {name:'recordLocalizationSources',operation:'localization_source',target:{kind:'film',id:'film:tmdb:3'},expected:1,seed:async env=>{await mutateFilm(env,{id:'film:tmdb:3',expectedRevision:0,at:AT,film:{contractVersion:1,originalTitle:'Three'}});},call:(env,mark)=>recordLocalizationSources(env,{kind:'film',id:'film:tmdb:3',expectedRevision:1,at:AT,requestId:'req-source',receiptMark:mark,sources:[{source:'wikidata',value:'Name',sourceVersion:'wd:1',provenance:{query:'label'},observedAt:'2026-11-07T09:00:00.000Z'}]})},
@@ -202,7 +203,9 @@ if(section('6')){
  const call=(env,id,count,mark)=>mutateFilm(env,{id,expectedRevision:0,at:AT,receiptMark:mark,film:{contractVersion:1,originalTitle:'Cap',aliases:aliases(count)}});
  const sizes=[];
  const file=database('open');
- const env=envOf(file,{onBatch:async statements=>{sizes.push(statements.length);}});
+ // AIR-808 S3.2b: the derived search index unit (and its owner-review predicates) rides in the same batch OUTSIDE the project cap, which bounds the writer's own statements: count those only.
+ const own=statements=>statements.filter(item=>!/film_search_|owner_review_|to_film_id IN/.test(item.text??item.sql??'')).length;
+ const env=envOf(file,{onBatch:async statements=>{sizes.push(own(statements));}});
  await call(env,'film:tmdb:10',body);
  assert.equal(sizes.at(-1),MUTATION_STATEMENT_CAP,'a body at the cap is one batch of exactly the cap');
  sqlite(file,pendingFor('film:tmdb:11'));
@@ -227,6 +230,7 @@ if(section('7')){
 if(section('8')){
  const scenario=SCENARIOS.find(item=>item.name==='writeFilmFacts');
  const file=database('open');
+ await scenario.seed(envOf(file));
  await through(envOf(file),scenario,'first');
  const revisionBefore=revision(file,'film','film:tmdb:2');
  const batches=[];

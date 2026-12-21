@@ -11,6 +11,7 @@ import * as D from '../src/catalog-enrichment-drain.js';
 import * as S from '../src/catalog-enrichment-store.js';
 import {publishGeneration} from '../src/published-epg.js';
 import {CODE_VERSION} from '../src/catalog-enrichment-producer.js';
+import {nonFunctional} from './suite-gate.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-drain-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -18,6 +19,7 @@ const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
 assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
@@ -31,7 +33,7 @@ function world(films=6,{active=true}={}){
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
  const ids=Array.from({length:films},(_,i)=>100+i);
  assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`).join('')+'DELETE FROM enrichment_signal;').status,0);
- if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`+ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
+ if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`+ids.map(id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
  return {file,env:{DB:d1Standin(file)},ids};
 }
 const res=(status,body='',headers={})=>({status,ok:status>=200&&status<300,headers:{get:name=>headers[String(name).toLowerCase()]??null},text:async()=>body,body:null});
@@ -291,6 +293,97 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  assert.equal((await run(w,up)).stop,'idle');assert.equal(metaCount(w.file),3,'the held work completes right after the publication ends');
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_state WHERE film_json LIKE '%writeWaitSince%'")[0].n,0,'the wait flag is cleared once writes progress');
 }
+// AIR-946 O4b: the publication window keeps its answers when several stages, a null claim, an expired claim and a boundary claim are present together. The function itself has no cache, so a claim that moves is visible on the next call.
+{
+ const w=world(0);
+ const base=Date.parse(T);
+ const sha='b'.repeat(64);
+ const stage=(id,state,claim)=>`INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_nonce,claim_generation,claim_expires_at,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ('${id}','${id}','published','${sha}','${state}','tok',NULL,1,${claim==null?'NULL':claim},1,0,0,0,'${T}','${T}')`;
+ const lease=(expires)=>sqlite(w.file,`INSERT INTO discovery_lease (id,lease_id,expires_at,holder_kind) VALUES (1,'epg-lease',${expires},'epg') ON CONFLICT(id) DO UPDATE SET lease_id='epg-lease',expires_at=${expires},holder_kind='epg'`);
+ sqlite(w.file,[stage('load','loading',base+50_000),stage('val','validated',base+10_000),stage('bare','loading',null),stage('old','validated',base-1),stage('done','published',base+3600000)].join(';'));
+ lease(base+3600000);
+ assert.equal(D.EPG_RECHECK_MS,15000);
+ assert.equal(D.HOLD_CACHE_MS,5000);
+ assert.deepEqual(await D.epgPublicationWindow(w.env,base),{until:base+D.EPG_RECHECK_MS,evidence:'epg_stage'},'the latest live stage wins over an earlier stage and over the EPG lease');
+ sqlite(w.file,"DELETE FROM published_epg_stage;"+stage('edge','loading',base+1000));
+ assert.deepEqual(await D.epgPublicationWindow(w.env,base),{until:base+1000,evidence:'epg_stage'},'a claim inside the 15s recheck is the until, not the recheck cap');
+ sqlite(w.file,"UPDATE published_epg_stage SET claim_expires_at="+base+" WHERE programme_run_id='edge'");
+ assert.deepEqual(await D.epgPublicationWindow(w.env,base),{until:base+D.EPG_RECHECK_MS,evidence:'epg_lease'},'a claim equal to now is not ahead, so the live EPG lease holds');
+ sqlite(w.file,"UPDATE published_epg_stage SET claim_expires_at="+(base+80_000)+" WHERE programme_run_id='edge'");
+ assert.deepEqual(await D.epgPublicationWindow(w.env,base),{until:base+D.EPG_RECHECK_MS,evidence:'epg_stage'},'a claim renewed between checks is the next answer');
+ sqlite(w.file,'DELETE FROM published_epg_stage;DELETE FROM discovery_lease');
+ assert.equal(await D.epgPublicationWindow(w.env,base),null,'no stage and no lease is not a hold');
+ sqlite(w.file,stage('only-null','validated',null));
+ assert.equal(await D.epgPublicationWindow(w.env,base),null,'a null claim is not a live publisher');
+ const count=(rewrite)=>{const seen=[];return {env:{DB:d1Standin(w.file,{rewrite:sql=>{seen.push(sql);return rewrite(sql);}})},seen};};
+ const stageDown=count(sql=>{if(sql.includes('published_epg_stage'))throw new Error('stage probe down');return sql;});
+ lease(base+3600000);
+ assert.deepEqual(await D.epgPublicationWindow(stageDown.env,base),{until:base+D.EPG_RECHECK_MS,evidence:'epg_lease'},'a failed stage probe is not a hold and does not hide a live lease');
+ assert.deepEqual(stageDown.seen.map(sql=>sql.includes('published_epg_stage')?'stage':'lease'),['stage','lease']);
+ const bothDown=count(sql=>{if(sql.includes('published_epg_stage')||sql.includes('discovery_lease'))throw new Error('probe down');return sql;});
+ assert.equal(await D.epgPublicationWindow(bothDown.env,base),null,'two failed probes are not a hold');
+ const live=count(sql=>sql);
+ sqlite(w.file,stage('again','loading',base+50_000));
+ assert.equal((await D.epgPublicationWindow(live.env,base)).evidence,'epg_stage');
+ assert.deepEqual(live.seen.map(sql=>sql.includes('published_epg_stage')?'stage':'lease'),['stage'],'a live stage does not also read the lease');
+}
+// Same local database, 2,000 finished stages plus two live claims. Nightly only: the core suite does not require a planner cost.
+await nonFunctional('epg-publication-window',async()=>{
+ const {spawnSync}=await import('node:child_process');
+ const w=world(0);
+ const base=Date.parse(T);
+ const sha='c'.repeat(64);
+ let sql='';
+ for(let i=0;i<2000;i++)sql+=`INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_nonce,claim_generation,claim_expires_at,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ('h${i}','h${i}','published','${sha}','published','tok',NULL,1,${base-86_400_000},1,0,0,0,'${T}','${T}');`;
+ sql+=`INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_nonce,claim_generation,claim_expires_at,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ('late','late','published','${sha}','loading','tok',NULL,1,${base+20_000},1,0,0,0,'${T}','${T}'),('early','early','published','${sha}','validated','tok',NULL,1,${base+5_000},1,0,0,0,'${T}','${T}');`;
+ assert.equal(sqlite(w.file,sql).status,0);
+ const current="SELECT MAX(claim_expires_at) AS expiresAt FROM published_epg_stage WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL AND claim_expires_at>"+base;
+ const limited="SELECT claim_expires_at AS expiresAt FROM published_epg_stage WHERE state IN ('loading','validated') AND claim_expires_at IS NOT NULL AND claim_expires_at>"+base+" ORDER BY claim_expires_at DESC LIMIT 1";
+ const measure=file=>{
+  const run=text=>{const out=spawnSync('sqlite3',[file],{input:'.stats vmstep\nEXPLAIN QUERY PLAN '+text+';\n'+text+';\n',encoding:'utf8'});assert.equal(out.status,0,out.stderr);return out.stdout;};
+  const plain=run(current),other=run(limited);
+  const steps=text=>Number(/VM-steps: (\d+)\s*$/.exec(text)[1]);
+  const answer=text=>Number(text.trim().split('\n').filter(line=>/^\d+$/.test(line)).pop());
+  const plan=text=>{const row=text.split('\n').find(line=>line.includes('published_epg_stage'));assert.ok(row,text);return row.trim();};
+  return {maxSteps:steps(plain),limitSteps:steps(other),maxPlan:plan(plain),limitPlan:plan(other),maxAnswer:answer(plain),limitAnswer:answer(other)};
+ };
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE name='published_epg_stage_live_claim'")[0].n,1,'0081 installs the index; the scan below drops it on this copy');
+ assert.equal(sqlite(w.file,'DROP INDEX published_epg_stage_live_claim').status,0);
+ const before=measure(w.file);
+ const copy=w.file+'-idx';
+ fs.copyFileSync(w.file,copy);
+ const carrier=fs.readFileSync('migrations/staged/published-epg-stage-live-claim.sql','utf8');
+ assert.match(carrier,/CREATE INDEX published_epg_stage_live_claim ON published_epg_stage \(claim_expires_at\) WHERE state IN \('loading','validated'\) AND claim_expires_at IS NOT NULL;/);
+ const build=spawnSync('sqlite3',[copy],{input:'.stats vmstep\n'+carrier+'\n',encoding:'utf8'});
+ assert.equal(build.status,0,build.stderr);
+ const createSteps=Number(/VM-steps: (\d+)\s*$/.exec(build.stdout)[1]);
+ const after=measure(copy);
+ for(const item of [before,after]){assert.equal(item.maxAnswer,base+20_000);assert.equal(item.limitAnswer,base+20_000);}
+ const plainM=w.file+'-plain',indexedM=w.file+'-indexed';
+ fs.copyFileSync(w.file,plainM);fs.copyFileSync(copy,indexedM);
+ const stamp=T;
+ const fresh=`INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_nonce,claim_generation,claim_expires_at,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES ('fresh','fresh','published','${sha}','loading','tok',NULL,1,${base+30_000},1,0,0,0,'${stamp}','${stamp}')`;
+ const statements=[
+  ['new',fresh],
+  ['renew',`UPDATE published_epg_stage SET claim_expires_at=${base+40_000}, updated_at='${stamp}' WHERE programme_run_id='late' AND state='loading' AND claim_expires_at>${base}`],
+  ['validate',`UPDATE published_epg_stage SET state='validated', claim_expires_at=${base+40_000}, updated_at='${stamp}' WHERE programme_run_id='late' AND state IN ('loading','validated') AND claim_expires_at>${base}`],
+  ['publish',`UPDATE published_epg_stage SET state='published', updated_at='${stamp}' WHERE programme_run_id='late' AND state='validated'`],
+  ['clear',`UPDATE published_epg_stage SET claim_expires_at=NULL, updated_at='${stamp}' WHERE programme_run_id='early'`],
+  ['delete',`DELETE FROM published_epg_stage WHERE programme_run_id='fresh'`]
+ ];
+ const vm=(file,text)=>{const out=spawnSync('sqlite3',[file],{input:'.stats vmstep\n'+text+';\n',encoding:'utf8'});assert.equal(out.status,0,out.stderr);return Number(/VM-steps: (\d+)\s*$/.exec(out.stdout)[1]);};
+ const maxOf=file=>{const found=rows(file,current);return found.length?found[0].expiresAt:null;};
+ const whole=file=>rows(file,'SELECT * FROM published_epg_stage ORDER BY programme_run_id');
+ const maintained=[];
+ for(const [label,text] of statements){
+  const plainSteps=vm(plainM,text),indexedSteps=vm(indexedM,text);
+  assert.equal(maxOf(plainM),maxOf(indexedM),label);
+  assert.deepEqual(whole(plainM),whole(indexedM),label);
+  maintained.push(label+' '+plainSteps+'/'+indexedSteps);
+ }
+ assert.match(fs.readFileSync('src/catalog-enrichment-drain.js','utf8'),/SELECT MAX\(claim_expires_at\) AS expiresAt FROM published_epg_stage/);
+ console.log('AIR-946 epgWindowPlanRow> MAX '+before.maxSteps+' '+before.maxPlan+' LIMIT '+before.limitSteps+' '+before.limitPlan+' indexed MAX '+after.maxSteps+' '+after.maxPlan+' LIMIT '+after.limitSteps+' '+after.limitPlan+' CREATE '+createSteps+' '+maintained.join(' '));
+});
 
 // ---- a contention failure defers the Film DURABLY with a short backoff and never touches the 72 h clock ----
 {
@@ -555,9 +648,9 @@ const ticks=file=>rows(file,'SELECT tick_id,state,counts_json FROM catalog_enric
  metrics.delayedAnchor={stop:second.stop,films:second.counts.films,tmdbRequests:tmdbCalls(up)-before};
  assert.deepEqual(rows(w.file,"SELECT scope FROM catalog_enrichment_member WHERE film_id='film:tmdb:702'"),[{scope:'discovery'}],'a delayed canonical admission resolves on the claim event');
  assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM film_metadata WHERE film_id IN ('film:tmdb:701','film:tmdb:702')")[0].n,2);
- // no self-wake: the producer's own writes created no pending inbox row of any kind
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending' AND NOT (kind='admitted' AND source='discovery')")[0].n,0,'zero inbox changes from the producer\'s own complete write cycle');
- assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending'")[0].n,0);
+ // no self-wake: the producer's own writes created no pending inbox row of any kind. The seeded Films' own `present` carrier rows (0070, pending and inert while the flag is off) are not producer self-wake and are excluded.
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending' AND kind<>'present' AND NOT (kind='admitted' AND source='discovery')")[0].n,0,'zero inbox changes from the producer\'s own complete write cycle');
+ assert.equal(rows(w.file,"SELECT COUNT(*) AS n FROM enrichment_signal WHERE state='pending' AND kind<>'present'")[0].n,0);
 
  // overlap with rated: a Film that is also a rated member has ONE state set and is enriched once
  sqlite(w.file,film(710)+`INSERT OR IGNORE INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`);

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,diaryPage,diaryRow,migrated,QUEUE,RUN,SEPARATE,H,DAY,eventKeyOf,plain,g} from './ratings-harness.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const T0=Date.parse('2026-11-09T15:37:00.000Z');
 const at=ms=>new Date(ms).toISOString();
@@ -37,8 +38,8 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  const found=ratings(bucket);assert.equal(found.length,1);const event=found[0];
  assert.equal(event.removal.rated,1,'one removed film rated');assert.equal(event.removal.resolved,1,'one reference settled');assert.equal(event.diary.written,4);
  const d=plain(event.details);
- eq(d.added.map(f=>[f.id,f.title,f.year,f.tmdb,f.rating]).sort(),[['lidA','Фильм А',2001,'111',4],['lidB','Фильм Б',2010,null,null],['lidR','Удалённый фильм',1999,null,3.5]].sort(),'new watched facts, with the rating when the entry has one; the removed film is named from its removal event');
- eq(d.updated.map(f=>[f.id,f.title,f.tmdb,f.from,f.rating]),[['lidU','Фильм У','222',3,4.5]],'a changed rating keeps the stored earlier one');
+ eq(d.added.map(f=>[f.id,f.title,f.year,f.tmdb,f.rating]).sort(),[['lidA',null,null,null,4],['lidB',null,null,null,null],['lidR','Удалённый фильм',1999,null,3.5]].sort(),'a film with no confirmed canonical identity stores no catalog title; the removed film is named from its removal event');
+ eq(d.updated.map(f=>[f.id,f.title,f.tmdb,f.from,f.rating]),[['lidU',null,null,3,4.5]],'a changed rating keeps the stored earlier one; frozen metadata is not a title');
  // AIR-443: the removed film is one news line (its new fact), not also a `rated` and a `resolved` line; the counters keep their separate measures.
  assert.equal(d.rated,undefined,'no second line for the same film');assert.equal(d.resolved,undefined,'a settled reference is service work, not news');
  assert.equal(d.more,undefined,'nothing over the cap');
@@ -83,7 +84,7 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
   const found=ratings(bucket);assert.equal(found.length,1,label+': one event');
   const d=plain(found[0].details);
   assert.equal(d.added.length,25,label+': the visible films');assert.equal(d.more.added,15,label+': the remainder is exact, not doubled');
-  assert.equal(d.added.find(f=>f.id==='lid00').title,'Первый',label);assert.equal(d.added.find(f=>f.id==='lid00').tmdb,'100',label);
+  assert.equal(d.added.find(f=>f.id==='lid00').title,null,label);assert.equal(d.added.find(f=>f.id==='lid00').tmdb,null,label);
   assert.equal(found[0].diary.rows,rows,label+': the aggregates keep their existing semantics');
   return {found,bucket};
  };
@@ -263,7 +264,7 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  assert.equal(plain(R.detailsOf({diary:{pageChanges:{1:{state:'applied',added:[{id:'a',rating:4}],updated:[],rated:[],resolved:[],more:{},incomplete:true,news:2}}},removal:{}})).details.incomplete,true);
 }
 
-// 1j. AIR-443: planning a Diary page no longer reads the removal queue, so a failing queue read in that window cannot turn valid new facts into an incomplete event.
+// 1j. An unconfirmed id may read the removal queue for a name. A failing read is swallowed and does not turn valid new facts into an incomplete event.
 {
  const {clock,net,bucket,env,R}=setup();
  migrated(bucket);bucket.set('metadata.json',{lidA:{id:'lidA',title:'Фильм А',year:2001,tmdbId:'111'}});
@@ -272,8 +273,8 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  bucket.hooks.beforeGet=async key=>{if(!planned&&key==='enrichment/view-index.json')planning=true;if(planning&&key===QUEUE){blocked++;throw new Error('queue read failed');}};
  bucket.hooks.beforePut=async (key,value)=>{if(key===RUN&&value?.diary?.pageChanges?.['1']){planning=false;planned=true;}};
  const {reply}=await runOnce(R,env,clock);assert.equal(reply.state,'finished',JSON.stringify(reply));
- assert.equal(blocked,0,'no removal-queue read happens while the page is planned');
- const details=plain(ratings(bucket)[0].details);assert.equal(details.incomplete,undefined);eq(details.added.map(f=>f.id),['lidA'],'the new fact is announced complete');
+ assert.ok(blocked>=1,'an unconfirmed id may look up a removal-event title');
+ const details=plain(ratings(bucket)[0].details);assert.equal(details.incomplete,undefined);eq(details.added.map(f=>f.id),['lidA'],'a refused removal-queue read does not drop the new fact');
 }
 
 // 1d. A repeated merge of the same contribution is ignored, never added again.
@@ -324,7 +325,7 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
  const record=bucket.value(RUN);assert.equal(record.ratingsEventAt,undefined,'still owed');assert.equal(record.diary.pageChanges['1'].added[0].id,'lidA','the committed record keeps what the event needs');
  fail=false;clock.now+=DAY;await R.reconcileEvent(env);
  const found=ratings(bucket);assert.equal(found.length,1);
- eq(found[0].details.added.map(f=>[f.id,f.title,f.tmdb]),[['lidA','Фильм А','111']],'the delivered event has the details the run recorded');
+ eq(found[0].details.added.map(f=>[f.id,f.title,f.tmdb]),[['lidA',null,null]],'the delivered event has the details the run recorded');
  await R.reconcileEvent(env);assert.equal(ratings(bucket).length,1,'no duplicate after another look');
 }
 
@@ -356,7 +357,7 @@ const queueEntry=(slug,eventKey,eventAt)=>({url:`https://letterboxd.com/film/${s
 {
  const ctx=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,JSON,console,document:{querySelector(){return null;},querySelectorAll(){return [];},documentElement:{classList:{toggle(){}}}},window:{history:{state:null,pushState(){},replaceState(){}},location:{href:'https://iptv.local/',pathname:'/',search:'',hash:''},addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})},localStorage:{getItem(){return null;},setItem(){}},fetch:async()=>({ok:false,json:async()=>({})}),setTimeout,clearTimeout});
  try{
-  vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
+  vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,''),ctx);
  }catch(error){throw error;}
  const base={id:'r-ratings',type:'ratings',at:'2026-11-09T16:00:00.000Z',runId:'r',trigger:'scheduled',state:'finished',cause:null,coverage:'recent_window',diary:{pages:1,rows:50,added:1,updated:0,written:1,unchanged:49,skipped:0,conflicts:0},removal:{pending:0,checked:0,rated:1,resolved:1}};
  ctx.ev=base;const html=details=>{ctx.ev={...base,...(details?{details}:{})};return vm.runInContext('eventHTML(ev)',ctx);};

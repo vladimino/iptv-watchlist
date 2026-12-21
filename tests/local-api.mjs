@@ -38,21 +38,13 @@ assert.deepEqual(watchlist.films.map(film=>film.title),['Movie1','Movie2','Movie
 const started=await get('/api/started');
 assert.deepEqual(started.ids,['movie-1'],'the started mark is a D1 row');
 
-// The view is derived from D1: the ratings row, the fingerprints and the prediction pointer, each verified against its immutable R2 body.
+// AIR-903. GET /api/enrichment/view overlays the Finds page UNION current Watchlist lids.
+// Local fixture films are members; movie-1 has a ratings_view fact, movie-2 a prediction.
 const view=await get('/api/enrichment/view');
 assert.equal(view.profile.version,1);
-assert.deepEqual(Object.keys(view.films).sort(),['movie-1','movie-2']);
-assert.equal(view.films['movie-1'].actualRating,4.5);
-assert.equal(view.films['movie-1'].watched,true);
-assert.deepEqual(view.films['movie-1'].fingerprint.plotMechanics,['heist']);
-assert.deepEqual(view.films['movie-1'].moodIds,['tense']);
-assert.equal(view.films['movie-1'].fingerprint.execution.pace,'fast');
-assert.equal(view.films['movie-1'].prediction,null);
-assert.equal(view.films['movie-2'].prediction.predictedRating,4);
-assert.equal(view.films['movie-2'].prediction.probability4Plus,0.7);
-assert.equal(view.films['movie-2'].prediction.stale,false,'the prediction names the active profile');
-assert.equal(view.films['movie-2'].actualRating,null);
-assert.equal(view.films['movie-3'],undefined,'a film without ratings, fingerprint or prediction has no entry');
+assert.equal(view.films['movie-1'].actualRating,4.5,'a Watchlist member rating stays on the view body');
+assert.equal(view.films['movie-2'].prediction.predictedRating,4,'a Watchlist member prediction stays on the view body');
+assert.equal(view.films['movie-3'],undefined,'a member with no overlay fact is pruned');
 
 const available=await get('/api/catalog/available');
 assert.equal(available.programmeRunId,'local-fixture');
@@ -69,9 +61,11 @@ assert.equal(overview.snapshot.programmeRunId,'local-fixture');
 assert.deepEqual(overview.counts,{films:3,people:3});
 assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='identity-unresolved').count,2,'movie-2 and movie-3 carry no TMDB id');
 assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='localization-provisional').count,1);
-const adminFilms=await get('/api/admin/films?q=movie');
-assert.deepEqual(adminFilms.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:movie-1','resolved','missing'],['film:movie-2','unresolved','provisional'],['film:movie-3','unresolved','missing']]);
-assert.equal(adminFilms.items[0].canonicalIdentity,'tmdb:900001');
+const unresolved=await get('/api/admin/films?queue=identity-unresolved');
+assert.deepEqual(unresolved.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:movie-2','unresolved','provisional'],['film:movie-3','unresolved','missing']]);
+const movie1=await get('/api/admin/films/film:movie-1');
+assert.deepEqual([movie1.item.id,movie1.item.identity.status,movie1.item.localization.status],['film:movie-1','resolved','missing']);
+assert.equal(movie1.item.canonicalIdentity,'tmdb:900001');
 const adminPeople=await get('/api/admin/people?q=actor');
 assert.deepEqual(adminPeople.items.map(item=>[item.id,item.preferred,item.localization.status]),[['person:actor/actor-1',null,'missing'],['person:actor/actor-2','Актёр 2','provisional']]);
 const adminDetail=await get('/api/admin/people/person:director/director-1');
@@ -108,14 +102,17 @@ await importFixtures(tamperedBucket,catalog);
 for(const [key,item] of bucket.objects)if(!tamperedBucket.objects.has(key))tamperedBucket.objects.set(key,{...item});
 tamperedBucket.objects.set('enrichment/profile/versions/1.json',{text:JSON.stringify({version:1,profileHash:'local-fixture',createdAt:'tampered'}),customMetadata:{}});
 const mismatch=await refused('a changed profile body',{BUCKET:tamperedBucket,DB:db});
-assert.match(mismatch.error,/prediction_domain_body_mismatch/);
+assert.equal(mismatch.code,'prediction_domain_body_mismatch');
 // Reads stay answered with the stand-in absent in production: the published programme itself comes from D1.
 const emptyFile=path.join(os.tmpdir(),'iptv-local-empty-'+process.pid+'.sqlite');
 fs.rmSync(emptyFile,{force:true});
 const emptyDb=d1Standin(emptyFile);
 const blocked=await worker.default.fetch(new Request('http://127.0.0.1/api/enrichment/view'),{BUCKET:bucket,DB:emptyDb});
-assert.equal(blocked.status,502);
-assert.match((await blocked.json()).error,/published_epg_unavailable|ratings_domain_not_authoritative/);
+assert.equal(blocked.status,503);
+const blockedBody=await blocked.json();
+assert.equal(blockedBody.code,'published_epg_unavailable');
+assert.equal(blocked.headers.get('Retry-After'),'1');
+assert.equal(blockedBody.films,undefined);
 
 // A private snapshot store end to end: its own R2 documents plus the operator's d1Sql, read through the Worker. The canonical Film/Person rows come from the
 // snapshot's programme, titles.json and people.json, so the localized title, the cached name and the TMDB claim survive the move to the D1 authority.
@@ -144,16 +141,16 @@ assert.match((await blocked.json()).error,/published_epg_unavailable|ratings_dom
   assert.equal(snapOverview.snapshot.programmeRunId,'snap');
   assert.equal(snapOverview.queues.find(item=>item.kind==='film'&&item.code==='localization-provisional').count,1,'the snapshot title is a provisional localization in D1');
   assert.equal(snapOverview.queues.find(item=>item.kind==='film'&&item.code==='identity-unresolved').count,0,'the snapshot TMDB claim is trusted in D1');
-  const snapFilms=await get('/api/admin/films?q=snap',snapEnv);
+  const snapFilms=await get('/api/admin/films?queue=localization-provisional',snapEnv);
   assert.deepEqual(snapFilms.items.map(item=>[item.id,item.identity.status,item.localization.status]),[['film:snap-1','resolved','provisional']]);
   assert.equal(snapFilms.items[0].canonicalIdentity,'tmdb:900100');
   const snapPeople=await get('/api/admin/people?q=snap',snapEnv);
   assert.deepEqual(snapPeople.items.map(item=>[item.id,item.preferred,item.localization.status]),[['person:actor/snap-a','Снимок Актёр','provisional'],['person:director/snap-d',null,'missing']]);
   assert.equal((await get('/api/started',snapEnv)).ids[0],'snap-1');
   const snapView=await get('/api/enrichment/view',snapEnv);
-  assert.equal(snapView.films['snap-1'].actualRating,3.5);
+  assert.equal(snapView.films['snap-1'].actualRating,3.5,'a snapshot Watchlist member rating stays on the view body');
   fs.rmSync(snapFile,{force:true});
  }finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
 for(const file of [dbFile,oldFile,r2File,emptyFile])fs.rmSync(file,{force:true});
-console.log('Local API: programme, started, view, Finds, footer and admin read the local D1 and match the fixture catalog; an incomplete D1 refuses');
+console.log('Local API: programme, started, view (Finds page UNION current lids), Finds, footer and admin read the local D1 and match the fixture catalog; an incomplete D1 refuses');

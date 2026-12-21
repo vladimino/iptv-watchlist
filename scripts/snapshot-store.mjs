@@ -13,14 +13,6 @@ const fileId=key=>createHash('sha256').update(Buffer.from(key,'utf8')).digest('h
 
 export class SnapshotError extends Error{constructor(message,exitCode=1){super(message);this.name='SnapshotError';this.exitCode=exitCode;}}
 
-export function personOverridesFromSource(source){
- const match=String(source).match(/REVIEWED_PEOPLE\['actor\/chris-pratt'\]=(\{[\s\S]*?\});/);
- if(!match)throw new SnapshotError('Reviewed person override is missing from sources.js');
- const value=Function(`"use strict";return (${match[1]});`)();
- if(!value||typeof value.name!=='string'||!value.name||value.nameStatus!=='verified')throw new SnapshotError('Reviewed person override is incomplete');
- return {'actor/chris-pratt':value};
-}
-
 export async function loadLifecycleSnapshot(directory,{asOf}={}){
  const absolute=path.resolve(directory);
  if(absolute===root||absolute.startsWith(root+path.sep))throw new SnapshotError('Snapshot directory must be outside the Git repository',2);
@@ -95,9 +87,7 @@ export async function loadLifecycleSnapshot(directory,{asOf}={}){
   // Optional (ADR 0057): null while absent, and the reader then applies no retirement.
   tmdbRetirements:loadedNamed['identity/tmdb-retirements.json']??null,
   fingerprints,predictions,persistedSidecars,
-  filmTitles:JSON.parse(await readFile(path.join(root,'data/film-titles.json'),'utf8')),
-  personNames:JSON.parse(await readFile(path.join(root,'data/person-names.json'),'utf8')),
-  personOverrides:personOverridesFromSource(await readFile(path.join(root,'src/sources.js'),'utf8'))
+  filmTitles:JSON.parse(await readFile(path.join(root,'data/film-titles.json'),'utf8'))
  };
  return {store,now,finishedAt:manifest.finishedAt||null,loaded,manifest:{schemaVersion:1,status:manifest.status,objects:manifest.objects.length,aggregateSha256:manifest.totals?.aggregateSha256??null},historical:!production,production,source:production?manifest.source:null,baselineIdentity:production?manifest.baselineIdentity??null:null};
 }

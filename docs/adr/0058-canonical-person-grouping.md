@@ -7,6 +7,7 @@
 **Related work:** [AIR-44](https://trello.com/c/ojtZjVc9), [AIR-286](https://trello.com/c/EswNQuv8), [AIR-126](https://trello.com/c/fTMyNpi5), [AIR-275](https://trello.com/c/4x7hH0gI)  
 **Supersedes:** None  
 **Superseded by:** None
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): The derived-only Person contract is replaced by a stored Canonical Person. The grouping remains the resolver and the read of not-yet-reconciled rows during the transition.  
 
 ## Context
 

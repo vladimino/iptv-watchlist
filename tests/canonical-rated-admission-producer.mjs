@@ -31,6 +31,8 @@ const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
 const template=path.join(root,'template.sqlite');
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+// The search-index maintenance now runs in every Film write (AIR-877 S4 stage 1), so the owner review authority is open as in production, like the other canonical producer tests.
+assert.equal(sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1").status,0);
 // A real schema 24 database (the chain up to 0024, without 0025 and later), for the pre-migration behaviour.
 const template24=path.join(root,'template24.sqlite');
 assert.equal(sqlite(template24,chain.filter(name=>Number(name.slice(0,4))<=24).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
@@ -435,7 +437,7 @@ const KEYS=['film_admission','film_credits','film_facts','film_localization_proj
  assert.ok(workerText.includes('CanonicalRatedAdmission.applyRatedAdmissionRetention'));
  assert.ok(/typeof CanonicalRatedAdmission!=='undefined'/.test(workerText));
  assert.ok(fs.readFileSync('src/letterboxd-rated-candidates.js','utf8').includes('CanonicalRatedAdmission.applyRatedAdmissionRetention'));
- assert.ok(fs.readFileSync('src/letterboxd-facts.js','utf8').includes('CanonicalRatedAdmission.applyRatedAdmissionRetention'));
+ assert.equal(fs.readFileSync('src/letterboxd-facts.js','utf8').includes('CanonicalRatedAdmission.applyRatedAdmissionRetention'),false);
  const build=fs.readFileSync('build.mjs','utf8');
  assert.ok(/scopedImports\('src\/canonical-rated-admission-producer\.js','CanonicalRatedAdmission'/.test(build));
  assert.ok(/scopedImports\('src\/film-admission\.js','CanonicalFilmAdmission'/.test(build));
@@ -550,20 +552,9 @@ async function putPayload(env,runId,report){
  const Facts=vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8')+';LetterboxdFacts',factsCtx);viewIndexSeam(factsCtx);
  const origin={archiveSha256:SHA,generatedAt:T,generatedAtSource:'archive_name'};
  const item={lid:'alien',tmdb:'348',identity:'inferred',admit:{title:'Alien',year:1979},facts:{watched:true,rating:4}};
- factsCtx.CanonicalRatedAdmission={
-  ...M,
-  applyRatedAdmissionRetention:async()=>{const error=new Error('injected before receipt');error.code='d1_error';throw error;},
- };
- await assert.rejects(Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]}),e=>e.code==='d1_error');
- assert.equal(env.BUCKET.records.get('letterboxd/admissions/verified-films.json')?.films?.tmdb_348?.tmdb,'348');
+ await assert.rejects(Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]}),e=>e.code==='invalid_request');
+ assert.equal(env.BUCKET.records.get('letterboxd/admissions/verified-films.json'),undefined);
  assert.equal(one(file,'SELECT COUNT(*) FROM film_rated_admission'),0);
- factsCtx.CanonicalRatedAdmission=M;
- const committed=await Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]});
- assert.equal(committed.replay,false);
- assert.equal(one(file,"SELECT tmdb FROM film_rated_admission WHERE film_id='film:tmdb:348'"),'348');
- const replay=await Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]});
- assert.equal(replay.replay,true);
- assert.equal(one(file,'SELECT COUNT(*) FROM film_rated_admission'),1);
 }
 
 {
@@ -582,11 +573,8 @@ async function putPayload(env,runId,report){
  const Facts=vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8')+';LetterboxdFacts',factsCtx);viewIndexSeam(factsCtx);
  const origin={archiveSha256:SHA,generatedAt:T,generatedAtSource:'archive_name'};
  const item={lid:'heat',tmdb:'949',identity:'inferred',admit:{title:'Heat',year:1995},facts:{watched:true,rating:4}};
- await assert.rejects(Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]}),e=>e.code==='rated_admission_incomplete');
+ await assert.rejects(Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]}),e=>e.code==='invalid_request');
  assert.equal(one(file,'SELECT COUNT(*) FROM film_rated_admission'),0);
- const second=await Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]});
- assert.equal(second.replay,false);
- assert.equal(one(file,"SELECT tmdb FROM film_rated_admission WHERE film_id='film:tmdb:949'"),'949');
 }
 
 {
@@ -598,9 +586,7 @@ async function putPayload(env,runId,report){
  await Facts.linkFilm({BUCKET:env.BUCKET},{letterboxd:'taken',tmdb:'1'});
  const origin={archiveSha256:SHA,generatedAt:T,generatedAtSource:'archive_name'};
  const item={lid:'taken',tmdb:'603',identity:'inferred',admit:{title:'Taken',year:2008},facts:{watched:true,rating:3}};
- const out=await Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]});
- assert.equal(out.conflicts,1);
- assert.equal(env.BUCKET.records.get('letterboxd/admissions/verified-films.json')?.films?.tmdb_603,undefined);
+ await assert.rejects(Facts.commitBaselineChunk({BUCKET:env.BUCKET,DB:env.DB},{origin,chunk:0,items:[item]}),e=>e.code==='invalid_request');
  assert.equal(one(file,'SELECT COUNT(*) FROM film_rated_admission'),0);
  assert.equal(one(file,"SELECT COUNT(*) FROM film WHERE id='film:tmdb:603'"),0);
 }

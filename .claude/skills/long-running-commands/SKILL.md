@@ -1,0 +1,18 @@
+---
+name: long-running-commands
+description: Run explicitly requested long test commands and other slow operations without losing their exit status; verify pushes and their exact-head CI.
+---
+
+# Long-running commands: timeouts and status checks
+
+Local pre-push does not run tests. Push the focused change after the appropriate local checks; do not run the full suite merely to prepare a push. Required GitHub core CI and independent review still gate merge.
+
+For an explicitly chosen long command, foreground timeout is limited to 600000 ms. A background command defaults to 1800000 ms; set `timeout: 7200000` for a known long diagnostic run. A killed command is not a passing test.
+
+## Procedure
+
+1. Start a command once; check for an existing run before starting a duplicate.
+2. Poll the actual output and process; capture the command's exit code, not the exit code of a pipe or tail.
+3. Keep the tested checkout unchanged while the selected suite runs. If main moves, verify the integration and repeat the appropriate checks on the updated tree.
+4. After a push, verify `git ls-remote origin <branch>` equals local HEAD and inspect the check runs for that exact head. Do not start a duplicate push merely because a stop hook reports unpushed commits.
+5. Report killed, failed or unavailable checks accurately. A background or local test is not a substitute for the required GitHub CI.

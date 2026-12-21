@@ -9,26 +9,35 @@ import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import * as W from '../src/catalog-enrichment-workflow.js';
 import * as S from '../src/catalog-enrichment-store.js';
-import {BUDGET} from '../src/catalog-enrichment-drain.js';
+import {BUDGET,registerOccurrenceReader} from '../src/catalog-enrichment-drain.js';
 import {CODE_VERSION} from '../src/catalog-enrichment-producer.js';
+import * as E from '../src/catalog-enrichment-episode-d1.js';
+import {EPISODE_SQL} from './catalog-enrichment-episode-lib.mjs';
+import {SWITCH_SQL} from './event-authority-lib.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrich-wf-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
 const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
+const templateV67=path.join(root,'template-v67.sqlite');
+// Ordinary cases run on the full current chain. Only the staged (unnumbered) episode file is authored against a complete v67 and guards on it, so the episode cases use the explicit v67 base below (AIR-862 put 0068 into the chain).
 assert.equal(sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
+assert.equal(sqlite(templateV67,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=67).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(templateV67,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:01.000Z');";
 const T='2026-11-26T10:00:00.000Z';
 let tick=0;const clock=()=>new Date(Date.parse(T)+(tick++)*1000).toISOString();
 let n=0;
-function world({films=0,active=true}={}){
+function world({films=0,active=true,from=template,universal=false}={}){
  const file=path.join(root,'w-'+(n++)+'.sqlite');
- fs.copyFileSync(template,file);
+ fs.copyFileSync(from,file);
  for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(file,text).status,0);
- if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`).status,0);
+ if(active)assert.equal(sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`).status,0);
+ if(universal)assert.equal(sqlite(file,'UPDATE catalog_enrichment_control SET universal_enabled=1,generation=generation+1,revision=revision+1').status,0);
  const w={file,created:[],events:[],sendFails:false};
  w.addFilms=(ids)=>assert.equal(sqlite(file,ids.map(id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`).join('')).status,0);
  w.addFilms(Array.from({length:films},(_,i)=>100+i));
@@ -104,25 +113,25 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  assert.equal(wrangler.split(W.CRON).length-1,1,'the reconcile cron (AIR-607) is declared exactly once, beside the four existing triggers, which stay');
 }
 
-// ---- the run reaches the Events Log with per-source counts; the reconcile delivers what a crashed instance left ----
+// ---- AIR-927: the run records per-source counts in its tick DIAGNOSTICS and publishes no per-tick Event; the reconcile delivers nothing for a tick a crashed instance left ----
 {
  const e=world({films:2});
  await W.run(e.env,{instance:'ce-00000001'},mockStep(),deps(upstream()));
- const events=[...e.bucket.objects.values()].map(body=>JSON.parse(body));
- assert.ok(events.length>=1,'the terminal outbox entry of the run was delivered');
- const total=events.reduce((sum,event)=>sum+(event.counts.films||0),0);
- assert.equal(total,2);
- const bySource=events.reduce((acc,event)=>{for(const [source,entry] of Object.entries(event.bySource))acc[source]=(acc[source]||0)+entry.requests;return acc;},{});
+ assert.equal(e.bucket.objects.size,0,'no per-tick Event object reaches the Events Log');
+ const ticks=rows(e.file,"SELECT counts_json,delivered_at FROM catalog_enrichment_tick WHERE state IN ('finished','stopped')");
+ assert.ok(ticks.length>=1,'the terminal tick of the run is recorded as diagnostics');
+ const parsed=ticks.map(row=>JSON.parse(row.counts_json));
+ assert.equal(parsed.reduce((sum,counts)=>sum+(counts.films||0),0),2);
+ const bySource=parsed.reduce((acc,counts)=>{for(const [source,entry] of Object.entries(counts.bySource||{}))acc[source]=(acc[source]||0)+entry.requests;return acc;},{});
  assert.deepEqual(bySource,{tmdb:2,wikidata:2},'source-specific request counts: one TMDB and one Wikidata request per Film, nothing for an inapplicable source');
- assert.ok(events.every(event=>event.type==='catalog_enrichment'&&!JSON.stringify(event).match(/film:tmdb/)),'counts only');
- assert.equal(rows(e.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE state IN ('finished','stopped') AND delivered_at IS NULL")[0].n,0,'every terminal entry is marked delivered');
- // a crashed instance leaves a terminal entry undelivered: the reconcile (the safety net) delivers it, once
+ assert.ok(ticks.every(row=>row.delivered_at===null),'a tick is not marked delivered: it owes nothing, and nothing is simulated');
+ // a crashed instance leaves a terminal entry: the reconcile (the safety net) publishes nothing for it, now or later
  const c=world({films:0});
  sqlite(c.file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json) VALUES ('ce-00000009-0','${T}','${new Date(Date.parse(T)+60000).toISOString()}','stopped','{"films":1,"stop":"lease_lost","bySource":{}}');`);
  await W.reconcile(c.env,{clock:()=> '2026-11-26T14:00:00.000Z'});
- assert.equal(c.bucket.objects.size,1,'delivered by the reconcile');
  await W.reconcile(c.env,{clock:()=> '2026-11-26T15:00:00.000Z'});
- assert.equal(c.bucket.objects.size,1,'never duplicated');
+ assert.equal(c.bucket.objects.size,0,'nothing is published for the crashed tick');
+ assert.equal(rows(c.file,"SELECT COUNT(*) AS n FROM catalog_enrichment_tick WHERE tick_id='ce-00000009-0' AND delivered_at IS NULL AND delivery_attempts=0")[0].n,1,'the row is untouched');
 }
 
 // ---- a yield and an error backoff are deliberate holds: the instance parks (one wait) and the held work is NOT mistaken for runnable work ----
@@ -169,6 +178,33 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  let id=first.successor,guard=0,last=first;
  while(last.stop==='handover'&&guard++<20){last=await W.run(h.env,{instance:id},mockStep(),deps(hup,{budget:small}));if(last.successor)id=last.successor;}
  assert.equal(last.stop,'idle');assert.equal(metaCount(h.file),6,'successive instances finish everything');
+ // AIR-811 review: the occurrence cursor survives a REAL handover through the run record (readRunRecord / casRunRecord), not a hand-passed value. The registered reader serves a long CLEAN list (nothing addressable), so the drain
+ // only passes over it; the successor must start reading AFTER the cursor its predecessor recorded, never from the head again.
+ {
+  const u=world({films:6,universal:true}); // the chain head (0070) already carries the universal objects, so the ordinary template is the universal template
+  const seen=[];
+  const PAGES=60;
+  registerOccurrenceReader(async page=>{
+   const at=page.after&&typeof page.after==='object'?Number(page.after.n):0;
+   seen.push(at);
+   const limit=Math.max(1,page.limit||50);
+   const films=Array.from({length:limit},(_,i)=>({filmId:'film:tmdb:900'+(at+i),dueAt:T}));
+   const next=at+limit<limit*PAGES?{n:at+limit,due:T,snapshotId:'s',kind:'added',lid:'l'}:null;
+   return {ok:true,present:true,films,complete:false,unresolved:0,materialized:true,next};
+  });
+  try{
+   const tiny={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40,window:5};
+   const up2=upstream();
+   const first=await W.run(u.env,{instance:'ce-00000001'},mockStep(),deps(up2,{budget:tiny}));
+   assert.equal(first.stop,'handover');
+   const recorded=record(u.file).occAfter;
+   assert.ok(recorded&&Number(recorded.n)>0,'the predecessor recorded a forward cursor in the run record: '+JSON.stringify(recorded));
+   const before=seen.length;
+   const second=await W.run(u.env,{instance:first.successor},mockStep(),deps(up2,{budget:tiny}));
+   assert.equal(seen[before],Number(recorded.n),'the successor\'s FIRST read starts at the recorded cursor, not at the head: '+seen.slice(before,before+2).join(','));
+   assert.ok(['handover','idle','parked'].includes(second.stop));
+  }finally{registerOccurrenceReader(null);}
+ }
  // parked: the wait is the due time and the event type is `kick`; a timeout is the due-time wake, never a failure
  const p=world({films:2});
  const realFetch=upstream();
@@ -199,15 +235,154 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  const o=world();
  await W.kick(o.env,{clock});
  const out2=await W.run(o.env,{instance:'ce-00000009'},mockStep(),deps(upstream()));
- assert.ok(['idle','not_active'].includes(out2.stop));
+ assert.ok(['idle','not_active','superseded'].includes(out2.stop));
  assert.equal(record(o.file).instance,'ce-00000001','another instance\'s record is not overwritten');
+}
+
+// ---- AIR-729 D4: the runtime version witness of the executing instance (CF_VERSION_METADATA) in the existing run record ----
+{
+ const V1='aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa',V2='bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb';
+ const ONE='ce-00000001';
+ // the kick (a causal writer's call) creates the run record and the instance id; the instance body then names itself in it
+ const seed=async w=>{await W.kick(w.env,{clock});assert.equal(record(w.file).instance,ONE);return w;};
+ const withVersion=(w,id)=>({...w.env,CF_VERSION_METADATA:id===undefined?undefined:{id}});
+ const runRow=file=>rows(file,"SELECT summary_json AS j FROM projection_run WHERE projection='catalog_enrichment_run'")[0].j;
+ const setRecord=(file,json)=>sqlite(file,"UPDATE projection_run SET summary_json='"+json+"' WHERE projection='catalog_enrichment_run'");
+ const running=file=>sqlite(file,"UPDATE projection_run SET summary_json=json_set(summary_json,'$.phase','running') WHERE projection='catalog_enrichment_run'");
+ // 1. the witness is durable BEFORE the first effect of the writing step: asserted at the first upstream call and at the first write statement of the step, not after the callback
+ {
+  const w=await seed(world({films:2}));
+  const seen=[];
+  const up=upstream();
+  const spy=async(url,init)=>{if(!seen.length||seen[seen.length-1][0]!=='fetch')seen.push(['fetch',record(w.file).witness?.versionId??null]);return up(url,init);};
+  const writes=[];
+  const env={...withVersion(w,V1),DB:d1Standin(w.file,{onQuery:text=>{if(/^(INSERT|UPDATE|DELETE)/i.test(String(text).trim())&&!/projection_run/.test(text)&&!writes.length)writes.push(record(w.file).witness?.versionId??null);}})};
+  const out=await W.run(env,{instance:ONE},mockStep(),deps(spy));
+  assert.equal(out.stop,'idle');
+  assert.equal(seen[0][1],V1,'recorded before the first upstream request of the step');
+  assert.equal(writes[0],V1,'recorded before the first domain write statement of the step');
+  const r=record(w.file);
+  assert.deepEqual([r.witness.versionId,r.witness.instance,r.witness.round],[V1,ONE,0]);
+  assert.equal(r.phase,'retired');assert.equal(r.instance,ONE);assert.equal(r.seq,1,'phase, instance and seq keep their ordinary values (settle keeps the witness of the same instance)');
+  assert.equal(metaCount(w.file),2,'the ordinary work is unaffected');
+ }
+ // 2. a REAL park and resume: the instance parks twice (the yield hold), resumes on another Worker version, and the witness follows the executing code; an unchanged version adds no write; the other fields of the record survive
+ {
+  const w=await seed(world({films:2}));
+  const env=withVersion(w,V1);
+  let holds=0;
+  const until=Date.parse(T)+600000;
+  const versions=[V1,V2,V2];let waits=0;
+  const stepP=mockStep({wait:async()=>{waits++;env.CF_VERSION_METADATA={id:versions[Math.min(waits,versions.length-1)]};return {};}});
+  const upP=upstream();
+  const sampled=[];
+  const spy=async(url,init)=>{sampled.push(record(w.file).witness?.versionId??null);return upP(url,init);};
+  const out=await W.run(env,{instance:ONE},stepP,deps(spy,{shouldYield:async()=>holds++<2?{until}:null}));
+  assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),2);
+  assert.ok(waits>=2,'it really parked and resumed');
+  assert.equal(sampled[0],V1,'the first writing step ran under V1');
+  assert.equal(sampled[sampled.length-1],V2,'a step after the resume recorded V2 before it wrote');
+  assert.equal(record(w.file).witness.versionId,V2);
+ }
+ // 2b. an unchanged version is not rewritten: a second pass at the same version leaves the stored witness (round and time) exactly as it was
+ {
+  const w=await seed(world({films:1}));const up=upstream();
+  await W.run(withVersion(w,V1),{instance:ONE},mockStep(),deps(up));
+  const stored=record(w.file).witness;
+  running(w.file);
+  await W.run(withVersion(w,V1),{instance:ONE},mockStep(),deps(up));
+  assert.deepEqual(record(w.file).witness,stored,'an unchanged version is not rewritten');
+ }
+ // 3. missing or malformed metadata never keeps the previous version: it becomes an explicit unknown; with no previous witness nothing is written
+ {
+  for(const bad of [undefined,'','not a version!',123]){
+   const w=await seed(world({films:1}));const up=upstream();
+   await W.run(withVersion(w,V1),{instance:ONE},mockStep(),deps(up));
+   running(w.file);
+   const env={...w.env,CF_VERSION_METADATA:bad===undefined?undefined:{id:bad}};
+   await W.run(env,{instance:ONE},mockStep(),deps(up));
+   assert.equal(record(w.file).witness.versionId,null,'unknown, not the stale '+V1+' for '+JSON.stringify(bad));
+  }
+  const fresh=await seed(world({films:1}));await W.run(fresh.env,{instance:ONE},mockStep(),deps(upstream()));
+  assert.equal(record(fresh.file).witness,undefined,'no metadata and no previous witness: the record is the ordinary one');
+  assert.equal(metaCount(fresh.file),1,'a genuinely absent metadata does not stop the ordinary drain');
+ }
+ // 4. a witness that cannot be CONFIRMED while an older one stands never lets the step write. Persistent contention (every record update is lost) with a valid V1 witness stored and the version now V2, or the metadata now absent. A positive control with the same setup and a healthy database does drain.
+ {
+  const stored=JSON.stringify({phase:'running',instance:ONE,seq:1,wakeAt:null,successor:null,at:'2026-11-26T09:00:00.000Z',occAfter:null,witness:{versionId:V1,instance:ONE,round:0,at:'2026-11-26T09:00:00.000Z'}});
+  for(const now of [V2,undefined]){
+   const ok=await seed(world({films:2}));setRecord(ok.file,stored);
+   const upOk=upstream();
+   await W.run(withVersion(ok,now),{instance:ONE},mockStep(),deps(upOk));
+   assert.ok(upOk.calls.length>0&&metaCount(ok.file)===2,'control: with a healthy database the step runs');
+   assert.equal(record(ok.file).witness.versionId,now===undefined?null:now,'control: and the witness was replaced first');
+   const w=await seed(world({films:2}));setRecord(w.file,stored);
+   const up=upstream();
+   let blocked=true;
+   const lossy={...w.env,CF_VERSION_METADATA:now===undefined?undefined:{id:now},DB:d1Standin(w.file,{rewrite:text=>blocked&&/^UPDATE projection_run SET summary_json=\?/.test(text)?text.replace('WHERE projection=?','WHERE projection=? AND 1=0'):text})};
+   const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
+   await W.run(lossy,{instance:ONE},mockStep(),deps(up,{budget:small}));
+   blocked=false;
+   assert.equal(up.calls.length,0,'no upstream request: the writing step did not run while the witness was unconfirmed');
+   assert.equal(metaCount(w.file),0,'no film effect either');
+   assert.equal(record(w.file).witness.versionId,V1,'the stored witness is untouched, and the step that did not run under '+String(now)+' is not credited with it');
+  }
+ }
+ // 5. a competing owner: the record names another instance. ADR 0259 decision 3: the lease statement itself asserts that the run record names the caller, so the obsolete instance acquires nothing, writes nothing and ends `superseded`; the other instance's record and witness are never overwritten
+ {
+  const w=await seed(world({films:2}));
+  const newer=JSON.stringify({phase:'running',instance:'ce-00000002',seq:2,wakeAt:null,successor:null,at:'2026-11-26T09:00:00.000Z',occAfter:null,witness:{versionId:V1,instance:'ce-00000002',round:0,at:'2026-11-26T09:00:00.000Z'}});
+  setRecord(w.file,newer);
+  const up2=upstream();
+  const stale=await W.run(withVersion(w,V2),{instance:ONE},mockStep(),deps(up2));
+  assert.equal(stale.stop,'superseded');assert.ok(up2.calls.length===0&&metaCount(w.file)===0,'the atomic admission refuses a non-owner: no lease, no upstream request, no write');
+  const r=record(w.file);
+  assert.deepEqual([r.instance,r.witness.instance,r.witness.versionId],['ce-00000002','ce-00000002',V1],'the newer owner record and its witness are untouched by the stale instance');
+  // kick and handover create records without a witness
+  const k=world({films:1});
+  await W.kick(k.env,{clock});
+  assert.equal(record(k.file).witness,undefined,'the kick (a caller, not the executing instance) stamps nothing');
+  const h=await seed(world({films:6}));const small={...BUDGET,statements:420,handoverAt:300,reserve:60,stepEstimate:40};
+  const first=await W.run(withVersion(h,V1),{instance:ONE},mockStep(),deps(upstream(),{budget:small}));
+  assert.equal(first.stop,'handover');
+  assert.equal(record(h.file).instance,first.successor);assert.equal(record(h.file).witness,undefined,'a handover does not inherit the predecessor witness');
+ }
+ // 6. the other fields of the record survive the witness path: phase, seq, wakeAt, successor and the occurrence cursor
+ {
+  const w=await seed(world({films:1}));
+  setRecord(w.file,JSON.stringify({phase:'running',instance:ONE,seq:7,wakeAt:null,successor:null,at:'2026-11-26T09:00:00.000Z',occAfter:'cursor-x'}).replace(/'/g,"''"));
+  const up=upstream();let seenAtFirstRequest=null;
+  const spy=async(url,init)=>{if(seenAtFirstRequest===null)seenAtFirstRequest=record(w.file);return up(url,init);};
+  await W.run(withVersion(w,V1),{instance:ONE},mockStep(),deps(spy));
+  assert.equal(seenAtFirstRequest.witness.versionId,V1);
+  assert.deepEqual([seenAtFirstRequest.phase,seenAtFirstRequest.seq,seenAtFirstRequest.occAfter,seenAtFirstRequest.instance,seenAtFirstRequest.successor],['running',7,'cursor-x',ONE,null],'the witness write keeps the cursor and every other field');
+ }
+ // 7. a malformed stored witness reads as unknown; an old record without one stays readable and keeps its fields
+ {
+  const w=world({films:0});
+  sqlite(w.file,"INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','{\"phase\":\"running\",\"instance\":\"ce-00000003\",\"seq\":3,\"witness\":{\"versionId\":\"bad id\",\"instance\":\"ce-00000003\",\"round\":0,\"at\":\"x\"}}')");
+  assert.equal((await W.readRunRecord(w.env)).record.witness,undefined);
+  setRecord(w.file,'{"phase":"parked","instance":"ce-00000003","seq":3,"wakeAt":null,"successor":null,"at":"t"}');
+  const old=(await W.readRunRecord(w.env)).record;
+  assert.deepEqual([old.phase,old.instance,old.seq,old.witness],['parked','ce-00000003',3,undefined]);
+ }
+ // 8. a cached (replayed) step callback never runs, so it can never assert that a past writer ran on the current version: nothing is recorded and nothing is written
+ {
+  const w=await seed(world({films:0}));const up=upstream();
+  const cached=[];
+  const step={do:async(name,fn)=>{if(!name.startsWith('drain-'))return fn();cached.push(name);return {stop:'idle',wakeAt:null,counts:{statements:0},occurrenceAfter:null};},waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}};
+  await W.run(withVersion(w,V2),{instance:ONE},step,deps(up));
+  assert.deepEqual(cached,['drain-0']);
+  assert.equal(record(w.file).witness,undefined,'the callback did not run: no witness for the current body');
+  assert.equal(up.calls.length,0);
+ }
 }
 
 // ---- a step is a bounded slice of the instance budget, not a whole drain ----
 {
  const w=world({films:12});
  const log=[];
- const step=mockStep({after:async(name,out)=>{log.push([name,out.stop,out.counts.statements]);}});
+ const step=mockStep({after:async(name,out)=>{if(!name.startsWith('drain-'))return;log.push([name,out.stop,out.counts.statements]);}});
  const slice={statements:2200,handoverAt:1500};
  const out=await W.run(w.env,{instance:'ce-00000001'},step,deps(upstream(),{stepBudget:slice}));
  assert.equal(out.stop,'idle');assert.equal(metaCount(w.file),12);
@@ -228,4 +403,101 @@ const deps=(fetchImpl,extra={})=>({tools:{},fetchImpl,clock,...extra});
  assert.ok(attempts>=1&&attempts<=4,'the instance stopped attempting once its accounting was spent: '+attempts);
  assert.deepEqual(w.created.length,1);
 }
+
+// ---- ADR 0247 D4: the PROVEN idle verdict, the stopped close reason and the generation fence, through the real W.run / W.reconcile ----
+{
+ const ep=(w)=>{assert.equal(sqlite(w.file,EPISODE_SQL).status,0);assert.equal(sqlite(w.file,SWITCH_SQL).status,0);return w;};
+ const E_NOW=()=>new Date(Date.parse(T)+3600000).toISOString();
+ const tickRow=(file,gen)=>sqlite(file,`INSERT INTO catalog_enrichment_tick (tick_id,started_at,finished_at,state,counts_json,attempt_gen) VALUES ('t-g${gen}','${T}','${T}','finished','${JSON.stringify({units:1,steps:1,errors:0,failedStatements:0,bySource:{},stop:'idle'})}',${gen})`);
+ const gen=(file)=>rows(file,"SELECT attempt_gen AS g FROM projection_run WHERE projection='catalog_enrichment'")[0]?.g;
+ const closed=(file)=>rows(file,'SELECT lower_gen,closed_through,close_reason FROM catalog_enrichment_episode ORDER BY lower_gen').map(r=>[r.lower_gen,r.closed_through,r.close_reason]);
+ const retired=(file)=>sqlite(file,`INSERT INTO projection_run (projection,summary_json) VALUES ('catalog_enrichment_run','${JSON.stringify({phase:'retired',instance:null,seq:1,wakeAt:null,successor:null,at:T})}') ON CONFLICT(projection) DO UPDATE SET summary_json=excluded.summary_json`);
+ const base=(w)=>{ep(w);assert.equal(sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',1) ON CONFLICT(projection) DO UPDATE SET attempt_gen=1`).status,0);tickRow(w.file,1);retired(w.file);return w;};
+ const open=async w=>assert.equal((await E.openAdmission(w.env,{now:E_NOW()})).opened,true);
+ // a retry due in the FUTURE is held work, never idle: the reconcile seals nothing, the run record being retired notwithstanding
+ {
+  const w=world({films:0,from:templateV67});
+  const w2=ep(w);
+  sqlite(w2.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w2);
+  sqlite(w2.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w2.file,1);retired(w2.file);
+  {const r=sqlite(w2.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:900',2,NULL,'K','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:900','tmdb','900',1,0,NULL);INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:900','rated','${T}','k900');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,failures,due_since,updated_at) VALUES ('film:tmdb:900','film','*',0,'active','verified',0,'${T}','${T}');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,failure_class,failures,code_version,retry_at,due_since,updated_at) VALUES ('film:tmdb:900','core','tmdb',0,'deferred_repair','repairable',7,'${CODE_VERSION}','2099-01-01T00:00:00.000Z','${T}','${T}');`);assert.equal(r.status,0,r.stderr);assert.equal(sqlite(w2.file,'DELETE FROM enrichment_signal').status,0);}
+  assert.equal(await W.hasRunnable(w2.env,{now:E_NOW()}),false,'the fixture is held, not runnable');
+  const checks=[];
+  w2.env.DB=d1Standin(w2.file,{onQuery:text=>{if(/^SELECT .*catalog_enrichment_state.*code_version/s.test(text))checks.push(text);}});
+  const out=await W.reconcile(w2.env,{clock:E_NOW});
+  assert.equal(checks.length,1,'scheduling and the generation-bound idle proof share one version check');
+  assert.match(checks[0],/LIMIT 1/,'only the existence of an older retry matters');
+  assert.deepEqual(closed(w2.file),[[1,null,null]],'work deferred to a future retry is not quiescence: nothing is sealed ('+JSON.stringify(out)+')');
+  // the retry is removed: the proven idle verdict seals
+  sqlite(w2.file,"DELETE FROM catalog_enrichment_state;DELETE FROM catalog_enrichment_member;DELETE FROM film_external_id;DELETE FROM film;");
+  await W.reconcile(w2.env,{clock:E_NOW});
+  assert.equal(checks.length,2,'a new reconcile checks again');
+  assert.deepEqual(closed(w2.file),[[1,1,'quiescence'],[2,null,null]],'proven idle: sealed as quiescence with a successor');
+ }
+ // an unknown universal capability is not idle
+ {
+  const w=world({films:0,from:templateV67});ep(w);
+  sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);retired(w.file);
+  const broken={...w.env,DB:{...w.env.DB,prepare:text=>{if(/catalog_enrichment_catchup|universal_enabled/.test(String(text)))throw new Error('capability unreadable');return w.env.DB.prepare(text);},batch:w.env.DB.batch.bind(w.env.DB)}};
+  assert.equal((await (await import('../src/catalog-enrichment-drain.js')).idleProof(broken,{now:E_NOW()})),'unknown');
+  assert.equal(await W.recheckVerdict(broken,{clock:E_NOW,requireRetired:false}),'unknown','AIR-814: the orchestration verdict keeps UNKNOWN distinct (never idle, never runnable)');
+  await W.reconcile(broken,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,null,null]],'an unreadable capability seals nothing');
+ }
+ // a persisted BACKED-OFF signal whose future-retry read fails is unknown, not idle: nothing is sealed while the read fails, nothing after recovery (the signal is still owed), and the final only after it is gone
+ {
+  const w=world({films:0,from:templateV67});ep(w);
+  sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);retired(w.file);
+  {const r=sqlite(w.file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:901',2,NULL,'K','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:901','tmdb','901',1,0,NULL);INSERT INTO catalog_enrichment_member VALUES ('film:tmdb:901','rated','${T}','k901');INSERT INTO catalog_enrichment_state (film_id,part,source,slot,status,reason,failures,due_since,updated_at) VALUES ('film:tmdb:901','film','*',0,'active','verified',0,'${T}','${T}');DELETE FROM enrichment_signal;INSERT INTO enrichment_signal (kind,subject,source,part,version,acked_version,state,armed_at,attempts,retry_at) VALUES ('anchor_changed','film:tmdb:901','','',1,0,'pending','${T}',1,'2099-01-01T00:00:00.000Z');`);assert.equal(r.status,0,r.stderr);}
+  assert.equal(await W.hasRunnable(w.env,{now:E_NOW()}),false,'the backed-off signal is not runnable now');
+  let failRead=true;
+  const flaky={...w.env,DB:{...w.env.DB,prepare:text=>{if(failRead&&String(text).includes('s.retry_at IS NOT NULL AND s.retry_at>?'))throw new Error('retry read failed');return w.env.DB.prepare(text);},batch:w.env.DB.batch.bind(w.env.DB)}};
+  await W.reconcile(flaky,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,null,null]],'a failed future-retry read is unknown: no premature seal');
+  assert.equal(await W.recheckVerdict(flaky,{clock:E_NOW,requireRetired:false}),'unknown','AIR-814: a failed strict future-retry read is UNKNOWN to the orchestration decision');
+  failRead=false;
+  assert.equal(await W.recheckVerdict(flaky,{clock:E_NOW,requireRetired:false}),'held','after recovery the owed signal is held, not idle');
+  await W.reconcile(flaky,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,null,null]],'after recovery the backed-off signal is still owed: held, not idle');
+  sqlite(w.file,'DELETE FROM enrichment_signal;');
+  await W.reconcile(flaky,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,1,'quiescence'],[2,null,null]],'only when nothing is deferred is the episode sealed');
+ }
+ // gate-off compatibility: a NORMAL legacy acquire through the real drain issues no expected failing statement, so the legacy tick reports no artificial SQL failure
+ {
+  const w=world({films:0,from:templateV67});
+  const legacyUp=upstream();
+  const out=await W.run(w.env,{instance:'ce-00000001'},mockStep(),deps(legacyUp));
+  assert.equal(out.stop,'idle');
+  const ticks=rows(w.file,'SELECT counts_json FROM catalog_enrichment_tick');
+  assert.equal(ticks.length>=1,true);
+  for(const t of ticks)assert.equal(JSON.parse(t.counts_json).failedStatements,0,'no artificial failed statement on the legacy schema');
+ }
+ // the generation fence: a successor that takes and releases a lease after the generation was read is never folded into the verdict
+ {
+  const w=world({films:0,from:templateV67});ep(w);
+  sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);
+  const observed=await E.readAttemptGen(w.env);assert.equal(observed,1);
+  sqlite(w.file,`UPDATE projection_run SET attempt_gen=2 WHERE projection='catalog_enrichment'`);tickRow(w.file,2);
+  const out=await E.sealEpisode(w.env,{now:E_NOW(),reason:'quiescence',observedGen:observed});
+  assert.deepEqual([out.sealed,out.reason],[false,'moved']);
+  assert.deepEqual(closed(w.file),[[1,null,null]]);
+ }
+ // a paused control closes as STOPPED with the successor kept (an ordinary pause is not stopAdmission), and the published final says so
+ {
+  const w=world({films:0,from:templateV67});ep(w);
+  sqlite(w.file,`INSERT INTO projection_run (projection,started_at,attempt_gen) VALUES ('catalog_enrichment','${T}',NULL) ON CONFLICT(projection) DO NOTHING`);
+  await open(w);sqlite(w.file,`UPDATE projection_run SET attempt_gen=1 WHERE projection='catalog_enrichment'`);tickRow(w.file,1);
+  sqlite(w.file,"UPDATE catalog_enrichment_control SET state='paused',generation=generation+1,revision=revision+1");
+  await W.reconcile(w.env,{clock:E_NOW});
+  assert.deepEqual(closed(w.file),[[1,1,'stopped'],[2,null,null]]);
+  const final=rows(w.file,"SELECT details FROM event_record WHERE id='ceep-1-final'");
+  assert.equal(JSON.parse(final[0].details).stop,'stopped','the published final carries stop=stopped');
+ }
+}
+
 console.log('catalog enrichment workflow: ok');

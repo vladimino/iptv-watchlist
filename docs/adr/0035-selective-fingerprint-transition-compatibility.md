@@ -11,6 +11,7 @@
 
 Independent fingerprint and prediction freshness, prediction history and every profile rule of ADR-0031 stay as decided there.  
 **Superseded by:** [ADR-0047](0047-retire-fingerprint-compatibility-switch.md) (Accepted 2026-10-29) in part: the mode switch and the feature rollback of section 7; the transition rule, the registry, storage, migration scheduling, the code rollback floor and the schema or prompt rollback stay. Also [ADR 0167](0167-retire-prediction-runner-v5.md) (Accepted 2026-11-18) in part: no runner restores the pointer after a schema or prompt rollback any more; the pure restore rule stays as specification.
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): section 2 (a generation record is a stable generation event, content stays deduplicated) and section 6 (priority order replaced by P2; the migration cap becomes the M2 share); other sections retained.  
 
 ## Context
 

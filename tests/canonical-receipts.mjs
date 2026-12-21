@@ -663,7 +663,7 @@ if(onAny(11)){
  assert.deepEqual(Object.keys(receiptRows(file)[0]).sort(),['applied_revision','attempts','content_digest','created_at','error_class','marker_generation','next_attempt_at','operation','origin','planned_revision','request_id','settled_at','state','target_id','target_kind','updated_at'],'the whole column set');
  }
  if(on(11,2)){
- // the budget: a new request is ONE read of the table availability, the three marker reads (the table inventory, the version, then ONE statement for the marker rows, AIR-532), ONE receipt read, ONE insert batch, the writer, ONE re-read of the receipt and ONE mark batch (in-batch applied adopters skip the mark batch).
+ // the budget: a new request is ONE read of the table availability, the two-statement installed Film/Person gate (bound marker then schema_contract; sqlite_master only on no such table, AIR-903), ONE receipt read, ONE insert batch, the writer, ONE re-read of the receipt and ONE mark batch (in-batch applied adopters skip the mark batch).
  const file2=database('open');
  const env2=envOf(file2);
  const input2=await request('event-budget');
@@ -671,7 +671,7 @@ if(onAny(11)){
  const writerCalls={batches:0,queries:0};
  await receiptedWrite(env2,{...input2,now:clockAt(0)},{run:async()=>{const b={...env2.DB.calls};const r=await writeFilm(env2,SECRET_TITLE);writerCalls.batches=env2.DB.calls.batches-b.batches;writerCalls.queries=env2.DB.calls.queries-b.queries;return r;},readback:readbackFilm});
  const used={batches:env2.DB.calls.batches-before.batches-writerCalls.batches,queries:env2.DB.calls.queries-before.queries-writerCalls.queries};
- assert.deepEqual(used,{batches:2,queries:6},'the receipt protocol adds exactly 2 batches and 6 reads to a new write: '+JSON.stringify(used));
+ assert.deepEqual(used,{batches:2,queries:5},'the receipt protocol adds exactly 2 batches and 5 reads to a new write: '+JSON.stringify(used));
  // each receipt batch stays inside its cap: fence + one write + one assertion.
  const sizes=[];
  const env3=envOf(database('open'),{onBatch:async list=>{sizes.push(list.length);}});
@@ -689,7 +689,7 @@ if(on(12)){
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&full!=='src/canonical-receipts.js'&&fs.readFileSync(full,'utf8').includes('canonical-receipts'))importers.push(full);}};
  walk('src');
-  assert.deepEqual(importers.sort(),['src/canonical-discovery-admission-producer.js','src/canonical-film-external-ids-producer.js','src/canonical-metadata-sync-producer.js','src/canonical-person-adapters.js','src/canonical-person-mutation-producer.js','src/canonical-producer-adapters.js','src/canonical-producer-run.js','src/canonical-producers.js','src/canonical-rated-admission-producer.js','src/film-dimension-retirement.js','src/film-localization-projection.js','src/film-localization-reconciler.js','src/film-localization-repair.js','src/identity-evidence.js','src/letterboxd-admission-d1.js','src/letterboxd-lid-attach.js','src/receipt-operation-key.js'],'only the dormant producers module (readiness, read-only), the dormant receipt adapters (the person_mutation, film_external_ids, metadata_sync and rated_admission_retention units included), the dormant pure producer-run module (ADR 0128, S4-1: pure helpers only) and the dormant operation key protocol (AIR-600 R1, unbundled) and the ADR 0218 projection writer (digest only) and the ADR 0218 stage 4 reconciler (receipted, atomic, dormant) and the d1 admission coordinator of card A1 (AIR-602, dormant until the marker reads d1) import canonical-receipts');
+  assert.deepEqual(importers.sort(),['src/canonical-discovery-admission-producer.js','src/canonical-film-external-ids-producer.js','src/canonical-metadata-sync-producer.js','src/canonical-person-adapters.js','src/canonical-person-mutation-producer.js','src/canonical-person-owner-commands.js','src/canonical-person-owner-editor.js','src/canonical-producer-adapters.js','src/canonical-producer-admission-handoff.js','src/canonical-producer-run.js','src/canonical-producers.js','src/canonical-rated-admission-producer.js','src/film-admission-unified.js','src/film-dimension-retirement.js','src/film-localization-projection.js','src/film-localization-reconciler.js','src/historical-inferred-claim.js','src/identity-evidence.js','src/letterboxd-admission-d1.js','src/letterboxd-lid-attach.js','src/person-enrichment-writer.js','src/receipt-operation-key.js'],'only the dormant producers module (readiness, read-only), the dormant receipt adapters (the person_mutation, film_external_ids, metadata_sync and rated_admission_retention units included), the dormant pure producer-run module (ADR 0128, S4-1: pure helpers only) and the dormant operation key protocol (AIR-600 R1, unbundled) and the ADR 0218 projection writer (digest only) and the ADR 0218 stage 4 reconciler (receipted, atomic, dormant) and the d1 admission coordinator of card A1 (AIR-602, dormant until the marker reads d1) and the unified admission commit (AIR-807, dormant) and the inert AIR-949 admission handoff import canonical-receipts');
  for(const file of ['package.json','wrangler.toml','wrangler.jsonc'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-receipts'),file+' does not bundle it');
  // AIR-374 P3c: the Discovery admission unit needs this module, so build.mjs carries it in ONE named scope (and nowhere else).
  { const build=fs.readFileSync('build.mjs','utf8'); assert.equal(build.split('src/canonical-receipts.js').length-1,1,'one bundle scope'); assert.ok(build.includes("scopedImports('src/canonical-receipts.js','CanonicalReceipts'"),'the scope is CanonicalReceipts'); }
@@ -766,6 +766,41 @@ if(on(13)){
   assert.equal(row.state,'unknown');assert.equal(row.errorClass,'atomic_mark_missing');assert.equal(row.appliedRevision,null);
   assert.equal(defineOperation({operation:'film_mutation',readback(){},replay(){},atomic:true}).atomic,true);
   assert.equal(defineOperation({operation:'film_mutation',readback(){},replay(){}}).atomic,false);
+ }
+ // AIR-973: a post-write read miss of an already-applied atomic receipt is applied, not unknown. The first SELECT throws;
+ // the retry sees applied. A later atomic_mark_missing CAS (if the retry were absent) would fail closed and its re-read is forced to miss.
+ {
+  const file=database('open');
+  const entities=[{kind:'film',id:FILM,expected:0}];
+  let applied=false,sawUnknownMark=false,firstMissed=false;
+  const env=envOf(file,{
+   onBatch:async list=>{
+    const text=list.map(item=>item.text).join(' ');
+    if(/SET state='applied'/.test(text))applied=true;
+    if(/atomic_mark_missing/.test(text)||/SET state='unknown'/.test(text))sawUnknownMark=true;
+   },
+   onQuery:async text=>{
+    if(!applied||!/FROM canonical_write_receipt WHERE request_id/.test(text))return;
+    if(sawUnknownMark)throw new Error('D1_ERROR: network connection lost');
+    if(!firstMissed){firstMissed=true;throw new Error('D1_ERROR: network connection lost');}
+   },
+  });
+  const input=await request('event-atomic-read-miss');
+  const writer=async ctx=>{
+   const statements=fenced.head(ctx.gate,entities);
+   statements.push(['INSERT INTO film (id,contract_version,original_title,updated_at) VALUES (?,?,?,?)',[FILM,1,SECRET_TITLE,T]]);
+   statements.push([fenced.BUMP,['film',FILM,T]]);
+   statements.push(...ctx.appliedStatements());
+   await fenced.commit(env,ctx.gate,statements,entities);
+   return {revision:1};
+  };
+  const done=await receiptedWrite(env,{...input,now:clockAt(0)},{run:writer,readback:readbackFilm,atomic:true});
+  assert.equal(done.state,'applied','a missed first read of an applied receipt is not unknown');
+  assert.equal(firstMissed,true);
+  assert.equal(sawUnknownMark,false,'the retry never takes the atomic_mark_missing path');
+  const stored=await readReceipt(envOf(file),input.requestId);
+  assert.equal(stored.state,'applied');
+  assert.equal(stored.appliedRevision,1);
  }
 }
 

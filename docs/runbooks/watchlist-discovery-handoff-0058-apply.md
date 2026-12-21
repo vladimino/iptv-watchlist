@@ -2,6 +2,8 @@
 
 **Status:** prepared, **not applied**. A deploy applies nothing and does not set `watchlist_discovery_wake.mode`. **This runbook authorizes no operation.** It is not executable until migration 0057 has been applied under [AIR-719](https://trello.com/c/ig75hudd) and a separate owner GO names the live Git blob and SHA-256 of `migrations/0058_watchlist_discovery_handoff.sql` on `main`, the production D1 `iptv`, and this path: one unchanged file, one atomic D1 batch, during a window with no Watchlist promotion in flight. Recheck the blob at that moment. Do not use a remembered hash. A second execution is refused offline; that refusal is not a production retry.
 
+**On hold (AIR-770, 4 Dec 2026).** The file is not part of the active migration chain: it moved byte-for-byte to [`migrations/on-hold/`](../../migrations/on-hold/README.md) and reserves no number. The owner cancelled the schema-only apply, so **this procedure is historical and not executable**. Returning the file needs a new disposition, the next free number and the then-actual predecessor.
+
 ## What one apply does, and does not
 
 - **Does:** one execution of the unchanged file as one atomic batch. It rebuilds `watchlist_effect` with `discovery_handoff` in the effect check, copies every existing effect row, recreates `watchlist_effect_monotonic`, creates `watchlist_discovery_wake` and inserts the singleton `off` at generation 0, and moves `schema_contract` from 57 to 58.

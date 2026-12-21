@@ -162,18 +162,27 @@ for(const completedOnly of [true,false])for(const exclusion of [{state:'unavaila
 // ---- 3. production-sized reproduction (environment-dependent: nightly only) ----
 // Production on 23 Nov 2026: 12,255 admitted catalog films. On the fixtures the four routes at once needed 125 MB of old space before AIR-586 (and failed in
 // production, where the isolate limit of 128 MB also counts what is not old space); two rounds one after the other needed 96 MB. After AIR-586 they need 113 MB
-// at once and 85 MB one after the other, as the page now asks them. 92 MB fails the old reads in either order and leaves the new ones about 7 MB of room.
+// at once and 85 MB one after the other, as the page now asks them.
+// The assertion is the LIVE heap, not a hard OOM. The first version ran the child under `--max-old-space-size=92` and asserted exit 0, but that limit sits only
+// ~12 MB above the live set (80.3 MB): whether a `JSON.parse` of the 5-12 MB view or catalog text lands before or after a mark-compact decides between a pass and
+// `FATAL ERROR: Reached heap limit ... Builtin_JsonParse`, so the nightly failed in 6 of 10 runs on a clean `main` (9 Dec 2026). With `--phases` the child forces a
+// full GC at every R2 read and D1 statement and reports the largest live heap (`livePeakHeapMB`): 80.3 MB for the current reads on every run, 93.5 MB with the whole
+// catalog held by every reader (the pre-AIR-586 behaviour), so a regression fails deterministically. 88 MB is between them (7.7 MB above today, 5.5 MB below the
+// regression). The child still runs under the production isolate limit (128 MB) as a backstop, so a runaway read fails instead of hanging.
 nonFunctional('user-reads-memory-production-size',()=>{
  if(!nodeSqliteOrSkip('user-reads-memory-production-size'))return;
  const script=path.resolve('scripts/footer-memory-profile.mjs'),fixtures=path.join(root,'fixtures');
  const build=spawnSync(process.execPath,['--no-warnings',script,'--build','--fixtures',fixtures],{encoding:'utf8',maxBuffer:1<<24,env:{...process.env,CATALOG:'12255'}});
  assert.equal(build.status,0,build.stderr);
  const paths='/api/programme,/api/enrichment/view,/api/catalog/available,/api/enrichment/footer/status';
- const run=spawnSync(process.execPath,['--no-warnings','--max-semi-space-size=1','--max-old-space-size=92',script,'--fixtures',fixtures,'--paths',paths,'--sequential','--requests','2','--freeze'],{encoding:'utf8',maxBuffer:1<<24,timeout:240000});
+ const run=spawnSync(process.execPath,['--no-warnings','--expose-gc','--max-semi-space-size=1','--max-old-space-size=128',script,'--fixtures',fixtures,'--paths',paths,'--sequential','--requests','2','--freeze','--phases'],{encoding:'utf8',maxBuffer:1<<26,timeout:240000});
  assert.equal(run.status,0,run.stderr);
  const result=JSON.parse(run.stdout.trim().split('\n').at(-1));
  assert.deepEqual(result.statuses,Array(8).fill(200));
  assert.equal(result.writes,0);
+ assert.ok(result.phases.length>100,'the live heap was sampled at the reads (a child without --expose-gc samples nothing and would pass vacuously)');
+ assert.ok(result.livePeakHeapMB>result.baselineHeapMB,'the live peak is above the idle baseline');
+ assert.ok(result.livePeakHeapMB<=88,'the four user reads one after the other keep at most 88 MB live (current reads 80.3 MB, whole catalog in every reader 93.5 MB): '+result.livePeakHeapMB+' MB');
 });
 
 fs.rmSync(root,{recursive:true,force:true});

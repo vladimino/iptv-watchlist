@@ -22,6 +22,7 @@ const one=(file,text)=>Object.values(rows(file,text)[0]||{})[0];
 const chainFiles=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const template=path.join(root,'t.sqlite');
 assert.equal(sqlite(template,chainFiles.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const AT='2026-11-16T10:00:00.000Z';
@@ -121,14 +122,15 @@ async function workflow(file,env,nonce){
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE target_id='"+SURVIVOR+"' AND state='applied'"))>=1,true,'the receipt targets the survivor');
  assert.equal(Number(one(file,"SELECT COUNT(*) FROM canonical_write_receipt WHERE target_id='film:tmdb:603'")),0);
 }
-// 3b. Order 2: nothing holds the movie id yet (facts first): the Film is minted once under its spelling, carries no external id (the facts writer writes none), and a second pass changes nothing.
+// 3b. Order 2: nothing holds the movie id yet. Live `requireExisting` refuses minting; the listed movie becomes the owed unit, no Film and no membership.
 {
  const file=database();
  publish(file,['tmdb_603']);
  const first=await workflow(file,envOf(file),'22222222-2222-2222-2222-222222222222');
- assert.equal(first.state,'complete');assert.deepEqual(films(file),['film:tmdb:603']);
+ assert.equal(first.state,'complete');assert.deepEqual(films(file),[],'the live EPG writer does not mint an absent Film');
  assert.equal(Number(one(file,'SELECT COUNT(*) FROM film_external_id')),0);
- assert.equal(one(file,'SELECT film_id FROM watchlist_film'),'film:tmdb:603');
+ assert.equal(Number(one(file,'SELECT COUNT(*) FROM watchlist_film')),0);
+ assert.equal(one(file,"SELECT state FROM canonical_producer_unit_result WHERE unit_id='film:tmdb:603' AND state='open'"),'open');
 }
 // 3c. A held movie id (an untrusted claim on another Film) stops the chain by name; nothing is written.
 {
@@ -191,11 +193,12 @@ async function workflow(file,env,nonce){
   const {file,result,raced}=await race(['tmdb_603'],survivorFixture,f=>sqlite(f,"DELETE FROM film_external_id WHERE scheme='tmdb' AND value='603'"));
   assert.equal(raced,true);assert.notEqual(result.state,'complete');assert.equal(Number(one(file,'SELECT COUNT(*) FROM watchlist_film')),0);
  }
- // 4.4 unclaimed and the minting spelling does not exist yet: a claim lands on another Film (the attach race, with a FIXTURE claim): nothing is minted
+ // 4.4 unclaimed and the minting spelling does not exist yet: the live writer never opens a minting INSERT, so a concurrent claim cannot race a mint
  {
   const {file,result,raced}=await race(['tmdb_603'],()=>{},f=>{addFilm(f,SURVIVOR);addMovie(f,SURVIVOR,'603');});
-  assert.equal(raced,true);assert.notEqual(result.state,'complete');
-  assert.deepEqual(films(file),[SURVIVOR],'no film:tmdb:603 was minted over the claim');assert.equal(Number(one(file,'SELECT COUNT(*) FROM watchlist_film')),0);
+  assert.equal(raced,false,'the live writer never opens a minting INSERT');
+  assert.equal(result.state,'complete');
+  assert.deepEqual(films(file),[],'no film:tmdb:603 was minted');assert.equal(Number(one(file,'SELECT COUNT(*) FROM watchlist_film')),0);
  }
  // 4.5 unclaimed and `film:tmdb:603` EXISTS (facts first): a claim lands on another Film before the write
  {
@@ -203,14 +206,14 @@ async function workflow(file,env,nonce){
   assert.equal(raced,true);assert.notEqual(result.state,'complete');
   assert.equal(Number(one(file,'SELECT COUNT(*) FROM watchlist_film')),0);assert.equal(applied(file,'film:tmdb:603'),0);
  }
- // 4.6 the proof is part of EVERY write to the target: the credits batch carries it as well
+ // 4.6 After ADR 0269 Recovery step 2, EPG does not emit film_credits. Identity proof on Film writes is the film_facts batch (4.1–4.5). A later credit batch is not reached.
  {
   const file=database();survivorFixture(file);
   sqlite(file,"INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES ('run-p','published','"+AT+"','"+'f'.repeat(64)+"','"+AT+"');INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) VALUES ('run-p','programme',0,'{\"films\":[]}'),('run-p','watchlist',0,'{\"films\":[{\"id\":\"tmdb_603\",\"title\":\"T\",\"directors\":[{\"id\":\"p1\",\"name\":\"Dir\"}]}]}');INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) VALUES ('run-p','watchlist',0,'tmdb_603');");
   let raced=false;
   const env=envOf(file,{onBatch:async statements=>{if(!raced&&statements.some(item=>/INSERT INTO film_person_credit /.test(item.text))){raced=true;addFilm(file,'film:lbx7');addMovie(file,'film:lbx7','603',0,0);}}});
   const result=await workflow(file,env,'32323232-3232-3232-3232-323232323232');
-  assert.equal(raced,true,'the credit batch was reached');assert.notEqual(result.state,'complete');
+  assert.equal(raced,false,'EPG film_credits is not emitted');assert.equal(result.state,'complete');
   assert.equal(Number(one(file,'SELECT COUNT(*) FROM film_person_credit')),0);
  }
  // 4.7 control: the same pass without a change completes (so the proofs above are what blocked it)
@@ -294,8 +297,7 @@ async function workflow(file,env,nonce){
  assert.equal(lidCap.code,'producer_identity_bounded','the cap of Letterboxd ids is unchanged');
 }
 
-// 5. A REAL Discovery admission interleaves with the facts write (the current writer, not a model of it). The facts plan was made while the movie id was unclaimed; Discovery admits `tmdb_603` first: it creates `film:tmdb:603`
-// with the trusted claim, which is the facts target itself, so the write proceeds on the one Film. Both orders end with one Film and one trusted owner.
+// 5. Live EPG facts no longer mint, so a Discovery admission cannot interleave with a minting INSERT. The listed movie stays owed; Discovery-first (the next block) still admits then applies facts.
 {
  const file=database();
  publish(file,['tmdb_603']);
@@ -308,10 +310,10 @@ async function workflow(file,env,nonce){
   }
  }});
  const result=await workflow(file,env,'41414141-4141-4141-4141-414141414141');
- assert.equal(raced,true);
- assert.deepEqual(films(file),['film:tmdb:603'],'one Film');
- assert.equal(Number(one(file,"SELECT COUNT(*) FROM film_external_id WHERE scheme='tmdb' AND value='603' AND trusted=1 AND conflicting=0")),1,'one trusted owner');
- void result;
+ assert.equal(raced,false,'the live writer never opens a minting INSERT');
+ assert.equal(result.state,'complete');
+ assert.deepEqual(films(file),[],'no Film was minted by EPG facts');
+ assert.equal(Number(one(file,"SELECT COUNT(*) FROM film_external_id WHERE scheme='tmdb' AND value='603'")),0);
 }
 {
  // Discovery first, then the facts: the facts resolve the owner Discovery created (the same Film), no second Film.

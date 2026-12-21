@@ -7,10 +7,10 @@ import vm from 'node:vm';
 import {installViewIndexFixture} from './view-index-fixture.mjs';
 import {webcrypto} from 'node:crypto';
 import {d1Standin} from './d1-standin.mjs';
-import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import {scoped} from '../scripts/bundle-scope.mjs';
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 
-const IMPORT='const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-canonical-footer-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
@@ -54,7 +54,7 @@ const bucket={
 };
 const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,clearTimeout,ASSETS:{},INITIAL_PERSONAL_RATINGS:{},fetch:async()=>new Response('unexpected',{status:599})});
 vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ctx);
-vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader',IMPORT),ctx);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
+vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);vm.runInContext(catalogReaderScope(ctx),ctx);vm.runInContext(fs.readFileSync('src/domain/tmdb-tv-identity.js','utf8'),ctx);
 for(const file of ['src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js','src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/filter-presets.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
 installViewIndexFixture(ctx);
 const worker=ctx.worker;
@@ -122,6 +122,52 @@ const record=(body,key)=>(body.records||[]).find(item=>item.key===key);
  const r=await footer(env);
  assert.equal(r.status,503,'open footer rechecks the marker after predictionFreshness');
  assert.equal(r.body.reason,'film_person_generation_moved');
+}
+{
+ seedFooter();
+ const freshAt=new Date(Date.now()-60000).toISOString();
+ records.set('sync.json',{runId:G1,stage:'complete',updatedAt:freshAt,ratingObservedAt:freshAt});
+ reads.length=0;
+ const opened=await footer({DB:standin(database('open'),'open',{onQuery(text){if(/FROM film_person_authority/.test(text))throw new Error('D1 timeout');}})});
+ assert.equal(opened.status,200,'a transient marker read leaves the footer readable');
+ assert.equal(opened.body.reason,undefined);
+ assert.ok(!reads.includes('metadata.json'),'a transient opening refusal does not read frozen metadata.json');
+ assert.equal(opened.body.collection.state,'ok','opening Film/Person timeout stubs metadata, not collection facts already in the index');
+ assert.equal(opened.body.collection.watched,1);
+ const ratings=opened.body.integrations.sources.find(item=>item.id==='letterboxd_ratings');
+ assert.equal(ratings.lastSuccessAt,freshAt);
+ assert.equal(ratings.state,'healthy');
+ const again=await footer({DB:standin(database('open'),'open')});
+ assert.equal(again.status,200,'the next read recovers when the marker answers');
+ assert.equal(again.body.collection.state,'ok');
+ assert.equal(again.body.collection.watched,1);
+}
+{
+ seedFooter();
+ reads.length=0;
+ let identity=0;
+ const mid=await footer({DB:standin(database('open'),'open',{onQuery(text){if(/film_external_id/.test(text)){identity++;if(identity===1)throw new Error('D1 timeout');}}})});
+ assert.equal(mid.status,200,'a transient identity read does not blank the footer');
+ assert.ok(!reads.includes('metadata.json'));
+ assert.equal(mid.body.collection.state,'ok','identity timeout stubs metadata, not collection facts already in the index');
+ assert.ok(mid.body.collection.total>=1,'collection total stays live from the index');
+}
+{
+ seedFooter();
+ const freshAt=new Date(Date.now()-60000).toISOString();
+ records.set('sync.json',{runId:G1,stage:'complete',updatedAt:freshAt,ratingObservedAt:freshAt});
+ reads.length=0;
+ const file=database('open');
+ let gates=0;
+ const closed=await footer({DB:standin(file,'open',{onQuery(text){if(/FROM film_person_authority/.test(text)){gates++;if(gates===3)throw new Error('D1 timeout');}}})});
+ assert.equal(closed.status,200,'a transient closing re-read drops unproved Film/Person facts and keeps the rest');
+ assert.ok(!reads.includes('metadata.json'));
+ assert.equal(closed.body.collection.state,'unknown');
+ assert.equal(closed.body.collection.watched,null);
+ assert.equal(closed.body.coverage.confirmedFilmsTotal,null);
+ const ratings=closed.body.integrations.sources.find(item=>item.id==='letterboxd_ratings');
+ assert.equal(ratings.lastSuccessAt,freshAt);
+ assert.equal(ratings.state,'healthy');
 }
 {
  seedFooter();

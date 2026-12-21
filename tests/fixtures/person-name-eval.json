@@ -1,0 +1,8 @@
+{"version":"pn-eval-1","note":"Small offline set; expected values are acceptable standard Russian spellings. Used to check the validator and cost model, never to call a model.","items":[
+{"id":"person:eval/1","original":"Bruce Willis","expected":["Брюс Уиллис","Брюс Уиллис"]},
+{"id":"person:eval/2","original":"Sandra Bullock","expected":["Сандра Буллок"]},
+{"id":"person:eval/3","original":"송강호","aliases":["Song Kang-ho"],"expected":["Сон Кан Хо"]},
+{"id":"person:eval/4","original":"周润发","aliases":["Chow Yun-fat"],"expected":["Чоу Юнь-фат"]},
+{"id":"person:eval/5","original":"渡辺謙","aliases":["Ken Watanabe"],"expected":["Кэн Ватанабэ","Кен Ватанабе"]},
+{"id":"person:eval/6","original":"ทอนี่ จา","aliases":["Tony Jaa"],"expected":["Тони Джаа"]}
+]}

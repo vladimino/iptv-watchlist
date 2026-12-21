@@ -1,14 +1,15 @@
 import fs from 'node:fs';
-import vm from 'node:vm';
 import assert from 'node:assert/strict';
-import {CANONICAL_PERSON_VERSION,PERSON_CANDIDATE_REASONS,PERSON_ISSUES,PERSON_LINK_BASES,canonicalPersons,filmVerified,personFold,personKey,personNames,withVerifiedNames} from '../src/domain/canonical-person.js';
+import {CANONICAL_PERSON_VERSION,PERSON_CANDIDATE_REASONS,PERSON_ISSUES,PERSON_LINK_BASES,canonicalPersons,filmVerified,personFold,personKey,personNames} from '../src/domain/canonical-person.js';
+import * as CanonicalPerson from '../src/domain/canonical-person.js';
+assert.equal('withVerifiedNames' in CanonicalPerson, false);
 
 // Offline contract: pure, outside the Worker bundle and every runtime writer (AIR-44).
 const source=fs.readFileSync('src/domain/canonical-person.js','utf8');
 assert.doesNotMatch(source,/\b(fetch|import|require|BUCKET|wrangler|prepare|Date\.now|new Date|Math\.random)\b/);
 assert.match(fs.readFileSync('build.mjs','utf8'),/scopePersonIdentity\(\['src\/domain\/canonical-person\.js','src\/domain\/person-identity-projection\.js'\]\)/);
 assert.doesNotMatch(fs.readFileSync('src/catalog-d1.js','utf8'),/canonical-person/);
-for(const file of ['src/worker.js','src/d1-enrichment.js','src/canonical-repository.js','src/enrichment-projection.js','public/app.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/canonical-person/,`${file} must not load the AIR-44 contract`);
+for(const file of ['src/worker.js','src/d1-enrichment.js','src/enrichment-projection.js','public/app.js'])assert.doesNotMatch(fs.readFileSync(file,'utf8'),/canonical-person/,`${file} must not load the AIR-44 contract`);
 
 const plain=value=>JSON.parse(JSON.stringify(value));
 const freeze=value=>{if(value&&typeof value==='object'){Object.freeze(value);for(const item of Object.values(value))freeze(item);}return value;};
@@ -155,7 +156,7 @@ const across={
  assert.notEqual(humanOf(model,'person:actor/jane-doe').id,humanOf(model,'person:tmdb_actor/11').id,'at the same time different wins');
  model=canonicalPersons({...across,decisions:[{personIds:['person:actor/jane-doe','person:director/jane-doe'],verdict:'different',at:at('12')}]});
  assert.equal(humanOf(model,'person:actor/jane-doe').id,humanOf(model,'person:director/jane-doe').id);
- assert.deepEqual(plain(model.issues),[{code:'owner_split_same_key',personIds:['person:actor/jane-doe','person:director/jane-doe'],key:'letterboxd:jane-doe'}]);
+ assert.deepEqual(plain(model.issues),[{code:'owner_different_native_key',personIds:['person:actor/jane-doe','person:director/jane-doe'],key:'letterboxd_person:jane-doe'}]);
  // A same that contradicts an owner different between the two groups is refused, not applied.
  model=canonicalPersons({persons:[person('person:actor/x','X'),person('person:director/x','X'),person('person:tmdb_actor/1','X')],decisions:[{personIds:['person:director/x','person:tmdb_actor/1'],verdict:'different',at:at('10')},{personIds:['person:actor/x','person:tmdb_actor/1'],verdict:'same',at:at('11')}]});
  assert.equal(model.humans.length,2);
@@ -187,31 +188,6 @@ const across={
  pat=run(null,null);
  assert.deepEqual(plain(pat.preferred),{value:null,status:'missing',source:null,authority:null,personId:null});
  assert.equal(pat.original,'Pat Kay');
-}
-
-// Import of the verified dictionary names as an offline projection.
-{
- const entries=[{id:'actor/p',name:'Пэт Кей',status:'verified',verification_basis:'user_supplied',aliases:['Пэт Кэй']},{id:'actor/q',name:'Кью',status:'provisional'},{id:'actor/r',name:'Ар',status:'verified'}];
- const records=freeze([person('person:actor/p','Pat Kay',provisional('Пэт Кэй')),person('person:actor/q','Q'),person('person:actor/r','R',owner('Арр'))]);
- const [p,q,r]=withVerifiedNames(records,entries);
- assert.deepEqual(plain(p.localization),{status:'reviewed',value:'Пэт Кей',source:'dictionary',provenance:{authority:'dictionary',basis:'user_supplied'}});
- assert.deepEqual(plain(p.aliases),[{kind:'name',value:'Пэт Кэй',provenance:{source:'dictionary'}}],'the replaced provisional name stays as an alias, once');
- assert.equal(q,records[1],'a provisional dictionary entry changes nothing');
- assert.deepEqual(plain(r.localization),plain(records[2].localization),'an owner review keeps its name');
- assert.deepEqual(plain(r.localizationConflicts),[{value:'Ар',source:'dictionary',reason:'owner_kept'}]);
- assert.equal(humanOf(canonicalPersons({persons:[r]}),'person:actor/r').preferred.value,'Арр');
- assert.ok(humanOf(canonicalPersons({persons:[r]}),'person:actor/r').aliases.some(alias=>alias.value==='Ар'&&alias.origins.includes('held')),'a held name is still an alias');
- // The real dictionary: every verified entry projects onto a lifecycle personView as a reviewed name.
- const ctx=vm.createContext({Date,Map,Set,JSON,Object,Math,String,URL});
- vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8')+'\nglobalThis.api={personView};',ctx);
- const real=JSON.parse(fs.readFileSync('data/person-names.json','utf8')).filter(entry=>entry.status==='verified'&&/^(actor|director)\//.test(entry.id));
- assert.ok(real.length>0);
- const views=real.map(entry=>plain(ctx.api.personView({roleId:entry.id,original:entry.original,now:Date.parse('2026-10-30T00:00:00.000Z')})));
- const projected=withVerifiedNames(views,real);
- projected.forEach((view,index)=>{assert.equal(view.localization.status,'reviewed');assert.equal(view.localization.value,real[index].name.trim());});
- const model=canonicalPersons({persons:projected});
- assert.equal(model.issues.length,0);
- assert.equal(model.totals.persons,new Set(real.map(entry=>entry.id)).size);
 }
 
 // No destructive merge: inputs untouched, every name and key kept, order-independent, and an owner split restores the parts.

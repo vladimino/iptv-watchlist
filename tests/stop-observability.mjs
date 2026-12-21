@@ -43,7 +43,7 @@ assert.equal((await api('heartbeat',{runId:run.runId})).status,409);assert.equal
 // start does, under the writer lease, with the same id and time, so it cannot duplicate. The status read shows the pending entry until then.
 run=await start();eventsUnavailable=true;stop=(await api('complete',{runId:run.runId,reason:'api_error'})).data;assert.equal(stop.eventPending,true);const pending=events().length;eventsUnavailable=false;
 {const before=writes.length,d1=w.stats.writeBatches;let status=(await api('status',undefined,'GET')).data;assert.equal(events().length,pending,'status is query-only; it does not flush the stop outbox');assert.deepEqual({pending:status.eventOutbox.pending,quarantined:status.eventOutbox.quarantined},{pending:1,quarantined:0});
- for(let read=0;read<3;read++){const page=await ctx.worker.fetch(new Request('https://site.example/api/events'),env);assert.equal(page.status,200);}
+ for(let read=0;read<3;read++){const page=await ctx.worker.fetch(new Request('https://site.example/api/events'),env);assert.equal(page.status,503,'GET is D1-only; this fixture stays on the R2 journal');}
  assert.equal(events().length,pending,'the journal read does not deliver the stop event, however often it is read');assert.equal(writes.length,before,'no read wrote anything');assert.equal(w.stats.writeBatches,d1);
  const next=await start();assert.equal(next.status,'running');assert.equal(events().length,pending+1,'the next start delivered the stop event without anyone opening the page');assert.equal(events().filter(event=>event.reason==='api_error').length,1);
  status=(await api('status',undefined,'GET')).data;assert.deepEqual({pending:status.eventOutbox.pending,quarantined:status.eventOutbox.quarantined},{pending:0,quarantined:0});

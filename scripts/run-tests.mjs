@@ -1,8 +1,9 @@
-import {appendFileSync,lstatSync,mkdtempSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
+import {appendFileSync,lstatSync,mkdtempSync,readFileSync,readdirSync,realpathSync,rmSync,writeFileSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import {availableParallelism,tmpdir} from 'node:os';
 import path from 'node:path';
-import {selectSuite} from './test-classification.mjs';
+import {fileURLToPath} from 'node:url';
+import {FILES,NON_FUNCTIONAL_KINDS,selectSuite} from './test-classification.mjs';
 import {onPath,resolveSqliteCli} from './sqlite-cli.mjs';
 import {appendRecord,contentTree,recordPath} from './test-pass-record.mjs';
 
@@ -11,11 +12,11 @@ import {appendRecord,contentTree,recordPath} from './test-pass-record.mjs';
 //   npm test                          the core suite: min(6, ceil(1.5 x CPUs)) files at a time (AIR-408: the suite waits more than it computes)
 //   npm test -- --suite non-functional  mutant-kill checks and runner wall-clock checks (also TEST_SUITE); the nightly workflow runs this
 //   npm test -- --suite all           core, then the non-functional suite (split files run in both, with the matching callbacks); a full pass on an unchanged
-//                                     working tree is recorded for the pre-push hook (AIR-668, scripts/test-pass-record.mjs; IPTV_TEST_PASS_RECORD=0 skips it)
+//                                     working tree may be recorded for local diagnosis (AIR-668, scripts/test-pass-record.mjs; IPTV_TEST_PASS_RECORD=0 skips it)
 //   npm test -- --serial              one file at a time, in name order (the previous behaviour)
 //   npm test -- --jobs 2              at most 2 files at a time (also TEST_JOBS=2)
 //   npm test -- --timeout-ms 120000   per-file limit (also TEST_TIMEOUT_MS), default 300000
-//   npm test -- --suite all --isolate-measurements  non-functional measurement files run alone after the parallel phase (the pre-push hook; also TEST_ISOLATE_MEASUREMENTS=1)
+//   npm test -- --suite all --isolate-measurements  non-functional measurement files run alone after the parallel phase (also TEST_ISOLATE_MEASUREMENTS=1)
 //   npm test -- --shard 1/3           this part of the selected suite only (also TEST_SHARD); CI runs the core suite as three jobs (AIR-418)
 //
 // AIR-583. Every run creates one private temporary root `iptv-run-XXXXXX` inside the OS temp directory and hands it to every test file as TMPDIR, TMP and TEMP
@@ -54,6 +55,10 @@ const SERIAL_ONLY=new Set([
 // AIR-374 CI recalibration of 14 Nov 2026 (docs/evidence/ci/test-suite-air-374-ci-weights-recalibration-2026-11-14.md): every entry is the mean share of its job's summed file time over 30 shard jobs (ten successful CI runs of 14 Nov 2026, 411 files), scaled to 630, by the method of the recalibration of 12 Nov; the two serial-only files keep their solo-time weights. FIRST_SHARD_OFFSET and FIRST_SHARD_HEAVY_CREDIT were refit on the same data. It replaces the local estimates for the S4-2, S4-4 and later entries.
 // AIR-374 S4-2 (migration 0020): the four new entries (the two schema tests and the two preflight tests) are LOCAL estimates, not CI means: wall time of one `npm test -- --jobs 3` run on a shared machine (7.4 s, 36.8 s, 1.2 s and 9.2 s) scaled by the ratio of the entries of the existing files of the same kind; a CI recalibration replaces them.
 export const WEIGHTS={
+ // AIR-948 CI-1: scheduling only, so the three new mutant-kill files do not pile onto one shard of a suite-all plan. CI-4 refits from measured runs.
+ 'canonical-readiness-classes-mutation.mjs':4,
+ 'prediction-model-input-mutation.mjs':4,
+ 'prediction-p0-harness-mutation.mjs':4,
  'canonical-producer-driver-mutation-b.mjs':98,
  'canonical-producer-driver-mutation.mjs':78,
  'generation-stage.mjs':67,
@@ -76,9 +81,8 @@ export const WEIGHTS={
  'film-localization-projection-mutation.mjs':2,
  'prediction-batch-submit.mjs':22,
  'canonical-catalog-titles-mutation.mjs':20,
- 'canonical-differential-mutation.mjs':20,
  'canonical-person-mutation-producer-mutation.mjs':20,
- 'd1-backfill.mjs':19,
+ 'd1-adapter.mjs':19,
  'canonical-discovery-admission-producer-mutation.mjs':18,
  'canonical-epg-person-producer-mutation.mjs':18,
  'canonical-receipts-mutation.mjs':18,
@@ -96,8 +100,6 @@ export const WEIGHTS={
  'epg-workflow-rollover.mjs':10,
  'prediction-authority-scope.mjs':11,
  'canonical-epg-producer-mutation.mjs':10,
- 'discovery-archive-import.mjs':10,
- 'offline-importer.mjs':10,
  'canonical-producer-store-mutation.mjs':9,
  'migration-export.mjs':9,
  'canonical-person-state-mutation.mjs':8,
@@ -111,6 +113,7 @@ export const WEIGHTS={
  'canonical-receipts.mjs':6,
  'discovery-status-memory.mjs':6,
  'epg-producer-dry-run-mutation.mjs':6,
+ 'discovery-title-source-mutation.mjs':6,
  'generation-stage-faults.mjs':6,
  'prediction-domain-production.mjs':6,
  'prediction-queue-discovery-independence.mjs':6,
@@ -119,7 +122,6 @@ export const WEIGHTS={
  'canonical-producer-schema.mjs':5,
  'published-epg-production.mjs':5,
  'r2-snapshot-export.mjs':5,
- 'canonical-differential.mjs':4,
  'canonical-epg-person-producer.mjs':4,
  'deferred-completion-status.mjs':4,
  'discovery-authority.mjs':4,
@@ -162,124 +164,9 @@ export const WEIGHTS={
  'ratings-run.mjs':2,
 };
 // AIR-494: core-only scheduling costs, mean GitHub Actions `ok <file> (<s>s)` over 12 successful CI/CD runs after AIR-490 (fit set; docs/evidence/ci/air-494-core-shard-recalibration-2026-11-15.md). Rounded seconds, entries of 2 or more; the two serial-only files keep solo-time / 0.233 s per unit so they pay for the tail they add after the parallel phase. Mutation files are not in this map: the required jobs run `--suite core`. Unlisted core files keep DEFAULT_WEIGHT.
-export const CORE_WEIGHTS={
- 'generation-stage.mjs':55,
- 'discovery-decisions-read.mjs':44,
- 'epg-r2-known-length.mjs':42,
- 'sqlite-session-semantics.mjs':38,
- 'generation-stage-withheld.mjs':34,
- 'local-dev-smoke.mjs':32,
- 'projector-view-parity.mjs':26,
- 'discovery-seal-publish.mjs':24,
- 'run-tests-runner.mjs':22,
- 'prediction-batch-start.mjs':21,
- 'prediction-queue-budget.mjs':21,
- 'discovery-bounded-drain.mjs':19,
- 'd1-backfill.mjs':17,
- 'canonical-producer-driver.mjs':14,
- 'offline-importer.mjs':14,
- 'discovery-production.mjs':13,
- 'd1-enrichment.mjs':12,
- 'epg-orchestration.mjs':12,
- 'prediction-batch-submit.mjs':12,
- 'discovery-archive-import.mjs':11,
- 'discovery-chunk-budget.mjs':11,
- 'discovery-seal-throughput.mjs':11,
- 'migration-export.mjs':11,
- 'film-person-reader.mjs':10,
- 'prediction-authority-scope.mjs':10,
- 'canonical-receipted-writers.mjs':9,
- 'get-write-audit.mjs':9,
- 'prediction-queue-cas.mjs':9,
- 'prediction-manifest-size.mjs':8,
- 'prediction-queue-discovery-independence.mjs':8,
- 'prediction-hot-reconcile-same-generation.mjs':8,
- 'discovery-admission-packed.mjs':7,
- 'migration-pattern-limit.mjs':7,
- 'canonical-producer-schema.mjs':6,
- 'canonical-receipts.mjs':6,
- 'generation-stage-faults.mjs':6,
- 'prediction-domain-production.mjs':6,
- 'r2-snapshot-export.mjs':6,
- 'deferred-completion-status.mjs':5,
- 'discovery-pipeline-d1-status.mjs':5,
- 'epg-producer-m2b-synthetic.mjs':5,
- 'film-person-e6-measure.mjs':5,
- 'prediction-batch-start-parity-lib.mjs':5,
- 'prediction-overlay-index.mjs':5,
- 'published-epg-production.mjs':5,
- 'tmdb-tv-runtime.mjs':5,
- 'admin-letterboxd-archive-api.mjs':4,
- 'canonical-dictionary-producer.mjs':4,
- 'canonical-differential.mjs':4,
- 'canonical-epg-person-producer.mjs':4,
- 'discovery-authority.mjs':4,
- 'discovery-bounded-d1-rehearsal.mjs':4,
- 'discovery-chunk-memory.mjs':4,
- 'discovery-ledger-install.mjs':4,
- 'discovery-status-memory.mjs':4,
- 'epg-path-a-feasibility.mjs':4,
- 'epg-status-ledger-mode.mjs':4,
- 'metadata-cache.mjs':4,
- 'prediction-batch-start-budget.mjs':4,
- 'prediction-batch-start-parity.mjs':4,
- 'prediction-domain.mjs':4,
- 'scheduled-task-prompt-v2.mjs':4,
- 'canonical-catalog-titles.mjs':3,
- 'canonical-person-mutation-producer.mjs':3,
- 'canonical-person-state.mjs':3,
- 'discovery-ledger-split.mjs':3,
- 'discovery-operational-status.mjs':3,
- 'film-person-authority.mjs':3,
- 'letterboxd-baseline-chunks.mjs':3,
- 'owner-review-d1.mjs':3,
- 'prediction-dry-run-isolation.mjs':3,
- 'projector-window.mjs':3,
- 'published-epg.mjs':3,
- 'ratings-orchestration.mjs':3,
- 'ratings-run.mjs':3,
- 'admin-letterboxd-apply.mjs':2,
- 'admin-shell.mjs':2,
- 'canonical-catalog-reader.mjs':2,
- 'canonical-discovery-admission-producer.mjs':2,
- 'canonical-epg-producer.mjs':2,
- 'canonical-film-external-ids-producer.mjs':2,
- 'canonical-film-writers.mjs':2,
- 'canonical-handoff-readiness.mjs':2,
- 'canonical-producer-adapters.mjs':2,
- 'canonical-producer-store.mjs':2,
- 'canonical-producer-chain.mjs':3,
- 'canonical-producers.mjs':2,
- 'canonical-read-model.mjs':2,
- 'canonical-readiness-classes.mjs':2,
- 'cron-schedule-simulation.mjs':2,
- 'discovery-bounded-fence.mjs':2,
- 'discovery-events.mjs':2,
- 'discovery-fast-recovery.mjs':2,
- 'discovery-fence-collision.mjs':2,
- 'discovery-ledger-archive.mjs':2,
- 'discovery-revalidation.mjs':2,
- 'discovery-seal-resume.mjs':2,
- 'epg-commit-durable-enqueue.mjs':2,
- 'epg-event-publication.mjs':2,
- 'epg-mirror-reconciliation.mjs':2,
- 'epg-priority-gate.mjs':2,
- 'epg-producer-m2b.mjs':2,
- 'epg-run-certificate.mjs':2,
- 'evidence-json-paths.mjs':2,
- 'film-admission.mjs':2,
- 'film-person-0019-preflight.mjs':2,
- 'film-person-0020-preflight.mjs':2,
- 'film-sync-state.mjs':2,
- 'fingerprint-source-derivation.mjs':2,
- 'item-failures.mjs':2,
- 'letterboxd-rated-candidates.mjs':2,
- 'lifecycle-diagnostics.mjs':2,
- 'metadata-cache-production.mjs':2,
- 'prediction-caller-failure-claim.mjs':2,
- 'projector-window-epg.mjs':2,
- 'ratings-cursor-merge.mjs':2,
-};
+// AIR-764 CI repair (13 Dec 2026, docs/evidence/ci/core-shard-recalibration-2026-12-13.md): the same method refit on 16 successful CI/CD runs of 13 Dec 2026 (the 8 earlier successful runs of the same day are the hold-out); the core suite had grown to about 2000 s of summed file time per shard and most of its heaviest files had no entry, so the deal treated them as DEFAULT_WEIGHT.
+// The map lives in a data file outside scripts/ and src/: several dormancy tests scan those trees for module names, and test file names would match them.
+export const CORE_WEIGHTS=Object.freeze(JSON.parse(readFileSync(fileURLToPath(new URL('../tests/support/core-weights.json',import.meta.url)),'utf8')));
 export const DEFAULT_WEIGHT=0.5;
 // Weight the first shard is dealt less than the others: its job (`Test and build`) also runs the documentation governance check, the build, the Discovery Workflow bundle validation and the artifact upload outside `Run tests`. AIR-480 stage 4b raised this from 20 to 80 after shard 1 of PR #639 measured 237.5 s. AIR-490: that 240 s figure is no longer a merge gate. AIR-494 keeps 80 for both maps: with core costs in seconds it leaves shard 1 about 7 s of job overhead (mean extra 24.4 s against 17.4 s on the plain shard jobs) without emptying it. The nightly map still uses it so the two heaviest mutation files stay off shard 1. It is a starting load in the deal, so shard 1 ends about this much lighter than shards 2 and 3.
 export const FIRST_SHARD_OFFSET=80;
@@ -383,10 +270,14 @@ export function capture(){
 
 // `shard` is {index, count} (index from 1) or null for the whole suite. AIR-374: the files are ordered heaviest first (WEIGHTS, then name) and dealt one by one to the shard with the least weight so far
 // (ties to the lowest index), so the split is the same whichever shard asks and every file is in exactly one shard, whatever the count.
-export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,serialOnly=SERIAL_ONLY,shard=null,weights,firstShardOffset=FIRST_SHARD_OFFSET,heavyMinWeight=HEAVY_MIN_WEIGHT,heavyCredit,mutationPressure=HEAVY_MUTATION_PRESSURE,suite='core',isolateMeasurements=false}={}){
+export function planTests({directory='tests',fixtureDependent=FIXTURE_DEPENDENT,serialOnly=SERIAL_ONLY,shard=null,weights,firstShardOffset=FIRST_SHARD_OFFSET,heavyMinWeight=HEAVY_MIN_WEIGHT,heavyCredit,mutationPressure=HEAVY_MUTATION_PRESSURE,suite='core',kind=null,isolateMeasurements=false}={}){
  const listed=readdirSync(directory).filter(file=>file.endsWith('.mjs')&&!fixtureDependent.has(file)).sort();
- const all=selectSuite(listed,directory,suite);
- // The pre-push hook asks for this (--isolate-measurements). A non-functional file that is not a mutant-kill check measures wall time, memory or a latency budget,
+ let all=selectSuite(listed,directory,suite);
+ if(kind){
+  if(!NON_FUNCTIONAL_KINDS.includes(kind)){const error=new Error('unknown test kind '+kind);error.code='unclassified';throw error;}
+  all=all.filter(file=>FILES[file]?.kind===kind);
+ }
+ // For explicit diagnostic runs with --isolate-measurements. A non-functional file that is not a mutant-kill check measures wall time, memory or a latency budget,
  // and beside five CPU-bound mutation files on a laptop those measurements miss their bounds although the file passes alone (25 Nov 2026: film-person-reader's 8 s
  // index bound and discovery-chunk-budget's hop comparison failed in turn on three hooked pushes of an unrelated branch). Such files then run alone, after the
  // parallel phase, like the serial-only files; the mutation files keep running in parallel. The nightly workflow and CI do not pass it and are unchanged.
@@ -460,6 +351,10 @@ async function main(){
  if(shard===undefined){console.error(`--shard must be "index/count" with 1 <= index <= count, got "${option(args,'shard','TEST_SHARD',undefined)}"`);process.exit(2);}
  const suite=option(args,'suite','TEST_SUITE','core');
  if(suite!=='core'&&suite!=='non-functional'&&suite!=='all'){console.error(`--suite must be core, non-functional or all, got "${suite}"`);process.exit(2);}
+ const kind=option(args,'kind','TEST_KIND','')||null;
+ if(kind&&!NON_FUNCTIONAL_KINDS.includes(kind)){console.error(`--kind must be ${NON_FUNCTIONAL_KINDS.join(', ')}, got "${kind}"`);process.exit(2);}
+ if(kind&&suite!=='non-functional'){console.error('--kind filters the non-functional suite');process.exit(2);}
+ const continueOnFailure=args.includes('--continue-on-failure')||process.env.TEST_CONTINUE_ON_FAILURE==='1';
  prepareSqlite();
  if(suite==='all'){
   if(shard){console.error('--suite all cannot be combined with --shard');process.exit(2);}
@@ -484,8 +379,8 @@ async function main(){
   };
   process.on('SIGINT',()=>forward('SIGINT'));
   process.on('SIGTERM',()=>forward('SIGTERM'));
-  // AIR-668: a full pass of the repository's own suite on an unchanged working tree is recorded (scripts/test-pass-record.mjs), so the pre-push hook can
-  // skip running the same suite again on the same content. A synthetic --dir run, or IPTV_TEST_PASS_RECORD=0, records nothing.
+  // AIR-668: a full pass of the repository's own suite on an unchanged working tree is recorded (scripts/test-pass-record.mjs), as optional local
+  // diagnostic provenance, not a push or merge gate. A synthetic --dir run, or IPTV_TEST_PASS_RECORD=0, records nothing.
   const recordable=process.env.IPTV_TEST_PASS_RECORD!=='0'&&path.resolve(directory)===path.resolve('tests');
   const testedTree=recordable?contentTree():null;
   const first=await runStage('core');
@@ -496,14 +391,14 @@ async function main(){
   if(process.exitCode===0&&testedTree){
    const endTree=contentTree();
    if(endTree===testedTree){
-    try{if(appendRecord(recordPath(),{tree:testedTree}))console.log(`Recorded the pass of tree ${testedTree.slice(0,12)} for the pre-push hook.`);}
-    catch(error){console.error(`Could not record the pass for the pre-push hook: ${error.message}`);}
-   }else console.log('The working tree changed during the run; the pass is not recorded for the pre-push hook.');
+    try{if(appendRecord(recordPath(),{tree:testedTree}))console.log(`Recorded the pass of tree ${testedTree.slice(0,12)} for local diagnosis.`);}
+    catch(error){console.error(`Could not record the pass for local diagnosis: ${error.message}`);}
+   }else console.log('The working tree changed during the run; the pass is not recorded for local diagnosis.');
   }
   return;
  }
  let plan;
- try{plan=planTests({directory,serialOnly:serialOnly.size?serialOnly:SERIAL_ONLY,shard,suite,isolateMeasurements:args.includes('--isolate-measurements')||process.env.TEST_ISOLATE_MEASUREMENTS==='1'});}
+ try{plan=planTests({directory,serialOnly:serialOnly.size?serialOnly:SERIAL_ONLY,shard,suite,kind,isolateMeasurements:args.includes('--isolate-measurements')||process.env.TEST_ISOLATE_MEASUREMENTS==='1'});}
  catch(error){if(error.code==='unclassified'){console.error(error.message);process.exit(2);}throw error;}
  const part=shard?` (shard ${shard.index}/${shard.count} of ${plan.suite} files)`:'';
  // One at a time is the previous behaviour: plain name order, and serial-only files are not moved to the end.
@@ -580,7 +475,7 @@ async function main(){
     const file=queue.shift();
     const record=await runFile(file);
     report(record);
-    if(!record.ok)stopping=true;
+    if(!record.ok&&!continueOnFailure)stopping=true;
    }
   });
   await Promise.all(workers);
@@ -604,7 +499,7 @@ async function main(){
  process.on('SIGINT',()=>onSignal('SIGINT'));
  process.on('SIGTERM',()=>onSignal('SIGTERM'));
 
- console.log(`Running ${plan.total} self-contained test files, suite ${suite}${part} (${jobs===1?'serial':`up to ${jobs} at a time`}${plan.serial.length?`, ${plan.serial.length} serial-only`:''}, ${seconds(timeoutMs)} per file).`);
+ console.log(`Running ${plan.total} self-contained test files, suite ${suite}${kind?` kind ${kind}`:''}${part} (${jobs===1?'serial':`up to ${jobs} at a time`}${plan.serial.length?`, ${plan.serial.length} serial-only`:''}${continueOnFailure?', continue after failure':''}, ${seconds(timeoutMs)} per file).`);
  const notStarted=[...await pool(plan.parallel,jobs)];
  if(!stopping)notStarted.push(...await pool(plan.serial,1));else notStarted.push(...plan.serial);
  const wall=Date.now()-started;
@@ -617,7 +512,7 @@ async function main(){
  process.stdout.write(`\nSlowest files: ${slowest.map(record=>`${record.file} ${seconds(record.ms)}`).join(', ')}\n`);
  process.stdout.write(`Wall ${seconds(wall)}, summed file time ${seconds(busy)}, ${results.length} of ${plan.total} files run${part}, suite ${suite}, jobs ${jobs}.\n${cleanupLine}\n`);
  if(process.env.IPTV_TEST_REPORT){
-  const report={suite,shard:shard?`${shard.index}/${shard.count}`:null,wallMs:wall,summedFileMs:busy,jobs,failed:failures.map(record=>record.file),cleanup:{removed:Boolean(cleaned.removed),files:cleaned.files??null,bytes:cleaned.bytes??null,error:cleaned.error??null},files:results.map(record=>({file:record.file,ms:record.ms,ok:record.ok}))};
+  const report={suite,kind,shard:shard?`${shard.index}/${shard.count}`:null,wallMs:wall,summedFileMs:busy,jobs,notStarted,failed:failures.map(record=>record.file),cleanup:{removed:Boolean(cleaned.removed),files:cleaned.files??null,bytes:cleaned.bytes??null,error:cleaned.error??null},files:results.map(record=>({file:record.file,ms:record.ms,ok:record.ok}))};
   try{writeFileSync(process.env.IPTV_TEST_REPORT,JSON.stringify(report,null,2));}
   catch(error){console.error(`could not write IPTV_TEST_REPORT: ${error.message}`);}
  }

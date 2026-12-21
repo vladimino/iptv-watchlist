@@ -162,7 +162,7 @@ FrozenDate.now = () => realNow() + offset;
 const context = vm.createContext({Response, Request, Headers, URL, URLSearchParams, AbortSignal, Date: FrozenDate, Intl, Map, Set, JSON, TextEncoder, TextDecoder, Uint8Array, Uint32Array, DataView, ReadableStream, WritableStream, atob, btoa, crypto: webcrypto, console, setTimeout, structuredClone, encodeURIComponent, decodeURIComponent, ASSETS: {}, INITIAL_PERSONAL_RATINGS: {}, FILM_TITLE_DICTIONARY: [], PERSON_NAME_DICTIONARY: [], fetch: async () => new Response('{}'), DiscoveryAuthority: Authority});
 vm.runInContext(scoped('src/domain/discovery-observation-index.js', 'DiscoveryIndex'), context);
 for (const f of ['src/domain/film-person.js', 'src/domain/prediction-versions.js', 'src/domain/film-history.js', 'src/domain/prediction-quality.js', 'src/domain/profile-impact.js', 'src/domain/prediction-compatibility.js', 'src/domain/fingerprint-compatibility.js', 'src/domain/scored-resolution.js', 'src/domain/resolution-acceptance.js', 'src/sources.js', 'src/ratings-seed.js', 'src/discovery.js', 'src/letterboxd-facts.js', 'src/domain/prediction-confidence.js', 'src/enrichment.js', 'src/letterboxd-diary.js', 'src/filter-presets.js']) vm.runInContext(fs.readFileSync(f, 'utf8'), context);
-vm.runInContext(scoped('src/domain/admin-query.js', 'AdminQuery'), context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'), context);
 for (const f of ['src/admin/owner-reviews.js', 'src/admin/read.js']) vm.runInContext(fs.readFileSync(f, 'utf8'), context);
 vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), context);
 vm.runInContext(scoped('src/domain/limbo-inventory.js', 'LimboInventory'), context);
@@ -513,7 +513,7 @@ for (const [label, mutate, reason] of [
   const base = db.sql("SELECT COUNT(*) AS n FROM discovery_observation_show WHERE source_key='active' AND observation_key=" + quoted)[0].n;
   for (let ordinal = base; ordinal < 24; ordinal++) db.sql("INSERT INTO discovery_observation_show (source_key, observation_key, ordinal, channel_id, channel, start_ms, end_ms) VALUES ('active'," + quoted + "," + ordinal + ",'c1','Первый'," + (now + ordinal * 1000) + "," + (now + ordinal * 1000 + 60000) + ")");
   let largest = 0;
-  const counted = d1Standin(file, {onQuery: text => { if (/FROM discovery_observation_show/.test(text) && !/ROW_NUMBER/.test(text)) largest = -1; }});
+  const counted = d1Standin(file, {onQuery: text => { if (/FROM discovery_observation_show/.test(text) && !/ROW_NUMBER/.test(text) && !/FROM discovery_observation_show LIMIT 1/.test(text)) largest = -1; }});
   const view = await preview('500', counted);
   assert.notEqual(largest, -1, 'every show read is the windowed, per-key bounded query');
   const row = view.body.rows.find(entry => entry.key === key);
@@ -530,7 +530,7 @@ for (const [label, mutate, reason] of [
 {
   await reset();
   let fired = false;
-  const racing = d1Standin(file, {onQuery: text => { if (!fired && /FROM discovery_observation_show/.test(text)) { fired = true; db.sql('UPDATE discovery_authority SET generation=generation+1 WHERE id=1'); } }});
+  const racing = d1Standin(file, {onQuery: text => { if (!fired && /FROM discovery_observation_show/.test(text) && !/FROM discovery_observation_show LIMIT 1/.test(text)) { fired = true; db.sql('UPDATE discovery_authority SET generation=generation+1 WHERE id=1'); } }});
   const view = await preview('500', racing);
   assert.equal(fired, true);
   assert.equal(view.body.available, false);

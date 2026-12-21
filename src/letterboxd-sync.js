@@ -7,6 +7,8 @@
 // INERT: the mode table is empty by default, which reads as `external`, so `ensure` creates nothing. No cron or binding names this
 // module (AIR-571). Everything here is D1 (env.DB) plus one create-only R2 put per Event; it reads no EPG, Discovery or resolver state.
 import {applyFailure, cooldownMs} from './domain/orchestration-policy.js';
+import {readEventAuthority, eventRoute, withLegacyEventWrite, legacyBatchCondition, fenceStatement, FENCE_VIOLATION} from './event-authority.js';
+import {planEventInsert, publishEvent} from './event-record-store.js';
 import {latestDueSlot, nextSlot, previousSlot, slotInstanceId, slotEventKey, parseSlotKey} from './domain/letterboxd-slots.js';
 
 export const MODES = ['external', 'switching', 'cloudflare'];
@@ -166,8 +168,8 @@ export function slotEventPayloads(slot, {ratings, watchlist, closedAt, pub = nul
   const added = filmsOf(watchlist?.added), removed = filmsOf(watchlist?.removed);
   const addedCount = watchlist?.addedCount ?? (watchlist?.added?.length ?? 0), removedCount = watchlist?.removedCount ?? (watchlist?.removed?.length ?? 0);
   return {
-    ratings: {at: ratingsAt, payload: fitPayload({type: 'ratings', slot: slot.key, status: RATINGS_STATUS[rOutcome] || 'error', outcome: rOutcome, at: ratingsAt, ...contract, runId: contract.runId ?? slot.runId ?? null, counts: bounded(ratings?.counts ?? null), reason: (ratings?.reason || interruption?.reason) ? String(ratings?.reason || interruption.reason).slice(0, 60) : null})},
-    watchlist: {at: watchlistAt, payload: fitPayload({type: 'watchlist', slot: slot.key, status: WATCHLIST_STATUS[wOutcome] || 'error', outcome: wOutcome, at: watchlistAt, snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, total: watchlist?.total ?? null, baseline: watchlist?.baseline === true, added, removed, addedCount, removedCount, reason: watchlist?.reason ? String(watchlist.reason).slice(0, 60) : null})}
+    ratings: {at: ratingsAt, payload: fitPayload({type: 'ratings', slot: slot.key, status: RATINGS_STATUS[rOutcome] || 'error', outcome: rOutcome, at: ratingsAt, ...contract, runId: contract.runId ?? slot.runId ?? null, counts: bounded(ratings?.counts ?? null), reason: (ratings?.reason || interruption?.reason) ? String(ratings?.reason || interruption.reason).slice(0, 60) : null, block: boundedBlock(ratings?.block)})},
+    watchlist: {at: watchlistAt, payload: fitPayload({type: 'watchlist', slot: slot.key, status: WATCHLIST_STATUS[wOutcome] || 'error', outcome: wOutcome, at: watchlistAt, snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, total: watchlist?.total ?? null, baseline: watchlist?.baseline === true, added, removed, addedCount, removedCount, reason: watchlist?.reason ? String(watchlist.reason).slice(0, 60) : null, block: boundedBlock(watchlist?.block)})}
   };
 }
 async function readSlotPub(env, slotKey) {
@@ -223,9 +225,10 @@ export function aggregateAdmission(initial, steps, stop, final) {
   return {resolved, pending, terminal, error, counts, steps: steps.length, ...(finalStop ? {stop: finalStop} : {}), readback, observation: readback === 'unreadable' || partial || pending === null || gaugeUnknown ? 'partial' : 'complete'};
 }
 // AIR-697 (review of PR #1101): the continuation starts only from the actual outcome of the admission step that already ran: never after an error or a transport stop (the shared cooldown may be off or observing, so
-// the next due batch would meet the same upstream at once), and only when that step durably moved rows or, as a bounded explicit recovery, when the facts were missing at admission time (the early facts step failed)
-// and the effects drain has now succeeded. A check that was merely attempted proves nothing.
+// the next due batch would meet the same upstream at once), and only when that step durably moved rows. AIR-905 retired the bounded facts-missing recovery (`scan_facts` no longer runs before admission).
+// The `facts` and `effects` arguments stay on the call for historical summaries; they do not open the gate. A check that was merely attempted proves nothing.
 export function continuationGate(initial, facts, effects) {
+  void facts; void effects;
   if (!initial || typeof initial !== 'object') return {go: false, reason: 'admission_absent'};
   if (initial.error) return {go: false, reason: String(initial.error === true ? 'admission_failed' : initial.error).slice(0, 60)};
   const counts = initial.counts && typeof initial.counts === 'object' ? initial.counts : {};
@@ -233,12 +236,60 @@ export function continuationGate(initial, facts, effects) {
   if (!Number.isFinite(initial.pending)) return {go: false, reason: 'pending_unknown'};
   if (initial.pending === 0) return {go: false, reason: 'drained'};
   const durable = (Number(initial.resolved) || 0) + (Number(initial.terminal) || 0) + (Number(counts.moved) || 0) > 0;
-  const recovery = facts?.drained === false && effects?.drained === true;
-  return durable || recovery ? {go: true} : {go: false, reason: 'no_progress'};
+  // ADR 0252 decision 5: an INITIAL admission step cut short by its resource envelope (`stopped: budget`, due rows remain, its cursor of offered ids) is incomplete, not a non-moving pass. The continuation starts from that
+  // cursor, so the rows behind the offered ones are reached; the error, transport and unknown-pending gates above still win.
+  const cursor = initial.stopped === 'budget' && Array.isArray(initial.cursor) && initial.cursor.length ? initial.cursor : null;
+  if (cursor) return {go: true, cursor};
+  return durable ? {go: true} : {go: false, reason: 'no_progress'};
 }
-// Close a slot: ONE batch (epoch fence, slot compare-and-swap to a terminal status, the two outbox rows). A closed slot has both Events
-// pending until delivered; no other write can close it again (the trigger and the CAS refuse). `skipped` slots use this path from `ensure`.
-async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation = null, failureCode = null, epoch, guarded = true, now}) {
+// AIR-783 / ADR 0240 decision 5 (class (a)): the D1 Event form of the two frozen slot payloads. The Event is built from the SAME fitted payload the
+// carrier freezes (FILM_CAP, fitPayload and their markers are unchanged, nothing is re-capped or re-fitted here): the film lists become typed references
+// (`added`/`removed`, in the frozen order), every other key stays in the bounded `details`, and the slot (and the run when the pipeline named it)
+// are typed sources. `type`, the identity and the time are columns, not details. The legacy `pub` marker belongs to the retired R2 index mode and is not an Event fact.
+const D1_DETAILS_OMIT = new Set(['type', 'added', 'removed', 'pub']);
+const D1_RATINGS_GROUPS = ['added', 'updated', 'rated', 'resolved'];
+const D1_FILM_KEYS = ['tmdb', 'rating', 'ratingObservedAt', 'explainedBy'];
+export function slotEventOfD1(slotKey, type, {at, payload}) {
+  const details = Object.fromEntries(Object.entries(payload).filter(([key]) => !D1_DETAILS_OMIT.has(key)));
+  const refs = [];
+  if (type === 'watchlist') {
+    for (const role of ['added', 'removed']) (Array.isArray(payload[role]) ? payload[role] : []).forEach((film, ord) => {
+      const ref = {role, ord, sourceKind: 'letterboxd', sourceRef: film.id, title: film.title, year: film.year};
+      for (const key of D1_FILM_KEYS) if (film[key] !== undefined) ref[key] = film[key];
+      refs.push(ref);
+    });
+  } else if (details.details && typeof details.details === 'object' && !Array.isArray(details.details)) {
+    // The AIR-393 change lists of the AIR-361 contract (`added`, `updated`, `rated`, historically `resolved`) are film relationships: typed references in their group and order,
+    // `from` as `previousRating`, and NO second JSON copy. The non-list facts (`incomplete`, `more`) stay in `details`; a fitted-away or absent `details` (null, `detailsDropped`) has nothing to move.
+    const rest = {...details.details};
+    for (const role of D1_RATINGS_GROUPS) {
+      if (!Array.isArray(rest[role])) continue;
+      rest[role].forEach((film, ord) => {
+        const ref = {role, ord, sourceKind: 'letterboxd', sourceRef: film?.id, title: film?.title, year: film?.year};
+        for (const key of ['tmdb', 'rating']) if (film?.[key] !== undefined) ref[key] = film[key];
+        if (film?.from !== undefined) ref.previousRating = film.from;
+        refs.push(ref);
+      });
+      delete rest[role];
+    }
+    details.details = rest;
+  }
+  const sources = [{kind: 'slot', ord: 0, ref: slotKey}];
+  if (type === 'ratings' && typeof payload.runId === 'string' && payload.runId) sources.push({kind: 'run', ord: 0, ref: payload.runId});
+  return {id: slotEventKey(slotKey, type), type, occurredAt: at, details, refs, sources};
+}
+// The carrier row of the D1 form: the frozen payload is kept, and the row is born `delivered` in the same batch (the Event row IS the visibility, so the legacy drainer, which
+// reads only `pending` rows, never puts a second copy under `events/items/`; the legacy key is registered as an alias by the publisher). `attempts` stays 0: no put was tried.
+// AIR-802: `status`/`attempts`/`next_retry_at`/`delivered_at` stay. Same-D1 slot close + Event replaces the drain for a NEW close (born delivered), not the leftover
+// pending index, the leftover `r2` insert, or `deliverEvents` backoff. Absence of an Event is never owed (ADR 0240 decision 2). Frozen payload_json is a domain fact, not ack.
+const D1_CARRIER_SQL = "INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'delivered', 0, NULL, ? WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)";
+const WITNESS = "INSERT INTO event_assert (ok, code) SELECT changes() = 1, 'witness'";
+
+// Close a slot: ONE batch (epoch fence, slot compare-and-swap to a terminal status, the two outbox rows). After C2 a `d1` close inserts both Events and both carriers
+// already `delivered` in this batch. A leftover `r2` close still inserts `pending` until `deliverEvents`. No other write can close it again (the trigger and the CAS refuse).
+// `skipped` slots use this path from `ensure`. When the marker is `d1` (or a caller still passes `d1Events`), the two Events and their delivered carrier rows join this SAME
+// batch. A lost compare-and-swap (another writer closed the slot) aborts the whole batch, Events included, and reports `closed: false` exactly as the leftover path does.
+export async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation = null, failureCode = null, epoch, guarded = true, now, d1Events = null}) {
   if (!TERMINAL.includes(status)) throw new Error('not terminal');
   const closedAt = iso(now);
   const slotPub = await readSlotPub(env, slot.key);
@@ -249,11 +300,43 @@ async function closeSlot(env, slot, {status, ratings, watchlist, reconciliation 
   if (guarded) statements.push(fenceGuard(env, epoch));
   statements.push(db.prepare("UPDATE letterboxd_slot SET status = ?, phase = 'done', ratings_outcome = ?, ratings_at = ?, watchlist_outcome = ?, watchlist_at = ?, watchlist_summary = ?, reconciliation_outcome = ?, failure_code = ?, closed_at = ?, updated_at = ?, revision = revision + 1, write_id = ? WHERE slot_key = ? AND revision = ? AND closed_at IS NULL")
     .bind(status, ratings?.outcome || 'error', payloads.ratings.at, watchlist?.outcome || 'error', payloads.watchlist.at, JSON.stringify(bounded({snapshotVersion: watchlist?.snapshotVersion ?? null, lastSuccessAt: watchlist?.lastSuccessAt ?? null, addedCount: payloads.watchlist.payload.addedCount, removedCount: payloads.watchlist.payload.removedCount, total: watchlist?.total ?? null, admission: admissionSummary(watchlist?.admission), facts: watchlist?.facts && typeof watchlist.facts === 'object' ? {drained: watchlist.facts.drained === true, ...(watchlist.facts.code ? {code: String(watchlist.facts.code).slice(0, 60)} : {})} : null})), reconciliation, failureCode, closedAt, closedAt, writeId, slot.key, slot.revision));
-  for (const type of ['ratings', 'watchlist']) {
-    statements.push(db.prepare("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)")
-      .bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), slot.key, writeId));
+  // AIR-720 (ADR 0240 decision 8): the route is read from the ONE Events authority marker, never from a caller. `d1` joins the shared publisher into this batch; `r2` keeps the legacy
+  // pending carriers and the batch asserts the marker is STILL `r2` at commit, so a close that read `r2` can never land after the switch. An unreadable or inconsistent marker refuses
+  // the close (it is retried by the slot machinery); it never defaults to legacy.
+  let legacyAuthority = null;
+  if (!d1Events) {
+    const authority = await readEventAuthority(env);
+    if (eventRoute(authority) === 'd1') d1Events = {planEventInsert};
+    else legacyAuthority = authority;
   }
-  await batch(env, statements);
+  if (!d1Events) {
+    if (legacyAuthority.proof !== 'not_installed') statements.unshift(fenceStatement(env, legacyBatchCondition(legacyAuthority)));
+    for (const type of ['ratings', 'watchlist']) {
+      statements.push(db.prepare("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, next_retry_at, delivered_at) SELECT ?, ?, ?, ?, ?, 'pending', 0, NULL, NULL WHERE EXISTS (SELECT 1 FROM letterboxd_slot WHERE slot_key = ? AND write_id = ?)")
+        .bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), slot.key, writeId));
+    }
+    try { await batch(env, statements); }
+    catch (error) { if (FENCE_VIOLATION.test(String(error?.message || ''))) throw Object.assign(new Error('event_authority_d1'), {code: 'event_authority_d1'}); throw error; }
+  } else {
+    // The slot compare-and-swap must change exactly one row, else nothing of this batch may commit (an Event for a slot this call did not close would be a lie).
+    statements.push(db.prepare(WITNESS).bind());
+    const plans = [];
+    for (const type of ['ratings', 'watchlist']) plans.push(await d1Events.planEventInsert(env, slotEventOfD1(slot.key, type, payloads[type])));
+    for (const plan of plans) statements.push(...plan.statements);
+    for (const type of ['ratings', 'watchlist']) {
+      statements.push(db.prepare(D1_CARRIER_SQL).bind(slot.key, type, slotEventKey(slot.key, type), payloads[type].at, JSON.stringify(payloads[type].payload), closedAt, slot.key, writeId), db.prepare(WITNESS).bind());
+    }
+    try { await db.batch(statements); }
+    catch (error) {
+      const text = String(error?.message || '');
+      if (!/event_witness_unmatched/.test(text)) {
+        const storage = classifyStorage(error);
+        // A publisher refusal (identity conflict, incomplete generation) is reported under its own code, never as a generic storage outage.
+        const refusal = text.match(/event_[a-z_]+/);
+        throw storage.code === 'd1_unavailable' && refusal ? Object.assign(new Error(refusal[0]), {code: refusal[0]}) : storage;
+      }
+    }
+  }
   const after = await readSlot(env, slot.key);
   return {closed: after?.writeId === writeId, slot: after};
 }
@@ -266,21 +349,35 @@ async function putEvent(env, row) {
   const event = {id: row.event_key, ...payload};
   if (Number(event.pub) === 2) {
     if (typeof commitPublishedPayload !== 'function') return 'failed';
-    try { return await commitPublishedPayload(env, event); } catch { return 'failed'; }
+    return await commitPublishedPayload(env, event);
   }
   const saved = await env.BUCKET.put(eventObjectKey(row.at, row.event_key), JSON.stringify(event), {httpMetadata: {contentType: 'application/json'}, onlyIf: {etagDoesNotMatch: '*'}});
   return saved === null ? 'exists' : 'written';
 }
+// The `d1` delivery of one owed carrier row (a pending row left over from before the switch, or a lost reply). The Event and the carrier acknowledgement are ONE batch; an Event that
+// already exists is a replay (an imported archive identity or an earlier delivery) acknowledged by the same witness, never a second Event.
+const SLOT_EVENT_DELIVERED = "SELECT status = 'delivered' FROM letterboxd_slot_event WHERE slot_key = ? AND type = ?";
+async function publishSlotEventD1(env, row, now) {
+  const input = slotEventOfD1(row.slot_key, row.type, {at: row.at, payload: JSON.parse(row.payload_json)});
+  const ack = dbOf(env).prepare("UPDATE letterboxd_slot_event SET status = 'delivered', attempts = attempts + 1, delivered_at = ?, next_retry_at = NULL WHERE slot_key = ? AND type = ? AND status = 'pending'").bind(iso(now), row.slot_key, row.type);
+  await publishEvent(env, input, {witness: [{statement: ack, settled: {sql: SLOT_EVENT_DELIVERED, binds: [row.slot_key, row.type]}}]});
+  return 'written';
+}
 // Delivers up to `eventBatch` pending rows, oldest slot first. A failed put leaves the row pending with a backoff; it never blocks a scan or a run.
+// AIR-802: owed work is `status='pending'` (and due `next_retry_at`), never absence of `event_record`. The four ack columns stay.
 export async function deliverEvents(env, {now = Date.now(), limit = LIMITS.eventBatch} = {}) {
   let rows;
   try {
     rows = (await dbOf(env).prepare("SELECT slot_key, type, event_key, at, payload_json, attempts, next_retry_at FROM letterboxd_slot_event WHERE status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?) ORDER BY slot_key ASC, type ASC LIMIT ?").bind(iso(now), limit).all()).results || [];
   } catch (error) { if (/no such table/i.test(String(error?.message || ''))) return {delivered: 0, failed: 0, pending: 0}; throw classifyStorage(error); }
   let delivered = 0, failed = 0;
+  // AIR-720: the route is the ONE Events authority marker. `r2` puts to the legacy journal behind a FRESH precheck before EVERY put (not atomic with R2: the C2 drain proof is);
+  // `d1` publishes the frozen row through the shared publisher with the delivered-marker as its same-batch witness; an unreadable marker delivers nothing and leaves the rows pending.
+  let route;
+  try { route = eventRoute(await readEventAuthority(env)); } catch { return {delivered: 0, failed: 0, pending: rows.length, skipped: 'authority_unavailable'}; }
   for (const row of rows) {
     let result;
-    try { result = await putEvent(env, row); } catch { result = 'failed'; }
+    try { result = route === 'd1' ? await publishSlotEventD1(env, row, now) : await withLegacyEventWrite(env, 'slot', () => putEvent(env, row)); } catch { result = 'failed'; }
     if (result === 'written' || result === 'exists') {
       await batch(env, [dbOf(env).prepare("UPDATE letterboxd_slot_event SET status = 'delivered', attempts = attempts + 1, delivered_at = ?, next_retry_at = NULL WHERE slot_key = ? AND type = ? AND status = 'pending'").bind(iso(now), row.slot_key, row.type)]);
       delivered++;
@@ -771,18 +868,21 @@ export async function run(env, payload, step, hooks = {}) {
   // wait for the next six-hour slot. It starts only through `continuationGate` (the actual outcome of the step that already ran), continues only while a step durably moved rows and rows remain, and is bounded by
   // the existing step cap and the slot deadline. Every step result is kept and aggregated into the slot summary with the reason it stopped. It never changes an Event outcome and never delays the close past the deadline.
   let admissionStop = null;
+  let admissionCursor = null;
   const admissionSteps = [];
   const admissionRan = isPort(ports.watchlist) && ['committed', 'no_change'].includes(watchlist.outcome);
   if (admissionRan && typeof ports.watchlist.continueAdmission === 'function') {
     const gate = continuationGate(watchlist.admission, watchlist.facts, effectsResult);
     if (!gate.go) admissionStop = gate.reason;
     else {
+      admissionCursor = Array.isArray(gate.cursor) ? gate.cursor : null;
       admissionStop = 'step_cap';
       for (let i = 0; i < LIMITS.stepCap; i++) {
         if (ctx.now() >= ctx.deadline) { admissionStop = 'deadline'; break; }
-        const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
+        const result = await step.do(nameOf('admission'), () => ports.watchlist.continueAdmission(ctx, {cursor: admissionCursor}).catch(() => ({more: false, reason: 'admission_failed', resolved: 0, terminal: 0, pending: null, counts: null}))).catch(() => null);
         if (!result || typeof result !== 'object') { admissionSteps.push({more: false, reason: 'step_failed', resolved: 0, terminal: 0, pending: null, counts: null}); admissionStop = 'step_failed'; break; }
         admissionSteps.push(result);
+        admissionCursor = Array.isArray(result.cursor) ? result.cursor : null;
         // Every stop has a typed reason: a step that neither continues nor says why is not "drained".
         if (result.more !== true) { admissionStop = result.reason || 'unclassified'; break; }
       }
@@ -813,6 +913,118 @@ export async function run(env, payload, step, hooks = {}) {
   return {stopped: !closed.closed, reason: closed.closed ? 'complete' : closed.reason, slotKey: key, status: closed.status};
 }
 
+// The live source clocks. Slot rows stay as stored (`recent` still shows them). The Ratings and Watchlist readers are the lexical bindings of this Worker, resolved when the function runs. A held or unreadable Ratings authority is not read through R2. A run classifies only the slot it names. Absent bindings keep the slot clocks, which is the offline control-plane fixture.
+function ratingsBinding() {
+  return typeof LetterboxdRatings !== 'undefined' ? LetterboxdRatings : null;
+}
+function watchlistBinding() {
+  return typeof WatchlistD1 !== 'undefined' ? WatchlistD1 : null;
+}
+// ADR 0260 decision 8: the bounded blocking key and deadline of an `upstream_cooldown` skip, carried in the slot Event payload and the read model. Only a key shaped like a cooldown key and a parseable deadline survive;
+// it never changes the last success, an outcome or a reason, and an absent block means "not recorded", never "general".
+const boundedBlock = value => (value && typeof value === 'object' && /^[a-z]{3,20}(:[a-z]{3,20})?$/.test(String(value.key || '')) && Number.isFinite(Date.parse(value.until || ''))) ? {key: value.key, reason: /^[a-z][a-z0-9_]{1,31}$/.test(String(value.reason || '')) ? value.reason : 'unknown', until: new Date(Date.parse(value.until)).toISOString()} : null;
+const blockOfStop = stop => {
+  const match = /^upstream_cooldown@([a-z]{3,20}(?::[a-z]{3,20})?)@(\d{10,15})@([a-z][a-z0-9_]{1,31})@/.exec(String(stop || ''));
+  return match ? boundedBlock({key: match[1], reason: match[3], until: new Date(Number(match[2])).toISOString()}) : null;
+};
+function namedReason(reason, kinds) {
+  const text = String(reason || '');
+  return kinds.find(kind => text.startsWith(kind)) || null;
+}
+function ratingsReceiptOf(payload) {
+  if (!payload || typeof payload !== 'object') return {outcome: 'unknown', reason: 'unvalidated'};
+  const pages = Number.isInteger(payload.diary?.pages) ? payload.diary.pages : null;
+  const phase = payload.interruptedPhase || null;
+  const stated = payload.outcome || null;
+  if (stated === 'blocked' || payload.cause === 'blocked') return {outcome: 'blocked', reason: namedReason(payload.reason, ['challenge', 'http_403', 'upstream_blocked'])};
+  if (stated === 'rate_limited' || payload.cause === 'rate_limited') return {outcome: 'rate_limited', reason: namedReason(payload.reason, ['upstream_cooldown', 'http_429']), block: boundedBlock(payload.block)};
+  if (stated === 'error' || stated === 'failed' || payload.state === 'error' || payload.cause === 'failed') return {outcome: 'error', reason: payload.reason ? String(payload.reason).slice(0, 60) : 'diary_failed'};
+  if (stated === 'interrupted' || (payload.state === 'unknown' && phase === 'diary')) return {outcome: 'interrupted', reason: 'interrupted'};
+  // Removal interrupted after a Diary that already read pages. An interrupted Diary is not that case.
+  if (payload.state === 'unknown' && phase === 'removal' && pages > 0) return {outcome: 'finished', reason: null};
+  if (stated === 'noop') return {outcome: 'noop', reason: null};
+  if (stated === 'finished' || payload.state === 'finished') return pages > 0 ? {outcome: 'finished', reason: null} : {outcome: 'unknown', reason: 'unvalidated'};
+  if (stated === 'deferred') return {outcome: 'deferred', reason: namedReason(payload.reason, ['challenge', 'http_403', 'upstream_cooldown', 'http_429', 'upstream_blocked'])};
+  return {outcome: 'unknown', reason: 'unvalidated'};
+}
+// The block is evidence only for THE attempt the read model reports: the closed slot's own Watchlist Event must be a `rate_limited` / `upstream_cooldown` event stamped at that exact attempt time. Any other
+// pairing (a newer open slot, a stale or foreign event) leaves the block unknown (null).
+async function watchlistBlock(env, slotKey, attemptAt) {
+  try {
+    const row = await first(env, "SELECT payload_json FROM letterboxd_slot_event WHERE slot_key = ? AND type = 'watchlist'", slotKey);
+    if (!row?.payload_json) return null;
+    const payload = JSON.parse(row.payload_json);
+    if (payload.outcome !== 'rate_limited' || payload.reason !== 'upstream_cooldown' || !Number.isFinite(attemptAt) || Date.parse(payload.at || '') !== attemptAt) return null;
+    return boundedBlock(payload.block);
+  } catch { return null; }
+}
+async function ratingsReceipt(env, slotKey) {
+  try {
+    const row = await first(env, "SELECT payload_json FROM letterboxd_slot_event WHERE slot_key = ? AND type = 'ratings'", slotKey);
+    if (!row?.payload_json) return {outcome: 'unknown', reason: 'unvalidated'};
+    return ratingsReceiptOf(JSON.parse(row.payload_json));
+  } catch { return {outcome: 'unknown', reason: 'unvalidated'}; }
+}
+function ratingsClass(run) {
+  const stop = String(run?.diary?.stopReason || '');
+  const kind = ['failed', 'blocked', 'rate_limited'].includes(run?.diary?.outcome) ? run.diary.outcome : (['failed', 'blocked', 'rate_limited'].includes(run?.cause) ? run.cause : null);
+  if (kind === 'blocked') return {outcome: 'blocked', reason: namedReason(stop, ['challenge', 'http_403', 'upstream_blocked'])};
+  if (kind === 'rate_limited') return {outcome: 'rate_limited', reason: namedReason(stop, ['upstream_cooldown', 'http_429']), block: blockOfStop(stop)};
+  if (kind === 'failed' || run?.state === 'error') return {outcome: 'error', reason: 'diary_failed'};
+  if (run?.state === 'unknown') {
+    const pages = Number.isInteger(run.diary?.counts?.pages) ? run.diary.counts.pages : 0;
+    if ((run.interruptedPhase || run.phase) === 'removal' && pages > 0) return {outcome: 'finished', reason: null};
+    return {outcome: 'interrupted', reason: 'interrupted'};
+  }
+  if (run?.state === 'finished') return {outcome: 'finished', reason: null};
+  return null;
+}
+async function liveSources(env, {slots, lastClosed, ratingsAt, watchlistAt, now = Date.now()}) {
+  const ratings = {lastSuccessAt: ratingsAt, lastOutcome: lastClosed?.ratings.outcome ?? null, reason: null, block: null, evidence: null};
+  const watchlist = {lastSuccessAt: watchlistAt, lastOutcome: lastClosed?.watchlist.outcome ?? null, reason: null, block: null, evidence: null};
+  const Ratings = ratingsBinding();
+  if (Ratings && typeof Ratings.storageState === 'function') {
+    try {
+      const state = await Ratings.storageState(env);
+      if (state.authority !== 'open') { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = state.authority === 'held' ? 'held' : 'unreadable'; }
+      else {
+        const run = (await Ratings.readDocument(env, Ratings.KEYS.run)).value;
+        if (!run) { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unknown'; }
+        else {
+          const cursor = state.cursor;
+          ratings.lastSuccessAt = cursor && Object.hasOwn(cursor, 'lastSuccessAt') ? (cursor.lastSuccessAt || null) : (Ratings.health(run, now).lastSuccessAt || null);
+          ratings.evidence = 'run';
+          const classified = ratingsClass(run);
+          if (classified && lastClosed && run.slotKey === lastClosed.key) { ratings.lastOutcome = classified.outcome; ratings.reason = classified.reason; ratings.block = classified.block ?? null; }
+          else if (lastClosed) {
+            const receipt = await ratingsReceipt(env, lastClosed.key);
+            ratings.lastOutcome = receipt.outcome;
+            ratings.reason = receipt.reason;
+            ratings.block = receipt.block ?? null;
+          }
+        }
+      }
+    } catch { ratings.lastSuccessAt = null; ratings.lastOutcome = null; ratings.evidence = 'unreadable'; }
+  }
+  const Watch = watchlistBinding();
+  if (Watch && typeof Watch.membershipFreshness === 'function') {
+    try {
+      const fresh = await Watch.membershipFreshness(env);
+      if (!fresh || fresh.authority === 'unreadable') { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = 'unreadable'; }
+      else if (fresh.authority === 'd1') {
+        watchlist.evidence = 'snapshot';
+        watchlist.lastSuccessAt = fresh.lastSuccessAt || null;
+        const attemptAt = Date.parse(fresh.lastAttemptAt || ''), successAt = Date.parse(fresh.lastSuccessAt || '');
+        const failed = fresh.lastAttemptOutcome && !['committed', 'no_change'].includes(fresh.lastAttemptOutcome) && Number.isFinite(attemptAt) && (!Number.isFinite(successAt) || attemptAt >= successAt);
+        if (failed || ['committed', 'no_change'].includes(fresh.lastAttemptOutcome)) { watchlist.lastOutcome = fresh.lastAttemptOutcome; watchlist.reason = fresh.lastAttemptReason || null;
+          // The blocking key of a cooldown skip is read from the closed slot's own Event (a bounded, optional field); it is evidence for the reason, never a success and never fabricated.
+          if (watchlist.reason === 'upstream_cooldown' && lastClosed) watchlist.block = await watchlistBlock(env, lastClosed.key, attemptAt); }
+      } else if (fresh.authority === 'epg' || fresh.authority === 'legacy') watchlist.evidence = fresh.authority;
+      else { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = fresh.authority || 'unknown'; }
+    } catch { watchlist.lastSuccessAt = null; watchlist.lastOutcome = null; watchlist.evidence = 'unreadable'; }
+  }
+  return {ratings, watchlist};
+}
 // ---- the read model (reads only; never creates or repairs) --------------------------------------------------------------------
 export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt = null, ratingsLastSuccessAt = null} = {}) {
   let mode;
@@ -828,6 +1040,7 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
   const activeFor = mode.mode === 'cloudflare' && mode.changedAt ? now - Date.parse(mode.changedAt) : 0;
   const stale = ts => ts ? now - Date.parse(ts) > LIMITS.watchlistStaleMs : activeFor > LIMITS.watchlistStaleMs;
   const lwl = watchlistLastSuccessAt || lastSuccess('watchlist'), lrt = ratingsLastSuccessAt || lastSuccess('ratings');
+  const live = await liveSources(env, {slots, lastClosed, ratingsAt: lrt, watchlistAt: lwl, now});
   const missedRecent = slots.filter(item => item.status === 'skipped_missed').length;
   // An earlier slot still unclosed after ITS window ended is invisible behind the newer slot: look at every recent slot, not only the current one.
   const overdue = slots.filter(item => !item.closedAt && item.key !== current.key && nextSlot(item.key).dueAt <= now).map(item => item.key);
@@ -838,6 +1051,9 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
     else if (!slot && now - current.dueAt > LIMITS.startupGraceMs) health = 'late';
     else if (lastClosed && lastClosed.status === 'error') health = 'failed';
     else if (missedRecent) health = 'missed';
+    else if (['held', 'absent', 'contradictory', 'malformed', 'unknown', 'unreadable'].includes(live.ratings.evidence) || ['held', 'absent', 'contradictory', 'malformed', 'unknown', 'unreadable'].includes(live.watchlist.evidence)) health = live.ratings.evidence === 'unreadable' || live.watchlist.evidence === 'unreadable' ? 'unreadable' : 'degraded';
+    // Closing the slot is scheduler liveness. A stored `finished` that the Diary run contradicts is not a success, and both sources failing to update is not healthy.
+    else if (lastClosed?.closedAt && !['finished', 'noop'].includes(live.ratings.lastOutcome) && !['committed', 'no_change'].includes(live.watchlist.lastOutcome)) health = 'degraded';
     else health = slot?.closedAt ? 'healthy' : 'waiting';
   } else if (mode.mode === 'switching') health = 'switching';
   // AIR-571 M1: the root mirror's own health (`mirror_stale` is independent of the slot health). Read only; a failed read is reported as unreadable.
@@ -854,8 +1070,8 @@ export async function readModel(env, {now = Date.now(), watchlistLastSuccessAt =
     slot: {key: current.key, dueAt: iso(current.dueAt), windowEndsAt: iso(current.windowEndsAt), status: slot?.status ?? null, phase: slot?.phase ?? null, instanceId: slot?.instanceId ?? null, closedAt: slot?.closedAt ?? null},
     nextSlot: {key: nextSlot(current.key).key, dueAt: iso(nextSlot(current.key).dueAt)},
     sources: {
-      ratings: {lastSuccessAt: lrt, lastOutcome: lastClosed?.ratings.outcome ?? null},
-      watchlist: {lastSuccessAt: lwl, lastOutcome: lastClosed?.watchlist.outcome ?? null, stale: !!stale(lwl), warning: stale(lwl) ? (lwl ? 'watchlist_stale' : 'watchlist_never_succeeded') : null}
+      ratings: {lastSuccessAt: live.ratings.lastSuccessAt, lastOutcome: live.ratings.lastOutcome, ...(live.ratings.reason ? {reason: live.ratings.reason} : {}), ...(live.ratings.block ? {block: live.ratings.block} : {}), ...(live.ratings.evidence ? {evidence: live.ratings.evidence} : {})},
+      watchlist: {lastSuccessAt: live.watchlist.lastSuccessAt, lastOutcome: live.watchlist.lastOutcome, ...(live.watchlist.reason ? {reason: live.watchlist.reason} : {}), ...(live.watchlist.block ? {block: live.watchlist.block} : {}), ...(live.watchlist.evidence ? {evidence: live.watchlist.evidence} : {}), stale: live.watchlist.evidence === 'unreadable' ? false : !!stale(live.watchlist.lastSuccessAt), warning: live.watchlist.evidence === 'unreadable' ? null : (stale(live.watchlist.lastSuccessAt) ? (live.watchlist.lastSuccessAt ? 'watchlist_stale' : 'watchlist_never_succeeded') : null)}
     },
     reconciliation: {lastOutcome: lastClosed?.reconciliation ?? null},
     mirror,

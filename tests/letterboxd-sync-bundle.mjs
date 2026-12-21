@@ -12,6 +12,8 @@ import {webcrypto} from 'node:crypto';
 import {sqliteSync} from './sqlite-session.mjs';
 import {d1Standin} from './d1-standin.mjs';
 import {makeBucket,diaryPage,diaryRow} from './ratings-harness.mjs';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
+import {evaluateLetterboxd} from '../src/domain/monitor-policy.js';
 
 const T=s=>Date.parse(s);
 const root=fs.mkdtempSync(path.join(process.env.TMPDIR||os.tmpdir(),'iptv-lbbundle-'));
@@ -21,7 +23,7 @@ const built=spawnSync(process.execPath,['build.mjs'],{encoding:'utf8',maxBuffer:
 assert.equal(built.status,0,built.stderr);
 const source=fs.readFileSync('dist/server/index.js','utf8');
 
-const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
+const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')+'\n'+POST_G1_CAPTURE_SQL;
 // AIR-558: the facts reader's view-index version token (viewIndexD1Version) reads both domain markers, so the stand-in runs the prediction domain in d1 as production does.
 const file=path.join(root,'db.sqlite');
 {const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+chain+"\nUPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;\nUPDATE ratings_domain_authority SET mode='d1',cutover='open' WHERE id=1;\nUPDATE metadata_cache_authority SET mode='d1' WHERE id=1;UPDATE prediction_domain_authority SET mode='d1' WHERE id=1;"});assert.equal(r.status,0,r.stderr);}
@@ -46,7 +48,7 @@ vm.runInContext(source.replace(/export \{[^}]+\};/g,'').replace('export default'
 const run=code=>vm.runInContext(code,context);
 const G=name=>run(name);
 
-// 1. The bundle has the ports and the control plane; the Watchlist phase and the three effect writers are the real ones.
+// 1. The bundle has the ports and the control plane; the Watchlist phase and the live effect writers are the real ones.
 assert.equal(typeof G('letterboxdPorts'),'function');
 const ports=G('letterboxdPorts')(env);
 assert.deepEqual(Object.keys(ports).sort(),['effects','handover','handoverGuards','mirror','ratings','reconcile','watchlist'],'every phase has a real adapter, the handover proof is read from live state and pinned at the commit, and the causal effects are read');
@@ -280,9 +282,9 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  const r=await slot(T('2026-11-21T15:40:00Z'));
  assert.equal(rowOf('2026-11-21T1630').w,'no_change');
  assert.equal(db.sql('SELECT effects_drained_version AS v FROM watchlist_current')[0].v,1);
- assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='done'")[0].n,3);
+ assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='done'")[0].n,2,'live effects only: retention and removal_enqueue (scan_facts retired)');
  const docs=db.sql("SELECT key FROM ratings_document").map(r=>r.key);
- assert.ok(docs.some(k=>/watchlist/i.test(k)),'the real facts module wrote the watchlist scan summary into the ratings documents: '+docs.join(','));
+ assert.equal(docs.some(k=>/facts\/scans\/watchlist/i.test(k)),false,'scan_facts no longer writes the watchlist scan summary: '+docs.join(','));
 }
 // 5. Slot 3: a 1-for-1 replacement (f3 out, f9 in) is version 2 and the Event carries both. Its removal effect is applied IN THE SAME RUN (before phase 3): the REAL removal queue holds f3 with a reference to this slot's own
 // Event key, and the member-page lookup of f3 happens in that very slot (the accepted sequence), even though the Event object is only stored when the slot closes.
@@ -317,10 +319,10 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
 {
  const rows=db.sql('SELECT lid,state,attempts FROM watchlist_admission_pending ORDER BY lid');
  assert.ok(rows.length>=5,'the ledger holds the added ids: '+rows.map(r=>r.lid).join(','));
- assert.ok(rows.every(r=>r.state==='pending'||r.state==='superseded'),'nothing resolved without a verified identity');
+ assert.ok(rows.every(r=>r.state==='pending'),'nothing resolved without a verified identity; leave does not supersede (ADR 0264)');
  assert.ok(rows.filter(r=>r.state==='pending').every(r=>r.attempts===0),'a deferral is not an attempt');
  assert.deepEqual(fetched.filter(u=>/boxd\.it|themoviedb|\/film\/[a-z0-9-]+\/$/.test(u)&&!/\/demo-user\/film\//.test(u)),[],'no identity check reached the source for an unverifiable id (the member-page lookup of a removed film is the removal reconciliation, not admission)');
- assert.equal(rows.find(r=>r.lid==='f3')?.state,'superseded','f3 left the Watchlist before it resolved');
+ assert.equal(rows.find(r=>r.lid==='f3')?.state,'pending','f3 left the Watchlist before it resolved and stays pending');
 }
 // 6. Exactly two Events per closed slot, whatever the outcome; never a third.
 {
@@ -346,14 +348,13 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  assert.equal(stale,'rejected','a stale epoch is refused');
  assert.equal(JSON.stringify(db.sql("SELECT key,etag FROM ratings_document WHERE key='letterboxd/ratings/run.json'")),before,'nothing was written');
 }
-// 8. Review: the two Events keep their business contracts, through the REAL `GET /api/events`: the `watchlist` Event lists films with `id`, `title` and `year` (never `id: "undefined"`), the removed film carries
+// 8. Review: the two Events keep their business contracts on the R2 journal (GET /api/events is D1-only after AIR-797; this fixture still writes the journal): the `watchlist` Event lists films with `id`, `title` and `year` (never `id: "undefined"`), the removed film carries
 // its stored confirmed rating, and the `ratings` Event carries the AIR-361 groups (state, diary, removal, details) frozen from the real pipeline run, including the newly rated film. Exactly two keys per slot.
 {
- const response=await context.worker.fetch(new Request('https://iptv.example/api/events'),env,{waitUntil(){}});
- assert.equal(response.status,200);
- const body=await response.json();
- const events=body.events||body.items||body;
- assert.ok(Array.isArray(events),'the events list: '+JSON.stringify(Object.keys(body)));
+ const listed=await context.worker.fetch(new Request('https://iptv.example/api/events'),env,{waitUntil(){}});
+ assert.equal(listed.status,503,'this fixture stays on the R2 journal; GET is fail-closed');
+ const events=[...bucket.records.entries()].filter(([k])=>k.startsWith('events/items/')).map(([,v])=>v);
+ assert.ok(Array.isArray(events),'the events list');
  const mine=events.filter(e=>/^lbsync-/.test(String(e.id)));
  assert.ok(mine.length>=6,'the slot Events are listed: '+mine.length);
  assert.ok(!mine.some(e=>e.id==='undefined'||(e.added||[]).concat(e.removed||[]).some(f=>f.id==='undefined'||f.id==null)),'no film lost its identity');
@@ -373,6 +374,7 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
 {
  const sqlRun=text=>{const r=sqliteSync(['-bail',file],{input:text});if(r.status!==0)throw new Error(r.stderr);};
  sqlRun("UPDATE watchlist_admission_pending SET state='terminal', last_reason='age_exceeded', attempts=2, next_retry_at=NULL WHERE lid='f9';");
+ sqlRun("INSERT INTO watchlist_admission_pending (lid, first_seen_snapshot_id, first_seen_version, state, attempts, next_retry_at, last_reason, resolved_by, updated_at) VALUES ('hist-super','gone',1,'superseded',0,NULL,NULL,NULL,'2026-11-21T00:00:00.000Z');");
  const call=async query=>{context.__req=new Request('https://iptv.example/api/admin/identity-work'+query);context.__url=new URL(context.__req.url);const response=await run('adminIdentityWorkRoute(__req,__env,__url)');return {status:response.status,body:await response.json()};};
  context.__env=env;
  const before=JSON.stringify(db.sql('SELECT lid,state,attempts FROM watchlist_admission_pending ORDER BY lid'));
@@ -417,8 +419,7 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  sqlRun("UPDATE watchlist_authority SET generation=generation-1;");
  assert.equal(snapshot(),before,'the route and the whole walk changed nothing');
 }
-// 8d. AIR-697: the incident shape on the REAL adapters. A snapshot adds a NEW id; the fact record of that id does not exist before the scan. After the phase run alone (afterRecorded NOT called yet) the real
-// facts store already holds it, so the admission step's identity check finds `own.factKey` for the new id instead of answering `not_now`/`unavailable` with no attempt until the next slot.
+// 8d. AIR-905 / AIR-697: a snapshot adds a NEW id with no Personal fact record. The phase still puts it on the admission ledger without `scan_facts` writing a factKey (Watchlist LID-first no longer skips on a missing Personal record).
 {
  list=['f0','f1','f2','f9','n1'];   // one addition, no removal
  context.__env=env;
@@ -426,35 +427,30 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  assert.equal(before.factKey,null,'the new id has no fact record (no factKey) before the scan: the incident precondition');
  const out=await ports.watchlist.run({env,slotKey:'2026-11-23T1030',runId:'air697',epoch:1,now:()=>T('2026-11-23T10:40:00Z'),deadline:T('2026-11-23T15:00:00Z')});
  assert.equal(out.outcome,'committed');
+ assert.equal(out.facts,null,'scan_facts is retired: the phase carries no facts diagnostic');
  const after=await run("LetterboxdFacts.diaryLinks(__env,['n1']).then(m=>({has:m.has('n1'),factKey:m.get('n1')?.factKey||null}))");
- assert.ok(after.factKey,'right after the phase run, before the effects drain after the Event, the new id carries the factKey the identity check requires');
- assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE lid='n1'")[0].n,1,'the new id is in the admission ledger');
- // the rest of the version follows the Event exactly as the Workflow does it; the facts effect already done is not applied twice
+ assert.equal(after.factKey,null,'scan_facts is retired: the phase does not write a Personal factKey');
+ assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE lid='n1'")[0].n,1,'the new id is in the admission ledger without a Personal factKey');
  const rest=await ports.watchlist.afterRecorded({env,slotKey:'2026-11-23T1030',runId:'air697',epoch:1,now:()=>T('2026-11-23T10:41:00Z'),deadline:T('2026-11-23T15:00:00Z')});
  assert.equal(rest.drained,true);
  assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n,0);
 }
-// 9. Review (stale writer): the owner closes admission WHILE an effect's side effect is in flight. A new promotion leaves effects pending; then the real facts module is made to flip the mode between the effect's
-// entry and its commit. The commit goes through the fenced env, so the stale writer changes NOTHING (the ratings documents are byte-identical), no effect receipt is recorded, and the effect stays pending.
+// 9. AIR-905: `applyWatchlistScan` is not entered during a promotion. Live effects still drain after the Event; ratings documents are unchanged by the retired facts writer.
 {
  list=['f0','f1','f2','f8'];
  const docs=()=>JSON.stringify(db.sql("SELECT key,part,etag FROM ratings_document ORDER BY key,part"));
  const before=docs();
- let flipped=0;
- context.__flipMode=()=>{flipped++;const r=sqliteSync(['-bail',file],{input:"UPDATE letterboxd_sync_mode SET mode='switching', target='external', from_mode='cloudflare', epoch=epoch+1;"});if(r.status!==0)throw new Error(r.stderr);};
- run("(()=>{const original=LetterboxdFacts.applyWatchlistScan;LetterboxdFacts.applyWatchlistScan=async(e,a)=>{__flipMode();return original(e,a);};})()");
- // AIR-697: the facts of a new promotion are applied inside the phase run (before admission), so the stale writer is met there first.
+ let called=0;
+ run("(()=>{const original=LetterboxdFacts.applyWatchlistScan;LetterboxdFacts.applyWatchlistScan=async(e,a)=>{called++;return original(e,a);};})()");
  const promoted=await ports.watchlist.run({env,slotKey:'2026-11-23T0430',runId:'promote',epoch:1,now:()=>T('2026-11-23T03:40:00Z'),deadline:T('2026-11-23T09:00:00Z')});
- assert.equal(promoted.outcome,'committed','the promotion itself is committed; a stale facts effect never fails the phase');
- assert.equal(flipped,1,'the mode flipped between the facts effect entry and its commit');
- const pendingBefore=db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n;
- assert.ok(pendingBefore>=1,'the promotion left causal effects pending (the stale facts effect recorded no receipt)');
- assert.equal(docs(),before,'ZERO stale mutations inside the phase: no ratings document changed');
+ assert.equal(promoted.outcome,'committed','the promotion itself is committed without a facts write');
+ assert.equal(called,0,'scan_facts no longer calls applyWatchlistScan');
+ assert.equal(docs(),before,'retired scan_facts writes no ratings document');
  const drain=await ports.watchlist.afterRecorded({env,slotKey:'2026-11-23T0430',runId:'stale',epoch:1,now:()=>T('2026-11-23T03:50:00Z'),deadline:T('2026-11-23T09:00:00Z')});
- assert.equal(drain.drained,false,'the stale step applied nothing');
- assert.equal(docs(),before,'ZERO stale mutations: no ratings document changed');
- assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE status='pending'")[0].n,pendingBefore,'no receipt was recorded for the stale effect');
- assert.equal(db.sql('SELECT mode FROM letterboxd_sync_mode')[0].mode,'switching');
+ assert.equal(db.sql("SELECT COUNT(*) AS n FROM watchlist_effect WHERE effect='scan_facts' AND status='pending'")[0].n,0,'new promotions do not leave pending scan_facts');
+ assert.equal(drain.drained,false,'removal_enqueue still waits for the slot Event');
+ assert.deepEqual(db.sql("SELECT effect FROM watchlist_effect WHERE status='pending'").map(r=>r.effect),['removal_enqueue']);
+ assert.equal(docs(),before,'live drain writes no watchlist scan document');
 }
 // AIR-571 E (activation plan): the Worker dispatches the independent `:30` cron to the Letterboxd `ensure` and to nothing else. The cron itself is NOT in wrangler.jsonc (the three existing triggers stay), so this
 // dispatch is dormant until the owner's activation GO; with no mode row, or with the mode `external`, it creates nothing.
@@ -481,5 +477,79 @@ run('CanonicalRatedAdmission.ratedAdmissionWriterOpen=async()=>false');
  const marker=created();await fire('24 3 * * *',T('2026-12-01T15:35:00Z'));assert.equal(created(),marker);
  // restore the state the file ended in
  db.sql("UPDATE letterboxd_sync_mode SET mode='switching',target='cloudflare',from_mode='cloudflare'");
+}
+// AIR-951: the compiled Worker joins a blocked Diary run only to the slot it names. The stored row stays finished. A run for another slot does not replace it. A held Ratings marker is not read from R2.
+{
+ db.sql("UPDATE letterboxd_sync_mode SET mode='cloudflare', target=NULL, from_mode='external', epoch=1");
+ const key='2026-12-15T1630',when=Date.parse('2026-12-15T15:40:00Z');
+ db.sql("INSERT INTO letterboxd_slot (slot_key, due_at, series, instance_id, epoch, status, phase, budget_consecutive, budget_total, ratings_outcome, ratings_at, watchlist_outcome, watchlist_at, reconciliation_outcome, started_at, closed_at, updated_at, revision, write_id) VALUES ('"+key+"','2026-12-15T15:30:00.000Z',0,'slot',1,'finished','done',0,0,'finished','2026-12-15T15:31:12.000Z','rate_limited','2026-12-15T15:31:09.000Z','deferred','2026-12-15T15:30:00.000Z','2026-12-15T15:31:12.000Z','2026-12-15T15:31:12.000Z',1,'air-951')");
+ db.sql("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, delivered_at) VALUES ('"+key+"','ratings','events/air-951-ratings','2026-12-15T15:31:12.000Z','{\"state\":\"finished\",\"outcome\":\"finished\",\"diary\":{\"pages\":0}}','delivered',0,'2026-12-15T15:31:12.000Z')");
+ context.__env=env;
+ const storedRun=await run("LetterboxdRatings.readDocument(__env,'letterboxd/ratings/run.json')");
+ context.__run=storedRun;
+ await run("LetterboxdRatings.writeDocument(__env,'letterboxd/ratings/run.json',__run.object,{runId:'air-951',slotKey:'"+key+"',state:'error',cause:'blocked',phase:'done',diary:{outcome:'blocked',stopReason:'challenge_page_1',counts:{pages:0}},recent:[{state:'finished',endedAt:'2026-11-20T21:34:30.000Z'}],startedAt:'2026-12-15T15:30:00.000Z',updatedAt:'2026-12-15T15:31:00.000Z'})");
+ const cursor=await run("LetterboxdRatings.readDocument(__env,'letterboxd/diary/state.json')");
+ context.__cursor=cursor;
+ await run("LetterboxdRatings.writeDocument(__env,'letterboxd/diary/state.json',__cursor.object,{...__cursor.value,lastSuccessAt:'2026-11-20T21:34:30.000Z',lastOutcome:'recent_window'})");
+ const status=await run('LetterboxdRatings.status(__env,'+when+')');
+ const model=status.letterboxdSync;
+ assert.equal(model.sources.ratings.lastOutcome,'blocked');
+ assert.equal(model.sources.ratings.reason,'challenge');
+ assert.equal(model.sources.ratings.evidence,'run');
+ assert.equal(model.sources.ratings.lastSuccessAt,'2026-11-20T21:34:30.000Z');
+ assert.equal(model.recent.find(item=>item.key===key).ratings,'finished','the stored slot row is not rewritten');
+ assert.notEqual(model.health,'healthy');
+ const facts=await run('Monitor.collect(__env,'+when+',null)');
+ assert.notEqual(facts.letterboxd.health,'healthy');
+ context.__run=await run("LetterboxdRatings.readDocument(__env,'letterboxd/ratings/run.json')");
+ await run("LetterboxdRatings.writeDocument(__env,'letterboxd/ratings/run.json',__run.object,{runId:'other',slotKey:'2026-11-20T0430',state:'running',phase:'diary',diary:null,recent:[],startedAt:'2026-12-15T15:35:00.000Z',updatedAt:'2026-12-15T15:35:00.000Z'})");
+ const other=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(other.letterboxdSync.sources.ratings.lastOutcome,'unknown','a zero-page finished receipt is not a success once the run has moved on');
+ assert.equal(other.letterboxdSync.sources.ratings.lastSuccessAt,'2026-11-20T21:34:30.000Z','the Diary cursor is not replaced by the next run');
+ assert.notEqual(other.letterboxdSync.health,'healthy');
+ const unvalidated=evaluateLetterboxd({...other.letterboxdSync,health:'healthy',sources:{...other.letterboxdSync.sources,watchlist:{lastOutcome:'committed',lastSuccessAt:'2026-11-20T21:32:49.000Z'},ratings:{...other.letterboxdSync.sources.ratings,lastOutcome:'unknown'}}},when);
+ assert.notEqual(unvalidated.state,'healthy');
+ assert.ok(unvalidated.issues.some(item=>item.key==='letterboxd_ratings_unvalidated'));
+ db.sql("UPDATE letterboxd_slot_event SET payload_json='{\"outcome\":\"blocked\",\"reason\":\"challenge\"}' WHERE slot_key='"+key+"' AND type='ratings'");
+ const blocked=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(blocked.letterboxdSync.sources.ratings.lastOutcome,'blocked');
+ assert.equal(blocked.letterboxdSync.sources.ratings.reason,'challenge');
+ const blockedJudge=evaluateLetterboxd({...blocked.letterboxdSync,health:'healthy',sources:{...blocked.letterboxdSync.sources,watchlist:{lastOutcome:'committed',lastSuccessAt:'2026-11-20T21:32:49.000Z'}}},when);
+ assert.ok(blockedJudge.issues.some(item=>item.key==='letterboxd_ratings_failed'));
+ db.sql("UPDATE letterboxd_slot_event SET payload_json='{\"outcome\":\"rate_limited\"}' WHERE slot_key='"+key+"' AND type='ratings'");
+ const limited=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(limited.letterboxdSync.sources.ratings.lastOutcome,'rate_limited');
+ assert.equal(limited.letterboxdSync.sources.ratings.reason,undefined);
+ db.sql("UPDATE letterboxd_slot_event SET payload_json='{\"outcome\":\"interrupted\",\"state\":\"unknown\",\"interruptedPhase\":\"diary\",\"diary\":{\"pages\":1}}' WHERE slot_key='"+key+"' AND type='ratings'");
+ const diaryCut=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(diaryCut.letterboxdSync.sources.ratings.lastOutcome,'interrupted');
+ context.__run=await run("LetterboxdRatings.readDocument(__env,'letterboxd/ratings/run.json')");
+ await run("LetterboxdRatings.writeDocument(__env,'letterboxd/ratings/run.json',__run.object,{runId:'same',slotKey:'"+key+"',state:'unknown',interruptedPhase:'removal',cause:'interrupted',phase:'removal',diary:{counts:{pages:1},facts:{written:1}},recent:[],startedAt:'2026-12-15T15:30:00.000Z',updatedAt:'2026-12-15T15:31:00.000Z'})");
+ const removalCut=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(removalCut.letterboxdSync.sources.ratings.lastOutcome,'finished','a confirmed Diary stays finished when removal is interrupted on the current run');
+ assert.equal(removalCut.letterboxdSync.sources.ratings.lastSuccessAt,'2026-11-20T21:34:30.000Z');
+ context.__run=await run("LetterboxdRatings.readDocument(__env,'letterboxd/ratings/run.json')");
+ await run("LetterboxdRatings.writeDocument(__env,'letterboxd/ratings/run.json',__run.object,{runId:'other',slotKey:'2026-11-20T0430',state:'running',phase:'diary',diary:null,recent:[],startedAt:'2026-12-15T15:35:00.000Z',updatedAt:'2026-12-15T15:35:00.000Z'})");
+ db.sql("UPDATE letterboxd_slot_event SET payload_json='{\"state\":\"unknown\",\"interruptedPhase\":\"removal\",\"diary\":{\"pages\":1}}' WHERE slot_key='"+key+"' AND type='ratings'");
+ const recovered=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(recovered.letterboxdSync.sources.ratings.lastOutcome,'finished','a Diary that read pages stays finished through a later interruption');
+ assert.equal(recovered.letterboxdSync.sources.ratings.lastSuccessAt,'2026-11-20T21:34:30.000Z');
+ const pointer=db.sql('SELECT snapshot_id, last_success_at, revision FROM watchlist_current WHERE id=1')[0];
+ assert.ok(pointer.snapshot_id,'the published snapshot pointer exists');
+ const attempt=pointer.last_success_at&&pointer.last_success_at>'2026-12-15T15:31:09.000Z'?pointer.last_success_at: '2026-12-15T15:31:09.000Z';
+ db.sql("UPDATE watchlist_current SET last_attempt_at='"+attempt+"', last_attempt_outcome='rate_limited', revision=revision+1, updated_at='"+attempt+"' WHERE id=1");
+ db.sql("INSERT INTO letterboxd_slot_event (slot_key, type, event_key, at, payload_json, status, attempts, delivered_at) VALUES ('"+key+"','watchlist','events/air-951','"+attempt+"','{\"outcome\":\"rate_limited\",\"reason\":\"upstream_cooldown\"}','delivered',0,'"+attempt+"')");
+ const watch=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(watch.letterboxdSync.sources.watchlist.reason,'upstream_cooldown');
+ assert.equal(watch.letterboxdSync.sources.watchlist.lastOutcome,'rate_limited');
+ db.sql("UPDATE watchlist_current SET film_count=COALESCE(film_count,0)+1, revision=revision+1, updated_at='"+attempt+"' WHERE id=1");
+ const broken=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(broken.letterboxdSync.sources.watchlist.evidence,'malformed');
+ assert.equal(broken.letterboxdSync.sources.watchlist.lastSuccessAt,null);
+ db.sql("UPDATE ratings_domain_authority SET cutover='held'");
+ await env.BUCKET.put('letterboxd/ratings/run.json',JSON.stringify({runId:'r2-success',slotKey:key,state:'finished',recent:[{state:'finished',endedAt:'2026-12-15T15:31:12.000Z'}]}));
+ const held=await run('LetterboxdRatings.status(__env,'+when+')');
+ assert.equal(held.letterboxdSync.sources.ratings.evidence,'held');
+ assert.equal(held.letterboxdSync.sources.ratings.lastSuccessAt,null);
 }
 console.log('letterboxd-sync-bundle ok');

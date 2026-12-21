@@ -7,6 +7,7 @@
 //   background `waitUntil` calls; dispatches `DiscoveryContinuation` fetches; workflows `create()` calls on the three Workflow bindings
 // Nothing here calls Cloudflare, TMDB or production. A scenario is a pair (database file, R2 snapshot) built once and copied for every request, so one probe
 // never sees what the previous one wrote and a repeat of the same GET is a separate, equal probe.
+import {holdNames,holdRead} from './on-hold-chain.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -128,13 +129,14 @@ function r2Published(map){
 }
 
 let scenarioCount=0;
-export async function buildScenario(name){
+// AIR-770: `{hold:true}` builds the historical chain with the on-hold Watchlist handoff/ack and repair files (tests of those dormant features only).
+export async function buildScenario(name,{hold=false}={}){
  const spec=SCENARIOS[name];if(!spec)throw new Error('unknown scenario '+name);
  const dir=path.join(root,'s'+(scenarioCount++));fs.mkdirSync(dir);
  const dbFile=path.join(dir,'template.sqlite'),snapshot=new Map();
  const seeded=new Map();spec.seed(seeded);
  const db=d1Standin(dbFile);
- for(const migration of migrations)db.sql(fs.readFileSync('migrations/'+migration,'utf8'));
+ for(const migration of hold?holdNames():migrations)db.sql(hold?holdRead(migration):fs.readFileSync('migrations/'+migration,'utf8'));
  // ADR 0162: a ratings marker that is not d1/open is refused. These scenarios audit the published EPG, Discovery and owner-review reads,
  // so the ratings domain is not installed (its local stand-in: no tables, RATINGS_DB_REQUIRED unset) and keeps the R2 view index.
  db.sql('DROP TABLE ratings_view;DROP TABLE ratings_document;DROP TABLE ratings_domain_cas;DROP TABLE ratings_domain_authority;');
@@ -237,9 +239,9 @@ export function Probe(bundle){
    let live=scenario.live;
    if(!live){const fresh=path.join(root,'p'+(probeCount++)+'.sqlite');fs.copyFileSync(scenario.dbFile,fresh);live=scenario.live={file:fresh,hash:hashOf(fresh)};}
    const file=live.file,before=live.hash;
-   const effects={r2:[],r2Reads:[],d1:[],statements:[],queries:0,dimensionReads:[],fetches:[],authFetches:0,background:0,dispatches:0,workflows:0,status:0};
+   const effects={r2:[],r2Reads:[],d1:[],statements:[],texts:[],queries:0,dimensionReads:[],fetches:[],authFetches:0,background:0,dispatches:0,workflows:0,status:0};
    const bucket=new AuditBucket(scenario.snapshot);
-   const db=d1Standin(file,{onQuery:async text=>{effects.queries++;if(/film_dimension/i.test(text))effects.dimensionReads.push(String(text));const shape=d1Shape(text);if(shape){effects.d1.push(shape);effects.statements.push(normalizeSql(text));}},onBatch:async statements=>{for(const item of statements){effects.queries++;if(/film_dimension/i.test(item.text))effects.dimensionReads.push(String(item.text));const shape=d1Shape(item.text);if(shape){effects.d1.push(shape);effects.statements.push(normalizeSql(item.text));}}}});
+   const db=d1Standin(file,{onQuery:async text=>{effects.queries++;effects.texts.push(String(text));if(/film_dimension/i.test(text))effects.dimensionReads.push(String(text));const shape=d1Shape(text);if(shape){effects.d1.push(shape);effects.statements.push(normalizeSql(text));}},onBatch:async statements=>{for(const item of statements){effects.queries++;effects.texts.push(String(item.text));if(/film_dimension/i.test(item.text))effects.dimensionReads.push(String(item.text));const shape=d1Shape(item.text);if(shape){effects.d1.push(shape);effects.statements.push(normalizeSql(item.text));}}}});
    const stub={create:async()=>{effects.workflows++;return {id:'x'};},get:async()=>{effects.workflows++;return {status:async()=>({status:'running'})};}};
    const env={BUCKET:bucket,TMDB_API_READ_ACCESS_TOKEN:'test',EPG_XML_URL:'https://epg.test/guide.xml',LETTERBOXD_USERNAME:'tester',MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:AUD,DISCOVERY_WORKFLOW:stub,EPG_WORKFLOW:stub,PRODUCER_WORKFLOW:stub};
    if(scenario.spec.d1){env.DB=db;env.EPG_CHECKPOINT_DB_OPTIONAL='standin';}
@@ -252,11 +254,11 @@ export function Probe(bundle){
    let response;
    try{
     if(mcp){
-     response=await (scenario.spec.seeded?bundle.seeded.worker:bundle.worker).fetch(new Request(SITE+'/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':await jwt()},body:JSON.stringify({jsonrpc:'2.0',id:1,method:mcp.method||'tools/call',...(mcp.method?{}:{params:{name:mcp.name,arguments:mcp.arguments||{}}})})}),env,execution);
+     response=await (scenario.spec.seeded?(this.target||bundle).seeded.worker:(this.target||bundle).worker).fetch(new Request(SITE+'/mcp',{method:'POST',headers:{'Content-Type':'application/json',Accept:'application/json, text/event-stream','MCP-Protocol-Version':'2025-11-25','Cf-Access-Jwt-Assertion':await jwt()},body:JSON.stringify({jsonrpc:'2.0',id:1,method:mcp.method||'tools/call',...(mcp.method?{}:{params:{name:mcp.name,arguments:mcp.arguments||{}}})})}),env,execution);
     }else{
      const [pathname,init]=Array.isArray(request)?request:[request,{}];
      const target=new Request(SITE+pathname,{method:'GET',...init,...(headers?{headers:{...(init?.headers||{}),...headers}}:{})});
-     response=handler?await handler(target,env,execution):await (scenario.spec.seeded?bundle.seeded.worker:bundle.worker).fetch(target,env,execution);
+     response=handler?await handler(target,env,execution):await (scenario.spec.seeded?(this.target||bundle).seeded.worker:(this.target||bundle).worker).fetch(target,env,execution);
     }
     effects.status=response.status;effects.headers=Object.fromEntries(response.headers);
     try{effects.body=await response.clone().text();}catch{}

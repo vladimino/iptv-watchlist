@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 const html = fs.readFileSync('public/index.html', 'utf8');
 const css = fs.readFileSync('public/styles.css', 'utf8');
@@ -48,7 +49,7 @@ const app = fs.readFileSync('public/app.js', 'utf8');
 // 3. The pure mapping.
 const stubWindow = {location: {href: 'https://iptv.example/'}};
 const pure = vm.createContext({URL, URLSearchParams, Set, Map, Date, Intl, document: {querySelector: () => null, querySelectorAll: () => []}, window: stubWindow});
-vm.runInContext(fs.readFileSync('public/return-home.js', 'utf8') + '\n' + app.replace(/init\(\);\s*$/, ''), pure);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js', 'utf8') + '\n' + app.replace(/init\(\);\s*$/, ''), pure);
 const pureRun = code => vm.runInContext(code, pure);
 {
   const mapping = {
@@ -146,7 +147,7 @@ const context = vm.createContext({Date, Intl, URL, URLSearchParams, Set, Map, JS
       resolve({ok: true, json: async () => archive[cursor]});
     });
   })});
-vm.runInContext(fs.readFileSync('public/return-home.js', 'utf8') + '\n' + app.replace(/init\(\);\s*$/, ''), context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js', 'utf8') + '\n' + app.replace(/init\(\);\s*$/, ''), context);
 const run = code => vm.runInContext(code, context);
 // The rendering of single events is tested elsewhere; here every event is one marked line.
 run("eventHTML=(event)=>'<li data-event-id=\"'+event.id+'\" data-type=\"'+event.type+'\">'+event.type+'</li>'");

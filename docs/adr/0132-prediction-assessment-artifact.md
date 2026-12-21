@@ -7,6 +7,7 @@
 **Related work:** [AIR-450](https://trello.com/c/VPd21Y9d); [ADR 0122](0122-prediction-batch-runner-v2-dual-protocol.md); [ADR 0129](0129-fingerprint-source-fields-derived-from-evidence.md); [ADR 0131](0131-batch-candidate-preflight-tool.md); [ADR 0045](0045-retire-prediction-version-objects-switch.md) (immutable version objects); [ADR 0078](0078-d1-authoritative-prediction-domain.md); the derived `confidenceAssessment` of AIR-336
 **Supersedes:** None
 **Superseded by:** None
+**Amended by ADR 0245:** Amended in part by [ADR 0245](0245-d1-native-predictions-film-id-ownership-computed-selection-and-retirement-of-the-queue-document.md) (Accepted 2026-12-05; accepted design only, the runtime described here is unchanged until its cards deliver it): the assessment may be a reconciliation tie-break (decision 9); no rule, queue or freshness verdict reads it; private-context boundary unchanged.  
 
 ## Context
 

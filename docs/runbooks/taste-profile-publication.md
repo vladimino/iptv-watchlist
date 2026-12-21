@@ -57,3 +57,4 @@ Freshness is the selective rule ([ADR-0031](../adr/0031-selective-prediction-pro
 
 **Deploying an older publisher.** That is a code rollback, not a content restore. An older publisher ignores `changeImpact` and `lineage` and does not write version records create-only. After such a deploy, choose a version number above every existing version record. This page does not authorize that deploy.
 
+**Events switch (AIR-787).** The D1 Event primitive is delivered inert and changes no step above. During a quiesced Events switch window a publication that cannot reach the D1 publisher is the same `publicationEvent: {recorded: false}` answer; the committed version stays current and the identical request after the window records the Event once (see the [events reference](../reference/domain/events.md)). No manual Event write, flag or Task is part of this procedure.

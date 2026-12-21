@@ -12,6 +12,7 @@ import {setFilmMembership,writeFilmFacts,membershipMarker} from '../src/canonica
 import {resolveSourceIdentitiesEach,filmFactsOf} from '../src/canonical-producer-workflow.js';
 import {watchlistRepository} from '../src/letterboxd-sync-repository.js';import {watchlistPhase} from '../src/letterboxd-sync-watchlist.js';
 import {membershipOperator,operatorReads,PRODUCER_OPEN_CHAINS_SQL,membershipEffect,membershipReconcile,membershipBaseline,planBaseline,resolveInChunks,RESOLVE_CHUNK,MEMBERSHIP_EFFECT_MAX_ATTEMPTS,HANDOFF_MAX_ATTEMPTS} from '../src/watchlist-membership.js';
+import {POST_G1_CAPTURE_SQL} from './personal-g1-numbered.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-watchlist-membership-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -21,7 +22,7 @@ const refuses=(file,text,pattern)=>{const r=sqliteSync(['-bail',file],{input:'PR
 const chain=upTo=>names.filter(name=>name<=upTo).map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const OPEN=VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;";
-const full=path.join(root,'full.sqlite');sqlite(full,chain('9999')+'\n'+OPEN);
+const full=path.join(root,'full.sqlite');sqlite(full,chain('9999')+'\n'+POST_G1_CAPTURE_SQL+'\n'+OPEN+";UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const NOW=Date.parse('2026-11-23T10:00:00.000Z');const T=new Date(NOW).toISOString();
 let copies=0;
 const open=(mode='producer',options={})=>{const file=path.join(root,'db-'+(copies++)+'.sqlite');fs.copyFileSync(full,file);if(mode==='sync')sqlite(file,"UPDATE watchlist_membership_authority SET mode='sync',generation=1 WHERE id=1;");return {file,env:{DB:d1Standin(file,options)}};};
@@ -59,7 +60,7 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  {
   const old={env:{DB:d1Standin(v36)}};
   await Watchlist.publishSnapshot(old.env,list(1,2),{scanId:'s0',observedAt:T,runId:'r0',slotKey:'x'},{now:NOW});
-  assert.deepEqual(rows(v36,'SELECT effect FROM watchlist_effect ORDER BY effect').map(r=>r.effect),['removal_enqueue','retention','scan_facts'],'schema 36 publishes exactly three effects, without any marker');
+  assert.deepEqual(rows(v36,'SELECT effect FROM watchlist_effect ORDER BY effect').map(r=>r.effect),['removal_enqueue','retention'],'schema 36 with the G5 publisher: live effects only, without any marker');
   const first=(await Watchlist.pendingEffects(old.env)).effects[0];
   assert.equal((await Watchlist.completeEffect(old.env,{snapshotId:first.snapshotId,effect:first.effect,receipt:'kept'},{now:NOW})).ok,true);
   const before=rows(v36,'SELECT * FROM watchlist_effect ORDER BY effect');
@@ -79,7 +80,7 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  await publish(made,list(1));
  const firstEffect=(await Watchlist.pendingEffects(made.env)).effects[0];
  assert.equal((await Watchlist.completeEffect(made.env,{snapshotId:firstEffect.snapshotId,effect:firstEffect.effect,receipt:'r'},{now:NOW,guards:[GUARD]})).ok,true);
- refuses(made.file,"UPDATE watchlist_effect SET status='pending',done_at=NULL WHERE effect='scan_facts'",/watchlist_effect_regress|CHECK/);
+ refuses(made.file,"UPDATE watchlist_effect SET status='pending',done_at=NULL WHERE effect='retention'",/watchlist_effect_regress|CHECK/);
  sqlite(made.file,"INSERT INTO film (id,contract_version,original_title,updated_at) VALUES ('film:z',1,'z','"+T+"');INSERT INTO watchlist_film_fence (film_id,version,member,updated_at) VALUES ('film:z',3,1,'"+T+"');");
  refuses(made.file,"UPDATE watchlist_film_fence SET version=2 WHERE film_id='film:z'",/watchlist_film_fence_regress/);
 }
@@ -88,14 +89,14 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
 {
  const legacy=open('producer');
  await publish(legacy,list(1,2));
- assert.deepEqual(effectsOf(legacy.file),['1:removal_enqueue:pending','1:retention:pending','1:scan_facts:pending'],'producer mode: the legacy three effects and no membership effect');
+ assert.deepEqual(effectsOf(legacy.file),['1:removal_enqueue:pending','1:retention:pending'],'producer mode: the live two effects and no membership effect');
  const sync=open('sync');
  await publish(sync,list(1,2));
- assert.deepEqual(effectsOf(sync.file),['1:membership:pending','1:removal_enqueue:pending','1:retention:pending','1:scan_facts:pending'],'sync mode: four effects');
- // order: membership is last; it cannot complete before the three
+ assert.deepEqual(effectsOf(sync.file),['1:membership:pending','1:removal_enqueue:pending','1:retention:pending'],'sync mode: three live effects');
+ // order: membership is last; it cannot complete before the live pair
  const snapshotId=rows(sync.file,'SELECT snapshot_id FROM watchlist_snapshot')[0].snapshot_id;
  assert.deepEqual((await Watchlist.completeEffect(sync.env,{snapshotId,effect:'membership',receipt:'x'},{now:NOW,guards:[GUARD]})),{ok:false,reason:'out_of_order'});
- assert.deepEqual((await Watchlist.pendingEffects(sync.env)).effects.map(item=>item.effect),['scan_facts','retention','removal_enqueue','membership'],'drain order');
+ assert.deepEqual((await Watchlist.pendingEffects(sync.env)).effects.map(item=>item.effect),['retention','removal_enqueue','membership'],'drain order');
  // the switch lands between the promotion's marker read and its batch: the batch is refused whole
  const raced=open('producer',{onBatch:async statements=>{if(statements.some(item=>/INSERT INTO watchlist_snapshot/.test(item.text)))sqlite(raced.file,"UPDATE watchlist_membership_authority SET mode='sync',generation=1 WHERE id=1;");}});
  const out=await Watchlist.publishSnapshot(raced.env,list(1),{scanId:'race',observedAt:T,runId:'rr',slotKey:'x'},{now:NOW});
@@ -112,7 +113,7 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  assert.deepEqual(await Watchlist.activateMembershipSync(made.env,{expectedGeneration:0,version:1,now:NOW},{guards:[GUARD]}),{ok:false,reason:'conflict'},'refused without a baseline proof');
  assert.deepEqual(await Watchlist.recordMembershipBaseline(made.env,{version:1,now:NOW},{guards:[GUARD]}),{ok:false,reason:'conflict'},'refused while the effects of the version are not drained');
  await completeLegacy(made);
- for(const effect of ['scan_facts','retention','removal_enqueue']){const todo=await Watchlist.pendingEffects(made.env);assert.equal(todo.effects.length>0,false,'all three completed by completeLegacy: '+effect);break;}
+ for(const effect of ['retention','removal_enqueue']){const todo=await Watchlist.pendingEffects(made.env);assert.equal(todo.effects.length>0,false,'live effects completed by completeLegacy: '+effect);break;}
  assert.equal(current(made.file).effects_drained_version,1);
  assert.deepEqual(await Watchlist.recordMembershipBaseline(made.env,{version:2,now:NOW},{guards:[GUARD]}),{ok:false,reason:'conflict'},'a baseline names the exact current version');
  assert.deepEqual(await Watchlist.recordMembershipBaseline(made.env,{version:1,now:NOW},{guards:[GUARD]}),{ok:true});
@@ -494,12 +495,12 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
  executed.length=0;
  const first=await phase.run(slot(1));
  assert.equal(first.outcome,'committed');assert.equal(first.removedCount,1001);assert.equal(first.addedCount,40);assert.equal(first.removed.length,1001,'the slot Event keeps every removed film');
- // AIR-697: the facts of the new snapshot are applied inside the phase, before admission; nothing else is (retention and the removal hand-over wait for the slot Event)
- assert.deepEqual(executed,['scan_facts'],'only scan_facts ran inside the phase');
+ // AIR-905: no pre-admission scan_facts; retention and the removal hand-over wait for the slot Event
+ assert.deepEqual(executed,[],'no causal effect ran inside the phase');
  executed.length=0;
  const drained=await phase.afterRecorded(slot(1));
  assert.deepEqual(drained,{drained:true},'the post-commit drain completes the whole version, zero faults');
- assert.deepEqual(executed,['retention','removal_enqueue','membership'],'the rest of the version after the Event: scan_facts already ran in the phase, the membership effect adds exactly one call per version to the eight-call allowance');
+ assert.deepEqual(executed,['retention','removal_enqueue','membership'],'the live effects of the version after the Event; the membership effect adds exactly one call per version to the eight-call allowance');
  assert.equal(current(made.file).effects_drained_version,current(made.file).version);
  // the NEXT natural slot is not starved: its pre-scan drain is complete, the scan runs and nothing changed
  const second=await phase.run(slot(2));
@@ -517,9 +518,9 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
 {
  const read=file=>fs.readFileSync(file,'utf8');
  const writers=fs.readdirSync('src').filter(name=>name.endsWith('.js')).filter(name=>/(INSERT INTO|DELETE FROM|UPDATE) watchlist_film\b/.test(read('src/'+name))).sort();
- assert.deepEqual(writers,['canonical-film-writers.js','canonical-mutations.js','canonical-repository.js'],'the only files of src that write watchlist_film: the Film writer (Sync projection + the guarded Producer path), the identity merge (moves membership with the Film) and the legacy repository');
- // the legacy repository has no caller in the Worker source (offline scripts only); nothing in src constructs it
- for(const name of fs.readdirSync('src').filter(n=>n.endsWith('.js')&&n!=='canonical-repository.js'))assert.equal(/createCanonicalRepository\(/.test(read('src/'+name)),false,name+' does not construct the legacy repository');
+ assert.deepEqual(writers,['canonical-film-writers.js','canonical-mutations.js'],'the only files of src that write watchlist_film: the Film writer (Sync projection + the guarded Producer path) and the identity merge (moves membership with the Film)');
+ // the retired legacy repository is gone (AIR-875); nothing in src constructs it
+ for(const name of fs.readdirSync('src').filter(n=>n.endsWith('.js')))assert.equal(/createCanonicalRepository\(/.test(read('src/'+name)),false,name+' does not construct the legacy repository');
  // inside the Film writer, the membership statements are in exactly two writers: writeFilmFacts (refused once the marker is sync) and setFilmMembership
  const w=read('src/canonical-film-writers.js');
  assert.equal((w.match(/INSERT INTO watchlist_film \(/g)||[]).length,2);assert.equal((w.match(/DELETE FROM watchlist_film/g)||[]).length,2);
@@ -596,6 +597,21 @@ const drainOne=async(made,writer)=>{const {next,receipt}=await runMembership(mad
   assert.equal(openChain.body.reason,'producer_chain_open');
   const brokenProducer=await operatorOf({producerState:async()=>{throw new Error('down');}})(made.env,{mode:'switch',confirmGo:true,...pins});
   assert.equal(brokenProducer.body.reason,'producer_unreadable');
+  // AIR-772 stage 2: the REAL handler and the REAL producer read, every other pin valid (baseline proved, drained, held, epoch, generation): an invalid progress schema refuses the switch and never reaches the activation
+  {
+   let activations=0;
+   const spy={...Watchlist,activateMembershipSync:async(...args)=>{activations++;return Watchlist.activateMembershipSync(...args);}};
+   const ledgerTrigger=rows(made.file,"SELECT name FROM sqlite_master WHERE type='trigger' AND name='canonical_producer_chain_identity_ledger'");
+   assert.equal(ledgerTrigger.length,1,'the world carries the ledger trigger (a proven new schema)');
+   sqlite(made.file,'DROP TRIGGER canonical_producer_chain_identity_ledger;');
+   const writesBefore=members(made.file).join(',');
+   const invalidLedger=await operatorOf({repository:spy})(made.env,{mode:'switch',confirmGo:true,...pins});
+   assert.deepEqual([invalidLedger.status,invalidLedger.body.reason,invalidLedger.body.writes],[409,'producer_unreadable',0],'an invalid progress schema is an unreadable producer, never a proven zero');
+   assert.equal(activations,0,'activateMembershipSync was never invoked');
+   assert.equal(members(made.file).join(','),writesBefore);
+   assert.equal((await marker(made)).mode,'producer','the marker did not move');
+   sqlite(made.file,(await import('../src/canonical-producer-fence.js')).LEDGER_TRIGGER_SQL+';');
+  }
   const wrongGen=await operator(made.env,{mode:'switch',confirmGo:true,expectedVersion:1,expectedMarkerGeneration:3});
   assert.equal(wrongGen.body.reason,'marker_generation_moved');
   assert.equal((await marker(made)).mode,'producer','no refused switch changed the marker');

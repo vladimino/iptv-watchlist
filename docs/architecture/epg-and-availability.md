@@ -85,6 +85,21 @@ Retention and display are separate from hot processing ([EPG horizons](../refere
 
 **Historical executor-recovery design.** Under the shared reliability contract ([ADR 0089](../adr/0089-shared-orchestration-reliability-contract.md), Accepted), an EPG executor publishes at most once per Europe/Madrid date after 17:00 local time. The "not activated" wording is the state before the 8 November cutover linked above. A failure before the D1 pointer switch leaves the earlier generation published; after a lost response, reading the pointer decides whether this run is already published. Mirror repair writes R2 mirrors only from the currently published D1 generation. Publication may queue Discovery's fenced intent as a fast path, but not in one transaction with the pointer switch; Discovery's `ensure` reconstructs the intent from the published generation if it is missing, and EPG never waits for it. The flowchart above is unchanged; the executor is drawn on the [scheduling page](scheduling-and-orchestration.md#proposed-cloudflare-executors-and-shared-recovery). Contract: [orchestration reliability](../reference/orchestration-reliability.md#epg).
 
+## Finds carry-over between the pin and the replay
+
+Decision: [ADR 0267](../adr/0267-finds-keep-the-last-replayed-discovery-slots-until-the-pinned-run-replays.md) (Accepted). The schema is migration 0091, applied 21 Dec 2026 ([evidence](../evidence/d1-migration/air-976-0091-apply-2026-12-21.md)).
+
+**Observed 20 Dec 2026 (before the code):** the pin switched the Finds readers to the new run at once; its discovery slots are empty until replay after the certificate, so `GET /api/catalog/available` could return no films ([evidence](../evidence/discovery/air-976-pin-empties-finds-2026-12-20.md)). **Delivered behavior (active since migration 0091 added the column on 21 Dec 2026):** while the pinned run has not replayed, the readers add the rows of the last replayed run that are not occupied in the pinned run; the carry-over ends when the pinned run is marked replayed (one write-once column `published_epg_generation.discovery_replayed_at`, written by Discovery). No copy of slots, no second pointer.
+
+```mermaid
+flowchart LR
+    pin["Pointer moves to run B"] --> read["Finds / catalogFilms read"]
+    read --> own["B discovery rows (always)"]
+    read --> check{"B marked replayed?"}
+    check -->|no| carry["plus rows of the newest earlier marked run A<br/>whose channel and start are not occupied in B"]
+    check -->|yes| only["B only"]
+```
+
 ## Completed programme read ([ADR 0142](../adr/0142-epg-owned-generation-addressed-discovery-slots.md), stage 4a)
 
 The published programme has two reads. The **sealed read** (`PublishedEpg.readDocument`) returns the document the EPG sync stored; it is internal to publication (staging, the publish commit, the watchlist part, membership checks). The **completed read** (`PublishedEpg.readCompletedProgramme`, and `readDocumentAt` for the `programme` kind) adds the rows Discovery assigned to the run (`published_epg_show.basis = 'discovery'`) with one statement: each member's `shows` are completed and sorted by `(start, channelId)` with `availableUntil` recomputed, and the Films of the run that are not members are listed in the additive `catalogFilms` (identity and shows only; no Film data yet). With no assigned row the completed programme equals the sealed document. Assigned rows never change `published_epg_authority.generation`, the members or the watchlist document, so the existing generation check around a read still proves the sealed part, and every Discovery writer changes the assigned rows of an observation in one transaction.
@@ -219,3 +234,87 @@ flowchart TD
     scan --> guard --> event
     shows -.->|"channel_id of a show is the lookup key, by id only, never by name"| scan
 ```
+
+## Target role of EPG (Accepted target, [ADR 0237](../adr/0237-d1-native-target-architecture.md); not current behavior)
+
+The publication flow above is unchanged. In the accepted target the published EPG supplies availability and priority only. Each show is related to the canonical `film.id` when written, the EPG title stays a source reference, and Film metadata is read from the canonical Film, never from the EPG document. A republication changes availability and priority and no model input; a metadata correction needs no republication.
+
+```mermaid
+flowchart TD
+    feed["EPG feed"]
+    shows[("Published generation: shows related to film.id at write")]
+    film[("Canonical Film and its metadata")]
+    avail["Availability and priority, derived"]
+    consumers["Consumers read Film facts by film.id"]
+    feed --> shows --> avail
+    shows -->|"film.id"| film
+    film --> consumers
+    avail --> consumers
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class avail future
+```
+
+## Accepted target: EPG supplies availability and priority only ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted; not current behavior)
+
+The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 **parity**, each by its own owner-gated slice (D8c / [AIR-818](https://trello.com/c/FRFgtI1w); ADR 0244 unchanged). The credits input retires after C1 **lifecycle coverage** under [ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**), not pair-parity. The D8b credits census production reader is dormant ([AIR-817](https://trello.com/c/Rqg2B3EJ)); the one `observed` census is [AIR-897](https://trello.com/c/vdnOqIlv) **O2 with gaps**, not pair-parity PASS.
+
+[ADR 0269](../adr/0269-c1-owns-automatic-film-credits-and-epg-credits-child-retires.md) (**Accepted**) makes Catalog Enrichment the sole automatic Film-credits writer. Occupancy resolution (Decision 4) is current C1 runtime: mixed extras are visible and resolvable, not a write freeze. EPG `film_credits` is not emitted and is not in `epg_commit.requires` (`EPG_FILM_CREDITS_RETIRED` in `src/canonical-producer-required-children.js`, not a feature flag). Person units stay. Stored extras stay add-only. Metadata D8c remains [AIR-818](https://trello.com/c/FRFgtI1w).
+
+```mermaid
+flowchart TD
+  epg["EPG Producer"] --> avail["availability and title alias"]
+  epg --> facts["film_facts metadata until D8c"]
+  epg --> person["person_mutation and person_state"]
+  epg -.->|not emitted| cred["retired film_credits child"]
+  c1["C1 credits"] --> store[("film_person_credit add-only")]
+```
+
+## Target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Accepted; the inert E1a/E1b writers and the dormant E1c reader exist, parity and consumer cutovers are not implemented)
+
+In the deployed system the show rows carry only a legacy source key (a member's Letterboxd id, or `tmdb_<n>`), and readers bridge to a Film by Letterboxd and TMDB keys (the `storageIds` of the Film aggregate, `completedShowsByTmdb`, `memberTmdbOwners`) or decode the whole programme document. Discovery assigns a showing only to a programme member or a Film with a `discovery_admission` row, so an admitted Film from another source cannot receive one. The proposal keeps the published generation as the only authority and adds typed source references and one relation column, attached by the identity resolver itself (initial attachment only). Only the typed-reference writes of the `publish` and `assign` boxes exist (AIR-846, E1a: inert, behind a default-off setting, columns not applied), with the E1b binding and the dormant E1c read/correction behind the same predicate (see the status paragraph after the diagrams); every other node below is the proposal, and the shaded nodes are the part still to be built.
+
+```mermaid
+flowchart TD
+    publish["EPG publish commit moves the generation:<br/>INSERT SELECT of the staged rows,<br/>typed references staged by the publisher"]
+    assign["Discovery guarded insert, assign and replay:<br/>same decision hash, slot, lease and fence,<br/>never moves the generation"]
+    resolver{"Identity resolver itself:<br/>found or redirected, no competing claim, LID and TMDB agree,<br/>marker open, shared pair veto"}
+    rows[("published_epg_show: film_id legacy key,<br/>source_lid, source_tmdb, canonical_film_id")]
+    unattached["canonical_film_id stays NULL:<br/>refused or identity moved before the write,<br/>publish not aborted, no Film created"]
+    binder["Binder, Discovery cheap pass under its lease:<br/>current run only, initial attachment WHERE NULL,<br/>never unbinds, never reassigns"]
+    stale["Attached row the resolver would now refuse:<br/>excluded from availability for every consumer,<br/>coverage incomplete"]
+    correction["Existing owner-gated identity correction:<br/>named compare-and-set while the same predicate holds,<br/>coordinates kept, receipt is the evidence"]
+    publish --> resolver
+    assign --> resolver
+    resolver -->|"found and read-set still current"| rows
+    resolver -->|"otherwise"| unattached
+    unattached --> binder
+    binder -->|"resolver now answers found"| rows
+    rows -.->|"claim no longer owned"| stale
+    stale --> correction
+    correction --> rows
+    classDef proposed fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class resolver,rows,unattached,binder,stale,correction proposed
+```
+
+```mermaid
+flowchart TD
+    ask["Consumer asks for N Films by film.id:<br/>Film page, search, Predictions, Enrichment"]
+    pin{"Marker d1 / open and a pinned run?"}
+    unavailable["unavailable: typed 503, never an empty list"]
+    read["One SQL snapshot:<br/>marker, rows of the survivor and its redirect ancestors,<br/>probes for unattached, stale and reference-less rows,<br/>within the row cap"]
+    known["Known shows and ADR 0114 filmAvailability,<br/>coverage known_only, never a Film-level absent"]
+    incomplete["coverage incomplete: unattached, stale or reference-less rows,<br/>or cap exhausted, typed partial, no value for sorting"]
+    ack["ADR 0232 acknowledgement:<br/>assigned or positively absent per slot,<br/>addressed candidate path, not this reader"]
+    window["Filter and sort driver:<br/>pinned run by start_ms over now minus 72 h to now plus 24 h,<br/>grouped by resolved survivor, cursor keeps asOf;<br/>no value follows valued Films in film_id order"]
+    ask --> pin
+    pin -->|"no"| unavailable
+    pin -->|"yes"| read
+    read --> known
+    read --> incomplete
+    known -.->|"supplies the assigned side only"| ack
+    window -.-> ask
+```
+
+The programme document stays the sealed record of one publication and the source of the `/api/programme` and `/api/watchlist` published view; availability consumers stop decoding it. User-visible archive readiness (ADR 0114) and the Predictions Hot priority (ADR 0245, ADR 0154) stay separate functions of the same rows. The R2 mirrors and their degraded read ([ADR 0177](../adr/0177-read-only-mirror-fallback-for-film-and-programme.md)) are unchanged by the proposal.
+
+**Status of the target after AIR-846 (E1a), AIR-848 (E1b) and AIR-849 (E1c).** Everything in the diagram except the typed-reference and `canonical_film_id` writes of `publish`, `assign` and the `binder`, the dormant by-film/window read and the named correction, is target, not implemented. What exists is the numbered schema file `migrations/0069_availability_source_refs.sql` (applied 8 Dec 2026) and the flag-gated reference writers, off by default until the E3 activation below; rows published before activation still carry only the legacy key (the schema itself was applied on 8 Dec 2026). The `publish` and `assign` boxes above may record `source_lid` and `source_tmdb` when `AVAILABILITY_SOURCE_REFS` is `on` and the columns are present; after AIR-848 (E1b) the `resolver` and `binder` boxes are implemented behind the same predicate (the shared resolver binds `canonical_film_id` at publish and at Discovery's slot insert and replay under an in-statement guard, and the binder moves `NULL` to survivor in the Discovery cheap pass; both are inert while the setting is off or the columns are absent); after AIR-849 (E1c) the `stale` and `correction` boxes and the second diagram's read are implemented **dormant** (`src/availability-reader.js`, no route and no consumer switch; the named correction runs only behind the same predicate after the owner-gated identity correction's fenced batch), so no production reader changed. See the [schema contract](../reference/data/d1-schema.md#availability-typed-source-references-air-846-e1a-numbered-migration-0069-applied-2026-12-08-inert) and the [availability reference](../reference/domain/film-availability.md). AIR-850 applied migration 0069 on 8 Dec 2026 under the exact operator package (setting then still off; [apply runbook](../runbooks/availability-source-refs-apply.md)). The E3 activation of the same predicate was executed under [AIR-851](https://trello.com/c/qQWKb04u) on 8 Dec 2026 (owner GO, with a recorded deployment deviation and recovery; [execution evidence](../evidence/d1-migration/air-851-e3-activation-execution-2026-12-08.md)) — the `publish`/`assign`/`binder` writes are now live on the next natural publication, evidence delivery is pending Controller merge and natural-generation acceptance is pending after it, and no diagram boundary changes until parity and cutover.

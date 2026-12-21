@@ -12,7 +12,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {mergeFilms,mutateFilm} from '../src/canonical-mutations.js';
+import {mergeFilms as mergeIndexedFilms,mutateFilm} from '../src/canonical-mutations.js';
+// AIR-808 S3.2b: the merge writers keep the derived search index consistent in slice S3.3; until then a merge of an INDEXED Film fails closed on the Film foreign key. This test is about another rule, so the merge starts without index rows.
+const mergeFilms=async(env,input)=>{for(const table of ['film_search_term','film_search_sort'])await env.DB.prepare('DELETE FROM '+table).run();return mergeIndexedFilms(env,input);};
 import {filmExternalIdsDigest} from '../src/canonical-film-external-ids-producer.js';
 import {applyLetterboxdClaim,ensureLetterboxdClaims,replanLetterboxdClaim,planLetterboxdClaim} from '../src/canonical-letterboxd-claim.js';
 import {evidenceKeyOf} from '../src/identity-evidence.js';
@@ -30,6 +32,7 @@ assert.ok(chain.includes(WRITER_FILE));
 // The full chain (schema 42 or later: the control tables exist) and the chain up to 0041 (the ledger without the control tables: the writer reads as `off`, ABSENT guard).
 const full=path.join(root,'full.sqlite'),before=path.join(root,'before.sqlite');
 assert.equal(sqlite(full,chain.map(read).join('\n')).status,0);
+sqlite(full,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 assert.equal(sqlite(before,chain.slice(0,chain.indexOf(WRITER_FILE)).map(read).join('\n')).status,0);
 
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
@@ -364,7 +367,7 @@ for(const state of ['pending','on']){
  const writers=sources.filter(name=>/INSERT INTO identity_evidence_writer_change/.test(fs.readFileSync(name,'utf8')));
  assert.deepEqual(writers,['src/identity-evidence-writer.js'],'only the operator helper writes the transitions, and nothing in the Worker calls it');
  const readers=sources.filter(name=>/FROM film_identity_evidence/.test(fs.readFileSync(name,'utf8')));
- assert.deepEqual(readers,['src/claim-ledger-veto.js','src/identity-evidence-family-a.js','src/identity-evidence-fence.js','src/identity-evidence-import.js','src/identity-evidence-writer.js','src/identity-evidence.js','src/identity-work-archive-evidence-read.js'],'the AIR-624 veto query and the inert AIR-623 inventory read are not imported by the claim unit, the Worker or the identity-work route; Diary and facts never read the ledger');
+ assert.deepEqual(readers,['src/claim-ledger-veto.js','src/film-aggregate-resolver.js','src/historical-inferred-ledger.js','src/identity-evidence-family-a.js','src/identity-evidence-fence.js','src/identity-evidence-import.js','src/identity-evidence-refusal.js','src/identity-evidence-writer.js','src/identity-evidence.js','src/identity-work-archive-evidence-read.js'],'AIR-847 adds the typed Film resolver as a reader of the same_work rows (opt-in pairVeto, no caller enables it); the AIR-624 veto query and the inert AIR-623 inventory read are not imported by the claim unit, the Worker or the identity-work route; Diary and facts never read the ledger');
  const backfill=fs.readFileSync('src/letterboxd-claim-backfill.js','utf8');
  assert.ok(!/\broot\b/.test(backfill.replace(/\/\/.*$/gm,'')),'the owner backfill hands over no root: its writes are ineligible for bridge evidence');
  const facts=fs.readFileSync('src/letterboxd-facts.js','utf8');

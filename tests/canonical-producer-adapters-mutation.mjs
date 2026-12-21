@@ -28,11 +28,11 @@ const MUTANTS=[
  ["the pre-plan reports the planned revision as 0", "canonical-producer-adapters.js", "expectedRevision:snapshot.revision,changes", "expectedRevision:0,changes"],
  ["the adapter write is not atomic", "canonical-producer-adapters.js", "  atomic:true,\n  readback:spec.readback,", "  atomic:false,\n  readback:spec.readback,"],
  ["the spec is not atomic", "canonical-producer-adapters.js", "  operation:FILM_FACTS_OPERATION,\n  atomic:true,", "  operation:FILM_FACTS_OPERATION,\n  atomic:false,"],
- ["the writer gets no receipt mark", "canonical-producer-adapters.js", "expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target}}),\n });", "expectedRevision:ctx.currentRevision}),\n });"],
- ["the replay gets no receipt mark", "canonical-producer-adapters.js", "expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now(),target:ctx.target}});", "expectedRevision:ctx.currentRevision});"],
+ ["the writer gets no receipt mark", "canonical-producer-adapters.js", "receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock(),target:ctx.target},measureScope:", "measureScope:"],
+ ["the replay gets no receipt mark", "canonical-producer-adapters.js", "receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now(),target:ctx.target},measureScope:", "measureScope:"],
  ["the writer runs against the planned revision on a retry", "canonical-producer-adapters.js", "expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock()", "expectedRevision:plan.expectedRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock()"],
  ["the replay runs against the planned revision", "canonical-producer-adapters.js", "expectedRevision:ctx.currentRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now()", "expectedRevision:receipt.plannedRevision,receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:now()"],
- ["the writer uses another request id than the receipt", "canonical-producer-adapters.js", "writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision", "writeFilmFacts(env,{...input,requestId:'x',expectedRevision:ctx.currentRevision"],
+ ["the writer uses another request id than the receipt", "canonical-producer-adapters.js", "writeFilmFacts(env,{...input,requireExisting:true,requestId,expectedRevision:ctx.currentRevision", "writeFilmFacts(env,{...input,requireExisting:true,requestId:'x',expectedRevision:ctx.currentRevision"],
  ["the writer mark carries another attempt", "canonical-producer-adapters.js", "receiptMark:{requestId:ctx.requestId,attempt:ctx.attempt,now:clock()", "receiptMark:{requestId:ctx.requestId,attempt:1,now:clock()"],
  ["the reconcile drops the origin", "canonical-producer-adapters.js", "return reconcileReceipts(env,{operations,origin,limit:cap,policy,", "return reconcileReceipts(env,{operations,limit:cap,policy,"],
  ["the inline limit is not applied", "canonical-producer-adapters.js", "Math.min(Math.max(Number(limit)||1,1),INLINE_RECONCILE_LIMIT,RECONCILE_LIMIT_MAX)", "Math.min(Math.max(Number(limit)||1,1),RECONCILE_LIMIT_MAX)"],
@@ -48,11 +48,12 @@ const MUTANTS=[
  ["the revalidation proceeds without a re-plan", "canonical-producer-adapters.js", "if(!found||!found.ok)return 'stale';", "if(!found)return 'stale';"],
  ["the spec needs no re-plan hook", "canonical-producer-adapters.js", "if(typeof replan!=='function')throw failed('film_person_invalid');", "if(false)throw failed('film_person_invalid');"],
  ["the outcome loses the request id", "canonical-producer-adapters.js", "return {...outcome,requestId};", "return {...outcome};"],
+ ["an applied film_facts receipt stays unknown after a read miss", "canonical-producer-adapters.js", " if(outcome.state==='unknown'){\n  let back=null;\n  try{back=await readReceipt(env,requestId);}catch{/* unknown stays */}\n  if(back?.state==='applied')return {ran:outcome.ran!==false,state:'applied',already:outcome.ran===false,receipt:back,requestId,...(outcome.result!==undefined?{result:outcome.result}:{})};\n }\n return {...outcome,requestId};", " return {...outcome,requestId};"],
  ["the listing ignores the origin", "canonical-receipts.js", "+(origin!==null?' AND origin=?':'');\n return (await many(db,'SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE '+where+' ORDER BY next_attempt_at,request_id LIMIT ?',[...list,...(dueBefore?[dueBefore]:[]),...(origin!==null?[origin]:[]),cap])", "+'';\n return (await many(db,'SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE '+where+' ORDER BY next_attempt_at,request_id LIMIT ?',[...list,...(dueBefore?[dueBefore]:[]),cap])"],
  ["the listing origin is applied after the limit", "canonical-receipts.js", "+(origin!==null?' AND origin=?':'');\n return (await many(db,'SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE '+where+' ORDER BY next_attempt_at,request_id LIMIT ?',[...list,...(dueBefore?[dueBefore]:[]),...(origin!==null?[origin]:[]),cap])).map(view);", "+'';\n return (await many(db,'SELECT '+COLUMNS+' FROM canonical_write_receipt WHERE '+where+' ORDER BY next_attempt_at,request_id LIMIT ?',[...list,...(dueBefore?[dueBefore]:[]),cap])).map(view).filter(row=>origin===null||row.origin===origin);"],
  ["the listing origin is not validated", "canonical-receipts.js", "export async function listReceipts(env,{states=NON_TERMINAL,dueBefore=null,limit=RECONCILE_LIMIT_MAX,origin=null}={}){\n const db=database(env);\n if(origin!==null&&!IDENT.test(origin||''))throw failed('film_person_invalid');", "export async function listReceipts(env,{states=NON_TERMINAL,dueBefore=null,limit=RECONCILE_LIMIT_MAX,origin=null}={}){\n const db=database(env);"],
  ["the reconcile does not pass the origin on", "canonical-receipts.js", "listReceipts(env,{dueBefore:at,limit,origin})", "listReceipts(env,{dueBefore:at,limit})"],
- ["the reconcile origin is not validated", "canonical-receipts.js", "limit=20,policy=RETRY_POLICY,origin=null}={}){\n if(origin!==null&&!IDENT.test(origin||''))throw failed('film_person_invalid');", "limit=20,policy=RETRY_POLICY,origin=null}={}){"],
+ ["the reconcile origin is not validated", "canonical-receipts.js", "limit=20,policy=RETRY_POLICY,origin=null,settle=false}={}){\n if(origin!==null&&!IDENT.test(origin||''))throw failed('film_person_invalid');", "limit=20,policy=RETRY_POLICY,origin=null,settle=false}={}){"],
  ["a changed re-plan throws instead of declaring a disposition", "canonical-producer-adapters.js", "if(found&&!found.ok)return {disposition:'abandon',errorClass:SOURCE_CHANGED};", "if(found&&!found.ok)throw failed('producer_replan_unavailable');"],
  ["a changed re-plan reads as present or absent content", "canonical-producer-adapters.js", "if(found&&!found.ok)return {disposition:'abandon',errorClass:SOURCE_CHANGED};", ""],
  ["the source-changed class is another one", "canonical-producer-adapters.js", "export const SOURCE_CHANGED='producer_source_changed';", "export const SOURCE_CHANGED='producer_replan_unavailable';"],
@@ -108,6 +109,7 @@ const HINTS={
  "the revalidation proceeds without a re-plan":"9",
  "the spec needs no re-plan hook":"9",
  "the outcome loses the request id":"3",
+ "an applied film_facts receipt stays unknown after a read miss":"7b",
  "the listing ignores the origin":"10",
  "the listing origin is applied after the limit":"10",
  "the listing origin is not validated":"10",
@@ -137,6 +139,7 @@ try{
  const template=path.join(dir,'template.sqlite');
  const chain=fs.readdirSync('migrations').filter(file=>/^\d{4}_.*\.sql$/.test(file)).sort();
  assert.equal(sqliteSync(['-bail',template],{input:chain.map(file=>fs.readFileSync('migrations/'+file,'utf8')).join('\n'),encoding:'utf8',maxBuffer:1<<26}).status,0);
+ sqliteSync(['-bail',template],{input:"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",encoding:'utf8'});
  // AIR-374: a mutant first runs only the numbered section of the test that killed it when the hints were learned (HINTS: mutant name to section id); a mutant that passes that run is run
  // against the WHOLE file before it is called a survivor, so a stale or wrong hint costs time and never hides a survivor. Every distinct lean run of the UNMUTATED test must pass too, or a
  // lean run could "kill" for a reason of its own. ADAPTER_LEARN=1 runs every mutant whole and prints HINTS for the file.

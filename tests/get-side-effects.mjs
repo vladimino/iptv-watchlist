@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 
 // GET routes that may write to R2: none since AIR-416 (the journal read no longer delivers stop events). tests/get-write-audit.mjs is the full audit (R2 and D1).
 const WRITING_GET_ROUTES=[];
@@ -11,7 +11,7 @@ const WRITING_GET_ROUTES=[];
 const sources=['src/worker.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/letterboxd-ratings.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n');
 const routes=new Set([...sources.matchAll(/(?:url\.pathname|path)==='(\/api\/[^']+)'&&request\.method==='GET'/g)].map(m=>m[1]));
 for(const m of sources.matchAll(/\[((?:'\/api\/[^']+',?)+)\]\.includes\((?:url\.pathname|path)\)&&request\.method==='GET'/g))for(const path of m[1].split(','))routes.add(path.slice(1,-1));
-// Prefix-routed admin reads: overview, a film search, a people queue, a search narrowed by a queue, both detail routes, and the limbo inventory.
+// Prefix-routed admin reads: overview, leftover catalogue Film search (refused), a people queue, a queue-scoped Film search, both detail routes, and the limbo inventory.
 const ADMIN_GET_ROUTES=['/api/admin/overview','/api/admin/films?q=hot','/api/admin/people?queue=localization-missing','/api/admin/films?q=hot&queue=localization-missing','/api/admin/films/film:w1','/api/admin/people/person:director/one'];
 // The limbo inventory adds two bounded enrichment objects (the prediction queue and the view index) and the generation's
 // observation index manifest; with no manifest it reads no shard and compares no source.
@@ -47,7 +47,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  ASSETS:{'/':{body:'<!doctype html>',type:'text/html'}},INITIAL_PERSONAL_RATINGS:{w1:4},
  fetch:async input=>{const url=String(input instanceof Request?input.url:input);fetches.push(url);return url.startsWith('https://api.themoviedb.org/3/movie/11')?new Response('{"id":11}'):new Response('unexpected',{status:599});}});
 vm.runInContext(scoped('src/domain/discovery-observation-index.js','DiscoveryIndex'),context);vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),context);vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),context);for(const file of ['src/domain/prediction-versions.js','src/domain/film-history.js','src/domain/prediction-quality.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/letterboxd-ratings.js','src/filter-presets.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
-vm.runInContext(scoped('src/domain/admin-query.js','AdminQuery'),context);vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),context);vm.runInContext(scoped('src/domain/data-health.js','DataHealth'),context);vm.runInContext(fs.readFileSync('src/admin/health.js','utf8'),context);vm.runInContext(scoped('src/domain/limbo-inventory.js','LimboInventory'),context);vm.runInContext(fs.readFileSync('src/admin/limbo.js','utf8'),context);vm.runInContext(fs.readFileSync('src/prediction-diagnostics.js','utf8'),context);vm.runInContext(scoped('src/domain/prediction-recovery.js','PredictionRecovery'),context);vm.runInContext(fs.readFileSync('src/admin/prediction-recovery.js','utf8'),context);vm.runInContext(fs.readFileSync('src/admin/posters.js','utf8'),context);vm.runInContext(scoped('src/domain/admin-actions.js','AdminActions'),context);vm.runInContext(scoped('src/domain/discovery-identity-review.js','DiscoveryIdentity'),context);vm.runInContext(scoped('src/domain/discovery-recovery.js','DiscoveryRecovery'),context);vm.runInContext(fs.readFileSync('src/admin/discovery-recovery.js','utf8'),context);
 // AIR-349: the monitor's status route is a GET that must read only; load the real module so it is exercised, not skipped.
 vm.runInContext(scoped('src/domain/orchestration-policy.js','OrchestrationPolicy')+'\n'+scoped('src/domain/monitor-policy.js','MonitorPolicy')+'\n'+fs.readFileSync('src/monitor.js','utf8'),context);
@@ -78,7 +78,13 @@ for(const recovery of [false,true])for(const path of [...routes].sort()){
  // An existing, empty catalog object: the lookup answers absent. (A missing object is 503, covered by tests/catalog-film.mjs.)
  if(path.startsWith('/api/catalog/film/'))records.set('epg/discovered-films.json',{});
  const response=await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev'+path),env,execution);
- assert(response.status<500,path+' returned '+response.status+': '+await response.clone().text());
+ // AIR-797: GET /api/events is D1-only. This fixture has no EventAuthority / DB, so the route is the explicit 503 and still writes nothing.
+ if(path==='/api/events'){
+  assert.equal(response.status,503,path+' returned '+response.status+': '+await response.clone().text());
+  assert.equal((await response.clone().json()).code,'event_publication_unavailable');
+ }else{
+  assert(response.status<500,path+' returned '+response.status+': '+await response.clone().text());
+ }
  if(puts.length){assert(recovery,path+' wrote without pending recovery: '+puts.join(', '));writers.add(path);}
  assert.deepEqual(fetches,path==='/api/integrations/tmdb/status'?['https://api.themoviedb.org/3/movie/11?language=en-US']:[],path+' made an outbound request');
 }
@@ -88,7 +94,7 @@ assert.equal(background,0,'no GET schedules background work');assert.equal(dispa
 // root programme. The limbo inventory adds exactly two bounded enrichment objects: the prediction queue and the view index.
 const reads=[];const trackedGet=bucket.get;bucket.get=async key=>{reads.push(key);return trackedGet(key);};
 seed(true);
-for(const path of ADMIN_GET_ROUTES){reads.length=0;puts=[];const response=await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev'+path),env,execution);assert.ok(response.status===200||response.status===404,path+' returned '+response.status);assert.deepEqual(puts,[]);assert.deepEqual([...new Set(reads)].sort(),['admin/owner-reviews.json','epg/generations/run-1/programme.json','epg/published-generation.json','people.json','titles.json'],path+' read '+reads.join(', '));}
+for(const path of ADMIN_GET_ROUTES){reads.length=0;puts=[];const response=await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev'+path),env,execution);if(path==='/api/admin/films?q=hot'){assert.equal(response.status,400,path+' leftover catalogue search is refused');assert.deepEqual(puts,[]);assert.deepEqual(reads,[],'leftover catalogue search does not read the snapshot');continue;}assert.ok(response.status===200||response.status===404,path+' returned '+response.status);assert.deepEqual(puts,[]);assert.deepEqual([...new Set(reads)].sort(),['admin/owner-reviews.json','epg/generations/run-1/programme.json','epg/published-generation.json','people.json','titles.json'],path+' read '+reads.join(', '));}
 reads.length=0;puts=[];{const response=await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev'+ADMIN_HEALTH_ROUTE),env,execution);assert.equal(response.status,200,ADMIN_HEALTH_ROUTE);assert.deepEqual(puts,[]);assert.deepEqual([...new Set(reads)].sort(),[...ADMIN_HEALTH_KEYS,'admin/owner-reviews.json','epg/generations/run-1/programme.json','epg/published-generation.json','people.json','titles.json'].sort(),ADMIN_HEALTH_ROUTE+' read '+reads.join(', '));}
 for(const path of ADMIN_LIMBO_ROUTES){reads.length=0;puts=[];const response=await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev'+path),env,execution);assert.equal(response.status,200,path);assert.deepEqual(puts,[]);assert.deepEqual([...new Set(reads)].sort(),[...ADMIN_LIMBO_KEYS,'admin/owner-reviews.json','epg/generations/run-1/programme.json','epg/published-generation.json','people.json','titles.json'].sort(),path+' read '+reads.join(', '));}
 for(const path of ADMIN_POSTERS_ROUTES){reads.length=0;puts=[];fetches=[];const response=await context.worker.fetch(new Request('https://iptv.vladimino.workers.dev'+path),env,execution);assert.equal(response.status,200,path);assert.deepEqual(puts,[]);assert.deepEqual(fetches,[],path+' made an outbound request');assert.deepEqual([...new Set(reads)].sort(),ADMIN_POSTERS_KEYS,path+' read '+reads.join(', '));}

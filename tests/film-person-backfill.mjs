@@ -16,7 +16,7 @@ const {backfillLifecycle,reconcileSidecars}=ctx.api;
 const NOW=Date.parse('2026-10-20T12:00:00.000Z');
 const FRESH=new Date(NOW-2*86400000).toISOString();
 const titles=JSON.parse(fs.readFileSync('data/film-titles.json','utf8'));
-const names=JSON.parse(fs.readFileSync('data/person-names.json','utf8'));
+const names=JSON.parse(fs.readFileSync('tests/fixtures/person-names-sample.json','utf8'));
 const zorro=titles.find(film=>film.id==='28nq');
 const delia=names.find(person=>person.id==='actor/delia-enea');
 assert.equal(zorro.status,'verified');
@@ -29,8 +29,6 @@ const store={
  titles:{},
  people:{'actor/cache-only':{name:'Кэш Имя',original:'Cache Original'}},
  filmTitles:[zorro],
- personNames:names,
- personOverrides:{'actor/chris-pratt':{name:'Крис Прэтт',aliases:['Крис Пратт'],status:'verified',source:'https://ru.wikipedia.org/wiki/Прэтт,_Крис'}},
  discoveryResolution:{__canonicalizedAt:'2026-10-20T00:00:00.000Z'},
  discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',title:'The Legend of Zorro',original:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[]},tmdb_50:{id:'tmdb_50',tmdbId:'50',title:'Catalog Only',original:'Catalog Only',discoveredAt:FRESH,synopsis:'Overview',directors:[],actors:[{id:'actor/chris-pratt',name:'Chris Pratt',original:'Chris Pratt'}]}},
  fingerprints:{'28nq':{fingerprintSchemaVersion:1,invalidatedAt:null,generatedAt:FRESH,fingerprintHash:'print-a',filmId:'28nq',plotMechanics:['heist']}},
@@ -62,7 +60,7 @@ assert.equal(oneMinuteLater.reconciliation.create.length,0);
 assert.equal(oneMinuteLater.reconciliation.orphan.length,0);
 assert.equal(oneMinuteLater.reconciliation.conflict.length,0);
 const edgeAt=new Date(NOW-30*86400000).toISOString();
-const aging={watchlist:{films:[{id:'edge',title:'Edge',original:'Edge'}]},metadata:{edge:{metadataAt:edgeAt,peopleVersion:1,synopsis:'Edge synopsis',synopsisFetchedAt:edgeAt,peopleNamesVersion:2}},filmTitles:[],personNames:[]};
+const aging={watchlist:{films:[{id:'edge',title:'Edge',original:'Edge'}]},metadata:{edge:{metadataAt:edgeAt,peopleVersion:1,synopsis:'Edge synopsis',synopsisFetchedAt:edgeAt,peopleNamesVersion:2}},filmTitles:[]};
 const stillFresh=backfillLifecycle(aging,NOW);
 assert.equal(stillFresh.sidecars['watchlist.lifecycle.json'].edge.metadata.status,'fresh');
 const turnedStale=backfillLifecycle({...aging,persistedSidecars:stillFresh.sidecars},NOW+60000);
@@ -73,7 +71,7 @@ assert.equal(partial.reconciliation.unchanged.includes('people.lifecycle.json'),
 assert.equal(partial.reconciliation.create.includes('watchlist.lifecycle.json'),true);
 assert.equal(first.sidecars['people.json'],undefined);
 assert.equal(first.sidecars['programme.json'],undefined);
-assert.equal(first.sidecars['people.lifecycle.json']['actor/delia-enea'].localization.status,'provisional');
+assert.equal(first.sidecars['people.lifecycle.json']['actor/delia-enea'].localization.status,'missing','AIR-980: no static Person dictionary channel');
 assert.equal(first.sidecars['people.lifecycle.json']['actor/delia-enea'].roleId,'actor/delia-enea');
 assert.equal(first.sidecars['people.lifecycle.json']['actor/same-slug'].id===first.sidecars['people.lifecycle.json']['director/same-slug'].id,false);
 assert.equal(first.contractVersion,1);
@@ -120,7 +118,7 @@ const orphan=reconcileSidecars(first.sidecars,{...first.sidecars,'enrichment/fil
 assert.equal(orphan.orphan.includes('enrichment/films/gone/fingerprint.lifecycle.json'),true);
 assert.equal(orphan.update.length,0);
 
-const catalogOnly={discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',title:'The Legend of Zorro',original:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview'}},filmTitles:[],personNames:[]};
+const catalogOnly={discoveredFilms:{tmdb_1656:{id:'tmdb_1656',tmdbId:'1656',title:'The Legend of Zorro',original:'The Legend of Zorro',discoveredAt:FRESH,synopsis:'Overview'}},filmTitles:[]};
 const linked={...catalogOnly,watchlist:{films:[{id:'28nq',title:'The Legend of Zorro',original:'The Legend of Zorro'}]},programme:{films:[{id:'28nq',title:'Зорро по программе',original:'The Legend of Zorro',tmdbId:'1656'}]},filmTitles:[zorro]};
 const beforeLink=backfillLifecycle(catalogOnly,NOW);
 const persisted=JSON.parse(JSON.stringify(beforeLink.sidecars));
@@ -178,7 +176,7 @@ assert.equal(withoutPartial.reconciliation.update.includes('watchlist.lifecycle.
 assert.equal(withoutPartial.reconciliation.conflict.some(item=>item.key==='watchlist.lifecycle.json'),false);
 assert.equal(withoutPartial.sidecars['watchlist.lifecycle.json'].part,undefined);
 assert.equal(withoutPartial.sidecars['watchlist.lifecycle.json']['28nq'].localization.status,'reviewed');
-const credit=backfillLifecycle({discoveredFilms:{tmdb_1:{id:'tmdb_1',tmdbId:'1',title:'Credit',original:'Credit',discoveredAt:FRESH,synopsis:'Overview',actors:[{id:'tmdb_actor/10',name:'Credit Name',original:'Credit Name'}],directors:[]}},filmTitles:[],personNames:[]},NOW);
+const credit=backfillLifecycle({discoveredFilms:{tmdb_1:{id:'tmdb_1',tmdbId:'1',title:'Credit',original:'Credit',discoveredAt:FRESH,synopsis:'Overview',actors:[{id:'tmdb_actor/10',name:'Credit Name',original:'Credit Name'}],directors:[]}},filmTitles:[]},NOW);
 assert.equal(credit.sidecars['people.lifecycle.json']['tmdb_actor/10'].id,'person:tmdb_actor/10');
 assert.equal(credit.report.people.legacy.includes('tmdb_actor/10'),true);
 assert.equal(credit.report.people.missing.length,0);

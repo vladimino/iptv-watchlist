@@ -34,8 +34,8 @@ const baseEnv=extra=>({MCP_ACCESS_TEAM_DOMAIN:TEAM,MCP_ACCESS_AUD:MCP_AUD,ADMIN_
 const T='2026-11-26T10:00:00.000Z';
 const sql=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
-function world(){const file=migrated();sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:a',2,NULL,'A','${T}');`);return {file,env:baseEnv({DB:d1Standin(file)})};}
-const activate=file=>sql(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
+function world(){const file=migrated();sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:a',2,NULL,'A','${T}');DELETE FROM enrichment_signal WHERE kind='present';`);return {file,env:baseEnv({DB:d1Standin(file)})};}
+const activate=file=>sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
 async function call(env,path,{method='POST',payload,headers={},token=good,origin=SITE,type='application/json',action='catalog_enrichment_settings'}={}){
  const init={method,headers:{...(origin?{Origin:origin}:{}),...(type?{'Content-Type':type}:{}),...(action?{'X-IPTV-Admin-Action':action}:{}),...(token?{'Cf-Access-Jwt-Assertion':token}:{}),...headers}};
  if(payload!==undefined)init.body=typeof payload==='string'?payload:JSON.stringify(payload);

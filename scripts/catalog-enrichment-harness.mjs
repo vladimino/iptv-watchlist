@@ -4,9 +4,11 @@
 //   node scripts/catalog-enrichment-harness.mjs base [films=60] [castSize=12]   drain cost per Film and per unit, handovers, requests
 //   node scripts/catalog-enrichment-harness.mjs mixed [live=24] [history=24]    mixed classes: per-class completion order, oldest age and progress under a per-run Film cap
 //   node scripts/catalog-enrichment-harness.mjs epg [films=12]                  the same queue with and without a progressing EPG publication: writes held, probes, resume
+//   --profile / --plans (AIR-814): statement fingerprints ranked by calls; --plans adds SQLite's query plan (SCAN / temp B-tree) of each top fingerprint. Fixture hypotheses only.
 //   node scripts/catalog-enrichment-harness.mjs populated [films=20000]         a populated catalog: examined rows, statements and wall time of the pick, the Monitor reader and the trigger fanout
 // A bare number as the first argument keeps the older form: `harness.mjs 60 12` is `base 60 12`.
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -32,16 +34,48 @@ const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,en
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n');
 const template=path.join(root,'template.sqlite');
 assert.equal(sqlite(template,chain).status,0);
-for(const text of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(template,text).status,0);
+for(const text of ["UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1",VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(template,text).status,0);
+// AIR-814: `--claims=N` pre-seeds N filler rows into `person_key_claim` (production holds ~10^5), so a statement that scans that table instead of using its primary key is visible in the wall time and plan of a drain. The table's validation triggers are dropped for the INSERT and recreated byte for byte, so the template schema is unchanged; the filler claims belong to no Person and are never touched by the drain.
+const claimsArg=process.argv.find(arg=>/^--claims=\d+$/.test(arg));
+if(claimsArg){
+ const fill=Number(claimsArg.slice(9));
+ const triggers=rows(template,"SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name='person_key_claim'");
+ const seed=triggers.map(t=>'DROP TRIGGER "'+t.name+'";').join('\n')+"\nPRAGMA foreign_keys=OFF;WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<"+fill+") INSERT INTO person_key_claim (scheme,value,person_id,revision) SELECT 'tmdb_person','filler'||i,'person:filler'||i,1 FROM n;\n"+triggers.map(t=>t.sql+';').join('\n');
+ assert.equal(sqlite(template,seed).status,0);
+}
 let worlds=0;
 // AIR-688: `--profile` (or HARNESS_PROFILE=1) classifies every statement by a literal-free fingerprint of its text, so the share of each REPEATED read is measured, not assumed.
-const profiling=process.argv.includes('--profile')||process.env.HARNESS_PROFILE==='1';
+const profiling=process.argv.includes('--profile')||process.argv.includes('--plans')||process.env.HARNESS_PROFILE==='1';
 const profile=new Map();
 const fingerprint=text=>String(text).replace(/'(?:[^']|'')*'/g,"'?'").replace(/\b\d+\b/g,'#').replace(/\s+/g,' ').trim().slice(0,150);
-const record=text=>{const key=fingerprint(text);profile.set(key,(profile.get(key)||0)+1);};
-function world(){const file=path.join(root,'w-'+(worlds++)+'.sqlite');fs.copyFileSync(template,file);return {file,env:{DB:d1Standin(file,profiling?{onQuery:async text=>record(text),onBatch:async list=>{for(const item of list)record(item.text);}}:{})}};}
+const samples=new Map(); // AIR-814 attribution: the first literal text of each fingerprint, so `--plans` can ask SQLite for its query plan (a hypothesis about scans, not provider cost)
+const record=text=>{const key=fingerprint(text);profile.set(key,(profile.get(key)||0)+1);if(!samples.has(key))samples.set(key,{text:String(text),world:worlds-1});};
+// AIR-916: ALWAYS-ON binding-call accounting, so a before/after comparison counts what the binding is asked to do (a single SELECT, a single DML, a batch call and the statements inside batches), not only statements. A stand-in answers instantly: nothing here is provider or production latency.
+const calls={singleSelect:0,singleDml:0,batchCalls:0,batchStatements:0,batchSelectCalls:0};
+const isRead=text=>/^\s*(SELECT|WITH)\b/i.test(text);
+function world(){const file=path.join(root,'w-'+(worlds++)+'.sqlite');fs.copyFileSync(template,file);return {file,env:{DB:d1Standin(file,{onQuery:async text=>{if(isRead(text))calls.singleSelect++;else calls.singleDml++;if(profiling)record(text);},onBatch:async list=>{calls.batchCalls++;calls.batchStatements+=list.length;if(list.every(item=>isRead(item.text)))calls.batchSelectCalls++;if(profiling)for(const item of list)record(item.text);}})}};}
+// AIR-916: a NORMALIZED semantic digest of the end state of every world (Film, Person, credits, localization, enrichment state and unit history, receipts, revisions): rows with the time, attempt and lease columns removed, so two runs that did the same work compare equal whatever the hand-over mix.
+const SEMANTIC_TABLES=['film','film_external_id','film_metadata','film_alias','film_localization_source','film_person_credit','film_person_credit_record','person','person_record','person_record_alias','person_record_external_id','person_external_id','person_alias','person_redirect','person_key_claim','canonical_revision','canonical_write_receipt','catalog_enrichment_state','catalog_enrichment_unit_generation','film_metadata_provenance_control'];
+const VOLATILE=/(^|_)(at|ms|expires|started|finished|attempts?|lease|updated|created|observed|settled|next_attempt|since)(_|$)|^(request_id|last_request_id|operation_key|content_digest|film_json)$/i; // request ids, content digests and the plan's film_json embed the harness's observation clock, which advances per call, so they are compared by row count and every other column
+const semantic=()=>{
+ const out=[];
+ for(let n=0;n<worlds;n++){
+  const file=path.join(root,'w-'+n+'.sqlite');
+  const tables={};let all='';
+  for(const table of SEMANTIC_TABLES){
+   const cols=rows(file,"SELECT name FROM pragma_table_info('"+table+"')").map(r=>r.name).filter(name=>!VOLATILE.test(name));
+   if(!cols.length)continue;
+   const list=rows(file,'SELECT '+cols.map(c=>'"'+c+'"').join(',')+' FROM "'+table+'" ORDER BY '+cols.map(c=>'"'+c+'"').join(','));
+   if(process.env.HARNESS_DUMP===table)fs.writeFileSync(process.env.HARNESS_DUMP_OUT,JSON.stringify(list,null,0).replace(/\},\{/g,'},\n{'));
+   const digest=crypto.createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0,16);
+   tables[table]={rows:list.length,digest};all+=table+digest;
+  }
+  out.push({digest:crypto.createHash('sha256').update(all).digest('hex').slice(0,16),tables});
+ }
+ return out;
+};
 const filmSql=id=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('film:tmdb:${id}',2,NULL,'K${id}','${T}');INSERT INTO film_external_id VALUES ('film:tmdb:${id}','tmdb','${id}',1,0,NULL);`;
-const activate=(scopes)=>`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','harness');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`+scopes.map(scope=>`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('${scope}',1,1,1,'${T}');`).join('');
+const activate=(scopes)=>`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','harness');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`+scopes.map(scope=>`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('${scope}',1,1,1,'${T}');`).join('');
 const signal=id=>`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${id}','rated','',1,'pending','${T}');`;
 
 const res=(status,body='')=>({status,ok:status>=200&&status<300,headers:{get:()=>null},text:async()=>body,body:null});
@@ -200,5 +234,8 @@ const statementProfile=()=>{
  const byKind={};for(const [sql,n] of profile)byKind[kindOf(sql)||'other']=(byKind[kindOf(sql)||'other']||0)+n;
  return {...statementProfileTop(),byKind};
 };
-const statementProfileTop=()=>{const all=[...profile.entries()].sort((a,b)=>b[1]-a[1]);const total=all.reduce((n,[,c])=>n+c,0);return {total,top:all.slice(0,14).map(([sql,n])=>({n,share:Math.round(n/total*1000)/10,sql}))};};
-console.log(JSON.stringify({scenario,...report,...(profiling?{statementProfile:statementProfile()}:{})},null,1));
+// `--plans`: SQLite's EXPLAIN QUERY PLAN of one literal instance of each top fingerprint (an unindexed SCAN or a temp B-tree is a HYPOTHESIS of cost; it proves neither D1 rows read nor provider overload).
+const planOf=key=>{const sample=samples.get(key);if(!sample)return null;const file=path.join(root,'w-'+sample.world+'.sqlite');const r=sqliteSync(['-bail',file],{input:'EXPLAIN QUERY PLAN '+sample.text.replace(/;\s*$/,'')+';',encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)return {error:String(r.stderr).split('\n')[0].slice(0,120)};const lines=String(r.stdout).split('\n').map(line=>line.replace(/^[|`\-\s]+/,'').trim()).filter(Boolean);return {scans:lines.filter(d=>/^SCAN /.test(d)&&!/USING (COVERING )?INDEX/.test(d)).slice(0,6),tempBtree:lines.some(d=>/TEMP B-TREE/.test(d))};};
+const statementProfileTop=()=>{const all=[...profile.entries()].sort((a,b)=>b[1]-a[1]);const total=all.reduce((n,[,c])=>n+c,0);const plans=process.argv.includes('--plans');return {total,top:all.slice(0,process.env.HARNESS_PROFILE_ALL==='1'?all.length:14).map(([sql,n])=>({n,share:Math.round(n/total*1000)/10,sql,...(plans?{plan:planOf(sql)}:{})}))};};
+if(process.env.HARNESS_SAMPLES_OUT)fs.writeFileSync(process.env.HARNESS_SAMPLES_OUT,JSON.stringify([...samples].map(([key,v])=>({key,n:profile.get(key),text:v.text}))));
+console.log(JSON.stringify({scenario,...report,bindingCalls:{...calls,singleStatements:calls.singleSelect+calls.singleDml,allStatements:calls.singleSelect+calls.singleDml+calls.batchStatements},...(process.argv.includes('--semantic')?{semantic:semantic()}:{}),...(profiling?{statementProfile:statementProfile()}:{})},null,1));

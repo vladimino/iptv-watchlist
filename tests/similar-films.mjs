@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
 // Similar films on the open film page: at most eight available candidates from the loaded watchlist
 // and the catalog answer Finds already cached. No second catalog read.
 const now=Date.UTC(2026,5,15,10,0,0),hour=3600000;
 const html=fs.readFileSync('public/index.html','utf8'),css=fs.readFileSync('public/styles.css','utf8'),app=fs.readFileSync('public/app.js','utf8');
-assert.equal((app.match(/fetchUserRead\('\/api\/catalog\/available'[,)]/g)||[]).length,1,'similar films do not add a catalog read');
+assert.equal((app.match(/fetchUserRead\(catalogAvailableUrl\(\)/g)||[]).length,1,'similar films do not add a catalog read');
 const similarSource=app.slice(app.indexOf('function similarVerifiedIdentity'),app.indexOf('function findsLabels'));
 assert.doesNotMatch(similarSource,/fetch\(|XMLHttpRequest|Worker\(/,'ranking stays inside the films and catalog answer already in memory');
 assert.match(html,/id="film-similar"/);
@@ -57,7 +58,7 @@ const ui=vm.createContext({
  },
  fetch(url){fetches.push(String(url));throw new Error('similar films must not fetch');},
 });
-vm.runInContext(fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
 ui.now=now;
 vm.runInContext(`viewClock=${now};urlReady=true`,ui);
 const run=(expression,input)=>{ui.input=input;return vm.runInContext(expression,ui);};
@@ -72,6 +73,15 @@ function load({films,enrichment,catalogFilms=null,runId='G1',filmId='open'}){
  ui.catalogFilms=catalogFilms||[];
  const source=catalogFilms?`findsSource={films:catalogFilms,programmeRunId:'${runId}',generatedAt:'2026-06-15T10:00:00Z',ready:true,error:false,watchedMarkEnabled:false}`:`findsSource={films:[],programmeRunId:null,generatedAt:null,ready:false,error:false,watchedMarkEnabled:false}`;
  vm.runInContext(`films=filmsList;enrichment={profile:null,films:enrichmentFilms};report={runId:'${runId}',films:[]};${source};findsMarks.clear();state.channels.clear();state.period='all';state.genres.clear();state.mechanics.clear();state.moods.clear();state.directors='';state.actors='';state.startedOnly=false;state.viewing='any';startedIds=new Set();filmScreen='${filmId}'`,ui);
+ const seed=id=>{
+  const tmdb=/^tmdb_([1-9]\d{0,11})$/.exec(id);
+  ui.typedSeed={state:'found',body:{contract:'film-detail/1',verdict:'found',filmId:tmdb?'film:tmdb:'+tmdb[1]:'film:'+id,display:{state:'resolved',title:{value:''}},claims:tmdb?[{scheme:'tmdb',value:tmdb[1]}]:[{scheme:'letterboxd',value:id}]}};
+  ui.typedSeedId=id;
+  vm.runInContext('typedFilmReads.set(typedSeedId,typedSeed)',ui);
+ };
+ for(const film of films)if(film&&film.id)seed(String(film.id));
+ for(const film of catalogFilms||[])if(film&&film.id)seed(String(film.id));
+ seed(filmId);
 }
 const rows=()=>run('buildSimilar(films.find(item=>item.id===filmScreen),now)');
 const ids=list=>JSON.stringify(Array.from(list,row=>row.film.id));
@@ -690,5 +700,59 @@ assert.match(aliasCard,/<span>ПРОГНОЗ<\/span><strong>4\.4<\/strong>/);
 assert.doesNotMatch(aliasCard,/<strong>5\.0<\/strong>/);
 
 assert.doesNotMatch(app.slice(app.indexOf('function similarPoster'),app.indexOf('function similarScoreBadges')),/fetch\(|image\.tmdb\.org\/t\/p\//,'the card does not invent a poster URL');
+
+// AIR-764. Canonical overlap is the holder in the same role, and only inside one proved generation.
+const holderPerson=(id,holder,name)=>({id,holder,name});
+load({films:[
+ open,
+ watch('split',{title:'Тот же держатель',directors:[holderPerson('tmdb_director/999','person:h/aaaaaaaaaaaaaaaaaaaaaaaa','Другое имя')]}),
+ watch('other-role',{title:'Та же роль нет',actors:[holderPerson('tmdb_actor/999','person:h/aaaaaaaaaaaaaaaaaaaaaaaa','Манн')]}),
+ watch('mechanic-partial',{title:'Механика без состава',directors:[holderPerson('tmdb_director/1','person:h/cccccccccccccccccccccccc','Кто-то')]}),
+],enrichment:{
+ open:{...openStored,fingerprint:{...openStored.fingerprint,plotMechanics:['heist']}},
+ split:stored(),
+ 'other-role':stored(),
+ 'mechanic-partial':stored({mechanics:['heist']}),
+}});
+vm.runInContext(`report.personReader={mode:'canonical',generation:4};
+films.find(film=>film.id==='open').directors=[{id:'tmdb_director/525',holder:'person:h/aaaaaaaaaaaaaaaaaaaaaaaa',name:'Манн'}];
+films.find(film=>film.id==='open').actors=[{id:'tmdb_actor/7',holder:'person:h/dddddddddddddddddddddddd',name:'Де Ниро'}];
+films.find(film=>film.id==='mechanic-partial').creditsPartial=true;`,ui);
+const canonicalRows=rows();
+assert.equal(canonicalRows.find(row=>row.film.id==='split').label,'Общий режиссёр','a split record matches the holder, not the legacy role id');
+assert.equal(canonicalRows.some(row=>row.film.id==='other-role'),false,'the same holder in another role is not a credit');
+assert.equal(canonicalRows.find(row=>row.film.id==='mechanic-partial').label,'Ограбление','a partial cast drops only the credit reason');
+vm.runInContext(`report.personReader={mode:'legacy',generation:4};
+films.find(film=>film.id==='open').directors=[{id:'tmdb_director/525',holder:'person:h/bbbbbbbbbbbbbbbbbbbbbbbb',name:'Манн'}];
+films.find(film=>film.id==='split').directors=[{id:'tmdb_director/525',holder:'person:other',name:'Чужой держатель'}];`,ui);
+assert.equal(rows().find(row=>row.film.id==='split').label,'Общий режиссёр','legacy still matches the stored id and ignores the holder');
+load({films:[open],enrichment:{open:openStored},catalogFilms:[catalog('tmdb_91',91,{title:'Чужое поколение',directors:[holderPerson('tmdb_director/1','person:h/bbbbbbbbbbbbbbbbbbbbbbbb','Манн')],mechanics:['heist'],prediction:strong(4.4,.8)})]});
+vm.runInContext(`report.personReader={mode:'canonical',generation:4};findsSource.personReader={mode:'canonical',generation:5};
+films.find(film=>film.id==='open').directors=[{id:'tmdb_director/525',holder:'person:h/bbbbbbbbbbbbbbbbbbbbbbbb',name:'Манн'}];`,ui);
+const stale=rows().find(row=>row.film.id==='tmdb_91');
+assert.equal(stale.label,'Ограбление','a different generation drops the credit and keeps the mechanic');
+vm.runInContext(`findsSource.personReader={state:'unavailable'}`,ui);
+assert.equal(rows().find(row=>row.film.id==='tmdb_91').label,'Ограбление','an unavailable catalog fence does not borrow the programme credit');
+
+load({films:[open,watch('same-id',{title:'Тот же id',directors:[{id:'tmdb_director/525',name:'Манн'}]})],enrichment:{open:openStored, 'same-id':stored({mechanics:['heist']})}});
+vm.runInContext(`report.personReader={state:'unavailable'}`,ui);
+assert.equal(rows().find(row=>row.film.id==='same-id').label,'Ограбление','two unavailable fences do not keep a stored-id credit');
+vm.runInContext(`report.personReader={mode:'nope',generation:1}`,ui);
+assert.equal(rows().find(row=>row.film.id==='same-id').label,'Ограбление','a malformed fence does not keep a stored-id credit');
+vm.runInContext(`report.personReader=null`,ui);
+assert.equal(run(`similarCreditMode(films.find(item=>item.id==='open'),'watchlist',films.find(item=>item.id==='same-id'),'watchlist')`),'legacy','a pair with no fence stays on the stored id');
+assert.equal(run(`similarOverlap({mechanics:[],moods:[],execution:[]},{mechanics:[],moods:[],execution:[]},similarCast(films.find(item=>item.id==='open'),'legacy'),similarCast(films.find(item=>item.id==='same-id'),'legacy')).directors.length`),1,'the stored id still matches');
+load({films:[open],enrichment:{open:openStored},catalogFilms:[catalog('tmdb_92',92,{title:'Без состава',directors:[{id:'tmdb_director/525',name:'Манн'}],mechanics:['heist'],prediction:strong(4.4,.8)})]});
+vm.runInContext(`report.personReader={mode:'canonical',generation:4};findsSource.personReader=null;findsSource.castOverlap='unavailable';
+films.find(film=>film.id==='open').directors=[{id:'tmdb_director/525',holder:'person:h/aaaaaaaaaaaaaaaaaaaaaaaa',name:'Манн'}];
+films.find(film=>film.id==='open').actors=[{id:'tmdb_actor/7',holder:'person:h/dddddddddddddddddddddddd',name:'Де Ниро'}];`,ui);
+assert.equal(rows().find(row=>row.film.id==='tmdb_92').label,'Ограбление','a cast-only failure keeps the film and drops only the credit');
+vm.runInContext(`typedFilm={id:'typed',title:'Тип',directors:[{id:'tmdb_director/525',holder:'person:h/aaaaaaaaaaaaaaaaaaaaaaaa',name:'Манн'}],actors:[],shows:[{channel:'Один',start:now-4*3600000,end:now-2*3600000}],catalogRoute:true,typedDetail:true,personReader:{state:'unavailable'},canonicalIdentity:'tmdb:100',tmdbId:'100'}`,ui);
+assert.equal(run(`similarCreditMode(typedFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a typed page does not borrow the Finds fence');
+vm.runInContext(`report.personReader={mode:'canonical',generation:4};findsSource.personReader={mode:'canonical',generation:4};findsSource.castOverlap=null;mirrorFilm={id:'mirror',title:'Зеркало',directors:[{id:'tmdb_director/525',name:'Манн'}],actors:[],shows:[],catalogRoute:true,catalogDetail:true,mirrorCopy:true,personReader:{state:'unavailable'},canonicalIdentity:'tmdb:90',tmdbId:'90'};cachedFilm={id:'cached',title:'Кэш',directors:[{id:'tmdb_director/525',name:'Манн'}],actors:[],shows:[],catalogRoute:true,catalogDetail:true,canonicalIdentity:'tmdb:91',tmdbId:'91'}`,ui);
+assert.equal(run(`similarCreditMode(mirrorFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a mirror page does not borrow the Finds fence');
+assert.equal(run(`similarCreditMode(cachedFilm,'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a cached permanent page without its own fence does not borrow Finds');
+vm.runInContext(`findsSource.personReader='nope'`,ui);
+assert.equal(run(`similarCreditMode(films.find(item=>item.catalogRoute),'catalog',films.find(item=>item.id==='open'),'watchlist')`),'suppress','a primitive Finds fence is not legacy');
 
 console.log('Similar films: eligibility, ranking, limits, franchise, identity, catalog and watchlist, freshness, links, focus and no fetch passed');

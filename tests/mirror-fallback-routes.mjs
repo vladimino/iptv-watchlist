@@ -116,20 +116,22 @@ for(const route of ['/api/programme','/api/watchlist']){
  assert.notEqual(r.body?.source,'mirror');
 }
 
-// ---- Film/Person title SELECT fails AFTER the marker and the published documents were read: temporary, so the mirrors answer; the same code from a structural cause does not ----
+// ---- AIR-937: the canonical title read fails AFTER the marker and the published documents were read. The page stays the D1 answer with a typed unavailable title; it does not fall back to a mirror and it does not guess the document title. A structural cause of the same read does not reach a mirror either. ----
 {
- const titleSelect=sql=>/SELECT d\.film_id AS film_id,d\.value AS value/.test(sql);
- const temporary=await call('/api/programme',{mirrors:seed(),fail:titleSelect});
- assert.equal(temporary.status,200);assert.equal(temporary.body.source,'mirror');assert.equal(temporary.body.reason,'canonical_read_unavailable');assert.deepEqual(temporary.bucket.writes,[]);
- const watchlist=await call('/api/watchlist',{mirrors:seed(),fail:titleSelect});
- assert.equal(watchlist.status,200);assert.equal(watchlist.body.source,'mirror');
- const structural=await call('/api/programme',{mirrors:seed(),fail:titleSelect,message:'D1_ERROR: no such column: provenance_json at offset 7: SQLITE_ERROR'});
- assert.equal(structural.status,503);assert.equal(structural.body.reason,'canonical_read_unavailable');assert.equal(structural.body.source,undefined);assert.ok(![...structural.bucket.gets].some(MIRROR_KEYS),'a structural cause never reads a mirror');
+ const titleSelect=sql=>/FROM film_dimension WHERE dimension='localization'/.test(sql);
+ const prove=db=>db.sql("INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:42',1,'"+PAST+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting,provenance_json) VALUES ('film:tmdb:42','tmdb','42',1,0,NULL),('film:tmdb:42','letterboxd','w1',1,0,NULL)");
+ const member=body=>body.films.find(film=>film.id==='w1');
+ const temporary=await call('/api/programme',{mirrors:seed(),prepare:prove,fail:titleSelect});
+ assert.equal(temporary.status,200);assert.equal(temporary.body.source,undefined);assert.equal(member(temporary.body).title,null);assert.equal(member(temporary.body).titleState,'unavailable');assert.deepEqual(temporary.bucket.gets.filter(MIRROR_KEYS),[]);assert.deepEqual(temporary.bucket.writes,[]);assert.deepEqual(temporary.writes,[]);
+ const watchlist=await call('/api/watchlist',{mirrors:seed(),prepare:prove,fail:titleSelect});
+ assert.equal(watchlist.status,200);assert.equal(watchlist.body.source,undefined);assert.equal(member(watchlist.body).titleState,'unavailable');assert.deepEqual(watchlist.bucket.gets.filter(MIRROR_KEYS),[]);
+ const structural=await call('/api/programme',{mirrors:seed(),prepare:prove,fail:titleSelect,message:'D1_ERROR: no such column: provenance_json at offset 7: SQLITE_ERROR'});
+ assert.equal(structural.status,200);assert.equal(member(structural.body).titleState,'unavailable');assert.equal(structural.body.source,undefined);assert.ok(![...structural.bucket.gets].some(MIRROR_KEYS),'a structural cause never reads a mirror');
 }
 
 // ---- the film page (C1) ----
 {
- const down=sql=>/FROM discovery_admission/.test(sql);
+ const down=sql=>/FROM discovery_admission/.test(sql)&&!/FROM discovery_admission LIMIT 1/.test(sql);
  const found=await call('/api/catalog/film/42',{mirrors:seed(),fail:down})
  assert.equal(found.status,200,'a film proven by the mirrors is shown, not an error page');assert.equal(found.body.status,'found');assert.equal(found.body.source,'mirror');assert.equal(found.body.readOnly,true);
  assert.equal(found.body.film.tmdbId,'42');assert.equal(found.body.film.canonicalIdentity,'tmdb:42');assert.equal(found.body.film.title,'Mirror film');
@@ -153,7 +155,7 @@ for(const route of ['/api/programme','/api/watchlist']){
 
 // A film that only an OLDER generation copy still lists is shown with the provenance of that run; a film in no recent copy keeps the typed 503.
 {
- const down=sql=>/FROM discovery_admission/.test(sql);
+ const down=sql=>/FROM discovery_admission/.test(sql)&&!/FROM discovery_admission LIMIT 1/.test(sql);
  const OLD='33333333-3333-4333-8333-333333333333';
  const older=programme=>bucket=>{seed()(bucket);put(bucket,'epg/generations/'+OLD+'/programme.json',{...mirrorProgramme([film('tmdb_88',88,'Only in the older run')]),runId:OLD,updatedAt:'2026-11-15T10:00:00.000Z'});};
  const r=await call('/api/catalog/film/88',{mirrors:older(),fail:down});
@@ -192,6 +194,32 @@ for(const route of ['/api/programme','/api/watchlist']){
  // With D1 down a direct POST is the existing typed refusal with no R2 write and no mirror read (the write path has no mirror fallback).
  const down=await call('/api/catalog/watched',{...post({tmdbId:'42',watched:true}),fail:()=>true,mirrors:seed()});
  assert.notEqual(down.status,200);assert.deepEqual(down.bucket.writes,[],'no PUT while D1 is down');assert.deepEqual(down.bucket.gets.filter(MIRROR_KEYS),[],'a write never reads a mirror');
+}
+// ---- GET /api/catalog/available and GET /api/enrichment/view are not degraded (ADR 0177): typed 503/409, never generic 502, never a mirror ----
+{
+ const marker=sql=>/FROM published_epg_authority/.test(sql);
+ const inventory=sql=>/FROM sqlite_master WHERE type='table' AND name LIKE 'published_epg%'/.test(sql);
+ for(const [route,fail,name] of [
+  ['/api/catalog/available',marker,'marker SELECT'],
+  ['/api/catalog/available',documentSelect,'document SELECT after a healthy pin'],
+  ['/api/enrichment/view',marker,'view pinEpg marker'],
+ ]){
+  const r=await call(route,{mirrors:seed(),fail});
+  assert.equal(r.status,503,route+' '+name+' is typed 503, not 502');
+  assert.equal(r.body.code,'published_epg_unavailable',route+' '+name);
+  assert.equal(r.body.error,'The catalog is not readable right now',route+' '+name);
+  assert.equal(r.headers.get('Retry-After'),'1',route+' '+name);
+  assert.equal(r.body.films,undefined,route+' '+name+' is not an empty list');
+  assert.equal(r.body.source,undefined,route+' '+name+' is not a mirror');
+  assert.deepEqual(r.bucket.gets.filter(MIRROR_KEYS),[],route+' '+name+': Finds/view never read a mirror');
+  assert.deepEqual(r.bucket.writes,[],route+' '+name+' no R2 write');
+  assert.deepEqual(r.writes,[],route+' '+name+' no D1 write');
+ }
+ const structural=await call('/api/catalog/available',{mirrors:seed(),fail:documentSelect,message:'D1_ERROR: no such column: payload_json at offset 7: SQLITE_ERROR'});
+ assert.equal(structural.status,503,'a structural document read on Finds is typed 503, not 502');
+ assert.equal(structural.body.code,'published_epg_unavailable');
+ assert.equal(structural.body.source,undefined);
+ assert.deepEqual(structural.bucket.gets.filter(MIRROR_KEYS),[],'a structural Finds refusal does not read a mirror');
 }
 // ---- recovery: after a degraded answer the next authoritative read is normal and emits ONE recovery event (one per window and route, so it is not spam) ----
 {

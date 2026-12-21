@@ -334,14 +334,15 @@ const GENRE_MAP={Action:'Боевик',Thriller:'Триллер',Crime:'Крим
 async function getHTML(url,coordination=null){
  let r;
  try{r=await(coordination?coordination.guard(fetch):fetch)(url,{signal:AbortSignal.timeout(25000)});}
- catch(error){if(error?.code==='upstream_cooldown')throw Object.assign(new Error(`Upstream cooldown: ${new URL(url).pathname}`),{code:'upstream_cooldown',until:error.until});throw error;}
+ catch(error){if(error?.code==='upstream_cooldown')throw Object.assign(new Error(`Upstream cooldown: ${new URL(url).pathname}`),{code:'upstream_cooldown',until:error.until,key:error.key||error.scope||null,reason:error.reason||null});throw error;}
  const scope=coordination?UpstreamCooldown.scopeOfUrl(url):null,path=new URL(url).pathname;
  // The status and the headers are recorded FIRST and on their own: a known signal never waits for the body, and a failed body read cannot hide it. A header or status signal is a blocked answer and
  // the body is not read at all.
  let signal=scope?await coordination.after(scope,{status:r.status,headers:r.headers,html:''}):null;
- if(signal&&signal.reason==='challenge'&&r.ok)throw new Error(`Source HTTP 403: ${path}`);
+ const challengeError=()=>Object.assign(new Error(`Source HTTP 403: ${path}`),{code:'challenge',status:403});
+ if(signal&&signal.reason==='challenge')throw challengeError();
  let h=null;
- if(r.ok){h=await r.text();if(scope&&!signal){signal=await coordination.after(scope,{status:r.status,headers:r.headers,html:h});if(signal)throw new Error(`Source HTTP 403: ${path}`);}}
+ if(r.ok){h=await r.text();if(scope&&!signal){signal=await coordination.after(scope,{status:r.status,headers:r.headers,html:h});if(signal?.reason==='challenge')throw challengeError();if(signal)throw new Error(`Source HTTP 403: ${path}`);}}
  else if(scope&&!signal&&await coordination.active())await coordination.after(scope,{status:r.status,headers:r.headers,html:await UpstreamCooldown.readBodyBounded(r,32768)});
  if(!r.ok)throw new Error(`Source HTTP ${r.status}: ${path}`);
  if(h.length>3000000)throw new Error('Unexpected page size');return h;
@@ -538,18 +539,17 @@ async function loadPeopleNameIndex(films,coordination=null){
  for(const row of data.results.bindings){const key=row.tmdb.value+':'+norm(row.en.value);const names=index.get(key)||new Set();names.add(row.ru.value);index.set(key,names);}
  return index;
 }
-function applyPeopleNames(films,cache,index,mode){for(const f of films)for(const p of [...f.directors,...f.actors]){if(REVIEWED_PEOPLE[p.id]){applyReviewedPerson(p,mode==='on'?'on':'off');cache[p.id]={...p};continue;}if(index){const names=index.get(f.tmdbId+':'+norm(p.original));if(names?.size===1){const raw=[...names][0];const name=raw.includes(', ')?raw.split(', ').reverse().join(' '):raw;cache[p.id]={name,original:p.original};}}if(!cache[p.id])continue;if(mode==='on')applyCachedPersonName(p,cache[p.id],'on');else p.name=cache[p.id].name;}}
+function applyPeopleNames(films,cache,index,mode){for(const f of films)for(const p of [...f.directors,...f.actors]){if(index){const names=index.get(f.tmdbId+':'+norm(p.original));if(names?.size===1){const raw=[...names][0];const name=raw.includes(', ')?raw.split(', ').reverse().join(' '):raw;cache[p.id]={name,original:p.original};}}if(!cache[p.id])continue;if(mode==='on')applyCachedPersonName(p,cache[p.id],'on');else p.name=cache[p.id].name;}}
 async function localizePeople(films,cache,mode,coordination=null){
  if(mode==='on'||mode==='shadow'){const index=await loadPeopleNameIndex(films,coordination);return branchState(films,cache,mode,(list,store)=>applyPeopleNames(list,store,index,'off'),(list,store)=>applyPeopleNames(list,store,index,'on'));}
- for(const f of films)for(const p of [...f.directors,...f.actors])if(REVIEWED_PEOPLE[p.id]){applyReviewedPerson(p);cache[p.id]={...p};}
  const index=await loadPeopleNameIndex(films,coordination);
  if(!index)return {compared:0,mismatched:0};
- for(const f of films)for(const p of [...f.directors,...f.actors]){if(REVIEWED_PEOPLE[p.id]){applyReviewedPerson(p);continue;}const names=index.get(f.tmdbId+':'+norm(p.original));if(names?.size===1){const raw=[...names][0];const name=raw.includes(', ')?raw.split(', ').reverse().join(' '):raw;cache[p.id]={name,original:p.original};}if(cache[p.id])p.name=cache[p.id].name;}
+ for(const f of films)for(const p of [...f.directors,...f.actors]){const names=index.get(f.tmdbId+':'+norm(p.original));if(names?.size===1){const raw=[...names][0];const name=raw.includes(', ')?raw.split(', ').reverse().join(' '):raw;cache[p.id]={name,original:p.original};}if(cache[p.id])p.name=cache[p.id].name;}
  return {compared:0,mismatched:0};
 }
 function peopleCatalog(films){const collect=key=>[...new Map(films.flatMap(f=>f[key]||[]).map(p=>[p.id,p])).values()].sort((a,b)=>a.name.localeCompare(b.name,'ru'));return {directors:collect('directors'),actors:collect('actors')};}
 async function localizeByLetterboxd(films,cache,coordination=null){
- const missing=[...new Map(films.flatMap(f=>[...(f.directors||[]),...(f.actors||[])]).filter(p=>!cache[p.id]&&!REVIEWED_PEOPLE[p.id]).map(p=>[p.id,p])).values()];
+ const missing=[...new Map(films.flatMap(f=>[...(f.directors||[]),...(f.actors||[])]).filter(p=>!cache[p.id]).map(p=>[p.id,p])).values()];
  for(let offset=0;offset<missing.length;offset+=80){
   const batch=missing.slice(offset,offset+80);const slugs=[...new Set(batch.map(p=>p.id.split('/')[1]).filter(s=>/^[a-z0-9-]+$/.test(s)))];if(!slugs.length)continue;
   const query=`SELECT ?slug ?ru WHERE { VALUES ?slug { ${slugs.map(s=>JSON.stringify(s)).join(' ')} } ?person (wdt:P6119|wdt:P12383) ?slug; rdfs:label ?ru. FILTER(LANG(?ru)="ru") }`;
@@ -560,9 +560,7 @@ async function localizeByLetterboxd(films,cache,coordination=null){
  }
 }
 
-// Stable Letterboxd IDs take precedence over name-only or external matches.
-const REVIEWED_PEOPLE=Object.fromEntries((typeof PERSON_NAME_DICTIONARY==='undefined'?[]:PERSON_NAME_DICTIONARY).map(p=>[p.id,{name:p.name,aliases:p.aliases,nameStatus:p.status,nameVerificationBasis:p.verification_basis,nameSource:p.source_url}]));
-REVIEWED_PEOPLE['actor/chris-pratt']={name:'Крис Прэтт',aliases:['Крис Пратт'],nameStatus:'verified',nameSource:'https://ru.wikipedia.org/wiki/Прэтт,_Крис'};
+// AIR-766 / ADR 0236 S9: the static Person-name dictionary overlay is retired. Film titles keep REVIEWED_TITLES below. Person names come from owner review, Canonical Person / enrichment, or the provisional Wikidata/Letterboxd cache.
 function legacyLocalizationStatus(status){if(status==='verified'||status==='reviewed')return 'reviewed';if(status==='provisional')return 'provisional';return 'missing';}
 function localizationEntity(status,value,source){const kind=legacyLocalizationStatus(status);return {localization:dimensionState('localization',{status:kind,updatedAt:null,source:kind==='missing'?null:source,value:kind==='missing'?null:value||null,nextAction:kind==='reviewed'?'keep_reviewed':kind==='provisional'?'keep_provisional':'none'}),aliases:[]};}
 function titleEntity(film){return localizationEntity(film.titleStatus,film.titleRu||film.title,film.titleStatus==='verified'?'dictionary':'wikidata');}
@@ -591,14 +589,10 @@ function localizationCounts(legacyFilms,domainFilms,legacyCache,domainCache,lega
 function visitedCounts(films,cache){const counts=zeroCounts();counts.films.compared=(films||[]).length;for(const film of films||[])counts.people.compared+=peopleOn(film).length;counts.cache.compared=Object.keys(cache||{}).length;return counts;}
 function branchState(films,cache,mode,legacy,domain){if(mode!=='on'&&mode!=='shadow'){legacy(films,cache);return zeroCounts();}if(mode==='on'){domain(films,cache);return visitedCounts(films,cache);}const legacyFilms=structuredClone(films),domainFilms=structuredClone(films),legacyCache=structuredClone(cache),domainCache=structuredClone(cache);legacy(legacyFilms,legacyCache);domain(domainFilms,domainCache);const counts=localizationCounts(legacyFilms,domainFilms,legacyCache,domainCache);restoreFilms(films,legacyFilms);restoreCache(cache,legacyCache);return counts;}
 function titleProvenance(film,match){const value=legacyLocalizationStatus(film.titleStatus)==='reviewed'?(film.titleRu||film.title||null):null;if(!value||value===match.title)return 'apply';if(film.titleAuthority==='owner')return 'owner';if(film.titleAuthority==='dictionary')return 'dictionary';if(Array.isArray(film.titleSources)&&film.titleSources.length&&sameJson(film.titleSources,match.sources))return 'dictionary';return 'unknown';}
-function personProvenance(person,match){if(legacyLocalizationStatus(person.nameStatus)!=='reviewed'||!person.name||person.name===match.name)return 'apply';if(person.nameAuthority==='owner')return 'owner';if(person.nameAuthority==='dictionary')return 'dictionary';const basis=match.nameVerificationBasis||match.verification_basis||null,source=match.nameSource??match.source??null;if((person.nameVerificationBasis||person.nameSource)&&(person.nameVerificationBasis??null)===(basis??null)&&(person.nameSource??null)===(source??null))return 'dictionary';return 'unknown';}
-function applyReviewedPersonLegacy(p){const match=REVIEWED_PEOPLE[p.id];if(!match)return p;const aliases=uniqueStrings([...(p.aliases||[]),...(match.aliases||[]),p.original,p.name].filter(n=>n!==match.name));Object.assign(p,match,{aliases});return p;}
-function applyReviewedPersonDomain(p){const match=REVIEWED_PEOPLE[p.id];if(!match)return p;const reviewed=match.nameStatus==='verified'||match.status==='verified';const provenance=reviewed?personProvenance(p,match):'apply';if(provenance==='owner'||provenance==='unknown'){p.aliases=uniqueStrings([...(p.aliases||[]),...(match.aliases||[]),p.original,p.name,match.name].filter(n=>n!==p.name));p.nameConflicts=rememberLocalizationConflict(p.nameConflicts,{value:match.name,source:'dictionary',reason:provenance==='owner'?'owner_kept':'unresolved',authority:provenance==='owner'?'owner':'unknown'});return p;}const incoming={authority:'dictionary',status:reviewed?'reviewed':'provisional',value:match.name,source:match.nameSource||match.source||'dictionary',sourceVersion:match.nameVerificationBasis||match.verification_basis||(reviewed?'verified':'provisional'),provenance:{sources:match.nameSource?[match.nameSource]:match.sources||null}};const entity=reviewed?applyReviewedLocalization(personEntity(p),incoming,null,'name'):applyAutomaticLocalization(personEntity(p),incoming,null,'name');if(entity.localization.status==='reviewed'&&!reviewed){p.aliases=uniqueStrings([...(p.aliases||[]),...aliasValues(entity)]);return p;}if(reviewed&&entity.localization.status!=='reviewed')return p;const aliases=uniqueStrings([...(p.aliases||[]),...(match.aliases||[]),...aliasValues(entity),p.original,p.name].filter(n=>n!==match.name));Object.assign(p,match,{aliases,name:entity.localization.value||match.name});return p;}
-function applyReviewedPerson(p,mode){return mode==='on'?applyReviewedPersonDomain(p):applyReviewedPersonLegacy(p);}
 function applyCachedPersonNameLegacy(person,cached){if(cached?.name)person.name=cached.name;return person;}
 function applyCachedPersonNameDomain(person,cached){if(!cached?.name)return person;const entity=applyAutomaticLocalization(personEntity(person),{status:'provisional',value:cached.name,source:'wikidata',sourceVersion:'provisional',provenance:{value:cached.name}},null,'name');if(legacyLocalizationStatus(person.nameStatus)==='reviewed'||entity.localization.status==='reviewed'||!entity.localization.value){const extra=uniqueStrings([...aliasValues(entity),cached.name].filter(value=>value!==person.name));if(extra.length)person.aliases=uniqueStrings([...(person.aliases||[]),...extra]);return person;}const previous=person.name&&person.name!==entity.localization.value?[person.name]:[];person.aliases=uniqueStrings([...(person.aliases||[]),...aliasValues(entity),...previous]);person.name=entity.localization.value;person.nameStatus='provisional';person.nameSource='wikidata';return person;}
 function applyCachedPersonName(person,cached,mode){return mode==='on'?applyCachedPersonNameDomain(person,cached):applyCachedPersonNameLegacy(person,cached);}
-function reviewedPeople(data,mode){if(!data)return data;const selected=mode==='on'?'on':'off';for(const film of data.films||[])applyReviewedTitle(film,selected);for(const f of data.films||[])for(const key of ['actors','directors'])for(const p of f[key]||[])applyReviewedPerson(p,selected);for(const key of ['actors','directors']){for(const p of data.people?.[key]||[])applyReviewedPerson(p,selected);data.people?.[key]?.sort((a,b)=>a.name.localeCompare(b.name,'ru'));}return data;}
+function reviewedPeople(data,mode){if(!data)return data;const selected=mode==='on'?'on':'off';for(const film of data.films||[])applyReviewedTitle(film,selected);for(const key of ['actors','directors'])data.people?.[key]?.sort((a,b)=>(a.name||'').localeCompare(b.name||'','ru'));return data;}
 
 function availabilityDeadline(film){
  const starts=(film.shows||[]).map(show=>Number(show.start)).filter(Number.isFinite);
@@ -674,7 +668,7 @@ function applyOwnerPersonAliases(person,store){if(!person||ownerReviewedPerson(s
 function overlayOwnerPersonNames(data,store){if(!ownerPersonNameMap(store))return data;const visit=person=>{applyOwnerReviewedPerson(person,store);applyOwnerPersonAliases(person,store);};for(const film of data?.films||[])for(const person of [...(film.directors||[]),...(film.actors||[])])visit(person);for(const key of ['actors','directors'])for(const person of data?.people?.[key]||[])visit(person);for(const key of ['actors','directors'])data?.people?.[key]?.sort((a,b)=>(a.name||'').localeCompare(b.name||'','ru'));return data;}
 function presentLocalized(data,titles,reviews=null){applyOwnerReviewedTitles(data,reviews);for(const film of data?.films||[]){const cached=titles?.[film.id];if(!reviewedTitle(film)&&cached)applyCachedTitleDomain(film,cached);}reviewedPeople(data,'on');return overlayOwnerPersonNames(data,reviews);}
 // The EPG commit's write localization of the in-memory watchlist: the same domain rule, always.
-function applyEpgLocalization(films,people){for(const film of films){for(const person of [...(film.directors||[]),...(film.actors||[])]){if(REVIEWED_PEOPLE[person.id])applyReviewedPerson(person,'on');else if(people[person.id])applyCachedPersonName(person,people[person.id],'on');}applyReviewedTitle(film,'on');}return films;}
+function applyEpgLocalization(films,people){for(const film of films){for(const person of [...(film.directors||[]),...(film.actors||[])]){if(people[person.id])applyCachedPersonName(person,people[person.id],'on');}applyReviewedTitle(film,'on');}return films;}
 
 // Newly added films use an exact TMDB film identifier; reviewed titles always win.
 async function localizeFilmTitles(films,cache,mode,coordination=null){
@@ -686,7 +680,7 @@ async function localizeFilmTitles(films,cache,mode,coordination=null){
   if(response&&!response.ok)throw new Error('Russian film titles HTTP '+response.status);
   const data=response?await coordinatedJson(coordination,'wikidata',response):null,byId=new Map();
   for(const row of data?.results.bindings||[]){const id=row.tmdb.value,ru=row.ru.value,source=row.film.value;if(!/[а-яё]/i.test(ru))continue;const labels=byId.get(id)||new Map();labels.set(ru,source);byId.set(id,labels);}
-  for(const f of pending){const labels=byId.get(f.tmdbId);if(labels?.size===1){const [title,source]=[...labels][0];cache[f.id]={tmdbId:f.tmdbId,title,status:'provisional',sources:[source.replace('http:','https:').replace('/entity/','/wiki/')]};}}
+  for(const f of pending){const labels=byId.get(f.tmdbId);if(labels?.size===1){const [title,source]=[...labels][0];cache[f.id]={tmdbId:f.tmdbId,title,status:'provisional',sources:[source.replace('http:','https:').replace('/entity/','/wiki/')],titleLanguage:{tag:'ru',basis:'explicit',value:title,tmdbId:f.tmdbId}};}}
  }
  const legacy=(list,store)=>{for(const f of list){if(reviewedTitle(f)){applyReviewedTitle(f);continue;}const match=store[f.id];if(match&&match.tmdbId===f.tmdbId&&match.title){f.aliases=uniqueStrings([...(f.aliases||[]),f.original,f.title,match.title]);f.title=match.title;f.titleRu=match.title;f.titleStatus=match.status;f.titleSources=match.sources;}}};
  const domain=(list,store)=>{for(const f of list){if(reviewedTitle(f))applyReviewedTitle(f,'on');else if(store[f.id])applyCachedTitle(f,store[f.id],'on');}};

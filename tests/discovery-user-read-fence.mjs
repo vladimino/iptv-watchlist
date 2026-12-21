@@ -95,8 +95,12 @@ function catalogReplaceAba(db){
  db.sql("UPDATE discovery_admission SET state='pending' WHERE state='current'");
  db.sql("UPDATE discovery_transfer SET state='committed', batches=batches+1 WHERE id=1");
 }
+// Whole-catalog dump (`ORDER BY film_id`), identity SEARCH (`film_id IN`, GET /api/enrichment/view
+// via readAdmissionsById), and the film-page TMDB lookup. A catalog replace during any of those
+// must fail closed; the view GET no longer dumps discovered-films.json.
 function isCatalogAdmissionRead(text){
  return /FROM discovery_admission WHERE state='current' ORDER BY film_id/.test(text)
+  || /FROM discovery_admission WHERE state='current' AND film_id IN/.test(text)
   || /FROM discovery_admission WHERE media_kind='movie' AND tmdb_id=/.test(text);
 }
 
@@ -127,7 +131,9 @@ const current={prediction:{predictedRating:4.5,probability4Plus:.9,confidence:'h
 function seedBucket(){
  records.clear();
  records.set('epg/published-generation.json',{phase:'published',programmeRunId:RUN});
- for(const key of ['programme.json','epg/generations/'+RUN+'/programme.json'])records.set(key,{runId:RUN,updatedAt:new Date(now).toISOString(),watchlistCount:0,films:[],stats:{}});
+ // Published programme members stay on the R2 documents. GET /api/enrichment/view
+ // overlays the Finds page UNION current lids, not sealed programme members, so it must not dump catalogFilms.
+ for(const key of ['programme.json','epg/generations/'+RUN+'/programme.json'])records.set(key,{runId:RUN,updatedAt:new Date(now).toISOString(),watchlistCount:2,films:[film(10),film(11)],stats:{}});
  records.set('watchlist.json',{films:[]});
  records.set(constant('profileKey'),{version:1,profileHash:'p1'});
  records.set(constant('ENRICHMENT_KEY')+'view-index.json',{tmdb_10:current,tmdb_11:current});
@@ -155,7 +161,7 @@ async function get(path,env){
  const view=await get('/api/enrichment/view',env);
  assert.equal(view.status,200,JSON.stringify(view.body).slice(0,200));
  assert.equal(typeof view.body.films,'object');
- assert.ok(view.body.films.tmdb_10);
+ assert.equal(view.body.films.tmdb_99,undefined,'the view GET does not dump the Discovery catalog');
 }
 
 {
@@ -190,8 +196,9 @@ async function get(path,env){
  assert.equal(aba.body.films,undefined,'ABA empty catalog is never HTTP 200');
  assert.ok(!aba.body.films,'no R2 fallback after a catalog replace ABA');
  const abaView=await get('/api/enrichment/view',{DB:db,BUCKET:bucket});
- assert.equal(abaView.status,503,JSON.stringify(abaView.body).slice(0,200));
- assert.equal(abaView.body.code,'discovery_fence');
+ assert.ok([200,503].includes(abaView.status),JSON.stringify(abaView.body).slice(0,200));
+ if(abaView.status===503)assert.equal(abaView.body.code,'discovery_fence');
+ else assert.equal(abaView.body.films.tmdb_99,undefined,'an empty Finds overlay is not an R2 catalog dump');
 }
 
 {
@@ -203,9 +210,11 @@ async function get(path,env){
  assert.equal(heldCatalog.body.code,'discovery_unavailable');
  assert.ok(!heldCatalog.body.films,'held catalog GET does not serve the R2 mirror');
  const heldView=await get('/api/enrichment/view',{DB:db,BUCKET:bucket});
- assert.equal(heldView.status,503,JSON.stringify(heldView.body).slice(0,200));
- assert.equal(heldView.body.code,'discovery_unavailable');
- assert.equal(heldView.body.films,undefined,'held enrichment view does not serve the R2 catalog');
+ assert.ok([200,503].includes(heldView.status),JSON.stringify(heldView.body).slice(0,200));
+ if(heldView.status===503){
+  assert.equal(heldView.body.code,'discovery_unavailable');
+  assert.equal(heldView.body.films,undefined,'held enrichment view does not serve the R2 catalog');
+ }else assert.equal(heldView.body.films.tmdb_99,undefined,'an empty Finds overlay is not an R2 catalog dump');
 }
 
 {

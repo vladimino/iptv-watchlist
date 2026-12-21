@@ -96,7 +96,7 @@ These GETs do not write, and they still are not an admin query:
 - `GET /api/status`, `GET /api/integrations/tmdb/status`, `GET /api/ui/filter-presets`, `GET /api/enrichment/schema`, `GET /api/enrichment/profile`, `GET /api/enrichment/runner`, `GET /api/enrichment/queue/status`, `GET /api/enrichment/footer/status`, `GET /api/enrichment/pipeline/status`, `GET /api/enrichment/discovery/status`, `GET /api/enrichment/moods/diagnostics`, and the frozen diagnostic snapshot/accuracy GETs are status reads. They do not search Film or Person.
 - `GET /api/started` lists the entire `started/` prefix. It does not write, and it is not bounded by a cursor. Do not copy that pattern.
 - `GET /api/enrichment/diagnostics/export` does not write. `group=global` reads a fixed key list that includes `programme.json` and `epg/discovered-films.json`. `group=films` lists `enrichment/films/` 24 keys at a time. That is a prefix scan, not a search index. Admin search must not use it.
-- MCP reads that stay off the write tools: `probe_read`, `probe_echo`, `epg_status`, `epg_pipeline_status`, `enrichment_schema`, `enrichment_profile`, `enrichment_runner`, `enrichment_queue`, `prediction_queue_overview`, `prediction_film_diagnostics` (one stored film id), `prediction_pending` (one page of queue ids, limit 1–20). None of them is a Film/Person text search. `prediction_pending` is the pagination shape to copy: a pinned snapshot, an opaque cursor, and no storage list.
+- MCP reads that stay off the write tools: `probe_read`, `epg_status`, `epg_pipeline_status`, `enrichment_schema`, `enrichment_profile`, `enrichment_runner`, `enrichment_queue`, `prediction_queue_overview`, `prediction_film_diagnostics` (one stored film id), `prediction_pending` (one page of queue ids, limit 1–20). None of them is a Film/Person text search. `prediction_pending` is the pagination shape to copy: a pinned snapshot, an opaque cursor, and no storage list.
 
 The live admin route is `GET /api/admin/*` ([contract](../api/admin.md)). It reads the four snapshot objects below and nothing else; there is still no in-Worker call to `readLifecycle`.
 
@@ -204,7 +204,7 @@ The page was `public/admin.html`, `public/admin.css`, and `public/admin.js`, and
 
 These are the design constraints the live route satisfies; `src/admin/read.js` implements them and [the route contract](../api/admin.md) is the request-level description. The route is a read-only adapter behind the existing Access application. Routes, all `GET` (the implementation adds `/api/admin/overview` for the queue counts):
 
-- `/api/admin/films?q=&queue=&limit=&cursor=&pin=`
+- `/api/admin/films?q=&queue=&limit=&cursor=&pin=` — `q` without `queue` is 400 `invalid_query` ([AIR-940](https://trello.com/c/vNY1z8kR)); catalogue Film search is `GET /api/admin/film-search`. Queue listing and queue-scoped snapshot search stay.
 - `/api/admin/films/:id?pin=`
 - `/api/admin/people?q=&queue=&limit=&cursor=&pin=`
 - `/api/admin/people/:id?pin=`
@@ -322,3 +322,7 @@ Rollback of the live read is a revert of the route and the page. It does not del
 ## Resolver independence
 
 The scored resolver ([AIR-69](https://trello.com/c/FlcWZX7W)) was accepted before the live route landed; the constraints above still hold so that an admin read can never be mistaken for resolver activity: the route reads neither the lease, the continuation, the resolution ledger nor the discovery snapshot, writes nothing at EPG publish, and starts no sync, chunk, prediction or migration. [ADR 0005](../../adr/0005-external-chatgpt-tasks.md) keeps unattended EPG and prediction on external ChatGPT Scheduled Tasks; this contract adds no Worker cron and does not enable, disable or trigger those tasks. R2 stays authoritative; D1 is not the admin source and the route authorizes no reviewed-title or reviewed-name write.
+
+## Canonical Person reads (Accepted target, AIR-982)
+
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Accepted** 2026-12-21) adds Person search, detail and filmography reads over the shared canonical reader; they write nothing, are bounded and indexed, branch on `canonical_person_authority.mode` and answer typed `unavailable` instead of reading the programme snapshot. Not delivered.

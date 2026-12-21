@@ -3,8 +3,10 @@
 // POST /api/started (AIR-516): the Film of a mark is the canonical D1 Film (verified identity bridge, title, year, trusted TMDB claim), read through the real
 // CanonicalCatalogReader over a sqlite D1 stand-in with the real migration chain. The R2 stand-in records every read and write: the frozen metadata.json and programme.json
 // are never read for identity, and every refusal leaves zero R2 writes. The started marks and the events stay R2 objects (keys, customMetadata and write order unchanged).
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {webcrypto} from 'node:crypto';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import vm from 'node:vm';import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import * as ReadModel from '../src/canonical-read-model.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-started-d1-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -16,7 +18,9 @@ MARKER.open=MARKER.prepared+"UPDATE film_person_authority SET mode='d1',generati
 const T='2026-11-01T00:00:00.000Z';
 const film=(id,tmdb,original)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',1,${tmdb?`'tmdb:${tmdb}'`:'NULL'},'${original}','${T}');`;
 const claim=(filmId,scheme,value,trusted=1,conflicting=0)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${filmId}','${scheme}','${value}',${trusted},${conflicting});`;
-const title=(filmId,value,status='provisional')=>`INSERT INTO film_dimension (film_id,dimension,status,value,updated_at) VALUES ('${filmId}','localization','${status}','${value}','${T}');`;
+const title=(filmId,value,status='provisional')=>status==='provisional'
+ ?`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,updated_at) VALUES ('${filmId}','localization','provisional','wikidata','v1','{"sources":["x"]}','${value}','${T}');`
+ :`INSERT INTO film_dimension (film_id,dimension,status,value,updated_at) VALUES ('${filmId}','localization','${status}','${value}','${T}');`;
 const meta=(filmId,year)=>`INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('${filmId}',1,${year},'[]','{}','${T}');`;
 const SEED=
  // `one` (lid) = tmdb 11, localized and with a year; `two` = tmdb 12, no localization (the original title is shown); `tmdb_13` is a retained Film that no programme or watchlist names.
@@ -44,10 +48,10 @@ const bucket={
  delete:async k=>{puts.push('delete:'+k);return records.delete(k);},
  list:async({prefix,cursor})=>{prefixes.push(prefix);const keys=[...records.keys()].filter(k=>k.startsWith(prefix)).sort();const i=Number(cursor||0);return {objects:keys.slice(i,i+1).map(key=>({key,customMetadata:objectMetadata.get(key)})),truncated:i+1<keys.length,cursor:String(i+1)};}
 };
-const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout});
+const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,CanonicalReadModel:ReadModel});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
-vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n'),ctx);
+vm.runInContext(catalogReaderScope(ctx),ctx);
 vm.runInContext(fs.readFileSync('src/sources.js','utf8'),ctx);vm.runInContext(scoped('src/started-d1.js','StartedD1'),ctx);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
 import {spawnSync} from 'node:child_process';
@@ -116,7 +120,9 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
   puts=[];prefixes.length=0;
   assert.equal((await call('GET',undefined,env)).status,503,name+': GET');
   assert.equal((await call('POST',{id:'one',started:true},env)).status,503,name+': POST');
-  assert.equal((await call('POST',undefined,env,'/api/events/bootstrap')).status,503,name+': bootstrap');
+  const boot=await call('POST',undefined,env,'/api/events/bootstrap');
+  assert.equal(boot.status,200,name+': bootstrap is retired and does not consult Started storage');
+  assert.deepEqual(await boot.json(),{ok:true,retired:true});
   assert.ok(!prefixes.includes('started/'),name+': the R2 started/ prefix is never listed (no fallback)');assert.deepEqual(puts,[],name+': nothing is written');
  }
  // the explicit local stand-in (never set in production) serves R2 without a binding
@@ -176,7 +182,7 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  assert.equal(marks(db.file).length,1);
  // an unreadable marker row after the cutover is 503 on every route and never R2
  sqlite(db.file,'DELETE FROM started_authority');prefixes.length=0;
- assert.equal((await call('GET',undefined,env)).status,503);assert.equal((await call('POST',{id:'one',started:true},env)).status,503);assert.equal((await call('POST',undefined,env,'/api/events/bootstrap')).status,503);
+ assert.equal((await call('GET',undefined,env)).status,503);assert.equal((await call('POST',{id:'one',started:true},env)).status,503); assert.equal((await call('POST',undefined,env,'/api/events/bootstrap')).status,200);
  assert.ok(!prefixes.includes('started/'));
 }
 
@@ -285,18 +291,18 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  assert.deepEqual(both.map(r=>r.status),[200,200]);assert.equal(marks(pair.file)[0].rev,2,'one revision for two identical simultaneous unstarts');assert.equal(journal().length,before+1,'and exactly one new event');
 }
 
-// Events bootstrap and the started filter read the D1 authority; old R2 marks are not revived
+// Events bootstrap is retired: it writes no journal Event and does not revive a stale R2 mark
 {
  reset();const db=d1Db();const env={BUCKET:bucket,DB:db.db};
  records.set('started/ghost.json',{id:'ghost',started:true,startedAt:'2026-01-01T00:00:00.000Z',lastEvent:{id:'old-r2',type:'started',at:'2026-01-01T00:00:00.000Z',film:{id:'ghost',title:'Ghost',year:null}}});objectMetadata.set('started/ghost.json',{started:'true'});
  sqlite(db.file,`INSERT INTO started_mark (id,started,started_at,last_event_json,rev) VALUES ('one',1,'2026-02-01T00:00:00.000Z','{"id":"e-one","type":"started","at":"2026-02-01T00:00:00.000Z","film":{"id":"one","title":"Один","year":1999}}',1),('two',0,NULL,'{"id":"e-two","type":"unstarted","at":"2026-02-02T00:00:00.000Z","film":{"id":"two","title":"x","year":null}}',2),('legacy',1,'2026-01-15T00:00:00.000Z',NULL,1)`);
  puts=[];prefixes.length=0;
- assert.equal((await call('POST',undefined,env,'/api/events/bootstrap')).status,200);
- assert.ok(!prefixes.includes('started/'),'the bootstrap reads D1 marks, not the R2 prefix');
- const ids=journal().map(e=>e.id).sort();
- assert.ok(ids.includes('e-one')&&ids.includes('e-two'),'the stored events of the D1 marks are written under their own ids');
- assert.ok(!ids.some(id=>id.startsWith('baseline-started-')),'a legacy mark without an event and without a programme film writes no event, as in R2');
- assert.ok(!ids.includes('old-r2'),'the stale R2 mark is not revived');
+ const boot=await call('POST',undefined,env,'/api/events/bootstrap');
+ assert.equal(boot.status,200);
+ assert.deepEqual(await boot.json(),{ok:true,retired:true});
+ assert.ok(!prefixes.includes('started/'),'retired bootstrap lists no R2 prefix');
+ assert.deepEqual(journal(),[],'retired bootstrap writes no journal Event');
+ assert.ok(!records.has('events/bootstrap.json'));
  assert.deepEqual(await (await call('GET',undefined,env)).json(),{ids:['legacy','one']},'GET reads D1; the R2 ghost is not listed');
  // GET /api/started and GET /api/events write nothing
  puts=[];await call('GET',undefined,env);await call('GET',undefined,env,'/api/events');assert.deepEqual(puts,[],'read routes write nothing');
@@ -313,35 +319,23 @@ assert.notEqual(run(v29,"UPDATE started_cas SET ok=0").status,0,'the fence row r
  }
 }
 
-// AIR-716 S1: D1 admission freezes pub 2; a failed journal write does not acknowledge the transition; R2 stays legacy while the flag is on.
+// AIR-799: leftover EVENTS_PUBLICATION=on admits no pub:2 Started event. D1 and R2 authorities both stay on the items journal.
 {
  vm.runInContext(fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),ctx);
- const arm=(database,{fail=0,skip=0}={})=>{let left=fail,ignore=skip;const real=database.prepare.bind(database);database.prepare=sql=>{const statement=real(sql);if(/^\s*INSERT\s+INTO\s+event_publication/i.test(sql)){const bind=statement.bind.bind(statement);statement.bind=function(...args){const bound=bind(...args);const run=bound.run.bind(bound);bound.run=async function(){if(ignore>0)ignore--;else if(left>0){left--;throw new Error('d1 down');}return run.apply(this,arguments);};return bound;};}return statement;};};
  reset();const pair=d1Db();const env={BUCKET:bucket,DB:pair.db,EVENTS_PUBLICATION:'on'};
- arm(pair.db,{fail:1});
-assert.equal((await call('POST',{id:'one',started:true},env)).status,502);
- assert.equal(marks(pair.file)[0].started,1,'the mark commits before the journal write');
- assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0,'the failed insert leaves the stored event owed');
+ assert.equal((await call('POST',{id:'one',started:true},env)).status,200);
+ assert.equal(marks(pair.file)[0].started,1);
  const owed=JSON.parse(marks(pair.file)[0].last_event_json);
- assert.equal(owed.pub,2);
- arm(pair.db,{fail:1});
- assert.equal((await call('POST',{id:'one',started:false},env)).status,502);
- assert.equal(marks(pair.file)[0].rev,1,'a failed delivery of the stored event commits no transition');
- assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
- arm(pair.db,{fail:1,skip:1});
- assert.equal((await call('POST',{id:'one',started:false},env)).status,502);
- assert.equal(marks(pair.file)[0].started,0,'the unstart commits and the new event stays owed');
- assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,1,'the earlier event is indexed before the new write fails');
- const repaired=await call('POST',{id:'one',started:false},env);
- assert.equal(repaired.status,200);
- assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,2);
- assert.ok(puts.some(key=>String(key).startsWith('events/pub/')),'the stored events are on the pub key');
+ assert.equal(owed.pub,undefined,'AIR-799: on does not freeze pub 2');
+ assert.equal(rows(pair.file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='event_publication'")[0].n===0?0:rows(pair.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
+ assert.ok(!puts.some(key=>String(key).startsWith('events/pub/')),'no events/pub Started payload');
+ assert.ok(puts.some(key=>String(key).startsWith('events/items/')),'the Started event is on the items key');
  const legacy=database('open');reset();
  const r2={BUCKET:bucket,DB:legacy.db,EVENTS_PUBLICATION:'on'};
  assert.equal((await call('POST',{id:'one',started:true},r2)).status,200);
  assert.equal((await call('POST',{id:'one',started:false},r2)).status,200);
- assert.ok(journal().every(event=>event.pub===undefined),'R2 authority writes no pub event while the flag is on');
- assert.equal(rows(legacy.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
+ assert.ok(journal().every(event=>event.pub===undefined),'R2 authority writes no pub event while the leftover flag is on');
+ assert.equal(rows(legacy.file,"SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='event_publication'")[0].n===0?0:rows(legacy.file,"SELECT COUNT(*) AS n FROM event_publication")[0].n,0);
 }
 
 // ===== 4. the offline SQL generator =====
@@ -421,5 +415,39 @@ fs.writeFileSync(exportFile,JSON.stringify(EXPORT));
  const env={BUCKET:bucket,DB:d1Standin(file)};
  assert.equal((await call('POST',{id:'one',started:true},env)).status,200);assert.equal(journal().map(e=>e.id).join(),'e1','the repeat delivers the imported event under its original id');
  assert.equal((await call('POST',{id:'one',started:false},env)).status,200);assert.equal(marks(file).find(m=>m.id==='one').rev,2);
+}
+{
+ const db=d1Db();
+ const env={BUCKET:bucket,DB:db.db};
+ assert.equal((await call('POST',{id:'two',started:true},env)).status,200);
+ const before=JSON.stringify(marks(db.file));
+ let ancestorReads=0;
+ const blind={BUCKET:bucket,DB:d1Standin(db.file,{onQuery:async text=>{if(/to_film_id IN \(/.test(text)){ancestorReads++;throw new Error('redirect ancestors down');}}})};
+ assert.equal((await call('POST',{id:'two',started:true},blind)).status,200);
+ assert.equal(JSON.stringify(marks(db.file)),before,'a D1 replay does not recompute the title when the title reader cannot read redirect ancestors');
+ assert.equal(ancestorReads,0);
+ assert.equal((await call('POST',{id:'two',started:false},blind)).status,200,'a D1 cancellation is not blocked by that title-only fault');
+ assert.equal(marks(db.file).find(row=>row.id==='two').started,0);
+ assert.equal(JSON.parse(marks(db.file).find(row=>row.id==='two').last_event_json).film.title,null);
+ const fresh=d1Db('open',{onQuery:async text=>{if(/to_film_id IN \(/.test(text))throw new Error('redirect ancestors down');}});
+ const response=await call('POST',{id:'solo',started:true},{BUCKET:bucket,DB:fresh.db});
+ assert.equal(response.status,200);assert.equal((await response.json()).started,true);
+ assert.equal(JSON.parse(marks(fresh.file).find(row=>row.id==='solo').last_event_json).film.title,null);
+}
+{
+ const db=d1Db();
+ assert.equal((await call('POST',{id:'one',started:true},{BUCKET:bucket,DB:db.db})).status,200);
+ let watch=false,bridges=0,saw=false;
+ const mid={BUCKET:bucket,DB:d1Standin(db.file,{onQuery:async text=>{
+  if(!watch&&/to_film_id IN \(/.test(text)){watch=true;saw=true;sqlite(db.file,"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='one';DELETE FROM film_external_id WHERE film_id='film:tmdb:12' AND scheme='letterboxd';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:12','letterboxd','one',1,0);");}
+  else if(watch&&/film_external_id/.test(text))bridges++;
+ }})};
+ assert.equal((await call('POST',{id:'one',started:false},mid)).status,200);
+ assert.equal(saw,true,'the cancellation read the title of the admitted Film');
+ assert.equal(bridges,0,'that read did not look the Letterboxd claim up again');
+ const after=JSON.parse(marks(db.file).find(row=>row.id==='one').last_event_json);
+ assert.equal(after.film.tmdb,'11','the cancellation keeps the admitted movie, not the film the claim moved to');
+ assert.equal(after.film.title,'Один');
+ assert.equal(after.film.id,'one');
 }
 console.log('Started marks in D1: schema v29 migration, dormant r2/legacy serving, closed states 503 without R2 fallback, d1 set/unset/repeat/tombstone, key-order listing, identity refusals with zero writes, event identity and redelivery after a crash, row-level compare-and-swap under concurrency, lost-reply handling, Events bootstrap from D1, marker re-read before R2 writes, and the guarded offline import and activation generator passed');

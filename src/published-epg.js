@@ -37,7 +37,22 @@ function commitGuards(guards){
  return guards;
 }
 const RESERVED_STATEMENTS=3;
+const SHOW_SQL='INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,channel,start_ms,end_ms,epg_title,basis,match_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)';
+const SHOW_REFS_SQL='INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,channel,start_ms,end_ms,epg_title,basis,match_reason,source_lid,source_tmdb) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)';
+// AIR-851 / ADR 0248. The exact bytes the typed references add to one show statement, derived from the accepted inputs and independent of the setting: the extra SQL text, the source LID (the show's film id when it
+// is alphanumeric, exactly `memberSourceRefs`, else NULL = 4 bytes; a bound parameter costs its UTF-8 bytes + 2) and the source TMDB id (at most 12 digits + 2, else NULL). It is an upper bound of the real widening, so a chunk
+// packed with it always fits the cap once widened, for every valid LID length. The chunk layout reserves it, so boundaries never depend on the mode.
+const encoder=new TextEncoder();
+export function showRefsReserve(filmId){
+ const id=filmId==null?'':String(filmId);
+ const lid=/^[A-Za-z0-9]+$/.test(id)?encoder.encode(id).length+2:4;
+ return encoder.encode(SHOW_REFS_SQL).length-encoder.encode(SHOW_SQL).length+lid+14;
+}
 const TABLES=['published_epg_authority','published_epg_cas','published_epg_generation','published_epg_document','published_epg_member','published_epg_show','published_epg_stage','published_epg_stage_chunk','published_epg_stage_row'];
+const MARKER_SQL='SELECT mode, cutover, programme_run_id AS programmeRunId, generation, mirror_programme_run_id AS mirrorProgrammeRunId, mirror_etag AS mirrorEtag, watchlist_generation AS watchlistGeneration, mirror_watchlist_etag AS mirrorWatchlistEtag FROM published_epg_authority WHERE id=1';
+const CONTRACT_SQL='SELECT version FROM schema_contract WHERE id=1';
+const INVENTORY_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'published_epg%'";
+const NO_SUCH_TABLE=/no such table/i;
 
 export function generationObjectKey(runId,name){return 'epg/generations/'+runId+'/'+name;}
 
@@ -103,7 +118,16 @@ function requiredId(film,code){
 
 // The live programme stores start/end. The repository contract stores startMs/endMs.
 // A film with no shows, or shows: [], is an explicit empty list: a member and no show rows.
-export function programmeShows(films){
+// AIR-846 / ADR 0248 decisions 2 and 12. The typed source reference of a member's show, only when `withRefs` is true (default false: the result is byte for byte what it was).
+// `sourceLid` is the member's Letterboxd id as the page read it (`id: identity.lid`), never derived from a `tmdb_<n>` catalog id; `sourceTmdb` is set only under the trust rule of
+// `memberTmdbOwners` (a positive integer id whose `tmdbLink` resolved to that very movie). Nothing is guessed: a member without that evidence gets NULL for that reference.
+export function memberSourceRefs(film){
+ const id=film?.id==null?'':String(film.id);
+ const tmdb=film?.tmdbId==null?'':String(film.tmdbId),link=film?.tmdbLink;
+ const trusted=/^[1-9]\d{0,11}$/.test(tmdb)&&link?.status==='resolved'&&link.link?.type==='movie'&&String(link.link.id)===tmdb;
+ return {sourceLid:/^[A-Za-z0-9]+$/.test(id)?id:null,sourceTmdb:trusted?tmdb:null};
+}
+export function programmeShows(films,withRefs=false){
  const shows=[];
  for(const film of films||[]){
   const filmId=requiredId(film,'published_epg_film');
@@ -116,7 +140,7 @@ export function programmeShows(films){
    if(seen.has(key))continue;
    seen.add(key);
    const end=show.endMs??show.end??null;
-   shows.push({filmId,channelId,channel:show.channel??null,startMs:start,endMs:end==null||!Number.isFinite(Number(end))?null:Number(end),epgTitle:show.epgTitle??null,basis:show.basis??null,matchReason:show.matchReason??null});
+   shows.push({filmId,channelId,channel:show.channel??null,startMs:start,endMs:end==null||!Number.isFinite(Number(end))?null:Number(end),epgTitle:show.epgTitle??null,basis:show.basis??null,matchReason:show.matchReason??null,...(withRefs?memberSourceRefs(film):{})});
   }
  }
  return shows;
@@ -133,22 +157,24 @@ function membersOf(kind,films){
 function documentRows(kind,text){
  return splitText(text,DOCUMENT_BYTES).map((part,ordinal)=>({kind:'document',docKind:kind,ordinal,text:part}));
 }
-function logicalRows(programme,watchlist,programmeText,watchlistText){
+function logicalRows(programme,watchlist,programmeText,watchlistText,withRefs=false){
  const programmeFilms=Array.isArray(programme?.films)?programme.films:null;
  const watchFilms=Array.isArray(watchlist?.films)?watchlist.films:null;
  if(!programmeFilms)throw failed('published_epg_programme');
  if(!watchFilms)throw failed('published_epg_watchlist');
  const members=[...membersOf('programme',programmeFilms),...membersOf('watchlist',watchFilms)];
- const shows=programmeShows(programmeFilms);
+ const shows=programmeShows(programmeFilms,withRefs);
  const documents=[...documentRows('programme',programmeText),...documentRows('watchlist',watchlistText)];
  return {members,shows,documents};
 }
 function statementFor(stageId,chunk,ordinal,row){
  if(row.kind==='member')return ['INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,doc_kind,item_ordinal,film_id) VALUES (?,?,?,?,?,?,?)',[stageId,chunk,ordinal,'member',row.memberKind,row.ordinal,row.filmId]];
- if(row.kind==='show')return ['INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,item_ordinal,film_id,channel_id,channel,start_ms,end_ms,epg_title,basis,match_reason) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',[stageId,chunk,ordinal,'show',ordinal,row.filmId,row.channelId,row.channel,row.startMs,row.endMs,row.epgTitle,row.basis,row.matchReason]];
+ // AIR-846: only a row that carries the typed references (the setting is on AND the columns are present) uses the extended statement; every other row is the statement it always was.
+ if(row.kind==='show'&&Object.prototype.hasOwnProperty.call(row,'sourceLid'))return [SHOW_REFS_SQL,[stageId,chunk,ordinal,'show',ordinal,row.filmId,row.channelId,row.channel,row.startMs,row.endMs,row.epgTitle,row.basis,row.matchReason,row.sourceLid??null,row.sourceTmdb??null]];
+ if(row.kind==='show')return [SHOW_SQL,[stageId,chunk,ordinal,'show',ordinal,row.filmId,row.channelId,row.channel,row.startMs,row.endMs,row.epgTitle,row.basis,row.matchReason]];
  return ['INSERT INTO published_epg_stage_row (programme_run_id,chunk_index,ordinal,kind,doc_kind,item_ordinal,payload_json) VALUES (?,?,?,?,?,?,?)',[stageId,chunk,ordinal,'document',row.docKind,row.ordinal,row.text]];
 }
-function pack(stageId,rows,statementCap,byteCap){
+function pack(stageId,rows,statementCap,byteCap,reserveRefs=true){
  if(statementCap<=RESERVED_STATEMENTS)throw failed('published_epg_unavailable');
  const chunks=[];
  let current=[];
@@ -156,18 +182,38 @@ function pack(stageId,rows,statementCap,byteCap){
  const room=statementCap-RESERVED_STATEMENTS;
  const push=()=>{if(current.length)chunks.push(current);current=[];bytes=2048;};
  rows.forEach((row,index)=>{
-  const statement=statementFor(stageId,chunks.length,current.length,row);
+  const statement=statementFor(stageId,chunks.length,current.length,legacyRow(row));
   const size=bytesOf(statement[0],statement[1]);
   if(size>MAX_STATEMENT_BYTES)throw failed('published_epg_show');
-  if(current.length>=room||bytes+size>byteCap)push();
-  const placed=statementFor(stageId,chunks.length,current.length,row);
-  const placedSize=bytesOf(placed[0],placed[1]);
+  const reserve=reserveRefs&&row.kind==='show'?showRefsReserve(row.filmId):0;
+  if(current.length>=room||bytes+size+reserve>byteCap)push();
+  const placed=statementFor(stageId,chunks.length,current.length,legacyRow(row));
+  const placedSize=bytesOf(placed[0],placed[1])+reserve;
   current.push({row,statement:placed,index});
   bytes+=placedSize;
  });
  push();
  if(!chunks.length)chunks.push([]);
  return chunks;
+}
+
+// AIR-846 (review P1): chunk identity and boundaries come from the legacy projection only (so a stage resumes whatever its mode). The extended statements are wider, so before a stage may carry
+// references every statement and chunk is measured as it would really be sent, against the same caps as the legacy layout (MAX_STATEMENT_BYTES per statement, `byteCap` per chunk batch).
+// A stage whose layout cannot take them stays reference-less as a whole: reliable publication is never traded for reference coverage. The answer depends only on the rows and the caps.
+// AIR-851: returns null when the layout fits, else the bounded reason (`layout_statement` or `layout_bytes`) so a reference-less stage is never silent.
+function layoutMisfit(stageId,chunks,byteCap){
+ for(let index=0;index<chunks.length;index++){
+  const chunk=chunks[index];
+  let bytes=2048;
+  for(let ordinal=0;ordinal<chunk.length;ordinal++){
+   const statement=statementFor(stageId,index,ordinal,chunk[ordinal].row);
+   const size=bytesOf(statement[0],statement[1]);
+   if(size>MAX_STATEMENT_BYTES)return 'layout_statement';
+   bytes+=size;
+  }
+  if(bytes>byteCap)return 'layout_bytes';
+ }
+ return null;
 }
 
 export function advancedFence(before,after){
@@ -177,23 +223,46 @@ export function advancedFence(before,after){
  return Number(right[1])===Number(left[1])+1;
 }
 
+function serveOpenMarker(row,version){
+ if(!(Number(version)>=8))throw failed('published_epg_unavailable');
+ // ADR 0162: only d1 / open is served. The retired cutover left r2 and held states behind; a restored marker in either is refused, not read as the R2 mirrors.
+ if(!row||row.mode!=='d1'||row.cutover!=='open')throw failed('published_epg_unavailable');
+ return {mode:'d1',cutover:'open',tables:true,version:Number(version),ready:true,programmeRunId:row.programmeRunId??null,generation:Number(row.generation),mirrorProgrammeRunId:row.mirrorProgrammeRunId??null,mirrorEtag:row.mirrorEtag??null,watchlistGeneration:Number(row.watchlistGeneration),mirrorWatchlistEtag:row.mirrorWatchlistEtag??null};
+}
+
 export async function readAuthority(db){
  const target=database(db);
  if(!target){
   if(db?.PUBLISHED_EPG_DB_OPTIONAL==='standin')return {mode:'r2',tables:false,version:null,ready:false};
   throw failed('published_epg_unavailable');
  }
- // The published tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever the contract says.
+ const standin=db?.PUBLISHED_EPG_DB_OPTIONAL==='standin';
+ // AIR-903. Consumer GETs pin through currentGeneration → this function. sqlite_master LIKE 'published_epg%'
+ // scans the whole catalogue (~1000 rows_read) on every Finds/view GET and is the live wrap of a D1 10s-window
+ // overload as published_epg_unavailable. The installed production marker is a bound PK SELECT; missing tables
+ // fall through to the inventory so stand-in vs partial-install stays the same. A later document read still
+ // fail-closes if a sibling published table is absent. GET writes nothing.
+ try{
+  const row=await one(target,MARKER_SQL);
+  let version;
+  try{version=(await one(target,CONTRACT_SQL))?.version??null;}
+  catch(error){throw failed('published_epg_unavailable',error);}
+  return serveOpenMarker(row,version);
+ }catch(error){
+  if(error?.code==='published_epg_unavailable')throw error;
+  if(!NO_SUCH_TABLE.test(String(error?.message||error?.cause?.message||error)))throw failed('published_epg_unavailable',error);
+ }
+ // The published tables are inventoried only when the marker table is absent, so that no stand-in path below can
+ // serve R2 over a partly installed domain, whatever the contract says.
  let names;
- try{names=(await many(target,"SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'published_epg%'")).map(row=>row.name);}
+ try{names=(await many(target,INVENTORY_SQL)).map(row=>row.name);}
  catch(error){throw failed('published_epg_unavailable',error);}
  const tables=TABLES.every(name=>names.includes(name));
- const standin=db?.PUBLISHED_EPG_DB_OPTIONAL==='standin';
  if(!tables&&names.length>0)throw failed('published_epg_unavailable');
  let version;
- try{version=(await one(target,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+ try{version=(await one(target,CONTRACT_SQL))?.version??null;}
  catch(error){
-  if(!tables&&/no such table/i.test(String(error?.message||error))&&standin)return {mode:'r2',tables:false,version:null,ready:false};
+  if(!tables&&NO_SUCH_TABLE.test(String(error?.message||error))&&standin)return {mode:'r2',tables:false,version:null,ready:false};
   throw failed('published_epg_unavailable',error);
  }
  if(!tables){
@@ -206,11 +275,9 @@ export async function readAuthority(db){
  }
  if(!(Number(version)>=8))throw failed('published_epg_unavailable');
  let row;
- try{row=await one(target,'SELECT mode, cutover, programme_run_id AS programmeRunId, generation, mirror_programme_run_id AS mirrorProgrammeRunId, mirror_etag AS mirrorEtag, watchlist_generation AS watchlistGeneration, mirror_watchlist_etag AS mirrorWatchlistEtag FROM published_epg_authority WHERE id=1');}
+ try{row=await one(target,MARKER_SQL);}
  catch(error){throw failed('published_epg_unavailable',error);}
- // ADR 0162: only d1 / open is served. The retired cutover left r2 and held states behind; a restored marker in either is refused, not read as the R2 mirrors.
- if(!row||row.mode!=='d1'||row.cutover!=='open')throw failed('published_epg_unavailable');
- return {mode:'d1',cutover:'open',tables:true,version:Number(version),ready:true,programmeRunId:row.programmeRunId??null,generation:Number(row.generation),mirrorProgrammeRunId:row.mirrorProgrammeRunId??null,mirrorEtag:row.mirrorEtag??null,watchlistGeneration:Number(row.watchlistGeneration),mirrorWatchlistEtag:row.mirrorWatchlistEtag??null};
+ return serveOpenMarker(row,version);
 }
 
 export async function currentGeneration(env){
@@ -231,6 +298,34 @@ export async function readDocument(env,programmeRunId,kind){
  for(let index=0;index<rows.length;index++){if(Number(rows[index].ordinal)!==index)throw failed('published_epg_unavailable');text+=rows[index].payload_json;}
  try{return JSON.parse(text);}
  catch{throw failed('published_epg_unavailable');}
+}
+// AIR-976 / ADR 0267. Finds carry-over between the pin and the replay. Until the pinned run has completed its own first Discovery replay lap (the write-once mark
+// `published_epg_generation.discovery_replayed_at`), the three readers of discovery rows (the Finds page and its shows, the completed read, the shows signature) also take the
+// catalog rows of the newest strictly older MARKED run. A carried row is a `tmdb_<n>` catalog key at a (channel, start) the pinned run does not hold in any basis, and never a Film
+// the pinned run holds as a member (by key or by a trusted Letterboxd-TMDB claim). The pinned run always wins an address. A request resolves the pair (pinned, carry or null) ONCE.
+// With the column absent, the pinned run marked, or no marked older run, the carry is null and every reader runs the statement it ran before.
+const CARRY_PROBE_SQL="SELECT COUNT(*) AS n FROM pragma_table_info('published_epg_generation') WHERE name='discovery_replayed_at'";
+const CARRY_PICK_SQL="SELECT CASE WHEN (SELECT discovery_replayed_at FROM published_epg_generation WHERE programme_run_id=?) IS NOT NULL THEN NULL ELSE (SELECT g.programme_run_id FROM published_epg_generation g WHERE g.discovery_replayed_at IS NOT NULL AND (g.created_at,g.programme_run_id)<(SELECT created_at,programme_run_id FROM published_epg_generation WHERE programme_run_id=?) ORDER BY g.created_at DESC,g.programme_run_id DESC LIMIT 1) END AS carry";
+export async function resolveCarryOver(env,programmeRunId){
+ if(!programmeRunId)return null;
+ const db=database(env);
+ if(!db)return null;
+ try{
+  const present=await one(db,CARRY_PROBE_SQL);
+  if(Number(present?.n)!==1)return null;
+  const row=await one(db,CARRY_PICK_SQL,[programmeRunId,programmeRunId]);
+  return typeof row?.carry==='string'&&row.carry&&row.carry!==programmeRunId?row.carry:null;
+ }catch(error){throw failed('published_epg_unavailable',error);}
+}
+const carryOccupied=a=>`NOT EXISTS (SELECT 1 FROM published_epg_show o INDEXED BY published_epg_show_by_generation WHERE o.programme_run_id=? AND o.start_ms=${a}.start_ms AND o.channel_id=${a}.channel_id)`;
+const carryNotMember=a=>`${a}.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0 JOIN published_epg_member m ON m.programme_run_id=? AND m.film_id=lid.value WHERE tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(${a}.film_id,6) AND ${a}.film_id='tmdb_'||tmdb.value)`;
+// Bound as effectiveParams(run,carry): the pinned run, the carry run, then the pinned run four times (own rows, occupancy, member key, member claim).
+const effectiveRows=a=>`${a}.programme_run_id IN (?,?) AND (${a}.programme_run_id=? OR (substr(${a}.film_id,1,5)='tmdb_' AND ${carryOccupied(a)} AND ${carryNotMember(a)}))`;
+const effectiveParams=(run,carry)=>[run,carry,run,run,run,run];
+async function showsSignatureOf(rows){
+ const text=rows.map(row=>String(row.film_id)+'\u0001'+String(row.channel_id)+'\u0001'+String(row.start_ms)).join('\u0002');
+ const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
+ return String(rows.length)+':'+Array.from(digest.slice(0,12),byte=>byte.toString(16).padStart(2,'0')).join('');
 }
 // ADR 0142 decisions 11 and 12. The sealed read (`readDocument`) is the stored document and is internal to publication. The completed read adds the rows Discovery assigned to
 // the run (`basis = 'discovery'`) in ONE statement: the shows of each member are completed (sorted by start and channel, `availableUntil` recomputed) and the Films of the run
@@ -270,13 +365,19 @@ export function completeProgramme(sealed,rows){
  catalogFilms.sort((a,b)=>a.shows[0].start-b.shows[0].start||a.id.localeCompare(b.id));
  return {...sealed,films,catalogFilms};
 }
+const ASSIGNED_EFFECTIVE_SQL="SELECT s.film_id, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' ORDER BY s.start_ms, s.channel_id, s.film_id";
+// ADR 0267 decision 5: the signature of exactly the rows this read merged travels with the programme as a NON-ENUMERABLE property (`assignedShowsSignature`), so the document bytes
+// and JSON are unchanged and the Prediction queue pairs its report and its signature from one read. A copy of the object loses it; the queue then reads the signature itself.
 export async function readCompletedProgramme(env,programmeRunId){
  const sealed=await readDocument(env,programmeRunId,'programme');
  if(!sealed)return null;
+ const carry=await resolveCarryOver(env,programmeRunId);
  let rows;
- try{rows=await many(database(env),ASSIGNED_SHOWS_SQL,[programmeRunId]);}
+ try{rows=carry?await many(database(env),ASSIGNED_EFFECTIVE_SQL,effectiveParams(programmeRunId,carry)):await many(database(env),ASSIGNED_SHOWS_SQL,[programmeRunId]);}
  catch(error){throw failed('published_epg_unavailable',error);}
- return completeProgramme(sealed,rows);
+ const programme=completeProgramme(sealed,rows);
+ if(programme&&typeof programme==='object'){const signature=await showsSignatureOf(rows);Object.defineProperty(programme,'assignedShowsSignature',{value:signature,enumerable:false,configurable:true,writable:true});}
+ return programme;
 }
 async function readDocumentCompleted(env,programmeRunId,kind){
  return kind==='programme'?readCompletedProgramme(env,programmeRunId):readDocument(env,programmeRunId,kind);
@@ -289,6 +390,146 @@ export async function readDocumentAt(env,programmeRunId,kind,generation){
  if(!closed||closed.generation!==generation||closed.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
  return document;
 }
+// AIR-903. Sealed programme/watchlist at this generation: members only, no assigned-show dump.
+// GET /api/catalog/available uses this plus `readFindsPage` so it never materializes every
+// `catalogFilms` row of the run. `readDocumentAt` of programme.json stays the completed read
+// for GET /api/programme.
+export async function readSealedDocumentAt(env,programmeRunId,kind,generation){
+ const opened=await currentGeneration(env);
+ if(!opened||opened.programmeRunId!==programmeRunId||opened.generation!==generation)throw failed('published_epg_fence');
+ const document=await readDocument(env,programmeRunId,kind);
+ const closed=await currentGeneration(env);
+ if(!closed||closed.generation!==generation||closed.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
+ return document;
+}
+// GET /api/catalog/available page: filter (96h window, channel, watchlist member, watched/rated
+// or a recorded watchlist fact, Finds floor, optional genre/actor/director) and sort by predicted
+// rating in one statement, then LIMIT. Period/lastChance are the film lifecycle over those
+// channel-scoped window shows (a ready archive outranks a repeat), not “has a show in that half
+// of the window”. D1 returns the page of film_ids; identity SEARCH of those ids is a later
+// statement. `findsTitleSuppressor` is the only post-LIMIT uniqueness step. Cross-domain reads of
+// `prediction_pointer` / `discovery_admission` / `ratings_view` / `personal_fact` / `film_external_id` /
+// `watchlist_member` do not change those domains' authority. The GET does not dump the Watchlist
+// snapshot or the published watchlist JSON. Membership is indexed EXISTS before LIMIT:
+// generation `published_epg_member` by `film_id` and by trusted lid↔TMDB claims (ADR 0142 d4:
+// members are Watchlist lids, discovery shows are `tmdb_<n>`); current snapshot
+// (`watchlist_current` ⋈ `watchlist_member.lid`) through the same claims when the Watchlist
+// marker is `d1` (ADR 0186, not a `readCurrent` dump); consumed facts as a PK lookup on the show
+// `film_id` plus an indexed claim EXISTS. Until Stage A is open that is `ratings_view`
+// (watched / rating / watchlist). AIR-905 (G5) switches to `personal_fact` (watched=1 or a
+// known rating; membership is the Watchlist EXISTS, not a Personal watchlist flag). Never `FROM ratings_view` with
+// `alias_id=s.film_id OR EXISTS (...)`: that nested-loop scan of every fact row per window show
+// is the live wrap of a D1 ~30s timeout as `published_epg_unavailable` after `pinWatchlistForFinds`
+// (Worker 1552 / #1766).
+// Production is DORMANT_SEAM (`predictionAuthority` omitted / `legacy`): JOIN `prediction_pointer`.
+// At the scoped `film_id` route the page SQL keeps window/channel/watchlist/watched/genre/credits
+// and never names a Predictions table (0064 stays inert in this module; AIR-921 P17e; the Finds
+// floor is the later `viewPredictionMerge` overlay).
+export const FINDS_PAGE_LIMIT=16;
+export const FINDS_PAGE_CAP=80;
+const FINDS_PAGE_TMDB=/^tmdb_([1-9]\d{0,11})$/;
+const FINDS_ARCHIVE_MS=72*3600000;
+const FINDS_LAST_CHANCE_MS=8*3600000;
+const FINDS_TMDB_CLAIM="tmdb.scheme='tmdb' AND tmdb.trusted=1 AND tmdb.conflicting=0 AND tmdb.value=substr(s.film_id,6) AND s.film_id='tmdb_'||tmdb.value";
+const FINDS_LID_ON_TMDB="lid.film_id=tmdb.film_id AND lid.scheme='letterboxd' AND lid.trusted=1 AND lid.conflicting=0";
+const FINDS_GENERATION_MEMBER=" AND s.film_id NOT IN (SELECT film_id FROM published_epg_member WHERE programme_run_id=?) AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN published_epg_member m ON m.programme_run_id=? AND m.film_id=lid.value WHERE "+FINDS_TMDB_CLAIM+")";
+const FINDS_CURRENT_MEMBER=" AND NOT EXISTS (SELECT 1 FROM watchlist_authority a JOIN watchlist_current c ON c.id=1 AND a.id=1 AND a.mode='d1' JOIN film_external_id tmdb ON "+FINDS_TMDB_CLAIM+" JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN watchlist_member w ON w.snapshot_id=c.snapshot_id AND w.lid=lid.value)";
+const FINDS_FACT="(r.watched=1 OR r.actual_rating IS NOT NULL OR r.watchlist IS NOT NULL)";
+const FINDS_CONSUMED=" AND NOT EXISTS (SELECT 1 FROM ratings_view r WHERE r.alias_id=s.film_id AND "+FINDS_FACT+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN film_external_id lid ON "+FINDS_LID_ON_TMDB+" JOIN ratings_view r ON r.alias_id=lid.value AND "+FINDS_FACT+" WHERE "+FINDS_TMDB_CLAIM+")";
+const FINDS_PERSONAL_CONSUMED="((pf.kind='watched' AND CAST(pf.value AS INTEGER)=1) OR (pf.kind='rating' AND pf.value IS NOT NULL))";
+const FINDS_CONSUMED_PERSONAL=" AND NOT EXISTS (SELECT 1 FROM personal_fact pf WHERE pf.film_id=s.film_id AND "+FINDS_PERSONAL_CONSUMED+") AND NOT EXISTS (SELECT 1 FROM film_external_id tmdb JOIN personal_fact pf ON pf.film_id=tmdb.film_id AND "+FINDS_PERSONAL_CONSUMED+" WHERE "+FINDS_TMDB_CLAIM+")";
+async function stageAFactsOpen(env){
+ const db=database(env);
+ if(!db)return false;
+ try{
+  const row=await one(db,"SELECT state,generation,flip_generation AS flip FROM personal_stage WHERE stage='A'");
+  return !!(row&&row.flip!=null&&row.state==='open'&&Number(row.generation)===Number(row.flip));
+ }catch{return false;}
+}
+function findsAdmissionJsonEach(field,params,needles){
+ params.push(JSON.stringify(needles));
+ return ` AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.${field}')='array' THEN json_extract(a.payload_json,'$.${field}') ELSE '[]' END) p, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))='person:'||n.value OR 'person:'||trim(IFNULL(json_extract(p.value,'$.id'),CAST(p.value AS TEXT)))=n.value OR trim(CAST(p.value AS TEXT))=n.value))`;
+}
+export function findsPageQuery(input={}){
+ const programmeRunId=input.programmeRunId,from=Number(input.from),to=Number(input.to),now=Number(input.now);
+ const clock=Number.isFinite(now)?Math.trunc(now):0;
+ const minRating=Number(input.minRating),minProbability=Number(input.minProbability);
+ const limit=Math.max(1,Math.min(FINDS_PAGE_CAP,Number.isInteger(input.limit)?input.limit:FINDS_PAGE_LIMIT));
+ const channels=Array.isArray(input.channels)&&input.channels.length?input.channels.map(String):null;
+ const genreNeedles=Array.isArray(input.genreNeedles)&&input.genreNeedles.length?input.genreNeedles.map(String):null;
+ const actorNeedles=Array.isArray(input.actorNeedles)&&input.actorNeedles.length?input.actorNeedles.map(String):null;
+ const directorNeedles=Array.isArray(input.directorNeedles)&&input.directorNeedles.length?input.directorNeedles.map(String):null;
+ const period=input.period==='archive'||input.period==='soon'?input.period:'all';
+ const lastChanceOnly=input.lastChanceOnly===true;
+ const filmId=input.predictionAuthority==='film_id';
+ const consumed=input.personalFacts===true?FINDS_CONSUMED_PERSONAL:FINDS_CONSUMED;
+ const carry=typeof input.carryRunId==='string'&&input.carryRunId&&input.carryRunId!==programmeRunId?input.carryRunId:null;
+ const head=carry?effectiveRows('s'):'s.programme_run_id=?',lead=carry?effectiveParams(programmeRunId,carry):[programmeRunId];
+ const params=filmId?[...lead,from,to,programmeRunId,programmeRunId]:[...lead,from,to,programmeRunId,programmeRunId,minRating,minProbability];
+ const floor=filmId
+  ?"WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed
+  :"JOIN prediction_pointer p ON p.film_id=s.film_id WHERE "+head+" AND s.start_ms>? AND s.start_ms<? AND s.basis='discovery'"+FINDS_GENERATION_MEMBER+FINDS_CURRENT_MEMBER+consumed+" AND p.predicted_rating>=? AND CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)>=? AND IFNULL(json_extract(p.display_json,'$.confidence'),'') NOT IN ('','low') AND json_extract(p.display_json,'$.stale') IS NOT 1";
+ // The legacy page also selects its two sort keys, so the combined statement of `readFindsPage` can order the page Films itself.
+ const keys=!filmId?", MAX(p.predicted_rating) AS k1, MAX(CAST(json_extract(p.display_json,'$.probability4Plus') AS REAL)) AS k2":'';
+ let sql=`SELECT s.film_id AS film_id${keys} FROM published_epg_show s INDEXED BY published_epg_show_by_generation ${floor}`;
+ if(channels){sql+=' AND EXISTS (SELECT 1 FROM json_each(?) ch WHERE s.channel=ch.value OR trim(s.channel)=ch.value)';params.push(JSON.stringify(channels));}
+ if(genreNeedles){sql+=" AND EXISTS (SELECT 1 FROM discovery_admission a, json_each(CASE WHEN json_valid(a.payload_json) AND json_type(a.payload_json,'$.genres')='array' THEN json_extract(a.payload_json,'$.genres') ELSE '[]' END) g, json_each(?) n WHERE a.state='current' AND a.film_id=s.film_id AND (trim(CAST(g.value AS TEXT))=n.value OR lower(trim(CAST(g.value AS TEXT)))=n.value))";params.push(JSON.stringify(genreNeedles));}
+ if(actorNeedles)sql+=findsAdmissionJsonEach('actors',params,actorNeedles);
+ if(directorNeedles)sql+=findsAdmissionJsonEach('directors',params,directorNeedles);
+ const endExpr='CASE WHEN s.end_ms IS NOT NULL AND s.end_ms>s.start_ms THEN s.end_ms ELSE NULL END';
+ const readyExpr=`(${endExpr} IS NOT NULL AND ${endExpr}<=${clock} AND s.start_ms+${FINDS_ARCHIVE_MS}>${clock})`;
+ const soonExpr=`(s.start_ms>${clock} OR (s.start_ms<=${clock} AND ${endExpr} IS NOT NULL AND ${endExpr}>${clock}))`;
+ const having=[];
+ if(period==='archive')having.push(`SUM(CASE WHEN ${readyExpr} THEN 1 ELSE 0 END)>0`);
+ if(period==='soon')having.push(`SUM(CASE WHEN ${readyExpr} THEN 1 ELSE 0 END)=0 AND SUM(CASE WHEN ${soonExpr} THEN 1 ELSE 0 END)>0`);
+ if(lastChanceOnly)having.push(`SUM(CASE WHEN ${readyExpr} THEN 1 ELSE 0 END)>0 AND MAX(CASE WHEN ${readyExpr} THEN s.start_ms+${FINDS_ARCHIVE_MS} END)-${clock}<${FINDS_LAST_CHANCE_MS}`);
+ const grouped=' GROUP BY s.film_id'+(having.length?' HAVING '+having.join(' AND '):'');
+ sql+=filmId
+  ?grouped+' ORDER BY s.film_id LIMIT ?'
+  :grouped+' ORDER BY MAX(p.predicted_rating) DESC, MAX(CAST(json_extract(p.display_json,\'$.probability4Plus\') AS REAL)) DESC, s.film_id LIMIT ?';
+ params.push(limit);
+ return {sql,params,limit,predictionAuthority:filmId?'film_id':'legacy',carryRunId:carry};
+}
+// ADR 0267 decision 1: with a carry run the page and its shows are ONE statement (the page is a CTE read once, the shows are its UNION ALL arm), so a replay chunk that takes a free address
+// between two statements cannot leave a page Film without its shows. The page rows come back tagged `p` and are ordered here by the key the page statement ordered by.
+// The same single statement serves the pinned run ALONE (no carry run): a revalidation can delete and re-insert assigned rows of a run whose pin does not move, so even then the page and its shows
+// must come from one snapshot (the closing fence cannot see it). Without a carry run the shows arm is the plain `programme_run_id=?` read.
+const FINDS_SHOWS_ARM=head=>"SELECT 's', s.film_id, NULL, NULL, s.channel_id, s.channel, s.start_ms, s.end_ms, s.match_reason FROM published_epg_show s WHERE "+head+" AND s.basis='discovery' AND s.start_ms>? AND s.start_ms<? AND s.film_id IN (SELECT film_id FROM page)";
+function findsCombined(query,input){
+ const legacy=query.predictionAuthority==='legacy',carry=query.carryRunId;
+ const sql=`WITH page AS (${query.sql}) SELECT 'p' AS kind, film_id, ${legacy?'k1, k2':'NULL AS k1, NULL AS k2'}, NULL AS channel_id, NULL AS channel, NULL AS start_ms, NULL AS end_ms, NULL AS match_reason FROM page UNION ALL ${FINDS_SHOWS_ARM(carry?effectiveRows('s'):'s.programme_run_id=?')}`;
+ return {sql,params:[...query.params,...(carry?effectiveParams(input.programmeRunId,carry):[input.programmeRunId]),Number(input.from),Number(input.to)]};
+}
+function splitFindsCombined(out,legacy){
+ const text=(a,b)=>a<b?-1:a>b?1:0;
+ const page=out.filter(row=>row.kind==='p').sort(legacy?(a,b)=>(Number(b.k1)-Number(a.k1))||(Number(b.k2)-Number(a.k2))||text(String(a.film_id),String(b.film_id)):(a,b)=>text(String(a.film_id),String(b.film_id)));
+ const shows=out.filter(row=>row.kind==='s').map(row=>({film_id:row.film_id,channel_id:row.channel_id,channel:row.channel,start_ms:row.start_ms,end_ms:row.end_ms,match_reason:row.match_reason}))
+  .sort((a,b)=>(Number(a.start_ms)-Number(b.start_ms))||text(String(a.channel_id),String(b.channel_id))||text(String(a.film_id),String(b.film_id)));
+ return {rows:page.map(row=>({film_id:row.film_id})),shows};
+}
+export async function readFindsPage(env,input){
+ const programmeRunId=input?.programmeRunId,generation=input?.generation;
+ const opened=await currentGeneration(env);
+ if(!opened||opened.programmeRunId!==programmeRunId||opened.generation!==generation)throw failed('published_epg_fence');
+ const carry=await resolveCarryOver(env,programmeRunId);
+ const personalFacts=input?.personalFacts===true||await stageAFactsOpen(env);
+ const query=findsPageQuery({...input,carryRunId:carry,personalFacts});
+ let rows,shows=[];
+ try{
+  const combined=findsCombined(query,{...input,programmeRunId});
+  ({rows,shows}=splitFindsCombined(await many(database(env),combined.sql,combined.params),query.predictionAuthority==='legacy'));
+ }
+ catch(error){throw failed('published_epg_unavailable',error);}
+ const closed=await currentGeneration(env);
+ if(!closed||closed.generation!==generation||closed.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
+ const tmdbIds=[],seen=new Set();
+ for(const row of rows){
+  const match=FINDS_PAGE_TMDB.exec(String(row.film_id));
+  if(!match||seen.has(match[1]))continue;
+  seen.add(match[1]);tmdbIds.push(match[1]);
+ }
+ return {tmdbIds,shows};
+}
 // AIR-529. The signature of the Discovery-assigned shows of one generation, for the Prediction queue. Discovery adds, and revalidation deletes and re-inserts, assigned rows
 // inside a generation whose `programmeRunId` does not move, so the id alone cannot tell the queue that its hot/cold basis is old. An aggregate over the rows is not reliable
 // (SQLite reuses a freed rowid and a numeric sum can collide on a reassignment), so the exact (film, channel, start) tuples of the run's `basis='discovery'` rows are read in the order
@@ -296,10 +537,12 @@ export async function readDocumentAt(env,programmeRunId,kind,generation){
 // show), made once per batch preflight, never per submit or complete. No new index or schema is used (a revision counter would need an owner decision and an ADR).
 export async function assignedShowsSignature(env,programmeRunId){
  if(!programmeRunId)return null;
- const rows=await many(database(env),"SELECT film_id, channel_id, start_ms FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' ORDER BY start_ms, channel_id, film_id",[programmeRunId]);
- const text=rows.map(row=>String(row.film_id)+'\u0001'+String(row.channel_id)+'\u0001'+String(row.start_ms)).join('\u0002');
- const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));
- return String(rows.length)+':'+Array.from(digest.slice(0,12),byte=>byte.toString(16).padStart(2,'0')).join('');
+ // ADR 0267 decision 5: the signature hashes the EFFECTIVE set (the pinned run's rows plus the carried rows while the carry-over is on), so the Prediction queue follows what the readers show.
+ const carry=await resolveCarryOver(env,programmeRunId);
+ const rows=carry
+  ?await many(database(env),"SELECT s.film_id, s.channel_id, s.start_ms FROM published_epg_show s WHERE "+effectiveRows('s')+" AND s.basis='discovery' ORDER BY s.start_ms, s.channel_id, s.film_id",effectiveParams(programmeRunId,carry))
+  :await many(database(env),"SELECT film_id, channel_id, start_ms FROM published_epg_show WHERE programme_run_id=? AND basis='discovery' ORDER BY start_ms, channel_id, film_id",[programmeRunId]);
+ return showsSignatureOf(rows);
 }
 export async function readShows(env,programmeRunId){
  const rows=await many(database(env),'SELECT film_id, channel_id, channel, start_ms, end_ms, epg_title, basis, match_reason FROM published_epg_show WHERE programme_run_id=? ORDER BY film_id, start_ms, channel_id',[programmeRunId]);
@@ -343,20 +586,29 @@ export async function readMembers(env,programmeRunId,kind){
  return rows.map(row=>({ordinal:Number(row.ordinal),filmId:row.film_id}));
 }
 
+// AIR-846 (review P1): a chunk's identity (its hash and the chunk boundaries) is a function of the LEGACY row only. The typed references ride along with a row but never change the hash of a
+// stored chunk or where a chunk ends, so a stage always resumes across the boundary (schema apply, activation or rollback) without a `published_epg_conflict`, and a lease takeover sees the same chunk count and hashes as the stage it takes over.
+// Whether a stage carries references is decided separately, once, by the call that creates it (see stageCommit).
+function legacyRow(row){
+ if(row?.kind!=='show'||!Object.prototype.hasOwnProperty.call(row,'sourceLid'))return row;
+ const {sourceLid,sourceTmdb,...legacy}=row;
+ return legacy;
+}
 async function chunkSha(chunk){
- return digest(chunk.map(item=>JSON.stringify(item.row)).join('\n'));
+ return digest(chunk.map(item=>JSON.stringify(legacyRow(item.row))).join('\n'));
 }
 async function ensureClaim(db,stage,now,ttl,owner){
  const nonce=crypto.randomUUID();
  const expires=now+ttl;
  const insert=['INSERT INTO published_epg_stage (programme_run_id,target_programme_run_id,phase,payload_sha256,state,owner_token,claim_nonce,claim_generation,claim_expires_at,chunk_count,member_count,show_count,document_count,created_at,updated_at) VALUES (?,?,?,?,\'loading\',?,?,1,?,?,?,?,?,?,?)',[stage.id,stage.target,stage.phase,stage.sha,owner,nonce,expires,stage.chunks,stage.members,stage.shows,stage.documents,new Date(now).toISOString(),new Date(now).toISOString()]];
+ let created=true;
  try{await db.batch([db.prepare(insert[0]).bind(...insert[1])]);}
- catch(error){if(!/UNIQUE constraint failed/i.test(String(error?.message||error)))throw failed('published_epg_unavailable',error);}
+ catch(error){if(!/UNIQUE constraint failed/i.test(String(error?.message||error)))throw failed('published_epg_unavailable',error);created=false;}
  let row=await one(db,'SELECT state, owner_token AS owner, claim_nonce AS nonce, claim_generation AS generation, claim_expires_at AS expires, payload_sha256 AS sha, chunk_count AS chunks FROM published_epg_stage WHERE programme_run_id=?',[stage.id]);
  if(!row)throw failed('published_epg_unavailable');
  if(row.sha!==stage.sha||Number(row.chunks)!==stage.chunks)throw failed('published_epg_conflict');
- if(row.state==='published')return {nonce:row.nonce,generation:Number(row.generation),done:true};
- if(row.owner===owner&&row.nonce&&Number(row.expires)>now)return {nonce:row.nonce,generation:Number(row.generation),done:false};
+ if(row.state==='published')return {nonce:row.nonce,generation:Number(row.generation),done:true,created};
+ if(row.owner===owner&&row.nonce&&Number(row.expires)>now)return {nonce:row.nonce,generation:Number(row.generation),done:false,created};
  if(Number(row.expires)>now)throw failed('published_epg_lease');
  await fenced(db,[
   ['UPDATE published_epg_stage SET owner_token=?, claim_nonce=?, claim_generation=claim_generation+1, claim_expires_at=?, state=\'loading\', updated_at=? WHERE programme_run_id=? AND payload_sha256=? AND state IN (\'loading\',\'validated\') AND (claim_expires_at IS NULL OR claim_expires_at<=?)',[owner,nonce,expires,new Date(now).toISOString(),stage.id,stage.sha,now]],
@@ -364,7 +616,7 @@ async function ensureClaim(db,stage,now,ttl,owner){
  ]);
  row=await one(db,'SELECT claim_nonce AS nonce, claim_generation AS generation, owner_token AS owner FROM published_epg_stage WHERE programme_run_id=?',[stage.id]);
  if(!row||row.nonce!==nonce||row.owner!==owner)throw failed('published_epg_lease');
- return {nonce,generation:Number(row.generation),done:false};
+ return {nonce,generation:Number(row.generation),done:false,created};
 }
 async function writeChunk(db,stage,chunk,index,claim,now,ttl){
  const sha=await chunkSha(chunk);
@@ -376,7 +628,7 @@ async function writeChunk(db,stage,chunk,index,claim,now,ttl){
   [FENCE_SQL,[]],
   ['INSERT INTO published_epg_stage_chunk (programme_run_id,chunk_index,content_sha256) VALUES (?,?,?)',[stage.id,index,sha]],
  ];
- chunk.forEach((item,ordinal)=>statements.push(statementFor(stage.id,index,ordinal,item.row)));
+ chunk.forEach((item,ordinal)=>statements.push(statementFor(stage.id,index,ordinal,stage.refs===true?item.row:legacyRow(item.row))));
  await fenced(db,statements);
 }
 async function validate(db,stage,claim,now,ttl){
@@ -386,12 +638,47 @@ async function validate(db,stage,claim,now,ttl){
   [FENCE_SQL,[]],
  ]);
 }
-function copyStatements(target,stageId){
+// AIR-846: the one rollout predicate of the typed source references. The Worker setting `AVAILABILITY_SOURCE_REFS` must be `on` AND the additive columns of the staged availability-source-refs schema must be
+// present on both tables; either alone writes nothing. Absent or any other value is off. Mirrored by `src/discovery-authority.js` (each module is bundled on its own).
+export const SOURCE_REFS_PROBE_SQL="SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_show' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%' AND sql LIKE '%canonical_film_id%')+(SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='published_epg_stage_row' AND sql LIKE '%source_lid%' AND sql LIKE '%source_tmdb%') AS n";
+export function sourceRefsRequested(env){return env?.AVAILABILITY_SOURCE_REFS==='on';}
+async function sourceRefsPresent(db){
+ const row=await one(db,SOURCE_REFS_PROBE_SQL);
+ return Number(row?.n)===2;
+}
+const COPY_SHOW_SQL='INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) SELECT ?,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'show\'';
+const COPY_SHOW_REFS_SQL='INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb) SELECT ?,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason,source_lid,source_tmdb FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'show\'';
+// AIR-848 (E1b): `attached` is the list of statements that copy the show rows WITH their canonical Film (src/availability-binding.js `attachedCopyStatements`: one statement per plan, then the remainder with NULL).
+// Absent (the default, and every stage without references), the third statement is the E1a / legacy copy byte for byte.
+function copyStatements(target,stageId,refs=false,attached=null){
  return [
   ['INSERT INTO published_epg_document (programme_run_id,kind,ordinal,payload_json) SELECT ?,doc_kind,item_ordinal,payload_json FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'document\'',[target,stageId]],
   ['INSERT INTO published_epg_member (programme_run_id,kind,ordinal,film_id) SELECT ?,doc_kind,item_ordinal,film_id FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'member\'',[target,stageId]],
-  ['INSERT INTO published_epg_show (programme_run_id,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason) SELECT ?,film_id,channel_id,start_ms,end_ms,channel,epg_title,basis,match_reason FROM published_epg_stage_row WHERE programme_run_id=? AND kind=\'show\'',[target,stageId]],
+  ...(refs&&Array.isArray(attached)&&attached.length?attached:[[refs?COPY_SHOW_REFS_SQL:COPY_SHOW_SQL,[target,stageId]]]),
  ];
+}
+// AIR-848 / ADR 0248 decision 3 (E1b). The attachment of the staged show rows to their canonical Film, planned AFTER the stage is validated and BEFORE the commit batch. It resolves every distinct typed reference
+// tuple of the stage through the shared resolver (the binding module is bundled as `AvailabilityBinding`, or supplied as `options.availabilityBinding` by an offline caller) and returns the copy statements that
+// write `canonical_film_id` only while each tuple's captured read-set is still exactly current. It never throws and never blocks the publish: no module, no tuple, an unreadable resolver, an exhausted budget or a
+// refused verdict is NULL for the affected rows (the remainder statement), and the binder attaches them later. Reference-less stages and stages the call did not create have no tuples (E1a).
+async function planAttachment(db,spec,options){
+ const binding=options?.availabilityBinding||(typeof AvailabilityBinding!=='undefined'?AvailabilityBinding:null);
+ if(!binding||typeof binding.resolveAttachments!=='function')return null;
+ try{
+  const tuples=new Map();
+  for(const show of spec.logical.shows){
+   if(show.sourceLid==null&&show.sourceTmdb==null)continue;
+   tuples.set(JSON.stringify([show.sourceLid??null,show.sourceTmdb??null]),{lid:show.sourceLid??null,tmdb:show.sourceTmdb??null});
+  }
+  if(!tuples.size)return null;
+  const outcome=await binding.resolveAttachments(db,[...tuples.values()]);
+  // A tuple that cannot fit a plan even alone is left unattached (its rows go through the remainder statement as NULL); every statement is checked at its ACTUAL size (SQL plus parameters) before it is submitted,
+  // and a set of statements that does not fit is not sent at all (the generation then publishes unattached, as without a module).
+  const {plans,oversize}=binding.buildPlansDetailed(outcome.attached);
+  const statements=plans.length?binding.attachedCopyStatements(spec.target,spec.stageId,plans):null;
+  if(statements&&statements.some(statement=>binding.statementBytes(statement)>MAX_STATEMENT_BYTES))return null;
+  return {statements,summary:{references:tuples.size,attached:outcome.attached.length-oversize.length,unattached:outcome.unattached.length+oversize.length,oversize:oversize.length,plans:plans.length,statements:outcome.statements,budgetExhausted:outcome.budgetExhausted===true}};
+ }catch{return null;}
 }
 function claimStillHeld(stage,claim,now,ttl){
  const stamp=new Date(now).toISOString();
@@ -433,7 +720,7 @@ async function commitPublish(db,stage,claim,authority,expected,now,ttl){
   [FENCE_SQL,[]],
   ...(paused&&!cert?[[PAUSE_CLEAR_SQL,[stage.target]]]:[]),
   ['INSERT INTO published_epg_generation (programme_run_id,phase,published_at,payload_sha256,created_at) VALUES (?,?,?,?,?)',[stage.target,stage.phase,stage.publishedAt,stage.sha,stamp]],
-  ...copyStatements(stage.target,stage.id),
+  ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
   [FENCE_SQL,[]],
  ]);
@@ -461,13 +748,35 @@ async function commitReplace(db,stage,claim,authority,kind,now,ttl){
   ['UPDATE published_epg_authority SET generation=generation+1, watchlist_generation=CASE WHEN ?=\'watchlist\' THEN watchlist_generation+1 ELSE watchlist_generation END WHERE id=1 AND mode=\'d1\' AND cutover=\'open\' AND generation=? AND programme_run_id=?',[kind,generation,stage.target]],
   [FENCE_SQL,[]],
   ...clears,
-  ...copyStatements(stage.target,stage.id),
+  ...copyStatements(stage.target,stage.id,stage.refs===true,stage.attached),
   ['UPDATE published_epg_generation SET payload_sha256=? WHERE programme_run_id=?',[stage.sha,stage.target]],
   ['UPDATE published_epg_stage SET state=\'published\', updated_at=? WHERE programme_run_id=? AND owner_token=? AND claim_nonce=? AND claim_generation=? AND state=\'validated\'',[stamp,stage.id,stage.owner,claim.nonce,claim.generation]],
   [FENCE_SQL,[]],
  ]);
 }
+// AIR-851: the chunk layout of a stage. A new stage takes the current layout (room reserved for the references). A stage that already exists keeps the layout it was written with: the one whose chunk count equals the stored
+// count and whose every stored chunk hash equals the hash of the same chunk (a stage prepared by the predecessor writer has no reserve; a stage prepared by this writer has it). The two layouts are the only ones ever written, the
+// choice reads the stored stage and chunks only and writes nothing, and a stage that matches neither keeps the current layout, so the existing count/hash checks still refuse a true payload conflict.
+async function chooseLayout(db,stageId,rows,statementCap,byteCap){
+ const current=pack(stageId,rows,statementCap,byteCap,true);
+ const stored=await one(db,'SELECT chunk_count AS chunks FROM published_epg_stage WHERE programme_run_id=?',[stageId]);
+ if(!stored)return current;
+ const previous=pack(stageId,rows,statementCap,byteCap,false);
+ const count=Number(stored.chunks);
+ const candidates=[current,previous].filter(layout=>layout.length===count);
+ if(candidates.length===0)return current;
+ if(candidates.length===1)return candidates[0];
+ const hashes=await many(db,'SELECT chunk_index AS idx, content_sha256 AS sha FROM published_epg_stage_chunk WHERE programme_run_id=?',[stageId]);
+ if(!hashes.length)return current;
+ for(const layout of candidates){
+  let match=true;
+  for(const row of hashes){const chunk=layout[Number(row.idx)];if(!chunk||await chunkSha(chunk)!==row.sha){match=false;break;}}
+  if(match)return layout;
+ }
+ return current;
+}
 async function stageCommit(db,spec,options){
+ let attachment=null;
  const now=Number.isFinite(options.now)?options.now:Date.now();
  const ttl=Number.isFinite(options.claimTtlMs)?options.claimTtlMs:CLAIM_TTL_MS;
  if(ttl<1000||ttl>60*60*1000)throw failed('published_epg_lease');
@@ -475,22 +784,43 @@ async function stageCommit(db,spec,options){
  const authority=await readAuthority(db);
  if(authority.mode!=='d1'||!authority.tables)throw failed('published_epg_not_authoritative');
  if(spec.expectedGeneration!=null&&authority.generation!==spec.expectedGeneration)throw failed('published_epg_fence');
+ // AIR-846 (review P1): the mode of a stage is decided once, by the call that CREATES the stage row (the claim insert is the existing stage protocol; nothing is inferred from stored rows).
+ // `candidate` is the setting on AND the columns present. The stage then carries references only if this call created it and the extended statements fit the existing caps (below).
+ // Any call that finds the stage already there (a resume after an interruption, with any number of stored chunks, across a schema apply, an activation or a rollback) cannot prove the mode
+ // it began in and publishes reference-less: the copy ignores the stage reference columns, so the generation is never mixed, and the next normal publication restores coverage.
+ const candidate=spec.refsRequested===true&&await sourceRefsPresent(db);
  const rows=[
   ...spec.logical.members.map(member=>({kind:'member',memberKind:member.kind,ordinal:member.ordinal,filmId:member.filmId})),
-  ...spec.logical.shows.map(show=>({kind:'show',...show})),
+  ...spec.logical.shows.map(show=>{const {sourceLid,sourceTmdb,...legacy}=show;return candidate?{kind:'show',...legacy,sourceLid:sourceLid??null,sourceTmdb:sourceTmdb??null}:{kind:'show',...legacy};}),
   ...spec.logical.documents,
  ];
- const chunks=pack(spec.stageId,rows,options.chunkStatements||CHUNK_STATEMENTS,options.chunkBytes||CHUNK_BYTES);
- const stage={id:spec.stageId,target:spec.target,phase:spec.phase,sha:spec.sha,publishedAt:spec.publishedAt??null,chunks:chunks.length,members:spec.logical.members.length,shows:spec.logical.shows.length,documents:spec.logical.documents.length,owner,expectedGeneration:spec.expectedGeneration??null,madridRunKey:spec.madridRunKey??null,pausePresent:spec.phase==='published'?await pausePresent(db):false,certPresent:false};
+ const chunks=await chooseLayout(db,spec.stageId,rows,options.chunkStatements||CHUNK_STATEMENTS,options.chunkBytes||CHUNK_BYTES);
+ const stage={id:spec.stageId,target:spec.target,phase:spec.phase,sha:spec.sha,publishedAt:spec.publishedAt??null,chunks:chunks.length,members:spec.logical.members.length,shows:spec.logical.shows.length,documents:spec.logical.documents.length,owner,expectedGeneration:spec.expectedGeneration??null,madridRunKey:spec.madridRunKey??null,pausePresent:spec.phase==='published'?await pausePresent(db):false,certPresent:false,refs:false};
  stage.certPresent=stage.pausePresent===true?await certPresent(db):false;
  const claim=await ensureClaim(db,stage,now,ttl,owner);
+ // AIR-851: the bounded reason a requested stage carries no references (null when it does, or when the setting is off): setting_or_columns, resumed, layout_statement, layout_bytes.
+ const misfit=candidate&&claim.created===true?layoutMisfit(spec.stageId,chunks,options.chunkBytes||CHUNK_BYTES):null;
+ stage.refs=candidate&&claim.created===true&&misfit===null;
+ const refsReason=spec.refsRequested!==true?null:stage.refs?null:!candidate?'setting_or_columns':claim.created!==true?'resumed':misfit;
  if(!claim.done){
   for(let index=0;index<chunks.length;index++)await writeChunk(db,{...stage,owner},chunks[index],index,claim,now,ttl);
   await validate(db,{...stage,owner},claim,now,ttl);
   if(typeof options.afterValidate==='function')await options.afterValidate({db,stage:{...stage,owner},claim,now});
+  // AIR-848: only a stage this call created WITH references (stage.refs) is planned for attachment; the same-run replacement is inert (E1a).
+  const planned=stage.refs===true&&!spec.replace?await planAttachment(db,spec,options):null;
+  if(planned)attachment=planned.summary;
   try{
    if(spec.replace)await commitReplace(db,{...stage,owner,epgFence:options.epgFence??null,guards:options.guards??null},claim,authority,spec.replace,now,ttl);
-   else await commitPublish(db,{...stage,owner,epgFence:options.epgFence??null},claim,authority,spec.expected,now,ttl);
+   else{
+    try{await commitPublish(db,{...stage,owner,epgFence:options.epgFence??null,attached:planned?.statements??null},claim,authority,spec.expected,now,ttl);}
+    catch(error){
+     // The attachment statements are the only part of the commit batch that is new. A refused fence is the ordinary stale-publish answer and is never retried. Any other failure of a batch that carried
+     // them is retried ONCE without them (the batch is one transaction, so nothing of the first attempt remains): the ordinary publish must survive, and the binder attaches the rows later.
+     if(!planned?.statements||error?.code==='published_epg_fence'||error?.code==='published_epg_conflict')throw error;
+     attachment={...attachment,fallback:true};
+     await commitPublish(db,{...stage,owner,epgFence:options.epgFence??null},claim,authority,spec.expected,now,ttl);
+    }
+   }
   }catch(error){
    if(error?.code==='published_epg_fence'){
     const committed=await one(db,'SELECT 1 AS ok FROM published_epg_generation WHERE programme_run_id=?',[spec.replace?spec.stageId:stage.target]);
@@ -504,7 +834,8 @@ async function stageCommit(db,spec,options){
    throw error;
   }
  }
- return readAuthority(db);
+ const after=await readAuthority(db);
+ return {...after,...(attachment?{attachment}:{}),...(refsReason?{refsReason}:{})};
 }
 
 // ADR 0185. The EPG checkpoint marker is `d1` when the checkpoint rows are the authority of `stage=complete`. Only then the certificate also requires the checkpoint
@@ -602,10 +933,11 @@ export async function publishGeneration(env,input,options={}){
   if(phase==='published'&&authority.programmeRunId===programmeRunId&&await pausePresent(db)&&!await certPresent(db))await db.batch([db.prepare(PAUSE_CLEAR_SQL).bind(programmeRunId)]);
   return {programmeRunId,phase,replay:true,pointed:authority.programmeRunId===programmeRunId,authoritative:true};
  }
- const logical=logicalRows(programme,watchlist,programmeText,watchlistText);
- const authority=await stageCommit(db,{stageId:programmeRunId,target:programmeRunId,phase,sha,publishedAt:input.publishedAt??programme?.updatedAt??null,expected:input.expectedProgrammeRunId??null,madridRunKey:/^\d{4}-\d{2}-\d{2}$/.test(input.madridRunKey||'')?input.madridRunKey:null,logical},options);
+ const refsRequested=sourceRefsRequested(env);
+ const logical=logicalRows(programme,watchlist,programmeText,watchlistText,refsRequested);
+ const authority=await stageCommit(db,{refsRequested,stageId:programmeRunId,target:programmeRunId,phase,sha,publishedAt:input.publishedAt??programme?.updatedAt??null,expected:input.expectedProgrammeRunId??null,madridRunKey:/^\d{4}-\d{2}-\d{2}$/.test(input.madridRunKey||'')?input.madridRunKey:null,logical},options);
  if(phase==='published'&&authority.programmeRunId!==programmeRunId)throw failed('published_epg_fence');
- return {programmeRunId,phase,replay:false,pointed:phase==='published',authoritative:true,generation:authority.generation};
+ return {programmeRunId,phase,replay:false,pointed:phase==='published',authoritative:true,generation:authority.generation,...(authority.attachment?{attachment:authority.attachment}:{}),...(authority.refsReason?{refsReason:authority.refsReason}:{})};
 }
 
 async function replacePart(env,target,kind,programme,watchlist,options){
@@ -626,11 +958,14 @@ async function replacePart(env,target,kind,programme,watchlist,options){
  const generation=await one(db,'SELECT phase FROM published_epg_generation WHERE programme_run_id=?',[target]);
  if(!generation)throw failed('published_epg_unavailable');
  const sha=await digest(generation.phase+'\n'+programmeText+'\n'+watchlistText);
- const logical=logicalRows(storedProgramme,storedWatchlist,programmeText,watchlistText);
+ // AIR-846 (review P2): the same-run replacement is inert for the typed references. It deletes and re-inserts the run's show rows from the document, so it never derives a reference for a run that
+ // was published without one (no backfill, ADR 0248 decision 12); a replaced generation reads as reference-less until the next normal publication.
+ const refsRequested=false;
+ const logical=logicalRows(storedProgramme,storedWatchlist,programmeText,watchlistText,refsRequested);
  if(kind==='watchlist'){logical.members=logical.members.filter(member=>member.kind==='watchlist');logical.shows=[];logical.documents=logical.documents.filter(row=>row.docKind==='watchlist');}
  else{logical.members=logical.members.filter(member=>member.kind==='programme');logical.documents=logical.documents.filter(row=>row.docKind==='programme');}
  try{
-  await stageCommit(db,{stageId,target,phase:generation.phase,sha,publishedAt:null,replace:kind,expectedGeneration,logical},{...options,owner:options.owner||crypto.randomUUID()});
+  await stageCommit(db,{refsRequested,stageId,target,phase:generation.phase,sha,publishedAt:null,replace:kind,expectedGeneration,logical},{...options,owner:options.owner||crypto.randomUUID()});
  }catch(error){
   if(error?.code==='published_epg_fence'||error?.code==='published_epg_lease')return false;
   throw error;

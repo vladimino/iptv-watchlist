@@ -1,15 +1,6 @@
-// AIR-668: a local record of the content a full `--suite all` run passed on, so the pre-push hook does not run the same suite again on the same code.
-//
-// The pre-PR rule asks for `npm run test:all` on the final checkout, and the pre-push hook then ran the whole suite a second time on the same content
-// (25 Nov 2026, PR #1003: about 6 minutes by hand, then 9 min 40 s inside `git push`). The runner now writes the Git tree of the working tree it tested
-// (tracked and untracked files that are not ignored, the same files the suite reads) to a file in the Git directory, but only when the run passed in full
-// and the tree was the same when the run ended as when it began. The hook skips the suite when every pushed commit's tree is one of those trees, or
-// differs from one only in files that do not need the suite (the hook's own documentation-only rule). Anything else runs the suite as before, and only
-// when the checked-out content is what is being pushed.
-//
-// Fail closed everywhere: a Git error, an unreadable path list or an unknown commit counts as an executable change and as not covered.
-//
-// This is a local convenience, not evidence: like the hook itself it can be bypassed, and CI still runs the required core suite on every PR.
+// AIR-668: optional local diagnostic provenance for a full suite pass on an unchanged tree.
+// This no longer participates in pre-push. Preserve the existing tree, Node version and coverage semantics for explicit local inspection.
+// A record is not review evidence or a substitute for exact-head core CI.
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,readFileSync,rmSync,writeFileSync,renameSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -17,8 +8,8 @@ import path from 'node:path';
 
 export const RECORD_NAME='iptv-test-all-passed';
 export const RECORD_LIMIT=50;
-// The paths whose change needs the suite. .githooks/pre-push asks this module (`classify`), so the hook and the record share one rule.
-export const EXECUTABLE_PATHS=/^(src\/|scripts\/|tests\/|migrations\/|public\/|data\/|build\.mjs$|package(-lock)?\.json$|wrangler\.jsonc$|\.github\/workflows\/|\.githooks\/)/;
+// The paths whose change needs the suite. Markdown under migrations/ (the registry and the on-hold index) is documentation, not a migration: only the SQL and other files there need the suite. This classification is retained for optional local inspection of recorded coverage.
+export const EXECUTABLE_PATHS=/^(src\/|scripts\/|tests\/|migrations\/(?!.*\.md$)|public\/|data\/|build\.mjs$|package(-lock)?\.json$|wrangler\.jsonc$|\.github\/workflows\/|\.githooks\/)/;
 // The snapshot must hash the bytes on disk: no file-system monitor or untracked cache may vouch for a file.
 const SNAPSHOT_CONFIG=['-c','core.fsmonitor=false','-c','core.untrackedCache=false'];
 
@@ -109,7 +100,7 @@ export function uncoveredByWorkingTree(commits,{cwd=process.cwd(),env=process.en
  });
 }
 
-// Command line, for .githooks/pre-push:
+// Optional command line for local diagnostic inspection:
 //   classify <base> <commit>    prints "executable" or "documentation" for the change between them; any error prints "executable"
 //   check <commit>...           exit 0 and name the covering run when every commit is covered by a record, 1 otherwise
 //   worktree <commit>...        exit 0 when the working tree stands for every commit, 1 (naming the others) otherwise

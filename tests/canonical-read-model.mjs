@@ -22,6 +22,7 @@ const OPEN="UPDATE film_person_baseline SET state='loading',reference='t' WHERE 
 function database({upTo=chain.length,state='open'}={}){
  const file=path.join(root,'rm-'+(n++)+'.sqlite');
  sqlite(file,chain.slice(0,upTo).map(name=>fs.readFileSync('migrations/'+name+'.sql','utf8')).join('\n'));
+ if(upTo===chain.length)sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  if(state==='open'||state==='held')sqlite(file,OPEN);
  if(state==='held')sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1");
  if(state==='prepared')sqlite(file,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1");
@@ -68,14 +69,14 @@ const run=(file,sql)=>sqlite(file,sql);
  await film(e,'film:tmdb:3');await film(e,'film:tmdb:4');await film(e,'film:tmdb:5');
  await person(e,'person:actor/a');await person(e,'person:director/a');await person(e,'person:tmdb_actor/9');
  await mutateFilm(e,{id:'film:tmdb:1',expectedRevision:1,at:AT,film:{contractVersion:1,aliases:[{kind:'title',value:'Алиас'}]},credits:{upsert:[{personId:'person:director/a',role:'director'},{personId:'person:actor/a',role:'actor'},{personId:'person:tmdb_actor/9',role:'actor'}]}});
- run(file,"INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at) VALUES ('film:tmdb:1',1,1999,101,'[\"drama\"]','{}','t');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','t');");
+ run(file,"INSERT INTO film_metadata (film_id,schema_version,year,runtime,genres_json,payload_json,updated_at,poster,synopsis) VALUES ('film:tmdb:1',1,1999,101,'[\"drama\"]','{}','t','/poster.jpg','A synopsis.');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('film:tmdb:1','t');");
  // Redirects: 3 -> 4 -> 5, a loop 6 <-> 7 (rows written directly: the writer never makes one), and a too deep chain.
  run(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:loop:6',1,'t'),('film:loop:7',1,'t');PRAGMA foreign_keys=OFF;INSERT INTO film_redirect (from_id,to_film_id,at) VALUES ('film:tmdb:3','film:tmdb:4','t'),('film:tmdb:4','film:tmdb:5','t'),('film:loop:6','film:loop:7','t'),('film:loop:7','film:loop:6','t');");
  const result=await readFilms(e,['film:tmdb:1','film:tmdb:2','film:tmdb:3','film:loop:6','film:tmdb:404']);
  assert.equal(result.generation,2);
  const one=result.items.get('film:tmdb:1');
  assert.deepEqual([one.id,one.canonicalIdentity,one.originalTitle,one.revision,one.inWatchlist,one.redirect],['film:tmdb:1',null,'Original film:tmdb:1',2,true,null]);
- assert.deepEqual(one.metadata,{year:1999,runtime:101,genres:['drama'],url:null});
+ assert.deepEqual(one.metadata,{year:1999,runtime:101,genres:['drama'],url:null,poster:'/poster.jpg',synopsis:'A synopsis.'});
  assert.deepEqual(one.aliases,[{kind:'title',value:'Алиас'}]);
  assert.deepEqual(one.credits.map(item=>[item.personId,item.role,item.ordinal]),[['person:director/a','director',0],['person:actor/a','actor',0],['person:tmdb_actor/9','actor',1]],'credits keep role and ordinal, with role-specific person ids');
  assert.ok(one.credits.every(item=>item.name.tier==='none'),'a person with no localization has none');
@@ -249,14 +250,16 @@ const run=(file,sql)=>sqlite(file,sql);
  const file=database();
  const e=env(file);
  await person(e,'person:actor/a');await person(e,'person:director/a');await person(e,'person:tmdb_actor/9');
- await mutatePerson(e,{id:'person:actor/a',expectedRevision:1,at:AT,person:{roleId:'actor/a',contractVersion:1,aliases:[{kind:'name',value:'Original Name'}],externalIds:[{scheme:'tmdb',value:'9',trusted:true}]}});
+ // AIR-755: the director record of the same native key joins this holder and revises it, so the holder is at revision 2 here.
+ await mutatePerson(e,{id:'person:actor/a',expectedRevision:2,at:AT,person:{roleId:'actor/a',contractVersion:1,aliases:[{kind:'name',value:'Original Name'}],externalIds:[{scheme:'tmdb',value:'9',trusted:true}]}});
  await film(e,'film:tmdb:1');await film(e,'film:tmdb:2');
  for(const [id,rev] of [['film:tmdb:1',1],['film:tmdb:2',1]])await mutateFilm(e,{id,expectedRevision:rev,at:AT,film:{contractVersion:1},credits:{upsert:[{personId:'person:actor/a',role:'actor'},{personId:'person:director/a',role:'director'}]}});
  await auto(e,'film','film:tmdb:1','Фильм один',2);
- await auto(e,'person','person:actor/a','Имя',2);
+ // AIR-755: credit writes revise the credited holder, so its revision is read, not assumed.
+ await auto(e,'person','person:actor/a','Имя',Number(rows(file,"SELECT revision FROM canonical_revision WHERE kind='person' AND id='person:actor/a'")[0].revision));
  const result=await readPersons(e,['person:actor/a','person:director/a','person:tmdb_actor/9','person:actor/none']);
  const a=result.items.get('person:actor/a');
- assert.deepEqual([a.role,a.source,a.revision,a.name.value],['actor','letterboxd',3,'Имя']);
+ assert.deepEqual([a.role,a.source,a.name.value],['actor','letterboxd','Имя']);assert.equal(a.revision,Number(rows(file,"SELECT revision FROM canonical_revision WHERE kind='person' AND id='person:actor/a'")[0].revision),'the read model reports the stored revision (credit writes and the shadow revise the holder, AIR-755)');
  assert.deepEqual(a.aliases,[{kind:'name',value:'Original Name'}]);
  assert.deepEqual(a.externalIds,[{scheme:'tmdb',value:'9',trusted:true,conflicting:false}]);
  assert.deepEqual(a.filmography.map(item=>[item.filmId,item.role,item.title.tier]),[['film:tmdb:1','actor','automatic'],['film:tmdb:2','actor','none']]);
@@ -309,13 +312,17 @@ const run=(file,sql)=>sqlite(file,sql);
  assert.equal(e3.DB.calls.batches,0,'a read issues no batch');
 }
 
-// 7. Static: inactive. Not imported by any source file, not bundled, no route names it; the existing readers are unchanged.
+// 7. Static: no source file imports it except the dark readers (AIR-809, AIR-833, AIR-879). The Worker bundle carries it once. Events presentation and a new Started mark both call the one helper `canonicalDisplayTitles`, which is the only line that names `CanonicalReadModel.displayTitles`.
 {
  const importers=[];
  const walk=dir=>{for(const entry of fs.readdirSync(dir,{withFileTypes:true})){const full=path.join(dir,entry.name);if(entry.isDirectory())walk(full);else if(/\.(js|mjs)$/.test(entry.name)&&fs.readFileSync(full,'utf8').includes('canonical-read-model'))importers.push(full);}};
  walk('src');
- assert.deepEqual(importers,[],'no source file imports or names the read model');
- for(const file of ['build.mjs','package.json','wrangler.jsonc','wrangler.toml'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-read-model'),file+' does not bundle it');
+ assert.deepEqual(importers,['src/film-detail-route.js','src/film-search-reader.js','src/prediction-model-input.js','src/ratings-film-labels.js'],'only the dark detail route contract (AIR-879), the dark unrouted Film search reader (AIR-809), the dormant prediction model-input adapter (AIR-833) and the Ratings bridge (AIR-939) import the read model, for the shared canonical identity and display-title resolution');
+ for(const file of ['package.json','wrangler.jsonc','wrangler.toml'])if(fs.existsSync(file))assert.ok(!fs.readFileSync(file,'utf8').includes('canonical-read-model'),file+' does not bundle it');
+ assert.equal(fs.readFileSync('build.mjs','utf8').split("scopedImports('src/canonical-read-model.js','CanonicalReadModel'").length,2,'build.mjs scopes it exactly once (AIR-721: the shared display-title responsibility of the Events titles)');
+ const consumers=fs.readFileSync('src/worker.js','utf8').split('\n').filter(line=>/CanonicalReadModel\./.test(line));
+ assert.equal(consumers.length,1,'the Worker names the bundled read model in exactly one place');
+ assert.match(consumers[0],/CanonicalReadModel\.displayTitles\(env,ids\)/,'and only for display titles, shared by Events presentation and Started');
  const module=fs.readFileSync('src/canonical-read-model.js','utf8');
  assert.ok(!/\b(INSERT|UPDATE|DELETE)\b\s+(INTO|FROM)?\s*\w/.test(module.replace(/\/\/.*$/gm,'')),'the read model contains no write statement');
  assert.ok(!/R2|fetch\(|env\.[A-Z0-9_]+BUCKET/.test(module.replace(/\/\/.*$/gm,'')),'and no R2 or network access');

@@ -24,13 +24,14 @@ assert(orderOf('id="movies"')<orderOf('id="empty"'),'the grid comes before its e
 assert(orderOf('id="empty"')<orderOf('id="finds"'),'the finds section follows the grid and its empty state');
 assert(orderOf('id="finds"')<orderOf('class="status-footer"'),'the finds section stays inside the results column above the footer');
 assert.match(html.slice(orderOf('id="finds"'),orderOf('class="status-footer"')),/<\/section>\s*<\/section>\s*<section id="film-screen"/,'the finds section is the last block of the results column (the film and events columns follow it in the workspace)');
-assert.equal((app.match(/fetchUserRead\('\/api\/catalog\/available'[,)]/g)||[]).length,1,'the section reads the catalog route once');
+assert.equal((app.match(/fetchUserRead\(catalogAvailableUrl\(\)/g)||[]).length,1,'the section reads the catalog route once, with the page filter query');
+assert.equal((app.match(/fetchUserRead\(enrichmentViewUrl\(\)/g)||[]).length,1,'the view GET uses the same page filter query as Finds');
 assert.match(app,/done\.push\(await loadEnrichment\(\{quiet\}\)\);\n\s+done\.push\(await loadCatalog\(\)\);/,'the catalog refreshes with the other live loaders, after the view (AIR-586: one large read at a time)');
 assert.doesNotMatch(app,/finds-card[^`]*film-open/,'a find never opens the watchlist film route');
 
 const nodes={'#finds':{hidden:true},'#finds-cards':{innerHTML:''},'#finds-caption':{textContent:''}};
-const ui=vm.createContext({Date,Intl,Set,Map,console,setTimeout,clearTimeout,document:{querySelector:selector=>nodes[selector]||null,querySelectorAll:()=>[]}});
-vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability'),ui);
+const ui=vm.createContext({Date,Intl,URL,URLSearchParams,Set,Map,console,setTimeout,clearTimeout,document:{querySelector:selector=>nodes[selector]||null,querySelectorAll:()=>[]}});
+vm.runInContext(scoped('src/domain/film-availability.js','FilmAvailability')+'\n'+scoped('src/domain/film-search.js','FilmSearch'),ui);
 vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
 vm.runInContext(`viewClock=${now}`,ui);
 ui.now=now;
@@ -50,6 +51,21 @@ assert.equal(run('findsEligible(input,now)',film('tmdb_5',5,'Без уверен
 assert.equal(run('findsEligible(input,now)',film('tmdb_6',6,'Устаревший',4.5,.9,'high',[show(-10)],{prediction:{stale:true}})),false,'stale prediction is not shown');
 assert.equal(run('findsEligible(input,now)',{...strong,prediction:null}),false,'no prediction');
 assert.equal(run('findsEligible(input,now)',film('tmdb_7',7,'Граница',4,.7,'medium',[show(-10)])),true,'4.0 and 0.70 are inclusive');
+assert.match(app,/function catalogPageStrong\(/);
+assert.match(app,/if\(!catalogPageStrong\(film\.prediction\)\)return false/);
+assert.doesNotMatch(app.slice(app.indexOf('function findsEligible'),app.indexOf('function franchiseKey')),/findsStrong/,'Finds paint uses the GET model-confidence floor, not findsStrong');
+{
+ const coverage={mechanicsAsserted:0,mechanicsSupported:0,keyApplicable:0,keyConcrete:0,keySupported:0,keyUnknown:0,keyNotApplicable:0,genrePresent:0,genreSupported:0};
+ const hash='ab'.repeat(32);
+ const legacy={assessmentVersion:1,level:'low',status:'legacy',reasonCodes:['legacy_no_evidence'],coverage,fingerprintHash:hash};
+ const admitted=film('tmdb_11134',11134,'Допущен GET',4.5,.8,'high',[show(-10)],{year:1985,genres:['боевик'],prediction:{confidenceAssessment:legacy,fingerprintHash:hash}});
+ assert.equal(run('findsStrong(input.prediction)',admitted),false,'Similar still treats a legacy assessment as low');
+ assert.equal(run('catalogPageStrong(input.prediction)',admitted),true,'the GET floor keeps the model high');
+ assert.equal(run('findsEligible(input,now)',admitted),true,'a 200 catalog film with a legacy assessment still paints');
+ const nulled=film('tmdb_31606',31606,'Assessment null',4.4,.75,'high',[show(-8)],{year:1990,genres:['Боевик'],prediction:{confidenceAssessment:null,fingerprintHash:hash}});
+ assert.equal(run('findsStrong(input.prediction)',nulled),false,'a present null assessment is low for Similar');
+ assert.equal(run('findsEligible(input,now)',nulled),true,'a present null assessment does not hide a GET film');
+}
 
 // Real shows inside the window only; the client re-derives them from start and end with its own clock.
 assert.equal(run('findsEligible(input,now)',film('tmdb_8',8,'Истёк',4.5,.9,'high',[show(-72)])),false,'a start exactly 72 hours ago has expired');
@@ -147,6 +163,8 @@ assert.equal((card.match(/<a /g)||[]).length,2,'the internal title link and the 
   assert.doesNotMatch(html,/evil|javascript|onmouseover|themoviedb\.org/,'the untrusted value is not shown');
  }
  // Identity matrix: only canonicalIdentity exactly `tmdb:<n>` agreeing with a positive-integer tmdbId earns the redirect.
+ // A Film admitted on the TMDB movie alone has that identity and no stored Letterboxd URL; the icon is still the browser redirect and nothing is persisted.
+ assert.deepEqual(target({id:'tmdb_71',tmdbId:'71',title:'Only TMDB',canonicalIdentity:'tmdb:71'},{catalog:true}),{href:'https://letterboxd.com/tmdb/71',kind:'tmdb-redirect'});
  assert.deepEqual(target(rich,{catalog:true}),{href:'https://letterboxd.com/tmdb/71',kind:'tmdb-redirect'});
  assert.deepEqual(target({...rich,tmdbId:71},{catalog:true}),{href:'https://letterboxd.com/tmdb/71',kind:'tmdb-redirect'},'an integer tmdbId is the same id');
  assert.equal(target(rich),null,'the redirect is for catalog-only cards only: no fallback by default');
@@ -271,5 +289,25 @@ assert.equal(await run('loadCatalog()',null),true);
 assert.equal(userReads,2,'one bounded retry');
 assert.equal(shown(),5);
 assert.match(app,/else updateSourceInfo\(\);\n\s+renderFinds\(\);/,'every programme refresh re-evaluates the section');
-assert.match(app,/findsSource=\{\.\.\.findsSource,error:true\};\n\s+renderFinds\(\);/,'a failed catalog refresh re-evaluates the section');
+assert.match(app,/findsSource=\{\.\.\.findsSource,error:true\};\n\s+catalogFilterKey=wanted;\n\s+renderFinds\(\);/,'a failed catalog refresh re-evaluates the section');
+{
+ const coverage={mechanicsAsserted:0,mechanicsSupported:0,keyApplicable:0,keyConcrete:0,keySupported:0,keyUnknown:0,keyNotApplicable:0,genrePresent:0,genreSupported:0};
+ const hash='ab'.repeat(32);
+ const legacy={assessmentVersion:1,level:'low',status:'legacy',reasonCodes:['legacy_no_evidence'],coverage,fingerprintHash:hash};
+ const pageFilm=(id,tmdb,title,year,offset)=>({
+  ...film(id,tmdb,title,4.5,.8,'high',[show(offset,'Первый')],{year,genres:['боевик'],prediction:{confidenceAssessment:legacy,fingerprintHash:hash}}),
+  availability:{state:'available',label:'Доступно',appearsAt:null,appearsAtKnown:null,appearsAtEstimated:null,archiveUntil:now+62*hour,onAir:false}
+ });
+ const page=[pageFilm('tmdb_11134',11134,'Один',1985,-10),pageFilm('tmdb_31606',31606,'Два',1990,-8),pageFilm('tmdb_10753',10753,'Три',1999,-6)];
+ const runId='933bc87b-1111-4111-8111-111111111111';
+ vm.runInContext("films=[];enrichment={profile:null,films:{}};state.sort='personal';state.sortExplicit=true;state.genres=new Set(['Боевик']);state.from=1985;state.to=1999;state.channels=new Set(['Первый']);state.startedOnly=false;state.viewing='any';state.minActualRating=null;",ui);
+ vm.runInContext(`report={runId:${JSON.stringify(runId)},films:[]};findsSource={films:${JSON.stringify(page)},programmeRunId:${JSON.stringify(runId)},generatedAt:null,ready:true,error:false,watchedMarkEnabled:true,personReader:{mode:'legacy',generation:1}};`,ui);
+ assert.deepEqual(ids(run('renderFinds(now)',null)),['tmdb_11134','tmdb_31606','tmdb_10753'],'a 200 page of three GET films paints under genre Боевик, years 1985–1999, channel, sort=personal, personReader legacy');
+ assert.equal(nodes['#finds'].hidden,false);
+ assert.equal((nodes['#finds-cards'].innerHTML.match(/class="finds-card"/g)||[]).length,3);
+ assert.equal(page.length<=5,true,'FINDS_LIMIT is not why three films vanish');
+ vm.runInContext('state.startedOnly=true;renderFinds(now)',ui);
+ assert.equal(nodes['#finds'].hidden,true,'started=1 still hides Finds');
+ assert.equal((nodes['#finds-cards'].innerHTML.match(/class="finds-card"/g)||[]).length,0);
+}
 console.log('Finds: thresholds, window, watchlist and watched exclusions, ranking, limit, no filler, dedupe, franchise, airing, NEW card, hidden empty section and generation freshness passed');

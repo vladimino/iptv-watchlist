@@ -28,8 +28,8 @@ const READER=[
  ['the admission names the typed id',"if(admission&&String(admission.tmdb)!==tmdbId)throw failed('canonical_read_unavailable');",''],
  ['the marker is re-read after the reads',"if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;","return result;"],
  ['the generation is compared',"||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;",")throw failed('film_person_generation_moved');\n return result;"],
- ['a typed read error keeps its code',"if(error?.code)throw error;\n  throw failed('canonical_read_unavailable',error);\n }\n const again=await readAuthority(env);\n if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;","throw failed('canonical_read_unavailable',error);\n }\n const again=await readAuthority(env);\n if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;"],
- ['an untyped read error fails closed',"throw failed('canonical_read_unavailable',error);\n }\n const again=await readAuthority(env);\n if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;","throw error;\n }\n const again=await readAuthority(env);\n if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;"],
+ ['a typed read error keeps its code',"if(error?.code)throw error;\n  throw failed('canonical_read_unavailable',error);\n }\n const again=await readServedMarker(env);\n if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;","throw failed('canonical_read_unavailable',error);\n }\n const again=await readServedMarker(env);\n if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;"],
+ ['an untyped read error fails closed',"throw failed('canonical_read_unavailable',error);\n }\n const again=await readServedMarker(env);\n if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;","throw error;\n }\n const again=await readServedMarker(env);\n if(again.state!=='open'||again.generation!==gate.generation)throw failed('film_person_generation_moved');\n return result;"],
 ];
 const CATALOG_D1=[
  ['a retired view is decided before the gate',"if(request.method==='GET'&&D1_RETIRED_VIEW.test(url.pathname.slice('/api/d1/'.length)))return d1RetiredViewResponse();","if(false)return d1RetiredViewResponse();"],
@@ -44,14 +44,14 @@ const CATALOG_D1=[
  ['a moved marker is a 503',"||code==='film_person_generation_moved')return json","||false)return json"],
  ['status carries the flag',"json(await d1Status(env.DB,authoritative,gate))","json(await d1Status(env.DB,false,gate))"],
  ['status carries the marker state and generation',"gate?{state:gate.state,generation:gate.generation}:null","null"],
- ['identity carries the flag',"d1PersonIdentity(env.DB,'person:'+key,authoritative)","d1PersonIdentity(env.DB,'person:'+key)"],
+ ['identity carries the flag',"d1PersonIdentity(env.DB,'person:'+key,authoritative,env,false,request)","d1PersonIdentity(env.DB,'person:'+key,env,false,request)"],
  ['bounded identity carries the flag',"limitations,true,authoritative)","limitations,true)"],
  ['unbounded identity carries the flag',"limitations,false,authoritative)","limitations,false)"],
  ['the gate runs before any read',"let response=await catalogD1Dispatch(request,env,url,authoritative,first);","let response=await catalogD1Dispatch(request,env,url,false,null);"],
  ['the marker is re-read after the reads',"if(first){\n  // The marker is read again","if(false){\n  // The marker is read again"],
  ['the re-read compares the generation',"||again.generation!==first.generation)","||false)"],
  ['a failed re-read refuses',"}catch(error){return refuse(error);}\n }\n return response;","}catch(error){}\n }\n return response;"],
- ['the re-read follows the overlay',"response=await OwnerReview.overlayCatalogResponse(env,response);\n if(first){","response=await OwnerReview.overlayCatalogResponse(env,response);\n if(first&&false){"],
+ ['the re-read follows the overlay'," }\n if(first){\n  // The marker is read again"," }\n if(false){\n  // The marker is read again"],
 ];
 const WORKER=[
  ['open reads D1, not R2',"if(gate.state==='open')return CanonicalCatalogReader.catalogCanonicalFilmFromD1(env,tmdbId);",''],

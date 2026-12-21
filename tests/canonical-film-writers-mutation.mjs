@@ -12,15 +12,15 @@ import {pathToFileURL} from 'node:url';
 const SOURCE='src/canonical-film-writers.js';
 const source=fs.readFileSync(SOURCE,'utf8');
 const MUTANTS=[
- ['the marker gate is skipped',"const tail=fenced.receiptTail(input.receiptMark,{kind:'film',id});\n const gate=fenced.bindProducerFence(env,assertWritable(await readWriterGate(env)));","const tail=fenced.receiptTail(input.receiptMark,{kind:'film',id});\n const gate={generation:2};",'1'],
+ ['the marker gate is skipped',"  if(!ok)throw failed('film_person_invalid');\n }\n const gate=fenced.bindProducerFence(env,assertWritable(await readWriterGate(env)));","  if(!ok)throw failed('film_person_invalid');\n }\n const gate={generation:2};",'1'],
  ['the caller revision is ignored',"const entities=[{kind:'film',id,expected}];\n const statements=fenced.head(gate,entities);","const entities=[{kind:'film',id,expected:snapshot.revision}];\n const statements=fenced.head(gate,entities);",'2'],
  ['a replay opens a batch',"if(plan.noop)return {id,revision:snapshot.revision,written:false","if(false)return {id,revision:snapshot.revision,written:false",'2'],
  ['a blank title overwrites',"if(!blank(filmIn.originalTitle)){","if(filmIn.originalTitle!==undefined&&filmIn.originalTitle!==null){",'6'],
- ['a reviewed or owner identity row does not hold the title',"else if(strong(identityDim)&&!incomingOwner)skipped.push({field:'originalTitle'","else if(false)skipped.push({field:'originalTitle'",'6'],
- ['an untrusted source overwrites the title',"else if(rank(source)<0)skipped.push({field:'originalTitle'","else if(false)skipped.push({field:'originalTitle'",'7'],
- ['a lower source overwrites the title',"else if(rank(source)<rank(titleSourceOf(identityDim)))skipped.push","else if(false)skipped.push",'7'],
- ['an equal source cannot overwrite',"else if(rank(source)<rank(titleSourceOf(identityDim)))skipped.push","else if(rank(source)<=rank(titleSourceOf(identityDim)))skipped.push",'7b'],
- ['the title rank is read from identity.source',"else if(rank(source)<rank(titleSourceOf(identityDim)))skipped.push","else if(rank(source)<rank(identityDim?.source))skipped.push",'7'],
+ ['a reviewed or owner identity row does not hold the title',"if(strong(identityDim)&&!incomingOwner)return identityDim.authority==='owner'?'owner_kept':'reviewed_kept';","if(false)return identityDim.authority==='owner'?'owner_kept':'reviewed_kept';",'6'],
+ ['an untrusted source overwrites the title',"if(rank(source)<0)return 'untrusted_source';","if(false)return 'untrusted_source';",'7'],
+ ['a lower source overwrites the title',"if(rank(source)<rank(currentSource))return 'lower_precedence';","if(false)return 'lower_precedence';",'7'],
+ ['an equal source cannot overwrite',"if(rank(source)<rank(currentSource))return 'lower_precedence';","if(rank(source)<=rank(currentSource))return 'lower_precedence';",'7b'],
+ ['the title rank is read from identity.source',"if(rank(source)<rank(currentSource))return 'lower_precedence';","if(rank(source)<rank(identityDim?.source))return 'lower_precedence';",'7'],
  ['a bare owner name ranks as the owner',"(filmIn.source!=='owner'||filmIn.authority==='owner')","true",'7b'],
  ['the title provenance replaces the other keys',"provenance_json=json_set(COALESCE(provenance_json,'{}'),'$.titleSource',json(?))","provenance_json=json_object('titleSource',json(?))",'2'],
  ['a dimension write drops the stored provenance keys',"provenance:{...kept,...rest}","provenance:{...rest}",'2'],
@@ -36,8 +36,8 @@ const MUTANTS=[
  ['an older observation is written',"if(row&&!(observedAt>row.observed_at)){","if(false){",'8'],
  ['a reserved source is accepted',"||RESERVED.has(item.source)||seen.has(item.source)","||seen.has(item.source)",'8'],
  ['the effective localization is not materialised',"if(effective.tier==='automatic'){","if(false){",'8'],
- ['a mint is not asserted absent inside the batch',"if(mint!==null)statements.push([fenced.assertSql(\"NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id=? AND trusted=1 AND conflicting=0))\"),[mint,id]]);","",'13'],
- ['a mint tolerates any row of its own Film',"AND NOT (film_id=? AND trusted=1 AND conflicting=0))\"),[mint,id]]);","AND film_id<>?)\"),[mint,id]]);",'13'],
+ ['a missing Film is not pre-checked',"if(!snapshot.film)throw failed('film_person_precondition');\n","",'13'],
+ ['a missing Film is not asserted inside the batch',"statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?)'),[id]]);","",'13'],
 ];
 for(const [name,from] of MUTANTS)assert.equal(source.split(from).length,2,'the mutation text of "'+name+'" must occur exactly once in '+SOURCE);
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'film-writers-mutants-'));

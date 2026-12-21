@@ -1,6 +1,7 @@
 # ADR 0105: A personal Letterboxd import matches against a live catalog read, finds missing films by a bounded TMDB search and admits them as inferred
 
 **Status:** Accepted  
+**Partially superseded by ADR 0241:** [ADR 0241](0241-one-film-admission-commits-verified-identity-typed-external-id-state-and-evidence.md) (Accepted 2026-12-05, option A; [Approval source](https://github.com/vladimino/iptv-watchlist/pull/1248#issuecomment-7440361981)): only the trusted-claim and pre-canonical link effects; inferred pairs remain candidates and existing marks and evidence are preserved. The original decision and its unaffected scope remain historical and binding; the accepted target takes effect through its gated delivery, not by this reference alone.  
 **Original decision date:** 2026-11-08 (owner GO for stage B2 on the AIR-388 card, Madrid)  
 **Recorded at:** 2026-11-08  
 **Approval source:** the owner's stage B2 GO comment on the [AIR-388 card](https://trello.com/c/fFvwYLjM#comment-6af09f1feb452738c7b5256d) (2026-11-08 16:11 UTC) after [PR #433](https://github.com/vladimino/iptv-watchlist/pull/433): one bounded read-only read of the live catalog and links, a bounded read-only TMDB search of at most 1,500 requests at no more than 4 per second, the implementation, and a recount. This is a decision about code and contracts. It is **not** authorization for a production validate, commit, Film admission, ratings write or mass import, nor for a Task, flag, migration, Access change or cutover. Each of those needs its own approved bounded plan.  

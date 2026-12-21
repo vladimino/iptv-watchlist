@@ -287,9 +287,23 @@ async function gpSearch() {
   gpPaint();
   return result;
 }
+function groupTrustedTmdbFromDetail(body) {
+  const claims = body && body.verdict && Array.isArray(body.verdict.claims) ? body.verdict.claims : [];
+  const found = claims.find(entry => entry && entry.scheme === 'tmdb' && /^[1-9]\d{0,11}$/.test(String(entry.value)));
+  return found ? String(found.value) : '';
+}
 // A chosen catalogue Film becomes the anchor: its TRUSTED tmdb id goes through the unchanged group-preview (D1 proof), never a title or hint.
-async function gpPick(tmdbId) {
+async function gpPick(token) {
   if (gpLive.busy) return null;
+  let tmdbId = token;
+  if (!/^[1-9]\d{0,11}$/.test(String(token || ''))) {
+    const detail = await groupGetUrl('/api/admin/film-id/' + encodeURIComponent(token));
+    tmdbId = detail.ok ? groupTrustedTmdbFromDetail(detail.body) : '';
+    if (!tmdbId) {
+      gpError(groupValidationText('no_tmdb'));
+      return null;
+    }
+  }
   gpEl('group-tmdb').value = tmdbId;
   const result = await gpPreview(false);
   const heading = gpEl('group-step2');

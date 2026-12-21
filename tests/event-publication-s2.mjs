@@ -26,7 +26,8 @@ process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{}}
 const sqlite=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});if(r.status!==0)throw new Error(r.stderr);};
 const rows=(file,text)=>{const r=sqliteSync(['-json','-bail',file],{input:text+';',encoding:'utf8'});if(r.status!==0)throw new Error(r.stderr);const o=r.stdout.trim();return o?JSON.parse(o):[];};
 const template=path.join(root,'template.sqlite');
-sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+// Leftover 0057 drain assertions read pub_mode and event_publication. AIR-800 drops them at 0087; that DROP is proven on the current chain in tests/migration-0087-event-publication-split-retirement.mjs and tests/d1-migration-window-v86.mjs.
+sqlite(template,fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=86).sort().map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
 const T='2026-11-26T10:00:00.000Z',HOUR=3600000;
 let n=0;
 function world(){
@@ -86,13 +87,13 @@ const pubRow=(file,id)=>rows(file,"SELECT seq,type,occurred_at,payload_key FROM 
 const pubObject=id=>objects.get('events/pub/'+id+'.json')?.body;
 const legacyObject=id=>[...objects.keys()].some(key=>key.startsWith('events/items/')&&key.endsWith('-'+id+'.json'));
 
-// ---- catalog enrichment tick: the real drain admits the mode, deliverTicks owes it until the index row reads back ----
+// ---- catalog enrichment tick (AIR-927): the real drain writes diagnostics only; no mode is admitted and nothing is published ----
 const res=(status,body='')=>({status,ok:status>=200&&status<300,headers:{get:()=>null},text:async()=>body,body:null});
 const mockStep=()=>({do:async(name,fn)=>fn(),waitForEvent:async()=>{throw new Error('timeout');},sleep:async()=>{}});
 async function tickWorld(flag){
  objects.clear();
  const file=world();
- sqlite(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`);
+ sqlite(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,1,1,'${T}');`);
  const env={DB:withFaults(d1Standin(file)),BUCKET:bucket,CATALOG_ENRICHMENT_WORKFLOW:{create:async()=>{},get:async()=>({sendEvent:async()=>{}})}};
  if(flag)env.EVENTS_PUBLICATION=flag;
  let tick=0;const clock=()=>new Date(Date.parse(T)+(tick++)*1000).toISOString();
@@ -100,79 +101,19 @@ async function tickWorld(flag){
  return {file,env,out};
 }
 const tickState=file=>rows(file,'SELECT tick_id,state,pub_mode,delivered_at,delivery_attempts FROM catalog_enrichment_tick ORDER BY tick_id')[0];
-const delivery=(env,ms)=>S.deliverTicks(env,{nowMs:Date.parse(T)+ms});
-{
- // R2 put failure: the first delivery inside the Workflow fails, the frozen mode stays 2 and nothing is indexed or acknowledged.
- failPuts=1;
- const {file,env,out}=await tickWorld('on');
+// AIR-927: the tick no longer carries or publishes a mode. Whatever the flag says, and whatever a failing R2 or D1 does, a real run writes a diagnostic tick and NO payload, index row or Event for it.
+for(const [flag,fault] of [['on',null],['off',null],['on','put'],['on','insert']]){
+ failPuts=fault==='put'?3:0;failInserts=fault==='insert'?3:0;
+ const {file,env,out}=await tickWorld(flag);
+ failPuts=0;failInserts=0;
  assert.equal(out.stop,'idle');
- let tick=tickState(file);
- assert.equal(tick.pub_mode,2,'the mode is frozen on the row when the tick starts');
- assert.equal(tick.delivered_at,null,'a failed put is not acknowledged');
- assert.equal(pubObject('ce-00000001-0'),undefined);assert.equal(pubRow(file,'ce-00000001-0'),undefined,'no index row without the payload');
- // The flag is turned off before the retry: the frozen row still delivers as pub 2.
- env.EVENTS_PUBLICATION='off';
- // D1 insert failure after the payload is stored: the row stays owed, the payload is kept.
- failInserts=1;
- let stats=await delivery(env,3*HOUR);
- assert.deepEqual([stats.delivered,stats.failed],[0,1]);
- tick=tickState(file);
- assert.equal(tick.delivered_at,null,'an insert failure leaves the tick owed');
- assert.equal(pubObject('ce-00000001-0').pub,2);assert.equal(pubRow(file,'ce-00000001-0'),undefined);
- assert.equal(legacyObject('ce-00000001-0'),false,'no legacy twin is written for a frozen row');
- // The insert now succeeds: the stored payload is read, one row is written and the tick is acknowledged.
- stats=await delivery(env,6*HOUR);
- assert.equal(stats.delivered,1);
- const first=pubRow(file,'ce-00000001-0');
- assert.equal(first.type,'catalog_enrichment');assert.equal(first.payload_key,'events/pub/ce-00000001-0.json');
- assert.equal(tickState(file).delivered_at!==null,true);
- assert.equal(first.occurred_at,pubObject('ce-00000001-0').at,'the occurrence is the stored event time');
- // Replay of a delivered tick writes nothing and keeps the seq.
- assert.equal((await delivery(env,9*HOUR)).taken,0);
- assert.equal(pubRow(file,'ce-00000001-0').seq,first.seq);
-}
-{
- // Lost reply: the put stores the object and then throws. The tick stays owed with the object kept and no index row.
- lostReplies=1;
- const {file,env}=await tickWorld('on');
- assert.ok(pubObject('ce-00000001-0'),'the payload landed although the reply was lost');
- assert.equal(tickState(file).delivered_at,null,'a lost reply is not an acknowledgement');
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0,'no index row before the retry reads the object');
- const stats=await delivery(env,3*HOUR);
- assert.equal(stats.delivered,1);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1,'one index row after the retry');
- assert.equal(tickState(file).delivered_at!==null,true);
-}
-for(const fault of ['lost_insert_reply','readback_failure','ack_failure']){
- // After the index row exists (the post-commit boundary): the delivery is not acknowledged, the durable marker stays owed, and the retry keeps the row.
- if(fault==='lost_insert_reply')lostInserts=1;
- if(fault==='readback_failure')failReadbacks=1;
- if(fault==='ack_failure')failAcks=1;
- const {file,env}=await tickWorld('on');
- const committed=rowFull(file,'ce-00000001-0');
- assert.ok(committed,fault+': the index row is committed');
- assert.equal(tickState(file).delivered_at,null,fault+': the durable marker stays owed');
- assert.equal(tickState(file).pub_mode,2);
- env.EVENTS_PUBLICATION='off';
- const stats=await delivery(env,3*HOUR);
- assert.equal(stats.delivered,1,fault);
- assert.notEqual(tickState(file).delivered_at,null);
- assert.deepEqual(rowFull(file,'ce-00000001-0'),committed,fault+': seq, occurred_at and published_at are the original ones');
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
-}
-{
- // Flag off at start with a real delivery failure: the legacy delivery is owed, then the flag goes on and the retry is still legacy.
- failPuts=3;
- const {file,env}=await tickWorld('off');
- failPuts=0;
- assert.equal(tickState(file).pub_mode,null);
- assert.equal(tickState(file).delivered_at,null,'a failed legacy delivery stays owed');
- assert.equal(legacyObject('ce-00000001-0'),false);
- env.EVENTS_PUBLICATION='on';
- assert.equal((await delivery(env,3*HOUR)).delivered,1);
- assert.equal(tickState(file).pub_mode,null,'turning the flag on never re-modes a legacy row');
- assert.equal(legacyObject('ce-00000001-0'),true);assert.equal(pubObject('ce-00000001-0'),undefined);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
+ const tick=tickState(file);
+ assert.equal(tick.state,'finished',flag+': the tick is still recorded as diagnostics');
+ assert.equal(tick.pub_mode,null,'no mode is frozen on the tick');
+ assert.equal(tick.delivered_at,null);assert.equal(tick.delivery_attempts,0,'nothing was attempted, so nothing is retried');
+ assert.equal(pubObject('ce-00000001-0'),undefined);assert.equal(legacyObject('ce-00000001-0'),false,'no R2 payload of either layout');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0,'no index row');
+ assert.equal(S.deliverTicks,undefined);
 }
 console.log('tick ok');
 
@@ -202,50 +143,46 @@ const outcome=file=>rows(file,'SELECT id,state,pub_mode,attempts,next_attempt_at
 {
  const {file,env}=await producerWorld('on');
  let row=outcome(file);
- assert.equal(row.pub_mode,2,'the pass batch froze the mode on the outcome row');
+ assert.equal(row.pub_mode,null,'AIR-799: leftover on freezes no pub_mode');
  assert.equal(row.state,'pending');
- // R2 put failure: the row moves one hour back, nothing is indexed.
- failPuts=1;
+ failPuts=3;
  let stats=await Events.drainOutcomes(env,{nowMs:T0+HOUR});
  assert.deepEqual([stats.taken,stats.delivered,stats.failed],[1,0,1]);
  row=outcome(file);assert.equal(row.state,'pending');assert.equal(row.attempts,1);
- assert.equal(pubObject(row.id),undefined);assert.equal(pubRow(file,row.id),undefined);
- // The flag goes off; a D1 insert failure after the payload leaves the row owed with the object kept.
- env.EVENTS_PUBLICATION='off';
- failInserts=1;
+ assert.equal(pubObject(row.id),undefined);assert.equal(legacyObject(row.id),false);assert.equal(pubRow(file,row.id),undefined);
+ failPuts=0;
  stats=await Events.drainOutcomes(env,{nowMs:T0+2*HOUR+60000});
- assert.deepEqual([stats.delivered,stats.failed],[0,1]);
- row=outcome(file);assert.equal(row.state,'pending');assert.equal(row.attempts,2);
- assert.equal(pubObject(row.id).pub,2);assert.equal(pubRow(file,row.id),undefined);assert.equal(legacyObject(row.id),false);
- // Recovery: the next drain reads the object, inserts one row and acknowledges.
- stats=await Events.drainOutcomes(env,{nowMs:T0+4*HOUR+120000});
  assert.deepEqual([stats.delivered,stats.failed],[1,0]);
  row=outcome(file);assert.equal(row.state,'delivered');
- const indexed=pubRow(file,row.id);
- assert.equal(indexed.type,'canonical_producer');assert.equal(indexed.payload_key,'events/pub/'+row.id+'.json');
- assert.equal(indexed.occurred_at,pubObject(row.id).at,'the occurrence does not move');
+ assert.equal(legacyObject(row.id),true);assert.equal(pubObject(row.id),undefined);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
  assert.equal((await Events.drainOutcomes(env,{nowMs:T0+8*HOUR})).taken,0,'a delivered outcome is not taken again');
- assert.equal(pubRow(file,row.id).seq,indexed.seq);
 }
-for(const fault of ['lost_put_reply','lost_insert_reply','readback_failure','ack_failure']){
+{
  const {file,env}=await producerWorld('on');
  const id=outcome(file).id;
- if(fault==='lost_put_reply')lostReplies=1;
- if(fault==='lost_insert_reply')lostInserts=1;
- if(fault==='readback_failure')failReadbacks=1;
- if(fault==='ack_failure')failAcks=1;
+ lostReplies=1;
+ const stats=await Events.drainOutcomes(env,{nowMs:T0+HOUR});
+ assert.equal(stats.delivered,1,'AIR-799: a lost items reply is recovered by the create-only retry');
+ assert.equal(outcome(file).state,'delivered');
+ assert.equal(outcome(file).pub_mode,null);
+ assert.ok(legacyObject(id),'the items payload landed although the first reply was lost');
+ assert.equal(pubObject(id),undefined);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
+}
+{
+ const {file,env}=await producerWorld('on');
+ const id=outcome(file).id;
+ failAcks=1;
  await Events.drainOutcomes(env,{nowMs:T0+HOUR});
- assert.equal(outcome(file).state,'pending',fault+': the durable marker stays owed');
- assert.equal(outcome(file).pub_mode,2);
- let committed=null;
- if(fault==='lost_put_reply'){assert.ok(pubObject(id),'the payload landed although the reply was lost');assert.equal(pubRow(file,id),undefined);}
- else{committed=rowFull(file,id);assert.ok(committed,fault+': the index row is committed');}
+ assert.equal(outcome(file).state,'pending','ack_failure: the durable marker stays owed');
+ assert.equal(outcome(file).pub_mode,null);
+ assert.ok(legacyObject(id));
  env.EVENTS_PUBLICATION='off';
  await Events.drainOutcomes(env,{nowMs:T0+3*HOUR});
- assert.equal(outcome(file).state,'delivered',fault);
- if(committed)assert.deepEqual(rowFull(file,id),committed,fault+': seq, occurred_at and published_at are the original ones');
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
- assert.equal(pubRow(file,id).occurred_at,pubObject(id).at);
+ assert.equal(outcome(file).state,'delivered');
+ assert.equal(legacyObject(id),true);assert.equal(pubObject(id),undefined);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 {
  // Flag off at the pass with a real delivery failure: the legacy outcome is owed, then the flag goes on and the retry is still legacy.
@@ -281,59 +218,42 @@ function posterWorld(flag){
 }
 {
  const {file,env}=posterWorld('on');
- // R2 put failure on the first delivery: the entry is frozen pub 2 and stays owed.
  failPuts=1;
  await Posters.run(env,{now:NOW});
  let entry=outboxEntry();
- assert.equal(entry.pub,2,'the outbox entry is admitted as pub 2 when it is written');
+ assert.equal(entry.pub,undefined,'AIR-799: leftover on freezes no pub on the poster outbox');
  assert.equal(entry.deliveredAt,null,'a failed put is not acknowledged');
- assert.equal(pubObject(POSTER_ID),undefined);assert.equal(pubRow(file,POSTER_ID),undefined);
- // The flag is turned off: the next firing still delivers the frozen entry as pub 2, and a D1 insert failure leaves it owed with the payload kept.
- env.EVENTS_PUBLICATION='off';
- failInserts=1;
+ assert.equal(pubObject(POSTER_ID),undefined);assert.equal(legacyObject(POSTER_ID),false);assert.equal(pubRow(file,POSTER_ID),undefined);
+ failPuts=0;
  await Posters.run(env,{now:NOW+HOUR});
  entry=outboxEntry();
- assert.equal(entry.deliveredAt,null,'an insert failure leaves the entry owed');
- assert.equal(pubObject(POSTER_ID).pub,2);assert.equal(pubRow(file,POSTER_ID),undefined);assert.equal(legacyObject(POSTER_ID),false);
- // Recovery: the object is read, one row is inserted and the entry is acknowledged.
- await Posters.run(env,{now:NOW+2*HOUR});
- entry=outboxEntry();
  assert.notEqual(entry.deliveredAt,null);
- const indexed=pubRow(file,POSTER_ID);
- assert.equal(indexed.type,'catalog_posters');assert.equal(indexed.payload_key,'events/pub/'+POSTER_ID+'.json');
- assert.equal(indexed.occurred_at,pubObject(POSTER_ID).at,'the occurrence does not move');
- // Replay of a delivered entry: no second row, same seq.
- await Posters.run(env,{now:NOW+3*HOUR});
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
- assert.equal(pubRow(file,POSTER_ID).seq,indexed.seq);
+ assert.equal(legacyObject(POSTER_ID),true);assert.equal(pubObject(POSTER_ID),undefined);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
+ await Posters.run(env,{now:NOW+2*HOUR});
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 {
- // Lost reply: the put stores the object and throws. The entry stays owed, the next firing indexes it once.
  const {file,env}=posterWorld('on');
  lostReplies=1;
  await Posters.run(env,{now:NOW});
- assert.ok(pubObject(POSTER_ID));assert.equal(outboxEntry().deliveredAt,null);assert.equal(pubRow(file,POSTER_ID),undefined);
+ assert.ok(legacyObject(POSTER_ID));assert.equal(pubObject(POSTER_ID),undefined);assert.equal(outboxEntry().deliveredAt,null);
  await Posters.run(env,{now:NOW+HOUR});
  assert.notEqual(outboxEntry().deliveredAt,null);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
-for(const fault of ['lost_insert_reply','readback_failure','checkpoint_ack_failure']){
- // After the index row exists: the R2 checkpoint is the durable marker. It stays owed (the acknowledgement write fails or never happens) and the retry keeps the row.
+{
  const {file,env}=posterWorld('on');
- if(fault==='lost_insert_reply')lostInserts=1;
- if(fault==='readback_failure')failReadbacks=1;
- if(fault==='checkpoint_ack_failure'){cpSkip=1;cpFail=1;}
+ cpSkip=1;cpFail=1;
  await Posters.run(env,{now:NOW});
  cpSkip=0;cpFail=0;
- const committed=rowFull(file,POSTER_ID);
- assert.ok(committed,fault+': the index row is committed');
- assert.equal(outboxEntry().deliveredAt,null,fault+': the durable checkpoint still owes the entry');
- assert.equal(outboxEntry().pub,2);
+ assert.equal(outboxEntry().deliveredAt,null,'the durable checkpoint still owes the entry');
+ assert.equal(outboxEntry().pub,undefined);
+ assert.equal(legacyObject(POSTER_ID),true);
  env.EVENTS_PUBLICATION='off';
  await Posters.run(env,{now:NOW+HOUR});
- assert.notEqual(outboxEntry().deliveredAt,null,fault);
- assert.deepEqual(rowFull(file,POSTER_ID),committed,fault+': seq, occurred_at and published_at are the original ones');
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
+ assert.notEqual(outboxEntry().deliveredAt,null);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 {
  // Flag off when the entry is written, with a real delivery failure: the legacy entry is owed, then the flag goes on and the retry is still legacy.
@@ -353,8 +273,8 @@ console.log('posters ok');
 
 // ---- taste profile: PUT /api/enrichment/profile writes the version record with the mode frozen, ensureTasteProfileEvent owes the event until the index row reads back ----
 // The R2 context has no PredictionD1 (the profile pointer is the R2 object); the D1 context is the deployed D1-owned profile path (ADR 0194).
-function makeTasteCtx(withD1){
- const ctx=vm.createContext({Response,Request,URL,URLSearchParams,AbortSignal,Date,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console,...(withD1?{PredictionD1,PredictionAux}:{})});
+function makeTasteCtx(withD1,Authority=null){
+ const ctx=vm.createContext({...(Authority?{EventAuthority:Authority}:{}),Response,Request,URL,URLSearchParams,AbortSignal,Date,Map,Set,JSON,TextEncoder,Uint8Array,crypto:webcrypto,console,...(withD1?{PredictionD1,PredictionAux}:{})});
  vm.runInContext(['src/domain/film-person.js','src/domain/profile-impact.js','src/domain/prediction-compatibility.js','src/domain/fingerprint-compatibility.js'].map(file=>fs.readFileSync(file,'utf8')).join('\n'),ctx);
  vm.runInContext(fs.readFileSync('src/event-publication.js','utf8').replace(/^export /gm,''),ctx);
  for(const file of ['src/sources.js','src/discovery.js','src/domain/prediction-confidence.js','src/enrichment.js','src/letterboxd-diary.js','src/worker.js'])vm.runInContext(fs.readFileSync(file,'utf8').replace('export default','globalThis.worker='),ctx);
@@ -376,56 +296,59 @@ function tasteWorld(flag,{d1=false}={}){
  return {file,env};
 }
 const versionRecord=()=>objects.get('enrichment/profile/versions/1.json')?.body;
+// AIR-720 S-taste / AIR-799: a leftover EVENTS_PUBLICATION=on still uses the items journal. With write admission CLOSED the R2 effect is refused; with it open the in-flight registry counts writer `journal`.
+{
+ const {installCarrier}=await import('./support/event-carrier.mjs');
+ const EventAuthority=await import('../src/event-authority.js');
+ const ctxA=makeTasteCtx(false,EventAuthority);
+ const {file,env}=tasteWorld('on');
+ const installed=installCarrier(file);assert.equal(installed.status,0,installed.stderr);
+ sqlite(file,"UPDATE event_write_admission SET closed=1,changed_at='2026-12-16T10:00:00.000Z',reason='s-taste' WHERE id=1");
+ const refused=await putProfile(env,1,ctxA);
+ assert.equal(refused.status,200);assert.equal(refused.data.publicationEvent?.recorded,false,'a closed admission leaves the event owed');
+ assert.equal(pubObject(TASTE_ID),undefined);assert.equal(legacyObject(TASTE_ID),false);
+ assert.equal(pubRow(file,TASTE_ID),undefined);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_write_inflight')[0].n,0,'a refused taste write registers nothing');
+ sqlite(file,"UPDATE event_write_admission SET closed=0,changed_at='2026-12-16T10:01:00.000Z',reason='s-taste-open' WHERE id=1");
+ let seen=null;
+ const realPut=bucket.put.bind(bucket);
+ bucket.put=async(key,body,options)=>{
+  if(String(key).startsWith('events/items/')&&String(key).endsWith('-'+TASTE_ID+'.json'))seen=rows(file,'SELECT writer FROM event_write_inflight');
+  return realPut(key,body,options);
+ };
+ let replay;
+ try{replay=await putProfile(env,1,ctxA);}
+ finally{bucket.put=realPut;}
+ assert.equal(replay.status,409);assert.equal(replay.data.code,'version_not_increasing');
+ assert.ok(legacyObject(TASTE_ID),'the event is written once the admission is open');
+ assert.equal(pubObject(TASTE_ID),undefined,'AIR-799: leftover on writes no events/pub taste payload');
+ assert.ok((seen||[]).length>=1);
+ assert.ok((seen||[]).every(row=>row.writer==='journal'),'AIR-799: leftover on taste write is registered under writer journal');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_write_inflight')[0].n,0,'the settled taste write released its token');
+}
 {
  const {file,env}=tasteWorld('on');
- // R2 put failure on the event: current.json moves, the response says the event is not recorded, nothing is indexed.
  failPuts=1;
  let r=await putProfile(env);
  assert.equal(r.status,200);assert.equal(r.data.publicationEvent?.recorded,false,'the response admits the event is owed');
- assert.equal(versionRecord().publicationMode,2,'the mode is frozen on the committed version record');
- assert.equal(pubObject(TASTE_ID),undefined);assert.equal(pubRow(file,TASTE_ID),undefined);
- // The flag goes off, then a D1 insert failure on the replay: the payload is kept, no row, still owed.
- env.EVENTS_PUBLICATION='off';
- failInserts=1;
+ assert.equal(versionRecord().publicationMode,undefined,'AIR-799: leftover on freezes no publicationMode');
+ assert.equal(pubObject(TASTE_ID),undefined);assert.equal(legacyObject(TASTE_ID),false);
+ failPuts=0;
  r=await putProfile(env);
  assert.equal(r.status,409);assert.equal(r.data.code,'version_not_increasing');
- assert.equal(pubObject(TASTE_ID).pub,2);assert.equal(pubRow(file,TASTE_ID),undefined);assert.equal(legacyObject(TASTE_ID),false);
- // Recovery: the same publication again indexes it once.
- r=await putProfile(env);
- assert.equal(r.status,409);
- const indexed=pubRow(file,TASTE_ID);
- assert.equal(indexed.type,'taste_profile');assert.equal(indexed.payload_key,'events/pub/'+TASTE_ID+'.json');
- assert.equal(indexed.occurred_at,versionRecord().updatedAt,'the occurrence is the committed version time');
- assert.equal(pubObject(TASTE_ID).at,versionRecord().updatedAt);
- await putProfile(env);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
- assert.equal(pubRow(file,TASTE_ID).seq,indexed.seq,'a replay keeps the seq');
+ assert.equal(legacyObject(TASTE_ID),true);assert.equal(pubObject(TASTE_ID),undefined);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 {
- // Lost reply: the object is stored and the put throws; the replay indexes it once.
  const {file,env}=tasteWorld('on');
  lostReplies=1;
  const r=await putProfile(env);
  assert.equal(r.data.publicationEvent?.recorded,false);
- assert.ok(pubObject(TASTE_ID));assert.equal(pubRow(file,TASTE_ID),undefined);
+ assert.ok(legacyObject(TASTE_ID));assert.equal(pubObject(TASTE_ID),undefined);
  await putProfile(env);
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
-}
-for(const fault of ['lost_insert_reply','readback_failure']){
- // After the index row exists: the replay of the same publication finds it and keeps its seq and times.
- const {file,env}=tasteWorld('on');
- if(fault==='lost_insert_reply')lostInserts=1;else failReadbacks=1;
- const r=await putProfile(env);
- assert.equal(r.data.publicationEvent?.recorded,false,fault+': the response admits the event is owed');
- const committed=rowFull(file,TASTE_ID);
- assert.ok(committed,fault+': the index row is committed');
- env.EVENTS_PUBLICATION='off';
- assert.equal((await putProfile(env)).status,409);
- assert.deepEqual(rowFull(file,TASTE_ID),committed,fault+': seq, occurred_at and published_at are the original ones');
- assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,1);
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 {
- // Flag off at publication with a real event failure: the legacy event is owed, then the flag goes on and the replay is still legacy.
  const {file,env}=tasteWorld('off');
  failPuts=3;
  const r=await putProfile(env);
@@ -439,8 +362,6 @@ for(const fault of ['lost_insert_reply','readback_failure']){
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 {
- // The D1-owned profile path (prediction authority d1): the committed D1 pointer carries the frozen mode and the expectation marker, and the same-request replay
- // rebuilds the event from it. A failed index write and its recovery never advance the profile pointer again.
  const {file,env}=tasteWorld('on',{d1:true});
  const authority=()=>rows(file,'SELECT mode,profile_generation AS generation FROM prediction_domain_authority WHERE id=1')[0];
  const head=()=>PredictionD1.openProfile(env);
@@ -450,23 +371,17 @@ for(const fault of ['lost_insert_reply','readback_failure']){
  assert.equal(r.status,200);assert.equal(r.data.publicationEvent?.recorded,false);
  let pointer=await head();
  assert.equal(pointer.mode,'d1');assert.equal(pointer.value.version,1,'the D1 pointer is current');
- assert.equal(pointer.value.publicationMode,2);assert.equal(pointer.value.tasteProfileEventExpected,true);
- assert.equal(versionRecord().publicationMode,2);
- assert.equal(pubObject(TASTE_ID),undefined);assert.equal(pubRow(file,TASTE_ID),undefined);
+ assert.equal(pointer.value.publicationMode,undefined);assert.equal(pointer.value.tasteProfileEventExpected,true);
+ assert.equal(versionRecord().publicationMode,undefined);
+ assert.equal(pubObject(TASTE_ID),undefined);assert.equal(legacyObject(TASTE_ID),false);
  const generation=authority().generation;
- env.EVENTS_PUBLICATION='off';
- failInserts=1;
+ failPuts=0;
  r=await putProfile(env,1,tasteCtxD1);
  assert.equal(r.status,409);assert.equal(r.data.code,'version_not_increasing');
- assert.equal(pubObject(TASTE_ID).pub,2,'the replay rebuilt a pub 2 event from the D1 pointer');assert.equal(pubRow(file,TASTE_ID),undefined);
- r=await putProfile(env,1,tasteCtxD1);
- assert.equal(r.status,409);
- const indexed=rowFull(file,TASTE_ID);
- assert.equal(indexed.type,'taste_profile');assert.equal(indexed.occurred_at,versionRecord().updatedAt);
+ assert.equal(legacyObject(TASTE_ID),true);assert.equal(pubObject(TASTE_ID),undefined);
  assert.equal(authority().generation,generation,'the profile pointer does not advance again');
  assert.equal((await head()).value.version,1);
  assert.equal(rows(file,'SELECT COUNT(*) AS n FROM prediction_profile')[0].n,1);
- await putProfile(env,1,tasteCtxD1);
- assert.deepEqual(rowFull(file,TASTE_ID),indexed,'a further replay keeps the row');
+ assert.equal(rows(file,'SELECT COUNT(*) AS n FROM event_publication')[0].n,0);
 }
 console.log('taste ok');

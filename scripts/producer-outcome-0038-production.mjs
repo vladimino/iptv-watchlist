@@ -16,7 +16,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createD1Adapter,D1Error} from './d1-backfill.mjs';
+import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {createPublishedBinding,migrationStatements,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {OUTCOME_TRIGGERS,readOutcomeSchema} from '../src/canonical-producer-events.js';
 import {CHAIN_BOUNDARY_MARGIN_MS} from '../src/canonical-producer-fence.js';

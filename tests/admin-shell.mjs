@@ -7,7 +7,7 @@ import {installViewIndexFixture} from './view-index-fixture.mjs';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {bundleAdmin} from '../src/admin/bundle.js';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 
 const html = fs.readFileSync('public/admin.html', 'utf8');
 const page = fs.readFileSync('public/return-home.js', 'utf8') + '\n' + fs.readFileSync('public/admin.js', 'utf8');
@@ -69,7 +69,7 @@ assert.match(css, /\.health-group-critical/);
 assert.match(bundle, /credentials:'same-origin'/);
 assert.doesNotMatch(movie, /admin-query|\/admin/);
 assert.doesNotMatch(movieHtml, /id="admin-search"|admin-query/);
-assert.match(worker, /const filmDocument=\/\^\\\/film\\\/\(\[A-Za-z0-9_-\]\{1,80\}\)\$\/\.exec\(url\.pathname\);\s*const page=url\.pathname==='\/events'\?'\/':filmDocument\?'\/':url\.pathname/);
+assert.match(worker, /const filmDocument=\/\^\\\/film\\\/\(\[\^\/\]\{1,1024\}\)\$\/\.exec\(url\.pathname\);\s*const page=url\.pathname==='\/events'\?'\/':filmDocument\?'\/':url\.pathname/);
 assert.match(worker, /\/api\/admin\//);
 assert.doesNotMatch(worker, /pathname==='\/admin'\?'\/'/);
 assert.match(worker, /request\.method==='GET'\|\|request\.method==='HEAD'\)&&url\.pathname==='\/admin\/limbo'/);
@@ -130,13 +130,73 @@ const workerContext = vm.createContext({Response, Request, Headers, URL, URLSear
   fetch: async () => {throw new Error('the Worker makes no outbound request for the admin page');}});
 for (const file of ['src/domain/film-person.js', 'src/domain/prediction-versions.js', 'src/domain/film-history.js', 'src/domain/prediction-quality.js', 'src/domain/profile-impact.js', 'src/domain/prediction-compatibility.js', 'src/domain/fingerprint-compatibility.js', 'src/domain/scored-resolution.js', 'src/domain/resolution-acceptance.js', 'src/sources.js', 'src/ratings-seed.js', 'src/discovery.js', 'src/letterboxd-facts.js', 'src/domain/prediction-confidence.js', 'src/enrichment.js', 'src/letterboxd-diary.js', 'src/filter-presets.js']) vm.runInContext(fs.readFileSync(file, 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/domain/person-name-review.js', 'utf8'), workerContext);
-vm.runInContext(scoped('src/domain/admin-query.js', 'AdminQuery'), workerContext);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js', 'utf8'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/read.js', 'utf8'), workerContext);
 vm.runInContext(scoped('src/domain/data-health.js', 'DataHealth'), workerContext);
 vm.runInContext(fs.readFileSync('src/admin/health.js', 'utf8'), workerContext);
 vm.runInContext(worker.replace('export default', 'globalThis.worker='), workerContext);
 installViewIndexFixture(workerContext);
+const foldText = value => vm.runInContext('FilmSearch.normalizeFilmSearchText(' + JSON.stringify(String(value ?? '')) + ')', workerContext);
+const filmMatchesQuery = (film, query) => {
+  const tokens = foldText(query).split(/\s+/).filter(Boolean);
+  if (!tokens.length) return true;
+  const haystack = foldText([film.title, film.titleRu, film.original, film.id].filter(Boolean).join(' '));
+  return tokens.every(token => haystack.includes(token));
+};
+const canonicalItem = film => ({
+  filmId: 'film:' + film.id,
+  title: {value: film.titleRu || film.title || film.original},
+  originalTitle: film.original || null,
+  year: film.year || null,
+  titleState: 'resolved',
+});
+workerContext.FilmSearchReader = {
+  async filmSearchResponse(_env, input = {}) {
+    const query = typeof input.q === 'string' ? input.q : '';
+    if (query.length > 200) return {http: 400, body: {contract: 'film-search/1', error: {code: 'invalid_request', reason: 'query_too_long'}}};
+    const matched = canonicalCorpus.filter(film => filmMatchesQuery(film, query));
+    const limit = Math.max(1, Math.min(25, Number(input.limit) || 25));
+    const offset = input.cursor && /^\d+$/.test(String(input.cursor)) ? Number(input.cursor) : 0;
+    const slice = matched.slice(offset, offset + limit);
+    const next = offset + slice.length < matched.length ? String(offset + slice.length) : null;
+    return {http: 200, body: {contract: 'film-search/1', items: slice.map(canonicalItem), next}};
+  },
+};
+workerContext.FilmDetailRoute = {
+  async filmDetailVerdict(env, segment, deps = {}) {
+    let raw = String(segment || '');
+    try { raw = decodeURIComponent(raw); } catch {}
+    const stored = raw.startsWith('film:') ? raw.slice(5) : raw;
+    const film = canonicalCorpus.find(item => item.id === stored);
+    if (!film) return {contract: 'film-detail/1', verdict: 'absent', reason: 'not_found', apiStatus: 404, htmlStatus: 404};
+    const filmId = 'film:' + film.id;
+    if (typeof deps.identity === 'function') await deps.identity(stored);
+    const claims = [];
+    if (film.id) claims.push({scheme: 'letterboxd', value: film.id});
+    if (film.tmdbId) claims.push({scheme: 'tmdb', value: String(film.tmdbId)});
+    return {
+      contract: 'film-detail/1',
+      verdict: 'found',
+      filmId,
+      apiStatus: 200,
+      htmlStatus: 200,
+      display: {title: {value: film.titleRu || film.title || film.original, tier: 'resolved'}, original: film.original || null},
+      claims,
+      permalink: '/film/' + encodeURIComponent(filmId),
+      sections: {metadata: {state: 'resolved'}, credits: {state: 'resolved'}},
+    };
+  },
+};
+workerContext.FilmAggregateResolver = {
+  IDENTITY_FENCE_STATEMENTS: 1,
+  createStatementBudget() { return {reserve() { return true; }}; },
+  async resolveFilmIdentity(_env, input) {
+    const filmId = String(input || '').startsWith('film:') ? String(input) : 'film:' + String(input || '');
+    return {verdict: 'found', filmId};
+  },
+  async fenceFilmIdentity() { return {ok: true}; },
+};
 
 workerContext.ASSETS['/admin'] = {body: html, type: 'text/html'};
 workerContext.ASSETS['/admin/health'] = workerContext.ASSETS['/admin'];
@@ -185,6 +245,7 @@ const G1 = '11111111-1111-4111-8111-111111111111', AT = '2026-10-29T10:00:00.000
 const mira = {id: 'actor/mira-sol', name: 'Мира Соль', original: 'Mira Sol'};
 const lea = {id: 'director/lea-nord', name: 'Лея Норд', original: 'Lea Nord'};
 const extra = {id: 'actor/unnamed-extra', name: 'Unnamed Extra', original: 'Unnamed Extra'};
+let canonicalCorpus = [];
 function seed() {
   records.clear(); etags.clear(); requests = [];
   const films = [
@@ -203,6 +264,7 @@ function seed() {
   records.set('epg/resolver-continuation.json', {stage: 'complete', reason: null, at: new Date(Date.now() - 3600000).toISOString(), remainingChunks: 0, programmeRunId: G1, hopId: 'hop-1'}); etags.set('epg/resolver-continuation.json', 'cont-1');
   // AIR-598: the health view classifies the queue with the shared Discovery rule: a complete series is proven empty by the zero reading of its own generation.
   records.set('epg/discovery-status.json', {stage: 'complete', programmeRunId: G1, hopId: 'hop-1', finishedAt: new Date(Date.now() - 3600000).toISOString(), remaining: 0, cheapRemaining: 0, deferred: 0, waitingRetry: 0, error: null}); etags.set('epg/discovery-status.json', 'status-1');
+  canonicalCorpus = films.slice();
 }
 seed();
 vm.runInContext('ADMIN_SNAPSHOT_CACHE=null', workerContext);
@@ -421,19 +483,20 @@ assert.equal(stale.hidden, true);
 assert.equal(error.hidden, true);
 assert.equal(typeof run('adminLive.pin'), 'string');
 assert.ok(requests.every(request => request.method === 'GET' && request.path.startsWith('/api/admin/') && request.credentials === 'same-origin'), JSON.stringify(requests));
-assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/admin/overview', '/api/admin/people/person%3Aactor%2Fmira-sol']);
+assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/admin/film-search', '/api/admin/overview', '/api/admin/people/person%3Aactor%2Fmira-sol']);
 assert.deepEqual(chrome(), {title: 'Данные каталога', health: false, catalog: true, label: 'admin-health-title', description: CATALOG_DESCRIPTION}, 'a catalogue deep link keeps the catalogue title and heading');
 
-// 2. Back to the overview: no detail, queues still shown without a second overview read.
+// 2. Back to the catalogue: no detail, queues still shown without a second overview read. Empty catalogue is alphabetical browse.
 requests = [];
 window.history.pushState(null, '', '/admin');
 await run('onAdminHistory()');
 assert.equal(detail.hidden, true);
-assert.match(results.innerHTML, /Введите запрос или выберите очередь/);
+assert.match(results.innerHTML, /<h3>Фильмы/);
 assert.match(nodes.get('#admin-queues').innerHTML, /Идентичность не сопоставлена/);
-assert.deepEqual(requests, [], 'the overview is held with the pin');
+assert.deepEqual(requests.map(request => request.path.split('?')[0]), ['/api/admin/film-search'], 'the overview is held; the Film group browses');
 
-// 3. Search through the debounced input: the query is in the URL at once, the request follows, results carry the collision note.
+// 3. Search through the debounced input: the query is in the URL at once, the request follows. Same-title Films stay two rows (no snapshot collision banner).
+requests = [];
 searchNode.value = 'одинаковый';
 document.activeElement = searchNode;
 run('onAdminSearch()');
@@ -441,9 +504,10 @@ assert.equal(url().searchParams.get('q'), 'одинаковый');
 assert.deepEqual(requests, [], 'debounced');
 await new Promise(resolve => setTimeout(resolve, 260));
 await settle();
-assert.deepEqual(requests.map(request => request.path.split('?')[0]).sort(), ['/api/admin/films', '/api/admin/people']);
-assert.ok(requests.every(request => request.path.includes('pin=')), 'the held pin is sent back');
-assert.match(results.innerHTML, /Одинаковое название в этой выдаче/);
+assert.deepEqual(requests.map(request => request.path.split('?')[0]).sort(), ['/api/admin/film-search', '/api/admin/people']);
+assert.ok(requests.some(request => request.path.startsWith('/api/admin/film-search') && !request.path.includes('pin=')), 'catalogue Film search does not send the snapshot pin');
+assert.ok(requests.some(request => request.path.startsWith('/api/admin/people') && request.path.includes('pin=')), 'the Person group still sends the held pin');
+assert.doesNotMatch(results.innerHTML, /Одинаковое название в этой выдаче/);
 assert.match(results.innerHTML, /Одинаковый рассвет/);
 assert.doesNotMatch(results.innerHTML, /tmdb:900201/);
 assert.doesNotMatch(results.innerHTML, /tmdb:900202/);
@@ -462,9 +526,10 @@ assert.match(detail.innerHTML, /вне снимка программы/, 'finger
 assert.match(detail.innerHTML, /<details class="admin-technical">/);
 assert.doesNotMatch(detail.innerHTML, /<details class="admin-technical" open/);
 const technicalAt = detail.innerHTML.indexOf('Технические сведения');
-assert.ok(technicalAt > 0 && detail.innerHTML.slice(0, technicalAt).includes('tmdb:900201') === false);
-assert.ok(detail.innerHTML.slice(technicalAt).includes('tmdb:900201'));
+assert.ok(technicalAt > 0);
+assert.match(detail.innerHTML.slice(0, technicalAt), /tmdb:900201/, 'the canonical panel lists the confirmed TMDB claim');
 assert.equal(detail.innerHTML.slice(0, technicalAt).includes('доверенный'), false, 'trust marks stay inside the technical disclosure');
+assert.ok(detail.innerHTML.slice(technicalAt).includes('tmdb:900201'));
 assert.match(detail.innerHTML.slice(technicalAt), /tmdb 900201 · доверенный/, 'the canonical number does not hide the trusted TMDB row');
 assert.match(detail.innerHTML.slice(technicalAt), /letterboxd same-east · доверенный/);
 assert.doesNotMatch(detail.innerHTML, /Внешних id нет/);
@@ -494,8 +559,8 @@ await new Promise(resolve => setTimeout(resolve, 260));
 await settle();
 assert.equal(detail.hidden, true);
 assert.equal(url().searchParams.get('id'), null);
-assert.match(results.innerHTML, /Введите запрос или выберите очередь/);
-assert.equal(requests.length, readsBeforeClear, 'an empty catalogue reuses the held overview');
+assert.match(results.innerHTML, /<h3>Фильмы/);
+assert.ok(requests.length > readsBeforeClear, 'an empty catalogue browses through film-search');
 window.history.back();
 await settle();
 assert.equal(url().searchParams.get('q'), 'одинаковый');
@@ -551,8 +616,7 @@ assert.equal(detail.hidden, true, 'the card is gone before the empty read');
 assert.equal(url().searchParams.get('id'), null);
 await new Promise(resolve => setTimeout(resolve, 260));
 await settle();
-assert.equal(empty.hidden, false);
-assert.equal(results.innerHTML, '');
+assert.match(results.innerHTML, /Совпадений нет: обход завершён/);
 assert.equal(detail.hidden, true);
 assert.equal(error.hidden, true);
 
@@ -566,7 +630,9 @@ assert.equal(detail.hidden, true);
 assert.equal(detail.innerHTML, '');
 await new Promise(resolve => setTimeout(resolve, 260));
 await settle();
-assert.equal(error.hidden, false);
+assert.equal(error.hidden, true, 'a missing programme does not hide canonical Film results');
+assert.match(results.innerHTML, /Маяк/);
+assert.match(results.innerHTML, /Часть страницы не обновлена/);
 assert.equal(detail.hidden, true);
 assert.equal(url().searchParams.get('id'), null);
 seed();
@@ -660,7 +726,7 @@ assert.equal(requests.filter(request => request.method !== 'GET').length, postsB
 run('adminNameDrop()');
 run('adminTitleDrop()');
 
-// 6. Pagination: 25 of 30 beacons, then the rest through the cursor under the same pin.
+// 6. Pagination: 25 of 30 beacons, then the rest through the film-search cursor (no snapshot pin).
 window.location.href = 'http://127.0.0.1/admin?q=beacon';
 await run('adminRender()');
 await settle();
@@ -673,8 +739,9 @@ requests = [];
 await run(`onAdminMore('film')`);
 await settle();
 assert.equal(requests.length, 1);
+assert.match(requests[0].path, /\/api\/admin\/film-search/);
 assert.match(requests[0].path, /cursor=/);
-assert.match(requests[0].path, /pin=/);
+assert.equal(requests[0].path.includes('pin='), false, 'canonical continuation does not send the snapshot pin');
 assert.equal((filmGroup.innerHTML.match(/class="admin-hit"/g) || []).length, 5);
 assert.equal(run('adminLive.next.film'), null);
 assert.equal(moreButton.removed, true, 'the last page removes the button');
@@ -683,25 +750,22 @@ assert.equal(moreButton.removed, true, 'the last page removes the button');
 window.location.href = 'http://127.0.0.1/admin?q=неттакого';
 await run('adminRender()');
 await settle();
-assert.equal(empty.hidden, false);
-assert.equal(results.innerHTML, '');
+assert.match(results.innerHTML, /Совпадений нет: обход завершён/);
 assert.equal(error.hidden, true);
 assert.equal(stale.hidden, true);
 
-// 8. Unavailable programme: the error state, no results, no fallback to fixture data.
+// 8. Unavailable programme: canonical Film results stay; only snapshot-dependent parts are marked.
 records.delete('epg/published-generation.json');
 vm.runInContext('ADMIN_SNAPSHOT_CACHE=null', workerContext);
 window.location.href = 'http://127.0.0.1/admin?q=beacon';
 await run('adminRender()');
 await settle();
-assert.equal(error.hidden, false);
-assert.match(error.textContent, /Опубликованная программа сейчас недоступна/);
-assert.equal(results.innerHTML, '');
-assert.equal(nodes.get('#admin-results-section').hidden, true);
+assert.equal(error.hidden, true, 'a missing programme is not a whole-page Film search error');
+assert.match(results.innerHTML, /Маяк/);
+assert.match(results.innerHTML, /Часть страницы не обновлена/);
 assert.equal(loading.hidden, true);
-assert.equal(stale.hidden, true);
 
-// 9. Stale snapshot: the dictionary version changes under the held pin; the page keeps what it shows and offers a refresh.
+// 9. Stale snapshot: the dictionary version changes under the held pin; Film results still update, snapshot parts are marked stale.
 seed();
 vm.runInContext('ADMIN_SNAPSHOT_CACHE=null', workerContext);
 window.location.href = 'http://127.0.0.1/admin?q=beacon';
@@ -714,16 +778,15 @@ etags.set('titles.json', 'titles-2');
 window.location.href = 'http://127.0.0.1/admin?q=мост';
 await run('adminRender()');
 await settle();
-assert.equal(stale.hidden, false, 'a 409 shows the stale state');
+assert.equal(stale.hidden, false, 'a 409 on snapshot-dependent answers shows the stale state');
 assert.equal(error.hidden, true);
-assert.match(results.innerHTML, /film:p00/, 'the previous results stay on screen');
+assert.match(results.innerHTML, /Северный мост/, 'canonical Film results are not held back by a stale snapshot');
 assert.equal(run('adminLive.pin'), heldPin);
 await run('onAdminRefresh()');
 await settle();
 assert.equal(stale.hidden, true);
 assert.notEqual(run('adminLive.pin'), heldPin);
 assert.match(results.innerHTML, /Северный мост/);
-assert.match(results.innerHTML, /название: проверено/);
 assert.doesNotMatch(results.innerHTML, /undefined|null · /);
 
 // 9b. An unknown queue in the URL is an error state without a request.

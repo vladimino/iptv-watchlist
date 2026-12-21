@@ -1,8 +1,10 @@
 // POST /api/started (AIR-516): the Film of a mark is the canonical D1 Film (verified identity bridge, title, year, trusted TMDB claim), read through the real
 // CanonicalCatalogReader over a sqlite D1 stand-in with the real migration chain. The R2 stand-in records every read and write: the frozen metadata.json and programme.json
 // are never read for identity, and every refusal leaves zero R2 writes. The started marks and the events stay R2 objects (keys, customMetadata and write order unchanged).
+import {catalogReaderScope} from './support/catalog-reader-scope.mjs';
 import {webcrypto} from 'node:crypto';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import vm from 'node:vm';import assert from 'node:assert/strict';
 import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-session.mjs';import {scoped,scopedReplacing} from '../scripts/bundle-scope.mjs';
+import * as ReadModel from '../src/canonical-read-model.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-started-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
@@ -14,7 +16,9 @@ MARKER.open=MARKER.prepared+"UPDATE film_person_authority SET mode='d1',generati
 const T='2026-11-01T00:00:00.000Z';
 const film=(id,tmdb,original)=>`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ('${id}',1,${tmdb?`'tmdb:${tmdb}'`:'NULL'},'${original}','${T}');`;
 const claim=(filmId,scheme,value,trusted=1,conflicting=0)=>`INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${filmId}','${scheme}','${value}',${trusted},${conflicting});`;
-const title=(filmId,value,status='provisional')=>`INSERT INTO film_dimension (film_id,dimension,status,value,updated_at) VALUES ('${filmId}','localization','${status}','${value}','${T}');`;
+const title=(filmId,value,status='provisional')=>status==='provisional'
+ ?`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,updated_at) VALUES ('${filmId}','localization','provisional','wikidata','v1','{"sources":["x"]}','${value}','${T}');`
+ :`INSERT INTO film_dimension (film_id,dimension,status,value,updated_at) VALUES ('${filmId}','localization','${status}','${value}','${T}');`;
 const meta=(filmId,year)=>`INSERT INTO film_metadata (film_id,schema_version,year,genres_json,payload_json,updated_at) VALUES ('${filmId}',1,${year},'[]','{}','${T}');`;
 const SEED=
  // `one` (lid) = tmdb 11, localized and with a year; `two` = tmdb 12, no localization (the original title is shown); `tmdb_13` is a retained Film that no programme or watchlist names.
@@ -42,10 +46,10 @@ const bucket={
  delete:async k=>{puts.push('delete:'+k);return records.delete(k);},
  list:async({prefix,cursor})=>{const keys=[...records.keys()].filter(k=>k.startsWith(prefix)).sort();const i=Number(cursor||0);return {objects:keys.slice(i,i+1).map(key=>({key,customMetadata:objectMetadata.get(key)})),truncated:i+1<keys.length,cursor:String(i+1)};}
 };
-const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout});
+const ctx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,setTimeout,CanonicalReadModel:ReadModel});
 vm.runInContext(fs.readFileSync('src/domain/film-person.js','utf8'),ctx);
 vm.runInContext(scoped('src/film-person-authority.js','FilmPersonAuthority'),ctx);
-vm.runInContext(scopedReplacing('src/canonical-catalog-reader.js','CanonicalCatalogReader','const {CREDIT_SELECTION_SQL,database,failed,many,one,readAuthority,readSource}=FilmPersonAuthority;\n'),ctx);
+vm.runInContext(catalogReaderScope(ctx),ctx);
 vm.runInContext(fs.readFileSync('src/sources.js','utf8'),ctx);
 vm.runInContext(fs.readFileSync('src/worker.js','utf8').replace('export default','globalThis.worker='),ctx);
 
@@ -71,11 +75,11 @@ assert.deepEqual(reachedFrozen(),[],'neither metadata.json nor programme.json is
 let list=await events();
 const byId=id=>list.find(event=>event.film?.id===id);
 assert.deepEqual(byId('one'),{id:byId('one').id,type:'started',at:byId('one').at,film:{id:'one',title:'Один',year:1999,tmdb:'11'}},'title, year and the trusted TMDB claim come from D1, not from metadata.json');
-assert.deepEqual(byId('two').film,{id:'two',title:'Original two',year:2001,tmdb:'12'},'a Film with no localization shows its original title; programme.json is not consulted');
+assert.deepEqual(byId('two').film,{id:'two',title:null,year:2001,tmdb:'12'},'a missing title is not stored as the original; programme.json is not consulted');
 assert.equal((await call('POST',{id:'tmdb_13',started:true})).status,200);
 assert.deepEqual((await events()).find(event=>event.film?.id==='tmdb_13').film,{id:'tmdb_13',title:'Оставленный',year:2005,tmdb:'13'},'a retained Film outside programme and watchlist: the reviewed localization is used');
 assert.equal((await call('POST',{id:'solo',started:true})).status,200);
-{const solo=(await events()).find(event=>event.film?.id==='solo');assert.deepEqual(solo.film,{id:'solo',title:'Original solo',year:null},'a trusted Letterboxd id without a TMDB claim gets no TMDB link and no invented year');assert.equal('tmdb' in solo.film,false);}
+{const solo=(await events()).find(event=>event.film?.id==='solo');assert.deepEqual(solo.film,{id:'solo',title:null,year:null},'a trusted Letterboxd id without a TMDB claim gets no TMDB link and no invented year');assert.equal('tmdb' in solo.film,false);}
 assert.deepEqual(reachedFrozen(),[]);
 // The mark keeps its R2 key, its body and its customMetadata; the event keeps its journal key.
 assert.equal(objectMetadata.get('started/one.json').started,'true');
@@ -152,7 +156,7 @@ assert.deepEqual(reachedFrozen(),[]);
  // A Film that still resolves is described from D1 at the time of the action, and `at` is the time of the new action.
  const before=Date.now();
  assert.equal((await call('POST',{id:'two',started:false})).status,200);
- const stored=records.get('started/two.json');assert.equal(stored.lastEvent.type,'unstarted');assert.deepEqual(stored.lastEvent.film,{id:'two',title:'Original two',year:2001,tmdb:'12'});
+ const stored=records.get('started/two.json');assert.equal(stored.lastEvent.type,'unstarted');assert.deepEqual(stored.lastEvent.film,{id:'two',title:null,year:2001,tmdb:'12'});
  assert.ok(Date.parse(stored.lastEvent.at)>=before-1000,'at is the actual time of the new action');
 }
 {
@@ -187,17 +191,90 @@ assert.deepEqual((await (await call('GET')).json()).ids.sort(),['solo','tmdb_13'
  // The same Film still resolving to the same trusted TMDB claim is described from D1 as before (the `two` case above).
 }
 
-// A re-started mark after unstarted is a new action with a new event; an old stored event stays readable through GET /api/events.
+// A re-started mark after unstarted is a new action with a new event; an old stored event stays on the R2 journal (GET /api/events is D1-only after AIR-797).
 puts=[];assert.equal((await call('POST',{id:'one',started:true})).status,200);assert.equal(records.get('started/one.json').started,true);
 {
- const all=[];let cursor=null;
- do{const response=await ctx.worker.fetch(new Request('https://site.example/api/events'+(cursor?'?cursor='+cursor:'')),environment);assert.equal(response.status,200);const page=await response.json();all.push(...page.events);cursor=page.cursor;}while(cursor);
- const marks=all.filter(event=>event.type==='started'||event.type==='unstarted');
+ const marks=(await events()).filter(event=>event.type==='started'||event.type==='unstarted');
  assert.ok(marks.length>=5);assert.ok(marks.every(event=>event.film&&typeof event.film.id==='string'),'every stored mark event stays readable');
  const one=marks.filter(event=>event.film.id==='one').sort((x,y)=>y.at.localeCompare(x.at))[0];assert.equal(one.type,'started');assert.deepEqual(one.film,{id:'one',title:'Один',year:1999,tmdb:'11'});
+ const listed=await ctx.worker.fetch(new Request('https://site.example/api/events'),environment);
+ assert.equal(listed.status,503,'this fixture stays on the R2 journal; GET is fail-closed');
 }
 // GET /api/started and GET /api/events never write.
 puts=[];await call('GET');await ctx.worker.fetch(new Request('https://site.example/api/events'),environment);assert.deepEqual(puts,[],'the read routes write nothing');
+
+// The title of a new mark is the current canonical display title of the confirmed Film. A stale localization projection does not win, an owner conflict stores no label, a revoked owner projection is not the title, a title-read fault does not refuse the mark, and a same-state replay keeps the stored event.
+{
+ const owner=(key,link,value)=>`INSERT INTO owner_review_entry (kind,source_key,payload_json,identity_link,identity_state,generation) VALUES ('film','${key}','${JSON.stringify({localization:{status:'reviewed',value,provenance:{authority:'owner'},updatedAt:T}}).replace(/'/g,"''")}','${link}','verified',1);`;
+ const projection=(filmId,value)=>`INSERT INTO film_dimension (film_id,dimension,status,source,source_version,provenance_json,value,authority,updated_at) VALUES ('${filmId}','localization','reviewed','owner','v1','{"projection":"owner_review"}','${value}','owner','${T}');`;
+ const source=(filmId,value)=>`INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES ('${filmId}','wikidata','${value}','v1','{"sources":["x"]}','req-${filmId}','${T}','${T}');`;
+ const openOwner="UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1;";
+ const lag=database('open',SEED+film('film:tmdb:31',31,'Original lag')+claim('film:tmdb:31','tmdb','31')+claim('film:tmdb:31','letterboxd','lag')+projection('film:tmdb:31','Старая проекция')+source('film:tmdb:31','Автомат')+owner('k31','film:tmdb:31','Имя владельца')+meta('film:tmdb:31',2011)+openOwner);
+ const lagEnv={BUCKET:bucket,DB:lag.db};
+ assert.equal((await call('POST',{id:'lag',started:true},{},lagEnv)).status,200);
+ assert.deepEqual(records.get('started/lag.json').lastEvent.film,{id:'lag',title:'Имя владельца',year:2011,tmdb:'31'},'an owner title beats a stale projection and an automatic candidate');
+ const before=JSON.stringify(records.get('started/lag.json'));
+ sqlite(lag.file,"UPDATE owner_review_entry SET payload_json=json_set(payload_json,'$.localization.value','Уже другое') WHERE source_key='k31'");
+ puts=[];assert.equal((await call('POST',{id:'lag',started:true},{},lagEnv)).status,200);
+ assert.equal(JSON.stringify(records.get('started/lag.json')),before,'a same-state replay re-delivers the stored event and does not recompute the title');
+ const clash=database('open',SEED+film('film:tmdb:32',32,'Original clash')+claim('film:tmdb:32','tmdb','32')+claim('film:tmdb:32','letterboxd','clash')+title('film:tmdb:32','Не выбирать')+owner('k32a','film:tmdb:32','Название А')+owner('k32b','film:tmdb:32','Название Б')+meta('film:tmdb:32',2012)+openOwner);
+ assert.equal((await call('POST',{id:'clash',started:true},{},{BUCKET:bucket,DB:clash.db})).status,200);
+ const clashFilm=records.get('started/clash.json').lastEvent.film;
+ assert.equal(records.get('started/clash.json').started,true,'an owner conflict still records the mark');
+ assert.equal(clashFilm.title,null,'a conflict stores no label');
+ assert.equal(JSON.stringify(clashFilm).includes('Не выбирать')||JSON.stringify(clashFilm).includes('Original clash')||JSON.stringify(clashFilm).includes('Название'),false);
+ const revoked=database('open',SEED+film('film:tmdb:33',33,'Original revoked')+claim('film:tmdb:33','tmdb','33')+claim('film:tmdb:33','letterboxd','revoked')+projection('film:tmdb:33','Отозвано')+source('film:tmdb:33','Осталось')+meta('film:tmdb:33',2013)+openOwner);
+ assert.equal((await call('POST',{id:'revoked',started:true},{},{BUCKET:bucket,DB:revoked.db})).status,200);
+ assert.equal(records.get('started/revoked.json').lastEvent.film.title,'Осталось','a projection with no owner entry is not the title');
+ let titleReads=0;
+ const flaky=database('open',SEED+film('film:tmdb:34',34,'Original fault')+claim('film:tmdb:34','tmdb','34')+claim('film:tmdb:34','letterboxd','fault')+meta('film:tmdb:34',2014)+openOwner,{onQuery:async text=>{if(/owner_review_entry/.test(text)){titleReads++;throw new Error('owner down');}}});
+ puts=[];const faulted=await call('POST',{id:'fault',started:true},{},{BUCKET:bucket,DB:flaky.db});
+ assert.equal(faulted.status,200);assert.equal((await faulted.json()).started,true,'a title-read fault does not refuse the mark and is not an unknown Film');
+ assert.equal(records.get('started/fault.json').lastEvent.film.title,null,'a title-read fault stores no invented label');
+ assert.ok(titleReads>0);
+ puts=[];assert.equal((await call('POST',{id:'tmdb_15',started:true},{},lagEnv)).status,410,'a redirect source stays retired and gains no title');
+ assert.deepEqual(puts,[],'a retired redirect writes nothing');
+ const outage=database('open',SEED+film('film:tmdb:41',41,'Original outage')+claim('film:tmdb:41','tmdb','41')+claim('film:tmdb:41','letterboxd','outage')+meta('film:tmdb:41',2015)+openOwner);
+ assert.equal((await call('POST',{id:'outage',started:true},{},{BUCKET:bucket,DB:outage.db})).status,200);
+ const storedOutage=JSON.stringify(records.get('started/outage.json'));
+ let ancestorReads=0;
+ const blind={BUCKET:bucket,DB:d1Standin(outage.file,{onQuery:async text=>{if(/to_film_id IN \(/.test(text)){ancestorReads++;throw new Error('redirect ancestors down');}}})};
+ puts=[];assert.equal((await call('POST',{id:'outage',started:true},{},blind)).status,200);
+ assert.equal(JSON.stringify(records.get('started/outage.json')),storedOutage,'a title-reader outage does not block replay or recompute the stored event');
+ assert.equal(ancestorReads,0,'replay does not ask the title reader for redirect ancestors');
+ puts=[];const cancelled=await call('POST',{id:'outage',started:false},{},blind);
+ assert.equal(cancelled.status,200);assert.equal((await cancelled.json()).started,false,'a title-only fault does not block cancellation');
+ assert.ok(ancestorReads>0,'the cancellation did reach the title reader');
+ assert.equal(records.get('started/outage.json').started,false);
+ assert.equal(records.get('started/outage.json').lastEvent.film.title,null,'the cancellation stores no invented label');
+ const moved=database('open',SEED+film('film:tmdb:42',42,'Original move')+claim('film:tmdb:42','tmdb','42')+claim('film:tmdb:42','letterboxd','move')+film('film:tmdb:43',43,'Original other')+claim('film:tmdb:43','tmdb','43')+meta('film:tmdb:42',2016)+openOwner);
+ assert.equal((await call('POST',{id:'move',started:true},{},{BUCKET:bucket,DB:moved.db})).status,200);
+ const kept=records.get('started/move.json').lastEvent.film;
+ sqlite(moved.file,"DELETE FROM film_external_id WHERE film_id='film:tmdb:42' AND scheme='letterboxd';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:43','letterboxd','move',1,0);");
+ ancestorReads=0;
+ const movedBlind={BUCKET:bucket,DB:d1Standin(moved.file,{onQuery:async text=>{if(/to_film_id IN \(/.test(text)){ancestorReads++;throw new Error('redirect ancestors down');}}})};
+ assert.equal((await call('POST',{id:'move',started:false},{},movedBlind)).status,200);
+ assert.equal(ancestorReads,0,'a reassigned cancellation does not read the title');
+ assert.deepEqual(records.get('started/move.json').lastEvent.film,kept,'cancelling keeps the mark film when the movie id changed');
+ const freshBlind=database('open',SEED+film('film:tmdb:44',44,'Original fresh')+claim('film:tmdb:44','tmdb','44')+claim('film:tmdb:44','letterboxd','fresh')+meta('film:tmdb:44',2017)+openOwner,{onQuery:async text=>{if(/to_film_id IN \(/.test(text))throw new Error('redirect ancestors down');}});
+ const fresh=await call('POST',{id:'fresh',started:true},{},{BUCKET:bucket,DB:freshBlind.db});
+ assert.equal(fresh.status,200);assert.equal((await fresh.json()).started,true,'a retiredIds failure is a title fault, not an unknown Film and not a storage refusal');
+ assert.equal(records.get('started/fresh.json').lastEvent.film.title,null);
+ const gap=database('open',SEED+film('film:tmdb:47',47,'Original gap')+claim('film:tmdb:47','tmdb','47')+claim('film:tmdb:47','letterboxd','gap')+title('film:tmdb:47','Первый')+meta('film:tmdb:47',2018)+film('film:tmdb:48',48,'Original next')+claim('film:tmdb:48','tmdb','48')+title('film:tmdb:48','Второй')+meta('film:tmdb:48',2019)+openOwner);
+ assert.equal((await call('POST',{id:'gap',started:true},{},{BUCKET:bucket,DB:gap.db})).status,200);
+ const gapFilm=records.get('started/gap.json').lastEvent.film;
+ assert.equal(gapFilm.tmdb,'47');assert.equal(gapFilm.title,'Первый');
+ let watch=false,bridges=0,sawTitle=false;
+ const mid={BUCKET:bucket,DB:d1Standin(gap.file,{onQuery:async text=>{
+  if(!watch&&/to_film_id IN \(/.test(text)){watch=true;sawTitle=true;sqlite(gap.file,"DELETE FROM film_external_id WHERE scheme='letterboxd' AND value='gap';INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:48','letterboxd','gap',1,0);");}
+  else if(watch&&/film_external_id/.test(text))bridges++;
+ }})};
+ assert.equal((await call('POST',{id:'gap',started:false},{},mid)).status,200);
+ assert.equal(sawTitle,true,'the cancellation did read the title of the admitted Film');
+ assert.equal(bridges,0,'the title read does not look the claim up again');
+ const gapAfter=records.get('started/gap.json').lastEvent.film;
+ assert.equal(gapAfter.tmdb,'47');assert.equal(gapAfter.title,'Первый');assert.notEqual(gapAfter.title,'Второй');
+}
 
 // Validation, origin and storage errors keep their answers.
 assert.equal((await call('POST',{id:'../metadata',started:true})).status,400);assert.equal((await call('POST',{id:'one',started:'true'})).status,400);assert.equal((await call('POST',null)).status,400);

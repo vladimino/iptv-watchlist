@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {createD1Adapter,D1Error} from './d1-backfill.mjs';
+import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {createPublishedBinding,productionTarget,OperatorStop,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
 import {preflight,scopeDescriptor,DEFAULT_CAPS,WITNESS_INVARIANT} from './letterboxd-claim-cohort-preflight.mjs';
 

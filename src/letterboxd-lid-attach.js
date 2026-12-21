@@ -32,7 +32,7 @@ const clockOf=now=>typeof now==='function'?now:()=>(now||new Date().toISOString(
 const stable=value=>JSON.stringify(value===undefined?null:value);
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
 // The terminal outcomes a non-admitting state of ADR 0217 decision 3 gives (the caller's check names the state). `tmdb_unavailable` (transport) is never one of them: it is non-terminal and counts no attempt.
-export const STATE_OUTCOME=Object.freeze({tmdb_none:'still_none',tmdb_tv:'tmdb_tv',tmdb_unreadable:'tmdb_unreadable',tmdb_missing:'tmdb_missing',tmdb_disagrees:'tmdb_disagrees',tmdb_failed:'tmdb_failed',
+export const STATE_OUTCOME=Object.freeze({tmdb_none:'still_none',tmdb_tv:'tmdb_tv',page_tv:'tmdb_tv',tmdb_unreadable:'tmdb_unreadable',tmdb_missing:'tmdb_missing',tmdb_disagrees:'tmdb_disagrees',tmdb_failed:'tmdb_failed',
  page_not_read:'page_not_read',page_refused:'page_refused',page_type_ineligible:'page_type_ineligible',lid_unverified:'lid_unverified'});
 const NON_TERMINAL=Object.freeze({wait:true,deferred:true,failed:true,unknown:true,source_unavailable:true,link_owed:true});
 const result=(outcome,extra={})=>({outcome,terminal:!NON_TERMINAL[outcome],...extra});
@@ -342,7 +342,7 @@ export async function lidRecheck(env,input={}){
   const done=await settleTerminal(env,{requestId,revision:fresh.revision,outcome,at:clock(),extraWhere:' AND ('+guard.sql+')',extraParams:guard.params});
   return done?result(outcome,{requestId,...extra}):{refused:true};
  }});
- const validate=async()=>'historical';
+ const witness=async()=>null;
  const decide=async ctx=>{
   intent=await readIntent(env,requestId);
   if(!intent)throw failed('film_person_unavailable');
@@ -394,7 +394,7 @@ export async function lidRecheck(env,input={}){
    }};
  };
  let ran;
- try{ran=await runOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey,now:clock,policy},{validate,decide});}
+ try{ran=await runOperationKey(env,{origin:RATED_ADMISSION_ORIGIN,operationKey,now:clock,policy},{witness,decide});}
  catch(error){
   // A refusal of the attach writer: the intent is settled with its typed outcome (nothing canonical was written), for owner review.
   if(error?.code==='admission_conflict')return settle(error.outcome||'admission_conflict',{reason:error.reason??null});
@@ -408,7 +408,6 @@ export async function lidRecheck(env,input={}){
   case 'none':return {...ran.result,...base};
   case 'finalized':return {...ran.result,...base};
   case 'refused':return result('deferred',{...base,reason:'finalize_refused'});
-  case 'exhausted':return result('history_exhausted',{...base,terminal:true});
   case 'settled':return result('deferred',{...base,reason:'settled_unexpected'});
   case 'reserved':{
    const o=ran.outcome||{};

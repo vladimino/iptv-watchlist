@@ -132,8 +132,9 @@ function guards(sc,generation){
 }
 async function fenced(db,statements){
  if(typeof db.batch!=='function')return 'unavailable';
- if(statements.some(([,params])=>params.length>100))return 'unavailable';
- try{await db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));return 'ok';}
+ // AIR-789: an entry may be an already prepared statement (the `compose` seam of saveRun); every other entry is a [sql, params] pair.
+ if(statements.some(item=>Array.isArray(item)&&item[1].length>100))return 'unavailable';
+ try{await db.batch(statements.map(item=>Array.isArray(item)?db.prepare(item[0]).bind(...item[1]):item));return 'ok';}
  catch(error){
   const message=String(error?.message||error);
   if(/CHECK constraint failed|UNIQUE constraint failed|epg_checkpoint_regress|PRIMARY KEY/i.test(message))return 'conflict';
@@ -216,6 +217,9 @@ export async function saveRun(source,run,ctx){
   [FENCE,[]],
   ...changed.flatMap(film=>[['UPDATE epg_checkpoint_film SET body=?, body_sha256=? WHERE run_id=? AND ordinal=? AND film_id=?',[film.text,film.sha,base.runId,film.ordinal,film.id]],[FENCE,[]]]),
   ...bodyStatements(body,revision,writeId,base.runId,now),
+  // AIR-789: statements of ANOTHER domain that must commit or roll back with this save (the Event rows of a run-record Event whose pending mark this save clears). Prepared and bound by the caller, they run AFTER the
+  // generation, step, lease and revision guards and the body and receipt of this save, in the same batch: a guard, a stale revision or any failing statement rolls all of it back, and the write receipt proves all of it applied.
+  ...(Array.isArray(ctx?.compose)?ctx.compose:[]),
  ];
  const outcome=await fenced(db,statements);
  if(outcome==='ok'){

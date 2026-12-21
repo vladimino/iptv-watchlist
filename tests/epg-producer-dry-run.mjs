@@ -19,6 +19,7 @@ const sqlite=(file,text)=>sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=
 const template=path.join(root,'template.sqlite');
 const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
 assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
@@ -36,9 +37,10 @@ const META=()=>({schemaVersion:1,year:1999,runtime:136,synopsis:'S',poster:'/p.j
 const facts=title=>({film:{contractVersion:1,originalTitle:title,source:'tmdb'},metadata:META(),sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T},watchlist:true});
 const code=expected=>error=>error.code===expected;
 
-// The stored state: Film 1 is already canonical (the real apply path wrote it), Film 2 is new, Film 9 is departed and absent, Film 3's facts are malformed.
+// The stored state: Film 1 is already canonical (the real apply path wrote it), Film 2 exists with no facts yet, Film 9 is departed and absent, Film 3's facts are malformed.
 async function seeded(){
  const file=openDatabase();
+ assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID(1)+"',1,'"+T+"'),('"+ID(2)+"',1,'"+T+"')").status,0);
  const first=await applyEpgUnits({DB:d1Standin(file)},{plan:planEpgUnits({runId:'seed',at:T,films:[{id:ID(1),facts:facts('A')}]}),now:()=>T});
  assert.equal(first.counts.applied,1);
  return file;
@@ -142,7 +144,8 @@ const steady=()=>{let t=0;return ()=>(t+=2);};
  for(const statement of [VERIFY,"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1"])assert.equal(sqlite(file,statement).status,0);
  const before=sha(file);
  const out=await dryRun({env:{DB:d1Standin(file)},...inputs,clock:steady()});
- assert.equal(out.byKind.film_facts.changed,2,'nothing is stored: both observed Films would change');
+ assert.equal(out.byKind.film_facts.failed,2,'nothing is stored: both observed Films are missing and refused');
+ assert.deepEqual(out.failedByCode,{film_person_precondition:2});
  assert.equal(sha(file),before);
 }
 

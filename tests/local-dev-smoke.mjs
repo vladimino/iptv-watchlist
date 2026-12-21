@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import {nonFunctional} from './suite-gate.mjs';
 import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -19,33 +20,37 @@ try{
  await stop(child);
  child=null;
  await waitForPortFree(port);
- const second=await boot('second');
- assert.match(second.logs,/Local R2 and D1 already have the dummy catalog/);
- assert.doesNotMatch(second.logs,/Imported \d+ dummy objects/);
- await assertFixtureSite(port);
- await stop(child);
- child=null;
- await waitForPortFree(port);
- // A store built from an older migration chain (the marker names another one) is imported again, not served.
- const markerFile=path.join(state,'stores/fixtures/iptv-snapshot.json');
- const marker=JSON.parse(await readFile(markerFile,'utf8'));
- assert.match(marker.migrations,/^[0-9a-f]{64}$/);
- await writeFile(markerFile,JSON.stringify({...marker,migrations:'an-older-chain'}));
- const third=await boot('third');
- assert.match(third.logs,/Imported \d+ dummy objects/);
- await assertFixtureSite(port);
- await stop(child);
- child=null;
- await waitForPortFree(port);
- // --refresh deletes the selected store (R2 and D1) and imports it again; the site is whole afterwards.
- const fourth=await boot('fourth',['--refresh']);
- assert.match(fourth.logs,/Imported \d+ dummy objects/);
- await assertFixtureSite(port);
+ await nonFunctional('local-dev-smoke-rehearsal',async()=>{
+  const second=await boot('second');
+  assert.match(second.logs,/Local R2 and D1 already have the dummy catalog/);
+  assert.doesNotMatch(second.logs,/Imported \d+ dummy objects/);
+  await assertFixtureSite(port);
+  await stop(child);
+  child=null;
+  await waitForPortFree(port);
+  // A store built from an older migration chain is imported again, not served.
+  const markerFile=path.join(state,'stores/fixtures/iptv-snapshot.json');
+  const marker=JSON.parse(await readFile(markerFile,'utf8'));
+  assert.match(marker.migrations,/^[0-9a-f]{64}$/);
+  await writeFile(markerFile,JSON.stringify({...marker,migrations:'an-older-chain'}));
+  const third=await boot('third');
+  assert.match(third.logs,/Imported \d+ dummy objects/);
+  await assertFixtureSite(port);
+  await stop(child);
+  child=null;
+  await waitForPortFree(port);
+  const fourth=await boot('fourth',['--refresh']);
+  assert.match(fourth.logs,/Imported \d+ dummy objects/);
+  await assertFixtureSite(port);
+ });
 }finally{
  if(child)await stop(child);
  await rm(state,{recursive:true,force:true});
 }
-console.log('Local dev smoke: Wrangler fixture GETs on a real local D1 and R2, a second start without import, a stale-migration import and --refresh passed');
+const rehearsed=process.env.IPTV_TEST_SUITE==='non-functional';
+console.log(rehearsed
+ ?'Local dev smoke: one Wrangler boot, a second start without import, a stale-migration import and --refresh passed'
+ :'Local dev smoke: one Wrangler boot and the fixture endpoint reads passed');
 
 function boot(label,args=[]){
  return new Promise((resolve,reject)=>{
@@ -86,11 +91,8 @@ async function assertFixtureSite(currentPort){
  // AIR-576: the view, Finds, footer and the admin reads are answered from the local D1 (no 502/503, no raw object).
  const view=await getJson(currentPort,'/api/enrichment/view');
  assert.equal(view.profile.version,1);
- assert.deepEqual(Object.keys(view.films).sort(),['movie-1','movie-2']);
- assert.equal(view.films['movie-1'].actualRating,4.5);
- assert.equal(view.films['movie-1'].fingerprint.execution.pace,'fast');
- assert.equal(view.films['movie-2'].prediction.predictedRating,4);
- assert.equal(view.films['movie-2'].prediction.stale,false);
+ assert.equal(view.films['movie-1'].actualRating,4.5,'a Watchlist member rating stays on the view body');
+ assert.equal(view.films['movie-2'].prediction.predictedRating,4,'a Watchlist member prediction stays on the view body');
  const available=await getJson(currentPort,'/api/catalog/available');
  assert.equal(available.programmeRunId,'local-fixture');
  assert.equal(available.pinned,true);
@@ -102,8 +104,10 @@ async function assertFixtureSite(currentPort){
  assert.equal(overview.snapshot.programmeRunId,'local-fixture');
  assert.deepEqual(overview.counts,{films:3,people:3});
  assert.equal(overview.queues.find(item=>item.kind==='film'&&item.code==='localization-provisional').count,1);
- const films=await getJson(currentPort,'/api/admin/films?q=movie');
- assert.deepEqual(films.items.map(item=>[item.id,item.identity.status]),[['film:movie-1','resolved'],['film:movie-2','unresolved'],['film:movie-3','unresolved']]);
+ const unresolved=await getJson(currentPort,'/api/admin/films?queue=identity-unresolved');
+ assert.deepEqual(unresolved.items.map(item=>[item.id,item.identity.status]),[['film:movie-2','unresolved'],['film:movie-3','unresolved']]);
+ const movie1=await getJson(currentPort,'/api/admin/films/film:movie-1');
+ assert.deepEqual([movie1.item.id,movie1.item.identity.status],['film:movie-1','resolved']);
  assert.equal((await getJson(currentPort,'/api/admin/people?q=actor')).items.length,2);
  assert.equal((await getJson(currentPort,'/api/admin/health')).snapshot.programmeRunId,'local-fixture');
  await getJson(currentPort,'/api/admin/limbo');

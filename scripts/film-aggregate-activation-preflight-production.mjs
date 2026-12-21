@@ -21,7 +21,7 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import {createD1Adapter,renderSql} from './d1-backfill.mjs';
+import {createD1Adapter,renderSql} from './d1-adapter.mjs';
 import {productionTarget,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME} from './published-epg-production.mjs';
 import {readOnlyTransport,describeError,UsageError,ControlledError} from './letterboxd-claim-cohort-preflight-production.mjs';
 import {readMarker} from '../src/film-person-authority.js';
@@ -38,7 +38,7 @@ export const DEFAULT_ROWS=200000;       // part rows of the whole fact-record ra
 export const COUNT_ROWS=100000;         // per table, for the bounded row counts (cap; one more proves `over_cap`)
 export const SMALL_ROWS=50;             // a statement by primary key or a singleton
 export const SCHEMA_ROWS=2000;          // a statement that reads sqlite_master (one row per schema object)
-export const FILM_MARKER_REQUESTS=3;    // readMarker: the table inventory, the schema version, the marker statement (asserted in the tests)
+export const FILM_MARKER_REQUESTS=3;    // ceiling: installed pin is marker + version; sqlite_master inventory only when a Film/Person table is absent
 export const COUNT_TABLES=Object.freeze([
  {table:'film',inWindowEvidence:true},{table:'film_metadata',inWindowEvidence:true},{table:'film_external_id',inWindowEvidence:true},{table:'canonical_write_receipt',inWindowEvidence:true},
  {table:'tmdb_retirement_decision',inWindowEvidence:false},{table:'film_redirect',inWindowEvidence:false},
@@ -142,7 +142,7 @@ export function strictReader({target,fetchImpl,databaseId=PRODUCTION_DATABASE_ID
 
 // A binding for the aggregate's own Film/Person marker reader (readMarker, unchanged). That reader coerces raw fields with Number and takes the first row of a singleton, so the RAW rows are validated
 // here, at this operator's narrow boundary, before the reader sees them: exact cardinality, closed enumerations, non-negative safe integers, and the consistency between a row count and its fields. Only
-// the three statements the reader asks are allowed (anything else is a malformed run). A genuinely missing authority row (marker_rows 0 with null fields) is passed through: the reader then refuses and
+// the statements the reader asks are allowed (anything else is a malformed run). Installed pin is marker + version; sqlite_master inventory only on `no such table`. A genuinely missing authority row (marker_rows 0 with null fields) is passed through: the reader then refuses and
 // the operator reports a route blocker. A malformed answer is a controlled failure of the run.
 const FILM_INVENTORY=/^SELECT name FROM sqlite_master WHERE type='table' AND name IN \('film_person_authority','film_person_cas','film_person_baseline','canonical_revision'\)$/;
 const FILM_VERSION='SELECT version FROM schema_contract WHERE id=1';

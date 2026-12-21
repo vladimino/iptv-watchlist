@@ -14,7 +14,6 @@ const count=(w,table)=>Number(sql(w.file,'SELECT count(*) AS n FROM '+table)[0].
 const leaseDoc=w=>JSON.parse(sql(w.file,"SELECT document_json AS d FROM prediction_lease WHERE name='runner'")[0].d);
 const journal=w=>[...w.records.keys()].filter(k=>k.startsWith('events/items/'));
 const outbox=w=>sql(w.file,'SELECT event_key AS k, state, attempts, event_json AS j FROM prediction_event_outbox ORDER BY event_key');
-const stepStub={do:async(name,config,fn)=>fn()};
 
 // ---- 1. Only the d1 marker is served: an r2 marker (the retired pre-cutover state) fails closed, no R2 auxiliary object is read or written ----
 {
@@ -105,53 +104,17 @@ const stepStub={do:async(name,config,fn)=>fn()};
  void before;
 }
 
-// ---- 5. Deferred start: manifest rows and readiness in ONE guarded batch ----
-const deferred=async()=>{
+// ---- 5. Labelled start (ADR 0195): the manifest rows are durable in D1 with no R2 auxiliary object (the deferred start of ADR 0193, with its readiness batch, is retired) ----
+{
  const w=await flowWorld({films:6,aux:'d1'});await w.api('queue/reconcile',{});
- w.instances=[];w.env.PREDICTION_START_WORKFLOW={async create({id,params}){w.instances.push({id,params});return {id};},async get(id){if(w.instances.some(item=>item.id===id))return {id};throw new Error('instance.not_found');}};
  vm.runInContext(fs.readFileSync('src/mcp.js','utf8').replace('export default','globalThis.mcpWorker=').replace(/^export /gm,''),w.ctx);
  w.tool=async(name,args)=>{w.ctx.__a={name,args:withTaskId(name,args)};w.ctx.__env=w.env;return (await vm.runInContext('mcpCallTool({name:__a.name,arguments:__a.args},"2025-06-18",__env,{waitUntil(){}})',w.ctx)).result;};
- const issued=await w.tool('prediction_batch_key',{});const key=JSON.parse(issued.content[0].text).invocationKey;
- const r=await w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:3,deferred:true,invocationKey:key});
- assert.equal(r.status,200,JSON.stringify(r.data).slice(0,300));w.runId=r.data.runId;
- w.prepare=()=>w.ctx.runPredictionStartWorkflow(w.env,w.instances[0].params,stepStub);
- return w;
-};
-{
- const w=await deferred();
- const outcome=await w.prepare();
- assert.notEqual(outcome?.phase,'failed',JSON.stringify(outcome).slice(0,300));
- const lease=leaseDoc(w);assert.equal(lease.prep,undefined,'the preparation mark is gone');assert.equal(lease.submitGate,undefined);
- assert.equal(count(w,'prediction_run_manifest'),1,'the manifest is durable by the time of readiness');
+ const r=await w.api('batch/start',{scope:'watchlist_all',mode:'queued',trigger:'scheduled',manifestSize:3,taskId:'task00'});
+ assert.equal(r.status,200,JSON.stringify(r.data).slice(0,300));
+ const lease=leaseDoc(w);assert.equal(lease.prep,undefined);assert.equal(lease.submitGate,undefined);
+ assert.equal(count(w,'prediction_run_manifest'),1,'the manifest is durable by the time the start answers');
  assert.deepEqual(auxKeys(w),[]);
- const read=await w.tool('prediction_batch_manifest',{runId:w.runId,part:'envelope'});assert.equal(JSON.parse(read.content[0].text).kind,'envelope');
-}
-{
- // a stale instance: another holder takes the gate right before the ready batch; neither the manifest nor readiness lands, and the lease is not released
- const w=await deferred();
- w.hooks.write=statements=>{
-  if(!statements.some(item=>/INSERT INTO prediction_run_manifest\b/.test(item.text)))return;
-  w.hooks.write=null;
-  const lease=leaseDoc(w);sql(w.file,"UPDATE prediction_lease SET document_json='"+JSON.stringify({...lease,submitGate:{...lease.submitGate,token:'someone-else'}})+"' WHERE name='runner'");
- };
- await w.prepare();
- assert.equal(count(w,'prediction_run_manifest'),0,'no manifest from a stale instance');assert.equal(count(w,'prediction_run_manifest_piece'),0);
- const lease=leaseDoc(w);assert.equal(lease.submitGate?.token,'someone-else','the foreign gate is untouched');
-}
-{
- // a legitimate client heartbeat between the read and the batch: the batch fails closed, re-reads, and lands with the acknowledgement and its expiry preserved
- const w=await deferred();
- const ack=Date.now()+14*60000;
- w.hooks.write=statements=>{
-  if(!statements.some(item=>/INSERT INTO prediction_run_manifest\b/.test(item.text)))return;
-  w.hooks.write=null;
-  const lease=leaseDoc(w);
-  sql(w.file,"UPDATE prediction_lease SET token='hb-token', expires_at="+ack+", document_json='"+JSON.stringify({...lease,clientAckAt:new Date().toISOString(),expiresAt:ack})+"' WHERE name='runner'");
-  sql(w.file,'UPDATE prediction_domain_authority SET generation=generation+1 WHERE id=1');
- };
- await w.prepare();
- const lease=leaseDoc(w);
- assert.equal(count(w,'prediction_run_manifest'),1,'the manifest landed after the re-read');assert.equal(lease.prep,undefined);assert.ok(lease.clientAckAt,'the acknowledgement is preserved');assert.equal(lease.expiresAt,ack,'and so is its expiry');
+ const read=await w.tool('prediction_batch_manifest',{runId:r.data.runId,part:'envelope'});assert.equal(JSON.parse(read.content[0].text).kind,'envelope');
 }
 
 // ---- 6. Fault matrix of the outbox: acknowledgement failure, concurrent identity, bounded drain to quarantine, recovery supersedes ----

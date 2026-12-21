@@ -16,7 +16,9 @@
 // - The final fence (decision 4) runs the SAME statement over the SAME key set after every section read and compares the digest. Its statement is reserved from
 //   the request budget before any section read. A different digest, a moved marker, or a fence that cannot run is 503 with no section.
 import {sha256Hex} from './sha256-sync.js';
-import {database,many,readAuthority} from './film-person-authority.js';
+import {database,many,readAuthority,readBatch} from './film-person-authority.js';
+import {classifyClaimLedger} from './claim-ledger-veto.js';
+import {ledgerRowShapeValid} from './identity-evidence-vocabulary.js';
 
 export const FILM_AGGREGATE_CONTRACT='film-aggregate/v1';
 // ADR 0216 decision 7. Identity rows read in steps 0-5, per request.
@@ -29,6 +31,10 @@ export const REQUEST_STATEMENT_BUDGET=40;
 export const IDENTITY_MAX_ROUNDS=IDENTITY_MAX_REDIRECT_HOPS+5;
 // The final fence is one statement.
 export const IDENTITY_FENCE_STATEMENTS=1;
+// AIR-847 (ADR 0248 decision 3, ADR 0241 S2/S3): the opt-in pair-veto capture. The ledger rows of every (lid, TMDB movie) pair of the survivor are read in the SAME
+// statement and snapshot as the claims. At most IDENTITY_MAX_LEDGER_ROWS (64) queried PAIRS and at most as many ledger ROWS per request: the pair cap is exact (the same number
+// at the capture and at ledgerCaptureGuard, so no accepted capture yields an unconsumable contract), and one extra returned row proves a row overflow, which is `identity_fanout`.
+export const IDENTITY_MAX_LEDGER_ROWS=IDENTITY_MAX_CLAIM_ROWS;
 
 // Typed input grammar (decision 2). A D1 scheme of film_external_id per typed external scheme; tmdb_movie and tmdb_tv never share a lookup.
 const DB_SCHEME={tmdb_movie:'tmdb',tmdb_tv:'tmdb_tv',letterboxd_lid:'letterboxd'};
@@ -86,15 +92,28 @@ export const IDENTITY_SNAPSHOT_SQL='SELECT '
  +capped('film_id,scheme,value,trusted,conflicting','film_external_id WHERE film_id IN '+LIST)+' AS owned,'
  +capped('film_id,scheme,value,trusted,conflicting',"json_each(?) j INNER JOIN film_external_id e ON e.scheme=json_extract(j.value,'$[0]') AND e.value=json_extract(j.value,'$[1]')","e.film_id AS film_id,e.scheme AS scheme,e.value AS value,e.trusted AS trusted,e.conflicting AS conflicting")+' AS claimed,'
  +capped(DECISION,'tmdb_retirement_decision WHERE movie_id IN '+LIST)+' AS decisions_by_movie';
+// AIR-847: the same statement plus ONE more column, the raw rows of the proposition same_work(letterboxd_lid, tmdb_movie) of every queried pair.
+// CROSS JOIN keeps the queried pairs on the left, so each pair seeks an existing ledger index on both columns of that pair. An ordinary INNER JOIN
+// let the planner start at every tmdb_movie object and probe the pair list, including when the queried pair has no ledger row. The predicates are
+// the previous join condition. The reduction itself is NOT here: the rows are judged by classifyClaimLedger
+// (src/claim-ledger-veto.js), the pure twin of the AIR-624 SQL reduction that tests/claim-ledger-veto.mjs compares against it on random ledgers. No second evaluator.
+// Without `pairVeto` this constant is not used and IDENTITY_SNAPSHOT_SQL, its parameters and the digest are byte-identical to before.
+// ADR 0255: `source_scope` is the last column; the pair-veto reduction runs in identity mode and needs it to recognise the accepted-inference row of `historical_inferred_v1`.
+const LEDGER_COLUMNS='seq,evidence_key,polarity,route,method,source_root,scope_evidence_key,supersedes_key,origin,lid,tmdb,source_scope';
+export const IDENTITY_LEDGER_SNAPSHOT_SQL=IDENTITY_SNAPSHOT_SQL+','
+ +capped(LEDGER_COLUMNS,
+  "json_each(?) j CROSS JOIN film_identity_evidence e ON e.subject_kind='letterboxd_lid' AND e.subject_value=json_extract(j.value,'$[0]') AND e.relation='same_work' AND e.object_kind='tmdb_movie' AND e.object_value=json_extract(j.value,'$[1]')",
+  "e.seq AS seq,e.evidence_key AS evidence_key,e.polarity AS polarity,e.route AS route,e.method AS method,e.source_root AS source_root,e.scope_evidence_key AS scope_evidence_key,e.supersedes_key AS supersedes_key,e.origin AS origin,json_extract(j.value,'$[0]') AS lid,json_extract(j.value,'$[1]') AS tmdb,e.source_scope AS source_scope")+' AS ledger';
 // The rows each capped column may return: its cap + 1, so one extra row proves an overflow.
 const ROW_LIMIT=IDENTITY_MAX_CLAIM_ROWS+1;
 
-const emptyKeys=()=>({films:new Set(),pairs:new Set(),movies:new Set()});
+const emptyKeys=()=>({films:new Set(),pairs:new Set(),movies:new Set(),ledger:new Set()});
 const pairKey=(scheme,value)=>JSON.stringify([String(scheme),String(value)]);
 const sorted=set=>[...set].sort();
-function snapshotParams(keys){
+function snapshotParams(keys,ledger=false){
  const films=JSON.stringify(sorted(keys.films)),pairs='['+sorted(keys.pairs).join(',')+']',movies=JSON.stringify(sorted(keys.movies));
- return [films,films,films,films,ROW_LIMIT,pairs,ROW_LIMIT,movies,ROW_LIMIT];
+ const base=[films,films,films,films,ROW_LIMIT,pairs,ROW_LIMIT,movies,ROW_LIMIT];
+ return ledger?[...base,'['+sorted(keys.ledger).join(',')+']',ROW_LIMIT]:base;
 }
 class ReadFailed extends Error{constructor(cause){super('canonical_read_unavailable');this.code='canonical_read_unavailable';this.cause=cause;}}
 function parseColumn(text){
@@ -104,24 +123,58 @@ function parseColumn(text){
  return value;
 }
 // Reads one snapshot of the key set; normalized, sorted rows (json_group_array has no defined order).
-async function readSnapshot(db,keys){
- let row;
- try{
-  const rows=await many(db,IDENTITY_SNAPSHOT_SQL,snapshotParams(keys));
-  if(rows.length!==1)throw new ReadFailed();
-  row=rows[0];
- }catch(error){throw error instanceof ReadFailed?error:new ReadFailed(error);}
+async function readSnapshot(db,keys,{ledger=false}={}){
+ let rows;
+ try{rows=await many(db,...snapshotSpec(keys,ledger));}catch(error){throw new ReadFailed(error);}
+ return parseSnapshot(rows,keys,ledger);
+}
+const snapshotSpec=(keys,ledger)=>[ledger?IDENTITY_LEDGER_SNAPSHOT_SQL:IDENTITY_SNAPSHOT_SQL,snapshotParams(keys,ledger),'many'];
+// The same snapshot statements of INDEPENDENT key sets, IDENTITY_SNAPSHOT_BATCH per D1 batch (one invocation each, AIR-921 P1.2a): each statement is still its own consistent read and is parsed and
+// checked exactly as a single read. A batch fails whole, so every key set of a failed batch answers `{error}`; nothing is defaulted.
+export const IDENTITY_SNAPSHOT_BATCH=50;
+async function readSnapshots(db,list){
+ const out=[];
+ for(let at=0;at<list.length;at+=IDENTITY_SNAPSHOT_BATCH){
+  const chunk=list.slice(at,at+IDENTITY_SNAPSHOT_BATCH);
+  let answers=null;
+  try{answers=chunk.length===1?[await many(db,...snapshotSpec(chunk[0].keys,chunk[0].ledger))]:await readBatch(db,chunk.map(item=>snapshotSpec(item.keys,item.ledger)));}catch{answers=null;}
+  chunk.forEach((item,index)=>{
+   if(!answers){out.push({error:true});return;}
+   try{out.push({snapshot:parseSnapshot(answers[index],item.keys,item.ledger)});}catch{out.push({error:true});}
+  });
+ }
+ return out;
+}
+function parseSnapshot(rows,keys,ledger){
+ if(!Array.isArray(rows)||rows.length!==1)throw new ReadFailed();
+ const row=rows[0];
  try{
   const marker=typeof row.marker==='string'?JSON.parse(row.marker):row.marker;
   const claimRow=r=>({film:String(r[0]),scheme:String(r[1]),value:String(r[2]),trusted:Number(r[3])===1,conflicting:Number(r[4])===1});
   const decision=r=>({seq:Number(r[0]),film:String(r[1]),kind:String(r[2]),movie:String(r[3]),tv:String(r[4]),supersedes:r[5]==null?null:Number(r[5])});
+  // AIR-847: the ledger projection is validated, never defaulted. SQL always returns an array (`[]` for zero rows), so a missing, null or non-array column, a tuple of the wrong
+  // shape or one naming a pair that was not queried is a damaged answer (canonical_read_unavailable), never an empty ledger and therefore never a missing veto.
+  const text=v=>typeof v==='string'&&v.length>0;
+  const ledgerRow=r=>{
+   if(!Array.isArray(r)||r.length!==12||(r[11]!==null&&typeof r[11]!=='string')||!Number.isSafeInteger(r[0])||r[0]<1||!text(r[9])||!text(r[10])||!keys.ledger.has(ledgerPairKey(r[9],r[10])))throw new ReadFailed();
+   // The closed vocabulary and the stored row invariants (src/identity-evidence-vocabulary.js, the lists of the 0041/0042 shape triggers): a row the schema could not have stored,
+   // for example a refutation with an unknown method or a live row without a root, would be classified as NOTHING by the reduction. It is a damaged projection, never an absent veto.
+   if(!ledgerRowShapeValid({key:r[1],polarity:r[2],route:r[3],method:r[4],sourceRoot:r[5],scopeKey:r[6],supersedesKey:r[7],origin:r[8]}))throw new ReadFailed();
+   return {seq:r[0],evidence_key:r[1],polarity:r[2],route:r[3],method:r[4],source_root:r[5],scope_evidence_key:r[6],supersedes_key:r[7],origin:r[8],lid:r[9],tmdb:r[10],source_scope:r[11]};
+  };
+  const ledgerColumn=()=>{
+   const value=typeof row.ledger==='string'?JSON.parse(row.ledger):row.ledger;
+   if(!Array.isArray(value))throw new ReadFailed();
+   return value;
+  };
   const byText=(a,b)=>JSON.stringify(a)<JSON.stringify(b)?-1:JSON.stringify(a)>JSON.stringify(b)?1:0;
   const decisions=new Map();
   const ownedRows=parseColumn(row.owned),claimedRows=parseColumn(row.claimed),decisionRows=parseColumn(row.decisions_by_movie);
   for(const d of decisionRows.map(decision))decisions.set(d.seq,d);
   // One extra row in any capped column proves an overflow; the physical claim rows are counted once (a row read both by Film and by pair is one row).
   const physical=new Set([...ownedRows,...claimedRows].map(r=>JSON.stringify([String(r[0]),String(r[1]),String(r[2])])));
-  const overflow=ownedRows.length>=ROW_LIMIT||claimedRows.length>=ROW_LIMIT||decisionRows.length>=ROW_LIMIT||physical.size>IDENTITY_MAX_CLAIM_ROWS;
+  const ledgerRows=ledger?ledgerColumn().map(ledgerRow).sort((a,b)=>a.seq-b.seq):null;
+  const overflow=ownedRows.length>=ROW_LIMIT||claimedRows.length>=ROW_LIMIT||decisionRows.length>=ROW_LIMIT||physical.size>IDENTITY_MAX_CLAIM_ROWS||(ledgerRows!==null&&ledgerRows.length>IDENTITY_MAX_LEDGER_ROWS);
   return {
    marker:{rows:Number(marker?.rows),mode:marker?.mode??null,cutover:marker?.cutover??null,generation:marker?.generation==null?null:Number(marker.generation)},
    films:parseColumn(row.films).map(String).sort(),
@@ -131,6 +184,7 @@ async function readSnapshot(db,keys){
    owned:ownedRows.map(claimRow).sort(byText),
    claimed:claimedRows.map(claimRow).sort(byText),
    decisions:[...decisions.values()].sort((a,b)=>a.seq-b.seq),
+   ...(ledgerRows!==null?{ledger:ledgerRows}:{}),
   };
  }catch(error){throw error instanceof ReadFailed?error:new ReadFailed(error);}
 }
@@ -145,10 +199,21 @@ export function identityDigest(keys,snapshot){
   pairs:sorted(keys.pairs).map(key=>({key,rows:snapshot.claimed.filter(r=>pairKey(r.scheme,r.value)===key).length})),
   movies:sorted(keys.movies).map(movie=>({movie,decisions:snapshot.decisions.filter(d=>d.movie===movie).map(d=>d.seq)})),
   owned:snapshot.owned,claimed:snapshot.claimed,decisions:snapshot.decisions,
+  // AIR-847: only in pair-veto mode, so every digest taken without it is unchanged. The effective ledger input of each queried pair: the rows read and their count and highest
+  // `seq`. The ledger is append-only (0041 triggers), so any new row of the proposition moves the count and the `seq`, with claims, counts and revisions unchanged.
+  ...(snapshot.ledger?{ledger:sorted(keys.ledger).map(key=>({key,...ledgerFingerprint(snapshot,key)})),ledgerRows:snapshot.ledger}:{}),
  };
  return 'sha256:'+sha256Hex(JSON.stringify(body));
 }
 
+const ledgerPairKey=(lid,tmdb)=>JSON.stringify([String(lid),String(tmdb)]);
+const pairRows=(snapshot,key)=>snapshot.ledger.filter(r=>ledgerPairKey(r.lid,r.tmdb)===key);
+// The reusable captured-read-set contract of one pair for a write guard: how many ledger rows the pair had and the highest `seq` (0 for none) when it was read.
+function ledgerFingerprint(snapshot,key){
+ const rows=pairRows(snapshot,key);
+ return {rows:rows.length,maxSeq:rows.reduce((max,r)=>Math.max(max,r.seq),0)};
+}
+const LEDGER_VERDICT={conflict:'conflict',not_proved:'unverified'};
 const isOwn=row=>row.trusted&&!row.conflicting;
 // A decision is non-superseded when no restore names it. A Film's current decision is its highest seq (the tmdb_retirement_current view).
 function activeRetirements(decisions){
@@ -227,6 +292,20 @@ export function evaluate(request,keys,snapshot,generation){
   authorized[ALIAS_SCHEME[row.scheme]].push(row.value);
  }
  for(const list of Object.values(authorized))list.sort();
+ // AIR-847: the shared AIR-624 pair veto, only when this snapshot carries the ledger column (pair-veto mode). Every settled, non-retired (lid, movie) pair of the survivor
+ // is judged by the one reduction. A verdict that would refuse the pair refuses the Film; absence of a row is never a refusal and never a proof. It runs after the claim
+ // checks, so every existing verdict and reason keeps its precedence.
+ if(snapshot.ledger){
+  const pairs=[];
+  for(const lid of authorized.letterboxd_lid)for(const movie of authorized.tmdb_movie)pairs.push(ledgerPairKey(lid,movie));
+  for(const key of pairs)if(!keys.ledger.has(key))need.ledger.add(key);
+  if(need.ledger.size)return missing();
+  for(const key of pairs){
+   // ADR 0255 decision 4: identity mode. Only the preserved inference-only restriction of a pair with the accepted-inference row is not a refusal; every other pair and verdict is unchanged.
+   const veto=classifyClaimLedger(pairRows(snapshot,key),{mode:'identity'});
+   if(veto)return fail(LEDGER_VERDICT[veto.verdict],veto.reason);
+  }
+ }
  const overflow=Object.entries(authorized).filter(([,list])=>list.length>AUTHORIZED_ALIASES_PER_SCHEME).map(([scheme])=>scheme);
  for(const scheme of overflow)authorized[scheme]=authorized[scheme].slice(0,AUTHORIZED_ALIASES_PER_SCHEME);
  // AIR-387: /film/tmdb_<n> for the one trusted TMDB movie, else /film/<lid> for the one verified lid; otherwise no permalink.
@@ -242,11 +321,14 @@ function requestKeys(request){
  else{keys.pairs.add(pairKey(DB_SCHEME[request.scheme],request.value));if(request.scheme==='tmdb_movie')keys.movies.add(request.value);}
  return keys;
 }
-const merge=(keys,need)=>{for(const k of ['films','pairs','movies'])for(const v of need[k])keys[k].add(v);};
+const merge=(keys,need)=>{for(const k of ['films','pairs','movies','ledger'])for(const v of need[k])keys[k].add(v);};
 // The key set may not grow past the caps: an overflow is decided before the next round queries the excess keys.
-const keysOverflow=keys=>keys.films.size>IDENTITY_MAX_FILMS||keys.pairs.size>IDENTITY_MAX_CLAIM_ROWS+1||keys.movies.size>IDENTITY_MAX_CLAIM_ROWS+1;
-// readAuthority (film-person-authority.js) runs three statements: the table inventory, schema_contract and the marker/fence/baseline row.
-export const IDENTITY_GATE_STATEMENTS=3;
+const keysOverflow=keys=>keys.films.size>IDENTITY_MAX_FILMS||keys.pairs.size>IDENTITY_MAX_CLAIM_ROWS+1||keys.movies.size>IDENTITY_MAX_CLAIM_ROWS+1||keys.ledger.size>IDENTITY_MAX_LEDGER_ROWS;
+// The key lists a capture hands over. `ledger` appears only in pair-veto mode, so the shape without the option is unchanged.
+const keyLists=(keys,pairVeto)=>({films:sorted(keys.films),pairs:sorted(keys.pairs),movies:sorted(keys.movies),...(pairVeto?{ledger:sorted(keys.ledger)}:{})});
+// AIR-903. Installed readAuthority is two statements: the bound marker/fence/baseline/revision pin, then schema_contract.
+// sqlite_master inventory of the four tables runs only when a Film/Person table is absent.
+export const IDENTITY_GATE_STATEMENTS=2;
 
 // Resolves one typed id to its survivor with the coherent identity read-set (decision 3). Spends one statement of `budget` per round; the caller reserves the
 // fence first. {verdict, reason, http, requested, ...found fields, fence:{keys, digest, generation}}. Never throws for a typed failure.
@@ -254,7 +336,7 @@ export const IDENTITY_GATE_STATEMENTS=3;
 // round whose snapshot already contains every key that round needed. An earlier round never supplies the answer. When the combined
 // key set would pass the single-Film caps, the inputs are split and each part is captured on its own; a single input that still
 // overflows is that Film's fan-out, not a batch ceiling.
-export async function resolveFilmIdentityBatch(env,inputs,{budget=createStatementBudget()}={}){
+export async function resolveFilmIdentityBatch(env,inputs,{budget=createStatementBudget(),pairVeto=false}={}){
  const failure=(verdict,reason,requested)=>({verdict,reason,http:HTTP[verdict],requested,capture:null});
  const parsed=(Array.isArray(inputs)?inputs:[]).map(input=>{
   try{const request=parseTypedFilmId(input);return {request,requested:{scheme:request.scheme,value:request.value}};}
@@ -276,57 +358,48 @@ export async function resolveFilmIdentityBatch(env,inputs,{budget=createStatemen
    if(step.need){results[item.index]=failure('conflict','identity_fanout',item.requested);continue;}
    const {result}=step;
    const answer=result.verdict==='found'||result.verdict==='redirected'?{...result,http:200,requested:item.requested}:failure(result.verdict,result.reason,item.requested);
-   answer.capture={snapshot:capture.snapshot,digest:capture.digest,generation:gate.generation,keys:capture.keys};
+   answer.capture={snapshot:capture.snapshot,digest:capture.digest,generation:gate.generation,keys:capture.keys,...(pairVeto?{ledger:ledgerContract(capture.snapshot,capture.keysRaw)}:{})};
    results[item.index]=answer;
   }
  };
- const settle=async group=>{
-  if(group.length>1){
-   const keys=emptyKeys();
-   for(const item of group)merge(keys,requestKeys(item.request));
-   if(keysOverflow(keys)){
-    const mid=Math.ceil(group.length/2);
-    await settle(group.slice(0,mid));
-    await settle(group.slice(mid));
-    return;
-   }
+ // AIR-921 P1.2a: the groups advance in waves. A group whose key set overflows is halved before it reads (the same caps); every other group of the wave reads its ONE snapshot statement of
+ // the round, and the statements of one wave are sent together (readSnapshots). Each group is then evaluated exactly as before: an overflow halves it, a grown key set reads again in the next
+ // wave up to IDENTITY_MAX_ROUNDS, otherwise its answers are packed with its own capture. The statements and the budget charge per group are unchanged; only the round trips are shared.
+ const keysOf=group=>{const keys=emptyKeys();for(const item of group)merge(keys,requestKeys(item.request));return keys;};
+ const fanout=group=>{for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);};
+ const halve=(group,next)=>{const mid=Math.ceil(group.length/2);next.push({group:group.slice(0,mid),keys:null,round:0},{group:group.slice(mid),keys:null,round:0});};
+ let wave=[{group:open.map(index=>({index,request:parsed[index].request,requested:parsed[index].requested})),keys:null,round:0}];
+ while(wave.length){
+  const next=[],reading=[];
+  for(const unit of wave){
+   const keys=unit.keys||keysOf(unit.group);
+   if(unit.round>=IDENTITY_MAX_ROUNDS){unit.group.length>1?halve(unit.group,next):fanout(unit.group);continue;}
+   if(keysOverflow(keys)){unit.group.length>1?halve(unit.group,next):fanout(unit.group);continue;}
+   if(!budget.take(1)){for(const item of unit.group)results[item.index]=failure('unavailable','budget_exceeded',item.requested);continue;}
+   reading.push({...unit,keys});
   }
-  const keys=emptyKeys();
-  for(const item of group)merge(keys,requestKeys(item.request));
-  let snapshot=null;
-  for(let round=0;round<IDENTITY_MAX_ROUNDS;round++){
-   if(keysOverflow(keys)){
-    if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
-    for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
-    return;
-   }
-   if(!budget.take(1)){for(const item of group)results[item.index]=failure('unavailable','budget_exceeded',item.requested);return;}
-   try{snapshot=await readSnapshot(database(env),keys);}catch{for(const item of group)results[item.index]=failure('unavailable','canonical_read_unavailable',item.requested);return;}
-   if(snapshot.overflow){
-    if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
-    for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
-    return;
-   }
+  const answers=reading.length?await readSnapshots(database(env),reading.map(unit=>({keys:unit.keys,ledger:pairVeto}))):[];
+  reading.forEach((unit,index)=>{
+   const {group,keys}=unit,answer=answers[index];
+   if(answer.error){for(const item of group)results[item.index]=failure('unavailable','canonical_read_unavailable',item.requested);return;}
+   const snapshot=answer.snapshot;
+   if(snapshot.overflow){group.length>1?halve(group,next):fanout(group);return;}
    const need=emptyKeys();
    let grew=false;
    for(const item of group){
     const step=evaluate(item.request,keys,snapshot,gate.generation);
     if(step.need){merge(need,step.need);grew=true;}
    }
-   if(!grew){
-    pack(group,{keysRaw:keys,snapshot,digest:identityDigest(keys,snapshot),keys:{films:sorted(keys.films),pairs:sorted(keys.pairs),movies:sorted(keys.movies)}});
-    return;
-   }
+   if(!grew){pack(group,{keysRaw:keys,snapshot,digest:identityDigest(keys,snapshot),keys:keyLists(keys,pairVeto)});return;}
    merge(keys,need);
-  }
-  if(group.length>1){const mid=Math.ceil(group.length/2);await settle(group.slice(0,mid));await settle(group.slice(mid));return;}
-  for(const item of group)results[item.index]=failure('conflict','identity_fanout',item.requested);
- };
- await settle(open.map(index=>({index,request:parsed[index].request,requested:parsed[index].requested})));
+   next.push({group,keys,round:unit.round+1});
+  });
+  wave=next;
+ }
  return {results,generation:gate.generation};
 }
 
-export async function resolveFilmIdentity(env,input,{budget=createStatementBudget()}={}){
+export async function resolveFilmIdentity(env,input,{budget=createStatementBudget(),pairVeto=false}={}){
  let request;
  try{request=parseTypedFilmId(input);}catch{return {verdict:'invalid',reason:'not_a_typed_id',http:400,requested:null};}
  const requested={scheme:request.scheme,value:request.value};
@@ -341,15 +414,97 @@ export async function resolveFilmIdentity(env,input,{budget=createStatementBudge
  for(let round=0;round<IDENTITY_MAX_ROUNDS;round++){
   if(!budget.take(1))return failure('unavailable','budget_exceeded');
   let snapshot;
-  try{snapshot=await readSnapshot(db,keys);}catch{return failure('unavailable','canonical_read_unavailable');}
+  try{snapshot=await readSnapshot(db,keys,{ledger:pairVeto});}catch{return failure('unavailable','canonical_read_unavailable');}
   const step=evaluate(request,keys,snapshot,gate.generation);
   if(step.need){merge(keys,step.need);if(keysOverflow(keys))return failure('conflict','identity_fanout');continue;}
   const {result}=step;
   if(result.verdict!=='found'&&result.verdict!=='redirected')return failure(result.verdict,result.reason);
   const digest=identityDigest(keys,snapshot);
-  return {...result,http:200,requested,token:{generation:gate.generation,readSet:digest},fence:{keys:{films:sorted(keys.films),pairs:sorted(keys.pairs),movies:sorted(keys.movies)},digest,generation:gate.generation}};
+  return {...result,http:200,requested,token:{generation:gate.generation,readSet:digest},fence:{keys:keyLists(keys,pairVeto),digest,generation:gate.generation,...(pairVeto?{ledger:ledgerContract(snapshot,keys)}:{})}};
  }
  return failure('conflict','identity_fanout');
+}
+
+// AIR-847: the captured ledger input of a pair-veto resolution, in the form a write guard can re-check in SQL without the digest: per queried pair the ledger row count and
+// the highest `seq` read with the claims (the ledger is append-only, so a new row of the proposition always moves both).
+function ledgerContract(snapshot,keys){
+ return {pairs:sorted(keys.ledger).map(key=>{const [lid,tmdb]=JSON.parse(key);return {lid,tmdb,...ledgerFingerprint(snapshot,key)};})};
+}
+const LEDGER_PROPOSITION="e.relation='same_work' AND e.subject_kind='letterboxd_lid' AND e.object_kind='tmdb_movie' AND e.subject_value=json_extract(j.value,'$[0]') AND e.object_value=json_extract(j.value,'$[1]')";
+// The validated tuples of a captured ledger: [lid, tmdb, rows, maxSeq] per queried pair. One validation for the stand-alone guard and for the full read-set guard below.
+function ledgerTuples(ledger){
+ const pairs=ledger?.pairs;
+ if(!Array.isArray(pairs)||pairs.length>IDENTITY_MAX_LEDGER_ROWS)throw new Error('ledger_capture_invalid');
+ return pairs.map(p=>{
+  if(!p||typeof p.lid!=='string'||!p.lid||typeof p.tmdb!=='string'||!p.tmdb||!Number.isSafeInteger(p.rows)||p.rows<0||p.rows>IDENTITY_MAX_LEDGER_ROWS||!Number.isSafeInteger(p.maxSeq)||p.maxSeq<0)throw new Error('ledger_capture_invalid');
+  return [p.lid,p.tmdb,p.rows,p.maxSeq];
+ });
+}
+// The ledger half of the guard over any SQL expression that yields the JSON array of tuples (`?` for the stand-alone form).
+const ledgerGuardSql=tuples=>"NOT EXISTS (SELECT 1 FROM json_each("+tuples+") j WHERE "
+ +"(SELECT COUNT(*) FROM (SELECT 1 FROM film_identity_evidence e WHERE "+LEDGER_PROPOSITION+" LIMIT "+(IDENTITY_MAX_LEDGER_ROWS+1)+"))<>json_extract(j.value,'$[2]') "
+ +"OR (SELECT IFNULL(MAX(e.seq),0) FROM film_identity_evidence e WHERE "+LEDGER_PROPOSITION+")<>json_extract(j.value,'$[3]'))";
+// The ledger half of the captured-read-set write guard (ADR 0248 decision 3): one boolean SQL expression with ONE bind (a JSON array of [lid, tmdb, rows, maxSeq]), so it composes with
+// the marker, claim, redirect, revision, retirement and write bindings of E1b inside D1's 100-bind limit whatever the pair count (at most IDENTITY_MAX_LEDGER_ROWS, the same cap as the
+// capture). True while no captured pair has a different ledger row count or highest `seq`. Per pair it seeks film_identity_evidence_subject; the count probe stops at
+// IDENTITY_MAX_LEDGER_ROWS + 1 rows (a captured count is at most the cap), so a concurrent flood cannot turn the guard into an unbounded COUNT, and any append still differs. Reads only.
+export function ledgerCaptureGuard(ledger){
+ const tuples=ledgerTuples(ledger);
+ return {sql:'('+ledgerGuardSql('?')+')',params:[JSON.stringify(tuples)]};
+}
+
+// AIR-848 (ADR 0248 decision 3, E1b). The FULL captured-read-set write guard: one boolean SQL expression that is true only while EVERYTHING the resolver read for one capture is still exactly what it read, never a weaker
+// predicate than `identityDigest`. It is the SQL twin of the digest: the marker (`d1`, `open`, the captured generation), the set of Films present, every redirect row of the Film keys, every Film revision, every claim row of the
+// Film keys (all five columns, so a trust or conflict flip moves it), every claim row of the queried (scheme, value) pairs of ANY Film (a new competing owner), every retirement decision of the queried movie ids
+// (including a restore) and the pair-veto ledger fingerprint (row count and highest `seq` per pair, so a ledger-only change invalidates it with claims, counts and revisions unchanged).
+// Each row category is compared as an exact SET: the captured count equals the current count over the same keys AND every captured row exists with all its columns. Counts alone, or revisions alone, are never the guard.
+// Bounded: every key list is capped by the resolver (at most IDENTITY_MAX_FILMS Films and IDENTITY_MAX_CLAIM_ROWS claim rows), every count reads at most cap + 1 rows by a seek on an existing key
+// (film PK, film_redirect PK, canonical_revision PK, film_external_id PK and film_external_id_by_scheme_value, tmdb_retirement_decision_movie, film_identity_evidence_subject); nothing scans a table.
+// It reads only. It does not evaluate a verdict again and it calls nothing external: a false guard means identity moved, and the writer then writes NULL (or leaves the row for the binder).
+// `captureGuardPayload(capture)` is the compact JSON the guard reads (one bind, or one column of a plan); `captureGuardSql(expr)` is the expression over any SQL text yielding that JSON.
+const GUARD_COUNT_CAP=IDENTITY_MAX_CLAIM_ROWS+1;
+export function captureGuardPayload(capture){
+ const snapshot=capture?.snapshot,keys=capture?.keys;
+ if(!snapshot||!keys||!Number.isSafeInteger(capture.generation)||!Array.isArray(keys.films)||!Array.isArray(keys.pairs)||!Array.isArray(keys.movies))throw new Error('capture_invalid');
+ if(!Array.isArray(keys.ledger)||!capture.ledger)throw new Error('capture_invalid');
+ const bit=value=>value?1:0;
+ return {
+  g:capture.generation,
+  fk:keys.films,f:snapshot.films,
+  r:snapshot.redirects.map(row=>[row.from,row.to]),
+  v:snapshot.revisions.map(row=>[row.film,row.revision]),
+  o:snapshot.owned.map(row=>[row.film,row.scheme,row.value,bit(row.trusted),bit(row.conflicting)]),
+  pk:keys.pairs.map(key=>JSON.parse(key)),
+  c:snapshot.claimed.map(row=>[row.film,row.scheme,row.value,bit(row.trusted),bit(row.conflicting)]),
+  mk:keys.movies,
+  d:snapshot.decisions.map(row=>[row.seq,row.film,row.kind,row.movie,row.tv,row.supersedes]),
+  l:ledgerTuples(capture.ledger),
+ };
+}
+export function captureGuardSql(expression){
+ const part=path=>"json_extract(c.j,'$."+path+"')";
+ const list=path=>"(SELECT value FROM json_each("+part(path)+"))";
+ const each=path=>"json_each("+part(path)+")";
+ const size=path=>"json_array_length("+part(path)+")";
+ // The exact-set check of one category: the number of current rows over the captured keys, read to cap + 1, equals the captured count, and every captured row exists with every column.
+ const exact=(path,currentRows,rowExists)=>"(SELECT COUNT(*) FROM (SELECT 1 FROM "+currentRows+" LIMIT "+GUARD_COUNT_CAP+"))="+size(path)
+  +" AND NOT EXISTS (SELECT 1 FROM "+each(path)+" x WHERE NOT EXISTS (SELECT 1 FROM "+rowExists+"))";
+ const at=index=>"json_extract(x.value,'$["+index+"]')";
+ const conditions=[
+  "(SELECT COUNT(*) FROM film_person_authority WHERE id=1 AND mode='d1' AND cutover='open' AND generation="+part('g')+")=1",
+  exact('f','film WHERE id IN '+list('fk'),"film WHERE id=x.value"),
+  exact('r','film_redirect WHERE from_id IN '+list('fk'),"film_redirect WHERE from_id="+at(0)+" AND to_film_id="+at(1)),
+  exact('v',"canonical_revision WHERE kind='film' AND id IN "+list('fk'),"canonical_revision WHERE kind='film' AND id="+at(0)+" AND revision="+at(1)),
+  exact('o','film_external_id WHERE film_id IN '+list('fk'),"film_external_id WHERE film_id="+at(0)+" AND scheme="+at(1)+" AND value="+at(2)+" AND trusted="+at(3)+" AND conflicting="+at(4)),
+  exact('c',"json_each("+part('pk')+") k INNER JOIN film_external_id e ON e.scheme=json_extract(k.value,'$[0]') AND e.value=json_extract(k.value,'$[1]')","film_external_id WHERE film_id="+at(0)+" AND scheme="+at(1)+" AND value="+at(2)+" AND trusted="+at(3)+" AND conflicting="+at(4)),
+  exact('d','tmdb_retirement_decision WHERE movie_id IN '+list('mk'),"tmdb_retirement_decision WHERE seq="+at(0)+" AND film_id="+at(1)+" AND kind="+at(2)+" AND movie_id="+at(3)+" AND tv_id="+at(4)+" AND supersedes_seq IS "+at(5)),
+  ledgerGuardSql(part('l')),
+ ];
+ return "EXISTS (SELECT 1 FROM (SELECT "+expression+" AS j) c WHERE "+conditions.join(' AND ')+")";
+}
+// One bind: the guard over the payload of one capture. It composes with a row write inside D1's 100-bind limit whatever the size of the read-set.
+export function captureWriteGuard(capture){
+ return {sql:captureGuardSql('?'),params:[JSON.stringify(captureGuardPayload(capture))]};
 }
 
 // The final identity fence (decision 4): the same statement over the same key set, after every section read. {ok:true} | {ok:false, reason}.
@@ -357,12 +512,36 @@ export async function resolveFilmIdentity(env,input,{budget=createStatementBudge
 export async function fenceFilmIdentity(env,resolution,budget){
  if(!resolution?.fence)return {ok:false,reason:'canonical_read_unavailable'};
  if(!budget.redeem(IDENTITY_FENCE_STATEMENTS))return {ok:false,reason:'canonical_read_unavailable'};
- const keys={films:new Set(resolution.fence.keys.films),pairs:new Set(resolution.fence.keys.pairs),movies:new Set(resolution.fence.keys.movies)};
+ const pairVeto=Array.isArray(resolution.fence.keys.ledger);
+ const keys={films:new Set(resolution.fence.keys.films),pairs:new Set(resolution.fence.keys.pairs),movies:new Set(resolution.fence.keys.movies),ledger:new Set(pairVeto?resolution.fence.keys.ledger:[])};
  let snapshot;
- try{snapshot=await readSnapshot(database(env),keys);}catch{return {ok:false,reason:'canonical_read_unavailable'};}
+ try{snapshot=await readSnapshot(database(env),keys,{ledger:pairVeto});}catch{return {ok:false,reason:'canonical_read_unavailable'};}
  const m=snapshot.marker;
  if(snapshot.overflow||m.rows!==1||m.mode!=='d1'||m.cutover!=='open'||m.generation!==resolution.fence.generation)return {ok:false,reason:'identity_moved'};
  return identityDigest(keys,snapshot)===resolution.fence.digest?{ok:true}:{ok:false,reason:'identity_moved'};
+}
+
+// The fence of several captured resolutions (`fences`: [{keys, digest, generation}]), their re-reads sent together (readSnapshots). Each fence is checked exactly as fenceFilmIdentity checks
+// one and costs the same IDENTITY_FENCE_STATEMENTS of the caller's reservation. The answer per fence, in order: {ok:true} or {ok:false, reason}.
+export async function fenceFilmIdentities(env,fences,budget){
+ const out=new Array(fences.length).fill(null),reading=[];
+ fences.forEach((fence,index)=>{
+  if(!fence?.keys)out[index]={ok:false,reason:'canonical_read_unavailable'};
+  else if(!budget.redeem(IDENTITY_FENCE_STATEMENTS))out[index]={ok:false,reason:'canonical_read_unavailable'};
+  else{
+   const pairVeto=Array.isArray(fence.keys.ledger);
+   reading.push({index,fence,pairVeto,keys:{films:new Set(fence.keys.films),pairs:new Set(fence.keys.pairs),movies:new Set(fence.keys.movies),ledger:new Set(pairVeto?fence.keys.ledger:[])}});
+  }
+ });
+ const answers=reading.length?await readSnapshots(database(env),reading.map(item=>({keys:item.keys,ledger:item.pairVeto}))):[];
+ reading.forEach((item,at)=>{
+  const answer=answers[at];
+  if(answer.error){out[item.index]={ok:false,reason:'canonical_read_unavailable'};return;}
+  const snapshot=answer.snapshot,m=snapshot.marker;
+  if(snapshot.overflow||m.rows!==1||m.mode!=='d1'||m.cutover!=='open'||m.generation!==item.fence.generation){out[item.index]={ok:false,reason:'identity_moved'};return;}
+  out[item.index]=identityDigest(item.keys,snapshot)===item.fence.digest?{ok:true}:{ok:false,reason:'identity_moved'};
+ });
+ return out;
 }
 
 // The aggregate envelope of steps 2-3: resolve, reserve the fence, run the section readers, fence, and answer. `sections(resolution, budget)` returns an

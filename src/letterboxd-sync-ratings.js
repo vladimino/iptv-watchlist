@@ -4,11 +4,43 @@
 // Letterboxd mode-epoch guard (`env.ratingsFence.guard`), so a stale instance writes nothing. Outcomes are by class only; no message is stored.
 const SLEEP_FLOOR_MS = 1000, BUSY_WAIT_MS = 60000;
 
+const DIARY_FAILURES = ['failed', 'blocked', 'rate_limited'];
+// Phase 1 used to treat "the run has reached removal" as a finished Diary. A Diary that failed (403, challenge, 429, cooldown) or read no page still moves the run to removal so reconciliation can run; that is not a Ratings success and must not move last success. A genuine no-change read has pages. `partial` with no page is a step budget, still in progress.
+function diaryHandoff(own, now) {
+  const diaryOutcome = own?.diary?.outcome ?? null;
+  const pages = own?.checkpoint?.diaryPagesRead ?? 0;
+  const stop = String(own?.diary?.stopReason || '');
+  const unconfirmed = !!own?.diary && pages === 0 && diaryOutcome !== 'partial' && !DIARY_FAILURES.includes(diaryOutcome);
+  if (!DIARY_FAILURES.includes(diaryOutcome) && !unconfirmed) return {outcome: 'finished'};
+  if (diaryOutcome === 'blocked') {
+    const reason = stop.startsWith('challenge') ? 'challenge' : stop.startsWith('http_403') ? 'http_403' : 'upstream_blocked';
+    return {outcome: 'blocked', reason};
+  }
+  if (diaryOutcome === 'rate_limited') {
+    const paused = Date.parse(own.removal?.pausedUntil || '');
+    const reason = stop.startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429';
+    const block = reason === 'upstream_cooldown' ? blockOfStop(stop) : null;
+    return {outcome: 'rate_limited', reason, ...(block ? {block} : {}), ...(Number.isFinite(paused) && paused > now ? {pausedUntil: paused} : {})};
+  }
+  return {outcome: 'error', reason: diaryOutcome === 'failed' ? 'diary_failed' : 'diary_unconfirmed'};
+}
+// ADR 0260 decision 8: the bounded blocking key and deadline of an `upstream_cooldown` skip, parsed from a Diary stop reason (`upstream_cooldown@<key>@<untilMs>@<reason>@_page_N`). Absent when the stop reason carries none.
+const blockOfStop = stop => {
+  const match = /^upstream_cooldown@([a-z]{3,20}(?::[a-z]{3,20})?)@(\d{10,15})@([a-z][a-z0-9_]{1,31})@/.exec(String(stop || ''));
+  return match ? {key: match[1], reason: match[3], until: new Date(Number(match[2])).toISOString()} : null;
+};
 function outcomeOfError(run, now) {
-  if (run?.cause === 'blocked') return {outcome: 'blocked', reason: 'upstream_blocked'};
-  if (run?.cause === 'rate_limited') {
-    const paused = Date.parse(run.removal?.pausedUntil || '');
-    return {outcome: 'rate_limited', reason: 'http_429', ...(Number.isFinite(paused) && paused > now ? {pausedUntil: paused} : {})};
+  const stop = String(run?.diary?.stopReason || '');
+  const paused = Date.parse(run?.removal?.pausedUntil || '');
+  const pause = Number.isFinite(paused) && paused > now ? {pausedUntil: paused} : {};
+  if (run?.cause === 'blocked' || run?.diary?.outcome === 'blocked') {
+    const reason = stop.startsWith('challenge') ? 'challenge' : stop.startsWith('http_403') ? 'http_403' : 'upstream_blocked';
+    return {outcome: 'blocked', reason};
+  }
+  if (run?.cause === 'rate_limited' || run?.diary?.outcome === 'rate_limited') {
+    const reason = stop.startsWith('upstream_cooldown') ? 'upstream_cooldown' : 'http_429';
+    const block = reason === 'upstream_cooldown' ? blockOfStop(stop) : null;
+    return {outcome: 'rate_limited', reason, ...(block ? {block} : {}), ...pause};
   }
   return {outcome: 'error', reason: 'network_error'};
 }
@@ -45,7 +77,7 @@ export function ratingsSlotPhase({ratings, fenceGuard, phase}) {
         return {done: true, ...failed, outcome: phase === 'removal' ? (failed.outcome === 'blocked' || failed.outcome === 'rate_limited' ? 'deferred' : 'error') : failed.outcome, at: at(), counts: countsOf(own), event: eventOf(ratings, own)};
       }
       // The Diary part is done once the run moved to its removal phase; phase 1 ends there and leaves the run for phase 3.
-      if (own?.state === 'running' && own.phase === 'removal' && phase === 'diary') return {done: true, outcome: 'finished', at: at(), counts: countsOf(own)};
+      if (own?.state === 'running' && own.phase === 'removal' && phase === 'diary') return {done: true, ...diaryHandoff(own, now), at: at(), counts: countsOf(own)};
       // A run an EARLIER slot started and did not finish (its reconciliation was deferred) is still ours: it is stepped to its end first, by whichever phase finds it, before a new run starts.
       const inherited = !own && run?.state === 'running' && run.slotKey ? run : null;
       let runId = own?.state === 'running' ? own.runId : inherited ? inherited.runId : null;

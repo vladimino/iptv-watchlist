@@ -22,7 +22,8 @@
 // malformed row or a refused marker makes the section `unavailable`, never a negative.
 import {sha256Hex} from './sha256-sync.js';
 import {CREDIT_SELECTION_SQL,database} from './film-person-authority.js';
-import {localizationInputsFromRows,ownerCandidatesFromEntries,resolveLocalization} from './localization-sources.js';
+import {declaredLanguage,localizationInputsFromRows,ownerCandidatesFromEntries,resolveFilmTitle} from './localization-sources.js';
+import {canonicalCreditName} from './domain/canonical-person-read-model.js';
 import {readFilmAggregateIdentity,REQUEST_STATEMENT_BUDGET,FILM_AGGREGATE_CONTRACT} from './film-aggregate-resolver.js';
 import {COHORT_SQL,MISSING_LID_ADMISSION,predictionEligibility} from './prediction-lid-only-exclusion.js';
 
@@ -100,8 +101,8 @@ export function fenceOf(budget,count){
 }
 // Runs one section behind its reservation. A failure of any kind (a read, a parse, a processing error) is that section's typed `unavailable` and gives the
 // reservation back; it never reaches the resolver's generic section_read_failed path, so the independent sections survive.
-async function guarded(budget,reason,run){
- const fence=fenceOf(budget,1);
+async function guarded(budget,reason,run,reserve=1){
+ const fence=fenceOf(budget,reserve);
  if(!fence)return {section:unavailable('budget_exceeded')};
  try{
   const result=await run(fence);
@@ -429,6 +430,45 @@ async function predictionsSection(db,fence,set,coverage){
 }
 
 
+// ---- predictions by film.id (AIR-887, ADR 0245 P17): the `film_id` branch of the section. Reached ONLY when the injected prediction read facade reports the route `film_id`; the default (no facade, or the route
+// `legacy`) never gets here and the section above serves unchanged. The state comes from the facade's typed per-Film answer by canonical `film.id` (decision 1.2). It needs no alias and its status never depends on
+// ratings coverage (ADR 0245 decision 12: coverage is not a Predictions read condition): the section carries NO `coverage`, so a ratings movement (which degrades only coverage-carrying sections) cannot touch it. The facade reads through the aggregate's COUNTED database, so every
+// statement of the branch is charged to the request budget; its after-read repeats the same keyed read and compares the typed answer and the route token (a moved route or pointer is `generation_moved`).
+const FILM_ID_PREDICTION_SOURCE='d1:film_id_prediction';
+function filmIdCurrent(outcome){
+ return [{filmId:outcome.filmId,versionId:outcome.versionId,predictedRating:outcome.predictedRating??null,probability4Plus:outcome.probability4Plus??null,confidence:outcome.confidence??null,profileVersion:outcome.profileVersion??null,profileHash:outcome.profileHash??null,fingerprintHash:outcome.boundFingerprintHash??null,currentGenerationId:outcome.currentGenerationId??null,updatedAt:outcome.updatedAt??null}];
+}
+async function predictionsSectionByFilmId(facade,fence,filmId,pin,routeCost){
+ const readNow=async()=>{
+  const answer=await facade.current([filmId]);
+  return {route:answer.route,token:answer.token,outcome:answer.films?.[filmId]??{state:'unknown',reason:'missing_answer'}};
+ };
+ const first=await readNow();
+ const {outcome}=first;
+ // The route chosen before the read is pinned: a different route or token at the first read is a moved route, never a fresh selection.
+ if(first.route!=='film_id'||first.token!==pin.token)return {section:unavailable('route_moved')};
+ if(outcome.state==='unknown'||outcome.state==='unknown_film'||outcome.state==='redirected')return {section:unavailable('prediction_unavailable')};
+ const tokenOf=read=>({route:read.route,routeToken:read.token,pointer:digestOf(read.outcome)});
+ const token=tokenOf(first);
+ const section={status:outcome.state==='present'?'present':outcome.state==='conflict'?'conflict':'absent',source:FILM_ID_PREDICTION_SOURCE,filmId,token,
+  current:outcome.state==='present'?filmIdCurrent({...outcome,filmId}):[],
+  ...(outcome.state==='absent'?{reason:'none'}:{}),...(outcome.state==='conflict'?{reason:outcome.reason??'conflict'}:{}),
+  lineage:{status:'unavailable',reason:'history_route'}};
+ // the after-read costs what the first read did: the keyed batch plus the route read the facade makes before and after it; the reservation of this section holds them
+ const after=async()=>{for(let i=0;i<FILM_ID_READ_STATEMENTS+2*routeCost;i++)if(!fence.redeem())return false;const now=await readNow();return now.token===pin.token&&digestOf(tokenOf(now))===digestOf(token);};
+ return {section,after};
+}
+// The legacy route with an injected facade: the old reader serves, then the route is read back once more, so a legacy-to-film_id move between selection and return is caught.
+function legacyRouteAfter(facade,fence,pin){
+ return async()=>{
+  if(fence)for(let i=0;i<fence.count;i++)if(!fence.redeem())return false;
+  const now=await facade.route();
+  return !now.problem&&now.route===pin.route&&now.token===pin.token;
+ };
+}
+// The keyed read of one Film: the Film row, its redirect row and its pointer, one batch (the repository's addressed read).
+const FILM_ID_READ_STATEMENTS=3;
+
 // ---- predictions.eligibility (AIR-673, ADR 0217 decision 9, choice M1): a SEPARATE field. It is a verdict about eligibility only; it never turns a present or conflicting value into `partial` and never invents incompleteness. ----
 // ONE cohort rule with the prediction queue, the manifest and `submit` (`COHORT_SQL`, src/prediction-lid-only-exclusion.js, the SAME statement) on the resolved survivor Film: the survivor is the Film of a `film_lid_admission` row
 // (its own or a redirect source's: a merge moves the proof) and holds no current trusted `tmdb` claim (a retired movie is historical evidence, not a current claim). The claim rows decide, never the spelling of an id. The statement is
@@ -528,7 +568,7 @@ export const DISPLAY_SQL="WITH RECURSIVE anc(id,parent,depth) AS (SELECT ?,NULL,
  +"(SELECT json_object('mode',mode,'writes',writes,'generation',generation) FROM owner_review_authority WHERE id=1) AS ownerMarker,"
  +'(SELECT json_group_array(json_array(source,value,source_version,provenance_json,observed_at)) FROM (SELECT source,value,source_version,provenance_json,observed_at FROM film_localization_source WHERE film_id=? ORDER BY source LIMIT ?)) AS sources,'
  +"(SELECT json_group_array(json_array(status,source,source_version,provenance_json,value,authority,updated_at)) FROM film_dimension WHERE film_id=? AND dimension='localization') AS dimension,"
- +'(SELECT json_group_array(json_array(person_id,role,ordinal,name)) FROM ('+CREDIT_SELECTION_SQL+')) AS credits';
+ +'(SELECT json_group_array(json_array(person_id,role,ordinal,name,probe_full,name_facts,original)) FROM ('+CREDIT_SELECTION_SQL+')) AS credits';
 // AIR-648 pre-activation gate (owner review of PR #1008, 25 Nov 2026). The owner entries this section consumes are the authority of the owner title only when the owner-review marker
 // says so IN THE SAME SNAPSHOT: mode d1 (the rows are the authority, not an R2 mirror), writes open or held (a held marker still serves its rows), and the generation of EVERY consumed
 // owner row equal to the marker generation (a whole-document commit stamps all rows with the new generation, so a different one is a torn or moved read), every consumed payload valid JSON, and the ancestry and entries inside their bounds. Only then does the caller pass
@@ -548,7 +588,7 @@ export function ownerEvidenceProof(marker,entries){
  return {proven:true,generation,writes:marker.writes};
 }
 const METADATA_FIELDS=['year','runtime','synopsis','poster','url','genres'];
-async function displaySection(db,fence,resolution){
+async function displaySection(db,fence,resolution,policy){
  const filmId=resolution.filmId;
  const params=[filmId,OWNER_ANCESTORS_MAX+1,OWNER_ANCESTOR_DEPTH,OWNER_ANCESTORS_MAX+2,filmId,filmId,OWNER_ENTRIES_MAX+1,filmId,LOCALIZATION_SOURCES_MAX+1,filmId,filmId,CREDITS_MAX+1,filmId,CREDITS_MAX+1];
  const read=x=>({film:json(x.film),metadata:json(x.metadata),ancestors:list(x.ancestors).map(a=>({id:String(a[0]),parent:a[1]==null?null:String(a[1]),depth:Number(a[2])})).sort((l,r)=>l.depth-r.depth||(l.id<r.id?-1:l.id>r.id?1:0)),ownerMarker:json(x.ownerMarker),owner:list(x.owner).sort((l,r)=>JSON.stringify(l)<JSON.stringify(r)?-1:JSON.stringify(l)>JSON.stringify(r)?1:0),sources:list(x.sources),dimension:list(x.dimension),credits:list(x.credits)});
@@ -583,13 +623,13 @@ async function displaySection(db,fence,resolution){
    const sources=s.sources.map(x=>({id:filmId,source:x[0],value:x[1],source_version:x[2],provenance_json:x[3],observed_at:x[4]}));
    const input=localizationInputsFromRows([filmId],dimensions,sources,{ownerRead:proof.proven}).get(filmId);
    if(owned.length)input.owner={value:owned[0].value,at:owned.map(item=>item.at).filter(Boolean).sort().at(-1)??null};
-   const resolved=resolveLocalization(input);
+   const resolved=resolveFilmTitle(input,policy);
    if(resolved.value&&resolved.tier!=='owner'&&!proof.proven)fields.title={status:'unknown',reason:proof.reason};
    else fields.title=resolved.value?{status:'present',value:resolved.value,provenance:resolved.tier,source:resolved.source??null}:{status:'unknown'};
   }
  }
- const truncated=s.credits.length>CREDITS_MAX;
- const credits={status:truncated?'partial':s.credits.length?'present':'unknown',items:s.credits.slice(0,CREDITS_MAX).map(c=>({personId:String(c[0]),role:String(c[1]),ordinal:Number(c[2]),name:typeof c[3]==='string'&&c[3]?c[3]:null}))};
+ const truncated=s.credits.length>CREDITS_MAX||s.credits.some(c=>Number(c[4])===1);
+ const credits={status:truncated?'partial':s.credits.length?'present':'unknown',items:s.credits.slice(0,CREDITS_MAX).map(c=>({personId:String(c[0]),role:String(c[1]),ordinal:Number(c[2]),name:(n=>typeof n==='string'&&n?n:null)(canonicalCreditName({name:c[3],name_facts:c[5],original:c[6]},declaredLanguage).name)}))};
  const statuses=[...Object.values(fields).map(f=>f.status),credits.status];
  const status=statuses.includes('conflict')?'conflict':statuses.every(x=>x==='present')?'present':'partial';
  const section={status,source:'d1:film_metadata',token,fields,credits,ancestry,ownerEvidence:proof.proven?{status:'proven',generation:proof.generation,writes:proof.writes}:{status:'unproven',reason:proof.reason}};
@@ -620,7 +660,7 @@ function historySection(resolution,set,coverage){
 
 // The sections of one found identity. Called by readFilmAggregateIdentity between the resolution and the final fence, with the shared budget. Never throws:
 // every section answers for itself.
-export async function readSections(env,resolution,budget){
+export async function readSections(env,resolution,budget,{predictionRead=null,expectedRoute=null,policy}={}){
  const db=countedDatabase(database(env),budget);
  const set=aliases(resolution);
  const out={},afters=[];
@@ -628,26 +668,65 @@ export async function readSections(env,resolution,budget){
  const ratings=await readRatings(db,budget,resolution,set);
  const ratingsAvailable=ratings.state==='open';
  let coverage=ratingsAvailable?ratings.coverage:{status:'incomplete',reason:'ratings_evidence_unavailable',token:null,tokenStatus:'unavailable'};
- if(ratingsAvailable){
+ // AIR-903: when Stage A is open at its flip generation, the personal section is the relational reader. Before the flip PersonalStageA is absent or returns null and the document section below is unchanged.
+ let relationalPersonal=null;
+ if(typeof PersonalStageA!=='undefined'){
+  try{relationalPersonal=await PersonalStageA.aggregatePersonal(env,resolution.filmId);}
+  catch{relationalPersonal={status:'unavailable',reason:'personal_unavailable',source:'d1:personal',token:null,tokenStatus:'unavailable'};}
+ }
+ if(relationalPersonal)out.personal=relationalPersonal;
+ else if(ratingsAvailable){
   try{out.personal=personalSection(ratings,set);}
   catch{out.personal=unavailable('personal_unavailable');}
  }else out.personal=unavailable(ratings.state==='budget'?'budget_exceeded':ratings.reason);
+ // AIR-887: the route of the Predictions read. No injected facade (the default) is the legacy route and costs no statement. A route that cannot be read is typed unavailable, never a fallback.
+ let predictionFacade=null,predictionRouteProblem=false,predictionRouteMoved=false,routePin=null,routeCost=0,legacyFacade=null;
+ // An opening pin that could not be read (expectedRoute.failed) refuses the Predictions section without observing a new route: no authority is read under an unreadable pin.
+ if(typeof predictionRead==='function'&&expectedRoute?.failed)predictionRouteProblem=true;
+ else if(typeof predictionRead==='function'){
+  try{
+   const facade=predictionRead(db);
+   const before=budget.used;
+   const route=await facade.route();
+   routeCost=budget.used-before;
+   if(route.problem)predictionRouteProblem=true;
+   // A caller that pinned the route for a wider operation (readiness, AIR-921) passes it: a section route that differs is moved, and neither authority is read.
+   else if(expectedRoute&&(route.route!==expectedRoute.route||route.token!==expectedRoute.token))predictionRouteMoved=true;
+   else{routePin=route;if(route.route==='film_id')predictionFacade=facade;else legacyFacade=facade;}
+  }catch{predictionRouteProblem=true;}
+ }
+ if(predictionRouteMoved)out.predictions=unavailable('route_moved');
+ else if(predictionRouteProblem||predictionFacade){
+  const byFilmId=predictionRouteProblem?{section:unavailable('prediction_unavailable')}:await guarded(budget,'prediction_unavailable',fence=>predictionsSectionByFilmId(predictionFacade,fence,resolution.filmId,routePin,routeCost),FILM_ID_READ_STATEMENTS+2*routeCost);
+  out.predictions=byFilmId.section;
+  if(byFilmId.after)afters.push(['predictions',byFilmId.after]);
+ }
+ // The legacy route with a facade reserves the route statements of its readback before the legacy read; no facade (the default) costs nothing.
+ let legacyRoute=null;
+ if(legacyFacade){
+  const fence=routeCost>0?fenceOf(budget,routeCost):null;
+  if(routeCost>0&&!fence)out.predictions=unavailable('budget_exceeded');
+  else legacyRoute=legacyRouteAfter(legacyFacade,fence&&{redeem:fence.redeem,count:routeCost},routePin);
+ }
  if(!set.storageIds.length){
-  out.predictions={status:'unknown',reason:'no_authorized_alias',source:'d1:prediction_pointer',token:null,tokenStatus:'unavailable',coverage};
+  if(!out.predictions)out.predictions={status:'unknown',reason:'no_authorized_alias',source:'d1:prediction_pointer',token:null,tokenStatus:'unavailable',coverage};
   out.availability={status:'unknown',reason:'no_authorized_alias',source:'published_epg',token:null,tokenStatus:'unavailable'};
  }else{
-  const predictions=await guarded(budget,'prediction_unavailable',fence=>predictionsSection(db,fence,set,coverage));
-  out.predictions=predictions.section;
-  if(predictions.after)afters.push(['predictions',predictions.after]);
+  if(!out.predictions){
+   const predictions=await guarded(budget,'prediction_unavailable',fence=>predictionsSection(db,fence,set,coverage));
+   out.predictions=predictions.section;
+   if(predictions.after)afters.push(['predictions',predictions.after]);
+  }
   const availability=await guarded(budget,'published_epg_unavailable',fence=>availabilitySection(db,fence,set));
   out.availability=availability.section;
   if(availability.after)afters.push(['availability',availability.after]);
  }
+ if(legacyRoute)afters.push(['predictions',legacyRoute]);
  if(ratingsAvailable)afters.push(['ratings',ratings.after]);
  const watchlist=await guarded(budget,'watchlist_unavailable',fence=>watchlistSection(db,fence,set,resolution.filmId));
  out.watchlist=watchlist.section;
  if(watchlist.after)afters.push(['watchlist',watchlist.after]);
- const display=await guarded(budget,'display_unavailable',fence=>displaySection(db,fence,resolution));
+ const display=await guarded(budget,'display_unavailable',fence=>displaySection(db,fence,resolution,policy));
  out.display=display.section;
  if(display.after)afters.push(['display',display.after]);
  // The after-reads of every section (E1). A ratings movement degrades both ratings-dependent sections and the history link (G1: ratings evidence is not identity).
@@ -668,8 +747,8 @@ export async function readSections(env,resolution,budget){
 }
 
 // FilmAggregateV1 for one typed id. -> {http, body}. 400/404/409/410/503 carry the identity only; 200 carries every section.
-export async function readFilmAggregate(env,input,{budgetLimit=REQUEST_STATEMENT_BUDGET}={}){
- return readFilmAggregateIdentity(env,input,{budgetLimit,sections:(resolution,budget)=>readSections(env,resolution,budget)});
+export async function readFilmAggregate(env,input,{budgetLimit=REQUEST_STATEMENT_BUDGET,predictionRead=null,policy}={}){
+ return readFilmAggregateIdentity(env,input,{budgetLimit,sections:(resolution,budget)=>readSections(env,resolution,budget,{predictionRead,policy})});
 }
 
 // The internal GET route of AIR-648, NOT registered in the Worker (dormant). GET and HEAD only; the typed id is the `id` query parameter. Pure read (ADR 0107).

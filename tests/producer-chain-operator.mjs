@@ -50,7 +50,7 @@ async function seed(made){
  // the old chain's lease is taken over a few times (each takeover bumps epoch and revision) and then expires
  for(let i=0;i<made.takeovers;i++){
   const chain=await Chain.readChain(made.env,OLD);
-  const at=new Date(Date.parse(chain.lease_expires_at)+60000).toISOString();
+  const at=new Date(Date.parse(chain.lease_expires_at)+20*60000).toISOString();
   const out=await Chain.takeoverChain(made.env,{chain,generation:517,at,nowMs:Date.parse(at)});
   assert.equal(out.state,'pending',JSON.stringify(out));
  }

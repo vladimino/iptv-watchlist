@@ -9,7 +9,10 @@
 //   stopped     a recorded stop of owner epoch e                                                               id ...-e<e>-stopped
 //   superseded  an in-flight chain (pending, active, released) the hourly reconcile superseded               id ...-e<e>-superseded
 //   held        an eligible stop whose automatic recovery the reconcile held at a fenced current revision      id ...-e<e>-held
-import {PROOF_GATED_CODE} from './canonical-producer-fence.js';
+import {PROOF_GATED_CODE,IDENTITY_RESTART_CAP} from './canonical-producer-fence.js';
+import {lineageProvenanceSql} from './canonical-receipt-measure.js';
+import {publishEvent} from './event-record-store.js';
+import {readEventAuthority,eventRoute,withLegacyEventWrite} from './event-authority.js';
 export const PRODUCER_EVENT_TYPE='canonical_producer';
 export const OUTCOME_TABLE='canonical_producer_outcome';
 export const OUTCOME_SCHEMA_VERSION=38;
@@ -50,15 +53,24 @@ export function producerEventKey(event){if(Number(event?.pub)===2&&event?.id)ret
 
 // Eligibility for an automatic restart AT THE STOP (ADR 0208 decision 3): the class `recoverChain` restarts, within its attempt cap and its streak window as they
 // stand at the stop. It is a property of the stop, never a promise: when the reconcile later holds it, a separate `held` outcome says so.
-export function stopRecovery({recoveryClass,stoppedBy=null,attempts=0,streakStartedAt=null,at,epoch=null,caps={}}={}){
+export function stopRecovery({recoveryClass,stoppedBy=null,attempts=0,streakStartedAt=null,at,epoch=null,caps={},ledger='old',identityRestarts=null}={}){
  if(typeof recoveryClass!=='string'||!recoveryClass)return null;
  const gated=recoveryClass==='fail_closed'&&stoppedBy===PROOF_GATED_CODE;
  if(!gated&&!PRODUCER_AUTOMATIC_RECOVERY.includes(recoveryClass))return 'owner';
  // Every restart opens the next epoch; a stop in the last epoch the cap allows can never be restarted (`restart` answers producer_chain_epoch_cap).
- if(Number.isInteger(caps.epochCap)&&Number.isInteger(epoch)&&epoch+1>caps.epochCap)return 'owner';
+ // ADR 0238 decisions 4 and 10 (stage 3, proven new schema): the epoch is a fencing identity and a transient or receipt stop is eligible whatever its attempts, window or epoch (the due function paces it); the proof-gated and
+ // owner classes keep their own rules below. Old and invalid schemas keep today's cap.
+ // Authority stops keep their hourly gate (no fast retry) but are no longer bounded by the epoch either: the actual restart (`epochAdmitted`) admits them past 64 on a proven new schema, so the stop outcome must say the same.
+ const unbounded=ledger==='new'&&(recoveryClass==='transient'||recoveryClass==='receipt'||recoveryClass==='authority');
+ if(unbounded)return 'eligible';
+ if(ledger==='new'&&gated){/* the ledger alone bounds the proof-gated restart: no epoch cap here */}
+ else if(Number.isInteger(caps.epochCap)&&Number.isInteger(epoch)&&epoch+1>caps.epochCap)return 'owner';
  if(recoveryClass==='authority')return 'eligible';
  // The proof-gated stop is bounded by the epoch and attempt caps only: its restart needs fresh evidence, so the elapsed-time streak window does not apply.
- if(gated)return Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts?'owner':'eligible';
+ // ADR 0238 decision 7 (stage 3): under the proven new schema the identity ledger is the only bound of the proof-gated stop (a missing or malformed count is not eligible); an invalid schema never is.
+ if(gated&&ledger==='invalid')return 'owner';
+ if(gated&&ledger==='new'&&!(Number.isInteger(identityRestarts)&&identityRestarts>=0&&identityRestarts<IDENTITY_RESTART_CAP))return 'owner';
+ if(gated)return ledger==='new'?'eligible':(Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts?'owner':'eligible');
  if(Number.isInteger(caps.attempts)&&(count(attempts)??0)>=caps.attempts)return 'owner';
  const streak=isTime(streakStartedAt)?streakStartedAt:at;
  if(Number.isFinite(caps.windowMs)&&isTime(streak)&&isTime(at)&&Date.parse(at)-Date.parse(streak)>=caps.windowMs)return 'owner';
@@ -81,13 +93,19 @@ const SELECT_PART="SELECT ?,c.programme_run_id,c.input_generation,?,c.owner_epoc
 // A `passed` row also REQUIRES the passed run of that (P, g) (pass state `passed`, its applied claim equal to its source generation, a completion time): without
 // it the insert selects no row and the batch's `changes()=1` fails it. The LEFT JOIN with NULL counters is for stops, never a proof of a pass.
 const PASSED_RUN="r.pass_state='passed' AND r.applied_generation=r.source_generation AND r.completed_at IS NOT NULL";
-export function outcomeInsert({id,outcome,at,recovery=null,priorState=null,programmeRunId,epoch,state,revision=null,extra=null,pubMode=null}){
+export function outcomeInsert({id,outcome,at,recovery=null,priorState=null,programmeRunId,epoch,state,revision=null,extra=null,pubMode=null,provenanceLineage=null}){
  if(!id||!PRODUCER_EVENT_OUTCOMES.includes(outcome)||!isTime(at))throw outcomeError('film_person_invalid');
  const where=' WHERE c.programme_run_id=? AND c.owner_epoch=? AND c.owner_state=?'+(revision===null?'':' AND c.revision=?')+(outcome==='passed'?' AND '+PASSED_RUN:'')+(extra?' AND '+extra.sql:'');
- const columns=COLUMNS+(pubMode===2?',pub_mode':'');
- const select=pubMode===2?SELECT_PART.replace(' FROM canonical_producer_chain',' ,2 FROM canonical_producer_chain'):SELECT_PART;
+ // ADR 0244 decision 20 (AIR-727 review P1.1): with `provenanceLineage` the INSERT also stores the lineage's cumulative measured freeze, computed by
+ // SQL inside THIS batch over the receipts committed before it (never by caller timestamp) — see lineageProvenanceSql. Without it the statement is
+ // byte-for-byte the pre-D3 insert, and the row's payload stays NULL (unknown coverage, never a guess).
+ const provenance=provenanceLineage?lineageProvenanceSql(provenanceLineage):null;
+ const columns=COLUMNS+(provenance?',provenance_json':'')+(pubMode===2?',pub_mode':'');
+ let select=SELECT_PART;
+ if(provenance)select=select.replace(',?,? FROM canonical_producer_chain',',?,?, '+provenance.expr+' FROM canonical_producer_chain');
+ if(pubMode===2)select=select.replace(' FROM canonical_producer_chain',' ,2 FROM canonical_producer_chain');
  return ['INSERT INTO canonical_producer_outcome ('+columns+') '+select+where,
-  [id,outcome,outcome,at,outcome,outcome,outcome,recovery,priorState,at,at,programmeRunId,epoch,state,...(revision===null?[]:[revision]),...(extra?extra.params:[])]];
+  [id,outcome,outcome,at,outcome,outcome,outcome,recovery,priorState,at,at,...(provenance?provenance.binds:[]),programmeRunId,epoch,state,...(revision===null?[]:[revision]),...(extra?extra.params:[])]];
 }
 
 // ---- the schema probe ---------------------------------------------------------------------------------------------------------
@@ -99,6 +117,9 @@ export const OUTCOME_TRIGGERS=Object.freeze(['canonical_producer_outcome_insert_
  'canonical_producer_outcome_no_delete','canonical_producer_outcome_immutable','canonical_producer_outcome_delivery']);
 export const OUTCOME_COLUMNS=Object.freeze([...'id,programme_run_id,input_generation,outcome,owner_epoch,at,run_recorded,pass_no,unit_count,n_applied,n_noop,n_kept,n_failed,open_at_completion,run_created_at,stopped_by,recovery_class,recovery,prior_state,handoff_count,takeover_count,relaunch_count,reopen_count,rebase_count,recovery_attempts,state,attempts,next_attempt_at,delivered_at,created_at'.split(',')]);
 const PROBE_SQL="SELECT (SELECT version FROM schema_contract WHERE id=1) AS version,(SELECT typeof(version) FROM schema_contract WHERE id=1) AS version_type,"
+ +" (SELECT COUNT(*) FROM pragma_table_info('canonical_producer_outcome') WHERE name='provenance_json') AS payload,"
+ +" (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='canonical_producer_outcome_lineage' AND tbl_name='canonical_producer_outcome') AS lineage_index,"
+ +" (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='canonical_producer_outcome_provenance_immutable') AS provenance_triggers,"
  +"(SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'canonical_producer_outcome%') AS objects,"
  +"(SELECT sql FROM sqlite_master WHERE type='table' AND name='canonical_producer_outcome') AS table_sql,"
  +"(SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='canonical_producer_outcome_pending' AND tbl_name='canonical_producer_outcome') AS indexes,"
@@ -111,7 +132,23 @@ export function outcomeSchemaVerdict(row){
  if(version<OUTCOME_SCHEMA_VERSION)return objects===0?'absent':'invalid';
  const sql=typeof row.table_sql==='string'?row.table_sql:'';
  const whole=/\)\s*STRICT\s*$/i.test(sql)&&OUTCOME_COLUMNS.every(column=>new RegExp('(^|[\\s,(])'+column+'\\s+(TEXT|INTEGER)\\b').test(sql));
- return whole&&Number(row.indexes)===1&&Number(row.triggers)===OUTCOME_TRIGGERS.length&&objects===1+1+OUTCOME_TRIGGERS.length?'active':'invalid';
+ // ADR 0244 decision 20 (AIR-727 review P1.1): the staged payload variant adds exactly three objects — the nullable
+ // `provenance_json` column, its lineage index and its immutability trigger (objects 8 → 11, triggers 6 → 7). A partial
+ // payload shape (column without its index/trigger, or objects from nowhere else) is `invalid`, never silently `active`.
+ const payload=Number(row.payload)===1,lineageIndex=Number(row.lineage_index)===1,provenanceTrigger=Number(row.provenance_triggers)===1;
+ const legacyShape=!payload&&objects===1+1+OUTCOME_TRIGGERS.length&&Number(row.triggers)===OUTCOME_TRIGGERS.length&&!lineageIndex&&!provenanceTrigger;
+ const payloadShape=payload&&lineageIndex&&provenanceTrigger&&objects===1+2+OUTCOME_TRIGGERS.length+1&&Number(row.triggers)===OUTCOME_TRIGGERS.length;
+ return whole&&Number(row.indexes)===1&&(legacyShape||payloadShape)?'active':'invalid';
+}
+// Whether a PROVEN active outcome schema also carries the staged measured-freeze payload (AIR-727). Only meaningful
+// alongside an `active` verdict from the same probe row; on any other row it is false, never a guess.
+export function outcomePayloadPresent(row){return Number(row?.payload)===1;}
+export async function readOutcomeSchemaDetail(env){
+ let row;
+ try{row=await env.DB.prepare(PROBE_SQL).first();}catch{throw outcomeError('producer_outcome_schema_unreadable');}
+ const verdict=outcomeSchemaVerdict(row);
+ if(verdict==='invalid')throw outcomeError('producer_outcome_schema_invalid');
+ return {verdict,payload:verdict==='active'&&outcomePayloadPresent(row)};
 }
 export async function readOutcomeSchema(env){
  let row;
@@ -157,29 +194,78 @@ export function outcomeEvent(row){
 }
 
 // ---- delivery (the hourly reconcile only) --------------------------------------------------------------------------------------
+// AIR-801: the transport ack columns (`state`, `attempts`, `next_attempt_at`, `delivered_at`) stay. They are the indexed pending
+// marker and the one-hour backoff of this drain, not a duplicate of `event_record`. Absence of an Event row is never owed
+// (ADR 0240 decision 2: no history anti-join). Outcome facts and terminal dispositions stay on this table. No cadence change.
 // At most OUTCOME_DRAIN_MAX due pending rows a tick, oldest retry first (indexed). Each is put create-only under the key of its frozen id and `at` (a put that finds
 // the key counts as delivered), then marked `delivered` by a compare-and-swap on `attempts`. A failed put moves the row one hour back (attempts + 1), so a row that
 // keeps failing cannot starve the others. A pending row is never evicted; no row is ever deleted. R2 never blocks the Producer: nothing here is on a Producer path.
-async function putEvent(env,event){
- if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await commitPublishedPayload(env,event);return true;}catch{return false;}}
+// `guard` (AIR-785) is the fresh authority precheck of the legacy route. It runs immediately before EVERY effect attempt (each R2 put try, the `pub:2` payload commit and its index write), outside the
+// retry `catch`, so a refusal is never swallowed as a failed delivery and a switch that lands between two tries stops the second one: it propagates as `{guardRefusal}` to the drain, which leaves the row untouched.
+// It is not atomic with R2 (the quiescence proof of the switch is); the awaited reads inside `commitPublishedPayload` (legacy publication) are not guarded and stay covered by that proof.
+const refused=error=>Object.assign(new Error('event_authority_guard'),{guardRefusal:error});
+// The legacy effect runs inside the in-flight bracket (`withLegacyEventWrite`: precheck, atomic registration, effect, release after a KNOWN settlement). A refusal raised BEFORE the effect started is the guard refusal below;
+// an error of the effect itself is the caller's failed delivery (and leaves its registration unresolved, by design).
+async function bracketed(run,effect){let started=false;try{return await run(async()=>{started=true;return effect();});}catch(error){if(!started)throw refused(error);throw error;}}
+async function putEvent(env,event,run=effect=>effect()){
+ if(Number(event?.pub)===2){if(typeof commitPublishedPayload!=='function')return false;try{await bracketed(run,()=>commitPublishedPayload(env,event));return true;}catch(error){if(error?.guardRefusal)throw error;return false;}}
  for(let attempt=0;attempt<OUTCOME_PUT_TRIES;attempt++){
   try{
-   await env.BUCKET.put(producerEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}});
-  }catch{continue;}
-  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){try{await indexPublishedEvent(env,event);}catch{continue;}}
+   await bracketed(run,()=>env.BUCKET.put(producerEventKey(event),JSON.stringify(event),{httpMetadata:{contentType:'application/json'},onlyIf:{etagDoesNotMatch:'*'}}));
+  }catch(error){if(error?.guardRefusal)throw error;continue;}
+  if(Number(event?.pub)===2&&typeof indexPublishedEvent==='function'){try{await bracketed(run,()=>indexPublishedEvent(env,event));}catch(error){if(error?.guardRefusal)throw error;continue;}}
   return true;
  }
  return false;
 }
+// AIR-785 / ADR 0240 decision 5 (class (b)): the D1 form of the delivery. Used ONLY when the Events authority proves `d1`; on `r2` (or no marker) the legacy R2 put above is unchanged. The Event is the same frozen
+// `outcomeEvent` of the immutable columns; `pub` is the retired legacy transport marker and is not part of it. The Event insert and the marker flip are ONE D1 batch (the publisher's witness): the flip is the exact
+// compare-and-swap of the legacy path (`state='pending'` at the `attempts` the row was read with) and must change exactly one row, or change none only while the marker already reads `delivered` (a replay by another
+// tick or after a lost reply). A zero-row flip over a still pending, moved or missing marker aborts the whole batch, Event included: visibility and `delivered_at` can never disagree, and a wrong witness is never success.
+export const producerEventInput=event=>{
+ const {id,type,at,pub,...details}=event;
+ void pub;
+ return {id,type,occurredAt:at,details,refs:[],sources:[]};
+};
+const OUTCOME_DELIVERED="SELECT state='delivered' FROM canonical_producer_outcome WHERE id=?";
+// Everything is inside ONE `try` per row (prepare and bind included), so a refusal of any kind is that row's failure and backoff, never the end of the drain. Whether a row is delivered is decided ONLY by the
+// shared publisher's own verification: an ambiguous result (a lost reply, a contended or unread commit) is settled by ONE exact replay of the same Event under the same checked witness (a definitive refusal, such as a foreign body under the id, fails the replay the same way and is never read as delivered), which re-verifies the
+// complete Event and its admission digest and accepts a zero-row flip only against a `delivered` marker. A bare marker read is never success: a peer's marker over a missing or different Event stays a failure.
+async function publishOutcomeD1(env,row,event,now){
+ try{
+  const input=producerEventInput(event);
+  const witness=()=>[{statement:env.DB.prepare("UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=?").bind(now,row.id,row.attempts),settled:{sql:OUTCOME_DELIVERED,binds:[row.id]}}];
+  try{await publishEvent(env,input,{witness:witness()});return true;}
+  catch{
+   await publishEvent(env,input,{witness:witness()});
+   return true;
+  }
+ }catch{return false;}
+}
 export async function drainOutcomes(env,{nowMs=Date.now(),limit=OUTCOME_DRAIN_MAX}={}){
  const stats={taken:0,delivered:0,failed:0,conflicts:0};
- if(typeof env?.BUCKET?.put!=='function')return {...stats,skipped:'bucket_unavailable'};
+ const hasBucket=typeof env?.BUCKET?.put==='function';
+ let route;
+ try{route=eventRoute(await readEventAuthority(env));}catch{return {...stats,skipped:hasBucket?'authority_unavailable':'bucket_unavailable'};}
+ if(route==='legacy'&&!hasBucket)return {...stats,skipped:'bucket_unavailable'};
  const now=iso(nowMs),cap=Math.max(1,Math.min(OUTCOME_DRAIN_MAX,Number(limit)||OUTCOME_DRAIN_MAX));
  const due=(await env.DB.prepare("SELECT * FROM canonical_producer_outcome WHERE state='pending' AND next_attempt_at<=? ORDER BY next_attempt_at,at,id LIMIT ?").bind(now,cap).all())?.results||[];
  for(const row of due){
   stats.taken++;
   const event=outcomeEvent(row);
-  const ok=event?await putEvent(env,event):false;
+  let ok=false;
+  if(route==='d1'){
+   ok=event?await publishOutcomeD1(env,row,event,now):false;
+   if(ok){stats.delivered++;continue;}
+  }else if(event){
+   // The legacy effect is an R2 put: a FRESH precheck before EVERY attempt (see putEvent), so a switch that landed during this pass stops it before the next write.
+   // A refused guard is not a failed delivery: the pass ends, the row stays pending and untouched.
+   try{ok=await putEvent(env,event,effect=>withLegacyEventWrite(env,'producer',effect));}
+   catch(error){
+    if(!error?.guardRefusal)throw error;
+    stats.failed++;return {...stats,skipped:error.guardRefusal?.code==='event_authority_unavailable'?'authority_unavailable':error.guardRefusal?.code==='event_write_closed'?'write_closed':'authority_d1'};
+   }
+  }
   const update=ok
    ?["UPDATE canonical_producer_outcome SET state='delivered',delivered_at=?,attempts=attempts+1 WHERE id=? AND state='pending' AND attempts=? RETURNING id",[now,row.id,row.attempts]]
    :["UPDATE canonical_producer_outcome SET attempts=attempts+1,next_attempt_at=? WHERE id=? AND state='pending' AND attempts=? RETURNING id",[iso(nowMs+OUTCOME_RETRY_MS),row.id,row.attempts]];

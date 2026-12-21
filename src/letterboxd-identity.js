@@ -104,7 +104,93 @@ export function pageEvidence(html,landing,{parseFilm,attr,extractYear}){
   ldYear=yearOf(String(events[0]?.startDate??'').slice(0,4));
  }catch{}
  const years=[...new Set([ogYear,ldYear].filter(Boolean))];
- return {kind:'page',path:landing.pathname,shortCode,shortlinkPresent:!!shortlink,canonicalPath,tmdbIds,tmdbTypes,title:film.original?String(film.original):null,aliases:Array.from(film.aliases||[],String).filter(alias=>alias!==film.original),years};
+ const real=realMarkupIdentity(html,landing);
+ return {kind:'page',path:landing.pathname,shortCode,shortlinkPresent:!!shortlink,canonicalPath,...real,tmdbIds,tmdbTypes,title:film.original?String(film.original):null,aliases:Array.from(film.aliases||[],String).filter(alias=>alias!==film.original),years};
+}
+
+// AIR-806 (ADR 0217 / AIR-678 finding 2): a real Letterboxd film page carries no `<link rel="shortlink|canonical">`. Its boxd.it code is the value of
+// `<input id="url-field-film-N">` and its canonical path is `<meta property="og:url">`. These fields are ADDITIVE: `shortCode`, `shortlinkPresent` and
+// `canonicalPath` keep their legacy meaning (first link rel tag only), so no existing consumer verdict changes.
+//   boxdCode / boxdCodeState: 'ok' | 'absent' | 'invalid' | 'conflict'      ogPath / ogPathState: 'ok' | 'absent' | 'foreign' | 'invalid' | 'conflict'
+// `ok` is an extraction result, never verified identity: it says the page's own markup names one code/path and no other observation contradicts it.
+// A state other than `ok` carries no value. Every relevant observation is collected independently of the legacy projection, real markup and ALL link rel tags
+// alike: two different valid values are `conflict`; a present observation that cannot be read (malformed, foreign, duplicate attribute, empty) is never absence
+// and never agrees by construction; link rel tags only cross-check, so a page with rel tags and no real markup stays `absent`. Whether the path is the landing
+// path is a separate observation left to the consumer (S4).
+// The scan is bounded to what a tag is: comments, script/style/textarea/title contents and quoted attribute values are never read as markup, element and
+// attribute names must match exactly (no data-* lookalike, no word-boundary hit), and a repeated relevant attribute is unreadable, not "the first one".
+const MARKUP_TOKEN=/<!--[\s\S]*?(?:-->|$)|<(script|style|textarea|title)\b(?:"[^"]*"|'[^']*'|[^>"'])*>[\s\S]*?(?:<\/\1\s*>|$)|<([a-zA-Z][^\s\/>"'=<]*)((?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>|<\/([a-zA-Z][^\s>\/]*)[^>]*>/gi;
+const MARKUP_ATTR=/\s+([^\s"'<>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+// Elements inside a <template> are inert content, not page elements: skipped, nesting counted, an unclosed template swallows the rest as in HTML.
+function markupElements(html){
+ const elements=[];let residual='',last=0,templateDepth=0;
+ for(const match of html.matchAll(MARKUP_TOKEN)){
+  residual+=html.slice(last,match.index)+' ';last=match.index+match[0].length;
+  if(match[4]){if(match[4].toLowerCase()==='template')templateDepth=Math.max(0,templateDepth-1);continue;}
+  if(!match[2])continue;
+  const name=match[2].toLowerCase();
+  if(name==='template'){templateDepth++;continue;}
+  if(templateDepth)continue;
+  const attrs=new Map();
+  for(const a of (match[3]||'').matchAll(MARKUP_ATTR)){const key=a[1].toLowerCase();(attrs.get(key)||attrs.set(key,[]).get(key)).push(a[2]??a[3]??a[4]??'');}
+  elements.push({name,attrs});
+ }
+ return {elements,residual:residual+html.slice(last)};
+}
+// Attribute values carry HTML character references (`rel="short&#108;ink"` is a shortlink). Numeric references and the five basic named ones are decoded in one pass;
+// anything else that looks like a reference is ambiguous, and ambiguity is never read as "not relevant".
+const NAMED_REFERENCES={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'"};
+function decodeReferences(raw){
+ let ambiguous=false;
+ const text=raw.replace(/&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([A-Za-z][A-Za-z0-9]{0,31}));?/g,(whole,dec,hex,named)=>{
+  if(dec!==undefined||hex!==undefined){const point=dec!==undefined?Number(dec):parseInt(hex,16);if(!point||point>0x10FFFF||(point>=0xD800&&point<=0xDFFF)){ambiguous=true;return whole;}return String.fromCodePoint(point);}
+  if(whole.endsWith(';')&&Object.hasOwn(NAMED_REFERENCES,named))return NAMED_REFERENCES[named];
+  ambiguous=true;return whole;
+ });
+ return {text,ambiguous};
+}
+// One page value. v: the normalized value or null; bad: why it could not be read.
+const bad=kind=>({v:null,bad:kind});
+const readCode=(values,landing)=>{if(values.length!==1||values[0].ambiguous)return bad('invalid');const code=parseBoxdCode(values[0].text,landing);return code?{v:code}:bad('invalid');};
+function readPath(values,landing){
+ if(values.length!==1||values[0].ambiguous||!values[0].text.trim())return bad('invalid');
+ let url;try{url=new URL(values[0].text,landing);}catch{return bad('invalid');}
+ if(url.protocol!=='https:'||url.hostname!=='letterboxd.com'||url.username||url.password||url.port)return bad('foreign');
+ return FILM_PATH.test(url.pathname)&&!url.search&&!url.hash?{v:url.pathname}:bad('invalid');
+}
+function settleObservations(observations){
+ if(!observations.length)return {value:null,state:'absent'};
+ const values=[...new Set(observations.filter(o=>o.v!==undefined&&o.v!==null).map(o=>o.v))];
+ if(values.length>1)return {value:null,state:'conflict'};
+ const unreadable=observations.filter(o=>o.v===null||o.v===undefined).map(o=>o.bad);
+ if(unreadable.length)return {value:null,state:unreadable.every(kind=>kind==='foreign')?'foreign':'invalid'};
+ return observations.some(o=>o.real)?{value:values[0],state:'ok'}:{value:null,state:'absent'};
+}
+function realMarkupIdentity(html,landing){
+ const {elements,residual}=markupElements(html),codes=[],paths=[];
+ for(const {name,attrs} of elements){
+  const get=key=>(attrs.get(key)||[]).map(decodeReferences);
+  const names=(list,test)=>list.some(v=>v.ambiguous||test(v.text));
+  if(name==='input'){const ids=get('id');if(names(ids,text=>/^url-field-film-\d+$/.test(text)))codes.push({real:true,...(ids.length===1&&!ids[0].ambiguous?readCode(get('value'),landing):bad('invalid'))});}
+  if(name==='meta'){const props=get('property');if(names(props,text=>text==='og:url'))paths.push({real:true,...(props.length===1&&!props[0].ambiguous?readPath(get('content'),undefined):bad('invalid'))});}
+  if(name==='link'){
+   const rels=get('rel'),unsure=rels.some(v=>v.ambiguous),tokens=rels.flatMap(v=>relTokens(v.text)),single=rels.length===1&&!unsure;
+   // An ambiguous rel could be either kind: both observations become unreadable rather than dropping out.
+   if(unsure||tokens.includes('shortlink'))codes.push({real:false,...(single?readCode(get('href'),landing):bad('invalid'))});
+   if(unsure||tokens.includes('canonical'))paths.push({real:false,...(single?readPath(get('href'),landing):bad('invalid'))});
+  }
+ }
+ // A relevant element the scan could not read as a tag (no space between attributes, a stray quote) is a present, unreadable observation, never absence.
+ for(const tag of residual.match(/<(?:input|meta|link)\b[^>]*>?/gi)||[]){
+  const kind=tag.slice(1,5).toLowerCase(),reference=/&/.test(tag);
+  if(kind==='inpu'&&(/url-field/i.test(tag)||reference))codes.push({real:true,...bad('invalid')});
+  if(kind==='meta'&&(/og:url/i.test(tag)||reference))paths.push({real:true,...bad('invalid')});
+  if(kind==='link'){const shortlink=/shortlink/i.test(tag),canonical=/canonical/i.test(tag);
+   if(shortlink||reference)codes.push({real:false,...bad('invalid')});
+   if(canonical||reference)paths.push({real:false,...bad('invalid')});}
+ }
+ const code=settleObservations(codes),path=settleObservations(paths);
+ return {boxdCode:code.value,boxdCodeState:code.state,ogPath:path.value,ogPathState:path.state};
 }
 
 // The checks of one film against its own page observation, without looking at other films.

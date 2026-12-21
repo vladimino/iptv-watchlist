@@ -1,5 +1,7 @@
 # Person identity projection
 
+> **Accepted design, not delivered:** [ADR 0236](../../adr/0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03) decides to replace this derived-only contract with a stored Canonical Person. The runtime this page describes is unchanged until its cards are delivered and the production operations are separately approved and run. Card S2 ([AIR-753](https://trello.com/c/Bup7QFXQ)) extended the resolver this projection calls with an optional stored-evidence mode; this projection does not pass it and is unchanged ([contract](canonical-person.md#stored-evidence-mode-and-the-reversible-membership-writers-card-s2-dormant)). Card S7 ([AIR-758](https://trello.com/c/1eBLNbvZ)) added the [Canonical Person read model](canonical-person.md#the-canonical-person-read-model-card-s7). While `canonical_person_authority.mode` is `legacy`, this derived projection stays the identity route contract and the route reads no shadow row. While the mode is `canonical`, the same GET maps the S7 holder, members, name, keys and filmography into this identity body.
+
 **Role:** consumer reference for one human across the watchlist and the catalog. Decision: [ADR 0059](../../adr/0059-person-identity-projection.md) (Accepted). The one route that calls it is [ADR 0062](../../adr/0062-d1-person-identity-read.md) (Accepted). The Finds actor and director filter reads that route ([ADR 0065](../../adr/0065-finds-person-filter-d1-read.md), Proposed). Implemented by `src/domain/person-identity-projection.js`, over the grouping in [the canonical Person contract](canonical-person.md). Verified against the source on **2026-10-31**.
 
 The projection is a read model. It does not query and does not write. The caller passes records it already loaded. The watchlist grid still matches the role-specific id on the stored credit. `GET /api/d1/persons/<role>/<key>/identity` loads one bounded D1 neighborhood and calls this module ([D1 catalog](../api/d1-catalog.md#person-identity)). Finds calls that GET for a selected actor or director and keeps a catalog film only from an unbounded trusted coCredit for that role, bound by the typed `tmdb` movie id. A name is still not a selector. The page does not apply an owner decision: the route reports `owner_decisions_not_stored` and `role_links_not_stored`.
@@ -56,6 +58,10 @@ These do not add the other source:
 - a film id whose copies disagree on surface, verification or trusted identity.
 
 A verified Film may be a TMDB movie or a TMDB TV entry. The TV id is the Film's identity, not a person id.
+
+## Shadow parity harness (S8)
+
+This derived grouping is the **legacy side** of the dormant offline parity harness ([canonical Person reference](canonical-person.md#offline-shadowparity-harness-card-s8-air-759-dormant), card S8 [AIR-759](https://trello.com/c/9KHB6NgO)): the harness runs `canonicalPersons` without stored evidence over the same snapshot as the shadow membership and the S7 reader, and classifies every grouping difference as expected dedup (the evidence model joins or separates exactly so) or a regression. The projection itself is unchanged and stays the consumer contract until O3; nothing here reads the new model.
 
 ## Rollback
 

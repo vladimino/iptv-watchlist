@@ -47,7 +47,7 @@ const invoke=async(args,{membership=false,writer=false}={})=>{
  const reply=await ctx.mcpCallTool({name:'prediction_film_diagnostics',arguments:{filmId:args,...(membership?{queueMembership:true}:{})}},'2025-11-25',env,{});
  assert.ok(!reply.result.isError,JSON.stringify(reply.result).slice(0,300));
  const out=JSON.parse(reply.result.content[0].text);
- if(writer)assert.ok(writes.every(text=>/prediction_(queue|domain_authority|domain_cas)/.test(text)),'only the injected concurrent queue writer writes');
+ if(writer)assert.ok(writes.every(text=>/prediction_(queue|domain_authority|domain_cas|migration_control|change_commit|change_journal)/.test(text)),'only the injected concurrent queue writer writes');
  else{
   assert.deepEqual(writes,[],'a diagnostic read issues no write statement');
   assert.equal(puts,putsBefore,'and no R2 put');

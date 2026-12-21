@@ -16,7 +16,7 @@ import {failed} from './film-person-authority.js';
 import {EPG_ORIGIN,EPG_UNIT_HARD_CAP,EPG_UNIT_LIMIT_DEFAULT,epgEvent,epgReplan,epgUnitCap} from './canonical-epg-producer.js';
 import {FILM_FACTS_OPERATION,filmFactsOperation,producerRequestId,producerRouteOpen,reconcileOwnOrigin} from './canonical-producer-adapters.js';
 import {PERSON_MUTATION_OPERATION,applyPersonMutation,personMutationContent,personMutationOperation} from './canonical-person-mutation-producer.js';
-import {APPLY_UNIT as ADAPTER_APPLY,CREDITS_PER_UNIT_MAX,FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,filmCreditsContent,personStateContent,unitOperation} from './canonical-person-adapters.js';
+import {APPLY_UNIT as ADAPTER_APPLY,FILM_CREDITS_OPERATION,PERSON_STATE_OPERATION,filmCreditsContent,personStateContent,unitOperation} from './canonical-person-adapters.js';
 
 export {EPG_UNIT_HARD_CAP,EPG_UNIT_LIMIT_DEFAULT};
 // `person_mutation` (ADR 0130) is the Person-row unit: the only one that may create a Person. Its apply function joins the two adapter kinds.
@@ -29,8 +29,7 @@ const emptyCounts=()=>({applied:0,noop:0,already:0,unknown:0,failed:0,absent:0,p
 const byId=(a,b)=>a.id<b.id?-1:a.id>b.id?1:0;
 
 // runId: the EPG run (the source event). at: the write clock. persons: [{id, state}] with `state` = {identity?, localization?, localizationConflicts?} as the source observed it (its own observation times, e.g. `updatedAt`, are content: pass the
-// source's, not the run clock, or an unchanged Person is rewritten every run). credits: [{filmId, credits:[{personId, role}]}] in the source's billing order (at most CREDITS_PER_UNIT_MAX per Film; a longer list is refused with
-// film_person_bounded: splitting it is a later decision). Returns {event, units:[{kind, id, input}]}.
+// source's, not the run clock, or an unchanged Person is rewritten every run). credits: [{filmId, credits:[{personId, role}]}] in the source's billing order (no count ceiling per Film, ADR 0249). Returns {event, units:[{kind, id, input}]}.
 export function planEpgPersonUnits({runId,at,persons=[],credits=[],personRows=[]}={}){
  const event=epgEvent(runId);
  if(typeof at!=='string'||!at||!Array.isArray(persons)||!Array.isArray(credits)||!Array.isArray(personRows))throw failed('film_person_invalid');
@@ -50,7 +49,6 @@ export function planEpgPersonUnits({runId,at,persons=[],credits=[],personRows=[]
  }
  for(const item of credits){
   if(!plain(item)||typeof item.filmId!=='string'||!item.filmId.startsWith('film:')||!Array.isArray(item.credits)||!item.credits.length||films.has(item.filmId))throw failed('film_person_invalid');
-  if(item.credits.length>CREDITS_PER_UNIT_MAX)throw failed('film_person_bounded');
   // The unit carries the validated, normalized credits (a malformed or duplicated credit refuses the whole plan before anything is read).
   films.set(item.filmId,{kind:FILM_CREDITS_OPERATION,id:item.filmId,input:{id:item.filmId,at,credits:filmCreditsContent({id:item.filmId,credits:item.credits}),...(Array.isArray(item.guards)&&item.guards.length?{guards:item.guards}:{})}});
  }
@@ -75,7 +73,7 @@ export function epgPersonReplan(plan){
 // cursor: index of the next unit (resumable; persist it in the run state). limit: units per call. Returns
 //   {skipped:true, reason:'film_person_route_not_open', ...}                                 marker not open: one marker read, nothing else;
 //   {skipped:false, cursor, done, counts:{...}, failures:[{id,code}], stoppedBy}       a bounded pass; `done` when every unit was visited; `stoppedBy` is the held code when the pass stopped on it.
-export async function applyEpgPersonUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMIT_DEFAULT,now,policy}={}){
+export async function applyEpgPersonUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMIT_DEFAULT,now,policy,onError}={}){
  if(!plan||!Array.isArray(plan.units)||typeof plan.event!=='string'||!Number.isInteger(cursor)||cursor<0)throw failed('film_person_invalid');
  const cap=epgUnitCap(limit);
  if(!(await producerRouteOpen(env)))return {skipped:true,reason:'film_person_route_not_open',cursor,done:false,counts:emptyCounts(),failures:[]};
@@ -95,6 +93,7 @@ export async function applyEpgPersonUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMI
    else if(outcome.state==='failed')counts.failed++;
    else counts.pending++;
   }catch(error){
+   try{onError?.(error);}catch{/* a diagnostic seam never changes a unit's outcome */}
    const code=typeof error?.code==='string'?error.code:'film_person_unavailable';
    if(HELD.has(code)){stoppedBy=code;break;}
    counts.failed++;failures.push({id:unit.id,code});
@@ -105,7 +104,7 @@ export async function applyEpgPersonUnits(env,{plan,cursor=0,limit=EPG_UNIT_LIMI
 
 // E2: the origin's own receipts only, ALL its kinds in one bounded pass (the adapter's inline limit). `plan` supplies the re-plan of THIS run's Person and credit units, `filmPlan` (optional) that of the Film units of ADR 0125; a receipt of
 // an earlier run, or of a kind with no plan, is abandoned `producer_source_changed`, backs off or waits: never replayed.
-export async function reconcileEpgRun(env,{plan,filmPlan,limit,now,policy}={}){
+export async function reconcileEpgRun(env,{plan,filmPlan,limit,now,policy,requireExisting}={}){
  // ONE run: the Person/credit plan and the Film plan, when both are supplied, must carry the same source event. Malformed plan metadata or two different runs are refused BEFORE any operation is built or any receipt is read, so an old run's
  // `film_facts` receipt can never be replayed beside another run's Person units.
  const eventOfPlan=value=>{
@@ -115,6 +114,7 @@ export async function reconcileEpgRun(env,{plan,filmPlan,limit,now,policy}={}){
  };
  const personEvent=eventOfPlan(plan),filmEvent=eventOfPlan(filmPlan);
  if(personEvent!==null&&filmEvent!==null&&personEvent!==filmEvent)throw failed('film_person_run_mismatch');
+ if(requireExisting===true&&filmPlan)filmPlan={...filmPlan,requireExisting:true};
  const clock=now?{now}:{};
  const personReplan=epgPersonReplan(plan);
  const operations=new Map([
@@ -127,7 +127,7 @@ export async function reconcileEpgRun(env,{plan,filmPlan,limit,now,policy}={}){
 }
 
 // ADR 0128 decision 9 (S4-1): the same plan with PER-UNIT refusals instead of a whole-plan refusal. `planEpgPersonUnits` is unchanged (an accepted, tested whole-plan behaviour). A Person or a Film whose id is usable but whose content is refused
-// (`film_person_invalid`: a malformed state, an empty or malformed credit list, a duplicated credit; `film_person_bounded`: more than CREDITS_PER_UNIT_MAX credits) is reported in `refused:[{kind,id,code,source}]` (`source` is the incoming value, never truncated; the
+// (`film_person_invalid`: a malformed state, an empty or malformed credit list, a duplicated credit) is reported in `refused:[{kind,id,code,source}]` (`source` is the incoming value, never truncated; the
 // run module digests it) and the rest of the plan survives. An id that is already used by ANY other entry, refused or not, in either order, is a malformed input and refuses the whole plan; so does an item with no usable id (it has no key to record a result under).
 export function planEpgPersonUnitsWithRefusals({runId,at,persons=[],credits=[],personRows=[]}={}){
  if(!Array.isArray(persons)||!Array.isArray(credits)||!Array.isArray(personRows))throw failed('film_person_invalid');
@@ -144,13 +144,13 @@ export function planEpgPersonUnitsWithRefusals({runId,at,persons=[],credits=[],p
   keepPersons.push(item);
  }
  // ADR 0130: a `person_mutation` row of the same Person is a different KIND (different key), so its id may repeat in `persons`; a repeat within `personRows` refuses the plan. A malformed row (`film_person_invalid`) or an oversized one
- // (`film_person_bounded`, more than PERSON_ITEMS_PER_UNIT_MAX external ids plus aliases) is a per-unit refusal.
+ // (a malformed row, `film_person_invalid`, is a per-unit refusal; there is no item-count ceiling, ADR 0249).
  for(const item of personRows){
   if(plain(item)&&typeof item.id==='string'&&item.id.startsWith('person:')){
    if(seenRows.has(item.id))throw failed('film_person_invalid');
    seenRows.add(item.id);
    let code=null;
-   try{personMutationContent(rowInput(item,at));}catch(error){if(error?.code!=='film_person_invalid'&&error?.code!=='film_person_bounded')throw error;code=error.code;}
+   try{personMutationContent(rowInput(item,at));}catch(error){if(error?.code!=='film_person_invalid')throw error;code=error.code;}
    if(code){refused.push({kind:PERSON_MUTATION_OPERATION,id:item.id,code,source:source(item)});continue;}
   }
   keepRows.push(item);
@@ -160,10 +160,9 @@ export function planEpgPersonUnitsWithRefusals({runId,at,persons=[],credits=[],p
   if(plain(item)&&typeof item.filmId==='string'&&item.filmId.startsWith('film:')){
    if(seen.has(item.filmId))throw failed('film_person_invalid');
    seen.add(item.filmId);
-   const over=Array.isArray(item.credits)&&item.credits.length>CREDITS_PER_UNIT_MAX;
-   let ok=!over;
-   if(ok)try{filmCreditsContent({id:item.filmId,credits:item.credits});}catch(error){if(error?.code!=='film_person_invalid')throw error;ok=false;}
-   if(!ok){refusedFilms.push({kind:FILM_CREDITS_OPERATION,id:item.filmId,code:over?'film_person_bounded':'film_person_invalid',source:source(item.credits)});continue;}
+   let ok=true;
+   try{filmCreditsContent({id:item.filmId,credits:item.credits});}catch(error){if(error?.code!=='film_person_invalid')throw error;ok=false;}
+   if(!ok){refusedFilms.push({kind:FILM_CREDITS_OPERATION,id:item.filmId,code:'film_person_invalid',source:source(item.credits)});continue;}
   }
   keepCredits.push(item);
  }

@@ -19,7 +19,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {createD1Adapter,D1Error} from './d1-backfill.mjs';
+import {createD1Adapter,D1Error} from './d1-adapter.mjs';
 import {createPublishedBinding,normalize,OperatorStop,PRODUCTION_ACCOUNT_ID,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark,trackProductionWrites} from './published-epg-production.mjs';
 import {accountedFetch,exactBinding} from './identity-evidence-writer-production.mjs';
 import {FENCE_DEFINITIONS,FENCE_SCHEMA,readFenceDefinitions} from '../src/identity-evidence-fence.js';
@@ -31,7 +31,7 @@ export const MIGRATION_SHA256='2a6cb4919b14981657d238fc8728d84333b7346df2e89a3cd
 export const MIGRATION_BLOB='8d210578ef9019d6ac133b6ccc22672a7b6f7395';
 export const PREDECESSOR=55;
 export const CONFIRM='apply-0056';
-export const PINNED_FILES=Object.freeze(['scripts/identity-evidence-fence-0056-production.mjs',MIGRATION_FILE,'src/identity-evidence-fence.js','scripts/identity-evidence-writer-production.mjs','scripts/d1-backfill.mjs','scripts/published-epg-production.mjs']);
+export const PINNED_FILES=Object.freeze(['scripts/identity-evidence-fence-0056-production.mjs',MIGRATION_FILE,'src/identity-evidence-fence.js','scripts/identity-evidence-writer-production.mjs','scripts/d1-adapter.mjs','scripts/published-epg-production.mjs']);
 export const FENCE_OBJECTS=Object.freeze(Object.keys(FENCE_DEFINITIONS));
 export const SCOPED_WRITERS=Object.freeze(['discovery_decision','discovery_owner','claim_alias_bridge']);
 const PREDECESSOR_OBJECTS=Object.freeze([['index','ratings_view_fact_key'],['table','identity_evidence_writer'],['table','identity_evidence_writer_change'],['table','discovery_decision_history'],['table','film_external_id'],['trigger','schema_contract_no_downgrade']]);

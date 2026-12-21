@@ -10,7 +10,11 @@
 // Writers: `confirmCohort` and `cancelCohort`, one fenced D1 batch each, called only by the owner-only admin route after its own
 // server-side preview. Each film's insert is conditional on the D1 pointer (and fingerprint) still holding the previewed tokens; the
 // batch fence (`prediction_domain_cas.ok=changes()`) fails the whole batch when any of them moved.
+// AIR-864 (ADR 0245 decision 16, P18 S2): both batches also carry the inert change-journal producer — closure guard FIRST,
+// commit head (stream `recovery`, the new revision) BEFORE the mutations, one recovery_intent event per intent the batch
+// settles, adds or cancels LAST. While `journal_active=0` the head and events insert nothing.
 
+import {writerGuardStatement,commitHeadStatement,eventStatements} from './prediction-migration-control.js';
 export const RECOVERY_VERSION=1;
 export const RECOVERY_MODES=['prediction_only','fingerprint_and_prediction'];
 export const RECOVERY_LIMITS=Object.freeze({maxFilms:50,maxActive:300,defaultTtlHours:72,minTtlHours:1,maxTtlHours:168});
@@ -257,7 +261,7 @@ function rethrow(error){
  const message=String(error?.message||error)+' '+String(error?.cause?.message||'');
  if(/prediction_recovery_not_open/.test(message))throw failed('recovery_not_open',error);
  if(missingTable(error))throw failed('recovery_schema_not_ready',error);
- if(/CHECK constraint failed|UNIQUE constraint failed|prediction_recovery_/i.test(message))throw failed('recovery_cas',error);
+ if(/CHECK constraint failed|UNIQUE constraint failed|prediction_recovery_|prediction_change_append_only/i.test(message))throw failed('recovery_cas',error);
  throw failed('recovery_unavailable',error);
 }
 async function runBatch(db,statements){
@@ -288,6 +292,19 @@ function identityGuard(film,generation){
  return [IDENTITY_GUARD_SQL,[generation,scheme,value,owner,film.tmdb??'',film.lid??'',owner,owner,owner,owner,owner,film.tmdb,film.lid,owner,film.lid,owner]];
 }
 
+// AIR-864 (P18 S2 producer, recovery stream): guard + commit head naming the revision this batch moves to.
+function journalHead(revision,writer,events,nowIso){
+ const commitId='p18:recovery:'+revision;
+ return {commitId,statements:[writerGuardStatement(true),commitHeadStatement({commitId,stream:'recovery',generation:revision,writer,committedAt:nowIso,events})]};
+}
+// Review P1.4: while inactive these writers emit only the closure guard — no prior-intent reads, no event
+// construction. The read tolerates an absent control table (the in-batch guard then fails the batch closed, as
+// before); activation is one-way, so a stale inactive observation can only skip journaling for a batch ENABLE
+// drained around, never invent it.
+async function journalActiveOf(db){
+ try{return Number((await one(db,'SELECT journal_active FROM prediction_migration_control WHERE id=1'))?.journal_active??0)===1;}catch{return false;}
+}
+const recoveryHead=(journaled,revision,writer,events,nowIso)=>journaled?journalHead(revision,writer,events,nowIso):{commitId:null,statements:[writerGuardStatement(false)]};
 // The one write of a confirmation. `plan` = {cohortId, idempotencyKey, scopeHash, mode, ttlHours, revision, films:[eligible outcomes]}.
 // Atomic: the revision moves forward from the previewed value, the cohort row is born active, and each film's intent is inserted only
 // while D1 still holds the previewed pointer (and fingerprint) token; a film's older active intent that is expired or already
@@ -300,7 +317,30 @@ export async function confirmCohort(env,plan,nowMs=Date.now()){
  if(!plan.films.length||plan.films.length>RECOVERY_LIMITS.maxFilms)throw failed('recovery_scope_empty');
  if(!Number.isInteger(plan.filmPersonGeneration)||!HEX64.test(plan.requestDigest||''))throw failed('recovery_scope_invalid');
  const now=new Date(nowMs).toISOString(),expires=new Date(nowMs+plan.ttlHours*3600000).toISOString();
+ // AIR-864: the active intents of these films as read now. The batch settles exactly those expired or token-mismatched
+ // ones, and its revision CAS refuses the whole batch if any recovery write moved the revision meanwhile, so this read
+ // names the settled set exactly. One bounded read: a confirmation addresses at most RECOVERY_LIMITS.maxFilms films.
+ let prior=[];
+ const journaled=await journalActiveOf(db);
+ if(journaled)try{prior=await many(db,"SELECT cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,created_at,expires_at FROM prediction_recovery_intent WHERE state='active' AND film_id IN (SELECT value FROM json_each(?))",[JSON.stringify(plan.films.map(entry=>String(entry.filmId)))]);}catch(error){rethrow(error);}
+ // AIR-925 producer repair: the event carries the EXACT committed intent row (canonical owner, mode, tokens, state, creation and
+// closure times, expiry) and a cohort event carries the exact cohort row, so a consumer rebuilds recovery history without reading the
+// mutable tables. The typed identity fields stay the descriptor; the row is the content the digest binds.
+ const intentRow=(o,state,closedAt)=>({cohort_id:o.cohort_id,film_id:o.film_id,canonical_film_id:o.canonical_film_id,tmdb:o.tmdb??null,lid:o.lid??null,mode:o.mode,prediction_token:o.prediction_token,fingerprint_token:o.fingerprint_token??null,state,created_at:o.created_at,expires_at:o.expires_at,closed_at:closedAt});
+ const intentEvent=(o,state,closedAt,kind)=>({family:'recovery_intent',kind,evidence:{cohortId:o.cohort_id,filmId:o.film_id,state,tokens:{prediction:o.prediction_token,fingerprint:o.fingerprint_token??null},row:intentRow(o,state,closedAt)}});
+ const cohortRow=(o,state,cancelledAt)=>({cohort_id:o.cohort_id,idempotency_key:o.idempotency_key,scope_hash:o.scope_hash,request_digest:o.request_digest,mode:o.mode,film_count:o.film_count,state,created_at:o.created_at,expires_at:o.expires_at,cancelled_at:cancelledAt});
+ const events=[];
+ if(journaled){
+  for(const old of prior){
+   const film=plan.films.find(entry=>String(entry.filmId)===old.film_id);
+   if(film&&(old.expires_at<=now||old.prediction_token!==film.predictionToken))events.push(intentEvent(old,'settled',now,'changed'));
+  }
+  events.push({family:'recovery_intent',kind:'added',evidence:{cohortId:plan.cohortId,filmId:null,state:'cohort:active',tokens:null,row:{scope:'cohort',...cohortRow({cohort_id:plan.cohortId,idempotency_key:plan.idempotencyKey,scope_hash:plan.scopeHash,request_digest:plan.requestDigest,mode:plan.mode,film_count:plan.films.length,created_at:now,expires_at:expires},'active',null)}}});
+  for(const entry of plan.films)events.push(intentEvent({cohort_id:plan.cohortId,film_id:String(entry.filmId),canonical_film_id:entry.canonicalFilmId,tmdb:entry.tmdb,lid:entry.lid,mode:plan.mode,prediction_token:entry.predictionToken,fingerprint_token:entry.fingerprintToken,created_at:now,expires_at:expires},'active',null,'added'));
+ }
+ const head=recoveryHead(journaled,plan.revision+1,'prediction-recovery-intent:confirmCohort',events,now);
  const statements=[
+  ...head.statements,
   ['UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1 AND revision=? AND '+OPEN_SQL,[plan.revision]],
   [FENCE_SQL,[]],
   ['INSERT INTO prediction_recovery_cohort (cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at) VALUES (?,?,?,?,?,?,\'active\',?,?)',[plan.cohortId,plan.idempotencyKey,plan.scopeHash,plan.requestDigest,plan.mode,plan.films.length,now,expires]],
@@ -318,6 +358,7 @@ export async function confirmCohort(env,plan,nowMs=Date.now()){
   );
  }
  statements.push(["UPDATE prediction_domain_cas SET ok=CASE WHEN (SELECT COUNT(*) FROM prediction_recovery_intent WHERE state='active' AND expires_at>?)<=? THEN 1 ELSE 0 END WHERE id=1",[now,RECOVERY_LIMITS.maxActive]]);
+ if(head.commitId)statements.push(...eventStatements({commitId:head.commitId,events}));
  await runBatch(db,statements);
  return {cohortId:plan.cohortId,createdAt:now,expiresAt:expires,revision:plan.revision+1};
 }
@@ -330,18 +371,28 @@ export async function cancelCohort(env,cohortId,nowMs=Date.now()){
  let installed,row,revision;
  try{
   installed=await readInstalled(db);
-  if(installed){row=await one(db,'SELECT cohort_id,state FROM prediction_recovery_cohort WHERE cohort_id=?',[cohortId]);revision=Number((await one(db,'SELECT revision FROM prediction_recovery_revision WHERE id=1'))?.revision);}
+  if(installed){row=await one(db,'SELECT cohort_id,idempotency_key,scope_hash,request_digest,mode,film_count,state,created_at,expires_at FROM prediction_recovery_cohort WHERE cohort_id=?',[cohortId]);revision=Number((await one(db,'SELECT revision FROM prediction_recovery_revision WHERE id=1'))?.revision);}
  }catch(error){rethrow(error);}
  if(!installed)throw failed('recovery_schema_not_ready');
  if(!row)throw failed('recovery_cohort_unknown');
  if(row.state==='cancelled')return {status:'already_cancelled',cohortId};
  const now=new Date(nowMs).toISOString();
+ // AIR-864: the cohort's active intents as read now (bounded by the cohort's film cap); the revision CAS below refuses
+ // the batch if the set moved meanwhile. The cohort event is always journaled, so a cohort with none active still names itself in its revision group.
+ let actives=[];
+ const journaled=await journalActiveOf(db);
+ if(journaled)try{actives=await many(db,"SELECT cohort_id,film_id,canonical_film_id,tmdb,lid,mode,prediction_token,fingerprint_token,created_at,expires_at FROM prediction_recovery_intent WHERE cohort_id=? AND state='active' ORDER BY film_id",[cohortId]);}catch(error){rethrow(error);}
+ // The cohort event is emitted even when no intent is active, so a zero-active cancellation still names the cohort it closed.
+ const events=journaled?[{family:'recovery_intent',kind:'changed',evidence:{cohortId:row.cohort_id,filmId:null,state:'cohort:cancelled',tokens:null,row:{scope:'cohort',cohort_id:row.cohort_id,idempotency_key:row.idempotency_key,scope_hash:row.scope_hash,request_digest:row.request_digest,mode:row.mode,film_count:row.film_count,state:'cancelled',created_at:row.created_at,expires_at:row.expires_at,cancelled_at:now}}},...actives.map(old=>({family:'recovery_intent',kind:'changed',evidence:{cohortId:old.cohort_id,filmId:old.film_id,state:'cancelled',tokens:{prediction:old.prediction_token,fingerprint:old.fingerprint_token??null},row:{cohort_id:old.cohort_id,film_id:old.film_id,canonical_film_id:old.canonical_film_id,tmdb:old.tmdb??null,lid:old.lid??null,mode:old.mode,prediction_token:old.prediction_token,fingerprint_token:old.fingerprint_token??null,state:'cancelled',created_at:old.created_at,expires_at:old.expires_at,closed_at:now}}}))]:[];
+ const head=recoveryHead(journaled,revision+1,'prediction-recovery-intent:cancelCohort',events,now);
  await runBatch(db,[
+  ...head.statements,
   ['UPDATE prediction_recovery_revision SET revision=revision+1 WHERE id=1 AND revision=? AND '+OPEN_SQL,[revision]],
   [FENCE_SQL,[]],
   ["UPDATE prediction_recovery_intent SET state='cancelled', closed_at=? WHERE cohort_id=? AND state='active'",[now,cohortId]],
   ["UPDATE prediction_recovery_cohort SET state='cancelled', cancelled_at=? WHERE cohort_id=? AND state='active'",[now,cohortId]],
   [FENCE_SQL,[]],
+  ...(head.commitId?eventStatements({commitId:head.commitId,events}):[]),
  ]);
  return {status:'cancelled',cohortId,cancelledAt:now,revision:revision+1};
 }

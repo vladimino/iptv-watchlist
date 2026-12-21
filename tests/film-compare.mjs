@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import {scoped} from '../scripts/bundle-scope.mjs';
 
-const source=fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,'');
+const source=scoped('src/domain/film-search.js','FilmSearch')+'\n'+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,'');
 const listeners=new Map();
 const nodes=new Map();
 const options=new Map();
@@ -49,7 +50,12 @@ const window={
  location:{href:'https://iptv.example/film/heat-1995'},
  history:{pushState(){pushed.push('push');},replaceState(){pushed.push('replace');},back(){},forward(){},state:null},
 };
-const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,document,fetch(url,options){fetches.push({url:String(url),method:options?.method||'GET'});throw new Error('comparison must not fetch');}});
+const live=vm.createContext({Date,Intl,Set,Map,URL,URLSearchParams,JSON,window,document,fetch(url,options){
+ const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
+ if(!text.includes('/api/catalog/film-id/'))throw new Error('comparison must not fetch');
+ const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+ return Promise.resolve({ok:true,status:200,json:async()=>({contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]}),headers:{get(){return null;}}});
+}});
 vm.runInContext(source,live);
 const run=code=>vm.runInContext(code,live);
 const hour=3600000;
@@ -66,7 +72,10 @@ run(`films=[
  'twin-b':{fingerprint:{plotMechanics:['mystery'],moodIds:[],execution:{pace:'slow'}}},
  'other-1':{fingerprint:{plotMechanics:['heist'],moodIds:['tense'],execution:{pace:'fast'}}}
 }}`);
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
 run('initFilmCompare()');
+run('renderFilmShell()');
+await tick();await tick();
 const before=run('JSON.stringify({mechanics:[...state.mechanics],moods:[...state.moods],execution:[...state.execution.pace]})');
 input.value='жара';
 fire(input,'input');
@@ -82,6 +91,7 @@ assert.equal(input.getAttribute('aria-activedescendant'),'film-compare-option-2'
 assert.equal(JSON.stringify(scrolled.at(-1)),JSON.stringify({id:'film-compare-option-2',arg:{block:'nearest'}}));
 assert.equal(options.get('film-compare-option-2').classList.contains('active'),true);
 fire(input,'keydown',{key:'Enter'});
+await tick();await tick();
 assert.equal(run('filmCompareId'),'twin-b');
 assert.equal(list.hidden,true);
 assert.equal(input.getAttribute('aria-activedescendant'),null);
@@ -94,12 +104,14 @@ input.value='жара';
 fire(input,'input');
 assert.equal(run('filmCompareId'),null);
 fire(list,'click',{target:list.options[1]});
+await tick();await tick();
 assert.equal(run('filmCompareId'),'twin-a');
 assert.match(result.innerHTML,/is-same/);
 assert.doesNotMatch(result.innerHTML,/Медленный|лучше|хуже/);
 input.value='друг';
 fire(input,'input');
 fire(list,'click',{target:list.options[0]});
+await tick();await tick();
 assert.equal(run('filmCompareId'),'other-1');
 assert.match(result.innerHTML,/Ограбление/);
 assert.doesNotMatch(result.innerHTML,/twin-a|twin-b/);
@@ -113,10 +125,11 @@ fire(input,'keydown',{key:'Tab'});
 assert.equal(list.hidden,true);
 assert.equal(input.getAttribute('aria-activedescendant'),null);
 fire(clear,'click');
+await tick();await tick();
 assert.equal(run('filmCompareId'),null);
 assert.match(result.innerHTML,/не подбор похожих/);
 assert.equal(run('JSON.stringify({mechanics:[...state.mechanics],moods:[...state.moods],execution:[...state.execution.pace]})'),before);
 assert.equal(window.location.href,'https://iptv.example/film/heat-1995');
 assert.deepEqual(pushed,[]);
-assert.deepEqual(fetches,[]);
+assert.ok(fetches.length>0&&fetches.every(item=>item.url.includes('/api/catalog/film-id/')),'the compare page asks only the typed detail read');
 console.log('Film compare: typed title, arrows, Enter, click, clear, and canonical id passed');

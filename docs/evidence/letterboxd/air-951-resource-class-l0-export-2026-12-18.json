@@ -1,0 +1,548 @@
+{
+ "window": {
+  "from": "2026-11-22T21:30:00.000Z",
+  "to": "2026-11-29T23:25:02.536Z"
+ },
+ "source": {
+  "description": "Cloudflare D1 iptv 3fba0e0a-44e9-4a3a-a7ba-edaee6bcafcb, SELECT-only L0 export by the Controller (letterboxd_slot LEFT JOIN letterboxd_slot_event ratings/watchlist, due_at < 2026-11-29T23:25:02.536Z, no LIMIT; 29 slots, 58 events, 88 rows_read, 0 rows_written)",
+  "exportedAt": "2026-12-18T14:02:08.452Z"
+ },
+ "modeHistory": [
+  {
+   "mode": "off",
+   "from": "2026-11-22T21:30:00.000Z"
+  },
+  {
+   "mode": "observe",
+   "from": "2026-11-28T07:12:23.806Z"
+  },
+  {
+   "mode": "enforce",
+   "from": "2026-11-29T23:25:02.536Z"
+  }
+ ],
+ "rows": [
+  {
+   "slotKey": "2026-11-22T2230",
+   "dueAt": "2026-11-22T21:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-22T2230",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-22T21:31:28.601Z",
+    "snapshotVersion": 2
+   }
+  },
+  {
+   "slotKey": "2026-11-23T0430",
+   "dueAt": "2026-11-23T03:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-23T0430",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-23T03:35:00.903Z",
+    "snapshotVersion": 3
+   }
+  },
+  {
+   "slotKey": "2026-11-23T1030",
+   "dueAt": "2026-11-23T09:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-23T1030",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-23T09:31:52.361Z",
+    "snapshotVersion": 3
+   }
+  },
+  {
+   "slotKey": "2026-11-23T1630",
+   "dueAt": "2026-11-23T15:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-23T1630",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-23T15:32:04.251Z",
+    "snapshotVersion": 3
+   }
+  },
+  {
+   "slotKey": "2026-11-23T2230",
+   "dueAt": "2026-11-23T21:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-23T2230",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-23T21:32:01.007Z",
+    "snapshotVersion": 4
+   }
+  },
+  {
+   "slotKey": "2026-11-24T0430",
+   "dueAt": "2026-11-24T03:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-24T0430",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-24T03:31:22.181Z",
+    "snapshotVersion": 5
+   }
+  },
+  {
+   "slotKey": "2026-11-24T1030",
+   "dueAt": "2026-11-24T09:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-24T1030",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-24T09:31:52.716Z",
+    "snapshotVersion": 5
+   }
+  },
+  {
+   "slotKey": "2026-11-24T1630",
+   "dueAt": "2026-11-24T15:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-24T1630",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-24T15:31:56.530Z",
+    "snapshotVersion": 5
+   }
+  },
+  {
+   "slotKey": "2026-11-24T2230",
+   "dueAt": "2026-11-24T21:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-24T2230",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-24T21:31:19.920Z",
+    "snapshotVersion": 5
+   }
+  },
+  {
+   "slotKey": "2026-11-25T0430",
+   "dueAt": "2026-11-25T03:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-25T0430",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-25T03:31:13.422Z",
+    "snapshotVersion": 6
+   }
+  },
+  {
+   "slotKey": "2026-11-25T1030",
+   "dueAt": "2026-11-25T09:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-25T1030",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-25T09:31:58.411Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-25T1630",
+   "dueAt": "2026-11-25T15:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-25T1630",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-25T15:32:09.709Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-25T2230",
+   "dueAt": "2026-11-25T21:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-25T2230",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-25T21:31:18.950Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-26T0430",
+   "dueAt": "2026-11-26T03:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-26T0430",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-26T03:31:57.379Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-26T1030",
+   "dueAt": "2026-11-26T09:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-26T1030",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-26T09:31:21.324Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-26T1630",
+   "dueAt": "2026-11-26T15:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-26T1630",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-26T15:31:21.420Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-26T2230",
+   "dueAt": "2026-11-26T21:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-26T2230",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-26T21:32:25.177Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-27T0430",
+   "dueAt": "2026-11-27T03:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-27T0430",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-27T03:32:07.847Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-27T1030",
+   "dueAt": "2026-11-27T09:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-27T1030",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-27T09:33:28.126Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-27T1630",
+   "dueAt": "2026-11-27T15:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-27T1630",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-27T15:31:49.678Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-27T2230",
+   "dueAt": "2026-11-27T21:30:00.000Z",
+   "ratings": {
+    "outcome": "error",
+    "reason": "lease_lost"
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-27T2230",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-27T21:34:44.972Z",
+    "snapshotVersion": 7
+   }
+  },
+  {
+   "slotKey": "2026-11-28T0430",
+   "dueAt": "2026-11-28T03:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-28T0430",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-28T03:31:53.964Z",
+    "snapshotVersion": 8
+   }
+  },
+  {
+   "slotKey": "2026-11-28T1030",
+   "dueAt": "2026-11-28T09:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-28T1030",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-28T09:33:37.664Z",
+    "snapshotVersion": 8
+   }
+  },
+  {
+   "slotKey": "2026-11-28T1630",
+   "dueAt": "2026-11-28T15:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-28T1630",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-28T15:31:21.321Z",
+    "snapshotVersion": 9
+   }
+  },
+  {
+   "slotKey": "2026-11-28T2230",
+   "dueAt": "2026-11-28T21:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-28T2230",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-28T21:31:20.718Z",
+    "snapshotVersion": 10
+   }
+  },
+  {
+   "slotKey": "2026-11-29T0430",
+   "dueAt": "2026-11-29T03:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-29T0430",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-29T03:32:30.339Z",
+    "snapshotVersion": 11
+   }
+  },
+  {
+   "slotKey": "2026-11-29T1030",
+   "dueAt": "2026-11-29T09:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-29T1030",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-29T09:32:06.321Z",
+    "snapshotVersion": 11
+   }
+  },
+  {
+   "slotKey": "2026-11-29T1630",
+   "dueAt": "2026-11-29T15:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "no_change",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-29T1630",
+    "eventOutcome": "no_change",
+    "successAt": "2026-11-29T15:32:00.515Z",
+    "snapshotVersion": 11
+   }
+  },
+  {
+   "slotKey": "2026-11-29T2230",
+   "dueAt": "2026-11-29T21:30:00.000Z",
+   "ratings": {
+    "outcome": "finished",
+    "reason": ""
+   },
+   "watchlist": {
+    "outcome": "committed",
+    "reason": ""
+   },
+   "receipt": {
+    "slotKey": "2026-11-29T2230",
+    "eventOutcome": "committed",
+    "successAt": "2026-11-29T21:32:11.053Z",
+    "snapshotVersion": 12
+   }
+  }
+ ]
+}

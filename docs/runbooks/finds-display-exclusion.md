@@ -21,7 +21,11 @@ The Finds section can hide watched Letterboxd export films that have no accepted
 ## Procedure
 
 1. **Rehearse.** `node tests/finds-title-exclusion.mjs` runs the builder against an invented export, plan and snapshot, and the read path against every case of the ADR, with an in-memory bucket.
-2. **Build (offline; owner approval to use the real export).** Run:
+2. **Plan, then build (offline; owner approval to use the real export).** The plan is the verified-only planner. `--include-inferred` and `--tmdb-results` are refused. A plan line that is not an accepted match, including a historical inferred item whose `planSha256` still matches the file, is refused and the list file is not written.
+   ```bash
+   node scripts/letterboxd-baseline-import.mjs plan --zip <zip> --snapshot <snapshot> --view-index-d1 <D1 export file> --output <new empty plan dir>
+   ```
+   Then build:
    ```bash
    node scripts/letterboxd-display-exclusion.mjs build --zip <zip> --plan <plan dir> --snapshot <snapshot> --view-index-d1 <D1 export file> --output <file>
    ```

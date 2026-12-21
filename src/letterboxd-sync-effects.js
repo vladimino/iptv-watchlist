@@ -1,4 +1,4 @@
-// AIR-570 / ADR 0186 decision 1. The three CAUSAL effect writers of a promoted Watchlist snapshot: `scan_facts`, `retention` and `removal_enqueue`. Each is applied by the Letterboxd Sync
+// AIR-570 / ADR 0186 decision 1. The live causal effect writers of a promoted Watchlist snapshot: `retention` and `removal_enqueue`, plus leftover `scan_facts` (AIR-905 retired no-op). Each is applied by the Letterboxd Sync
 // (never by the EPG), idempotent through its own key, and returns a receipt string; `null` means "not applied", which holds the drain (the effect stays pending and is counted).
 // All collaborators are injected: the Watchlist repository (`readSnapshot`, `snapshotIdOfVersion`, `readChanges`), the facts module, the rated-admission retention surface, the removal-queue
 // enqueue, the metadata-cache TMDB lookup and the check that the slot's `watchlist` Event object exists. The Worker supplies the real ones (src/worker.js `letterboxdPorts`).
@@ -6,23 +6,18 @@
 export const RETENTION_SLICES_PER_CALL = 24;
 
 export function effectWriters(deps) {
-  const {repository, facts, retention, removal, tmdbOf, removalRef, epochGuard, fenceEnv = env => env} = deps;
+  const {repository, facts, retention, removal, tmdbOf, removalRef, fenceEnv = env => env} = deps;
   // Every authoritative write below goes through the Letterboxd epoch-fenced env (see `fencedEnv`); reads keep the plain env.
   const writeEnv = ctx => fenceEnv(ctx.env, ctx.epoch);
-  // The TMDB ids only enrich: a cache outage must not hold the facts (identity stays a Film fact, the facts module links by Letterboxd id), but it does hold retention, which needs them.
-  const tmdbForFacts = (env, lids) => tmdbOf(env, lids).catch(() => new Map());
   const snapshotOf = async (ctx, effect) => {
     const read = await repository.readSnapshot(ctx.env, effect.snapshotId);
     return read.ok ? read.snapshot : null;
   };
   return {
-    // The facts of the scan: one observation of every listed film (ADR 0024), keyed by the scan id of the snapshot so a replay is the same scan.
+    // AIR-905 / ADR 0246 G5: leftover pending `scan_facts` complete without a Personal write. New promotions
+    // no longer enqueue the effect (S5a AIR-826). The retired writer does not call the facts module.
     async scan_facts(ctx, effect) {
-      const snapshot = await snapshotOf(ctx, effect);
-      if (!snapshot) return null;
-      const tmdb = await tmdbForFacts(ctx.env, snapshot.films.map(film => film.lid));
-      await facts.applyWatchlistScan(writeEnv(ctx), {scanId: snapshot.scanId, observedAt: snapshot.observedAt, films: snapshot.films.map(film => ({id: film.lid, tmdbId: tmdb.get(film.lid) ?? null}))});
-      return 'facts:' + snapshot.scanId;
+      return 'facts:retired:' + String(effect?.snapshotId || 'none');
     },
     // Retention transitions (ADR 0173): the listed films are `watchlist: true`, the departed ones `watchlist: false`, from the durable change rows, never from a membership diff.
     // With the canonical rated-admission writer closed the transition is skipped, exactly as the EPG scan did (`facts_only`); the receipt says so.
@@ -71,11 +66,7 @@ export function effectWriters(deps) {
       const ref = await removalRef(ctx.env, snapshot);
       if (!ref) return null;
       await removal.enqueue(writeEnv(ctx), films, ref);
-      // An id removed before its Film was resolved is not retried any more (`superseded`); a returning id reopens through a later promotion. Part of this effect, so a failure holds it.
-      if (typeof repository.supersedeAdmissions === 'function' && typeof epochGuard === 'function') {
-        const superseded = await repository.supersedeAdmissions(ctx.env, {lids: changes.removed.map(item => item.lid), now: ctx.now()}, {guards: [epochGuard(ctx.epoch)]});
-        if (!superseded.ok) return null;
-      }
+      // ADR 0264: leave is membership-only (O3). This effect enqueues the Ratings lookup and does not cancel LID-first pending.
       return 'removal:' + snapshot.scanId + ':' + films.length;
     }
   };

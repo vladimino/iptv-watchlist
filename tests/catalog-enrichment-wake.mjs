@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
-import {mutateFilm,mergeFilms} from '../src/canonical-mutations.js';
+import {mutateFilm,mergeFilms as mergeIndexedFilms} from '../src/canonical-mutations.js';
+// AIR-808 S3.2b: the merge writers keep the derived search index consistent in slice S3.3; until then a merge of an INDEXED Film fails closed on the Film foreign key. This test is about another rule, so the merge starts without index rows.
+const mergeFilms=async(env,input)=>{for(const table of ['film_search_term','film_search_sort'])await env.DB.prepare('DELETE FROM '+table).run();return mergeIndexedFilms(env,input);};
 import {admitRatedFilm} from '../src/film-admission.js';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-enrichment-wake-'));
@@ -14,6 +16,7 @@ const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(nam
 const base=path.join(root,'tpl.sqlite');
 const run=(file,text)=>{const r=sqliteSync(['-bail',file],{input:'PRAGMA foreign_keys=ON;\n'+text,encoding:'utf8',maxBuffer:1<<26});assert.equal(r.status,0,r.stderr);};
 run(base,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n'));
+run(base,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 run(base,"UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1;UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1;");
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
 run(base,"INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');");

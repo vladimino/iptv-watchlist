@@ -1,5 +1,7 @@
 // AIR-716 S1: durable admission for EPG, Watchlist, ratings delivery and the Letterboxd slot.
 // Started is in tests/started-d1.mjs on the existing D1/R2 fixture. Offline. No production read or write.
+import * as EventAuthorityModule from '../src/event-authority.js';
+import * as EventRecordStoreModule from '../src/event-record-store.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -35,6 +37,7 @@ vm.runInContext(fs.readFileSync(new URL('../src/event-publication.js',import.met
 vm.runInContext(fs.readFileSync(new URL('../src/worker.js',import.meta.url),'utf8').replace('export default','globalThis.worker='),ctx);
 vm.runInContext(fs.readFileSync(new URL('../src/letterboxd-ratings.js',import.meta.url),'utf8')+'\nthis.RatingsExport=LetterboxdRatings;',ctx);
 const slotCtx=vm.createContext({Date,JSON,Math,Object,Error,Promise,crypto:webcrypto,console,cooldownMs,slotEventKey,slotInstanceId,admittedPubMode:env=>Publication.admittedPubMode(env),readPublicationSchema:env=>Publication.readPublicationSchema(env),commitPublishedPayload:(target,event)=>Publication.commitPublishedPayload(target,event)});
+Object.assign(slotCtx,{readEventAuthority:EventAuthorityModule.readEventAuthority,eventRoute:EventAuthorityModule.eventRoute,withLegacyEventWrite:EventAuthorityModule.withLegacyEventWrite,legacyBatchCondition:EventAuthorityModule.legacyBatchCondition,fenceStatement:EventAuthorityModule.fenceStatement,FENCE_VIOLATION:EventAuthorityModule.FENCE_VIOLATION,planEventInsert:EventRecordStoreModule.planEventInsert,publishEvent:EventRecordStoreModule.publishEvent});
 vm.runInContext(fs.readFileSync(new URL('../src/letterboxd-sync.js',import.meta.url),'utf8').replace(/^import .*$/gm,'').replace(/^export /gm,''),slotCtx);
 
 let failInserts=0,failReadbacks=0,readbackHits=0;
@@ -169,9 +172,7 @@ const openSlot=async(key,due,claimFlag)=>{
  assert.ok(updated,'the reconciliation phase records watchlist_at before close');
  const early=await slotCtx.slotEventRef(env,key);
  const id=slotEventKey(key,'watchlist');
- const expectedKey=claimFlag==='on'?'events/pub/'+id+'.json':null;
- if(expectedKey)assert.equal(early.eventKey,expectedKey);
- else assert.ok(early.eventKey.startsWith('events/items/'));
+ assert.ok(early.eventKey.startsWith('events/items/'),'AIR-799: claimFlag on still issues the items key');
  assert.equal(early.at,watchAt);
  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM letterboxd_slot_event WHERE slot_key=?').bind(key).first()).n,0,'the reference exists before any outbox row');
  assert.equal(pub(id),undefined);
@@ -186,12 +187,12 @@ const openSlot=async(key,due,claimFlag)=>{
   const payload=JSON.parse(item.payload_json);
   assert.equal(item.status,'pending');
   assert.equal(payload.at,item.type==='watchlist'?watchAt:ratingsAt);
-  assert.equal(payload.pub,claimFlag==='on'?2:undefined);
+  assert.equal(payload.pub,undefined,'AIR-799: no slot payload is stamped pub:2');
  }
  return {watchAt,ratingsAt,eventKey:early.eventKey};
 };
-const pubSlot=await openSlot('2026-11-30T1630','2026-11-30T16:30:00.000Z','on');
-failInserts=2;
+const ignoredOn=await openSlot('2026-11-30T1630','2026-11-30T16:30:00.000Z','on');
+failPuts=2;
 let delivered=await slotCtx.deliverEvents(env,{now:Date.parse('2026-11-30T16:42:00.000Z')});
 assert.equal(delivered.delivered,0);
 assert.equal(delivered.failed,2);
@@ -199,6 +200,7 @@ const owedRows=await db.prepare("SELECT status,attempts FROM letterboxd_slot_eve
 assert.equal(owedRows.results.length,2);
 for(const item of owedRows.results){assert.equal(item.status,'pending');assert.ok(item.attempts>=1);}
 assert.equal(await row(slotEventKey('2026-11-30T1630','ratings')),null);
+failPuts=0;
 env.EVENTS_PUBLICATION='on';
 delivered=await slotCtx.deliverEvents(env,{now:Date.parse('2026-11-30T18:42:00.000Z')});
 assert.equal(delivered.delivered,2);
@@ -206,10 +208,9 @@ const doneRows=await db.prepare("SELECT status FROM letterboxd_slot_event WHERE 
 for(const item of doneRows.results)assert.equal(item.status,'delivered');
 for(const type of ['ratings','watchlist']){
  const id=slotEventKey('2026-11-30T1630',type);
- assert.equal(pub(id).pub,2);
- assert.equal(pub(id).at,type==='watchlist'?pubSlot.watchAt:pubSlot.ratingsAt);
- assert.equal(type==='watchlist'?pub(id).at:pubSlot.eventKey,type==='watchlist'?pubSlot.watchAt:pubSlot.eventKey);
- assert.equal(legacy(id),false);
+ assert.equal(pub(id),undefined,'AIR-799: a leftover on still delivers items');
+ assert.equal(legacy(id),true);
+ assert.equal(type==='watchlist'?ignoredOn.watchAt:ignoredOn.ratingsAt,type==='watchlist'?ignoredOn.watchAt:ignoredOn.ratingsAt);
 }
 const legacySlot=await openSlot('2026-11-30T2230','2026-11-30T22:30:00.000Z','off');
 await slotCtx.deliverEvents(env,{now:Date.parse('2026-11-30T22:42:00.000Z')});

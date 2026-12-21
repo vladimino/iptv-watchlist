@@ -3,7 +3,7 @@
 // separate L3 operation (an exact owner GO naming the exact allowlist); the stage-5 reader switch (AIR-648) and the absence of D1 consumers of the rows are that operation's holdpoint, proved
 // from live evidence before the GO, not something this module can know.
 // - WHAT may go: only a row the stage-1 parity reader (src/film-dimension-parity.js) classifies `stale_copy` with proof `complete`, in exactly three dimensions: `fingerprint`, `prediction`
-//   (ADR 0218 A1) and an UNLOCKED `metadata` row (B1). The SQL twin of the rule is `NOT PROTECTED_ROW_SQL` of the offline importer (src/canonical-repository.js): never a reviewed or owner row, an
+//   (ADR 0218 A1) and an UNLOCKED `metadata` row (B1). The SQL twin of the rule is `NOT PROTECTED_ROW_SQL` of src/film-dimension-protection.js: never a reviewed or owner row, an
 //   unknown authority or status, a row with a titleSource or an unreadable provenance. identity (the titleSource carrier, C1) and localization (the effective projection, D1) are never retired
 //   here; control and unknown_legacy rows are RETAINED and REPORTED, never widened into the allowlist. A redirected Film is retained.
 // - EXACT ALLOWLIST. The dry run proposes `[{id, dimension, rowDigest}]`; the apply takes the allowlist and the owner GO `{reference, allowlistDigest}` whose digest must equal the allowlist's. A row
@@ -32,7 +32,7 @@
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
 import {canonicalJson,defineOperation,digestOf,readReceipt,receiptedWrite,requestIdOf} from './canonical-receipts.js';
-import {PROTECTED_ROW_SQL,protectedReasons} from './canonical-repository.js';
+import {PROTECTED_ROW_SQL,protectedReasons} from './film-dimension-protection.js';
 import {PARITY_PAGE_DEFAULT,PARITY_PAGE_MAX,readDimensionParity} from './film-dimension-parity.js';
 import {countedEnv} from './film-localization-reconciler.js';
 
@@ -72,7 +72,7 @@ const imageOf=row=>row?Object.fromEntries(COLUMNS.map(name=>[name,row[name]??nul
 const byDimension=(a,b)=>a.dimension<b.dimension?-1:a.dimension>b.dimension?1:0;
 const idOrder=(a,b)=>a.id<b.id?-1:a.id>b.id?1:byDimension(a,b);
 const isPredictionDimension=name=>name==='fingerprint'||name==='prediction';
-// The one SQL rule of what a retirement may delete (the importer's protected-row predicate, negated): fingerprint, prediction and metadata rows that are not control and not unknown_legacy.
+// The one SQL rule of what a retirement may delete (the protected-row predicate of src/film-dimension-protection.js, negated): fingerprint, prediction and metadata rows that are not control and not unknown_legacy.
 // PROTECTED_ROW_SQL is NULL (not 0) for a row with no authority whose other terms are false (three-valued OR), and `NOT NULL` is NULL: the negation must be NULL-safe, or a plain copy would never match.
 export const SAFE_DELETE_SQL=`(dimension IN (${RETIRABLE_DIMENSIONS.map(name=>"'"+name+"'").join(',')}) AND COALESCE(${PROTECTED_ROW_SQL},0)=0)`;
 // A complete, strictly shaped row image: every column present (null allowed), no other key, and never an empty status or time.

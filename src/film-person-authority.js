@@ -29,6 +29,19 @@ export async function many(db,sql,params=[]){
  if(binding(db))return (await db.prepare(sql).bind(...params).all()).results||[];
  return (await db.all(sql,params))||[];
 }
+// AIR-877 S4 (Controller disposition D): ONE binding round trip for several INDEPENDENT read-only statements of the same unit. `specs` is a list of [sql, params, 'one'|'many']; the
+// answer is the list of rows (one row or null for 'one', an array for 'many') in order. A binding with db.batch answers them in one call (a D1 batch of SELECTs returns every statement's
+// results, in order); a binding without it (the test stand-in over db.get/db.all) answers them concurrently, exactly as the callers did before. A batch is transactional and fails whole:
+// callers that must attribute one statement's failure (a missing optional table) fall back to single reads on error.
+export async function readBatch(db,specs){
+ if(binding(db)&&typeof db.batch==='function'){
+  const answers=await db.batch(specs.map(([sql,params=[]])=>db.prepare(sql).bind(...params)));
+  // A missing, failed or malformed per-statement result is never an empty answer: an authoritative read that did not answer refuses.
+  if(!Array.isArray(answers)||answers.length!==specs.length||answers.some(answer=>!answer||typeof answer!=='object'||answer.success===false||!Array.isArray(answer.results)))throw failed('film_person_unavailable');
+  return specs.map(([, ,kind],index)=>{const rows=answers[index].results;return kind==='one'?(rows[0]??null):rows;});
+ }
+ return Promise.all(specs.map(([sql,params=[],kind])=>kind==='one'?one(db,sql,params):many(db,sql,params)));
+}
 
 function legacy(version=null){return {state:'legacy',r2Allowed:true,open:false,held:false,generation:0,version,baseline:null};}
 
@@ -39,29 +52,94 @@ function legacy(version=null){return {state:'legacy',r2Allowed:true,open:false,h
 // The explicit local stand-in (FILM_PERSON_DB_OPTIONAL set to standin, never set in the deployed configuration) answers `legacy` (R2 allowed) only for a domain that is not
 // installed at all: no binding, no schema_contract, or a contract below 13 with none of the tables.
 export async function readAuthority(env){return readState(env,{servedOnly:true});}
+// AIR-946 O3b. The post-read fence of a catalog read compares state and generation only. It reads the marker, fence and baseline rows fresh and does not walk sqlite_master or schema_contract again: those facts were already proven by the opening readAuthority, and a missing table here fails the row read closed. It is not the writer snapshot and it does not answer a version.
+export async function readServedMarker(env){
+ const db=database(env);
+ if(!db)return readAuthority(env);
+ try{return servedFrom(await markerRows(db),{servedOnly:true,version:null,reused:false});}
+ catch(error){
+  // The four tables are absent (the local stand-in, or a contract that has not installed the domain). The opening read already classified that; this fence repeats that classification and does not invent a state.
+  if(error?.code==='film_person_unavailable'&&/no such table/i.test(String(error?.cause?.message||'')))return readAuthority(env);
+  throw error;
+ }
+}
+const NO_SUCH_TABLE=/no such table/i;
+function causedByNoSuchTable(error){
+ for(let current=error,i=0;current&&i<8;i++,current=current.cause){
+  if(NO_SUCH_TABLE.test(String(current?.message||current)))return true;
+ }
+ return false;
+}
+const INVENTORY_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+FILM_PERSON_TABLES.map(name=>"'"+name+"'").join(',')+")";
+// Sibling `canonical_revision` is a bound PK COUNT so a partial install still throws `no such table`
+// and inventories. The probes never scan sqlite_master.
+const MARKER_ROWS_SQL="SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference,(SELECT COUNT(*) FROM canonical_revision WHERE kind='film' AND id='') AS revision_probe";
+async function markerRows(db){
+ try{return await one(db,MARKER_ROWS_SQL);}
+ catch(error){throw failed('film_person_unavailable',error);}
+}
+function servedFrom(read,{servedOnly,version,reused}){
+ const row=Number(read?.marker_rows)>0?{mode:read.mode,cutover:read.cutover,generation:read.generation}:null;
+ const fence=Number(read?.fence_rows)>0?{ok:read.fence_ok}:null;
+ const baseline=Number(read?.baseline_rows)>0?{state:read.baseline_state,reference:read.baseline_reference}:null;
+ const generation=Number(row?.generation);
+ const ok=row&&['r2','prepared','d1'].includes(row.mode)&&['open','held'].includes(row.cutover)&&Number.isInteger(generation)&&generation>=0&&(row.mode==='d1'||row.cutover==='open');
+ if(!ok||!fence||Number(fence.ok)<1||!baseline||!['empty','loading','verified'].includes(baseline.state))throw failed('film_person_unavailable');
+ const state=row.mode==='r2'?'r2':row.mode==='prepared'?'prepared':row.cutover==='held'?'held':'open';
+ if(servedOnly&&(state==='r2'||state==='prepared'))throw failed('film_person_unavailable');
+ return {state,r2Allowed:state==='r2'||state==='prepared',open:state==='open',held:state==='held',generation,version:reused?null:version,...(reused?{versionLowerBound:version}:{}),baseline:baseline.state};
+}
+// AIR-916: the MINIMUM-CAPABILITY read of the routing boundary and the fenced writers (`readRouteGate`, `readWriterGate` only). It may serve the monotonic table inventory and the proof `version >= FILM_PERSON_MIN_VERSION` from the operation scope; the
+// marker, fence and baseline rows are still read fresh. Because a reused fact proves a lower bound and not the current schema version, a gate answered from it carries `version:null` and `versionLowerBound`. The exact public `readAuthority` above,
+// the reports and every pin comparison (Search backfill and Localization repair `readPins`) never take this path and always read the live version.
+async function readCapabilityGate(env){return readState(env,{servedOnly:true,reuse:true});}
 // The marker as it is, for the one operation that must move it (`transitionAuthority`) and for operator reports: it still refuses everything that is not
 // a well-formed marker, but it does not refuse a well-formed r2 or prepared one.
 export async function readMarker(env){return readState(env,{servedOnly:false});}
-async function readState(env,{servedOnly}){
+async function readState(env,{servedOnly,reuse=false}){
  const standin=env?.FILM_PERSON_DB_OPTIONAL==='standin';
  const db=database(env);
  if(!db){
   if(standin)return legacy();
   throw failed('film_person_unavailable');
  }
- // The tables are inventoried first, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
+ // AIR-916: a POSITIVE installed schema (all four tables, a version at or above the minimum) only moves FORWARD. Inside an operation-scoped `env.gateReuse` that answer is reused for the scope's bounded time and the
+ // schema_contract read is skipped; the marker, fence and baseline rows below are ALWAYS read fresh, at routing too.
+ let numeric=reuse?peekSchemaFact(env,'film_person_schema'):undefined;
+ const reused=numeric!==undefined;
+ if(reused)return servedFrom(await markerRows(db),{servedOnly,version:numeric,reused:true});
+ // AIR-903. Catalog Enrichment / Film-Person producers pin through this function hundreds of times per D1 window.
+ // sqlite_master IN of the four tables scans the whole catalogue (~1000 rows_read) on every pin and fills the 10s
+ // window so a Finds GET bound Watchlist pin is refused as watchlist_unavailable. The installed production pin is
+ // one bound SELECT (authority/fence/baseline rows plus a PK COUNT of canonical_revision). A missing sibling table
+ // throws `no such table` and inventories so partial-install stays unavailable. A D1 overload without `no such table`
+ // is film_person_unavailable, not a catalogue scan.
+ try{
+  const read=await markerRows(db);
+  let version;
+  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
+  catch(error){throw failed('film_person_unavailable',error);}
+  numeric=Number(version);
+  if(!Number.isFinite(numeric)||numeric<FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
+  if(reuse)rememberSchemaFact(env,'film_person_schema',numeric);
+  return servedFrom(read,{servedOnly,version:numeric,reused:false});
+ }catch(error){
+  if(error?.code==='film_person_unavailable'&&!causedByNoSuchTable(error))throw error;
+  if(!causedByNoSuchTable(error))throw failed('film_person_unavailable',error);
+ }
+ // The tables are inventoried only when a Film/Person table is absent, so that no stand-in path below can serve R2 over a partly installed domain, whatever schema_contract says.
  let names;
- try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ('film_person_authority','film_person_cas','film_person_baseline','canonical_revision')")).map(item=>item.name);}
+ try{names=(await many(db,INVENTORY_SQL)).map(item=>item.name);}
  catch(error){throw failed('film_person_unavailable',error);}
  const installed=FILM_PERSON_TABLES.every(name=>names.includes(name));
  if(!installed&&names.length>0)throw failed('film_person_unavailable');
  let version;
  try{version=(await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version??null;}
  catch(error){
-  if(!installed&&standin&&/no such table/i.test(String(error?.message||error)))return legacy();
+  if(!installed&&standin&&NO_SUCH_TABLE.test(String(error?.message||error)))return legacy();
   throw failed('film_person_unavailable',error);
  }
- const numeric=Number(version);
+ numeric=Number(version);
  if(!installed){
   if(!standin)throw failed('film_person_unavailable');
   if(!Number.isFinite(numeric))return legacy();
@@ -70,22 +148,8 @@ async function readState(env,{servedOnly}){
   return legacy(numeric);
  }
  if(!Number.isFinite(numeric)||numeric<FILM_PERSON_MIN_VERSION)throw failed('film_person_unavailable');
- let row,fence,baseline;
- try{
-  // AIR-532: the three marker rows come back in ONE statement (the four tables are known to exist here: the inventory above ran first), same rows, same checks below.
-  const read=await one(db,"SELECT (SELECT COUNT(*) FROM film_person_authority WHERE id=1) AS marker_rows,(SELECT mode FROM film_person_authority WHERE id=1) AS mode,(SELECT cutover FROM film_person_authority WHERE id=1) AS cutover,(SELECT generation FROM film_person_authority WHERE id=1) AS generation,(SELECT COUNT(*) FROM film_person_cas WHERE id=1) AS fence_rows,(SELECT ok FROM film_person_cas WHERE id=1) AS fence_ok,(SELECT COUNT(*) FROM film_person_baseline WHERE id=1) AS baseline_rows,(SELECT state FROM film_person_baseline WHERE id=1) AS baseline_state,(SELECT reference FROM film_person_baseline WHERE id=1) AS baseline_reference");
-  row=Number(read?.marker_rows)>0?{mode:read.mode,cutover:read.cutover,generation:read.generation}:null;
-  fence=Number(read?.fence_rows)>0?{ok:read.fence_ok}:null;
-  baseline=Number(read?.baseline_rows)>0?{state:read.baseline_state,reference:read.baseline_reference}:null;
- }catch(error){
-  throw failed('film_person_unavailable',error);
- }
- const generation=Number(row?.generation);
- const ok=row&&['r2','prepared','d1'].includes(row.mode)&&['open','held'].includes(row.cutover)&&Number.isInteger(generation)&&generation>=0&&(row.mode==='d1'||row.cutover==='open');
- if(!ok||!fence||Number(fence.ok)<1||!baseline||!['empty','loading','verified'].includes(baseline.state))throw failed('film_person_unavailable');
- const state=row.mode==='r2'?'r2':row.mode==='prepared'?'prepared':row.cutover==='held'?'held':'open';
- if(servedOnly&&(state==='r2'||state==='prepared'))throw failed('film_person_unavailable');
- return {state,r2Allowed:state==='r2'||state==='prepared',open:state==='open',held:state==='held',generation,version:numeric,baseline:baseline.state};
+ if(reuse)rememberSchemaFact(env,'film_person_schema',numeric);
+ return servedFrom(await markerRows(db),{servedOnly,version:numeric,reused:false});
 }
 
 // AIR-688: a TIME-BOUNDED, OPERATION-SCOPED reuse of the writer gate. A drain (or any other long operation) that creates a scope with `createGateReuse()` and carries it as `env.gateReuse` lets the fenced writers
@@ -104,7 +168,7 @@ export async function readWriterGate(env){
  if(!scope)return readAuthority(env);
  if(scope.gate&&scope.now()-scope.at<scope.ttlMs){scope.stats.hits++;return {...scope.gate};}
  scope.gate=null;scope.stats.misses++;
- const gate=await readAuthority(env);
+ const gate=await readCapabilityGate(env);
  if(gate.state==='open'){scope.gate={...gate};scope.at=scope.now();}
  return {...gate};
 }
@@ -113,7 +177,7 @@ export async function readWriterGate(env){
 export async function readRouteGate(env){
  const scope=env?.gateReuse;
  if(scope)scope.gate=null;
- const gate=await readAuthority(env);
+ const gate=await readCapabilityGate(env);
  if(scope&&gate.state==='open'){scope.gate={...gate};scope.at=scope.now();}
  return gate;
 }
@@ -134,6 +198,20 @@ export async function reuseSchemaFact(env,key,read,keep){
  const value=await read();
  if(keep(value))scope.facts.set(key,{value,at:scope.now()});
  return value;
+}
+
+// AIR-916: the read and write halves of `reuseSchemaFact` for a caller whose positive answer is only known after several steps. Same scope, same TTL, same stats; no scope means no reuse.
+export function peekSchemaFact(env,key){
+ const scope=env?.gateReuse;
+ if(!scope)return undefined;
+ const hit=scope.facts.get(key);
+ if(hit&&scope.now()-hit.at<scope.ttlMs){scope.stats.factHits++;return hit.value;}
+ scope.stats.factMisses++;
+ return undefined;
+}
+export function rememberSchemaFact(env,key,value){
+ const scope=env?.gateReuse;
+ if(scope)scope.facts.set(key,{value,at:scope.now()});
 }
 
 // AIR-374 P1 / ADR 0117 (Accepted owner decision 1). HISTORICAL (the enrichment projector was removed in AIR-537 slice 3; these symbols are retained, pinned by
@@ -220,5 +298,36 @@ export async function transitionAuthority(env,{from,to,expectedGeneration}){
 // No name matching, no Person merge, no write.
 const CREDIT_USABLE=value=>`${value} IS NOT NULL AND trim(${value},' '||char(9)||char(10)||char(13))<>''`;
 export const CREDIT_NAME_SQL=person=>`COALESCE((SELECT d.value FROM person_dimension d WHERE d.person_id=${person} AND d.dimension='localization' AND d.status IN ('provisional','reviewed') AND ${CREDIT_USABLE('d.value')} ORDER BY CASE d.status WHEN 'reviewed' THEN 0 ELSE 1 END LIMIT 1),(SELECT a.value FROM person_alias a WHERE a.person_id=${person} AND a.kind='name' AND ${CREDIT_USABLE('a.value')} ORDER BY a.value LIMIT 1))`;
-const CREDIT_PROBE=(role,rank)=>`SELECT ${rank} AS rank,c.role AS role,c.ordinal AS ordinal,c.person_id AS person_id,p.role_id AS role_id,${CREDIT_NAME_SQL('c.person_id')} AS name FROM (SELECT role,ordinal,person_id FROM film_person_credit WHERE film_id=? AND role='${role}' ORDER BY ordinal LIMIT ?) c INNER JOIN person p ON p.id=c.person_id`;
-export const CREDIT_SELECTION_SQL=`SELECT rank,role,ordinal,person_id,role_id,name FROM (${CREDIT_PROBE('director',0)} UNION ALL ${CREDIT_PROBE('actor',1)}) ORDER BY rank,ordinal`;
+// AIR-764 (ADR 0236 decisions 1, 4, 6, 9 and 11.6): the representation follows canonical_person_authority, read in the SAME statement as the rows, so a flip or a
+// rollback of the mode switches every reader of this selection at once and the marker, the membership and the name facts are one snapshot.
+// The inactive representation is gated in its probe's LIMIT (0), not only in WHERE: SQLite evaluates a LIMIT once before the range loop, so the inactive branch
+// reads no row whatever the size of its table (a WHERE-only marker predicate may be re-checked per row of the indexed range).
+// Legacy (any mode but 'canonical'): the legacy credit rows and names exactly as before; name_facts and original are NULL.
+// Canonical: the effective credits (decision 4: one per holder and role over the member records' rows) in the decision 1 order: source rank, then source ordinal, then
+// record id, then source (the stable tie-break of two sources of one record at one ordinal) — the SAME order in each probe, in the dedup and in the result. Source rank: `legacy` (the display order the runtime writers maintain, src/canonical-person-shadow.js) is 0, every other source 1; ADR 0236
+// defines no rank between other credit sources, so they tie on rank and break by ordinal, record id and source name, deterministically. Each rank is one probe in the
+// order of the staged index film_person_credit_record_by_rank (migrations/staged/film-person-credit-record-rank.sql; its expression is CREDIT_SOURCE_RANK verbatim) reading
+// at most CREDIT_RAW_FACTOR x limit rows: with the index the work is bounded by the limit, without it the result is the same but each probe walks the (film, role) range;
+// when the legacy probe is full, rank-1 rows are not served (unread legacy rows would precede them). Each holder takes its first contribution; `ordinal` is its position. At most `limit` holders are returned (the caller's budget + 1 sentinel), so the member facts are
+// projected only for the holders the caller consumes. `name` is NULL: the caller derives it from `name_facts`
+// (the localization facts of ALL member records, the rows S7 reads) and `original` (the original-alphabet alias) through the shared name policy (canonicalCreditName).
+// `probe_full` is 1 when the role's probe hit its bound, so the role is partial even when grouping left fewer Persons than the budget.
+// Parameters are unchanged: film_id, director limit, film_id, actor limit.
+export const CREDIT_RAW_FACTOR=4;
+const CREDIT_MODE=`(SELECT mode FROM canonical_person_authority WHERE id=1)`;
+const CREDIT_SOURCE_RANK=`CASE WHEN source='legacy' THEN 0 ELSE 1 END`;
+export const PERSON_NAME_FACTS_SQL=holder=>`(SELECT json_group_array(json_array(origin,record_id,status,source,authority,value,provenance_json,source_version,observed_at,scope_spans)) FROM (SELECT 'dimension' AS origin,d.person_id AS record_id,d.status AS status,d.source AS source,d.authority AS authority,d.value AS value,d.provenance_json AS provenance_json,NULL AS source_version,d.updated_at AS observed_at,0 AS scope_spans FROM person_record m INNER JOIN person_dimension d ON d.person_id=m.record_id AND d.dimension='localization' WHERE m.person_id=${holder} UNION ALL SELECT 'source',s.person_id,NULL,s.source,NULL,s.value,s.provenance_json,s.source_version,s.observed_at,CASE WHEN json_valid(s.provenance_json) AND json_type(s.provenance_json,'$.scope')='array' AND EXISTS (SELECT 1 FROM json_each(s.provenance_json,'$.scope') j WHERE j.value NOT IN (SELECT o.record_id FROM person_record o WHERE o.person_id=${holder})) THEN 1 ELSE 0 END FROM person_record m INNER JOIN person_localization_source s ON s.person_id=m.record_id WHERE m.person_id=${holder}))`;
+export const PERSON_ORIGINAL_SQL=holder=>`(SELECT json_array(a.value,a.type,a.record_id) FROM person_record m INNER JOIN person_record_alias a ON a.record_id=m.record_id WHERE m.person_id=${holder} AND a.kind='name' ORDER BY CASE a.type WHEN 'original' THEN 0 WHEN 'credit' THEN 1 WHEN 'legacy' THEN 2 ELSE 3 END,a.record_id,a.value LIMIT 1)`;
+const CREDIT_PROBE=(role,rank,film,limit)=>`SELECT ${rank} AS rank,c.role AS role,c.ordinal AS ordinal,c.person_id AS person_id,p.role_id AS role_id,${CREDIT_NAME_SQL('c.person_id')} AS name,0 AS probe_full,NULL AS name_facts,NULL AS original FROM (SELECT role,ordinal,person_id FROM film_person_credit WHERE film_id=${film} AND role='${role}' ORDER BY ordinal LIMIT CASE WHEN ${CREDIT_MODE} IS NOT 'canonical' THEN ${limit} ELSE 0 END) c INNER JOIN person p ON p.id=c.person_id`;
+const CANONICAL_ARM=(role,film,limit,legacy)=>`SELECT * FROM (SELECT record_id,source,source_ordinal,${legacy?0:1} AS sr FROM film_person_credit_record WHERE film_id=${film} AND role='${role}' AND ${CREDIT_SOURCE_RANK}=${legacy?0:1} ORDER BY source_ordinal,record_id,source LIMIT CASE WHEN ${CREDIT_MODE}='canonical' THEN ${limit}*${CREDIT_RAW_FACTOR} ELSE 0 END)`;
+// facts=false leaves name_facts and original NULL so that a caller can compute them once over the union of both role arms (CANONICAL_CREDIT_SELECTION_SQL).
+const CANONICAL_CREDIT_PROBE=(role,rank,film,limit,facts=true)=>`SELECT ${rank} AS rank,'${role}' AS role,g.pos AS ordinal,g.holder AS person_id,p.role_id AS role_id,NULL AS name,g.probe_full AS probe_full,${facts?PERSON_NAME_FACTS_SQL('g.holder'):'NULL'} AS name_facts,${facts?PERSON_ORIGINAL_SQL('g.holder'):'NULL'} AS original FROM (SELECT c.holder AS holder,ROW_NUMBER() OVER (ORDER BY c.sr,c.source_ordinal,c.record_id,c.source)-1 AS pos,c.probe_full AS probe_full FROM (SELECT r.person_id AS holder,y.sr AS sr,y.source AS source,y.source_ordinal AS source_ordinal,y.record_id AS record_id,y.probe_full AS probe_full,ROW_NUMBER() OVER (PARTITION BY r.person_id ORDER BY y.sr,y.source_ordinal,y.record_id,y.source) AS first FROM (SELECT * FROM (SELECT g.*,CASE WHEN MAX(g.n) OVER () >= ${limit}*${CREDIT_RAW_FACTOR} THEN 1 ELSE 0 END AS probe_full,MAX(CASE WHEN g.sr=0 THEN g.n END) OVER () AS legacy_n FROM (SELECT u.*,COUNT(*) OVER (PARTITION BY u.sr) AS n FROM (${CANONICAL_ARM(role,film,limit,true)} UNION ALL ${CANONICAL_ARM(role,film,limit,false)}) u) g) WHERE sr=0 OR legacy_n IS NULL OR legacy_n < ${limit}*${CREDIT_RAW_FACTOR}) y INNER JOIN person_record r ON r.record_id=y.record_id) c WHERE c.first=1) g INNER JOIN person p ON p.id=g.holder WHERE g.pos < ${limit}`;
+const CREDIT_ARGS=`a(film_d,limit_d,film_a,limit_a) AS (SELECT ?,?,?,?)`;
+const ARG=name=>`(SELECT ${name} FROM a)`;
+const CREDIT_COLUMNS='rank,role,ordinal,person_id,role_id,name,probe_full,name_facts,original';
+export const CREDIT_SELECTION_SQL=`SELECT ${CREDIT_COLUMNS} FROM (WITH ${CREDIT_ARGS} SELECT ${CREDIT_COLUMNS} FROM (${CREDIT_PROBE('director',0,ARG('film_d'),ARG('limit_d'))} UNION ALL ${CREDIT_PROBE('actor',1,ARG('film_a'),ARG('limit_a'))} UNION ALL ${CANONICAL_CREDIT_PROBE('director',0,ARG('film_d'),ARG('limit_d'))} UNION ALL ${CANONICAL_CREDIT_PROBE('actor',1,ARG('film_a'),ARG('limit_a'))})) ORDER BY rank,ordinal,person_id`;
+// Canonical-mode statement for a reader that has already proven mode 'canonical' (catalogEmbeddedCast): the legacy probes are not sent, name facts and original
+// are computed once over the union of the two role arms, and a row of rank -1 and role 'guard' is returned when the mode is not 'canonical' at statement time
+// (the same-statement guard of CREDIT_SELECTION_SQL, which otherwise would answer with no rows). The caller must refuse a guard row and keeps its own
+// closing mode and generation fence: the guard reads the mode at statement time only.
+export const CANONICAL_CREDIT_SELECTION_SQL=`SELECT rank,role,ordinal,person_id,role_id,name,probe_full,${PERSON_NAME_FACTS_SQL('u.person_id')} AS name_facts,${PERSON_ORIGINAL_SQL('u.person_id')} AS original FROM (WITH ${CREDIT_ARGS} SELECT ${CREDIT_COLUMNS} FROM (${CANONICAL_CREDIT_PROBE('director',0,ARG('film_d'),ARG('limit_d'),false)} UNION ALL ${CANONICAL_CREDIT_PROBE('actor',1,ARG('film_a'),ARG('limit_a'),false)} UNION ALL SELECT -1,'guard',0,'','',NULL,0,NULL,NULL WHERE ${CREDIT_MODE} IS NOT 'canonical')) u ORDER BY rank,ordinal,person_id`;

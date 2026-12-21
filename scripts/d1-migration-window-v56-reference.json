@@ -2,7 +2,7 @@
  "format": 1,
  "window": "v56",
  "baseVersion": 56,
- "endVersion": 61,
+ "endVersion": 57,
  "base": {
   "actual_rating": [
    "table",
@@ -2560,18 +2560,15 @@
    "7ae563e59dfbd51f"
   ]
  },
- "transient": [
-  "canonical_producer_outcome_v60",
-  "watchlist_effect_v58"
- ],
+ "transient": [],
  "acceptedAlternates": {
   "canonical_producer_chain": {
    "type": "table",
    "hash": "68a792a519e37cfe",
    "canonicalHash": "068fdcaad8e8bc9d",
    "fromVersion": 56,
-   "toVersion": 61,
-   "reason": "AIR-603 one-token drift in the CHECK of updated_at, extended to 56-61 by the owner decision of 2 Dec 2026 on AIR-719"
+   "toVersion": 57,
+   "reason": "AIR-603 one-token drift in the CHECK of updated_at, extended to 56-57 by the owner decision of 2 Dec 2026 on AIR-719"
   }
  },
  "steps": {
@@ -2631,191 +2628,6 @@
      "trigger",
      "canonical_producer_outcome",
      "96d27b1e11d47f2e"
-    ]
-   },
-   "del": []
-  },
-  "58": {
-   "set": {
-    "watchlist_discovery_wake": [
-     "table",
-     "watchlist_discovery_wake",
-     "66122810b571c05b"
-    ],
-    "watchlist_discovery_wake_forward": [
-     "trigger",
-     "watchlist_discovery_wake",
-     "f355ef8a39ef9b42"
-    ],
-    "watchlist_discovery_wake_no_delete": [
-     "trigger",
-     "watchlist_discovery_wake",
-     "612800f3e426efce"
-    ],
-    "watchlist_effect": [
-     "table",
-     "watchlist_effect",
-     "2c9d3be7a737136c"
-    ]
-   },
-   "del": []
-  },
-  "59": {
-   "set": {
-    "watchlist_discovery_ack": [
-     "table",
-     "watchlist_discovery_ack",
-     "223b807cb37595cd"
-    ],
-    "watchlist_discovery_ack_due": [
-     "index",
-     "watchlist_discovery_ack",
-     "b5ea715a5076a599"
-    ],
-    "watchlist_discovery_ack_forward": [
-     "trigger",
-     "watchlist_discovery_ack",
-     "9b5d63f3e1686ed8"
-    ],
-    "watchlist_discovery_ack_no_delete": [
-     "trigger",
-     "watchlist_discovery_ack",
-     "e0d909ad68456235"
-    ],
-    "watchlist_discovery_watermark": [
-     "table",
-     "watchlist_discovery_watermark",
-     "fcc40bf1fb717713"
-    ],
-    "watchlist_discovery_watermark_forward": [
-     "trigger",
-     "watchlist_discovery_watermark",
-     "ab3bd5135eda2cd5"
-    ],
-    "watchlist_discovery_watermark_no_delete": [
-     "trigger",
-     "watchlist_discovery_watermark",
-     "be89d30b69bb1b4e"
-    ],
-    "watchlist_effect_handoff": [
-     "index",
-     "watchlist_effect",
-     "3757d4f592d7f89f"
-    ]
-   },
-   "del": []
-  },
-  "60": {
-   "set": {
-    "canonical_producer_outcome": [
-     "table",
-     "canonical_producer_outcome",
-     "a862a47b407ff27b"
-    ],
-    "canonical_producer_outcome_immutable": [
-     "trigger",
-     "canonical_producer_outcome",
-     "33d502cbd2b0d286"
-    ],
-    "canonical_producer_unit_result": [
-     "table",
-     "canonical_producer_unit_result",
-     "52ae3d12cb7325a6"
-    ],
-    "canonical_producer_unit_result_repair_insert": [
-     "trigger",
-     "canonical_producer_unit_result",
-     "579abef51cc140ec"
-    ],
-    "canonical_producer_unit_result_repair_live": [
-     "trigger",
-     "canonical_producer_unit_result",
-     "0e13bf22934bee2f"
-    ],
-    "canonical_producer_unit_result_transition": [
-     "trigger",
-     "canonical_producer_unit_result",
-     "28927040ce9b4154"
-    ]
-   },
-   "del": []
-  },
-  "61": {
-   "set": {
-    "catalog_enrichment_attempt_gen": [
-     "trigger",
-     "projection_run",
-     "28852b4acd4042d3"
-    ],
-    "catalog_enrichment_baseline_once": [
-     "trigger",
-     "projection_run",
-     "d87fc9b18370ac31"
-    ],
-    "catalog_enrichment_boundary_forward": [
-     "trigger",
-     "projection_run",
-     "a93722b32eeb6cf5"
-    ],
-    "catalog_enrichment_boundary_revision_forward": [
-     "trigger",
-     "projection_run",
-     "8eb431c0bb3d7597"
-    ],
-    "catalog_enrichment_episode_note": [
-     "table",
-     "catalog_enrichment_episode_note",
-     "ca0d5f70fbbd5575"
-    ],
-    "catalog_enrichment_episode_note_no_delete": [
-     "trigger",
-     "catalog_enrichment_episode_note",
-     "a2ccc01011319aa5"
-    ],
-    "catalog_enrichment_episode_note_no_update": [
-     "trigger",
-     "catalog_enrichment_episode_note",
-     "79bace18f9b78afc"
-    ],
-    "catalog_enrichment_episode_note_write_once": [
-     "trigger",
-     "catalog_enrichment_episode_note",
-     "cbf0ca9472e5bcce"
-    ],
-    "catalog_enrichment_episode_report": [
-     "table",
-     "catalog_enrichment_episode_report",
-     "f2cafd4588c9304c"
-    ],
-    "catalog_enrichment_episode_report_no_delete": [
-     "trigger",
-     "catalog_enrichment_episode_report",
-     "13551e9cf906d0e0"
-    ],
-    "catalog_enrichment_episode_report_no_update": [
-     "trigger",
-     "catalog_enrichment_episode_report",
-     "ea07929d700d4bdc"
-    ],
-    "catalog_enrichment_last_closed_forward": [
-     "trigger",
-     "projection_run",
-     "80b7f502a5b58be7"
-    ],
-    "catalog_enrichment_tick": [
-     "table",
-     "catalog_enrichment_tick",
-     "5cec58ba2894e17b"
-    ],
-    "catalog_enrichment_tick_emission_frozen": [
-     "trigger",
-     "catalog_enrichment_tick",
-     "a12ec3181d09a2be"
-    ],
-    "projection_run": [
-     "table",
-     "projection_run",
-     "77fb362f7233207c"
     ]
    },
    "del": []

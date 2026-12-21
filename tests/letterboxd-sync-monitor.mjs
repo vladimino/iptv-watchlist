@@ -46,8 +46,11 @@ for(const bad of [null,undefined,{error:true}]){const r=Policy.evaluateLetterbox
  const base={epg:{error:true},discovery:{error:true},ratings:{error:true},predictions:{error:true}};
  const without=Policy.evaluateAll(base,null,NOW,helpers),withLb=Policy.evaluateAll({...base,letterboxd:model({health:'late'})},null,NOW,helpers);
  assert.ok(!without.streams.some(s=>s.stream==='letterboxd'));
- assert.equal(withLb.streams.length,without.streams.length+1);
- assert.deepEqual(withLb.streams.filter(s=>s.stream!=='letterboxd').map(s=>s.stream+':'+s.state),without.streams.map(s=>s.stream+':'+s.state));
+ assert.equal(withLb.streams.length,without.streams.length,'one stream added, the superseded legacy Ratings one removed');
+ // AIR-951: it changes no other stream except the legacy Ratings one, which a readable cloudflare authority supersedes (the legacy 17:00/2 h health is not a user health source).
+ const other=list=>list.filter(s=>s.stream!=='letterboxd'&&s.stream!=='ratings').map(s=>s.stream+':'+s.state);
+ assert.deepEqual(other(withLb.streams),other(without.streams));
+ assert.ok(!withLb.streams.some(s=>s.stream==='ratings'),'superseded: no current Ratings stream');
  assert.ok(withLb.issues.some(i=>i.key==='letterboxd_slot_late'));
 }
 // 6. The shared alert planner: confirmation, then send, then one recovery; the stream prefix reaches the recovery message.
@@ -71,7 +74,7 @@ for(const bad of [null,undefined,{error:true}]){const r=Policy.evaluateLetterbox
 {
  const text=fs.readFileSync('src/monitor.js','utf8');
  assert.match(text,/letterboxdFacts=\(env,now\)=>guarded/);
- assert.match(text,/model\.mode==='external'\?null:\{\.\.\.model,identityCheck:await identityCheckFacts\(env,now\)\}/);
+ assert.match(text,/model\.mode==='external'\?\{mode:'external'\}:\{\.\.\.model,identityCheck:await identityCheckFacts\(env,now\)\}/);
  assert.match(text,/!env\?\.DB\)return null/);
 }
 // 8. AIR-599 / ADR 0207 decision 4b (and review of PR #1009): one fact reader of the shared Letterboxd check, three conditions.

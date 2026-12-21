@@ -1,0 +1,5 @@
+# Letterboxd reverse resolve-or-import (retired)
+
+**Status: retired (AIR-959, 2026-12-16).** Retired by AIR-959 (ADR 0256 decision 6, 2026-12-16): the dormant reverse-only adapter (`src/letterboxd-reverse-resolve.js`), transport (`src/letterboxd-reverse-transport.js`), verification (`src/letterboxd-reverse-verification.js`), the owner Admin composition and route `POST /api/admin/letterboxd/reverse-verification`, their two null grants and constants, their bundle entries and tests were removed. They never had a caller or an active grant, and no upstream call or data write was ever made through them. The shared page parser (`pageEvidence`), claims, reservations, receipts, the shared cooldown coordinator, Watchlist priority and the typed S3 evidence family are unchanged. A code revert restores the code only; no data, flag, Access or Task changed.
+
+No operation, grant or stop condition described by the former page exists any more. The earlier text is preserved in git history and in the dated [evidence](../evidence/README.md). Any future reverse lookup needs a new ADR and its own side-effect gate.

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
-import {scoped} from '../scripts/bundle-scope.mjs';
+import {scoped,scopedImports} from '../scripts/bundle-scope.mjs';
 
 const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,AbortSignal,Date,Intl,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,Uint32Array,DataView,atob,btoa,crypto:webcrypto,console,setTimeout,structuredClone,
  ASSETS:{},INITIAL_PERSONAL_RATINGS:{},
@@ -12,7 +12,7 @@ const context=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Abo
  PERSON_NAME_DICTIONARY:[{id:'actor/delia-enea',original:'Delia Enea',name:'Делия Энеа',aliases:['Делия Энея'],status:'verified',verification_basis:'user_supplied',source_url:'https://ru.wikipedia.org/wiki/Delia_Enea'}],
  fetch:async()=>{throw new Error('the name editor makes no outbound request');}});
 for(const file of ['src/domain/film-person.js','src/domain/person-name-review.js','src/sources.js'])vm.runInContext(fs.readFileSync(file,'utf8'),context);
-vm.runInContext(scoped('src/domain/admin-query.js','AdminQuery'),context);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+scopedImports('src/domain/admin-query.js','AdminQuery','const {normalizeFilmSearchText:fold}=FilmSearch;'),context);
 vm.runInContext(fs.readFileSync('src/admin/owner-reviews.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/admin/read.js','utf8'),context);
 vm.runInContext(fs.readFileSync('src/admin/person-name-route.js','utf8'),context);
@@ -336,5 +336,41 @@ assert.equal(bruceRestored.status,200,JSON.stringify(bruceRestored.body));
 assert.equal(bruceRestored.body.nameReview.preferred.value,'Брюс Уиллис');
 assert.equal(bruceRestored.body.nameReview.preferred.authority,'owner');
 assert.ok(bruceRestored.body.nameReview.options.some(option=>option.value==='Брюс Виллис'&&option.provenance&&option.provenance.previousPreferred===true));
+
+// AIR-756 (review P1.4): the SAME authenticated owner command carries a canonical-Person owner decision. The Origin and action-header checks are the existing ones; registration and the receipted owner command are the editor's.
+{
+ const calls=[];
+ let scopeState={activated:1,enabled:1};let scopeFails=false;
+ context.PersonEnrichmentLane={scopeOn:async()=>{if(scopeFails)throw Object.assign(new Error('x'),{code:'film_person_unavailable'});return scopeState.activated===1&&scopeState.enabled===1?scopeState:null;}};
+ vm.runInContext('globalThis.CanonicalPersonOwnerEditor=undefined',context);
+ context.CanonicalPersonOwnerEditor={
+  registerOwnerDecision:async(env,args)=>{calls.push(['register',args.sourceKey,args.decision.id]);if(args.decision.id==='stale')throw Object.assign(new Error('x'),{code:'person_owner_decision_stale'});if(args.decision.id==='held')throw Object.assign(new Error('x'),{code:'person_owner_registration_writes_held'});return {registered:true,already:false,decision:args.decision};},
+  applyRegisteredDecision:async(env,args)=>{calls.push(['apply',args.decisionId]);return {state:'skipped',reason:'film_person_route_not_open',requestId:'req-1'};},
+ };
+ const decide=(decision,extra={})=>post({personId:'person:actor/mira-sol',ownerDecision:decision,...extra});
+ const registered=await decide({id:'d-1',action:'reject'});
+ assert.equal(registered.status,200,JSON.stringify(registered.body));
+ assert.deepEqual([registered.body.registered,registered.body.decisionId,registered.body.apply],[true,'d-1',undefined]);
+ assert.deepEqual(calls,[['register','person:actor/mira-sol','d-1']],'registering applies nothing');
+ const applied=await decide({id:'d-2',action:'reject'},{apply:true});
+ assert.equal(applied.status,200);assert.equal(applied.body.apply.state,'skipped','a closed writer route is reported, nothing is written');
+ assert.deepEqual(calls.slice(-2),[['register','person:actor/mira-sol','d-2'],['apply','d-2']]);
+ assert.equal((await decide({id:'stale',action:'reject'})).status,400);
+ assert.equal((await decide({id:'held',action:'reject'})).status,503);
+ // Dormant boundary: scope absent/off -> the existing off outcome, zero registration and zero application; the manual review path is untouched (covered above).
+ for(const off of [null,{activated:0,enabled:0},{activated:1,enabled:0},{activated:0,enabled:1}]){
+  scopeState=off||{activated:0,enabled:0};
+  const before=calls.length;
+  const refused=await decide({id:'off-1',action:'reject'},{apply:true});
+  assert.equal(refused.status,409,JSON.stringify(off));assert.equal(refused.body.error,'scope_off');
+  assert.equal(calls.length,before,'scope off: nothing is registered or applied');
+ }
+ scopeFails=true;assert.equal((await decide({id:'off-2',action:'reject'})).status,503);assert.equal(calls.some(item=>item[2]==='off-2'),false);scopeFails=false;
+ scopeState={activated:1,enabled:1};
+ assert.equal((await decide({id:'on-1',action:'reject'})).status,200,'scope on: the variant works');
+ const noAction=await call('/api/admin/people/'+encodeURIComponent('person:actor/mira-sol')+'/name-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({personId:'person:actor/mira-sol',ownerDecision:{id:'d-3'}})});
+ assert.equal(noAction.status,403,'the existing action header gate applies to the variant too');
+ assert.equal(calls.some(item=>item[2]==='d-3'),false);
+}
 
 console.log('Person name editor: confirm, replay, conflict, role link, programme overlay, held dictionary and readback passed');

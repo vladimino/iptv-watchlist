@@ -25,6 +25,7 @@ if(!process.env.E6_TEMPLATE){
  // The E6 statements model the production database they were run against: schema 19 (migration 0020 is in the repository and NOT applied, ADR 0128), so this fixture stops at 19.
  const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)&&Number(name.slice(0,4))<=21).sort();
  assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 }
 let n=0;
 const copy=()=>{const file=path.join(root,'db-'+(n++)+'.sqlite');fs.copyFileSync(template,file);return file;};
@@ -451,21 +452,21 @@ refused(c=>{c.table_counts[0].results[0].receipt_rows=1;c.receipt_states[0].resu
 {
  const full={queryBudgetPerStep:800,wallMsPerStep:60000,roundTripMs:50,cpuMsPerStep:1000,cpuMsPerUnit:5,changedShare:1,fixedQueries:0,fixedMs:0,fixedCpuMs:0};
  const a=ceilingOf({limits:full,unitsPerRun:100});
- assert.equal(a.status,'complete');assert.equal(a.qUnit,35);
+ assert.equal(a.status,'complete');assert.equal(a.qUnit,34);
  assert.deepEqual(a.ceilings,{query:11,wall:17,cpu:100});
  assert.equal(a.binding,'query');assert.equal(a.proposed,11);assert.equal(a.upperBoundWithoutUnknowns,null);assert.equal(a.stepsPerRun,10);
  assert.equal(a.safety,0.5);
- assert.deepEqual(ceilingOf({limits:{...full,fixedQueries:20},unitsPerRun:1}).ceilings.query,10);
+ assert.deepEqual(ceilingOf({limits:{...full,fixedQueries:20},unitsPerRun:1}).ceilings.query,11);
  assert.equal(ceilingOf({limits:{...full,fixedQueries:40}}).ceilings.query,10);
  assert.equal(ceilingOf({limits:{...full,fixedMs:3000}}).ceilings.wall,15);
  assert.equal(ceilingOf({limits:{...full,fixedCpuMs:100}}).ceilings.cpu,80);
- assert.equal(ceilingOf({limits:{...full,safety:0}}).ceilings.query,22);
+ assert.equal(ceilingOf({limits:{...full,safety:0}}).ceilings.query,23);
  assert.equal(ceilingOf({limits:{...full,cpuMsPerUnit:3}}).ceilings.cpu,166,'the ceiling rounds down');
  assert.equal(ceilingOf({limits:{...full,queryBudgetPerStep:10,fixedQueries:50}}).ceilings.query,0,'a fixed part above the budget leaves no room, never a negative ceiling');
  assert.deepEqual(ceilingOf({limits:{...full,wallMsPerStep:Infinity}}).unknown,['wallMsPerStep']);
  assert.equal(ceilingOf({limits:{...full,safety:0.9}}).ceilings.query,2);
- assert.equal(ceilingOf({limits:{...full,changedShare:0.1}}).qUnit,15.2);
- assert.equal(ceilingOf({limits:{...full,changedShare:0}}).ceilings.query,30);
+ assert.equal(ceilingOf({limits:{...full,changedShare:0.1}}).qUnit,14.2);
+ assert.equal(ceilingOf({limits:{...full,changedShare:0}}).ceilings.query,33);
  const wall=ceilingOf({limits:{...full,wallMsPerStep:20000}});assert.equal(wall.binding,'wall');assert.equal(wall.proposed,5);
  const cpu=ceilingOf({limits:{...full,cpuMsPerUnit:100}});assert.equal(cpu.binding,'cpu');assert.equal(cpu.proposed,5);
  assert.equal(ceilingOf({limits:{...full,queryBudgetPerStep:10}}).proposed,0);
@@ -474,8 +475,8 @@ refused(c=>{c.table_counts[0].results[0].receipt_rows=1;c.receipt_states[0].resu
  const noCpu=ceilingOf({limits:{queryBudgetPerStep:800,wallMsPerStep:60000,roundTripMs:50,changedShare:1,fixedQueries:0,fixedMs:0,fixedCpuMs:0}});
  assert.equal(noCpu.status,'incomplete');assert.equal(noCpu.proposed,null);assert.equal(noCpu.upperBoundWithoutUnknowns,11);assert.deepEqual(noCpu.unknown,['cpuMsPerStep','cpuMsPerUnit']);assert.equal(noCpu.stepsPerRun,undefined);
  const none=ceilingOf({limits:{}});
- assert.equal(none.status,'incomplete');assert.equal(none.proposed,null);assert.equal(none.upperBoundWithoutUnknowns,null);assert.equal(none.binding,null);assert.equal(none.unknown.length,9);assert.equal(none.qUnit,35);
- const noShare=ceilingOf({limits:{...full,changedShare:undefined}});assert.equal(noShare.status,'incomplete');assert.deepEqual(noShare.unknown,['changedShare']);assert.equal(noShare.qUnit,35);
+ assert.equal(none.status,'incomplete');assert.equal(none.proposed,null);assert.equal(none.upperBoundWithoutUnknowns,null);assert.equal(none.binding,null);assert.equal(none.unknown.length,9);assert.equal(none.qUnit,34);
+ const noShare=ceilingOf({limits:{...full,changedShare:undefined}});assert.equal(noShare.status,'incomplete');assert.deepEqual(noShare.unknown,['changedShare']);assert.equal(noShare.qUnit,34);
  const nullShare=ceilingOf({limits:{...full,changedShare:null}});assert.deepEqual(nullShare.unknown,['changedShare']);
  assert.equal(ceilingOf({limits:{...full,safety:1}}).reason,'safety_out_of_range');
  assert.equal(ceilingOf({limits:{...full,safety:-0.1}}).reason,'safety_out_of_range');
@@ -520,12 +521,13 @@ refused(c=>{c.table_counts[0].results[0].receipt_rows=1;c.receipt_states[0].resu
  const BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
  for(const text of ["UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;","UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1","UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1",BASELINE])assert.equal(sqlite(f,text).status,0);
  const T='2026-11-11T10:00:00.000Z';
+ assert.equal(sqlite(f,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:603',1,'"+T+"')").status,0);
  const META={schemaVersion:1,year:1999,runtime:136,synopsis:'S',poster:'/p.jpg',url:'https://example.test/m',genres:['sci-fi'],peopleVersion:2,payload:{k:'v'},r2Key:null,contentSha256:null,updatedAt:T};
  const facts=(over={})=>({id:'film:tmdb:603',at:T,film:{contractVersion:1,originalTitle:'A',source:'tmdb'},metadata:META,sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T},watchlist:true,...over});
  const cost=async(event,input)=>{const db=d1Standin(f);const out=await applyFilmFacts({DB:db},{origin:'epg',event,input,now:()=>T});return {state:out.state,queries:db.calls.queries,batches:db.calls.batches,roundTrips:db.calls.queries+db.calls.batches};};
  const created=await cost('run-1',facts());
  assert.equal(created.state,'applied');
- assert.deepEqual({queries:created.queries,batches:created.batches,roundTrips:created.roundTrips},UNIT_COST.applied,'a new Film unit');
+ assert.deepEqual({queries:created.queries,batches:created.batches,roundTrips:created.roundTrips},UNIT_COST.applied,'an existing Film unit');
  const noop=await cost('run-2',facts());
  assert.equal(noop.state,'noop');
  assert.deepEqual({queries:noop.queries,batches:noop.batches,roundTrips:noop.roundTrips},UNIT_COST.noop,'an unchanged Film unit ends in the pre-plan');

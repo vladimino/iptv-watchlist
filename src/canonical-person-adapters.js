@@ -21,8 +21,7 @@ import {SOURCE_CHANGED,producerRequestId} from './canonical-producer-adapters.js
 
 export const PERSON_STATE_OPERATION='person_state';
 export const FILM_CREDITS_OPERATION='film_credits';
-// mutateFilm is capped at 60 statements and a credit upsert costs one each, beside six fixed ones (fence, revision, redirect, existence, Film upsert, bump): a unit carries at most this many credits.
-export const CREDITS_PER_UNIT_MAX=50;
+// ADR 0249: credits travel as bound JSON lists in the writer, so a unit carries no credit-count ceiling of our own (the platform limits remain).
 const ROLES=new Set(['director','actor']);
 // The typed refusals the planners throw about the CONTENT or the state of the target (not about reading it): a malformed unit, a redirected Film, a missing credit Person, an oversized list.
 export const CONTENT_REFUSALS=new Set(['film_person_invalid','film_person_redirect','film_person_reference','film_person_bounded']);
@@ -34,9 +33,9 @@ export function personStateContent(input){
  if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('person:')||!plain(input.person)||(!input.person.identity&&!input.person.localization))throw failed('film_person_invalid');
  return input.person;
 }
-// A Film's credit membership is an ORDERED list (a new credit is appended in the producer's order), without duplicates, of at most CREDITS_PER_UNIT_MAX.
+// A Film's credit membership is an ORDERED list (a new credit is appended in the producer's order), without duplicates (no count ceiling of our own, ADR 0249).
 export function filmCreditsContent(input){
- if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('film:')||!Array.isArray(input.credits)||!input.credits.length||input.credits.length>CREDITS_PER_UNIT_MAX)throw failed('film_person_invalid');
+ if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('film:')||!Array.isArray(input.credits)||!input.credits.length)throw failed('film_person_invalid');
  const seen=new Set(),out=[];
  for(const credit of input.credits){
   if(!plain(credit)||typeof credit.personId!=='string'||!credit.personId.startsWith('person:')||!ROLES.has(credit.role))throw failed('film_person_invalid');
@@ -65,12 +64,11 @@ async function planCredits(env,input){
  const film=await one(db,'SELECT contract_version FROM film WHERE id=?',[input.id]);
  if(!film)return {absent:true,noop:false,revision,missing:[]};
  if(await one(db,'SELECT 1 AS x FROM film_redirect WHERE from_id=?',[input.id]))throw failed('film_person_redirect');
- const marks=credits.map(()=>'?').join(',');
- const have=new Set((await many(db,`SELECT person_id,role FROM film_person_credit WHERE film_id=? AND person_id IN (${marks})`,[input.id,...credits.map(credit=>credit.personId)])).map(row=>keyOf(row.person_id,row.role)));
+ const have=new Set((await many(db,'SELECT person_id,role FROM film_person_credit WHERE film_id=? AND person_id IN (SELECT value FROM json_each(?))',[input.id,JSON.stringify([...new Set(credits.map(credit=>credit.personId))])])).map(row=>keyOf(row.person_id,row.role)));
  const missing=credits.filter(credit=>!have.has(keyOf(credit.personId,credit.role)));
  if(missing.length){
   const ids=[...new Set(missing.map(credit=>credit.personId))];
-  const found=new Set((await many(db,`SELECT id FROM person WHERE id IN (${ids.map(()=>'?').join(',')})`,ids)).map(row=>row.id));
+  const found=new Set((await many(db,'SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))',[JSON.stringify(ids)])).map(row=>row.id));
   if(ids.some(id=>!found.has(id)))throw failed('film_person_reference');
  }
  return {absent:false,noop:missing.length===0,revision,missing,contractVersion:film.contract_version};

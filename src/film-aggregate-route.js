@@ -6,8 +6,9 @@ import {handleFilmAggregateRequest} from './film-aggregate.js';
 import {readFilmReadiness} from './film-readiness-composition.js';
 import {workerPredictionReader} from './film-readiness-binding.js';
 
-// `predictionReader` is injected by tests; the Worker's own (the prediction domain's rule and registry) is the default.
-export function handleFilmAggregateRoute(request,env,{predictionReader=null}={}){
+// `predictionReader` is injected by tests; the Worker's own (the prediction domain's rule and registry) is the default. `predictionRead` is the Worker's route-seamed Predictions facade factory
+// (AIR-921); without it the sections read the legacy authority, as before.
+export function handleFilmAggregateRoute(request,env,{predictionReader=null,predictionRead=null,filmIdVerdict=null}={}){
  const reader=predictionReader??workerPredictionReader();
- return handleFilmAggregateRequest(request,env,{read:(database,id)=>readFilmReadiness(database,id,{predictionReader:reader})});
+ return handleFilmAggregateRequest(request,env,{read:(database,id)=>readFilmReadiness(database,id,{predictionReader:reader,predictionRead,filmIdVerdict})});
 }

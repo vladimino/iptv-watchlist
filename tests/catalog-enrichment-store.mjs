@@ -21,7 +21,7 @@ function world(){
 }
 const signalOf=(file,kind,subject,source='',part='')=>rows(file,`SELECT * FROM enrichment_signal WHERE kind=${q(kind)} AND subject=${q(subject)} AND source=${q(source)} AND part=${q(part)}`)[0];
 const active=(file,{rated=true}={})=>{
- sql(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
+ sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
  sql(file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,${rated?1:0},1,'${T}');`);
  sql(file,`UPDATE catalog_enrichment_control SET generation=generation+1,revision=revision+1;`.replace('UPDATE','UPDATE')); // keep the generation moving past the scope insert
  return rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
@@ -194,7 +194,7 @@ const lease=async(env,id='lease-aaaaaaaa',now=T)=>{const r=await S.acquireLease(
 {
  const {env,file}=world();
  // the rated scope is held (disabled); the discovery scope is enabled
- sql(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,0,1,'${T}'),('discovery',1,1,1,'${T}');`);
+ sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('rated',1,0,1,'${T}'),('discovery',1,1,1,'${T}');`);
  const films=Array.from({length:12},(_,i)=>`('film:h${i}',2,NULL,'H${i}','${T}')`).join(',');
  sql(file,`INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES ${films};`+Array.from({length:12},(_,i)=>`INSERT INTO film_external_id VALUES ('film:h${i}','tmdb','${100+i}',1,0,NULL);INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:${100+i}','rated','',1,'pending','2026-11-25T00:00:0${i%10}.000Z');`).join('')
   +`INSERT INTO enrichment_signal (kind,subject,source,part,version,state,armed_at) VALUES ('admitted','tmdb:10','discovery','',1,'pending','${T}');`);

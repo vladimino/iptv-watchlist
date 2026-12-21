@@ -2,30 +2,31 @@
 // the identity overwrite (canonical_identity, original_title), film_metadata (set, merge, clear), film_sync_state (set, release), watchlist_film
 // membership (set, clear), the film_dimension lifecycle rows (identity, metadata) and the EFFECTIVE localization row, which is materialised in the same
 // batch as the automatic source write so the SQL of src/catalog-d1.js never sees a source with no effective value.
-// DORMANT, like src/canonical-mutations.js: not bundled, imported only by the producer adapters module, and writeFilmFacts reaches the database only after
-// assertWritable (marker d1/open). In every state but open (r2, prepared, held, legacy, unreadable) it refuses before any database statement but the marker read; the enrichment projector
+// Reached only after assertWritable (marker d1/open): in every state but open (r2, prepared, held, legacy, unreadable) it refuses before any database statement but the marker read; the enrichment projector
 // that used to write below open was removed in AIR-537 slice 3, so no writer exists there. Nothing here reads R2, scores a Film or writes identity ids, aliases, credits, a fingerprint or a prediction.
 // - planFilmFacts(snapshot,input) is PURE: it turns the stored rows of ONE Film and a caller's facts into statements and says what it skipped and why. The P6
 //   differential harness ran it (and the projector) on one fixture. (Historical: the same rows came out as the removed projector's writeFilm for the same inputs; where the
 //   canonical rule is stricter (never blank, never overwrite reviewed/owner, trusted-source precedence) the difference is the documented rule.)
 // - writeFilmFacts(env,input) is the ONE fenced batch: the marker generation, the Film revision and the absence of a redirect are proven in the batch itself
 //   (fenced.head / fenced.assertSql), the revision is bumped, and a lost fence or revision rolls it back whole (film_person_fence / film_person_revision_conflict).
-// - Title provenance (owner-approved 11 Nov 2026): the source of the stored original_title is kept in a DISTINCT key `titleSource` of film_dimension.identity.provenance_json,
-//   shape {"source":"<trusted source>","at":"<ISO instant of the write>"}; every other provenance key is preserved, a row without the key reads as unranked.
+// - Title provenance (owner-approved 11 Nov 2026; AIR-933 value-bound): the source of the stored original_title is kept in a DISTINCT key `titleSource` of film_dimension.identity.provenance_json.
+//   Legacy shape {"source","at"} is rank-only (diagnostic unproven). Value-bound proof adds field:"original_title", value:<string matching film.original_title>, and for source=tmdb a trusted anchor {scheme:"tmdb",value}.
+//   Every other provenance key is preserved; a row without the key reads as unranked. Same-rank same-value may attest once; identical attestation is idempotent; a title change replaces the whole carrier (no inherited obsolete proof).
 // - Idempotency (owner decision 5): every call carries a stable requestId. Without a receipt table the replay is a no-op by CONTENT: if D1 already holds
 //   exactly the rows the call would write (updated_at aside), no batch is opened. A durable per-request receipt for these writes would need a table beyond the
 //   existing ones; that is documented in ADR 0120 and NOT added here (no migration in this change).
-import {assertWritable,database,failed,many,one,readWriterGate} from './film-person-authority.js';
+import {assertWritable,database,failed,many,one,readBatch,readWriterGate} from './film-person-authority.js';
 import {fenced,metadataLocked,MUTATION_STATEMENT_CAP} from './canonical-mutations.js';
-import {resolveLocalization} from './localization-sources.js';
-import {planMetadataClear,planMetadataProvenance,readProvenance} from './film-metadata-provenance.js';
+import {planFilmSearchIndexUnit} from './film-search-index-unit.js';
+import {resolveFilmTitle} from './localization-sources.js';
+import {planMetadataClear,planMetadataProvenance,readProvenance,emptyCounts} from './film-metadata-provenance.js';
+import {attemptGenCapability,bumpFor,epgLineageOf,isMeasuredScope,measuredColumns,measuredTail,unmeasuredColumns} from './canonical-receipt-measure.js';
+import {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier} from './title-source-carrier.js';
 
 export const FILM_FACTS_SOURCE_CAP=10;
 // Owner-approved order (11 Nov 2026) for the selection/overwrite of original_title ONLY, highest first; it is not a ranking of any other field. A value of an unlisted source can fill an empty field but never overwrite anything.
-export const TITLE_SOURCE_ORDER=Object.freeze(['owner','dictionary','tmdb','letterboxd','watchlist','epg','discovery']);
+export {TITLE_SOURCE_ORDER,readTitleSource,titleSourceValueBound,sameTitleSourceCarrier};
 const TMDB_IDENTITY=/^tmdb:[1-9]\d{0,11}$/;
-// ADR 0217 decision 8d: the spelling `film:tmdb:<n>` is a MINTING namespace, never proof of ownership.
-const SPELLED_TMDB=/^film:tmdb:([1-9]\d{0,11})$/;
 const SOURCE=/^[a-z][a-z0-9_]{0,39}$/;
 const RESERVED=new Set(['owner','dictionary','reviewed']);
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -50,6 +51,29 @@ const strong=row=>!!row&&(row.status==='reviewed'||row.authority==='owner');
 // status is the neutral AIR-42 value `unresolved`: the row asserts nothing about the Film's identity and is never read as an identity fact (only `reviewed` and authority `owner`
 // are control inputs of strong(), and the identity verdict stays solely the ADR 0216 read-side resolver). The writer computes, duplicates and persists no verdict.
 export const IDENTITY_CARRIER_STATUS='unresolved';
+// Build the titleSource object written with a ranked title. TMDB is value-bound only when film.titleProof carries a trusted tmdb anchor matching wanted; otherwise legacy {source,at}.
+// Other ranked sources auto-bind field+value to the written title (no TMDB anchor).
+function buildTitleSourceCarrier({source,at,wanted,filmIn,trustedTmdb}){
+ const out={source,at};
+ if(source==='tmdb'){
+  const proof=plain(filmIn?.titleProof)?filmIn.titleProof:null;
+  if(!proof||proof.field!=='original_title')return out;
+  const value=typeof proof.value==='string'?proof.value.trim():'';
+  if(!value||value!==wanted)return out;
+  if(!plain(proof.anchor)||proof.anchor.scheme!=='tmdb'||proof.anchor.value==null||String(proof.anchor.value)==='')return out;
+  if(!Array.isArray(trustedTmdb)||!trustedTmdb.includes(String(proof.anchor.value)))return out;
+  return {...out,field:'original_title',value:wanted,anchor:{scheme:'tmdb',value:String(proof.anchor.value)}};
+ }
+ return {...out,field:'original_title',value:wanted};
+}
+function shouldWriteSameValueTitle(current,next,wanted,trustedTmdbId){
+ if(!next)return false;
+ if(sameTitleSourceCarrier(current,{...next,at:current?.at}))return false;
+ const curBound=titleSourceValueBound(current,wanted,trustedTmdbId);
+ const nextBound=titleSourceValueBound(next,wanted,trustedTmdbId);
+ if(curBound&&!nextBound)return false;
+ return true;
+}
 
 // The guard of a dimension upsert, the one of the removed projector's localization write: a reviewed row is replaced only by an owner write over an owner row, or
 // by a reviewed dictionary/owner write over a reviewed one.
@@ -61,6 +85,8 @@ function dimensionParams(id,state){
  if(!plain(state)||!state.status||!state.updatedAt||!state.dimension)throw failed('film_person_invalid');
  return [id,state.dimension,state.status,state.source??null,state.sourceVersion??null,json(state.provenance),state.value??null,state.provenance?.authority??null,state.lastError??null,state.failureReason??null,state.retryAt??null,state.attempts??0,state.nextAction??'none',state.updatedAt];
 }
+// The dimension row a dimensionParams list writes, as the index unit reads it (AIR-808 S3.2b): params are [id, dimension, status, source, source_version, provenance_json, value, authority, ..., updated_at].
+const dimensionRowOf=params=>({status:params[2],source:params[3],sourceVersion:params[4],provenanceJson:params[5],value:params[6],authority:params[7],updatedAt:params[params.length-1]});
 const sameDimension=(stored,params)=>!!stored&&DIM_COLUMNS.split(',').filter(name=>name!=='updated_at').every((name,index)=>(stored[name]??null)===(params[DIM_COLUMNS.split(',').indexOf(name)+1]??null));
 
 const META_FIELDS=[['year','year'],['runtime','runtime'],['synopsis','synopsis'],['poster','poster'],['url','url'],['peopleVersion','people_version'],['r2Key','r2_key'],['contentSha256','content_sha256']];
@@ -80,7 +106,7 @@ const SYNC_UPSERT='INSERT INTO film_sync_state (film_id,metadata_at,synopsis_fet
 const SOURCE_UPSERT='INSERT INTO film_localization_source (film_id,source,value,source_version,provenance_json,request_id,observed_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(film_id,source) DO UPDATE SET value=excluded.value,source_version=excluded.source_version,provenance_json=excluded.provenance_json,request_id=excluded.request_id,observed_at=excluded.observed_at,updated_at=excluded.updated_at WHERE excluded.observed_at>film_localization_source.observed_at';
 // ADR 0218 decision 3 (D1): the localization-row pieces the projection writer (src/film-localization-projection.js) reuses, so the effective row, its guard and the
 // source upsert are ONE implementation: the same resolver inputs, the same strong() guard and SQL WHERE, the same row equality.
-export const LOCALIZATION_ROW=Object.freeze({effective:(snapshot,written)=>effectiveLocalization(snapshot,written),params:(id,state)=>dimensionParams(id,state),upsert:()=>dimensionUpsert(),same:(stored,params)=>sameDimension(stored,params),strong:row=>strong(row),sourceUpsert:SOURCE_UPSERT,legacySourceInsert:SOURCE_UPSERT.replace(/ ON CONFLICT.*$/,' ON CONFLICT(film_id,source) DO NOTHING'),sourceCap:FILM_FACTS_SOURCE_CAP});
+export const LOCALIZATION_ROW=Object.freeze({effective:(snapshot,written,policy)=>effectiveLocalization(snapshot,written,policy),params:(id,state)=>dimensionParams(id,state),row:params=>dimensionRowOf(params),upsert:()=>dimensionUpsert(),same:(stored,params)=>sameDimension(stored,params),strong:row=>strong(row),sourceUpsert:SOURCE_UPSERT,legacySourceInsert:SOURCE_UPSERT.replace(/ ON CONFLICT.*$/,' ON CONFLICT(film_id,source) DO NOTHING'),sourceCap:FILM_FACTS_SOURCE_CAP});
 
 
 // Reads the stored rows of ONE Film (read-only, no gate). The planner is pure over this snapshot.
@@ -106,16 +132,47 @@ export async function readFilmSnapshot(env,id){
  }catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
 }
 
+// Read only. The NARROW snapshot of the localization reconcile (AIR-877 S4): exactly the stored rows `planLocalizationReconcile` and `projectionInputs` consume — the Film row (existence and
+// original title), its redirect, its revision, its localization dimension row and its localization source rows — in ONE batch round trip. The reconcile never reads the identity or metadata
+// dimension, the metadata or sync rows, watchlist membership, the trusted TMDB ids or the metadata provenance (tests pin that the plan, the inputs and the intent digest equal the full snapshot's).
+// A Film or redirect answer ends the read exactly like the full snapshot. The optional source table keeps its pre-migration tolerance by falling back to single reads when the batch fails.
+const LOCALIZATION_SNAPSHOT_READS=[
+ ['SELECT id,contract_version,canonical_identity,original_title,updated_at FROM film WHERE id=?','one'],
+ ['SELECT to_film_id FROM film_redirect WHERE from_id=?','one'],
+ ['SELECT revision FROM canonical_revision WHERE kind=? AND id=?','one'],
+ [`SELECT ${DIM_COLUMNS} FROM film_dimension WHERE film_id=? AND dimension='localization'`,'many'],
+ ['SELECT source,value,source_version,provenance_json,request_id,observed_at FROM film_localization_source WHERE film_id=?','many'],
+];
+export async function readLocalizationSnapshot(env,id){
+ const db=database(env);
+ if(!db)throw failed('film_person_unavailable');
+ const filmId=fenced.filmId(id);
+ const params=[[filmId],[filmId],['film',filmId],[filmId],[filmId]];
+ const specs=LOCALIZATION_SNAPSHOT_READS.map(([sql,kind],index)=>[sql,params[index],kind]);
+ try{
+  let answers,sourcesMissing=false;
+  try{answers=await readBatch(db,specs);}
+  catch(error){
+   if(!/no such table/i.test(String(error?.message||error)))throw error;
+   // The legacy (pre-0049 source table) tolerance: a missing source table reads as no source rows, FLAGGED so that a maintained index path (both 0060 tables present) refuses instead of planning from
+   // incomplete inputs (the shared planner always read the source rows there and refused when the table was missing).
+   answers=await Promise.all(specs.map(([sql,p,kind],index)=>(kind==='one'?one(db,sql,p):many(db,sql,p)).catch(failure=>{if(index===4&&/no such table/i.test(String(failure?.message||failure))){sourcesMissing=true;return [];}throw failure;})));
+  }
+  const [film,redirect,revision,dimensions,sources]=answers;
+  return {narrow:true,sourcesMissing,id:filmId,film,redirect:redirect?redirect.to_film_id:null,revision:Number(revision?.revision??0),dimensions:Object.fromEntries(dimensions.map(row=>[row.dimension,row])),sources};
+ }catch(error){if(error?.code)throw error;throw failed('film_person_unavailable',error);}
+}
+
 // The effective localization from the stored rows plus the sources of this write. owner/reviewed come from the dimension row, automatic from the source rows
 // (a provisional legacy row of a source with no source row counts as that source's candidate, as loadLocalizationInputs does).
-function effectiveLocalization(snapshot,written){
+function effectiveLocalization(snapshot,written,policy){
  const row=snapshot.dimensions.localization,input={owner:null,reviewed:null,automatic:[]};
  const bySource=new Map(snapshot.sources.map(item=>[item.source,{source:item.source,value:item.value,sourceVersion:item.source_version,provenance:parse(item.provenance_json),observedAt:item.observed_at}]));
  for(const item of written)bySource.set(item.source,{source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenance:item.provenance,observedAt:item.observedAt});
  input.automatic=[...bySource.values()];
  if(row?.status==='reviewed'&&row.value){if(row.authority==='owner')input.owner={value:row.value,at:row.updated_at};else input.reviewed={value:row.value,source:row.source||'dictionary',at:row.updated_at};}
  else if(row?.status==='provisional'&&row.value&&row.source&&!RESERVED.has(row.source)&&!bySource.has(row.source))input.automatic.push({source:row.source,value:row.value,sourceVersion:row.source_version,provenance:parse(row.provenance_json),observedAt:row.updated_at});
- return resolveLocalization(input);
+ return resolveFilmTitle(input,policy);
 }
 
 function normaliseSources(list,requestId,stored){
@@ -146,7 +203,7 @@ export function planFilmFacts(snapshot,input){
  if(!Number.isInteger(filmIn.contractVersion))throw failed('film_person_invalid');
  if(input.localization!==undefined&&(!plain(input.localization)||(input.localization.state!==undefined&&input.localization.sources!==undefined)))throw failed('film_person_invalid');
  if(snapshot.redirect)throw failed('film_person_redirect');
- // `requireExisting` (AIR-374 P3a, ADR 0127) is an opt-in precondition of the WRITER (see writeFilmFacts); here it is only validated, so every entry point refuses a non-true value the same way.
+ // `requireExisting` is accepted as `true` or omitted (AIR-956: the writer always requires an existing Film). Any other value is refused the same way at every entry point.
  if(input.requireExisting!==undefined&&input.requireExisting!==true)throw failed('film_person_invalid');
  if(input.reviewRoute!==undefined&&input.reviewRoute!==true)throw failed('film_person_invalid');
  const updatedAt=input.updatedAt??at;
@@ -167,14 +224,30 @@ export function planFilmFacts(snapshot,input){
   else if(input.evidence?.verified!==true)throw failed('film_person_identity_conflict');
   else canonicalIdentity=wanted;
  }else if(filmIn.canonicalIdentity!==undefined)skipped.push({field:'canonicalIdentity',reason:'blank'});
+ let titleCarrier=null;
  if(!blank(filmIn.originalTitle)){
   const wanted=String(filmIn.originalTitle).trim();
-  if(originalTitle===null||originalTitle===''){originalTitle=wanted;titleWritten=rank(source)>=0;}
-  else if(originalTitle===wanted){titleWritten=rank(source)>rank(titleSourceOf(identityDim));}
-  else if(strong(identityDim)&&!incomingOwner)skipped.push({field:'originalTitle',reason:identityDim.authority==='owner'?'owner_kept':'reviewed_kept'});
-  else if(rank(source)<0)skipped.push({field:'originalTitle',reason:'untrusted_source'});
-  else if(rank(source)<rank(titleSourceOf(identityDim)))skipped.push({field:'originalTitle',reason:'lower_precedence'});
-  else{originalTitle=wanted;titleWritten=true;}
+  const currentCarrier=readTitleSource(identityDim);
+  const currentSource=currentCarrier?.source||titleSourceOf(identityDim);
+  const nextCarrier=rank(source)>=0?buildTitleSourceCarrier({source,at,wanted,filmIn,trustedTmdb:snapshot.trustedTmdb||[]}):null;
+  const trustedFor=(carrier)=>carrier?.source==='tmdb'&&plain(carrier.anchor)?String(carrier.anchor.value):(snapshot.trustedTmdb||[])[0]??null;
+  // Named title refusals (protected / untrusted / lower rank) share one classifier so same-value and replace paths cannot silently diverge.
+  // Strong reviewed/owner identity refuses ANY automatic same-value or replace write (including higher-rank adoption / same-rank attestation); blank fill stays separate below.
+  const titleSkipReason=()=>{
+   if(strong(identityDim)&&!incomingOwner)return identityDim.authority==='owner'?'owner_kept':'reviewed_kept';
+   if(rank(source)<0)return 'untrusted_source';
+   if(rank(source)<rank(currentSource))return 'lower_precedence';
+   return null;
+  };
+  if(originalTitle===null||originalTitle===''){originalTitle=wanted;titleWritten=rank(source)>=0;if(titleWritten)titleCarrier=nextCarrier;}
+  else if(originalTitle===wanted){
+   const protectedSkip=titleSkipReason();
+   if(protectedSkip==='owner_kept'||protectedSkip==='reviewed_kept')skipped.push({field:'originalTitle',reason:protectedSkip});
+   else if(rank(source)>rank(currentSource)){titleWritten=true;titleCarrier=nextCarrier;}
+   else if(rank(source)===rank(currentSource)&&rank(source)>=0&&shouldWriteSameValueTitle(currentCarrier,nextCarrier,wanted,trustedFor(nextCarrier))){titleWritten=true;titleCarrier=nextCarrier;}
+   else if(protectedSkip)skipped.push({field:'originalTitle',reason:protectedSkip});
+  }
+  else{const reason=titleSkipReason();if(reason)skipped.push({field:'originalTitle',reason});else{originalTitle=wanted;titleWritten=true;titleCarrier=nextCarrier;}}
  }else if(filmIn.originalTitle!==undefined)skipped.push({field:'originalTitle',reason:'blank'});
  const filmChanged=!stored||stored.contract_version!==filmIn.contractVersion||(stored.canonical_identity??null)!==canonicalIdentity||(stored.original_title??null)!==originalTitle;
  statements.push(['INSERT INTO film (id,contract_version,canonical_identity,original_title,updated_at) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET contract_version=excluded.contract_version,canonical_identity=excluded.canonical_identity,original_title=excluded.original_title,updated_at=excluded.updated_at',[id,filmIn.contractVersion,canonicalIdentity,originalTitle,updatedAt]]);
@@ -199,8 +272,8 @@ export function planFilmFacts(snapshot,input){
   if(!sameDimension(row,params))changes.push('dimension:'+name);
   statements.push([dimensionUpsert(),params]);
  }
- // The provenance of the title: titleSource {source,at} inside identity.provenance_json, written only with the title it ranks, other keys untouched.
- if(titleWritten){
+ // The provenance of the title: titleSource inside identity.provenance_json, written only with the title it ranks, other keys untouched. The whole carrier object is replaced (no merge of obsolete value/anchor).
+ if(titleWritten&&titleCarrier){
   const wroteIdentity=statements.some(item=>item[1]?.[1]==='identity'&&String(item[0]).startsWith('INSERT INTO film_dimension'));
   // ADR 0218 decision 5 (C1): where no identity row exists, a minimal one is created in the same batch, under the same revision CAS, so the rank is never dropped
   // (formerly `no_identity_row`). Its status is the neutral carrier status `unresolved` (ADR 0220: no verdict is computed or stored); provenance_json carries only titleSource. DO NOTHING keeps a row another batch created.
@@ -208,26 +281,30 @@ export function planFilmFacts(snapshot,input){
    changes.push('dimension:identity');
    statements.push([`INSERT INTO film_dimension (film_id,${DIM_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(film_id,dimension) DO NOTHING`,[id,'identity',IDENTITY_CARRIER_STATUS,null,null,'{}',null,null,null,null,null,0,'none',updatedAt]]);
   }
-  if(titleSourceOf(identityDim)!==source)changes.push('titleSource');
-  statements.push(["UPDATE film_dimension SET provenance_json=json_set(COALESCE(provenance_json,'{}'),'$.titleSource',json(?)) WHERE film_id=? AND dimension='identity'",[JSON.stringify({source,at}),id]]);
+  const prior=readTitleSource(identityDim);
+  if(!sameTitleSourceCarrier(prior,{...titleCarrier,at:prior?.at}))changes.push('titleSource');
+  statements.push(["UPDATE film_dimension SET provenance_json=json_set(COALESCE(provenance_json,'{}'),'$.titleSource',json(?)) WHERE film_id=? AND dimension='identity'",[JSON.stringify(titleCarrier),id]]);
  }
  // (e) effective localization, in the same batch as the source write
+ let localizationAfter=null;
  if(input.localization?.state!==undefined){
   const state=input.localization.state;
   if(!plain(state)||state.dimension!=='localization')throw failed('film_person_invalid');
   const params=dimensionParams(id,state),row=snapshot.dimensions.localization;
   if(blank(state.value)&&state.status!=='reviewed'&&row&&!blank(row.value))skipped.push({field:'localization',reason:'blank'});
   else if(strong(row)&&!(row.authority==='owner'?(params[2]==='reviewed'&&params[7]==='owner'):(params[2]==='reviewed'&&(params[7]==='dictionary'||params[7]==='owner'||params[3]==='dictionary'))))skipped.push({field:'localization',reason:row.authority==='owner'?'owner_kept':'reviewed_kept'});
-  else{if(!sameDimension(row,params))changes.push('dimension:localization');statements.push([dimensionUpsert(),params]);}
+  else{if(!sameDimension(row,params))changes.push('dimension:localization');statements.push([dimensionUpsert(),params]);localizationAfter={dimension:dimensionRowOf(params)};}
  }else if(input.localization?.sources!==undefined){
   const {write,skipped:notWritten}=normaliseSources(input.localization.sources,input.requestId,snapshot.sources);
   skipped.push(...notWritten);
+  localizationAfter={sources:write};
   for(const item of write){statements.push([SOURCE_UPSERT,[id,item.source,item.value,item.sourceVersion,JSON.stringify(item.provenance??null),input.requestId,item.observedAt,at]]);changes.push('source:'+item.source);}
   const effective=effectiveLocalization(snapshot,write);
   if(effective.tier==='automatic'){
    const state={dimension:'localization',status:'provisional',source:effective.source,sourceVersion:effective.sourceVersion??null,provenance:effective.provenance??null,value:effective.value,updatedAt:effective.at||at,attempts:0,nextAction:'none'};
    const params=dimensionParams(id,state),row=snapshot.dimensions.localization;
    if(!sameDimension(row,params)){changes.push('dimension:localization');statements.push([dimensionUpsert(),params]);}
+   localizationAfter={sources:write,dimension:dimensionRowOf(params)};
   }else if(effective.tier!=='none')skipped.push({field:'localization',reason:effective.tier==='owner'?'owner_kept':'reviewed_kept'});
  }
  // (b) film_metadata
@@ -299,15 +376,22 @@ export function planFilmFacts(snapshot,input){
   statements.push(['DELETE FROM watchlist_film WHERE film_id=?',[id]]);
  }else if(input.watchlist!==undefined)throw failed('film_person_invalid');
  if(statements.length+guards.length+(control?1:0)+4>MUTATION_STATEMENT_CAP)throw failed('film_person_bounded');
- return {id,statements,changes,skipped,guards,control,counts,noop:changes.length===0&&!commandRow};
+ return {id,statements,changes,skipped,guards,control,counts,noop:changes.length===0&&!commandRow,index:{originalTitle,localization:localizationAfter}};
 }
 
 // The fenced write of the film-side producer facts of ONE Film. Refuses before the database unless the marker is open. A call whose rows are all
 // stored already (a replay, or a settled unknown outcome) opens no batch. input: see planFilmFacts, plus expectedRevision.
+// ADR 0244 Part T node D3: `input.measureScope` {origin, operation, leaseId?} selects the measured variant BY ORIGIN AND OPERATION (never by the
+// presence of a receipt tail): the final plan's counts ride in the applied tail, the revision bump is the witness bump, and every classification
+// (measured zero included) carries the live mode/revision fence. Callers of the scoped operations pass it; everybody else keeps the legacy batch.
 export async function writeFilmFacts(env,input){
  const id=fenced.filmId(input?.id),expected=fenced.revisionOf(input.expectedRevision),at=fenced.text(input.at);
  fenced.text(input.requestId);
- const tail=fenced.receiptTail(input.receiptMark,{kind:'film',id});
+ if(input.receiptMark!==undefined&&input.receiptMark!==null){
+  const mark=input.receiptMark;
+  const ok=typeof mark==='object'&&typeof mark.requestId==='string'&&mark.requestId&&Number.isInteger(mark.attempt)&&mark.attempt>=1&&typeof mark.now==='string'&&mark.now&&mark.target&&mark.target.kind==='film'&&mark.target.id===id;
+  if(!ok)throw failed('film_person_invalid');
+ }
  const gate=fenced.bindProducerFence(env,assertWritable(await readWriterGate(env)));
  // ADR 0203 (AIR-582): once the membership marker says `sync`, the Letterboxd Sync `membership` effect is the ONLY writer of `watchlist_film`. A facts input that still carries `watchlist` (set, clear or release) is refused
  // here, at the writer every Producer path goes through, so a stale plan or a receipt replay can never become a second writer. The marker is also re-asserted INSIDE the batch below while it is `producer`.
@@ -315,20 +399,32 @@ export async function writeFilmFacts(env,input){
  if(membership.present&&membership.mode==='sync')throw failed('film_person_membership_owned');
  const snapshot=await readFilmSnapshot(env,id);
  const plan=planFilmFacts(snapshot,input);
- // ADR 0217 decision 8d (AIR-671): a write that would CREATE `film:tmdb:<n>` asserts, INSIDE the fenced batch below, that no row of the movie id exists (any trust, any Film), so a plan made before an attach (or a Discovery admission)
- // fails the whole batch closed (`film_person_precondition`) and never mints a duplicate. The only row of the movie id a creating write tolerates is the target's own trusted, non-conflicting one (a concurrent admission of the same movie);
- // a Film created by another batch in the meantime does not lift the requirement (the revision CAS refuses it as well). The writer takes an EXPLICIT Film target and never resolves a movie reference: that is done at the source boundary
- // (`resolveSourceIdentities`, which also puts the exact owner proof into `guards`, asserted in this same batch).
- const mint=snapshot.film?null:SPELLED_TMDB.exec(id)?.[1]??null;
- // `requireExisting: true` (AIR-374 P3a, ADR 0127): a producer that must NEVER create a Film. Checked here against the read AND again inside the fenced batch below, so a Film deleted after this read fails the whole batch (receipt tail
- // included) with `film_person_precondition`. Without the option nothing changes: the upsert creates the Film, as the EPG Film producer relies on.
- if(input.requireExisting===true&&!snapshot.film)throw failed('film_person_precondition');
+ // AIR-956 / ADR 0241 decision 10: this writer never creates a Film. Unified admission, mutateFilm and merge remain the minting owners. Checked here against the
+ // read AND again inside the fenced batch below, so a Film deleted after this read fails the whole batch (receipt tail included) with `film_person_precondition`.
+ // `requireExisting: true` is accepted and redundant. The writer takes an EXPLICIT Film target and never resolves a movie reference (that is the source boundary).
+ if(!snapshot.film)throw failed('film_person_precondition');
  if(plan.noop)return {id,revision:snapshot.revision,written:false,reason:'unchanged',skipped:plan.skipped};
+ // ADR 0244 node D3, after the FINAL plan (decision 14: counts come from the plan that built this batch): the measured variant needs the
+ // measurement schema and a provenance control to fence against — read already with the snapshot (`measureGate` is non-null only on a 0063
+ // schema, readProvenance's own fallback); without either the batch below is the legacy one byte for byte, at zero extra queries.
+ const db=database(env);
+ const scope=input.measureScope&&isMeasuredScope(input.measureScope.origin,input.measureScope.operation)?input.measureScope:null;
+ const measured=!!(scope&&input.receiptMark&&snapshot.provenance&&snapshot.provenance.measureGate!==null&&snapshot.provenance.measureGate!==undefined);
+ let runKey=null,gen=null,tail;
+ if(measured){
+  // Attribution is separate from measurement (decision 20): EPG names the lineage its fence proves; C1 names its lease generation only on a schema
+  // that actually has the column. Anything unprovable stays measured and unattributed.
+  if(scope.origin==='epg')runKey=epgLineageOf(gate.producerFence);
+  else if(scope.origin==='catalog_enrichment'&&typeof scope.leaseId==='string'&&scope.leaseId&&await attemptGenCapability(db))gen={lease:scope.leaseId};
+  const prov=snapshot.provenance,mark=input.receiptMark;
+  const measurement=prov.mode==='off'?unmeasuredColumns({controlRevision:prov.revision,runKey,gen})
+   :measuredColumns({counts:plan.counts??emptyCounts(),mode:prov.mode,controlRevision:prov.revision,reason:plan.counts?null:(input.metadata===undefined?'no_metadata':null),runKey,gen});
+  tail=measuredTail({origin:scope.origin,operation:scope.operation,requestId:mark.requestId,attempt:mark.attempt,target:{kind:'film',id},now:mark.now,measurement});
+ }else tail=fenced.receiptTail(input.receiptMark,{kind:'film',id});
  const entities=[{kind:'film',id,expected}];
  const statements=fenced.head(gate,entities);
  statements.push([fenced.assertSql('NOT EXISTS (SELECT 1 FROM film_redirect WHERE from_id=?)'),[id]]);
- if(mint!==null)statements.push([fenced.assertSql("NOT EXISTS (SELECT 1 FROM film_external_id WHERE scheme='tmdb' AND value=? AND NOT (film_id=? AND trusted=1 AND conflicting=0))"),[mint,id]]);
- if(input.requireExisting===true)statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?)'),[id]]);
+ statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film WHERE id=?)'),[id]]);
  if(membership.present)statements.push([fenced.assertSql("EXISTS (SELECT 1 FROM watchlist_membership_authority WHERE id=1 AND mode='producer')"),[]]);
  // AIR-572: caller-supplied proof conditions (the Producer's Letterboxd claim / owner / redirect proof of this Film target), asserted INSIDE the same
  // fenced batch, so a claim or redirect that changed after the plan fails the whole batch (receipt tail included) and nothing is written. Same shape and
@@ -338,10 +434,16 @@ export async function writeFilmFacts(env,input){
   for(const guard of input.guards)statements.push([fenced.assertSql(guard.sql),guard.params]);
  }
  if(plan.control)statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film_metadata_provenance_control WHERE id=1 AND mode=? AND revision=?)'),[plan.control.mode,plan.control.revision]]);
+ // Decision 15's fence covers EVERY active-mode classification, the measured zero vector of a call without metadata included (plan.control is set only for metadata batches).
+ if(measured&&!plan.control)statements.push([fenced.assertSql('EXISTS (SELECT 1 FROM film_metadata_provenance_control WHERE id=1 AND mode=? AND revision=?)'),[snapshot.provenance.mode,snapshot.provenance.revision]]);
  for(const guard of plan.guards)statements.push([fenced.assertSql(guard.sql),guard.params]);
  statements.push(...plan.statements);
- statements.push([fenced.BUMP,['film',id,at]]);
- await fenced.commit(env,gate,statements,entities,tail);
+ // The mandatory witness bump of the scoped variant (decision 15): one function (`bumpFor`) owns the choice, so no scoped writer can fall back to the plain BUMP unnoticed.
+ statements.push(measured?bumpFor({origin:scope.origin,operation:scope.operation,requestId:input.receiptMark.requestId,kind:'film',id,at}):[fenced.BUMP,['film',id,at]]);
+ // AIR-808 S3.2b: the derived search index unit, planned over the Film's names AFTER this write and the localization rows this write adds, in the same fenced batch and outside the project
+ // statement cap (that cap bounds the writer's own statements). `null` while the maintenance gate is closed or the index tables are absent: the batch is then exactly the old one.
+ const index=await planFilmSearchIndexUnit(env,{id,assertSql:fenced.assertSql,pending:{originalTitle:plan.index.originalTitle},localization:plan.index.localization});
+ await fenced.commit(env,gate,statements,entities,tail,index?index.statements:[]);
  return {id,revision:expected+1,written:true,changes:plan.changes,skipped:plan.skipped,...(plan.counts?{provenance:plan.counts}:{})};
 }
 

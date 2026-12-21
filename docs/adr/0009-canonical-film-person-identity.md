@@ -6,6 +6,7 @@
 **Approval source:** [AIR-42](https://trello.com/c/drLBuWjl)  
 **Supersedes:** None documented  
 **Superseded by:** None documented
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): Persons are no longer identified per role and source: one Person over permanent source records with typed external ids. "Never merge by name" is kept.  
 
 ## Context
 

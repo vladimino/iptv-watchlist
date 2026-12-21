@@ -367,7 +367,7 @@ console.log('monitor canonical_producer stream: ok');
  const {telegramText}=await import('../src/domain/monitor-message.js');
  const {proofGatedRecoverable,CHAIN_RECOVERY_ATTEMPT_CAP,CHAIN_EPOCH_CAP}=await import('../src/canonical-producer-fence.js');
  const now=Date.parse('2026-11-28T12:00:00.000Z');
- const row=extra=>({owner_state:'stopped',stopped_by:'producer_identity_unresolved',recovery_class:'fail_closed',input_generation:10,recovery_attempts:0,owner_epoch:1,...extra});
+ const row=extra=>({owner_state:'stopped',stopped_by:'producer_identity_unresolved',recovery_class:'fail_closed',input_generation:10,recovery_attempts:0,owner_epoch:1,ledger_schema:'old',...extra});
  const verdict=(chain,generation=10)=>{
   const facts=canonicalProducerFacts({read:{ready:true,label:'p:'+generation,generation,publishedAt:'2026-11-28T10:00:00.000Z',chain,run:null,proofGated:proofGatedRecoverable(chain,generation)},previous:null,now});
   return evaluateCanonicalProducer(facts,now).issues.find(i=>i.key==='canonical_producer_failed');

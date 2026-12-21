@@ -176,14 +176,19 @@ export function namespaceOf(personId){
  return match[1].startsWith('tmdb_')?'tmdb':'letterboxd';
 }
 // existing: the person ids of the Film's credits; applicable: the applicable sources. -> {source|null, gap|null}
-// The credit source is fixed when `credits` is first planned and never reopened. Both namespaces present: nothing is written and the gap is visible. One namespace: that source, only when it is applicable. None: letterboxd if anchored, else tmdb.
-export function creditSource(existing,applicable){
+// ADR 0269 Decision 4: source choice uses applicable anchors and any already-published C1 expected set, not mixed occupancy of stored extras.
+// Preference among applicable sources stays Letterboxd, otherwise TMDB. A published one-source plan is not switched because extras of the other namespace exist.
+// Mixed extras stay visible as gap `credits_other_namespace` but do not freeze writes when a source can be chosen. One namespace: that source, only when it is applicable. None: letterboxd if anchored, else tmdb.
+export function creditSource(existing,applicable,{publishedSource}={}){
  const spaces=new Set((existing||[]).map(namespaceOf).filter(Boolean));
- if(spaces.size>1)return {source:null,gap:'credits_other_namespace'};
- if(spaces.size===1){const only=[...spaces][0];return applicable.includes(only)?{source:only,gap:null}:{source:null,gap:null};}
- if(applicable.includes('letterboxd'))return {source:'letterboxd',gap:null};
- if(applicable.includes('tmdb'))return {source:'tmdb',gap:null};
- return {source:null,gap:null};
+ const mixed=spaces.size>1;
+ const gap=mixed?'credits_other_namespace':null;
+ let source=null;
+ if((publishedSource==='letterboxd'||publishedSource==='tmdb')&&applicable.includes(publishedSource))source=publishedSource;
+ else if(spaces.size===1){const only=[...spaces][0];if(applicable.includes(only))source=only;}
+ else if(applicable.includes('letterboxd'))source='letterboxd';
+ else if(applicable.includes('tmdb'))source='tmdb';
+ return {source,gap};
 }
 // The expected set of a source's COMPLETE response: every supported credit (actor, director), deduplicated by (person, role), in source order. A Letterboxd credit whose id would be the display name is a gap
 // (`name_only_credit`), never written. credits: [{role, key|null, name?}]. -> {items:[{personId, role, roleId}], gaps:[...]}
@@ -256,6 +261,14 @@ export function readYear(releaseDate){
  if(releaseDate==='')return field(null,'absent');
  const match=typeof releaseDate==='string'?/^(\d{4})(-\d{2}-\d{2})?$/.exec(releaseDate):null;
  return match?field(Number(match[1]),'verified'):unreadable();
+}
+// original_title (AIR-933 G2): the identity-checked TMDB detail's own original_title string. A non-blank string is verified; an empty string is an explicit absence; a missing key or any other shape is unreadable.
+// Never movie.title, a localized translation title, EPG or LID. Outside CORE_FIELDS: it does not make the six-field core observation incomplete and is never a reason to clear a stored title.
+export function readOriginalTitle(value){
+ if(value===undefined)return unreadable();
+ if(typeof value!=='string')return value===null?field(null,'absent'):unreadable();
+ const trimmed=value.trim();
+ return trimmed===''?field(null,'absent'):field(trimmed,'verified');
 }
 // runtime: a positive integer is a value; null or 0 is TMDB's explicit "unknown"; a missing key, a fraction or a negative is unreadable.
 export function readRuntime(runtime){
@@ -421,6 +434,12 @@ export function priorityClass({cohorts,personal=null,available=null}){
  if(!cohorts.has('live'))return 'background';
  return personal===false&&available===false?'background':'live';
 }
+// AIR-811 (ADR 0244 decision 5, owner choice O-1b; node D5a): the scope-independent class. personal / available are THREE-VALUED (true | false | null = unknown) and the stored cohort is NOT an input: it is a retained
+// historical index key, never membership and never a priority fact. A positive personal or availability fact is `live`; both authoritatively absent is `background`; any unknown fact is `live`.
+export function universalPriorityClass({personal=null,available=null}){
+ if(personal===true||available===true)return 'live';
+ return personal===false&&available===false?'background':'live';
+}
 // The share of background work is accounted in COMMITTED units, not starts: about one unit in eight. -> 'live' | 'background' | null
 export function nextClass({hasLive,hasBackground,committedLive=0,committedBackground=0}){
  if(!hasLive&&!hasBackground)return null;
@@ -434,4 +453,4 @@ export function examineWindow(rows,now,k=50){
 }
 
 // One namespace for the modules that use the planner as a whole (the Worker bundle strips named imports, so the producer takes `Plan` from the scope).
-export const Plan=Object.freeze({planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure});
+export const Plan=Object.freeze({universalPriorityClass,planReplacements,declarationOf,unresolvedFields,coreVersion,localizationVersion,creditsVersion,SOURCES,CORE_FIELDS,blank,computeAnchors,anchorDigest,applicableSources,anchorSetGuard,epochGuard,leaseGuard,controlGuard,blankFieldGuard,afterOutcome,fallbackElapsed,decideCore,creditSource,namespaceOf,expectedCredits,chunkCredits,expectedDigest,missingForChunk,creditsComplete,digestOf,transportDelayMs,repairDelayMs,classifyFailure});

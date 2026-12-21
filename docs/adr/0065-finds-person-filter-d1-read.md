@@ -7,6 +7,7 @@
 **Related work:** [AIR-16](https://trello.com/c/LtoEguNS), [AIR-275](https://trello.com/c/4x7hH0gI), [ADR 0009](0009-canonical-film-person-identity.md), [ADR 0051](0051-d1-domain-r2-blobs.md), [ADR 0057](0057-tmdb-tv-identity-and-retired-movie-ids.md), [ADR 0059](0059-person-identity-projection.md), [ADR 0062](0062-d1-person-identity-read.md)
 **Supersedes:** [ADR 0062](0062-d1-person-identity-read.md) in part. That record left the live page on the stored role id. This record lets the Finds actor and director filter read the identity GET. The route, its bounds and the watchlist grid are unchanged.
 **Superseded by:** None
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): The Finds actor and director filter moves from role ids to Person ids behind redirects at cutover.  
 
 ## Context
 

@@ -14,8 +14,8 @@
 //   incoming one as a conflict and an alias, and the SQL upsert carries the same guard again inside the batch, so a state this snapshot did not see cannot be overwritten.
 //
 // Equivalence: for the same stored state and the same input, the statements below produce the same person_dimension, person_alias and localization_conflict rows as
-// the projector's writePerson/noteHeldLocalization (src/canonical-repository.js); tests/canonical-person-state.mjs proves it on shared fixtures and the later
-// differential harness runs both on one fixture through the pure planners exported here.
+// the retired projector's writePerson/noteHeldLocalization did; tests/canonical-person-state.mjs pins those outcomes on shared fixtures through the pure planners
+// exported here.
 //
 // Idempotency (owner decision 5): `requestId` is a required, stable key the caller derives from the source event; it is validated and returned. There is NO table for
 // a person-state receipt in schema 16 and this change adds no migration: a replay is recognised by CONTENT instead (the stored rows already equal what the write would
@@ -24,6 +24,7 @@
 // same call (a no-op when it had applied) and by readback of the rows.
 import {assertWritable,database,failed,many,one,readAuthority} from './film-person-authority.js';
 import {fenced} from './canonical-mutations.js';
+import {readShadowPlan,stateShadowStatements} from './canonical-person-shadow.js';
 
 const COLUMNS='dimension,status,source,source_version,provenance_json,value,authority,last_error,failure_reason,retry_at,attempts,next_action,updated_at';
 const plain=value=>!!value&&typeof value==='object'&&!Array.isArray(value);
@@ -45,10 +46,10 @@ export function dimensionView(row){
 export function reviewedWrite(state){
  if(state?.status!=='reviewed')return false;
  const authority=state.provenance?.authority||state.sourceVersion||state.source;
- return authority==='dictionary'||authority==='owner'||state.source==='dictionary';
+ return authority==='owner';
 }
 
-// May this incoming state replace the stored reviewed one? An owner value yields only to an owner review; a dictionary value to a dictionary or owner review.
+// May this incoming state replace the stored reviewed one? Only an owner review replaces a reviewed Person name. Dictionary is not a Person write authority (AIR-766 / ADR 0236 S9); stored dictionary rows stay a display bridge until the dormant O5 operator (AIR-767) demotes them under a later owner GO.
 export function replacesStored(stored,incoming){
  if(stored?.authority==='owner')return incoming?.status==='reviewed'&&incoming?.provenance?.authority==='owner';
  return reviewedWrite(incoming);
@@ -83,16 +84,15 @@ export function conflictParams(kind,id,conflict){
 
 const CONFLICT_INSERT='INSERT INTO localization_conflict (id,entity_kind,entity_id,value,source,provenance_json,authority,reason,at) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING';
 const ALIAS_INSERT='INSERT INTO person_alias (person_id,kind,value,provenance_json) VALUES (?,?,?,?) ON CONFLICT(person_id,kind,value) DO NOTHING';
-const LOCALIZATION_UPSERT=`INSERT INTO person_dimension (person_id,${COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id,dimension) DO UPDATE SET status=excluded.status,source=excluded.source,source_version=excluded.source_version,provenance_json=excluded.provenance_json,value=excluded.value,authority=excluded.authority,last_error=excluded.last_error,failure_reason=excluded.failure_reason,retry_at=excluded.retry_at,attempts=excluded.attempts,next_action=excluded.next_action,updated_at=excluded.updated_at WHERE person_dimension.status<>'reviewed' OR (person_dimension.authority='owner' AND excluded.status='reviewed' AND excluded.authority='owner') OR (COALESCE(person_dimension.authority,'')<>'owner' AND excluded.status='reviewed' AND (excluded.authority IN ('dictionary','owner') OR excluded.source='dictionary'))`;
-const HOLD="status='reviewed' AND NOT (value IS ?) AND NOT ((authority='owner' AND ?='reviewed' AND ?='owner') OR (COALESCE(authority,'')<>'owner' AND ?='reviewed' AND (? IN ('dictionary','owner') OR ?='dictionary')))";
+const LOCALIZATION_UPSERT=`INSERT INTO person_dimension (person_id,${COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(person_id,dimension) DO UPDATE SET status=excluded.status,source=excluded.source,source_version=excluded.source_version,provenance_json=excluded.provenance_json,value=excluded.value,authority=excluded.authority,last_error=excluded.last_error,failure_reason=excluded.failure_reason,retry_at=excluded.retry_at,attempts=excluded.attempts,next_action=excluded.next_action,updated_at=excluded.updated_at WHERE person_dimension.status<>'reviewed' OR (excluded.status='reviewed' AND excluded.authority='owner')`;
+const HOLD="status='reviewed' AND NOT (value IS ?) AND NOT (authority='owner' AND ?='reviewed' AND ?='owner')";
 
 // What the in-batch SQL guard does, evaluated on a stored row: does the upsert overwrite it? params are dimensionParams(...)
 export function upsertOverwrites(stored,params){
  if(!stored)return true;
- const status=params[2],source=params[3],authority=params[7];
+ const status=params[2],authority=params[7];
  if(stored.status!=='reviewed')return true;
- if(stored.authority==='owner')return status==='reviewed'&&authority==='owner';
- return status==='reviewed'&&(authority==='dictionary'||authority==='owner'||source==='dictionary');
+ return status==='reviewed'&&authority==='owner';
 }
 // What the in-batch held-value statements (the projector's noteHeldLocalization) do for a stored row and the incoming state: the conflict reason, or null.
 // SQL three-valued logic is kept on purpose: a NULL incoming authority or source makes the "replaces" test NULL, and a NULL hold does not fire (nothing is recorded).
@@ -103,8 +103,8 @@ const eq3=(left,right)=>left==null||right==null?null:left===right;
 const in3=(value,list)=>value==null?null:list.includes(value);
 export function heldReason(stored,incoming){
  if(!stored||stored.status!=='reviewed')return null;
- const status=incoming?.status??null,authority=incoming?.provenance?.authority??null,source=incoming?.source??null;
- const replaced=or3(and3(eq3(stored.authority??null,'owner'),eq3(status,'reviewed'),eq3(authority,'owner')),and3((stored.authority??'')!=='owner',eq3(status,'reviewed'),or3(in3(authority,['dictionary','owner']),eq3(source,'dictionary'))));
+ const status=incoming?.status??null,authority=incoming?.provenance?.authority??null;
+ const replaced=and3(eq3(status,'reviewed'),eq3(authority,'owner'));
  return and3((stored.value??null)!==(incoming?.value??null),not3(replaced))===true?(stored.authority==='owner'?'owner_kept':'reviewed_kept'):null;
 }
 
@@ -112,8 +112,8 @@ export function heldReason(stored,incoming){
 function heldStatements(id,incoming){
  const value=incoming?.value??null,source=incoming?.source??null,status=incoming?.status??null,authority=incoming?.provenance?.authority??null,at=incoming?.updatedAt??null,provenance=json(incoming?.provenance);
  return [
-  [`INSERT INTO person_alias (person_id,kind,value,provenance_json) SELECT person_id,?,?,? FROM person_dimension WHERE person_id=? AND dimension='localization' AND ${HOLD} AND ? IS NOT NULL ON CONFLICT(person_id,kind,value) DO NOTHING`,['name',value,provenance,id,value,status,authority,status,authority,source,value]],
-  [`INSERT INTO localization_conflict (id,entity_kind,entity_id,value,source,provenance_json,authority,reason,at) SELECT ?||':'||?||':'||json_object('reason',CASE WHEN authority='owner' THEN 'owner_kept' ELSE 'reviewed_kept' END,'value',?,'source',?),?,?,?,?,?,authority,CASE WHEN authority='owner' THEN 'owner_kept' ELSE 'reviewed_kept' END,? FROM person_dimension WHERE person_id=? AND dimension='localization' AND ${HOLD} ON CONFLICT(id) DO NOTHING`,['person',id,value,source,'person',id,value,source,provenance,at,id,value,status,authority,status,authority,source]],
+  [`INSERT INTO person_alias (person_id,kind,value,provenance_json) SELECT person_id,?,?,? FROM person_dimension WHERE person_id=? AND dimension='localization' AND ${HOLD} AND ? IS NOT NULL ON CONFLICT(person_id,kind,value) DO NOTHING`,['name',value,provenance,id,value,status,authority,value]],
+  [`INSERT INTO localization_conflict (id,entity_kind,entity_id,value,source,provenance_json,authority,reason,at) SELECT ?||':'||?||':'||json_object('reason',CASE WHEN authority='owner' THEN 'owner_kept' ELSE 'reviewed_kept' END,'value',?,'source',?),?,?,?,?,?,authority,CASE WHEN authority='owner' THEN 'owner_kept' ELSE 'reviewed_kept' END,? FROM person_dimension WHERE person_id=? AND dimension='localization' AND ${HOLD} ON CONFLICT(id) DO NOTHING`,['person',id,value,source,'person',id,value,source,provenance,at,id,value,status,authority]],
  ];
 }
 
@@ -128,23 +128,25 @@ export function planPersonState(input,stored=null){
  const statements=[[fenced.assertSql('EXISTS (SELECT 1 FROM person WHERE id=?)'),[id]]];
  const out={statements,identity:null,localization:null,conflicts:[],aliases:[],heldIncoming:null};
  let guarded={localization:person.localization,localizationConflicts:person.localizationConflicts||[],aliases:[]};
+ const dictionaryWrite=person.localization&&(person.localization.provenance?.authority==='dictionary'||person.localization.source==='dictionary')&&person.localization.provenance?.authority!=='owner';
  if(person.localization){
   guarded=guardReviewed(guarded,stored,'name');
-  out.localization=dimensionParams(id,guarded.localization,'localization');
-  out.heldIncoming=guarded.localization;
+  const holdSource=dictionaryWrite?person.localization:guarded.localization;
+  if(!dictionaryWrite)out.localization=dimensionParams(id,guarded.localization,'localization');
+  out.heldIncoming=holdSource;
   for(const item of guarded.aliases){
    if(!present(item.value))throw failed('film_person_invalid');
    statements.push([ALIAS_INSERT,[id,item.kind||'name',item.value,json(item.provenance)]]);
    out.aliases.push({kind:item.kind||'name',value:item.value});
   }
-  for(const item of heldStatements(id,guarded.localization))statements.push(item);
+  for(const item of heldStatements(id,holdSource))statements.push(item);
  }
  if(person.identity){
   out.identity=dimensionParams(id,person.identity,'identity');
   statements.push(["DELETE FROM person_dimension WHERE person_id=? AND dimension<>'localization'",[id]]);
   statements.push(['INSERT INTO person_dimension (person_id,'+COLUMNS+') VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',out.identity]);
  }
- if(person.localization)statements.push([LOCALIZATION_UPSERT,out.localization]);
+ if(out.localization)statements.push([LOCALIZATION_UPSERT,out.localization]);
  for(const item of guarded.localizationConflicts){
   const row=conflictParams('person',id,item);
   out.conflicts.push(row[0]);
@@ -217,11 +219,15 @@ export async function recordPersonState(env,input){
  const stored=await one(db,`SELECT ${COLUMNS} FROM person_dimension WHERE person_id=? AND dimension='localization'`,[id]);
  const plan=planPersonState({id,person:input.person},stored);
  if(await personStateSatisfied(db,id,plan,stored))return {id,revision:await currentRevision(db,'person',id),already:true,requestId};
+ const shadowPlan=await readShadowPlan(env);
  const entities=[{kind:'person',id,expected}];
  const statements=fenced.head(gate,entities);
  for(const item of plan.statements)statements.push(item);
+ // AIR-755: the alias and held-value rows are legacy evidence; the same batch mirrors them and revises the current holder.
+ const shadow=await stateShadowStatements(env,{assertSql:fenced.assertSql,BUMP:fenced.BUMP},shadowPlan,{id,at});
+ statements.push(...shadow);
  statements.push([fenced.BUMP,['person',id,at]]);
- await fenced.commit(env,gate,statements,entities,tail);
+ await fenced.commit(env,gate,statements,entities,tail,[],fenced.MUTATION_STATEMENT_CAP+shadow.length);
  return {id,revision:expected+1,already:false,requestId};
 }
 

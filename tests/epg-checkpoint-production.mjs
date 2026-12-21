@@ -6,7 +6,7 @@ import {d1Standin} from './d1-standin.mjs';import {sqliteSync} from './sqlite-se
 import * as Op from '../scripts/epg-checkpoint-production.mjs';
 import {isolatedGitEnv} from '../scripts/git-env.mjs';
 import * as Checkpoint from '../src/epg-checkpoint-d1.js';
-import {createD1Adapter} from '../scripts/d1-backfill.mjs';import {createPublishedBinding,trackProductionWrites} from '../scripts/published-epg-production.mjs';
+import {createD1Adapter} from '../scripts/d1-adapter.mjs';import {createPublishedBinding,trackProductionWrites} from '../scripts/published-epg-production.mjs';
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-epg-ckpt-op-'));
 const names=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();

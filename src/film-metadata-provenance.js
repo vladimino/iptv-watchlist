@@ -76,11 +76,14 @@ export const OTHER_LANGUAGE_SCHEMA=53;
 const FIELD_COLUMNS='field,tier,source,origin,anchor_scheme,anchor_value,anchor_digest,agreement,language,language_basis,observed_at,checked_at,value_digest,write_key,written_revision,updated_at';
 export async function readProvenance(db,filmId){
  let control;
- try{control=await one(db,'SELECT mode,revision FROM film_metadata_provenance_control WHERE id=1');}
+ try{control=await one(db,'SELECT * FROM film_metadata_provenance_control WHERE id=1');}
  catch(error){if(noTable(error))return null;throw failed('film_person_unavailable',error);}
+ // ADR 0244 node D3: the gate columns ride this same read post-0063 (`measureGate` is null by absence on a pre-0063
+ // schema, so the measured writer keeps the legacy batch there at zero extra queries on every schema).
+ const measureGate=control?.measure_gate??null,measureGateRevision=control?.measure_gate_revision==null?null:Number(control.measure_gate_revision);
  // An absent control row while the table exists, or a mode outside the contract, fails the metadata write closed.
  if(!control||!['off','enforce','hold'].includes(control.mode)||!Number.isInteger(Number(control.revision)))throw failed('film_person_unavailable');
- const out={mode:control.mode,revision:Number(control.revision),fields:{},anchors:null,disagreement:false,disagreementTable:false};
+ const out={mode:control.mode,revision:Number(control.revision),measureGate,measureGateRevision,fields:{},anchors:null,disagreement:false,disagreementTable:false};
  if(control.mode==='off')return out;
  try{
   const [rows,anchorRows,otherLanguage,state]=await Promise.all([

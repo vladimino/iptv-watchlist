@@ -155,6 +155,8 @@ assert.equal(busy.status,200);
 assert.equal(busy.body.discovery.state,'busy');
 assert.equal(busy.body.discovery.nextAction,'wait');
 assert.equal(busy.body.diagnostic.branch,'lease_live');
+// AIR-751: the wait is the live lease's own expiry even though the stored record is settled (`paused`), not the hourly gate.
+assert.equal(busy.body.discovery.nextCatchUpAt,new Date(now+60000).toISOString(),'a busy under a live lease waits for that lease, not for the hour boundary');
 assert.equal(busy.body.diagnostic.lease,'live');
 assert.equal(busy.body.diagnostic.decision,null);
 assert.equal(busy.body.diagnostic.saved,null);
@@ -258,13 +260,12 @@ await http('/api/sync/epg','POST',{runId:RUN});
 assert.equal(diag().recent.length,1);
 assert.deepEqual(logged().at(-1).recorded,{entered:true,outcome:true,checkpoint:true});
 
-// 8. Run id mismatch through MCP: the call reached the Worker, and the entry says so with caller mcp.
+// 8. Run id mismatch over HTTP: the call reached the Worker, and the entry says so with caller http.
 seed();
-const mismatch=await mcp('epg_sync_step',{runId:'nope'});
-assert.equal(mismatch.isError,true);
-assert.equal(mismatch.structuredContent.httpStatus,409);
+const mismatch=await http('/api/sync/epg','POST',{runId:'nope'});
+assert.equal(mismatch.status,409);
 const rejected=diag().recent[0];
-assert.equal(rejected.caller,'mcp');
+assert.equal(rejected.caller,'http');
 assert.equal(rejected.route,'/api/sync/epg');
 assert.equal(rejected.branch,'run_mismatch');
 assert.equal(rejected.runId,null,'a runId without the server-generated shape is not echoed');
@@ -276,16 +277,7 @@ assert.equal(rejected.httpStatus,409);
 assert.equal(rejected.phase,'completed');
 assert.equal(rejected.discovery,null);
 assert.deepEqual(rejected.diagnostic,{},'nothing reached advanceDiscovery');
-assertSanitized('mcp mismatch');
-
-// 9. The same continuation step through MCP carries the diagnostic in structuredContent and records caller mcp.
-seed();
-const viaMcp=await mcp('epg_sync_step',{runId:RUN});
-assert.equal(viaMcp.isError,undefined,JSON.stringify(viaMcp));
-assert.equal(viaMcp.structuredContent.delegated,true);assert.equal(viaMcp.structuredContent.discovery.reason,'delegated');
-assert.equal(diag().recent[0].caller,'mcp');
-assert.equal(diag().recent[0].branch,'delegated');
-assertSanitized('mcp chunk');
+assertSanitized('http mismatch');
 
 // 10. A metadata step is logged but not persisted: the ring buffer is for the continuation boundary.
 seed({runStage:'metadata'});

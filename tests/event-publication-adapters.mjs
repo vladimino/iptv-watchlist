@@ -92,18 +92,19 @@ assert.equal(objects.get(Publication.eventObjectKey(provisional)).body.at,at);
 const workerCtx=vm.createContext({Response,Request,Headers,URL,URLSearchParams,Date,Map,Set,JSON,TextEncoder,TextDecoder,Uint8Array,crypto:webcrypto,console,Math,Object,Array,Number,String,Error,Promise,parseInt,isNaN,structuredClone,reviewedTitle:()=>null,EPG_GENERATION_KEY:'epg/generation.json'});
 vm.runInContext(fs.readFileSync(new URL('../src/event-publication.js',import.meta.url),'utf8').replace(/^export /gm,'')+'\n'+fs.readFileSync(new URL('../src/worker.js',import.meta.url),'utf8').replace('export default','globalThis.worker='),workerCtx);
 const hourOf=(hour,kind='hour')=>({id:'discovery-hour-abcd1234-'+hour,type:'discovery',at:hour.slice(0,4)+'-'+hour.slice(4,6)+'-'+hour.slice(6,8)+'T'+hour.slice(9,11)+':00:00.000Z',kind});
+const itemsKey=event=>'events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json';
 const opened={...env,EVENTS_PUBLICATION:'off:20261129T01-'};
 assert.equal(await workerCtx.writeDiscoveryEvent(opened,hourOf('20261129T02')),'written');
 const closed={...env,EVENTS_PUBLICATION:'off:20261129T01-20261129T05,20261129T08-'};
 assert.equal(await workerCtx.writeDiscoveryEvent(closed,hourOf('20261129T02')),'exists');
-assert.equal(objects.has('events/pub/discovery-hour-abcd1234-20261129T02.json'),true);
+assert.equal(objects.has('events/pub/discovery-hour-abcd1234-20261129T02.json'),false,'AIR-799: leftover intervals write no pub payload');
+assert.equal(objects.has(itemsKey(hourOf('20261129T02'))),true);
 for(const hour of ['20261129T05','20261129T06','20261129T07']){
  const event=hourOf(hour);
  assert.equal(await workerCtx.writeDiscoveryEvent(closed,event),'written');
  assert.equal(objects.has('events/pub/'+event.id+'.json'),false);
- assert.equal(objects.has('events/items/'+String(9999999999999-Date.parse(event.at)).padStart(13,'0')+'-'+event.id+'.json'),true);
+ assert.equal(objects.has(itemsKey(event)),true);
 }
-assert.equal(objects.has('events/items/'+String(9999999999999-Date.parse(hourOf('20261129T02').at)).padStart(13,'0')+'-discovery-hour-abcd1234-20261129T02.json'),false);
 
 const watchId='run-1-watchlist';
 const watch={id:watchId,type:'watchlist',at,pub:2,added:[],removed:[]};
@@ -145,7 +146,7 @@ await env.DB.prepare("INSERT INTO event_publication (id,type,occurred_at,publish
 await env.DB.prepare("INSERT INTO event_publication (id,type,occurred_at,published_at,payload_key) VALUES ('"+goodId+"','watchlist','"+at+"','"+at+"','"+goodKey+"')").run();
 await workerCtx.enrichRecentRemovalRatings(env,{ 'film-a':4, 'film-b':4 }, at);
 assert.equal(objects.get(plainKey).body.removed[0].rating,undefined);
-assert.equal(objects.get(goodKey).body.removed[0].rating,4);
+assert.equal(objects.get(goodKey).body.removed[0].rating,undefined,'AIR-799: leftover events/pub payloads are not mutated');
 
 vm.runInContext(fs.readFileSync(new URL('../src/discovery-workflow.js',import.meta.url),'utf8'),workerCtx);
 const v4=['abcd1234','20261129T04',0,0];
@@ -162,22 +163,22 @@ env.BUCKET.put=realPut;
 const realPrepare=env.DB.prepare.bind(env.DB);
 env.DB.prepare=sql=>{const statement=realPrepare(sql);if(/^\s*INSERT\s+INTO\s+event_publication/i.test(sql))return {bind(){return {async run(){throw new Error('d1 down');}};}};return statement;};
 const heldIndex=await workerCtx.deliverDiscoveryReportFaults(closed);
-assert.equal(heldIndex.delivered,0);
-assert.equal((await (await env.BUCKET.get('events/discovery-report-faults.json')).json()).faults.length,1);
-assert.equal((await (await env.BUCKET.get('events/discovery-report-faults-v2.json')).json()).faults.length,1);
+assert.equal(heldIndex.delivered,2,'AIR-799: leftover drain writes items and does not insert event_publication');
+assert.equal((await (await env.BUCKET.get('events/discovery-report-faults.json')).json()).faults.length,0);
+assert.equal((await (await env.BUCKET.get('events/discovery-report-faults-v2.json')).json()).faults.length,0);
 assert.equal(await Publication.readPublicationRow(env,'discovery-hour-abcd1234-20261129T04'),null);
 assert.equal(await Publication.readPublicationRow(env,'discovery-hour-abcd1234-20261129T03'),null);
 env.DB.prepare=realPrepare;
 const drained=await workerCtx.deliverDiscoveryReportFaults(closed);
-assert.equal(drained.delivered,2);
+assert.equal(drained.delivered,0,'a second drain finds an empty leftover ledger');
 assert.equal((await (await env.BUCKET.get('events/discovery-report-faults.json')).json()).faults.length,0);
 assert.equal((await (await env.BUCKET.get('events/discovery-report-faults-v2.json')).json()).faults.length,0);
 for(const hour of ['20261129T04','20261129T03']){
- const id='discovery-hour-abcd1234-'+hour;
- assert.equal(objects.get('events/pub/'+id+'.json').body.pub,2);
- const row=await Publication.readPublicationRow(env,id);
- assert.equal(row.type,'discovery');
- assert.equal(row.payload_key,'events/pub/'+id+'.json');
+ const event=hourOf(hour);
+ const id=event.id;
+ assert.equal(objects.has('events/pub/'+id+'.json'),false,'AIR-799: leftover drain does not admit pub');
+ assert.equal(objects.get(itemsKey(event)).body.kind,'report_failed');
+ assert.equal(await Publication.readPublicationRow(env,id),null);
 }
 const legacyRefKey='events/items/'+String(9999999999999-Date.parse(at)).padStart(13,'0')+'-legacy-pub-watch.json';
 objects.set(legacyRefKey,{etag:9,body:{id:'legacy-pub-watch',type:'watchlist',at,pub:2,added:[],removed:[]}});

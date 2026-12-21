@@ -7,10 +7,6 @@ function embeddedPeople(store){
  return out;
 }
 function legacyPersonName(store,person){
- const override=store.personOverrides?.[person.id];
- if(override?.name)return override.name;
- const dictionary=(store.personNameIndex||{})[person.id];
- if(dictionary?.name)return dictionary.name;
  return person.name||null;
 }
 function lifecyclePersonName(person){
@@ -18,17 +14,16 @@ function lifecyclePersonName(person){
  return person?.original||null;
 }
 function personParity(store,people){
- const context={...store,personNameIndex:store.personNameIndex||indexRecords(store.personNames,'id')};
- const legacyPeople=embeddedPeople(context);
+ const legacyPeople=embeddedPeople(store);
  const ids=shadowParity(legacyPeople.map(person=>person.id),(people||[]).map(person=>person.roleId));
  const byRole=new Map((people||[]).map(person=>[person.roleId,person]));
  const mismatches=[];
  for(const person of legacyPeople){
   const view=byRole.get(person.id);
   if(!view)continue;
-  const legacy=legacyPersonName(context,person),lifecycle=lifecyclePersonName(view);
+  const legacy=legacyPersonName(store,person),lifecycle=lifecyclePersonName(view);
   if(legacy!==lifecycle)mismatches.push({id:person.id,field:'name',legacy,lifecycle});
-  const legacyReviewed=!!(context.personOverrides?.[person.id]?.name||context.personNameIndex?.[person.id]?.status==='verified');
+  const legacyReviewed=false;
   const lifecycleReviewed=view.localization?.status==='reviewed';
   if(legacyReviewed!==lifecycleReviewed)mismatches.push({id:person.id,field:'reviewed',legacy:legacyReviewed,lifecycle:lifecycleReviewed});
  }

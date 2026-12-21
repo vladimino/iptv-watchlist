@@ -1,6 +1,7 @@
 // AIR-697 second slice. The BUNDLED Worker (dist/server/index.js, built here) runs whole Letterboxd Sync slots on the full migration chain with the authorities OPEN as in production: Film/Person d1/open,
 // Letterboxd admission d1, Watchlist d1, Ratings d1. The identity resolver, the canonical writer, the receipts and the membership reconciliation are the real ones; only the network is a deterministic
 // fixture (Letterboxd pages and the TMDB movie API). Offline: no network, no Cloudflare, nothing applied to production.
+import {holdNames, holdRead} from './on-hold-chain.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,14 +14,19 @@ import {d1Standin} from './d1-standin.mjs';
 import {makeBucket} from './ratings-harness.mjs';
 import * as PublishedEpg from '../src/published-epg.js';
 
-const T = s => Date.parse(s);
+// Fixture slot times are RELATIVE: shifted by a whole number of days so the first slot is never in the past
+// (the unified admission's receipt attempt windows are judged against the DB clock; a frozen past date reads
+// expired, and a non-day shift would move slots across their 6-hour buckets).
+const ANCHOR = Date.parse('2026-11-28T14:30:00Z');
+const SHIFT = Date.now() <= ANCHOR ? 0 : Math.ceil((Date.now() - ANCHOR) / 86400000) * 86400000;
+const T = s => Date.parse(s) + SHIFT;
 const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'iptv-lbopen-'));
 process.on('exit', () => { try { fs.rmSync(root, {recursive: true, force: true}); } catch { /* best effort */ } });
 const built = spawnSync(process.execPath, ['build.mjs'], {encoding: 'utf8', maxBuffer: 1 << 26});
 assert.equal(built.status, 0, built.stderr);
 const source = fs.readFileSync('dist/server/index.js', 'utf8');
 
-const chain = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name)).sort().map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n');
+const chain = holdNames().map(name => holdRead(name)).join('\n');
 const VERIFY = "UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const OPEN = [
   "UPDATE watchlist_authority SET mode='d1',generation=1 WHERE id=1;",
@@ -104,7 +110,7 @@ assert.deepEqual(ledger(), [{lid: 'WnpI', state: 'resolved', attempts: 0}], 'res
 assert.equal(filmCount(), 1, 'exactly one Film is created');
 assert.deepEqual(rows("SELECT id,canonical_identity FROM film"), [{id: 'film:tmdb:1515392', canonical_identity: 'tmdb:1515392'}]);
 assert.deepEqual(rows("SELECT scheme,value,trusted,conflicting FROM film_external_id ORDER BY scheme"), [{scheme: 'letterboxd', value: 'WnpI', trusted: 1, conflicting: 0}, {scheme: 'tmdb', value: '1515392', trusted: 1, conflicting: 0}], 'a proof-gated trusted pair, never a title or year match');
-assert.deepEqual(JSON.parse(JSON.stringify(receipts())), [{operation: 'film_admission', state: 'applied', n: 1}, {operation: 'film_external_ids', state: 'applied', n: 1}, {operation: 'film_retention', state: 'applied', n: 1}], 'one applied receipt per operation');
+assert.deepEqual(JSON.parse(JSON.stringify(receipts())), [{operation: 'film_admission', state: 'abandoned', n: 1}, {operation: 'film_admission', state: 'applied', n: 2}, {operation: 'film_retention', state: 'applied', n: 1}], 'the unified admission applies its two key receipts (lid + tmdb) under film_admission; the first attempt is abandoned by the coordinator retry');
 const evidence = rows("SELECT subject_kind,subject_value,relation,object_kind,object_value,polarity,route,method FROM film_identity_evidence");
 assert.deepEqual(evidence, [{subject_kind: 'letterboxd_lid', subject_value: 'WnpI', relation: 'same_work', object_kind: 'tmdb_movie', object_value: '1515392', polarity: 'asserts', route: 'watchlist_admission', method: 'page_check'}], 'the page-check evidence of the proof is recorded');
 assert.deepEqual(rows("SELECT film_id FROM watchlist_film"), [{film_id: 'film:tmdb:1515392'}], 'the Film is a Watchlist member (membership sync)');
@@ -127,7 +133,7 @@ assert.deepEqual(ledger().map(r => r.state), ['resolved', 'resolved', 'resolved'
 assert.equal(filmCount(), 6, 'each new id has exactly one Film');
 assert.equal(sourceFetches() - fetchesBeforeFive, 15, 'three source requests per new id, nothing re-fetched');
 assert.equal(rows("SELECT COUNT(*) AS n FROM watchlist_film")[0].n, 6, 'all six Films are Watchlist members');
-assert.equal(rows("SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_admission' AND state='applied'")[0].n, 6);
+assert.equal(rows("SELECT COUNT(*) AS n FROM canonical_write_receipt WHERE operation='film_admission' AND state='applied'")[0].n, 12, 'two applied admission receipts per unified admission (lid + tmdb keys)');
 
 // A. Outbreak/Hope-type: the Film ALREADY exists (an existing trusted TMDB identity, created by another route), and the Watchlist gets a NEW Letterboxd id that the TMDB page proves to be the same movie. The new id is linked
 // to that very Film (proof-gated), no second Film is created and the Film keeps its identity and revision history.
@@ -150,7 +156,7 @@ assert.deepEqual(rows("SELECT film_id FROM watchlist_film WHERE film_id='film:tm
 assert.deepEqual(rows("SELECT subject_value,object_value,route FROM film_identity_evidence WHERE subject_value='21io'"), [{subject_value: '21io', object_value: '6950', route: 'watchlist_admission'}], 'the proof evidence names the existing movie');
 
 
-// The persisted slot summary (ADR 0207 decision 4b) is the AGGREGATE of every admission step of the run, plus the early facts diagnostic; the Event payload keeps its contract.
+// The persisted slot summary (ADR 0207 decision 4b) is the AGGREGATE of every admission step of the run; AIR-905 retired the early facts diagnostic. The Event payload keeps its contract.
 const summaryOf = key => JSON.parse(rows("SELECT watchlist_summary AS s FROM letterboxd_slot WHERE slot_key='" + key + "'")[0].s);
 {
   const sum = summaryOf(multi.started.slot);
@@ -158,7 +164,7 @@ const summaryOf = key => JSON.parse(rows("SELECT watchlist_summary AS s FROM let
   assert.deepEqual([sum.admission.counts.checked, sum.admission.counts.moved, sum.admission.counts.resolved, sum.admission.counts.transport], [5, 5, 5, 0], 'the counters are summed over both steps, not the first step\'s');
   assert.deepEqual([sum.admission.readback, sum.admission.observation], ['ledger', 'complete'], 'pending and the gauges are the final authoritative read of the ledger');
   assert.deepEqual(JSON.parse(JSON.stringify(sum.admission)), {resolved: 5, pending: 0, terminal: 0, error: null, counts: {moved: 5, checked: 5, transport: 0, notNow: 0, gone: 0, definite: 0, atCap: 0, capRefused: 0, backlogFull: 0, resolved: 5, overdue: 0, overdueUnknown: 0, rowChanged: 0}, steps: 1, stop: 'drained', readback: 'ledger', observation: 'complete'}, 'the exact persisted aggregate of the real five-id slot');
-  assert.deepEqual(sum.facts, {drained: true});
+  assert.equal(sum.facts, null, 'AIR-905: scan_facts retired; the slot summary carries no facts diagnostic');
   const event = JSON.parse(rows("SELECT payload_json AS p FROM letterboxd_slot_event WHERE slot_key='" + multi.started.slot + "' AND type='watchlist'")[0].p);
   assert.ok(!('admission' in event) && !('facts' in event), 'the Event payload is unchanged');
 }
@@ -213,7 +219,7 @@ assert.equal(enrichmentSlot.result.reason, 'complete');
 assert.deepEqual(rows("SELECT lid,state FROM watchlist_admission_pending WHERE lid='N1'"), [{lid: 'N1', state: 'resolved'}], 'the new id is identified in its slot');
 // The verified admission record and the shared receipt of the common operation key `admission:lid:<lid>`.
 assert.deepEqual(rows("SELECT film_id,tmdb,source_code FROM film_rated_admission WHERE source_code='N1'"), [{film_id: 'film:tmdb:8001', tmdb: '8001', source_code: 'N1'}], 'the verified admission record names the new Film');
-assert.deepEqual(rows("SELECT operation_key,origin,state FROM canonical_write_receipt WHERE operation_key='admission:lid:N1'"), [{operation_key: 'admission:lid:N1', origin: 'rated_admission_retention', state: 'applied'}], 'one applied receipt under the common operation key');
+assert.deepEqual(rows("SELECT operation_key,origin,state FROM canonical_write_receipt WHERE operation_key='admission:lid:N1'"), [{operation_key: 'admission:lid:N1', origin: 'rated_admission_retention', state: 'abandoned'}, {operation_key: 'admission:lid:N1', origin: 'rated_admission_retention', state: 'applied'}], 'the common lid operation key ends applied (the first unified attempt is abandoned by the coordinator retry)');
 // The real runnable selector returns exactly the new subject and Film, and nothing else.
 assert.deepEqual((await runnable()).map(({kind, subject, source, cause, filmId}) => ({kind, subject, source, cause, filmId})), [{kind: 'admitted', subject: 'tmdb:8001', source: 'rated', cause: 'film_rated_admission', filmId: 'film:tmdb:8001'}], 'the selector returns the new Film only');
 // The causal wake: exactly one instance was requested, and the run record names that very instance.
@@ -298,7 +304,7 @@ const assigned = rows("SELECT COUNT(*) AS n FROM published_epg_show WHERE progra
 assert.equal(assigned, 0, 'the due lap does not assign a film the discovery admission does not hold');
 assert.ok(dueLap.assignment.film_absent >= 1, 'the due lap reports the missing discovery admission: ' + JSON.stringify(dueLap.assignment));
 
-// G. The real Sync.run reaches the wake before close. Capture on, one admitted successor while the slot is still open, then a busy refusal that still closes the slot.
+// G. The real Sync.run reaches the wake before close. A proven-empty item queue stays idle; remaining items still admit a successor while the slot is open; a busy refusal still closes the slot.
 const wakeLogs = [];
 context.console = {log(line) { wakeLogs.push(String(line)); }, error() {}, warn() {}};
 const syncEpoch = rows("SELECT epoch FROM letterboxd_sync_mode WHERE id=1")[0].epoch;
@@ -314,27 +320,38 @@ airEnv.DISCOVERY_WORKFLOW = {
   async get() { return {status: async () => ({status: 'running'})}; }
 };
 context.__env = airEnv;
+async function persistDrainedOwner() {
+  await run("DiscoveryAuthority.writeContinuation(__env," + JSON.stringify({stage: 'complete', reason: null, at: '2026-11-30T09:00:00.000Z', hopId: 'hop-drain', remainingChunks: 0, nextCatchUpAt: null, retryAt: null, programmeRunId: AIR}) + ",null)");
+  await run("DiscoveryAuthority.writeWorkflow(__env," + JSON.stringify({schemaVersion: 1, programmeRunId: AIR, series: 0, instanceId: 'discovery_' + AIR + '_0', phase: 'stopped', reason: 'complete', updatedAt: '2026-11-30T09:00:00.000Z', waitingUntil: null, chunksThisInstance: 1, lastProgress: null, recovery: null}) + ",null)");
+}
 db.sql("UPDATE discovery_status SET programme_run_id='" + AIR + "', payload_json='" + JSON.stringify({programmeRunId: AIR, hopId: 'hop-drain', remaining: 0, cheapRemaining: 0, deferred: 0, waitingRetry: 0}).replace(/'/g, "''") + "' WHERE id=1");
-await run("DiscoveryAuthority.writeContinuation(__env," + JSON.stringify({stage: 'complete', reason: null, at: '2026-11-30T09:00:00.000Z', hopId: 'hop-drain', remainingChunks: 0, nextCatchUpAt: null, retryAt: null, programmeRunId: AIR}) + ",null)");
-await run("DiscoveryAuthority.writeWorkflow(__env," + JSON.stringify({schemaVersion: 1, programmeRunId: AIR, series: 0, instanceId: 'discovery_' + AIR + '_0', phase: 'stopped', reason: 'complete', updatedAt: '2026-11-30T09:00:00.000Z', waitingUntil: null, chunksThisInstance: 1, lastProgress: null, recovery: null}) + ",null)");
+await persistDrainedOwner();
 env.DISCOVERY_WORKFLOW = airEnv.DISCOVERY_WORKFLOW;
 addFilm('N3', 'wake-film', '8103', 'Wake Film', 2026);
 list = [...list, 'N3'];
-const wakeSlot = await slot(T('2026-11-30T16:00:00Z'));
+const emptyQueueSlot = await slot(T('2026-11-30T16:00:00Z'));
+assert.equal(emptyQueueSlot.result.reason, 'complete', JSON.stringify(emptyQueueSlot.result));
+assert.equal(createdDuring.length, 0, 'a proven-empty item queue does not invent a successor: ' + JSON.stringify(createdDuring));
+assert.equal(rows("SELECT closed_at IS NOT NULL AS closed FROM letterboxd_slot WHERE slot_key='" + emptyQueueSlot.started.slot + "'")[0].closed, 1);
+db.sql("UPDATE discovery_status SET programme_run_id='" + AIR + "', payload_json='" + JSON.stringify({programmeRunId: AIR, hopId: 'hop-drain', remaining: 4, cheapRemaining: 0, deferred: 0, waitingRetry: 0}).replace(/'/g, "''") + "' WHERE id=1");
+await persistDrainedOwner();
+addFilm('N4', 'wake-film-remaining', '8104', 'Wake Remaining', 2026);
+list = [...list, 'N4'];
+const wakeSlot = await slot(T('2026-11-30T22:00:00Z'));
 assert.equal(wakeSlot.result.reason, 'complete', JSON.stringify(wakeSlot.result));
 assert.equal(createdDuring.length, 1, 'one admitted successor: ' + JSON.stringify(createdDuring));
 assert.equal(createdDuring[0].openSlots, 1, 'the successor is created while the Sync slot is still open');
 assert.equal(rows("SELECT closed_at IS NOT NULL AS closed FROM letterboxd_slot WHERE slot_key='" + wakeSlot.started.slot + "'")[0].closed, 1);
 const heldWake = createdDuring.length;
-db.sql("UPDATE discovery_lease SET lease_id='foreign', expires_at=" + (T('2026-11-30T22:00:00Z') + 600000) + " WHERE id=1");
-const refusedSlot = await slot(T('2026-11-30T22:00:00Z'));
+db.sql("UPDATE discovery_lease SET lease_id='foreign', expires_at=" + (T('2026-12-01T04:00:00Z') + 600000) + " WHERE id=1");
+const refusedSlot = await slot(T('2026-12-01T04:00:00Z'));
 assert.equal(refusedSlot.result.reason, 'complete', JSON.stringify(refusedSlot.result));
 assert.equal(createdDuring.length, heldWake, 'a busy wake creates nothing');
 assert.ok(wakeLogs.some(line => line.includes('"outcome":"refused"') && line.includes('"reason":"busy"')), wakeLogs.join('\n'));
 
 // A fresh schema stopped at 58 has no ack tables. The same Sync.run stays dormant and still closes the slot.
 const partialRoot = path.join(root, 'schema58.sqlite');
-const through58 = fs.readdirSync('migrations').filter(name => /^\d{4}_.*\.sql$/.test(name) && name < '0059').sort().map(name => fs.readFileSync('migrations/' + name, 'utf8')).join('\n');
+const through58 = holdNames().filter(name => name < '0059').map(name => holdRead(name)).join('\n');
 { const r = sqliteSync(['-bail', partialRoot], {input: 'PRAGMA foreign_keys=ON;\n' + through58 + '\n' + OPEN}); assert.equal(r.status, 0, r.stderr); }
 const partial = d1Standin(partialRoot);
 const partialEnv = {...env, DB: partial, DISCOVERY_WORKFLOW: {async create() { throw new Error('schema 58 does not create'); }, async get() { return {status: async () => ({status: 'absent'})}; }}};

@@ -65,6 +65,32 @@ export function catalogReady(body){
  return out('unknown','C5','metadata_unknown');
 }
 
+// ---- Usable core metadata: the ADR 0244 decision 7 conjunction (AIR-811, node D5a) ----
+// `catalogReady` above (a stable alias and ANY ONE usable core field) is NOT this predicate: ADR 0244 decision 7 amends ADR 0232 decision 6 so that "usable core metadata" is evaluated per Film from canonical state as
+//   the C1 `core` part is `complete` or `complete_with_gaps` AND the Film's fields are usable according to the derivation above (the field set is `CORE_FIELDS`, not widened),
+//   OR a missing field has an explicitly typed, truthful source absence.
+// PURE. Inputs the reading side supplies from indexed facts keyed by `film.id`:
+//   stableAlias  true | false | 'unknown'  (a verified Letterboxd lid or a trusted, non-conflicting TMDB movie claim; 'unknown' when identity could not be read)
+//   core         {unavailable:true} | {rows:[{status}]}  the Film's `core` part rows across sources; `not_applicable` rows are not counted
+//   fields       {unavailable:true} | {[name]: {status:'present'|'absent'|'unknown', value?, typedAbsence?:boolean}}  `absent` is explicit-null provenance; `typedAbsence` marks a truthful source absence
+// -> {state:'ready'|'typed_absence'|'unsettled'|'not_ready', rule, reason}. A terminal part alone is not usable metadata; usable fields without a terminal `core` are NOT ready; a typed absence is reported as typed absence,
+// distinct from usable metadata and from ready; an unreadable or pending state stays `unsettled` and visible, never success.
+export const CORE_TERMINAL=Object.freeze(['complete','complete_with_gaps']);
+const ready=(state,rule,reason=null)=>({state,rule,reason});
+export function usableCoreReadiness({stableAlias,core,fields}={}){
+ if(stableAlias==='unknown'||stableAlias===undefined)return ready('unsettled','U1','identity_unavailable');
+ if(stableAlias!==true)return ready('not_ready','U2','no_stable_alias');
+ if(!core||core.unavailable||!Array.isArray(core.rows)||!fields||fields.unavailable)return ready('unsettled','U3','state_unavailable');
+ const counted=core.rows.filter(row=>row?.status!=='not_applicable');
+ const terminal=counted.length>0&&counted.every(row=>CORE_TERMINAL.includes(row.status));
+ const usable=CORE_FIELDS.some(name=>fieldUsable(fields[name],name));
+ if(usable)return terminal?ready('ready','U4'):ready('not_ready','U5','core_not_terminal');
+ if(!terminal)return ready('not_ready','U5','core_not_terminal');
+ const absent=CORE_FIELDS.every(name=>fields[name]?.status==='absent');
+ if(absent)return CORE_FIELDS.every(name=>fields[name]?.typedAbsence===true)?ready('typed_absence','U6','typed_source_absence'):ready('not_ready','U7','no_core_metadata');
+ return ready('unsettled','U8','metadata_unknown');
+}
+
 // ---- Prediction-domain evidence (checked handoff) ----
 // The aggregate has no fingerprint section and no compatibility verdict (ADR 0216), so P3, P5 and P6 need prediction-domain facts. Two independent objects:
 //  - `evidence`: the OBSERVATION, built by the reading side from `predictionFacts` (AIR-660) with the context it captured while reading: the Film, the
@@ -103,6 +129,7 @@ export function predictionEvidence(facts,captured={}){
   contract:PREDICTION_EVIDENCE_CONTRACT,filmId,identityToken,predictionToken,coverageToken,profile,registryToken,fingerprintToken,
   examinedStorageIds:[...(examinedStorageIds||[])],fingerprint:facts?.fingerprint?.status??'unknown',fingerprintStorageIds:[...(facts?.fingerprint?.storageIds||[])],
   compatibility:facts?.compatibility??'unknown',
+  ...(facts?.coverage===undefined?{}:{coverage:facts.coverage}),
  };
 }
 
@@ -117,7 +144,9 @@ export function checkPredictionEvidence(body,evidence,context){
   // Identity: the observation, the context and the body's own fenced identity token must be one and the same, and stated.
   if(!same(evidence.identityToken,identity?.token)||!same(context.identityToken,identity?.token))return 'evidence_identity_moved';
   // The aggregate's own prediction and coverage tokens, as the observation captured them.
-  if(!p||!same(evidence.predictionToken,p.token)||!same(evidence.coverageToken,p.coverage?.token))return 'evidence_token_moved';
+  // A `film_id`-routed section has no coverage block (recovery coverage is the canonical provider's, read by the verdict), so its coverage token is absent on both sides, and only there (AIR-921).
+  const coverageAbsent=p?.token?.route==='film_id'&&p.coverage==null&&evidence.coverageToken==null;
+  if(!p||!same(evidence.predictionToken,p.token)||!(coverageAbsent||same(evidence.coverageToken,p.coverage?.token)))return 'evidence_token_moved';
   // The active profile and the compatibility registry the verdict was computed against, versus the expected ones.
   if(!same(evidence.profile,context.profile)||!same(evidence.registryToken,context.registryToken))return 'evidence_profile_changed';
   // The fingerprint read-set: every authorized storage id examined, under the expected read-set and its token.
@@ -144,7 +173,8 @@ export function predictionReady(body,evidence,context){
  const compatibility=ev?.compatibility??'unknown';
  if(!sectionOk(p)||fingerprint==='unavailable')return out('unknown','P1','prediction_unavailable');
  if(p.status==='conflict')return out('unknown','P2','conflict');
- const complete=p.coverage?.status==='complete';
+ // A `film_id`-routed section has no coverage block: its completeness is the canonical recovery provider's, carried by the coherent evidence (AIR-921), never assumed.
+ const complete=p?.token?.route==='film_id'&&p.coverage==null?ev?.coverage==='complete':p.coverage?.status==='complete';
  if(fingerprint==='absent'&&complete)return out(false,'P3','fingerprint_absent');
  if(p.status==='absent'&&p.reason==='none'&&complete)return out(false,'P4','prediction_absent');
  if(compatibility==='incompatible')return out(false,'P5','incompatible');

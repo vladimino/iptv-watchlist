@@ -257,15 +257,16 @@ assert.equal(renders, before);
   assert.equal(requests.length, 1);
   const burst = Array.from({length: 20}, (_, i) => indexed('pub' + (i + 3), i + 3, 400000 + i));
   requests.length = 0;
-  // An indexed-only first page says nothing about the legacy rows below it: the cursor page is read down to the seen legacy boundary `e`.
-  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [ev('e', 10000)], cursor: null, head: {seq: 25}}, {events: burst, head: {seq: 25}}, {events: [], head: {seq: 25}, incomplete: true}];
+  // An indexed-only first page is not a legacy gap (AIR-739): catch-up is ?after= only, not a cursor walk to `e`.
+  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: burst, head: {seq: 25}}, {events: [], head: {seq: 25}, incomplete: true}];
   assert.equal(await loadEvents(false, {quiet: true}), true);
   assert.ok(requests.some(url => url === '/api/events?after=2'));
+  assert.equal(requests.filter(url => url.includes('cursor=')).length, 0, 'no cursor walk on an all-indexed first page');
   assert.equal(watermark(), 22, 'watermark stops at the last contiguous row before the hole');
   assert.equal(toastQueue.length + region.children.length, 20);
   advance(10000); advance(10000); advance(10000); advance(10000); advance(10000);
   requests.length = 0;
-  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [ev('e', 10000)], cursor: null, head: {seq: 25}}, {events: [indexed('hole', 23, 500000), indexed('tail', 24, 510000)], head: {seq: 25}, incomplete: false}];
+  script = [{events: [indexed('s2', 2, 300000)], cursor: 'm', head: {seq: 25}}, {events: [indexed('hole', 23, 500000), indexed('tail', 24, 510000)], head: {seq: 25}, incomplete: false}];
   await loadEvents(false, {quiet: true});
   assert.ok(requests.includes('/api/events?after=22'));
   assert.equal(watermark(), 24);
@@ -302,6 +303,80 @@ assert.equal(renders, before);
   assert.deepEqual(requests, ['/api/events?cursor=legacy-bucket', '/api/events']);
   ctx.fetch = orig;
   advance(10000);
+}
+
+// AIR-773: the real toast of a Discovery start event after the baseline carries its meaningful detail and the same status; an unknown payload gets neither a success nor a detail.
+{
+  advance(20000);
+  const startEvent = (id, at, extra = {}) => ev(id, at, 'discovery', {kind: 'resumed', status: 'running', remaining: 14, ...extra});
+  const before = region.children.length;
+  assert.equal(await refresh(page([startEvent('discovery-work-t1', 900000), ev('b', 2000)])), true);
+  const added = labels().slice(before).join(' | ');
+  assert.match(added, /Находки/);assert.match(added, /Появились новые задачи для обработки · в очереди 14/);
+  assert.match(added, /Успех/, 'the toast carries the same status as the card');
+  const nullBefore = region.children.length;
+  assert.equal(await refresh(page([startEvent('discovery-work-t0', 905000, {remaining: null}), startEvent('discovery-work-t1', 900000), ev('b', 2000)])), true);
+  const nullAdded = labels().slice(nullBefore);
+  assert.equal(nullAdded.length, 1, 'the production shape (remaining null) shows one toast');
+  assert.match(nullAdded[0], /Появились новые задачи для обработки/);assert.match(nullAdded[0], /Успех/);assert.doesNotMatch(nullAdded[0], /неизвестно|в очереди/);
+  const bad = region.children.length;
+  assert.equal(await refresh(page([startEvent('discovery-work-t2', 910000, {status: 'x', remaining: '<b>'}), startEvent('discovery-work-t1', 900000), ev('b', 2000)])), true);
+  const unknown = labels().slice(bad).join(' | ');
+  assert.ok(labels().slice(bad).length === 1, 'the malformed start still produces exactly one toast');
+  assert.match(unknown, /начало работы не подтверждено/);assert.doesNotMatch(unknown, /Успех|Появились|начал поиск/, 'a malformed start claims no start');
+  advance(10000);
+}
+
+// AIR-739: D1 GET is newest-first live rows (all have seq) then imported archive (no seq). Opening /events baselines
+// the first page, then the live-refresh (focus) immediately re-reads it. Walking that cursor used to replay the whole
+// archive as toasts. New live rows still announce via ?after=; archive does not.
+{
+  vm.runInContext('toastBaselined=false;toastSeq=0;toastSeqReady=false;toastSeen.clear();toastSeenGen.clear();toastPending.length=0;toastGapGen.clear();toastHeadStart=null;toastQueue.length=0;loadedEvents.clear();eventCursor=null;', ctx);
+  toastQueue.length = 0;
+  while (region.children.length) region.children[0].click();
+  const liveRow = (seq, extra = {}) => ev('live-' + seq, 2e6 + seq, extra.type || 'discovery', {seq, kind: extra.kind || 'hour', status: extra.status || 'running', checked: 1, added: 0, ...extra});
+  const first = Array.from({length: 20}, (_, i) => liveRow(2479 - i, i === 0 ? {type: 'catalog_enrichment', report: 'progress', stop: 'paused', counts: {units: 1, filmSteps: 1, errors: 0, failedStatements: 0}} : i === 1 ? {type: 'ratings'} : i === 2 ? {type: 'watchlist', added: [], removed: []} : {}));
+  requests.length = 0;
+  assert.equal(await refresh({events: first, cursor: 'd1c1', head: {seq: 2479}}), true);
+  assert.equal(region.children.length, 0, 'D1 first page is a silent baseline');
+  assert.equal(watermark(), 2479);
+  requests.length = 0;
+  script = [
+    {events: first, cursor: 'd1c1', head: {seq: 2479}},
+    {events: [ev('discovery-hour-old', 1e5, 'discovery', {kind: 'hour', status: 'running', checked: 1, added: 0}), ev('lbsync-old-watchlist', 9e4, 'watchlist', {added: [], removed: []}), ev('lbsync-old-ratings', 8e4, 'ratings')], cursor: 'd1c2', head: {seq: 2479}},
+    {events: [ev('archive-deeper', 1e4, 'epg')], cursor: null, head: {seq: 2479}}
+  ];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.equal(region.children.length, 0, 'imported archive below an all-indexed first page is not a toast gap');
+  assert.deepEqual(pending(), []);
+  assert.equal(requests.length, 1, 'no cursor walk on an unchanged D1 head');
+  requests.length = 0;
+  const newer = liveRow(2480, {type: 'discovery', kind: 'hour', status: 'running', checked: 4, added: 1});
+  script = [
+    {events: [newer, ...first.slice(0, 19)], cursor: 'd1c1', head: {seq: 2480}},
+    {events: [newer], head: {seq: 2480}}
+  ];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.ok(requests.includes('/api/events?after=2479'));
+  assert.equal(watermark(), 2480);
+  assert.match(labels().join(' '), /Находки/);
+  assert.equal(seen.has('discovery-hour-old'), false, 'archive ids are not marked seen by a skipped gap walk');
+  advance(10000);
+}
+
+// A numeric string head.seq still baselines (D1 INTEGER JSON) and does not replay.
+{
+  vm.runInContext('toastBaselined=false;toastSeq=0;toastSeqReady=false;toastSeen.clear();toastSeenGen.clear();toastPending.length=0;toastGapGen.clear();toastHeadStart=null;toastQueue.length=0;loadedEvents.clear();eventCursor=null;', ctx);
+  toastQueue.length = 0;
+  while (region.children.length) region.children[0].click();
+  const row = (seq) => ev('str-' + seq, 3e6 + seq, 'epg', {seq: String(seq)});
+  assert.equal(await refresh({events: [row(9), row(8)], cursor: 's1', head: {seq: '9'}}), true);
+  assert.equal(ready(), true);
+  assert.equal(watermark(), 9);
+  assert.equal(region.children.length, 0);
+  script = [{events: [row(9), row(8)], cursor: 's1', head: {seq: '9'}}];
+  assert.equal(await loadEvents(false, {quiet: true}), true);
+  assert.equal(region.children.length, 0, 'string seq on the first page is archive of the same head');
 }
 
 console.log('events-toast ok');

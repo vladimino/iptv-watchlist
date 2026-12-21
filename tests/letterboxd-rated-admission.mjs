@@ -1,6 +1,6 @@
 // Pure rated-archive classification (AIR-340). Synthetic rows only. No storage and no network.
 import assert from 'node:assert/strict';
-import {TMDB_STATES, admissionFilm, classifyArchive, pageTmdbObservation, tmdbCheckState, classifyRow, movieDetailAgrees, planIdentityRetry, planRegistration, resumePending, retryFingerprint, splitPending, validatedRetryExpected} from '../src/domain/letterboxd-rated-admission.js';
+import {TMDB_STATES, admissionFilm, classifyArchive, pageTmdbObservation, tmdbCheckState, classifyRow, movieDetailAgrees, tvDetailAgrees, planIdentityRetry, planRegistration, resumePending, retryFingerprint, splitPending, validatedRetryExpected} from '../src/domain/letterboxd-rated-admission.js';
 import {transportStop} from '../src/letterboxd-identity.js';
 
 const rated = (code, extra = {}) => ({code, name: extra.name || 'Invented', year: extra.year ?? 2001, inRatings: true, rating: extra.rating ?? 4, ...extra});
@@ -14,6 +14,7 @@ assert.equal(classifyRow(rated('Aa1'), accepted('Aa1', '55')).disposition, 'matc
 assert.equal(classifyRow(rated('Aa1'), accepted('Aa1', '55')).tmdb, '55');
 assert.equal(classifyRow(rated('Rm1'), {status: 'ambiguous', reason: 'multiple_targets'}).disposition, 'needs_review');
 assert.equal(classifyRow(rated('Ty1'), {status: 'candidate', method: 'title_year', reason: 'identity_unverified'}).reason, 'identity_unverified');
+assert.equal(classifyRow(rated('Tv1'), {status: 'accepted', tmdbScheme: 'tmdb_tv', tmdbId: '8'}).disposition, 'pending');
 assert.equal(classifyRow(rated('Tv1'), {status: 'accepted', tmdbScheme: 'tmdb_tv', tmdbId: '8'}).reason, 'tmdb_tv');
 assert.equal(classifyRow(rated('Old1'), accepted('Old1', '2'), {tmdb: '1'}).reason, 'historical_alias_conflict');
 assert.equal(classifyRow(rated('Old1'), accepted('Old1', '2'), {tmdb: '2'}).disposition, 'matched', 'the same historical movie id does not become a conflict');
@@ -142,8 +143,17 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
     assert.deepEqual([out.state, out.outcome, out.retryClass, out.admits], ['tmdb_unavailable', outcome, 'transport', false], label);
     for (const [key, value] of Object.entries(extra)) assert.equal(out[key], value, label + ' keeps ' + key);
   }
-  // a TV marker needs no document; unreadable pages are never admitted and never `tmdb_none`
-  assert.deepEqual([check(['900001'], ['tv'], undefined).state, check(['900001'], ['tv'], undefined).outcome], ['tmdb_tv', 'tmdb_not_movie']);
+  // a TV marker is `page_tv` until the TV document is fetched; unreadable pages are never admitted and never `tmdb_none`
+  assert.deepEqual([check(['900001'], ['tv'], undefined).state, check(['900001'], ['tv'], undefined).admits], ['page_tv', false]);
+  const tvDoc = {id: 900001, name: 'Invented Alpha', original_name: 'Invented Alpha', first_air_date: '2001-06-01'};
+  assert.deepEqual([check(['900001'], ['tv'], {detail: tvDoc}).state, check(['900001'], ['tv'], {detail: tvDoc}).admits, check(['900001'], ['tv'], {detail: tvDoc}).scheme], ['tmdb_tv_verified', true, 'tmdb_tv']);
+  assert.equal(tvDetailAgrees(tvDoc, '900001', 'Invented Alpha', 2001).ok, true);
+  assert.equal(tvDetailAgrees(movie, '900001', 'Invented Alpha', 2001).ok, false);
+  const emptyTv = '<html><body data-tmdb-type="movie" data-tmdb-id=""><a href="https://www.themoviedb.org/tv/61859">TMDB</a></body></html>';
+  const emptyEvidence = {kind: 'page', tmdbIds: [], tmdbTypes: ['movie'], title: 'The Night Manager', years: [2016]};
+  assert.deepEqual([pageTmdbObservation({html: emptyTv}, emptyEvidence).state, pageTmdbObservation({html: emptyTv}, emptyEvidence).tmdbId], ['page_tv', '61859']);
+  const night = {id: 61859, name: 'The Night Manager', original_name: 'The Night Manager', first_air_date: '2016-02-21'};
+  assert.deepEqual([tmdbCheckState({fetched: {html: emptyTv}, evidence: emptyEvidence, detail: {detail: night}}).state, tmdbCheckState({fetched: {html: emptyTv}, evidence: emptyEvidence, detail: {detail: night}}).admits], ['tmdb_tv_verified', true]);
   for (const [label, fetched, evidence] of [
     ['truncated body', {html: markup(['900001'], ['movie']).replace('</html>', '')}, evidenceOf(['900001'], ['movie'])],
     ['empty body', {html: ''}, evidenceOf(['900001'], ['movie'])],
@@ -181,7 +191,7 @@ assert.equal(validatedRetryExpected({candidates: retryRows}, ['103U'], {}).ok, f
   }
   assert.deepEqual([tmdbCheckState({fetched: {stop: 'upstream_cooldown', until: 7}}).until, tmdbCheckState({fetched: {stop: 'fetch_failed', network: true}}).network], [7, true]);
   // only the composed `tmdb_movie` admits, and no state is ever tmdb_none (the lid-only admission is a later delivery step)
-  assert.deepEqual(Object.entries(TMDB_STATES).filter(([, value]) => value.admits).map(([key]) => key), ['tmdb_movie']);
+  assert.deepEqual(Object.entries(TMDB_STATES).filter(([, value]) => value.admits).map(([key]) => key), ['tmdb_movie', 'tmdb_tv_verified']);
   assert.equal('tmdb_none' in TMDB_STATES, false);
 }
 

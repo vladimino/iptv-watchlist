@@ -46,14 +46,14 @@ const classes={
  'discovery.js|env.BUCKET.put|CATALOG_POSTER_NEGATIVES_KEY':{count:1,input:false,guard:LEASE},
  "discovery.js|saveJSON|epgGenerationKey(seenRunId,'programme.json')":{count:1,input:true,guard:/publishedPointer\(env\)|await fence\(\)/,note:'the D1 published programme is the projector input under D1 (PublishedEpg.authoritativeSnapshot); this is the R2 compatibility copy behind a D1 CAS or pointer check'},
  "discovery.js|saveJSON|'programme.json'":{count:1,input:true,guard:LEASE,note:'only without a published D1 pointer'},
- "discovery.js|saveJSON|'epg/discovery-status.json'":{count:5,input:false,guard:null},
+ "discovery.js|saveJSON|'epg/discovery-status.json'":{count:6,input:false,guard:null}, // AIR-743: the receipt-only pass during a stored retry writes the same status object
  "discovery.js|saveJSON|'epg/discovery-resolution.json'":{count:3,input:true,guard:LEASE,routed:'epg/discovery-resolution.json'},
  'discovery.js|saveJSON|manifestKey':{count:1,input:false,guard:LEASE},
  'discovery.js|env.BUCKET.put|CONTINUATION_DIAGNOSTICS_KEY':{count:1,input:false,guard:null},
  'discovery.js|env.BUCKET.put|CONTINUATION_KEY':{count:1,input:false,guard:null,note:'lease-free in R2 mode; in D1 mode routed through DiscoveryAuthority.writeContinuation with windowHeldGuard'},
  'discovery.js|saveJSON|CONTINUATION_KEY':{count:1,input:false,guard:null},
- // ADR 0118: the ledger of Discovery report-failure notices (events/discovery-report-faults.json): an Events Log delivery buffer in its own key and its own etag, never read by the projector.
- 'discovery-workflow.js|env.BUCKET.put|state.key||DISCOVERY_REPORT_FAULT_KEY':{count:1,input:false,guard:null,note:'AIR-595: the two bounded ledgers of Events Log notices (events/discovery-report-faults.json and -v2.json); not a projector input'},
+ // AIR-798: leftover Discovery report-fault ledgers (events/discovery-report-faults{,-v2,-v3}.json) are evidence; Worker scheduled close does not write them. The remaining put is the dormant operator drain, never a projector input.
+ 'discovery-workflow.js|env.BUCKET.put|state.key||DISCOVERY_REPORT_FAULT_KEY':{count:1,input:false,guard:null,note:'AIR-798: dormant operator drain of leftover Events Log notices (events/discovery-report-faults.json, -v2.json, -v3.json); not a projector input'},
  'discovery-workflow.js|env.BUCKET.put|DISCOVERY_WORKFLOW_STATE_KEY':{count:1,input:false,guard:null,note:'routed through DiscoveryAuthority.writeWorkflow with windowHeldGuard in D1 mode'},
  'admin/discovery-recovery.js|env.BUCKET.put|drActionKey(idempotencyKey)':{count:1,input:false,guard:null},
  'admin/discovery-recovery.js|env.BUCKET.put|DiscoveryIndex.observationIndexManifestKey(run)':{count:1,input:false,guard:null},

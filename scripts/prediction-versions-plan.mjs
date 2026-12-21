@@ -7,7 +7,7 @@ import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {ExportError,verifySnapshot} from './migration-export.mjs';
-import {loadDomainRules} from './offline-import.mjs';
+import {loadDomainRules} from './domain-rules.mjs';
 
 const BUNDLE=/^enrichment\/films\/([^/]+)\/predictions\.json$/;
 const sha256=text=>createHash('sha256').update(Buffer.from(text,'utf8')).digest('hex');

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import assert from 'node:assert/strict';
 import {scoped as scopedAvailability} from '../scripts/bundle-scope.mjs';
-const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n';
+const AVAILABILITY_LIB=scopedAvailability('src/domain/film-availability.js','FilmAvailability')+'\n'+scopedAvailability('src/domain/film-search.js','FilmSearch')+'\n';
 
 const source=AVAILABILITY_LIB+fs.readFileSync('public/return-home.js','utf8')+fs.readFileSync('public/app.js','utf8').replace(/init\(\);\s*$/,'');
 const hour=3600000;
@@ -35,20 +35,34 @@ const live=vm.createContext({
   querySelectorAll(){return [];},
   addEventListener(){},
  },
- fetch(url,options){fetches.push({url:String(url),method:options?.method||'GET'});throw new Error('film page render must not fetch');},
+ fetch(url,options){
+  const text=String(url);fetches.push({url:text,method:options?.method||'GET'});
+  if(text.includes('/api/catalog/film-id/')){
+   const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+   if(segment==='missing')return Promise.resolve({ok:false,status:404,json:async()=>({contract:'film-detail/1',verdict:'absent'}),headers:{get(){return null;}}});
+   const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
+   const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
+   return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
+  }
+  throw new Error('film page render must not fetch');
+ },
 });
 vm.runInContext(source,live);
 const run=code=>vm.runInContext(code,live);
 run(`viewClock=${clock};CUTOFF=${clock};WINDOW_START=${clock-72*hour};WINDOW_END=${clock+24*hour};report={window:{from:${clock-72*hour},to:${clock+24*hour}},updatedAt:'2026-10-24T12:00:00Z',people:{directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'}]}};urlReady=true`);
 const show=(offset,channel,duration=2)=>({channel,start:clock+offset*hour,end:clock+(offset+duration)*hour});
 const full={id:'heat-1995',title:'Жара',original:'Heat',year:1995,runtime:170.4,genres:['Драма','Криминал'],poster:'https://image.example/heat.jpg',url:'https://letterboxd.com/film/heat-1995/',synopsis:'Полный синопсис без сокращения.',directors:[{id:'d1',name:'Манн'}],actors:[{id:'a1',name:'Де Ниро'},{id:'a2',name:'Пакчино'}],shows:[show(-80,'Старый'),show(-72,'Граница'),show(-2,'Архив'),show(3,'Премьера'),show(5,'Вечер')],catalogOnly:false};
-const catalog={id:'tmdb_42',title:'Убежище',original:'Refuge',year:2023,runtime:90,genres:['Триллер'],directors:[],actors:[],shows:[show(-70,'Ночной')],catalogOnly:true,synopsis:''};
+const catalog={id:'tmdb_42',tmdbId:'42',canonicalIdentity:'tmdb:42',title:'Убежище',original:'Refuge',year:2023,runtime:90,genres:['Триллер'],directors:[],actors:[],shows:[show(-70,'Ночной')],catalogOnly:true,synopsis:''};
 const partial={id:'bare',title:'Без данных',original:'Без данных',genres:[],directors:[],actors:[],shows:[]};
 live.full=full;live.catalog=catalog;live.partial=partial;
 run(`films=[full,catalog,partial];enrichment={films:{'heat-1995':{actualRating:4.5,fingerprint:{plotMechanics:['heist','heist','nope'],moodIds:['tense','missing'],execution:{pace:'fast',plot_engine:'strong',opposition_competence:'not_applicable',stakes:'unknown',action_readability:'strong'}},prediction:{predictedRating:4.2,probability4Plus:0.66,confidence:'high',matchSignals:['Сильный сюжет','Расследование','<b>план</b>','Лишний фактор'],mainRisk:'Темп <может> просесть',stale:false}},'tmdb_42':{prediction:{predictedRating:3.5,probability4Plus:0.4,confidence:'low',stale:true}}}};startedIds=new Set(['heat-1995']);filmScreen='heat-1995'`);
 const storedPrediction=run('JSON.stringify(enrichment.films["heat-1995"].prediction)');
 run('renderFilmShell()');
-assert.equal(fetches.length,0,'rendering the film page does not fetch');
+await new Promise(resolve=>setImmediate(resolve));
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(fetches.length,1,'the film page asks the typed detail read');
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/heat-1995/);
+fetches.length=0;
 const poster=query('#film-poster').innerHTML;
 const score=query('#film-screen-score').innerHTML;
 const synopsis=query('#film-screen-synopsis').innerHTML;
@@ -127,6 +141,8 @@ const rows=[...list.matchAll(/datetime="([^"]+)"/g)].map(match=>match[1]);
 assert.deepEqual(rows,[...rows].sort(),'the full list stays in start order');
 
 run(`filmScreen='tmdb_42';renderFilmShell()`);
+await new Promise(resolve=>setImmediate(resolve));
+await new Promise(resolve=>setImmediate(resolve));
 assert.equal(query('#film-screen-title').textContent,'Убежище');
 assert.equal(query('#film-screen-status').textContent,'Только в каталоге');
 assert.match(query('#film-screen-score').innerHTML,/ожидает пересчёта/);
@@ -138,9 +154,12 @@ assert.match(query('#film-screen-availability').innerHTML,/Последний ш
 assert.doesNotMatch(query('#film-screen-availability').innerHTML,/Осталось показов/);
 assert.equal((query('#film-screen-availability').innerHTML.match(/data-channel=/g)||[]).length,1,'one show, one line');
 assert.match(query('#film-poster').innerHTML,/no-poster/);
-assert.equal(fetches.length,0);
+assert.equal(fetches.filter(entry=>entry.url.includes('/api/catalog/film-id/tmdb_42')).length,1);
+fetches.length=0;
 
 run(`filmScreen='bare';renderFilmShell()`);
+await new Promise(resolve=>setImmediate(resolve));
+await new Promise(resolve=>setImmediate(resolve));
 assert.equal(query('#film-screen-title').textContent,'Без данных');
 assert.match(query('#film-screen-synopsis').innerHTML,/Синопсис не сохранён/);
 assert.match(query('#film-screen-credits').innerHTML,/не указаны/);
@@ -152,9 +171,15 @@ assert.match(query('#film-screen-score').innerHTML,/Оценка Letterboxd не
 assert.match(query('#film-screen-availability').innerHTML,/Нет показов в текущем окне/);
 assert.match(query('#film-screen-availability').innerHTML,/>Недоступно<\/span>/);
 assert.equal(query('#film-screen-original').textContent,'');
-assert.equal(fetches.length,0);
+assert.equal(fetches.filter(entry=>entry.url.includes('/api/catalog/film-id/bare')).length,1);
+fetches.length=0;
 
 run(`filmScreen='missing';renderFilmShell()`);
+await new Promise(resolve=>setImmediate(resolve));
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(fetches.length,1);
+assert.match(fetches[0].url,/\/api\/catalog\/film-id\/missing/);
+fetches.length=0;
 assert.equal(query('#film-screen-title').textContent,'Фильм не найден');
 assert.equal(query('#film-screen-score').innerHTML,'');
 assert.equal(query('#film-screen-availability').innerHTML,'');
@@ -178,6 +203,8 @@ assert.equal(run(`state.channels.has('Премьера')`),true);
 const liveNow={id:'live-1',title:'Прямой эфир',original:'Live',year:2024,runtime:100,genres:['Драма'],directors:[],actors:[],shows:[{channel:'Эфир',start:clock-hour,end:clock+hour},{channel:'Повтор',start:clock+4*hour,end:clock+6*hour}]};
 live.liveNow=liveNow;
 run(`films.push(liveNow);filmScreen='live-1';renderFilmShell()`);
+await new Promise(resolve=>setImmediate(resolve));
+await new Promise(resolve=>setImmediate(resolve));
 const onAir=query('#film-screen-availability').innerHTML;
 assert.doesNotMatch(onAir,/Сейчас в эфире|Следующий показ|Ближайший показ|film-callouts/,'no nearest panel');
 assert.match(onAir,/data-availability="soon"/,'a show on air with no archive is only soon');
@@ -215,6 +242,16 @@ assert.equal(run(`startedIds.has('heat-1995')`),true);
 assert.equal(focused.at(-1),'#film-screen [data-started-id="heat-1995"]');
 live.fetch=async()=>({ok:false,status:500,json:async()=>({})});
 await run(`toggleStarted('heat-1995')`);
+live.fetch=(url,options)=>{
+ const text=String(url);
+ if(text.includes('/api/catalog/film-id/')){
+  const segment=decodeURIComponent(text.split('/film-id/')[1]||'');
+  const movie=/^tmdb_([1-9]\d{0,11})$/.exec(segment);
+  const body=movie?{contract:'film-detail/1',verdict:'found',filmId:'film:tmdb:'+movie[1],requested:{scheme:'tmdb_movie',value:movie[1]},display:{state:'resolved',title:{value:''}},claims:[{scheme:'tmdb',value:movie[1]}]}:{contract:'film-detail/1',verdict:'found',filmId:'film:'+segment,requested:{scheme:'letterboxd_lid',value:segment},display:{state:'resolved',title:{value:''}},claims:[{scheme:'letterboxd',value:segment}]};
+  return Promise.resolve({ok:true,status:200,json:async()=>body,headers:{get(){return null;}}});
+ }
+ return Promise.resolve({ok:false,status:500,json:async()=>({})});
+};
 assert.equal(run(`startedIds.has('heat-1995')`),true,'a failed save does not change the started mark');
 assert.match(query('#film-screen-actions').innerHTML,/aria-pressed="true"/);
 assert.doesNotMatch(query('#film-screen-actions').innerHTML,/\sdisabled/);
@@ -299,10 +336,11 @@ window.history.back();
 assert.equal(new URL(window.location.href).pathname,'/film/heat-1995');
 run(`enrichment.films.partialfp={fingerprint:{plotMechanics:['rescue'],moodIds:[],execution:{pace:'unknown',opposition_competence:'not_applicable'}}}`);
 run(`films.push({id:'partialfp',title:'Часть',original:'Часть',genres:[],directors:[],actors:[],shows:[]});filmScreen='partialfp';renderFilmShell()`);
+for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
 const partialTraits=query('#film-screen-fingerprint').innerHTML;
 assert.match(partialTraits,/Спасение/);
 assert.doesNotMatch(partialTraits,/Настроение|Исполнение|unknown|not_applicable|film-execution/);
-assert.equal(fetches.length,0);
+fetches.length=0;
 const other={id:'other-1',title:'Другой',original:'Other',year:2001,genres:[],directors:[],actors:[],shows:[]};
 const twinA={id:'twin-a',title:'Жара',original:'Heat A',year:1995,genres:[],directors:[],actors:[],shows:[]};
 const twinB={id:'twin-b',title:'Жара',original:'Heat B',year:2013,genres:[],directors:[],actors:[],shows:[]};
@@ -332,6 +370,7 @@ run(`films.push({id:'weak-film',title:'Слабее',original:'Weaker',year:2002
 run(`enrichment.films['weak-film']={fingerprint:{plotMechanics:['heist'],moodIds:[],execution:{plot_engine:'weak',pace:'fast',stakes:'low',plan_counterplan_strength:'none'}}}`);
 run(`enrichment.films['strong-film']={fingerprint:{plotMechanics:['heist'],moodIds:[],execution:{plot_engine:'strong',pace:'slow',stakes:'high',plan_counterplan_strength:'strong'}}}`);
 run(`filmScreen='weak-film';filmCompareId='strong-film';renderFilmShell()`);
+for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
 const weaker=query('#film-compare-result').innerHTML;
 const engineRow=weaker.slice(weaker.indexOf('<th scope="row">Сюжетный двигатель</th>'),weaker.indexOf('</tr>',weaker.indexOf('<th scope="row">Сюжетный двигатель</th>')));
 assert.match(engineRow,/Слабый<small class="film-compare-rank is-worse">хуже<\/small>[\s\S]*Сильный<small class="film-compare-rank is-better">лучше<\/small>/);
@@ -404,12 +443,19 @@ assert.match(html,/id="film-screen-identity" hidden/);
 const filmMarkup=html.slice(html.indexOf('id="film-screen"'),html.indexOf('class="search-panel"'));
 assert.doesNotMatch(filmMarkup,/search-scope|Названия|Люди|Сюжет/);
 run(`catalogFilmReads.set('77',{state:'found',film:{id:'tmdb_77',tmdbId:'77',canonicalIdentity:'tmdb:77',title:'Неизвестно',directors:[],actors:[],ratingUnknown:true,predictionUnknown:true,showsUnknown:true,aggregate:{personal:{status:'unknown'},predictions:{status:'partial'},availability:{status:'unknown'}}},programmeRunId:null,at:Date.now()});films=[];findsSource.films=[];programmeReady=true;filmScreen='tmdb_77';renderFilmShell()`);
+for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
 assert.match(query('#film-screen-score').innerHTML,/Оценка неизвестна/);
 assert.match(query('#film-screen-score').innerHTML,/Прогноз неизвестен/);
 assert.match(query('#film-screen-availability').innerHTML,/Показы неизвестны/);
 assert.doesNotMatch(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/);
 run(`catalogFilmReads.set('78',{state:'found',film:{id:'tmdb_78',tmdbId:'78',canonicalIdentity:'tmdb:78',title:'Конфликт прогноза',directors:[],actors:[],actualRating:null,watched:false,predictionUnknown:true,aggregate:{personal:{status:'present',fields:{watched:{status:'present',value:false},rating:{status:'absent'}}},predictions:{status:'present',current:[{storageId:'l5',predictedRating:4.2,display:{probability4Plus:0.8}},{storageId:'tmdb_78',predictedRating:4.2,display:{probability4Plus:0.1}}]}}},programmeRunId:null,at:Date.now()});films=[];findsSource.films=[];programmeReady=true;filmScreen='tmdb_78';renderFilmShell()`);
+for(let i=0;i<4;i++)await new Promise(resolve=>setImmediate(resolve));
 assert.match(query('#film-screen-score').innerHTML,/Оценка Letterboxd не сохранена/);
 assert.match(query('#film-screen-score').innerHTML,/Прогноз неизвестен/);
 assert.doesNotMatch(query('#film-screen-score').innerHTML,/Прогноз ещё не готов/);
+run(`films=[];findsSource.films=[];programmeReady=true;catalogFilmReads.clear();typedFilmReads.set('1Irc',{state:'found',body:{contract:'film-detail/1',verdict:'found',filmId:'film:1Irc',requested:{scheme:'letterboxd_lid',value:'1Irc'},display:{state:'resolved',title:{value:'Приключения Тинтина: Тайна «Единорога»'}},sections:{metadata:{state:'resolved',year:2011,runtime:107,genres:['Приключения'],url:'https://letterboxd.com/film/the-adventures-of-tintin/',originalTitle:'The Adventures of Tintin',poster:'https://image.example/tintin.jpg',synopsis:'Репортёр и его пёс.'},credits:{state:'resolved',people:[]}}},token:null,refreshing:false,at:Date.now()});filmScreen='1Irc';renderFilmShell()`);
+assert.equal(query('#film-screen-title').textContent,'Приключения Тинтина: Тайна «Единорога»');
+assert.match(query('#film-poster').innerHTML,/src="https:\/\/image\.example\/tintin\.jpg"/);
+assert.match(query('#film-screen-synopsis').innerHTML,/Репортёр и его пёс/);
+assert.match(query('#film-screen-meta').textContent,/2011 · 107 мин/);
 console.log('Film page: metadata, scores, full showings, partial data and no render fetch passed');

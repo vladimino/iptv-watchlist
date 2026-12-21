@@ -403,8 +403,10 @@ function adminBindFilmMetadata(host) {
   // a command held for THIS Film survives a re-render of the detail: show it again; this READS only and never sends
   if (mine()) { section.open = true; say(flying() ? 'Команда ещё отправляется.' : 'Команда с неизвестным исходом сохранена. Её можно повторить или отменить.'); run(() => load(null)); }
 }
-function adminFilmMetadataSection(record) {
+// `canonicalId` is the proven canonical Film of the card (the D1 `film.id` the metadata API requires). Without it (the snapshot page) the record id is used as before.
+function adminFilmMetadataSection(record, canonicalId) {
   if (!record || !record.id) return '';
+  const filmId = typeof canonicalId === 'string' && canonicalId ? canonicalId : record.id;
   const label = record.preferred || record.original || record.originalTitle || record.id;
-  return `<details class="admin-meta" data-film-metadata data-film-id="${adminMetaEsc(record.id)}" data-film-label="${adminMetaEsc(label)}"><summary>Происхождение метаданных</summary><div class="admin-meta-status" data-meta-result role="status" tabindex="-1"></div><div class="admin-meta-status" data-meta-reading role="status"></div><div data-meta-pending></div><div data-meta-body><p class="muted">Раздел читает данные при открытии. Запись выполняется только по кнопке.</p></div></details>`;
+  return `<details class="admin-meta" data-film-metadata data-film-id="${adminMetaEsc(filmId)}" data-film-label="${adminMetaEsc(label)}"><summary>Происхождение метаданных</summary><div class="admin-meta-status" data-meta-result role="status" tabindex="-1"></div><div class="admin-meta-status" data-meta-reading role="status"></div><div data-meta-pending></div><div data-meta-body><p class="muted">Раздел читает данные при открытии. Запись выполняется только по кнопке.</p></div></details>`;
 }

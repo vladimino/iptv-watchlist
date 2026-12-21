@@ -184,7 +184,11 @@ export function evaluateDiscovery(facts, now, previous = null) {
 }
 
 // ---- Ratings: the orchestration read model already derives health from the run record and the Madrid 17:00 schedule.
-export function evaluateRatings(model, now) {
+// AIR-951 / ADR 0186: while Letterboxd Sync is the readable `cloudflare` authority, the legacy Ratings orchestration (daily 17:00 due time, two-hour grace, another run key) is not a
+// health source: its `healthy` could contradict a blocked Diary slot, and its absence of an incident is no recovery. The legacy keys it could have opened are listed so a persisted one is retired silently.
+export const LEGACY_RATINGS_KEYS = ['ratings_stalled', 'ratings_quarantined', 'ratings_failed_permanent', 'ratings_unreadable', 'ratings_switch_open', 'ratings_resource_limit'];
+export const ratingsSuperseded = letterboxd => !!letterboxd && !letterboxd.error && letterboxd.mode === 'cloudflare';
+export function evaluateRatings(model, now, opts = {}) {
   if (!model || model.error) return unreadable('ratings', 'Ratings');
   const issues = [];
   const health = model.health;
@@ -206,7 +210,34 @@ export function evaluateRatings(model, now) {
 
 // ---- Letterboxd Sync (ADR 0186): the slot read model derives health; the stream exists only while the executor is `switching` or `cloudflare` (facts are supplied by the monitor then), so a dormant
 // executor adds nothing. A slot or Watchlist problem is actionable; a pending Event backlog is actionable only when it has grown past one day of slots.
-export function evaluateLetterboxd(model, now) {
+// AIR-951: an open Letterboxd SOURCE incident is carried through every snapshot that is not affirmative evidence: a read error, `switching`, an unknown, `rate_limited` or incomplete outcome, a slot that failed for both sources
+// (which suppresses the per-source issue) or a stale success. It recovers only on a validated success of its own source newer than the incident's first observation (Ratings `finished`/`noop`, Watchlist `committed`/`no_change`)
+// in the readable `cloudflare` mode. `open` is the existing alert state of those keys (`firstSeenAt`, `critical`); no new store.
+const LETTERBOXD_CARRIED = [
+  {key: 'letterboxd_ratings_failed', source: 'ratings', label: 'Ratings', ok: ['finished', 'noop']},
+  {key: 'letterboxd_ratings_unvalidated', source: 'ratings', label: 'Ratings', ok: ['finished', 'noop']},
+  {key: 'letterboxd_watchlist_failed', source: 'watchlist', label: 'the Watchlist', ok: ['committed', 'no_change']},
+  // The 24 h Watchlist freshness incident clears only on a PROVEN fresh success: `stale: false` alone is not proof (the read model sets it when the Watchlist evidence is unreadable).
+  {key: 'letterboxd_watchlist_stale', source: 'watchlist', label: 'the Watchlist', fresh: true},
+];
+export const LETTERBOXD_CARRIED_KEYS = LETTERBOXD_CARRIED.map(rule => rule.key);
+export function evaluateLetterboxd(model, now, open = {}) {
+  return carryOpenLetterboxd(evaluateLetterboxdNow(model, now), model, open);
+}
+function carryOpenLetterboxd(result, model, open = {}) {
+  for (const rule of LETTERBOXD_CARRIED) {
+    const was = open?.[rule.key];
+    if (!was || result.issues.some(item => item.key === rule.key)) continue;
+    const source = model && !model.error && model.mode === 'cloudflare' ? model.sources?.[rule.source] : null;
+    const since = time(was.firstSeenAt), success = time(source?.lastSuccessAt);
+    const proven = success !== null && (since === null || success > since);
+    if (source && proven && (rule.fresh ? source.stale === false && source.evidence === 'snapshot' : rule.ok.includes(source.lastOutcome))) continue;
+    result.issues.push(issue(rule.key, 'degraded', 'letterboxd', 'Letterboxd ' + rule.label + (rule.fresh ? ' has not been confirmed fresh since the last stale reading' : ' has not been confirmed recovered since the last failure'), metrics({held: 'recovery_unconfirmed', outcome: source?.lastOutcome ?? null})));
+    if (STATE_RANK[result.state] < STATE_RANK.degraded) result.state = 'degraded';
+  }
+  return result;
+}
+function evaluateLetterboxdNow(model, now) {
   if (!model || model.error) return unreadable('letterboxd', 'Letterboxd Sync');
   const issues = [];
   const health = model.health;
@@ -216,13 +247,15 @@ export function evaluateLetterboxd(model, now) {
   else if (health === 'stalled') { state = 'degraded'; issues.push(issue('letterboxd_slot_stalled', 'degraded', 'letterboxd', 'A Letterboxd slot stayed open after its window ended', metrics({slot: model.slot?.key ?? null}))); }
   else if (health === 'missed') { state = 'degraded'; issues.push(issue('letterboxd_slot_missed', 'degraded', 'letterboxd', 'A Letterboxd slot was missed and recorded without a run', metrics({slot: model.slot?.key ?? null}))); }
   else if (health === 'failed') { state = 'degraded'; issues.push(issue('letterboxd_slots_failed', 'degraded', 'letterboxd', 'The last Letterboxd slot failed for both sources', metrics({slot: model.slot?.key ?? null}))); }
+  else if (health === 'degraded') { state = 'degraded'; }
   else if (health === 'quarantined') { state = 'degraded'; issues.push(critical('letterboxd_quarantined', 'letterboxd', 'Letterboxd Sync is quarantined' + (model.quarantine?.reason ? ' (' + model.quarantine.reason + ')' : ''), metrics({reason: model.quarantine?.reason ?? null}))); }
   else if (health === 'unreadable') { state = 'degraded'; issues.push(issue('letterboxd_unreadable', 'degraded', 'letterboxd', 'The Letterboxd Sync read model could not be read')); }
   if (model.sources?.watchlist?.stale) { if (STATE_RANK[state] < STATE_RANK.degraded) state = 'degraded'; issues.push(issue('letterboxd_watchlist_stale', 'degraded', 'letterboxd', model.sources.watchlist.warning === 'watchlist_never_succeeded' ? 'No complete Watchlist scan has succeeded since the executor started' : 'No complete Watchlist scan has succeeded for 24 hours', metrics({detail: model.sources.watchlist.warning === 'watchlist_never_succeeded' ? 'watchlist_never_succeeded' : 'watchlist_stale_24h'}))); }
   // Each source has its own signal: one update can fail while the other succeeds (the approved contract), and neither outcome hides or rewrites the other's confirmed success. A rate limit is "not now" and never alerts.
   const sourceIssue = (key, label, outcome) => {
-    if (['error', 'blocked', 'interrupted', 'unavailable', 'incomplete', 'disabled'].includes(outcome)) { if (STATE_RANK[state] < STATE_RANK.degraded) state = 'degraded'; issues.push(issue(key + '_failed', 'degraded', 'letterboxd', 'The last Letterboxd slot did not update ' + label + ' (' + outcome + ')', metrics({outcome, slot: model.slot?.key ?? null}))); }
+    if (['error', 'blocked', 'interrupted', 'unavailable', 'incomplete', 'disabled', 'deferred'].includes(outcome)) { if (STATE_RANK[state] < STATE_RANK.degraded) state = 'degraded'; issues.push(issue(key + '_failed', 'degraded', 'letterboxd', 'The last Letterboxd slot did not update ' + label + ' (' + outcome + ')', metrics({outcome, slot: model.slot?.key ?? null}))); }
     else if (outcome === 'rate_limited') { if (STATE_RANK[state] < STATE_RANK.delayed) state = 'delayed'; issues.push(issue(key + '_rate_limited', 'delayed', 'letterboxd', label + ' was rate limited in the last Letterboxd slot')); }
+    else if (key === 'letterboxd_ratings' && outcome === 'unknown') { if (STATE_RANK[state] < STATE_RANK.degraded) state = 'degraded'; issues.push(issue('letterboxd_ratings_unvalidated', 'degraded', 'letterboxd', 'The last Letterboxd Ratings receipt could not be validated', metrics({outcome, slot: model.slot?.key ?? null}))); }
   };
   if (health !== 'failed') { sourceIssue('letterboxd_ratings', 'Ratings', model.sources?.ratings?.lastOutcome); sourceIssue('letterboxd_watchlist', 'the Watchlist', model.sources?.watchlist?.lastOutcome); }
   // AIR-599 / ADR 0207 decision 4b: the shared Letterboxd check (Diary and Watchlist callers). Three conditions: no answered check for 24 h while ids are due, a ledger row pending longer than 14 days,
@@ -425,7 +458,7 @@ export function canonicalProducerFacts({held = false, read = null, previous = nu
   const coverage = knownCount(read.liveCoverage);
   const repairRaw = read.repair && typeof read.repair === 'object' ? read.repair : null;
   // 64 is CHAIN_EPOCH_CAP in canonical-producer-fence.js. This module is scoped with no imports, so the number is repeated and the events test pins them together.
-  const repairDerived = repairRaw ? deriveRepairState({open: repairRaw.open, epoch: chain?.owner_epoch, oldestAt: repairRaw.oldest, lastSettleAt: repairRaw.settled, now, epochCap: 64}) : null;
+  const repairDerived = repairRaw ? deriveRepairState({open: repairRaw.open, epoch: chain?.owner_epoch, oldestAt: repairRaw.oldest, lastSettleAt: repairRaw.settled, now, epochCap: chain?.ledger_schema === 'new' ? null : 64}) : null;
   const phaseA = repairRaw ? knownCount(repairRaw.phaseA) : null;
   const openCount = repairRaw ? knownCount(repairRaw.open) : null;
   const repair = repairDerived ? {...repairDerived, phaseA, phaseB: phaseA === null || openCount === null ? null : Math.max(0, openCount - phaseA)} : {open: null, state: null, phaseA: null, phaseB: null};
@@ -539,9 +572,18 @@ export function evaluateCatalogEnrichment(facts, now) {
     issues.push(issue('catalog_enrichment_run_abandoned', 'degraded', 'catalog_enrichment', 'The Catalog Enrichment run ' + (facts.run?.instance || '') + ' was abandoned: no drainer lease and no movement for ' + (recordAt === null ? 'an unknown time' : hours(now - recordAt) + ' h'), {metrics: {phase: facts.run?.phase ?? null}}));
   }
   // 2. Due work that is not progressing: runnable Films (their retry has passed, scope enabled, not blocked) while no run committed a unit for the one existing producer no-progress window.
-  const oldest = time(facts.due?.oldestDueSince), progress = time(facts.progressAt);
-  if (typed.due > 0 && oldest !== null && now - oldest > THRESHOLDS.producerNoProgressMs && (progress === null || now - progress > THRESHOLDS.producerNoProgressMs)) {
-    issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', typed.due + ' Film(s) have due Catalog Enrichment work and no unit was committed for ' + hours(progress === null ? now - oldest : now - progress) + ' h', {metrics: {due: typed.due}}));
+  // AIR-811: the owed work is the drainer's own eligibility (`facts.work`): runnable signals, merged-away `present` rows and a due catch-up page count beside the due Films, so work without a Film state is not invisible. An age comes
+  // from the oldest of the due Films, the signals and the catch-up pass; merged-away rows have none, so the last run record stands in. No new clock: nothing here is stored by the Monitor.
+  const ownedExtra = (facts.work?.signals ?? 0) + (facts.work?.moot ?? 0) + (facts.work?.catchup ? 1 : 0);
+  const owed = typed.due + ownedExtra;
+  const ages = [time(facts.due?.oldestDueSince), time(facts.work?.oldestAt), ownedExtra > 0 && typed.due === 0 ? time(facts.run?.at) : null].filter(value => value !== null);
+  const oldest = ages.length ? Math.min(...ages) : null, progress = time(facts.progressAt);
+  if (owed > 0 && oldest !== null && now - oldest > THRESHOLDS.producerNoProgressMs && (progress === null || now - progress > THRESHOLDS.producerNoProgressMs)) {
+    issues.push(issue('catalog_enrichment_no_progress', 'degraded', 'catalog_enrichment', (typed.due > 0 ? typed.due + ' Film(s) have' : 'Runnable work (' + ownedExtra + ' signal, merged-away or catch-up item(s)) has') + ' due Catalog Enrichment work and no unit was committed for ' + hours(progress === null ? now - oldest : now - progress) + ' h', {metrics: {due: typed.due, work: ownedExtra}}));
+  }
+  // AIR-811: an unknown capability (a partial staged schema or an unreadable control) is reported, never read as healthy or as the old behaviour: nothing runs while it lasts.
+  if (facts.universal && (facts.universal.schema === 'malformed' || facts.universal.schema === 'unavailable')) {
+    issues.push(issue('catalog_enrichment_capability_unknown', 'degraded', 'catalog_enrichment', 'The Catalog Enrichment universal schema is ' + facts.universal.schema + ': the drainer takes no work until it is repaired or rolled back', {metrics: {schema: facts.universal.schema}}));
   }
   // 3. An upstream source with a transport streak for 24 h while work is due: one issue per source, so the counts are source-specific.
   for (const [source, streak] of Object.entries(facts.transport || {})) {
@@ -563,21 +605,80 @@ export function evaluateCatalogEnrichment(facts, now) {
   return out(issues.length ? 'degraded' : (typed.due > 0 ? 'waiting' : 'healthy'), issues.length ? 'attention' : (facts.run?.phase === 'parked' ? 'parked' : 'current'), issues, {...typed, run: facts.run?.phase ?? null, owner, repair: facts.repair || [], transport: facts.transport || {}});
 }
 
+// ---- Person Enrichment (AIR-981 U3). Judged ONLY from the shared status read model (`PersonEnrichmentStatus.readPersonEnrichmentStatus`, the same facts as Events and the footer); nothing is re-derived here. Mapping:
+//   disabled, not_activated (production default: no person scope)  -> waiting, no issue
+//   active, idle, bootstrapping                                    -> healthy, no issue
+//   waiting_film (normal lease, Film slot/hold)                    -> waiting, no issue (an honest wait is never an alert; a Film lane wedged while holding the lease is the Film stream's to catch)
+//   paused (owner control)                                         -> delayed, no issue
+//   stale                                                          -> delayed (visible warning), no issue
+//   stuck                                                          -> degraded, `person_enrichment_stuck` (ordinary: confirmed on the second snapshot)
+//   failing (all remaining work backed off after failures)         -> degraded, `person_enrichment_failing` (ordinary)
+//   unknown / schema_missing (pre-0065 schema)                     -> waiting, no issue (neutral, like the Film stream's missing schema)
+//   unknown / shared_lane_unreadable                               -> delayed, no issue (`catalog_enrichment_unreadable` already alerts for the same cause)
+//   unknown, any other reason, or an unreadable read               -> degraded, `person_enrichment_unreadable` with the typed reason (every stream: unreadable facts are never green and alert after two snapshots)
+export function evaluatePersonEnrichment(facts, now) {
+  const out = (state, status, issues, extra = {}) => ({stream: 'person_enrichment', state, issues, facts: {status, ...extra}});
+  if (!facts || facts.error || typeof facts.state !== 'string') return unreadable('person_enrichment', 'Person Enrichment');
+  const code = String(facts.reasonCode || '').replace(/[^a-z_]/g, '').slice(0, 40);
+  const typed = {reason: code || null, nameBacklog: facts.names?.backlog ?? null, portraitBacklog: facts.portraits?.backlog ?? null, capped: facts.bounds?.capped === true, lastProgressAt: facts.lastProgressAt ?? null, oldestDueAt: facts.oldestDueAt ?? null, nextRetryAt: facts.nextRetryAt ?? null, inbox: facts.inbox?.pending ?? null};
+  switch (facts.state) {
+    case 'disabled': case 'not_activated': return out('waiting', facts.state, [], typed);
+    case 'active': case 'idle': case 'bootstrapping': return out('healthy', facts.state, [], typed);
+    case 'waiting_film': return out('waiting', 'waiting_film', [], typed);
+    case 'paused': return out('delayed', 'paused', [], typed);
+    case 'stale': return out('delayed', 'stale', [], typed);
+    case 'stuck': return out('degraded', 'stuck', [issue('person_enrichment_stuck', 'degraded', 'person_enrichment', 'Person Enrichment has due work, a free lease and no Person progress (' + code + ')', metrics({reason: code, nameBacklog: typed.nameBacklog, portraitBacklog: typed.portraitBacklog, lastProgressAt: typed.lastProgressAt, oldestDueAt: typed.oldestDueAt}))], typed);
+    case 'failing': return out('degraded', 'failing', [issue('person_enrichment_failing', 'degraded', 'person_enrichment', 'All remaining Person Enrichment work is backed off after failures', metrics({reason: code, nameFailing: facts.names?.failing ?? null, portraitFailing: facts.portraits?.failing ?? null, nextRetryAt: typed.nextRetryAt}))], typed);
+    case 'unknown':
+      if (code === 'schema_missing') return out('waiting', 'schema_missing', [], typed);
+      if (code === 'shared_lane_unreadable') return out('delayed', 'unknown', [], typed);
+      return out('degraded', 'unknown', [issue('person_enrichment_unreadable', 'degraded', 'person_enrichment', 'The Person Enrichment status could not be confirmed (' + (code || 'unknown') + ')', metrics({reason: code}))], typed);
+    default: return unreadable('person_enrichment', 'Person Enrichment');
+  }
+}
+
 // All four streams (plus catalog posters, Letterboxd Sync and the canonical Producer when their facts are supplied) and the overall state. A stream that is `delayed` or `waiting` is recorded but never alerts.
 export function evaluateAll(facts, previous, now, helpers) {
+  // The last CONFIRMED selection is kept through uncertainty (absent facts, an unreadable model, `switching`): the persisted monitor document says the daily evaluator was superseded, and only a confirmed `external` ends that.
+  const lastConfirmed = previous?.legacy?.ratings?.supersededBy === 'letterboxd_sync';
+  const confirmedNow = ratingsSuperseded(facts.letterboxd);
+  const externalNow = facts.letterboxdExternal === true || facts.letterboxd?.mode === 'external';
+  const superseded = confirmedNow || (lastConfirmed && !externalNow);
+  // A CONFIRMED `external` selection (the collector hands `letterboxdExternal: true`, and no `letterboxd` stream fact) differs from missing or unreadable facts (undefined, an error, `switching`): only the first retires the Letterboxd incidents.
+  const external = facts.letterboxdExternal === true || facts.letterboxd?.mode === 'external';
+  const authorityUnconfirmed = facts.letterboxd !== undefined && facts.letterboxd !== null && !superseded && !external && !lastConfirmed;
+  const openAlerts = previous?.alertsOpen || {};
+  const openLetterboxd = Object.keys(openAlerts).filter(key => key.startsWith('letterboxd_'));
+  const letterboxdStream = external ? [] : facts.letterboxd === undefined || facts.letterboxd === null
+    ? (openLetterboxd.some(key => LETTERBOXD_CARRIED_KEYS.includes(key)) ? [carryOpenLetterboxd({stream: 'letterboxd', state: 'waiting', issues: [], facts: {mode: null, unavailable: true}}, null, openAlerts)] : [])
+    : [evaluateLetterboxd(facts.letterboxd, now, openAlerts)];
   const streams = [
     evaluateEpg(facts.epg, now, helpers),
     evaluateDiscovery(facts.discovery, now, previous?.discovery ?? null),
-    evaluateRatings(facts.ratings, now),
+    ...(superseded ? [] : [evaluateRatings(facts.ratings, now)]),
     evaluatePredictions(facts.predictions, previous?.predictions ?? null, now),
     ...(facts.catalogPosters === undefined ? [] : [evaluateCatalogPosters(facts.catalogPosters)]),
-    ...(facts.letterboxd === undefined ? [] : [evaluateLetterboxd(facts.letterboxd, now)]),
+    ...letterboxdStream,
     ...(facts.canonicalProducer === undefined ? [] : [evaluateCanonicalProducer(facts.canonicalProducer, now, previous?.canonicalProducer?.open ?? null)]),
     ...(facts.catalogEnrichment === undefined ? [] : [evaluateCatalogEnrichment(facts.catalogEnrichment, now)]),
+    ...(facts.personEnrichment === undefined ? [] : [evaluatePersonEnrichment(facts.personEnrichment, now)]),
   ];
+  // The legacy Ratings issue is held, never inferred healthy, while the authoritative mode cannot be established (unreadable or switching): a vanished legacy key is not a recovery.
+  if (authorityUnconfirmed) {
+    const ratings = streams.find(stream => stream.stream === 'ratings');
+    for (const key of LEGACY_RATINGS_KEYS) {
+      const was = openAlerts[key];
+      if (!was || !ratings || ratings.issues.some(item => item.key === key)) continue;
+      ratings.issues.push(issue(key, 'degraded', 'ratings', 'The legacy Ratings incident is held until the Letterboxd authority is established', {...(isCritical(was) ? {critical: true} : {}), ...metrics({held: 'authority_unconfirmed'})}));
+      ratings.state = 'degraded';
+    }
+  }
   const issues = streams.flatMap(stream => stream.issues);
   const overall = streams.reduce((state, stream) => STATE_RANK[stream.state] > STATE_RANK[state] ? stream.state : state, 'healthy');
-  return {overall, streams, issues};
+  // A superseded daily evaluator is not a current health: it is exposed only as non-authoritative legacy evidence.
+  // Confirmed change of authority: the superseded incidents of the other executor retire without a recovery (no claim that data recovered).
+  const retiredKeys = superseded ? LEGACY_RATINGS_KEYS : external ? [...new Set([...LETTERBOXD_CARRIED_KEYS, ...openLetterboxd])] : [];
+  return {overall, streams, issues, retiredKeys, ...(superseded ? {legacy: {ratings: {authoritative: false, supersededBy: 'letterboxd_sync', mode: facts.ratings?.mode ?? null, health: facts.ratings?.health ?? null, ...(confirmedNow ? {} : {retained: 'authority_unconfirmed'})}}} : {}), ...(external ? {retiredKeyPrefixes: ['letterboxd_']} : {})};
 }
 
 // ---- Alert planning: single issue key, confirmation, one reminder interval, escalation, bounded sends, recovery once.
@@ -586,7 +687,8 @@ export function evaluateAll(facts, previous, now, helpers) {
 // snapshot, an ordinary one after `confirmSnapshots` (or its per-key count). Both remind every `reminderMs`. An issue that turns from ordinary to
 // critical escalates once inside the interval; critical to ordinary sends nothing. An entry stored before ADR 0206 with `severity: needs_owner`
 // reads as critical: its history, counters and key are kept, it does not escalate or recover, and its next reminder is `lastSentAt + reminderMs`.
-export function planAlerts(issues, state, now) {
+export function planAlerts(issues, state, now, opts = {}) {
+  const retired = new Set(opts.retiredKeys || []);
   const previous = state?.issues || {};
   const next = {}, sends = [];
   const day = new Date(now).toISOString().slice(0, 10);
@@ -611,6 +713,8 @@ export function planAlerts(issues, state, now) {
   }
   for (const [key, old] of Object.entries(previous)) {
     if (next[key]) continue;
+    // A key retired by a new authority is dropped without a recovery message: its disappearance is not evidence that the domain recovered (the authority's own issue carries the state).
+    if (retired.has(key)) continue;
     // The recovery is frozen at its detection (`endedAt`): a late delivery never lengthens the incident it reports. The stream comes from the entry (an
     // entry stored before ADR 0206 has none, so the key prefix stays the fallback), and the last metrics, dated by `metricsAt`, are what the issue last showed.
     if (old.sendCount > 0) sends.push({kind: 'recovery', key, severity: 'healthy', stream: typeof old.stream === 'string' && old.stream ? old.stream : key.split('_')[0], message: 'Recovered', firstSeenAt: old.firstSeenAt, endedAt: new Date(now).toISOString(), ...(isCritical(old) ? {wasCritical: true} : {}), ...(old.metrics ? {metrics: old.metrics, ...(old.metricsAt ? {metricsAt: old.metricsAt} : {})} : {})});

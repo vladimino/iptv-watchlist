@@ -41,7 +41,7 @@ const chain=(over={})=>({owner_state:'active',stopped_by:null,recovery_class:nul
 // The app's own footer renderer, for the Russian line and the compact aggregate.
 const app=fs.readFileSync('public/app.js','utf8');
 const ui=vm.createContext({Date,Intl,URL,Set,Map});
-vm.runInContext(app.replace(/init\(\);\s*$/,''),ui);
+vm.runInContext(scoped('src/domain/film-search.js','FilmSearch')+'\n'+app.replace(/init\(\);\s*$/,''),ui);
 const render=body=>{ui.payload=body;return vm.runInContext('footerStatusText(payload)',ui);};
 const RAW=/7f3c2a10|epg:|film:tmdb|producer_[a-z_]+|run_key|cursor|tmdb_/;
 // The source without its own vocabulary (`id`, `code`), which is not an identifier of the run.
@@ -222,7 +222,7 @@ async function agree(t,now,expected){
  const html=fs.readFileSync('public/index.html','utf8');
  const list=html.match(/<section aria-labelledby="status-integrations-title">[\s\S]*?<\/section>/)[0];
  const order=[...list.matchAll(/data-integration="([^"]+)"/g)].map(match=>match[1]);
- assert.deepEqual(order.slice(0,6),['letterboxd_watchlist','letterboxd_ratings','epg','resolver','canonical_producer','predictions'],'«Обогащение каталога» sits after «Распознавание» and before «Прогнозы»');
+ assert.deepEqual(order.slice(0,7),['letterboxd_watchlist','letterboxd_ratings','epg','resolver','canonical_producer','person_enrichment','predictions'],'«Обогащение каталога» sits after «Распознавание», «Обогащение персон» right after it (AIR-981), both before «Прогнозы»');
  assert.match(list,/<dt[^>]*>Обогащение каталога<\/dt><dd id="integration-producer">/);
 }
 // 15. Review P1: a read-only footer never renews the no-progress window. The Monitor ticks once (done=10); D1 moves once more at +5 min (done=11) and then

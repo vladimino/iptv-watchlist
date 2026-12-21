@@ -278,8 +278,8 @@ const page2=await readFilmHistory(env2,'tmdb_5',{sources:createFilmHistorySource
 assert.equal(page2.http,200,JSON.stringify(page2.body).slice(0,300));
 assert.notEqual(page2.body.history.events[0].identity,page.body.history.events[0].identity);
 assert.ok([page.body.history.events[0],page2.body.history.events[0]].some(event=>event.type==='prediction'&&event.version.status==='linked'));
-assert.deepEqual(stages,{identity:8,predictionBundle:4,profile:1,diaryHistory:5,diaryState:1,recheck:8});
-assert.equal(calls.calls.queries+calls.calls.statements,33,JSON.stringify(calls.calls));
+assert.deepEqual(stages,{identity:7,predictionBundle:4,profile:1,diaryHistory:6,diaryState:1,recheck:9});
+assert.equal(calls.calls.queries+calls.calls.statements,34,JSON.stringify(calls.calls));
 const movedFile=path.join(root,'moved.sqlite');
 fs.copyFileSync(world,movedFile);
 let authorityBatches=0;

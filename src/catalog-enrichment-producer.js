@@ -8,6 +8,7 @@ import {readControl,emitUpgradeStatement} from './catalog-enrichment-store.js';
 import {runUnit as runUnitRaw,unitKeys} from './catalog-enrichment-units.js';
 import {fetchLetterboxd,fetchTmdb,fetchWikidata} from './catalog-enrichment-sources.js';
 import {readProvenance,confidenceOf,storedValue,valueDigest,addCounts as addProvenance,emptyCounts as emptyProvenanceCounts} from './film-metadata-provenance.js';
+import {readTitleSource,classifyStoredOriginalTitleG2} from './title-source-carrier.js';
 
 export const CODE_VERSION='c1-2';
 export const REPAIR_WAKE_LIMIT=20;
@@ -29,6 +30,10 @@ const guardSql=ctx=>{
  // ADR 0214 decisions 11 and 12 (AIR-633): the provenance mode and revision the core plan was read under. A core completion carries it, so a plan made under one policy never settles after the control moved (a stale policy keeps the part due and
  // replanned); schema absent has no control row and is unchanged.
  if(ctx.provenanceGuard){sql+=` AND ${ctx.provenanceGuard.sql}`;params.push(...ctx.provenanceGuard.params);}
+ // AIR-814: the credit-namespace premise of a local settlement (which namespaces the Film's credits are in), re-checked at COMMIT
+ if(ctx.creditsGuard){sql+=` AND ${ctx.creditsGuard.sql}`;params.push(...ctx.creditsGuard.params);}
+ // AIR-933: Film revision witness for a durable G2 coverage claim (title/carrier/standing read together with this revision)
+ if(ctx.filmRevisionGuard){sql+=` AND ${ctx.filmRevisionGuard.sql}`;params.push(...ctx.filmRevisionGuard.params);}
  return {sql,params};
 };
 const sha=value=>Plan.digestOf(value);
@@ -110,7 +115,9 @@ const lockGuard=filmId=>({sql:"NOT EXISTS (SELECT 1 FROM film_dimension WHERE fi
 // group of a Film (core, a localization row, each Person, each credits chunk): a Film spans as many steps and instances as it needs, progress is durable per unit, and nothing here caps credits or Films.
 // `sources` (optional): the three fetchers, defaulting to the real ones (a test seam; the shared Russian-first observation of ADR 0224 is produced by `fetchTmdb` and `fetchLetterboxd`).
 const REAL_SOURCES=Object.freeze({fetchLetterboxd,fetchTmdb,fetchWikidata});
-export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES}){
+// `universal` (AIR-811): the universal lifecycle is on, so the producer reads NO membership (the cohort is only the historical index key, live for new rows) and the deferred language upgrade is published under the universal
+// predicate. `parts` (an ADDRESSED pick) restricts the units this step may run to those parts; every other due row stays due for the ordinary service. Anchor planning always runs.
+export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetchImpl=fetch,coordinator=null,budget=null,sources=REAL_SOURCES,universal=false,parts:onlyParts=null}){
  const canStart=()=>!budget||budget.canStart();
  const partial=(report,reason='budget')=>({state:'partial',report:{...report,partial:reason}});
  // The WRITE BOUNDARY: before every group of canonical writes the drainer is asked (1) whether the remaining statement budget covers it and (2) whether a progressing EPG publication holds the writes. Fetching, anchor checks and the planning rows above
@@ -171,7 +178,8 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   return {state:'replan',reason:corrected?'identity_corrected':'anchors_changed'};
  }
  // the anchors are unchanged: the pending anchor-check marker of an admission or an anchor signal is settled
- if(filmRow.reason==='check_anchors'){filmRow={...filmRow,reason:null,retryAt:null,transportStreak:0};await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});}
+ // The marker is cleared only AFTER the applicable rows exist (below), in the same pass: a crash between planning and publication leaves the Film marked, so a catch-up pass that closed meanwhile still finds it due.
+ const clearMarker=filmRow.reason==='check_anchors';
  // from here on every state-row effect is fenced by the plan epoch this plan was read at
  ctx.planEpoch=filmRow.planEpoch;
  ctx.anchorGuard=Plan.anchorSetGuard(filmId,context.anchors);
@@ -181,7 +189,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  // the rows of the applicable sources; a missing one is created due, a removed source becomes not_applicable (its earlier writes remain)
  const need=[];
  // the cohort of a Film's rows follows its retained memberships: a Film in any live scope (rated, Watchlist, Discovery) is `live`; one held only by the historical widening is `history` (decision 5)
- const memberScopes=(await many(db(env),'SELECT scope FROM catalog_enrichment_member WHERE film_id=?',[filmId])).map(row=>row.scope);
+ const memberScopes=universal?[]:(await many(db(env),'SELECT scope FROM catalog_enrichment_member WHERE film_id=?',[filmId])).map(row=>row.scope);
  const cohort=memberScopes.length&&!memberScopes.some(scope=>['rated','c3b','discovery'].includes(scope))?'history':'live';
  for(const source of Plan.SOURCES){
   const isApplicable=applicable.includes(source);
@@ -190,12 +198,19 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    const row=byKey.get([part,source,0].join('|'));
    if(isApplicable&&!row)need.push({filmId,part,source,slot:0,status:'due',planEpoch:0,refreshEpoch:0,anchor:source==='letterboxd'?context.anchors.letterboxd.value:context.anchors.tmdb.value,dueSince:now,cohort});
    else if(!isApplicable&&row&&row.status!=='not_applicable')await putRow(env,ctx,{...row,status:'not_applicable',reason:'source_not_applicable'},{expectEpoch:row.refreshEpoch});
+   // a source that is applicable NOW but was recorded `not_applicable` (source level) under older anchors is reopened (due, one more refresh epoch); a genuinely inapplicable source stays a typed outcome
+   else if(isApplicable&&row&&row.status==='not_applicable'&&row.reason==='source_not_applicable'){ // only the SOURCE-level outcome written above; a part-level typed outcome (no typed title coverage) is a verdict, not missing work
+    const reopened={...row,status:'due',reason:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,expected:null,refreshEpoch:row.refreshEpoch+1,dueSince:now};
+    await putRow(env,ctx,reopened,{expectEpoch:row.refreshEpoch});byKey.set(key(reopened),reopened);
+   }
   }
  }
  for(const row of need){await putRow(env,ctx,row);byKey.set(key(row),row);}
+ if(clearMarker){filmRow={...filmRow,reason:null,retryAt:null,transportStreak:0};await putRow(env,ctx,filmRow,{expectEpoch:filmRow.planEpoch});writeWait.filmRow=filmRow;}
  const rowOf=(part,source,slot=0)=>byKey.get([part,source,slot].join('|'));
  // The sources that have due work now. A row whose retry is in the future is not asked again; it counts as pending (transport) for the precedence rule.
- const dueRows=[...byKey.values()].filter(row=>row.part!=='film'&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
+ const dueNow=()=>[...byKey.values()].filter(row=>row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&applicable.includes(row.source)&&['due','deferred_repair'].includes(row.status)&&(!row.retryAt||row.retryAt<=now));
+ let dueRows=dueNow();
  // A credits chunk row that already holds its persisted expected set is RESUMED from D1: completing persisted units never makes an upstream request.
  // A PUBLISHED credits plan: every slot 0..total-1 of ONE source holds the same expected-set digest and the same total. A partial or mixed set of chunk rows (a crash, an old slot) is NOT a plan and is never resumed:
  // it is replaced by a fresh fetch. Only the due rows of a published plan are resumed from D1.
@@ -209,9 +224,59 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   return {total,digest,rows:rows.sort((a,b)=>a.slot-b.slot)};
  };
  const plans=Object.fromEntries(Plan.SOURCES.map(source=>[source,publishedPlan(source)]));
+ // AIR-817 (ADR 0269 Decision 4): credit choice is LOCAL and made BEFORE any fetch. Mixed occupancy is visible, not a write freeze: applicable anchors and any published C1 expected set choose the source; extras of the other namespace stay. A single namespace whose source is not applicable still writes nothing. Only the credits rows of THIS step change; held and needs_attention rows are never rewritten; no row is created.
+ const publishedSource=['letterboxd','tmdb'].find(source=>plans[source]&&applicable.includes(source))||null;
+ const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable,{publishedSource});
+ let gapSettled=0;
+ if(choice.source&&(!onlyParts||onlyParts.includes('credits'))){
+  const occupancy=[...byKey.values()].filter(row=>row.part==='credits'&&row.source===choice.source&&row.status==='complete_with_gaps'&&row.reason==='credits_other_namespace');
+  for(const row of occupancy){
+   const next={...row,status:'due',reason:null,gaps:null,failures:0,transportStreak:0,pendingSince:null,retryAt:null,dueSince:now};
+   await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);
+  }
+  if(occupancy.length)dueRows=dueNow();
+ }
+ {
+  const actionable=dueRows.filter(row=>row.part==='credits');
+  const spaces=new Set(context.credits.map(item=>Plan.namespaceOf(item.person_id)).filter(Boolean));
+  if(actionable.length&&!choice.source&&spaces.size>=1){
+   const both=spaces.size>1;
+   const [outcomeStatus,outcomeReason]=both?['complete_with_gaps',choice.gap]:['not_applicable','credits_namespace_not_applicable'];
+   // the premise at COMMIT: both namespaces present, or only the one that was read
+   const present=namespace=>`EXISTS (SELECT 1 FROM film_person_credit q WHERE q.film_id=? AND ${namespace==='tmdb'?"(q.person_id GLOB 'person:tmdb_actor/*' OR q.person_id GLOB 'person:tmdb_director/*')":"(q.person_id GLOB 'person:actor/*' OR q.person_id GLOB 'person:director/*')"})`;
+   const only=[...spaces][0];
+   const premise=both?{sql:`${present('letterboxd')} AND ${present('tmdb')}`,params:[filmId,filmId]}:{sql:`${present(only)} AND NOT ${present(only==='tmdb'?'letterboxd':'tmdb')}`,params:[filmId,filmId]};
+   const settleCtx={...ctx,creditsGuard:premise};
+   for(const row of actionable)await putRow(env,settleCtx,{...row,status:outcomeStatus,reason:outcomeReason,gaps:both?[choice.gap]:row.gaps,failures:0,transportStreak:0,pendingSince:null,retryAt:null},{expectEpoch:row.refreshEpoch});
+   // what the guarded writes actually did is read back: a moved premise, epoch or fence changed nothing, and the Film is simply planned again from what is stored now
+   const after=new Map((await readRows(env,filmId)).map(row=>[key(row),row]));
+   const settled=actionable.filter(row=>after.get(key(row))?.status===outcomeStatus&&after.get(key(row))?.reason===outcomeReason);
+   for(const row of actionable)if(after.has(key(row)))byKey.set(key(row),after.get(key(row)));
+   if(settled.length<actionable.length)return {state:'replan',reason:'credits_moved'};
+   gapSettled=settled.length;
+   dueRows=dueRows.filter(row=>!settled.includes(row));
+   report.gaps.push(both?choice.gap:'credits_namespace_not_applicable');
+  }
+ }
+ report.gapSettled=gapSettled;
  const resumeRows=dueRows.filter(row=>row.part==='credits'&&plans[row.source]&&plans[row.source].rows.includes(row));
- const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)).map(row=>row.source))];
- if(!toFetch.length&&!resumeRows.length)return {state:'idle'};
+ const otherCreditRow=item=>item.part==='credits'&&choice.source&&item.source!==choice.source&&(['due','deferred_repair'].includes(item.status)||(item.status==='complete_with_gaps'&&item.reason==='credits_other_namespace'));
+ const typeOtherCreditSource=async()=>{
+  if(!(choice.source&&(!onlyParts||onlyParts.includes('credits'))))return;
+  for(const row of [...byKey.values()].filter(otherCreditRow))await putRow(env,ctx,{...row,status:'not_applicable',reason:'other_credit_source',retryAt:null},{expectEpoch:row.refreshEpoch});
+ };
+ // ADR 0269 Decision 4: a due credits sibling of the non-chosen source must not become an upstream request. Leave the row due until typeOtherCreditSource, which is epoch- and identity-fenced (after fetch, or on idle when nothing is fetched).
+ const toFetch=[...new Set(dueRows.filter(row=>!resumeRows.includes(row)&&!(choice.source&&row.part==='credits'&&row.source!==choice.source)).map(row=>row.source))];
+ // A recorded Letterboxd agreement is required for credits writes. A published plan must not skip that check: without a fetch the gate stays closed, pending_since is never set, and the due credits rows remain immediately runnable.
+ const agreementNeeded=!!context.anchors.letterboxd&&known.agreedAnchorDigest!==digest;
+ if(agreementNeeded&&dueRows.some(row=>row.part==='credits')){
+  const lbBackoff=[...byKey.values()].some(row=>row.source==='letterboxd'&&row.part!=='film'&&row.retryAt&&row.retryAt>now);
+  if(!lbBackoff&&!toFetch.includes('letterboxd'))toFetch.push('letterboxd');
+ }
+ if(!toFetch.length&&!resumeRows.length){
+  await typeOtherCreditSource();
+  return {state:'idle',gapSettled};
+ }
  // waiting for a progressing publication: recheck the hold before any upstream request, so the wait repeats no probe
  if(toFetch.length&&(known.writeWaitSince||budget?.holdSuspected)&&budget&&typeof budget.writesHeld==='function'&&await budget.writesHeld())return partial(report,'held');
  report.fetched=[...toFetch];
@@ -223,27 +288,50 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   else answers.wikidata=await sources.fetchWikidata(env,{tmdbId:tmdbAnchor.value,coordinator,fetchImpl});
  }));
  // outcomes onto every row of the source
+ const recovered=[];
  for(const [source,answer] of Object.entries(answers)){
-  const rows=[...byKey.values()].filter(row=>row.source===source&&row.part!=='film'&&['due','deferred_repair'].includes(row.status));
+  const rows=[...byKey.values()].filter(row=>row.source===source&&row.part!=='film'&&(!onlyParts||onlyParts.includes(row.part))&&['due','deferred_repair'].includes(row.status));
   const outcome=answer.status==='ok'?{type:'success'}:answer.status==='transport'?{type:'transport',cooldownUntil:answer.cooldownUntil}:answer.status==='disagreement'?{type:'owner_required'}:{type:'repairable',signature:answer.reason,responseDigest:await sha({source,reason:answer.reason,status:answer.httpStatus??null})};
   if(answer.status==='transport')report.transport.push({source,reason:answer.reason,cooldown:answer.reason==='upstream_cooldown'});
   if(answer.status==='failed')report.failed.push({source,reason:answer.reason});
   // Success is classified PER APPLICABLE PART: a 200 whose translations or credits section is unreadable is not a recovery of that part, so its counter is preserved here and incremented by the section-specific outcome below
   // (repeated identical malformed responses therefore reach quarantine instead of sitting at one failure).
-  const sectionOk=row=>answer.status!=='ok'||(row.part==='localization'?!(answer.title&&answer.title.status==='unreadable'):row.part==='credits'?answer.credits?.status!=='unreadable':row.part==='core'?Plan.unresolvedFields(answer.observation).length===0:true);
+  const ok=answer.status==='ok';
+  const readable={
+   core:ok&&Plan.unresolvedFields(answer.observation).length===0,
+   localization:answer.title?.status!=='unreadable',
+   credits:answer.credits?.status!=='unreadable',
+  };
+  if(ok){
+   if(readable.core)recovered.push(['core',source]);
+   if(readable.localization)recovered.push(['localization',source]);
+   if(answer.credits?.status==='ok')recovered.push(['credits',source]);
+  }
   for(const row of rows){
-   if(!sectionOk(row))continue;
+   if(ok&&!readable[row.part])continue;
    const next=Plan.afterOutcome(row,outcome,now);
    if(answer.status==='disagreement')next.status='due'; // the Film row carries the disagreement; the part rows stay due until the owner retries
    if(JSON.stringify(next)!==JSON.stringify(row)){await putRow(env,ctx,next,{expectEpoch:row.refreshEpoch});byKey.set(key(row),next);}
   }
+  // Agreement still open: a Letterboxd transport or repair outcome must land on the core row even when core is already settled, so the existing 72 h fallback clock can start and its retry_at can park credits. Status stays settled.
+  if(source==='letterboxd'&&agreementNeeded&&answer.status!=='ok'&&answer.status!=='disagreement'){
+   const core=rowOf('core','letterboxd');
+   if(core&&!['due','deferred_repair'].includes(core.status)){
+    const next=Plan.afterOutcome(core,outcome,now);
+    const kept={...next,status:core.status,reason:core.reason};
+    if(JSON.stringify(kept)!==JSON.stringify(core)){await putRow(env,ctx,kept,{expectEpoch:core.refreshEpoch});byKey.set(key(core),kept);}
+   }
+  }
  }
  // SOURCE RECOVERY (ADR 0219 decision 7), classified per part and BOUNDED: a valid section of a source wakes only the deferred repairable items of THAT part and source in other Films, at most REPAIR_WAKE_LIMIT per success, and
  // only items whose last attempt is older than REPAIR_WAKE_MIN_AGE_MS, so repeated unrelated successes cannot create a hot loop; settled parts are untouched.
- for(const [source,answer] of Object.entries(answers))if(answer.status==='ok'){
-  const valid={core:Plan.unresolvedFields(answer.observation).length===0,localization:!(answer.title&&answer.title.status==='unreadable'),credits:answer.credits?.status==='ok'};
+ // One statement for the whole fetch round, not one per section. Each valid pair seeks the repair index and keeps its own oldest LIMIT, including held rows (a wake does not unhold them).
+ if(recovered.length){
   const guard=guardSql(ctx),cutoff=new Date(Date.parse(now)-REPAIR_WAKE_MIN_AGE_MS).toISOString();
-  for(const part of Object.keys(valid))if(valid[part])await db(env).prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE rowid IN (SELECT rowid FROM catalog_enrichment_state WHERE part=? AND source=? AND status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND retry_at>? AND film_id<>? AND updated_at<=? ORDER BY updated_at LIMIT ?) AND ${guard.sql}`).bind(now,part,source,now,filmId,cutoff,REPAIR_WAKE_LIMIT,...guard.params).run().catch(()=>{});
+  const ordered=`SELECT rowid AS id FROM catalog_enrichment_state WHERE part=? AND source=? AND status='deferred_repair' AND failure_class='repairable' AND retry_at IS NOT NULL AND retry_at>? AND film_id<>? AND updated_at<=? ORDER BY updated_at,rowid LIMIT ?`;
+  const arms=recovered.map(()=>`SELECT id FROM (${ordered})`).join(' UNION ALL ');
+  await db(env).prepare(`UPDATE catalog_enrichment_state SET retry_at=NULL,updated_at=? WHERE rowid IN (SELECT id FROM (${arms})) AND ${guard.sql}`)
+   .bind(now,...recovered.flatMap(([part,source])=>[part,source,now,filmId,cutoff,REPAIR_WAKE_LIMIT]),...guard.params).run().catch(()=>{});
  }
  // a page disagreement stops every source for this Film (decision 2): nothing is written
  const disagreement=Object.values(answers).find(answer=>answer.status==='disagreement');
@@ -296,7 +384,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const waiting=replacements.pending.filter(item=>item.reason==='language_upgrade');
   if(!waiting.length||context.provenance.mode==='enforce'||context.provenance.revision===null)return true;
   const digestOfWaiting=await sha({upgrade:waiting.map(item=>[item.field,item.source,item.value]),mode:context.provenance.mode,revision:context.provenance.revision});
-  const [statement,params]=emitUpgradeStatement({subject:filmId,digest:digestOfWaiting,at:now,guard:guardSql(ctx),mode:context.provenance.mode,revision:context.provenance.revision});
+  const [statement,params]=emitUpgradeStatement({subject:filmId,digest:digestOfWaiting,at:now,guard:guardSql(ctx),mode:context.provenance.mode,revision:context.provenance.revision,universal});
   await db(env).prepare(statement).bind(...params).run();
   const held=await one(db(env),"SELECT cause_digest FROM enrichment_signal WHERE kind='source_changed' AND subject=? AND source='' AND part='core'",[filmId]);
   if(held?.cause_digest!==digestOfWaiting)return false;
@@ -307,7 +395,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  // the planner's list. `supersededKept` is recomputed on every settled evaluation and CLEARED when the value was reconfirmed or replaced, or the source no longer settles it as absent.
  const provenanceGuard=context.provenance.revision===null?null:{sql:'EXISTS (SELECT 1 FROM film_metadata_provenance_control WHERE id=1 AND mode=? AND revision=?)',params:[context.provenance.mode,context.provenance.revision]};
  const coreCtx=provenanceGuard?{...ctx,provenanceGuard}:ctx;
- const coverageNote=source=>({anchorDigest:digest,absent:Object.entries(answers[source]?.observation||{}).filter(([,item])=>item?.coverage==='absent').map(([name])=>name)});
+ const coverageNote=(source,g2=null)=>({anchorDigest:digest,absent:Object.entries(answers[source]?.observation||{}).filter(([,item])=>item?.coverage==='absent').map(([name])=>name),...(g2?{originalTitle:g2}:{})});
  // The Film outcome projection (owner-review lists). In enforce `storedDiffers` is derived from what the writer ACTUALLY refused (`stored_differs`), never from a pre-comparator comparison. `supersededKept` is PRESERVED until it is genuinely
  // resolved: the writer actually replaced or adopted a value for the field in THIS write (its own `changes`), or the stored value no longer reads `superseded`. A planned offer that the writer refused, a stale no-op or a refused downgrade
  // resolves nothing. An anchor change invalidates the old-anchor finding at the anchor check. -> the Film row to publish, or null when there is nothing to record.
@@ -326,9 +414,35 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const {supersededKept:_old,...rest}=refreshed.film||{};
   return {...refreshed,film:{...rest,fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,storedDiffers,...(supersededKept.length?{supersededKept}:{}),writtenFields:[...new Set([...(refreshed.film?.writtenFields||[]),...report.written])]}};
  };
- if(metadataEligible&&writeFields.length){
-  const sourceRow=rowOf('core',core.writes[writeFields[0]].source);
-  const sync=CORE_FIELDS.every(field=>!Plan.blank(stored[field])||core.writes[field]);
+ // AIR-933 G2: when the identity-checked TMDB detail carries a verified non-blank original_title, pass it into the same receipted writeFilmFacts as film.originalTitle with source=tmdb plus value-bound titleProof (never movie.title, localization, EPG or LID).
+ // The writer's ranked order (owner > dictionary > tmdb > …), reviewed/owner protection, same-value adoption/attestation and blank refusal decide; an absent/unreadable original is typed and clears nothing. Outside CORE_FIELDS, so a title attestation can open the writer even when every scalar is already filled.
+ const tmdbOriginal=answers.tmdb?.status==='ok'?answers.tmdb.observation?.originalTitle:null;
+ const originalTitleValue=tmdbOriginal?.coverage==='verified'&&typeof tmdbOriginal.value==='string'&&tmdbOriginal.value.trim()?tmdbOriginal.value.trim():null;
+ const titleAttest=!!originalTitleValue;
+ const titleProof=titleAttest&&tmdbAnchor?.value!=null&&String(tmdbAnchor.value)!==''?{field:'original_title',value:originalTitleValue,anchor:{scheme:'tmdb',value:String(tmdbAnchor.value)}}:null;
+ // Durable G2 outcome from a single revision-bound read of stored title/carrier/standing (never from unit state or the mere presence of titleProof). Observation-only outcomes when TMDB has no verified original to offer.
+ // Publication of every durable G2 coverage note re-asserts this Film revision; if the witness moved, the publish writes nothing and the part stays due for replan.
+ const readTitleFacts=async()=>{
+  const row=await one(db(env),"SELECT f.original_title AS original_title,d.status AS identity_status,d.authority AS identity_authority,d.provenance_json AS provenance_json,COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=f.id),0) AS revision FROM film f LEFT JOIN film_dimension d ON d.film_id=f.id AND d.dimension='identity' WHERE f.id=?",[filmId]);
+  if(!row)return null;
+  return {originalTitle:row.original_title??null,identityStatus:row.identity_status??null,identityAuthority:row.identity_authority??null,titleSource:readTitleSource({provenance_json:row.provenance_json}),revision:Number(row.revision||0)};
+ };
+ const filmRevisionGuard=revision=>({sql:`COALESCE((SELECT revision FROM canonical_revision WHERE kind='film' AND id=?),0)=?`,params:[filmId,Number(revision)||0]});
+ const g2FromStored=async({wrote=false}={})=>{
+  const observation=answers.tmdb?.status==='ok'?tmdbOriginal:null;
+  if(!titleAttest)return {g2:classifyStoredOriginalTitleG2({facts:null,observation,offeredValue:null}),facts:null};
+  const facts=await readTitleFacts();
+  const trustedTmdbId=tmdbAnchor?.value!=null?String(tmdbAnchor.value):null;
+  return {g2:classifyStoredOriginalTitleG2({facts,observation,offeredValue:originalTitleValue,trustedTmdbId,wrote}),facts};
+ };
+ const g2PublishCtx=(base,facts)=>facts&&Number.isFinite(facts.revision)?{...base,filmRevisionGuard:filmRevisionGuard(facts.revision)}:base;
+ // Keep the classified {g2,facts} pair together for every later durable publish (never re-read a fresh revision under a stale outcome).
+ let durableG2=null;
+ if(metadataEligible&&(writeFields.length||titleAttest)){
+  const sourceRow=rowOf('core',writeFields.length?core.writes[writeFields[0]].source:'tmdb')||rowOf('core',applicable.find(name=>answers[name]?.status==='ok')||applicable[0]);
+  if(!sourceRow){/* a title attestation without a due core row cannot be fenced; leave the part due */}
+  else{
+  const sync=writeFields.length?CORE_FIELDS.every(field=>!Plan.blank(stored[field])||core.writes[field]):false;
   const anchorGuard=Plan.anchorSetGuard(filmId,context.anchors);
   // a blank fill keeps its blank guard; an offered replacement, adoption or absence is fenced by the Film revision of the writer instead (ADR 0214 decision 12)
   const guards=[...writeFields.filter(field=>!core.writes[field].offer).map(field=>Plan.blankFieldGuard(filmId,field)),anchorGuard,Plan.epochGuard(filmId,{part:'core',source:sourceRow.source,refreshEpoch:sourceRow.refreshEpoch,planEpoch:filmRow.planEpoch}),lockGuard(filmId),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation),...(provenanceGuard?[provenanceGuard]:[])];
@@ -342,8 +456,9 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
    const tag=!!(typed&&typed.language);
    return [field,{source,anchor:{scheme:source,value:anchor?.value??''},observedAt:now,agreedAnchorDigest:agreed?digest:null,...(tag?{language:typed.language,languageBasis:typed.languageBasis}:{})}];
   }));
-  const metadata={updatedAt:now,declared,...Object.fromEntries(writeFields.map(field=>[field,core.writes[field].value]))};
-  const input={id:filmId,at:now,film:{contractVersion:context.film.contractVersion},metadata,...(sync?{sync:{metadataAt:now}}:{}),requireExisting:true,guards};
+  const filmFacts={contractVersion:context.film.contractVersion,...(titleAttest?{originalTitle:originalTitleValue,source:'tmdb',...(titleProof?{titleProof}:{})}:{})};
+  const metadata=writeFields.length?{updatedAt:now,declared,...Object.fromEntries(writeFields.map(field=>[field,core.writes[field].value]))}:undefined;
+  const input={id:filmId,at:now,film:filmFacts,...(metadata?{metadata}:{}),...(sync?{sync:{metadataAt:now}}:{}),requireExisting:true,guards,leaseId};
   {const stop=await mayWrite();if(stop)return partial(report,stop);}
   const unit=await runUnit(env,{kind:'facts',unitKey:unitKeys.core(filmId),input,now:()=>now});
   report.units.push({part:'core',state:unit.state});
@@ -353,43 +468,59 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   if(['applied','noop','settled'].includes(unit.state)){
    // `written` names the VALUES that actually changed (a fill or a replacement; an adoption or an `agreed` audit moves provenance only); before provenance (off) a fill is its field
    const changed=unit.result?.changes;
+   const skipped=unit.result?.skipped||unit.skipped||[];
    report.written.push(...(Array.isArray(changed)&&context.provenance.mode!=='off'?writeFields.filter(field=>changed.some(item=>['provenance:','replace:'].some(prefix=>String(item)===prefix+field))):unit.state==='applied'?writeFields.filter(field=>!core.writes[field].offer):[]));
    // the typed declarations of what was offered: the one explicit boundary to a provenance writer (AIR-631); each value is bound to the language and basis its observation carried
    report.declarations=writeFields.map(name=>({field:name,...declared[name]}));
+   const wroteTitle=unit.state==='applied'&&Array.isArray(changed)&&changed.some(item=>item==='film'||item==='titleSource');
+   durableG2=await g2FromStored({wrote:wroteTitle});
+   const g2=durableG2.g2;
+   if(g2)report.originalTitle=g2;
    if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
    const next=[...byKey.values()].filter(row=>row.part==='core'&&applicable.includes(row.source)&&settles(row.source));
    const entries=[];
+   // Settle only when six-field core settles. Incomplete-core G2 is published once below (repairable path), never as a second unguarded due-row write.
    for(const row of next){
     const complete=core.complete||CORE_FIELDS.every(field=>!Plan.blank(stored[field])||core.writes[field]);
-    entries.push({row:{...row,status:complete?(core.gaps.length?'complete_with_gaps':'complete'):row.status,gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source]?.observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source)}},expectEpoch:row.refreshEpoch});
+    entries.push({row:{...row,status:complete?(core.gaps.length?'complete_with_gaps':'complete'):row.status,gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source]?.observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
    }
-   // the core completions and the Film outcome projection are ONE guarded transaction: both persist, or the part stays due and replans (a moved provenance mode or revision, a lost lease or a failed batch publishes neither)
-   const projection=await filmProjection(unit.result?.skipped||unit.skipped||[],Array.isArray(unit.result?.changes)?unit.result.changes:[]);
+   // the core completions and the Film outcome projection are ONE guarded transaction: both persist, or the part stays due and replans (a moved provenance mode, Film revision witness for G2, a lost lease or a failed batch publishes neither)
+   const projection=await filmProjection(skipped,Array.isArray(changed)?changed:[]);
    if(projection)entries.push({row:projection,expectEpoch:projection.planEpoch});
-   await putAtomicGuarded(env,coreCtx,entries);
+   await putAtomicGuarded(env,g2&&next.some(row=>row.source==='tmdb')?g2PublishCtx(coreCtx,durableG2.facts):coreCtx,entries);
+  }
   }
  }else if(metadataEligible&&core.complete){
-  // A refresh whose verified answer has nothing left to offer (every field settled, kept or pinned) still COMPLETES the part and stores the comparable source version of what was verified: without it a reopened part
+  // A refresh whose verified answer has nothing left to offer (every field settled, kept or pinned, and no TMDB original_title attestation owed) still COMPLETES the part and stores the comparable source version of what was verified: without it a reopened part
   // (a verified source change) would stay due for ever and a later equal observation could never be told from a change.
   if(!await emitUpgrade())return {state:'done',report:{...report,upgradeNotPublished:true}};
+  durableG2=await g2FromStored({wrote:false});
+  const g2=durableG2.g2;
+  if(g2)report.originalTitle=g2;
   const entries=[];
   for(const row of [...byKey.values()].filter(item=>item.part==='core'&&applicable.includes(item.source)&&settles(item.source)&&['due','deferred_repair'].includes(item.status))){
-   entries.push({row:{...row,status:core.gaps.length?'complete_with_gaps':'complete',gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source].observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),coverage:coverageNote(row.source)}},expectEpoch:row.refreshEpoch});
+   entries.push({row:{...row,status:core.gaps.length?'complete_with_gaps':'complete',gaps:core.gaps,conflicts:core.conflicts,hints:report.hints,sourceVersion:await Plan.coreVersion(row.source,row.anchor,answers[row.source].observation),failures:0,transportStreak:0,pendingSince:null,retryAt:null,film:{...(row.film||{}),fallbackFill:core.fallbackFill,unconfirmedAgreement:core.unconfirmedAgreement,coverage:coverageNote(row.source,row.source==='tmdb'?g2:null)}},expectEpoch:row.refreshEpoch});
   }
   const projection=await filmProjection([],[]);
   if(projection)entries.push({row:projection,expectEpoch:projection.planEpoch});
-  await putAtomicGuarded(env,coreCtx,entries);
+  await putAtomicGuarded(env,g2&&entries.some(item=>item.row.source==='tmdb')?g2PublishCtx(coreCtx,durableG2.facts):coreCtx,entries);
  }
  // An OK answer whose observation has an unreadable or ambiguous field: the sections that ARE valid may fill (above), but the source's core part is REPAIRABLE (it backs off and counts like any malformed section, with the existing
- // quarantine and recovery), never settled, never given a version and never a reason to clear its counters.
+ // quarantine and recovery), never settled, never given a version and never a reason to clear its counters. Durable G2 for tmdb is published here once from the same {g2,facts} pair (never a stale outcome under a freshly re-read revision).
  for(const source of ['letterboxd','tmdb']){
   const row=rowOf('core',source);
   if(!row||!answers[source]||answers[source].status!=='ok'||settles(source)||!['due','deferred_repair'].includes(row.status))continue;
   const unresolved=Plan.unresolvedFields(answers[source].observation);
-  await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'incomplete_core_coverage',responseDigest:await sha({source,unresolved})},now),reason:'incomplete_core_coverage'},{expectEpoch:row.refreshEpoch});
+  let g2=null,g2Facts=null;
+  if(source==='tmdb'){
+   if(durableG2){g2=durableG2.g2;g2Facts=durableG2.facts;}
+   else{durableG2=await g2FromStored({wrote:false});g2=durableG2.g2;g2Facts=durableG2.facts;if(g2)report.originalTitle=g2;}
+  }
+  await putRow(env,g2?g2PublishCtx(coreCtx,g2Facts):ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'incomplete_core_coverage',responseDigest:await sha({source,unresolved})},now),reason:'incomplete_core_coverage',...(g2?{film:{...(row.film||{}),coverage:coverageNote(source,g2)}}:{})},{expectEpoch:row.refreshEpoch});
  }
  // ---- localization: each applicable source writes its OWN row, needing only its own anchor ----
  for(const source of Plan.SOURCES){
+  if(onlyParts&&!onlyParts.includes('localization'))break; // an addressed pick runs identity and core only; localization stays due for the ordinary service
   const row=rowOf('localization',source);
   const answer=answers[source];
   if(!row||!answer||answer.status!=='ok'||!['due','deferred_repair'].includes(row.status))continue;
@@ -401,7 +532,7 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   if(title.status==='unsupported'){await putRow(env,ctx,{...row,status:'not_applicable',reason:'no_typed_title_in_source',failures:0,retryAt:null,pendingSince:null},{expectEpoch:row.refreshEpoch});continue;}
   if(title.status==='absent'){await putRow(env,ctx,{...row,status:'complete_with_gaps',reason:'no_russian_title',gaps:['no_russian_title'],sourceVersion:await Plan.localizationVersion(source,row.anchor,title),failures:0,retryAt:null,pendingSince:null},{expectEpoch:row.refreshEpoch});continue;}
   const sourceVersion=await Plan.localizationVersion(source,row.anchor,title);
-  const input={id:filmId,at:now,film:{contractVersion:context.film.contractVersion},localization:{sources:[{source,value:title.value,sourceVersion,observedAt:now,provenance:{anchor:row.anchor}}]},requireExisting:true,
+  const input={id:filmId,at:now,film:{contractVersion:context.film.contractVersion},localization:{sources:[{source,value:title.value,sourceVersion,observedAt:now,provenance:{anchor:row.anchor}}]},requireExisting:true,leaseId,
    guards:[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'localization',source,refreshEpoch:row.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)]};
   {const stop=await mayWrite();if(stop)return partial(report,stop);}
   const unit=await runUnit(env,{kind:'facts',unitKey:unitKeys.localization(filmId,source),input,now:()=>now});
@@ -414,11 +545,9 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
  {const source=['letterboxd','tmdb'].find(name=>answers[name]?.status==='ok'&&answers[name].credits?.status==='unreadable');
   const row=source&&rowOf('credits',source);
   if(row&&['due','deferred_repair'].includes(row.status))await putRow(env,ctx,{...Plan.afterOutcome(row,{type:'repairable',signature:'unreadable_credits',responseDigest:await sha({source,reason:'unreadable_credits'})},now),reason:'unreadable_credits'},{expectEpoch:row.refreshEpoch});}
- const choice=Plan.creditSource(context.credits.map(item=>item.person_id),applicable);
  // the credit source is fixed by the first plan and never reopened for another source: the other applicable sources have no credits to give
- if(choice.source)for(const row of [...byKey.values()].filter(item=>item.part==='credits'&&item.source!==choice.source&&['due','deferred_repair'].includes(item.status)))await putRow(env,ctx,{...row,status:'not_applicable',reason:'other_credit_source',retryAt:null},{expectEpoch:row.refreshEpoch});
- if(creditsDue&&choice.gap){report.gaps.push(choice.gap);await putRow(env,ctx,{...rowOf('credits',choice.source||'letterboxd')||{filmId,part:'credits',source:'letterboxd',slot:0,dueSince:now,cohort:'live',planEpoch:0,refreshEpoch:0},status:'complete_with_gaps',reason:choice.gap,gaps:[choice.gap]});}
- else if(creditsDue&&choice.source){
+ await typeOtherCreditSource();
+ if(creditsDue&&choice.source){
   // The expected set comes from a FRESH complete response, or - when persisted chunk rows already hold it - from D1 alone (a resume makes no upstream request).
   const fresh=answers[choice.source]?.status==='ok'&&answers[choice.source].credits.status==='ok'?answers[choice.source].credits.items:null;
   const persisted=plans[choice.source]?resumeRows.filter(row=>row.source===choice.source).sort((a,b)=>a.slot-b.slot):[];
@@ -438,46 +567,70 @@ export async function processFilm(env,{filmId,leaseId,generation,now,tools,fetch
   const lbOld=Plan.fallbackElapsed(pendingSince.letterboxd,now);
   const gateOpen=!hasLb||agreed||(choice.source!=='letterboxd'&&lbOld);
   if(expected&&gateOpen){
-   const have=new Set((await many(db(env),'SELECT person_id,role FROM film_person_credit WHERE film_id=?',[filmId])).map(item=>item.person_id+'|'+item.role));
-   const people=new Set((await many(db(env),`SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))`,[JSON.stringify(expected.items.map(item=>item.personId))])).map(item=>item.id));
-   const base=rowOf('credits',choice.source)||{filmId,part:'credits',source:choice.source,slot:0,planEpoch:0,refreshEpoch:0,dueSince:now,cohort:'live'};
-   // The WHOLE expected set is published as durable chunk rows BEFORE the first unit, in ONE atomic batch together with the supersession of every old slot of another plan: a crash can never leave a prefix, and an old
-   // slot can never be mixed into a new plan or silently omitted (the explicit completeness invariant is `total` slots with one digest, checked on resume).
-   if(fresh){
-    const stale=chunks.some(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return !(stored&&stored.status==='complete'&&stored.expected?.digest===digestOfSet&&stored.expected?.total===chunks.length);});
-    if(stale){
-     const guard=guardSql(ctx);
-     const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(item=>[item.personId,item.role])},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null};});
-     await putRowsAtomic(env,ctx,rowsOut,[[`UPDATE catalog_enrichment_state SET status='not_applicable',reason='superseded_plan',expected_json=NULL,updated_at=? WHERE film_id=? AND part='credits' AND source=? AND slot>=? AND ${guard.sql}`,[now,filmId,choice.source,chunks.length,...guard.params]]]);
+   // A verified empty expected set has no chunk slots, so the published-plan invariant total>=1 never holds and the due row would otherwise stay immediately runnable.
+   if(!expected.items.length){
+    const gaps=(expected.gaps||[]).map(item=>item.gap||item);
+    const status=gaps.length?'complete_with_gaps':'complete';
+    for(const row of [...byKey.values()].filter(item=>item.part==='credits'&&item.source===choice.source&&['due','deferred_repair'].includes(item.status))){
+     const settled={...row,status,reason:gaps[0]||null,gaps:gaps.length?gaps:null,sourceVersion:creditsVersion??row.sourceVersion,failures:0,retryAt:null,pendingSince:null};
+     await putRow(env,ctx,settled,{expectEpoch:row.refreshEpoch});byKey.set(key(row),settled);
     }
-   }
-   let allDone=true;
-   for(const chunk of chunks){
-    const slotRow={...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(item=>[item.personId,item.role])},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
-    const missing=Plan.missingForChunk(chunk,{have,people});
-    if(!missing.credits.length){await putRow(env,ctx,{...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null});continue;}
-    // the chunk row (with the persisted expected set and its epoch) is durable BEFORE its first unit: an interrupted Film resumes from it
-    await putRow(env,ctx,slotRow);
-    // every unit of the chunk asserts the anchor set, the Film's plan epoch and the chunk row's own epoch, the lease and the control generation
-    const guards=[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'credits',source:choice.source,slot:chunk.slot,refreshEpoch:slotRow.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)];
-    for(const personId of missing.persons){
-     {const stop=await mayWrite();if(stop)return partial(report,stop);}
-     const item=chunk.items.find(entry=>entry.personId===personId);
-     const unit=await runUnit(env,{kind:'person',unitKey:unitKeys.person(personId),input:{id:personId,at:now,person:{roleId:item.roleId,contractVersion:context.film.contractVersion},guards},now:()=>now});
-     report.units.push({part:'person',state:unit.state});
-     if(!['applied','noop','settled'].includes(unit.state)){allDone=false;}
-     else people.add(personId);
+    report.creditsComplete=true;
+    if(gaps.length)report.gaps.push(...gaps);
+   }else{
+    const have=new Set((await many(db(env),'SELECT person_id,role FROM film_person_credit WHERE film_id=?',[filmId])).map(item=>item.person_id+'|'+item.role));
+    const people=new Set((await many(db(env),`SELECT id FROM person WHERE id IN (SELECT value FROM json_each(?))`,[JSON.stringify(expected.items.map(item=>item.personId))])).map(item=>item.id));
+    const base=rowOf('credits',choice.source)||{filmId,part:'credits',source:choice.source,slot:0,planEpoch:0,refreshEpoch:0,dueSince:now,cohort:'live'};
+    // The WHOLE expected set is published as durable chunk rows BEFORE the first unit, in ONE atomic batch together with the supersession of every old slot of another plan: a crash can never leave a prefix, and an old
+    // slot can never be mixed into a new plan or silently omitted (the explicit completeness invariant is `total` slots with one digest, checked on resume).
+    if(fresh){
+     const stale=chunks.some(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return !(stored&&stored.status==='complete'&&stored.expected?.digest===digestOfSet&&stored.expected?.total===chunks.length);});
+     if(stale){
+      const guard=guardSql(ctx);
+      const rowsOut=chunks.map(chunk=>{const stored=rowOf('credits',choice.source,chunk.slot);return {...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(item=>[item.personId,item.role])},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:stored?.refreshEpoch??base.refreshEpoch,failures:0,retryAt:null,pendingSince:null};});
+      await putRowsAtomic(env,ctx,rowsOut,[[`UPDATE catalog_enrichment_state SET status='not_applicable',reason='superseded_plan',expected_json=NULL,updated_at=? WHERE film_id=? AND part='credits' AND source=? AND slot>=? AND ${guard.sql}`,[now,filmId,choice.source,chunks.length,...guard.params]]]);
+     }
     }
-    if(missing.persons.every(personId=>people.has(personId))){
-     {const stop=await mayWrite();if(stop)return partial(report,stop);}
-     const unit=await runUnit(env,{kind:'credits',unitKey:unitKeys.credits(filmId,choice.source,chunk.slot),input:{id:filmId,at:now,credits:missing.credits.map(item=>({personId:item.personId,role:item.role})),guards},now:()=>now});
-     report.units.push({part:'credits',slot:chunk.slot,state:unit.state});
-     if(['applied','noop','settled'].includes(unit.state)){for(const item of missing.credits)have.add(item.personId+'|'+item.role);await putRow(env,ctx,{...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null,film:{wroteCredits:true}});}
-     else allDone=false;
-    }else allDone=false;
+    let allDone=true;
+    for(const chunk of chunks){
+     const slotRow={...base,slot:chunk.slot,status:'due',sourceVersion:creditsVersion??rowOf('credits',choice.source,chunk.slot)?.sourceVersion??base.sourceVersion??null,expected:{digest:digestOfSet,total:chunks.length,items:chunk.items.map(item=>[item.personId,item.role])},gaps:expected.gaps.length?expected.gaps:null,refreshEpoch:rowOf('credits',choice.source,chunk.slot)?.refreshEpoch??base.refreshEpoch};
+     const missing=Plan.missingForChunk(chunk,{have,people});
+     if(!missing.credits.length){await putRow(env,ctx,{...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null});continue;}
+     // the chunk row (with the persisted expected set and its epoch) is durable BEFORE its first unit: an interrupted Film resumes from it
+     await putRow(env,ctx,slotRow);
+     // every unit of the chunk asserts the anchor set, the Film's plan epoch and the chunk row's own epoch, the lease and the control generation
+     const guards=[Plan.anchorSetGuard(filmId,context.anchors),Plan.epochGuard(filmId,{part:'credits',source:choice.source,slot:chunk.slot,refreshEpoch:slotRow.refreshEpoch,planEpoch:filmRow.planEpoch}),Plan.leaseGuard(leaseId,now),Plan.controlGuard(generation)];
+     for(const personId of missing.persons){
+      {const stop=await mayWrite();if(stop)return partial(report,stop);}
+      const item=chunk.items.find(entry=>entry.personId===personId);
+      const unit=await runUnit(env,{kind:'person',unitKey:unitKeys.person(personId),input:{id:personId,at:now,person:{roleId:item.roleId,contractVersion:context.film.contractVersion},guards},now:()=>now});
+      report.units.push({part:'person',state:unit.state});
+      if(!['applied','noop','settled'].includes(unit.state)){allDone=false;}
+      else people.add(personId);
+     }
+     if(missing.persons.every(personId=>people.has(personId))){
+      {const stop=await mayWrite();if(stop)return partial(report,stop);}
+      const unit=await runUnit(env,{kind:'credits',unitKey:unitKeys.credits(filmId,choice.source,chunk.slot),input:{id:filmId,at:now,credits:missing.credits.map(item=>({personId:item.personId,role:item.role})),guards},now:()=>now});
+      report.units.push({part:'credits',slot:chunk.slot,state:unit.state});
+      if(['applied','noop','settled'].includes(unit.state)){for(const item of missing.credits)have.add(item.personId+'|'+item.role);await putRow(env,ctx,{...slotRow,status:'complete',failures:0,retryAt:null,pendingSince:null,film:{wroteCredits:true}});}
+      else allDone=false;
+     }else allDone=false;
+    }
+    report.creditsComplete=allDone&&Plan.creditsComplete(chunks,have);
+    if(expected.gaps.length)report.gaps.push(...expected.gaps.map(item=>item.gap));
    }
-   report.creditsComplete=allDone&&Plan.creditsComplete(chunks,have);
-   if(expected.gaps.length)report.gaps.push(...expected.gaps.map(item=>item.gap));
+  }
+ }
+ // Closed agreement gate: credits stay due until agreement or, for a non-Letterboxd credit namespace, the existing 72 h fallback. They must not remain immediately runnable. Park them on the Letterboxd retry already recorded by transport or repair; invent no new timeout and do not start the fallback without a transport outcome. A Letterboxd credit namespace does not open on that fallback, so parking continues after 72 h while the gate stays closed.
+ const lbOld=Plan.fallbackElapsed(rowOf('core','letterboxd')?.pendingSince,now);
+ const creditsGateClosed=hasLb&&!agreed&&(choice.source==='letterboxd'||!lbOld);
+ if(creditsDue&&choice.source&&creditsGateClosed){
+  const parkUntil=[...byKey.values()].filter(row=>row.source==='letterboxd'&&row.part!=='film'&&row.retryAt&&row.retryAt>now).map(row=>row.retryAt).sort()[0]||null;
+  if(parkUntil){
+   for(const row of [...byKey.values()].filter(item=>item.part==='credits'&&['due','deferred_repair'].includes(item.status)&&(!item.retryAt||item.retryAt<=now))){
+    const parked={...row,retryAt:parkUntil};
+    await putRow(env,ctx,parked,{expectEpoch:row.refreshEpoch});byKey.set(key(row),parked);
+   }
   }
  }
  return {state:'done',report};

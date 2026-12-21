@@ -9,7 +9,6 @@ import {pathToFileURL} from 'node:url';
 import {d1Standin} from './d1-standin.mjs';
 import {sqliteSync} from './sqlite-session.mjs';
 import {mutateFilm,mutatePerson} from '../src/canonical-mutations.js';
-import {createCanonicalRepository} from '../src/canonical-repository.js';
 import {fenced,MUTATION_STATEMENT_CAP} from '../src/canonical-mutations.js';
 import {planFilmWrite,writerRoute,dispatch,readback,readRevisions,GAPS} from '../src/canonical-producers.js';
 import {filmFactsOf} from '../src/canonical-producer-workflow.js';
@@ -32,6 +31,7 @@ function template(stage){
  const file=path.join(root,'tpl-'+stage+'.sqlite');
  const upTo=stage==='legacy'?chain.findIndex(name=>name.startsWith('0013_')):chain.length;
  assert.equal(sqlite(file,chain.slice(0,upTo).map(sql).join('\n')).status,0);
+ if(upTo===chain.length)sqlite(file,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
  if(['prepared','open','held'].includes(stage))assert.equal(sqlite(file,VERIFY+"UPDATE film_person_authority SET mode='prepared',generation=1 WHERE id=1").status,0);
  if(['open','held'].includes(stage))assert.equal(sqlite(file,"UPDATE film_person_authority SET mode='d1',generation=2 WHERE id=1").status,0);
  if(stage==='held')assert.equal(sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").status,0);
@@ -234,7 +234,94 @@ if(section('7b')){
   assert.equal(state().p.titleSource.source,hi,'a refused title leaves its provenance');
   assert.equal((await w(hi,'hi2')).written,true,'equal rank overwrites');assert.equal(state().t,'hi2');
   assert.deepEqual([state().p.tmdbId,state().p.keep],['603','me'],'other provenance keys survive');
-  assert.deepEqual(Object.keys(state().p.titleSource).sort(),['at','source']);
+  const ts=state().p.titleSource;
+  assert.equal(ts.source,hi);
+  if(hi==='tmdb')assert.deepEqual(Object.keys(ts).sort(),['at','source'],'tmdb without titleProof stays legacy rank-only');
+  else{assert.equal(ts.field,'original_title');assert.equal(ts.value,'hi2');}
+ }
+ // AIR-933: value-bound TMDB attestation (same-rank upgrade once; identical replay idempotent; title change drops obsolete proof)
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film)=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'vb'+revision,film:{contractVersion:1,...film}});if(r.written)revision++;return r;};
+  const carrier=()=>JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource;
+  await write({originalTitle:'The Matrix',source:'tmdb'});
+  assert.deepEqual(Object.keys(carrier()).sort(),['at','source'],'legacy tmdb rank without titleProof');
+  const proof={field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}};
+  assert.equal((await write({originalTitle:'The Matrix',source:'tmdb',titleProof:proof})).written,true,'same-rank same-value attests once');
+  assert.deepEqual(carrier(),{source:'tmdb',at:T,field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}});
+  assert.equal((await write({originalTitle:'The Matrix',source:'tmdb',titleProof:proof})).written,false,'identical attestation is idempotent');
+  assert.equal((await write({originalTitle:'The Matrix Reloaded',source:'tmdb',titleProof:{...proof,value:'The Matrix Reloaded'}})).written,true);
+  assert.equal(carrier().value,'The Matrix Reloaded','a title change replaces the whole carrier');
+  assert.equal((await write({originalTitle:'The Matrix Reloaded',source:'tmdb'})).written,false,'legacy tmdb does not downgrade an attested carrier');
+  assert.equal(carrier().field,'original_title');
+  assert.equal((await write({originalTitle:'Wrong',source:'tmdb',titleProof:{field:'original_title',value:'Wrong',anchor:{scheme:'tmdb',value:'999'}}})).written,true);
+  assert.deepEqual(Object.keys(carrier()).sort(),['at','source'],'untrusted anchor falls back to legacy rank-only');
+ }
+ // AIR-933 P1.1a: same-value owner/dictionary refusals are named skips (never a silent no-op)
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film,extra={})=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eq'+revision,film:{contractVersion:1,...film},...extra});if(r.written)revision++;return r;};
+  await write({originalTitle:'The Matrix',source:'owner',authority:'owner'},{dimensions:{identity:dim('identity',{status:'reviewed',source:'owner',provenance:{authority:'owner'}})}});
+  const ownerSkip=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(ownerSkip.written,false);
+  assert.ok(ownerSkip.skipped.some(item=>item.field==='originalTitle'&&item.reason==='owner_kept'),'equal-value owner is owner_kept, not silent: '+JSON.stringify(ownerSkip.skipped));
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'owner');
+ }
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film,extra={})=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eqd'+revision,film:{contractVersion:1,...film},...extra});if(r.written)revision++;return r;};
+  await write({originalTitle:'The Matrix',source:'dictionary'},{dimensions:{identity:dim('identity',{status:'reviewed',source:'dictionary',provenance:{authority:'dictionary'}})}});
+  const dictSkip=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(dictSkip.written,false);
+  assert.ok(dictSkip.skipped.some(item=>item.field==='originalTitle'&&item.reason==='reviewed_kept'),'equal-value reviewed dictionary is reviewed_kept, not silent: '+JSON.stringify(dictSkip.skipped));
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'dictionary');
+ }
+ // AIR-933 P1.1b: strong reviewed/owner identity with NO high-ranked carrier still refuses equal-value TMDB adoption/attest (blank-fill policy stays separate)
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film,extra={})=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eqs'+revision,film:{contractVersion:1,...film},...extra});if(r.written)revision++;return r;};
+  // discovery fills the title, then identity is promoted to reviewed with carrier wiped — TMDB must not invent provenance
+  await write({originalTitle:'The Matrix',source:'discovery'});
+  assert.equal(sqlite(file,`UPDATE film_dimension SET status='reviewed',authority='dictionary',source='dictionary',provenance_json='${JSON.stringify({keep:'me'})}' WHERE film_id='${ID}' AND dimension='identity'`).status,0);
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource,undefined);
+  const noCarrier=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(noCarrier.written,false);
+  assert.ok(noCarrier.skipped.some(item=>item.field==='originalTitle'&&item.reason==='reviewed_kept'),'strong without high carrier refuses same-value attest: '+JSON.stringify(noCarrier.skipped));
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource,undefined,'carrier stays absent');
+ }
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film,extra={})=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eqo'+revision,film:{contractVersion:1,...film},...extra});if(r.written)revision++;return r;};
+  // owner identity with only a lower-ranked discovery carrier — same-value TMDB must not upgrade provenance
+  await write({originalTitle:'The Matrix',source:'discovery'});
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'discovery');
+  assert.equal(sqlite(file,`UPDATE film_dimension SET status='reviewed',authority='owner',source='owner' WHERE film_id='${ID}' AND dimension='identity'`).status,0);
+  const lowCarrier=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(lowCarrier.written,false);
+  assert.ok(lowCarrier.skipped.some(item=>item.field==='originalTitle'&&item.reason==='owner_kept'),'owner with low carrier refuses same-value TMDB upgrade: '+JSON.stringify(lowCarrier.skipped));
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'discovery');
+ }
+ // higher-ranked titleSource without strong identity is still a named lower_precedence skip on equal value
+ {
+  const {file,env}=fresh();
+  await seed(env);
+  let revision=1;
+  const write=async(film)=>{const r=await writeFilmFacts(env,{id:ID,expectedRevision:revision,at:T,requestId:'eql'+revision,film:{contractVersion:1,...film}});if(r.written)revision++;return r;};
+  await write({originalTitle:'The Matrix',source:'dictionary'});
+  const lower=await write({originalTitle:'The Matrix',source:'tmdb',titleProof:{field:'original_title',value:'The Matrix',anchor:{scheme:'tmdb',value:'603'}}});
+  assert.equal(lower.written,false);
+  assert.ok(lower.skipped.some(item=>item.field==='originalTitle'&&item.reason==='lower_precedence'),'equal-value lower rank is lower_precedence, not silent');
+  assert.equal(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource.source,'dictionary');
  }
  const {file,env}=fresh();
  await seed(env);
@@ -318,28 +405,21 @@ if(section('9')){
  await assert.rejects(w({dimensions:{identity:{...dim('identity'),dimension:'fingerprint'}}}),code('film_person_invalid'));
 }
 
-// 10. Equivalence with the projector: the same inputs give the same rows in the projector's tables.
+// 10. The accepted stage-2 difference (ADR 0218/AIR-661, exception projector_import_stage2_dimensions): modulo that named exception and the identity
+// provenance titleSource (stripped by the dump), the canonical writers produce exactly the rows the retired projector repository produced. The literal
+// snapshots below are that projector oracle's rows, captured before its deletion; the clear path is pinned the same way.
 if(section('10')){
- const adapter=file=>{const db=d1Standin(file);return {run:async(text,params=[])=>{await db.prepare(text).bind(...params).run();},get:async(text,params=[])=>db.prepare(text).bind(...params).first(),all:async(text,params=[])=>(await db.prepare(text).bind(...params).all()).results};};
- const projected=fresh('prepared');
- const repo=createCanonicalRepository(adapter(projected.file));
- const film={id:ID,contractVersion:1,canonicalIdentity:'tmdb:603',originalTitle:'The Matrix',externalIds:[{scheme:'tmdb',value:'603',trusted:true,conflicting:false,provenance:null}],aliases:[],localizationConflicts:[],identity:dim('identity'),metadata:dim('metadata',{status:'fresh',source:'tmdb',sourceVersion:null,provenance:null}),localization:LOC()};
- await repo.projectFilm({film,metadata:META,watchlist:true});
- await repo.projectFilmSyncState({filmId:ID,sync:{metadataAt:T,synopsisFetchedAt:T,peopleNamesVersion:2,peopleLocalizedAt:T}});
- const canonical=fresh('open');
- await seed(canonical.env);
- await writeFilmFacts(canonical.env,facts());
- // ADR 0218 stage 2 (AIR-661, exception projector_import_stage2_dimensions): the projector repository writes no metadata lifecycle row and no processing field
- // on the identity row; everything else is identical.
- const stage2=text=>JSON.stringify(JSON.parse(text).map(([table,list])=>[table,table==='film_dimension'?list.filter(item=>item.dimension!=='metadata').map(item=>item.dimension==='identity'?{...item,next_action:null,last_error:null,failure_reason:null,retry_at:null,attempts:0}:item):list]));
- assert.equal(rows(projected.file,"SELECT COUNT(*) n FROM film_dimension WHERE dimension='metadata'")[0].n,0,'the projector repository inserts no metadata dimension row');
- assert.equal(stage2(dump(canonical.file,OWNED,true)),stage2(dump(projected.file,OWNED)),'identical rows for identical inputs, apart from the named exceptions identity_provenance_title_source and projector_import_stage2_dimensions');
- assert.ok(JSON.parse(rows(canonical.file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource,'the named exception is visible');
+ const discovery=['discovered_at_ms','discovery_source','discovery_generation','discovery_programme_run_id','discovery_proof_digest'];
+ const stage2=text=>JSON.stringify(JSON.parse(text).map(([table,list])=>[table,table==='film'?list.map(item=>{const copy={...item};for(const name of discovery)delete copy[name];return copy;}):table==='film_dimension'?list.filter(item=>item.dimension!=='metadata').map(item=>item.dimension==='identity'?{...item,next_action:null,last_error:null,failure_reason:null,retry_at:null,attempts:0}:item):list]));
+ const {env,file}=fresh('open');
+ await seed(env);
+ await writeFilmFacts(env,facts());
+ assert.deepEqual(JSON.parse(stage2(dump(file,OWNED,true))),[["film", [{"id": "film:tmdb:603", "contract_version": 1, "canonical_identity": "tmdb:603", "original_title": "The Matrix", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_metadata", [{"film_id": "film:tmdb:603", "schema_version": 1, "year": 1999, "runtime": 136, "synopsis": "A hacker learns the truth.", "poster": "/p.jpg", "url": "https://example.test/m", "genres_json": "[\"sci-fi\",\"action\"]", "people_version": 2, "payload_json": "{\"k\":\"v\"}", "r2_key": "metadata/603.json", "content_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_sync_state", [{"film_id": "film:tmdb:603", "metadata_at": "2026-11-11T10:00:00.000Z", "synopsis_fetched_at": "2026-11-11T10:00:00.000Z", "people_names_version": 2, "people_localized_at": "2026-11-11T10:00:00.000Z"}]], ["watchlist_film", [{"film_id": "film:tmdb:603", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_dimension", [{"film_id": "film:tmdb:603", "dimension": "identity", "status": "resolved", "source": "discovery", "source_version": "tmdb:603", "provenance_json": "{\"tmdbId\":\"603\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": null, "updated_at": "2026-11-11T10:00:00.000Z"}, {"film_id": "film:tmdb:603", "dimension": "localization", "status": "provisional", "source": "tmdb", "source_version": "tmdb:2026-11", "provenance_json": "{\"query\":\"title\"}", "value": "Матрица", "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "none", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_external_id", [{"film_id": "film:tmdb:603", "scheme": "tmdb", "value": "603", "trusted": 1, "conflicting": 0, "provenance_json": null}]]],'identical rows for identical inputs, apart from the named exceptions identity_provenance_title_source and projector_import_stage2_dimensions');
+ assert.deepEqual(rows(file,'SELECT discovered_at_ms,discovery_source,discovery_generation,discovery_programme_run_id,discovery_proof_digest FROM film')[0],{discovered_at_ms:null,discovery_source:null,discovery_generation:null,discovery_programme_run_id:null,discovery_proof_digest:null},'the film-facts writer leaves the discovery-order columns null');
+ assert.ok(JSON.parse(rows(file,"SELECT provenance_json p FROM film_dimension WHERE dimension='identity'")[0].p).titleSource,'the named exception is visible: the canonical identity provenance carries titleSource');
  assert.deepEqual(P6_DIFFERENTIAL_EXCEPTIONS.filter(item=>item.status==='accepted').map(item=>item.id).sort(),['blank_never_overwrites','identity_provenance_title_source','redirected_film_refused','reviewed_owner_rows_protected','sync_null_clock_keeps_stored']);
- // clearing: the projector's releaseFilm / null sync / null metadata give the rows the canonical clear gives
- await repo.releaseFilm(ID);await repo.projectFilmSyncState({filmId:ID,sync:null});await repo.projectFilm({film,metadata:null,watchlist:null});
- await writeFilmFacts(canonical.env,{...facts({requestId:'clear',expectedRevision:2}),metadata:null,sync:null,watchlist:false});
- assert.equal(stage2(dump(canonical.file,OWNED,true)),stage2(dump(projected.file,OWNED)),'identical rows after the clear (stage-2 exception as above)');
+ await writeFilmFacts(env,{...facts({requestId:'clear',expectedRevision:2}),metadata:null,sync:null,watchlist:false});
+ assert.deepEqual(JSON.parse(stage2(dump(file,OWNED,true))),[["film", [{"id": "film:tmdb:603", "contract_version": 1, "canonical_identity": "tmdb:603", "original_title": "The Matrix", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_metadata", []], ["film_sync_state", []], ["watchlist_film", []], ["film_dimension", [{"film_id": "film:tmdb:603", "dimension": "identity", "status": "resolved", "source": "discovery", "source_version": "tmdb:603", "provenance_json": "{\"tmdbId\":\"603\"}", "value": null, "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": null, "updated_at": "2026-11-11T10:00:00.000Z"}, {"film_id": "film:tmdb:603", "dimension": "localization", "status": "provisional", "source": "tmdb", "source_version": "tmdb:2026-11", "provenance_json": "{\"query\":\"title\"}", "value": "Матрица", "authority": null, "last_error": null, "failure_reason": null, "retry_at": null, "attempts": 0, "next_action": "none", "updated_at": "2026-11-11T10:00:00.000Z"}]], ["film_external_id", [{"film_id": "film:tmdb:603", "scheme": "tmdb", "value": "603", "trusted": 1, "conflicting": 0, "provenance_json": null}]]],'identical rows after the clear (stage-2 exception as above)');
 }
 
 // 11. Producers: the planner, dispatch and readback registration; the route stays dormant below open; the module is imported only by the producers module.
@@ -412,78 +492,73 @@ if(section('12')){
  void file;
 }
 
-// 13. AIR-671 / ADR 0217 decision 8d (test 11), WRITER side. The writer takes an EXPLICIT Film target and never resolves a movie reference (that is the source boundary: tests/canonical-producer-movie-ref.mjs). What it owns is the
-// mint fence: a write that would CREATE `film:tmdb:<n>` asserts, inside its fenced batch, that no row of the movie id exists on any Film, any trust. A plan made before a claim landed fails the whole batch closed
-// (`film_person_precondition`), receipt and revision included. The competing claim below is a clearly labelled FIXTURE (written by SQL): the actual attach belongs to AIR-675 and is not exercised here.
+// 13. AIR-956 / ADR 0241 decision 10: the Film-creating branch is retired. The writer takes an EXPLICIT Film target, never resolves a movie reference, and never mints. A missing Film is refused before any
+// batch (`film_person_precondition`); a Film deleted after the read fails the in-batch EXISTS the same way. Unified admission and mutateFilm remain the minting owners. The competing claim below is a labelled FIXTURE.
 if(section('13')){
  const {applyFilmFacts}=await import('../src/canonical-producer-adapters.js');
  const LID='film:lbx1';
  const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945',BASELINE="INSERT INTO canonical_receipt_watermark (id,marker_generation,entries,film_count,film_max_revision,person_count,person_max_revision,taken_at) VALUES (1,2,0,0,0,0,0,'2026-11-11T09:00:00.000Z');INSERT INTO canonical_receipt_baseline_seal (id,film_digest,person_digest,sealed_at) VALUES (1,'"+EMPTY+"','"+EMPTY+"','2026-11-11T09:00:00.000Z');";
  const claimSql=(trusted=1,conflicting=0,film=LID)=>`INSERT OR IGNORE INTO film (id,contract_version,updated_at) VALUES ('${film}',1,'${T}');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('${film}','tmdb','603',${trusted},${conflicting});`;
  const filmIds=file=>rows(file,'SELECT id FROM film ORDER BY id').map(row=>row.id);
- const owners=file=>rows(file,"SELECT film_id FROM film_external_id WHERE scheme='tmdb' AND value='603' AND trusted=1 AND conflicting=0").map(row=>row.film_id);
  const {id:_i,expectedRevision:_e,requestId:_r,...bare}=facts();
- // (a) A plan made BEFORE the claim (the Film does not exist): the claim lands, the stale plan fails the batch whole. Any trust blocks a mint.
+ // (a) A missing Film is refused before any batch, with or without a competing claim of the movie id. Nothing is minted.
+ {
+  const {file,env}=fresh();
+  await assert.rejects(writeFilmFacts(env,facts({expectedRevision:0,requestId:'missing-1'})),code('film_person_precondition'));
+  assert.equal(env.DB.calls.batches,0,'refused by the pre-check, before any batch');
+  assert.deepEqual(filmIds(file),[]);
+ }
  for(const [trusted,conflicting] of [[1,0],[0,0],[0,1]]){
   const {file,env}=fresh();
   const stale=facts({expectedRevision:0,requestId:'stale-1'});
   assert.equal(sqlite(file,claimSql(trusted,conflicting)).status,0);
   await assert.rejects(writeFilmFacts(env,stale),code('film_person_precondition'),'trusted='+trusted+' conflicting='+conflicting);
+  assert.equal(env.DB.calls.batches,0);
   assert.deepEqual(filmIds(file),[LID],'no film:tmdb:603 was minted');
-  for(const table of ['film_metadata','film_sync_state','watchlist_film','film_dimension'])assert.equal(rows(file,'SELECT COUNT(*) c FROM '+table)[0].c,0,table+' rolled back');
+  for(const table of ['film_metadata','film_sync_state','watchlist_film','film_dimension'])assert.equal(rows(file,'SELECT COUNT(*) c FROM '+table)[0].c,0,table+' untouched');
   assert.equal(rows(file,"SELECT COUNT(*) c FROM canonical_revision WHERE id='film:tmdb:603'")[0].c,0,'no revision');
  }
- // (b) The claim lands BETWEEN the writer's own read and its batch (nothing to see at the read): the same predicate rolls the whole batch back.
+ // (b) An existing Film deleted BETWEEN the writer's own read and its batch: the in-batch EXISTS rolls the whole write back. Nothing is recreated.
  {
   const state={file:null,fired:0};
-  const {file,env}=fresh('open',{onBatch:async()=>{if(!state.fired++)assert.equal(sqlite(state.file,claimSql()).status,0);}});
+  const {file,env}=fresh('open',{onBatch:async statements=>{if(statements.some(item=>/^INSERT INTO film \(id,contract_version/.test(item.text))&&!state.fired++){for(const t of ['film_dimension','film_external_id'])sqlite(state.file,'DELETE FROM '+t+" WHERE film_id='"+ID+"'");assert.equal(sqlite(state.file,"DELETE FROM film WHERE id='"+ID+"'").status,0);}}});
   state.file=file;
-  await assert.rejects(writeFilmFacts(env,facts({expectedRevision:0,requestId:'race-1'})),code('film_person_precondition'));
-  assert.equal(state.fired,1,'the claim landed after the read, before the batch');
-  assert.deepEqual(filmIds(file),[LID]);assert.deepEqual(owners(file),[LID]);
+  assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID+"',1,'"+T+"')").status,0);
+  await assert.rejects(writeFilmFacts(env,facts({expectedRevision:0,requestId:'vanish-1'})),code('film_person_precondition'));
+  assert.equal(state.fired,1,'the Film vanished after the read, before the batch');
+  assert.deepEqual(filmIds(file),[]);
   for(const table of ['film_metadata','film_sync_state','watchlist_film','film_dimension'])assert.equal(rows(file,'SELECT COUNT(*) c FROM '+table)[0].c,0,table+' rolled back');
  }
- // (b2) The Film is created by ANOTHER batch between the writer's read and its batch, carrying an untrusted row of the movie on itself: the existence of the Film does not lift the requirement; the whole batch fails.
+ // (c) applyFilmFacts of a missing Film refuses before any receipt exists (no bypass via the adapter).
  {
-  const state={file:null,fired:0};
-  const {file,env}=fresh('open',{onBatch:async()=>{if(!state.fired++)assert.equal(sqlite(state.file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('film:tmdb:603',1,'"+T+"');INSERT INTO film_external_id (film_id,scheme,value,trusted,conflicting) VALUES ('film:tmdb:603','tmdb','603',0,0);").status,0);}});
-  state.file=file;
-  await assert.rejects(writeFilmFacts(env,facts({expectedRevision:0,requestId:'race-own'})),code('film_person_precondition'));
-  assert.equal(state.fired,1);assert.equal(rows(file,'SELECT COUNT(*) c FROM film_metadata')[0].c,0,'rolled back');
- }
- // (c) With a REAL receipt (applyFilmFacts, atomic): the same race leaves no applied receipt and no row; the receipt of the target is `failed` with the typed class.
- {
-  const state={file:null,fired:0};
-  const {file,env}=fresh('open',{onBatch:async statements=>{if(statements.some(item=>/INSERT INTO film \(/.test(item.text))&&!state.fired++)assert.equal(sqlite(state.file,claimSql()).status,0);}});
-  state.file=file;
+  const {file,env}=fresh('open');
   assert.equal(sqlite(file,BASELINE).status,0);
   await assert.rejects(applyFilmFacts(env,{origin:'epg',event:'run-1',input:{...bare,id:ID},now:()=>T}),code('film_person_precondition'));
-  assert.equal(state.fired,1);
-  assert.deepEqual(filmIds(file),[LID],'nothing minted');
-  const receipts=rows(file,"SELECT state,error_class FROM canonical_write_receipt WHERE target_id='film:tmdb:603'");
-  assert.equal(receipts.length,1);assert.deepEqual([receipts[0].state,receipts[0].error_class],['failed','film_person_precondition']);
-  assert.equal(rows(file,"SELECT COUNT(*) c FROM canonical_write_receipt WHERE state='applied'")[0].c,0,'no applied receipt');
+  assert.equal(env.DB.calls.batches,0);
+  assert.deepEqual(filmIds(file),[]);
+  assert.equal(rows(file,"SELECT COUNT(*) c FROM canonical_write_receipt WHERE target_id='film:tmdb:603'")[0].c,0,'no receipt');
  }
- // (d) Control and non-regression: an unclaimed movie id mints once (the facts writer writes no external id); an EXISTING `film:tmdb:603` (facts first) is written again whatever claims exist elsewhere
- // (the target is explicit and exists: no mint); a bare lid target is not touched by the predicate.
+ // (d) An existing explicit target is written; a competing claim elsewhere does not mint a second Film. A missing lid target is refused, not created.
  {
   const {file,env}=fresh();
-  const first=await writeFilmFacts(env,facts({expectedRevision:0,requestId:'mint-1'}));
+  assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID+"',1,'"+T+"')").status,0);
+  const first=await writeFilmFacts(env,facts({expectedRevision:0,requestId:'exist-1'}));
   assert.equal(first.written,true);assert.deepEqual(filmIds(file),[ID]);assert.equal(rows(file,'SELECT COUNT(*) c FROM film_external_id')[0].c,0);
   assert.equal(sqlite(file,claimSql()).status,0);
   const again=await writeFilmFacts(env,facts({expectedRevision:1,requestId:'again-1',film:{contractVersion:1,originalTitle:'The Matrix (2)',source:'tmdb'},metadata:{...META,runtime:99,updatedAt:T2}}));
-  assert.equal(again.written,true,'an existing explicit target is not a mint');
+  assert.equal(again.written,true,'an existing explicit target is written');
   assert.deepEqual(filmIds(file),[ID,LID].sort());
  }
  {
-  const {env}=fresh();
-  const out=await writeFilmFacts(env,facts({id:'film:abc',expectedRevision:0,film:{contractVersion:1}}));
-  assert.equal(out.written,true);
+  const {file,env}=fresh();
+  await assert.rejects(writeFilmFacts(env,facts({id:'film:abc',expectedRevision:0,film:{contractVersion:1}})),code('film_person_precondition'));
+  assert.deepEqual(filmIds(file),[]);
  }
- // (e) Static: the writer resolves no movie reference and writes no external id.
+ // (e) Static: the writer resolves no movie reference, writes no external id, and holds no mint-uniqueness predicate.
  {
   const text=fs.readFileSync('src/canonical-film-writers.js','utf8').replace(/\/\/.*$/gm,'');
   assert.ok(!/resolveFilmFactsTarget|bindFilmFactsOwner/.test(text),'no movie reference is resolved inside the writer');
+  assert.ok(!/SPELLED_TMDB/.test(text),'the mint uniqueness predicate is retired');
  }
 }
 

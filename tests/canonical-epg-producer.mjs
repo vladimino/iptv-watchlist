@@ -24,7 +24,7 @@ const {writeFilmFacts}=await load('canonical-film-writers.js');
 const {readAuthority}=await load('film-person-authority.js');
 const {PRODUCER_WIRING,PRODUCER_OPERATIONS}=await load('canonical-producers.js');
 const {producerRequestId,filmFactsDigest,filmFactsContent}=await load('canonical-producer-adapters.js');
-const {planEpgUnits,applyEpgUnits,reconcileEpg,epgReplan,epgUnitCap,EPG_UNIT_HARD_CAP,EPG_UNIT_LIMIT_DEFAULT}=E;
+const {planEpgUnits,applyEpgUnits,reconcileEpg,epgReplan,fenceEpgFilmFacts,epgUnitCap,EPG_UNIT_HARD_CAP,EPG_UNIT_LIMIT_DEFAULT}=E;
 
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'iptv-epg-producer-'));
 process.on('exit',()=>{try{fs.rmSync(root,{recursive:true,force:true});}catch{/* best effort */}});
@@ -36,6 +36,7 @@ if(process.env.EPG_TEMPLATE)fs.copyFileSync(process.env.EPG_TEMPLATE,template);
 else{
  const chain=fs.readdirSync('migrations').filter(name=>/^\d{4}_.*\.sql$/.test(name)).sort();
  assert.equal(sqlite(template,chain.map(name=>fs.readFileSync('migrations/'+name,'utf8')).join('\n')).status,0);
+ sqlite(template,"UPDATE owner_review_authority SET mode='d1',generation=1 WHERE id=1");
 }
 const VERIFY="UPDATE film_person_baseline SET state='loading',reference='t' WHERE id=1;UPDATE film_person_baseline SET state='verified' WHERE id=1;";
 const EMPTY='4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945';
@@ -63,6 +64,7 @@ const revision=(file,id)=>Number(one(file,"SELECT revision FROM canonical_revisi
 const dump=file=>JSON.stringify(['film','film_metadata','film_sync_state','watchlist_film','film_dimension','canonical_revision','canonical_write_receipt'].map(table=>[table,rows(file,'SELECT * FROM '+table+' ORDER BY 1,2')]));
 const member=(file,id)=>one(file,"SELECT COUNT(*) FROM watchlist_film WHERE film_id='"+id+"'");
 const filmCount=(file,id)=>one(file,"SELECT COUNT(*) FROM film WHERE id='"+id+"'");
+const seedFilms=(file,...ids)=>{if(!ids.length)return;assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES "+ids.map(id=>"('"+id+"',1,'"+T+"')").join(',')).status,0);};
 const films3=[{id:ID(3),facts:facts('C')},{id:ID(1),facts:facts('A')},{id:ID(2),facts:facts('B')}];
 const plan=(over={})=>planEpgUnits({runId:'run-1',at:T,films:films3,departed:[],...over});
 
@@ -119,13 +121,15 @@ if(section('2')){
 if(section('3')){
  const file=database('open');
  assert.equal(sqlite(file,"INSERT INTO film (id,contract_version,updated_at) VALUES ('"+ID(8)+"',1,'"+T+"'),('"+ID(9)+"',1,'"+T+"');INSERT INTO watchlist_film (film_id,updated_at) VALUES ('"+ID(8)+"','"+T+"')").status,0);
+ seedFilms(file,ID(1),ID(2),ID(3));
  const p=plan({departed:[ID(8),ID(99)]});
  assert.deepEqual(p.units.map(unit=>unit.id),[ID(1),ID(2),ID(3),ID(8),ID(99)]);
  const env=envOf(file);
  const first=await applyEpgUnits(env,{plan:p,limit:2,now:()=>T});
  assert.deepEqual([first.skipped,first.cursor,first.done,first.counts.applied,first.counts.noop,first.failures.length,first.stoppedBy],[false,2,false,2,0,0,null]);
  assert.equal(env.DB.calls.batches,4,'two batches per changed Film: the pending insert and the writer own');
- assert.equal(filmCount(file,ID(3)),0,'the third Film is not visited yet');
+ assert.equal(revision(file,ID(3)),0,'the third Film is not visited yet');
+ assert.equal(receipts(file).filter(item=>item.target_id===ID(3)).length,0);
  const second=await applyEpgUnits(env,{plan:p,cursor:first.cursor,limit:10,now:()=>T});
  assert.deepEqual([second.cursor,second.done,second.counts.applied,second.counts.noop,second.counts.absent,second.failures.length],[5,true,2,0,1,0],'rest of the plan: one Film, one release applied, one absent release skipped');
  const list=receipts(file);
@@ -166,6 +170,7 @@ if(section('3')){
 // 3b. A to B to A on one Film: the third run carries the FIRST content again and is a THIRD request (revision 3), not the first one read as already applied.
 if(section('3b')){
  const file=database('open');
+ seedFilms(file,ID(5));
  const run=(runId,runtime)=>applyEpgUnits(envOf(file),{plan:planEpgUnits({runId,at:T,films:[{id:ID(5),facts:{...facts('A'),metadata:META({runtime})}}]}),now:()=>T});
  const a=await run('flip-1',136),b=await run('flip-2',100),c=await run('flip-3',136);
  assert.deepEqual([a.counts.applied,b.counts.applied,c.counts.applied,c.counts.already,revision(file,ID(5))],[1,1,1,0,3]);
@@ -176,6 +181,7 @@ if(section('3b')){
 // 4. One refusal never blocks the others, and it is counted with its code (no receipt exists for a refusal the planner raises).
 if(section('4')){
  const file=database('open');
+ seedFilms(file,ID(1),ID(2),ID(3));
  const p=plan();
  p.units[1]={...p.units[1],input:{...p.units[1].input,film:{originalTitle:'B'}}};
  const out=await applyEpgUnits(envOf(file),{plan:p,now:()=>T});
@@ -186,18 +192,20 @@ if(section('4')){
 // 5. A marker that goes held mid-pass stops the pass ON the unit it refused, the cursor stays there, and the unit is not counted.
 if(section('5')){
  const file=database('open');
+ seedFilms(file,ID(1),ID(2),ID(3));
  let flipped=false,env=null;
  env=envOf(file,{onQuery:async text=>{
   if(!flipped&&env.DB.calls.batches>=2&&/film_person_authority/.test(text)){flipped=true;assert.equal(sqlite(file,"UPDATE film_person_authority SET cutover='held',generation=3 WHERE id=1").status,0);}
  }});
  const out=await applyEpgUnits(env,{plan:plan(),now:()=>T});
  assert.deepEqual([out.skipped,out.cursor,out.done,out.stoppedBy,out.counts.applied,out.counts.failed],[false,1,false,'film_person_held',1,0]);
- assert.equal(filmCount(file,ID(2)),0);assert.equal(filmCount(file,ID(1)),1);
+ assert.equal(revision(file,ID(2)),0);assert.equal(member(file,ID(2)),0);assert.equal(filmCount(file,ID(1)),1);assert.equal(revision(file,ID(1)),1);
 }
 
 // 5b. An unreadable marker mid-pass stops the pass the same way (the marker table cannot be read after the first Film).
 if(section('5b')){
  const file=database('open');
+ seedFilms(file,ID(1),ID(2),ID(3));
  let env=null;
  env=envOf(file,{rewrite:sql=>env&&env.DB.calls.batches>=2&&/film_person_authority/.test(sql)?sql.replace(/film_person_authority/g,'film_person_missing'):sql});
  const out=await applyEpgUnits(env,{plan:plan(),now:()=>T});
@@ -206,6 +214,7 @@ if(section('5b')){
 // 5c. E5: identical content landing between the pre-plan and the writer ends the receipt `unknown` (counted so, no second batch, visible to the reconcile).
 if(section('5c')){
  const file=database('open');
+ seedFilms(file,ID(1));
  const p=planEpgUnits({runId:'run-5',at:T,films:[{id:ID(1),facts:facts('A')}]});
  let seen=0;
  const env=envOf(file,{onBatch:async()=>{seen++;if(seen===1)await writeFilmFacts(envOf(file),{...p.units[0].input,requestId:'interloper',expectedRevision:0});}});
@@ -217,6 +226,7 @@ if(section('5c')){
 // 5d. The inline reconcile honours its limit: two due receipts, one considered.
 if(section('5d')){
  const file=database('open');
+ seedFilms(file,ID(1),ID(2));
  const p=planEpgUnits({runId:'run-6',at:T,films:[{id:ID(1),facts:facts('A')},{id:ID(2),facts:facts('B')}]});
  let seen=0;
  const env=envOf(file,{onBatch:async()=>{seen++;if(seen===2||seen===4){const id=seen===2?ID(1):ID(2);await writeFilmFacts(envOf(file),{id,at:T,requestId:'interloper-'+id,expectedRevision:0,film:{contractVersion:1,originalTitle:'Z',source:'tmdb'}});}}});
@@ -231,6 +241,7 @@ if(section('5d')){
 // receipt ends applied at attempt 2. A reconcile that cannot re-plan the Film never replays and backs off; a plan of another run whose content differs abandons it.
 if(section('6')){
  const file=database('open');
+ seedFilms(file,ID(1));
  const p=planEpgUnits({runId:'run-7',at:T,films:[{id:ID(1),facts:facts('A')}]});
  let seen=0;
  const racing=envOf(file,{onBatch:async()=>{seen++;if(seen===2)await writeFilmFacts(envOf(file),{id:ID(1),at:T,requestId:'interloper',expectedRevision:0,film:{contractVersion:1,originalTitle:'Z',source:'tmdb'},watchlist:false});}});
@@ -246,6 +257,7 @@ if(section('6')){
 }
 if(section('6')){
  const file=database('open');
+ seedFilms(file,ID(1));
  const p=planEpgUnits({runId:'run-7',at:T,films:[{id:ID(1),facts:facts('A')}]});
  let seen=0;
  const racing=envOf(file,{onBatch:async()=>{seen++;if(seen===2)await writeFilmFacts(envOf(file),{id:ID(1),at:T,requestId:'interloper',expectedRevision:0,film:{contractVersion:1,originalTitle:'Z',source:'tmdb'},watchlist:false});}});
@@ -257,6 +269,7 @@ if(section('6')){
 function title(file,id=ID(1)){return one(file,"SELECT original_title FROM film WHERE id='"+id+"'");}
 if(section('6')){
  const file=database('open');
+ seedFilms(file,ID(1));
  const p=planEpgUnits({runId:'run-8',at:T,films:[{id:ID(1),facts:facts('A')}]});
  let seen=0;
  const racing=envOf(file,{onBatch:async()=>{seen++;if(seen===2)await writeFilmFacts(envOf(file),{id:ID(1),at:T,requestId:'interloper',expectedRevision:0,film:{contractVersion:1,originalTitle:'Z',source:'tmdb'},watchlist:false});}});
@@ -300,6 +313,7 @@ if(section('8')){
 // transiently (the revision does not move), so the receipt is due and failed with a counted attempt.
 if(section('9')){
  const file=database('open');
+ seedFilms(file,ID(1));
  const mk=runId=>planEpgUnits({runId,at:T,films:[{id:ID(1),facts:facts('A')}]});
  const A=mk('run-A'),B=mk('run-B');
  assert.equal(await filmFactsDigest(A.units[0].input),await filmFactsDigest(B.units[0].input),'same content, same digest');
@@ -308,13 +322,13 @@ if(section('9')){
  const first=await applyEpgUnits(flaky,{plan:A,now:()=>T});
  assert.equal(first.counts.applied,0);
  const [failedReceipt]=receipts(file);
- assert.equal(failedReceipt.applied_revision,null);assert.equal(filmCount(file,ID(1)),0);
+ assert.equal(failedReceipt.applied_revision,null);assert.equal(revision(file,ID(1)),0);assert.equal(member(file,ID(1)),0);
  const fromB=await reconcileEpg(envOf(file),{plan:B,now:()=>iso(3600000)});
  assert.equal(fromB.considered,1);
  const [afterB]=receipts(file);
  assert.equal(afterB.request_id,failedReceipt.request_id,'the original request id is kept');
  assert.notEqual(afterB.state,'applied','run B does not settle run A\'s request');
- assert.equal(filmCount(file,ID(1)),0,'no canonical write from the other run');assert.equal(revision(file,ID(1)),0);
+ assert.equal(member(file,ID(1)),0,'no canonical write from the other run');assert.equal(revision(file,ID(1)),0);
  assert.ok(afterB.attempts>=failedReceipt.attempts&&afterB.state!=='abandoned','a counted retry, not an abandonment on an arbitrary new run: '+JSON.stringify(afterB));
  const fromA=await reconcileEpg(envOf(file),{plan:A,now:()=>iso(2*3600000+1)});
  assert.equal(fromA.considered,1);
@@ -364,6 +378,7 @@ if(section('7')){
 // AIR-633 (ADR 0214 decision 13): the EPG producer outcome counts the writer's per-field provenance outcomes (undeclared callers: an unknown value is replaced with history, an attributed one is kept)
 if(section('3')){
  const file=database('open'),env=envOf(file);
+ seedFilms(file,ID(40));
  const run=(runId,at,runtime)=>applyEpgUnits(env,{plan:planEpgUnits({runId,at:iso(at),films:[{id:ID(40),facts:{...facts('A'),metadata:META({runtime})}}]}),now:()=>iso(at)});
  const first=await run('prov-1',0,100);
  assert.equal(first.counts.provenance,undefined,'mode off: the writer reports no per-field counts and the count object keeps its shape');
@@ -374,6 +389,7 @@ if(section('3')){
 // AIR-633 second review: a refusal-only (no-op) EPG pass reports its refusals, and an already-applied replay counts nothing twice
 if(section('3')){
  const file=database('open'),env=envOf(file);
+ seedFilms(file,ID(41));
  const run=(runId,at,runtime)=>applyEpgUnits(env,{plan:planEpgUnits({runId,at:iso(at),films:[{id:ID(41),facts:{...facts('A'),metadata:META({runtime})}}]}),now:()=>iso(at)});
  await run('refuse-1',0,100);
  assert.equal(sqlite(file,"UPDATE film_metadata_provenance_control SET mode='enforce',revision=2,updated_at='"+T+"',updated_by='test'").status,0);
@@ -386,5 +402,33 @@ if(section('3')){
  assert.ok(refused.counts.provenance.refusals.attributed_kept>=1,'and its refusal is measured: '+JSON.stringify(refused.counts.provenance));
  const replay=await run('refuse-2',80000,123);
  assert.ok(!replay.counts.provenance||replay.counts.provenance.replacements===undefined||replay.counts.provenance.replacements===0,'repeating the same pass counts no committed change');
+}
+
+// 11. AIR-956: default apply/replan stamp requireExisting; a missing Film is refused before any receipt; digest is unchanged so an old receipt still matches.
+if(section('11')){
+ const p=planEpgUnits({runId:'fence-1',at:T,films:[{id:ID(50),facts:facts('Fenced')}]});
+ const live=database('open');
+ const missing=await applyEpgUnits(envOf(live),{plan:p,now:()=>T});
+ assert.equal(missing.counts.failed,1);
+ assert.equal(missing.failures[0].code,'film_person_precondition');
+ assert.equal(filmCount(live,ID(50)),0,'default applyEpgUnits never mints');
+ assert.equal(receipts(live).length,0,'no receipt when the missing Film is refused');
+ const gated=database('open');
+ const refused=await applyEpgUnits(envOf(gated),{plan:p,now:()=>T,requireExisting:true});
+ assert.equal(refused.counts.failed,1);
+ assert.equal(refused.failures[0].code,'film_person_precondition');
+ assert.equal(filmCount(gated,ID(50)),0);
+ assert.equal(receipts(gated).length,0);
+ const own=async()=>{const target={kind:'film',id:ID(50)},contentDigest=await filmFactsDigest(p.units[0].input);return {target,contentDigest,requestId:await producerRequestId({origin:'epg',event:p.event,target,digest:contentDigest})};};
+ const unfenced=await epgReplan(p)(await own());
+ const fenced=await epgReplan({...p,requireExisting:true})(await own());
+ assert.equal(unfenced.requireExisting,true,'replan always stamps a non-release unit');
+ assert.equal(fenced.requireExisting,true);
+ assert.equal(await filmFactsDigest(fenced),await filmFactsDigest(unfenced),'the stamp is not content: an old receipt still matches');
+ assert.equal(fenceEpgFilmFacts({id:ID(50),at:T,release:true,watchlist:false}).requireExisting,undefined,'a release is not stamped');
+ const existing=database('open');
+ seedFilms(existing,ID(50));
+ const kept=await applyEpgUnits(envOf(existing),{plan:p,now:()=>T});
+ assert.equal(kept.counts.applied+kept.counts.noop>=1,true,'an existing Film is still written without an explicit stamp');
 }
 console.log('canonical-epg-producer: ok');

@@ -165,15 +165,20 @@ function d1LedgerCounts(source,counts){
 // reason: the feature flag is never used as evidence, because it says what the next commit will do, not what this generation is.
 const LEDGER_HEADER_BYTES=512,LEDGER_TAIL_BYTES=96;
 const LEDGER_HEADER_PATTERN=/^\],"ledgerMode":"(bounded|frozen)"(?:,"drain":\{"backlog":(\d{1,9}),"cap":(\d{1,9})\})?,"archive":(null\}$|\{"version":"v1","manifestId":"([A-Za-z0-9_-]{1,100})","segments":(\d{1,9}),"items":(\d{1,12}),"bytes":(\d{1,15}),"alsoArchived":\[)/;
-async function provenGenerationLedger(env,programmeRunId){
+function ledgerProofExpired(options){
+ if(Number.isFinite(options?.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
+}
+async function provenGenerationLedger(env,programmeRunId,options={}){
  const unknown=reason=>({ledgerMode:'unknown',reason});
  try{
   if(typeof programmeRunId!=='string'||!programmeRunId)return unknown('no_published_generation');
   if(typeof DiscoveryAuthority==='undefined'||typeof DiscoveryAuthority.sealSource!=='function')return unknown('seal_record_unavailable');
-  const seal=await DiscoveryAuthority.sealSource(env);
+  ledgerProofExpired(options);
+  const seal=await DiscoveryAuthority.sealSource(env,options);
   if(!seal||!seal.sourceKey)return unknown('seal_record_unavailable');
   if(seal.programmeRunId!==programmeRunId||seal.sourceKey!=='epg/generations/'+programmeRunId+'/discovery-latest.json')return unknown('seal_of_another_generation');
   if(seal.phase!=='done'||seal.cursorItems!==seal.itemTotal||!Number.isSafeInteger(seal.cursorBytes)||seal.cursorBytes<1)return unknown('seal_not_complete');
+  ledgerProofExpired(options);
   const head=await env.BUCKET.get(seal.sourceKey,{range:{offset:seal.cursorBytes-1,length:LEDGER_HEADER_BYTES}});
   if(!head)return unknown('generation_document_missing');
   if(!seal.sourceEtag||head.etag!==seal.sourceEtag)return unknown('generation_document_changed');
@@ -188,6 +193,7 @@ async function provenGenerationLedger(env,programmeRunId){
   const size=Number(head.size);
   if(!Number.isSafeInteger(size)||size<=seal.cursorBytes)return unknown('generation_document_unreadable');
   const tailAt=Math.max(seal.cursorBytes,size-LEDGER_TAIL_BYTES);
+  ledgerProofExpired(options);
   const tail=await env.BUCKET.get(seal.sourceKey,{range:{offset:tailAt,length:size-tailAt}});
   if(!tail||tail.etag!==seal.sourceEtag)return unknown('generation_document_changed');
   const closing=/"uniqueArchivedItems":(\d{1,12})\}\}$/.exec((await tail.text()).slice(-LEDGER_TAIL_BYTES));
@@ -195,7 +201,7 @@ async function provenGenerationLedger(env,programmeRunId){
   const items=Number(match[7]),unique=Number(closing[1]);
   if(unique>items)return unknown('generation_document_unreadable');
   return {ledgerMode:match[1],...(drain?{drain}:{}),archive:{manifestId:match[5],segments:Number(match[6]),items,bytes:Number(match[8]),uniqueArchivedItems:unique}};
- }catch{return unknown('read_failed');}
+ }catch(error){if(error?.code==='footer_source_timeout'||error?.message==='footer_source_timeout')throw error;return unknown('read_failed');}
 }
 // AIR-344: the status readers' view of the pinned ledger, read once. An R2 ledger is streamed item by item and no item is
 // kept: each one is counted as it is read (the same rules as ledgerCounts) and the per-status tallies are taken from the
@@ -204,25 +210,31 @@ async function provenGenerationLedger(env,programmeRunId){
 // unavailable marker fails closed and does not fall back to a stale R2 ledger once D1 is the authority.
 // `confirmed` is every verified tmdbId (String of it, as the pipeline status counts), `recognized` only the truthy ones
 // (as the footer counts). The returned `source` is the ledger's wrapper (programmeRunId, archive, ...) without items.
-async function ledgerStatusAggregates(pinned,decisions,now=Date.now()){
+async function ledgerStatusAggregates(pinned,decisions,now=Date.now(),options={}){
  const counts=emptyDiscoveryCounts(),statuses={},confirmed=new Set(),recognized=new Set(),map=decisions||{};
  const add=(candidate,decision)=>{
   countDiscoveryItem(counts,candidate,decision,now);
   if(decision){statuses[decision.status]=(statuses[decision.status]||0)+1;if(decision.status==='verified'){confirmed.add(String(decision.tmdbId));if(decision.tmdbId)recognized.add(String(decision.tmdbId));}}
  };
  if(typeof DiscoveryAuthority!=='undefined'&&typeof DiscoveryAuthority.streamActiveLedger==='function'){
-  const walked=await DiscoveryAuthority.streamActiveLedger(pinned,(item,decision)=>add(item,decision));
+  const walked=await DiscoveryAuthority.streamActiveLedger(pinned,(item,decision)=>add(item,decision),options);
   if(walked.handled){
    const source={programmeRunId:walked.programmeRunId,itemCount:walked.itemCount,ledgerMode:walked.ledgerMode,archive:walked.archive};
-   if(source.ledgerMode&&source.archive?.source==='d1')source.ledger=await provenGenerationLedger(pinned,source.programmeRunId);
+   if(source.ledgerMode&&source.archive?.source==='d1'){
+    if(Number.isFinite(options.deadline)&&Date.now()>=options.deadline){const error=new Error('footer_source_timeout');error.code='footer_source_timeout';throw error;}
+    source.ledger=await provenGenerationLedger(pinned,source.programmeRunId,options);
+   }
    return {source,counts:ledgerCountsFrom(source,counts),statuses,confirmed,recognized};
   }
  }
  let streamed=false,loaded;
+ ledgerProofExpired(options);
  try{loaded=await loadJSON(pinned,'epg/discovery-latest.json',{item:item=>{streamed=true;add(item,map[item?.key]);return null;}});}
  catch(e){
   // A stored document without an `items` array is refused by the streamed reader; a whole parse reads it as before.
+  if(e?.code==='footer_source_timeout'||e?.message==='footer_source_timeout')throw e;
   if(e?.message!=='Discovery ledger JSON is incomplete')throw e;
+  ledgerProofExpired(options);
   streamed=false;loaded=await loadJSON(pinned,'epg/discovery-latest.json');
  }
  if(!streamed){
@@ -230,7 +242,7 @@ async function ledgerStatusAggregates(pinned,decisions,now=Date.now()){
   for(const item of loaded?.items||[])add(item,map[item.key]);
  }
  const source=loaded?{...loaded,items:undefined}:null;
- if(source?.ledgerMode&&source.archive?.source==='d1')source.ledger=await provenGenerationLedger(pinned,source.programmeRunId);
+ if(source?.ledgerMode&&source.archive?.source==='d1'){ledgerProofExpired(options);source.ledger=await provenGenerationLedger(pinned,source.programmeRunId,options);}
  return {source,counts:ledgerCountsFrom(source,counts),statuses,confirmed,recognized};
 }
 // The public status still reports the retired variant-search counters. They stay zero: the Worker does not plan those searches.
@@ -238,6 +250,36 @@ const VARIANT_DIAGNOSTIC={variantCalls:0,variantErrors:0,variantThrottled:0,vari
 const DISCOVERY_SCORE_PREVIEW_KEY='epg/discovery-score-preview.json';
 function filmScorerCandidate(film){return {tmdbId:String(film.tmdbId),title:film.title||'',original:film.original||'',aliases:film.aliases||[],year:film.year??null,runtime:film.runtime??null,trusted:film.canonicalIdentity==='tmdb:'+film.tmdbId};}
 function knownScorerCandidates(aliasIndex,candidate){return [...(aliasIndex.get(candidate.normalizedTitle)?.values()||[])].filter(film=>film?.tmdbId).map(filmScorerCandidate);}
+// AIR-746: the paged chunk reads the whole catalog only to index titles and to look a few Films up. The index needs these fields of a catalog Film and no more: the alias index
+// (`tmdbId`, `title`, `original`, `aliases`), the scorer and competitor rows (`year`, `runtime`, `canonicalIdentity`), the legacy alias scan (`movieTitles`), and the id the Film is stored under.
+// The projection is built as each row is parsed (the existing `project` option of the catalog read), so the whole-catalog payload (people, synopsis, posters, every showing) is never held.
+// A projected Film is marked with a symbol that is neither enumerated nor serialized; the chunk reads the stored record of a Film (`hydrateCatalogFilms`) before it reads any other field of it,
+// hands it to the admission gate or writes it back. A catalog that is not a projection (the R2 document path) carries no mark and is used as it is.
+const CATALOG_INDEX_FIELDS=['id','tmdbId','canonicalIdentity','title','original','aliases','year','runtime','movieTitles'];
+const CATALOG_INDEX_MARK=Symbol.for('iptv.discovery.catalogIndexProjection');
+function catalogIndexProjection(film){
+ if(!film||typeof film!=='object'||Array.isArray(film))return film;
+ const out={};
+ for(const field of CATALOG_INDEX_FIELDS)if(Object.hasOwn(film,field))out[field]=film[field];
+ Object.defineProperty(out,CATALOG_INDEX_MARK,{value:true});
+ return out;
+}
+const isCatalogIndexProjection=film=>!!film&&typeof film==='object'&&film[CATALOG_INDEX_MARK]===true;
+// Replaces the projected entries named by `keys` with their stored records, in one by-id read of the chunk's own lease (`readAdmissionRecords`: one statement that carries the lease and gate checks of the writes).
+// A lost lease is the typed `discovery_lease`, a moved gate the typed `discovery_fence`; a Film that the index knows but the read does not return was retired or replaced since the index was read and is
+// the typed fence too: the chunk stops instead of continuing on a partial record.
+async function hydrateCatalogFilms(env,films,keys,lease){
+ const need=[...new Set((keys||[]).map(String))].filter(key=>isCatalogIndexProjection(films[key]));
+ if(!need.length)return 0;
+ const read=typeof DiscoveryAuthority==='undefined'||typeof DiscoveryAuthority.readAdmissionRecords!=='function'?null:await DiscoveryAuthority.readAdmissionRecords(env,need,{lease});
+ if(!(read instanceof Map))throw Object.assign(new Error('discovery_unavailable'),{code:'discovery_unavailable'});
+ for(const key of need){
+  const stored=read.get(key);
+  if(!stored||typeof stored!=='object')throw Object.assign(new Error('discovery_fence'),{code:'discovery_fence'});
+  films[key]=stored;
+ }
+ return need.length;
+}
 function verifiedConfirmation(decision,tmdbId){const id=String(tmdbId);return decision?.status==='verified'&&String(decision.tmdbId)===id?{authority:'verified_decision',tmdbId:id,evidence:{decision:{status:'verified',tmdbId:id,observationKey:decision.observationKey??null}}}:null;}
 function discoveryGateFacts(candidate,decision,now){const evidenceKey=candidateEvidence(candidate),same=!decision?.evidenceKey||decision.evidenceKey===evidenceKey;return {eligible:resolutionActionability(candidate,decision,now),activity:candidateActivity(candidate,now),evidenceChanged:!!decision&&!same,terminal:!!(decision?.terminalReason&&same)};}
 function detailCompetitors(aliasIndex,candidate,tmdbId,forms=[]){
@@ -260,6 +302,8 @@ function tmdbDetailFromMovie(movie){
 }
 function gateScoredCandidate(env,source,candidate,score,decisions,films,now,extra={}){
  const tmdbId=score.acceptedTmdbId==null?null:String(score.acceptedTmdbId),film=tmdbId?films['tmdb_'+tmdbId]||null:null,decision=decisions[candidate.key];
+ // AIR-746: the gate reads genres, synopsis and the identity of the accepted Film. A projected Film has none of them, and a verdict taken on it would be taken on a partial record.
+ if(isCatalogIndexProjection(film))throw new Error('discovery_catalog_film_not_hydrated');
  const durations=[...(candidate.durations||[]),candidate.duration].filter(value=>Number.isFinite(value));
  return acceptScoredIdentity({score,observationKey:candidate.key,pinnedProgrammeRunId:env.epgPin?.programmeRunId||source.programmeRunId||null,observationProgrammeRunId:source.programmeRunId||null,discovery:discoveryGateFacts(candidate,decision,now),film,observation:{normalizedTitle:candidate.normalizedTitle||'',year:candidate.year??null,durations,categories:candidate.categories||[]},competitors:extra.competitors||[],tmdbDetail:extra.tmdbDetail||null,confirmation:tmdbId?verifiedConfirmation(decision,tmdbId):null,appliedObservationKeys:decision?.status==='verified'&&String(decision.tmdbId)===tmdbId?[candidate.key]:[]});
 }
@@ -351,11 +395,29 @@ function movieAuthorityTitles(movie){
  const alternates=(movie?.alternative_titles?.titles||[]).filter(item=>['RU','UA','US','GB'].includes(item.iso_3166_1)).map(item=>item.title);
  return [...new Set([movie?.title,movie?.original_title,...localized,...alternates].filter(Boolean))];
 }
+// AIR-721: the language TMDB EXPLICITLY states for the title of this response. The request asks for ru-RU and the same response lists `translations`, each tagged with its own iso_639_1: the title is Russian only when that list holds a
+// `ru` translation whose own title is this very value. Nothing is inferred from Cyrillic letters, the request locale or a difference from the original title; no match is no claim. The result is the provenance the Film
+// admission carries to the canonical localization source (the shape `declaredLanguage` of src/localization-resolution.js reads), or null. An unchanged value keeps its first observation time, so a re-read is not a new observation.
+function movieTitleSource(movie,old=null,now=()=>new Date().toISOString()){
+ const title=typeof movie?.title==='string'?movie.title.trim():'';
+ if(!title)return null;
+ const hit=(movie?.translations?.translations||[]).some(item=>item?.iso_639_1==='ru'&&typeof item?.data?.title==='string'&&item.data.title.trim()===title);
+ if(!hit)return null;
+ const kept=old?.titleSource&&typeof old.titleSource==='object'&&old.titleSource.languageValue===title&&typeof old.titleSource.observedAt==='string'?old.titleSource.observedAt:null;
+ // The verified ORIGINAL title of the same response (never the legacy `candidate.title` fallback of the record's own `original`), so the canonical write never takes a localized or EPG title for it.
+ const original=typeof movie?.original_title==='string'&&movie.original_title.trim()?movie.original_title.trim():null;
+ return {source:'tmdb',language:'ru',languageBasis:'explicit',languageValue:title,...(original?{originalTitle:original}:{}),observedAt:kept||now()};
+}
 function catalogFilmFromDetail(movie,candidate,old,programmeRunId,id,writeAvailability=true){
+ // AIR-746: this record is written back whole; built from a projection it would drop every field the projection does not carry.
+ if(isCatalogIndexProjection(old))throw new Error('discovery_catalog_film_not_hydrated');
  const people=(entries,prefix)=>(entries||[]).slice(0,10).map(person=>({id:prefix+'/'+person.id,name:person.name,original:person.name}));
  const localized=(movie.translations?.translations||[]).filter(item=>['ru','uk','en'].includes(item.iso_639_1)).map(item=>item.data?.title);
  const alternates=(movie.alternative_titles?.titles||[]).filter(item=>['RU','UA','US','GB'].includes(item.iso_3166_1)).map(item=>item.title);
- return touchCanonicalFilm({...(old||{}),discoveredAt:old?.discoveredAt||new Date().toISOString(),id,tmdbId:String(movie.id),url:'https://www.themoviedb.org/movie/'+movie.id,title:movie.title||candidate.title,original:movie.original_title||candidate.title,aliases:[...new Set([...(old?.aliases||[]),...movieAuthorityTitles(movie)])],movieTitles:[...new Set([...(old?.movieTitles||[]),...movieAuthorityTitles(movie)])],year:Number(movie.release_date?.slice(0,4))||candidate.year,genres:(movie.genres||[]).map(genre=>genre.name),synopsis:movie.overview||candidate.description||null,runtime:movie.runtime,poster:movie.poster_path?'https://image.tmdb.org/t/p/w342'+movie.poster_path:null,directors:people((movie.credits?.crew||[]).filter(person=>person.job==='Director'),'tmdb_director'),actors:people(movie.credits?.cast,'tmdb_actor')},candidate,programmeRunId,writeAvailability,true);
+ const record={...(old||{}),discoveredAt:old?.discoveredAt||new Date().toISOString(),id,tmdbId:String(movie.id),url:'https://www.themoviedb.org/movie/'+movie.id,title:movie.title||candidate.title,original:movie.original_title||candidate.title,aliases:[...new Set([...(old?.aliases||[]),...movieAuthorityTitles(movie)])],movieTitles:[...new Set([...(old?.movieTitles||[]),...movieAuthorityTitles(movie)])],year:Number(movie.release_date?.slice(0,4))||candidate.year,genres:(movie.genres||[]).map(genre=>genre.name),synopsis:movie.overview||candidate.description||null,runtime:movie.runtime,poster:movie.poster_path?'https://image.tmdb.org/t/p/w342'+movie.poster_path:null,directors:people((movie.credits?.crew||[]).filter(person=>person.job==='Director'),'tmdb_director'),actors:people(movie.credits?.cast,'tmdb_actor')};
+ const titleSource=movieTitleSource(movie,old);
+ if(titleSource)record.titleSource=titleSource;else delete record.titleSource;
+ return touchCanonicalFilm(record,candidate,programmeRunId,writeAvailability,true);
 }
 // AIR-503: an EPG title is evidence of an airing, not a title of the Film. A new normalized title key joins the aliases only when the
 // identity of the observation was confirmed independently (`tmdb_detail`, `owner`). A spelling of a key the Film already has is cosmetic and
@@ -364,6 +426,7 @@ const INDEPENDENT_TITLE_SOURCES=new Set(['tmdb_detail','owner']);
 const independentTitleEvidence=decision=>INDEPENDENT_TITLE_SOURCES.has(decision?.identitySource);
 const aliasTitleKey=value=>value?epgTitleParts(value).normalizedTitle:'';
 function touchCanonicalFilm(film,candidate,programmeRunId,writeAvailability=true,learnEpgTitles=false){
+ if(isCatalogIndexProjection(film))throw new Error('discovery_catalog_film_not_hydrated');
  const known=new Set([film.title,film.original,...(film.aliases||[])].map(aliasTitleKey).filter(Boolean));
  const observed=[candidate.title,...(candidate.rawTitles||[])].filter(Boolean).filter(title=>learnEpgTitles||known.has(aliasTitleKey(title)));
  const aliases=[...new Set([...(film.aliases||[]),...observed])];
@@ -862,16 +925,46 @@ async function resolveDiscoveryBatch(env,report,limit=24){
 async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,source,startedAt,hopId,fence,pinned,entryAt=null,chunkBudgetMs=PAGED_CHUNK_BUDGET_MS){
  const writeAvailability=pinned?.epgPin?.authority!=='d1';
  const last=await loadJSON(env,'epg/discovery-status.json');
- if(last?.retryAt&&Date.parse(last.retryAt)>Date.now())return {...last,stage:'backoff',checked:0};
+ const t0=Date.parse(startedAt)||Date.now();
+ const candidateDeadline=t0+chunkBudgetMs-PAGED_COMMIT_RESERVE_MS,walkDeadline=candidateDeadline-PAGED_MIN_REQUEST_MS;
+ if(last?.retryAt&&Date.parse(last.retryAt)>Date.now()){
+  const owed=last.receiptAfter&&typeof last.receiptAfter==='object'&&Number.isInteger(last.receiptAfter.version)&&last.programmeRunId===source.programmeRunId;
+  if(!owed)return {...last,stage:'backoff',checked:0};
+  let receiptResume=last.receiptAfter;
+  if(lease?.id&&typeof WatchlistDiscoveryAck!=='undefined'&&typeof WatchlistDiscoveryAck.recordPendingReceipts==='function'){
+   try{
+    const recorded=await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,afterVersion:receiptResume.version,afterKind:typeof receiptResume.kind==='string'?receiptResume.kind:'',afterLid:typeof receiptResume.lid==='string'?receiptResume.lid:'',shouldStop:()=>Date.now()>=walkDeadline});
+    const safe=recorded?.resumeAfter&&typeof recorded.resumeAfter==='object'&&Number.isInteger(recorded.resumeAfter.version)?recorded.resumeAfter:null;
+    receiptResume=recorded?.ok===false?(safe||receiptResume):safe;
+   }catch{}
+  }
+  if(lease?.id&&typeof WatchlistDiscoverySettle!=='undefined'){
+   const settleStop=()=>Date.now()>=walkDeadline;
+   const normalize=text=>epgTitleParts(text).normalizedTitle;
+   const binding=typeof AvailabilityBinding!=='undefined'?AvailabilityBinding:null;
+   const candidatesFor=typeof WatchlistDiscoveryCoverage!=='undefined'?filmId=>WatchlistDiscoveryCoverage.lookupCoverage(env,{filmId,programmeGeneration:source.programmeRunId,normalize,shouldStop:settleStop,binding}):null;
+   try{await WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,candidatesFor,shouldStop:settleStop,binding,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId,shouldStop:settleStop},{lease})});}catch{}
+  }
+  const finishedAt=new Date().toISOString();
+  const summary={...last,schemaVersion:2,stage:receiptResume?'partial':'backoff',startedAt,finishedAt,at:finishedAt,hopId,checked:0,screenedOut:0,reused:0,touched:0,tmdbCalls:0,added:0,receiptAfter:receiptResume,programmeRunId:source.programmeRunId??last.programmeRunId??null};
+  if(typeof fence==='function')await fence();
+  try{
+   await saveJSON(env,'epg/discovery-status.json',summary);
+   if(checkpoint)await checkpoint(summary);
+  }catch(e){
+   if(e&&typeof e==='object'&&e.code==='discovery_fence'&&!e.chunkSummary){try{Object.defineProperty(e,'chunkSummary',{value:{checked:0,screenedOut:0,reused:0,touched:0,tmdbCalls:0,added:0},enumerable:false,writable:true,configurable:true});}catch{}}
+   throw e;
+  }
+  return summary;
+ }
  // The D1 lease lives 90 s and cannot be renewed once it has expired, so the chunk renews it on every long phase
  // boundary instead of only before its final write. `timings` is the chunk's own wall clock: it is the evidence a
  // later reader needs to tell a slow read from a lost lease or a client that went away.
- const t0=Date.parse(startedAt)||Date.now(),timings={preChunkMs:Number.isFinite(entryAt)?Math.max(0,t0-entryAt):null,walkMs:null,pages:0,concurrency:PAGED_WALK_CONCURRENCY,renewals:0,firstRenewMs:null,cheapMs:null,tmdbMs:null,writeMaxMs:null,preCommitMs:null,statusMs:null,replayMs:null,checkpointMs:null,totalMs:null};
+ const timings={preChunkMs:Number.isFinite(entryAt)?Math.max(0,t0-entryAt):null,walkMs:null,pages:0,concurrency:PAGED_WALK_CONCURRENCY,renewals:0,firstRenewMs:null,cheapMs:null,tmdbMs:null,writeMaxMs:null,preCommitMs:null,statusMs:null,replayMs:null,checkpointMs:null,totalMs:null};
  // Three deadlines inside the budget. No unit of work (a cheap-pass write, a TMDB request, a candidate) starts after
  // `candidateDeadline`; no durable write other than the final status and checkpoint starts after `persistLimit`; the
  // last PAGED_CHECKPOINT_RESERVE_MS are the final renewal, status and checkpoint. A D1 write batch cannot be pre-empted, so
  // each unit is also started only if the slowest write batch seen so far still fits before its deadline.
- const candidateDeadline=t0+chunkBudgetMs-PAGED_COMMIT_RESERVE_MS,walkDeadline=candidateDeadline-PAGED_MIN_REQUEST_MS;
  let writeCostMs=0;
  const timedWrite=async write=>{const began=Date.now();try{return await write();}finally{writeCostMs=Math.max(writeCostMs,Date.now()-began);}};
  // A cheap group can be several D1 batches in one timedWrite; using that whole duration for every remaining
@@ -884,7 +977,25 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  // AIR-374 P3c: the time the canonical Film admission may use inside this chunk: the persist limit minus the cost of three writes (one admission unit is several round trips), so a unit never starts when it could not finish before the checkpoint reserve.
  const canonicalLimit=()=>persistLimit()-writeEstimate(3);
  const lost=(e,failedAt)=>{if(e?.name==='LeaseLostError')e.timings??={...timings,sinceStartMs:Date.now()-t0,failedAt};return e;};
- const inPhase=async (name,fn)=>{try{return await fn();}catch(e){if(e&&typeof e==='object'&&!e.failedAt)e.failedAt=name;throw e;}};
+ // AIR-881: what the Workflow's D1 meter counted inside each named phase and each preflight operation of this chunk: prepared statements, standalone executed requests and batch calls, as separate numbers (a batch is one
+ // D1 query, however many statements it holds). Read from the metered env when there is one; a missing meter records nothing. `op` names one preflight operation (select, catalog, hydrate); `size` is its bounded input, when known.
+ const phaseUsage={},opUsage={};
+ const meterNow=()=>{try{const meter=env&&env.discoveryStatementMeter;return meter&&Number.isFinite(meter.statements)?{prepares:meter.statements,requests:Number.isFinite(meter.requests)?meter.requests:0,batches:Number.isFinite(meter.batches)?meter.batches:0,uncounted:Number.isFinite(meter.uncounted)?meter.uncounted:0}:null;}catch{return null;}};
+ // A partial count must not look complete: once any statement could not be instrumented, a row's `requests` is null (unknown) and stays null.
+ const addUsage=(into,name,before,after)=>{const row=into[name]||(into[name]={prepares:0,requests:0,batches:0});row.prepares+=Math.max(0,after.prepares-before.prepares);row.batches+=Math.max(0,after.batches-before.batches);row.requests=row.requests===null||after.uncounted>0?null:row.requests+Math.max(0,after.requests-before.requests);};
+ const inPhase=async (name,fn,op=null,size=null)=>{
+  const before=meterNow();
+  try{return await fn();}
+  catch(e){
+   if(e&&typeof e==='object'){
+    if(!e.failedAt)e.failedAt=name;
+    if(op&&!e.failedOp){e.failedOp=op;e.failedOpSize=Number.isInteger(size)&&size>=0?size:null;}
+    if(!e.phaseUsage){e.phaseUsage=phaseUsage;e.opUsage=opUsage;}
+   }
+   throw e;
+  }
+  finally{const after=meterNow();if(before&&after){addUsage(phaseUsage,name,before,after);if(op)addUsage(opUsage,op,before,after);}}
+ };
  const heartbeat=async()=>{
   if(!lease||lease.expiresAt-Date.now()>DISCOVERY_LEASE_RENEW_MARGIN_MS)return;
   try{await fence();}catch(e){throw lost(e,'heartbeat');}
@@ -907,13 +1018,16 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
    }
   }
  };
- // ADR 0232 (AIR-697): the lawful owner of this generation records a pending receipt for every captured Watchlist change that has none. Best effort and bounded; capture off or a schema below 59 does nothing, and a refusal never fails the chunk.
+ // ADR 0232 (AIR-743): the lawful owner of this generation records a pending receipt for every captured Watchlist change that has none. Best effort and bounded; capture off or absent acknowledgement objects do nothing, and a refusal never fails the chunk. Settlement itself runs after the replay slice, so this recording does not spend that slice.
+ const receiptSameRun=!!last?.programmeRunId&&last.programmeRunId===source.programmeRunId;
+ const storedReceipt=receiptSameRun&&last?.receiptAfter&&typeof last.receiptAfter==='object'&&Number.isInteger(last.receiptAfter.version)?last.receiptAfter:null;
+ let receiptResume=storedReceipt;
  if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoveryAck!=='undefined'&&typeof WatchlistDiscoveryAck.recordPendingReceipts==='function'){
-  try{await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId});}catch{}
-  // ADR 0232 decisions 4 to 7: due receipts are settled, at most five per chunk, ready first. Identity and metadata come from stored state; showings settle only from a coverage a later slice proves (`candidatesFor`), so here every added receipt stays pending (`coverage_pending`). The slot assignment is bound to the Film the candidate was selected for. Never fails the chunk.
-  if(typeof WatchlistDiscoverySettle!=='undefined'){
-   try{await WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId},{lease})});}catch{}
-  }
+  try{
+   const recorded=await WatchlistDiscoveryAck.recordPendingReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,afterVersion:storedReceipt?storedReceipt.version:null,afterKind:typeof storedReceipt?.kind==='string'?storedReceipt.kind:'',afterLid:typeof storedReceipt?.lid==='string'?storedReceipt.lid:'',shouldStop:()=>Date.now()>=walkDeadline});
+   const safe=recorded?.resumeAfter&&typeof recorded.resumeAfter==='object'&&Number.isInteger(recorded.resumeAfter.version)?recorded.resumeAfter:null;
+   receiptResume=recorded?.ok===false?(safe||storedReceipt):safe;
+  }catch{}
  }
  const selectAfter=typeof last?.selectAfter==='string'?last.selectAfter:'';
  const touchAfter=typeof last?.touchAfter==='string'?last.touchAfter:'';
@@ -940,6 +1054,34 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
   const result=await inPhase('replay_assignment',()=>guarded(()=>DiscoveryAuthority.replayUnassignedSlots(env,{programmeRunId:source.programmeRunId,after:replayAfter,shouldStop:replayStop,beforePage:heartbeat,timedCommit:timedWrite},{lease})));
   if(result)replayRun=result;else{replayRun={...replayRun,complete:false,refused:true};}
  }else if(replayResting)replayRun={...replayRun,skipped:true};
+ // AIR-976 (ADR 0267 decision 2): the first actual replay lap of the pinned run ends the Finds carry-over. The durable write-once mark is written here, under the lease and the fences of this chunk,
+ // only for a lap that really ran (not a resting slice, not a stale or refused one). A lap may span chunks, so `complete` is the end of the key space. An absent column writes nothing. A failed write fails the chunk like any other fenced write; the next lap marks the run.
+ if(source.programmeRunId&&typeof DiscoveryAuthority.replayLapEnded==='function'&&DiscoveryAuthority.replayLapEnded(replayRun)&&typeof DiscoveryAuthority.markRunReplayed==='function'){
+  await inPhase('replay_mark',()=>guarded(()=>DiscoveryAuthority.markRunReplayed(env,{programmeRunId:source.programmeRunId},{lease})));
+ }
+ // AIR-848 (ADR 0248 decision 5): the NULL-to-survivor binder shares this cheap pass, the pinned run and the replay time slice. Inert (no field in the summary, no statement) unless the setting is on, the staged columns are present and
+ // the binding module is in scope. It has its own keyset cursor and lap clock; it never reassigns, unbinds, schedules or creates a Film.
+ const bindAfter=sameRun&&typeof last?.bindAfter==='string'?last.bindAfter:'';
+ const bindLapAt=sameRun&&typeof last?.bindLapAt==='string'&&Number.isFinite(Date.parse(last.bindLapAt))?last.bindLapAt:null;
+ const bindResting=!bindAfter&&!!bindLapAt&&Date.now()-Date.parse(bindLapAt)<PAGED_REPLAY_RELAP_MS;
+ let bindRun=null;
+ if(source.programmeRunId&&!bindResting&&env?.AVAILABILITY_SOURCE_REFS==='on'&&typeof DiscoveryAuthority.bindUnattachedRows==='function'){
+  const bindStop=()=>Date.now()+Math.min(writeCostMs||PAGED_DEFAULT_WRITE_MS,3000)>=t0+PAGED_REPLAY_BUDGET_MS;
+  const out=await inPhase('availability_binding',()=>guarded(()=>DiscoveryAuthority.bindUnattachedRows(env,{programmeRunId:source.programmeRunId,after:bindAfter,shouldStop:bindStop,beforePage:heartbeat,timedCommit:timedWrite},{lease})));
+  if(out&&!out.inert)bindRun=out;
+ }
+ const nextBindLapAt=bindRun&&bindRun.complete===true&&!bindRun.stale?new Date().toISOString():bindLapAt;
+ // The binder's cursor and lap clock live with the run: a chunk that skips the binder (the lap rests) or whose guarded call was refused carries the stored values forward unchanged (they reset on a new run by `sameRun`, and are
+ // absent while the setting is off), so the next chunk neither starts a lap early nor loses its place.
+ const bindState=env?.AVAILABILITY_SOURCE_REFS==='on'&&source.programmeRunId?(bindRun?{after:bindRun.after||'',lapAt:nextBindLapAt}:(bindAfter||bindLapAt?{after:bindAfter,lapAt:bindLapAt}:null)):null;
+ // ADR 0232 decisions 4 to 7: due receipts are settled after the replay slice, at most five, ready first. The lookup and the guarded assignment stop on the chunk's persist deadline and renew the lease between units. A stop leaves the receipt pending and does not move the replay cursor. Nothing is inferred from an empty lookup. Never fails the chunk.
+ if(source.programmeRunId&&lease?.id&&typeof WatchlistDiscoverySettle!=='undefined'){
+  const settleStop=()=>Date.now()+cappedWriteMs()>=persistLimit();
+  const normalize=text=>epgTitleParts(text).normalizedTitle;
+  const binding=typeof AvailabilityBinding!=='undefined'?AvailabilityBinding:null;
+  const candidatesFor=typeof WatchlistDiscoveryCoverage!=='undefined'?filmId=>WatchlistDiscoveryCoverage.lookupCoverage(env,{filmId,programmeGeneration:source.programmeRunId,normalize,shouldStop:settleStop,binding}):null;
+  try{await inPhase('watchlist_settlement',()=>WatchlistDiscoverySettle.settleReadyReceipts(env,{leaseId:lease.id,programmeGeneration:source.programmeRunId,candidatesFor,shouldStop:settleStop,beforeUnit:heartbeat,timedCommit:timedWrite,binding,assign:(key,filmId)=>DiscoveryAuthority.assignObservationSlots(env,{observationKey:key,programmeRunId:source.programmeRunId,expectedFilmId:filmId,shouldStop:settleStop,beforeBatch:heartbeat,timedCommit:timedWrite},{lease})}));}catch{}
+ }
  const nextReplayLapAt=!replayRun.skipped&&source.programmeRunId&&replayRun.complete===true&&!replayRun.stale&&!replayRun.refused?new Date().toISOString():replayLapAt;
  timings.replayMs=Date.now()-replayStarted;
  // AIR-535: measured, per generation, carried in the status; nothing here is an estimate. The clock is the generation-matched completion receipt of `sync.json` (the contract of
@@ -961,14 +1103,21 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  const lapNow=nextReplayLapAt&&nextReplayLapAt!==replayLapAt?nextReplayLapAt:null;
  const replayStats=source.programmeRunId?{programmeRunId:source.programmeRunId,epgCompletedAt:completion?.at||null,epgCompletionRecovered:completion?!!completion.recovered:null,clock:completion?'sync_completion_receipt':null,lastHopId:hopId,firstReplayChunkAt:priorStats?.firstReplayChunkAt||(replayRun.skipped?null:startedAt),firstAssignedAt,firstAssignedSinceCompletedMs:firstAssignedAt?(priorStats?.firstAssignedSinceCompletedMs??sinceCompleted(firstAssignedAt)):null,chunks:(priorStats?.chunks||0)+(replayRun.skipped||sameHop?0:1),coverage,coverageMilestones:milestones,lapCompletedAt:lapNow||priorStats?.lapCompletedAt||null,lapCompletedSinceCompletedMs:lapNow?sinceCompleted(lapNow):priorStats?.lapCompletedSinceCompletedMs??null}:null;
  const walkStarted=Date.now();
- const selected=await DiscoveryAuthority.selectActionableObservations(env,{after:selectAfter,touchAfter,now:Date.now(),pageSize:Math.max(limit,DiscoveryAuthority.SELECT_PAGE),touchLimit:PAGED_CHEAP_FILMS,shouldStop:()=>Date.now()>=walkDeadline,beforeQuery:heartbeat});
+ const selected=await inPhase('preflight',()=>DiscoveryAuthority.selectActionableObservations(env,{after:selectAfter,touchAfter,now:Date.now(),pageSize:Math.max(limit,DiscoveryAuthority.SELECT_PAGE),touchLimit:PAGED_CHEAP_FILMS,shouldStop:()=>Date.now()>=walkDeadline,beforeQuery:heartbeat}),'select',Math.max(limit,DiscoveryAuthority.SELECT_PAGE));
  timings.walkMs=Date.now()-walkStarted;timings.pages=selected.queries;timings.concurrency=1;
  const maxPage=selected.items.length;
  const walkComplete=selected.complete===true||selected.items.length>0;
  if(!selected.items.length&&selected.remaining>0&&!walkComplete){error='wall_budget';retryAt=new Date(Date.now()+PAGED_BUDGET_BACKOFF_MS).toISOString();}
- const films=(await loadJSON(pinned,'epg/discovered-films.json'))||{};
+ const films=(await inPhase('preflight',()=>loadJSON(pinned,'epg/discovered-films.json',{project:catalogIndexProjection,fields:CATALOG_INDEX_FIELDS}),'catalog'))||{};   // 'catalog' is the whole-catalog read: unscoped, one statement, no input size
+ const hydrate=keys=>inPhase('preflight',()=>hydrateCatalogFilms(env,films,keys,lease),'hydrate',new Set((keys||[]).map(String)).size);
  for(const film of [...Object.values(films),...watchlist])indexFilm(film);
  const nowSelect=Date.now();
+ // AIR-746: the cheap pass reads a Film in full only to touch it: a verified decision, stored or just confirmed by an alias, on a hot candidate. The candidates the chunk will score are matched against
+ // the alias index by title first, and the Films that match are what the admission gate reads next; one by-id read covers both. A Film the search finds later is read when it is found.
+ await hydrate([
+  ...[...selected.items,...selected.touches].filter(row=>candidateIsHot(row.candidate,nowSelect)).flatMap(row=>[row.decision?.status==='verified'?row.decision.tmdbId:null,row.candidate.confirmedTmdbId]),
+  ...selected.items.flatMap(row=>[...(aliasIndex.get(row.candidate.normalizedTitle)?.keys()||[])]),   // `flatMap` flattens arrays, not iterators
+ ].filter(id=>id!=null&&id!=='').map(id=>'tmdb_'+id));
  for(const row of [...selected.items,...selected.touches]){
   const candidate=row.candidate,stored=row.decision||null;
   decisions[candidate.key]=stored;
@@ -1134,6 +1283,8 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
     const observer=eligibility==='yes';
     const movie=await query('movie/'+previous.tmdbId+'?language=ru-RU&append_to_response=credits,translations,alternative_titles'+(observer?',images&include_image_language=ru,en,null':''));
     if(observer&&await noteCatalogSourceChange(env,previous.tmdbId,movie,lease)==='failed'){revalidation.deferred++;return 'break';}
+    // AIR-746: the gate below and the provenance write read this Film in full; the alias scan that selected the observation read its titles from the index.
+    await hydrate(['tmdb_'+previous.tmdbId]);
     const known=knownScorerCandidates(aliasIndex,candidate);
     // The fresh detail is the runtime evidence of the stored TMDB id, even when the alias index already holds that Film with an older runtime; other editions stay as competitors.
     // AIR-503 / ADR 0158: the movie-detail gate below already requires the observed title among the titles of this TMDB detail, so a stored alias that TMDB does not list cannot reconfirm a duration.
@@ -1256,6 +1407,8 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
     recordUncertain(decisions,candidate,'no_confident_match',now);
     preview[candidate.key]=scorePreview(candidate,score,{outcome:'candidate_decision',reason:'owner_rejected',candidateDecision:{status:'no_confident_match'}},proposed);
    }else{
+    // AIR-746: the gate reads the accepted Film in full (genres, synopsis, identity); the index holds only its titles.
+    if(score.acceptedTmdbId!=null)await hydrate(['tmdb_'+score.acceptedTmdbId]);
     let gate=gateScoredCandidate(pinned,source,candidate,score,decisions,films,now);
     let movie=null;
     if(gate.outcome==='needs_verification'&&score.status==='accepted'&&score.acceptedTmdbId&&!ownerRejected(previous,score.acceptedTmdbId)){
@@ -1270,6 +1423,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
      if(knownTmdb.has(String(movie.id))){
       if(!await attachWatchlistShowing(env,source.programmeRunId,id,candidate,fence)||!await publishedGenerationMatches(env,source.programmeRunId))return programmeChanged();
      }else{
+      await hydrate([id]);
       const old=films[id];
       films[id]=catalogFilmFromDetail(movie,candidate,old,source.programmeRunId,id,writeAvailability);indexFilm(films[id]);if(!old)seedMovie=movie;
       filmEntry=[id,films[id]];
@@ -1367,7 +1521,7 @@ async function resolvePagedDiscoveryChunk(env,report,limit,lease,checkpoint,sour
  }
  if(!selected.items.length&&remaining===0)nextAfter=selected.after||'';
  const nextTouchAfter=selected.touches.length?selected.touchAfter||touchAfter:touchAfter;
- const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||replayRun.complete===false||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),replayStats,timings};
+ const summary={schemaVersion:2,assignment,revalidation,stage:error||cheapRemaining>0||replayRun.complete===false||(bindRun&&bindRun.complete===false&&!bindRun.stale)||remaining==null||remaining>0||waitingRetry>0||(legacy.pending&&!error)||receiptResume?'partial':'complete',startedAt,finishedAt:new Date().toISOString(),checked:checked+screenedOut+knownAliases,screenedOut,reused:knownAliases,touched:touchedWritten,added,remaining,cheapRemaining,deferred,waitingRetry,error,retryAt,at:new Date().toISOString(),programmeRunId:source.programmeRunId,hopId,paged:true,maxPage,itemCount:source.itemCount,tmdbCalls,selectAfter:nextAfter,touchAfter:nextTouchAfter,receiptAfter:receiptResume,replayAfter:replayRun.after||'',replayLapAt:nextReplayLapAt,...(bindState?{bindAfter:bindState.after,bindLapAt:bindState.lapAt,...(bindRun?{binding:{pages:bindRun.pages,tuples:bindRun.tuples,attached:bindRun.attached,unattached:bindRun.unattached,oversize:bindRun.oversize,written:bindRun.written,complete:bindRun.complete===true}}:{})}:{}),legacyAfter:nextLegacyAfter,legacyLapAt:nextLegacyLapAt,legacyRevalidation:legacy,legacyPending:!!(legacy.pending&&!error),replayStats,timings};
  try{await fence();}catch(e){throw lost(e,'final');}
  // `preCommitMs` is what the stored status carries: the time up to its own write. The status write, the continuation
  // checkpoint and the total through that checkpoint are measured after the writes and reach only the returned
@@ -1421,12 +1575,14 @@ async function ledgerDescription(pinned,key){
 // (continuation, lease, generation, programme) that `totalMs` does not cover.
 async function resolveDiscoveryChunk(env,report,limit,lease=null,checkpoint=null,entryAt=null,chunkBudgetMs=PAGED_CHUNK_BUDGET_MS){
  const startedAt=new Date().toISOString(),deadline=Date.now()+22000,pinned=await pinEpg(env),writeAvailability=pinned?.epgPin?.authority!=='d1',hopId=lease?.id??null;
+ const inPhase=async(name,fn)=>{try{return await fn();}catch(e){if(e&&typeof e==='object'&&!e.failedAt)e.failedAt=name;throw e;}};
  // Every durable write below, including those inside helpers, is preceded by a lease renewal; a lost lease aborts the chunk before the write.
  const fence=async()=>{if(lease&&!await renewDiscoveryLease(env,lease))throw leaseLostError();};
  // AIR-342: the inputs are read one after another. Each R2 JSON is held as its text and its parsed tree while it is
  // parsed, so reading the ledger (tens of MB) beside the catalog and the decisions put all of them in memory at once.
  let streamed=false,source;
- try{source=await loadJSON(pinned,'epg/discovery-latest.json',{item:item=>{streamed=true;return compactLedgerItem(item);}});}
+ // AIR-746: under D1 authority `descriptor` returns the paged descriptor (size, and archive unless `archiveCounts` is false) without reading a row; the R2 reader ignores both and streams `item` as before.
+ try{source=await inPhase('preflight',()=>loadJSON(pinned,'epg/discovery-latest.json',{descriptor:true,archiveCounts:false,item:item=>{streamed=true;return compactLedgerItem(item);}}));}
  catch(e){
   // The streamed reader refuses a document without an `items` array, which a whole parse returns as is; that ledger
   // keeps its old outcome below (awaiting_epg_discovery). Any other failure is the chunk's error, as before.
@@ -1615,7 +1771,10 @@ function diagnosticTime(value){return typeof value==='string'&&value.length<=40&
 function diagnosticCount(value){return typeof value==='number'&&Number.isFinite(value)?value:null;}
 // Allowlisted Discovery codes first (typed `error.code` / `Error(code)` message). Never copy cause text.
 const TYPED_DISCOVERY_CODES=new Set(['discovery_unavailable','discovery_fence','discovery_lease','discovery_conflict','discovery_bounded','discovery_not_authoritative','discovery_incomplete']);
-const DIAGNOSTIC_FAILED_AT=new Set(['cheap_decision','cheap_admission','replay_assignment','candidate_admission','candidate_decision','candidate_assignment','revalidation','revalidation_assignment','final_checkpoint','preview']);
+// AIR-881: an immutable plain copy of the Workflow meter, or null without one. Logged with the ORIGINAL chunk error so a later checkpoint failure (measured separately, with the live meter) cannot replace its totals.
+function meterSnapshot(env){try{const meter=env&&env.discoveryStatementMeter;if(!meter||!Number.isFinite(meter.statements))return null;return Object.freeze({statements:meter.statements,batches:Number.isFinite(meter.batches)?meter.batches:0,requests:Number.isFinite(meter.requests)?meter.requests:0,uncounted:Number.isFinite(meter.uncounted)?meter.uncounted:0});}catch{return null;}}
+const DIAGNOSTIC_OPS=new Set(['select','catalog','hydrate']);   // AIR-881: the three operations the `preflight` phase runs
+const DIAGNOSTIC_FAILED_AT=new Set(['preflight','cheap_decision','cheap_admission','replay_assignment','availability_binding','candidate_admission','candidate_decision','candidate_assignment','revalidation','revalidation_assignment','final_checkpoint','preview']);
 const DIAGNOSTIC_FAILURE_KIND=new Set(['unique_constraint','input_invariant','fence','other']);
 function diagnosticErrorCode(error){
  const typed=typeof error?.code==='string'&&TYPED_DISCOVERY_CODES.has(error.code)?error.code:(typeof error?.message==='string'&&TYPED_DISCOVERY_CODES.has(error.message)?error.message:null);
@@ -1771,8 +1930,9 @@ async function readContinuation(env){
  if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.readContinuation(env);if(routed.handled)return {record:routed.record,etag:routed.etag};}
  const object=await env.BUCKET.get(CONTINUATION_KEY);return {record:object?await object.json():null,etag:object?(object.etag||undefined):null};
 }
-async function replaceContinuation(env,record,etag){
- if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeContinuation(env,record,etag);if(routed.handled)return routed.saved===true;}
+async function replaceContinuation(env,record,etag,options){
+ if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeContinuation(env,record,etag,options);if(routed.handled)return routed.saved===true;if(options?.recoveryPins)return false;}
+ else if(options?.recoveryPins)return false;
  const saved=await env.BUCKET.put(CONTINUATION_KEY,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},...(etag===undefined?{}:{onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}})});return saved!==null;
 }
 // Writes the hop's checkpoint only while the record still names that hop. The result says whether the
@@ -1839,9 +1999,10 @@ function continuationAfterChunk(result,budget,hopId,at,programmeRunId){
   const typed=TYPED_DISCOVERY_CODES.has(failure.error);
   return {stage:'error',reason:typed?failure.error:String(result.error||'discovery_failed'),at,hopId,remainingChunks:budget,nextCatchUpAt:nextCatchUpAt(),retryAt:null,programmeRunId:programmeRunId??null,failedAt:typed?failure.failedAt:null,failureKind:typed?failure.failureKind:null,failureConstraint:typed?failure.failureConstraint:null,...(result.fenceBasis?{fenceBasis:diagnosticCode(FENCE_BASES,result.fenceBasis)}:{}),...(result.availabilityBasis?{availabilityBasis:diagnosticCode(FENCE_BASES,result.availabilityBasis)}:{})};
  }
- if(result.stage==='backoff'||result.retryAt&&!result.checked)return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:budget,nextCatchUpAt:result.retryAt||nextCatchUpAt(),retryAt:result.retryAt||null,programmeRunId:result.programmeRunId??programmeRunId??null,...(result.fenceCollisions?{fenceCollisions:result.fenceCollisions,fenceFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),fenceCause:diagnosticCode(FENCE_CAUSES,result.fenceCause),fenceBasis:diagnosticCode(FENCE_BASES,result.fenceBasis)}:{}),...(result.availabilityCollisions?{availabilityCollisions:result.availabilityCollisions,availabilityFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),availabilityCause:diagnosticCode(FENCE_CAUSES,result.availabilityCause),availabilityBasis:diagnosticCode(FENCE_BASES,result.availabilityBasis)}:{})};
- if(result.retryAt)return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:Math.max(0,budget-1),nextCatchUpAt:result.retryAt,retryAt:result.retryAt,programmeRunId:result.programmeRunId??null};
- if(result.remaining===0&&!(result.cheapRemaining>0)&&!(result.deferred>0)&&!(result.waitingRetry>0)&&!result.legacyPending&&!result.error)return {stage:'complete',reason:null,at,hopId,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
+ const budgetReceipt=result.error==='wall_budget'&&result.receiptAfter&&typeof result.receiptAfter==='object';
+ if(!budgetReceipt&&(result.stage==='backoff'||result.retryAt&&!result.checked))return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:budget,nextCatchUpAt:result.retryAt||nextCatchUpAt(),retryAt:result.retryAt||null,programmeRunId:result.programmeRunId??programmeRunId??null,...(result.fenceCollisions?{fenceCollisions:result.fenceCollisions,fenceFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),fenceCause:diagnosticCode(FENCE_CAUSES,result.fenceCause),fenceBasis:diagnosticCode(FENCE_BASES,result.fenceBasis)}:{}),...(result.availabilityCollisions?{availabilityCollisions:result.availabilityCollisions,availabilityFailedAt:diagnosticFailedAt({failedAt:result.failedAt}),availabilityCause:diagnosticCode(FENCE_CAUSES,result.availabilityCause),availabilityBasis:diagnosticCode(FENCE_BASES,result.availabilityBasis)}:{})};
+ if(!budgetReceipt&&result.retryAt)return {stage:'paused',reason:'backoff',at,hopId,remainingChunks:Math.max(0,budget-1),nextCatchUpAt:result.retryAt,retryAt:result.retryAt,programmeRunId:result.programmeRunId??null};
+ if(result.remaining===0&&!(result.cheapRemaining>0)&&!(result.deferred>0)&&!(result.waitingRetry>0)&&!result.legacyPending&&!result.error&&result.receiptAfter==null)return {stage:'complete',reason:null,at,hopId,remainingChunks:0,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
  if(budget<=1)return {stage:'paused',reason:'chunk_budget',at,hopId,remainingChunks:0,nextCatchUpAt:nextCatchUpAt(),retryAt:null,programmeRunId:result.programmeRunId??null};
  return {stage:'paused',reason:null,at,hopId,remainingChunks:budget-1,nextCatchUpAt:null,retryAt:null,programmeRunId:result.programmeRunId??null};
 }
@@ -1882,19 +2043,202 @@ function generationHandoff(record,health,published,report){
 // separate owner confirm (`recovery: 'interrupted'`). It reads the stored facts and returns a verdict. It does
 // not write, take a lease, or treat `force` as permission. A missing or contradictory checkpoint is
 // `owner_investigation`: the caller must not guess.
-function interruptedCheckpointProof(record,status,diagnostics){
+// ADR 0261: the one shape the dedicated D1 evidence additionally evaluates. A status of the record's own generation, written by another hop, with no finished stamp
+// (a present but empty or non-string `finishedAt` counts as not finished here, so the evidence refuses it as malformed instead of treating it as absent).
+function sameGenerationCandidate(record,status){
+ // A finished stamp that parses is the legacy `prior_settled` shape. Absent, empty, non-string or unparseable stamps are malformed same-generation input for the dedicated evidence
+ // (it refuses them, with a validated witness, and never admits them).
+ const parseableFinish=typeof status?.finishedAt==='string'&&!!status.finishedAt&&Number.isFinite(Date.parse(status.finishedAt));
+ return !!record&&!!status&&typeof status.programmeRunId==='string'&&!!status.programmeRunId&&status.programmeRunId===record.programmeRunId&&typeof status.hopId==='string'&&!!status.hopId&&status.hopId!==record.hopId&&!parseableFinish;
+}
+function interruptedCheckpointProof(record,status,diagnostics,priorGeneration){
  if(!status||typeof status!=='object'||Array.isArray(status))return {ok:false,cause:'status_missing'};
  if(typeof status.hopId!=='string'||!status.hopId)return {ok:false,cause:'status_unattributed'};
- if(typeof status.programmeRunId==='string'&&status.programmeRunId&&status.programmeRunId!==record.programmeRunId)return {ok:false,cause:'status_generation'};
- if(status.hopId!==record.hopId)return {ok:false,cause:'status_other_hop'};
- if(typeof status.finishedAt==='string'&&status.finishedAt)return {ok:false,cause:'status_finished'};
+ const priorShape=typeof status.programmeRunId==='string'&&!!status.programmeRunId&&status.programmeRunId!==record.programmeRunId;
+ // ADR 0251: a status of an earlier published generation is evaluated ONLY by the dedicated evidence of the recovery-proof snapshot, supplied
+ // by the caller that has an admission context. Without it the legacy refusal stands, unchanged.
+ if(priorShape){if(!priorGeneration)return {ok:false,cause:'status_generation'};if(!priorGeneration.ok)return {ok:false,cause:priorGeneration.cause};}
+ const sameHop=status.hopId===record.hopId,finished=typeof status.finishedAt==='string'&&!!status.finishedAt;
+ // ADR 0261: a same-generation foreign UNFINISHED status is no veto of its own. Under D1 authority a caller that has an admission context passes the dedicated evidence
+ // (the same coherent snapshot as the prior-generation shape), which decides; without it, or for any other foreign unfinished status, the refusal stands unchanged.
+ let sameGenerationUnfinished=false;
+ const sgCandidate=!sameHop&&!priorShape&&!!priorGeneration&&sameGenerationCandidate(record,status);
+ if(!sameHop&&(!finished||sgCandidate)){
+  if(sgCandidate){
+   if(!priorGeneration.ok)return {ok:false,cause:priorGeneration.cause};
+   if(priorGeneration.shape!=='same_generation_unfinished')return {ok:false,cause:'status_other_hop'};
+   sameGenerationUnfinished=true;
+  }
+  else return {ok:false,cause:'status_other_hop'};
+ }
+ if(sameHop&&finished)return {ok:false,cause:'status_finished'};
+ if(!sameHop&&!priorShape&&!sameGenerationUnfinished){
+  // ADR 0250: the prior-settled shape needs POSITIVE attribution, not the absence of a
+  // contradiction. The status must name this record's generation, its finish must be a real timestamp
+  // no later than the interrupted record's own time, and its start (when present) must not follow its
+  // finish. Anything malformed, newer or unattributed is refused here, before the claim check below.
+  if(typeof record.hopId!=='string'||!record.hopId)return {ok:false,cause:'status_other_hop'};
+  if(typeof status.programmeRunId!=='string'||status.programmeRunId!==record.programmeRunId)return {ok:false,cause:'status_generation'};
+  const finishedAt=Date.parse(status.finishedAt),recordAt=Date.parse(record.at||'');
+  if(!Number.isFinite(finishedAt)||!Number.isFinite(recordAt)||finishedAt>recordAt)return {ok:false,cause:'status_malformed'};
+  if(status.startedAt!==undefined&&status.startedAt!==null){const startedAt=typeof status.startedAt==='string'?Date.parse(status.startedAt):NaN;if(!Number.isFinite(startedAt)||startedAt>finishedAt)return {ok:false,cause:'status_malformed'};}
+ }
  const recent=diagnostics&&typeof diagnostics==='object'&&!Array.isArray(diagnostics)&&Array.isArray(diagnostics.recent)?diagnostics.recent:null;
  if(diagnostics!=null&&recent==null)return {ok:false,cause:'diagnostics_malformed'};
  const claimed=(recent||[]).some(item=>item?.checkpoint?.hopId===record.hopId&&(item?.interruption?.committed===true||item?.phase==='checkpointed'&&item?.checkpoint?.owned===true));
  if(claimed)return {ok:false,cause:'checkpoint_claimed'};
+ // AIR-880: the hop-marked cheap_pass status is written by the chunk ONLY when its cheap-pass condition
+ // (selected items/touches and time/headroom) held, and the chunk continued to TMDB/revalidation
+ // either way; per-candidate replay runs after that status. A prior hop's settled status therefore
+ // does NOT bound the dying hop to pre-status writes. The safety of rerunning is the ordinary
+ // orphan-resume contract, unchanged: every write before a checkpoint is fenced by lease and
+ // generation and keyed idempotently (decisions by observation key with the previous-hash fence,
+ // canonical admissions resolve-or-create by identity, replay slots by key), so the next hop reads
+ // the committed rows back and continues — the same rerun an orphan with interruptions below the
+ // limit already gets with no status proof at all. What this shape adds over that automatic resume
+ // is only the fail-closed context (two deaths) plus the recovery hop's own bound: it carries
+ // interruptions one below the limit, so a further death stops the series again instead of resuming
+ // itself, and four deaths quarantine it. An UNFINISHED status of another hop stays refused: that
+ // hop may have died after its status write with its own commit sequence in flight.
+ if(sameGenerationUnfinished)return {ok:true,proof:'same_generation_unfinished',pins:priorGeneration.pins};
+ if(priorShape)return {ok:true,proof:'prior_generation_settled',pins:priorGeneration.pins};
+ if(!sameHop)return {ok:true,proof:'prior_settled'};
  return {ok:true,proof:status.checkpoint==='cheap_pass'?'cheap_pass':'partial'};
 }
-function assessInterruptedRecovery({now,epgStage,publishedRunId,programmeRunId,sourceRunId,record,lease,status,diagnostics,authority}){
+// ADR 0251: the evidence predicate of `prior_generation_settled`, a pure function of ONE recovery-proof snapshot (decision 2) and the
+// admission context (decision 3). `C` is the interrupted record's generation, `P` the generation the stored status names. A missing, malformed,
+// unattributed or contradictory fact refuses with its own cause; nothing here reads R2 or any earlier separate read of the same record.
+// `admission`: {kind, now, owner?:{instanceId,series}, leaseId?}, kind one of held | reconcile | gate | advance_pre | advance_post | report.
+const PRIOR_GENERATION_TRANSIENT=new Map([['lease_live','lease_live'],['lease_lost','lease_live'],['continuation_changed','backoff'],['workflow_state','backoff'],['not_owner','backoff'],['backoff','backoff'],['status_generation','backoff'],['generation_mismatch','backoff']]);
+const PRIOR_GENERATION_KINDS=new Set(['held','reconcile','gate','advance_pre','advance_post','report']);
+// ADR 0261 decision 3a: the write witness of a positively evaluated STABLE refusal. It is returned separately from eligibility and only when the snapshot attributes
+// the interrupted checkpoint (the continuation, workflow, pointer and authority are readable and name the evaluated identity). The refusal write carries it as the
+// pins of the same fenced batch, so a hold is never installed on a revision that was not evaluated. Transient causes carry none (they are never holds).
+// The witness carries NO `owner` pin: that pin re-reads the Workflow row after the record write inside the same batch and requires no hold, which a hold-writing refusal can never
+// satisfy. The evaluated Workflow revision (compare-and-swapped) already fixes the owner, hold and quarantine state the evidence validated.
+function recoveryWitness(snapshot,record,admission){
+ if(!snapshot||snapshot.handled!==true||(Array.isArray(snapshot.unreadable)&&snapshot.unreadable.length)||!admission)return null;
+ const C=record?.programmeRunId,authority=snapshot.authority,pointer=snapshot.pointer,continuation=snapshot.continuation,workflow=snapshot.workflow,kind=admission.kind;
+ const now=Number.isFinite(admission.now)?admission.now:Date.now();
+ if(typeof C!=='string'||!C||kind==='report'||!PRIOR_GENERATION_KINDS.has(kind))return null;
+ // Authority and pointer: the evaluated generation, open D1, an idle or committed transfer; never a loading or unknown authority.
+ if(!authority||(authority.transfer!=='idle'&&authority.transfer!=='committed')||!pointer||pointer.mode!=='d1'||pointer.cutover!=='open'||pointer.programmeRunId!==C||authority.publishedProgrammeRunId!==C||authority.programmeRunId!==C||!Number.isInteger(authority.generation)||!Number.isInteger(pointer.generation))return null;
+ // Continuation: the interrupted record itself, by stage, reason, hop, time and interruption count.
+ const stored=continuation?.record;
+ if(!stored||stored.stage!=='paused'||stored.reason!=='interrupted'||stored.programmeRunId!==C||continuation.programmeRunId!==C||!Number.isInteger(continuation.revision)||typeof stored.hopId!=='string'||!stored.hopId||stored.hopId!==record.hopId||stored.at!==record.at||(stored.interruptions??null)!==(record.interruptions??null))return null;
+ // Workflow: row and payload name the same instance and series, the generation, and an admissible hold/quarantine state for the context.
+ if(!workflow?.record||workflow.programmeRunId!==C||workflow.record.programmeRunId!==C||workflow.record.instanceId!==workflow.instanceId||(workflow.record.series??null)!==workflow.series||!Number.isInteger(workflow.revision))return null;
+ const recovery=workflow.record.recovery;
+ if(recovery?.quarantined)return null;
+ const owned=kind==='gate'||kind==='advance_pre'||kind==='advance_post',owner=admission.owner;
+ // The context's checkpoint note and, for the owned contexts, the recovery delay are validated here too, before any stable refusal can be witnessed: a moved note or a delay armed by
+ // a same-owner writer since the caller's read is context contention, never a malformed status to hold.
+ const noted=recovery?.checkpoint,matchesNote=!!noted&&noted.hopId===stored.hopId&&(Number.isInteger(noted.interruptions)?noted.interruptions:0)===(stored.interruptions??0)&&noted.at===stored.at;
+ if(owned){const due=Date.parse(recovery?.dueAt||'');if(Number.isFinite(due)&&due>now)return null;}
+ if(kind==='held'&&!matchesNote)return null;
+ if(kind==='reconcile'&&noted&&!matchesNote)return null;
+ if(owned){
+  if(!owner||typeof owner.instanceId!=='string'||!owner.instanceId||!Number.isInteger(owner.series))return null;
+  if(workflow.record.instanceId!==owner.instanceId||(workflow.record.series??0)!==owner.series)return null;
+  const phase=workflow.record.phase;
+  if(!(phase==='starting'||phase==='running'||phase==='waiting'&&workflow.record.reason==='busy')||recovery?.hold)return null;
+ }
+ else if(kind==='reconcile'){if(recovery?.hold)return null;}
+ else if(kind==='held'){if(workflow.record.phase!=='stopped'||workflow.record.reason!=='interrupted'||!recovery?.hold)return null;}
+ // Lease: a valid singleton, free for the pre-lease contexts and exactly the acquired lease for the post-lease one.
+ if(snapshot.leaseValid!==true)return null;
+ const lease=snapshot.lease,live=!!lease&&lease.expiresAt>now;
+ if(kind==='advance_post'){if(!lease||lease.id!==admission.leaseId||!(lease.expiresAt>now))return null;}
+ else if(live)return null;
+ return {generation:authority.generation,pointer:{programmeRunId:pointer.programmeRunId,generation:pointer.generation},workflowRevision:workflow.revision,continuationRevision:continuation.revision,...(kind==='advance_post'?{leaseId:admission.leaseId}:{noLiveLease:true})};
+}
+function priorGenerationEvidence(snapshot,record,admission){
+ const witness=recoveryWitness(snapshot,record,admission);
+ const refuse=cause=>({ok:false,cause,...(witness&&!PRIOR_GENERATION_TRANSIENT.has(cause)&&cause!=='status_generation'&&cause!=='generation_mismatch'?{witness}:{})});
+ if(!admission||!PRIOR_GENERATION_KINDS.has(admission.kind))return refuse('status_generation');
+ if(!snapshot||snapshot.handled!==true)return refuse('status_generation');
+ if(Array.isArray(snapshot.unreadable)&&snapshot.unreadable.length)return refuse('snapshot_unreadable');
+ const now=Number.isFinite(admission.now)?admission.now:Date.now(),C=record?.programmeRunId,authority=snapshot.authority,pointer=snapshot.pointer;
+ if(typeof C!=='string'||!C)return refuse('generation_mismatch');
+ if(!authority||authority.transfer!=='idle'&&authority.transfer!=='committed')return refuse('authority_unavailable');
+ if(!pointer||pointer.mode!=='d1'||pointer.cutover!=='open'||pointer.programmeRunId!==C||authority.publishedProgrammeRunId!==C||authority.programmeRunId!==C)return refuse('generation_mismatch');
+ const status=snapshot.status,checkpoint=snapshot.checkpoint,continuation=snapshot.continuation,workflow=snapshot.workflow;
+ if(!status?.record||typeof status.record!=='object'||!checkpoint?.record||typeof checkpoint.record!=='object')return refuse('status_missing');
+ const P=status.programmeRunId;
+ if(typeof P!=='string'||!P)return refuse('status_generation');
+ // ADR 0261: P = C is the same-generation shape. A FINISHED status naming C belongs to the legacy branches (it can only reach this function as drift between the
+ // legacy pre-read and this snapshot, which keeps its old, transient `status_generation` answer).
+ const sameGeneration=P===C;
+ if(sameGeneration){const stamp=status.record.finishedAt;if(typeof stamp==='string'&&stamp&&Number.isFinite(Date.parse(stamp)))return refuse('status_generation');}
+ if(status.record.programmeRunId!==P||checkpoint.programmeRunId!==P||checkpoint.record.programmeRunId!==P||typeof status.record.hopId!=='string'||!status.record.hopId||checkpoint.hopId!==status.record.hopId||checkpoint.record.hopId!==status.record.hopId||typeof snapshot.statusText!=='string'||snapshot.statusText!==checkpoint.text)return refuse('status_checkpoint_disagree');
+ const prior=snapshot.prior,current=snapshot.current;
+ if(!current||current.programmeRunId!==C||current.phase!=='published')return refuse('current_unpublished');
+ const at=value=>typeof value==='string'?Date.parse(value):NaN;
+ if(!sameGeneration&&(!prior||prior.programmeRunId!==P||prior.phase!=='published'))return refuse('status_generation_unpublished');
+ if(sameGeneration){
+  // ADR 0261 decision 1: the same-generation foreign unfinished status. The run id equality is the attribution; the publication stamps of C are NOT used to order the status
+  // (no P < C predicate). No minimum age and no wall-clock wait is required: the status must simply not postdate the interruption it is evaluated against.
+  const currentPublished=at(current.publishedAt),currentCreated=at(current.createdAt);
+  if(![currentPublished,currentCreated].every(Number.isFinite))return refuse('publication_unparseable');
+  if(currentCreated<currentPublished)return refuse('publication_contradictory');
+  if(status.record.finishedAt!=null)return refuse('status_malformed');
+  if(status.record.checkpoint!=='cheap_pass')return refuse('status_other_hop');
+  if(status.record.hopId===record.hopId)return refuse('status_same_hop');
+  const startedAt=at(status.record.startedAt),recordAt=at(record.at);
+  if(!Number.isFinite(startedAt)||!Number.isFinite(recordAt)||startedAt>recordAt||startedAt>now)return refuse('status_malformed');
+  if(recordAt<currentCreated)return refuse('record_before_publication');
+ }
+ else{
+ const priorPublished=at(prior.publishedAt),priorCreated=at(prior.createdAt),currentPublished=at(current.publishedAt),currentCreated=at(current.createdAt);
+ if(![priorPublished,priorCreated,currentPublished,currentCreated].every(Number.isFinite))return refuse('publication_unparseable');
+ if(!(priorPublished<currentPublished&&priorCreated<currentCreated))return refuse('publication_order');
+ if(currentCreated<currentPublished)return refuse('publication_contradictory');
+ const finishedAt=at(status.record.finishedAt),startedAt=status.record.startedAt==null?null:at(status.record.startedAt);
+ if(!Number.isFinite(finishedAt)||startedAt!==null&&(!Number.isFinite(startedAt)||startedAt>finishedAt))return refuse('status_malformed');
+ if(status.record.hopId===record.hopId)return refuse('status_finished');
+ if(finishedAt>Math.min(currentPublished,currentCreated))return refuse('status_after_publication');
+ const recordAt=at(record.at);
+ if(!Number.isFinite(recordAt)||recordAt<currentCreated)return refuse('record_before_publication');
+ }
+ // The continuation is read in the same snapshot; the caller's earlier read must describe the same hop.
+ const stored=continuation?.record;
+ if(!stored||stored.stage!=='paused'||stored.reason!=='interrupted'||stored.programmeRunId!==C||continuation.programmeRunId!==C)return refuse('continuation_changed');
+ // The hop identity of the dying record must be a real, nonempty value in BOTH reads, and its interruption identity well formed; two missing values are not equal.
+ if(typeof stored.hopId!=='string'||!stored.hopId||typeof record.hopId!=='string'||!record.hopId)return refuse('continuation_malformed');
+ if(!Number.isFinite(Date.parse(stored.at||''))||!(stored.interruptions===undefined||Number.isInteger(stored.interruptions)&&stored.interruptions>=0))return refuse('continuation_malformed');
+ if(stored.hopId!==record.hopId||stored.at!==record.at||(stored.interruptions??null)!==(record.interruptions??null))return refuse('continuation_changed');
+ if(!workflow?.record||workflow.record.programmeRunId!==C||workflow.programmeRunId!==C||workflow.record.instanceId!==workflow.instanceId||(workflow.record.series??null)!==workflow.series)return refuse('workflow_mismatch');
+ const recovery=workflow.record.recovery,hold=!!recovery?.hold,quarantined=!!recovery?.quarantined,lease=snapshot.lease,kind=admission.kind;
+ // A missing or malformed lease singleton is never read as a free lease. The report-only kind reports the EVIDENCE and applies no admission condition.
+ if(kind!=='report'&&snapshot.leaseValid!==true)return refuse('lease_malformed');
+ const live=lease&&lease.expiresAt>now;
+ const noted=recovery?.checkpoint,matchesNote=!!noted&&noted.hopId===stored.hopId&&(Number.isInteger(noted.interruptions)?noted.interruptions:0)===(stored.interruptions??0)&&noted.at===stored.at;
+ if(kind!=='report'&&quarantined)return refuse('quarantined');
+ if(kind==='held'){
+  if(workflow.record.phase!=='stopped'||workflow.record.reason!=='interrupted'||!hold)return refuse('workflow_state');
+  // The held checkpoint identity is validated against the snapshot's own continuation.
+  if(!matchesNote)return refuse('continuation_changed');
+ }
+ else if(kind==='reconcile'||kind==='report'){
+  if(kind==='reconcile'&&hold)return refuse('workflow_state');
+  if(kind==='reconcile'&&noted&&!matchesNote)return refuse('continuation_changed');
+ }
+ else{
+  const owner=admission.owner;
+  if(!owner||typeof owner.instanceId!=='string'||!owner.instanceId||!Number.isInteger(owner.series))return refuse('owner_required');
+  if(workflow.record.instanceId!==owner.instanceId||(workflow.record.series??0)!==owner.series)return refuse('not_owner');
+  const phase=workflow.record.phase;
+  if(!(phase==='starting'||phase==='running'||phase==='waiting'&&workflow.record.reason==='busy'))return refuse('workflow_state');
+  if(hold)return refuse('workflow_state');
+  const due=at(recovery?.dueAt);
+  if(Number.isFinite(due)&&due>now)return refuse('backoff');
+ }
+ if(kind==='advance_post'){if(!lease||lease.id!==admission.leaseId||!(lease.expiresAt>now))return refuse('lease_lost');}
+ else if(kind!=='report'&&live)return refuse('lease_live');
+ const pins={generation:authority.generation,pointer:{programmeRunId:pointer.programmeRunId,generation:pointer.generation},workflowRevision:workflow.revision,continuationRevision:continuation.revision,...(kind==='advance_post'?{leaseId:admission.leaseId}:{noLiveLease:true}),...(kind==='gate'||kind==='advance_pre'||kind==='advance_post'?{owner:{instanceId:admission.owner.instanceId,series:admission.owner.series}}:{})};
+ return {ok:true,shape:sameGeneration?'same_generation_unfinished':'prior_generation_settled',pins,...(witness?{witness}:{}),status:status.record,continuation:stored,identity:{statusRun:P,statusHop:status.record.hopId,hopId:stored.hopId,at:stored.at,interruptions:stored.interruptions??null,continuationRevision:continuation.revision,pointerGeneration:pointer.generation,owner:admission.owner?{...admission.owner}:null}};
+}
+function assessInterruptedRecovery({now,epgStage,publishedRunId,programmeRunId,sourceRunId,record,lease,status,diagnostics,authority,priorGeneration}){
  const refused=(reason,cause=null)=>({permit:'refused',reason,cause:cause||reason,budget:null,proof:null});
  if(!record||typeof record!=='object'||Array.isArray(record))return refused('owner_investigation','record_malformed');
  if(record.stage!=='paused'||record.reason!=='interrupted')return refused('not_interrupted');
@@ -1914,16 +2258,37 @@ function assessInterruptedRecovery({now,epgStage,publishedRunId,programmeRunId,s
  }
  const future=value=>{const at=Date.parse(value||'');return Number.isFinite(at)&&at>now;};
  if(future(record.retryAt)||future(record.nextCatchUpAt))return refused('backoff');
- const proof=interruptedCheckpointProof(record,status,diagnostics);
+ const proof=interruptedCheckpointProof(record,status,diagnostics,priorGeneration);
  if(!proof.ok)return refused('owner_investigation',proof.cause);
  if(future(status?.retryAt))return refused('backoff');
- return {permit:'eligible',reason:'eligible',cause:null,budget:record.remainingChunks,proof:proof.proof};
+ return {permit:'eligible',reason:'eligible',cause:null,budget:record.remainingChunks,proof:proof.proof,...(proof.pins?{pins:proof.pins}:{})};
+}
+// ADR 0251 decision 1.7: the external facts the dedicated D1 batch does not protect (sync stage, the programme report's run, the source ledger's run,
+// the published generation and the best-effort diagnostics ring) are re-read as late as possible, immediately before each pinned write, and never reused
+// from an earlier read. They are only vetoes (a positively observed claim on the hop's checkpoint, a moved run, an unfinished sync, an unreadable or
+// malformed ring); their absence is never positive proof. Returns null, or {cause, transient}. `transient` drift maps to the existing retry vocabulary.
+async function recoveryLateVeto(env,record){
+ const C=record?.programmeRunId;
+ let sync,programme,diagnostics,generation,source;
+ try{
+  [sync,programme,diagnostics,generation]=await Promise.all([loadJSON(env,'sync.json'),loadJSON(env,'programme.json'),loadJSON(env,CONTINUATION_DIAGNOSTICS_KEY),loadJSON(env,EPG_GENERATION_KEY)]);
+  source=await loadJSON(env,'epg/discovery-latest.json',{archiveCounts:false,item:()=>null});
+ }catch{return {cause:'authority_unavailable',transient:true};}
+ if(sync?.stage!=='complete')return {cause:'epg_not_complete',transient:true};
+ const published=generation?.phase==='published'?generation.programmeRunId||null:null;
+ if(typeof C!=='string'||!C||published!==C||programme?.runId!==C||source?.programmeRunId!==C)return {cause:'generation_mismatch',transient:false};
+ const recent=diagnostics&&typeof diagnostics==='object'&&!Array.isArray(diagnostics)&&Array.isArray(diagnostics.recent)?diagnostics.recent:null;
+ if(diagnostics!=null&&recent==null)return {cause:'diagnostics_malformed',transient:false};
+ if((recent||[]).some(item=>item?.checkpoint?.hopId===record.hopId&&(item?.interruption?.committed===true||item?.phase==='checkpointed'&&item?.checkpoint?.owned===true)))return {cause:'checkpoint_claimed',transient:false};
+ return null;
 }
 // The recovery verdict reads the live generation's ledger itself, with the unpinned `env`, and never reuses the pinned
 // read a status caller made: the two can differ (a generation published between them, or a D1-published generation
 // beside an R2 ledger), and that difference is the `generation_mismatch` refusal. AIR-344 only changed how: the ledger is
 // streamed and its items are dropped as they are read, so just its wrapper (the run id) is kept.
-async function interruptedRecoveryFacts(env,{now,current,lease,published,programmeRunId}){
+// ADR 0261: the legacy proof refused a foreign status of the record's OWN generation that is not finished; the dedicated evidence decides it.
+function snapshotCandidate(verdict,current,status){return (verdict?.cause==='status_other_hop'||verdict?.cause==='status_malformed')&&sameGenerationCandidate(current,status);}
+async function interruptedRecoveryFacts(env,{now,current,lease,published,programmeRunId,admission}){
  let authority;
  if(typeof DiscoveryAuthority==='undefined')authority={mode:'r2',ready:false,held:false,cutover:null,transfer:'idle'};
  else{try{authority=await DiscoveryAuthority.readAuthority(env);}catch{authority={unavailable:true};}}
@@ -1932,12 +2297,39 @@ async function interruptedRecoveryFacts(env,{now,current,lease,published,program
  if(!blocked){
   try{
    [status,sync,diagnostics]=await Promise.all([loadJSON(env,'epg/discovery-status.json'),loadJSON(env,'sync.json'),loadJSON(env,CONTINUATION_DIAGNOSTICS_KEY)]);
-   source=await loadJSON(env,'epg/discovery-latest.json',{item:()=>null});
+   source=await loadJSON(env,'epg/discovery-latest.json',{archiveCounts:false,item:()=>null});
   }
   catch{authority={unavailable:true};}
  }
  else{try{sync=await loadJSON(env,'sync.json');}catch{sync=null;}}
- return assessInterruptedRecovery({now,epgStage:sync?.stage??null,publishedRunId:published,programmeRunId,sourceRunId:source?.programmeRunId??null,record:current,lease,status,diagnostics,authority});
+ const input={now,epgStage:sync?.stage??null,publishedRunId:published,programmeRunId,sourceRunId:source?.programmeRunId??null,record:current,lease,status,diagnostics,authority};
+ let verdict=assessInterruptedRecovery(input);
+ // Report-only (ADR 0251 decision 3): a live or malformed lease is a runtime admission blocker, not evidence. The read-only report separates the two: it
+ // re-evaluates the legacy proof without the lease row so the dedicated evidence is reached, and keeps the original verdict for every other input.
+ if(admission?.kind==='report'&&verdict.permit==='refused'&&(verdict.cause==='lease_live'||verdict.cause==='lease_malformed')){
+  const unleased=assessInterruptedRecovery({...input,lease:null});
+  if(unleased.permit==='refused'&&(unleased.cause==='status_generation'||snapshotCandidate(unleased,current,status)))verdict=unleased;
+ }
+ // ADR 0251: only after the legacy proof refused with `status_generation`, and only where the caller names an admission point, the dedicated
+ // coherent snapshot is read and the dedicated evidence evaluated. R2-only authority and every other caller keep the refusal.
+ if(!(verdict.permit==='refused'&&(verdict.cause==='status_generation'||snapshotCandidate(verdict,current,status))&&admission&&authority?.mode==='d1'&&typeof DiscoveryAuthority!=='undefined'&&typeof DiscoveryAuthority.readRecoveryProofSnapshot==='function'))return verdict;
+ let snapshot;
+ // ADR 0261 decision 3a: an unavailable snapshot is a retry wait, never a hold, and carries no witness.
+ try{snapshot=await DiscoveryAuthority.readRecoveryProofSnapshot(env);}catch{return {permit:'refused',reason:'authority_unavailable',cause:'authority_unavailable',budget:null,proof:null,viaSnapshot:true,unproved:true};}
+ const evidence=priorGenerationEvidence(snapshot,current,{...admission,now});
+ // A changed or contended admission fact (a live or lost lease, a moved continuation, a workflow not in an admissible state, a not-yet-due backoff) is a
+ // retryable refusal in the existing vocabulary, never a permanent evidence hold (ADR 0251 decision 4). Evidence causes stay `owner_investigation`.
+ if(!evidence.ok){
+  const transient=PRIOR_GENERATION_TRANSIENT.get(evidence.cause);
+  // The legacy pre-read saw a foreign status of a settled generation; a coherent snapshot that now names the current generation (or a moved pointer)
+  // is drift between two reads, not a stable evidence rejection: it is flagged so a writer never persists it as a hold.
+  const drift=evidence.cause==='status_generation'||evidence.cause==='generation_mismatch',unproved=evidence.cause==='snapshot_unreadable'||evidence.cause==='authority_unavailable';
+  return {permit:'refused',reason:transient||'owner_investigation',cause:evidence.cause,budget:null,proof:null,viaSnapshot:true,...(evidence.witness?{witness:evidence.witness}:{}),...(drift?{drift:true}:{}),...(unproved?{unproved:true}:{})};
+ }
+ // The post-lease admission holds the lease itself, so the lease row is judged from the snapshot (exactly the acquired lease), not by the pre-lease check.
+ const verdictOn=assessInterruptedRecovery({...input,record:evidence.continuation,status:evidence.status,lease:admission.kind==='advance_post'||admission.kind==='report'?null:lease,priorGeneration:evidence});
+ if(verdictOn.permit==='eligible'&&admission.kind==='report')return {permit:'refused',reason:'report_only',cause:'would_be_eligible',budget:verdictOn.budget,proof:verdictOn.proof};
+ return verdictOn.permit==='eligible'?{...verdictOn,identity:evidence.identity}:{...verdictOn,viaSnapshot:true,...(verdictOn.cause==='checkpoint_claimed'&&evidence.witness?{witness:evidence.witness}:{})};
 }
 // `body.trace`, when a caller passes an object, is filled with the branch taken and every intermediate
 // outcome (AIR-151). The same object is returned as `diagnostic`. It changes no decision.
@@ -1963,9 +2355,11 @@ async function advanceDiscovery(env,body={}){
  const published=generation?.phase==='published'?generation.programmeRunId||null:null;
  let health=continuationHealth(current,lease,last,now,published);
  trace.health=healthSummary(health);
- let recoveryBudget=null;
+ let recoveryBudget=null,recoveryVerdict=null;
  if(body.recoverInterrupted){
-  const verdict=await interruptedRecoveryFacts(env,{now,current,lease,published,programmeRunId:report?.runId??null});
+  const admission=body.chunks===0?{kind:'report'}:body.recoveryOwner?{kind:'advance_pre',owner:body.recoveryOwner}:undefined;
+  const verdict=await interruptedRecoveryFacts(env,{now,current,lease,published,programmeRunId:report?.runId??null,admission});
+  recoveryVerdict=verdict;
   trace.interruptedRecovery=verdict;
   const stopped=discoveryContract(current,{nextAction:'stop',reason:current?.reason??'interrupted'});
   if(body.chunks===0){trace.branch='recovery_report';return {stage:current?.stage||'idle',checked:0,remaining:null,discovery:stopped,recovery:verdict,diagnostic:trace};}
@@ -1973,7 +2367,9 @@ async function advanceDiscovery(env,body={}){
   recoveryBudget=verdict.budget;
  }
  if(body.chunks===0){trace.branch='report_only';return {stage:current?.stage||'idle',checked:0,remaining:null,discovery:discoveryContract(current,runningOverride(health)),diagnostic:trace};}
- if(lease?.expiresAt>now){trace.branch='lease_live';return busyOutcome(current,trace,health.leaseExpiresAt);}
+ // AIR-751: the wait is the live lease's own expiry. `health.leaseExpiresAt` is null unless the record is `running`, so a hop killed after it took the lease but before it opened the record
+ // (a platform retry then meets a settled record under a live lease) used to carry no deadline and fell back to the hourly gate. The lease row is the fact that blocks this call.
+ if(lease?.expiresAt>now){trace.branch='lease_live';return busyOutcome(current,trace,health.leaseExpiresAt||(Number.isFinite(Number(lease.expiresAt))?new Date(Number(lease.expiresAt)).toISOString():null));}
  // Generation handoff: a checkpoint that does not belong to the published generation is superseded by a new
  // series for that generation (the checkpoint the commit would have queued), atomically against the record
  // read above. The superseded record's hop is never resumed and its decisions and statuses stay as written.
@@ -2045,6 +2441,26 @@ async function advanceDiscovery(env,body={}){
  // it meanwhile. A changed record is not ours to continue from, so the lease is released and we wait.
  const fresh=await readContinuation(env);
  if(fresh.etag!==stored.etag){await releaseDiscoveryLease(env,acquired);trace.branch='record_changed';trace.saved={...continuationSummary(fresh.record),owned:false,write:'other_hop'};return busyOutcome(fresh.record,trace,await busyUntil());}
+ // ADR 0251 decision 4: for the prior-generation proof the evidence is read again in ONE snapshot after the lease is held, must name the same
+ // intended identities, and the opening write below carries its pins (exact lease, pointer run and generation, owner, generation). A difference is a
+ // retryable conflict: the lease is released, no attempt is spent and no hold is installed.
+ let openPins=null;
+ if(recoveryBudget!=null&&recoveryVerdict?.pins){
+  // The conflict is a diagnostic reason, never a refusal verdict: `trace.interruptedRecovery` keeps the evaluated verdict, so the Workflow takes its busy loop and installs no hold.
+  const conflict=async cause=>{await releaseDiscoveryLease(env,acquired);trace.branch='record_changed';trace.recoveryConflict={cause};trace.saved={...continuationSummary(fresh.record),owned:false,write:'other_hop'};return busyOutcome(fresh.record,trace,await busyUntil());};
+  let again;
+  try{
+   // Everything the verdict uses is read afresh after the lease: the published generation and the programme run included, not the values read before acquisition.
+   const [generationNow,reportNow]=await Promise.all([loadJSON(env,EPG_GENERATION_KEY),loadJSON(env,'programme.json')]);
+   again=await interruptedRecoveryFacts(env,{now:Date.now(),current:fresh.record,lease:null,published:generationNow?.phase==='published'?generationNow.programmeRunId||null:null,programmeRunId:reportNow?.runId??null,admission:{kind:'advance_post',owner:body.recoveryOwner,leaseId:acquired.id}});
+  }
+  catch{again={permit:'refused',reason:'authority_unavailable',cause:'authority_unavailable'};}
+  const same=again.permit==='eligible'&&again.proof===recoveryVerdict.proof&&JSON.stringify(again.identity)===JSON.stringify(recoveryVerdict.identity);
+  if(!same)return conflict(again.permit==='eligible'?'identity_changed':again.cause||again.reason);
+  const veto=await recoveryLateVeto(env,fresh.record);
+  if(veto)return conflict(veto.cause);
+  openPins=again.pins;
+ }
  const hopId=acquired.id,budget=decision.run?decision.budget:DISCOVERY_CHUNK_BUDGET;
  trace.branch='chunk';trace.hopId=hopId;trace.budget=budget;
  // The running record names the generation the chunk will pin to, so a later orphan check can match it.
@@ -2054,7 +2470,17 @@ async function advanceDiscovery(env,body={}){
  // stops the series again instead of becoming an automatic resume.
  const interruptions=recoveryBudget!=null?DISCOVERY_INTERRUPTION_LIMIT-1:trace.recovery?.action==='resumed'?trace.recovery.interruptions:0;
  const recoveryPermit=recoveryBudget!=null?{kind:'interrupted',at:new Date().toISOString(),fromHopId:diagnosticId(current?.hopId)}:null;
- const opened=await replaceContinuation(env,{stage:'running',reason:null,at:new Date().toISOString(),hopId,remainingChunks:budget,nextCatchUpAt:null,retryAt:null,programmeRunId,...(interruptions?{interruptions}:{}),...(recoveryPermit?{recoveryPermit}:{})},fresh.etag);
+ let opened;
+ try{opened=await replaceContinuation(env,{stage:'running',reason:null,at:new Date().toISOString(),hopId,remainingChunks:budget,nextCatchUpAt:null,retryAt:null,programmeRunId,...(interruptions?{interruptions}:{}),...(recoveryPermit?{recoveryPermit}:{})},fresh.etag,openPins?{recoveryPins:openPins}:undefined);}
+ catch(error){
+  // ADR 0251: the pinned opening owns the lease it just took. A typed window or EPG-priority refusal is the existing busy wait with that deadline, and any other error
+  // releases the lease before it propagates; none of them charges an attempt or installs a hold. Legacy proofs keep their current propagation.
+  if(!openPins)throw error;
+  try{await releaseDiscoveryLease(env,acquired);}catch{}
+  if(error?.code==='discovery_window'){trace.branch='projector_window';const at=Number(error.window?.expiresAt);return busyOutcome(current,trace,Number.isFinite(at)&&at>0?new Date(at).toISOString():await busyUntil());}
+  if(error?.code==='discovery_epg_priority'){trace.branch='epg_priority';return busyOutcome(current,trace,error.priority?.nextCatchUpAt??await busyUntil());}
+  throw error;
+ }
  if(!opened){await releaseDiscoveryLease(env,acquired);trace.branch='record_changed';const after=(await readContinuation(env)).record;trace.saved={...continuationSummary(after),owned:false,write:'other_hop'};return busyOutcome(after,trace,await busyUntil());}
  // The hop's checkpoint is the first durable write after its hop-marked status: the chunk calls `checkpoint`
  // right after saving that status, before the score preview, the lease release and the
@@ -2063,7 +2489,7 @@ async function advanceDiscovery(env,body={}){
  // for an end between the status write and the checkpoint write. A failure after the checkpoint is a trailing
  // failure: the step stays committed and the error is classified in `trailingError`. The lease is released after
  // the checkpoint; a failed release cannot undo it and only makes the next hop wait until the lease expires.
- let result,committed=null;trace.leaseReleased=null;trace.trailingError=null;
+ let result,committed=null,chunkMeter=null;trace.leaseReleased=null;trace.trailingError=null;
  const checkpoint=async summary=>{const record=continuationAfterChunk(summary,budget,hopId,new Date().toISOString(),programmeRunId);committed={summary,record,outcome:await saveOwnedContinuation(env,hopId,record)};if(body.onCheckpoint)await body.onCheckpoint(committed);};
  const release=async()=>{try{await releaseDiscoveryLease(env,acquired);trace.leaseReleased=true;}catch{trace.leaseReleased=false;}};
  try{
@@ -2071,6 +2497,10 @@ async function advanceDiscovery(env,body={}){
  }catch(e){
   if(committed){result=committed.summary;trace.trailingError=diagnosticErrorCode(e);}
   else{
+   chunkMeter=meterSnapshot(env);   // the invocation totals AT the original failure, before assessment, checkpoint and release spend more
+   // AIR-952: the original failure is logged ONCE here, before the fallible assessment, checkpoint and release, whether or not the checkpoint then succeeds (a recovered failure returns a typed result and no exception reaches the Workflow step).
+   // A checkpoint that fails afterwards is a separate, secondary line written by the Workflow step that sees that exception.
+   try{if(typeof logWorkflowFailure==='function')logWorkflowFailure('chunk',e,chunkMeter,null);}catch{}
    const failure=discoveryFailureFields(e,e?.timings);
    const typed=TYPED_DISCOVERY_CODES.has(failure.error);
    // AIR-687: any `discovery_fence` thrown outside `guarded` (a status, checkpoint or assignment write, a read-side generation compare, a direct refusal) is re-evaluated: `assessFenceRefusal` decides only whether the series
@@ -2387,6 +2817,38 @@ function catalogFilmById(catalog,id){
  for(const key in catalog||{}){const film=catalog[key];if(String(film?.id)===id)return film;}
  return undefined;
 }
+// AIR-921: the public rows of the next hot predictions. A legacy queue names catalog ids, looked up directly. A computed queue (the `film_id` Predictions route) names canonical `film.id`s, which
+// are not catalog keys: each is resolved by the one identity contract (pair veto) to its authorized public spellings, exactly one catalog Film must carry one of them, and the identity is fenced
+// again after the composition. Anything else (unresolved, retired, conflicting, no or several catalog Films, a moved identity) keeps the canonical id with typed-unknown fields, never a guess.
+async function nextHotRows(env,queue,nextIds,catalog){
+ const ids=(nextIds||[]).slice(0,5);
+ const fields=f=>({title:f?.title||null,tmdbId:f?.tmdbId||null,hot:f?filmIsHot(f):null,discoveredAt:f?.discoveredAt||null});
+ if(!queue?.computed)return ids.map(id=>({filmId:id,...fields(catalogFilmById(catalog,id))}));
+ const unknown=(id,identity)=>({filmId:id,...fields(undefined),identity});
+ if(!ids.length)return [];
+ if(typeof FilmAggregateResolver==='undefined'||typeof FilmAggregate==='undefined')return ids.map(id=>unknown(id,'identity_unavailable'));
+ const budget=FilmAggregateResolver.createStatementBudget(6+ids.length*(FilmAggregateResolver.IDENTITY_MAX_ROUNDS+3));
+ let results;
+ try{({results}=await FilmAggregateResolver.resolveFilmIdentityBatch(env,ids,{budget,pairVeto:true}));}catch{return ids.map(id=>unknown(id,'identity_unavailable'));}
+ const rows=ids.map((id,index)=>{
+  const resolution=results?.[index];
+  if(!resolution||resolution.verdict!=='found'||resolution.filmId!==id)return {row:unknown(id,resolution?.verdict==='redirected'?'redirected':resolution?.verdict==='absent'?'unresolved':'identity_unknown')};
+  const films=[...new Set(FilmAggregate.aliases(resolution).storageIds.map(key=>catalogFilmById(catalog,key)).filter(Boolean))];
+  if(films.length!==1)return {row:unknown(id,films.length?'catalog_conflict':'not_in_catalog'),resolution};
+  return {row:{filmId:id,...fields(films[0]),identity:'proven'},resolution};
+ });
+ const captures=new Map();
+ for(const item of rows)if(item.row.identity==='proven'&&item.resolution.capture)captures.set(item.resolution.capture.digest,item.resolution.capture);
+ const moved=new Set();
+ if(captures.size){
+  const fence=FilmAggregateResolver.createStatementBudget(captures.size*FilmAggregateResolver.IDENTITY_FENCE_STATEMENTS);fence.reserve(fence.limit);
+  const list=[...captures.values()];
+  let closed;try{closed=await FilmAggregateResolver.fenceFilmIdentities(env,list.map(capture=>({keys:capture.keys,digest:capture.digest,generation:capture.generation})),fence);}catch{closed=[];}
+  list.forEach((capture,index)=>{if(!closed[index]?.ok)moved.add(capture.digest);});
+ }
+ for(const item of rows)if(item.row.identity==='proven'&&(!item.resolution.capture||moved.has(item.resolution.capture.digest)))item.row=unknown(item.row.filmId,'identity_moved');
+ return rows.map(item=>item.row);
+}
 // AIR-430. The operational status of Discovery: what an operator or a monitor needs while writers commit continuously. It reads only the small
 // authoritative records (one consistent D1 snapshot of the authority row, status, continuation, workflow, lease and projector window; the same
 // small R2 objects outside D1 authority), never the ledger, the decisions or the catalog, never TMDB, and it writes nothing. The backlog is only
@@ -2435,11 +2897,13 @@ async function discoveryOperationalStatus(env){
   backlog,queue,executor,unavailable:[...new Set(unavailable)],
   detailed:{view:'detailed',note:'The detailed view reads the whole ledger under a snapshot fence and can be refused with discovery_fence while Discovery commits; that is not a failure of Discovery.'}};
 }
+// A computed queue reports an unproven count as null; only the legacy document's absent counter means zero.
+function queueCount(queue,field){return queue?.computed?(queue[field]??null):(queue?.[field]??0);}
 async function discoveryPipelineStatus(env){
  const pinned=await pinEpg(env);
  // AIR-344: the small records are read together; the decisions, the ledger and the catalog one after another, and the
  // ledger is streamed and counted without keeping its items, so no two large documents are held at once.
- const [last,queue,continuation,persistedQueue,scorePreview,continuationDiagnostics,lease]=await Promise.all([loadJSON(pinned,'epg/discovery-status.json'),queueStatus(env),loadJSON(pinned,'epg/resolver-continuation.json'),loadJSON(pinned,predictionQueueKey),loadJSON(env,DISCOVERY_SCORE_PREVIEW_KEY),loadJSON(env,CONTINUATION_DIAGNOSTICS_KEY),loadJSON(env,DISCOVERY_LEASE_KEY)]);
+ const [last,{queue,nextIds},continuation,scorePreview,continuationDiagnostics,lease]=await Promise.all([loadJSON(pinned,'epg/discovery-status.json'),pipelineQueueRead(env,pinned),loadJSON(pinned,'epg/resolver-continuation.json'),loadJSON(env,DISCOVERY_SCORE_PREVIEW_KEY),loadJSON(env,CONTINUATION_DIAGNOSTICS_KEY),loadJSON(env,DISCOVERY_LEASE_KEY)]);
  const authority=typeof DiscoveryAuthority!=='undefined'?await DiscoveryAuthority.readAuthority(env):null;
  const decisionsMap=authority?.ready?{}:await loadJSON(pinned,'epg/discovery-resolution.json')||{};
  const {source,counts,statuses,confirmed}=await ledgerStatusAggregates(pinned,decisionsMap,Date.now());
@@ -2448,10 +2912,10 @@ async function discoveryPipelineStatus(env){
  const continuationHealthReport=healthSummary(continuationHealth(continuation,lease,last,Date.now(),pinned.epgPin?.programmeRunId||null));
  let interruptedRecovery=null;
  if(continuation?.reason==='interrupted'){
-  try{interruptedRecovery=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease,published:pinned.epgPin?.programmeRunId||null,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+  try{interruptedRecovery=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease,published:pinned.epgPin?.programmeRunId||null,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'report'}});}
   catch{interruptedRecovery={permit:'refused',reason:'owner_investigation',cause:'unreadable',budget:null,proof:null};}
  }
- const pipeline={schemaVersion:2,programmeRunId:source?.programmeRunId||null,updatedAt:source?.updatedAt||null,candidates:counts.ledgerTotal,rawCandidates:counts.ledgerTotal,latestRawCandidates:source?.rawCandidates??null,latestFilteredNonMovies:source?.filteredNonMovies??null,filteredNonMovies:counts.rejectedNonfilm,checked:Object.values(statuses).reduce((a,b)=>a+b,0),pending:counts.currentUnresolved,unresolved:counts.currentUnresolved,ready:counts.readyNow,...counts,confirmedFilms:confirmed.size,verifiedFilms:Object.keys(catalog||{}).length,hot:queue?.hotCount??0,cold:queue?.coldCount??0,queuedForPrediction:queue?.pendingCount??0,hotQueuedForPrediction:queue?.priorityCount??0,predicted:queue?.hotPredicted??0,coldWithoutPrediction:queue?.coldWithoutPrediction??0,nextHotPredictions:(persistedQueue?.pending||[]).slice(0,persistedQueue?.priorityCount||0).slice(0,5).map(id=>{const f=catalogFilmById(catalog,id);return {filmId:id,title:f?.title||null,tmdbId:f?.tmdbId||null,hot:f?filmIsHot(f):null,discoveredAt:f?.discoveredAt||null};}),statuses,scoringPreview:scorePreviewSummary(scorePreview,pinned.epgPin?.programmeRunId||source?.programmeRunId||null),lastBatch:last||null,continuation:continuation||null,continuationHealth:continuationHealthReport,continuationDiagnostics:continuationDiagnostics||null};
+ const pipeline={schemaVersion:2,programmeRunId:source?.programmeRunId||null,updatedAt:source?.updatedAt||null,candidates:counts.ledgerTotal,rawCandidates:counts.ledgerTotal,latestRawCandidates:source?.rawCandidates??null,latestFilteredNonMovies:source?.filteredNonMovies??null,filteredNonMovies:counts.rejectedNonfilm,checked:Object.values(statuses).reduce((a,b)=>a+b,0),pending:counts.currentUnresolved,unresolved:counts.currentUnresolved,ready:counts.readyNow,...counts,confirmedFilms:confirmed.size,verifiedFilms:Object.keys(catalog||{}).length,hot:queueCount(queue,'hotCount'),cold:queueCount(queue,'coldCount'),queuedForPrediction:queueCount(queue,'pendingCount'),hotQueuedForPrediction:queueCount(queue,'priorityCount'),predicted:queueCount(queue,'hotPredicted'),coldWithoutPrediction:queueCount(queue,'coldWithoutPrediction'),nextHotPredictions:await nextHotRows(env,queue,nextIds,catalog),statuses,scoringPreview:scorePreviewSummary(scorePreview,pinned.epgPin?.programmeRunId||source?.programmeRunId||null),lastBatch:last||null,continuation:continuation||null,continuationHealth:continuationHealthReport,continuationDiagnostics:continuationDiagnostics||null};
  if(interruptedRecovery)pipeline.interruptedRecovery=interruptedRecovery;
  // AIR-598: the detailed view classifies the small records it already read (under its own fence) with the shared rule, plus the Workflow record and the
  // EPG-priority pause read on their own; it adds no snapshot batch of its own.
@@ -2467,3 +2931,5 @@ async function discoveryPipelineStatus(env){
  pipeline.discoveryExecutor=await discoveryExecutorReadout(env,continuation,{workflow:workflowRecord,queue:queueState});
  return pipeline;
 }
+globalThis.discoveryContinuationAfterChunk=continuationAfterChunk;
+globalThis.discoveryContinuationDecision=continuationDecision;

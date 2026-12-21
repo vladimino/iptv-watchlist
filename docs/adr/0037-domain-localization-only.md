@@ -7,6 +7,7 @@
 **Related work:** [AIR-42](https://trello.com/c/drLBuWjl), [AIR-89](https://trello.com/c/vzR0uuZq), [AIR-79](https://trello.com/c/485tlGLA); [ADR 0009](0009-canonical-film-person-identity.md), [ADR 0036](0036-scored-resolution-only.md); [lifecycle audit and rollout log](../evidence/film-person/lifecycle-audit-and-rollout.md)  
 **Supersedes:** None. The per-path `off` / `shadow` / `on` rollout boundary that this record closes was recorded in the rollout log above, not in an ADR  
 **Superseded by:** None
+**Amended by ADR 0236:** Amended in part by [ADR 0236](0236-canonical-person-lifecycle-and-person-enrichment.md) (Accepted 2026-12-03; accepted design only, the runtime described here is unchanged until its cards deliver it): The dictionary overlay for Persons is retired; the domain localization rule for Films is unchanged.  
 
 ## Context
 

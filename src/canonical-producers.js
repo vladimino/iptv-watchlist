@@ -11,8 +11,9 @@
 // - dispatch executes a plan only when the route is canonical; an unknown batch outcome is reported, never blindly retried, and is settled
 //   by readback (the entity revision) and a replay with the same request id.
 // - shadowCompare / handoffReadiness are read-only and bounded. AIR-374 P6 (ADR 0117): handoffReadiness is COMPUTED. A former GAP counts as cleared only when its
-//   fenced writer is registered in CALLS and RECONCILE here and the differential registry (src/canonical-differential-registry.js, verified against the harness
-//   run by tests/canonical-differential.mjs) marks it covered; every other condition of a `prepared` to `open` handoff is a named blocker. It is information for the
+//   fenced writer is registered in CALLS and RECONCILE here and the differential registry (src/canonical-differential-registry.js) marks it covered; that coverage is the
+//   historical proof of docs/evidence/d1-migration/air-374-p6-differential-harness-offline-2026-11-11.md (the harness that produced it was retired with the legacy
+//   repository; the registry is its record, not a current run result); every other condition of a `prepared` to `open` handoff is a named blocker. It is information for the
 //   owner's decision, never a permission, and nothing in the Worker calls it.
 import {PROJECTOR_MARKER_CONDITION,assertWritable,database,failed,many,one,readAuthority,readMarker} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
@@ -32,6 +33,7 @@ import {P6_DIFFERENTIAL_EXCEPTIONS} from './canonical-film-writers.js';
 import {DIFFERENTIAL_COVERAGE,EXTRA_EXCEPTIONS} from './canonical-differential-registry.js';
 import {CANONICAL_READER_REGISTRY} from './canonical-catalog-reader.js';
 import {OPERATION_KINDS,RECEIPT_MIN_VERSION,listAttention,operationRegistry,readUnreceipted,verifyBaseline} from './canonical-receipts.js';
+import {identityRequiredChildren} from './canonical-producer-required-children.js';
 
 export const SHADOW_ITEM_CAP=200;
 export const SHADOW_LIST_CAP=200;
@@ -56,7 +58,7 @@ export const GAPS=Object.freeze([
 // anything that is not atomic) holds an atomic operation for EVERY operation kind the producer needs (`requires`). There is no flag to flip: the P3 PR that wires a producer registers its operations
 // (a spec with readback, replay and atomic:true), and the Worker bundle must then carry this module (a test checks both). Today the registry is empty, so none is wired.
 export const PRODUCER_WIRING=Object.freeze([
- Object.freeze({name:'epg_commit',site:'Producer Workflow chain from EpgOrchestration.ensure (canonical-producer-workflow.js)',requires:Object.freeze(['film_facts','person_mutation','person_state','film_credits'])}),
+ Object.freeze({name:'epg_commit',site:'Producer Workflow chain from EpgOrchestration.ensure (canonical-producer-workflow.js)',requires:identityRequiredChildren()}),
  Object.freeze({name:'metadata_sync',site:'metadataSync (worker.js)',requires:Object.freeze(['film_metadata','film_sync_state','localization_source','localization_conflict','film_localization_projection'])}),
  Object.freeze({name:'discovery_admission',site:'Discovery catalog admission (discovery-authority.js)',requires:Object.freeze(['film_mutation'])}),
  Object.freeze({name:'rated_admission_retention',site:'rated admission and watchlist retention (letterboxd-rated-candidates.js, letterboxd-facts.js, worker.js persistScan)',requires:Object.freeze(['film_admission','film_retention'])}),
@@ -141,7 +143,7 @@ export function planFilmWrite(input){
  if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('film:')||typeof input.at!=='string'||typeof input.requestId!=='string'||!input.requestId)return skipped('film_facts','invalid_input');
  const revisions=plain(input.revisions)?input.revisions:{};
  const {revisions:_revisions,epgGeneration,...rest}=input;
- return {producer:'film_facts',epgGeneration:epgGeneration??null,calls:[{fn:'writeFilmFacts',input:{...rest,expectedRevision:Number.isInteger(revisions[input.id])&&revisions[input.id]>=0?revisions[input.id]:0,film:{...(plain(input.film)?input.film:{}),contractVersion:Number.isInteger(input.film?.contractVersion)?input.film.contractVersion:1}}}],skipped:[]};
+ return {producer:'film_facts',epgGeneration:epgGeneration??null,calls:[{fn:'writeFilmFacts',input:{...rest,requireExisting:true,expectedRevision:Number.isInteger(revisions[input.id])&&revisions[input.id]>=0?revisions[input.id]:0,film:{...(plain(input.film)?input.film:{}),contractVersion:Number.isInteger(input.film?.contractVersion)?input.film.contractVersion:1}}}],skipped:[]};
 }
 
 // Automatic localization candidates only: a reviewed or owner value, an empty one or an inconsistent one never becomes a source write.

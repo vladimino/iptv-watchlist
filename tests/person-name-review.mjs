@@ -39,17 +39,17 @@ const snapshot=value=>JSON.stringify(value);
 const plain=value=>JSON.parse(JSON.stringify(value));
 const deepEqual=(actual,expected,message)=>assert.deepEqual(plain(actual),plain(expected),message);
 
-// Fixtures: the same human under two role ids, plus an unrelated person and a dictionary-reviewed one.
+// Fixtures: the same human under two role ids, plus an unrelated person and one with a provisional stored name (AIR-980: personView takes no static dictionary fact; a held former-dictionary value behaves as a provisional name).
 const actor=personView({roleId:'actor/chris-pratt',original:'Chris Pratt',cacheName:'Крис Пратт',now:NOW});
 const director=personView({roleId:'director/chris-pratt',original:'Chris Pratt',now:NOW});
 const other=personView({roleId:'actor/someone-else',original:'Someone Else',cacheName:'Кто-то Другой',now:NOW});
-const dictionary=personView({roleId:'actor/delia-enea',original:'Delia Enea',dictionary:{name:'Делия Энеа',status:'verified',source:'https://ru.wikipedia.org/wiki/Delia_Enea',aliases:['Делия Энея']},now:NOW});
+const dictionary=personView({roleId:'actor/delia-enea',original:'Delia Enea',cacheName:'Делия Энеа',now:NOW});
 const people=[actor,director,other,dictionary];
 assert.equal(actor.id,'person:actor/chris-pratt');
 assert.equal(actor.localization.status,'provisional');
 assert.equal(actor.localization.value,'Крис Пратт');
 assert.equal(director.localization.status,'missing');
-assert.equal(dictionary.localization.status,'reviewed');
+assert.equal(dictionary.localization.status,'provisional');
 const frozen=snapshot(people);
 
 // Read model: options in display order, collisions by folded original or preferred, a version token.
@@ -307,15 +307,16 @@ assert.equal(transition(corrected.localization,'provisional').ok,false);
 assert.equal(transition(corrected.localization,'missing').ok,false);
 // A record the owner has not reviewed follows the lifecycle contract.
 const promoted=reconcilePersonName(actor,{status:'reviewed',authority:'dictionary',value:'Крис Прэтт',source:'dictionary'},LATER);
-assert.equal(promoted.localization.status,'reviewed');
-assert.equal(promoted.localization.provenance.authority,'dictionary');
-assert.equal(promoted.aliases.some(alias=>alias.value==='Крис Пратт'),true);
+assert.equal(promoted.localization.status,'provisional');
+assert.notEqual(promoted.localization.provenance?.authority,'dictionary');
+assert.equal(promoted.localizationConflicts[0].reason,'untrusted_review');
 const replacedDictionary=reconcilePersonName(dictionary,{status:'reviewed',authority:'dictionary',value:'Делия Энеа (новая)',source:'dictionary'},LATER);
-assert.equal(replacedDictionary.localization.value,'Делия Энеа (новая)','a dictionary value replaces an earlier dictionary value');
+assert.equal(replacedDictionary.localization.value,'Делия Энеа','a dictionary incoming is held, not applied');
+assert.equal(replacedDictionary.localizationConflicts[0].reason,'untrusted_review');
 const automatic=reconcilePersonName(director,{status:'provisional',value:'Крис Прэтт (кэш)',source:'wikidata',provenance:{source:'wikidata'}},LATER);
 assert.equal(automatic.localization.status,'provisional');
 assert.equal(automatic.localization.value,'Крис Прэтт (кэш)');
-assert.equal(reconcilePersonName(dictionary,{status:'provisional',value:'Автомат',source:'wikidata'},LATER).localizationConflicts[0].reason,'untrusted_review');
+assert.equal(reconcilePersonName(dictionary,{status:'provisional',value:'Автомат',source:'wikidata'},LATER).localization.value,'Автомат','a historical-bridge name yields to a later automatic value');
 // An owner rename of a dictionary name stores that dictionary value once, and the audit after-token is the reconstructed record.
 const dictionaryCommand={personId:dictionary.id,requestId:'req-delia',mode:'manual',value:'Делия Енеа',expectedVersion:personNameVersion(dictionary)};
 const dictionaryReview=applyPersonNameReview(dictionary,dictionaryCommand,LATER,[dictionary]);

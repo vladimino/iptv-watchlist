@@ -52,7 +52,7 @@ async function tool(environment,name,args,{assertion=jwt,execution={waitUntil(){
  return {response,body};
 }
 
-const REGISTERED=['LIFECYCLE_LOCALIZATION','DISCOVERY_LEDGER_MODE','DISCOVERY_EXECUTOR','REMOVAL_RATING_LOOKUP','LETTERBOXD_DIARY_HISTORY','D1_ENRICHMENT_WRITE','D1_ENRICHMENT_WINDOW','D1_ENRICHMENT_BULK','MONITOR','EPG_CHANNEL_POLICY','MONITOR_TRANSPORT','EVENTS_PUBLICATION','VIEW_INDEX_SOURCE','RATINGS_PIPELINE','SCORED_RESOLUTION','RATINGS_REFRESH','FINDS_TITLE_EXCLUSION','FINDS_WATCHED_MARK','PREDICTION_PROFILE_COMPATIBILITY','PREDICTION_VERSION_OBJECTS','FINGERPRINT_VERSION_OBJECTS','PREDICTION_FINGERPRINT_COMPATIBILITY','CATALOG_POSTER_HYDRATION','PREDICTION_MATERIALIZATION','LETTERBOXD_BASELINE_IMPORT','LETTERBOXD_FACTS'];
+const REGISTERED=['LIFECYCLE_LOCALIZATION','DISCOVERY_LEDGER_MODE','DISCOVERY_EXECUTOR','REMOVAL_RATING_LOOKUP','LETTERBOXD_DIARY_HISTORY','D1_ENRICHMENT_WRITE','D1_ENRICHMENT_WINDOW','D1_ENRICHMENT_BULK','MONITOR','EPG_CHANNEL_POLICY','MONITOR_TRANSPORT','EVENTS_PUBLICATION','AVAILABILITY_SOURCE_REFS','VIEW_INDEX_SOURCE','RATINGS_PIPELINE','SCORED_RESOLUTION','RATINGS_REFRESH','FINDS_TITLE_EXCLUSION','FINDS_WATCHED_MARK','PREDICTION_PROFILE_COMPATIBILITY','PREDICTION_VERSION_OBJECTS','FINGERPRINT_VERSION_OBJECTS','PREDICTION_FINGERPRINT_COMPATIBILITY','CATALOG_POSTER_HYDRATION','PREDICTION_MATERIALIZATION','LETTERBOXD_BASELINE_IMPORT','LETTERBOXD_FACTS'];
 const SECRET='SECRET-CANARY-7f3a9c';
 // An env that refuses enumeration and storage, and records every name read.
 function guarded(values){
@@ -232,4 +232,14 @@ console.log('Feature flags (ADR 0039): feature_flags lists the registered flags 
  const absent=await policy(undefined);
  assert.deepEqual([absent.state,absent.valid,absent.issue,absent.effective,absent.retired],['absent',true,null,null,true],'absent reads back retired and inert');
  for(const value of ['on','off']){const item=await policy(value);assert.deepEqual([item.state,item.raw,item.valid,item.issue,item.effective],['set',value,false,'retired',null],value+' is retired and inert');}
+}
+
+// AIR-799: EVENTS_PUBLICATION is retired after C2. Any leftover value, including the Discovery hour-interval grammar, is inert and admits nothing.
+{
+ const publication=async value=>(await flags(value===undefined?{}:{EVENTS_PUBLICATION:value})).report.flags.find(item=>item.name==='EVENTS_PUBLICATION');
+ const absent=await publication(undefined);
+ assert.deepEqual([absent.state,absent.valid,absent.issue,absent.effective,absent.retired],['absent',true,null,null,true],'absent reads back retired and inert');
+ for(const value of ['on','off']){const item=await publication(value);assert.deepEqual([item.state,item.raw,item.valid,item.issue,item.effective],['set',value,false,'retired',null],value+' is retired and inert');}
+ const leftover=await publication('off:20261129T01-');
+ assert.deepEqual([leftover.state,leftover.raw,leftover.valid,leftover.issue,leftover.effective,leftover.retired],['set','off:20261129T01-',false,'retired',null,true],'leftover hour-interval grammar is shown literally and admits nothing');
 }

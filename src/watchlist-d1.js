@@ -17,23 +17,46 @@ const FENCE='UPDATE watchlist_cas SET ok=changes() WHERE id=1';
 const LEDGER_REFS="SELECT first_seen_snapshot_id FROM watchlist_admission_pending WHERE state IN ('pending','terminal')";
 const TABLES=['watchlist_authority','watchlist_cas','watchlist_current','watchlist_staging','watchlist_snapshot','watchlist_member','watchlist_change','watchlist_effect','watchlist_admission_pending'];
 export const SCHEMA_VERSION=31;
-export const EFFECTS=['scan_facts','retention','removal_enqueue'];
-// ADR 0203 (AIR-582): the fourth, OPTIONAL causal effect. It exists only for a snapshot promoted while the membership marker (schema 37) says `sync`; below that state every promotion has exactly the three effects above.
+// AIR-905 / ADR 0246 G5 (S5a AIR-826 Done): new promotions no longer enqueue `scan_facts`.
+// Leftover pending rows still drain first (`RETIRED_EFFECTS` stay in ALL_EFFECTS and in the order CASE).
+export const RETIRED_EFFECTS=['scan_facts'];
+export const EFFECTS=['retention','removal_enqueue'];
+// ADR 0203 (AIR-582): the fourth, OPTIONAL causal effect. It exists only for a snapshot promoted while the membership marker (schema 37) says `sync`; below that state every promotion has exactly the live effects above.
 export const MEMBERSHIP_EFFECT='membership';
-export const ALL_EFFECTS=[...EFFECTS,MEMBERSHIP_EFFECT];
+export const ALL_EFFECTS=[...RETIRED_EFFECTS,...EFFECTS,MEMBERSHIP_EFFECT];
 // ADR 0232: one retention row per captured promotion. It is not an ordinary effect. A proven schema below 58, or mode off, writes nothing.
 export const HANDOFF_EFFECT='discovery_handoff';
 const ORDINARY_PENDING="status='pending' AND effect<>'"+HANDOFF_EFFECT+"'";
 export const LIMITS={inChunk:90,stageBatch:50,maxFilms:5000,keepSnapshots:8,stagingGuardMs:30*60000,gcBatch:200,pendingCap:500,staleMs:24*3600000,textChars:500,pruneBatch:200};
+// ADR 0264: reopen leave-superseded rows without filling the pending cap so a later Watchlist add can still promote (`admission_ledger_full`).
+export const LEAVE_SUPERSEDED_RESERVE=50;
 // The marker read also proves the singleton fence row exists: without it the domain is closed.
-const MARKER_SQL='SELECT mode, generation, writes, (SELECT COUNT(*) FROM watchlist_cas WHERE id=1) AS cas FROM watchlist_authority WHERE id=1';
+// Sibling tables are referenced as bound LIMIT 1 probes so a partial install (a missing
+// watchlist_effect, for example) still throws `no such table` and inventories. The probes
+// never scan sqlite_master and never COUNT a membership table.
+const MARKER_SQL='SELECT mode, generation, writes, '+TABLES.filter(name=>name!=='watchlist_authority').map(name=>name==='watchlist_cas'?"(SELECT COUNT(*) FROM watchlist_cas WHERE id=1) AS cas":'(SELECT 1 FROM '+name+' LIMIT 1)').join(', ')+' FROM watchlist_authority WHERE id=1';
 const CURRENT_SQL='SELECT version, snapshot_id, list_sha256, film_count, last_success_at, last_success_run, last_success_slot, last_attempt_at, last_attempt_outcome, effects_drained_version, mirror_delivered_snapshot_id, mirror_attempts, mirror_next_retry_at, revision FROM watchlist_current WHERE id=1';
+const INVENTORY_SQL="SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+TABLES.map(name=>"'"+name+"'").join(',')+')';
+const NO_SUCH_TABLE=/no such table/i;
 // Every guard of a batch is an upsert of the fence row, never an UPDATE of it: an UPDATE that matches no row passes silently, while the upsert evaluates `CHECK (ok = 1)` on both paths.
 const GUARD=expression=>'INSERT INTO watchlist_cas (id, ok) SELECT 1, '+expression+' WHERE 1 ON CONFLICT(id) DO UPDATE SET ok=excluded.ok';
 const AUTHORITY_GUARD=[GUARD("(SELECT COUNT(*) FROM watchlist_authority WHERE id=1 AND mode='d1' AND writes='open' AND generation=?)"),null];
 
 function database(source){return source&&typeof source.prepare==='function'?source:source?.DB;}
 export function bindingOf(source){const db=database(source);return db&&typeof db.prepare==='function'?db:null;}
+// AIR-968: the same operation-scoped gateReuse facts as FilmPersonAuthority. This module is bundled without imports, so it reads the existing scope object on env and keeps nothing else.
+function peekSchemaFact(source,key){
+ const scope=source?.gateReuse;
+ if(!scope||!(scope.facts instanceof Map)||typeof scope.now!=='function')return undefined;
+ const hit=scope.facts.get(key);
+ if(hit&&scope.now()-hit.at<scope.ttlMs){if(scope.stats)scope.stats.factHits++;return hit.value;}
+ if(scope.stats)scope.stats.factMisses++;
+ return undefined;
+}
+function rememberSchemaFact(source,key,value){
+ const scope=source?.gateReuse;
+ if(scope&&scope.facts instanceof Map&&typeof scope.now==='function')scope.facts.set(key,{value,at:scope.now()});
+}
 async function one(db,sql,params=[]){return (await db.prepare(sql).bind(...params).first())??null;}
 async function many(db,sql,params=[]){return (await db.prepare(sql).bind(...params).all()).results||[];}
 async function sha256(text){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(byte=>byte.toString(16).padStart(2,'0')).join('');}
@@ -45,8 +68,20 @@ export async function readAuthority(source){
  const db=database(source);
  const standin=source?.WATCHLIST_DB_OPTIONAL==='standin';
  if(!db||typeof db.prepare!=='function')return standin?{state:'legacy'}:{state:'closed',reason:'contradiction'};
+ // AIR-903. Finds `pinWatchlistForFinds` / `watchlistStill` pin through this function. sqlite_master IN of the
+ // nine Watchlist tables scans the whole catalogue (~1000 rows_read) on every GET and is the live wrap of a D1
+ // 10s-window overload as watchlist_unavailable after the published-EPG pin was bound. The installed production
+ // marker is one bound SELECT (authority PK, cas COUNT, LIMIT 1 on each sibling). A missing sibling table
+ // throws `no such table` and inventories so partial-install stays contradiction. GET writes nothing.
+ try{
+  const row=await one(db,MARKER_SQL);
+  if(!row||Number(row.cas)!==1||(row.mode!=='epg'&&row.mode!=='d1')||(row.writes!=='open'&&row.writes!=='held')||!Number.isInteger(Number(row.generation)))return {state:'closed',reason:'contradiction'};
+  return {state:row.mode,writes:row.writes,generation:Number(row.generation)};
+ }catch(error){
+  if(!NO_SUCH_TABLE.test(String(error?.message||error?.cause?.message||error)))return {state:'closed',reason:'unavailable'};
+ }
  let names;
- try{names=(await many(db,"SELECT name FROM sqlite_master WHERE type='table' AND name IN ("+TABLES.map(name=>"'"+name+"'").join(',')+')')).map(row=>row.name);}
+ try{names=(await many(db,INVENTORY_SQL)).map(row=>row.name);}
  catch{return {state:'closed',reason:'unavailable'};}
  if(!names.length){
   let version=null;
@@ -187,7 +222,7 @@ async function fenced(db,statements){
  try{await db.batch(statements.map(([sql,params])=>db.prepare(sql).bind(...params)));return 'ok';}
  catch(error){
   const message=String(error?.message||error);
-  if(/CHECK constraint failed|UNIQUE constraint failed|FOREIGN KEY|watchlist_current_regress|PRIMARY KEY/i.test(message))return 'conflict';
+  if(/CHECK constraint failed|UNIQUE constraint failed|FOREIGN KEY|watchlist_current_regress|watchlist_listing_sealed_uncovered|watchlist_listing_capability_regress|PRIMARY KEY/i.test(message))return 'conflict';
   return 'unavailable';
  }
 }
@@ -307,6 +342,42 @@ export async function recordMirror(source,{outcome,snapshotId,lastSuccessAt,gene
  return changed>0?{ok:true,applied:true}:{ok:true,applied:false,reason:'not_owed'};
 }
 
+// Footer and read-model freshness. One read of the marker, the CAS row and the snapshot pointer. `epg` and `legacy` are the only authorities that may use the EPG clock. A held marker, a missing or unmatched snapshot, an unreadable store and a contradictory marker are explicit. The attempt reason is taken only from the watchlist slot event whose time matches this attempt. Read only.
+const FRESH_COLUMNS="c.version AS version, c.snapshot_id AS snapshot_id, c.list_sha256 AS list_sha256, c.film_count AS film_count, c.last_success_at AS last_success_at, c.last_attempt_at AS last_attempt_at, c.last_attempt_outcome AS last_attempt_outcome, a.mode AS mode, a.writes AS writes, a.generation AS generation, (SELECT COUNT(*) FROM watchlist_cas WHERE id=1) AS cas, s.version AS snap_version, s.list_sha256 AS snap_sha, s.film_count AS snap_count";
+const FRESH_FROM=" FROM watchlist_current c JOIN watchlist_authority a ON a.id=1 LEFT JOIN watchlist_snapshot s ON s.snapshot_id=c.snapshot_id WHERE c.id=1";
+const FRESH_SQL="SELECT "+FRESH_COLUMNS+", (SELECT e.payload_json FROM letterboxd_slot_event e WHERE e.type='watchlist' AND e.at=c.last_attempt_at LIMIT 1) AS attempt_event"+FRESH_FROM;
+const FRESH_POINTER="SELECT "+FRESH_COLUMNS+FRESH_FROM;
+const ATTEMPT_REASONS=['upstream_cooldown','http_429','http_403','challenge','http_5xx','network_error','incomplete'];
+function freshnessOfRow(row){
+ if(!row||Number(row.cas)!==1||!Number.isInteger(Number(row.generation))||(row.writes!=='open'&&row.writes!=='held'))return {authority:'contradictory'};
+ if(row.mode==='epg')return {authority:'epg'};
+ if(row.mode!=='d1')return {authority:'contradictory'};
+ if(row.writes!=='open')return {authority:'held'};
+ if(!row.snapshot_id||Number(row.version)<1||row.snap_version==null)return {authority:'absent'};
+ if(Number(row.snap_version)!==Number(row.version)||row.snap_sha!==row.list_sha256||Number(row.snap_count)!==Number(row.film_count))return {authority:'malformed'};
+ let reason=null;
+ if(row.attempt_event){
+  try{const payload=JSON.parse(row.attempt_event);if(payload?.outcome===row.last_attempt_outcome&&ATTEMPT_REASONS.includes(payload?.reason))reason=payload.reason;}catch{reason=null;}
+ }
+ return {authority:'d1',lastSuccessAt:row.last_success_at??null,lastAttemptAt:row.last_attempt_at??null,lastAttemptOutcome:row.last_attempt_outcome??null,lastAttemptReason:reason};
+}
+export async function membershipFreshness(source){
+ const db=database(source);
+ if(!db||typeof db.prepare!=='function'){const auth=await readAuthority(source);return auth.state==='legacy'?{authority:'legacy'}:{authority:auth.reason==='unavailable'?'unreadable':'contradictory'};}
+ const pointer=async()=>{
+  const row=await one(db,FRESH_POINTER);
+  return row?freshnessOfRow(row):{authority:'absent'};
+ };
+ try{
+  const row=await one(db,FRESH_SQL);
+  return row?freshnessOfRow(row):{authority:'absent'};
+ }catch(error){
+  const message=String(error?.message||error);
+  if(/letterboxd_slot_event/i.test(message)){try{return await pointer();}catch{return {authority:'unreadable'};}}
+  if(/no such table/i.test(message)){const auth=await readAuthority(source);if(auth.state==='legacy'||auth.state==='epg')return {authority:auth.state};return {authority:auth.reason==='unavailable'?'unreadable':'contradictory'};}
+  return {authority:'unreadable'};
+ }
+}
 // The exact pointer a scan started from, and the guard that re-asserts it in the batch of a replay (AIR-571 M1 review): {version, snapshotId, lastSuccessAt, revision, generation} | null.
 export async function pointerPin(source){
  const db=database(source);
@@ -326,25 +397,59 @@ export const pointerGuard=pin=>[GUARD("CASE WHEN (SELECT COUNT(*) FROM watchlist
 // `scan` = {scanId, observedAt, runId?, slotKey?, completedAt?}; `ctx` = {now?, guards?, attemptId?, snapshotId?}. `films` = the ordered list of the scan.
 // -> {ok:true,outcome:'committed',version,snapshotId,added,removed} | {ok:true,outcome:'no_change',version}
 //  | {ok:false,reason:'closed'|'writes_held'|'shape'|'effects_pending'|'conflict'|'indeterminate'|'unavailable'|'admission_ledger_full'|'malformed'}
+// AIR-770: the Discovery wake capability is proven by its OBJECTS, never by a schema_contract.version floor. The handoff migration (formerly 0058) is on hold and may
+// come back under any later number, so a higher version proves nothing about it. All three objects absent is the proven inert state (no capture, the legacy effect set).
+// Some but not all, or any unreadable catalogue, is invalid and fails closed. The absent guard is re-asserted inside the promotion batch, so a migration that lands
+// between this read and the commit aborts the batch whole.
 const WAKE_OBJECTS=['watchlist_discovery_wake','watchlist_discovery_wake_forward','watchlist_discovery_wake_no_delete'];
-const WAKE_ABSENT_GUARD="(SELECT version FROM schema_contract WHERE id=1)<58 AND (SELECT COUNT(*) FROM sqlite_master WHERE name='watchlist_discovery_wake')=0";
-async function readDiscoveryWake(db){
- let version,names;
- try{
-  version=Number((await one(db,'SELECT version FROM schema_contract WHERE id=1'))?.version);
-  names=await many(db,"SELECT name FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(()=>'?').join(',')+")",WAKE_OBJECTS);
- }catch{return {ok:false};}
- if(!Number.isInteger(version))return {ok:false};
- const installed=new Set(names.map(row=>row.name));
- if(version<58){
-  if(installed.size)return {ok:false};
-  return {ok:true,present:false,mode:'off',generation:0};
+const WAKE_KINDS=Object.freeze({watchlist_discovery_wake:['table','watchlist_discovery_wake'],watchlist_discovery_wake_forward:['trigger','watchlist_discovery_wake'],watchlist_discovery_wake_no_delete:['trigger','watchlist_discovery_wake']});
+// The three wake objects with their exact kinds and attached tables. A same-name view, or a trigger on another table, is not the capability.
+export const wakeObjectsExact=rows=>Array.isArray(rows)&&rows.length===WAKE_OBJECTS.length&&WAKE_OBJECTS.every(name=>rows.some(row=>row?.name===name&&row.type===WAKE_KINDS[name][0]&&row.tbl_name===WAKE_KINDS[name][1]));
+export const WAKE_CATALOGUE_SQL="SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(name=>"'"+name+"'").join(',')+")";
+const WAKE_ABSENT_GUARD="(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+WAKE_OBJECTS.map(name=>"'"+name+"'").join(',')+"))=0";
+async function readDiscoveryWake(source){
+ const db=database(source);
+ if(!db)return {ok:false};
+ // AIR-968: the three wake objects only move FORWARD once complete. A positive exact catalogue is reused inside an existing gateReuse; absence, a partial set and an unreadable catalogue are read every time. Mode and generation stay a fresh control-row read.
+ if(peekSchemaFact(source,'watchlist_wake_objects')!==true){
+  let rows;
+  try{
+   rows=(await db.prepare(WAKE_CATALOGUE_SQL).all())?.results;
+  }catch{return {ok:false};}
+  // A capability boundary needs an actual successful result array; a missing results member is not proof of absence.
+  if(!Array.isArray(rows))return {ok:false};
+  if(rows.length===0)return {ok:true,present:false,mode:'off',generation:0};
+  if(!wakeObjectsExact(rows))return {ok:false};
+  rememberSchemaFact(source,'watchlist_wake_objects',true);
  }
- if(installed.size!==WAKE_OBJECTS.length)return {ok:false};
  let row;
  try{row=await one(db,'SELECT mode, generation, (SELECT COUNT(*) FROM watchlist_discovery_wake) AS n FROM watchlist_discovery_wake WHERE id=1');}catch{return {ok:false};}
  if(!row||Number(row.n)!==1||(row.mode!=='off'&&row.mode!=='capture')||!Number.isInteger(Number(row.generation))||Number(row.generation)<0)return {ok:false};
  return {ok:true,present:true,mode:row.mode,generation:Number(row.generation)};
+}
+
+// AIR-844 (ADR 0246 7.1, node I7): the Watchlist listing-evidence capability, proven by its OBJECTS exactly like the wake above. All
+// seven objects absent is the proven inert state (no capture, the legacy promotion batch unchanged). Some but not all, an unreadable
+// catalogue, a missing marker row or a malformed one is invalid and fails closed: an absent-guard re-asserted inside the promotion
+// batch makes a migration landing between this read and the commit abort the batch whole. Seeded/captured evidence is written by
+// src/watchlist-listing-evidence.js (dormant tooling); retention (ADR 0173) is never read or written here.
+export const LISTING_OBJECTS=['watchlist_listing_evidence','watchlist_listing_evidence_immutable','watchlist_listing_evidence_no_delete','watchlist_listing_capability','watchlist_listing_capability_no_delete','watchlist_listing_capability_transition','watchlist_listing_seal_fence'];
+const LISTING_KINDS=Object.freeze({watchlist_listing_evidence:['table','watchlist_listing_evidence'],watchlist_listing_evidence_immutable:['trigger','watchlist_listing_evidence'],watchlist_listing_evidence_no_delete:['trigger','watchlist_listing_evidence'],watchlist_listing_capability:['table','watchlist_listing_capability'],watchlist_listing_capability_no_delete:['trigger','watchlist_listing_capability'],watchlist_listing_capability_transition:['trigger','watchlist_listing_capability'],watchlist_listing_seal_fence:['trigger','watchlist_snapshot']});
+export const listingObjectsExact=rows=>Array.isArray(rows)&&rows.length===LISTING_OBJECTS.length&&LISTING_OBJECTS.every(name=>rows.some(row=>row?.name===name&&row.type===LISTING_KINDS[name][0]&&row.tbl_name===LISTING_KINDS[name][1]));
+export const LISTING_CATALOGUE_SQL="SELECT type, name, tbl_name FROM sqlite_master WHERE name IN ("+LISTING_OBJECTS.map(name=>"'"+name+"'").join(',')+")";
+const LISTING_ABSENT_GUARD="(SELECT COUNT(*) FROM sqlite_master WHERE name IN ("+LISTING_OBJECTS.map(name=>"'"+name+"'").join(',')+"))=0";
+export async function readListingCapability(source){
+ const db=database(source);
+ if(!db)return {ok:false};
+ let rows;
+ try{rows=(await db.prepare(LISTING_CATALOGUE_SQL).bind().all())?.results;}catch{return {ok:false};}
+ if(!Array.isArray(rows))return {ok:false};
+ if(rows.length===0)return {ok:true,present:false};
+ if(!listingObjectsExact(rows))return {ok:false};
+ let row;
+ try{row=await one(db,'SELECT mode, generation, captured_through, (SELECT COUNT(*) FROM watchlist_listing_capability) AS n FROM watchlist_listing_capability WHERE id=1');}catch{return {ok:false};}
+ if(!row||Number(row.n)!==1||(row.mode!=='capture'&&row.mode!=='sealed')||!Number.isInteger(Number(row.generation))||Number(row.generation)<0||!Number.isInteger(Number(row.captured_through))||Number(row.captured_through)<0)return {ok:false};
+ return {ok:true,present:true,mode:row.mode,generation:Number(row.generation),capturedThrough:Number(row.captured_through)};
 }
 
 export async function publishSnapshot(source,films,scan,ctx={}){
@@ -409,25 +514,40 @@ export async function publishSnapshot(source,films,scan,ctx={}){
 
  const count=normalized.length,version=pointer.version+1;
  // ADR 0203: the effect set of this promotion is decided by the membership marker READ NOW and re-asserted INSIDE the promotion batch, so a switch that lands between this read and the commit aborts the batch whole
- // (a promotion can never carry the old effect set after the switch, nor the new one before it). An absent marker table (schema below 37) is the legacy three effects with no extra statement.
+ // (a promotion can never carry the old effect set after the switch, nor the new one before it). An absent marker table (schema below 37) is the live effects with no extra statement.
  const marker=await readMembershipAuthority(db);
  if(!marker.ok)return {ok:false,reason:'unavailable'};
- const effectsFor=marker.present&&marker.mode==='sync'?ALL_EFFECTS:EFFECTS;
+ const effectsFor=marker.present&&marker.mode==='sync'?[...EFFECTS,MEMBERSHIP_EFFECT]:EFFECTS;
  const markerGuard=marker.present?[[GUARD("(SELECT COUNT(*) FROM watchlist_membership_authority WHERE id=1 AND mode=? AND generation=?)"),[marker.mode,marker.generation]]]:[];
- const wake=await readDiscoveryWake(db);
+ const wake=await readDiscoveryWake(source);
  if(!wake.ok)return {ok:false,reason:'unavailable'};
  const capture=wake.present&&wake.mode==='capture';
  const wakeGuard=wake.present?[[GUARD('(SELECT COUNT(*) FROM watchlist_discovery_wake WHERE id=1 AND mode=? AND generation=?)=1'),[wake.mode,wake.generation]]]:[[GUARD(WAKE_ABSENT_GUARD),[]]];
+ const listing=await readListingCapability(db);
+ if(!listing.ok)return {ok:false,reason:'unavailable'};
+ // Contiguous prefix (ADR 0246 7.1): a present capability captures only from the immediately preceding pointer version; a gap left
+ // by an old-code publication refuses here (needs catch-up) instead of advancing captured_through past the missed predecessor.
+ const listingGuard=listing.present?[[GUARD('(SELECT COUNT(*) FROM watchlist_listing_capability WHERE id=1 AND mode=? AND generation=? AND captured_through=?)=1'),[listing.mode,listing.generation,pointer.version]]]:[[GUARD(LISTING_ABSENT_GUARD),[]]];
  const statements=[
   authorityGuard(gate.generation),
   ...extra,
   ...markerGuard,
   ...wakeGuard,
+  ...listingGuard,
   // The pointer: compare-and-swap on (version, revision). This is where the next version number is assigned.
   ['UPDATE watchlist_current SET version=?, snapshot_id=?, list_sha256=?, film_count=?, last_success_at=CASE WHEN last_success_at IS NULL OR last_success_at<? THEN ? ELSE last_success_at END, last_success_run=?, last_success_slot=?, last_attempt_at=?, last_attempt_outcome=\'committed\', revision=revision+1, updated_at=? WHERE id=1 AND version=? AND revision=?',[version,snapshotId,digest,count,scan.completedAt??stamp,scan.completedAt??stamp,scan.runId??null,scan.slotKey??null,scan.completedAt??stamp,stamp,pointer.version,pointer.revision]],
   [FENCE,[]],
   // The attempt's own staged rows must still be the whole list.
   [GUARD('CASE WHEN (SELECT COUNT(*) FROM watchlist_member WHERE snapshot_id=?)=? AND (SELECT COALESCE(MIN(ordinal),0) FROM watchlist_member WHERE snapshot_id=?)=0 AND (SELECT COALESCE(MAX(ordinal),-1) FROM watchlist_member WHERE snapshot_id=?)=?-1 AND (SELECT COUNT(DISTINCT lid) FROM watchlist_member WHERE snapshot_id=?)=? THEN 1 ELSE 0 END'),[snapshotId,count,snapshotId,snapshotId,count,snapshotId,count]],
+  // ADR 0246 7.1 capture: one set-based statement over the attempt's staged members, then the captured_through advance, both BEFORE
+  // the snapshot insert (post-seal the seal fence admits the insert only on the advanced prefix). The conflict target is source_key
+  // only, so a duplicate keeps the first recorded witness while any other constraint failure aborts the whole promotion instead of
+  // being silently skipped past an advanced prefix. No retention writer, Film attribution or effect drain is involved, so a
+  // writer_closed retention or an unresolved id cannot lose evidence.
+  ...(listing.present?[
+   ['INSERT INTO watchlist_listing_evidence (source_key, witness_kind, witnessed_at, source_ref) SELECT \'letterboxd:\'||lid,\'publication\',?,? FROM watchlist_member WHERE snapshot_id=? ON CONFLICT(source_key) DO NOTHING',[scan.observedAt,scan.scanId,snapshotId]],
+   ['UPDATE watchlist_listing_capability SET captured_through=?, updated_at=? WHERE id=1 AND mode=? AND generation=? AND captured_through=?',[version,stamp,listing.mode,listing.generation,pointer.version]],
+  ]:[]),
   ['INSERT INTO watchlist_snapshot (snapshot_id, version, scan_id, observed_at, committed_at, film_count, list_sha256, prev_version, slot_key, run_id) VALUES (?,?,?,?,?,?,?,?,?,?)',[snapshotId,version,scan.scanId,scan.observedAt,stamp,count,digest,pointer.version,scan.slotKey??null,scan.runId??null]],
   ...added.map(item=>['INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES (?,\'added\',?,?,NULL)',[snapshotId,item.lid,item.ordinal]]),
   ...removed.map(item=>['INSERT INTO watchlist_change (snapshot_id, kind, lid, ordinal, prev_ordinal) VALUES (?,\'removed\',?,NULL,?)',[snapshotId,item.lid,item.prevOrdinal]]),
@@ -512,14 +632,24 @@ export async function recordEffectAttempt(source,{snapshotId,effect,progress},ct
 // already pruned, first seen at least `ageVersions` versions ago): they are returned as `aged` so the age bound cannot be postponed by a retry time in the future.
 // `firstSeenAt` is the commit time of the snapshot that first listed the id; it is null when that snapshot was already pruned (then `currentVersion` still bounds its age by versions).
 // -> {ok:true,rows:[{lid,firstSeenSnapshotId,firstSeenVersion,firstSeenAt,attempts,lastReason}],aged:[...same shape],pending,currentVersion} | {ok:false,reason}
-export async function dueAdmissions(source,{now=Date.now(),limit=3,ageBefore=null,ageVersions=null,agedLimit=20,overdueBefore=null}={}){
+export async function dueAdmissions(source,{now=Date.now(),limit=3,ageBefore=null,ageVersions=null,agedLimit=20,overdueBefore=null,exclude=[]}={}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
+ if(!Array.isArray(exclude)||exclude.some(lid=>typeof lid!=='string'))return {ok:false,reason:'shape'};
  const cap=Math.min(Math.max(Number.isInteger(limit)?limit:3,1),20);
- const shape=row=>({lid:row.lid,firstSeenSnapshotId:row.first_seen_snapshot_id,firstSeenVersion:Number(row.first_seen_version),firstSeenAt:row.first_seen_at??null,attempts:Number(row.attempts),lastReason:row.last_reason,updatedAt:row.updated_at});
- const COLUMNS='a.lid AS lid, a.first_seen_snapshot_id AS first_seen_snapshot_id, a.first_seen_version AS first_seen_version, a.attempts AS attempts, a.last_reason AS last_reason, a.updated_at AS updated_at, s.committed_at AS first_seen_at';
+ const shape=row=>({lid:row.lid,firstSeenSnapshotId:row.first_seen_snapshot_id,firstSeenVersion:Number(row.first_seen_version),firstSeenAt:row.first_seen_at??null,attempts:Number(row.attempts),lastReason:row.last_reason,resolvedBy:row.resolved_by??null,updatedAt:row.updated_at});
+ const COLUMNS='a.lid AS lid, a.first_seen_snapshot_id AS first_seen_snapshot_id, a.first_seen_version AS first_seen_version, a.attempts AS attempts, a.last_reason AS last_reason, a.updated_at AS updated_at, a.resolved_by AS resolved_by, s.committed_at AS first_seen_at';
  try{
-  const rows=await many(db,"SELECT "+COLUMNS+" FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending' AND (a.next_retry_at IS NULL OR a.next_retry_at<=?) ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),cap]);
+  // ADR 0252 decision 10 (fairness is a property of the selection): rows that already carry more than the former attempt cap (a reopened legacy backlog) share the oldest-first queue and the per-step limit with the
+  // healthy due rows: they may take at most half of the slots while healthy due rows exist, and every slot a healthy row does not need.
+  const dueSql="SELECT "+COLUMNS+" FROM watchlist_admission_pending a LEFT JOIN watchlist_snapshot s ON s.snapshot_id=a.first_seen_snapshot_id WHERE a.state='pending' AND (a.next_retry_at IS NULL OR a.next_retry_at<=?) AND a.lid NOT IN (SELECT value FROM json_each(?)) AND a.attempts";
+  // `exclude`: the ids the same step already offered and that did not move (one JSON bind: constant parameters however many were offered), so a later pass of the step reaches the next due rows.
+  const excluded=JSON.stringify(exclude);
+  const healthy=await many(db,dueSql+"<? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),excluded,LEGACY_ATTEMPTS,cap]);
+  const worn=await many(db,dueSql+">=? ORDER BY a.first_seen_version, a.lid LIMIT ?",[iso(now),excluded,LEGACY_ATTEMPTS,cap]);
+  const reserved=Math.min(worn.length,Math.floor(cap/2));
+  const picked=healthy.slice(0,cap-reserved);
+  const rows=[...picked,...worn.slice(0,cap-picked.length)];
   const total=Number((await one(db,"SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE state='pending'"))?.n);
   const version=Number((await one(db,'SELECT version FROM watchlist_current WHERE id=1'))?.version);
   let aged=[];
@@ -580,13 +710,101 @@ export async function settleAdmission(source,{lid,state,attempts,nextRetryAt=nul
  if(gate.state!=='d1')return {ok:false,reason:'closed'};
  if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
-  ["UPDATE watchlist_admission_pending SET state=?, attempts=?, next_retry_at=?, last_reason=?, resolved_by=?, updated_at=? WHERE lid=? AND state='pending'"+(expect?' AND attempts=? AND updated_at=?':''),[state,attempts,state==='pending'?nextRetryAt:null,reason==null?null:String(reason).slice(0,60),state==='resolved'?resolvedBy:null,iso(now),lid,...(expect?[expect.attempts,expect.updatedAt]:[])]],
+  ["UPDATE watchlist_admission_pending SET state=?, attempts=?, next_retry_at=?, last_reason=?, resolved_by=CASE ? WHEN 'resolved' THEN ? WHEN 'keep' THEN resolved_by ELSE "+RELEASE_MARK+" END, updated_at=? WHERE lid=? AND state='pending'"+(expect?' AND attempts=? AND updated_at=?':''),[state,attempts,state==='pending'?nextRetryAt:null,reason==null?null:String(reason).slice(0,60),state==='resolved'?'resolved':(state==='pending'&&legacyUnknownMarked(resolvedBy)?'keep':'release'),state==='resolved'?resolvedBy:null,iso(now),lid,...(expect?[expect.attempts,expect.updatedAt]:[])]],
   ...(expect?[[FENCE,[]]]:[])]);
  if(outcome!=='ok')return {ok:false,reason:outcome==='conflict'?'conflict':'unavailable'};
  try{const row=await one(db,'SELECT state FROM watchlist_admission_pending WHERE lid=?',[lid]);return row?.state===state?{ok:true,state}:{ok:true,already:true};}catch{return {ok:false,reason:'unavailable'};}
 }
+// ADR 0252 decision 10: a legacy `terminal` row of the Watchlist ledger is classified POSITIVELY, mutually exclusively, in this order (the first match wins), from its stored last reason:
+//   1 not reopened   the id is no longer on the CURRENT Watchlist (membership is preserved, never recreated); the row is also not `terminal` any more (resolved, superseded, requeued).
+//   2 owner          `owner_dismissed` (the only business terminal this writer records: settlement writes `terminal` for an owner dismissal and, before ADR 0252, for the attempt cap). Stays, whatever its attempts.
+//   3 age-only       `age_exceeded`, whatever the attempts, while the id is still on the list.
+//   4 exhaustion     a reason in LEGACY_EXHAUSTION_REASONS: the cap wrote `terminal` for a transport stop, a not-now answer, `not_found` (gone) or a charged `definite` check reason, or `history_exhausted`.
+//   5 unknown        everything else, including a NULL reason. NOT reopened in bulk: one reconciliation check per call, only for a row whose last write is older than the last backoff tier (UNKNOWN_RECHECK_MS), so
+//                    the cadence is the last tier's; the check's typed outcome then classifies it (settlement runs unchanged on the reopened row and records the outcome).
+// Classes 3 and 4 are reopened lazily, at most `limit` per call, oldest first, by ONE fenced write that moves `terminal` -> `pending` only while the observed state, attempts, reason and `updated_at` still match, the
+// Sync epoch fence of `ctx` holds, and the id is STILL on the current Watchlist (the on-list predicate is part of the UPDATE itself, so a membership change in between matches nothing). Attempts, reason, retry time
+// and resolved_by are preserved (nothing is cleared or reset); only the state and `updated_at` move. A concurrent owner dismissal, requeue or supersession changes the row token: the write matches nothing and the
+// owner's decision stands. -> {ok:true,reopened,seen,classes:{age,exhaustion,unknown,owner}} | {ok:false,reason}
+// The attempt count above which a row is a legacy/worn row for the selection's fairness only (the former cap of 6; it ends nothing).
+const LEGACY_ATTEMPTS=6;
+export const LEGACY_OWNER_TERMINAL_REASONS=Object.freeze(['owner_dismissed']);
+export const LEGACY_AGE_REASONS=Object.freeze(['age_exceeded']);
+// The known reasons the attempt cap wrote (inventory of the reason vocabulary of the shared check, `letterboxd-diary-identity.js`, the admission writers and the legacy report).
+export const LEGACY_EXHAUSTION_REASONS=Object.freeze([
+ // transport (and the legacy ambiguous pair)
+ 'forbidden','challenge','rate_limited','timeout','network_error','upstream_5xx','tmdb_unavailable','upstream_cooldown','fetch_failed','oversized','tmdb_fetch_failed',
+ // not now (restated on a capped row)
+ 'deferred','unavailable','admission_closed','admission_unavailable','in_flight','admission_skipped','admission_held','diary_cap','epoch_fenced','persist_failed','owner_requeued','entry_changed','checking','ownership_changed','contended',
+ // gone
+ 'not_found',
+ // charged definite reasons
+ 'source_unavailable','redirect_loop','redirect','ownership_incomplete','finalize_refused','tmdb_missing','tmdb_invalid','title_missing','slug_missing','page_missing',
+ 'invalid_lid','lid_unverified','film_missing','evidence_unrecorded','link_interrupted',
+ 'settled_unexpected','attach_not_recorded','attach_root_invalid','admission_missing','lid_only_present','lid_only_page','lid_only_ownership_incomplete','lid_only_intent','ratings_tmdb_link','linking','check_failed','intent_moved',
+ 'unresolved','acquire_failed','cooldown_invalid','page_tools_missing',
+ // the receipt-history exhaustion of ADR 0219/0207 (the refusal this record removes)
+ 'history_exhausted','operation_key_history_exhausted','operation_key_history_oversized',
+]);
+export const UNKNOWN_RECHECK_MS=48*3600000;
+// The durable obligation of a reopened UNKNOWN legacy row (ADR 0252 decision 10, class 5), carried in the row's existing `resolved_by` column (null for every non-resolved row otherwise, and reset by an owner requeue): the row owes ONE
+// reconciliation check at the last tier's cadence. The class is not re-guessed from strings later; an answered check (a settlement, a charged outcome) clears it, an unanswered one keeps it and waits the next tier.
+export const LEGACY_UNKNOWN_MARK='legacy_unknown_recheck';
+// Retained proof (ADR 0252: no evidence is destroyed): a row that already holds a `resolved_by` value keeps it behind the mark (`legacy_unknown_recheck|<value>`, bounded to the column's 200 characters); a row without one carries the bare mark.
+// Releasing the mark (an answered check) restores the retained value, or NULL when there was none. No new column, no new schema.
+export const legacyUnknownMarked=value=>typeof value==='string'&&(value===LEGACY_UNKNOWN_MARK||value.startsWith(LEGACY_UNKNOWN_MARK+'|'));
+const MARK_PREFIX=LEGACY_UNKNOWN_MARK+'|';
+// A proof the row already holds is retained VERBATIM behind the marker; one that cannot be encoded inside the column's 200 characters is never truncated (`MAX_RETAINED_PROOF`): the row is isolated instead (see `reopenLegacyTerminal`).
+const MAX_RETAINED_PROOF=200-MARK_PREFIX.length;
+const RELEASE_MARK="CASE WHEN substr(resolved_by,1,"+MARK_PREFIX.length+")='"+MARK_PREFIX+"' THEN substr(resolved_by,"+(MARK_PREFIX.length+1)+") WHEN resolved_by='"+LEGACY_UNKNOWN_MARK+"' THEN NULL ELSE resolved_by END";
+// `attempts` matters only for class 4: a reason of the known set is the CAP's write only at or above the former cap (below it the row cannot have been ended by the cap, so it is not classified as exhaustion).
+export function classifyLegacyTerminal(reason,attempts=Infinity){
+ const r=reason==null?null:String(reason);
+ if(r!==null&&LEGACY_OWNER_TERMINAL_REASONS.includes(r))return 'owner';
+ if(r!==null&&LEGACY_AGE_REASONS.includes(r))return 'age';
+ if(r!==null&&LEGACY_EXHAUSTION_REASONS.includes(r)&&Number(attempts)>=LEGACY_ATTEMPTS)return 'exhaustion';
+ return 'unknown';
+}
+export async function reopenLegacyTerminal(source,{now=Date.now(),limit=1},ctx={}){
+ const db=database(source);
+ if(!db)return {ok:false,reason:'unavailable'};
+ const size=Math.min(Math.max(Number.isInteger(limit)?limit:1,1),5);
+ const extra=callerGuards(ctx);
+ if(!extra)return {ok:false,reason:'shape'};
+ let gate;
+ try{gate=await readAuthority(db);}catch{return {ok:false,reason:'unavailable'};}
+ if(gate.state!=='d1')return {ok:false,reason:'closed'};
+ if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
+ const onList="EXISTS (SELECT 1 FROM watchlist_member m JOIN watchlist_current c ON c.id=1 AND m.snapshot_id=c.snapshot_id WHERE m.lid=lid_ref)";
+ const onListOf=ref=>onList.replace('lid_ref',ref);
+ const quoted=list=>list.map(reason=>"'"+reason+"'").join(',');
+ let rows;
+ // known classes first (3, 4), then unknown (5) ONLY when its last write is older than the last tier (the eligibility is part of the query, so ineligible rows never mask an eligible one); never the owner class; the id must be on the current list
+ const knownSql="(a.last_reason IN ("+quoted(LEGACY_AGE_REASONS)+") OR (a.attempts>="+LEGACY_ATTEMPTS+" AND a.last_reason IN ("+quoted(LEGACY_EXHAUSTION_REASONS)+")))";
+ const recheckBefore=iso(now-UNKNOWN_RECHECK_MS);
+ try{rows=await many(db,"SELECT a.lid AS lid,a.attempts AS attempts,a.last_reason AS last_reason,a.updated_at AS updated_at FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND "+onListOf('a.lid')+" AND ("+knownSql+" OR (a.updated_at<=? AND (a.resolved_by IS NULL OR length(a.resolved_by)<="+MAX_RETAINED_PROOF+"))) ORDER BY CASE WHEN "+knownSql+" THEN 0 ELSE 1 END, a.updated_at, a.first_seen_version, a.lid LIMIT ?",[recheckBefore,size]);}
+ catch{return {ok:false,reason:'unavailable'};}
+ const classes={age:0,exhaustion:0,unknown:0,owner:0,isolated:0};
+ // Visible isolation (never truncation, never repair): an eligible UNKNOWN row whose existing `resolved_by` proof cannot be retained behind the marker inside the column's 200 characters stays `terminal` and untouched;
+ // it is counted here every call and is still reported as an unknown terminal row by the owner report.
+ try{const iso=await one(db,"SELECT COUNT(*) AS n FROM watchlist_admission_pending a WHERE a.state='terminal' AND (a.last_reason IS NULL OR a.last_reason NOT IN ("+quoted(LEGACY_OWNER_TERMINAL_REASONS)+")) AND NOT ("+knownSql+") AND a.updated_at<=? AND length(a.resolved_by)>"+MAX_RETAINED_PROOF+" AND "+onListOf('a.lid'),[recheckBefore]);classes.isolated=Number(iso?.n)||0;}catch{/* visibility only */}
+ let reopened=0;
+ for(const row of rows){
+  const kind=classifyLegacyTerminal(row.last_reason,row.attempts);
+  if(kind==='owner')continue;
+  if(reopened>=size)break;
+  // an unknown row is reconciled at the last tier's cadence, one per call, never in bulk
+  if(kind==='unknown'&&reopened>0)continue;
+  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
+   ["UPDATE watchlist_admission_pending SET state='pending', updated_at=?"+(kind==='unknown'?", next_retry_at=NULL, resolved_by=CASE WHEN resolved_by IS NULL THEN '"+LEGACY_UNKNOWN_MARK+"' WHEN resolved_by='"+LEGACY_UNKNOWN_MARK+"' OR substr(resolved_by,1,"+MARK_PREFIX.length+")='"+MARK_PREFIX+"' THEN resolved_by ELSE '"+MARK_PREFIX+"'||resolved_by END":"")+" WHERE lid=? AND state='terminal' AND attempts=? AND updated_at=? AND last_reason IS ? AND "+onListOf('watchlist_admission_pending.lid'),[iso(now),row.lid,Number(row.attempts),row.updated_at,row.last_reason??null]],
+   [FENCE,[]]]);
+  if(outcome==='ok'){reopened++;classes[kind]++;}
+  else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};
+ }
+ return {ok:true,reopened,seen:rows.length,classes};
+}
 // AIR-599: the film URLs the CURRENT Watchlist snapshot lists for some ids (read only): the authoritative same-lid evidence of the film slug when the first-seen snapshot is pruned. A pending id that left the list
-// is not returned (it is superseded by the removal effect). -> {ok:true,urls:Map<lid,url>} | {ok:false,reason:'unavailable'}
+// is not returned (current membership only; ADR 0264 keeps that row pending and due from first-seen evidence). -> {ok:true,urls:Map<lid,url>} | {ok:false,reason:'unavailable'}
 export async function currentMemberUrls(source,lids){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};
@@ -613,9 +831,9 @@ export async function admissionReport(source,{now=Date.now(),overdueBefore,retai
 }
 // AIR-599 / ADR 0207 decision 4b (review of PR #1009): the owner `requeue` and `dismiss` of ledger rows are PLANNED here and COMMITTED by the caller in the same D1 batch as the write of the shared Diary check document
 // (`LetterboxdFacts.ownerAction(..., {extra: plan.statements})`), so the two stores change together or not at all. Existing columns only. Each statement carries the compare-and-swap token of its row (`state`, `attempts`,
-// `updated_at`) and is followed by a fence that fails the whole batch when it matched no row. `requeue` sets a pending or terminal row back to `pending` (attempts 0, due now, `last_reason = owner_requeued`); a row terminal
-// as `age_exceeded` only while its id is still on the current Watchlist. `dismiss` makes the row terminal as `owner_dismissed`.
-// `rows` are the tokens the owner saw (watchlist lane); without them the CURRENT open rows of `lids` are read (an id with no open row has none, and a row that cannot be requeued by rule is skipped and named in `skipped`).
+// `updated_at`) and is followed by a fence that fails the whole batch when it matched no row. `requeue` sets a pending or terminal row back to `pending` (attempts 0, due now, `last_reason = owner_requeued`). ADR 0264: current
+// membership is not required. `dismiss` makes the row terminal as `owner_dismissed`.
+// `rows` are the tokens the owner saw (watchlist lane); without them the CURRENT open rows of `lids` are read (an id with no open row has none).
 // -> {ok:true,statements,tokens,skipped} | {ok:false,reason:'shape'|'closed'|'writes_held'|'unavailable'}
 export async function ownerAdmissionPlan(source,{action,lids,rows=null,now=Date.now()}){
  const db=database(source);
@@ -626,23 +844,18 @@ export async function ownerAdmissionPlan(source,{action,lids,rows=null,now=Date.
  try{gate=await readAuthority(db);}catch{return {ok:false,reason:'unavailable'};}
  if(gate.state!=='d1')return {ok:false,reason:'closed'};
  if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
- const onList="EXISTS (SELECT 1 FROM watchlist_member m JOIN watchlist_current c ON c.id=1 AND m.snapshot_id=c.snapshot_id WHERE m.lid=watchlist_admission_pending.lid)";
  const skipped=[];
  let tokens=rows;
  if(tokens===null){
   try{
-   const read=await many(db,"SELECT lid,state,attempts,last_reason,updated_at,"+onList.replace('watchlist_admission_pending.lid','a.lid')+" AS on_list FROM watchlist_admission_pending a WHERE a.state IN ('pending','terminal') AND a.lid IN ("+lids.map(()=>'?').join(',')+')',lids);
-   tokens=[];
-   for(const row of read){
-    if(action==='requeue'&&row.state==='terminal'&&row.last_reason==='age_exceeded'&&!row.on_list){skipped.push({lid:row.lid,reason:'not_on_watchlist'});continue;}
-    tokens.push({lid:row.lid,state:row.state,attempts:Number(row.attempts),updatedAt:row.updated_at});
-   }
+   const read=await many(db,"SELECT lid,state,attempts,updated_at FROM watchlist_admission_pending a WHERE a.state IN ('pending','terminal') AND a.lid IN ("+lids.map(()=>'?').join(',')+')',lids);
+   tokens=read.map(row=>({lid:row.lid,state:row.state,attempts:Number(row.attempts),updatedAt:row.updated_at}));
   }catch{return {ok:false,reason:'unavailable'};}
  }
  const stamp=iso(now),statements=[];
  if(tokens.length)statements.push(authorityGuard(gate.generation));
  for(const row of tokens){
-  if(action==='requeue')statements.push(["UPDATE watchlist_admission_pending SET state='pending', attempts=0, next_retry_at=NULL, last_reason='owner_requeued', resolved_by=NULL, updated_at=? WHERE lid=? AND state=? AND attempts=? AND updated_at=? AND state IN ('pending','terminal') AND (state='pending' OR last_reason IS NULL OR last_reason<>'age_exceeded' OR "+onList+")",[stamp,row.lid,row.state,row.attempts,row.updatedAt]]);
+  if(action==='requeue')statements.push(["UPDATE watchlist_admission_pending SET state='pending', attempts=0, next_retry_at=NULL, last_reason='owner_requeued', resolved_by=NULL, updated_at=? WHERE lid=? AND state=? AND attempts=? AND updated_at=? AND state IN ('pending','terminal')",[stamp,row.lid,row.state,row.attempts,row.updatedAt]]);
   else statements.push(["UPDATE watchlist_admission_pending SET state='terminal', next_retry_at=NULL, last_reason='owner_dismissed', resolved_by=NULL, updated_at=? WHERE lid=? AND state=? AND attempts=? AND updated_at=? AND state IN ('pending','terminal')",[stamp,row.lid,row.state,row.attempts,row.updatedAt]]);
   statements.push([FENCE,[]]);
  }
@@ -659,7 +872,38 @@ export async function admissionRowsOf(source,lids){
   return {ok:true,rows:read.map(row=>({lid:row.lid,state:row.state,attempts:Number(row.attempts),nextRetryAt:row.next_retry_at??null,lastReason:row.last_reason??null,updatedAt:row.updated_at}))};
  }catch{return {ok:false,reason:'unavailable'};}
 }
-// An id that left the Watchlist before it was resolved is `superseded` (not retried); a returning id reopens through the next promotion's ledger insert. -> {ok:true} | {ok:false,reason}
+// ADR 0264: a historical leave-superseded ledger row becomes `pending` again (same primary key) so `dueAdmissions` offers it without a Watchlist edit. `resolved` and `terminal` are untouched.
+// Bounded: at most `LIMITS.inChunk` per call, and never enough to fill `pendingCap` (leaves `LEAVE_SUPERSEDED_RESERVE` for a later promotion). Oldest first-seen first.
+// -> {ok:true,reopened,room} | {ok:false,reason}
+export async function reopenLeaveSuperseded(source,{now=Date.now(),limit=LIMITS.inChunk}={},ctx={}){
+ const db=database(source);
+ if(!db)return {ok:false,reason:'unavailable'};
+ const extra=callerGuards(ctx);
+ if(!extra)return {ok:false,reason:'shape'};
+ const size=Math.min(Math.max(Number.isInteger(limit)?limit:LIMITS.inChunk,1),LIMITS.inChunk);
+ let gate;
+ try{gate=await readAuthority(db);}catch{return {ok:false,reason:'unavailable'};}
+ if(gate.state!=='d1')return {ok:false,reason:'closed'};
+ if(gate.writes!=='open')return {ok:false,reason:'writes_held'};
+ let pendingNow,superseded;
+ try{
+  pendingNow=Number((await one(db,"SELECT COUNT(*) AS n FROM watchlist_admission_pending WHERE state='pending'"))?.n)||0;
+  superseded=await many(db,"SELECT lid,attempts,updated_at FROM watchlist_admission_pending WHERE state='superseded' ORDER BY first_seen_version, lid LIMIT ?",[size]);
+ }catch{return {ok:false,reason:'unavailable'};}
+ const room=Math.max(0,LIMITS.pendingCap-LEAVE_SUPERSEDED_RESERVE-pendingNow);
+ const take=superseded.slice(0,Math.min(size,room));
+ let reopened=0;
+ const stamp=iso(now);
+ for(const row of take){
+  const outcome=await fenced(db,[authorityGuard(gate.generation),...extra,
+   ["UPDATE watchlist_admission_pending SET state='pending', next_retry_at=NULL, updated_at=? WHERE lid=? AND state='superseded' AND attempts=? AND updated_at=?",[stamp,row.lid,Number(row.attempts),row.updated_at]],
+   [FENCE,[]]]);
+  if(outcome==='ok')reopened++;
+  else if(outcome!=='conflict')return {ok:false,reason:'unavailable'};
+ }
+ return {ok:true,reopened,room,seen:superseded.length};
+}
+// Historical writer: leave no longer calls this (ADR 0264). The enum value remains for leftover rows; a returning add still reopens `superseded` through the promotion insert. -> {ok:true} | {ok:false,reason}
 export async function supersedeAdmissions(source,{lids,now=Date.now()},ctx={}){
  const db=database(source);
  if(!db)return {ok:false,reason:'unavailable'};

@@ -7,9 +7,10 @@ import {database,failed,many,one} from './film-person-authority.js';
 import {writerRoute} from './canonical-writer-route.js';
 import {RETRY_POLICY,defineOperation,digestOf,operationRegistry,receiptedWrite} from './canonical-receipts.js';
 import {planFilmFacts,readFilmSnapshot,writeFilmFacts} from './canonical-film-writers.js';
-import {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,writeFilmLocalizationProjection} from './film-localization-projection.js';
+import {filmTitlePolicyOfIdentity,filmTitleResolverIdentity} from './film-title-policy.js';
+import {PROJECTION_RESOLVER,filmLocalizationProjectionState,planFilmLocalizationProjection,projectionInputs,readOwnerReviewToken,witnessOf,writeFilmLocalizationProjection} from './film-localization-projection.js';
 import {INLINE_RECONCILE_LIMIT,SOURCE_CHANGED,filmFactsContent,producerRequestId,producerRouteOpen,reconcileOwnOrigin} from './canonical-producer-adapters.js';
-import {compareLocalization,loadLocalizationInputs,recordLocalizationSources,resolveLocalization} from './localization-sources.js';
+import {compareLocalization,loadLocalizationInputs,recordLocalizationSources,resolveLocalization,resolveFilmTitle} from './localization-sources.js';
 import {planConflicts,recordLocalizationConflicts} from './canonical-person-state.js';
 
 export const METADATA_SYNC_ORIGIN='metadata_sync';
@@ -113,13 +114,22 @@ export function syncFactsInput(snapshot,film,at){
  return {id:snapshot.film.id,at,requireExisting:true,film:{contractVersion:snapshot.film.contract_version},sync};
 }
 
+// AIR-781: value-bound language evidence recorded at the Wikidata acquisition (`LANG(?ru)=\"ru\"` query and the Russian-letter check, src/sources.js). It reaches the source
+// provenance only when it names this very title and this very movie; a legacy cache row (no `titleLanguage`), a mismatched value or movie, or malformed evidence yields no
+// language, so the provenance, the planned content and every digest of such a row stay exactly as before.
+export function titleLanguageEvidence(film,row){
+ const evidence=row?.titleLanguage;
+ if(!plain(evidence)||evidence.tag!=='ru'||evidence.basis!=='explicit'||typeof evidence.value!=='string'||evidence.value.trim()!==String(row.title).trim())return {};
+ if(!film?.tmdbId||String(evidence.tmdbId)!==String(film.tmdbId)||String(row.tmdbId)!==String(film.tmdbId))return {};
+ return {language:'ru',languageBasis:'explicit',languageValue:evidence.value.trim()};
+}
 export function titleSourceOf(film,titles){
  const row=plain(titles)?titles[film?.id]:null;
  if(!plain(row)||!present(row.title)||row.status==='reviewed')return null;
  const observedAt=instant(film?.peopleLocalizedAt)||instant(film?.metadataAt)||instant(row.updatedAt);
  if(!observedAt)return null;
  const sourceVersion=present(row.sources?.[0])?String(row.sources[0]).slice(0,120):'wikidata';
- return {kind:'film',id:null,source:{source:'wikidata',value:row.title.trim(),sourceVersion,provenance:{sources:Array.isArray(row.sources)?row.sources:[]},observedAt}};
+ return {kind:'film',id:null,source:{source:'wikidata',value:row.title.trim(),sourceVersion,provenance:{sources:Array.isArray(row.sources)?row.sources:[],...titleLanguageEvidence(film,row)},observedAt}};
 }
 export function personSourcesOf(film,people){
  const out=[];
@@ -161,7 +171,7 @@ export function factsKindOperation(operation,{replan,now=()=>new Date().toISOStr
    const found=await planned(receipt);
    if(!found)throw failed('producer_replan_unavailable');
    if(!found.ok)throw failed('film_person_invalid');
-   return writeFilmFacts(env,{...found.input,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:mark(ctx,now)});
+   return writeFilmFacts(env,{...found.input,requireExisting:true,requestId:receipt.requestId,expectedRevision:ctx.currentRevision,receiptMark:mark(ctx,now),measureScope:{origin:receipt.origin,operation}});
   },
   revalidate:async(env,receipt)=>{
    const found=await planned(receipt);
@@ -268,7 +278,11 @@ function locOperation(operation,{replan,now,plan,write}){
 // replanned and never replayed as a different effect under the old identity.
 export function filmProjectionContent(input){
  if(!plain(input)||typeof input.id!=='string'||!input.id.startsWith('film:')||!Array.isArray(input.sources)||!input.sources.length||!plain(input.inputs))throw failed('film_person_invalid');
- return {kind:'film',resolver:PROJECTION_RESOLVER,inputs:input.inputs,sources:input.sources.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenance:item.provenance??null,observedAt:item.observedAt}))};
+ // AIR-721: a source witness (the committed admission generation of a Discovery observation) is part of the content when present; a historical input has none, so its digest is unchanged.
+ // AIR-935 P1.1: the outer resolver identity is DERIVED from the bound inputs (one identity, never two); a fixed-order input yields FILM_TITLE_POLICY itself, so every historical digest is byte-identical.
+ const bound=input.inputs.resolver===undefined?PROJECTION_RESOLVER:filmTitlePolicyOfIdentity(input.inputs.resolver);
+ if(!bound)throw failed('localization_invalid');
+ return {kind:'film',resolver:filmTitleResolverIdentity(bound),inputs:input.inputs,sources:input.sources.map(item=>({source:item.source,value:item.value,sourceVersion:item.sourceVersion,provenance:item.provenance??null,observedAt:item.observedAt})),...(input.witness?{witness:witnessOf(input.witness)}:{})};
 }
 export async function filmProjectionDigest(input){
  return digestOf({operation:FILM_LOCALIZATION_PROJECTION_OPERATION,id:input?.id,content:filmProjectionContent(input)});
@@ -336,13 +350,13 @@ async function applyFacts(operation,env,{origin,event,input,replan,now,policy=RE
  const requestId=await producerRequestId({origin,operation,event,target,digest});
  const clock=clockOf(now);
  const snapshot=await readFilmSnapshot(env,input.id);
- if(input.requireExisting===true&&!snapshot.film)throw failed('film_person_precondition');
+ if(!snapshot.film)throw failed('film_person_precondition');
  const plan=planFilmFacts(snapshot,{...input,requestId});
  if(plan.noop)return {state:'noop',receipt:false,requestId};
  const spec=factsKindOperation(operation,{replan:replan||(async()=>input),now:clock});
- const outcome=await receiptedWrite(env,{requestId,operation,origin,target,expectedRevision:snapshot.revision,digest,now:clock,policy},{
+ const outcome=await receiptedWrite(env,{requestId,operation,origin,target,expectedRevision:snapshot.revision,digest,now:clock,policy,settle:true},{
   atomic:true,readback:spec.readback,revalidate:spec.revalidate,
-  run:ctx=>writeFilmFacts(env,{...input,requestId,expectedRevision:ctx.currentRevision,receiptMark:mark(ctx,clock)}),
+  run:ctx=>writeFilmFacts(env,{...input,requireExisting:true,requestId,expectedRevision:ctx.currentRevision,receiptMark:mark(ctx,clock),measureScope:{origin,operation}}),
  });
  return {...outcome,requestId};
 }
@@ -404,7 +418,8 @@ export const applyLocalizationConflict=(env,options)=>applyLoc(LOCALIZATION_CONF
 async function conflictsFor(env,kind,id,incoming,at){
  if(!incoming)return [];
  const map=await loadLocalizationInputs(env,kind,[id],{});
- const resolved=resolveLocalization(map.get(id)||{owner:null,reviewed:null,automatic:[]});
+ const empty={owner:null,reviewed:null,automatic:[]};
+ const resolved=kind==='film'?resolveFilmTitle(map.get(id)||empty):resolveLocalization(map.get(id)||empty);
  const compared=compareLocalization(resolved,{status:'provisional',value:incoming.value,source:incoming.source,sourceVersion:incoming.sourceVersion,provenance:incoming.provenance,updatedAt:incoming.observedAt});
  if(compared.outcome!=='held_by_owner'&&compared.outcome!=='held_by_reviewed')return [];
  return [{value:incoming.value,source:incoming.source,reason:compared.outcome,at,provenance:incoming.provenance||{}}];

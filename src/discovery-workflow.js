@@ -36,7 +36,15 @@ function discoveryWorkflowChunkLimit(){return DISCOVERY_WORKFLOW_CHUNK_LIMIT;}
 const DISCOVERY_REPORT_COUNTERS=['checked','added','reused','screenedOut','touched','tmdbCalls'];
 const DISCOVERY_REPORT_SEEN_LIMIT=16;
 const DISCOVERY_REPORT_OUTBOX_LIMIT=64;
+// One slot above the limit is reserved for the start event of a work episode: it is persisted in the checkpoint swap even when the hourly reports already fill the outbox, so
+// no episode (a single useful terminal chunk included) can lose its start for lack of room. `episodeOpen` allows one open episode, so the bound is the limit plus this slot.
+const DISCOVERY_REPORT_START_RESERVE=1;
 const DISCOVERY_REPORT_CLOSE_ATTEMPTS=3;
+// ADR 0239 (AIR-773): two durable facts of the accumulator, written inside the compare-and-swap that already owns the deltas. `lastStatus` is the status of the last hourly
+// report that was PUBLISHED (it says whether a proven-empty hour would repeat it). `episodeOpen` is the work fact, independent of any report: `true` from the chunk with real
+// queue movement that opened a work episode until a proven-empty hour closed it, `false` after that, `null` when unknown (a record from before, or one an older Worker rewrote).
+// An absent, unknown or unrecognized value is `null` and is never read as `empty` or as closed.
+const DISCOVERY_REPORT_STATUSES=new Set(['running','waiting','stalled','interrupted','blocked','failed','empty','idle']);
 const DISCOVERY_REPORT_BLOCKED=new Set(['authority_held','authority_loading','authority_not_ready','generation_unpublished','generation_handoff','d1_unavailable','projector_window','epg_priority','write_conflict','intent_uncertain','intent_unconfirmed','stale_generation','workflow_unavailable','invalid','events_outbox_full']);
 // The legacy status map of the per-chain events written before the hourly model; read only to deliver a legacy entry that was still pending.
 const DISCOVERY_TICK_STATUS={complete:'finished',backlog_empty:'finished',stale_generation:'superseded',recovery_exhausted:'failed',executor_not_workflow:'stopped'};
@@ -47,7 +55,7 @@ function discoveryCount(value){return Number.isInteger(value)&&value>=0?value:nu
 // AIR-598), which needs the continuation's own last status with all four parts a numeric zero.
 function legacyTickQueueEmpty(remaining,cheapRemaining,error,waitingRetry){return remaining===0&&cheapRemaining===0&&!error&&!(waitingRetry>0);}
 function newDiscoveryReport(since,seen=[]){
- const report={since:since||null,chunks:0,remaining:null,cheapRemaining:null,error:null,queueGeneration:null,seen,lastClosedHour:null};
+ const report={since:since||null,chunks:0,remaining:null,cheapRemaining:null,error:null,queueGeneration:null,seen,lastClosedHour:null,lastStatus:null,episodeOpen:null};
  for(const name of DISCOVERY_REPORT_COUNTERS)report[name]=0;
  return report;
 }
@@ -60,6 +68,8 @@ function normalizeDiscoveryReport(value){
  base.error=typeof value.error==='string'&&value.error?value.error:null;
  base.queueGeneration=typeof value.queueGeneration==='string'&&value.queueGeneration?value.queueGeneration:null;
  base.lastClosedHour=typeof value.lastClosedHour==='string'?value.lastClosedHour:null;
+ base.lastStatus=DISCOVERY_REPORT_STATUSES.has(value.lastStatus)?value.lastStatus:null;
+ base.episodeOpen=typeof value.episodeOpen==='boolean'?value.episodeOpen:null;
  return base;
 }
 // Pure. `summary` is one saved chunk's summary and `chunkKey` names that chunk (the instance id and the chunk's ordinal in it, both stable
@@ -166,7 +176,21 @@ async function discoveryReportQueue(env,report,programmeRunId,record=null){
 // Delivers every pending report: the events of the outbox and a legacy per-chain tick that was settled and not yet delivered. An entry leaves
 // the record only after its create-only put is confirmed. The record is written back with its `updatedAt` untouched, so delivery never hides a
 // stalled instance. A legacy open tick (never settled) is dropped: its lifetime totals are not a report and must not double the hourly ones.
+// AIR-720 (ADR 0240 decisions 5 and 13): the route of a Discovery Event delivery from the ONE Events authority marker: 'legacy', 'd1' or 'unavailable' (never a legacy default). Without the Events
+// modules in scope (the legacy-only fixture context) the answer is 'legacy'.
+async function discoveryEventsRoute(env){
+ if(typeof EventAuthority==='undefined'||typeof DiscoveryEventVisibilityD1==='undefined')return 'legacy';
+ try{return EventAuthority.eventRoute(await EventAuthority.readEventAuthority(env))==='d1'?'d1':'legacy';}catch{return 'unavailable';}
+}
 async function deliverDiscoveryOutbox(env){
+ const route=await discoveryEventsRoute(env);
+ if(route==='unavailable')return {delivered:0,reason:'authority_unavailable'};
+ if(route==='d1'){
+  // Each entry is published together with its own settlement in the record (the adapter's one batch); a refused or deferred entry stays in the record, delivery is eventual (ADR 0239 decision 3).
+  const out=await DiscoveryEventVisibilityD1.deliverDiscoveryOutboxD1(env,{legacyEvent:discoveryTickEvent}).catch(()=>({error:'error'}));
+  if(out.error)return {delivered:0,reason:'error'};
+  return {delivered:out.delivered,pending:out.pending+out.residual,marked:true};
+ }
  try{
   const state=await readWorkflowState(env),record=state.record;
   if(!record)return {delivered:0,reason:'no_record'};
@@ -184,6 +208,55 @@ async function deliverDiscoveryOutbox(env){
   return {delivered,pending:left.length+(legacyFailed?1:0),marked:marked.saved===true};
  }catch{return {delivered:0,reason:'error'};}
 }
+// A silent hour still delivers what was pending: the outbox of the record and a legacy per-chain tick that was settled and not yet delivered (an open legacy tick is dropped, as before).
+async function deliverPendingDiscoveryReports(env,record){
+ if((Array.isArray(record?.outbox)&&record.outbox.length)||(record?.tick&&typeof record.tick==='object'))await deliverDiscoveryOutbox(env);
+}
+// ADR 0239: the start of a work episode. Pure. Called inside the checkpoint compare-and-swap of a saved chunk, with the accumulator that chunk just produced. A chunk with real queue
+// movement (`usefulProgress`, the same fact the Monitor's progress clock uses) that is newly counted (a replay is not) and finds no open episode opens one: `episodeOpen` becomes
+// `true` and ONE `kind:'resumed'` event joins the durable outbox in that same swap, so the start is attributed exactly once and survives a crash. Neither a started chain, a new
+// generation nor a chunk without movement opens an episode. The start uses a reserved slot above the outbox limit, so a full outbox never loses it; nothing is dropped to make room. The deltas stay in
+// the hourly accumulator; this event carries none.
+// The clock of a work-episode start: one function so a test can steer it without moving the clock of leases and gates.
+function discoveryNowMs(){return Date.now();}
+function discoveryStartEvent(pinned,remaining,now){
+ const at=new Date(now).toISOString(),compact=String(pinned||'').replace(/[^0-9A-Za-z]/g,'').slice(0,12)||'none';
+ return {id:'discovery-work-'+compact+'-'+at.replace(/[-:]/g,'').replace(/\.\d{3}Z$/,'Z'),type:'discovery',kind:'resumed',at,generation:compact.slice(0,8),status:'running',remaining:discoveryCount(remaining)};
+}
+// The record patch that opens a work episode: `episodeOpen` and the start event in the outbox (reserved slot above the limit), or the record unchanged when an episode is open
+// already or the outbox has no room even for the reserved slot.
+function openDiscoveryEpisode(record,pinned,remaining,now){
+ const report=normalizeDiscoveryReport(record?.report),outbox=Array.isArray(record?.outbox)?record.outbox:[];
+ if(report.episodeOpen===true||outbox.length>=DISCOVERY_REPORT_OUTBOX_LIMIT+DISCOVERY_REPORT_START_RESERVE)return null;
+ return {report:{...report,episodeOpen:true},outbox:[...outbox,discoveryStartEvent(pinned,remaining,now)]};
+}
+function discoveryEpisodePatch(record,patch,outcome,pinned,now=discoveryNowMs()){
+ const before=normalizeDiscoveryReport(record?.report),after=patch.report;
+ if(!(after.chunks>before.chunks)||outcome?.summary?.usefulProgress!==true)return {patch,started:false};
+ const opened=openDiscoveryEpisode({...record,report:{...after,episodeOpen:before.episodeOpen}},pinned,outcome.summary?.remaining,now);
+ return opened?{patch:{...patch,...opened},started:true}:{patch,started:false};
+}
+// AIR-598 proof of NEW owed work, reused from the Discovery queue classification (`readDiscoveryQueue`, bounded small records, no ledger or catalog scan): the admission of this
+// record is for the generation just published, its continuation was read back committed, and the shared classification says work is owed under a confirmed admission
+// (`backlog`) or a live writer already holds the generation (`running`). A new generation, an unreadable or unproven queue, a held pause, a recorded error or a block is NOT owed work.
+// A leftover remainingChunks budget is not an item remainder (AIR-970 / ADR 0239): a proven-zero reading opens nothing. The remaining count is the stored reading or `null`
+// (a chunk budget is not an item count); it is never invented as 0. The checkpoint of the first useful chunk stays the fallback.
+function discoveryItemRemainder(queue){
+ if(!queue||typeof queue!=='object')return null;
+ const parts=[queue.remaining,queue.cheapRemaining,queue.deferred,queue.waitingRetry];
+ if(parts.some(value=>value>0))return true;
+ if(parts.every(value=>value===0))return false;
+ return null;
+}
+async function discoveryOwedStart(env,next,programmeRunId,now=discoveryNowMs()){
+ if(typeof readDiscoveryQueue!=='function')return null;
+ try{
+  const {queue}=await readDiscoveryQueue(env,{now});
+  if(!queue||queue.programmeRunId!==programmeRunId||queue.owed!==true||!['backlog','running'].includes(queue.state))return null;
+  if(discoveryItemRemainder(queue)===false)return null;
+  return openDiscoveryEpisode(next,programmeRunId,queue.remaining,now);
+ }catch{return null;}
+}
 // Closes the period of this scheduled firing and delivers. Called only for a real scheduled firing (`options.scheduled`, `options.now` its
 // scheduled time); an unscheduled caller writes no report, and no report is invented for a firing that did not happen (a gap is for the Monitor).
 // Never throws and never starts a Discovery step. The report of the firing is keyed by the generation and the UTC hour, so a repeated or
@@ -191,7 +264,10 @@ async function deliverDiscoveryOutbox(env){
 // outbox at its limit) leaves the accumulator as it is: the deltas then appear in the next report, whose `from` says how far back it reaches.
 async function closeHourlyDiscoveryReport(env,outcome,options){
  if(options?.scheduled!==true||!Number.isFinite(options.now))return {closed:false,reason:'not_scheduled'};
- await deliverDiscoveryReportFaults(env);
+ // AIR-798: the scheduled close no longer drains `events/discovery-report-faults{,-v2,-v3}.json`. The D1 notice path
+ // (decision 5 class (c), 13(a)) does not use those objects; a leftover ledger is evidence for the dormant census/drain
+ // operators, not a runtime retry spool.
+
  const hourMs=Math.floor(options.now/3600000)*3600000,hourKey=discoveryHourStamp(hourMs),at=new Date(hourMs).toISOString();
  const generationOf=record=>outcome?.programmeRunId||record?.programmeRunId||null;
 
@@ -212,11 +288,22 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
     if(pending>=DISCOVERY_REPORT_OUTBOX_LIMIT){await deliverDiscoveryOutbox(env);incompleteReason='outbox_full';break;}
     const queue=await discoveryReportQueue(env,report,generationOf(record),record);lastQueue=queue;
     const {status,reason}=discoveryReportState(outcome,record,queue,options.now);
-    const event=discoveryHourEvent({at,hourKey,generation:generationOf(record),status,reason,report,queue});
+    // ADR 0239 (AIR-773): a proven-empty hour that repeats a published proven-empty report, with no work episode open and no chunk or counter to attribute, has nothing to say:
+    // it publishes no event. It is still HANDLED: the same compare-and-swap that would have published advances `lastClosedHour` (and nothing else), so a replay of this hour finds it
+    // closed, and a checkpoint that lands first makes this swap lose, the next read see the chunk, and the hour be published normally. `since` and `lastStatus` stay as they were, so
+    // the next published report reaches back to the last published one. A close that does not commit takes the typed `report_failed` path below, as any hourly close does.
+    const quiet=status==='empty'&&queue.empty===true&&queue.incomplete!==true&&report.episodeOpen!==true&&report.lastStatus==='empty'&&discoveryReportIsZero(report);
+    const event=quiet?null:discoveryHourEvent({at,hourKey,generation:generationOf(record),status,reason,report,queue});
     const {tick,...rest}=record;
-    const next={...rest,report:{...newDiscoveryReport(at,report.seen),lastClosedHour:hourKey},outbox:[...(Array.isArray(record.outbox)?record.outbox:[]),event]};
+    const proven=status==='empty'&&queue.empty===true&&queue.incomplete!==true;
+    // A quiet hour is written through the SAME fenced path as a report: the swap advances only `lastClosedHour`. Whatever does not commit (a held window, the EPG pause, lost swaps,
+    // a thrown or ambiguous write) takes the existing typed failure path below (a `report_failed` notice with its reason, replaced by the report of the hour later), never silence.
+    const next=quiet?{...record,report:{...report,lastClosedHour:hourKey}}:{...rest,report:{...newDiscoveryReport(at,report.seen),lastClosedHour:hourKey,lastStatus:status,episodeOpen:proven?false:report.episodeOpen},outbox:[...(Array.isArray(record.outbox)?record.outbox:[]),event]};
     const written=await writeWorkflowStateSoft(env,next,state.etag);
-    if(written.saved){const delivery=await deliverDiscoveryOutbox(env);return {closed:true,hourKey,status,delivered:delivery.delivered};}
+    if(written.saved){
+     if(quiet){await deliverPendingDiscoveryReports(env,record);return {closed:false,reason:'idle_unchanged',hourKey,status};}
+     const delivery=await deliverDiscoveryOutbox(env);return {closed:true,hourKey,status,delivered:delivery.delivered};
+    }
     if(written.windowBusy){incompleteReason='projector_window';held={window:written.window,record,report,queue,state:{status,reason}};break;}
     // AIR-595: the EPG-priority pause (ADR 0135) refuses this lease-free write by design until the programme update is certified complete. That is the pause, not a
     // lost compare-and-swap: it is not retried here (it does not lift within a firing) and it is named as `epg_priority`.
@@ -227,25 +314,11 @@ async function closeHourlyDiscoveryReport(env,outcome,options){
   if(incompleteReason!=='projector_window'||windowTry>=DISCOVERY_REPORT_WINDOW_TRIES-1)break;
   try{await waitReconcileWindow({window:held?.window},options,Date.now());}catch{}
  }
- // The window did not pass inside this firing, but the close is still provable: the queue is empty (numeric zeros and a `complete` continuation of this generation),
- // and the accumulator that was just read holds no chunk and no counter, so there is nothing to attribute, lose or count twice, and no writer can add anything while
- // the window is held. The report of that hour is then published straight to the journal, as the normal empty report, without the record write the window refuses.
- // Two guards keep it a proof: the reconcile of this firing confirmed the executor stopped on an empty queue (status `empty`, never running, blocked or failed), and the record that
- // holds the zero accumulator belongs to the very generation the outcome, the status file and the continuation were proven for (no inference across a rollover).
- // It is `provisional`: the accumulator and `lastClosedHour` are untouched, and a report of the same hour that closes later replaces it (see `writeDiscoveryEvent`).
- if(incompleteReason==='projector_window'&&held&&held.state.status==='empty'&&held.queue.empty===true&&held.queue.incomplete===false&&typeof held.record?.programmeRunId==='string'&&held.record.programmeRunId===generationOf(held.record)&&discoveryReportIsZero(held.report)){
-  const provisional={...discoveryHourEvent({at,hourKey,generation:generationOf(held.record),status:held.state.status,reason:held.state.reason,report:held.report,queue:held.queue}),provisional:true};
-  const written=await putDiscoveryEvent(env,provisional);
-  if(written==='written'||written==='exists'){
-   try{console.warn(JSON.stringify({event:'discovery_hour_close_provisional',hourKey:String(hourKey).slice(0,12),reason:'projector_window'}));}catch{}
-   return {closed:false,reason:'projector_window',hourKey,provisional:true,status:provisional.status};
-  }
- }
  // Not persisted: the hour still gets one truthful line, a compact notice that its REPORT could not be completed (ADR 0118). It carries no counters and no
  // queue facts, so it can neither show unknowns nor imply that Discovery failed (only a Discovery state confirmed by the reconcile is named). The accumulator is
- // untouched, so the next successful report carries the deltas once. The notice does not travel through the record whose write failed: it is put create-only
- // straight into the journal under a stable id per generation and hour, and when the journal refuses it, it waits in a small separate ledger (its own
- // compare-and-swap) that every later scheduled firing drains.
+ // untouched, so the next successful report carries the deltas once. The notice does not travel through the record whose write failed: it is a direct D1 Event
+ // insert (or a create-only journal put on the legacy route) under a stable id per generation and hour. A refused put is `lost`; leftover R2 fault-ledger objects
+ // are not a runtime retry spool.
  const generation=generationOf(record);
  // AIR-595: when the close was refused by the EPG-priority pause and the reconcile of the same firing was refused by that same pause, the pause is the only fact
  // and the notice names no other Discovery state. A different confirmed state (a failure, a wait, another refusal) is still named beside it.
@@ -265,11 +338,9 @@ const DISCOVERY_REPORT_WINDOW_TRIES=3;
 function discoveryReportIsZero(report){return report.chunks===0&&DISCOVERY_REPORT_COUNTERS.every(name=>report[name]===0);}
 const DISCOVERY_REPORT_CLOSE_REASONS=new Set(['no_record','state_unreadable','outbox_full','projector_window','write_conflict','epg_priority']);
 const DISCOVERY_REPORT_FAULT_KEY='events/discovery-report-faults.json';
-// The ledger never evicts: it holds one compact tuple per undelivered hour, up to a year of hours (about 40 bytes each, well under 1 MB). Past that bound the NEWEST
-// notice is refused and logged as `lost`; an older one is never dropped to make room. A drain delivers at most `DISCOVERY_REPORT_FAULT_DRAIN` entries per firing,
-// oldest first, so one invocation's R2 work stays bounded however long the outage was. Since AIR-595 the ledger is stored in two objects (see below, ADR 0209):
-// the per-firing drain bound, the oldest-first order of the set read, no eviction and one visible journal event per hour are strict across both; the 8,760 bound and
-// one entry per hour are checked against both but are best effort under simultaneous writers to different objects and during a rollback.
+// Leftover objects for the dormant census/drain operators (not the scheduled close). The ledger never evicts: one compact tuple per undelivered hour, up to a year
+// of hours. Past that bound the NEWEST notice is refused; an older one is never dropped to make room. A drain delivers at most `DISCOVERY_REPORT_FAULT_DRAIN`
+// entries per invocation, oldest first. AIR-595 stored the ledger in two objects (ADR 0209); AIR-745 added v3. Runtime no longer enqueues or drains them.
 const DISCOVERY_REPORT_FAULT_LIMIT=8760;
 const DISCOVERY_REPORT_FAULT_DRAIN=64;
 const DISCOVERY_REPORT_FAULT_ATTEMPTS=3;
@@ -333,37 +404,61 @@ async function readDiscoveryReportFaults(env,key=DISCOVERY_REPORT_FAULT_KEY){
  const object=await env.BUCKET.get(key);
  if(!object)return {key,etag:null,faults:[]};
  let doc=null;try{doc=await object.json();}catch{doc=null;}
- return {key,etag:object.etag,faults:Array.isArray(doc?.faults)?doc.faults.filter(tuple=>discoveryReportFaultKey(tuple)===key&&decodeDiscoveryReportFault(tuple)!==null):[]};
+ const readable=tuple=>discoveryReportFaultKey(tuple)===key&&decodeDiscoveryReportFault(tuple)!==null;
+ // `others` are the entries this writer cannot decode (AIR-720 S-ledger): they are never delivered, but every rewrite of the ledger carries them forward, so a drain or an enqueue never silently erases evidence
+ // that the census (`inspectDiscoveryReportFaults`) reports as `filtered`.
+ return {key,etag:object.etag,unreadable:!Array.isArray(doc?.faults),faults:Array.isArray(doc?.faults)?doc.faults.filter(readable):[],others:Array.isArray(doc?.faults)?doc.faults.filter(tuple=>!readable(tuple)):[]};
+}
+// AIR-720 S-count: a READ-ONLY census of the three fault ledgers that never turns an unreadable ledger into zero. `readDiscoveryReportFaults` above filters malformed entries to an empty list (right for delivery, wrong for a proof of absence), so this reports per key one of
+// `absent` (no object), `empty` (an object with a faults array of length 0), `holds` (n decodable entries, none dropped), `malformed` (the body is not JSON, or `faults` is not an array: the content is UNKNOWN), `filtered` (some entries are not decodable or belong to another key: owed tuples of unknown meaning)
+// and `unknown` (the read itself failed). Each key carries the ETag it was observed at. The decoder and key mapping are the delivery code's own (`decodeDiscoveryReportFault`, `discoveryReportFaultKey`), not a copy.
+// Aggregates are typed, never zero by default: `zero` is true only when every key is `absent` or `empty`; `total` is the raw tuple count and is `null` whenever any key is `malformed` or `unknown`; `decodableLowerBound` and `knownDropped` are only what was actually read.
+// The three reads are SEQUENTIAL per-object observations (`consistency`), not a stable snapshot: even a `zero` is not proof that no writer enqueued between the reads. Only the S-ledger drain/exclusion proof can supply that. Writes nothing.
+async function inspectDiscoveryReportFaults(env){
+ const keys=[];
+ for(const key of DISCOVERY_REPORT_FAULT_KEYS){
+  let object;
+  try{object=await env.BUCKET.get(key);}catch{keys.push({key,state:'unknown',etag:null,entries:null,dropped:null});continue;}
+  if(!object){keys.push({key,state:'absent',etag:null,entries:0,dropped:0});continue;}
+  const etag=object.etag??null;
+  let doc=null,parsed=true;try{doc=await object.json();}catch{parsed=false;}
+  if(!parsed||!Array.isArray(doc?.faults)){keys.push({key,state:'malformed',etag,entries:null,dropped:null});continue;}
+  const entries=doc.faults.filter(tuple=>discoveryReportFaultKey(tuple)===key&&decodeDiscoveryReportFault(tuple)!==null).length;
+  const dropped=doc.faults.length-entries;
+  keys.push({key,state:dropped>0?'filtered':entries>0?'holds':'empty',etag,entries,dropped});
+ }
+ const known=keys.filter(item=>item.entries!==null);
+ const decodableLowerBound=known.reduce((total,item)=>total+item.entries,0),knownDropped=known.reduce((total,item)=>total+item.dropped,0);
+ return {keys,zero:keys.every(item=>item.state==='absent'||item.state==='empty'),total:known.length===keys.length?decodableLowerBound+knownDropped:null,decodableLowerBound,knownDropped,consistency:'per_object_observations'};
 }
 async function writeDiscoveryReportFaults(env,state,faults){
- const saved=await env.BUCKET.put(state.key||DISCOVERY_REPORT_FAULT_KEY,JSON.stringify({schemaVersion:2,faults}),{httpMetadata:{contentType:'application/json'},onlyIf:state.etag?{etagMatches:state.etag}:{etagDoesNotMatch:'*'}});
+ // A body this writer could not parse (not JSON, or `faults` not an array) is evidence the census reports as `malformed`: it is never overwritten (AIR-720 review 6425620611 N2). The notice is then `lost`, the log line is the trace.
+ if(state.unreadable)return false;
+ const saved=await env.BUCKET.put(state.key||DISCOVERY_REPORT_FAULT_KEY,JSON.stringify({schemaVersion:2,faults:[...faults,...(state.others||[])]}),{httpMetadata:{contentType:'application/json'},onlyIf:state.etag?{etagMatches:state.etag}:{etagDoesNotMatch:'*'}});
  return saved!==null;
 }
 const sameFault=(a,b)=>a[0]===b[0]&&a[1]===b[1];
-// Delivers one notice: a create-only put under its canonical id (a repeat, or a report already stored for that hour, is kept as it is), and only when the journal
-// refuses it, a durable entry in the ledger for a later firing. `lost` means the ledger is at its bound (the newest entry is refused, no older one is evicted) or both
-// stores refused (a storage outage): nothing was persisted, and the log line is the trace.
+// Delivers one notice: a create-only put under its canonical id (a repeat, or a report already stored for that hour, is kept as it is). AIR-798 retired the R2
+// fault-ledger retry: a refused journal put is `lost` (decision 13(a)), with the close-failure log line as the trace. No synthetic backfill. The dormant census
+// and drain operators still read leftover objects; this path never writes them.
 async function deliverDiscoveryReportFailure(env,event){
+ // On the D1 route the notice is a DIRECT Event insert under its stable id (decision 5 class (c), owner direction 13(a)): no ledger, no backfill. A notice that did not land is `lost` and the log line is the trace.
+ const route=await discoveryEventsRoute(env);
+ if(route==='unavailable')return 'lost';
+ if(route==='d1'){
+  const out=await DiscoveryEventVisibilityD1.publishDiscoveryNoticeD1(env,event).catch(()=>({delivery:'lost'}));
+  return out.delivery==='delivered'?'delivered':'lost';
+ }
  const written=await putDiscoveryEvent(env,event);
  if(written==='written'||written==='exists')return 'delivered';
- const tuple=encodeDiscoveryReportFault(event);
- if(!tuple)return 'lost';
- try{
-  const key=discoveryReportFaultKey(tuple);
-  for(let attempt=0;attempt<DISCOVERY_REPORT_FAULT_ATTEMPTS;attempt++){
-   // One logical ledger over the objects (ADR 0209, extended by the v3 carrier): one entry per hour across all of them, and the 8,760 bound counts all, as this writer observes them.
-   const states=await Promise.all(DISCOVERY_REPORT_FAULT_KEYS.map(name=>readDiscoveryReportFaults(env,name)));
-   const own=states.find(state=>state.key===key);
-   if(states.some(state=>state.faults.some(entry=>sameFault(entry,tuple))))return 'queued';
-   if(states.reduce((sum,state)=>sum+state.faults.length,0)>=DISCOVERY_REPORT_FAULT_LIMIT)return 'lost';
-   if(await writeDiscoveryReportFaults(env,own,[...own.faults,tuple]))return 'queued';
-  }
- }catch{}
  return 'lost';
 }
-// Drains the ledger: the oldest entries first, at most DISCOVERY_REPORT_FAULT_DRAIN a firing, each put create-only; an entry leaves the ledger only after a confirmed
-// put (written, or the key already holds the notice or the report of that hour). Never throws.
+// Dormant operator drain of leftover ledger objects (not a Worker scheduled path after AIR-798): the oldest entries first, at most DISCOVERY_REPORT_FAULT_DRAIN a
+// firing, each put create-only; an entry leaves the ledger only after a confirmed put. Never throws. Physical R2 deletion is out of scope.
 async function deliverDiscoveryReportFaults(env){
+ // The fault ledgers are not carried into the D1 contract (ADR 0240 decision 10). On `d1` (and on an unreadable marker) nothing is drained or written to the R2
+ // journal. A leftover object is census evidence; an explicit drain remains a separately authorized operator, never a silent drop from the hourly close.
+ if(await discoveryEventsRoute(env)!=='legacy')return {delivered:0,pending:null,attempted:0,skipped:'events_route'};
  // One logical ledger over the two objects (ADR 0118, ADR 0209): the entries of both are merged and drained oldest hour first, at most
  // DISCOVERY_REPORT_FAULT_DRAIN journal puts a firing in total, whatever fails afterwards (the batch is fixed before the first put). Each object is then
  // cleaned with its own compare-and-swap; an entry leaves only after a confirmed put. An uncertain cleanup answers `pending: null` and the next firing
@@ -399,14 +494,35 @@ async function cleanDiscoveryReportFaults(env,first,done){
  }catch{}
  return null;
 }
-// Counts the statements prepared through env.DB. Statements and batches are passed through untouched, because a
-// native D1 batch only accepts native prepared statements.
+// AIR-881. Three different quantities, never one number: `statements` counts `prepare` calls (a statement prepared, executed or not, alone or inside a batch); `requests` counts standalone executions
+// (`first`, `all`, `run`, `raw` and `exec`); `batches` counts `batch` calls. Cloudflare counts a `batch()` as ONE query against the per-invocation D1 query limit, so queries = requests + batches, and the
+// number of statements inside a batch is not a request count. Statements and batches are passed through as the native objects, because a native D1 batch only accepts native prepared statements: the
+// execution methods are redefined ON the native statement (and on what `bind` returns), never wrapped in a proxy. A statement that cannot be instrumented is counted in `uncounted`, and `requests` is then
+// reported as unknown.
+function countExecutions(statement,meter){
+ if(!statement||typeof statement!=='object')return statement;
+ // A `bind` that returns the same object (or a statement seen before) is instrumented once, never wrapped again: no double counting.
+ const seen=meter.instrumented||(meter.instrumented=new WeakSet());
+ if(seen.has(statement))return statement;
+ seen.add(statement);
+ let patched=true;
+ try{
+  for(const name of ['first','all','run','raw']){
+   const original=statement[name];
+   if(typeof original==='function')Object.defineProperty(statement,name,{configurable:true,writable:true,value:(...args)=>{meter.requests=(meter.requests||0)+1;return original.apply(statement,args);}});
+  }
+  const bind=statement.bind;
+  if(typeof bind==='function')Object.defineProperty(statement,'bind',{configurable:true,writable:true,value:(...args)=>countExecutions(bind.apply(statement,args),meter)});
+ }catch{patched=false;}
+ if(!patched)meter.uncounted=(meter.uncounted||0)+1;
+ return statement;
+}
 function meterD1(db,meter){
  if(!db||typeof db.prepare!=='function')return db;
  return new Proxy(db,{get(target,prop){
-  if(prop==='prepare')return sql=>{meter.statements++;return target.prepare(sql);};
+  if(prop==='prepare')return sql=>{meter.statements++;return countExecutions(target.prepare(sql),meter);};
   if(prop==='batch')return statements=>{meter.batches++;return target.batch(statements);};
-  if(prop==='exec')return (...args)=>{meter.statements++;return target.exec(...args);};
+  if(prop==='exec')return (...args)=>{meter.statements++;meter.requests=(meter.requests||0)+1;return target.exec(...args);};   // `exec` stays in `statements` (the 6 000 rollover meter) and is also one executed request
   if(prop==='withSession')return (...args)=>meterD1(target.withSession(...args),meter);
   const value=Reflect.get(target,prop,target);
   return typeof value==='function'?value.bind(target):value;
@@ -415,26 +531,56 @@ function meterD1(db,meter){
 function meteredEnv(env,meter){
  if(!env||!env.DB||typeof env.DB.prepare!=='function')return env;
  const db=meterD1(env.DB,meter);
- return new Proxy(env,{get(target,prop){return prop==='DB'?db:Reflect.get(target,prop,target);}});
+ return new Proxy(env,{get(target,prop){return prop==='DB'?db:prop==='discoveryStatementMeter'?meter:Reflect.get(target,prop,target);}});
 }
 // A step failure is logged as classes from fixed lists, never as the text of the exception: the text of a D1,
 // R2 or fetch error can carry SQL, identifiers, query strings or credentials of any length and shape.
 const WORKFLOW_FAILURE_CODES=new Set(['discovery_unavailable','discovery_fence','discovery_lease','discovery_conflict','discovery_bounded','discovery_not_authoritative','discovery_incomplete']);
 const WORKFLOW_FAILURE_NAMES=new Set(['Error','TypeError','RangeError','SyntaxError','ReferenceError','TimeoutError','AbortError','BudgetExhaustedError','D1Error','DOMException']);
-const WORKFLOW_FAILURE_CLASSES=[['network_connection_lost',/network connection lost/i],['timeout',/time(d)? ?out/i],['limit_exceeded',/too many|subrequest|exceed|limit/i],['overloaded',/overload|too busy|temporar/i],['d1_reset',/reset|restart|code was updated/i],['sql_error',/no such (table|column)|syntax error|constraint/i],['memory',/memory/i],['d1_error',/d1_|d1 |database/i]];
+const WORKFLOW_FAILURE_CLASSES=[['network_connection_lost',/network connection lost/i],['timeout',/time(d)? ?out/i],['subrequest_limit',/subrequest/i],['statement_limit',/too many (sql )?statements|statement limit|statements in a batch/i],['limit_exceeded',/too many|exceed|limit/i],['overloaded',/overload|too busy|temporar/i],['d1_reset',/reset|restart|code was updated/i],['sql_error',/no such (table|column)|syntax error|constraint/i],['memory',/memory/i],['d1_error',/d1_|d1 |database/i]];
 function workflowFailureClass(error){
  let text='';try{text=String(typeof error==='string'?error:error?.message??'');}catch{}
  if(WORKFLOW_FAILURE_CODES.has(text))return 'code';
  for(const [name,pattern] of WORKFLOW_FAILURE_CLASSES)if(pattern.test(text))return name;
  return text?'unclassified':'none';
 }
+// AIR-881: a DIAGNOSTIC class for documented D1 limit wording, kept apart from `workflowFailureClass`. Recovery eligibility (`workflowStepRecoverable`) reads ONLY `workflowFailureClass`, so naming a limit more precisely
+// here can never make an error recoverable (or hold it) that was not before. AIR-952: `provider_overloaded` is checked first, so the D1 wording "overloaded ... too many requests" is no longer masked by the generic `too many` fallback `limit_exceeded`. The log shows the diagnostic class; the retired recovery class is what the verdict uses.
+const WORKFLOW_DIAGNOSTIC_CLASSES=[['provider_overloaded',/overload|too busy/i],['api_request_limit',/too many api requests/i],['bind_limit',/too many sql variables|too many (bound )?parameters/i],['sql_size_limit',/statement too long|sql (statement )?(is )?too (long|large)|string or blob too big/i],['result_size_limit',/(result|response)[^.]{0,30}(too large|too big|exceed)|exceeded (the )?maximum (response|result)/i]];
+function workflowFailureDiagnosticClass(error){
+ const base=workflowFailureClass(error);
+ if(base==='code')return base;
+ let text='';try{text=String(typeof error==='string'?error:error?.message??'');}catch{}
+ for(const [name,pattern] of WORKFLOW_DIAGNOSTIC_CLASSES)if(pattern.test(text))return name;
+ return base;
+}
+// AIR-952: the raw wording of a resource failure was never kept (only the generic `limit_exceeded` fallback class), so the limit stayed unknown. This is a DIAGNOSTIC HINT, not a classification: tokens of a fixed vocabulary
+// found in the start of the message of the error and each cause (the message is cut, and quoted or backticked parts, which can hold SQL or identifiers, are removed first), never the text, numbers or ids. An empty list
+// means no vocabulary word matched (the wording is unknown or ambiguous), not that nothing is wrong. Recovery eligibility reads `workflowFailureClass` only. `firstError` (set by `keepFirstFailure` where a settlement
+// read can replace the exception of a rejected commit) is fingerprinted separately as `firstTokens` / `firstClass`, so the first and the secondary exception stay distinguishable.
+const WORKFLOW_FAILURE_TOKENS=[['cpu',/\bcpu\b/i],['memory',/memory/i],['wall',/wall[- ]?(clock|time)|duration/i],['subrequest',/subrequest/i],['requests',/\brequests?\b/i],['statements',/statements?/i],['bindings',/variables|bindings?|parameters?/i],['rows',/\brows?\b/i],['result',/\bresults?\b|response/i],['size',/too (big|large|long)|size/i],['database',/database|\bd1(?![a-z0-9])/i],['overloaded',/overload|too busy/i],['daily',/daily|quota/i],['storage',/storage|\br2\b/i],['resource',/resource/i],['exceeded',/exceed/i],['too_many',/too many/i],['reset',/reset|restart|code was updated/i],['retryable',/retry/i]];
+function workflowFailureTokens(error){
+ const out=[];
+ try{
+  let node=error,depth=0;
+  while(node!=null&&depth<4){
+   let text='';try{text=String(typeof node==='string'?node:node?.message??'');}catch{}
+   text=text.slice(0,200).replace(/"[^"]*"|'[^']*'|`[^`]*`/g,' ');
+   const found=[];for(const [token,pattern] of WORKFLOW_FAILURE_TOKENS)if(pattern.test(text))found.push(token);
+   out.push(found);
+   node=typeof node==='object'?node.cause:null;depth++;
+  }
+ }catch{}
+ return out;
+}
+function workflowFirstFailure(error){try{const first=error&&typeof error==='object'?error.firstError:null;return first==null?null:{tokens:workflowFailureTokens(first),class:workflowFailureDiagnosticClass(first),name:workflowFailureName(first)};}catch{return null;}}
 function workflowFailureName(error){let name='';try{name=typeof error==='object'&&error?String(error.name??''):'';}catch{}return WORKFLOW_FAILURE_NAMES.has(name)?name:(name?'other':'none');}
 function workflowFailureCode(error){let code='';try{code=error&&typeof error==='object'?String(error.code??''):'';}catch{}return WORKFLOW_FAILURE_CODES.has(code)?code:(code?'other':null);}
 // AIR-364 (ADR 0098). A step that fails after the platform's own retries may be handled by the instance itself, but only
 // when the failure is positively recognised as transient infrastructure: the `discovery_unavailable` code, or a transient
 // class of the error or of its cause. Hard authority and fence codes, an unclassified or empty error and a non-error are
 // never recovered here; they end the instance as before and the hourly reconcile decides.
-const WORKFLOW_TRANSIENT_CLASSES=new Set(['network_connection_lost','timeout','limit_exceeded','overloaded','d1_reset']);
+const WORKFLOW_TRANSIENT_CLASSES=new Set(['network_connection_lost','timeout','limit_exceeded','subrequest_limit','statement_limit','overloaded','d1_reset']);
 const WORKFLOW_HARD_CODES=new Set(['discovery_fence','discovery_incomplete','discovery_not_authoritative','discovery_conflict','discovery_lease','discovery_bounded']);
 function workflowStepRecoverable(error,hint){
  const probe=value=>{
@@ -453,7 +599,34 @@ function workflowStepRecoverable(error,hint){
 }
 // One secret-free record of why a step failed. The platform keeps only the wrapper message of the last attempt.
 function logWorkflowFailure(step,error,meter,total){
- try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureClass(error?.cause),statements:meter?.statements??null,batches:meter?.batches??null,instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+ // AIR-880: the chunk phase name (inPhase `failedAt`, the existing DIAGNOSTIC_FAILED_AT vocabulary) is the
+ // one extra fact that separates a deterministic same-cursor death from a transient one; the raw message
+ // stays out of the log. A checkpoint write that threw after the chunk error was caught carries no phase
+ // of its own, so the cause's phase is read when the top error has none.
+ try{console.error(JSON.stringify({event:'discovery_workflow_step_failed',step:String(step).replace(/[^a-z-]/g,'').slice(0,24),code:workflowFailureCode(error),name:workflowFailureName(error),class:workflowFailureDiagnosticClass(error),causeName:workflowFailureName(error?.cause),causeClass:workflowFailureDiagnosticClass(error?.cause),tokens:workflowFailureTokens(error),first:workflowFirstFailure(error),phase:workflowFailurePhase(error),statements:meter?.statements??null,batches:meter?.batches??null,requests:meterRequests(meter),d1Queries:meterD1Queries(meter),op:workflowFailureOp(error),opSize:workflowFailureOpSize(error),phaseUsage:workflowFailureUsage(error,'phaseUsage',DIAGNOSTIC_FAILED_AT),opUsage:workflowFailureUsage(error,'opUsage',DIAGNOSTIC_OPS),instanceStatements:Number.isFinite(total)?total:null}));}catch{}
+}
+// AIR-881: executed standalone requests and D1 queries (requests + batch calls) of the step, null while any statement could not be instrumented.
+function meterRequests(meter){return meter&&!meter.uncounted&&Number.isInteger(meter.requests||0)?(meter.requests||0):null;}
+function meterD1Queries(meter){const requests=meterRequests(meter);return requests===null||!Number.isInteger(meter.batches)?null:requests+meter.batches;}
+// The preflight operation that was running (fixed vocabulary), its bounded input size, and the per-phase / per-operation usage maps: fixed names, non-negative integers, no text of the error.
+function workflowFailureOp(error){try{const value=error?.failedOp||error?.cause?.failedOp;return typeof DIAGNOSTIC_OPS!=='undefined'&&DIAGNOSTIC_OPS.has(value)?value:'';}catch{return '';}}
+function workflowFailureOpSize(error){try{const value=error?.failedOpSize??error?.cause?.failedOpSize;return Number.isInteger(value)&&value>=0?value:null;}catch{return null;}}
+function workflowFailureUsage(error,field,vocabulary){
+ const out={};
+ try{
+  const source=error?.[field]||error?.cause?.[field];
+  if(source&&typeof source==='object'&&typeof vocabulary!=='undefined')for(const name of Object.keys(source)){
+   if(!vocabulary.has(name))continue;
+   const row=source[name],clean={};
+   for(const key of ['prepares','requests','batches']){if(Number.isInteger(row?.[key])&&row[key]>=0)clean[key]=row[key];else if(key==='requests'&&row?.[key]===null)clean[key]=null;}   // null: not every statement could be instrumented, so the count is unknown, never a partial number
+   out[name]=clean;
+  }
+ }catch{}
+ return out;
+}
+function workflowFailurePhase(error){
+ const pick=value=>typeof value==='string'&&typeof DIAGNOSTIC_FAILED_AT!=='undefined'&&DIAGNOSTIC_FAILED_AT.has(value)?value:'';
+ try{return pick(error?.failedAt)||pick(error?.cause?.failedAt);}catch{return '';}
 }
 // AIR-524 (ADR 0164). The Worker version this code runs as, from the version metadata binding; null when the binding is absent. Inside a Workflow
 // instance it is the version that instance runs on, which is what a controlled rollover compares with the deployed version.
@@ -474,8 +647,10 @@ async function readWorkflowState(env){
  const object=await env.BUCKET.get(DISCOVERY_WORKFLOW_STATE_KEY);
  return {record:object?await object.json():null,etag:object?(object.etag||undefined):null};
 }
-async function writeWorkflowState(env,record,etag){
- if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeWorkflow(env,record,etag);if(routed.handled)return routed.saved===true;}
+async function writeWorkflowState(env,record,etag,options){
+ // ADR 0251: a pinned write is D1-only; an unhandled route is a lost write, never a fall back to the R2 object.
+ if(options?.recoveryPins&&typeof DiscoveryAuthority==='undefined')return false;
+ if(typeof DiscoveryAuthority!=='undefined'){const routed=await DiscoveryAuthority.writeWorkflow(env,record,etag,options);if(routed.handled)return routed.saved===true;if(options?.recoveryPins)return false;}
  const saved=await env.BUCKET.put(DISCOVERY_WORKFLOW_STATE_KEY,JSON.stringify(record),{httpMetadata:{contentType:'application/json'},...(etag===undefined?{}:{onlyIf:etag?{etagMatches:etag}:{etagDoesNotMatch:'*'}})});
  return saved!==null;
 }
@@ -487,8 +662,8 @@ const WINDOW_WAKE_FALLBACK_MS=10000,WINDOW_WAKE_CAP_MS=330000,WINDOW_RETRY_LIMIT
 // 60 s poll, which never lifts the pause), no stall or recovery budget, no instance. Its reason is `epg_priority`, never `projector_window`.
 const isWindowBusy=reason=>reason==='projector_window'||reason==='epg_priority';
 const priorityWindow=error=>{const at=Date.parse(error?.priority?.nextCatchUpAt);return {expiresAt:Number.isFinite(at)?at:Date.now()+60000,state:'epg_priority',ownerKind:error?.priority?.ownerKind??'none',owedDayKey:error?.priority?.owedDayKey??null};};
-async function writeWorkflowStateSoft(env,record,etag){
- try{return {saved:await writeWorkflowState(env,record,etag),windowBusy:false,priorityBusy:false,window:null};}
+async function writeWorkflowStateSoft(env,record,etag,options){
+ try{return {saved:await writeWorkflowState(env,record,etag,options),windowBusy:false,priorityBusy:false,window:null};}
  catch(error){
   if(error?.code==='discovery_window')return {saved:false,windowBusy:true,priorityBusy:false,window:error.window||{expiresAt:null,state:null}};
   if(error?.code==='discovery_epg_priority')return {saved:false,windowBusy:false,priorityBusy:true,window:priorityWindow(error)};
@@ -520,6 +695,31 @@ function workflowFailure(previous,reason,now){
 }
 function interruptedRetry(reason){return INTERRUPTED_RETRY_REASONS.has(reason);}
 // The attempt count is whatever the record already has. A refused proof does not call workflowFailure.
+// ADR 0261 decision 3a: where a refusal written to the Workflow record may be bound. A D1-snapshot refusal that would become a durable HOLD is written only against the
+// evaluated witness (the evaluated Workflow revision, discovery generation, pointer run and generation, owner or no-live-lease context and continuation revision, all
+// in the same fenced batch). Without a witness (the continuation or another identity could not be attributed) nothing is written and the pass defers: no hold on unproved
+// identity, no attempt. A retry-type reason is a wait record, not a hold, and every legacy verdict is unchanged.
+function refusalWritePlan(verdict){
+ // Legacy verdicts (no dedicated D1 snapshot proof) are unchanged.
+ if(!verdict?.viaSnapshot)return {write:true,pins:undefined};
+ // A stable refusal of attributable evidence is written only against its witness.
+ if(verdict.witness)return {write:true,pins:{recoveryPins:verdict.witness}};
+ // An unproved snapshot (unavailable, unreadable, or drifted between the two reads) writes nothing: no hold, no wait, no attempt.
+ if(verdict.drift||verdict.unproved)return {write:false,pins:undefined};
+ // Every other dedicated verdict defers without any write: a live foreign lease, a moved continuation, Workflow state, owner or note, a not-yet-due delay and every unproved or
+ // malformed verdict. Attribution in the snapshot is not a guard at the later write: a same-instance writer may install a hold or move the continuation in between, and a wait record
+ // derived from the older verdict would erase it. The later tick (or the hourly reconcile) evaluates afresh.
+ return {write:false,pins:undefined};
+}
+// The refusal patch is derived from the Workflow record the write compare-and-swaps, never from an older read: a record that is quarantined at that revision keeps its recovery
+// untouched, so an older evaluation can neither clear a quarantine nor reset attempts, checkpoint or delay.
+function refusalPatch(pinned,series,verdict){
+ return prev=>{
+  const recovery=prev?.recovery;
+  if(recovery?.quarantined)return {recovery};
+  return {phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())};
+ };
+}
 function interruptedRefusalRecord(recovery,verdict,now){
  const attempts=recovery?.attempts||0,at=new Date(now).toISOString(),reason=verdict?.reason||'refused';
  if(interruptedRetry(reason)){
@@ -631,13 +831,13 @@ async function workflowPlanInput(env,pinned,chunks,chunkLimit,uncertainWrites,us
  const last=await loadJSON(env,'epg/discovery-status.json');
  return {published,publicationRun,pinned,record:stored.record,lease,now:Date.now(),chunks,chunkLimit,last,uncertainWrites,used};
 }
-async function settleWorkflowIfOwner(env,ownId,patch){
+async function settleWorkflowIfOwner(env,ownId,patch,pins){
  let state=await readWorkflowState(env);
  if(state.record?.instanceId&&state.record.instanceId!==ownId)return {saved:false,reason:'other_instance',record:state.record};
  const next={schemaVersion:1,...(state.record||{}),...(typeof patch==='function'?patch(state.record||{}):patch),instanceId:ownId,updatedAt:new Date().toISOString()};
  // ADR 0103: a held projector window refuses this state write inside its own statement. That is a soft, typed refusal with an
  // expiry, not a step failure: nothing is written, no stall or recovery budget is charged, and the caller carries on to its sleep.
- try{if(await writeWorkflowState(env,next,state.etag))return {saved:true,reason:null,record:next};}
+ try{if(await writeWorkflowState(env,next,state.etag,pins))return {saved:true,reason:null,record:next};}
  catch(error){if(error?.code==='discovery_window')return {saved:false,reason:'projector_window',window:error.window||null,record:state.record};if(error?.code==='discovery_epg_priority')return {saved:false,reason:'epg_priority',window:priorityWindow(error),record:state.record};throw error;}
  state=await readWorkflowState(env);
  if(state.record?.instanceId&&state.record.instanceId!==ownId)return {saved:false,reason:'other_instance',record:state.record};
@@ -668,7 +868,7 @@ function workflowProgressPatch(record,{outcome,pinned,series,chunks,meter,tally,
  const recovery=counted&&outcome.continuation?{...counted,checkpoint:checkpointIdentity(outcome.continuation)}:counted;
  return {phase:recovery?.quarantined?'stopped':'running',reason:recovery?.quarantined?'recovery_exhausted':null,programmeRunId:pinned,series,chunksThisInstance:chunks,lastProgress:outcome.summary||null,waitingUntil:recovery?.dueAt||null,recovery,
   lastUsefulProgressAt:outcome.usefulProgress?at:(sameRun&&record.lastUsefulProgressAt)||null,usefulProgressTrackedSince:(sameRun&&record.usefulProgressTrackedSince)||at,
-  invocation:{statements:meter.statements,batches:meter.batches},instance:{statements:tally.total},report:addChunkToDiscoveryReport(record?.report,outcome.summary,chunkKey,pinned),...ownVersion};
+  invocation:{statements:meter.statements,batches:meter.batches,requests:meterRequests(meter)},instance:{statements:tally.total},report:addChunkToDiscoveryReport(record?.report,outcome.summary,chunkKey,pinned),...ownVersion};
 }
 // AIR-687: pure. Real queue movement read from the actual chunk summary shape (see `chunkUsefulProgress` callers): a checked candidate (the count includes the cheap pass), a touched Film, an added Film,
 // an assigned or replayed slot, or a revalidated decision. An error chunk, a collision retry and a checkpoint-only chunk with none of these are not useful progress.
@@ -681,20 +881,20 @@ function chunkUsefulProgress(outcome){
 async function runWorkflowChunk(env,meter,options={}){
  const before=await readContinuation(env);
  try{
-  const outcome=await advanceDiscovery(env,{caller:'internal',chunkBudgetMs:DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS,...(options.recoverInterrupted?{recoverInterrupted:true}:{})});
+  const outcome=await advanceDiscovery(env,{caller:'internal',chunkBudgetMs:DISCOVERY_WORKFLOW_CHUNK_BUDGET_MS,...(options.recoverInterrupted?{recoverInterrupted:true,...(options.owner?{recoveryOwner:options.owner}:{})}:{})});
   const saved=outcome?.diagnostic?.saved?.owned===true;
   const busy=outcome?.stage==='busy'||outcome?.discovery?.reason==='busy';
   const usefulProgress=saved&&chunkUsefulProgress(outcome);
   const verdict=outcome?.recovery?.permit?outcome.recovery:outcome?.diagnostic?.interruptedRecovery?.permit?outcome.diagnostic.interruptedRecovery:null;
   let continuation=null;try{continuation=(await readContinuation(env)).record;}catch{continuation=null;}
-  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved,refusal:verdict,continuation};
+  return {threw:false,progress:saved,usefulProgress,busy,until:outcome?.discovery?.nextCatchUpAt||null,summary:{...chunkSummary(outcome),usefulProgress,discoveryReason:outcome?.discovery?.reason||null},saved,refused:verdict?.permit==='refused'&&!saved&&!busy,refusal:verdict,continuation};
  }catch(e){
   logWorkflowFailure('chunk',e,meter);
   let after=null;
   try{after=await readContinuation(env);}catch{}
   // An unsaved checkpoint stays `running` or keeps the etag we read. Another writer's commit is not this step's progress.
   const saved=!!(after&&after.etag!==before.etag&&after.record?.hopId&&after.record.hopId!==before.record?.hopId&&after.record.stage!=='running');
-  return {threw:true,progress:saved,usefulProgress:false,busy:false,error:diagnosticErrorCode(e),saved};
+  return {threw:true,progress:saved,usefulProgress:false,busy:false,error:diagnosticErrorCode(e),phase:workflowFailurePhase(e),saved};
  }
 }
 async function workflowInstanceStatus(binding,id){
@@ -747,7 +947,10 @@ async function createWorkflowInstance(env,programmeRunId,series,instanceId,etag,
    return {started:false,uncertain:!failure.quarantined,reason:failure.quarantined?'recovery_exhausted':'start_uncertain',programmeRunId,instanceId,series,dueAt:failure.dueAt};
   }
  }
- const first=await writeWorkflowStateSoft(env,next,etag);
+ // ADR 0239: confirmed owed work opens the episode in this very admission write (see `discoveryOwedStart`); the chunk checkpoint remains the fallback.
+ const owedStart=await discoveryOwedStart(env,next,programmeRunId);
+ const first=await writeWorkflowStateSoft(env,owedStart?{...next,...owedStart}:next,etag);
+ if(first.saved&&owedStart)await deliverDiscoveryOutbox(env);
  if(first.windowBusy)return {started:false,reason:'projector_window',windowUntil:first.window.expiresAt??null,programmeRunId,instanceId,series};
  if(first.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:first.window.expiresAt,programmeRunId,instanceId,series};
  let wrote=first.saved;
@@ -844,6 +1047,33 @@ async function watchlistWakeResult(env,programmeRunId,record,{required=false,now
  }
  return null;
 }
+// AIR-880 / ADR 0250: a held interrupted recovery is re-read against the CURRENT proof gate,
+// at most once per reconcile pass that reaches it (the two-minute fast tick when its plan is stopped, and
+// the hourly ensure). Attempts, checkpoint identity and the first backoff delay are preserved; only an
+// eligible verdict clears the hold, into the ordinary armed recovery due one first-backoff from now. A
+// refusal writes nothing and starts no successor: the hold stays exactly as stored, so a still-refused
+// series costs only the read-only facts evaluation, never an instance. Returns null (no clear), an
+// outcome object (a soft window refusal or a lost CAS), or {cleared:true, dueAt}.
+async function clearHeldInterruptedRecovery(env,current,state,programmeRunId){
+ if(current?.phase!=='stopped'||current?.reason!=='interrupted'||!current?.recovery?.hold||current?.recovery?.quarantined)return null;
+ const continuation=(await readContinuation(env)).record;
+ if(!(continuation?.stage==='paused'&&continuation?.reason==='interrupted')||!sameCheckpoint(current.recovery,continuation))return null;
+ let verdict;
+ try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'held'}});}
+ catch{verdict={permit:'refused',reason:'authority_unavailable'};}
+ if(verdict?.permit!=='eligible')return null;
+ const pins=verdict.pins?{recoveryPins:verdict.pins}:undefined;
+ // The external vetoes are re-read immediately before the pinned write (ADR 0251 decision 1.7); a veto leaves the hold exactly as stored.
+ if(pins&&await recoveryLateVeto(env,continuation))return null;
+ const dueAt=new Date(Date.now()+DISCOVERY_WORKFLOW_RECOVERY_BACKOFF_MS[0]).toISOString();
+ const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt,quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
+ const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:dueAt,updatedAt:new Date().toISOString()};
+ const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
+ if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ return {cleared:true,dueAt};
+}
 async function ensureDiscoveryWorkflow(env){
  try{
   const admitted=await discoveryWorkflowAdmission(env);
@@ -867,7 +1097,7 @@ async function ensureDiscoveryWorkflow(env){
   if(same&&current?.phase==='stopped'){
    const gate=workflowRecoveryGate(current,Date.now());
    if(gate.action==='exhausted')return {started:false,reason:'recovery_exhausted',programmeRunId,instanceId:current.instanceId,series:current.series??0};
-   if(gate.action==='stopped'){const wake=await watchlistWakeResult(env,programmeRunId,current);if(wake)return wake;return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
+   if(gate.action==='stopped'){const wake=await watchlistWakeResult(env,programmeRunId,current);if(wake)return wake;const cleared=await clearHeldInterruptedRecovery(env,current,state,programmeRunId);if(cleared?.cleared)return ensureDiscoveryWorkflow(env);if(cleared)return cleared;return {started:false,reason:'stopped',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
    if(gate.action==='waiting')return {started:false,reason:'recovery_waiting',programmeRunId,instanceId:current.instanceId,series:current.series??0,dueAt:gate.dueAt};
    if(gate.action==='arm'){
     const failure=workflowFailure(current.recovery,current.reason||'stopped',Date.now());
@@ -1016,8 +1246,17 @@ async function reconcileDiscoveryRecovery(env,options={}){
      delegate=plan.action==='delegate';
      if(plan.action==='noop'){
       let wake=null;
-      if(plan.reason==='stopped'){try{wake=await watchlistWakeResult(env,record.programmeRunId,record,{now});}catch{wake=null;}}
-      outcome=wake?{...wake,fast:true}:{started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
+      if(plan.reason==='stopped'){
+       // AIR-880 / ADR 0250: a held interrupted record is re-read here, on the existing
+       // two-minute tick, not only hourly. The evaluation is read-only when refused (no write, no
+       // attempt spent, no instance); an eligible verdict clears the hold into the ordinary armed
+       // recovery (first backoff preserved) and hands this same pass to the existing reconcile.
+       const cleared=await clearHeldInterruptedRecovery(env,record,state,record.programmeRunId);
+       if(cleared?.cleared){delegate=true;plan={kind:'recovery',dueAt:cleared.dueAt,reason:'recovery_due'};}
+       else if(cleared){outcome={...cleared,fast:true};}
+       else{try{wake=await watchlistWakeResult(env,record.programmeRunId,record,{now});}catch{wake=null;}}
+      }
+      if(!delegate&&!outcome)outcome=wake?{...wake,fast:true}:{started:false,reason:plan.reason,fast:true,...(plan.dueAt?{dueAt:plan.dueAt}:{}),...(plan.reason==='recovery_waiting'?{recovery:{kind:'recovery',state:'waiting',dueAt:plan.dueAt||null,recoveryDelayMs:null,overdueMs:null,reason:null,incident:false}}:{})};
      }else if(plan.action==='liveness'){
       const status=await workflowInstanceStatus(env.DISCOVERY_WORKFLOW,record.instanceId);
       if(status==='complete'||status==='errored'||status==='terminated'||status==='absent')delegate=true;
@@ -1051,15 +1290,26 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
  if(status!=='complete')return null;
  if(current.recovery?.checkpoint&&!sameCheckpoint(current.recovery,continuation))return null;
  let verdict;
- try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+ try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current:continuation,lease:await loadJSON(env,'epg/resolver-lease.json'),published:programmeRunId,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'reconcile'}});}
  catch{verdict={permit:'refused',reason:'authority_unavailable'};}
+ let pins=verdict?.permit==='eligible'&&verdict.pins?{recoveryPins:verdict.pins}:undefined;
+ if(pins){const veto=await recoveryLateVeto(env,continuation);if(veto)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};}
+ // Drift between the legacy pre-read and the coherent snapshot is never persisted as a hold: no write, a later tick evaluates afresh.
+ if(verdict?.drift)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+ // The dedicated refusal plan is evaluated before EVERY write, armed or not: a stable refusal is written only against its witness (the existing delay is kept, bound to the evaluated
+ // revision), and an unproved, drifted, malformed or contended verdict defers without writing.
+ if(verdict?.viaSnapshot&&verdict.permit!=='eligible'){
+  const armedPlan=refusalWritePlan(verdict);
+  if(!armedPlan.write||!armedPlan.pins)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
+  if(armedPlan.pins)pins=armedPlan.pins;
+ }
  const armedUntil=Date.parse(current.recovery?.dueAt||'');
  const armed=Number.isFinite(armedUntil)&&armedUntil>Date.now();
  // The hop did not change, or was never noted. A future delay already stored by a counted interruption is kept and
  // the record is settled stopped, with no second charge and no earlier admission.
  if(armed){
   const next={...current,phase:'stopped',reason:'interrupted',waitingUntil:current.recovery.dueAt,updatedAt:new Date().toISOString()};
-  const written=await writeWorkflowStateSoft(env,next,state.etag);
+  const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1071,7 +1321,7 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
   if(!current.recovery){
    const failure={...workflowFailure(null,'interrupted',Date.now()),checkpoint:checkpointIdentity(continuation)};
    const next={...current,phase:'stopped',reason:'interrupted',recovery:failure,waitingUntil:failure.dueAt,updatedAt:new Date().toISOString()};
-   const written=await writeWorkflowStateSoft(env,next,state.etag);
+   const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
    if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
    if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1079,15 +1329,17 @@ async function reconcileInterruptedCompletion(env,current,state,programmeRunId,s
   }
   const recovery={attempts:current.recovery.attempts||0,reason:'interrupted',at:current.recovery.at||new Date().toISOString(),dueAt:new Date(Date.now()-1).toISOString(),quarantined:false,...(current.recovery.checkpoint?{checkpoint:current.recovery.checkpoint}:{})};
   const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:null,updatedAt:new Date().toISOString()};
-  const written=await writeWorkflowStateSoft(env,next,state.etag);
+  const written=await writeWorkflowStateSoft(env,next,state.etag,pins);
   if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
   if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
   return ensureDiscoveryWorkflow(env);
  }
+ const plan=refusalWritePlan(verdict);
+ if(!plan.write)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
  const recovery=interruptedRefusalRecord(current.recovery,verdict,Date.now());
  const next={...current,phase:'stopped',reason:'interrupted',recovery,waitingUntil:recovery.dueAt||null,updatedAt:new Date().toISOString()};
- const written=await writeWorkflowStateSoft(env,next,state.etag);
+ const written=await writeWorkflowStateSoft(env,next,state.etag,plan.pins);
  if(written.windowBusy)return {started:false,reason:'projector_window',windowUntil:written.window?.expiresAt??null,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(written.priorityBusy)return {started:false,reason:'epg_priority',windowUntil:written.window?.expiresAt,programmeRunId,instanceId:current.instanceId,series:current.series??0};
  if(!written.saved)return {started:false,reason:'write_conflict',programmeRunId,instanceId:current.instanceId,series:current.series??0};
@@ -1362,7 +1614,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
  // `meter` counts this invocation. A replay after a sleep starts a new invocation and a new meter, so each step also
  // returns what it spent and `tally.total` re-adds those cached outputs: it is the count of the whole instance.
  // Outputs written before this change carry no count and add nothing.
- const meter={statements:0,batches:0};
+ const meter={statements:0,batches:0,requests:0,uncounted:0};
  const tally={total:0};
  const failure={recoverable:false};
  const env=meteredEnv(rawEnv,meter);
@@ -1494,10 +1746,12 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
       if(recovery?.reason==='interrupted'&&Number.isFinite(due)&&due>Date.now())return {exit:'interrupted'};
       const current=(await readContinuation(env)).record;
       let verdict;
-      try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+      try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'gate',owner:{instanceId:ownId,series}}});}
       catch{verdict={permit:'refused',reason:'authority_unavailable'};}
       if(verdict.permit==='eligible')return {run:true};
-      const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
+      const plan=refusalWritePlan(verdict);
+      if(!plan.write)return {unsaved:true,cause:'write_conflict',notOwner:false};
+      const settled=await settleWorkflowIfOwner(env,ownId,refusalPatch(pinned,series,verdict),plan.pins);
       return settled.saved===true?{exit:'interrupted'}:{unsaved:true,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
      });
      if(gate.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
@@ -1509,10 +1763,12 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
        if(successorBlock(recovery))return {saved:true,exit:successorBlock(recovery)};
        const current=(await readContinuation(env)).record;
        let verdict;
-       try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null});}
+       try{verdict=await interruptedRecoveryFacts(env,{now:Date.now(),current,lease:await loadJSON(env,'epg/resolver-lease.json'),published:pinned,programmeRunId:(await loadJSON(env,'programme.json'))?.runId??null,admission:{kind:'gate',owner:{instanceId:ownId,series}}});}
        catch{verdict={permit:'refused',reason:'authority_unavailable'};}
        if(verdict.permit==='eligible')return {saved:true,run:true};
-       const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(recovery,verdict,Date.now())});
+       const plan=refusalWritePlan(verdict);
+       if(!plan.write)return {saved:false,cause:'write_conflict',notOwner:false};
+       const settled=await settleWorkflowIfOwner(env,ownId,refusalPatch(pinned,series,verdict),plan.pins);
        return settled.saved===true?{saved:true,exit:'interrupted'}:{saved:false,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
       },result=>result?.notOwner?'lost':result?.saved===true?'saved':isWindowBusy(result?.cause)?'window':'conflict');
       if(retried.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
@@ -1560,7 +1816,7 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
      if(noted.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
      if(noted.kind==='deferred')return deferredExit('interrupted_note',noted.cause);
     }
-    const outcome=await doStep('chunk',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {notOwner:true,progress:false,busy:false};return runWorkflowChunk(env,meter,{recoverInterrupted});});
+    const outcome=await doStep('chunk',async()=>{const owned=await workflowOwnerGate(env,ownId,series);if(!owned.owned)return {notOwner:true,progress:false,busy:false};return runWorkflowChunk(env,meter,{recoverInterrupted,owner:{instanceId:ownId,series}});});
     if(outcome.notOwner)return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
     if(recoverInterrupted&&outcome.refused){
      const persisted=await persist('interrupted-refusal',async()=>{
@@ -1568,7 +1824,9 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
       if(!owned.owned)return {notOwner:true};
       const state=await readWorkflowState(env);
       if(successorBlock(state.record?.recovery))return {saved:true};
-      const settled=await settleWorkflowIfOwner(env,ownId,{phase:'stopped',reason:'interrupted',programmeRunId:pinned,series,recovery:interruptedRefusalRecord(state.record?.recovery,outcome.refusal,Date.now())});
+      const plan=refusalWritePlan(outcome.refusal);
+      if(!plan.write)return {saved:false,cause:'write_conflict',notOwner:false};
+      const settled=await settleWorkflowIfOwner(env,ownId,refusalPatch(pinned,series,outcome.refusal),plan.pins);
       return settled.saved===true?{saved:true}:{saved:false,cause:settled.reason||'write_conflict',notOwner:settled.reason==='other_instance'};
      },result=>result?.notOwner?'lost':result?.saved===true?'saved':isWindowBusy(result?.cause)?'window':'conflict');
      if(persisted.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
@@ -1596,10 +1854,14 @@ async function runDiscoveryWorkflow(rawEnv,payload,step){
     // AIR-410: the chunk's key is its instance and its ordinal in that instance, stable across a replay. The patch is a function of the record read
     // inside the compare-and-swap, so a cron closing the period in between cannot be overwritten, and a retried checkpoint adds nothing twice.
     const chunkKey=ownId+':'+chunks;
-    const progressPatch=record=>workflowProgressPatch(record,{outcome,pinned,series,chunks,meter,tally,chunkKey,ownVersion});
+    // ADR 0239: the first chunk with real queue movement after an idle period also opens a work episode inside this same swap (see `discoveryEpisodePatch`).
+    let episodeStarted=false;
+    const progressPatch=record=>{const episode=discoveryEpisodePatch(record,workflowProgressPatch(record,{outcome,pinned,series,chunks,meter,tally,chunkKey,ownVersion}),outcome,pinned);episodeStarted=episode.started;return episode.patch;};
     const checkpoint=await persist('progress',()=>settleWorkflowIfOwner(env,ownId,progressPatch),settleKind);
     if(checkpoint.kind==='lost')return {stopped:true,reason:'not_owner',chunks,instanceId:ownId};
     if(checkpoint.kind==='deferred')return deferredExit('checkpoint_unsaved',checkpoint.cause);
+    // The start is already durable in the outbox; delivering it now only makes it visible without waiting for the hourly close. It never throws and a failure leaves it pending.
+    if(episodeStarted)await deliverDiscoveryOutbox(env);
    }
  }catch(error){
   if(!workflowStepRecoverable(error,failure.recoverable))throw error;

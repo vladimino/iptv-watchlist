@@ -92,7 +92,7 @@ const scopeRow=file=>rows(file,"SELECT bootstrap_state,bootstrap_cursor,revision
 // ---- a cursor advance is not a configuration change: it does not move the control generation ----
 {
  const {file,env}=world();
- sql(file,`INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
+ sql(file,`INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
  const generation=()=>rows(file,'SELECT generation FROM catalog_enrichment_control')[0].generation;
  const g0=generation();
  await B.runBootstrap(env,{scope:'rated',at:T,pageSize:30});
@@ -138,7 +138,7 @@ const scopeRow=file=>rows(file,"SELECT bootstrap_state,bootstrap_cursor,revision
 // ---- distinct authorized memberships: the c3a signal is its own key, the cutoff of rated cannot be bypassed, and disabling one scope strands nothing of the other ----
 {
  const {file,env}=world();
- sql(file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'${T}');INSERT INTO catalog_enrichment_control VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
+ sql(file,`INSERT INTO catalog_enrichment_scope (scope,activated,enabled,revision,updated_at) VALUES ('c3a',1,1,1,'${T}');INSERT INTO catalog_enrichment_control (id,state,generation,revision,updated_at,updated_by) VALUES (1,'inactive',0,1,'${T}','owner');UPDATE catalog_enrichment_control SET state='active',generation=1,revision=2;`);
  await B.runBootstrap(env,{scope:'rated',at:T,pageSize:50,maxPages:10});
  await B.runBootstrap(env,{scope:'c3a',at:T,pageSize:50,maxPages:10});
  const sig=rows(file,"SELECT COUNT(*) AS n,part FROM enrichment_signal GROUP BY part ORDER BY part");
