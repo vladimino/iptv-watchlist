@@ -5,6 +5,7 @@ import path from 'node:path';
 // non-functional: runner wall-clock, latency, p95, throughput, CPU or heap profiles, benchmarks, and mutation testing (how well the tests kill mutants).
 // split: one file holds both. nonFunctional(id, fn) in tests/suite-gate.mjs runs fn only in the non-functional suite.
 // support: imported library, not a test. fixture: historical file the public suite does not run.
+// parked: optional field of a non-functional entry; the owner parked the file, no suite runs it. It stays classified (tests/test-classification.mjs checks the reason and the return condition).
 // A name containing budget, memory or mutation is not itself the classification.
 export const CORE_REASON='Result, contract, integrity, CAS/fence/replay, boundedness, call or SQL counts, timeout semantics, or a resource hard cap a safe deploy needs. No runner wall-clock, percentile latency, throughput, heap profile, or mutant-kill check.';
 export const FILES={
@@ -1101,6 +1102,9 @@ export const FILES={
  "catalog-enrichment-signal-scan.mjs": {
   "suite": "core"
  },
+ "catalog-read-programme-footer-narrow.mjs": {
+  "suite": "core"
+ },
  "catalog-enrichment-catchup-marked-preference.mjs": {
   "suite": "core"
  },
@@ -1489,7 +1493,8 @@ export const FILES={
  "catalog-available-retention.mjs": {
   "suite": "non-functional",
   "kind": "performance",
-  "note": "The WeakRef lifetime check re-executes under --expose-gc. Finds route equivalence on a small fixture stays in catalog-available-field-bytes.mjs."
+  "note": "The WeakRef lifetime check re-executes under --expose-gc. Finds route equivalence on a small fixture stays in catalog-available-field-bytes.mjs.",
+  "parked": "AIR-983 owner decision of 21 Dec 2026: the file fails at line 33 (`released marks the composed maps`, a stale instrumentation seam) and its repair was deferred by the owner in AIR-948 (16 Dec 2026). It stays in the repository unchanged and is not run by the nightly. Return condition: AIR-948 resumed or an owner decision; then delete this field."
  },
  "catalog-available-fields.mjs": {
   "suite": "core"
@@ -3697,6 +3702,7 @@ export function selectSuite(files,directory,suite){
   const entry=FILES[file];
   if(!entry){const error=new Error('unclassified test file '+file+'; add it to scripts/test-classification.mjs');error.code='unclassified';throw error;}
   if(entry.suite==='support'||entry.suite==='fixture')continue;
+ if(entry.parked)continue;
   if(wanted.has(entry.suite))selected.push(file);
  }
  return selected;

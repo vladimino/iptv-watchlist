@@ -1,6 +1,6 @@
 # AIR-983: repair of the red nightly (non-functional) workflow
 
-21 Dec 2026 (UTC). This PR is test-only plus this evidence: no workflow, gate, classification, weight, threshold, flag, Task or production change. Triage base: scheduled run [50794635279](https://github.com/vladimino/iptv-watchlist/actions/runs/50794635279) (`f9a22d02`, 21 Dec 11:52 UTC); every file was reproduced locally on `origin/main` `0974bea1` with `IPTV_TEST_SUITE=non-functional`. Context: [AIR-669 baseline](air-669-tia-baseline-2026-12-21.md) section 3, [AIR-948 final](air-948-ci-3-ci-4-final-2026-12-16.md) (owner-deferred failures). The runtime part of the footer fix is a separate change: [air-983-footer-reads-once-2026-12-21.md](air-983-footer-reads-once-2026-12-21.md).
+21 Dec 2026 (UTC). The repair PR (#1853) was test-only plus this evidence; the later addendum at the end records one owner-approved classification change (a parked file), see below. No workflow, gate, weight, threshold, flag, Task or production change. Triage base: scheduled run [50794635279](https://github.com/vladimino/iptv-watchlist/actions/runs/50794635279) (`f9a22d02`, 21 Dec 11:52 UTC); every file was reproduced locally on `origin/main` `0974bea1` with `IPTV_TEST_SUITE=non-functional`. Context: [AIR-669 baseline](air-669-tia-baseline-2026-12-21.md) section 3, [AIR-948 final](air-948-ci-3-ci-4-final-2026-12-16.md) (owner-deferred failures). The runtime part of the footer fix is a separate change: [air-983-footer-reads-once-2026-12-21.md](air-983-footer-reads-once-2026-12-21.md).
 
 ## Triage of run 50794635279 (6 failing files of 70)
 
@@ -23,3 +23,9 @@
 
 - Local reproduction ran on one container; CI is the reference for timing.
 - No production data was read.
+
+## Final nightly result and the parked file (addendum, 21 Dec 2026)
+
+After the test repair, the footer runtime fix and AIR-994 landed, the manual nightly [50919941082](https://github.com/vladimino/iptv-watchlist/actions/runs/50919941082) on `main` `b8347f83` was green except exactly one file: rehearsal and mutation green, performance failed 1 of 40, `catalog-available-retention.mjs`; `prediction-p17e-profile.mjs` passed.
+
+Owner decision (21 Dec 2026): exclude `tests/catalog-available-retention.mjs` from the nightly with the reason recorded; do not fix, delete or weaken it. Mechanism: an optional `parked` field on its non-functional entry in `scripts/test-classification.mjs` (reason, owner attribution, return condition **AIR-948 resumed or an owner decision**); `selectSuite` skips a parked entry, so no suite runs it, while the file stays in the registry. `tests/test-classification.mjs` pins the parked list to exactly this file, requires the reason and return condition, and checks that no suite plans it, so it cannot drift silently or reappear unnoticed. The performance group now plans 39 files. No threshold, assertion or workflow changed; core suite composition unchanged. The failure itself is unchanged (`released marks the composed maps`, line 33, a stale instrumentation seam, AIR-948). Until the return condition holds the nightly no longer covers this file's WeakRef lifetime check.
