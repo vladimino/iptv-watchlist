@@ -28,7 +28,8 @@ export const STAGED = Object.freeze({
   decision: 'film_prediction_reconciliation_decision',
   recoveryCanonicalIndex: 'prediction_recovery_intent_one_active_canonical',
 });
-export const CORPUS_BUDGET = Object.freeze({requests: 20000, statements: 250000, boundValues: 2000000, requestBytes: 256 * 1024 * 1024, seconds: 7200});
+// Quantity budgets stay hard. `seconds: Infinity` is the wall-clock opt-out so a production --review can finish; restarts cost more than a long pass.
+export const CORPUS_BUDGET = Object.freeze({requests: 20000, statements: 250000, boundValues: 2000000, requestBytes: 256 * 1024 * 1024, seconds: Infinity});
 // Same bound as scripts/d1-adapter.mjs: four retries after the first attempt. Each attempt is counted against CORPUS_BUDGET.
 export const CORPUS_HTTP_READ_RETRIES = 4;
 export const IDENTITY_READ_STOP = Object.freeze(new Set(['film_person_unavailable', 'canonical_read_unavailable', 'film_person_held', 'identity_moved', 'budget_exceeded']));

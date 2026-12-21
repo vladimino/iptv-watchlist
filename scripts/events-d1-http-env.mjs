@@ -1,15 +1,15 @@
 // A D1 binding stand-in over the Cloudflare D1 HTTP query API, for the Events staging operators (AIR-720): `env.DB.prepare(sql).bind(...).first()/all()/run()` and `env.DB.batch(statements)` with REAL bound
 // parameters (never rendered literals), so the shared publisher and the reaper run unchanged against a database that is not a Worker binding. DORMANT: importing it contacts nothing.
 //
-// Every request is counted and budgeted BEFORE it is sent (requests, statements, bound values, request bytes, wall time): a request that would exceed the hard budget is refused locally with `BudgetExceeded`
-// and nothing is sent. Provider accounting (`meta.rows_read`, `meta.rows_written`, index writes included by the provider) is summed from the responses and kept apart from any offline accounting.
+// Every request is counted and budgeted BEFORE it is sent (requests, statements, bound values, request bytes, and wall time when `seconds` is finite): a request that would exceed the hard budget is refused locally with `BudgetExceeded`
+// (`code` `budget_exceeded`) and nothing is sent. `seconds: Infinity` is the only wall-clock opt-out; quantity budgets stay finite. Provider accounting (`meta.rows_read`, `meta.rows_written`, index writes included by the provider) is summed from the responses and kept apart from any offline accounting.
 //
 // A batch is ONE HTTP request with `{batch:[{sql,params}]}`, which D1 runs as one transaction. A failed statement rejects the whole batch with its message, as the binding does (the publisher classifies by message).
 // A write whose outcome is unknown (the connection failed after sending, a transient status, a success body that does not prove every statement) is NEVER retried here: it throws `write_uncertain`.
 // A statement is a read when it is SELECT, or WITH / WITH RECURSIVE whose remaining text has no INSERT/UPDATE/DELETE/REPLACE/DROP/ALTER/ATTACH/PRAGMA/CREATE (the prediction lineage key seek is this shape).
 // WITH … INSERT/UPDATE and every other mutating statement stay writes and are never retried. A SQL read that is refused as transient (HTTP 429/5xx, transport/timeout, provider overloaded/busy) may be retried
 // when `retries` is a positive integer. Each attempt is budgeted before it is sent. Default `retries` is 0 (Events staging: nothing is redispatched). Metadata is never retried. Credential refusals and ordinary SQL rejections are never retried.
-export class BudgetExceeded extends Error{constructor(what,limit,used){super('events staging budget exceeded: '+what+' '+used+'/'+limit);this.name='BudgetExceeded';this.what=what;this.limit=limit;this.used=used;}}
+export class BudgetExceeded extends Error{constructor(what,limit,used){super('events staging budget exceeded: '+what+' '+used+'/'+limit);this.name='BudgetExceeded';this.code='budget_exceeded';this.what=what;this.limit=limit;this.used=used;}}
 export class WriteUncertain extends Error{constructor(message){super(message);this.name='WriteUncertain';this.code='write_uncertain';}}
 
 const DEFAULT_BUDGET=Object.freeze({requests:200,statements:5000,boundValues:500000,requestBytes:32*1024*1024,seconds:600});
@@ -37,13 +37,18 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
  if(!Number.isInteger(retries)||retries<0)throw new Error('retries must be a non-negative integer');
  if(typeof sleep!=='function')throw new Error('sleep must be a function');
  const limit={...DEFAULT_BUDGET,...budget};
- for(const [name,value] of Object.entries(limit))if(!Number.isFinite(value)||value<1)throw new Error('budget '+name+' must be a positive number');
+ for(const [name,value] of Object.entries(limit)){
+  if(name==='seconds'&&value===Infinity)continue;
+  if(!Number.isFinite(value)||value<1)throw new Error('budget '+name+' must be a positive number');
+ }
  const started=Date.now();
  const stats={requests:0,statements:0,boundValues:0,requestBytes:0,metadataRequests:0,maxStatementsInRequest:0,maxBoundValuesInStatement:0,maxRequestBytes:0,providerRowsRead:0,providerRowsWritten:0,providerRequests:0,retries:0};
  const base=endpoint.replace(/\/$/,'')+'/accounts/'+accountId+'/d1/database/'+databaseId+'/query';
+ const remainingMs=()=>Number.isFinite(limit.seconds)?Math.max(0,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000)):Infinity;
+ const requestTimeoutMs=()=>Math.max(1,Math.min(timeoutMs,remainingMs()));
  const check=(statements,bytes)=>{
   const elapsed=(Date.now()-started)/1000;
-  if(elapsed>limit.seconds)throw new BudgetExceeded('seconds',limit.seconds,Math.round(elapsed));
+  if(Number.isFinite(limit.seconds)&&elapsed>limit.seconds)throw new BudgetExceeded('seconds',limit.seconds,Math.round(elapsed));
   if(stats.requests+1>limit.requests)throw new BudgetExceeded('requests',limit.requests,stats.requests);
   if(stats.statements+statements.length>limit.statements)throw new BudgetExceeded('statements',limit.statements,stats.statements);
   const values=statements.reduce((sum,item)=>sum+item.params.length,0);
@@ -89,7 +94,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
  };
  const fail=(error,shape,info,write)=>{record(shape,info);throw attach(error,info,write);};
  const waitMs=(attempt,error)=>{
-  const remaining=Math.max(0,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000));
+  const remaining=remainingMs();
   const heavy=error.category==='rate_limited'||error.category==='server_error'||String(error.category||'').includes('sql_busy_or_timeout');
   const fallback=heavy?2000*(2**attempt):100*(2**attempt);
   const wait=Math.min(Number.isFinite(error.retryAfterMs)?error.retryAfterMs:fallback,30000,remaining);
@@ -120,7 +125,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   const shape={kind:'sql',write,statements:statements.length,values,bytes};
   const unknownOrNone=write?'unknown':'read_no_effect';
   let response;
-  try{response=await fetchImpl(base,{method:'POST',headers:{Authorization:'Bearer '+apiToken,'Content-Type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.min(timeoutMs,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000))))});}
+  try{response=await fetchImpl(base,{method:'POST',headers:{Authorization:'Bearer '+apiToken,'Content-Type':'application/json'},body,redirect:'error',signal:AbortSignal.timeout(requestTimeoutMs())});}
   catch(error){const transport=TRANSPORT(error);fail(write?new WriteUncertain('a write request failed in transit; its outcome is unknown and it is not retried'):new Error('D1 request failed'),shape,{category:transport==='timeout'||transport==='abort'?'timeout':'transport',transport,outcome:unknownOrNone},write);}
   let payload=null;try{payload=await response.json();}catch{payload=null;}
   const providerCode=payload?.errors?.[0]?.code;
@@ -170,7 +175,7 @@ export function createHttpD1Env({endpoint,accountId,apiToken,databaseId,fetchImp
   check([],0);
   stats.requests++;mark();stats.metadataRequests++;
   let response,payload=null;
-  try{response=await fetchImpl(endpoint.replace(/\/$/,'')+'/accounts/'+accountId+'/d1/database/'+databaseId,{method:'GET',headers:{Authorization:'Bearer '+apiToken},redirect:'error',signal:AbortSignal.timeout(Math.max(1,Math.min(timeoutMs,Math.floor((limit.seconds-(Date.now()-started)/1000)*1000))))});payload=await response.json();}
+  try{response=await fetchImpl(endpoint.replace(/\/$/,'')+'/accounts/'+accountId+'/d1/database/'+databaseId,{method:'GET',headers:{Authorization:'Bearer '+apiToken},redirect:'error',signal:AbortSignal.timeout(requestTimeoutMs())});payload=await response.json();}
   catch(error){record({kind:'metadata',write:false,statements:0,values:0,bytes:0},{category:'transport',transport:TRANSPORT(error),outcome:'read_no_effect'});throw new Error('the provider metadata of the database could not be read');}
   if(!response.ok||payload?.success!==true||!payload.result||typeof payload.result!=='object'){record({kind:'metadata',write:false,statements:0,values:0,bytes:0},{httpStatus:response.status,providerCode:payload?.errors?.[0]?.code,category:response.status===429?'rate_limited':response.status>=500?'server_error':'provider_refused',outcome:'read_no_effect'});throw new Error('the provider metadata of the database could not be read');}
   return {uuid:payload.result.uuid??null,name:payload.result.name??null};

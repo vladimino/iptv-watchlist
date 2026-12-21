@@ -534,7 +534,7 @@ export function createInventory(options){
    if(pages>=maxPages){stop('holdpoint','max_pages');return;}
    if(ctx.passBytes>=limits.maxPassBytes){stop('holdpoint','pass_byte_budget');return;}
    let keys;
-   try{keys=await pageKeys(ctx,cursor);}catch(error){stop('read_failed',error?.code||'keys_unreadable');return;}
+   try{keys=await pageKeys(ctx,cursor);}catch(error){stop('read_failed',error?.code||(error?.name==='BudgetExceeded'?'budget_exceeded':'keys_unreadable'));return;}
    if(!keys.length)break;
    // attribution first, then one row read for every key the page needs (the page keys plus the other spellings of their Films)
    const resolved=new Map();
