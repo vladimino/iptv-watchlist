@@ -322,3 +322,7 @@ Rollback of the live read is a revert of the route and the page. It does not del
 ## Resolver independence
 
 The scored resolver ([AIR-69](https://trello.com/c/FlcWZX7W)) was accepted before the live route landed; the constraints above still hold so that an admin read can never be mistaken for resolver activity: the route reads neither the lease, the continuation, the resolution ledger nor the discovery snapshot, writes nothing at EPG publish, and starts no sync, chunk, prediction or migration. [ADR 0005](../../adr/0005-external-chatgpt-tasks.md) keeps unattended EPG and prediction on external ChatGPT Scheduled Tasks; this contract adds no Worker cron and does not enable, disable or trigger those tasks. R2 stays authoritative; D1 is not the admin source and the route authorizes no reviewed-title or reviewed-name write.
+
+## Canonical Person reads (Proposed target, AIR-982)
+
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Proposed**) adds Person search, detail and filmography reads over the shared canonical reader; they write nothing, are bounded and indexed, branch on `canonical_person_authority.mode` and answer typed `unavailable` instead of reading the programme snapshot. Not delivered.

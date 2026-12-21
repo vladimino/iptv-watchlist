@@ -602,3 +602,31 @@ The O3 preflight causal delta still reads the five singleton marker rows, includ
 ## Person name enrichment (AIR-756, inert)
 
 Person name enrichment is designed to run inside the existing Catalog Enrichment orchestrator: typed Person signals, a partial-index due selection per cohort and guarded outcomes. In this slice only the pure planner, stores and a producer with an injected atomic writer port exist; they are not in the Worker bundle and the drain is not wired. With the `person` scope off the runtime topology is unchanged, so no diagram changes; the contract and its deferred scope are in [Catalog Enrichment](../reference/domain/catalog-enrichment.md#person-enrichment-air-756-inert).
+
+## Canonical Person search, detail and owner editor in Admin (Proposed target, AIR-982)
+
+[ADR 0270](../adr/0270-canonical-person-search-detail-and-owner-editor-in-admin.md) (**Proposed**; a target, not delivered runtime behavior, no schema applied, nothing activated) specifies one Person-owned derived term index, one shared Person read contract over the S7 reader, Admin routes over it, and the owner editor on the canonical Person, merge and undo included. The Film index tables are not touched. Production activation (migration apply, Person Enrichment scope, writer route, backfill execution, route enable, deploy) is a separate operation-specific owner GO per step.
+
+```mermaid
+flowchart LR
+    writers["Person writers:<br/>shadow and admission, state writer,<br/>Person Enrichment, owner decisions,<br/>merge / split"]
+    unit["Person term unit<br/>(derived, bounded, replaced as a unit<br/>in the writer's fenced batch)"]
+    auth[("Person authority tables:<br/>person_record, person_dimension,<br/>alias, redirect, merge ledger")]
+    reader["Shared Person reader<br/>(search, detail, filmography)"]
+    admin["Admin routes and UI<br/>(typed states, no programme fallback)"]
+    owner["Owner editor:<br/>preview, then confirm"]
+    recon["Reconciler / backfill planner<br/>(execution needs its own GO)"]
+    writers --> auth
+    writers --> unit
+    auth --> unit
+    recon -. "dry-run, bounded, resumable" .-> unit
+    unit --> reader
+    auth --> reader
+    reader --> admin
+    admin --> owner
+    owner -->|"receipted, fenced command"| writers
+    classDef future fill:#fff3de,stroke:#a56c2b,color:#42300e
+    class unit,reader,admin,owner,recon future
+```
+
+The shaded nodes are the Proposed target. The search read is index-driven and bounded; the detail and the filmography read the authority tables through the S7 reader and keep working while the index is unbackfilled; a name query then answers a typed `unavailable`, never a programme fallback.
