@@ -8,7 +8,9 @@
 // Before the flip the legacy Diary documents stay the only Stage B authority. Catch-up writes only
 // while Stage B has no recorded flip (the same guard as the G2 import). Facts stay Stage A: this
 // module writes no `personal_fact` row. Catch-up order is viewings, then the removal queue, then
-// the cursor LAST. The flip records flip_generation and bumps the compat generation once, in that
+// the cursor LAST. Vanished imported lookups and refs are fenced DELETEs (refs before lookups);
+// added rows INSERT; overlapping mutable rows CAS. Vanished imported viewings still block.
+// The flip records flip_generation and bumps the compat generation once, in that
 // same batch, and pins the ratings generation it read so a legacy write that landed in the window
 // aborts the flip. After a recorded flip the only lawful continuation is roll-forward: catch-up
 // refuses, and a marker that is no longer open at its flip generation is not turned back into
@@ -188,23 +190,30 @@ async function assertGeneration(db,approved){
 const ATTEMPT_TABLES=new Set(['personal_viewing','personal_removal_lookup','personal_removal_ref','personal_removal_control','personal_diary_cursor']);
 const ATTEMPT_COLUMNS=new Set(['film_id','viewing_key','key_basis','viewing_id','watched_date','viewings','viewings_certain','rating_at_entry','ratings_at_entry_json','rewatch','rewatch_rows','rewatch_unknown_rows','identity_lid','aliases_json','changes_json','first_observed_at','observed_at','page','rev','lid','url','state','attempts','enqueued_at','next_attempt_at','last_attempt_at','last_result','last_error','rating','checked_at','claim_token','claim_at','legacy','legacy_link_json','event_key','source_run_id','at','resolved','issue','id','dropped_refs','paused_until','paused_by','newest_watched_date','oldest_watched_date','reached_end','resume_page','window_recent','last_success_at','last_failure_at','last_outcome','stop_reason','counts_json','writer_run_id','writer_step']);
 function attemptSelect(item){
- if(!item||!ATTEMPT_TABLES.has(item.table)||!item.key||!item.expect)return null;
- const cols=Object.keys(item.expect),keys=Object.keys(item.key);
- if(!cols.length||cols.some(c=>!ATTEMPT_COLUMNS.has(c))||keys.some(k=>!ATTEMPT_COLUMNS.has(k)))return null;
+ if(!item||!ATTEMPT_TABLES.has(item.table)||!item.key)return null;
+ const keys=Object.keys(item.key);
+ if(!keys.length||keys.some(k=>!ATTEMPT_COLUMNS.has(k)))return null;
+ if(item.expect===null)return ['SELECT '+keys.join(',')+' FROM '+item.table+' WHERE '+keys.map(k=>k+'=?').join(' AND '),keys.map(k=>item.key[k])];
+ if(!item.expect)return null;
+ const cols=Object.keys(item.expect);
+ if(!cols.length||cols.some(c=>!ATTEMPT_COLUMNS.has(c)))return null;
  return ['SELECT '+cols.join(',')+' FROM '+item.table+' WHERE '+keys.map(k=>k+'=?').join(' AND '),keys.map(k=>item.key[k])];
 }
 export async function classifyAttempt(db,intent){
  if(!intent||!Array.isArray(intent.items)||!intent.items.length)return 'unknown';
  let applied=0,prior=0;
+ const equal=(left,right)=>(left==null?null:left)===(right==null?null:right)||typeof left==='number'&&typeof right==='number'&&left===right;
  for(const item of intent.items){
   const select=attemptSelect(item);
   if(!select)return 'unknown';
   let row;
   try{row=await one(db,select[0],select[1]);}
   catch{return 'unknown';}
-  const cols=Object.keys(item.expect);
-  const equal=(left,right)=>(left==null?null:left)===(right==null?null:right)||typeof left==='number'&&typeof right==='number'&&left===right;
-  if(row&&cols.every(c=>equal(row[c],item.expect[c])))applied++;
+  if(item.expect===null){if(!row)applied++;}
+  else{
+   const cols=Object.keys(item.expect);
+   if(row&&cols.every(c=>equal(row[c],item.expect[c])))applied++;
+  }
   if(item.preimage==null){if(!row)prior++;}
   else if(row&&Object.keys(item.preimage).every(c=>equal(row[c],item.preimage[c])))prior++;
  }
@@ -267,6 +276,27 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
  const nextLookup=byLookup(nextPlan),baseLookup=byLookup(view);
  const nextRef=byRef(nextPlan),baseRef=byRef(view);
 
+ const deleteRef=async key=>{
+  const row=baseRef.get(key);
+  if(!row)throw refuse('catchup_conflict','ref '+key);
+  const prior=refItem(row).expect;
+  const live=await one(db,'SELECT * FROM personal_removal_ref WHERE lid=? AND event_key=?',[row.lid,row.eventKey]);
+  if(!live){counts.replay++;return;}
+  if(!eqContent(liveExpect(live,prior),prior))throw refuse('catchup_conflict','ref '+key);
+  await touch([['DELETE FROM personal_removal_ref WHERE lid=? AND event_key=?',[row.lid,row.eventKey]]],
+   [{table:'personal_removal_ref',key:{lid:row.lid,event_key:row.eventKey},expect:null,preimage:liveExpect(live,prior)}]);
+ };
+ const deleteLookup=async lid=>{
+  const row=baseLookup.get(lid);
+  if(!row)throw refuse('catchup_conflict','lookup '+lid);
+  const prior=lookupItem(row).expect;
+  const live=await one(db,'SELECT * FROM personal_removal_lookup WHERE lid=?',[lid]);
+  if(!live){counts.replay++;return;}
+  if(!eqContent(liveExpect(live,prior),prior))throw refuse('catchup_conflict','lookup '+lid);
+  await touch([['DELETE FROM personal_removal_lookup WHERE lid=? AND rev=?',[lid,Number(live.rev)]]],
+   [{table:'personal_removal_lookup',key:{lid},expect:null,preimage:liveExpect(live,prior)}]);
+ };
+
  const insertViewing=async key=>{
   const row=nextViewing.get(key);
   if(!row)throw refuse('catchup_conflict','viewing '+key);
@@ -291,6 +321,9 @@ export async function applyCatchUp(db,cutover,{at,onBatch}={}){
    [row.keyBasis,row.viewingId,row.watchedDate,row.viewings,row.viewingsCertain,row.ratingAtEntry,row.ratingsAtEntryJson,row.rewatch,row.rewatchRows,row.rewatchUnknownRows,row.identityLid,row.aliasesJson,row.changesJson,row.firstObservedAt,row.observedAt,row.page,at,row.filmId,row.viewingKey,Number(live.rev)]]],
    [{table:'personal_viewing',key:{film_id:row.filmId,viewing_key:row.viewingKey},expect:dropRev(want),preimage:liveExpect(live,prior)}]);
  }
+
+ for(const key of delta.detail.refs.removed)await deleteRef(key);
+ for(const lid of delta.detail.lookups.removed)await deleteLookup(lid);
 
  const insertLookup=async lid=>{
   const row=nextLookup.get(lid);
