@@ -25,6 +25,8 @@ Local measurement (SQLite, 202k pending `person_admitted` rows, one `present` ro
 - A `published_epg_show` statement near 12M rows read per call.
 - 503 on 19-20 December, before the Person activation, belong to the earlier D1 load family tracked in AIR-946.
 
+- The Person lane read (`src/person-enrichment-store.js`, kind `person_admitted`/`person_changed`, `ORDER BY armed_at`) and the admin settings counts over `state='pending'` can walk the same backlog while it exists. They were not among the top statements in the 3 h window, so they are not changed here; if they appear in D1 Analytics after the deploy they get their own card.
+
 ## Acceptance still open
 
 After deploy: no `enrichment_signal` statement of this size in D1 Analytics, no `published_epg_unavailable` or `d1_overloaded` over a window of at least one hour, and no 503 on the five routes. Until then the card stays open.
