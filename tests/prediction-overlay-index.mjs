@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {overlayIndex,saveMutable,PREDICTION_OVERLAY_PAGE,PREDICTION_OVERLAY_ROWS} from '../src/prediction-d1.js';
+import {overlayIndex,projectItems,saveMutable,PREDICTION_OVERLAY_PAGE,PREDICTION_OVERLAY_ROWS} from '../src/prediction-d1.js';
 import {MemoryBucket} from './memory-bucket.mjs';
 import {d1Standin} from './d1-standin.mjs';
 
@@ -122,6 +122,24 @@ for(const [fingerprints,pointers] of [[0,0],[PREDICTION_OVERLAY_PAGE-1,PREDICTIO
  db.sql(['prediction_domain_intent','prediction_run','prediction_lease','prediction_queue','prediction_lineage','prediction_pointer','prediction_fingerprint','prediction_profile','prediction_domain_cas','prediction_domain_authority'].map(name=>'DROP TABLE '+name+';').join(''));
  assert.equal(await overlayIndex({DB:db,BUCKET:bucket},index,moodFacet),index);
  await assert.rejects(overlayIndex({DB:db,BUCKET:bucket,PREDICTION_DB_REQUIRED:'on'},index,moodFacet),error=>error.code==='prediction_domain_unavailable');
+}
+
+// AIR-983: one request's chunked projection (the Finds loop) reads the prediction marker once; each later chunk costs exactly its fingerprint and pointer reads.
+{
+ const {db,env}=await start();
+ fill(db,{fingerprints:3,pointers:3});
+ let prepared=0;
+ const counting={...env,DB:new Proxy(env.DB,{get(target,prop){const value=Reflect.get(target,prop,target);if(prop==='prepare')return sql=>{prepared++;return value.call(target,sql);};return typeof value==='function'?value.bind(target):value;}})};
+ const shared={};let facts={};
+ prepared=0;facts=await projectItems(counting,[id(0)],facts,moodFacet,shared);const first=prepared;
+ prepared=0;facts=await projectItems(counting,[id(1)],facts,moodFacet,shared);facts=await projectItems(counting,[id(2)],facts,moodFacet,shared);
+ assert.ok(first>2,'the first chunk reads the marker and its rows: '+first);
+ assert.equal(prepared,4,'each later chunk costs its fingerprint and pointer read only: '+prepared);
+ assert.equal(projectItems.length,4,'the overlay seam still sees an arity of 4');
+ for(const n of [0,1,2])assert.ok(facts[id(n)]?.prediction,'the chunk '+n+' is projected');
+ // without a shared object each call still reads the marker (the default is unchanged)
+ prepared=0;await projectItems(counting,[id(0)],{},moodFacet);const alone=prepared;
+ assert.equal(alone,first,'a call without shared reads the marker itself');
 }
 
 console.log('prediction overlay index tests passed');
