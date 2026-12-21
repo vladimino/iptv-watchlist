@@ -1141,6 +1141,12 @@ export const FILES={
  "personal-diary-import.mjs": {
   "suite": "core"
  },
+ "personal-diary-cutover.mjs": {
+  "suite": "core"
+ },
+ "personal-diary-cutover-operator-bind.mjs": {
+  "suite": "core"
+ },
  "personal-diary-production.mjs": {
   "suite": "core"
  },
