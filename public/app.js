@@ -3359,6 +3359,8 @@ function catalogEnrichmentEpisodeHTML(event){
  const rows=[['Обработано единиц',num(counts.units)],['Обработок фильма',num(counts.filmSteps)],['Ошибки',num(counts.errors)]];
  // ADR 0268 addendum: the Person section exists only on a progress body with every counter proven; «записано», never «обновлено» (a committed write is not proven to differ from the stored row).
  const person=event.report==='progress'?personProgress(event.person):null;
+ // A Person-only hour (Film work proven zero) omits the Film rows; any non-zero or unknown Film counter keeps them.
+ if(person&&counts.units===0&&counts.filmSteps===0&&counts.errors===0&&counts.failedStatements===0)rows.length=0;
  if(person){rows.push(['Персоны: обработано записей',num(person.committed)],['Персоны: записано имён',num(person.namesWritten)],['Персоны: записано портретов',num(person.portraitsWritten)]);if(person.failed>0)rows.push(['Персоны: ошибок',num(person.failed)]);if(person.deferred>0)rows.push(['Персоны: отложено',num(person.deferred)]);}
  const notes=[event.report==='progress'
   ?`<p class="event-note">«Обработок фильма» — сумма шагов за завершённый час UTC, не число разных фильмов и не итог эпизода.</p>`

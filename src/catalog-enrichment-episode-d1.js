@@ -186,7 +186,7 @@ export function ticksHaveProgress(ticks){
   const c=stopOf(t.counts_json);
   if(whole(c?.units)>0||whole(c?.steps)>0||whole(c?.errors)>0||whole(c?.failedStatements)>0)return true;
   // ADR 0268 addendum (AIR-981 U4): a PROVEN committed Person unit is useful work. Attempts alone (guarded_out) and failed/deferred (counted only after a commit) add no other trigger.
-  if(whole(c?.personCommitted)>0)return true;
+  if(whole(c?.personCommitted)>0&&PERSON_SUM_KEYS.every(key=>whole(c[key])!==null))return true;
  }
  return false;
 }
@@ -412,7 +412,9 @@ export async function deliverEpisodes(env,{nowMs=Date.now(),limit=EPISODE_DELIVE
 // An hour of only idle zeros publishes nothing. No new column, scheduler or flag; the existing reconcile / drain delivery path calls this. Catch-up of missed completed hours is bounded per invocation by unpublished owed hours, not by how many hours already exist.
 // Reads: HOUR_TICKS_QUERY is a cheap distinct-hour + useful-work aggregate over the same attempt_gen range (no LIMIT, no finished_at window). Existence is bind-limited PK IN of ids derived from those hours (not NOT EXISTS / a journal scan). Full tick bodies are fetched only for the unpublished hours this invocation will mint.
 const HOUR_EPISODES_QUERY="SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE closed_through IS NULL UNION ALL SELECT lower_gen,closed_through,closed_at FROM catalog_enrichment_episode WHERE lower_gen=(SELECT MAX(lower_gen) FROM catalog_enrichment_episode WHERE closed_through IS NOT NULL)";
-const HOUR_TICKS_QUERY="SELECT substr(finished_at,1,4)||substr(finished_at,6,2)||substr(finished_at,9,2)||'t'||substr(finished_at,12,2) AS hour_key, MAX(CASE WHEN json_extract(counts_json,'$.units')>0 OR json_extract(counts_json,'$.steps')>0 OR json_extract(counts_json,'$.errors')>0 OR json_extract(counts_json,'$.failedStatements')>0 OR json_extract(counts_json,'$.personCommitted')>0 THEN 1 ELSE 0 END) AS useful FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') GROUP BY 1 ORDER BY 1";
+// A Person commit is useful work only when the tick carries the FULL integer key set (same proof as freezePersonHour), so an hour never publishes Film zeros without a Person section. json_type guards a string/real 'x'>0.
+const PERSON_USEFUL_SQL=PERSON_SUM_KEYS.map(k=>`json_type(counts_json,'$.${k}')='integer'`).join(' AND ')+" AND json_extract(counts_json,'$.personCommitted')>0";
+const HOUR_TICKS_QUERY="SELECT substr(finished_at,1,4)||substr(finished_at,6,2)||substr(finished_at,9,2)||'t'||substr(finished_at,12,2) AS hour_key, MAX(CASE WHEN json_extract(counts_json,'$.units')>0 OR json_extract(counts_json,'$.steps')>0 OR json_extract(counts_json,'$.errors')>0 OR json_extract(counts_json,'$.failedStatements')>0 OR ("+PERSON_USEFUL_SQL+") THEN 1 ELSE 0 END) AS useful FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') GROUP BY 1 ORDER BY 1";
 const HOUR_BODY_SQL=n=>"SELECT attempt_gen,state,counts_json,finished_at FROM catalog_enrichment_tick WHERE attempt_gen>=? AND (? IS NULL OR attempt_gen<=?) AND finished_at IS NOT NULL AND state IN ('finished','stopped') AND ("+Array.from({length:Math.max(1,n|0)},()=>'(finished_at>=? AND finished_at<?)').join(' OR ')+')';
 async function existingHourEventIds(handle,ids){
  const found=new Set();

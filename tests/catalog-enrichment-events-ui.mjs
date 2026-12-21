@@ -194,6 +194,12 @@ assert.equal(run(`eventToastDetail(${JSON.stringify(make())})`), 'обработ
   assert.match(out, /<dt>Персоны: записано портретов<\/dt><dd>1<\/dd>/);
   assert.doesNotMatch(out, /Персоны: ошибок|Персоны: отложено|обновлен|изменен/);
   assert.match(out, /не число изменённых Персон/);
+  assert.doesNotMatch(out, /<dt>Обработано единиц|<dt>Обработок фильма|<dt>Ошибки<\/dt>/, 'a Person-only hour omits the Film rows');
+  const mixed = html({...base, counts: {units: 2, filmSteps: 1, errors: 0, failedStatements: 0}, person});
+  assert.match(mixed, /<dt>Обработано единиц<\/dt><dd>2<\/dd>/);
+  assert.match(mixed, /<dt>Персоны: записано имён<\/dt>/);
+  assert.match(html({...base, counts: {units: null, filmSteps: 0, errors: 0, failedStatements: 0}, person}), /<dt>Обработано единиц<\/dt><dd>неизвестно<\/dd>/);
+  assert.match(html(base), /<dt>Обработано единиц<\/dt><dd>0<\/dd>/, 'Film-only keeps its rows');
   const bad = html({...base, person: {...person, failed: 2, deferred: 1}});
   assert.match(bad, /<dt>Персоны: ошибок<\/dt><dd>2<\/dd>/);
   assert.match(bad, /<dt>Персоны: отложено<\/dt><dd>1<\/dd>/);

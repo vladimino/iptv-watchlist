@@ -632,8 +632,22 @@ const throughTicks=(file,env,rows)=>{rows.forEach(([gen,counts,stop,state])=>tic
   assert.equal('person' in a,false);
   assert.equal(b.person.committed,2);
  }
+ // Malformed / partial Person keys are not useful work: SQL and JS agree, no Film-zero hour is published.
+ {
+  const file=migratedEpisodeD1();const env=run(file);setRun(file,1);await E.openAdmission(env,{now:NOW});
+  tick(file,2,{counts:{...film,...P({personCommitted:'x'})},end:T0+2*60000});
+  const partial={...film,personCommitted:2,personNamesWritten:2};
+  tick(file,3,{counts:partial,end:T0+HOUR+2*60000});
+  setRun(file,3);
+  const stats=await E.closeHourlyEpisodeProgress(env,{nowMs:T0+3*HOUR});
+  assert.equal(stats.taken,0);
+  assert.equal(events(file).length,0);
+  assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify(partial)}]),false);
+  assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({...film,...P({personCommitted:'x'})})}]),false);
+ }
  assert.equal(E.personSection(null),null);
  assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({personCommitted:0,personAttempted:2})}]),false);
- assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({personCommitted:1})}]),true);
+ assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({personCommitted:1})}]),false,'partial keys are not proven work');
+ assert.equal(E.ticksHaveProgress([{counts_json:JSON.stringify({personAttempted:1,personCommitted:1,personNamesWritten:1,personPortraitsWritten:0,personFailed:0,personDeferred:0})}]),true);
 }
 console.log('catalog-enrichment-episode-d1: ok, AIR-804 keep, AIR-805 bounded reads');
