@@ -188,7 +188,7 @@ assert.deepEqual([...seen].sort(),['active','bootstrapping','disabled','failing'
  assert.ok(state.some(text=>/SELECT part,COUNT\(\*\) n.*LIMIT/.test(text))&&state.some(text=>/ORDER BY COALESCE\(retry_at,''\),due_since LIMIT 1/.test(text)),'the shallow model queries are the exported ones');}
 // one footer read makes one Person read (no loop, no fan-out per person)
 {const t=setup(world({rows:due(40),persons:20,ticks:[{ageMs:5*MIN,person:T(-5*MIN)}]}));await t.footer();
- assert.equal(t.statements.filter(text=>/SELECT part,COUNT\(\*\) n/.test(text)).length,1);assert.equal(t.statements.filter(text=>/FROM catalog_enrichment_scope WHERE scope='person'/.test(text)).length,1);}
+ assert.equal(t.statements.filter(text=>/SELECT part,COUNT\(\*\) n/.test(text)).length,1);assert.equal(t.statements.filter(text=>/FROM catalog_enrichment_scope WHERE scope='person'/.test(text)).length,2,'the scope row: the short-circuit probe, then the model read');}
 
 // ---- 7. wording samples, compact vs detailed
 {const body={generatedAt:iso(T0),integrations:{aggregate:'attention',attentionCount:1,failedCount:0,sources:[

@@ -653,6 +653,9 @@ export const FILES={
  "person-enrichment-monitor.mjs": {
   "suite": "core"
  },
+ "person-enrichment-parity.mjs": {
+  "suite": "core"
+ },
  "person-enrichment-producer.mjs": {
   "suite": "core"
  },

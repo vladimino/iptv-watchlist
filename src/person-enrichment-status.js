@@ -15,7 +15,7 @@
 import {database} from './film-person-authority.js';
 
 export const CAP=10000;
-// Documented, tunable judgement thresholds (milliseconds). `stuck` needs due work + a free lease + no Person progress for STUCK_MS.
+// Documented, tunable judgement thresholds (milliseconds). `stuck` needs due work + a free lease + no Person progress for STUCK_MS AND the oldest waiting work (due row, signal, open bootstrap) older than STUCK_MS too; `stale` is the same with staleMs.
 export const THRESHOLDS=Object.freeze({activeMs:30*60*1000,staleMs:2*60*60*1000,stuckMs:6*60*60*1000});
 export const STATES=Object.freeze(['disabled','not_activated','bootstrapping','paused','waiting_film','active','idle','stale','stuck','failing','unknown']);
 const absent=error=>/no such table/i.test(String(error?.cause?.message||error?.message||error));
@@ -215,7 +215,7 @@ export function classify(facts,thresholds=THRESHOLDS){
   return result('waiting_film',lane.holdActive?'film_hold':'lease_held');
  }
  // work is due and the lease is free
- // The oldest evidence of waiting work: the oldest due row, the oldest pending signal and, for a running bootstrap, the scope row's `updated_at` (the last bootstrap page in production). A quiet Person lane that
+ // The oldest evidence of waiting work: the oldest due row, the oldest pending signal and, for an open bootstrap (`bootstrapState` not `done`, so `none` counts too), the scope row's `updated_at` (the last bootstrap page in production). A quiet Person lane that
  // just received work is NOT stuck: stuck/stale need BOTH the last success AND the oldest waiting work older than the threshold. No waiting evidence at all never claims stuck or stale.
  const waits=[h.oldestDueAt,sg.oldestAt,bootstrapOpen?facts.scope.updatedAt:null].map(ms).filter(t=>t!==null);
  const waitAge=waits.length?now-Math.min(...waits):null;
@@ -225,7 +225,7 @@ export function classify(facts,thresholds=THRESHOLDS){
   if(failingRows>0&&age>thresholds.activeMs&&waitAge!==null&&waitAge>thresholds.activeMs)return result('failing','retry_backoff');
   return result(bootstrapOpen?'bootstrapping':'active',age<=thresholds.activeMs?'progressing':age>thresholds.staleMs?'work_pending':'between_runs');
  }
- // No Person progress evidence (not read, or none ever): bound the wait by the OLDEST evidence of waiting work: the oldest due row, the oldest pending signal and, for a running bootstrap with nothing else, the scope row's own
+ // No Person progress evidence (not read, or none ever): bound the wait by the OLDEST evidence of waiting work: the oldest due row, the oldest pending signal and, for an open bootstrap (not `done`) with nothing else, the scope row's own
  // timestamp (the activation: its cursor writes do not move it). Older than the stuck threshold is `stuck` when the progress read was ok (no progress at all), `unknown` when it was not read.
  if(waitAge!==null&&waitAge>thresholds.stuckMs)return progressRead?result('stuck','no_person_progress'):unknown('progress_unread');
  return result(bootstrapOpen?'bootstrapping':'active','work_pending');
