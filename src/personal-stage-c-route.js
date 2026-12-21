@@ -403,7 +403,7 @@ async function readRated(db,sha){
  const rows=await many(db,'SELECT code,state,reason,rating,observed_at,name,year,historical_tmdb,tmdb,intended_tmdb,film_id,film_path,kind,proof_digest,chunk,registered_at,source_attempts,source_reason,enrichment_json,rev FROM personal_rated_candidate WHERE archive_sha256=? ORDER BY code',[sha]);
  const candidates={};
  for(const row of rows)candidates[row.code]=candidateDoc(row);
- const value={schemaVersion:1,archiveSha256:sha,generatedAt:archive.generated_at,candidates,checkpoint:{cursor:archive.checkpoint_cursor,stopped:parseJson(archive.checkpoint_stopped_json)}};
+ const value={schemaVersion:1,archiveSha256:sha,generatedAt:archive.generated_at,revision:Number(archive.revision),candidates,checkpoint:{cursor:archive.checkpoint_cursor,stopped:parseJson(archive.checkpoint_stopped_json)}};
  return {value,etag:await digest(JSON.stringify(value)+':'+archive.revision),revision:Number(archive.revision),rows};
 }
 async function writeRated(db,sha,previous,value,guards){
@@ -455,8 +455,8 @@ async function readIntent(db,sha,chunk){
 async function readReceipt(db,sha,chunk){
  const row=await one(db,'SELECT items_hash,committed_at,item_count,conflict_count FROM personal_import_receipt WHERE archive_sha256=? AND chunk_no=?',[sha,Number(chunk)]);
  if(!row)return {value:null,etag:null};
- const items=await many(db,'SELECT lid,state,outcome,film_id FROM personal_import_chunk_item WHERE archive_sha256=? AND chunk_no=? ORDER BY lid',[sha,Number(chunk)]);
- const value={schemaVersion:1,archiveSha256:sha,chunk:Number(chunk),itemsHash:row.items_hash,committedAt:row.committed_at,films:Number(row.item_count),conflicts:Number(row.conflict_count),entries:items.map(item=>({lid:item.lid,conflict:item.state==='conflict',filmId:item.film_id}))};
+ const items=await many(db,'SELECT lid,tmdb,state,outcome,film_id FROM personal_import_chunk_item WHERE archive_sha256=? AND chunk_no=? ORDER BY lid',[sha,Number(chunk)]);
+ const value={schemaVersion:1,archiveSha256:sha,chunk:Number(chunk),itemsHash:row.items_hash,committedAt:row.committed_at,films:Number(row.item_count),conflicts:Number(row.conflict_count),entries:items.map(item=>({lid:item.lid,conflict:item.state==='conflict',filmId:item.film_id,factKey:item.tmdb?'tmdb-'+item.tmdb:'lb-'+item.lid}))};
  return {value,etag:await digest(JSON.stringify(value))};
 }
 
@@ -479,9 +479,49 @@ async function readKey(db,key,admission){
  const rated=key.match(RATED);if(rated)return readRated(db,rated[1]);
  const intent=key.match(INTENT);if(intent)return readIntent(db,intent[1],intent[2]);
  const receipt=key.match(RECEIPT);if(receipt)return readReceipt(db,receipt[1],receipt[2]);
- if(key===MIGRATION_KEY||CHUNK_CANDIDATES.test(key))return readFrozen(db,key);
+ if(CHUNK_CANDIDATES.test(key))return readChunkCandidates(db,key);
+ if(key===MIGRATION_KEY)return readFrozen(db,key);
  if(admission)return readFrozen(db,key);
  throw failed('ratings_domain_unavailable');
+}
+
+async function candidatesTable(db){
+ try{await one(db,'SELECT items_hash FROM personal_import_chunk_candidates LIMIT 1');return true;}
+ catch(error){
+  if(/no such table/i.test(String(error?.message||error)))return false;
+  throw failed('ratings_domain_unavailable',error);
+ }
+}
+
+async function readChunkCandidates(db,key){
+ const match=key.match(/^letterboxd\/imports\/([0-9a-f]{64})\/chunks\/(\d{1,6})\.candidates\.json$/);
+ if(await candidatesTable(db)){
+  const row=await one(db,'SELECT body_json,items_hash FROM personal_import_chunk_candidates WHERE archive_sha256=? AND chunk_no=?',[match[1],Number(match[2])]);
+  if(row){
+   const value=parseJson(row.body_json);
+   return {value,etag:await digest(row.body_json)};
+  }
+ }
+ return readFrozen(db,key);
+}
+
+async function writeChunkCandidates(db,key,previousEtag,value,guards){
+ if(!(await candidatesTable(db)))throw failed('ratings_domain_unavailable');
+ const match=key.match(/^letterboxd\/imports\/([0-9a-f]{64})\/chunks\/(\d{1,6})\.candidates\.json$/);
+ const current=await readChunkCandidates(db,key);
+ if((current.etag??null)!==(previousEtag??null))return {saved:null,refused:true};
+ if(current.value)return {saved:null,refused:true};
+ if(!value||value.schemaVersion!==1||value.kind!=='candidates'||typeof value.itemsHash!=='string'||value.itemsHash.length!==64)throw failed('ratings_domain_unavailable');
+ const body=JSON.stringify(value);
+ if(body.length<1||body.length>1500000)throw failed('ratings_domain_unavailable');
+ const now=new Date().toISOString();
+ const statements=[['UPDATE ratings_domain_cas SET ok=CASE WHEN '+STAGE_OPEN+' THEN 1 ELSE 0 END WHERE id=1',[]],
+  ['INSERT INTO personal_import_chunk_candidates (archive_sha256,chunk_no,items_hash,body_json,committed_at) VALUES (?,?,?,?,?)',[match[1],Number(match[2]),value.itemsHash,body,iso24(value.committedAt)||now]]];
+ statements.push(...guards,[COMPAT_BUMP,[]]);
+ try{await fenced(db,statements);}
+ catch(error){if(error.code==='ratings_domain_fence')return {saved:null,refused:true};throw error;}
+ const stored=await readChunkCandidates(db,key);
+ return {saved:stored.etag?{etag:stored.etag}:null};
 }
 
 export async function readOwned(env,key,{admission=false}={}){
@@ -501,9 +541,10 @@ export async function observeOwned(env,key,{admission=false}={}){
 }
 
 function writable(key,admission){
- if(key===MIGRATION_KEY||CHUNK_CANDIDATES.test(key))return false;
+ if(key===MIGRATION_KEY)return false;
  if(INTENT.test(key)||RECEIPT.test(key))return false;
  if(key===MANIFEST_KEY)return false;
+ if(CHUNK_CANDIDATES.test(key))return true;
  return isStageCKey(key,admission);
 }
 
@@ -530,6 +571,8 @@ export async function putOwned(env,key,previousEtag,value,{extra=[],admission=fa
   result=await writeOrch(db,previous,value,allGuards);
  }else if(key===DIARY_KEY){
   result=await writeDiary(db,{etag:previousEtag},value,allGuards);
+ }else if(CHUNK_CANDIDATES.test(key)){
+  result=await writeChunkCandidates(db,key,previousEtag,value,allGuards);
  }else{
   const rated=key.match(RATED);
   if(!rated)return {handled:true,owned:true,saved:null,refused:true};
@@ -540,15 +583,21 @@ export async function putOwned(env,key,previousEtag,value,{extra=[],admission=fa
 
 export async function listAdmissionArchives(env,limit){
  const marker=await stageCMarker(env);
- if(marker.authority!=='d1')return {handled:false};
+ if(marker.authority==='legacy')return {handled:false};
+ if(marker.authority!=='d1')throw failed('ratings_domain_unavailable');
  const db=database(env);
  const rows=await many(db,'SELECT archive_sha256 FROM personal_rated_archive ORDER BY archive_sha256 LIMIT ?',[limit+1]);
  return {handled:true,shas:rows.map(row=>row.archive_sha256).slice(0,limit),truncated:rows.length>limit};
 }
 
+export function stageCManifestGuard(){
+ return ["UPDATE ratings_domain_cas SET ok=CASE WHEN EXISTS (SELECT 1 FROM personal_documents_manifest WHERE complete=1 AND schema_version=1) THEN 1 ELSE 0 END WHERE id=1",[]];
+}
+
 export async function executorFenceStatements(env,fence){
  const marker=await stageCMarker(env);
- if(marker.authority!=='d1')return null;
+ if(marker.authority==='legacy')return null;
+ if(marker.authority!=='d1')throw failed('ratings_domain_unavailable');
  if(!fence||fence.key!==EXECUTOR_KEY)return null;
  if(!(fence.etag===null||(typeof fence.etag==='string'&&fence.etag)))throw failed('ratings_domain_fence');
  const current=await readExecutor(database(env));

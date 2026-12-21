@@ -36,7 +36,7 @@ The [D1-native target architecture ADR 0237](../adr/0237-d1-native-target-archit
 
 [ADR 0240](../adr/0240-events-are-d1-owned-relational-facts.md) (Events as D1-owned relational facts, history imported before the new contract) is **Accepted** (Product Owner, 5 December 2026) as a target contract, not current behavior; its target-versus-actual diagram is in [persistence and migration](persistence-and-migration.md#events-actual-storage-versus-the-accepted-target-not-current-behavior).
 
-The Personal facts target is **Accepted** (design only) in [ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) (not current behavior); its actual-versus-target diagram is in [persistence and migration](persistence-and-migration.md#personal-facts-actual-storage-versus-the-accepted-target).
+[ADR 0246](../adr/0246-personal-facts-are-d1-native-relational-facts-by-film-id.md) is **Accepted**. After a Personal stage is open, that stage's relational rows are current behavior; present marker state is read live. The actual-versus-target diagram is in [persistence and migration](persistence-and-migration.md#personal-facts-actual-storage-versus-the-accepted-target).
 
 ## Authoring checklist for future tasks
 

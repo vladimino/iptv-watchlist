@@ -5,7 +5,15 @@ import fs from 'node:fs';
 import {world,sql,one,rows} from './personal-control-support.mjs';
 import * as PersonalStageC from '../src/personal-stage-c-route.js';
 import * as PersonalGuards from '../src/personal-guards.js';
-import {putOwned,readOwned,readRatingsRun} from '../src/ratings-d1.js';
+import vm from 'node:vm';
+import {webcrypto} from 'node:crypto';
+import {scoped} from '../scripts/bundle-scope.mjs';
+import {putOwned,readOwned,readRatingsRun,listAdmissionArchives} from '../src/ratings-d1.js';
+import * as RatingsD1 from '../src/ratings-d1.js';
+import * as LetterboxdAdmissionAuthority from '../src/letterboxd-admission-authority.js';
+import * as PersonalControl from '../src/personal-control.js';
+import * as PersonalStageA from '../src/personal-stage-a-route.js';
+import * as PersonalFacts from '../src/personal-facts.js';
 
 const WORKING=fs.readFileSync('migrations/staged/personal-sync-run-working.sql','utf8');
 const RUN_KEY='letterboxd/ratings/run.json';
@@ -140,6 +148,109 @@ function documentBody(file,key){
  assert.equal(saved.saved,null);
  assert.equal(saved.refused,true);
  assert.equal(documentBody(w.file,RUN_KEY),null);
+}
+
+const CANDIDATES_SQL=fs.readFileSync('migrations/staged/personal-import-chunk-candidates.sql','utf8');
+const SHA='a'.repeat(64);
+const MANIFEST_KEY='letterboxd/imports/documents-manifest.json';
+
+function admissionD1(file){
+ sql(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-12-21T00:00:00.000Z';");
+}
+
+function docsAdapter(){
+ const ctx=vm.createContext({RatingsD1,LetterboxdAdmissionAuthority,PersonalStageC,JSON,Object,Number,Promise,Error,Date,Map,Set,structuredClone,TextEncoder,Uint8Array,crypto:webcrypto});
+ vm.runInContext(scoped('src/letterboxd-admission-documents.js','LetterboxdAdmissionDocuments'),ctx);
+ return vm.runInContext('LetterboxdAdmissionDocuments',ctx);
+}
+
+// Held Stage C fails closed for archive listing and does not list frozen documents.
+{
+ const w=world({stageCState:'held'});
+ sql(w.file,WORKING);
+ sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/imports/"+SHA+"/rated-candidates.json',0,'{\"schemaVersion\":1}','abc','2026-12-21T00:00:00.000Z');");
+ globalThis.PersonalStageC=PersonalStageC;
+ let failed=null;
+ try{await listAdmissionArchives(w.env,10);}catch(error){failed=error;}
+ assert.equal(failed?.code,'ratings_domain_unavailable');
+}
+
+// Rated CAS writes I5b without a leftover frozen documents-manifest document.
+{
+ const w=world();
+ sql(w.file,WORKING);
+ admissionD1(w.file);
+ globalThis.PersonalStageC=PersonalStageC;
+ globalThis.RatingsD1=RatingsD1;
+ globalThis.LetterboxdAdmissionAuthority=LetterboxdAdmissionAuthority;
+ await PersonalControl.publishDocumentsManifest(w.env,{keys:[`letterboxd/imports/${'c'.repeat(64)}/rated-candidates.json`]});
+ assert.equal(documentBody(w.file,MANIFEST_KEY),null);
+ const Docs=docsAdapter();
+ const key=`letterboxd/imports/${SHA}/rated-candidates.json`;
+ const written=await Docs.casDocument(w.env,key,{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-12-21T03:30:00.000Z',revision:0,candidates:{},checkpoint:{cursor:null,stopped:null}},current=>{
+  const next=current||{schemaVersion:1,archiveSha256:SHA,generatedAt:'2026-12-21T03:30:00.000Z',revision:0,candidates:{},checkpoint:{cursor:null,stopped:null}};
+  next.candidates={Ab12:{state:'pending',observedAt:'2026-12-21T03:30:00.000Z',sourceAttempts:0,registeredAt:'2026-12-21T03:30:00.000Z'}};
+  return next;
+ });
+ assert.equal(written.changed,true,JSON.stringify(written));
+ assert.equal(one(w.file,"SELECT state FROM personal_rated_candidate WHERE archive_sha256='"+SHA+"' AND code='Ab12'").state,'pending');
+ assert.equal(documentBody(w.file,key),null);
+}
+
+// Candidates write fails closed without the staged table, then lands on the staged carrier.
+{
+ const w=world();
+ sql(w.file,WORKING);
+ admissionD1(w.file);
+ globalThis.PersonalStageC=PersonalStageC;
+ globalThis.RatingsD1=RatingsD1;
+ await PersonalControl.publishDocumentsManifest(w.env,{keys:[`letterboxd/imports/${'c'.repeat(64)}/rated-candidates.json`]});
+ const Docs=docsAdapter();
+ const key=`letterboxd/imports/${SHA}/chunks/0.candidates.json`;
+ const body={schemaVersion:1,kind:'candidates',archiveSha256:SHA,chunk:0,itemsHash:'b'.repeat(64),origin:{archiveSha256:SHA,generatedAt:'2026-12-21T03:30:00.000Z',generatedAtSource:'archive_name'},codes:['Ab12'],registered:['Ab12'],kept:[],committedAt:'2026-12-21T03:31:00.000Z'};
+ let missing=null;
+ try{await Docs.casDocument(w.env,key,null,()=>body);}catch(error){missing=error;}
+ assert.equal(missing?.code,'ratings_domain_unavailable');
+ sql(w.file,CANDIDATES_SQL);
+ const saved=await Docs.casDocument(w.env,key,null,()=>body);
+ assert.equal(saved.changed,true,JSON.stringify(saved));
+ assert.equal(one(w.file,"SELECT items_hash FROM personal_import_chunk_candidates WHERE archive_sha256='"+SHA+"' AND chunk_no=0").items_hash,'b'.repeat(64));
+ assert.equal(documentBody(w.file,key),null);
+ const read=await Docs.readDocument(w.env,key);
+ assert.equal(read.value.itemsHash,'b'.repeat(64));
+}
+
+// Live baseline commit after C writes I5b intent, item and receipt rows, not the fenced documents.
+{
+ const w=world();
+ sql(w.file,WORKING);
+ admissionD1(w.file);
+ sql(w.file,"INSERT INTO film_external_id VALUES ('film:a','tmdb','101',1,0,NULL),('film:a','letterboxd','lidA',1,0,NULL);");
+ globalThis.PersonalStageC=PersonalStageC;
+ globalThis.PersonalStageA=PersonalStageA;
+ globalThis.PersonalControl=PersonalControl;
+ globalThis.PersonalFacts=PersonalFacts;
+ globalThis.RatingsD1=RatingsD1;
+ globalThis.LetterboxdAdmissionAuthority=LetterboxdAdmissionAuthority;
+ await PersonalControl.publishDocumentsManifest(w.env,{keys:[`letterboxd/imports/${'c'.repeat(64)}/rated-candidates.json`]});
+ const ctx=vm.createContext({crypto:webcrypto,TextEncoder,console,Date,JSON,Map,Set,URL,PersonalStageC,PersonalStageA,PersonalControl,PersonalFacts,RatingsD1,LetterboxdAdmissionAuthority,LetterboxdAdmissionDocuments:docsAdapter()});
+ vm.runInContext(fs.readFileSync('src/letterboxd-facts.js','utf8')+';LetterboxdFacts',ctx);
+ const Facts=vm.runInContext('LetterboxdFacts',ctx);
+ const origin={archiveSha256:SHA,generatedAt:'2026-12-20T03:30:00.000Z',generatedAtSource:'archive_name'};
+ const items=[{lid:'lidA',tmdb:'101',facts:{rating:4,watched:true},effectiveOn:{}}];
+ const committed=await Facts.commitBaselineChunk(w.env,{origin,chunk:0,items});
+ assert.equal(committed.replay,false,JSON.stringify(committed));
+ assert.equal(one(w.file,"SELECT COUNT(*) AS n FROM personal_import_intent WHERE archive_sha256='"+SHA+"' AND chunk_no=0").n,1);
+ assert.equal(one(w.file,"SELECT state FROM personal_import_chunk_item WHERE archive_sha256='"+SHA+"' AND chunk_no=0 AND lid='lidA'").state,'applied');
+ assert.equal(one(w.file,"SELECT COUNT(*) AS n FROM personal_import_receipt WHERE archive_sha256='"+SHA+"' AND chunk_no=0").n,1);
+ assert.equal(documentBody(w.file,'letterboxd/imports/'+SHA+'/chunks/0.intent.json'),null);
+ assert.equal(documentBody(w.file,'letterboxd/imports/'+SHA+'/chunks/0.receipt.json'),null);
+ assert.equal(one(w.file,"SELECT value FROM personal_fact WHERE film_id='film:a' AND kind='rating'").value,4);
+ const replay=await Facts.commitBaselineChunk(w.env,{origin,chunk:0,items});
+ assert.equal(replay.replay,true);
+ const refused=await putOwned(w.env,'letterboxd/imports/'+SHA+'/chunks/0.intent.json',null,{schemaVersion:1},{admission:true});
+ assert.equal(refused.saved,null);
+ assert.equal(refused.refused,true);
 }
 
 console.log('personal-stage-c-route: ok');
