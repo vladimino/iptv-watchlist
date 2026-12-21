@@ -261,6 +261,12 @@ const runFor=(pkg=pkg0,plan=plan0)=>createImportRun(pkg,plan,{packageDigest:pkg.
  const gone=await planDiaryDelta(plan0,drop);
  assert.equal(gone.safeForCatchUp,false);
  assert.ok(gone.blockers.some(b=>b.table==='viewings'&&b.reason==='removed_since_baseline'));
+ const dropLookup=await next(docs=>{delete docs[DOCUMENT_KEYS.removalQueue].films.lidA;});
+ const dLookup=await planDiaryDelta(plan0,dropLookup);
+ assert.equal(dLookup.safeForCatchUp,true,JSON.stringify(dLookup.blockers));
+ assert.ok(dLookup.detail.lookups.removed.includes('lidA'));
+ assert.ok(dLookup.detail.refs.removed.some(k=>k.startsWith('lidA|')));
+ assert.ok(!dLookup.blockers.some(b=>b.table==='lookups'||b.table==='refs'));
  const promotedDocs=diaryDocs();
  promotedDocs[DOCUMENT_KEYS.diaryHistory].entries['viewing:1099'].identity={type:'letterboxd_lid',value:'lidA'};
  const claimsPlus=[...CLAIMS];

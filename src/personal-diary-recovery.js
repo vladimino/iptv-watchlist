@@ -16,8 +16,8 @@
 // emitted refs in planner order (`planLookup` keeps each lookup's document array, `importSections` groups by lid). Recovery therefore takes an
 // external overlapping order witness — a later freeze whose overlapping ref keys still follow those arrays — and reorders captured VALUES into
 // that order before packaging. Primary-key order is not the package order. Extra later keys in the witness are ignored. Captured keys missing
-// from the later freeze stay in the recovered baseline (appended in PK order after the overlapping sequence) so G2 delta can classify them as
-// removed rows; they do not refuse the commitment. Two or more refs on one lid without a witness is `recovery_ref_order_required`. A leftover
+// from the later freeze stay in the recovered baseline (appended in PK order after the overlapping sequence) so G2 catch-up can DELETE those
+// vanished imported lookups/refs; they do not refuse the commitment. Two or more refs on one lid without a witness is `recovery_ref_order_required`. A leftover
 // that cannot reconstruct the original document-array order of a ≥2-ref lid is `recovery_commitment_mismatch` against the accepted pin.
 import {canonicalJson,sectionDigest} from './personal-baseline.js';
 import {DOCUMENT_KEYS} from './personal-diary-freeze.js';

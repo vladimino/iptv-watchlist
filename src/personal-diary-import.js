@@ -556,7 +556,9 @@ function diffRows(base,next,keyOf){
 // (`verifyPlan`) except when a recovered consumer has already projected both sides onto imported columns. A plan is one
 // source of `base` (`planDiaryDelta`); rows recovered from the I4 tables are another. Pending/excluded are compared only
 // when they were recovered (`pendingRecovered`); I4 does not store them, so a recovered base records that honestly and
-// does not invent keys. `extra` is merged into the delta header (recovered commitment), never into the original path.
+// does not invent keys. Vanished imported lookups and refs are applied catch-up (fenced DELETE), not blockers.
+// Vanished imported viewings, control, cursor, pending and excluded keys still block. `extra` is merged into the
+// delta header (recovered commitment), never into the original path.
 export async function diaryDeltaFromSides(base,next,{basePlanDigest,pendingRecovered=true,excludedRecovered=true,extra}={}){
  const rows={
   viewings:diffRows(base.viewings,next.viewings,r=>r.filmId+'|'+r.viewingKey),
@@ -583,8 +585,9 @@ export async function diaryDeltaFromSides(base,next,{basePlanDigest,pendingRecov
  if(excludedRecovered)rows.excluded=diffRows(base.excluded||[],next.excluded||[],r=>r.key+'|'+r.reason);
  else rows.excluded={unchanged:0,added:[],changed:[],removed:[],unrecovered:true};
  const blockers=[];
+ const appliedRemovals=new Set(['lookups','refs']);
  for(const [name,d] of Object.entries(rows)){
-  if(d.removed.length)blockers.push({table:name,reason:'removed_since_baseline',keys:d.removed.slice(0,20)});
+  if(d.removed.length&&!appliedRemovals.has(name))blockers.push({table:name,reason:'removed_since_baseline',keys:d.removed.slice(0,20)});
  }
  const summary=Object.fromEntries(Object.entries(rows).map(([k,v])=>[k,{unchanged:v.unchanged,added:v.added.length,changed:v.changed.length,removed:v.removed.length,...(Array.isArray(v.promoted)?{promoted:v.promoted.length}:{}),...(v.unrecovered?{unrecovered:true}:{})}]));
  const delta={tool:'personal-diary-delta',version:1,readOnly:true,liveExecution:false,basePlanDigest,nextPlanDigest:next.digest,

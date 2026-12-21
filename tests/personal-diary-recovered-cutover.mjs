@@ -1,5 +1,5 @@
 // AIR-907: Stage B cutover from a RECOVERED base (the retained capture of imported I4 rows) instead of the lost AIR-906 plan and package.
-// Scratch SQLite on the real migration chain. Incomplete later overlap is leftover baseline for G2 delta, not a hasher refusal. No production call, no credential.
+// Scratch SQLite on the real migration chain. Incomplete later overlap is leftover baseline for G2 catch-up DELETE, not a hasher refusal. No production call, no credential.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,6 +18,7 @@ const T=(day,second=0)=>new Date(Date.UTC(2026,0,day,10,0,second)).toISOString()
 const AT='2026-12-21T01:00:00.000Z';
 const EVENT='events/items/1733400000000-run1.json';
 const EVENT_EARLY='events/items/1733300000000-run0.json';
+const EVENT_GONE='events/items/1733200000000-gone.json';
 const hex=ch=>ch.repeat(64);
 const sha256=b=>createHash('sha256').update(b).digest('hex');
 const code=async fn=>{try{await fn();}catch(e){return e.code||e.message;}return 'no_error';};
@@ -38,7 +39,7 @@ function diaryDocs({later=false}={}){
     lidA:{url:'https://letterboxd.com/film/film-a/',state:'pending',attempts:later?2:1,enqueuedAt:T(2),nextAttemptAt:T(4),lastAttemptAt:T(3),lastResult:'claimed',claim:{token:'tok1',at:T(3)},
      refs:[{eventKey:EVENT,sourceRunId:'run1',at:T(2),resolved:later},{eventKey:EVENT_EARLY,sourceRunId:'run0',at:T(2),resolved:later}]},
     lidB:{url:'https://letterboxd.com/film/film-b/',state:'rated',attempts:1,enqueuedAt:T(1),nextAttemptAt:null,lastAttemptAt:T(2),lastResult:'diary',rating:4,checkedAt:T(2),legacy:true,legacyLink:{done:true,at:T(2),matched:0},refs:[]},
-    ...(later?{lidC:{url:'https://letterboxd.com/film/film-c/',state:'pending',attempts:0,enqueuedAt:T(9),nextAttemptAt:T(9),lastAttemptAt:null,lastResult:null,refs:[{eventKey:'events/items/1733600000000-run3.json',sourceRunId:'run3',at:T(9),resolved:false}]}}:{}),
+    ...(later?{lidC:{url:'https://letterboxd.com/film/film-c/',state:'pending',attempts:0,enqueuedAt:T(9),nextAttemptAt:T(9),lastAttemptAt:null,lastResult:null,refs:[{eventKey:'events/items/1733600000000-run3.json',sourceRunId:'run3',at:T(9),resolved:false}]}}:{lidGone:{url:'https://letterboxd.com/film/film-gone/',state:'pending',attempts:0,enqueuedAt:T(1),nextAttemptAt:T(1),lastAttemptAt:null,lastResult:null,refs:[{eventKey:EVENT_GONE,sourceRunId:'run0',at:T(1),resolved:false}]}}),
    }},
  };
 }
@@ -46,6 +47,7 @@ const CLAIMS=[
  {film_id:'film:a',scheme:'letterboxd',value:'lidA',trusted:1,conflicting:0},
  {film_id:'film:b',scheme:'letterboxd',value:'lidB',trusted:1,conflicting:0},
  {film_id:'film:a',scheme:'letterboxd',value:'lidC',trusted:1,conflicting:0},
+ {film_id:'film:a',scheme:'letterboxd',value:'lidGone',trusted:1,conflicting:0},
 ];
 async function rawDiary({later=false,generation=7}={}){
  const documents=Object.entries(diaryDocs({later})).flatMap(([k,v])=>docRows(k,v,'r-'+k.slice(-12),80));
@@ -69,7 +71,7 @@ const FILMS=['film:a','film:b'];
 const scratch=()=>{
  const w=world({films:FILMS,stageA:true,stageB:false});
  sql(w.file,markerSql('B',{state:'closed',generation:1,flip:null}));
- sql(w.file,claimSql('film:a','letterboxd','lidA')+claimSql('film:a','letterboxd','lidC')+claimSql('film:b','letterboxd','lidB'));
+ sql(w.file,claimSql('film:a','letterboxd','lidA')+claimSql('film:a','letterboxd','lidC')+claimSql('film:a','letterboxd','lidGone')+claimSql('film:b','letterboxd','lidB'));
  return {...w,db:w.env.DB};
 };
 
@@ -131,6 +133,9 @@ assert.deepEqual(cutover.delta.detail.pending.added,[]);
 assert.ok(!JSON.stringify(cutover.delta.detail.pending).includes('viewing:1099')||cutover.delta.detail.pending.unrecovered,'pending keys are not invented');
 assert.ok(cutover.delta.detail.viewings.added.some(k=>k.endsWith('|viewing:1003')));
 assert.ok(cutover.delta.detail.viewings.added.some(k=>k.endsWith('|viewing:1099')),'a later-attributed viewing is added, not a guessed pending.promoted key');
+assert.ok(cutover.delta.detail.lookups.removed.includes('lidGone'),'23nq-style vanished imported lookup is applied, not a blocker');
+assert.ok(cutover.delta.detail.refs.removed.some(k=>k.startsWith('lidGone|')));
+assert.ok(cutover.delta.detail.lookups.added.includes('lidC'));
 assert.equal(originalCutover.delta.detail.pending.promoted?.some(k=>k.includes('viewing:1099')),true);
 assert.equal(cutover.delta.safeForCatchUp,true,JSON.stringify(cutover.delta.blockers));
 assert.equal((await plan()).plan.digest,cutover.plan.digest,'deterministic');
@@ -154,6 +159,8 @@ assert.equal(parity.ok,true,parity.mismatches.join(','));
 assert.equal(one(wCatch.file,"SELECT viewing_key FROM personal_viewing WHERE viewing_key='viewing:1003'").viewing_key,'viewing:1003');
 assert.equal(one(wCatch.file,"SELECT viewing_key FROM personal_viewing WHERE viewing_key='viewing:1099'").viewing_key,'viewing:1099');
 assert.equal(one(wCatch.file,"SELECT lid FROM personal_removal_lookup WHERE lid='lidC'").lid,'lidC');
+assert.equal(one(wCatch.file,"SELECT lid FROM personal_removal_lookup WHERE lid='lidGone'"),undefined,'vanished imported lookup is deleted');
+assert.equal(one(wCatch.file,"SELECT lid FROM personal_removal_ref WHERE lid='lidGone'"),undefined,'vanished imported sole ref is deleted');
 const flipped=await flipStageB(wCatch.db,cutover,{at:AT});
 assert.equal(flipped.outcome,'flipped');
 

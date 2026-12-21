@@ -15,6 +15,7 @@ import {world,sql,one,claimSql,markerSql} from './personal-facts-support.mjs';
 const T=(day,second=0)=>new Date(Date.UTC(2026,0,day,10,0,second)).toISOString();
 const AT='2026-12-21T01:00:00.000Z';
 const EVENT='events/items/1733400000000-run1.json';
+const EVENT_GONE='events/items/1733200000000-gone.json';
 const docRows=(key,value,etag='e1',size=4000)=>{const body=JSON.stringify(value);const out=[];for(let i=0,p=0;i<Math.max(body.length,1);i+=size,p++)out.push({key,part:p,body:body.slice(i,i+size),etag});return out;};
 const viewing=(over={})=>({key:over.key??'viewing:1001',keyBasis:over.keyBasis??'viewing_id',viewingId:over.viewingId??'1001',identity:{type:'letterboxd_lid',value:over.lid??'lidA'},aliases:[{type:'letterboxd_slug',value:over.slug??'film-a',firstObservedAt:T(1)}],watchedDate:over.watchedDate??'2026-11-02',viewings:over.viewings??1,viewingsCertain:true,ratingAtEntry:over.ratingAtEntry??3,ratingsAtEntry:[over.ratingAtEntry??3],rewatch:over.rewatch??false,firstObservedAt:T(1),observedAt:T(2),page:1,changes:[],...over});
 
@@ -31,7 +32,7 @@ function diaryDocs({later=false}={}){
    films:{
     lidA:{url:'https://letterboxd.com/film/film-a/',state:'pending',attempts:later?2:1,enqueuedAt:T(2),nextAttemptAt:T(4),lastAttemptAt:T(3),lastResult:'claimed',claim:{token:'tok1',at:T(3)},refs:[{eventKey:EVENT,sourceRunId:'run1',at:T(2),resolved:later}]},
     lidB:{url:'https://letterboxd.com/film/film-b/',state:'rated',attempts:1,enqueuedAt:T(1),nextAttemptAt:null,lastAttemptAt:T(2),lastResult:'diary',rating:4,checkedAt:T(2),legacy:true,legacyLink:{done:true,at:T(2),matched:0},refs:[]},
-    ...(later?{lidC:{url:'https://letterboxd.com/film/film-c/',state:'pending',attempts:0,enqueuedAt:T(9),nextAttemptAt:T(9),lastAttemptAt:null,lastResult:null,refs:[{eventKey:'events/items/1733600000000-run3.json',sourceRunId:'run3',at:T(9),resolved:false}]}}:{}),
+    ...(later?{lidC:{url:'https://letterboxd.com/film/film-c/',state:'pending',attempts:0,enqueuedAt:T(9),nextAttemptAt:T(9),lastAttemptAt:null,lastResult:null,refs:[{eventKey:'events/items/1733600000000-run3.json',sourceRunId:'run3',at:T(9),resolved:false}]}}:{lidGone:{url:'https://letterboxd.com/film/film-gone/',state:'pending',attempts:0,enqueuedAt:T(1),nextAttemptAt:T(1),lastAttemptAt:null,lastResult:null,refs:[{eventKey:EVENT_GONE,sourceRunId:'run0',at:T(1),resolved:false}]}}),
    }},
  };
 }
@@ -39,6 +40,7 @@ const CLAIMS=[
  {film_id:'film:a',scheme:'letterboxd',value:'lidA',trusted:1,conflicting:0},
  {film_id:'film:b',scheme:'letterboxd',value:'lidB',trusted:1,conflicting:0},
  {film_id:'film:a',scheme:'letterboxd',value:'lidC',trusted:1,conflicting:0},
+ {film_id:'film:a',scheme:'letterboxd',value:'lidGone',trusted:1,conflicting:0},
 ];
 async function rawDiary({later=false,generation=7}={}){
  const documents=Object.entries(diaryDocs({later})).flatMap(([k,v])=>docRows(k,v,'r-'+k.slice(-12),80));
@@ -62,7 +64,7 @@ const FILMS=['film:a','film:b'];
 const scratch=(opts={})=>{
  const w=world({films:FILMS,stageA:true,stageB:false,...opts});
  sql(w.file,markerSql('B',{state:'closed',generation:1,flip:null}));
- sql(w.file,claimSql('film:a','letterboxd','lidA')+claimSql('film:a','letterboxd','lidC')+claimSql('film:b','letterboxd','lidB'));
+ sql(w.file,claimSql('film:a','letterboxd','lidA')+claimSql('film:a','letterboxd','lidC')+claimSql('film:a','letterboxd','lidGone')+claimSql('film:b','letterboxd','lidB'));
  return {...w,db:w.env.DB};
 };
 
@@ -77,6 +79,8 @@ await assert.rejects(planDiaryCutover(base,next,{synthetic:true,approved}),e=>e.
 const {file,db}=scratch();
 const cutover=await planDiaryCutover(base,next,{synthetic:SYNTHETIC,approved});
 assert.equal(cutover.delta.safeForCatchUp,true,JSON.stringify(cutover.delta.blockers));
+assert.ok(cutover.delta.detail.lookups.removed.includes('lidGone'));
+assert.ok(cutover.delta.detail.refs.removed.some(k=>k.startsWith('lidGone|')));
 assert.ok(cutover.delta.detail.viewings.added.some(k=>k.endsWith('|viewing:1003')));
 assert.ok(cutover.delta.detail.pending.promoted?.some(k=>k.includes('viewing:1099')));
 const pkg=await buildImportPackage(base,{at:AT,manifestDigest:null});
@@ -117,7 +121,7 @@ assert.equal(await classifyAttempt(db,lostIntent),'unknown');
 
 const first=await applyCatchUp(db,verified,{at:AT,onBatch:batch=>batches.push(batch)});
 const intent=batches.find(batch=>batch.phase==='intent'&&batch.items?.length);
-assert.ok(intent.items.every(item=>item.table&&item.key&&item.expect&&Object.hasOwn(item,'preimage')));
+assert.ok(intent.items.every(item=>item.table&&item.key&&Object.hasOwn(item,'expect')&&Object.hasOwn(item,'preimage')));
 assert.ok(first.written>=1);
 const cursorBatch=batches.filter(batch=>batch.phase==='intent').at(-1);
 assert.equal(cursorBatch.items[0].table,'personal_diary_cursor');
@@ -129,6 +133,8 @@ assert.equal(parity.ok,true,parity.mismatches.join(','));
 assert.equal(one(file,"SELECT viewing_key FROM personal_viewing WHERE viewing_key='viewing:1003'").viewing_key,'viewing:1003');
 assert.equal(one(file,"SELECT viewing_key FROM personal_viewing WHERE viewing_key='viewing:1099'").viewing_key,'viewing:1099');
 assert.equal(one(file,"SELECT lid FROM personal_removal_lookup WHERE lid='lidC'").lid,'lidC');
+assert.equal(one(file,"SELECT lid FROM personal_removal_lookup WHERE lid='lidGone'"),undefined);
+assert.equal(one(file,"SELECT lid FROM personal_removal_ref WHERE lid='lidGone'"),undefined);
 assert.equal(Number(one(file,'SELECT COUNT(*) AS n FROM personal_fact').n),Number(factsBefore));
 assert.equal(one(file,"SELECT resume_page FROM personal_diary_cursor WHERE id=1").resume_page,4);
 
@@ -171,7 +177,7 @@ await applyCatchUp(cMoved.db,verified,{at:AT});
 await assert.rejects(flipStageB(cMoved.db,verified,{at:AT}),e=>e.code==='other_stage_moved');
 
 const absent=world({films:FILMS,stageA:true,stageB:false});
-sql(absent.file,claimSql('film:a','letterboxd','lidA')+claimSql('film:a','letterboxd','lidC')+claimSql('film:b','letterboxd','lidB'));
+sql(absent.file,claimSql('film:a','letterboxd','lidA')+claimSql('film:a','letterboxd','lidC')+claimSql('film:a','letterboxd','lidGone')+claimSql('film:b','letterboxd','lidB'));
 assert.ok((await (await createImportRun(pkg,base,{packageDigest:pkg.packageDigest})).runAll(absent.env.DB)).every(r=>r.outcome==='applied'));
 sql(absent.file,'UPDATE ratings_domain_authority SET generation=7 WHERE id=1');
 await applyCatchUp(absent.env.DB,verified,{at:AT});
