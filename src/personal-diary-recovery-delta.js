@@ -4,7 +4,8 @@
 //   1. the capture pins satisfy the preconditions and the two pin reads agree;
 //   2. every table's row-set digest equals the one the capture recorded;
 //   3. the rows reproduce the accepted AIR-906 package commitment (`recoverDiaryCommitment`) under the later freeze's overlapping document-array
-//      ref order, and the summary's own packageDigest, chunk and row counts equal that recomputation.
+//      ref order (extra later keys ignored; captured keys missing from the later freeze stay in the recovered baseline for G2 delta), and the
+//      summary's own packageDigest, chunk and row counts equal that recomputation.
 // Any failure is a typed refusal and nothing is compared. Only then is the delta planned by the SAME core as `planDiaryDelta` (`diaryDeltaFromSides`).
 //
 // Pending and excluded keys are not stored in I4. This consumer does not invent them: the recovered side records `pendingRecovered: false` /

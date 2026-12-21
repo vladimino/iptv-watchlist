@@ -1,5 +1,5 @@
 // AIR-907: Stage B cutover from a RECOVERED base (the retained capture of imported I4 rows) instead of the lost AIR-906 plan and package.
-// Scratch SQLite on the real migration chain. No production call, no credential.
+// Scratch SQLite on the real migration chain. Incomplete later overlap is leftover baseline for G2 delta, not a hasher refusal. No production call, no credential.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -101,6 +101,12 @@ const {baselineRows:_rows,...summary}=await recoverFromCapture(capture,accepted,
 assert.equal(summary.kind,'recovered_baseline_evidence');
 assert.equal(summary.packageDigest,pkg.packageDigest);
 assert.equal((await recoverFromCapture(capture,accepted,{refOrder:[...documentOrder,{lid:'lidZ',eventKey:'events/items/1733999999999-extra.json'}]})).packageDigest,pkg.packageDigest,'later extra keys in the witness are ignored');
+assert.equal((await recoverFromCapture(capture,accepted,{refOrder:next.refs})).packageDigest,pkg.packageDigest,'later extra keys in nextPlan.refs are ignored; overlapping captured refs keep document order');
+const laterMinusEarly=next.refs.filter(r=>r.eventKey!==EVENT_EARLY);
+assert.ok(laterMinusEarly.length<next.refs.length,'the freeze-C-shaped witness drops one captured ref');
+assert.equal((await recoverFromCapture(capture,accepted,{refOrder:laterMinusEarly})).packageDigest,pkg.packageDigest,'a captured key missing from the later freeze stays in the recovered baseline; leftover is PK-appended');
+assert.notEqual(await code(()=>recoverFromCapture(capture,accepted,{refOrder:laterMinusEarly})),'recovery_ref_order_incomplete');
+assert.equal(await code(()=>recoverFromCapture(capture,accepted,{refOrder:documentOrder.filter(r=>r.eventKey!==EVENT)})),'recovery_commitment_mismatch','dropping a non-last document-order ref of a ≥2-ref lid cannot reconstruct package order');
 assert.equal(summary.pendingRecovered,false);
 assert.equal(summary.excludedRecovered,false);
 assert.ok(summary.doesNotRecover.includes('pending keys'));
