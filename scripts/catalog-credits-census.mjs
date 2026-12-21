@@ -7,8 +7,8 @@
 // Typed absence and plan gaps are reported apart from "no plan yet" and "plan incomplete"; a result that cannot be trusted is `unknown`, never a guess.
 //
 // SAFE BY CONSTRUCTION. Nothing in `src/` imports this file (it is not bundled and no route, Workflow or scheduled path reaches it). The engine talks to a reader it is GIVEN; every statement it
-// issues is one pinned SELECT/WITH text (`assertReadOnly` refuses anything else before it leaves the process). The only reader delivered here opens a LOCAL sqlite replica read-only. There is NO
-// production reader in this delivery: a production run is a separate, operation-specific authorization that names the statement digest and the operator digest printed by `--status`.
+// issues is one pinned SELECT/WITH text (`assertReadOnly` refuses anything else before it leaves the process). The reader delivered here opens a LOCAL sqlite replica read-only. The production
+// reader is scripts/catalog-credits-census-production.mjs (dormant: merging it authorizes nothing). `--status` pins THIS file and THESE statements only; the production operator pins the adapter.
 //
 //   node scripts/catalog-credits-census.mjs --status                     the pinned statements, their digest and the operator digest (no database)
 //   node scripts/catalog-credits-census.mjs --sqlite FILE --estimate     the pre-read and the statement budget of a run (read-only)
@@ -425,7 +425,7 @@ export function parseArgs(argv){
 }
 export async function main(argv=process.argv.slice(2),write=text=>process.stdout.write(text)){
  const args=parseArgs(argv);
- if(args.mode==='status'){write(JSON.stringify({censusVersion:CENSUS_VERSION,operatorSha256:operatorSha256(),statementsDigest:statementsDigest(),statements:READ_STATEMENTS,production:'no production reader is delivered. The two digests pin THIS file and THESE statements only; they do not authorize or pin any production adapter, which needs its own operation-specific authorization and its own digest'},null,1)+'\n');return 0;}
+ if(args.mode==='status'){write(JSON.stringify({censusVersion:CENSUS_VERSION,operatorSha256:operatorSha256(),statementsDigest:statementsDigest(),statements:READ_STATEMENTS,production:'a production run uses scripts/catalog-credits-census-production.mjs. These two digests pin THIS file and THESE statements only; the production operator pins the adapter separately. Merging neither operator authorizes a live census.'},null,1)+'\n');return 0;}
  const read=sqliteReplicaReader(args.sqlite);
  if(args.mode==='estimate'){
   const pre=read(READ_STATEMENTS.pre)[0],hw=pre.high_water==null?'':String(pre.high_water);

@@ -254,7 +254,7 @@ flowchart TD
 
 ## Accepted target: EPG supplies availability and priority only ([ADR 0244](../adr/0244-universal-film-enrichment-lifecycle-and-receipt-measured-provenance-accounting.md), Accepted; not current behavior)
 
-The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), its credits input, the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 parity, each by its own owner-gated slice.
+The EPG Producer's Film metadata input (`filmFactsOf` `metadata` and `sync`), its credits input, the legacy `metadata_sync` stage and the R2 `metadata.json`, `titles.json` and `people.json` mirrors retire after C1 parity, each by its own owner-gated slice. The D8b credits census production reader is dormant ([AIR-817](https://trello.com/c/Rqg2B3EJ)); an `observed` run is not retirement, and the sanitized report must land on [AIR-897](https://trello.com/c/vdnOqIlv) before any credits-input retirement GO.
 
 ## Target: availability related to `film.id` at write, read by `film.id` ([ADR 0248](../adr/0248-availability-is-the-published-generation-related-to-film-id-at-write-and-read-by-film-id.md), Accepted; the inert E1a/E1b writers and the dormant E1c reader exist, parity and consumer cutovers are not implemented)
 
