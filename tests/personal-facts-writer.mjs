@@ -26,7 +26,7 @@ const W=(value,at,source,extra)=>obs(KEY,'watched',value,at,source,extra);
 // ---- A  the inert state ----
 {
  assert.ok(fs.existsSync(G1_FILE)&&STAGED_SQL.length>0,'the Personal schema is the I1+I4 section of the numbered G1 file');
- assert.deepEqual(migrationFiles().filter(name=>/personal/i.test(name)),[G1_BASENAME],'the numbered G1 file is the only Personal migration (the carriers are retired)');
+ assert.deepEqual(migrationFiles().filter(name=>/personal/i.test(name)),[G1_BASENAME,'0089_personal_sync_run_working.sql','0090_personal_import_chunk_candidates.sql'],'the numbered Personal migrations are G1 plus the Stage C carriers 0089 and 0090');
  assert.equal(fs.existsSync('migrations/staged/personal-facts-relational.sql'),false,'the staged carrier is retired');
  assert.equal(migrationHead(),Number(ACTIVE.at(-1).slice(0,4)),'the migration head is the active chain only');
  for(const table of ['personal_stage','personal_fact','personal_floor','personal_rating_history','personal_source_observation','personal_lineage','personal_reassignment','personal_reassignment_item','personal_displaced']){

@@ -665,7 +665,7 @@ const HOUR=3600000,MINUTE=60000;
   assert.ok(bundle.includes(name),'the bundle contains '+name);
  for(const name of ['personal-control-cutover','personal-control-import','personal-control-freeze'])
   assert.ok(!bundle.includes(name),'the bundle does not contain '+name);
- assert.deepEqual(fs.readdirSync('migrations').filter(name=>/personal/i.test(name)),['0073_personal_facts_g1_candidate.sql'],'the numbered G1 file is the only Personal migration; the staged carriers are retired');
+ assert.deepEqual(fs.readdirSync('migrations').filter(name=>/personal/i.test(name)).sort(),['0073_personal_facts_g1_candidate.sql','0089_personal_sync_run_working.sql','0090_personal_import_chunk_candidates.sql'],'the numbered Personal migrations are G1 plus the Stage C carriers 0089 and 0090');
 }
 
 console.log('personal-control: ok');
