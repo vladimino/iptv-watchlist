@@ -67,6 +67,13 @@ export async function stageCMarker(env){
  }
 }
 
+// ADR 0246 G5: a recorded Stage C flip retires ratings_document and the R2 control/registry/actual.json fallbacks.
+// `legacy` (no flip) keeps those paths; `d1` and `unavailable` do not.
+export async function stageCDocumentsRetired(env){
+ const marker=await stageCMarker(env);
+ return marker.authority!=='legacy';
+}
+
 function parseJson(text){
  if(text==null||text==='')return null;
  try{return JSON.parse(text);}catch(error){throw failed('ratings_domain_unavailable',error);}
@@ -460,16 +467,6 @@ async function readReceipt(db,sha,chunk){
  return {value,etag:await digest(JSON.stringify(value))};
 }
 
-async function readFrozen(db,key){
- const rows=await many(db,'SELECT part, body, etag FROM ratings_document WHERE key=? ORDER BY part',[key]);
- if(!rows.length)return {value:null,etag:null};
- const etag=rows[0].etag;
- if(rows.some((row,index)=>Number(row.part)!==index||row.etag!==etag))throw failed('ratings_domain_unavailable');
- const text=rows.map(row=>row.body).join('');
- if(await digest(text)!==etag)throw failed('ratings_domain_unavailable');
- try{return {value:JSON.parse(text),etag};}catch(error){throw failed('ratings_domain_unavailable',error);}
-}
-
 async function readKey(db,key,admission){
  if(key===RUN_KEY)return readRun(db);
  if(key===EXECUTOR_KEY)return readExecutor(db);
@@ -480,8 +477,8 @@ async function readKey(db,key,admission){
  const intent=key.match(INTENT);if(intent)return readIntent(db,intent[1],intent[2]);
  const receipt=key.match(RECEIPT);if(receipt)return readReceipt(db,receipt[1],receipt[2]);
  if(CHUNK_CANDIDATES.test(key))return readChunkCandidates(db,key);
- if(key===MIGRATION_KEY)return readFrozen(db,key);
- if(admission)return readFrozen(db,key);
+ if(key===MIGRATION_KEY)return {value:null,etag:null};
+ if(admission)throw failed('ratings_domain_unavailable');
  throw failed('ratings_domain_unavailable');
 }
 
@@ -495,14 +492,11 @@ async function candidatesTable(db){
 
 async function readChunkCandidates(db,key){
  const match=key.match(/^letterboxd\/imports\/([0-9a-f]{64})\/chunks\/(\d{1,6})\.candidates\.json$/);
- if(await candidatesTable(db)){
-  const row=await one(db,'SELECT body_json,items_hash FROM personal_import_chunk_candidates WHERE archive_sha256=? AND chunk_no=?',[match[1],Number(match[2])]);
-  if(row){
-   const value=parseJson(row.body_json);
-   return {value,etag:await digest(row.body_json)};
-  }
- }
- return readFrozen(db,key);
+ if(!(await candidatesTable(db)))return {value:null,etag:null};
+ const row=await one(db,'SELECT body_json,items_hash FROM personal_import_chunk_candidates WHERE archive_sha256=? AND chunk_no=?',[match[1],Number(match[2])]);
+ if(!row)return {value:null,etag:null};
+ const value=parseJson(row.body_json);
+ return {value,etag:await digest(row.body_json)};
 }
 
 async function writeChunkCandidates(db,key,previousEtag,value,guards){

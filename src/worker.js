@@ -1753,6 +1753,8 @@ function withRemovalRatings(event,ratings,observedAt){
 async function enrichRecentRemovalRatings(env,ratings,observedAt){
  const source=ratings instanceof Map?Object.fromEntries(ratings):ratings||{};
  if(!Object.values(source).some(value=>confirmedHalfStar(value)!=null))return;
+ // ADR 0246 G5: after a recorded Stage C flip, Personal no longer patches ratings onto Events. Events remain an independent authority.
+ if(typeof PersonalStageC!=='undefined'&&typeof PersonalStageC.stageCDocumentsRetired==='function'&&await PersonalStageC.stageCDocumentsRetired(env))return;
  // AIR-720: a best-effort mutation with no durable witness. `d1` runs the delivered recent-window form against the D1 feed (each Event one checked revision); an unreadable marker does nothing (the next
  // ratings step finds the Event still unrated); `legacy` is the R2 scan below, whose writes take the fresh precheck.
  const route=await eventsRoute(env);
@@ -2469,10 +2471,11 @@ async function persistScan(env,run,report){
 // `LetterboxdFacts.confirmedFilmRating` the removal queue uses, ADR 0077): no Diary, no Letterboxd request, no wait, no lookup, and the EPG
 // publication never depends on it. At most REMOVAL_PUBLICATION_PROBES films are probed (one record read each, after one read of the link
 // index and the films-list floor); a film not probed or without a confirmed rating stays unrated, and a failed read leaves the event exactly as
-// it was. A null or absent rating is never read as "watched". A later rating still arrives through `settleRemovalRefs` on the same key.
+// it was. A null or absent rating is never read as "watched". Before a recorded Stage C flip a later rating still arrives through `settleRemovalRefs` on the same key; after that flip Personal does not copy ratings onto Events.
 const REMOVAL_PUBLICATION_PROBES=25;
 async function storedRemovalRatings(env,event){
  if(event?.type!=='watchlist'||!Array.isArray(event.removed)||typeof LetterboxdFacts==='undefined')return {event,probed:0,rated:0};
+ if(typeof PersonalStageC!=='undefined'&&typeof PersonalStageC.stageCDocumentsRetired==='function'&&await PersonalStageC.stageCDocumentsRetired(env))return {event,probed:0,rated:0};
  const ids=[...new Set(event.removed.filter(film=>film&&!removalRating(film)).map(film=>String(film.id??'')).filter(Boolean))].slice(0,REMOVAL_PUBLICATION_PROBES);
  if(!ids.length)return {event,probed:0,rated:0};
  try{

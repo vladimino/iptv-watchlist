@@ -152,9 +152,40 @@ function documentBody(file,key){
  assert.equal(documentBody(w.file,RUN_KEY),null);
 }
 
+// G5: a recorded C flip with no Worker route does not read a planted frozen C document.
+{
+ const w=world();
+ delete globalThis.PersonalStageC;
+ sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+RUN_KEY+"',0,'{\"runId\":\"frozen\"}','abc','2026-12-21T00:00:00.000Z');");
+ let failed=null;
+ try{await readOwned(w.env,RUN_KEY);}catch(error){failed=error;}
+ assert.equal(failed?.code,'ratings_domain_unavailable');
+ assert.equal(documentBody(w.file,RUN_KEY),'{"runId":"frozen"}');
+}
+
 const CANDIDATES_SQL=fs.readFileSync('migrations/staged/personal-import-chunk-candidates.sql','utf8');
 const SHA='a'.repeat(64);
 const MANIFEST_KEY='letterboxd/imports/documents-manifest.json';
+
+// G5: C open does not serve migration.json or leftover admission keys from ratings_document.
+{
+ const w=world();
+ sql(w.file,WORKING);
+ sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/ratings/migration.json',0,'{\"dead\":true}','abc','2026-12-21T00:00:00.000Z');");
+ sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/imports/"+SHA+"/chunks/0.intent.json',0,'{\"dead\":true}','abc','2026-12-21T00:00:00.000Z');");
+ sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('letterboxd/imports/"+SHA+"/chunks/0.candidates.json',0,'{\"dead\":true}','abc','2026-12-21T00:00:00.000Z');");
+ sql(w.file,"INSERT INTO ratings_document (key,part,body,etag,updated_at) VALUES ('"+RUN_KEY+"',0,'{\"runId\":\"frozen\"}','abc','2026-12-21T00:00:00.000Z');");
+ globalThis.PersonalStageC=PersonalStageC;
+ const migration=await readOwned(w.env,'letterboxd/ratings/migration.json');
+ assert.equal(migration.value,null);
+ assert.equal(await PersonalStageC.stageCDocumentsRetired(w.env),true);
+ const leftover=await readOwned(w.env,'letterboxd/imports/'+SHA+'/chunks/0.intent.json',{admission:true});
+ assert.equal(leftover.value,null);
+ const frozenRun=await readOwned(w.env,RUN_KEY);
+ assert.equal(frozenRun.value,null);
+ const frozenCandidates=await readOwned(w.env,'letterboxd/imports/'+SHA+'/chunks/0.candidates.json',{admission:true});
+ assert.equal(frozenCandidates.value,null);
+}
 
 function admissionD1(file){
  sql(file,"UPDATE letterboxd_admission_authority SET mode='closed',generation=1;UPDATE letterboxd_admission_authority SET mode='d1',generation=2,activated_at='2026-12-21T00:00:00.000Z';");

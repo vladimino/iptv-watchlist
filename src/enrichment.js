@@ -477,7 +477,14 @@ function parsePersonalRating(html,filmUrl,username){
  }
  return null;
 }
-async function saveActualMirror(env,key,body){if(typeof RatingsD1!=='undefined'&&await RatingsD1.ratingsReady(env))return;await saveJSON(env,key,body);}
+async function actualJsonRetired(env){
+ if(typeof PersonalStageC!=='undefined'&&typeof PersonalStageC.stageCDocumentsRetired==='function')return PersonalStageC.stageCDocumentsRetired(env);
+ return typeof RatingsD1!=='undefined'&&await RatingsD1.ratingsReady(env);
+}
+async function eventRatingPatchesRetired(env){
+ return typeof PersonalStageC!=='undefined'&&typeof PersonalStageC.stageCDocumentsRetired==='function'&&await PersonalStageC.stageCDocumentsRetired(env);
+}
+async function saveActualMirror(env,key,body){if(await actualJsonRetired(env))return;await saveJSON(env,key,body);}
 async function refreshPersonalRating(env,film){
  const id=String(film.id),match=String(film.url||'').match(/^https:\/\/letterboxd\.com\/film\/([a-z0-9-]+)\/$/);if(!/^[a-zA-Z0-9_-]{1,80}$/.test(id)||!match)throw new Error('Invalid Letterboxd film identity');
  const username=sourceConfig(env).letterboxdUsername,sourceUrl=`https://letterboxd.com/${username}/film/${match[1]}/`,requestedAt=new Date().toISOString();let response;
@@ -768,6 +775,8 @@ async function settleRemovalRefs(env,{ids=null,limit=20,now=Date.now(),checkedBe
  }
  work.sort((a,b)=>a.checkedAt<b.checkedAt?-1:a.checkedAt>b.checkedAt?1:a.id<b.id?-1:a.id>b.id?1:a.eventKey<b.eventKey?-1:a.eventKey>b.eventKey?1:0);
  summary.left=Math.max(0,work.length-limit);
+ // ADR 0246 G5: after a recorded Stage C flip, Personal does not copy ratings onto Events (D1 settleRemovalRefD1 or R2 withRemovalRatings/writeEvent).
+ if(await eventRatingPatchesRetired(env))return summary;
  // AIR-393: the references this call is about to settle are handed to the caller first, so a kill after a settlement can still be recovered from a stored intent.
  if(onPlan&&work.length)await onPlan(work.slice(0,limit).map(item=>({id:item.id,eventKey:item.eventKey,rating:item.rating})));
  // AIR-720: the route of this settlement pass from the single marker. `d1` resolves each reference through the delivered D1 form (alias or deterministic key -> canonical Event -> one checked revision); an
@@ -840,7 +849,7 @@ async function freezeDiagnosticSnapshot(env){
  const [programme,index,profile]=await Promise.all([loadJSON(env,'programme.json'),readViewIndex(env),loadJSON(env,profileKey)]);
  if(!programme?.films?.length)return {error:'No programme snapshot'};
  const unique=eligibleEnrichmentFilms(programme),states=await Promise.all(unique.map(f=>readFilmState(env,f.id)));
- const actuals=await Promise.all(unique.map(f=>loadJSON(env,filmKey(f.id)+'actual.json')));
+ const actuals=(await actualJsonRetired(env))?unique.map(()=>null):await Promise.all(unique.map(f=>loadJSON(env,filmKey(f.id)+'actual.json')));
  const films=[];
  for(let i=0;i<unique.length;i++){
   const film=unique[i];

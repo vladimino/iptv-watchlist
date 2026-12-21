@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import {makeBucket,makeClock,makeNetwork,loadContext,baseEnv,migrated,QUEUE,SEPARATE,H,DAY,eventKeyOf,plain,g} from './ratings-harness.mjs';
+import {world} from './personal-control-support.mjs';
+import * as PersonalStageC from '../src/personal-stage-c-route.js';
 
 // AIR-379: a watchlist event that reports removals carries the confirmed ratings the fact store already holds at its first display. The commit
 // reads stored facts only (no Diary, no Letterboxd request, no wait), a rating that arrives later enriches the SAME event key and time through
@@ -179,6 +181,30 @@ const rate=(Facts,env,id,rating,observedAt)=>Facts.recordFilmFacts(env,id,{watch
  migrated(second.bucket,{films:{'1Vuo':{url:'https://letterboxd.com/film/fixture/',state:'pending',attempts:0,enqueuedAt:scanAt,nextAttemptAt:scanAt,lastAttemptAt:null,lastResult:null,claim:null,refs:[{eventKey:key,sourceRunId:'run-fixture',at:scanAt,resolved:false}]}}});
  await g(second.ctx,'resolveDueRemovalFacts')(second.env,T0+DAY);
  assert.equal(ratingOf(second.bucket.value(key),'1Vuo'),3.5,'the late settlement reaches the same event');
+}
+
+// ADR 0246 G5: a recorded Stage C flip gates both the D1 and R2 branches of settleRemovalRefs; the Event is not mutated.
+{
+ const w=world();
+ assert.equal(await PersonalStageC.stageCDocumentsRetired(w.env),true);
+ const {clock,FakeDate,crypto}=makeClock(T0),net=makeNetwork(),bucket=makeBucket();
+ let d1Settles=0;
+ const ctx=loadContext({net,clock,FakeDate,crypto,extra:{
+  PersonalStageC,
+  EventReferenceD1:{settleRemovalRefD1:async()=>{d1Settles++;throw new Error('C-open settle must not call settleRemovalRefD1');}},
+ }});
+ const env=baseEnv(bucket,{...SEPARATE,DB:w.env.DB});
+ migrated(bucket,{films:{later:{url:'https://letterboxd.com/film/later/',state:'rated',rating:3.5,checkedAt:at(T0),attempts:1,enqueuedAt:at(T0),lastAttemptAt:null,lastResult:'saved',claim:null,refs:[{eventKey:KEY,sourceRunId:'run-1',at:EVENT_AT,resolved:false}]}}});
+ await ctx.writeEvent(env,watchlistEvent([{id:'later',title:'Later',year:2018}]));
+ const before=JSON.stringify(stored(bucket));
+ const eventWrites=bucket.writes().filter(item=>item.key.startsWith('events/items/')).length;
+ const summary=await g(ctx,'settleRemovalRefs')(env,{});
+ assert.deepEqual(plain(summary),{written:0,resolved:0,waiting:0,mismatched:0,left:0});
+ assert.equal(d1Settles,0,'the D1 settle branch is not entered');
+ assert.equal(JSON.stringify(stored(bucket)),before,'the stored Event is unchanged');
+ assert.equal(ratingOf(stored(bucket),'later'),undefined);
+ assert.equal(bucket.writes().filter(item=>item.key.startsWith('events/items/')).length,eventWrites,'the R2 writeEvent branch is not entered');
+ assert.equal(bucket.value(QUEUE).films.later.refs[0].resolved,false);
 }
 
 console.log('Watchlist event ratings: stored ratings at the first display, late rating on the same key, replay, stored rating wins, failed read, bounded probe, broken shapes and a listing that looks nothing up and the 10 November production shape passed');
