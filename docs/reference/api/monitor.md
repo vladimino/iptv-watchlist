@@ -153,12 +153,12 @@ With the hourly cron an actionable alert follows publication by about 2 to 3 hou
 
 | Fact | Meaning |
 | --- | --- |
-| `active: false`, `readable: true` | The schema is proven **absent** (migration `0057` not applied): the feature is inert, nothing is counted. |
+| `active: false`, `readable: true` | The schema is proven **absent** (0057 never applied, or 0087 dropped the objects: complete absence is `absent`, not `invalid`): the leftover index is gone, nothing is counted. That is not a proof of zero owed work on KEEP carriers. |
 | `active: true`, `readable: true` | The index is installed. `head.seq` is the highest published `seq` (0 when empty) and `head.publishedAt` its time. `pending.known` is the sum of the carriers that could be read, `pending.byCarrier` the count of each and `pending.oldestAt` the oldest owed event. Zero is a real zero for those carriers only. |
 | `active: true`, `readable: false`, `reason: event_publication_head_unreadable` | The schema was proven installed but the head row could not be read (or is malformed). Nothing is counted; this is neither absent nor zero. |
 | `pending.unknown` lists a carrier | Its count could not be read this hour or its aggregate was malformed (a missing count is never a zero). No number is invented for it, so `pending.known` is a lower bound. |
 | `partial: true`, `uncounted` | Always while the index is installed: parked events that live in a run record or an R2 checkpoint (`run_record_events`, `started_mark`, `catalog_posters`, `taste_profile`, `discovery_outbox_and_ledgers`) are **not** counted, so `known` is a known lower bound, never a claim that nothing is owed. |
 | `active: null`, `readable: false`, `reason` | The schema was **not proven**: D1 or the probe failed or the schema is mis-shaped (`event_publication_no_database`, `event_publication_schema_unreadable`, `event_publication_schema_invalid`, `event_publication_unreadable`). Typed degraded visibility, not an alert; never read as «absent». |
 
-`admission` is always `off` after AIR-799: leftover `EVENTS_PUBLICATION` (including `on` and invalid grammar) admits nothing. The fact still shows the leftover `event_publication` index for owner disposition; it says nothing about whether the binding should be removed.
+`admission` is always `off` after AIR-799: leftover `EVENTS_PUBLICATION` (including `on` and invalid grammar) admits nothing. After 0087 (20 Dec 2026) the leftover `event_publication` index is gone, so the fact reports complete absence (`active: false`); it says nothing about whether a Cloudflare binding should be removed (that binding was already absent at the AIR-800 L0).
 The monitor never retries, resets a lease or repairs data. A synthetic test message needs its own approval.
