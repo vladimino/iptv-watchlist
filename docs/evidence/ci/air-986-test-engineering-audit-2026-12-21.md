@@ -24,7 +24,7 @@
 
 ### 2.2 Distribution is flat
 
-Mean over three runs, 1045 files, total 6258 s of summed time (mean per run):
+Mean over three runs, about 1045 files per run (one run listed 1041), total 6258 s of summed time (mean per run):
 
 | Slice | Summed seconds | Share |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ The core definition (`CORE_REASON`) already excludes wall-clock, percentile late
 
 Summed wait in this list is under 20 s of file time, so the **saving is small; the value is flake removal** (the margins above are thin on a contended runner). Where tests already inject `sleep`, the pattern is proven (retention, diagnostics, harness pacing).
 
-**Setup rebuilt per test (the large finding).** `migrated()` replays the 94 migration files (3.0 MB database) through the sqlite3 CLI on **every call**: measured 1.53 s locally, against 1 ms to copy the resulting file. There are 949 `migrated(`/`flowWorld(` call sites in 320 test files (top callers 15 to 24 each), and 276 more files carry their own migration-reading helper. Applied naively, 949 calls x 1.5 s is about 1400 s of direct time, i.e. about a fifth of the 6258 s summed time (**Estimate**, direct time scaled to contended CI time is uncertain). A smaller second item: 65 files call `loadBundle`/`dist/server`, and each runs `build.mjs` (about 1 s locally) on its own.
+**Setup rebuilt per test (the large finding).** `migrated()` replays the 91 numbered migration files (`NNNN_*.sql`) (3.0 MB database) through the sqlite3 CLI on **every call**: measured 1.53 s locally in the audit and 7.8 s in the independent review (machine-dependent), against 1 to 3 ms to copy the resulting file. There are 949 `migrated(`/`flowWorld(` call sites in 320 test files (top callers 15 to 24 each), and 276 more files carry their own migration-reading helper. Applied naively, 949 calls x 1.5 s is about 1400 s of direct time, i.e. about a fifth of the 6258 s summed time (**Estimate**, direct time scaled to contended CI time is uncertain). A smaller second item: 65 files call `loadBundle`/`dist/server`, and each runs `build.mjs` (about 1 s locally) on its own.
 
 ## 5. (c) Proposed follow-up cards (not registered)
 
