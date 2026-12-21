@@ -2572,6 +2572,51 @@ function producerIntegration(view){
   recoveredSources:readable?count(facts?.settlement?.recoveredSources):null,recoveredFilms:readable?count(facts?.settlement?.recoveredFilms):null,unannounced:readable?count(facts?.settlement?.unannounced):null,unannouncedOlder:readable?count(facts?.settlement?.unannouncedOlder):null,
   reason,nextAttemptAt:reason&&status==='failed'?integrationTime(chain?.nextAttemptAt):null,noProgressHours:status==='stalled'&&Number.isFinite(verdict?.facts?.noProgressHours)?verdict.facts.noProgressHours:null};
 }
+// AIR-981 U2. «Обогащение персон»: ONE row of the footer for Person Enrichment, a SEPARATE source (never folded into the resolver or the Producer row). Nothing is judged here: the verdict is the shared
+// read model's `state` (src/person-enrichment-status.js, the same one Events and the Monitor use) mapped to the footer vocabulary. `view` is {status, tickProgressAt} or null (the read could not be made).
+//   model state          footer state / code                  reading
+//   not_activated        off      / person_not_activated      production default (the person scope row is absent): calm, not an error
+//   disabled             off      / person_disabled           an owner switch
+//   paused               waiting  / person_paused             the shared Catalog Enrichment control is paused/inactive (a decision, not a fault)
+//   bootstrapping        running  / person_bootstrapping      the first walk over the existing Persons
+//   active/progressing   running  / person_active             recent Person progress under the drain
+//   active (otherwise)   waiting  / person_between_runs       due work, the next drain run takes it
+//   waiting_film         waiting  / person_waiting_film       a Film lease or hold owns the lane: an honest wait, never a failure
+//   idle                 healthy  / person_idle               no due work (never required to be exhausted: backlog and coverage are shown, not judged)
+//   idle/backoff_wait    waiting  / person_backoff_wait       every remaining unit is backed off
+//   stale                degraded / person_stale              due work and no Person progress for 2 h (needs attention, not a hard stop)
+//   stuck                degraded / person_stuck              due work and no Person progress for 6 h
+//   failing              degraded / person_failing            only backed-off units after failures
+//   unknown              unknown  / person_progress_unread | person_unreadable   never green; the reason is typed
+// `failed` (red) is reserved for hard stops, as for the other rows. A count is a whole number or null (shown as «нет данных», never 0). The cursor, run ids and the raw reason code never leave this function.
+const PERSON_STATE_MAP={not_activated:['off','person_not_activated'],disabled:['off','person_disabled'],paused:['waiting','person_paused'],bootstrapping:['running','person_bootstrapping'],active:['waiting','person_between_runs'],waiting_film:['waiting','person_waiting_film'],idle:['healthy','person_idle'],stale:['degraded','person_stale'],stuck:['degraded','person_stuck'],failing:['degraded','person_failing']};
+function personIntegration(view,now=Date.now()){
+ const status=view?.status&&typeof view.status==='object'?view.status:null;
+ const count=value=>Number.isInteger(value)&&value>=0?value:null;
+ const time=value=>{const at=integrationTime(value);return at&&Date.parse(at)<=now+5000?at:null;};
+ const empty={status:'unreadable',names:{backlog:null,failing:null,complete:null},portraits:{backlog:null,failing:null,present:null},lowerBound:false,inboxPending:null,nextRetryAt:null,oldestDueAt:null,bootstrap:null,progressAt:null};
+ const entry=(state,code,extra={})=>({...integrationEntry('person_enrichment','capability',state,code,extra.progressAt??null,null),...empty,...extra});
+ if(!status||typeof status.state!=='string')return entry('unknown','person_unreadable');
+ let mapped=PERSON_STATE_MAP[status.state];
+ if(status.state==='active'&&status.reasonCode==='progressing')mapped=['running','person_active'];
+ if(status.state==='idle'&&status.reasonCode==='backoff_wait')mapped=['waiting','person_backoff_wait'];
+ if(status.state==='unknown'||!mapped)return entry('unknown',status.reasonCode==='progress_unread'?'person_progress_unread':'person_unreadable',{status:'unknown'});
+ // The numbers of an off state carry no meaning (no scope, or a switch): they are null there, as the model already returns them.
+ const progressAt=time(view.tickProgressAt);
+ return entry(mapped[0],mapped[1],{status:status.state,progressAt,
+  names:{backlog:count(status.names?.backlog),failing:count(status.names?.failing),complete:count(status.names?.complete)},
+  portraits:{backlog:count(status.portraits?.backlog),failing:count(status.portraits?.failing),present:count(status.portraits?.presentPersons)},
+  lowerBound:status.bounds?.lowerBound===true,inboxPending:count(status.inbox?.pending),nextRetryAt:integrationTime(status.nextRetryAt)||null,oldestDueAt:integrationTime(status.oldestDueAt)||null,
+  bootstrap:['none','running','done'].includes(status.bootstrap?.state)?status.bootstrap.state:null});
+}
+// The footer's one Person read: the shared model, SHALLOW (deep:false, never the unbounded scans), fed with the two bounded inputs of CatalogEnrichmentStore.readPersonStatusInputs. A failed input read is not a failed
+// footer: the model then answers `shared_lane_unreadable`/`progress_unread` for the states that need them. Reads only; no external call.
+async function footerPersonView(env,nowMs){
+ const now=new Date(nowMs).toISOString();
+ let inputs={sharedLane:null,tickProgressAt:null};
+ try{inputs=await CatalogEnrichmentStore.readPersonStatusInputs(env,{now});}catch{/* the lane stays unread: typed unknown below, never healthy */}
+ return {status:await PersonEnrichmentStatus.readPersonEnrichmentStatus(env,{now,sharedLane:inputs.sharedLane,tickProgressAt:inputs.tickProgressAt,deep:false}),tickProgressAt:inputs.tickProgressAt};
+}
 // The footer's one Producer read: the shared Monitor reader (three indexed D1 statements, nothing while the delivery hold is on) with the clock the Monitor
 // stored in monitor/state.json, judged by the reader verdict of the same policy. The clock is only read, never written, and a read never dates progress by
 // itself: a missing, stale or unreadable clock cannot renew the no-progress window or restore a first-tick grace (MonitorPolicy.canonicalProducerClock,
@@ -2583,7 +2628,7 @@ async function footerProducerView(env,readMonitorState,now){
  if(facts===null)return undefined;
  return {facts,verdict:facts.error?null:MonitorPolicy.evaluateCanonicalProducerReader(facts,now)};
 }
-function integrationHealth({posters,producer,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,watchlistMembership=null,ratingsRun=null,ratingsBlocked=null,ratingsUnread=false,recentRuns=null,queue=null,predictionClock=null,slices=null}){
+function integrationHealth({posters,producer,person,sync,ratings,enabled,report,continuation,discoveryStatus,discoveryQueue=null,run,live,now,watchlistIngest,watchlistMembership=null,ratingsRun=null,ratingsBlocked=null,ratingsUnread=false,recentRuns=null,queue=null,predictionClock=null,slices=null}){
  const age=value=>{const at=integrationTime(value);return at?now-Date.parse(at):null;};
  const fresh=value=>age(value)>INTEGRATION_STALE_MS?'stale':'healthy',freshCode=value=>fresh(value)==='stale'?'stale':'ok';
  const watchlistSuccess=[sync?.stage==='complete'&&!sync.error?integrationTime(sync.updatedAt):null,integrationTime(report?.watchlistUpdatedAt),integrationTime(watchlistIngest?.lastSuccessAt)].filter(Boolean).sort((a,b)=>Date.parse(a)-Date.parse(b)).at(-1)||null;
@@ -2693,7 +2738,7 @@ function integrationHealth({posters,producer,sync,ratings,enabled,report,continu
  })();
  const predictions=predictionCapabilityHealth({run,live,now,recentRuns,queue,clock:predictionClock,slices});
  const films=report?.watchlistCount||report?.films?.length||0,missing=(report?.stats?.metadataMissing||0)+(report?.stats?.titleMissing||0)+(report?.stats?.titleProvisional||0);
- const sources=[watchlist,ratingsSource,epg,resolver,...(producer===undefined?[]:[producerIntegration(producer)]),predictions];
+ const sources=[watchlist,ratingsSource,epg,resolver,...(producer===undefined?[]:[producerIntegration(producer)]),...(person===undefined?[]:[personIntegration(person,now)]),predictions];
  // `posters` is undefined only where the module is not bundled; a failed or timed-out read is null and shows as unknown, never healthy.
  if(posters!==undefined)sources.push(posterIntegration(posters));
  if(films>=10&&missing/films>=.2)sources.push(integrationEntry('metadata','source','degraded','metadata_attention',null,null));
@@ -2928,6 +2973,9 @@ async function footerStatus(env){
  // AIR-593: the canonical Producer, three indexed D1 statements through the Monitor's own reader; a failed read is unknown, never healthy.
  const producerBundled=typeof CanonicalProducerWorkflow!=='undefined'&&typeof Monitor!=='undefined'&&typeof MonitorPolicy!=='undefined'&&!!env?.DB;
  const producer=producerBundled?await guard('canonical_producer',()=>footerProducerView(env,readMonitorState,Date.now())):undefined;
+ // AIR-981 U2: Person Enrichment, shallow and bounded; absent only where the module or D1 is not part of this Worker. A failed read is `null` and shows as unknown, never healthy.
+ const personBundled=typeof PersonEnrichmentStatus!=='undefined'&&typeof CatalogEnrichmentStore!=='undefined'&&!!env?.DB;
+ const person=personBundled?await guard('person_enrichment',()=>footerPersonView(env,Date.now())):undefined;
  // AIR-596: the Monitor's stored prediction progress clock (same document, no extra read). Unreadable is simply absent: the history and the queue still decide.
  const predictionClock=await Promise.resolve().then(readMonitorState).then(doc=>doc?.predictions&&typeof doc.predictions==='object'?doc.predictions:null,()=>null);
  if(filmPersonGate){
@@ -2980,7 +3028,7 @@ async function footerStatus(env){
   watchlistMembership=await guard('watchlist_membership',()=>WatchlistD1.membershipFreshness(env));
   if(!watchlistMembership)watchlistMembership={authority:'unreadable'};
  }
- return {schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})};
+ return {schemaVersion:1,generatedAt:new Date().toISOString(),profile:profile?{version:profile.version,updatedAt:profile.updatedAt}:null,collection,recommendations:{newUnseen},coverage:coverageKnown?{...coverage,localPercent:coveragePercent(coverage.currentPredictionsTotal,coverage.confirmedFilmsTotal),windowPercent:coveragePercent(coverage.windowCurrentPredictions,coverage.windowFilmsTotal),windowPendingTotal:coverage.windowFilmsTotal-coverage.windowCurrentPredictions}:{...coverage,localPercent:null,windowPercent:null,windowPendingTotal:null},predictions:{pendingHot:filmIdQueue?(queue?.hotRemaining??null):(queue?.hotRemaining??difference(coverage.windowFilmsTotal,coverage.windowCurrentPredictions)),pendingCold:filmIdQueue?(queue?.coldRemaining??null):(queue?.coldRemaining??coverage.pendingOffWindowTotal),outstanding:slices.outstanding,eligibleNow:slices.eligibleNow,deferredByRetry:slices.deferredByRetry,retryExhausted:slices.retryExhausted,nextRetryAt:slices.nextRetryAt,pendingOffWindow:coverage.pendingOffWindowTotal,currentBatch:live?{size:run.batchSize??run.selectedIds?.length??null}:null,nextBatchSize:filmIdQueue?null:(queue?.adaptiveBatch?.batchSize??0),nextScheduledRun:null},epgTmdb:{recognizedFilms:recognized?recognized.size:null,pendingRecognition,historicalUnresolved,ledgerTotal:counts?counts.ledgerTotal:null,confirmedMovies:coverage.confirmedFilmsTotal,cacheOffWindow:coverage.cacheOffWindowTotal,epgStart:report?.stats?.epgStart??null,epgEnd:report?.stats?.epgEnd??null,channels:report?.stats?.channels??null,checkedTransmissions:report?.stats?.scanned??null},watchlist:{films:report?(report.watchlistCount??report.films?.length??0):null,updatedAt:report?.watchlistUpdatedAt||report?.updatedAt||null,titleMissing:report?.stats?.titleMissing??0,titleProvisional:report?.stats?.titleProvisional??0,metadataMissing:report?.stats?.metadataMissing??0},lastRun:run?{status:runStatus,reason,startedAt:run.createdAt||null,finishedAt:run.completedAt||null,added:summary?summary.added:null,failed:summary?summary.failed:null}:null,integrations:footerCompute(degraded,'integrations',()=>integrationHealth({posters,producer,person,sync,ratings,enabled:false,report,continuation,discoveryStatus,discoveryQueue,run,live,now:Date.now(),watchlistIngest,watchlistMembership,ratingsRun,ratingsBlocked,ratingsUnread,recentRuns:predictionRuns,queue:filmIdQueue?{lastBatch:null}:storedQueue,slices:filmIdQueue?slices:null,predictionClock}),{aggregate:'unknown',attentionCount:null,failedCount:null,sources:[]}),...(degraded.length?{degraded:[...degraded]}:{})};
 }
 function queueLaneIds(queue,exclude=new Set()){
  const skip=id=>exclude.has(id)||retryBudgetExhausted(queue.retries?.[id]);

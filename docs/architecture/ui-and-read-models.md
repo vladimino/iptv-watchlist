@@ -126,6 +126,8 @@ The footer integrations gain a sixth source, `posters`, and the events feed a ty
 
 The footer row «Обогащение каталога» (source `canonical_producer`, between «Распознавание» and «Прогнозы») reports the EPG to canonical Film/Person Producer from the Monitor's own bounded reader (three indexed D1 statements) and the Monitor's own verdict function, with the progress clock the Monitor stored in `monitor/state.json` (read in the same single read as the poster markers, never written). The footer and the Monitor therefore agree on the same facts. It shows the exact published generation, the last success while current, processed units of the current pass (units, not films), and a stop reason by recovery class in Russian. A failure is «есть сбой» in the collapsed **Автоматизация** indicator; held and unreadable are never green. Contract: [enrichment reference](../reference/api/enrichment.md#footer-source-for-the-canonical-producer).
 
+The footer row «Обогащение персон» (source `person_enrichment`, right after «Обогащение каталога», AIR-981) is a separate row fed by the shared Person status model (shallow, bounded, zero-write). Production default (person scope absent) is a calm `off`; names and portraits are shown separately and a missing count reads «нет данных». Mapping: [API reference](../reference/api/enrichment.md).
+
 ```mermaid
 flowchart LR
     cp[("R2 checkpoint<br/>catalog-poster-weekly.json")]

@@ -222,7 +222,7 @@ async function agree(t,now,expected){
  const html=fs.readFileSync('public/index.html','utf8');
  const list=html.match(/<section aria-labelledby="status-integrations-title">[\s\S]*?<\/section>/)[0];
  const order=[...list.matchAll(/data-integration="([^"]+)"/g)].map(match=>match[1]);
- assert.deepEqual(order.slice(0,6),['letterboxd_watchlist','letterboxd_ratings','epg','resolver','canonical_producer','predictions'],'«Обогащение каталога» sits after «Распознавание» and before «Прогнозы»');
+ assert.deepEqual(order.slice(0,7),['letterboxd_watchlist','letterboxd_ratings','epg','resolver','canonical_producer','person_enrichment','predictions'],'«Обогащение каталога» sits after «Распознавание», «Обогащение персон» right after it (AIR-981), both before «Прогнозы»');
  assert.match(list,/<dt[^>]*>Обогащение каталога<\/dt><dd id="integration-producer">/);
 }
 // 15. Review P1: a read-only footer never renews the no-progress window. The Monitor ticks once (done=10); D1 moves once more at +5 min (done=11) and then

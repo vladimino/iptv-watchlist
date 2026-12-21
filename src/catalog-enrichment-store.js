@@ -647,6 +647,26 @@ export async function readMonitorFacts(env,{now}){
    ...(delivery?.publication?{publication:delivery.publication}:{})}};
 }
 
+// AIR-981 U2: the SHARED LANE input of the Person status model for the footer (the `readMonitorFacts` shape: `configured`, `control.state`, `leaseUntil`, `lastTick.startedAt`; `{configured:false}` when the schema or the control row
+// is absent; no Film hold), from three bounded read-only statements, plus `tickProgressAt` from the ONE shared time-window reader `readPersonProgressAt` above (`undefined`, a failed read, is passed on as null: the model says unknown).
+export async function readPersonStatusInputs(env,{now}){
+ const handle=db(env);
+ const first=(sql,params=[])=>one(handle,sql,params);
+ let control;
+ try{control=await first('SELECT state FROM catalog_enrichment_control WHERE id=1');}
+ catch(error){if(absentTable(error))return {sharedLane:{configured:false,reason:'schema_missing'},tickProgressAt:null};throw failed('film_person_unavailable',error);}
+ if(!control)return {sharedLane:{configured:false,reason:'no_control'},tickProgressAt:null};
+ let lease,tick;
+ try{
+  [lease,tick]=await Promise.all([
+   first("SELECT lease_until FROM projection_run WHERE projection='catalog_enrichment' AND lease_id IS NOT NULL"),
+   first('SELECT started_at FROM catalog_enrichment_tick ORDER BY started_at DESC LIMIT 1'),
+  ]);
+ }catch(error){throw failed('film_person_unavailable',error);}
+ const progress=await readPersonProgressAt(env,{now:Date.parse(now)});
+ return {sharedLane:{configured:true,control:{state:control.state},leaseUntil:lease?.lease_until??null,lastTick:tick?{startedAt:tick.started_at}:null},tickProgressAt:progress===undefined?null:progress};
+}
+
 // ---- the run outbox (ADR 0211 decision 5 as amended by ADR 0219, ADR 0233 and ADR 0247; AIR-927) ----
 // One row of `catalog_enrichment_tick` per run: `started`, then `finished` or `stopped` with its counts. The row is INTERNAL DIAGNOSTICS and the input of the episode report. Since AIR-927 it is no longer a journal obligation: nothing
 // publishes a per-tick Event, nothing retries one, and a tick that was undelivered or outside every episode is not owed either. Only the episode report (src/catalog-enrichment-episode-d1.js) reaches the Events Log as type
