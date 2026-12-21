@@ -7,6 +7,7 @@
 //   --status --target iptv
 //   --catch-up --target iptv --cutover <file> --at <ISO> --confirm catch-up --receipts <file> --expect <digest> --closure <digest>
 //   --flip --target iptv --cutover <file> --at <ISO> --confirm flip --receipts <file> --expect <digest> --closure <digest>
+//   a recovered-base cutover (plan.base.kind 'recovered') also needs --retained <private capture file> --capture-sha256 <externally recorded pin>; the JSON never carries the bytes.
 // A lost batch answer stays outcome_unknown. The operator stops and does not retry. Readback of the intended rows then
 // records applied_after_error, not_applied, or unknown. Before the flip, recovery is the pre-flip rollback floor.
 // After a recorded flip, recovery is roll-forward only. A live flip also needs the Worker I4 route; this operator does not
@@ -19,6 +20,7 @@ import {applyCatchUp,assertBound,classifyAttempt,flipStageB} from '../src/person
 import {planDiaryBaseline,verifyPackage} from '../src/personal-diary-import.js';
 import {sectionDigest} from '../src/personal-baseline.js';
 import {createD1Adapter} from './d1-adapter.mjs';
+import {readPrivateFile} from './private-file-read.mjs';
 import {createPublishedBinding,PRODUCTION_DATABASE_ID,PRODUCTION_DATABASE_NAME,productionTarget,readBookmark} from './published-epg-production.mjs';
 
 const ROOT=path.resolve(fileURLToPath(new URL('..',import.meta.url)));
@@ -55,12 +57,20 @@ export function flipReadback({stage,ratings,expected}={}){
  if(expected?.provedNoncommit&&samePre)return 'not_applied';
  return 'unknown';
 }
-export async function acceptCutover(cutover,{expectDigest,closureDigest}={}){
+export async function acceptCutover(cutover,{expectDigest,closureDigest,captureSha256,retainedBytes}={}){
  if(cutover?.plan?.synthetic===true)throw new Error('synthetic_refused');
  if(expectDigest!==cutover?.plan?.digest)throw new Error('digest_mismatch');
  if(closureDigest!==sha256(executionClosure().join('\n')))throw new Error('closure_mismatch');
- await verifyPackage(cutover.baselinePackage,cutover.basePlan);
- if(cutover.baselinePackage.packageDigest!==cutover.plan.packageDigest||cutover.baselinePackage.manifestDigest!==cutover.plan.manifestDigest)throw new Error('package_substituted');
+ if(cutover.plan.base!==undefined){
+  if(!(retainedBytes instanceof Uint8Array))throw new Error('retained_required');
+  if(typeof captureSha256!=='string'||captureSha256!==cutover.plan.base.captureSha256)throw new Error('capture_pin_mismatch');
+  if(cutover.basePlan||cutover.baselinePackage)throw new Error('base_variant_mixed');
+  cutover.recovered={bytes:retainedBytes,captureSha256};
+ }else{
+  if(retainedBytes!==undefined||captureSha256!==undefined||cutover.recovered)throw new Error('base_variant_mixed');
+  await verifyPackage(cutover.baselinePackage,cutover.basePlan);
+  if(cutover.baselinePackage.packageDigest!==cutover.plan.packageDigest||cutover.baselinePackage.manifestDigest!==cutover.plan.manifestDigest)throw new Error('package_substituted');
+ }
  if(!cutover.nextFreeze)throw new Error('freeze_required');
  if(await sectionDigest(cutover.nextFreeze.manifest)!==cutover.plan.freezeManifestDigest)throw new Error('freeze_substituted');
  const regenerated=await planDiaryBaseline(cutover.nextFreeze);
@@ -68,6 +78,7 @@ export async function acceptCutover(cutover,{expectDigest,closureDigest}={}){
  await assertBound(cutover);
  return true;
 }
+export const readPrivate=readPrivateFile;
 const invoked=process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url);
 const args=process.argv.slice(2);
 if(invoked){
@@ -92,7 +103,12 @@ const expected=command==='--catch-up'?'catch-up':'flip';
 if(flag('--confirm')!==expected){console.error('confirm_required');process.exit(2);}
 if(!flag('--expect')||!flag('--closure')){console.error('go_pins_required');process.exit(2);}
 const cutover=JSON.parse(fs.readFileSync(flag('--cutover'),'utf8'));
-try{await acceptCutover(cutover,{expectDigest:flag('--expect'),closureDigest:flag('--closure')});}
+let retainedBytes;
+if(flag('--retained')!==null){
+ try{retainedBytes=readPrivate(flag('--retained'));}
+ catch{console.error('retained_unreadable');process.exit(2);}
+}
+try{await acceptCutover(cutover,{expectDigest:flag('--expect'),closureDigest:flag('--closure'),captureSha256:flag('--capture-sha256')??undefined,retainedBytes});}
 catch(error){console.error(error?.code||error?.message||'cutover_refused');process.exit(3);}
 const at=flag('--at');
 const receipts=flag('--receipts');
